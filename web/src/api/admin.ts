@@ -71,6 +71,7 @@ import type {
   GroupSpaceList,
   AdminDaily,
   AdminDailyBody,
+  TenantDaily,
   AdminSpaceList,
   AuditFilters,
   AuditKinds,
@@ -118,6 +119,26 @@ import type {
   GitHubManifestStart,
   PutAdminGitHubInput,
 } from './types'
+
+// A refused trial is a 400 that carries what the trial showed in `result`; it reads as a trial with errors.
+async function tryDaily(
+  path: string,
+  api: Omit<DailyApi, 'note'>,
+  lang: string,
+  date: string,
+): Promise<DailyTryResult> {
+  try {
+    return await request<DailyTryResult>(path, { method: 'POST', body: { api, lang, date } })
+  } catch (e) {
+    const b =
+      e instanceof ApiError && e.status === 400
+        ? (e.body as { result?: unknown; error?: string; field?: string; header?: string } | undefined)
+        : undefined
+    if (b && typeof b.result === 'object' && b.result !== null)
+      return { ...(b.result as DailyTryResult), error: b.error, field: b.field, header: b.header }
+    throw e
+  }
+}
 
 export const adminApi = {
   // --- users and invites ---
@@ -542,19 +563,22 @@ export const adminApi = {
   ) => request<AdminDailyBody>(`/admin/daily/providers/${enc(id)}`, { method: 'PUT', body: input }),
   deleteDailyApi: (id: string) => request<AdminDailyBody>(`/admin/daily/apis/${enc(id)}`, { method: 'DELETE' }),
   // A refused trial is a 400 that carries what the trial showed in `result`; it reads as a trial with errors.
-  tryDailyApi: async (api: Omit<DailyApi, 'note'>, lang: string, date: string): Promise<DailyTryResult> => {
-    try {
-      return await request<DailyTryResult>('/admin/daily/try', { method: 'POST', body: { api, lang, date } })
-    } catch (e) {
-      const b =
-        e instanceof ApiError && e.status === 400
-          ? (e.body as { result?: unknown; error?: string; field?: string; header?: string } | undefined)
-          : undefined
-      if (b && typeof b.result === 'object' && b.result !== null)
-        return { ...(b.result as DailyTryResult), error: b.error, field: b.field, header: b.header }
-      throw e
-    }
-  },
+  tryDailyApi: (api: Omit<DailyApi, 'note'>, lang: string, date: string) =>
+    tryDaily('/admin/daily/try', api, lang, date),
+  // --- an organisation's own daily text interfaces (3.6) ---
+  tenantDaily: (tenant: string, signal?: AbortSignal) =>
+    request<TenantDaily>(`/admin/tenants/${enc(tenant)}/daily`, { signal }),
+  putTenantDailyApi: (tenant: string, api: Omit<DailyApi, 'note'>) =>
+    request<TenantDaily>(`/admin/tenants/${enc(tenant)}/daily/apis/${enc(api.id)}`, { method: 'PUT', body: api }),
+  putTenantDailyProvider: (
+    tenant: string,
+    id: string,
+    input: { enabled: boolean; refresh?: DailyProvider['refresh']; minutes?: number; rps?: number; skipNew?: boolean },
+  ) => request<TenantDaily>(`/admin/tenants/${enc(tenant)}/daily/providers/${enc(id)}`, { method: 'PUT', body: input }),
+  deleteTenantDailyApi: (tenant: string, id: string) =>
+    request<TenantDaily>(`/admin/tenants/${enc(tenant)}/daily/apis/${enc(id)}`, { method: 'DELETE' }),
+  tryTenantDailyApi: (tenant: string, api: Omit<DailyApi, 'note'>, lang: string, date: string) =>
+    tryDaily(`/admin/tenants/${enc(tenant)}/daily/try`, api, lang, date),
   // --- the hosts of GitLab and Gitea an administrator sets up ---
   // The one list of providers, as its repository side: GitLab and Gitea hosts, and GitHub.
   adminConnectionProviders: (signal?: AbortSignal) =>
@@ -1407,12 +1431,12 @@ export function useAdminDaily(enabled = true): UseQueryResult<AdminDaily> {
 }
 
 // Every write answers with the settings as they are now, which replace the cached ones.
-function useDailyWrite<V>(write: (v: V) => Promise<AdminDailyBody>) {
+function useDailyWrite<V>(write: (v: V) => Promise<AdminDailyBody | TenantDaily>, tenant?: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: write,
     onSuccess: (data) => {
-      qc.setQueryData(keys.adminDaily, data)
+      qc.setQueryData(tenant ? keys.tenantDaily(tenant) : keys.adminDaily, data)
       // What spaces may choose from, and what they show, comes from these.
       void qc.invalidateQueries({
         predicate: (q) => q.queryKey[0] === 'space' && String(q.queryKey[2]).startsWith('daily'),
@@ -1431,8 +1455,13 @@ export function useSaveDailySite() {
     ) => write.mutate(dailyWrites(input), o),
   }
 }
-export const useSaveDailyApi = () => useDailyWrite((api: Omit<DailyApi, 'note'>) => adminApi.putDailyApi(api))
-export const useSaveDailyProvider = () =>
+// The interface hooks work on the site's, or on one organisation's own when given its id (3.6).
+export const useSaveDailyApi = (tenant?: string) =>
+  useDailyWrite(
+    (api: Omit<DailyApi, 'note'>) => (tenant ? adminApi.putTenantDailyApi(tenant, api) : adminApi.putDailyApi(api)),
+    tenant,
+  )
+export const useSaveDailyProvider = (tenant?: string) =>
   useDailyWrite(
     ({
       id,
@@ -1444,16 +1473,31 @@ export const useSaveDailyProvider = () =>
       minutes?: number
       rps?: number
       skipNew?: boolean
-    }) => adminApi.putDailyProvider(id, input),
+    }) => (tenant ? adminApi.putTenantDailyProvider(tenant, id, input) : adminApi.putDailyProvider(id, input)),
+    tenant,
   )
-export const useDeleteDailyApi = () => useDailyWrite((id: string) => adminApi.deleteDailyApi(id))
+export const useDeleteDailyApi = (tenant?: string) =>
+  useDailyWrite(
+    (id: string) => (tenant ? adminApi.deleteTenantDailyApi(tenant, id) : adminApi.deleteDailyApi(id)),
+    tenant,
+  )
 export const useSaveDailyLines = () =>
   useDailyWrite((input: Parameters<typeof adminApi.putDailyLines>[0]) => adminApi.putDailyLines(input))
 export const useDeleteDailyLines = () => useDailyWrite((lang: string) => adminApi.deleteDailyLines(lang))
-export function useTryDailyApi() {
+export function useTryDailyApi(tenant?: string) {
   return useMutation({
     mutationFn: ({ api, lang, date }: { api: Omit<DailyApi, 'note'>; lang: string; date: string }) =>
-      adminApi.tryDailyApi(api, lang, date),
+      tenant ? adminApi.tryTenantDailyApi(tenant, api, lang, date) : adminApi.tryDailyApi(api, lang, date),
+  })
+}
+
+// An organisation's own interfaces, and whose its people get (3.6).
+export function useTenantDaily(tenant: string, enabled = true): UseQueryResult<TenantDaily> {
+  return useQuery({
+    queryKey: keys.tenantDaily(tenant),
+    queryFn: ({ signal }) => adminApi.tenantDaily(tenant, signal),
+    enabled,
+    staleTime: 15_000,
   })
 }
 

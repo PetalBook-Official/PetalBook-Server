@@ -17,6 +17,7 @@ import { AdminPageHeader } from './AdminPageHeader'
 import { AdminTabs } from './AdminTabs'
 import { TenantSignin } from './OrgDomains'
 import { TenantCaptcha } from './TenantCaptcha'
+import { TenantDaily } from './TenantDaily'
 import { TenantMail } from './TenantMail'
 import { SecretsSection } from './SecretsSection'
 import { TenantLayer } from './SettingsPanel'
@@ -40,6 +41,7 @@ export const TENANT_TABS = [
   'signin',
   'mail',
   'captcha',
+  'daily',
   'danger',
 ] as const
 type TenantTab = (typeof TENANT_TABS)[number]
@@ -88,6 +90,8 @@ export function TenantPage({ id, tab }: { id: string; tab?: string }) {
     mail: () => <TenantMail tenant={tenant.id} />,
     // Its own captcha provider (3.6).
     captcha: () => <TenantCaptcha tenant={tenant.id} />,
+    // Its own daily text interfaces (3.6) and the switch that lends it the site's.
+    daily: () => <TenantDaily tenant={tenant.id} />,
     danger: () => <TenantEditor tenant={tenant} onGone={() => navigate(adminPath('tenants', 'tenants'))} />,
   }
   return (

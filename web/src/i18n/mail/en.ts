@@ -323,6 +323,29 @@ export const mailEn: MailMessages = {
       feature_off: 'The site has not turned on a mail server of its own for this organisation.',
     },
   },
+  orgDaily: {
+    tab: 'Daily text',
+    title: "The organisation's own daily text",
+    help: "Interfaces the server asks for this organisation's people, in place of the site's. Each is asked once a day and kept for the whole organisation. Nothing is asked of a service until it is switched on, and the keys you give are stored encrypted and never shown again.",
+    notAllowed:
+      'The site has not turned on daily text interfaces of their own for this organisation, so they cannot be set up here.',
+    loadFailed: 'Could not load the daily text settings',
+    source: {
+      own: "Right now the organisation's people get the text from its own interfaces.",
+      site: "Right now the organisation's people get the text from the site's interfaces (it has none of its own switched on).",
+      none: "Right now no interface gives the organisation's people a text: it has none of its own switched on, and the site's are off for it.",
+    } as Record<string, string>,
+    useSite: {
+      title: "Borrow the site's interfaces",
+      label: "With no interface of its own switched on, use the site's",
+      help: 'Off: the organisation has no external daily text until it switches on an interface of its own. An organisation with an interface of its own switched on always uses its own.',
+      lockedOn: 'The site has locked this on; it cannot be turned off.',
+      lockedOff: 'The site has locked this off; it cannot be turned on.',
+      onlyOff: 'The site only lets this be turned off, not on.',
+      saved: 'Saved',
+      failed: 'Could not save this',
+    },
+  },
   orgCaptcha: {
     tab: 'Captcha',
     title: "The organisation's own captcha",

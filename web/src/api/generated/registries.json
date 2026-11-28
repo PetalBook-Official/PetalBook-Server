@@ -302,6 +302,13 @@
       "builtInOnly": false
     },
     {
+      "name": "tenant.daily.manage",
+      "scope": "tenant",
+      "feature": "features.ownDaily",
+      "description": "See, switch on, write, try and remove the organisation's own daily text interfaces (the built-in ones and its own, with their keys)",
+      "builtInOnly": false
+    },
+    {
       "name": "tenant.captcha.manage",
       "scope": "tenant",
       "feature": "features.ownCaptcha",
@@ -506,6 +513,10 @@
         },
         {
           "name": "tenant_captcha_test",
+          "site": false
+        },
+        {
+          "name": "tenant_daily_changed",
           "site": false
         },
         {

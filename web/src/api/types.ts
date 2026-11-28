@@ -1881,6 +1881,19 @@ export interface AdminDaily extends AdminDailyBody {
   // Whether spaces may use a source of their own and pick an external interface.
   allow: DailyAllow
 }
+// What GET /api/admin/tenants/{tenant}/daily answers (3.6): an organisation's own interfaces, which the
+// organisation's people get ("own"), or the site's ("site", while daily.useSiteApis is on), or none.
+export interface TenantDaily {
+  knownLanguages: KnownLanguage[]
+  languages: string[]
+  apis: DailyApi[]
+  providers: DailyProvider[]
+  source: 'own' | 'site' | 'none'
+  useSiteApis: boolean
+  maxApis: number
+}
+// What the interface and provider lists of the daily text need, at the site or for one organisation.
+export type DailyScopeData = Pick<AdminDaily, 'apis' | 'providers' | 'languages' | 'knownLanguages'>
 export interface DailyTryResult {
   ok: boolean
   status?: number

@@ -41,6 +41,7 @@ const OrgGitHub = lazyNamed(() => import('./OrgGitHub'), 'OrgGitHub')
 const MailPanel = lazyNamed(() => import('./MailPanel'), 'MailPanel')
 const OrgMail = lazyNamed(() => import('./TenantMail'), 'OrgMail')
 const OrgCaptcha = lazyNamed(() => import('./TenantCaptcha'), 'OrgCaptcha')
+const OrgDaily = lazyNamed(() => import('./TenantDaily'), 'OrgDaily')
 const SecurityPanel = lazyNamed(() => import('./AdminSecurityPanel'), 'AdminSecurityPanel')
 const ProvidersSection = lazyNamed(() => import('./ProvidersSection'), 'ProvidersSection')
 const PlansPanel = lazyNamed(() => import('./PlansPanel'), 'PlansPanel')
@@ -150,6 +151,8 @@ export const NAV: readonly NavSection[] = [
       { key: 'mail', label: tm.org.tab, orgOnly: true, render: () => later(<OrgMail />) },
       // Its own captcha provider (3.6).
       { key: 'captcha', label: tm.orgCaptcha.tab, orgOnly: true, render: () => later(<OrgCaptcha />) },
+      // Its own daily text interfaces (3.6) and whether it may borrow the site's.
+      { key: 'daily', label: tm.orgDaily.tab, orgOnly: true, render: () => later(<OrgDaily />) },
     ],
   },
   {

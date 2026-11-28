@@ -9980,11 +9980,12 @@ Notes:
   3.1 does; the site may loosen each to `allow` (the site's value is a default)
   or lock it. 3.1's `storage.remotes.require` is derived from `storage.mode`
   (see "Storage modes").
-- The keys `daily.useSiteApis`,
-  `connections.useSiteApps`, `outbound.perMinute` and `outbound.tenantPerMinute`
+- The keys `connections.useSiteApps`, `outbound.perMinute` and
+  `outbound.tenantPerMinute`
   are in the registry, with their defaults, before the features that read them
   are built; until then nothing reads them (their help says "not in effect
-  yet"). `mail.useSite` is read (see "Mail: `GET/PUT
+  yet"). `daily.useSiteApis` is read (see "Daily text: `/api/admin/tenants/{tenant}/daily…`").
+  `mail.useSite` is read (see "Mail: `GET/PUT
   /api/admin/tenants/{tenant}/mail`"). `storage.mode` and `storage.partial.unsupported` are read (see "Storage
   modes" and the note below). The three `useSite` switches default to on, which is what a tenant
   gets today. A site administrator who wants one off for a tenant has to
@@ -11009,14 +11010,75 @@ and leaves the organisation's forms on the site's provider.
 
 #### Daily text: `/api/admin/tenants/{tenant}/daily…`
 
-`GET/PUT …/daily`, `PUT/DELETE …/daily/apis/{id}`, `POST …/daily/try`,
-`PUT/DELETE …/daily/lines`: the shapes of 2.3's site endpoints, for the
-tenant. The tenant's interfaces have their own sealed header values, their own
-`rps` and their own cache (keyed by tenant and interface), so they never use the
-site's rate limits; they count against the outbound cap. A tenant's spaces may
-choose the tenant's interfaces, and the site's while `daily.useSiteApis` is in
-effect. The tenant's `daily.default` (3.3) may name its own interfaces and
-lines.
+An organisation's own daily text interfaces (3.6). The routes need
+`tenant.daily.manage` and the feature `features.ownDaily` (on by default; `403
+feature_off` while the site has turned it off for the tenant; a site
+administrator is not bound by it and may read and change any tenant's).
+`{tenant}` is one the caller may manage (`404 not_found` otherwise).
+
+- `GET …/daily` answers `{"knownLanguages", "languages", "apis",
+  "providers", "source", "useSiteApis", "maxApis"}`: the shapes of 2.3's `GET /api/admin/daily` (without
+  `lines`). `apis` are the organisation's interfaces that are set up (its own and
+  the built-in ones it switched on); a header's value is never given, only
+  `{"name", "set"}`. `source` says whose interfaces its people get now (below) and
+  `useSiteApis` is `daily.useSiteApis` as it is in effect for it.
+- `PUT …/daily/apis/{id}`, `DELETE …/daily/apis/{id}`, `PUT
+  …/daily/providers/{id}` and `POST …/daily/try` take the bodies, answer and
+  refuse as the site's (see "Interfaces" and "The administrators' settings of the
+  daily text"). Differences: at most 20 interfaces of its own; every one is
+  asked under an id of its own (an organisation's `hitokoto`, `favqs` or `q` is
+  not the site's or another organisation's), so its cache (one text a day for
+  the whole organisation, whoever asks), its rate limit and its failures are its
+  alone; its header values (its keys) are sealed with the tenant in the purpose,
+  write-only, and appear in no answer, no log and no audit row; the lines (the
+  pasted texts) are the site's only, and the built-in providers are **off until
+  the organisation switches them on**, as at the site. The routes that change
+  anything answer `400 invalid` for the default tenant (personal accounts, which
+  use the site's).
+- **Outgoing requests.** An address is checked when it is saved (public, `https`,
+  no user name, no `localhost`: `400` with the site's codes) and on the address it
+  resolves to when the connection is made, as for the site's. A request that goes
+  out for an organisation (a fetch, or a trial) spends one of the organisation's
+  outbound share (`rate.outboundPerMinute`, the one its domain checks spend);
+  with the share used up nothing is sent, the interface is unavailable (what it
+  last said, if kept, else none: `reason: "unavailable"`), and no wait is
+  held against it. A trial is also at most 30 an hour for each organisation
+  (`429 rate_limited`). The answer is bounded at 64 KB with the site's timeouts.
+  A trial with an unsaved key goes to the host it names only.
+- **Which interfaces a person's text comes from.** A person of tenant T gets,
+  in this order: (1) T's own interfaces when T has at least one switched on and
+  `features.ownDaily` is on for it; (2) the site's when T's `daily.useSiteApis` is
+  in effect (the default); (3) none: the text falls back to whatever the order of
+  `GET …/daily` has after interfaces (the lines of a default that is `list`, a
+  space of the organisation), else `reason: "unavailable"` or `no_source`.
+  Personal accounts (the default tenant) always get the site's. The choice is by
+  the reader's tenant (the tenant the request acts in), so a person who belongs
+  to no other tenant never sees what an organisation's interfaces said. The names a space (`daily/prefs`) or the
+  tenant's `daily.default` use are those of the interfaces that person's
+  organisation gets (`400 api_not_found` for another's); a default saved before
+  the interfaces changed keeps its names, and an interface that is gone gives
+  `unavailable` for it. It is one choice: an organisation with its own interfaces
+  does not also have the site's.
+- **Built-in providers are one provider.** The rate limit of a built-in
+  interface (`hitokoto`, ...) is one for the whole server, from the provider's
+  own definition (nothing an interface sets, its `rps` included, changes the
+  rate or the burst of that bucket), so the server's address stays within the
+  provider's allowance: an organisation enabling it adds no quota. The site may
+  use all of it. The organisations together may use at most half, each of them at
+  most an eighth of the rate and a quarter of the burst, and only while the site
+  leaves at least half of the burst alone; where the burst is one (a slow
+  provider) an organisation may ask only while the site has not asked within two
+  refills. "Another" (`skip`) goes at most 10 for an organisation's built-in
+  interface. The cache, the failure wait and the key of its own interfaces are
+  each organisation's own.
+- **Trials.** Each organisation has its own trial limit (2 a second, then 30 an
+  hour and its outbound share), asked in that order so a refused trial costs
+  nothing, with `Retry-After` the time left until a slot is free; the site's trials have a limit of their own, so no organisation uses
+  up the site administrators' trials.
+- **Memory.** An organisation's interfaces are read from the state database
+  once and kept in memory, read again after its own change, so a person asking
+  for the daily text causes no query for them.
+- **Audit.** `tenant_daily_changed` (the method and path of a change; no key).
 
 #### Connections: `/api/admin/tenants/{tenant}/connections/{provider}…`
 
@@ -11690,6 +11752,7 @@ held by the built-in site administrator only: no custom role may hold it.
 | `tenant.domains.manage` | tenant | `features.domains` | Claim the organisation's email domains, verify them by DNS, keep others from making organisations on them, and remove them |
 | `tenant.signin.manage` | tenant | `features.ownSso` | Add, change, test and remove the organisation's own single sign-on providers (OpenID Connect and SAML), and route its verified domains to them |
 | `tenant.mail.manage` | tenant | `mail.ownSender` | See, change and remove the organisation's own mail sender (SMTP), and send a test message through it |
+| `tenant.daily.manage` | tenant | `features.ownDaily` | See, switch on, write, try and remove the organisation's own daily text interfaces (the built-in ones and its own, with their keys) |
 | `tenant.captcha.manage` | tenant | `features.ownCaptcha` | See, set, try and remove the organisation's own captcha provider (Turnstile, reCAPTCHA, hCaptcha or the built-in image) and its keys |
 | `space.read` | space | — | See pages, history, attachments and search |
 | `space.write` | space | — | Create, change, move and delete pages and folders |

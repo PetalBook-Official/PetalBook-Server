@@ -1964,6 +1964,57 @@ function suite(target: Target) {
           }
         })
 
+        it("a tenant's own daily text interfaces: keeps its keys to itself, switches built-in ones on for itself only, and goes with its tenant", async () => {
+          const was = await siteValue(admin, 'features.tenancy')
+          await putSite(admin, 'features.tenancy', true)
+          const t = (await call(admin, 'POST', '/api/admin/tenants', { slug: slugOf('od'), name: 'Own daily' }))
+            .json as {
+            id: string
+          }
+          try {
+            const path = `/api/admin/tenants/${t.id}/daily`
+            const key = 'tenant-daily-key'
+            const first = (await call(admin, 'GET', path)).json
+            expect(first).toMatchObject({ apis: [], source: 'site', useSiteApis: true, maxApis: 20 })
+            expect(first.providers.every((p: { enabled: boolean }) => !p.enabled)).toBe(true)
+            const api = {
+              id: 'quotes',
+              name: 'Quotes',
+              url: 'https://example.org/q?d={date}',
+              text: 'q',
+              headers: [{ name: 'X-Api-Key', value: key }],
+            }
+            // An address that is not public is refused when it is saved.
+            expect(
+              (await call(admin, 'PUT', `${path}/apis/quotes`, { ...api, url: 'https://127.0.0.1/q' })).status,
+            ).toBe(400)
+            const put = await call(admin, 'PUT', `${path}/apis/quotes`, api)
+            expect(put.status).toBe(200)
+            expect(put.json).toMatchObject({ source: 'own' })
+            expect(put.json.apis[0].headers).toEqual([{ name: 'X-Api-Key', set: true }])
+            expect(JSON.stringify(put.json)).not.toContain(key)
+            expect(JSON.stringify((await call(admin, 'GET', path)).json)).not.toContain(key)
+            // What it switches on is its own: the site's list has none.
+            expect((await call(admin, 'PUT', `${path}/providers/hitokoto`, { enabled: true })).status).toBe(200)
+            expect(
+              ((await call(admin, 'GET', '/api/admin/daily')).json.apis as { id: string }[]).map((a) => a.id),
+            ).not.toContain('hitokoto')
+            const m = await newMember(uniq('od'))
+            for (const [method, p] of [
+              ['GET', path],
+              ['PUT', `${path}/apis/quotes`],
+              ['DELETE', `${path}/apis/quotes`],
+              ['PUT', `${path}/providers/hitokoto`],
+              ['POST', `${path}/try`],
+            ] as const)
+              expect((await call(m.browser, method, p, method === 'GET' ? undefined : {})).status, p).toBe(403)
+            expect((await call(admin, 'DELETE', `${path}/apis/quotes`)).status).toBe(200)
+          } finally {
+            await call(admin, 'DELETE', `/api/admin/tenants/${t.id}`)
+            await putSite(admin, 'features.tenancy', was)
+          }
+        })
+
         it('settings by layer: values are checked, a lock refuses the tenant, a restriction caps it, and what a lock hides is kept', async () => {
           const was = await siteValue(admin, 'features.tenancy')
           await call(admin, 'PUT', '/api/admin/settings/features.tenancy', { value: true })

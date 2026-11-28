@@ -16,6 +16,7 @@ import {
 } from '@/api/admin'
 import type {
   AdminDaily,
+  DailyScopeData,
   DailyApi,
   DailyDefault,
   DailyLine,
@@ -838,8 +839,8 @@ const payloadOf = (f: Form, saved: string): Omit<DailyApi, 'note'> => ({
 
 // The built-in interfaces: services the server knows how to ask, switched on and off. Nothing is asked of one until it
 // is on; an address, paths and language codes are not for filling in.
-function BuiltinSection({ data }: { data: AdminDaily }) {
-  const save = useSaveDailyProvider()
+export function BuiltinSection({ data, tenant }: { data: DailyScopeData; tenant?: string }) {
+  const save = useSaveDailyProvider(tenant)
   const [error, setError] = useState('')
   return (
     <SettingsSection title={d.builtinTitle} description={d.builtinHelp}>
@@ -879,7 +880,7 @@ function BuiltinSection({ data }: { data: AdminDaily }) {
   )
 }
 
-function ApisSection({ data }: { data: AdminDaily }) {
+export function ApisSection({ data, tenant }: { data: DailyScopeData; tenant?: string }) {
   // The interface being made or edited: its id, or `new` with a form to start from.
   const [open, setOpen] = useState<{ id: string; form: Form } | null>(null)
   // The built-in interfaces have their switches above; this list is those the administrators wrote.
@@ -909,6 +910,7 @@ function ApisSection({ data }: { data: AdminDaily }) {
                 <ApiEditor
                   key={JSON.stringify(a)}
                   initial={open.form}
+                  tenant={tenant}
                   existing
                   languages={data.languages}
                   known={data.knownLanguages}
@@ -923,6 +925,7 @@ function ApisSection({ data }: { data: AdminDaily }) {
         <div className="rounded-lg border p-3">
           <ApiEditor
             initial={open.form}
+            tenant={tenant}
             existing={false}
             languages={data.languages}
             known={data.knownLanguages}
@@ -946,12 +949,14 @@ function ApisSection({ data }: { data: AdminDaily }) {
 
 function ApiEditor({
   initial,
+  tenant,
   existing,
   languages,
   known,
   onClose,
 }: {
   initial: Form
+  tenant?: string
   existing: boolean
   languages: string[]
   known: readonly KnownLanguage[]
@@ -962,9 +967,9 @@ function ApiEditor({
   const [confirming, setConfirming] = useState(false)
   const [result, setResult] = useState<DailyTryResult | null>(null)
   const [tryLang, setTryLang] = useState(initial.lang || languages[0] || 'en')
-  const save = useSaveDailyApi()
-  const del = useDeleteDailyApi()
-  const tryIt = useTryDailyApi()
+  const save = useSaveDailyApi(tenant)
+  const del = useDeleteDailyApi(tenant)
+  const tryIt = useTryDailyApi(tenant)
   // The saved values go with the saved address: with another one they are typed again.
   const urlChanged = f.url !== initial.url
   const set = (patch: Partial<Form>) => setF((x) => ({ ...x, ...patch }))

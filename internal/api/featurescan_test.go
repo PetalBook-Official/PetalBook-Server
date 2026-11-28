@@ -59,6 +59,7 @@ func TestNoHandlerChecksAFeatureTheTableCouldDeclare(t *testing.T) {
 		"github_installs.go": "an installation's callback is a public route: the feature is asked again there for the owner it is connected to",
 		"github_webhook.go":  "GitHub's webhook is a public route of no tenant: the site's own switch is asked there",
 		"domains.go":         "a domain's PATCH is features.domains' route; the one field of it that routes the domain to a sign-in provider also needs features.ownSso, asked for that field alone",
+		"tenantdaily.go":     "which daily text interfaces a person's text comes from (their organisation's own, the site's or none) asks whether the organisation has features.ownDaily; it gates no request",
 		"capabilities.go":    "the preview of switching a feature off counts what each tenant uses of it: it reads the switch to know who has it, and gates nothing",
 	}
 	isKey := func(s string) bool { return strings.HasPrefix(s, "features.") || s == settings.MailOwnSender }

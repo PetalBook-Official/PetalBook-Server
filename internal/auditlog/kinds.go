@@ -50,6 +50,8 @@ var registered = []Kind{
 	// An organisation's own captcha provider (3.6): the secret is never in a row.
 	{Name: "tenant_captcha_changed", Category: Security},
 	{Name: "tenant_captcha_test", Category: Security},
+	// An organisation's own daily text interfaces (3.6): a key is never in a row.
+	{Name: "tenant_daily_changed", Category: Security},
 	{Name: "secret_changed", Category: Security},
 	// Email domains (3.6 d2): claims, codes, every check by hand, verifying,
 	// the recheck's findings, and a site administrator's transfers (each

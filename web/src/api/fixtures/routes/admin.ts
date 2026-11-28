@@ -14,7 +14,9 @@ import type {
   AuditItem,
   CapabilityPlanLine,
   ConfirmResult,
+  AdminDailyBody,
   DailyApi,
+  TenantDaily,
   Group,
   GroupPerson,
   PermissionKey,
@@ -38,6 +40,7 @@ import type {
 import registries from '../../generated/registries.json' with { type: 'json' }
 import { isLooser } from '../../strictness.ts'
 import { TENANT_KEYS } from '../data/settingDefs.ts'
+import { DAILY_PROVIDERS } from '../data/dailyRegistry.ts'
 import {
   changeProvider,
   makeProvider,
@@ -1808,6 +1811,45 @@ export const adminRoutes: Route[] = [
     },
   ],
 
+  // --- a tenant's own daily text interfaces (3.6) ---
+  ['GET', '/api/admin/tenants/:id/daily', (c) => tenantDailyBody(c)],
+  [
+    'PUT',
+    '/api/admin/tenants/:id/daily/apis/:api',
+    (c) => {
+      const s = tenantDailyState(c)
+      const at = s.apis.findIndex((a) => a.id === c.params.api)
+      if (at < 0 && s.apis.length >= 20) throw new Refusal(400, 'invalid', 'At most 20 interfaces.')
+      const api = {
+        langMap: {},
+        ...c.body,
+        headers: ((c.body.headers ?? []) as { name: string }[]).map((h) => ({ name: h.name, set: true })),
+      }
+      if (at >= 0) s.apis[at] = api
+      else s.apis.push(api)
+      return tenantDailyBody(c)
+    },
+  ],
+  [
+    'DELETE',
+    '/api/admin/tenants/:id/daily/apis/:api',
+    (c) => {
+      const s = tenantDailyState(c)
+      s.apis = s.apis.filter((a) => a.id !== c.params.api)
+      return tenantDailyBody(c)
+    },
+  ],
+  [
+    'PUT',
+    '/api/admin/tenants/:id/daily/providers/:api',
+    (c) => {
+      const p = find(tenantDailyState(c).providers, (x) => x.id === c.params.api, 'the provider')
+      Object.assign(p, c.body)
+      return tenantDailyBody(c)
+    },
+  ],
+  ['POST', '/api/admin/tenants/:id/daily/try', (c) => ({ ok: true, message: '', url: c.body.api?.url ?? '' })],
+
   // --- sign-in security and providers ---
   ['GET', '/api/admin/security', (c) => securityBody(c)],
   [
@@ -2182,7 +2224,33 @@ function securityBody(c: Ctx) {
 // page lists among them (and cannot edit).
 function dailyBody(c: Ctx) {
   const d = A(c).daily
-  const builtin = d.providers
+  return { ...d, apis: [...d.apis, ...builtinApis(d.providers)] }
+}
+
+// A tenant's own interfaces: what it keeps, with the built-in ones it switched on, and whose its people get.
+function tenantDailyState(c: Ctx) {
+  return (A(c).tenantDaily[c.params.id] ??= { apis: [], providers: structuredClone(DAILY_PROVIDERS) })
+}
+function tenantDailyBody(c: Ctx): TenantDaily {
+  const s = tenantDailyState(c)
+  const rule = A(c).tenantRules[c.params.id]?.['daily.useSiteApis']
+  const useSiteApis = (rule?.rules?.[0]?.value ?? rule?.value) !== false
+  const apis = [...s.apis, ...builtinApis(s.providers)]
+  const source = apis.some((a) => a.enabled) ? 'own' : useSiteApis ? 'site' : 'none'
+  return {
+    knownLanguages: A(c).daily.knownLanguages,
+    languages: ['zh-Hans', 'en'],
+    apis,
+    providers: s.providers,
+    source,
+    useSiteApis,
+    maxApis: 20,
+  }
+}
+
+// The built-in providers that are switched on, as the page lists them among the interfaces (and cannot edit).
+function builtinApis(providers: AdminDailyBody['providers']): DailyApi[] {
+  return providers
     .filter((p) => p.enabled)
     .map((p): DailyApi => ({
       id: p.id,
@@ -2201,8 +2269,8 @@ function dailyBody(c: Ctx) {
       enabled: true,
       builtin: true,
       languages: p.languages,
+      langMap: {},
     }))
-  return { ...d, apis: [...d.apis, ...builtin] }
 }
 
 function groupView({ members, spaceRefs, ...g }: GroupRec): Group {

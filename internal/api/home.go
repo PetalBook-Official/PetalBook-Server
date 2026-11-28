@@ -126,7 +126,7 @@ func (s *server) getDaily(c *call) {
 	var site siteDaily
 	var err error
 	if !s.single {
-		if site, err = s.loadSite(c.r.Context()); err != nil {
+		if site, err = s.loadSiteFor(c.r.Context(), c.tenant()); err != nil {
 			s.fail(c.w, err)
 			return
 		}

@@ -75,6 +75,12 @@ var routeAccessAdded = map[string][4]string{
 	"PUT /api/admin/tenants/{tenant}/mail":       {"ok", "403 feature_off", "403 feature_off", "403 token_scope"},
 	"DELETE /api/admin/tenants/{tenant}/mail":    {"ok", "403 feature_off", "403 feature_off", "403 token_scope"},
 	"POST /api/admin/tenants/{tenant}/mail/test": {"ok", "403 feature_off", "403 feature_off", "403 token_scope"},
+	// An organisation's own daily text interfaces (3.6): tenant.daily.manage, with features.ownDaily on by default.
+	"GET /api/admin/tenants/{tenant}/daily":                {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/tenants/{tenant}/daily/apis/{id}":      {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/tenants/{tenant}/daily/apis/{id}":   {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/tenants/{tenant}/daily/providers/{id}": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/tenants/{tenant}/daily/try":           {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// An organisation's own captcha provider (3.6): tenant.captcha.manage, with features.ownCaptcha on by default.
 	"GET /api/admin/tenants/{tenant}/captcha":       {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"PUT /api/admin/tenants/{tenant}/captcha":       {"ok", "ok", "403 forbidden", "403 token_scope"},

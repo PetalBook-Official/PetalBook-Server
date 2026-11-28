@@ -423,6 +423,7 @@ func (s *server) adminDeleteTenant(c *call) {
 	s.auth.TenantDeleted(c.r.Context())
 	s.auth.ForgetTenantMail(t.ID)    // its sender went with it (ON DELETE CASCADE)
 	s.auth.ForgetTenantCaptcha(t.ID) // so did its captcha provider
+	s.forgetTenantDaily(t.ID)        // and its daily text interfaces
 	// Its domains went with it (ON DELETE CASCADE).
 	s.domains.Changed(c.r.Context())
 	s.audit(c, auth.AuditEvent{Kind: "tenant_deleted", Actor: c.user().ID, Tenant: t.ID, Detail: map[string]any{"tenant": t.ID, "slug": t.Slug}})
