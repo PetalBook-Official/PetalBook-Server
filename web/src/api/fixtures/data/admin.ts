@@ -86,6 +86,8 @@ export interface AdminData {
   tenantMail: Record<string, TenantMail>
   // Each tenant's own captcha provider (3.6), by tenant id; one with no record is the defaults.
   tenantCaptcha: Record<string, TenantCaptcha>
+  // Each tenant's own daily text interfaces and built-in providers (3.6), by tenant id; none is the defaults.
+  tenantDaily: Record<string, Pick<AdminDailyBody, 'apis' | 'providers'>>
   captcha: { siteKey: string; hasSecret: boolean }
   // What the sign-in security page is told besides the settings: whether passkeys can work here, and its notices.
   security: { passkeysAvailable: boolean; notices: SecurityNotice[] }
@@ -181,6 +183,7 @@ export function createAdminData(now: number, admin: { id: string; username: stri
     },
     tenantMail: {},
     tenantCaptcha: {},
+    tenantDaily: {},
     captcha: { siteKey: '', hasSecret: false },
     security: { passkeysAvailable: true, notices: [] },
     providers: [],

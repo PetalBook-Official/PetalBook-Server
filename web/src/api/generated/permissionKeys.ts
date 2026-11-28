@@ -45,6 +45,7 @@ export type PermissionKey =
   | 'tenant.domains.manage'
   | 'tenant.signin.manage'
   | 'tenant.mail.manage'
+  | 'tenant.daily.manage'
   | 'tenant.captcha.manage'
   | 'space.read'
   | 'space.write'

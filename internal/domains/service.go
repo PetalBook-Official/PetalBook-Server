@@ -619,6 +619,27 @@ func (s *Service) outboundCost(ctx context.Context, tenant string) (ratelimit.Co
 	return ratelimit.Cost{Key: "o:" + tenant, Limit: int(min(v, 1<<30))}, true, nil
 }
 
+// TakeOutbound spends one request of the tenant's outbound share
+// (rate.outboundPerMinute) for a call the server makes out for the tenant's own
+// configuration (its daily text interfaces); false when the share is used up,
+// is nothing, or cannot be read. The share is the one the domain checks spend.
+func (s *Service) TakeOutbound(ctx context.Context, tenant string) bool {
+	c, ok, err := s.outboundCost(ctx, tenant)
+	if err != nil {
+		return false
+	}
+	if !ok {
+		return true
+	}
+	if c.Limit <= 0 {
+		return false
+	}
+	s.takeMu.Lock()
+	defer s.takeMu.Unlock()
+	_, ok = s.minute.TakeAll(c)
+	return ok
+}
+
 // Result is what a check by hand did.
 type Result struct {
 	Check Check

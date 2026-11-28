@@ -37,6 +37,9 @@ type storedHeader struct {
 type storedAPI struct {
 	dailyfetch.API
 	Headers []storedHeader `json:"headers"`
+	// scope is the tenant whose interface this is, "" for the site's: what its
+	// header values are sealed for and what its cache and rate limit are keyed by.
+	scope string
 }
 
 type siteDaily struct {
@@ -53,6 +56,8 @@ type siteDaily struct {
 	Providers map[string]providerState `json:"providers,omitempty"`
 	// Allow is what the administrators let the spaces do.
 	Allow *dailyAllow `json:"-"`
+	// scope is the tenant these interfaces are a tenant's own, "" for the site's.
+	scope string
 }
 
 // dailyAllow is what the administrators let the spaces do. What a space wrote
@@ -167,6 +172,9 @@ func (d *siteDaily) all() []storedAPI {
 			out = append(out, builtinAPI(p, st))
 		}
 	}
+	for i := range out {
+		out[i].scope = d.scope
+	}
 	return out
 }
 
@@ -230,16 +238,32 @@ func headerPurpose(id, name, rawURL string) string {
 	return "daily-header/" + id + "/" + strings.ToLower(name) + "/" + hex.EncodeToString(sum[:])
 }
 
+// sealScope is what a header value is sealed for: the site, or one tenant.
+func sealScope(tenant string) string {
+	if tenant == "" {
+		return "site"
+	}
+	return "tenant:" + tenant
+}
+
 // runtime is the interface with its header values in the clear, to be asked.
+// A tenant's own interface is asked under an id of its own, so that its cache,
+// its rate limit and its failures are its tenant's and nobody else's, and every
+// request that goes out spends the tenant's outbound share.
 func (s *server) runtime(a storedAPI) (dailyfetch.API, error) {
 	out := a.API
 	out.Headers = nil
+	if a.scope != "" {
+		tenant := a.scope
+		out.ID = "tenant:" + tenant + ":" + a.ID
+		out.Gate = func(ctx context.Context) bool { return s.domains.TakeOutbound(ctx, tenant) }
+	}
 	for _, h := range a.Headers {
 		box := s.spaces.Secrets()
 		if box == nil {
 			return out, errors.New("this server has no key for stored secrets")
 		}
-		v, err := box.Open("site", headerPurpose(a.ID, h.Name, a.URL), h.Enc)
+		v, err := box.Open(sealScope(a.scope), headerPurpose(a.ID, h.Name, a.URL), h.Enc)
 		if err != nil {
 			return out, err
 		}
@@ -604,7 +628,7 @@ const (
 // build checks an interface from a request and makes the stored form, keeping
 // the header values already stored for names that come without one. old is the
 // stored interface with the same id, if any.
-func (s *server) build(b apiBody, old *storedAPI) (storedAPI, dailyfetch.API, error) {
+func (s *server) build(scope string, b apiBody, old *storedAPI) (storedAPI, dailyfetch.API, error) {
 	a := b.API
 	a.Builtin, a.Languages, a.Texts, a.AnyContentType = false, nil, nil, false // only the program makes a built-in interface
 	a.Enabled = true
@@ -641,7 +665,7 @@ func (s *server) build(b apiBody, old *storedAPI) (storedAPI, dailyfetch.API, er
 			if box == nil {
 				return storedAPI{}, a, errors.New("this server has no key for stored secrets")
 			}
-			v, err := box.Open("site", headerPurpose(old.ID, h.Name, old.URL), enc)
+			v, err := box.Open(sealScope(scope), headerPurpose(old.ID, h.Name, old.URL), enc)
 			if err != nil {
 				return storedAPI{}, a, err
 			}
@@ -669,14 +693,14 @@ func (s *server) build(b apiBody, old *storedAPI) (storedAPI, dailyfetch.API, er
 		if box == nil {
 			return storedAPI{}, a, &space.InvalidError{Msg: "This server has no key for storing secrets, so it cannot keep a header value."}
 		}
-		enc, err := box.Seal("site", headerPurpose(checked.ID, h.Name, checked.URL), []byte(*h.Value))
+		enc, err := box.Seal(sealScope(scope), headerPurpose(checked.ID, h.Name, checked.URL), []byte(*h.Value))
 		if err != nil {
 			return storedAPI{}, a, err
 		}
 		stored[i].Enc = enc
 	}
 	checked.Headers = nil
-	return storedAPI{API: checked, Headers: stored}, a, nil
+	return storedAPI{API: checked, Headers: stored, scope: scope}, a, nil
 }
 
 // jsonCoded is the refusal a decoding error is, when it carries a code
@@ -696,7 +720,10 @@ func badLangError(tag string) error {
 // adminPutDailyAPI makes or changes an interface. A built-in one is only
 // switched and tuned: its address, paths, link and language mapping cannot be
 // changed.
-func (s *server) adminPutDailyAPI(c *call) {
+func (s *server) adminPutDailyAPI(c *call) { s.putDailyAPI(c, "") }
+
+// putDailyAPI is adminPutDailyAPI for the site (scope "") or a tenant's own.
+func (s *server) putDailyAPI(c *call, scope string) {
 	var b apiBody
 	if !s.readJSON(c.w, c.r, &b, false) {
 		return
@@ -709,10 +736,10 @@ func (s *server) adminPutDailyAPI(c *call) {
 	b.ID = id
 	// The id of a built-in interface is the built-in's.
 	if p, builtin := dailyfetch.ProviderByID(id); builtin {
-		s.putBuiltinFromAPI(c, p, b)
+		s.putBuiltinFromAPI(c, scope, p, b)
 		return
 	}
-	err := s.editSite(c.r.Context(), func(_ store.Q, site *siteDaily) error {
+	err := s.editDaily(c, scope, func(site *siteDaily) error {
 		at := -1
 		for i, a := range site.APIs {
 			if a.ID == id {
@@ -722,10 +749,10 @@ func (s *server) adminPutDailyAPI(c *call) {
 		var old *storedAPI
 		if at >= 0 {
 			old = &site.APIs[at]
-		} else if len(site.APIs) >= dailyfetch.MaxAPIs {
-			return &space.InvalidError{Msg: "At most 50 interfaces."}
+		} else if max := maxAPIsOf(scope); len(site.APIs) >= max {
+			return &space.InvalidError{Msg: fmt.Sprintf("At most %d interfaces.", max)}
 		}
-		made, _, err := s.build(b, old)
+		made, _, err := s.build(scope, b, old)
 		if err != nil {
 			return err
 		}
@@ -740,12 +767,12 @@ func (s *server) adminPutDailyAPI(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	s.adminAnswerDaily(c)
+	s.answerDaily(c, scope)
 }
 
 // putBuiltinFromAPI is a PUT of a built-in interface through the interfaces'
 // address: what is fixed must be as it is, the rest is what a provider takes.
-func (s *server) putBuiltinFromAPI(c *call, p dailyfetch.Provider, b apiBody) {
+func (s *server) putBuiltinFromAPI(c *call, scope string, p dailyfetch.Provider, b apiBody) {
 	def, _ := p.WithOptions(nil)
 	same := func(field, got, want string) error {
 		if got != "" && got != want && !(field == "url" && got == def.URL) {
@@ -771,7 +798,7 @@ func (s *server) putBuiltinFromAPI(c *call, p dailyfetch.Provider, b apiBody) {
 	in := providerBody{Enabled: b.Enabled, Refresh: b.Refresh, Minutes: b.RefreshMinutes, RPS: b.RPS}
 	skip := b.SkipNew
 	in.SkipNew = &skip
-	s.putProvider(c, p, in, true)
+	s.putProvider(c, scope, p, in, true)
 }
 
 // providerBody is what a request switches or tunes of a built-in interface.
@@ -785,7 +812,9 @@ type providerBody struct {
 
 // adminPutDailyProvider switches a built-in interface on or off and tunes how
 // it is asked.
-func (s *server) adminPutDailyProvider(c *call) {
+func (s *server) adminPutDailyProvider(c *call) { s.putDailyProvider(c, "") }
+
+func (s *server) putDailyProvider(c *call, scope string) {
 	p, ok := dailyfetch.ProviderByID(c.r.PathValue("id"))
 	if !ok {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such built-in interface.")
@@ -799,11 +828,11 @@ func (s *server) adminPutDailyProvider(c *call) {
 		bad(c, "Give enabled (true or false).")
 		return
 	}
-	s.putProvider(c, p, in, false)
+	s.putProvider(c, scope, p, in, false)
 }
 
-func (s *server) putProvider(c *call, p dailyfetch.Provider, in providerBody, fromAPI bool) {
-	err := s.editSite(c.r.Context(), func(_ store.Q, site *siteDaily) error {
+func (s *server) putProvider(c *call, scope string, p dailyfetch.Provider, in providerBody, fromAPI bool) {
+	err := s.editDaily(c, scope, func(site *siteDaily) error {
 		st := site.Providers[p.ID]
 		if in.Enabled != nil {
 			st.Enabled = *in.Enabled
@@ -855,15 +884,17 @@ func (s *server) putProvider(c *call, p dailyfetch.Provider, in providerBody, fr
 		s.fail(c.w, err)
 		return
 	}
-	s.adminAnswerDaily(c)
+	s.answerDaily(c, scope)
 }
 
 var errNoInterface = errors.New("no such interface")
 
 // adminDeleteDailyAPI removes an interface.
-func (s *server) adminDeleteDailyAPI(c *call) {
+func (s *server) adminDeleteDailyAPI(c *call) { s.deleteDailyAPI(c, "") }
+
+func (s *server) deleteDailyAPI(c *call, scope string) {
 	id := c.r.PathValue("id")
-	err := s.editSite(c.r.Context(), func(_ store.Q, site *siteDaily) error {
+	err := s.editDaily(c, scope, func(site *siteDaily) error {
 		kept := site.APIs[:0]
 		found := false
 		for _, a := range site.APIs {
@@ -890,14 +921,16 @@ func (s *server) adminDeleteDailyAPI(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	s.adminAnswerDaily(c)
+	s.answerDaily(c, scope)
 }
 
 // adminTryDailyAPI makes one request now with an interface as it is in the
 // form (saved or not) and shows what came back: the answer as it is, cut, and
 // what the paths take out of it. It goes only to the host and port of the
 // address in the form, under the same checks as any request.
-func (s *server) adminTryDailyAPI(c *call) {
+func (s *server) adminTryDailyAPI(c *call) { s.tryDailyAPI(c, "") }
+
+func (s *server) tryDailyAPI(c *call, scope string) {
 	var req struct {
 		API  apiBody `json:"api"`
 		Lang string  `json:"lang"`
@@ -923,7 +956,7 @@ func (s *server) adminTryDailyAPI(c *call) {
 		return
 	}
 	ctx := c.r.Context()
-	site, err := s.loadSite(ctx)
+	site, err := s.loadDaily(ctx, scope)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -937,9 +970,15 @@ func (s *server) adminTryDailyAPI(c *call) {
 	if req.API.ID == "" {
 		req.API.ID = "trial"
 	}
-	_, rt, err := s.build(req.API, old)
+	_, rt, err := s.build(scope, req.API, old)
 	if err != nil {
 		s.fail(c.w, err)
+		return
+	}
+	if scope != "" && !s.tenantTryAllowed(ctx, scope) {
+		// A trial goes out for the tenant: it spends the tenant's outbound share, and is few.
+		c.w.Header().Set("Retry-After", "60")
+		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Trying too often; wait a moment.")
 		return
 	}
 	res, err := s.opt.DailyFetch.Probe(ctx, rt, lang, date)
@@ -1027,7 +1066,7 @@ func (s *server) dailyPrefs(c *call) (dailyPrefsResp, error) {
 	if err != nil {
 		return out, err
 	}
-	site, err := s.loadSite(ctx)
+	site, err := s.loadSiteFor(ctx, c.tenant())
 	if err != nil {
 		return out, err
 	}
@@ -1145,7 +1184,7 @@ func (s *server) putDailyPrefs(c *call) {
 		return
 	}
 	ctx := c.r.Context()
-	site, err := s.loadSite(ctx)
+	site, err := s.loadSiteFor(ctx, c.tenant())
 	if err != nil {
 		s.fail(c.w, err)
 		return

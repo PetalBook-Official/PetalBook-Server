@@ -537,7 +537,7 @@ export const tenantsEn: TenantsMessages = {
       'mail.useSite':
         "On (the default): an organisation with no mail sender of its own sends through the site's, under the organisation's name. Off: it sends nothing until it sets one up. To force it off, the site must lock it off (for all, or by a rule for one organisation); an off that is not locked can be turned back on by the organisation. An organisation with a sender of its own always uses it.",
       'daily.useSiteApis':
-        "On (the default): the organisation's spaces may choose the site's daily text interfaces, within the site's allowance. Off: only its own. To force it off, the site must lock it off (for all, or by a rule for one organisation); an off that is not locked can be turned back on by the organisation. Not in effect yet.",
+        "On (the default): an organisation with no daily text interface of its own switched on uses the site's, within the site's allowance. Off: it uses none until it switches one on. To force it off, the site must lock it off (for all, or by a rule for one organisation); an off that is not locked can be turned back on by the organisation. An organisation with an interface of its own always uses its own.",
       'connections.useSiteApps':
         "On (the default): people of the organisation with no provider app of its own connect through the site's. Off: they cannot until it adds one. To force it off, the site must lock it off (for all, or by a rule for one organisation); an off that is not locked can be turned back on by the organisation. Not in effect yet.",
       'outbound.perMinute':
@@ -616,6 +616,7 @@ export const tenantsEn: TenantsMessages = {
       signin: 'Sign-in',
       mail: 'Mail',
       captcha: 'Captcha',
+      daily: 'Daily text',
       danger: 'Danger zone',
     },
     overview: {

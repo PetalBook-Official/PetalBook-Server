@@ -139,6 +139,8 @@ type server struct {
 	settings *settings.Service
 	// domains is the tenants' email domains.
 	domains *domains.Service
+	// tdaily is the tenants' own daily text interfaces (tenantdaily.go).
+	tdaily tenantDaily
 	// featureFault, set by tests only, fails a route gate's read of a feature.
 	featureFault func(tenant, feature string) error
 	// vault is the secrets of the site and of tenants.

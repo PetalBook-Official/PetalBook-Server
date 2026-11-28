@@ -48,7 +48,8 @@ func (s *server) bindDailySettings() {
 			if err != nil || def == nil {
 				return nil, err
 			}
-			site, err := s.loadSite(ctx)
+			// A tenant's default names the interfaces its people get.
+			site, err := s.loadSiteFor(ctx, tenant)
 			if err != nil {
 				return nil, err
 			}

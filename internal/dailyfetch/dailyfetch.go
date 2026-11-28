@@ -143,6 +143,10 @@ type API struct {
 	// Builtin marks an interface the program knows how to ask (see Providers):
 	// its address, paths, link and language mapping cannot be changed.
 	Builtin bool `json:"builtin,omitempty"`
+	// Gate, when set, is asked before every request that goes out and may
+	// refuse it (an organisation's outbound share): the interface is then
+	// unavailable, and nothing is sent. Never read from a request.
+	Gate func(context.Context) bool `json:"-"`
 }
 
 // Quote is what an interface said.
@@ -882,6 +886,12 @@ func (f *Fetcher) lead(ctx context.Context, a API, lang, date string, skip int, 
 		f.mu.Unlock()
 		return f.fallback(ctx, lane, ErrRateLimited)
 	}
+	f.mu.Unlock()
+	if a.Gate != nil && !a.Gate(ctx) {
+		// Not a failure of the interface: no wait is set, the next ask tries again.
+		return f.fallback(ctx, lane, ErrUnavailable)
+	}
+	f.mu.Lock()
 	f.sent++
 	f.mu.Unlock()
 

@@ -245,6 +245,83 @@
   "message": "string",
   "permission": "string"
  },
+ "DELETE /api/admin/tenants/{}/daily/apis/quotes 200": {
+  "apis": [
+   {
+    "author": "string",
+    "builtin": "boolean",
+    "enabled": "boolean",
+    "headers": [],
+    "id": "string",
+    "lang": "string",
+    "langMap": {},
+    "languages": [
+     "string"
+    ],
+    "link": "string",
+    "name": "string",
+    "refresh": "string",
+    "refreshMinutes": "number",
+    "rps": "number",
+    "skipNew": "boolean",
+    "source": "string",
+    "text": "string",
+    "url": "string"
+   }
+  ],
+  "knownLanguages": [
+   {
+    "english": "string",
+    "name": "string",
+    "tag": "string"
+   }
+  ],
+  "languages": [
+   "string"
+  ],
+  "maxApis": "number",
+  "providers": [
+   {
+    "enabled": "boolean",
+    "id": "string",
+    "languages": [
+     "string"
+    ],
+    "maxRps": "number",
+    "minutes": "number",
+    "name": "string",
+    "note": "string",
+    "options": [
+     {
+      "default?": "string",
+      "key": "string",
+      "kind": "string",
+      "param": "string",
+      "values": [
+       {
+        "label": {
+         "en": "string",
+         "zh": "string"
+        },
+        "value": "string"
+       }
+      ]
+     }
+    ],
+    "refresh": "string",
+    "rps": "number",
+    "site": "string",
+    "skipNew": "boolean"
+   }
+  ],
+  "source": "string",
+  "useSiteApis": "boolean"
+ },
+ "DELETE /api/admin/tenants/{}/daily/apis/quotes 403": {
+  "error": "string",
+  "message": "string",
+  "permission": "string"
+ },
  "DELETE /api/admin/tenants/{}/mail 403": {
   "error": "string",
   "feature": "string",
@@ -755,7 +832,6 @@
      "affected?": [],
      "before?": "string",
      "bulk?": "string",
-     "by?": "string",
      "bytes?": "number",
      "category?": "string",
      "change?": "string",
@@ -780,11 +856,9 @@
      },
      "created?": "boolean",
      "deleted?": "number",
-     "description?": "string",
      "disabled?": "boolean",
      "domain?": "string",
      "dryRun?": "boolean",
-     "email?": "string",
      "export?": "string",
      "failed?": "number",
      "from?": {
@@ -863,7 +937,6 @@
      "key?": "string",
      "layer?": "string",
      "limit?": "number",
-     "mail?": "string",
      "method?": "string",
      "name?": "string",
      "newTenant?": "boolean",
@@ -874,6 +947,7 @@
      "origin?": "string",
      "ownerGroups?": "null",
      "password?": "string",
+     "path?": "string",
      "people?": "number",
      "plan?": "string",
      "previous?": [
@@ -961,8 +1035,6 @@
      },
      "scope?": "string",
      "secret?": "string",
-     "signIn?": "string",
-     "siteAdmin?": "boolean",
      "siteKey?": "string",
      "slug?": "string",
      "source?": "string",
@@ -2100,6 +2172,84 @@
   "siteKey": "string"
  },
  "GET /api/admin/tenants/{}/captcha 403": {
+  "error": "string",
+  "message": "string",
+  "permission": "string"
+ },
+ "GET /api/admin/tenants/{}/daily 200": {
+  "apis": [
+   {
+    "author": "string",
+    "enabled": "boolean",
+    "headers": [
+     {
+      "name": "string",
+      "set": "boolean"
+     }
+    ],
+    "id": "string",
+    "lang": "string",
+    "langMap": {},
+    "link": "string",
+    "name": "string",
+    "refresh": "string",
+    "refreshMinutes": "number",
+    "rps": "number",
+    "skipNew": "boolean",
+    "source": "string",
+    "text": "string",
+    "url": "string"
+   }
+  ],
+  "knownLanguages": [
+   {
+    "english": "string",
+    "name": "string",
+    "tag": "string"
+   }
+  ],
+  "languages": [
+   "string"
+  ],
+  "maxApis": "number",
+  "providers": [
+   {
+    "enabled": "boolean",
+    "id": "string",
+    "languages": [
+     "string"
+    ],
+    "maxRps": "number",
+    "minutes": "number",
+    "name": "string",
+    "note": "string",
+    "options": [
+     {
+      "default?": "string",
+      "key": "string",
+      "kind": "string",
+      "param": "string",
+      "values": [
+       {
+        "label": {
+         "en": "string",
+         "zh": "string"
+        },
+        "value": "string"
+       }
+      ]
+     }
+    ],
+    "refresh": "string",
+    "rps": "number",
+    "site": "string",
+    "skipNew": "boolean"
+   }
+  ],
+  "source": "string",
+  "useSiteApis": "boolean"
+ },
+ "GET /api/admin/tenants/{}/daily 403": {
   "error": "string",
   "message": "string",
   "permission": "string"
@@ -5209,6 +5359,11 @@
   "error": "string",
   "message": "string"
  },
+ "POST /api/admin/tenants/{}/daily/try 403": {
+  "error": "string",
+  "message": "string",
+  "permission": "string"
+ },
  "POST /api/admin/tenants/{}/domains 201": {
   "checkedAt": "null",
   "code": "string",
@@ -6732,6 +6887,170 @@
   "message": "string"
  },
  "PUT /api/admin/tenants/{}/captcha 403": {
+  "error": "string",
+  "message": "string",
+  "permission": "string"
+ },
+ "PUT /api/admin/tenants/{}/daily/apis/quotes 200": {
+  "apis": [
+   {
+    "author": "string",
+    "enabled": "boolean",
+    "headers": [
+     {
+      "name": "string",
+      "set": "boolean"
+     }
+    ],
+    "id": "string",
+    "lang": "string",
+    "langMap": {},
+    "link": "string",
+    "name": "string",
+    "refresh": "string",
+    "refreshMinutes": "number",
+    "rps": "number",
+    "skipNew": "boolean",
+    "source": "string",
+    "text": "string",
+    "url": "string"
+   }
+  ],
+  "knownLanguages": [
+   {
+    "english": "string",
+    "name": "string",
+    "tag": "string"
+   }
+  ],
+  "languages": [
+   "string"
+  ],
+  "maxApis": "number",
+  "providers": [
+   {
+    "enabled": "boolean",
+    "id": "string",
+    "languages": [
+     "string"
+    ],
+    "maxRps": "number",
+    "minutes": "number",
+    "name": "string",
+    "note": "string",
+    "options": [
+     {
+      "default?": "string",
+      "key": "string",
+      "kind": "string",
+      "param": "string",
+      "values": [
+       {
+        "label": {
+         "en": "string",
+         "zh": "string"
+        },
+        "value": "string"
+       }
+      ]
+     }
+    ],
+    "refresh": "string",
+    "rps": "number",
+    "site": "string",
+    "skipNew": "boolean"
+   }
+  ],
+  "source": "string",
+  "useSiteApis": "boolean"
+ },
+ "PUT /api/admin/tenants/{}/daily/apis/quotes 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/admin/tenants/{}/daily/apis/quotes 403": {
+  "error": "string",
+  "message": "string",
+  "permission": "string"
+ },
+ "PUT /api/admin/tenants/{}/daily/providers/hitokoto 200": {
+  "apis": [
+   {
+    "author": "string",
+    "builtin?": "boolean",
+    "enabled": "boolean",
+    "headers": [
+     {
+      "name": "string",
+      "set": "boolean"
+     }
+    ],
+    "id": "string",
+    "lang": "string",
+    "langMap": {},
+    "languages?": [
+     "string"
+    ],
+    "link": "string",
+    "name": "string",
+    "refresh": "string",
+    "refreshMinutes": "number",
+    "rps": "number",
+    "skipNew": "boolean",
+    "source": "string",
+    "text": "string",
+    "url": "string"
+   }
+  ],
+  "knownLanguages": [
+   {
+    "english": "string",
+    "name": "string",
+    "tag": "string"
+   }
+  ],
+  "languages": [
+   "string"
+  ],
+  "maxApis": "number",
+  "providers": [
+   {
+    "enabled": "boolean",
+    "id": "string",
+    "languages": [
+     "string"
+    ],
+    "maxRps": "number",
+    "minutes": "number",
+    "name": "string",
+    "note": "string",
+    "options": [
+     {
+      "default?": "string",
+      "key": "string",
+      "kind": "string",
+      "param": "string",
+      "values": [
+       {
+        "label": {
+         "en": "string",
+         "zh": "string"
+        },
+        "value": "string"
+       }
+      ]
+     }
+    ],
+    "refresh": "string",
+    "rps": "number",
+    "site": "string",
+    "skipNew": "boolean"
+   }
+  ],
+  "source": "string",
+  "useSiteApis": "boolean"
+ },
+ "PUT /api/admin/tenants/{}/daily/providers/hitokoto 403": {
   "error": "string",
   "message": "string",
   "permission": "string"
