@@ -58,6 +58,10 @@ func maxAPIsOf(scope string) int {
 type tenantDaily struct {
 	mu    sync.Mutex
 	cache map[string]siteDaily
+	// gen counts the invalidations of a tenant: a load that began before one is not kept.
+	gen map[string]uint64
+	// afterLoad, set by tests only, runs after a load read the database and before it is kept.
+	afterLoad func(tenant string)
 	// edit serialises the changes of the records (one process).
 	edit  sync.Mutex
 	tries *ratelimit.Window
@@ -67,7 +71,40 @@ type tenantDaily struct {
 func (t *tenantDaily) forget(tenant string) {
 	t.mu.Lock()
 	delete(t.cache, tenant)
+	if t.gen == nil {
+		t.gen = map[string]uint64{}
+	}
+	t.gen[tenant]++
 	t.mu.Unlock()
+}
+
+// get is a tenant's interfaces from memory, loading them when they are not there. What a load read is kept only if
+// the tenant was not changed (forgotten) since the load began: a read that went before a change must not put the
+// old interfaces, and their keys, back.
+func (t *tenantDaily) get(tenant string, load func() (siteDaily, error)) (siteDaily, error) {
+	t.mu.Lock()
+	d, ok := t.cache[tenant]
+	gen := t.gen[tenant]
+	t.mu.Unlock()
+	if ok {
+		return d, nil
+	}
+	d, err := load()
+	if err != nil {
+		return d, err
+	}
+	if t.afterLoad != nil {
+		t.afterLoad(tenant)
+	}
+	t.mu.Lock()
+	if t.gen[tenant] == gen {
+		if t.cache == nil {
+			t.cache = map[string]siteDaily{}
+		}
+		t.cache[tenant] = d
+	}
+	t.mu.Unlock()
+	return d, nil
 }
 
 // dailyTenant is the {tenant} of a daily route: one the caller may manage the
@@ -104,23 +141,7 @@ func loadTenantDailyQ(ctx context.Context, q store.Q, tenant string) (siteDaily,
 
 // tenantDailyOf is a tenant's own interfaces, from memory.
 func (s *server) tenantDailyOf(ctx context.Context, tenant string) (siteDaily, error) {
-	s.tdaily.mu.Lock()
-	d, ok := s.tdaily.cache[tenant]
-	s.tdaily.mu.Unlock()
-	if ok {
-		return d, nil
-	}
-	d, err := loadTenantDailyQ(ctx, s.opt.Store.Q(), tenant)
-	if err != nil {
-		return d, err
-	}
-	s.tdaily.mu.Lock()
-	if s.tdaily.cache == nil {
-		s.tdaily.cache = map[string]siteDaily{}
-	}
-	s.tdaily.cache[tenant] = d
-	s.tdaily.mu.Unlock()
-	return d, nil
+	return s.tdaily.get(tenant, func() (siteDaily, error) { return loadTenantDailyQ(ctx, s.opt.Store.Q(), tenant) })
 }
 
 // loadDaily is the interfaces of the site (scope "") or of one tenant.

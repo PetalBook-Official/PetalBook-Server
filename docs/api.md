@@ -11016,8 +11016,8 @@ feature_off` while the site has turned it off for the tenant; a site
 administrator is not bound by it and may read and change any tenant's).
 `{tenant}` is one the caller may manage (`404 not_found` otherwise).
 
-- `GET …/daily` answers `{"knownLanguages", "apis", "providers", "source",
-  "useSiteApis", "maxApis"}`: the shapes of 2.3's `GET /api/admin/daily` (without
+- `GET …/daily` answers `{"knownLanguages", "languages", "apis",
+  "providers", "source", "useSiteApis", "maxApis"}`: the shapes of 2.3's `GET /api/admin/daily` (without
   `lines`). `apis` are the organisation's interfaces that are set up (its own and
   the built-in ones it switched on); a header's value is never given, only
   `{"name", "set"}`. `source` says whose interfaces its people get now (below) and
@@ -11052,13 +11052,23 @@ administrator is not bound by it and may read and change any tenant's).
   `GET …/daily` has after interfaces (the lines of a default that is `list`, a
   space of the organisation), else `reason: "unavailable"` or `no_source`.
   Personal accounts (the default tenant) always get the site's. The choice is by
-  the space's tenant, so a person who belongs to no other tenant never sees what
-  an organisation's interfaces said. The names a space (`daily/prefs`) or the
+  the reader's tenant (the tenant the request acts in), so a person who belongs
+  to no other tenant never sees what an organisation's interfaces said. The names a space (`daily/prefs`) or the
   tenant's `daily.default` use are those of the interfaces that person's
   organisation gets (`400 api_not_found` for another's); a default saved before
   the interfaces changed keeps its names, and an interface that is gone gives
   `unavailable` for it. It is one choice: an organisation with its own interfaces
   does not also have the site's.
+- **Built-in providers are one provider.** The rate limit of a built-in
+  interface (`hitokoto`, ...) is one for the whole server, counted across the
+  site and every organisation that switched it on, so the server's address stays
+  within the provider's allowance: an organisation enabling it adds no quota.
+  The cache, the failure wait and the key of its own interfaces are each
+  organisation's own.
+- **Trials.** Each organisation has its own trial limit (2 a second, then 30 an
+  hour and its outbound share), asked in that order so a refused trial costs
+  nothing; the site's trials have a limit of their own, so no organisation uses
+  up the site administrators' trials.
 - **Memory.** An organisation's interfaces are read from the state database
   once and kept in memory, read again after its own change, so a person asking
   for the daily text causes no query for them.

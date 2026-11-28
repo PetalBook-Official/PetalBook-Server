@@ -27,7 +27,9 @@ type tdServer struct {
 	marker string
 	hits   atomic.Int64
 	fail   atomic.Bool
-	key    atomic.Value
+	// failKey, when set, fails the requests that carry that key (and no other).
+	failKey atomic.Value
+	key     atomic.Value
 }
 
 func newTDServer(t *testing.T, marker string) *tdServer {
@@ -35,16 +37,27 @@ func newTDServer(t *testing.T, marker string) *tdServer {
 	s := &tdServer{marker: marker}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := s.hits.Add(1)
-		if s.fail.Load() {
+		key := r.Header.Get("X-Api-Key")
+		if fk, _ := s.failKey.Load().(string); s.fail.Load() || fk != "" && fk == key {
 			http.Error(w, "down", 503)
 			return
 		}
-		s.key.Store(r.Header.Get("X-Api-Key"))
+		s.key.Store(key)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"q":"%s #%d in %s"}`, marker, n, r.URL.Query().Get("lang"))
+		fmt.Fprintf(w, `{"q":"%s #%d in %s [%s]"}`, marker, n, r.URL.Query().Get("lang"), reversed(key))
 	}))
 	t.Cleanup(s.Close)
 	return s
+}
+
+// reversed is what the service says of a key: a text that repeats a key is never shown (the fetcher's protection),
+// so a test tells keys apart by this.
+func reversed(s string) string {
+	b := []byte(s)
+	for i, j := 0, len(b)-1; i < j; i, j = i+1, j-1 {
+		b[i], b[j] = b[j], b[i]
+	}
+	return string(b)
 }
 
 func (s *tdServer) api(id string) map[string]any {
@@ -59,15 +72,23 @@ func tdPath(tenant string) string { return "/api/admin/tenants/" + tenant + "/da
 type tdFx struct {
 	*tlFx
 	fetcher       *dailyfetch.Fetcher
+	st            *store.Store
+	clock         *tdClock
 	spA, spB, spC string
 	mB2           *client
 	spB2          string
 }
 
+// tdClock is the fetcher's clock, which a test moves.
+type tdClock struct{ ns atomic.Int64 }
+
+func (c *tdClock) now() time.Time      { return time.Unix(0, c.ns.Load()).UTC() }
+func (c *tdClock) add(d time.Duration) { c.ns.Add(int64(d)) }
+
 func newTDFx(t *testing.T, st *store.Store, fetcher *dailyfetch.Fetcher) *tdFx {
 	t.Helper()
 	a := newAcc(t, st, accOpts{dailyFetch: fetcher})
-	f := &tdFx{tlFx: newTLFx(t, a), fetcher: fetcher}
+	f := &tdFx{tlFx: newTLFx(t, a), fetcher: fetcher, st: st}
 	space := func(c *client) string {
 		return c.do("POST", "/api/spaces", map[string]any{"name": "S"}).want(t, 201, "").body["id"].(string)
 	}
@@ -99,8 +120,12 @@ func eachTD(t *testing.T, fn func(t *testing.T, f *tdFx)) {
 	needGit(t)
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		fetcher := dailyfetch.NewForTests(api.NewDailyBacking(st))
-		fetcher.SetClock(func() time.Time { return time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC) })
-		fn(t, newTDFx(t, st, fetcher))
+		clock := &tdClock{}
+		clock.ns.Store(time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC).UnixNano())
+		fetcher.SetClock(clock.now)
+		f := newTDFx(t, st, fetcher)
+		f.clock = clock
+		fn(t, f)
 	})
 }
 

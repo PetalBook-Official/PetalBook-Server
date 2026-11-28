@@ -256,6 +256,10 @@ func (s *server) runtime(a storedAPI) (dailyfetch.API, error) {
 	if a.scope != "" {
 		tenant := a.scope
 		out.ID = "tenant:" + tenant + ":" + a.ID
+		if a.Builtin {
+			// A built-in interface is one provider for the whole server: one limit for everybody.
+			out.RateKey = a.ID
+		}
 		out.Gate = func(ctx context.Context) bool { return s.domains.TakeOutbound(ctx, tenant) }
 	}
 	for _, h := range a.Headers {
@@ -975,11 +979,11 @@ func (s *server) tryDailyAPI(c *call, scope string) {
 		s.fail(c.w, err)
 		return
 	}
-	if scope != "" && !s.tenantTryAllowed(ctx, scope) {
-		// A trial goes out for the tenant: it spends the tenant's outbound share, and is few.
-		c.w.Header().Set("Retry-After", "60")
-		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Trying too often; wait a moment.")
-		return
+	if scope != "" {
+		// A trial goes out for the tenant: its own few a second, then an hour's few and the outbound share,
+		// asked by the fetcher in that order.
+		rt.TrialKey = scope
+		rt.Gate = func(ctx context.Context) bool { return s.tenantTryAllowed(ctx, scope) }
 	}
 	res, err := s.opt.DailyFetch.Probe(ctx, rt, lang, date)
 	if errors.Is(err, dailyfetch.ErrRateLimited) {

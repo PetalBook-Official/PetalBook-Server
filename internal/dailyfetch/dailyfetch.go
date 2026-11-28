@@ -147,6 +147,22 @@ type API struct {
 	// refuse it (an organisation's outbound share): the interface is then
 	// unavailable, and nothing is sent. Never read from a request.
 	Gate func(context.Context) bool `json:"-"`
+	// RateKey names the rate limit this interface counts against when it is not
+	// its own ID: every built-in interface is one provider whoever asks it (the
+	// site or any organisation), so they share one limit and the server's address
+	// stays within the provider's allowance. Never read from a request.
+	RateKey string `json:"-"`
+	// TrialKey names whose trials these are: each key has a trial limit of its
+	// own, so one organisation's trials never use up another's or the site's.
+	// "" is the site's. Never read from a request.
+	TrialKey string `json:"-"`
+}
+
+func (a API) rateKey() string {
+	if a.RateKey != "" {
+		return a.RateKey
+	}
+	return a.ID
 }
 
 // Quote is what an interface said.
@@ -535,7 +551,7 @@ type Fetcher struct {
 	fails   map[laneKey]failure
 	busy    map[cacheKey]*flight
 	pruned  time.Time
-	probe   bucket
+	probes  map[string]*bucket
 	// Sent counts the requests that went out (tests).
 	sent int
 }
@@ -854,6 +870,27 @@ func (f *Fetcher) bucketOf(api string, now time.Time) *bucket {
 	return b
 }
 
+// probeBucket is the trial limit of a key (under mu). Idle buckets are full again, so they go when there are many.
+func (f *Fetcher) probeBucket(key string) *bucket {
+	if f.probes == nil {
+		f.probes = map[string]*bucket{}
+	}
+	if b := f.probes[key]; b != nil {
+		return b
+	}
+	if len(f.probes) >= laneMax {
+		now := f.now()
+		for k, v := range f.probes {
+			if now.Sub(v.at) > 2*time.Second {
+				delete(f.probes, k)
+			}
+		}
+	}
+	b := &bucket{}
+	f.probes[key] = b
+	return b
+}
+
 // Lanes is how many lanes the fetcher keeps in memory: last answers,
 // failures and rate limits (tests).
 func (f *Fetcher) Lanes() (last, fails, buckets int) {
@@ -881,7 +918,7 @@ func (f *Fetcher) lead(ctx context.Context, a API, lang, date string, skip int, 
 		return f.fallback(ctx, lane, ErrUnavailable)
 	}
 	// The rate limit is the interface's, whatever the options it is asked with.
-	b := f.bucketOf(a.ID, now)
+	b := f.bucketOf(a.rateKey(), now)
 	if !b.take(now, a.RPS) {
 		f.mu.Unlock()
 		return f.fallback(ctx, lane, ErrRateLimited)
@@ -1104,9 +1141,11 @@ const MsgRepeatsHeader = "The answer repeats the value of a request header, so i
 // and is limited to a few a second whatever the interface says.
 func (f *Fetcher) Probe(ctx context.Context, a API, lang, date string) (ProbeResult, error) {
 	f.mu.Lock()
-	ok := f.probe.take(f.now(), 2)
+	ok := f.probeBucket(a.TrialKey).take(f.now(), 2)
 	f.mu.Unlock()
-	if !ok {
+	// The limit of the trial's own (site's, or one organisation's) is asked first, then the gate (what
+	// it costs the one who tries), so a trial that is turned away costs nothing.
+	if !ok || (a.Gate != nil && !a.Gate(ctx)) {
 		return ProbeResult{}, ErrRateLimited
 	}
 	res := ProbeResult{URL: a.fill(lang, date)}
