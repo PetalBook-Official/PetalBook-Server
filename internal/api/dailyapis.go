@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -256,8 +257,9 @@ func (s *server) runtime(a storedAPI) (dailyfetch.API, error) {
 	if a.scope != "" {
 		tenant := a.scope
 		out.ID = "tenant:" + tenant + ":" + a.ID
+		out.Tenant = tenant
 		if a.Builtin {
-			// A built-in interface is one provider for the whole server: one limit for everybody.
+			// A built-in interface is one provider for the whole server: one limit, shared (see dailyfetch.takeRate).
 			out.RateKey = a.ID
 		}
 		out.Gate = func(ctx context.Context) bool { return s.domains.TakeOutbound(ctx, tenant) }
@@ -979,15 +981,21 @@ func (s *server) tryDailyAPI(c *call, scope string) {
 		s.fail(c.w, err)
 		return
 	}
+	var wait time.Duration
 	if scope != "" {
 		// A trial goes out for the tenant: its own few a second, then an hour's few and the outbound share,
 		// asked by the fetcher in that order.
 		rt.TrialKey = scope
-		rt.Gate = func(ctx context.Context) bool { return s.tenantTryAllowed(ctx, scope) }
+		rt.Gate = func(ctx context.Context) bool {
+			w, ok := s.tenantTryAllowed(ctx, scope)
+			wait = w
+			return ok
+		}
 	}
 	res, err := s.opt.DailyFetch.Probe(ctx, rt, lang, date)
 	if errors.Is(err, dailyfetch.ErrRateLimited) {
-		c.w.Header().Set("Retry-After", "1")
+		// The real time left when the hour or the share refused; a second when the few a second did.
+		c.w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
 		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Trying too often; wait a moment.")
 		return
 	}

@@ -78,6 +78,8 @@ const (
 	DefaultRPS = 1.0
 	// MaxRPS is the largest rate limit.
 	MaxRPS = 100.0
+	// TenantMaxSkip is how far "another" goes for an organisation's built-in interface.
+	TenantMaxSkip = 10
 )
 
 // Refresh periods.
@@ -147,11 +149,16 @@ type API struct {
 	// refuse it (an organisation's outbound share): the interface is then
 	// unavailable, and nothing is sent. Never read from a request.
 	Gate func(context.Context) bool `json:"-"`
-	// RateKey names the rate limit this interface counts against when it is not
-	// its own ID: every built-in interface is one provider whoever asks it (the
-	// site or any organisation), so they share one limit and the server's address
-	// stays within the provider's allowance. Never read from a request.
+	// RateKey names the provider a built-in interface of an organisation is, when
+	// its ID is not the provider's: every built-in interface is one provider
+	// whoever asks it (the site or any organisation), with one limit from the
+	// provider's own definition, so the server's address stays within the
+	// provider's allowance (see takeRate). Never read from a request.
 	RateKey string `json:"-"`
+	// Tenant is the organisation a built-in interface is asked for, "" for the
+	// site. An organisation has a share of the provider's limit and the site has
+	// the rest (see takeRate). Never read from a request.
+	Tenant string `json:"-"`
 	// TrialKey names whose trials these are: each key has a trial limit of its
 	// own, so one organisation's trials never use up another's or the site's.
 	// "" is the site's. Never read from a request.
@@ -552,6 +559,8 @@ type Fetcher struct {
 	busy    map[cacheKey]*flight
 	pruned  time.Time
 	probes  map[string]*bucket
+	// siteAt is when the site last asked each built-in provider, for the quiet organisations keep.
+	siteAt map[string]time.Time
 	// Sent counts the requests that went out (tests).
 	sent int
 }
@@ -739,6 +748,10 @@ func (f *Fetcher) Get(ctx context.Context, a API, lang, date string, skip int) (
 		skip = 0
 	}
 	skip = max(0, min(skip, MaxSkip))
+	if a.Tenant != "" && a.Builtin {
+		// Each skip of a built-in interface asked for an organisation is another request to the provider.
+		skip = min(skip, TenantMaxSkip)
+	}
 	// A language the answer cannot differ in is not another lane.
 	if len(a.Texts) > 0 {
 		// The lane is the language the text is in (see LaneLang).
@@ -870,6 +883,88 @@ func (f *Fetcher) bucketOf(api string, now time.Time) *bucket {
 	return b
 }
 
+// refill brings the tokens of a bucket up to now, at rps and up to capacity (a capacity below 1 never holds a token).
+func (b *bucket) refill(now time.Time, rps, capacity float64) {
+	if b.at.IsZero() {
+		b.tokens = capacity
+	} else if dt := now.Sub(b.at).Seconds(); dt > 0 {
+		b.tokens += dt * rps
+	}
+	b.tokens = min(capacity, b.tokens)
+	b.at = now
+}
+
+// takeRate spends one request of an interface's rate limit (under mu) and returns the bucket that counts its answers.
+//
+// An interface of the administrators' own has a limit of its own, at its own rate. A built-in interface is one provider
+// for the whole server, so its limit is the provider's, from the provider's fixed definition: nothing a caller sets
+// (an interface's rps) changes the rate or the burst of the one bucket. The site may use all of it; the organisations
+// together may use at most half, each of them at most an eighth of the rate and a quarter of the burst, and only while
+// the site leaves at least half of the burst alone (and, where the burst is one, while the site has not asked within
+// two refills), so no organisation, or all of them, can use up what the site needs.
+func (f *Fetcher) takeRate(a API, now time.Time) (*bucket, bool) {
+	p, builtin := a.provider()
+	if !builtin {
+		b := f.bucketOf(a.rateKey(), now)
+		return b, b.take(now, a.RPS)
+	}
+	rate := p.RPS
+	capacity := max(1, rate)
+	main := f.bucketOf("p:"+p.ID, now)
+	main.refill(now, rate, capacity)
+	// What the interface was set to ask at (below the provider's rate) is a limit of its own, besides.
+	var own *bucket
+	if a.RPS > 0 && a.RPS < rate {
+		own = f.bucketOf("o:"+a.ID, now)
+		own.refill(now, a.RPS, max(1, a.RPS))
+		if own.tokens < 1 {
+			return main, false
+		}
+	}
+	if a.Tenant == "" {
+		if f.siteAt == nil {
+			f.siteAt = map[string]time.Time{}
+		}
+		f.siteAt[p.ID] = now
+		if main.tokens < 1 {
+			return main, false
+		}
+		main.tokens--
+		if own != nil {
+			own.tokens--
+		}
+		return main, true
+	}
+	group := f.bucketOf("pt:"+p.ID, now)
+	group.refill(now, rate/2, max(1, rate/2))
+	mine := f.bucketOf("pt:"+p.ID+":"+a.Tenant, now)
+	mine.refill(now, rate/8, max(1, rate/4))
+	reserve := 0.0
+	if capacity >= 2 {
+		reserve = capacity / 2
+	} else if at, ok := f.siteAt[p.ID]; ok && now.Sub(at) < time.Duration(2/rate*float64(time.Second)) {
+		return main, false
+	}
+	if main.tokens < 1+reserve || group.tokens < 1 || mine.tokens < 1 {
+		return main, false
+	}
+	main.tokens--
+	group.tokens--
+	mine.tokens--
+	if own != nil {
+		own.tokens--
+	}
+	return main, true
+}
+
+// provider is the built-in provider an interface is, if it is one.
+func (a API) provider() (Provider, bool) {
+	if !a.Builtin {
+		return Provider{}, false
+	}
+	return ProviderByID(a.rateKey())
+}
+
 // probeBucket is the trial limit of a key (under mu). Idle buckets are full again, so they go when there are many.
 func (f *Fetcher) probeBucket(key string) *bucket {
 	if f.probes == nil {
@@ -918,8 +1013,8 @@ func (f *Fetcher) lead(ctx context.Context, a API, lang, date string, skip int, 
 		return f.fallback(ctx, lane, ErrUnavailable)
 	}
 	// The rate limit is the interface's, whatever the options it is asked with.
-	b := f.bucketOf(a.rateKey(), now)
-	if !b.take(now, a.RPS) {
+	b, ok := f.takeRate(a, now)
+	if !ok {
 		f.mu.Unlock()
 		return f.fallback(ctx, lane, ErrRateLimited)
 	}

@@ -308,13 +308,22 @@ func (s *server) loadSiteFor(ctx context.Context, tenant string) (siteDaily, err
 }
 
 // tenantTryAllowed spends a trial of an interface of a tenant: its hour's few
-// and its outbound share.
-func (s *server) tenantTryAllowed(ctx context.Context, tenant string) bool {
+// and its outbound share. A refused trial costs nothing: the hour is only asked
+// first, then the share is spent, and the hour's slot after it. wait is how long
+// until a slot is free when the hour refuses.
+func (s *server) tenantTryAllowed(ctx context.Context, tenant string) (wait time.Duration, ok bool) {
 	s.tdaily.once.Do(func() { s.tdaily.tries = ratelimit.NewWindow(2000, time.Hour, ratelimit.KeepLive, s.now) })
-	if _, ok := s.tdaily.tries.TakeAll(ratelimit.Cost{Key: tenant, Limit: tenantTriesPerHour}); !ok {
-		return false
+	hour := ratelimit.Cost{Key: tenant, Limit: tenantTriesPerHour}
+	if wait, ok := s.tdaily.tries.Allows(hour); !ok {
+		return wait, false
 	}
-	return s.domains.TakeOutbound(ctx, tenant)
+	if !s.domains.TakeOutbound(ctx, tenant) {
+		return time.Minute, false
+	}
+	if wait, ok := s.tdaily.tries.TakeAll(hour); !ok {
+		return wait, false
+	}
+	return 0, true
 }
 
 // --- the routes ---------------------------------------------------------------------

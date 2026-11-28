@@ -11060,14 +11060,20 @@ administrator is not bound by it and may read and change any tenant's).
   `unavailable` for it. It is one choice: an organisation with its own interfaces
   does not also have the site's.
 - **Built-in providers are one provider.** The rate limit of a built-in
-  interface (`hitokoto`, ...) is one for the whole server, counted across the
-  site and every organisation that switched it on, so the server's address stays
-  within the provider's allowance: an organisation enabling it adds no quota.
-  The cache, the failure wait and the key of its own interfaces are each
-  organisation's own.
+  interface (`hitokoto`, ...) is one for the whole server, from the provider's
+  own definition (nothing an interface sets, its `rps` included, changes the
+  rate or the burst of that bucket), so the server's address stays within the
+  provider's allowance: an organisation enabling it adds no quota. The site may
+  use all of it. The organisations together may use at most half, each of them at
+  most an eighth of the rate and a quarter of the burst, and only while the site
+  leaves at least half of the burst alone; where the burst is one (a slow
+  provider) an organisation may ask only while the site has not asked within two
+  refills. "Another" (`skip`) goes at most 10 for an organisation's built-in
+  interface. The cache, the failure wait and the key of its own interfaces are
+  each organisation's own.
 - **Trials.** Each organisation has its own trial limit (2 a second, then 30 an
   hour and its outbound share), asked in that order so a refused trial costs
-  nothing; the site's trials have a limit of their own, so no organisation uses
+  nothing, with `Retry-After` the time left until a slot is free; the site's trials have a limit of their own, so no organisation uses
   up the site administrators' trials.
 - **Memory.** An organisation's interfaces are read from the state database
   once and kept in memory, read again after its own change, so a person asking
