@@ -181,7 +181,7 @@ func (s *Service) OnFor(ctx context.Context, tenant string) (bool, error) {
 }
 
 // onForUser says whether MCP is on for a person: in the tenant a new grant of
-// theirs would be bound to (their primary one, see store.PrimaryTenant).
+// theirs would be bound to (their primary one, see Store.PrimaryTenant).
 func (s *Service) onForUser(ctx context.Context, userID string) (bool, error) {
 	_, err := s.cfg.Users.CachedUser(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -190,7 +190,7 @@ func (s *Service) onForUser(ctx context.Context, userID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	tenant, err := store.PrimaryTenant(ctx, s.cfg.Store.Q(), userID)
+	tenant, err := s.cfg.Store.PrimaryTenant(ctx, userID)
 	if err != nil {
 		return false, err
 	}

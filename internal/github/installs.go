@@ -80,7 +80,7 @@ func (s *Service) userCtx(ctx context.Context, userID string) (spaceCtx, error) 
 	} else if err != nil {
 		return spaceCtx{}, err
 	}
-	t, err := store.PrimaryTenant(ctx, s.opt.Store.Q(), userID)
+	t, err := s.opt.Store.PrimaryTenant(ctx, userID)
 	if err != nil {
 		return spaceCtx{}, err
 	}

@@ -12658,6 +12658,16 @@ How the storage behaves:
 
 ### Who sees and who acts (as built in 3.7 part 4)
 
+- **`quota.people` bounds what is its own** (owner's ruling of 2026-11-27: the
+  site's own settings govern personal accounts only, and each organisation is
+  bounded by its own `quota.people` rule). The personal home's cap counts and
+  checks only the accounts that have no active organisation membership. An
+  account an organisation makes (an invitation to it, its administrator's
+  creation, its registration) is counted by that organisation's cap alone: it
+  neither counts against the home's cap nor is checked by it, so an
+  organisation under its own cap keeps accepting people when the site has more
+  accounts than the home's cap.
+
 - **An account has no tenant of its own.** `User.tenant` is always the default
   tenant (the personal home), and `role` the role there. The session user
   (`GET /api/session` and every sign-in answer) also has `tenants`, the

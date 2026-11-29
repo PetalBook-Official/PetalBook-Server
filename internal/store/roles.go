@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -386,4 +387,67 @@ func GroupsHoldingSiteRoles(ctx context.Context, q Q, ids []string) (map[string]
 		}
 	}
 	return out, nil
+}
+
+// SubjectOf is what an account holds outside spaces: its role in each
+// organisation it is in (one indexed read of its memberships) and the custom
+// roles given to it or to its groups. The grants are read only while some
+// custom role exists (CustomRoles, one atomic load), so a server without any
+// pays nothing. It is the one place a person's subject is built: the session
+// cache's, the acting tenant's and the account functions' alike.
+func (s *Store) SubjectOf(ctx context.Context, u User) (authz.Subject, error) {
+	ms, err := ListMemberships(ctx, s.Q(), u.ID)
+	if err != nil {
+		return authz.Subject{}, err
+	}
+	sub := authz.SubjectOf(u.IsSiteAdmin(), MembershipsOf(u, ms))
+	if !s.CustomRoles() {
+		return sub, nil
+	}
+	held, err := HeldRoles(ctx, s.Q(), u.ID)
+	if err != nil {
+		return authz.Subject{}, err
+	}
+	gs := make([]authz.Grant, 0, len(held))
+	for _, h := range held {
+		if h.SpaceID != "" {
+			continue // the space level's (reserved)
+		}
+		var sc authz.Scope
+		switch h.Scope {
+		case RoleScopeSite:
+			sc = authz.ScopeSite
+		case RoleScopeTenant:
+			sc = authz.ScopeTenant
+		default:
+			continue
+		}
+		keys, unknown := authz.SetOf(h.Keys)
+		if len(unknown) > 0 {
+			slog.Warn("a custom role names keys that do not exist; they grant nothing", "keys", unknown)
+		}
+		gs = append(gs, authz.Grant{Scope: sc, Keys: keys, Tenant: h.TenantID})
+	}
+	return sub.WithGrants(gs), nil
+}
+
+// PrimaryTenant is the one tenant a person acts in when nothing says which: the
+// answer of authz.Subject.ActingTenant for the subject the session uses (custom
+// roles included), the personal home when there is none to act in. need, when
+// given, are keys they must hold there (a new space needs
+// authz.TenantSpacesCreate). It exists for the paths that have a person's id
+// and no principal (a new space, an OAuth grant, the GitHub installations,
+// MCP) until the session names its current organisation (3.7, PR 5).
+func (s *Store) PrimaryTenant(ctx context.Context, user string, need ...authz.Key) (string, error) {
+	u, err := GetUser(ctx, s.Q(), AllTenants(), user)
+	if errors.Is(err, ErrNotFound) {
+		return DefaultTenantID, nil
+	} else if err != nil {
+		return "", err
+	}
+	sub, err := s.SubjectOf(ctx, *u)
+	if err != nil {
+		return "", err
+	}
+	return sub.ActingTenant(DefaultTenantID, need...), nil
 }

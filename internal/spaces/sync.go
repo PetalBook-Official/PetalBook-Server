@@ -200,7 +200,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		m.createMu.Unlock()
 		return Info{}, err
 	}
-	tenantID, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID, authz.TenantSpacesCreate)
+	tenantID, err := m.opt.Store.PrimaryTenant(ctx, userID, authz.TenantSpacesCreate)
 	if err != nil {
 		m.createMu.Unlock()
 		return Info{}, err
@@ -744,7 +744,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		m.createMu.Unlock()
 		return Info{}, err
 	}
-	tenantID, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID, authz.TenantSpacesCreate)
+	tenantID, err := m.opt.Store.PrimaryTenant(ctx, userID, authz.TenantSpacesCreate)
 	if err != nil {
 		m.createMu.Unlock()
 		return Info{}, err

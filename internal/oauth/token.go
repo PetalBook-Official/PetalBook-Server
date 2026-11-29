@@ -62,7 +62,7 @@ func (s *Service) ownerUsable(ctx context.Context, userID string) (tenant string
 	}
 	// A new grant is bound to the tenant the person acts in: their primary one
 	// until the session names its current organisation (3.7, PR 5).
-	tenant, err = store.PrimaryTenant(ctx, s.cfg.Store.Q(), userID)
+	tenant, err = s.cfg.Store.PrimaryTenant(ctx, userID)
 	if err != nil {
 		return "", false, err
 	}

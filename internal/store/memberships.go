@@ -652,25 +652,14 @@ func inSpaceTenantSQL(u, s string) string {
 			OR (` + homePersonSQL(u) + ` AND NOT EXISTS (SELECT 1 FROM tenant_members om WHERE om.user_id = ` + owner + ` AND om.tenant_id <> '` + DefaultTenantID + `')))))`
 }
 
-// PrimaryTenant is the one tenant a person acts in when nothing says which: the
-// answer of authz.Subject.ActingTenant for their memberships (the same one the
-// session's default tenant gives), the personal home when they have none to act
-// in. need, when given, are keys they must hold there (a new space needs
-// authz.TenantSpacesCreate). It exists for the paths that still need a single
-// organisation for a person until the session names its current one (3.7,
-// PR 5). Two indexed reads.
-func PrimaryTenant(ctx context.Context, q Q, user string, need ...authz.Key) (string, error) {
-	var site int64
-	if err := q.QueryRow(ctx, `SELECT site_admin FROM users WHERE id = ? AND deleted_at IS NULL`, user).Scan(&site); errors.Is(err, sql.ErrNoRows) {
-		return DefaultTenantID, nil
-	} else if err != nil {
-		return "", err
-	}
-	ms, err := ListMemberships(ctx, q, user)
-	if err != nil {
-		return "", err
-	}
-	return authz.SubjectOf(site != 0, MembershipsOf(User{}, ms)).ActingTenant(DefaultTenantID, need...), nil
+// CountHomePeople is how many people the personal home has: the accounts not
+// deleted and in no organisation (no active membership of one). The home's cap,
+// quota.people, bounds these only; an organisation is bounded by its own.
+func CountHomePeople(ctx context.Context, q Q) (int64, error) {
+	var n int64
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u WHERE u.deleted_at IS NULL AND NOT EXISTS
+		(SELECT 1 FROM tenant_members m WHERE m.user_id = u.id AND m.tenant_id <> ? AND m.state = 'active')`, DefaultTenantID).Scan(&n)
+	return n, err
 }
 
 // ActiveMember reports whether a live person is in a tenant: an active

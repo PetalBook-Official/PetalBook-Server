@@ -103,7 +103,7 @@ func userTenant(t *testing.T, a *acc, username string) tenantUser {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tenant, err := store.PrimaryTenant(context.Background(), a.st.Q(), u.ID)
+	tenant, err := a.st.PrimaryTenant(context.Background(), u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

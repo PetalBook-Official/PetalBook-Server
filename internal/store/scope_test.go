@@ -43,7 +43,7 @@ var scopeAllowlist = map[string]string{
 	"HasUsers":                   "whether the server has any account (setup)",
 	"CountEnabledAdmins":         "the rule 'keep one administrator' counts site administrators, the server's own",
 	"ActiveMember":               "whether one person is in one tenant, both by id, given: the tenant is the question",
-	"PrimaryTenant":              "one person's own acting tenant, by id: the person is the question",
+	"CountHomePeople":            "the personal home's own count, for its people cap: the home is the question",
 	"CountEnabledPasswordAdmins": "the same rule for password sign-in: the server's own",
 	"CountTenantPasswordAdmins":  "one tenant by its id, given: an organisation requiring its single sign-on keeps an administrator with a password (3.6 d4)",
 	"CountPasskeyRequired":       "a count for the security page, which is the server's own",

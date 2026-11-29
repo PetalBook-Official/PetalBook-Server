@@ -150,7 +150,7 @@ func (m *Manager) resolveForMode(ctx context.Context, userID, asked string, hasR
 	if _, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), userID); err != nil { // the creator, by id
 		return "", "", err
 	}
-	tenant, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID, authz.TenantSpacesCreate)
+	tenant, err := m.opt.Store.PrimaryTenant(ctx, userID, authz.TenantSpacesCreate)
 	if err != nil {
 		return "", "", err
 	}

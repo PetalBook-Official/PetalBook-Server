@@ -825,19 +825,11 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	// them may take a second connection of the pool, and accounts made as many
 	// at a time as the pool has connections would each hold one and wait for
 	// another. Nothing inside the transaction below may touch the settings.
-	var peopleCap, homeCap *int64
+	var peopleCap *int64
 	if !p.Setup && p.NewTenant == nil {
 		var err error
 		if peopleCap, err = s.PeopleCap(ctx, p.TenantID); err != nil {
 			return nil, err
-		}
-		// Every account lives in the personal home: an organisation's accounts
-		// count against the home's cap too.
-		homeCap = peopleCap
-		if p.TenantID != store.DefaultTenantID {
-			if homeCap, err = s.PeopleCap(ctx, store.DefaultTenantID); err != nil {
-				return nil, err
-			}
 		}
 	}
 	neverReuse, err := s.neverReuseNames(ctx)
@@ -931,13 +923,16 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 				return err
 			}
 			// The cap of the personal home is checked after the row is counted, for
-			// every account (they all live in it): the insert locks the tenant's
-			// usage row until the transaction ends, so concurrent accounts count
-			// one after the other (READ COMMITTED included). An organisation's cap
-			// is AddMembership's, below. The first account is not held to a cap
-			// that is no one's yet.
-			if !p.Setup && p.NewTenant == nil {
-				if err := withinPeople(ctx, q, store.DefaultTenantID, homeCap, p.FirstOK); err != nil {
+			// a personal account only: the site's settings govern personal
+			// accounts, and an organisation is bounded by its own quota.people
+			// (owner's ruling of 2026-11-27), so an account an organisation makes
+			// is neither counted by this cap nor checked against it. The insert
+			// locks the tenant's usage row until the transaction ends, so
+			// concurrent accounts count one after the other (READ COMMITTED
+			// included). An organisation's cap is AddMembership's, below. The
+			// first account is not held to a cap that is no one's yet.
+			if !p.Setup && p.NewTenant == nil && p.TenantID == store.DefaultTenantID {
+				if err := withinHomePeople(ctx, q, peopleCap, p.FirstOK); err != nil {
 					return err
 				}
 			}

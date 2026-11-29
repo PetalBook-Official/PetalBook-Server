@@ -69,6 +69,13 @@ func (s *server) enterScope(c *call, rt route) bool {
 	// until the session names the current organisation (3.7, PR 5). A site
 	// administrator acts in the site's own tenant.
 	c.scope = actingScope{tenant: s.defaultScope(c.p), own: store.DefaultTenantID}
+	if rt.access.kind == kindKey && rt.access.key == authz.TenantSpacesCreate && !c.p.User.IsSiteAdmin() {
+		// A new space is made where the person may make one (a viewer of A who
+		// is a member of B lands in B): the acting tenant with the requirement
+		// the creation itself uses (Store.PrimaryTenant), so the permission,
+		// the quota and the space agree.
+		c.scope.tenant = c.p.Access.ActingTenant(store.DefaultTenantID, authz.TenantSpacesCreate)
+	}
 	if c.p.Grant != nil {
 		// A token or an OAuth grant acts in the tenant it is bound to.
 		c.scope.tenant = boundTenant(c.p)

@@ -242,39 +242,7 @@ func AccessOf(u store.User) authz.Subject {
 // the account functions take the caller's subject as a parameter and never
 // rebuild it.
 func (s *Service) SubjectOf(ctx context.Context, u store.User) (authz.Subject, error) {
-	ms, err := store.ListMemberships(ctx, s.st.Q(), u.ID)
-	if err != nil {
-		return authz.Subject{}, err
-	}
-	sub := authz.SubjectOf(u.IsSiteAdmin(), store.MembershipsOf(u, ms))
-	if !s.st.CustomRoles() {
-		return sub, nil
-	}
-	held, err := store.HeldRoles(ctx, s.st.Q(), u.ID)
-	if err != nil {
-		return authz.Subject{}, err
-	}
-	gs := make([]authz.Grant, 0, len(held))
-	for _, h := range held {
-		if h.SpaceID != "" {
-			continue // the space level's (reserved)
-		}
-		var sc authz.Scope
-		switch h.Scope {
-		case store.RoleScopeSite:
-			sc = authz.ScopeSite
-		case store.RoleScopeTenant:
-			sc = authz.ScopeTenant
-		default:
-			continue
-		}
-		keys, unknown := authz.SetOf(h.Keys)
-		if len(unknown) > 0 {
-			s.log.Warn("a custom role names keys that do not exist; they grant nothing", "keys", unknown)
-		}
-		gs = append(gs, authz.Grant{Scope: sc, Keys: keys, Tenant: h.TenantID})
-	}
-	return sub.WithGrants(gs), nil
+	return s.st.SubjectOf(ctx, u)
 }
 
 // membershipChanged follows a change of people's groups (and spaces): while

@@ -1209,6 +1209,23 @@ func (s *Service) PeopleCap(ctx context.Context, tenant string) (*int64, error) 
 // count includes it). Every way an account is made goes through CreateUser, so
 // this is the one place that holds the cap. first is the command line's account:
 // the very first of the tenant is not held to it. It touches nothing but q.
+// withinHomePeople is withinPeople for the personal home, whose people are the
+// accounts of no active organisation membership (counted live, only when a cap
+// is set: the home's usage row counts every account).
+func withinHomePeople(ctx context.Context, q store.Q, limit *int64, first bool) error {
+	if limit == nil {
+		return nil
+	}
+	n, err := store.CountHomePeople(ctx, q)
+	if err != nil {
+		return err
+	}
+	if n > *limit && !(first && n <= 1) {
+		return errPeopleLimit()
+	}
+	return nil
+}
+
 func withinPeople(ctx context.Context, q store.Q, tenant string, limit *int64, first bool) error {
 	if limit == nil {
 		return nil
