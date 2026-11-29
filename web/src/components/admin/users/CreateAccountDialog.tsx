@@ -19,6 +19,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
+import { isAdminAccount } from '@/lib/access'
 import { useInScope } from '@/lib/scopedClient'
 import { tc } from '@/i18n/console'
 
@@ -34,8 +35,8 @@ export function CreateAccountDialog({ across, onClose }: { across: boolean; onCl
   const [username, setUsername] = useState('')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
-  const [grantAdmin, setGrantAdmin] = useState(false)
-  const role: Role = grantAdmin ? 'admin' : 'member'
+  const [role, setRole] = useState<Role>('member')
+  const grantAdmin = isAdminAccount({ role })
   const [tenant, setTenant] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -107,12 +108,9 @@ export function CreateAccountDialog({ across, onClose }: { across: boolean; onCl
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="grid gap-1.5">
                 <Label htmlFor="create-account-role">{d.role}</Label>
-                <NativeSelect
-                  id="create-account-role"
-                  value={role}
-                  onChange={(e) => setGrantAdmin(e.target.value === 'admin')}
-                >
+                <NativeSelect id="create-account-role" value={role} onChange={(e) => setRole(e.target.value as Role)}>
                   <option value="member">{tc.users.roleMember}</option>
+                  <option value="viewer">{tc.users.roleViewer}</option>
                   <option value="admin">{tc.users.roleAdmin}</option>
                 </NativeSelect>
               </div>

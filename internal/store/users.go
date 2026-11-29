@@ -14,7 +14,7 @@ type User struct {
 	Username string
 	Name     string
 	Email    string
-	Role     string // "admin" or "member"
+	Role     string // "admin", "member" or "viewer"
 	Disabled bool
 	Created  time.Time
 	// RemoteExempt: the storage policy does not ask the spaces this user owns
@@ -194,8 +194,39 @@ func CountTenantPasswordAdmins(ctx context.Context, q Q, tenantID string) (n int
 // SetRole changes a user's role in their tenant. (A site administrator is an
 // administrator with the flag: the callers that demote one clear the flag too,
 // see SetSiteAdmin.)
+//
+// A role set by a person is no longer one the identity provider gave
+// (role_source), so a sign-in never takes it back.
 func SetRole(ctx context.Context, q Q, id, role string) error {
-	res, err := q.Exec(ctx, `UPDATE users SET role = ? WHERE id = ?`, role, id)
+	res, err := q.Exec(ctx, `UPDATE users SET role = ?, role_source = '' WHERE id = ?`, role, id)
+	return oneRow(res, err)
+}
+
+// RoleSourceIdP is the role_source of a role a tenant's identity provider gave.
+const RoleSourceIdP = "idp"
+
+// RoleSource says who gave the account's role: "" for a person, RoleSourceIdP
+// for a tenant's own identity provider (users.role_source).
+func RoleSource(ctx context.Context, q Q, id string) (string, error) {
+	var src string
+	err := q.QueryRow(ctx, `SELECT role_source FROM users WHERE id = ? AND deleted_at IS NULL`, id).Scan(&src)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return src, err
+}
+
+// SetRoleFromIdP gives an account the role as the identity provider's: it is
+// marked as such when it is the administrator's (so that only such a role is
+// taken back at sign-in), and plain otherwise. Only an account that is not a
+// site administrator is changed, and only from the role it has now (from): a
+// change made meanwhile by a person wins and the answer is ErrNotFound.
+func SetRoleFromIdP(ctx context.Context, q Q, id, from, role string) error {
+	src := ""
+	if role == "admin" {
+		src = RoleSourceIdP
+	}
+	res, err := q.Exec(ctx, `UPDATE users SET role = ?, role_source = ? WHERE id = ? AND role = ? AND site_admin = 0 AND deleted_at IS NULL`, role, src, id, from)
 	return oneRow(res, err)
 }
 

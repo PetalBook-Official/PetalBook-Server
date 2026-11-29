@@ -11,6 +11,7 @@ import (
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/oauth"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
 
@@ -202,6 +203,10 @@ func (s *server) oauthConsentDecide(c *call) {
 	}
 	u := c.user()
 	d := oauth.Decision{Req: req.Req, Approve: req.Approve, Spaces: req.Spaces, Access: req.Access}
+	if req.Approve && req.Access == "write" && !u.SpaceCeiling().Has(perm.Write) {
+		writeError(c.w, http.StatusForbidden, "forbidden", viewerCredentialsMsg)
+		return
+	}
 	if req.Approve {
 		// Only spaces the person is a member of now may be named.
 		l, err := s.spaces.List(c.r.Context(), u.ID)

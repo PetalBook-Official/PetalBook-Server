@@ -142,6 +142,7 @@ export const consoleEn: ConsoleMessages = {
     role: 'Role',
     roleAll: 'All roles',
     roleMember: 'Member',
+    roleViewer: 'Viewer',
     roleAdmin: 'Administrator',
     roleSite: 'Site administrator',
     state: 'State',

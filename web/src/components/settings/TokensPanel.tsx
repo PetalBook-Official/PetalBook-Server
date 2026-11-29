@@ -3,7 +3,7 @@ import { Ban, Copy, Plus } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/api/client'
-import { keys, useSpaces } from '@/api/hooks'
+import { keys, useSession, useSpaces } from '@/api/hooks'
 import type { ApiToken, CreatedToken, TokenAccess } from '@/api/types'
 import { Field, FormMessage } from '@/components/auth/Field'
 import { ErrorState, PageFallback } from '@/components/common'
@@ -25,6 +25,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { t } from '@/i18n'
 import { tk } from '@/i18n/tokens'
 import { Feature } from '@/lib/features'
+import { readsOnly } from '@/lib/access'
 import GrantsSection from './GrantsSection'
 import { SettingsSection } from './SettingsParts'
 
@@ -151,6 +152,8 @@ function TokensBlock({ off = false }: { off?: boolean }) {
 function MakeForm({ onCancel, onMade }: { onCancel: () => void; onMade: (c: CreatedToken) => void }) {
   const spaces = useSpaces()
   const mine = spaces.data?.spaces ?? []
+  // A viewer's tokens read only: the write choice is not offered.
+  const readOnly = readsOnly(useSession().data?.user)
   const [name, setName] = useState('')
   const [access, setAccess] = useState<TokenAccess>('read')
   // The personal space is ticked to start with: the most common wish, and a safe one.
@@ -224,10 +227,10 @@ function MakeForm({ onCancel, onMade }: { onCancel: () => void; onMade: (c: Crea
           aria-describedby="token-access-help"
         >
           <option value="read">{tk.accessNames.read}</option>
-          <option value="write">{tk.accessNames.write}</option>
+          {!readOnly && <option value="write">{tk.accessNames.write}</option>}
         </NativeSelect>
         <p id="token-access-help" className="text-xs text-muted-foreground">
-          {tk.accessHelp}
+          {readOnly ? tk.readOnlyAccount : tk.accessHelp}
         </p>
       </div>
       <fieldset className="grid min-w-0 gap-2" aria-describedby="token-spaces-help">

@@ -140,7 +140,10 @@ What the conventions above became in code:
   `Principal.Access` costs no query and no allocation on a request.
 - **Built-in roles, in code**: site administrator = every site and tenant key, in
   every tenant; tenant administrator = every tenant key in their tenant; member =
-  `tenant.spaces.create`; viewer = none. Custom roles (stored) are a later part.
+  `tenant.spaces.create`; viewer = none, and a ceiling of `read` on every space of
+  their organisation (`authz.SpaceCeiling`, applied where the person's space list
+  is built). Custom roles (stored) are a later part, and add their own ceilings
+  there.
 - **The check** is `allow(c, key, tenant)`, the tenant always explicit (the
   route table checks the caller's own): (1) the tenant's capability, which a
   holder of the key across the site is not bound by, `403 capability_off`;

@@ -172,7 +172,8 @@ func (s *server) getSession(c *call) {
 		} `json:"token"`
 	}{Mode: "single"}
 	if c.p != nil {
-		out.User = &sessionUser{s.toUser(c.user()), permissionsOf(c)}
+		su := newSessionUser(c.user(), s.toUser(c.user()), permissionsOf(c))
+		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
 		if g := c.p.Grant; g != nil {
 			out.Token = &struct {

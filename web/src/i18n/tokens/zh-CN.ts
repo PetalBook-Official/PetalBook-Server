@@ -12,6 +12,7 @@ export const tokensZhCN = {
   nameRequired: '请给令牌起个名字',
   access: '权限',
   accessNames: { read: '只读', write: '读写' },
+  readOnlyAccount: '你的角色只能阅读别人分享给你的内容，所以令牌只能读。',
   accessHelp: '只读只能看；读写还能新建、修改和移动页面。令牌永远不能管理成员或空间设置。',
   spaces: '可用的空间',
   spacesHelp: '令牌只能用在勾选的空间里。',

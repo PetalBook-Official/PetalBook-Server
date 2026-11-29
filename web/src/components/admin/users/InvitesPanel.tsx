@@ -103,6 +103,7 @@ function AddMembersDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
       kind="people"
       roles={[
         { value: 'member', label: t.roles.member },
+        { value: 'viewer', label: t.roles.viewer },
         { value: 'admin', label: t.roles.admin },
       ]}
       defaultRole="member"
@@ -152,6 +153,7 @@ function InviteLinkForm() {
           <div className="w-32">
             <NativeSelect id="invite-role" value={role} onChange={(e) => setRole(e.target.value as Role)}>
               <option value="member">{t.roles.member}</option>
+              <option value="viewer">{t.roles.viewer}</option>
               <option value="admin">{t.roles.admin}</option>
             </NativeSelect>
           </div>

@@ -177,7 +177,8 @@ Decided:
   - Three: **server storage** (`server`, only on the server); **own remote**
     (`own`, each person or space connects its own remote, 2.7 / 3.1); **the
     tenant's own storage target** (`tenant`): the tenant configures its own
-    GitHub organization (its own App, or an installation shared with it), or its
+    GitHub organization (an installation of the site's App shared with it; its own
+    App is planned, not built), or its
     own GitLab / Gitea host and group (with credentials), and after that
     **every space in this tenant automatically gets a repository of its own
     there** (the automatic repository creation flow of 2.7, with the target
@@ -296,7 +297,7 @@ Decided:
     Before moving into the site storage organization, the quota is checked (only
     what is with us counts as usage), and if it would be exceeded the move is
     refused with an explanation. Moving out requires that the new place is already
-    writable (the tenant has configured its own App or connection, or the person
+    writable (the tenant has configured its connection or installation, or the person
     has connected their account). Moving in requires the site to allow that mode.
   - Only hosts with a repository-creation API are supported: GitHub
     (github.com), GitLab, Gitea / Forgejo. Hosts with only Git and no API cannot be
@@ -683,7 +684,10 @@ Decided:
   cache (keys carry the tenant), and does not use the site's quota. Whether the
   site's endpoints can be used depends on `daily.useSiteApis`.
 - **GitHub** (through the provider interface of 2.7b; the routes are under
-  `/api/admin/tenants/{tenant}/connections/github…`): a tenant can register its
+  `/api/admin/tenants/{tenant}/connections/github…`): **a tenant's own App is
+  planned, not built** (owner, 2026-11-28: the design and the room stay, and
+  `connections.useSiteApps` is registered and reserved, not in effect). As
+  designed, a tenant can register its
   own App (github.com only, needs the capability `integrations.connections`), and
   its installations are shared only within this tenant. Installations of the
   site's App are shared per tenant (all or a few specified ones). When connecting

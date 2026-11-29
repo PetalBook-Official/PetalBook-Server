@@ -200,4 +200,37 @@ describe("an organisation's own single sign-on", () => {
     const patch = m!.requests.find((r) => r.method === 'PATCH' && r.url === '/api/admin/providers/corp')!
     expect(JSON.parse(patch.body!)).toEqual({ groups: { allow: ['staff', 'ops'] } })
   })
+  it('the admin groups field is on a tenant’s own provider only while features.idpAdmins is on, sent as lines', async () => {
+    let pid = ''
+    await open(
+      (id) => `/admin/tenants/${id}/signin`,
+      (d, id) => {
+        pid = orgProvider(d, id, 'acme-sso', 'Acme SSO').id
+      },
+    )
+    await settle(() => buttonIn(document, tp.editFor('Acme SSO')) !== null, 'the row')
+    // Off (the site's default): no field to name administrators.
+    await click(buttonIn(document, tp.editFor('Acme SSO')))
+    await settle(() => dialog()?.querySelector('[data-slot="groups-allow"]') != null, 'the form')
+    expect(dialog()!.querySelector('[data-slot="groups-admins"]')).toBeNull()
+    await m!.unmount()
+    m = undefined
+    await open(
+      (id) => `/admin/tenants/${id}/signin`,
+      (d, id) => {
+        pid = orgProvider(d, id, 'acme-sso', 'Acme SSO').id
+        ownRule(d, id, 'features.idpAdmins', { value: true })
+      },
+    )
+    await settle(() => buttonIn(document, tp.editFor('Acme SSO')) !== null, 'the row again')
+    await click(buttonIn(document, tp.editFor('Acme SSO')))
+    await settle(() => dialog()?.querySelector('[data-slot="groups-admins"]') != null, 'the field')
+    const label = [...dialog()!.querySelectorAll('label')].find((l) => l.textContent === tg.provider.adminGroups)
+    expect(label?.htmlFor).toBe('groups-admins')
+    await type(dialog()!.querySelector<HTMLTextAreaElement>('#groups-admins')!, ' ops \n\nroot-team')
+    await click(buttonIn(dialog(), tp.save))
+    await settle(() => dialog() === null, 'the dialog closes')
+    const patch = m!.requests.find((r) => r.method === 'PATCH' && r.url.endsWith(`/providers/${pid}`))!
+    expect(JSON.parse(patch.body!)).toEqual({ groups: { adminGroups: ['ops', 'root-team'] } })
+  })
 })

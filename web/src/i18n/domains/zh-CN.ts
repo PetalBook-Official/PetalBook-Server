@@ -125,7 +125,7 @@ export const domainsZhCN = {
     title: '加入者的角色',
     help: '用邮箱域名加入本组织的人得到的角色，无论是直接加入，还是管理员批准申请之后。这样加入的人不会成为管理员。',
     label: '加入时的角色',
-    roles: { member: '成员' } as Record<string, string>,
+    roles: { member: '成员', viewer: '只读' } as Record<string, string>,
     saved: '已保存',
   },
   // 关闭加入方式或移除域名会取消正在等待的申请（domain_join_off）。

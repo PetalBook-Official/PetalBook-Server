@@ -245,7 +245,7 @@ describe("a tenant's email domains", () => {
     )
     await settle(() => document.querySelector('[data-slot="join-role"]') !== null, 'the role setting')
     const select = document.querySelector<HTMLSelectElement>('[data-slot="join-role"] select')!
-    expect([...select.options].map((o) => o.value)).toEqual(['member'])
+    expect([...select.options].map((o) => o.value)).toEqual(['member', 'viewer'])
     expect(select.value).toBe('member')
     expect(document.body.textContent).toContain(tdom.joinRole.title)
   })

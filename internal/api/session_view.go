@@ -2,6 +2,7 @@ package api
 
 import (
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
 
@@ -10,6 +11,14 @@ import (
 type sessionUser struct {
 	userResp
 	Permissions []string `json:"permissions"`
+	// ReadOnly: the account's role caps it to reading the spaces of its
+	// organisation (a viewer); a client offers it no write token or grant.
+	// Absent otherwise.
+	ReadOnly bool `json:"readOnly,omitempty"`
+}
+
+func newSessionUser(u store.User, u2 userResp, perms []string) sessionUser {
+	return sessionUser{userResp: u2, Permissions: perms, ReadOnly: !u.SpaceCeiling().Has(perm.Write)}
 }
 
 // signInAnswer is what a JSON sign-in answers: the shape of GET /api/session's
@@ -43,5 +52,5 @@ func (s *server) signedIn(c *call, u store.User, held bool, by string) (sessionU
 		s.fail(c.w, err)
 		return sessionUser{}, nil, false
 	}
-	return sessionUser{s.toUser(u), access.In(u.TenantID).Names()}, holdName(held, by), true
+	return newSessionUser(u, s.toUser(u), access.In(u.TenantID).Names()), holdName(held, by), true
 }

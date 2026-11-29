@@ -42,6 +42,8 @@ export const apiErrorsEn: ApiErrorTexts = {
   personal_space: 'A personal space belongs to one person and cannot be shared, transferred or deleted.',
   last_owner: 'A space needs at least one owner. Make someone else an owner first.',
   owner_required: 'There is nobody to put back as owner. Name one.',
+  viewer_cannot_own: 'A viewer cannot own a space: they read what is shared with them. Choose someone else.',
+  owns_spaces: 'They own spaces of their organisation, which a viewer cannot. Transfer those spaces first.',
   owner_not_allowed: 'That owner cannot be used.',
   user_not_found: 'There is no such user, or the user is disabled. Check the username.',
   user_disabled: 'That user is disabled and cannot own a space.',

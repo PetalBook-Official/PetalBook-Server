@@ -458,6 +458,7 @@ export const securityZhCN = {
       group_members_batch: '按文件给组加人',
       invites_batch: '按文件邀请',
       groups_synced: '登录同步了组',
+      role_from_idp: '身份提供方的组改变了角色',
       groups_claim_missing: '没有组声明',
       groups_claim_truncated: '组声明超出上限',
       space_group_added: '组加进空间',

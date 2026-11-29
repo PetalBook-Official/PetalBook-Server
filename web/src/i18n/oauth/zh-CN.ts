@@ -19,6 +19,7 @@ export const oauthZhCN = {
     accessNames: { read: '只读', write: '读写' },
     accessHelp: '只读只能看；读写还能新建、修改和移动页面。',
     readOnlyAsked: '这个应用只要求读的权限。',
+    readOnlyAccount: '你的角色只能阅读别人分享给你的内容，所以应用只能读。',
     spaces: '可用的空间',
     spacesHelp: '应用只能用在勾选的空间里，而且不会超过你在那里现在能做的事。',
     noSpaces: '你还不在任何空间里，没有什么可以交给它。',

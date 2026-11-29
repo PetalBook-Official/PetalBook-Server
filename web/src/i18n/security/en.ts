@@ -500,6 +500,7 @@ export const securityEn: SecurityMessages = {
       group_members_batch: 'People added to a group by file',
       invites_batch: 'People invited by file',
       groups_synced: 'Groups synced at sign-in',
+      role_from_idp: "Role changed by the identity provider's groups",
       groups_claim_missing: 'Groups claim missing',
       groups_claim_truncated: 'Groups claim over a limit',
       space_group_added: 'Group added to a space',

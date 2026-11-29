@@ -107,6 +107,7 @@ var registered = []Kind{
 	{Name: "group_members_batch", Category: Admin, AddressFields: []string{"results[].user"}},
 	{Name: "group_self_added", Category: Admin},
 	{Name: "groups_synced", Category: Admin},
+	{Name: "role_from_idp", Category: Admin},
 	{Name: "groups_claim_missing", Category: Admin},
 	{Name: "groups_claim_truncated", Category: Admin},
 	{Name: "space_group_added", Category: Admin},

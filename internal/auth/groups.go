@@ -43,11 +43,18 @@ type GroupsCfg struct {
 	// refused (sso_error=not_allowed). It reads the same claim as Map, and
 	// works whether or not the groups are synced (Enabled).
 	Allow []string `json:"allow"`
+	// AdminGroups, when not empty, makes a person the administrator of the
+	// provider's tenant at every sign-in through it while the identity
+	// provider says they are in one of these groups (claim values), and takes
+	// the role back when they are not, if the provider gave it (3.6 d6). Only
+	// a tenant's own provider may have them, and they act only while the
+	// tenant has features.idpAdmins. It reads the same claim as Map and Allow.
+	AdminGroups []string `json:"adminGroups"`
 }
 
 // groupsView is the setting with its defaults filled in, never nil slices.
 func groupsView(kind string, g *GroupsCfg) GroupsCfg {
-	v := GroupsCfg{Missing: missingKeep, Map: []GroupMapEntry{}, Allow: []string{}}
+	v := GroupsCfg{Missing: missingKeep, Map: []GroupMapEntry{}, Allow: []string{}, AdminGroups: []string{}}
 	if g != nil {
 		v.Enabled, v.Claim = g.Enabled, g.Claim
 		if g.Missing != "" {
@@ -55,6 +62,7 @@ func groupsView(kind string, g *GroupsCfg) GroupsCfg {
 		}
 		v.Map = append(v.Map, g.Map...)
 		v.Allow = append(v.Allow, g.Allow...)
+		v.AdminGroups = append(v.AdminGroups, g.AdminGroups...)
 	}
 	if kind == KindOIDC && v.Claim == "" {
 		v.Claim = defaultOIDCClaim
@@ -80,6 +88,8 @@ type groupsInput struct {
 	Missing *string          `json:"missing"`
 	Map     *[]GroupMapEntry `json:"map"`
 	Allow   *[]string        `json:"allow"`
+	// AdminGroups is GroupsCfg.AdminGroups.
+	AdminGroups *[]string `json:"adminGroups"`
 }
 
 func badControl(s string) bool {
@@ -187,10 +197,40 @@ func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput) er
 		}
 		g.Allow = l
 	}
-	if (g.Enabled || len(g.Allow) > 0) && kind == KindSAML && g.Claim == "" {
+	if in.AdminGroups != nil {
+		if len(*in.AdminGroups) > maxGroupMap {
+			return providerInvalid("groups.adminGroups has at most %d values.", maxGroupMap)
+		}
+		var l []string
+		for _, v := range *in.AdminGroups {
+			if v == "" || len(v) > maxClaimBytes || !utf8.ValidString(v) || badControl(v) {
+				return providerInvalid("A groups.adminGroups value is 1 to %d bytes of text.", maxClaimBytes)
+			}
+			if !slices.Contains(l, v) {
+				l = append(l, v)
+			}
+		}
+		if !slices.Equal(l, g.AdminGroups) {
+			if len(l) > 0 {
+				// Only an organisation's own provider names administrators,
+				// and only while the organisation has the feature: the site's
+				// providers never make one, and a tenant is held to what the
+				// site allows it.
+				if b.row.Owner == store.ProviderSite {
+					return providerInvalid("groups.adminGroups belongs to an organisation's own provider: the site's providers never make administrators.")
+				}
+				if !s.idpAdminsOn(ctx, b.row.Owner) {
+					return coded(403, "feature_off", "This organisation cannot name administrators by the groups of its identity provider (features.idpAdmins).")
+				}
+			}
+			mark("adminGroups")
+		}
+		g.AdminGroups = l
+	}
+	if (g.Enabled || len(g.Allow) > 0 || len(g.AdminGroups) > 0) && kind == KindSAML && g.Claim == "" {
 		return providerInvalid("groups.claim is the name of the SAML attribute that holds the groups.")
 	}
-	if g.Enabled || b.cfg.Groups != nil || in.Map != nil || in.Claim != nil || in.Missing != nil || in.Allow != nil {
+	if g.Enabled || b.cfg.Groups != nil || in.Map != nil || in.Claim != nil || in.Missing != nil || in.Allow != nil || in.AdminGroups != nil {
 		b.cfg.Groups = &g
 	}
 	return nil
@@ -290,10 +330,10 @@ func (rt *providerRT) groupsOn() (*GroupsCfg, bool) {
 }
 
 // groupsRead reports whether a sign-in reads the groups claim: to sync the
-// groups, or to hold the person to the allowlist.
+// groups, to hold the person to the allowlist, or to name administrators.
 func (rt *providerRT) groupsRead() (*GroupsCfg, bool) {
 	g := rt.cfg.Groups
-	return g, g != nil && (g.Enabled || len(g.Allow) > 0)
+	return g, g != nil && (g.Enabled || len(g.Allow) > 0 || len(g.AdminGroups) > 0)
 }
 
 // allowedByGroups says whether the sign-in passes the provider's groups

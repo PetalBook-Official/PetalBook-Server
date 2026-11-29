@@ -113,7 +113,11 @@ export interface AuthData {
   // The page the registration form links to for the terms.
   termsUrl?: string
   // The invite that exists from the start.
-  invite: { token: string; role: 'member' | 'admin'; fill?: { username: string; name: string; email: string } } | null
+  invite: {
+    token: string
+    role: 'member' | 'viewer' | 'admin'
+    fill?: { username: string; name: string; email: string }
+  } | null
   // The challenge a captcha request answers with, or none.
   captcha: { provider?: CaptchaProvider; siteKey?: string; id?: string; image?: string } | null
   // Verified domains routed to a single sign-on (3.6 d4), by domain (lower case): what POST /api/auth/discover answers.

@@ -975,6 +975,8 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "personal_space", "A personal space belongs to one person and cannot be transferred or deleted.")
 	case errors.Is(err, spaces.ErrUserDisabled):
 		writeError(w, http.StatusConflict, "user_disabled", "That user is disabled and cannot own a space.")
+	case errors.Is(err, store.ErrViewerOwner):
+		writeError(w, http.StatusConflict, "viewer_cannot_own", "A viewer cannot own a space: they read what is shared with them. Make them a member first, or choose someone else.")
 	case errors.Is(err, spaces.ErrForbidden):
 		writeError(w, http.StatusForbidden, "no_permission", "Your role in this space does not allow that.")
 	case errors.Is(err, spaces.ErrTakeover):

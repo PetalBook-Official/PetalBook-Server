@@ -539,7 +539,7 @@ export const tenantsEn: TenantsMessages = {
       'daily.useSiteApis':
         "On (the default): an organisation with no daily text interface of its own switched on uses the site's, within the site's allowance. Off: it uses none until it switches one on. To force it off, the site must lock it off (for all, or by a rule for one organisation); an off that is not locked can be turned back on by the organisation. An organisation with an interface of its own always uses its own.",
       'connections.useSiteApps':
-        "On (the default): people of the organisation with no provider app of its own connect through the site's. Off: they cannot until it adds one. To force it off, the site must lock it off (for all, or by a rule for one organisation); an off that is not locked can be turned back on by the organisation. Not in effect yet.",
+        "On (the default): people of the organisation with no provider app of its own connect through the site's. Off: they cannot until it adds one. To force it off, the site must lock it off (for all, or by a rule for one organisation); an off that is not locked can be turned back on by the organisation. Reserved, not in effect yet: an organisation's own GitHub App is planned, not built.",
       'outbound.perMinute':
         "How many outgoing requests a minute the server makes for tenants' own configuration (their mail, captcha, daily text and provider checks), all together. Over it the request is not made. Not in effect yet.",
       'outbound.tenantPerMinute':

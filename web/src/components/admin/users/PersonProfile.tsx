@@ -99,6 +99,7 @@ export function PersonProfile({
             onChange={(e) => void save({ role: e.target.value as Role })}
           >
             <option value="member">{t.roles.member}</option>
+            <option value="viewer">{t.roles.viewer}</option>
             <option value="admin">{t.roles.admin}</option>
           </NativeSelect>
         </div>

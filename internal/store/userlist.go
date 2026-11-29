@@ -22,7 +22,7 @@ var userSorts = []sortSpec{
 // UserSorts, UserRoles and UserStates are the names ListUserRows accepts.
 var (
 	UserSorts  = []string{"created", "name", "lastActive"}
-	UserRoles  = []string{"member", "admin", "site"}
+	UserRoles  = []string{"member", "viewer", "admin", "site"}
 	UserStates = []string{"enabled", "disabled"}
 )
 
@@ -30,7 +30,7 @@ var (
 type UserFilter struct {
 	// Query keeps the people whose username or name contains it, ignoring case.
 	Query string
-	// Role keeps "member"s, "admin"istrators (of a tenant or the server) or the
+	// Role keeps "member"s, "viewer"s, "admin"istrators (of a tenant or the server) or the
 	// administrators of the whole server ("site").
 	Role string
 	// State keeps the "enabled" or the "disabled" accounts.
@@ -78,7 +78,7 @@ func ListUserRows(ctx context.Context, q Q, sc Scope, f UserFilter) (out []UserR
 	}
 	switch f.Role {
 	case "":
-	case "member", "admin":
+	case "member", "viewer", "admin":
 		add(`role = ?`, f.Role)
 	case "site":
 		add(`role = 'admin' AND site_admin = 1`)

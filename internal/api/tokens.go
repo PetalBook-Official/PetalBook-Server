@@ -239,6 +239,11 @@ func (s *server) createToken(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "expiresInDays must be from 1 to 365, or 0 for a token that never expires.")
 		return
 	}
+	// A token is never more than its owner holds: a viewer's read.
+	if req.Access == tokens.Write && !c.user().SpaceCeiling().Has(perm.Write) {
+		writeError(c.w, http.StatusForbidden, "forbidden", viewerCredentialsMsg)
+		return
+	}
 	// Every space must be one the caller belongs to now.
 	l, err := s.spaces.List(c.r.Context(), c.user().ID)
 	if err != nil {
@@ -294,6 +299,9 @@ func (s *server) createToken(c *call) {
 		Secret string    `json:"secret"`
 	}{toToken(t, s.tokens.Now()), secret})
 }
+
+// viewerCredentialsMsg is why a viewer's token or grant cannot write.
+const viewerCredentialsMsg = "A viewer reads what is shared with them: their tokens and grants are read only."
 
 func clipID(id string) string {
 	if len(id) > 40 {

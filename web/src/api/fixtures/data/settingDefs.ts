@@ -261,7 +261,7 @@ const DEFS: SiteSetting[] = [
     key: 'domains.joinRole',
     kind: 'choice',
     layers: ['site', 'tenant'],
-    choices: ['member'],
+    choices: ['member', 'viewer'],
     site: { value: 'member', lower: { mode: 'allow' } },
   },
   {

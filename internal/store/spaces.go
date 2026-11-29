@@ -54,6 +54,11 @@ func InsertSpace(ctx context.Context, q Q, tenantID, id, name, personalOf, inbox
 // person who is disabled or deleted (so one being deleted, whom the deletion
 // disabled first, is never added after the check of the caller).
 func AddMember(ctx context.Context, q Q, spaceID, userID, role string, now time.Time) error {
+	if role == "owner" {
+		if err := refuseViewerOwner(ctx, q, spaceID, userID); err != nil {
+			return err
+		}
+	}
 	res, err := q.Exec(ctx, `INSERT INTO space_members(space_id, user_id, role, created)
 		SELECT s.id, u.id, ?, ? FROM spaces s JOIN users u ON u.tenant_id = s.tenant_id WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0`, role, ms(now), spaceID, userID)
 	if err := oneRow(res, err); err != nil {
@@ -63,6 +68,33 @@ func AddMember(ctx context.Context, q Q, spaceID, userID, role string, now time.
 		return nil
 	}
 	return settleOwner(ctx, q, spaceID)
+}
+
+// ErrViewerOwner is a viewer made the owner of a space of their organisation:
+// a viewer reads what is shared with them (authz.SpaceCeiling), and an owner
+// they could not be. Their personal space is theirs and outside it.
+var ErrViewerOwner = errors.New("a viewer cannot own a space")
+
+// refuseViewerOwner is ErrViewerOwner when userID is a viewer and the space is
+// not their personal one. It writes nothing; the callers that make an owner
+// ask it in their own transaction.
+func refuseViewerOwner(ctx context.Context, q Q, spaceID, userID string) error {
+	var n int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u, spaces s WHERE u.id = ? AND u.deleted_at IS NULL AND u.role = 'viewer' AND s.id = ? AND s.personal_of IS NULL`, userID, spaceID).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrViewerOwner
+	}
+	return nil
+}
+
+// OwnedSharedSpaces lists the spaces of an organisation a person owns (their
+// personal space is not one), by id: the spaces to transfer before they are
+// made a viewer.
+func OwnedSharedSpaces(ctx context.Context, q Q, userID string) ([]string, error) {
+	return strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
+		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL ORDER BY m.space_id`, userID)
 }
 
 // ListUserSpaces returns the spaces a user is a member of, the personal one
@@ -188,6 +220,11 @@ func MemberRole(ctx context.Context, q Q, spaceID, userID string) (string, error
 
 // SetMemberRole changes a member's role.
 func SetMemberRole(ctx context.Context, q Q, spaceID, userID, role string) error {
+	if role == "owner" {
+		if err := refuseViewerOwner(ctx, q, spaceID, userID); err != nil {
+			return err
+		}
+	}
 	res, err := q.Exec(ctx, `UPDATE space_members SET role = ? WHERE space_id = ? AND user_id = ?`, role, spaceID, userID)
 	if err := oneRow(res, err); err != nil {
 		return err

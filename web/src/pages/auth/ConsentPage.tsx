@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useSession } from '@/api/hooks'
+import { readsOnly } from '@/lib/access'
 import { useSearchParams } from 'react-router'
 import { api, ApiError } from '@/api/client'
 import type { ConsentInfo, TokenAccess } from '@/api/types'
@@ -60,7 +62,8 @@ export default function ConsentPage({ leave = leaveTo }: { leave?: (url: string)
 }
 
 function ConsentForm({ req, info, leave }: { req: string; info: ConsentInfo; leave: (url: string) => void }) {
-  const canWrite = info.scopes.includes('write')
+  const viewer = readsOnly(useSession().data?.user)
+  const canWrite = info.scopes.includes('write') && !viewer
   const [access, setAccess] = useState<TokenAccess>('read')
   // Only the personal space is ticked to start with: the common wish, and a safe one.
   const [picked, setPicked] = useState<Set<string> | null>(null)
@@ -167,7 +170,9 @@ function ConsentForm({ req, info, leave }: { req: string; info: ConsentInfo; lea
             </p>
           </div>
         ) : (
-          <p className="text-sm text-muted-foreground">{oa.consent.readOnlyAsked}</p>
+          <p className="text-sm text-muted-foreground">
+            {viewer ? oa.consent.readOnlyAccount : oa.consent.readOnlyAsked}
+          </p>
         )}
 
         <fieldset className="grid min-w-0 gap-2" aria-describedby="consent-spaces-help">

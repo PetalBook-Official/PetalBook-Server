@@ -193,6 +193,9 @@ func queueMissingSpaces(ctx context.Context, q Q) (int, error) {
 // membership that may join two tenants.
 func TransferOwnership(ctx context.Context, q Q, spaceID, newOwner string, now time.Time, siteAdmin bool) (touched []string, err error) {
 	anyTenant := b2i(siteAdmin)
+	if err := refuseViewerOwner(ctx, q, spaceID, newOwner); err != nil {
+		return nil, err
+	}
 	old, err := q.Query(ctx, `SELECT user_id FROM space_members WHERE space_id = ? AND role = 'owner' AND user_id <> ?`, spaceID, newOwner)
 	if err != nil {
 		return nil, err

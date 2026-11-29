@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Logo } from '@/components/brand/Logo'
 import { NavLink, useNavigate } from 'react-router'
 import { ChevronsUpDown } from 'lucide-react'
-import { rememberSpace, syncOf, useActiveSpace, useRenameSpace } from '@/api/hooks'
+import { rememberSpace, syncOf, useActiveSpace, useRenameSpace, useSession } from '@/api/hooks'
+import { can as canDo } from '@/lib/access'
 import { can } from '@/lib/permissions'
 import {
   DropdownMenu,
@@ -32,6 +33,8 @@ export function SpaceSwitcher() {
   const rename = useRenameSpace()
   const [dialog, setDialog] = useState<'new' | 'rename' | null>(null)
   const current = spaces.find((s) => s.id === id)
+  // A viewer, or anyone without the key, makes no space (the server refuses it).
+  const canCreate = canDo(useSession().data?.user, 'tenant.spaces.create')
 
   return (
     <>
@@ -70,7 +73,7 @@ export function SpaceSwitcher() {
             {viewAsId() === null && (
               <>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => setDialog('new')}>{t.spaces.new}</DropdownMenuItem>
+                {canCreate && <DropdownMenuItem onClick={() => setDialog('new')}>{t.spaces.new}</DropdownMenuItem>}
                 {/* Renaming is for whoever may manage the space. */}
                 <DropdownMenuItem disabled={!can(current, 'manage')} onClick={() => setDialog('rename')}>
                   {t.spaces.rename}

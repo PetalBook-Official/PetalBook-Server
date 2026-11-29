@@ -24,6 +24,7 @@ export const oauthEn: OAuthMessages = {
     accessNames: { read: 'Read only', write: 'Read and write' },
     accessHelp: 'Read only can look; read and write can also create, change and move pages.',
     readOnlyAsked: 'This app asks for read access only.',
+    readOnlyAccount: 'Your role reads what is shared with you, so an app can only read.',
     spaces: 'Spaces it may use',
     spacesHelp: 'The app works only in the spaces ticked, and never beyond what you can do there now.',
     noSpaces: 'You are not in any space yet, so there is nothing to give it.',
