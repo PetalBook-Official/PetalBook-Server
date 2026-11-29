@@ -903,6 +903,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			// call's savepoint keeps this transaction usable for DropTakenEmail.
 			row := cand
 			row.Email, row.EmailVerified = "", false
+			row.Role = "" // the role is the membership's, written below with the way in
 			if err := store.InsertUser(ctx, q, row); err != nil {
 				return err
 			}
@@ -916,14 +917,18 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 					return err
 				}
 			}
-			// The account is in its tenant (3.7): a membership, written beside
-			// the account's own tenant and role until the reads move to it. The
-			// default tenant is everyone's home and has none.
+			// The account is in its tenant (3.7), and its role is the membership's.
+			// The default tenant is everyone's home and has a row only for a
+			// role that is not the one a person has there without one.
 			if cand.TenantID != store.DefaultTenantID {
 				if _, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: cand.TenantID, User: cand.ID, Role: cand.Role, Via: via,
 					Now: s.now(), PeopleCap: peopleCap}); errors.Is(err, store.ErrPeopleLimit) {
 					return errPeopleLimit()
 				} else if err != nil {
+					return err
+				}
+			} else if !store.HomeRoleIsImplicit(cand.TenantID, cand.Role, cand.SiteAdmin) {
+				if err := store.SetRole(ctx, q, cand.ID, cand.Role); err != nil {
 					return err
 				}
 			}

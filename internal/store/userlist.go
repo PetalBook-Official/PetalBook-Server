@@ -79,9 +79,9 @@ func ListUserRows(ctx context.Context, q Q, sc Scope, f UserFilter) (out []UserR
 	switch f.Role {
 	case "":
 	case "member", "viewer", "admin":
-		add(`role = ?`, f.Role)
+		add(`(`+userRoleSQL("users")+`) = ?`, f.Role)
 	case "site":
-		add(`role = 'admin' AND site_admin = 1`)
+		add(siteAdminSQL("users"))
 	default:
 		return nil, "", ErrBadFilter
 	}
@@ -106,7 +106,7 @@ func ListUserRows(ctx context.Context, q Q, sc Scope, f UserFilter) (out []UserR
 		w := append(append([]string(nil), where...), extra)
 		a := append(append([]any(nil), args...), eargs...)
 		a = append(a, n)
-		rows, err := q.Query(ctx, `SELECT `+userCols+`, name_key, last_active, quota FROM users WHERE `+strings.Join(nonEmpty(w), " AND ")+` ORDER BY `+orderBy+` LIMIT ?`, a...)
+		rows, err := q.Query(ctx, `SELECT `+userSelect("users")+`, name_key, last_active, quota FROM users WHERE `+strings.Join(nonEmpty(w), " AND ")+` ORDER BY `+orderBy+` LIMIT ?`, a...)
 		if err != nil {
 			return 0, err
 		}

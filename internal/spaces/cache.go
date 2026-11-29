@@ -151,6 +151,13 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 	byID := map[string]int{}
 	cells := make([]spaceCell, 0, len(rows))
 	for _, r := range rows {
+		// A space of an organisation the person is not (or no longer) in: a
+		// suspended membership shuts them out of it, and one that was removed
+		// left nothing behind. Their own personal space stays, and so do the
+		// spaces an administrator of the server took over (store.UserAccess).
+		if !r.Member && r.PersonalOf != userID {
+			continue
+		}
 		i, seen := byID[r.SpaceID]
 		if !seen {
 			// The canonical string of the id is the table's, shared by everyone's cells.

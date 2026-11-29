@@ -563,17 +563,23 @@ type TenantAdmin struct {
 
 // TenantAdmins returns the administrators of the scope's tenant, the oldest
 // first, at most limit of them, and how many there are. Both read the partial
-// index users_admins, so a tenant of millions of people costs no more than one
+// partial index of the memberships' administrators, so a tenant of millions of people costs no more than one
 // of ten. A scope of every tenant is refused: the list is one tenant's.
 func TenantAdmins(ctx context.Context, q Q, sc Scope, limit int) (out []TenantAdmin, total int, err error) {
 	if sc.all {
 		return nil, 0, errors.New("store: TenantAdmins needs a one-tenant scope")
 	}
-	cond, args := sc.cond("tenant_id")
-	if err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE `+cond+` AND role = 'admin' AND deleted_at IS NULL`, args...).Scan(&total); err != nil {
+	// The memberships' administrators; the default tenant's are its site
+	// administrators, and those who have a row there.
+	from, order := `tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL WHERE m.tenant_id = ? AND m.role = 'admin'`, `m.joined, m.user_id`
+	if sc.tenant == DefaultTenantID {
+		from = `users u WHERE u.tenant_id = ? AND u.deleted_at IS NULL AND ` + userRoleSQL("u") + ` = 'admin'`
+		order = `u.created, u.id`
+	}
+	if err = q.QueryRow(ctx, `SELECT COUNT(*) FROM `+from, sc.tenant).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := q.Query(ctx, `SELECT id, username, name, site_admin, disabled FROM users WHERE `+cond+` AND role = 'admin' AND deleted_at IS NULL ORDER BY created, id LIMIT ?`, append(args, limit)...)
+	rows, err := q.Query(ctx, `SELECT u.id, u.username, u.name, u.site_admin, u.disabled FROM `+from+` ORDER BY `+order+` LIMIT ?`, sc.tenant, limit)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -174,9 +174,9 @@ func TestLookupsUseTheirIndexes(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Now().UnixMilli()
 		const n = 3000
-		bulk(t, st, "users", "id, username, name, name_key, email, email_key, role, created", n, 200, func(i int) []any {
+		bulk(t, st, "users", "id, username, name, name_key, email, email_key, created", n, 200, func(i int) []any {
 			return []any{fmt.Sprintf("U%05d", i), fmt.Sprintf("user%d", i), fmt.Sprintf("User %d", i), fmt.Sprintf("user %d", i),
-				fmt.Sprintf("User%d@Example.com", i), fmt.Sprintf("user%d@example.com", i), "member", now}
+				fmt.Sprintf("User%d@Example.com", i), fmt.Sprintf("user%d@example.com", i), now}
 		})
 		bulk(t, st, "user_emails", "user_id, email, email_key, is_primary, created", n, 200, func(i int) []any {
 			return []any{fmt.Sprintf("U%05d", i), fmt.Sprintf("User%d@Example.com", i), fmt.Sprintf("user%d@example.com", i), 1, now}
@@ -217,7 +217,7 @@ func TestLookupsUseTheirIndexes(t *testing.T) {
 				{`SELECT e.user_id FROM user_emails e JOIN users u ON u.id = e.user_id WHERE e.email_key = ? AND e.email_key <> ''`, "user_emails_key"},
 				{`SELECT 1 FROM drafts WHERE user_id = ?`, "drafts_user"},
 				// store.TenantAdmins.
-				{`SELECT id FROM users WHERE tenant_id = ? AND role = 'admin' AND deleted_at IS NULL ORDER BY created, id LIMIT 10`, "users_admins"},
+				{`SELECT m.user_id FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL WHERE m.tenant_id = ? AND m.role = 'admin' ORDER BY m.joined, m.user_id LIMIT 10`, "tenant_members_admins"},
 				{`SELECT 1 FROM invites WHERE created_by = ?`, "invites_created_by"},
 				{`SELECT 1 FROM repo_leftovers WHERE user_id = ?`, "repo_leftovers_user"},
 				{`SELECT id FROM session_ends WHERE ended < ?`, "session_ends_ended"},

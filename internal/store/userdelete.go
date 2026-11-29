@@ -144,8 +144,8 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 	}
 	// The earliest direct editor of each space who could be an heir.
 	firstEditor := map[string]string{}
-	er, err := q.Query(ctx, `SELECT m.space_id, m.user_id FROM space_members m JOIN users u ON u.id = m.user_id
-		WHERE m.role = 'editor' AND m.user_id <> ? AND u.role <> 'viewer' AND u.disabled = 0 AND u.deleted_at IS NULL AND m.`+inMine+` ORDER BY m.created, m.user_id`, userID, userID)
+	er, err := q.Query(ctx, `SELECT m.space_id, m.user_id FROM space_members m JOIN users u ON u.id = m.user_id JOIN spaces sp ON sp.id = m.space_id
+		WHERE m.role = 'editor' AND m.user_id <> ? AND NOT EXISTS (SELECT 1 FROM tenant_members tv WHERE tv.tenant_id = sp.tenant_id AND tv.user_id = u.id AND tv.role = 'viewer') AND u.disabled = 0 AND u.deleted_at IS NULL AND m.`+inMine+` ORDER BY m.created, m.user_id`, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +193,7 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 			return n, n != ""
 		}
 		var name string
-		err := q.QueryRow(ctx, `SELECT username FROM users WHERE id = ? AND tenant_id = ? AND role <> 'viewer' AND disabled = 0 AND deleted_at IS NULL`, id, u.TenantID).Scan(&name)
+		err := q.QueryRow(ctx, `SELECT username FROM users WHERE id = ? AND tenant_id = ? AND NOT EXISTS (SELECT 1 FROM tenant_members tv WHERE tv.tenant_id = users.tenant_id AND tv.user_id = users.id AND tv.role = 'viewer') AND disabled = 0 AND deleted_at IS NULL`, id, u.TenantID).Scan(&name)
 		canInherit[id] = name
 		return name, err == nil
 	}
@@ -592,7 +592,7 @@ func RestoreUserRows(ctx context.Context, q Q, it *RecycleItem, now time.Time, m
 			}
 			gid := jsonStr(r[gi])
 			res, err := q.Exec(ctx, `INSERT INTO group_members(group_id, user_id, provider, value, created)
-				SELECT g.id, u.id, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS BIGINT) FROM groups g JOIN users u ON u.tenant_id = g.tenant_id
+				SELECT g.id, u.id, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS BIGINT) FROM groups g JOIN users u ON `+inTenantSQL("u", "g.tenant_id")+`
 				WHERE g.id = ? AND u.id = ? AND u.deleted_at IS NULL ON CONFLICT DO NOTHING`, jsonStr(r[pi]), jsonStr(r[vi]), jsonValue(r[ci]), gid, it.UserID)
 			if err != nil {
 				return out, err

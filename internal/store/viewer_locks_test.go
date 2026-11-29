@@ -42,7 +42,7 @@ func TestOwnerChangesAndRoleChangesNeverDeadlock(t *testing.T) {
 				},
 				func() error {
 					return st.Tx(ctx, func(q store.Q) error {
-						owned, err := store.OwnedSharedSpaces(ctx, q, "U-u")
+						owned, err := store.OwnedSharedSpaces(ctx, q, "U-u", store.DefaultTenantID)
 						if err != nil {
 							return err
 						}
@@ -67,7 +67,8 @@ func TestOwnerChangesAndRoleChangesNeverDeadlock(t *testing.T) {
 			}
 			// Whoever won, a viewer owns nothing.
 			var n int
-			if err := st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM space_members m JOIN users u ON u.id = m.user_id WHERE m.space_id = ? AND m.role = 'owner' AND u.role = 'viewer'`, sid).Scan(&n); err != nil || n != 0 {
+			if err := st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM space_members m JOIN spaces s ON s.id = m.space_id JOIN users u ON u.id = m.user_id
+				WHERE m.space_id = ? AND m.role = 'owner' AND EXISTS (SELECT 1 FROM tenant_members t WHERE t.tenant_id = s.tenant_id AND t.user_id = u.id AND t.role = 'viewer')`, sid).Scan(&n); err != nil || n != 0 {
 				t.Fatalf("round %d: %d viewer owners, %v", i, n, err)
 			}
 		}

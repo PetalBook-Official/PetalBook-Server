@@ -26,6 +26,11 @@ type tenFx struct {
 
 	// tenant A's people
 	admA, memA, tokA *client
+	// dual is a person of both: an administrator of A (their home, with a
+	// personal space there) and a plain member of B, whose membership is added
+	// with AddMembership (3.7). They are linked to nothing of B.
+	dual     *client
+	userDual string
 	// tenant B's
 	admB, memB *client
 
@@ -79,6 +84,17 @@ func newTenFx(t *testing.T, a *acc) *tenFx {
 	f.admA.do("POST", "/api/login", map[string]any{"identifier": "adm-a", "password": pw}).want(t, 200, "")
 	f.memA = a.addUser("mem-a", pw, "member")
 	f.inviteA = f.admA.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "").body["id"].(string)
+
+	// A person in two organisations: an administrator of A, a member of B.
+	if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "dual", Role: "admin", Password: pw, TenantID: store.DefaultTenantID}); err != nil {
+		t.Fatal(err)
+	}
+	f.userDual = mustUserID(t, a, "dual")
+	if _, err := store.AddMembership(ctx, a.st.Q(), store.NewMembership{Tenant: f.tenB, User: f.userDual, Role: "member", Via: store.ViaAdmin, Now: a.clock.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	f.dual = a.newClient("")
+	f.dual.do("POST", "/api/login", map[string]any{"identifier": "dual", "password": pw}).want(t, 200, "")
 
 	f.userA, f.userB = mustUserID(t, a, "mem-a"), mustUserID(t, a, "mem-b")
 	f.spaceA = f.admA.do("POST", "/api/spaces", map[string]any{"name": "Space A"}).want(t, 201, "").body["id"].(string)
@@ -577,6 +593,12 @@ func shape(r result) string {
 	return fmt.Sprintf("%d %s", r.code, code)
 }
 
+// dualName names the person of two organisations among the callers of the
+// table: what they are in A, their home, is what the table asks of them (a
+// membership of B gives nothing in A, and an administrator of A holds nothing
+// in B).
+const dualName = "administrator of A, member of B"
+
 func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 	t.Parallel()
 	idp := newIDPFor(t, "acme-sso")
@@ -586,7 +608,7 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 		callers := []struct {
 			name string
 			c    *client
-		}{{"tenant administrator", f.admA}, {"member", f.memA}, {"token", f.tokA}}
+		}{{"tenant administrator", f.admA}, {"member", f.memA}, {"token", f.tokA}, {dualName, f.dual}}
 		b := f.bIDs()
 		checked := 0
 		routes := api.Routes()
@@ -641,7 +663,7 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 							t.Errorf("%s as %s: the answer names %q of tenant B: %s", key, cl.name, id, r.raw)
 						}
 					}
-					if rt.Method == "GET" && rt.Admin && cl.name == "tenant administrator" {
+					if rt.Method == "GET" && rt.Admin && (cl.name == "tenant administrator" || cl.name == dualName) {
 						// ?tenant=B is as ?tenant=made-up.
 						rb := cl.c.do("GET", path+"?tenant="+f.tenB, nil)
 						rf := cl.c.do("GET", path+"?tenant="+fakeID, nil)
@@ -721,16 +743,18 @@ func (f *tenFx) countOf(q string) int {
 }
 
 // assertNoCrossTenantMemberships is the query every test of the fixture ends
-// with: no membership, group membership or place of a group in a space joins
-// two tenants.
+// with: no membership of a space or a group is of a person who is not in its
+// tenant (3.7: a person may be in several, so it asks the memberships, not the
+// account's own tenant; a site administrator who took a space over explicitly is
+// the one exception, 3.6), and no place of a group in a space joins two tenants.
 func assertNoCrossTenantMemberships(t *testing.T, a *acc) {
 	t.Helper()
+	if bad, err := store.LinksWithoutMembership(context.Background(), a.st.Q()); err != nil || len(bad) > 0 {
+		t.Errorf("links of people who are not in the tenant: %v %v", bad, err)
+	}
 	for name, q := range map[string]string{
-		// A site administrator who took a space over explicitly is the one exception (3.6).
-		"space_members": `SELECT COUNT(*) FROM space_members m JOIN spaces s ON s.id = m.space_id JOIN users u ON u.id = m.user_id WHERE s.tenant_id <> u.tenant_id AND NOT (u.role = 'admin' AND u.site_admin = 1)`,
-		"group_members": `SELECT COUNT(*) FROM group_members m JOIN groups g ON g.id = m.group_id JOIN users u ON u.id = m.user_id WHERE g.tenant_id <> u.tenant_id`,
-		"space_groups":  `SELECT COUNT(*) FROM space_groups x JOIN spaces s ON s.id = x.space_id JOIN groups g ON g.id = x.group_id WHERE s.tenant_id <> g.tenant_id`,
-		"token spaces":  `SELECT COUNT(*) FROM api_token_spaces x JOIN api_tokens k ON k.id = x.token_id JOIN users u ON u.id = k.user_id JOIN spaces s ON s.id = x.space_id WHERE s.tenant_id <> u.tenant_id`,
+		"space_groups": `SELECT COUNT(*) FROM space_groups x JOIN spaces s ON s.id = x.space_id JOIN groups g ON g.id = x.group_id WHERE s.tenant_id <> g.tenant_id`,
+		"token spaces": `SELECT COUNT(*) FROM api_token_spaces x JOIN api_tokens k ON k.id = x.token_id JOIN users u ON u.id = k.user_id JOIN spaces s ON s.id = x.space_id WHERE s.tenant_id <> u.tenant_id`,
 	} {
 		var n int
 		if err := a.st.Q().QueryRow(context.Background(), q).Scan(&n); err != nil {

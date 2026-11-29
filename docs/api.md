@@ -7054,7 +7054,7 @@ The tenant's page in one call; who may read `GET …/tenants/{tenant}` may read 
 "disabled"}], "adminCount": n, "featuresOff": ["features.tokens", …],
 "recentAdminActivity": [{"id", "at", "kind", "category", "capacity", "actor",
 "username"}]}`. The counts of people, spaces, pages and bytes are the stored
-`tenant.usage`; `admins` are the oldest 10 (read through `users_admins`),
+`tenant.usage`; `admins` are the oldest 10 (read through the memberships' partial index of administrators),
 `recentAdminActivity` the newest 10 audit rows, which only those who hold
 `tenant.audit.read` get (`[]` for the rest). No scan of the tenant's people,
 spaces or pages.
@@ -11780,7 +11780,7 @@ account in its tenant at first sign-in when the tenant's `registration.mode` is
     At **each sign-in** through the provider (a login or an invitation): in one
     of the groups, a member or viewer of the tenant is made an `admin`; in none,
     an `admin` is made a `member` again, **but only if the provider gave the
-    role**, and through the same provider (`users.role_source` is
+    role**, and through the same provider (the membership's `role_source` is
     `idp:<provider id>:<the role held before>`, set by the promotion), with
     its list in force and a definite answer: the person is in none of the
     groups, the list was emptied, or the claim is missing and `groups.missing`
@@ -12618,7 +12618,7 @@ rows per tenant, checked in the transaction); `tenant_id` NOT NULL with no
 default on API tokens and OAuth grants; `tenant_id` in the key of `usage`; a
 unique `(tenant_id, user_id)` on pending `join_requests`; `roles.ceiling`
 (reserved for custom roles: `''`, `read` or `write`). `users.role` and
-`users.role_source` move to the membership. `current_tenant`, `proofs` and
+`users.role_source` move to the membership (a person of the default tenant has a row there only for a role other than the one they have without it: a viewer, or an administrator who is not a site administrator). `current_tenant`, `proofs` and
 `client` on sessions already exist (3.6).
 
 How the storage behaves:

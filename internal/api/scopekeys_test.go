@@ -53,11 +53,12 @@ func TestTheScopeListCarriesTheKeysOfEachScope(t *testing.T) {
 			t.Fatalf("no %s %s in the list", kind, id)
 			return nil
 		}
-		// A member of A with a narrow role in B holds those keys in B and no others.
+		// A member of A with a narrow role in B holds those keys in B, and those
+		// of a member of B (the helper makes them one): their roles there, no others.
 		grantRole(t, a, "RB", store.RoleScopeTenant, f.tenB, store.GrantToUser, f.userA, "tenant.settings.read", "tenant.users.read")
 		got := keysOf(f.memA, "tenant", f.tenB)
 		slices.Sort(got)
-		if want := []string{"tenant.settings.read", "tenant.users.read"}; !slices.Equal(got, want) {
+		if want := []string{"tenant.settings.read", "tenant.spaces.create", "tenant.users.read"}; !slices.Equal(got, want) {
 			t.Errorf("a narrow role in B: %v", got)
 		}
 		// B's administrator holds every tenant key in B, and none of the site's.

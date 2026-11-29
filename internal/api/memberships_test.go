@@ -26,10 +26,12 @@ func TestAccountsMadeInATenantHoldAMembershipWithTheirWay(t *testing.T) {
 				t.Errorf("%s: %+v %v", c.user, m, err)
 			}
 		}
-		// The people of the default tenant have no rows.
+		// The people of the default tenant have no rows for the roles they have without
+		// one (a member, a site administrator): only the administrator of the
+		// default tenant the fixture makes has one.
 		var n int
-		if err := a.st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ?`, store.DefaultTenantID).Scan(&n); err != nil || n != 0 {
-			t.Errorf("%d memberships in the personal home: %v", n, err)
+		if err := a.st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND role <> 'admin'`, store.DefaultTenantID).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%d memberships in the personal home that it implies: %v", n, err)
 		}
 	})
 }

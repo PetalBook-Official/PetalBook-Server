@@ -563,11 +563,11 @@ func (m *Manager) OpenAs(ctx context.Context, user store.User, access authz.Subj
 	return m.openForIndex(ctx, user, access, true, spaceID, true, false)
 }
 
-// AccessOf is what an account holds outside spaces by its built-in role, for
+// AccessOf is what an account holds outside spaces by its role in its own tenant, for
 // a caller that has no subject of its own (the session cache's has its custom
 // roles too).
 func AccessOf(u store.User) authz.Subject {
-	return authz.SubjectFor(u.Role, u.SiteAdmin, u.TenantID)
+	return authz.SubjectOf(u.IsSiteAdmin(), store.MembershipsOf(u, nil))
 }
 
 // OpenMember is Open for a credential that is not the person's own session

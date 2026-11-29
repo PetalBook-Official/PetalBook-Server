@@ -492,7 +492,7 @@ func AddLocalMembers(ctx context.Context, q Q, groupID string, ids []string, now
 			for i, id := range ids {
 				args[i] = id
 			}
-			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE role = 'viewer' AND id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, args...).Scan(&viewers); err != nil {
+			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members m JOIN groups g ON g.tenant_id = m.tenant_id WHERE g.id = ? AND m.role = 'viewer' AND m.user_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, append([]any{groupID}, args...)...).Scan(&viewers); err != nil {
 				return err
 			}
 			if viewers > 0 {
@@ -505,7 +505,7 @@ func AddLocalMembers(ctx context.Context, q Q, groupID string, ids []string, now
 		// person of another tenant is not added (the callers have said so
 		// before, with ExistingUsers, so this is the second wall).
 		if _, err := q.Exec(ctx, `INSERT INTO group_members(group_id, user_id, provider, value, created)
-			SELECT g.id, u.id, '', '', ? FROM groups g JOIN users u ON u.tenant_id = g.tenant_id WHERE g.id = ? AND u.id = ? AND u.deleted_at IS NULL
+			SELECT g.id, u.id, '', '', ? FROM groups g JOIN users u ON `+inTenantSQL("u", "g.tenant_id")+` WHERE g.id = ? AND u.id = ? AND u.deleted_at IS NULL
 			ON CONFLICT DO NOTHING`, ms(now), groupID, id); err != nil {
 			return err
 		}
@@ -579,7 +579,7 @@ func ApplySynced(ctx context.Context, q Q, userID, provider string, remove, add 
 		// Same tenant only: a mapping that names a group of another tenant brings
 		// nothing to this person.
 		if _, err := q.Exec(ctx, `INSERT INTO group_members(group_id, user_id, provider, value, created)
-			SELECT g.id, u.id, ?, ?, ? FROM groups g JOIN users u ON u.tenant_id = g.tenant_id WHERE g.id = ? AND u.id = ? AND u.deleted_at IS NULL ON CONFLICT DO NOTHING`, provider, m.Value, ms(now), m.GroupID, userID); err != nil {
+			SELECT g.id, u.id, ?, ?, ? FROM groups g JOIN users u ON `+inTenantSQL("u", "g.tenant_id")+` WHERE g.id = ? AND u.id = ? AND u.deleted_at IS NULL ON CONFLICT DO NOTHING`, provider, m.Value, ms(now), m.GroupID, userID); err != nil {
 			return err
 		}
 	}
@@ -691,7 +691,9 @@ func refuseViewerInOwnerGroup(ctx context.Context, q Q, spaceID, groupID string)
 		}
 	}
 	var n int
-	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM group_members gm JOIN users u ON u.id = gm.user_id WHERE gm.group_id = ? AND u.role = 'viewer' AND u.deleted_at IS NULL`, groupID).Scan(&n); err != nil {
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM group_members gm JOIN users u ON u.id = gm.user_id JOIN groups g ON g.id = gm.group_id
+		JOIN tenant_members tm ON tm.tenant_id = g.tenant_id AND tm.user_id = u.id
+		WHERE gm.group_id = ? AND tm.role = 'viewer' AND u.deleted_at IS NULL`, groupID).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
@@ -857,9 +859,16 @@ type UserAccess struct {
 	Personal             bool
 	// PersonalOf is whose personal space it is ("" for a shared one).
 	PersonalOf string
-	// UserRole is the person's account role, the same on every row: what caps
-	// their permissions in the spaces of an organisation (authz.SpaceCeiling).
-	UserRole  string
+	// UserRole is the person's role in the space's tenant (their membership's;
+	// "" when they have none): what caps their permissions in the spaces of that
+	// organisation (authz.SpaceCeiling). A person of the default tenant has a
+	// role there only for a row (a viewer's).
+	UserRole string
+	// Member says the person stands in the space's tenant: an active membership
+	// there, or the default tenant, which everyone is in. An administrator of the
+	// server stands in every tenant they were made a member of a space of (a
+	// takeover makes one without a membership).
+	Member bool
 	Role      string // the direct role, "" when none
 	Direct    bool
 	GroupRole string // one role of a group of theirs; the caller unions them
@@ -870,13 +879,15 @@ type UserAccess struct {
 // direct memberships and, grouped by space and role, those of their groups.
 // It is the cache fill of a person; groups are never expanded anywhere else.
 func ListUserAccess(ctx context.Context, q Q, userID string) ([]UserAccess, error) {
-	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.personal_of, s.inbox, s.tenant_id, u.role, u.direct, COALESCE((SELECT role FROM users WHERE id = ? AND deleted_at IS NULL), '')
+	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.personal_of, s.inbox, s.tenant_id, u.role, u.direct, COALESCE(m.role, ''), COALESCE(m.state, ''),
+			COALESCE((SELECT site_admin FROM users WHERE id = ? AND deleted_at IS NULL), 0)
 		FROM (SELECT space_id, role, 1 AS direct FROM space_members WHERE user_id = ?
 			UNION ALL
 			SELECT sg.space_id, sg.role, 0 AS direct FROM space_groups sg
 			WHERE sg.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?)
 			GROUP BY sg.space_id, sg.role) u
-		JOIN spaces s ON s.id = u.space_id`, userID, userID, userID)
+		JOIN spaces s ON s.id = u.space_id
+		LEFT JOIN tenant_members m ON m.tenant_id = s.tenant_id AND m.user_id = ?`, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -885,11 +896,12 @@ func ListUserAccess(ctx context.Context, q Q, userID string) ([]UserAccess, erro
 	for rows.Next() {
 		var a UserAccess
 		var personal sql.NullString
-		var direct int64
-		var role string
-		if err := rows.Scan(&a.SpaceID, &a.Name, &personal, &a.Inbox, &a.TenantID, &role, &direct, &a.UserRole); err != nil {
+		var direct, site int64
+		var role, state string
+		if err := rows.Scan(&a.SpaceID, &a.Name, &personal, &a.Inbox, &a.TenantID, &role, &direct, &a.UserRole, &state, &site); err != nil {
 			return nil, err
 		}
+		a.Member = state == MemberActive || a.TenantID == DefaultTenantID || site != 0
 		a.Personal, a.PersonalOf = personal.Valid, personal.String
 		if direct == 1 {
 			a.Direct, a.Role = true, role

@@ -40,10 +40,10 @@ func TestASetIsCheckedByItsBits(t *testing.T) {
 }
 
 func TestBuiltInRoles(t *testing.T) {
-	site := authz.SubjectFor("admin", true, "A")
-	ten := authz.SubjectFor("admin", false, "A")
-	mem := authz.SubjectFor("member", false, "A")
-	none := authz.SubjectFor("", false, "A")
+	site := authz.SubjectOf(true, []authz.Membership{{Tenant: "A", Role: "admin", State: authz.MemberActive}})
+	ten := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "admin", State: authz.MemberActive}})
+	mem := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "member", State: authz.MemberActive}})
+	none := authz.SubjectOf(false, nil)
 	for _, in := range authz.All() {
 		k, _ := authz.Lookup(in.Name)
 		switch in.Scope {
@@ -84,9 +84,9 @@ func (c featuresOff) On(_ context.Context, _, feature string) bool { return !c[f
 
 func TestDecideAsksTheFeatureFirstAndASiteAdministratorIsNotBound(t *testing.T) {
 	off := featuresOff{"features.adminView": true}
-	site := authz.SubjectFor("admin", true, "A")
-	ten := authz.SubjectFor("admin", false, "A")
-	mem := authz.SubjectFor("member", false, "A")
+	site := authz.SubjectOf(true, []authz.Membership{{Tenant: "A", Role: "admin", State: authz.MemberActive}})
+	ten := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "admin", State: authz.MemberActive}})
+	mem := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "member", State: authz.MemberActive}})
 	if d := authz.Decide(context.Background(), ten, authz.TenantDataView, "A", off); d != authz.FeatureOff {
 		t.Fatal(d)
 	}
@@ -116,7 +116,7 @@ func TestEverySpacePermissionHasAKey(t *testing.T) {
 }
 
 func TestRegisteringAfterTheRolesWereBuiltPanics(t *testing.T) {
-	authz.SubjectFor("member", false, "A")
+	authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "member", State: authz.MemberActive}})
 	defer func() {
 		if recover() == nil {
 			t.Fatal("no panic")
@@ -138,7 +138,7 @@ func TestPersonalContentIsNotGrantable(t *testing.T) {
 	if authz.SiteSpacesPersonalContent.Grantable() || !authz.SiteSpacesPersonalMeta.Grantable() || !authz.TenantUsersRead.Grantable() {
 		t.Fatal("grantable marks")
 	}
-	if !authz.SubjectFor("admin", true, "A").Can(authz.SiteSpacesPersonalContent, "") {
+	if !authz.SubjectOf(true, []authz.Membership{{Tenant: "A", Role: "admin", State: authz.MemberActive}}).Can(authz.SiteSpacesPersonalContent, "") {
 		t.Fatal("the site administrator holds it")
 	}
 	got := authz.Subject{}.WithGrants([]authz.Grant{{Scope: authz.ScopeSite, Keys: authz.Of(authz.SiteSpacesPersonalContent, authz.SiteSpacesPersonalMeta)}})
@@ -148,7 +148,7 @@ func TestPersonalContentIsNotGrantable(t *testing.T) {
 }
 
 func TestCustomGrantsKeepToTheirScope(t *testing.T) {
-	mem := authz.SubjectFor("member", false, "A")
+	mem := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "member", State: authz.MemberActive}})
 	got := mem.WithGrants([]authz.Grant{
 		// A tenant role naming a site key and a space key: only its tenant key counts.
 		{Scope: authz.ScopeTenant, Tenant: "A", Keys: authz.Of(authz.TenantAuditRead, authz.SiteSettingsManage, authz.SpaceManage)},
@@ -183,7 +183,7 @@ func TestCustomGrantsKeepToTheirScope(t *testing.T) {
 // held, and no site key, so a site administrator in a tenant's scope holds
 // exactly what that tenant's administrator does, and features bind them.
 func TestNarrowToKeepsOnlyTheTenantKeysHeldThere(t *testing.T) {
-	site := authz.SubjectFor("admin", true, "t0")
+	site := authz.SubjectOf(true, []authz.Membership{{Tenant: "t0", Role: "admin", State: authz.MemberActive}})
 	tenantAdmin, _ := authz.RoleSet(authz.RoleTenantAdmin)
 	n := site.NarrowTo("t1")
 	if !n.In("t1").Has(authz.TenantUsersRead) || n.In("t1") != tenantAdmin {
@@ -196,10 +196,10 @@ func TestNarrowToKeepsOnlyTheTenantKeysHeldThere(t *testing.T) {
 		t.Fatal("a narrowed subject holds keys in another tenant")
 	}
 	// It never widens: a tenant administrator of t0 narrowed to t1 holds nothing.
-	if got := authz.SubjectFor("admin", false, "t0").NarrowTo("t1").In("t1"); !got.Empty() {
+	if got := authz.SubjectOf(false, []authz.Membership{{Tenant: "t0", Role: "admin", State: authz.MemberActive}}).NarrowTo("t1").In("t1"); !got.Empty() {
 		t.Fatalf("narrowing widened: %v", got.Names())
 	}
-	member := authz.SubjectFor("member", false, "t0")
+	member := authz.SubjectOf(false, []authz.Membership{{Tenant: "t0", Role: "member", State: authz.MemberActive}})
 	if got := member.NarrowTo("t0").In("t0"); got != member.In("t0") {
 		t.Fatalf("a member narrowed to their own tenant holds %v, want %v", got.Names(), member.In("t0").Names())
 	}
@@ -213,3 +213,45 @@ func TestNarrowToKeepsOnlyTheTenantKeysHeldThere(t *testing.T) {
 type offFeatures struct{}
 
 func (offFeatures) On(context.Context, string, string) bool { return false }
+
+func TestSubjectOfHoldsARolePerTenant(t *testing.T) {
+	s := authz.SubjectOf(false, []authz.Membership{
+		{Tenant: "A", Role: "admin", State: authz.MemberActive},
+		{Tenant: "B", Role: "member", State: authz.MemberActive},
+		{Tenant: "C", Role: "viewer", State: authz.MemberActive},
+		{Tenant: "D", Role: "admin", State: authz.MemberSuspended, Emergency: true},
+	})
+	if !s.Can(authz.TenantUsersRead, "A") || s.Can(authz.TenantUsersRead, "B") || s.Can(authz.TenantUsersRead, "C") {
+		t.Fatal("the administrator of A reads A's people, and nobody else's")
+	}
+	if !s.Can(authz.TenantSpacesCreate, "B") || s.Can(authz.TenantSpacesCreate, "C") {
+		t.Fatal("a member creates spaces, a viewer does not")
+	}
+	// A suspended membership holds nothing, and stays in Members.
+	if s.Can(authz.TenantUsersRead, "D") || !s.In("D").Empty() {
+		t.Fatal("a suspended membership holds nothing")
+	}
+	if m := s.Members["D"]; m.Role != "admin" || m.State != authz.MemberSuspended || !m.Emergency {
+		t.Fatalf("%+v", m)
+	}
+	// Being an administrator of A gives nothing in a tenant the person is not in.
+	if s.Can(authz.TenantUsersRead, "Z") || s.Active("Z") || !s.Active("A") || s.Active("D") {
+		t.Fatal("standing is the active memberships")
+	}
+	// A site administrator holds the site keys; the site flag alone is a subject.
+	site := authz.SubjectOf(true, nil)
+	if !site.Can(authz.TenantUsersRead, "Z") || !site.Can(authz.SiteSettingsManage, "") {
+		t.Fatal("a site administrator holds every key")
+	}
+	if got := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "nonsense", State: authz.MemberActive}}); !got.In("A").Empty() {
+		t.Fatal("a role this build does not know holds nothing")
+	}
+}
+
+func TestNarrowedSubjectStandsInItsTenant(t *testing.T) {
+	site := authz.SubjectOf(true, nil)
+	n := site.NarrowTo("A")
+	if !n.Active("A") || n.Active("B") || !n.Can(authz.TenantUsersRead, "A") || n.Can(authz.TenantUsersRead, "B") {
+		t.Fatal("narrowed to A")
+	}
+}

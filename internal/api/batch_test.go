@@ -359,7 +359,7 @@ func TestTenantMembersBatchNeverInvitesAHeldAddress(t *testing.T) {
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM invites WHERE email IN ('dis@example.test', 'DIS@example.test', 'gone@example.test')`); n != 0 {
 			t.Fatalf("%d invites to held addresses", n)
 		}
-		if n := rowCount(t, a, `SELECT COUNT(*) FROM users WHERE username = 'mem-a' AND role = 'member'`); n != 1 {
+		if userTenant(t, a, "mem-a").Role != "member" {
 			t.Fatal("the role was changed")
 		}
 	})

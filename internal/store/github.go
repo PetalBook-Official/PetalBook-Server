@@ -495,13 +495,14 @@ func UserTenant(ctx context.Context, q Q, userID string) (string, error) {
 // read outside the session's space list, so that a remote credential never
 // outlives the permission to manage.
 func MemberStanding(ctx context.Context, q Q, spaceID, userID string) (roles []string, disabled bool, err error) {
-	rows, err := q.Query(ctx, `SELECT x.role, u.disabled, u.role, COALESCE((SELECT personal_of FROM spaces WHERE id = ?), '') FROM users u JOIN (
+	rows, err := q.Query(ctx, `SELECT x.role, u.disabled, COALESCE((SELECT m.role FROM tenant_members m JOIN spaces s ON s.tenant_id = m.tenant_id WHERE s.id = ? AND m.user_id = u.id), ''),
+			COALESCE((SELECT personal_of FROM spaces WHERE id = ?), '') FROM users u JOIN (
 			SELECT role, 0 AS ord FROM space_members WHERE space_id = ? AND user_id = ?
 			UNION ALL
 			SELECT sg.role, 1 AS ord FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id
 				WHERE sg.space_id = ? AND gm.user_id = ?
 		) x ON 1 = 1
-		WHERE u.id = ? ORDER BY x.ord, x.role`, spaceID, spaceID, userID, spaceID, userID, userID)
+		WHERE u.id = ? ORDER BY x.ord, x.role`, spaceID, spaceID, spaceID, userID, spaceID, userID, userID)
 	if err != nil {
 		return nil, false, err
 	}

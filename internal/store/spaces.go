@@ -60,7 +60,7 @@ func AddMember(ctx context.Context, q Q, spaceID, userID, role string, now time.
 		}
 	}
 	res, err := q.Exec(ctx, `INSERT INTO space_members(space_id, user_id, role, created)
-		SELECT s.id, u.id, ?, ? FROM spaces s JOIN users u ON u.tenant_id = s.tenant_id WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0`, role, ms(now), spaceID, userID)
+		SELECT s.id, u.id, ?, ? FROM spaces s JOIN users u ON `+inTenantSQL("u", "s.tenant_id")+` WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0`, role, ms(now), spaceID, userID)
 	if err := oneRow(res, err); err != nil {
 		return err
 	}
@@ -93,7 +93,8 @@ func refuseViewerOwner(ctx context.Context, q Q, spaceID, userID string) error {
 		return err
 	}
 	var n int
-	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u, spaces s WHERE u.id = ? AND u.deleted_at IS NULL AND u.role = 'viewer' AND s.id = ? AND s.personal_of IS NULL`, userID, spaceID).Scan(&n); err != nil {
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u, spaces s WHERE u.id = ? AND u.deleted_at IS NULL AND s.id = ? AND s.personal_of IS NULL
+		AND EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = s.tenant_id AND m.user_id = u.id AND m.role = 'viewer')`, userID, spaceID).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
@@ -102,31 +103,33 @@ func refuseViewerOwner(ctx context.Context, q Q, spaceID, userID string) error {
 	return nil
 }
 
-// OwnedSharedSpaces lists the spaces of an organisation a person owns, by id,
-// directly or through a group that owns them (their personal space is not one):
-// the spaces to hand over before they are made a viewer. It locks the person's
-// row first, in the transaction that then changes their role.
-func OwnedSharedSpaces(ctx context.Context, q Q, userID string) ([]string, error) {
+// OwnedSharedSpaces lists the spaces of the organisation tenant a person owns,
+// by id, directly or through a group that owns them (their personal space is
+// not one): the spaces to hand over before they are made a viewer there. A
+// person of several organisations is a viewer of one, so only that one's count.
+// It locks the person's row first, in the transaction that then changes their
+// role.
+func OwnedSharedSpaces(ctx context.Context, q Q, userID, tenant string) ([]string, error) {
 	if err := lockRow(ctx, q, "users", userID); err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	return ownedSharedSpaces(ctx, q, userID)
+	return ownedSharedSpaces(ctx, q, userID, tenant)
 }
 
 // OwnedSpacesDirect is OwnedSharedSpaces without the spaces a group owns for
 // the person: the ones they own themselves (no lock of its own; call it in the
 // transaction that locked the person).
-func OwnedSpacesDirect(ctx context.Context, q Q, userID string) ([]string, error) {
+func OwnedSpacesDirect(ctx context.Context, q Q, userID, tenant string) ([]string, error) {
 	return strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
-		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL ORDER BY m.space_id`, userID)
+		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL AND s.tenant_id = ? ORDER BY m.space_id`, userID, tenant)
 }
 
-func ownedSharedSpaces(ctx context.Context, q Q, userID string) ([]string, error) {
+func ownedSharedSpaces(ctx context.Context, q Q, userID, tenant string) ([]string, error) {
 	return strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
-		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL
+		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL AND s.tenant_id = ?
 		UNION
 		SELECT sg.space_id FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id JOIN spaces s ON s.id = sg.space_id
-		WHERE gm.user_id = ? AND sg.role = 'owner' AND s.personal_of IS NULL ORDER BY 1`, userID, userID)
+		WHERE gm.user_id = ? AND sg.role = 'owner' AND s.personal_of IS NULL AND s.tenant_id = ? ORDER BY 1`, userID, tenant, userID, tenant)
 }
 
 // ListUserSpaces returns the spaces a user is a member of, the personal one
@@ -357,7 +360,7 @@ func SpaceOwner(ctx context.Context, q Q, spaceID string) (*User, string, error)
 		}
 		return nil, "", err
 	}
-	u, err := scanUser(q.QueryRow(ctx, `SELECT `+prefixed("u", userCols)+`
+	u, err := scanUser(q.QueryRow(ctx, `SELECT `+userSelect("u")+`
 		FROM space_members m JOIN users u ON u.id = m.user_id
 		WHERE m.space_id = ? AND m.role = 'owner' ORDER BY m.created, u.id LIMIT 1`, spaceID))
 	if errors.Is(err, ErrNotFound) {
@@ -369,7 +372,7 @@ func SpaceOwner(ctx context.Context, q Q, spaceID string) (*User, string, error)
 // EnsureLocal makes the built-in user and the one space of single-user mode
 // exist, so drafts can refer to them like to any other user and space.
 func EnsureLocal(ctx context.Context, q Q, spaceID, spaceName string, now time.Time) error {
-	if _, err := q.Exec(ctx, `INSERT INTO users(`+userCols+`, name_key, email_key) VALUES (?, 'local', 'Local user', '', 'admin', 0, ?, 0, 0, ?, 1, 0, ?, '')
+	if _, err := q.Exec(ctx, `INSERT INTO users(`+userInsertCols+`, name_key, email_key) VALUES (?, 'local', 'Local user', '', 0, ?, 0, 0, ?, 1, 0, ?, '')
 		ON CONFLICT (id) DO NOTHING`, LocalUserID, ms(now), DefaultTenantID, FoldName("Local user")); err != nil {
 		return err
 	}

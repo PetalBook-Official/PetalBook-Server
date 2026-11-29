@@ -32,7 +32,7 @@ func (e *accessError) Error() string { return e.msg }
 //     site, a site administrator, is not bound by it): 403 feature_off;
 //  2. the key, among what the caller holds there (one AND on the subject the
 //     session cache built): 403 forbidden;
-//  3. verify, where 3.7 checks the caller's standing in that organization.
+//  3. verify: the caller's standing in that organization (an active membership).
 //
 // tenant is always explicit: the caller's own for the route table.
 func (s *server) allow(c *call, k authz.Key, tenant string) error {
@@ -96,9 +96,17 @@ func (s *server) subjectOf(ctx context.Context, u store.User) (authz.Subject, er
 	return s.auth.SubjectOf(ctx, u)
 }
 
-// verify is the last step of allow. It allows everything until 3.7, where a
-// person's membership of the tenant is checked here.
-func (s *server) verify(*call, authz.Key, string) error { return nil }
+// verify is the last step of allow: a tenant key is held in a tenant only by
+// someone who holds it across the site or has an active membership there. The
+// subject's tenant keys come from active memberships, so this stops what they
+// cannot: a custom role granted in a tenant the person was suspended in (or
+// left, with the grant outliving it). A site key has no tenant to stand in.
+func (s *server) verify(c *call, k authz.Key, tenant string) error {
+	if k.Scope() != authz.ScopeTenant || c.p == nil || c.p.Access.SiteWide(k) || c.p.Access.Active(tenant) {
+		return nil
+	}
+	return &accessError{status: http.StatusForbidden, code: "forbidden", key: k.Name(), msg: "Only an administrator may do that."}
+}
 
 // refuse answers a refusal of allow (any other error as fail does).
 func (s *server) refuse(w http.ResponseWriter, err error) {
