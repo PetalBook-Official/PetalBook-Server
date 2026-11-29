@@ -64,8 +64,11 @@ func (s *Service) ownerUsable(ctx context.Context, userID, tenant string) (ok bo
 	if u.Disabled || s.cfg.Store.TenantDisabled(tenant) {
 		return false, nil
 	}
-	if in, err := store.ActiveMember(ctx, s.cfg.Store.Q(), tenant, userID); err != nil || !in {
-		return false, err
+	// Everyone acts in their own personal home; an organisation needs an active membership.
+	if tenant != store.DefaultTenantID {
+		if in, err := store.ActiveMember(ctx, s.cfg.Store.Q(), tenant, userID); err != nil || !in {
+			return false, err
+		}
 	}
 	// Nor a tenant that has MCP off.
 	return s.OnFor(ctx, tenant)

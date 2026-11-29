@@ -196,12 +196,25 @@ func (s *server) syncHeads(c *call) {
 	}
 	heads := make(map[string]string, len(ids))
 	var missing []string
+	// A credential reaches only the spaces it names in its own tenant (visibleSpaces cuts both).
+	var reach map[string]bool
+	if c.p.Grant != nil {
+		vis, err := s.visibleSpaces(c)
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		reach = make(map[string]bool, len(vis))
+		for _, in := range vis {
+			reach[in.ID] = true
+		}
+	}
 	for _, id := range ids {
 		h, ok := hs[id]
 		if ok {
 			if g := c.p.Grant; g != nil {
 				// A token reaches only the spaces it names, never more than its owner has.
-				ok = g.Names(id) && (h.Perms & g.Perms()).Has(perm.Read)
+				ok = reach[id] && g.Names(id) && (h.Perms & g.Perms()).Has(perm.Read)
 			} else {
 				ok = h.Perms.Has(perm.Read)
 			}

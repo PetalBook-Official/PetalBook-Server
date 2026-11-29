@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"net/url"
+	"strings"
 	"testing"
 
 	"petalbook.app/server/internal/store"
@@ -365,4 +366,87 @@ func location2(t *testing.T, redirect string) string {
 		t.Fatalf("no code: %s", redirect)
 	}
 	return u.Query().Get("code")
+}
+
+// A route that names a space acts on the space's tenant, whatever the header the caller sends (review of PR 5).
+func TestASpaceRouteIsJudgedByTheSpacesTenantNotTheHeader(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{oauth: true, httpc: anyTLSClient()}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		inA, inB, _ := f.dualSpaces(t)
+		_ = inB
+		// A switched offline copies off; the person asks as if they acted in B, which has them on.
+		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/features.offline", map[string]any{"value": false}).want(t, 200, "")
+		f.dual.do("GET", spacePath(inA)+"/sync/catalog", nil, tenantHeader, f.tenA).want(t, 403, "feature_off")
+		f.dual.do("GET", spacePath(inA)+"/sync/catalog", nil, tenantHeader, f.tenB).want(t, 403, "feature_off")
+		// A's file limit is small, B's is not: a page in A's space is judged by A's, whatever the header.
+		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/files.maxBytes", map[string]any{"value": 1000}).want(t, 200, "")
+		big := strings.Repeat("z", 1200)
+		for _, h := range []string{f.tenA, f.tenB, store.DefaultTenantID} {
+			f.dual.do("POST", spacePath(inA)+"/pages", map[string]any{"meta": map[string]any{"title": "Big"}, "body": big}, tenantHeader, h).want(t, 413, "file_too_large")
+		}
+	})
+}
+
+// A grant bound to the personal home works for a person of organisations: everyone acts in their own home.
+func TestAHomeGrantOfAPersonOfOrganisationsExchangesAndRefreshes(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{oauth: true, httpc: anyTLSClient()}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		_, _, home := f.dualSpaces(t)
+		cid := registerClient(t, a, "Notes helper")
+		v, ch := pkcePair("a")
+		req := startConsent(t, f.dual, params(cid, ch))
+		r := f.dual.do("POST", "/api/oauth/consent", map[string]any{"req": req, "approve": true, "spaces": []string{home}, "access": "read", "tenant": store.DefaultTenantID}).want(t, 200, "")
+		tok := exchange(t, a, cid, location2(t, r.body["redirect"].(string)), v).want(t, 200, "")
+		refreshWith(t, a, cid, tok.body["refresh_token"].(string)).want(t, 200, "")
+		out := a.bearer(tok.body["access_token"].(string), "").tool("spaces_list", nil).ok(t).out["spaces"].([]any)
+		if len(out) != 1 {
+			t.Errorf("the home grant lists %v", out)
+		}
+	})
+}
+
+// A site administrator who is a member of A and sends A's header on an administration route acts as without it:
+// the console's scope is PetalBook-Scope's alone (it narrows and is audited), never a header.
+func TestASiteAdministratorsHeaderDoesNotNarrowTheConsole(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{oauth: true, httpc: anyTLSClient()}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		rootID := mustUserID(t, a, "root")
+		if _, err := store.AddMembership(context.Background(), a.st.Q(), store.NewMembership{Tenant: f.tenA, User: rootID, Role: "member", Via: store.ViaAdmin, Now: a.clock.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		a.auth.Forget(rootID)
+		plain := f.root.do("GET", "/api/users", nil).want(t, 200, "")
+		named := f.root.do("GET", "/api/users", nil, tenantHeader, f.tenA).want(t, 200, "")
+		if plain.raw != named.raw {
+			t.Errorf("the header changed what the site's console shows:\n%s\n%s", plain.raw, named.raw)
+		}
+		// What the console creates is the site's, not A's.
+		g := f.root.do("POST", "/api/admin/groups", map[string]any{"name": "Site group", "source": "local"}, tenantHeader, f.tenA).want(t, 201, "")
+		var tenant string
+		if err := a.st.Q().QueryRow(context.Background(), `SELECT tenant_id FROM groups WHERE id = ?`, g.body["id"]).Scan(&tenant); err != nil || tenant != store.DefaultTenantID {
+			t.Errorf("the group of the site's console is in %q %v", tenant, err)
+		}
+	})
+}
+
+// A token or a grant for an organisation is refused by the membership check itself: the answer is the same
+// as for a tenant that does not exist, and nothing is written. (The membership check cannot be told apart from the
+// space check here: no link to a space of B survives for someone who is not in B, which is the point.)
+func TestATokenOrGrantForAnOrganisationTheyAreNotInIsRefusedByMembership(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{oauth: true, httpc: anyTLSClient()}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		before := f.countOf(`SELECT COUNT(*) FROM api_tokens`)
+		f.memA.do("POST", "/api/account/tokens", map[string]any{"name": "x", "access": "read", "spaces": []string{f.spaceB}, "tenant": f.tenB}).want(t, 404, "not_found")
+		if f.countOf(`SELECT COUNT(*) FROM api_tokens`) != before {
+			t.Error("a token was made for an organisation the person is not in")
+		}
+		cid := registerClient(t, a, "Notes helper")
+		_, ch := pkcePair("a")
+		req := startConsent(t, f.memA, params(cid, ch))
+		f.memA.do("POST", "/api/oauth/consent", map[string]any{"req": req, "approve": true, "spaces": []string{f.spaceB}, "access": "read", "tenant": f.tenB}).want(t, 404, "not_found")
+	})
 }

@@ -217,11 +217,18 @@ func (s *server) oauthConsentInfo(c *call) {
 		}
 		sp = append(sp, consentSpace{in.ID, in.Name, in.Perms.Names(), in.Personal, in.TenantID})
 	}
-	// The organisation the grant is bound to unless the person chooses another: the current one, when MCP is on in it.
+	// The place the grant is bound to unless the person chooses another: the current one when MCP is on there, else
+	// the first organisation with it on, and the personal home only when no organisation has it.
 	chosen := ""
 	for _, t := range tenants {
-		if t.Enabled && (chosen == "" || t.ID == c.tenant()) {
+		switch {
+		case !t.Enabled:
+		case t.ID == c.tenant():
 			chosen = t.ID
+		case chosen == "" || (tenantHome(tenants, chosen) && !t.Home):
+			if chosen != c.tenant() {
+				chosen = t.ID
+			}
 		}
 	}
 	type client struct {
@@ -484,4 +491,14 @@ func (s *server) adminRevokeGrant(c *call) {
 		return
 	}
 	s.revokeGrant(c, "")
+}
+
+// tenantHome reports whether id is the personal home among places.
+func tenantHome(places []consentTenant, id string) bool {
+	for _, p := range places {
+		if p.ID == id {
+			return p.Home
+		}
+	}
+	return false
 }

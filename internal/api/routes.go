@@ -619,9 +619,16 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 		}
-		// The route's feature comes before the space is opened: an evicted
-		// space is not restored for a request that is refused anyway, and the
-		// answer is the same for every space.
+		// The route's feature comes before the space is opened: an evicted space is not restored for a request that
+		// is refused anyway, and the answer is the same for every space. A route that names a space acts on the
+		// space's tenant, whatever organisation the caller says they are in: for a space the caller is a member of
+		// that is its tenant (their cached list: no query); for any other the request's own, so nothing is told
+		// about a space they cannot see, and the space's tenant is asked again once it is open.
+		if rt.access.kind == kindSpace && !s.single && c.p != nil {
+			if t, ok := s.spaces.TenantOfMember(c.r.Context(), c.p.User.ID, c.r.PathValue("space")); ok {
+				c.scope.tenant = t
+			}
+		}
 		if !s.featureGate(c, rt) {
 			return
 		}
@@ -631,6 +638,12 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 			defer c.sp.Release()
+			if !s.single && c.p != nil && c.scope.tenant != c.sp.Info.TenantID {
+				c.scope.tenant = c.sp.Info.TenantID
+				if !s.featureGate(c, rt) {
+					return
+				}
+			}
 			s.withFileLimit(c)
 		}
 		rt.h(s, c)

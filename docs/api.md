@@ -6260,7 +6260,7 @@ are an active member of; `enabled` is whether `features.mcp` is on there), `tena
 with (the current organisation, when MCP is on there), and each space says which
 tenant it is in. The grant reaches only that tenant's spaces, whatever else the
 person is a member of. The authorization starts when MCP is on in at least one of the places
-(`403 access_denied` otherwise). It answers with `POST /api/oauth/consent`:
+(otherwise `/oauth/authorize` answers in OAuth's shape, `403 access_denied`, and the consent routes `403 feature_off`). It answers with `POST /api/oauth/consent`:
 
 ```json
 {"req": "…", "approve": true, "spaces": ["01JD3K8Q7Z"], "access": "write", "tenant": "01JDT3NANT"}

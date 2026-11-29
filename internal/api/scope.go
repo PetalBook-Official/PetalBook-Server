@@ -80,6 +80,11 @@ func (s *server) enterScope(c *call, rt route) bool {
 		return false
 	}
 	admin := rt.access.kind == kindKey && administers(rt.access.key)
+	if admin && c.p.Grant == nil && c.p.User.IsSiteAdmin() {
+		// A site administrator's console is the site's until PetalBook-Scope narrows it (which is audited as
+		// entering a scope): the current organisation is not a scope, so a header never stands for it.
+		cur = ""
+	}
 	c.scope = actingScope{tenant: s.defaultScope(c.p), own: store.DefaultTenantID}
 	if cur != "" {
 		c.scope.tenant = cur
