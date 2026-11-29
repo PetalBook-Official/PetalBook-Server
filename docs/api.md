@@ -9545,7 +9545,7 @@ the **site layer's rule for that tenant** in the layered settings (owner,
 
 - **Features** (`features.*`, `mail.ownSender`) are whole things a tenant may or
   may not have: `features.ownSso`, `features.domains`,
-  `features.managedAccounts`, `features.idpAdmins` (default off),
+  `features.idpAdmins` (default off),
   `features.adminView`, `features.auditDownload`, `features.tenantAudit`,
   `features.ownCaptcha`, `features.ownConnections`, `features.ownDaily`, `mail.ownSender` (default
   **off**), and the setting that already existed, `features.offline`. A feature is on unless a rule says otherwise. "This
@@ -9786,7 +9786,7 @@ and storage mode; every change is audited (owner, 2026-11-23).
   rows), plan, settings (every layered key, with the layer its value
   comes from), rules (features, quotas and limits, each with its source and
   window), storage (mode, storage target, spaces waiting to move), sign-in
-  (SSO providers, social choices, domains, joining, managed accounts), mail and
+  (SSO providers, social choices, domains, joining), mail and
   integrations (SMTP, captcha, daily text, connections), usage (and the usage
   export), members and
   administrators, audit. Each section uses the tenant's endpoints of this
@@ -9801,7 +9801,7 @@ and storage mode; every change is audited (owner, 2026-11-23).
  "usage": {"people": 41, "spaces": 77, "bytes": 912680550, "heldBytes": 104857600},
  "storage": {"mode": "tenant", "spaces": {"server": 3, "own": 5, "tenant": 69},
              "target": {"kind": "github", "owner": "acme-notes", "state": "ok"}, "toMove": 8},
- "signIn": {"ssoProviders": 1, "domains": [{"domain": "acme.example", "state": "verified"}], "managed": false},
+ "signIn": {"ssoProviders": 1, "domains": [{"domain": "acme.example", "state": "verified"}]},
  "integrations": {"smtp": true, "captcha": false, "daily": 2, "connections": ["github"]},
  "siteSet": 3, "siteLocked": 1, "audit": []}
 ```
@@ -9966,7 +9966,7 @@ tenant is set, see "Rules for a tenant"; "S!" is the server's alone):
 | Keys | Kind | Layers |
 |---|---|---|
 | `features.tokens`, `features.mcp`, `features.offline` | boolean | S, T |
-| `features.ownSso`, `.domains`, `.managedAccounts`, `.idpAdmins`, `.adminView`, `.auditDownload`, `.tenantAudit`, `.ownCaptcha`, `.ownConnections`, `.ownDaily`, `.githubConnect`; `mail.ownSender` | boolean (features) | S + rule |
+| `features.ownSso`, `.domains`, `.idpAdmins`, `.adminView`, `.auditDownload`, `.tenantAudit`, `.ownCaptcha`, `.ownConnections`, `.ownDaily`, `.githubConnect`; `mail.ownSender` | boolean (features) | S + rule |
 | `features.passkeys`, `features.tenancy` | boolean | S! |
 | `signin.social` | list: provider slugs, or `["*"]` (default) | S, T (3.6 d3) |
 | `domains.joinRole` | choice: `member` or `viewer` (the account roles that are not administrator's) | S, T (3.6 d5) |
@@ -10768,6 +10768,11 @@ tenant with a rule, as for any key.
   sign-in** (`?sso_error=sso_required`; the social buttons are left off the
   tenant's page). It is met by the tenant's own SSO and by a site SSO offered to
   the tenant.
+- **Replaced in 3.7.** `signin.ssoOnlyAdmins`, `last_local_admin` and
+  `local_admin_required` below are removed by milestone 3.7's emergency accounts
+  (see "Emergency accounts" under "Several organisations per account"): under
+  `ssoOnly` all of the tenant's administrators are held to the SSO, and the way
+  back in is a designated emergency account.
 - **The back door, and `signin.ssoOnlyAdmins`.** By default (`false`) the
   tenant's administrators and the site's administrators are not refused by it:
   they keep the password. The tenant-layer key `signin.ssoOnlyAdmins` (boolean,
@@ -11135,7 +11140,7 @@ The tenant's own providers (2.7b). For GitHub:
 #### Security: `GET/PUT /api/admin/tenants/{tenant}/security`
 
 The tenant's layer of `signin.ssoOnly`, `auth.loginMode`,
-`auth.passkeys.requireRoles`, `auth.social`, `session.*` and the captcha
+`signin.passkeyRoles`, `auth.social`, `session.*` and the captcha
 contexts above, gathered as one page with 2.8's checks scoped to the tenant:
 `local_admin_required` counts the tenant's enabled administrators with a
 password; `ssoOnly` needs an enabled SSO provider of the tenant or offered to
@@ -12323,32 +12328,42 @@ exist, a `before` that is not a time, or a `dry_run` that is not a boolean.
 
 ## Several organisations per account
 
-Milestone 3.7 (contract, 2026-11-23; written for after 3.6 is merged). Accounts
-mode only. Moved forward from phase 5 by the owner, modelled on Notion: one
-account, a personal home, and membership in any number of organisations
-(tenants), with the app switching between them.
+Milestone 3.7 (contract, 2026-11-23; revised 2026-11-29 with the owner's final
+decisions; design in `docs/design/3-7.md`). Accounts mode only. Moved forward
+from phase 5 by the owner, modelled on Notion: one account, a personal home, and
+membership in any number of organisations (tenants), with the app switching
+between them.
 
 With one tenant (tenancy off) no switcher is shown. As in 3.6, nothing here
-exists to keep an earlier deployment behaving as it did (v0.x).
+exists to keep an earlier deployment behaving as it did (v0.x): the baseline
+schema is edited in place and there is no migration or compatibility code.
 
-### Home, memberships, and who administers an account
+### Home, memberships, and who administers what
+
+The rule (owner, 2026-11-29): **organisations manage only organisation things;
+a person manages their own account, whatever its email.**
 
 - **Memberships.** `tenant_members` (tenant, user, role `admin`/`member`/`viewer`,
-  `via`, `roleSource`, joined) replaces the user's single tenant. A person reaches
-  a tenant's shared spaces, groups and settings only through a membership.
-- **Home.** Every account has a home tenant (`users.tenant_id`, renamed in the
-  code to `homeTenant`; the column keeps its name). The person's **personal
-  spaces live in their home**, settings and quotas of the account itself
-  (session length, passkey rules, per-person quota of personal spaces) resolve
-  through it.
-- **Held accounts.** `users.held`: when `true`, the home tenant's
-  administrators administer the account itself (disable, password reset, email,
-  passkeys, delete: everything 3.3 and 3.5 let a tenant administrator do to a
-  user). When `false` (a **personal account**), only site administrators and the
-  person do. Managed accounts (below) are held.
-- **Every account is personal** unless it is managed: its home is the default
-  tenant and it is not held. Joining an organisation, however it happens, adds
-  a membership; it never moves the home. Only managed accounts are held.
+  `roleSource`, `via`, `state` `active`/`suspended`, `emergency`, joined)
+  holds a person's standing in an organisation. A person reaches a tenant's
+  shared spaces, groups and settings only through an active membership. `role`
+  and `roleSource` are the membership's: an account has no role of its own.
+- **The personal home is the default tenant** (`0000000000`). It has no
+  membership rows: every account is implicitly in it, and only site
+  administrators administer it. **Personal spaces always live in the default
+  tenant**, whatever organisations the person belongs to. Settings and quotas of
+  the account itself (session length, passkey rules, the per-person quota of
+  personal spaces) resolve through the site's layer.
+- **No managed or held accounts.** An account is never held by an organisation.
+  Joining an organisation, however it happens, adds a membership; it changes
+  nothing about the account. Accounts made by an organisation's administrators
+  (3.5 and the admin-create path) are ordinary personal accounts plus a
+  membership.
+- **Organisation administrators manage memberships only**: role, suspend,
+  remove. They never act on the account itself: password reset, disabling or
+  deleting it, its name, email, passkeys, sessions, linked sign-ins or tokens.
+  Only site administrators act on accounts; an account action by anyone else
+  on another person answers `403 account_not_held`.
 - **Personal spaces are never visible to an organisation's administrators**:
   not in lists, storage views, `view` (3.5) or exports, whatever the account's
   memberships, with no exception (owner, 2026-11-23). Site administrators see
@@ -12357,81 +12372,129 @@ exists to keep an earlier deployment behaving as it did (v0.x).
 The User object gains:
 
 ```json
-{"…": "…", "tenant": {"id": "0000000000", "slug": "default", "name": "Default"}, "held": false,
- "managedBy": null,
- "tenants": [{"id": "01JDT3NANT", "slug": "acme", "name": "Acme", "role": "member", "via": "domain", "joined": "…"}]}
+{"…": "…", "tenant": {"id": "0000000000", "slug": "default", "name": "Default"},
+ "tenants": [{"id": "01JDT3NANT", "slug": "acme", "name": "Acme", "role": "member", "via": "domain", "state": "active", "joined": "…"}]}
 ```
 
-`tenant` is the home. `role` is the role in the home tenant (`member` when the person is not a member
-of it). `tenants` is shown to the person and to site administrators; a tenant
-administrator sees only the entry of their own tenant.
+`tenant` is the personal home and is always the default tenant. `tenants` lists
+the memberships; it is shown to the person and to site administrators, and a
+tenant administrator sees only the entry of their own tenant. A suspended
+membership is listed with `state: "suspended"` and reaches nothing.
 
 ### The current organisation
 
 - The web app's addresses carry the organisation: `/o/{slug}/…`, and `/` for the
-  personal home. Every request it makes sends `X-PetalBook-Tenant: {id}` (the
-  home's id for the personal home).
+  personal home. `/s/{space}` stays: the space decides its own tenant. Every
+  request the app makes sends `X-PetalBook-Tenant: {id}` (the default tenant's id
+  for the personal home).
 - A request without the header uses the session's last current tenant
   (`PUT /api/session/tenant` with `{"tenant": id}` sets it; the switcher calls
-  it), so plain links work.
-- The header is checked against the person's memberships held in memory with
-  their permission entry (one lookup): a tenant they are not a member of (and
-  not their home) answers `404 not_found`, as an unknown id does.
+  it), so plain links work. The session field is only a fallback.
+- The header is checked against the person's active memberships held in memory
+  with their permission entry (one lookup): a tenant they are not an active
+  member of (and that is not the personal home) answers `404 not_found`, as an
+  unknown id does.
 - What it decides: lists (`GET /api/spaces`, search across spaces, recent,
   favourites, the home page's daily text and its settings layer), where a new
   space is made (`POST /api/spaces` makes it in the current tenant; a tenant
-  `viewer`, or a managed account in its personal home, gets `403 forbidden` or
-  `403 managed_account`; see "The viewer role"), the settings layer of everything that is not a space,
-  and the administration pages (`/api/admin/…` act on the current tenant for a
-  tenant administrator; site administrators keep `?tenant=`).
+  `viewer` gets `403 forbidden`; see "The viewer role"), the settings layer of
+  everything that is not a space, and the administration pages (`/api/admin/…`
+  act on the current tenant for a tenant administrator; site administrators keep
+  `?tenant=`). In the personal home a new space is a personal space.
 - What it does not decide: a route that names a space acts on the space's
   tenant. The person's permission there is their effective permission
   (memberships and groups, as 3.2), capped by their role in that tenant
-  (`viewer`); being a member of the space requires being a member of its
-  tenant, so no extra check is made.
+  (`viewer`).
 - Two tabs may show two organisations at once: the session is not bound to one.
 
 `GET /api/session` gains `current` (tenant id), `home` and `tenants` (the
-switcher's list: id, slug, name, role, managed), answered from the cache.
+switcher's list: id, slug, name, role, and whether the organisation needs a
+verification the session lacks), answered from the cache.
 
 ### Tokens, OAuth and MCP
 
-- An API token and an OAuth grant are **bound to one tenant** when made:
-  `POST /api/tokens` takes `tenant` (default: the current one); the OAuth
-  consent page asks which organisation (or the personal home) the client may
-  reach. The binding never changes.
+- An API token and an OAuth grant are **bound to one tenant** when made
+  (`tenant_id` is required, with no default in storage): `POST /api/tokens` takes
+  `tenant` (default: the current one); the OAuth consent page asks which
+  organisation (or the personal home) the client may reach. The binding never
+  changes, and the bound tenant must be one the person is an active member of.
 - A bound token reaches only spaces of its tenant the person can reach; for any
   other space the answer is `404 not_found`. The check is one comparison of the
   space's tenant with the token's, next to 3.2's.
 - MCP's `tools/list`, `spaces_list` and search see only the bound tenant's spaces.
 - Leaving or being removed from a tenant revokes the tokens and grants bound to
   it (the person's other tokens stay).
-- While the bound tenant lacks `integrations.tokens` (tokens) or
-  `integrations.mcp` (OAuth grants and MCP), they answer `403 feature_off`.
+- While the bound tenant lacks `features.tokens` (tokens) or `features.mcp`
+  (OAuth grants and MCP), they answer `403 feature_off`.
+- A token bound to an organisation whose rules need a proof (`ssoOnly`) is
+  authorised once through that organisation's SSO; the later expiry of a
+  session's proof does not affect an authorised token.
 
 ### Security rules per organisation
 
-An organisation's `signin.ssoOnly`, `auth.passkeys.requireRoles` and
-`session.idleDays`/`maxDays` (3.6) apply to the person **when they act in that
-organisation** (a request whose current tenant, or whose space's tenant, is it):
+An organisation's `signin.ssoOnly`, `signin.passkeyRoles` and
+`sessions.idleDays`/`maxDays` (3.6) apply to the person **when they act in that
+organisation** (a request whose current tenant, or whose space's tenant, is it).
+The account's own session follows the personal home, which is the site's layer.
 
 - The session keeps, per tenant, how and when it proved itself there:
   `proofs: {"<tenant>": {"method": "sso", "provider": "acme-entra", "at": "…"}}`.
-  Signing in fills the proof of the home and of every tenant whose rules the
-  method meets; signing in through an organisation's SSO later adds that
-  tenant's proof to the same session.
-- A request into an organisation whose rule the session does not meet answers
-  `403 tenant_sso_required` (with the provider's `start`), `403 passkey_required`, or
-  `401 session_expired_for_tenant` for its session length; the page offers the
-  step, and the rest of the session keeps working.
-- The account's own sign-in rules stay where 3.6 put them: per-address limits
-  and lockout on the site, and the home's settings for the account.
+  Signing in fills the proof of the personal home and of every tenant whose rules
+  the method meets; signing in through an organisation's SSO later adds that
+  tenant's proof to the same session. Methods are `sso`, `domain`, `password`,
+  `passkey`, `social` and `emergency`.
+- **`signin.ssoOnly`** (the key 3.6 built; there is no `signin.enforceSSO`): a
+  request into an organisation whose rule the session does not meet answers
+  `403 tenant_sso_required` with the provider's `start`. The page offers the
+  step, and the rest of the session keeps working. A social sign-in never fills
+  an SSO organisation's proof.
+- `signin.passkeyRoles` is judged by the person's role **in that tenant**:
+  `403 passkey_required`.
+- **`sessions.*` of an organisation** (`sessions.idleDays`, `sessions.maxDays`) cap
+  only the lifetime of **that organisation's proof**, and tighten the site's
+  values only. When a proof's lifetime passes the answer is
+  `401 session_expired_for_tenant`. They never shorten the account's session.
+- A disabled tenant (3.3) blocks only that organisation's context for its
+  members, never the account.
 - Site administrators are never refused by an organisation's rule.
+- The account's own sign-in rules stay where 3.6 put them: per-address limits,
+  lockout and captcha on the site (the stricter of the site's and the named
+  tenant's captcha).
+
+### Emergency accounts
+
+They replace `signin.ssoOnlyAdmins` and the `last_local_admin` rule (owner,
+2026-11-29). Under `signin.ssoOnly` all of an organisation's administrators are
+held to its SSO; the way back in when the SSO fails is an emergency account.
+
+- Each organisation names **one or two** emergency administrators
+  (`tenant_members.emergency`): `PUT /api/admin/tenants/{tenant}/members/{user}/emergency`
+  with `{"emergency": true|false}`. It needs `tenant.settings.write` and a 3.5
+  confirmation token (`action: "set_emergency"`). The person must be an active
+  administrator of the tenant and have **a password and a passkey**
+  (`409 emergency_not_ready` otherwise). More than two answers
+  `409 emergency_limit`.
+- Turning `signin.ssoOnly` on needs at least one emergency administrator
+  (`409 emergency_required`, which replaces `local_admin_required`). Taking away
+  the last emergency account of a tenant whose `ssoOnly` is on (clearing the
+  flag, demoting, suspending, removing, leaving) answers
+  `409 last_emergency_account`.
+- **Use.** The emergency way in is password plus passkey, started from the page
+  the `403 tenant_sso_required` offers. It gives the proof
+  `{"method": "emergency"}` for that tenant only: **1 hour, not sliding**, and it
+  reaches administration routes only (no spaces, no content). Every use writes
+  `emergency_signin` to the audit and notifies the organisation's other
+  administrators through the organisation's sender.
+- Site administrators are not held to an organisation's SSO and need none.
 
 ### Joining, leaving, and creating organisations
 
 3.6 built these for one tenant per person (new accounts only). From 3.7 they add
-a membership to an existing account; the endpoints keep their shapes.
+a membership to an existing account; the endpoints keep their shapes. **Every
+way goes through one function, `AddMembership(q, tenant, user, role, via)`**,
+which checks the registration mode of that organisation, `quota.people` (inside
+the transaction, with the usage row locked) and `restrictOrgs`, is idempotent,
+writes `member_added`, and drops the person's permission cache.
 
 - **Invites** (`POST /api/invites`): when the address belongs to an account,
   accepting the invite (signed in as that account) adds the membership with the
@@ -12440,153 +12503,147 @@ a membership to an existing account; the endpoints keep their shapes.
   invites is gone).
 - **By domain, automatic** (`join.domain: "auto"`): an account whose verified
   address is on the domain gets the membership at its next sign-in, or when it
-  verifies such an address, with `defaultRole`, and a notice. It may leave
-  (unless managed).
+  verifies such an address, with `defaultRole`, and a notice. It may leave.
 - **By domain, request**: `GET /api/account/joinable` lists the organisations
   whose verified domains match the person's verified address, with `join`
   (`auto`, `request`, `sso`). `POST /api/join-requests` with `{"tenant": id}`
-  (signed in) makes a request for an existing account; administrators handle it
-  as in 3.6, and approving adds the membership.
-- **Through the organisation's SSO** (the tenant's `open` mode, `jit.requireGroups`): a new
-  identity makes a personal account with the membership. For an existing
-  account see the owner's question 1 of 3.7 in docs/design/milestones/phase-3-autonomy-and-providers.md; until it is decided, an
-  organisation's provider links an identity to an existing personal account
-  only when the account's **verified** address is on a **verified** domain of
-  that tenant, never for a site administrator, and the session so made carries
-  only that tenant's proof: the personal home and other organisations need the
+  (signed in) makes a request for an existing account (one pending request per
+  account and tenant); administrators handle it as in 3.6, and approving adds
+  the membership.
+- **Through the organisation's SSO** (the tenant's `open` mode,
+  `jit.requireGroups`): a new identity makes a personal account with the
+  membership. **An existing personal account** is signed in by the organisation's
+  SSO only when all hold (owner's answer to question 1, 2026-11-29): the
+  identity provider's address is marked verified, it is on a **verified domain**
+  of that organisation, and it is a **verified** address of that account. It is
+  never done for a site administrator. The session so made carries **only that
+  organisation's proof**: the personal home and other organisations need the
   account's own way in (password, passkey, social sign-in, or an identity the
-  person linked themself).
-- **Leaving**: `DELETE /api/account/tenants/{tenant}`. Refused for the home of
-  a held account, for a managed account (`403 managed_account`), for the last
-  enabled administrator of the tenant (`409 last_admin`), and while the person
+  person linked themself). Otherwise the person signs in by their own method
+  first and links the identity.
+- **Leaving**: `GET /api/account/tenants/{tenant}/leave` (the plan) and
+  `DELETE /api/account/tenants/{tenant}`. Refused for the last active
+  administrator of the tenant (`409 last_admin`), for the last emergency account
+  while `ssoOnly` is on (`409 last_emergency_account`), and while the person
   solely owns spaces of the tenant that have other members and no heir
-  (`409 heir_required`, as 3.5).
+  (`409 heir_required`, as 3.5). Spaces the person alone owns with no other
+  member go to the organisation's recycle bin after the plan is confirmed.
 - **Removing a member**: `GET /api/admin/tenants/{tenant}/members/{user}/removal`
   (the plan) and `DELETE …/members/{user}` (`{"heir", "transfers", "reason"}`):
   3.5's rules for deleting a person, applied only to the tenant's spaces:
   spaces the person alone owns with no other member go to the tenant's recycle
-  bin, those with members are transferred, the rest are left; their group
-  memberships in the tenant, their tokens and grants bound to it, and the
-  tenant's proofs of their sessions are dropped. The account itself is not
-  touched. Restoring the membership from the recycle item restores the spaces
-  recycled with it, as 3.5.
+  bin, those with members are transferred, the rest are left. Also dropped: their
+  group memberships and role grants in the tenant, their tokens and grants bound
+  to it, the tenant's proofs of their sessions, links whose provider belongs to
+  the tenant, and pending invites. Spaces of the tenant synced through the
+  person's link become `connection_missing`. The account itself is not touched.
+  Restoring the membership from the recycle item restores the spaces recycled
+  with it, as 3.5.
 - **Members list**: `GET /api/admin/tenants/{tenant}/members?q=&role=&via=&cursor=&limit=`,
   one query over `tenant_members` joined to `users`, keyset cursor;
-  `PATCH …/members/{user}` with `{"role"}`. Each row has `held` and `managed`;
-  account actions (`PATCH /api/users/{id}` beyond `role`, password reset,
-  disable, `DELETE /api/users/{id}`) answer `403 account_not_held` for a member
-  the tenant does not hold. `/api/users…` lists the current tenant's members, as
-  before.
+  `PATCH …/members/{user}` with `{"role", "state"}` (role, suspend). Each row has
+  `role`, `via`, `state`, `emergency` and `joined`, and nothing about the account
+  beyond the name and address a member list shows. Account actions
+  (`PATCH /api/users/{id}` beyond what a membership holds, password reset,
+  disable, `DELETE /api/users/{id}`) answer `403 account_not_held` for a caller
+  who is not a site administrator acting on another person. `/api/users…` lists
+  the current tenant's members, as before.
 - **Creating an organisation** when signed in: `POST /api/tenants` with
   `{"name", "slug"}` (needs `tenant.selfService`): the caller becomes its
   `admin`. Over `tenant.selfService.perPerson` (counted by account, the tenants
   it created that still exist): `409 tenant_limit`; the server-wide caps answer
   `429 rate_limited`. An address of a domain with `restrictOrgs` answers `409
   domain_managed` as in 3.6, checked on each of the person's verified
-  addresses. Managed accounts: `403 managed_account`.
-
-### Managed accounts
-
-Modelled on Notion's managed users. Per verified domain, off by default:
-`PATCH /api/admin/tenants/{tenant}/domains/{domain}` with `{"managed": true}`.
-
-- **Needs**: the tenant's feature `features.managedAccounts` (`403
-  feature_off`), the claim verified, and an enabled SSO provider of the
-  tenant (or a site provider offered to it) routed to the domain; `409 conflict`
-  otherwise. If the feature is turned off, the claim lapses or the provider
-  is removed, managing stops (accounts become personal again, below) and the
-  administrators are told.
-- **Preview and confirmation**: `GET …/domains/{domain}/managed` returns the plan
-  (`{"accounts": n, "skipped": [{"reason": "site_admin" | "held_elsewhere"}], "personalSpaces": n}`);
-  turning it on takes a 3.5 confirmation token (`POST /api/admin/confirm` with
-  `action: "manage_accounts"`).
-- **Which accounts**: those whose **verified** address is on the domain, now
-  and later (an account that verifies such an address becomes managed). Site
-  administrators are never managed (skipped, audited). Accounts held by another
-  tenant are skipped.
-- **What it does** to such an account: `held: true`, its home becomes the
-  managing tenant, `managedBy` names it, and it gets a membership there (by the
-  join rules, `defaultRole`) if it had none. Then:
-  - it cannot create personal spaces or organisations (`403 managed_account`);
-  - it signs in only through the tenant's SSO: a password, passkey or social
-    sign-in answers `403 tenant_sso_required` with the provider's `start` (the account's
-    sessions made otherwise end at their next request);
-  - it joins by the rules above;
-  - **its existing personal spaces are not deleted** and stay invisible to the
-    organisation's administrators. The person is shown them at sign-in with two
-    choices per space: **move into the organisation**
-    (`POST /api/account/spaces/{space}/move` with `{"tenant": id}`: the space
-    becomes the organisation's, the person stays its owner, its members must be
-    members of the organisation or are listed for the person to resolve first,
-    `409 conflict`) or **export** (`POST /api/account/exports` with
-    `{"spaces": [...]}`: 3.5's export for the person's own personal spaces, kept
-    7 days, audited). Until then they stay as they are, usable by the person.
-- Each account taken in writes `account_managed`; the person sees a notice at
-  their next sign-in saying who manages the account and what changed.
-- **Turning it off** makes those accounts personal again (`held: false`, home
-  the default tenant), keeps every membership, and writes `account_released`.
-- **Without managed accounts**, people of the domain keep their own personal
-  home and are also members of the organisation; this is the main case.
+  addresses.
+- A new **account** follows the site's registration mode; a new **membership**
+  follows that organisation's mode.
+- A personal account may have no memberships. An organisation never loses its
+  last active administrator, except by a site administrator.
 
 ### Usage, quotas and audit
 
-- `usage` rows are per (tenant, user). A space counts against the tenant it is
-  in and against the per-person allowance of whoever created it, in that tenant;
-  personal spaces count against the home. 3.3's totals and their rules are
-  unchanged; `GET /api/account/usage` answers per tenant.
+- `usage` rows are per (tenant, user), and the table's key is `(kind, id,
+  tenant_id)`. A space counts against the tenant it is in and against the
+  per-person allowance of whoever created it, in that tenant; personal spaces
+  count against the default tenant. 3.3's totals and their rules are unchanged;
+  `GET /api/account/usage` answers per tenant.
+- **`quota.people`** counts the active memberships of a tenant (the default tenant
+  counts all accounts), checked in `AddMembership` inside the transaction so two
+  joins cannot pass the last place together.
+- Rates follow the token's bound tenant, otherwise the space's tenant or the
+  current tenant.
 - Audit rows carry the tenant they are about: a space's tenant; for a
   membership, that tenant; for the account itself (password, passkeys, email,
-  sign-in), the home, visible to the home's administrators only when the
-  account is held; a sign-in through an organisation's SSO is also written to
+  sign-in), the default tenant, seen by site administrators only; a sign-in
+  through an organisation's SSO and an emergency sign-in are also written to
   that organisation.
+- **Mail**: account and security mail always uses the site's sender;
+  organisation mail (invite, join decision, removal, emergency notice) uses the
+  organisation's sender; space notifications use the space's tenant's sender.
+- **Daily text**: the current tenant's layer; the personal home uses the site's.
+- **IdP admin groups** change only the membership in the provider's owner tenant.
 
 ### Data isolation, updated
 
 3.3's contract and its three tests stay, with these changes:
 
-- The cross-tenant link check (`INSERT … SELECT`) joins the person's
+- The cross-tenant link check (`INSERT … SELECT`) joins the person's active
   `tenant_members` row for the space's tenant instead of comparing two
-  `tenant_id`s: adding a member, a group member, or transferring a space writes
-  nothing unless the person is a member of that tenant. A personal space may be
-  shared only with people who share at least one tenant with its owner.
+  `tenant_id`s: adding a member, a group member, a role grant, or transferring a
+  space writes nothing unless the person is a member of that tenant. A personal
+  space (in the default tenant) may be shared only with people who share at
+  least one organisation with its owner.
+- `authz.SubjectOf(siteAdmin, memberships)` builds the permission subject from
+  the memberships; a tenant key needs a site-wide key or an active membership in
+  that tenant. The `viewer` ceiling is per membership (`ListUserAccess` joins
+  `tenant_members`; a space of a non-default tenant without an active membership
+  is dropped from the cache).
 - The fixture gains an account that is a member of both tenants A and B, with a
   personal space: every route is called with A and with B as the current tenant
-  and with tokens bound to each, and must answer only that tenant's data; A's
-  administrator must not see the personal space.
-- The final query also asserts that every space membership's person is a member
-  of the space's tenant (or its owner's personal home).
+  and with tokens bound to each, and an administrator of A acts on that member;
+  each must answer only that tenant's data, and A's administrator must not see
+  the personal space.
+- The final queries also assert that every space membership, group membership
+  and role grant of a person has a membership in the tenant it belongs to (or is
+  in the default tenant), and that every token's bound tenant is a membership.
 
 ### Storage of this section
 
-SQLite and PostgreSQL.
+SQLite and PostgreSQL, baseline schema edited in place.
 
-New: `tenant_members` (primary key `(tenant_id, user_id)`, index `(user_id)`),
-`users.held`, `users.managed_by`, a `tenant_id` on API
-tokens and OAuth grants, `current_tenant` and `proofs` on sessions,
-`tenant_domains.managed`, and `tenant_id` in the key of `usage`.
+New: `tenant_members` (primary key `(tenant_id, user_id)`; indexes `(user_id)`,
+`(tenant_id, name_key, user_id)`, `(tenant_id, joined, user_id)` and a partial
+index on `role = 'admin'` that replaces `users_admins`; at most two `emergency`
+rows per tenant, checked in the transaction); `tenant_id` NOT NULL with no
+default on API tokens and OAuth grants; `tenant_id` in the key of `usage`; a
+unique `(tenant_id, user_id)` on pending `join_requests`; `roles.ceiling`
+(reserved for custom roles). `users.role` and `users.role_source` move to the
+membership. `current_tenant`, `proofs` and `client` on sessions already exist
+(3.6).
 
 ### Audit
 
 | `kind` | When | `detail` |
 |---|---|---|
-| `member_added`, `member_removed`, `member_role_changed`, `member_left` | a membership changed | `tenant`, `user`, `via`, `role`, `transfers`, `recycled` |
+| `member_added`, `member_removed`, `member_role_changed`, `member_left`, `member_suspended` | a membership changed | `tenant`, `user`, `via`, `role`, `transfers`, `recycled` |
 | `tenant_created` | as 3.6, plus `by: "member"` for a signed-in person | `tenant`, `user` |
-| `managed_enabled`, `managed_disabled` | managed accounts turned on or off for a domain | `domain`, `accounts` |
-| `account_managed`, `account_released`, `account_manage_skipped` | one account taken in, let go, or skipped | `user`, `domain`, `reason` |
-| `personal_space_moved` | a personal space moved into an organisation | `space`, `tenant` |
-| `account_export_created`, `account_export_downloaded` | a person exported their own personal spaces | `export`, `spaces` |
+| `emergency_set`, `emergency_cleared` | an emergency account designated or released | `tenant`, `user` |
+| `emergency_signin` | an emergency account used (the organisation's other administrators are notified) | `tenant`, `user` |
 
 ### Errors of this section
 
 | Code | Status | When |
 |---|---|---|
-| `managed_account` | 403 | a managed account creating a personal space or an organisation, or leaving its organisation |
-| `account_not_held` | 403 | an account action by a tenant administrator on a member the tenant does not hold |
-| `last_admin` | 409 | the last enabled administrator of a tenant leaving it, or being demoted or removed |
-| `last_local_admin` | 409 | while a tenant's `signin.ssoOnly` is on: demoting, disabling or deleting its last enabled administrator with a password (3.6 d4) |
+| `account_not_held` | 403 | an account action (password reset, disabling, deleting, name, email, passkeys, sessions, links, tokens) on another person by anyone who is not a site administrator |
+| `last_admin` | 409 | the last active administrator of a tenant leaving it, or being demoted, suspended or removed |
+| `last_emergency_account` | 409 | taking away the last emergency account of a tenant whose `signin.ssoOnly` is on (replaces `last_local_admin`) |
+| `emergency_required` | 409 | turning `signin.ssoOnly` on while the tenant has no emergency account (replaces `local_admin_required`) |
+| `emergency_not_ready` | 409 | designating a person who is not an active administrator with a password and a passkey |
+| `emergency_limit` | 409 | a third emergency account |
 | `tenant_limit` | 409 | a signed-in person over `tenant.selfService.perPerson` |
-| `tenant_sso_required` | 403 | acting in an organisation that requires its SSO without that proof; a managed account signing in another way; with `start` |
-| `session_expired_for_tenant` | 401 | the organisation's session length passed for this session's proof |
+| `tenant_sso_required` | 403 | acting in an organisation whose `signin.ssoOnly` is on without that organisation's proof; with `start`. (`sso_required` is the 409 of registration and stays) |
+| `session_expired_for_tenant` | 401 | the organisation's proof outlived its `sessions.*` cap |
+| `feature_off` | 403 | a token or grant bound to an organisation whose `features.tokens` or `features.mcp` is off (the code is `feature_off`; there is no `capability_off`) |
 | `heir_required`, `domain_managed`, `rate_limited` | as 3.5, 3.6 | |
 
 ## Connections to GitLab and Gitea

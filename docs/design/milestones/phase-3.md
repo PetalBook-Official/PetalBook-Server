@@ -824,7 +824,7 @@ single-user mode (see 1.7 in [phase-0-1.md](phase-0-1.md)).
 | 3.4 | Git storage module: first settle the package boundary and interface inside this repository; publishing it as a module under KazuhaHub and switching Rackbook over needs the owner's nod | 2.7, 3.1 (both change `gitstore`) |
 | 3.5 | Storage management: usage and status by person and by space (read-only stored measurements), recycle bin, deleting and transferring people, batch actions and second confirmation, admin viewing and export (all audited), a per-tenant single-file limit; **archive** (a tier below eviction) and smart restore at sign-in; **a site storage budget and a storage-pressure controller** (replacing the separate cleanup thresholds); automatic detection of partial sync | 3.1 (cache state, cleanup, `lastUsed`), 2.7b (disconnect connections when deleting a person, record per provider whether partial sync is supported); 3.3 |
 | 3.6 | Tenant autonomy, finishing the permission model: each tenant's capabilities and **limit table** (set by hand by the site admin, each value records its source, can have a start and end date; the boundary for plans and billing is reserved, and neither billing nor payment is done); two layered policies, where assets go and "remotes that cannot do partial sync"; all admin items sorted by list into three kinds; layering gets a "minimum requirement" and a reason; the site admin's tenant detail page; storage mode (server, own remote, the tenant's own storage target); a tenant's own SSO, email domains (DNS verification) and the per-domain SSO entry, sender, captcha, daily-text interface, own connections (GitHub App, etc.); social sign-in separate from SSO; several sign-in methods for one account, preset templates for social sign-in and custom OIDC / OAuth 2.0 providers (added by the owner 2026-11-23); email unique site-wide and sign-in mainly by email; four ways to join an organization; organization self-registration | 3.5 (the same admin pages and isolation table, the tenant share of storage pressure), 2.7b (the provider interface, multiple Apps, automatic repository creation), 3.1 (the tenant layer of the storage settings, partial cache); the GitLab / Gitea storage targets need 3.8 |
-| 3.7 | One account in several organizations (moved up from phase 5): a personal home and an organization membership table, switching organizations in the UI, an organization admin manages only the organization's things, managed accounts; join-by-domain and self-service organization creation of 3.6 become multi-member here | 3.6 (the ways to join, domains and self-registration are all first done as "one person, one tenant"; capabilities) |
+| 3.7 | One account in several organizations (moved up from phase 5): a personal home and an organization membership table, switching organizations in the UI, an organization admin manages only the organization's memberships and things, never the account itself, and **emergency accounts** for organizations that require SSO; join-by-domain and self-service organization creation of 3.6 become multi-member here. **Managed accounts are dropped** (the owner, 2026-11-29: organizations manage only organization things, a person manages their own account, whatever its email) | 3.6 (the ways to join, domains and self-registration are all first done as "one person, one tenant"; capabilities) |
 | 3.8 | Connections for GitLab (gitlab.com and self-hosted) and Gitea / Forgejo / Codeberg: one admin-configured OAuth app per host, and the user connects once; create repositories, sync, and serve as a tenant's storage target (added by the owner 2026-11-23) | 2.7b (the provider interface); can run in parallel with 3.5, and goes before the storage-target part of 3.6 |
 | 3.9 | Avatars and brand icons: people's avatars, space icons (stored in the space's own repository), organization logos; every upload is re-encoded on the server; the sign-in buttons, connections, remote and storage pages use the official brand icons, bundled with the web app (added by the owner 2026-11-23) | 2.7b (connections, using the connection's avatar), 3.5 (archiving keeps a small copy of the icon), 3.3 (organizations) |
 | 3.10 | **UI overhaul** (the owner, 2026-11-24, placed after 3.5 and before 3.6, see "The 3.10 direction" in [decisions-2026-11-24.md](../decisions-2026-11-24.md)): a separate admin console (a left sidebar of major items, tabs at the top for sub-pages, tables, separate detail pages); the skeleton of message notifications; validation moved out of the sidebar; hover buttons for favourites and pinning inside folders; a close button for the settings dialog; errors translated by code; a full check on phone and tablet; onboarding for new users; the page header only changes values | 3.5 (the admin pages, the table template) |
@@ -874,7 +874,7 @@ single-user mode (see 1.7 in [phase-0-1.md](phase-0-1.md)).
      capabilities, site defaults, each tenant's limit table (source, start and end
      dates, audit events for changes and for exceeding a limit, usage export),
      plans, the billing boundary (only an internal interface is kept), the
-     effective set in memory, `403 capability_off`, the preview and second
+     effective set in memory, `403 feature_off` (first `capability_off`), the preview and second
      confirmation when a capability is turned off; the site admin's tenant detail
      page and `overview`, values and locks the site sets for a tenant (`setBy`,
      `siteLock`);
@@ -914,8 +914,8 @@ single-user mode (see 1.7 in [phase-0-1.md](phase-0-1.md)).
   3.7 changes "person and tenant" into a membership table, these become "add an
   organization to the account", and the shape of the interfaces does not change.
   The 3.7 contract is written before 3.6 is merged, and work starts after 3.6 is
-  merged (it changes exactly the isolation and sessions that 3.6 just settled, and
-  managed accounts also have to check the capabilities of 3.6).
+  merged (it changes exactly the isolation and sessions that 3.6 just settled).
+  The design and the PR split are in `docs/design/3-7.md`.
 - **3.7 is reviewed in several parts**:
   1. The membership table and the home (the isolation table, the checks of
      `INSERT … SELECT` changed to go by the membership table);
@@ -923,8 +923,9 @@ single-user mode (see 1.7 in [phase-0-1.md](phase-0-1.md)).
      permission cache adds the tenant;
   3. Usage and quota recorded by (tenant, person); admin pages and audit by
      organization;
-  4. Managed accounts (turning on, sign-in requirements, moving away or exporting
-     the personal space);
+  4. Emergency accounts (designating, the console-only proof, `ssoOnly` for all
+     admins) and the SSO auto-link rule (replacing the dropped managed accounts,
+     owner 2026-11-29);
   5. UI: switching organizations, the personal home, organizations that can be
      joined.
   Parts 1, 2 and 4 each get their own review.
@@ -965,8 +966,7 @@ single-user mode (see 1.7 in [phase-0-1.md](phase-0-1.md)).
   "existing deployments or data keep working after an upgrade": no "behavior
   unchanged after the upgrade", no moving old settings as they are to the
   site-wide layer, no compatibility with the `legacyCallback` of 2.8 and the old
-  `--oidc-*` (the provider split of 3.6 replaces them), no old visibility and
-  managed accounts brought by migration in 3.7, and no special handling of
+  `--oidc-*` (the provider split of 3.6 replaces them), no old visibility brought by migration in 3.7, and no special handling of
   duplicate emails. The contracts directly state the new rules. Migration files
   still exist (numbers unchanged), only so that the databases used for
   development and demos can be opened, with no promise of an upgrade path that
