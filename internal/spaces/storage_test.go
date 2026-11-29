@@ -667,11 +667,15 @@ func TestARestoreThatCannotReachTheRemoteFailsAtOnceAndLeavesNothing(t *testing.
 func TestAtMostTwoRestoresRunAtOnce(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := remoteManager(t, st)
-		remote := filterBare(t)
-		seedRemote(t, remote, 1)
+		// A repository is one space's remote: each space has its own.
+		remote := func() string {
+			r := filterBare(t)
+			seedRemote(t, r, 1)
+			return r
+		}
 		var ids []string
 		for i := 0; i < 3; i++ {
-			in, h := f.connected(fmt.Sprintf("S%d", i), remote)
+			in, h := f.connected(fmt.Sprintf("S%d", i), remote())
 			h.Release()
 			ids = append(ids, in.ID)
 		}
@@ -726,14 +730,18 @@ func TestARoundEvictsTheSpacesNotUsedForTheConfiguredTimeOnly(t *testing.T) {
 	defer func() { DiskFree = old }()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := remoteManager(t, st)
-		remote := filterBare(t)
-		seedRemote(t, remote, 1)
-		old, oh := f.connected("Old", remote)
+		// A repository is one space's remote: each space has its own.
+		remote := func() string {
+			r := filterBare(t)
+			seedRemote(t, r, 1)
+			return r
+		}
+		old, oh := f.connected("Old", remote())
 		oh.Release()
 		f.idle(20 * 24 * time.Hour)
-		recent, rh := f.connected("Recent", remote)
+		recent, rh := f.connected("Recent", remote())
 		rh.Release()
-		pinned, ph := f.connected("Pinned", remote)
+		pinned, ph := f.connected("Pinned", remote())
 		ph.Release()
 		if err := f.m.SetPinned(ctx, pinned.ID, true); err != nil {
 			t.Fatal(err)
@@ -773,15 +781,19 @@ func TestARoundEvictsTheSpacesNotUsedForTheConfiguredTimeOnly(t *testing.T) {
 func TestADiskThatIsShortEvictsLeastRecentlyUsedFirstButNeverWhatWasUsedRecently(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := remoteManager(t, st)
-		remote := filterBare(t)
-		seedRemote(t, remote, 1)
-		a, ah := f.connected("A", remote)
+		// A repository is one space's remote: each space has its own.
+		remote := func() string {
+			r := filterBare(t)
+			seedRemote(t, r, 1)
+			return r
+		}
+		a, ah := f.connected("A", remote())
 		ah.Release()
 		f.idle(3 * time.Hour)
-		b, bh := f.connected("B", remote)
+		b, bh := f.connected("B", remote())
 		bh.Release()
 		f.idle(3 * time.Hour)
-		c, ch := f.connected("C", remote)
+		c, ch := f.connected("C", remote())
 		ch.Release()
 		time.Sleep(100 * time.Millisecond)
 		f.idle(30 * time.Hour) // all are past minIdleHours (24 h)
