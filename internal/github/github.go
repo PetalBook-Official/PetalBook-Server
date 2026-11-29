@@ -116,7 +116,9 @@ type Service struct {
 	pending   map[string]*pendingApp  // Apps GitHub made that could not be saved, by administrator (guarded by mu)
 	onLost    func(spaceIDs []string) // told the spaces that lost GitHub access (guarded by mu)
 	onChange  func(userID string)
-	autoAt    time.Time // when the App was last re-checked because a token was refused
+	gate      func(ctx context.Context, tenant string) bool // what a check of a storage target is paid with (guarded by mu)
+	onTarget  func(ctx context.Context, c TargetChange)     // told a target changed by itself (guarded by mu)
+	autoAt    time.Time                                     // when the App was last re-checked because a token was refused
 	// guard says whether a person's sign-in link may be given up (they have
 	// another way to sign in); providersChanged is told when the GitHub row
 	// was written, so the sign-in side reads it again.

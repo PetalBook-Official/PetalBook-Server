@@ -420,7 +420,13 @@ var isolationRoutes = map[string]isoEntry{
 	"POST /api/admin/tenants/{tenant}/daily/try": {kind: isoParam, body: func(f *tenFx, id string) any {
 		return map[string]any{"api": map[string]any{"id": "evil", "name": "Evil", "url": "https://quotes.example.org/q", "text": "q"}}
 	}},
-	"GET /api/admin/tenants/{tenant}/captcha": {kind: isoParam},
+	"GET /api/admin/tenants/{tenant}/storage/target": {kind: isoParam},
+	"PUT /api/admin/tenants/{tenant}/storage/target": {kind: isoParam, body: func(f *tenFx, id string) any {
+		return map[string]any{"kind": "github", "installation": 4242, "prefix": ""}
+	}},
+	"DELETE /api/admin/tenants/{tenant}/storage/target":     {kind: isoParam},
+	"POST /api/admin/tenants/{tenant}/storage/target/check": {kind: isoParam},
+	"GET /api/admin/tenants/{tenant}/captcha":               {kind: isoParam},
 	"PUT /api/admin/tenants/{tenant}/captcha": {kind: isoParam, body: func(f *tenFx, id string) any {
 		return map[string]any{"provider": "image", "enabled": true}
 	}},

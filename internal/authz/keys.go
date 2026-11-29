@@ -55,6 +55,7 @@ var (
 	TenantTokensRevoke    = Register("tenant.tokens.revoke", ScopeTenant, "", "Revoke people's API tokens and app authorizations")
 	TenantPermissionsRead = Register("tenant.permissions.read", ScopeTenant, "", "List the permission keys")
 	TenantGitHubManage    = Register("tenant.github.manage", ScopeTenant, "", "Install the site's GitHub App on the organisation's GitHub account, and see, change or disconnect the organisation's installations")
+	TenantStorageManage   = Register("tenant.storage.manage", ScopeTenant, "", "See, set, check and remove the organisation's storage target: the GitHub organisation its spaces' repositories are made in")
 	TenantDomainsManage   = Register("tenant.domains.manage", ScopeTenant, "features.domains", "Claim the organisation's email domains, verify them by DNS, keep others from making organisations on them, and remove them")
 	TenantSigninManage    = Register("tenant.signin.manage", ScopeTenant, "features.ownSso", "Add, change, test and remove the organisation's own single sign-on providers (OpenID Connect and SAML), and route its verified domains to them")
 

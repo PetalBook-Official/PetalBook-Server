@@ -64,7 +64,8 @@ type WebhookResult struct {
 // Webhook takes one delivery of GitHub's webhook: its X-GitHub-Event, its
 // X-Hub-Signature-256 and its body. The signature is checked, with the App's
 // webhook secret and in constant time, before anything of the body is read.
-// Events other than installation's created and deleted do nothing. A created
+// Events other than installation's created, deleted, suspend, unsuspend
+// and new_permissions_accepted do nothing. A created
 // event is taken only when the caller's NewInstalls hook says so (the site's
 // switch); a deleted one always is. A pending claim it completes is asked of
 // the caller's Recheck hook first. Either hook missing refuses.
@@ -155,6 +156,13 @@ func (s *Service) Webhook(ctx context.Context, event, signature string, body []b
 			}
 		}
 		res.Uninstalled = u
+	case "suspend", "unsuspend", "new_permissions_accepted":
+		if id <= 0 {
+			return nil, errf(http.StatusBadRequest, CodeInvalid, "The installation event names no installation.")
+		}
+		if err := s.targetEvent(ctx, ev.Action, id); err != nil {
+			return nil, err
+		}
 	}
 	return res, nil
 }
@@ -227,6 +235,11 @@ func (s *Service) claim(ctx context.Context, o store.InstallOwner, claimer strin
 		s.log.Error("could not forget who installed a GitHub installation", "error", err)
 	}
 	s.forgetNoApp(acct.Login)
+	if o.TenantID != "" {
+		// An organisation that installed the App on its GitHub organisation
+		// again gets its storage target back.
+		s.rebindTargets(ctx, o.TenantID, acct, id)
+	}
 	s.changed("") // spaces that lost access through it are fetched again
 	return ""
 }

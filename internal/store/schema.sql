@@ -377,6 +377,8 @@ CREATE TABLE remotes (
 -- "The spaces using a connection": one index scan for both roles.
 CREATE INDEX remotes_installation ON remotes(installation_id) WHERE installation_id <> 0;
 CREATE INDEX remotes_cred_user ON remotes(cred_user_id) WHERE cred_user_id <> '';
+-- "The spaces made at a storage target".
+CREATE INDEX remotes_target ON remotes(target_id) WHERE target_id <> '';
 
 -- Server-wide records as text by key (most are JSON): what is not a setting.
 -- The daily text's interfaces and providers, the captcha's site key, the
@@ -998,11 +1000,10 @@ CREATE TABLE provider_shares (
 CREATE INDEX provider_shares_tenant ON provider_shares(tenant_id);
 
 -- Where the spaces of an owner ('site' or a tenant id) get repositories made
--- automatically (3.6: a tenant's own storage target; nothing reads the columns
--- after namespace_id yet).
+-- automatically (3.6: a tenant's own storage target).
 --   app:        for a GitHub target, whose App made the installation: 'site'
---               (an installation of the site's App shared with the tenant),
---               'tenant' (the tenant's own App); '' for the others.
+--               (the tenant's own installation of the site's App), 'tenant'
+--               (the tenant's own App; reserved, not built); '' for the others.
 --   prefix:     put before a space's slug in the name of its repository.
 --   state:      'checking' (a check is under way or has not run), 'ok' or
 --               'broken'; state_error is what the last failed check said and
@@ -1030,6 +1031,8 @@ CREATE TABLE storage_targets (
   updated         BIGINT NOT NULL
 );
 CREATE INDEX storage_targets_owner ON storage_targets(owner);
+-- A tenant has one target in use; the site's own may be several.
+CREATE UNIQUE INDEX storage_targets_in_use ON storage_targets(owner) WHERE in_use <> 0 AND owner <> 'site';
 
 -- A target of the site offered to a tenant (as provider_shares does for sign-in).
 CREATE TABLE storage_target_shares (
