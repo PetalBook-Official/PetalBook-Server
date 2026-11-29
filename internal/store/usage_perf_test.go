@@ -26,7 +26,7 @@ func TestUsageCosts(t *testing.T) {
 		if err := st.Tx(ctx, func(q store.Q) error {
 			for i := 0; i < people; i++ {
 				id := fmt.Sprintf("U%07d", i)
-				if _, err := q.Exec(ctx, `INSERT INTO users(id, username, name, email, role, disabled, created, email_verified, passkey_required, tenant_id, site_admin) VALUES (?, ?, ?, '', 'member', 0, ?, 0, 0, ?, 0)`,
+				if _, err := q.Exec(ctx, `INSERT INTO users(id, username, name, email, disabled, created, email_verified, passkey_required, tenant_id, site_admin) VALUES (?, ?, ?, '', 0, ?, 0, 0, ?, 0)`,
 					id, id, id, now.UnixMilli(), store.DefaultTenantID); err != nil {
 					return err
 				}

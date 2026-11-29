@@ -16,7 +16,7 @@ import (
 // at every sign-in through it the person is made one while the identity
 // provider says they are in one of the groups, and given back the role they
 // held before when they are not. The role records who gave it and what it
-// replaced (users.role_source, store.IdPRoleSource): only a sign-in through
+// replaced (the membership's role_source, store.IdPRoleSource): only a sign-in through
 // that same provider takes it back, and only on a definite answer. An
 // administrator made by a person is never taken back by a sign-in.
 //
@@ -181,7 +181,7 @@ func (s *Service) giveBackRole(ctx context.Context, q store.Q, u *store.User, sr
 		to = "member"
 	}
 	if to == "viewer" {
-		if owned, err := store.OwnedSpacesDirect(ctx, q, u.ID); err != nil {
+		if owned, err := store.OwnedSpacesDirect(ctx, q, u.ID, u.TenantID); err != nil {
 			return "", "", false, err
 		} else if len(owned) > 0 {
 			to = "member"

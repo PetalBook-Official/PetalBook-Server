@@ -99,16 +99,12 @@ func TestListQueriesUseIndexes(t *testing.T) {
 		tenants := []string{store.DefaultTenantID, "T000000002", "T000000003"}
 		const n = 8000
 		tenantOf := func(i int) string { return tenants[[]int{0, 0, 0, 0, 1, 1, 2, 0}[i%8]] }
-		bulk(t, st, "users", "id, username, name, name_key, role, disabled, created, tenant_id, last_active", n, 200, func(i int) []any {
-			role := "member"
-			if i%50 == 0 {
-				role = "admin"
-			}
+		bulk(t, st, "users", "id, username, name, name_key, disabled, created, tenant_id, last_active", n, 200, func(i int) []any {
 			var active any
 			if i%3 != 0 {
 				active = now.Add(-time.Duration(i%977) * time.Hour).UnixMilli()
 			}
-			return []any{fmt.Sprintf("U%07d", i), fmt.Sprintf("user%d", i), fmt.Sprintf("User %d", i), fmt.Sprintf("user %d", i), role, 0, now.Add(time.Duration(i) * time.Minute).UnixMilli(), tenantOf(i), active}
+			return []any{fmt.Sprintf("U%07d", i), fmt.Sprintf("user%d", i), fmt.Sprintf("User %d", i), fmt.Sprintf("user %d", i), 0, now.Add(time.Duration(i) * time.Minute).UnixMilli(), tenantOf(i), active}
 		})
 		bulk(t, st, "usage", "kind, id, tenant_id, spaces, bytes, held_bytes, remote_spaces, dormant, created, last_active, grace_spaces, overdue_spaces", n, 100, func(i int) []any {
 			over := 0

@@ -486,12 +486,12 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 		// what they own has been handed to someone else (their personal space
 		// is theirs and does not count).
 		if role == authz.RoleViewer && u.Role != role {
-			owned, err := store.OwnedSharedSpaces(ctx, q, u.ID)
+			owned, err := store.OwnedSharedSpaces(ctx, q, u.ID, u.TenantID)
 			if err != nil {
 				return err
 			}
 			if len(owned) > 0 {
-				direct, err := store.OwnedSpacesDirect(ctx, q, u.ID)
+				direct, err := store.OwnedSpacesDirect(ctx, q, u.ID, u.TenantID)
 				if err != nil {
 					return err
 				}
@@ -553,6 +553,25 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 				return errLastLocalAdmin()
 			}
 		}
+		// Whether the person administers the server and their role are two writes
+		// that depend on each other for a person of the default tenant (who has a
+		// row only for a role other than the one the flag implies): a person
+		// stops being an administrator of the server before their role changes,
+		// and becomes one after.
+		siteChanged := site != u.IsSiteAdmin()
+		setSite := func() error {
+			if err := store.SetSiteAdmin(ctx, q, u.ID, site); err != nil {
+				return err
+			}
+			old["siteAdmin"], changed["siteAdmin"] = u.IsSiteAdmin(), site
+			u.SiteAdmin = site
+			return nil
+		}
+		if siteChanged && !site {
+			if err := setSite(); err != nil {
+				return err
+			}
+		}
 		if role != u.Role {
 			if err := store.SetRole(ctx, q, u.ID, role); err != nil {
 				return err
@@ -565,12 +584,10 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 				return err
 			}
 		}
-		if site != u.IsSiteAdmin() {
-			if err := store.SetSiteAdmin(ctx, q, u.ID, site); err != nil {
+		if siteChanged && site {
+			if err := setSite(); err != nil {
 				return err
 			}
-			old["siteAdmin"], changed["siteAdmin"] = u.IsSiteAdmin(), site
-			u.SiteAdmin = site
 		}
 		if disabled != u.Disabled {
 			if err := store.SetDisabled(ctx, q, u.ID, disabled); err != nil {

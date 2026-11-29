@@ -563,11 +563,11 @@ func (m *Manager) OpenAs(ctx context.Context, user store.User, access authz.Subj
 	return m.openForIndex(ctx, user, access, true, spaceID, true, false)
 }
 
-// AccessOf is what an account holds outside spaces by its built-in role, for
+// AccessOf is what an account holds outside spaces by its role in its own tenant, for
 // a caller that has no subject of its own (the session cache's has its custom
 // roles too).
 func AccessOf(u store.User) authz.Subject {
-	return authz.SubjectFor(u.Role, u.SiteAdmin, u.TenantID)
+	return authz.SubjectOf(u.IsSiteAdmin(), store.MembershipsOf(u, nil))
 }
 
 // OpenMember is Open for a credential that is not the person's own session
@@ -624,7 +624,12 @@ func (m *Manager) openForIndex(ctx context.Context, user store.User, access auth
 		// tenant.spaces.manage there: asked first in their own tenant (no query
 		// for anyone else), then in the space's.
 		if !haveAccess {
-			access = AccessOf(user)
+			// Their real memberships, with their states: a suspended one holds nothing.
+			ms, err := store.ListMemberships(ctx, m.opt.Store.Q(), user.ID)
+			if err != nil {
+				return nil, err
+			}
+			access = authz.SubjectOf(user.IsSiteAdmin(), store.MembershipsOf(user, ms))
 		}
 		if !access.Can(authz.TenantSpacesManage, user.TenantID) && !access.SiteWide(authz.TenantSpacesManage) {
 			return nil, ErrNotFound

@@ -164,6 +164,12 @@ func storedEmailKey(email string) string {
 // InsertUser adds a user, and its address (if any) as its primary one, in one
 // transaction. A taken username or id is a unique violation (see UniqueOn); a
 // taken address is ErrEmailTaken.
+//
+// The account has no role of its own: u.Role, when it is not empty, is written
+// as the person's membership of their tenant (via ViaAdmin; a person of the
+// default tenant has one only for a role other than the one they have without
+// a row, see HomeRoleIsImplicit). The paths that need a way in, a cap or an
+// audit row leave Role empty and call AddMembership after.
 func InsertUser(ctx context.Context, q Q, u User) error {
 	if u.TenantID == "" {
 		u.TenantID = DefaultTenantID
@@ -171,11 +177,17 @@ func InsertUser(ctx context.Context, q Q, u User) error {
 	return atomically(ctx, q, func(q Q) error {
 		// The row starts without its address; SetPrimaryEmail writes it and
 		// its copy.
-		_, err := q.Exec(ctx, `INSERT INTO users(`+userCols+`, name_key, email_key) VALUES (?, ?, ?, '', ?, ?, ?, 0, ?, ?, ?, ?, ?, '')`,
-			u.ID, u.Username, u.Name, u.Role, b2i(u.Disabled), ms(u.Created), b2i(u.PasskeyRequired), u.TenantID, b2i(u.SiteAdmin), b2i(u.RemoteExempt),
+		_, err := q.Exec(ctx, `INSERT INTO users(`+userInsertCols+`, name_key, email_key) VALUES (?, ?, ?, '', ?, ?, 0, ?, ?, ?, ?, ?, '')`,
+			u.ID, u.Username, u.Name, b2i(u.Disabled), ms(u.Created), b2i(u.PasskeyRequired), u.TenantID, b2i(u.SiteAdmin), b2i(u.RemoteExempt),
 			FoldName(u.Name))
 		if err != nil {
 			return err
+		}
+		if u.Role != "" && !HomeRoleIsImplicit(u.TenantID, u.Role, u.SiteAdmin) {
+			if _, err := q.Exec(ctx, `INSERT INTO tenant_members(`+memberCols+`)
+				VALUES (?, ?, ?, '', ?, 'active', 0, ?, ?)`, u.TenantID, u.ID, u.Role, ViaAdmin, ms(u.Created), FoldName(u.Name)); err != nil {
+				return err
+			}
 		}
 		if u.Email != "" {
 			if _, err := SetPrimaryEmail(ctx, q, u.ID, u.Email, u.EmailVerified, "", PrimaryOpts{Now: u.Created}); err != nil {

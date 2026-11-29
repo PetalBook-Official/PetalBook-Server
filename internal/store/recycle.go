@@ -728,7 +728,7 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 			where := `WHERE s.id = ?`
 			wargs := []any{item.SpaceID}
 			if userCol >= 0 {
-				from += ` JOIN users u ON u.tenant_id = s.tenant_id`
+				from += ` JOIN users u ON ` + inTenantSQL("u", "s.tenant_id")
 				where += ` AND u.id = ? AND u.deleted_at IS NULL`
 				wargs = append(wargs, jsonValue(r[userCol]))
 			}
@@ -759,7 +759,7 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 			return out, err
 		}
 		res, err := q.Exec(ctx, `INSERT INTO space_members(space_id, user_id, role, created)
-			SELECT s.id, u.id, 'owner', ? FROM spaces s JOIN users u ON u.tenant_id = s.tenant_id
+			SELECT s.id, u.id, 'owner', ? FROM spaces s JOIN users u ON `+inTenantSQL("u", "s.tenant_id")+`
 			WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0
 			ON CONFLICT (space_id, user_id) DO UPDATE SET role = 'owner'`, ms(now), item.SpaceID, owner)
 		if err := oneRow(res, err); err != nil {
@@ -770,8 +770,8 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 	// the ceiling would cap it anyway, and a space is never left owned by a
 	// person who cannot own it.
 	if _, err := q.Exec(ctx, `UPDATE space_members SET role = 'viewer' WHERE space_id = ? AND role = 'owner'
-		AND user_id IN (SELECT id FROM users WHERE role = 'viewer')
-		AND EXISTS (SELECT 1 FROM spaces s WHERE s.id = space_members.space_id AND s.personal_of IS NULL)`, item.SpaceID); err != nil {
+		AND user_id IN (SELECT m.user_id FROM tenant_members m JOIN spaces s ON s.tenant_id = m.tenant_id WHERE s.id = ? AND m.role = 'viewer')
+		AND EXISTS (SELECT 1 FROM spaces s WHERE s.id = space_members.space_id AND s.personal_of IS NULL)`, item.SpaceID, item.SpaceID); err != nil {
 		return out, err
 	}
 	var owners int

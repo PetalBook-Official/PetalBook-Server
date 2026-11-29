@@ -554,6 +554,13 @@ func tenantOrDefault(id string) string {
 	return id
 }
 
+// defaultAdminIDsSQL is who may administer the default tenant, from the two
+// partial indexes that hold them (the server's administrators, and the active
+// administrators with a row there): a million personal accounts are not scanned.
+// Its one argument is the default tenant's id.
+const defaultAdminIDsSQL = `SELECT id FROM users WHERE site_admin = 1 AND deleted_at IS NULL
+	UNION SELECT user_id FROM tenant_members WHERE tenant_id = ? AND role = 'admin' AND state = 'active'`
+
 // TenantAdmin is an administrator of a tenant as its overview lists them.
 type TenantAdmin struct {
 	ID, Username, Name string
@@ -563,17 +570,23 @@ type TenantAdmin struct {
 
 // TenantAdmins returns the administrators of the scope's tenant, the oldest
 // first, at most limit of them, and how many there are. Both read the partial
-// index users_admins, so a tenant of millions of people costs no more than one
+// partial index of the memberships' administrators, so a tenant of millions of people costs no more than one
 // of ten. A scope of every tenant is refused: the list is one tenant's.
 func TenantAdmins(ctx context.Context, q Q, sc Scope, limit int) (out []TenantAdmin, total int, err error) {
 	if sc.all {
 		return nil, 0, errors.New("store: TenantAdmins needs a one-tenant scope")
 	}
-	cond, args := sc.cond("tenant_id")
-	if err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE `+cond+` AND role = 'admin' AND deleted_at IS NULL`, args...).Scan(&total); err != nil {
+	// The memberships' administrators; the default tenant's are its site
+	// administrators, and those who have a row there.
+	// Only active administrators count: a suspended one administers nothing.
+	from, order, args := `tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL WHERE m.tenant_id = ? AND m.role = 'admin' AND m.state = 'active'`, `m.joined, m.user_id`, []any{sc.tenant}
+	if sc.tenant == DefaultTenantID {
+		from, order, args = `users u WHERE u.id IN (`+defaultAdminIDsSQL+`) AND u.tenant_id = ? AND u.deleted_at IS NULL AND `+userRoleSQL("u")+` = 'admin'`, `u.created, u.id`, []any{DefaultTenantID, DefaultTenantID}
+	}
+	if err = q.QueryRow(ctx, `SELECT COUNT(*) FROM `+from, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := q.Query(ctx, `SELECT id, username, name, site_admin, disabled FROM users WHERE `+cond+` AND role = 'admin' AND deleted_at IS NULL ORDER BY created, id LIMIT ?`, append(args, limit)...)
+	rows, err := q.Query(ctx, `SELECT u.id, u.username, u.name, u.site_admin, u.disabled FROM `+from+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, 0, err
 	}

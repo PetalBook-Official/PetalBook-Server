@@ -12,11 +12,46 @@ import (
 // Site is held in every tenant. It is built when the session cache loads the
 // person, and is never changed after: requests share it.
 //
-// Today it is made from the account's role and site-administrator flag
-// (SubjectFor); from 3.7 a person's memberships of organizations fill Tenant.
+// It is made from the account's site-administrator flag and its memberships
+// (SubjectOf): each active membership fills Tenant with the keys of its role,
+// so a person holds a role per organization. Members keeps the memberships
+// themselves (all of them, suspended too), for the checks that ask whether the
+// person stands in a tenant at all (Active).
 type Subject struct {
-	Site   Set
-	Tenant map[string]Set
+	Site    Set
+	Tenant  map[string]Set
+	Members map[string]Member
+}
+
+// The states of a membership.
+const (
+	MemberActive    = "active"
+	MemberSuspended = "suspended"
+)
+
+// Member is one person's standing in one organization: what the session cache
+// keeps of a membership.
+type Member struct {
+	Role      string
+	State     string
+	Emergency bool
+}
+
+// Membership is a membership as SubjectOf takes it: the tenant, and the
+// person's role and standing there.
+type Membership struct {
+	Tenant    string
+	Role      string
+	State     string
+	Emergency bool
+}
+
+// Active reports whether the subject stands in tenant: it has an active
+// membership there (or acts narrowed to it, NarrowTo). A site key held across
+// the site needs none; that is the caller's to ask (SiteWide).
+func (s Subject) Active(tenant string) bool {
+	m, ok := s.Members[tenant]
+	return ok && m.State == MemberActive
 }
 
 // Can reports whether the subject holds k in tenant (tenant is ignored for a
@@ -45,9 +80,29 @@ func (s Subject) In(tenant string) Set { return s.Site.Union(s.Tenant[tenant]) }
 // are set aside, and no key is held across the site, so the tenant's features
 // bind it (Decide). It never holds more than s. s is not changed.
 // It costs one intersection of bit sets: the tenant keys are built once.
+//
+// The standing is the subject's own: a person narrowed to a tenant where they
+// have a membership keeps that membership (with its state), and holds keys
+// there only while it is active. A person with none holds keys there only when
+// the site gives them (an administrator of the server entering the tenant), and
+// then stands in it as its administrator; nothing else makes a standing up.
 func (s Subject) NarrowTo(tenant string) Subject {
 	buildRoles()
-	return Subject{Tenant: map[string]Set{tenant: s.In(tenant).Intersect(tenantAdminSet)}}
+	m, has := s.Members[tenant]
+	siteKeys := s.Site.Intersect(tenantAdminSet)
+	switch {
+	case has && m.State == MemberActive:
+	case !siteKeys.Empty():
+		m, has = Member{Role: "admin", State: MemberActive}, true
+	}
+	out := Subject{Tenant: map[string]Set{tenant: {}}}
+	if has {
+		out.Members = map[string]Member{tenant: m}
+		if m.State == MemberActive {
+			out.Tenant[tenant] = s.In(tenant).Intersect(tenantAdminSet)
+		}
+	}
+	return out
 }
 
 // TenantKeys are the keys the subject holds acting in tenant (what NarrowTo keeps): the tenant keys of its site keys
@@ -89,7 +144,7 @@ func (s Subject) WithGrants(gs []Grant) Subject {
 	}
 	grantable := GrantableKeys()
 	tenantKeys := OfScope(ScopeTenant).Intersect(grantable)
-	out := Subject{Site: s.Site, Tenant: make(map[string]Set, len(s.Tenant)+len(gs))}
+	out := Subject{Site: s.Site, Tenant: make(map[string]Set, len(s.Tenant)+len(gs)), Members: s.Members}
 	for t, set := range s.Tenant {
 		out.Tenant[t] = set
 	}
@@ -98,6 +153,11 @@ func (s Subject) WithGrants(gs []Grant) Subject {
 		case g.Scope == ScopeSite && g.Tenant == "":
 			out.Site = out.Site.Union(g.Keys.Intersect(OfScope(ScopeSite).Intersect(grantable).Union(tenantKeys)))
 		case (g.Scope == ScopeSite || g.Scope == ScopeTenant) && g.Tenant != "":
+			// A role is held in a tenant by someone who stands in it: a
+			// suspended or removed member holds nothing there.
+			if !s.Active(g.Tenant) {
+				continue
+			}
 			out.Tenant[g.Tenant] = out.Tenant[g.Tenant].Union(g.Keys.Intersect(tenantKeys))
 		}
 	}
@@ -160,23 +220,40 @@ func RoleSet(role string) (Set, bool) {
 	return Set{}, false
 }
 
-// SubjectFor is the subject of an account from what the account says today:
-// its role ("admin" or "member"), whether it administers the whole server, and
-// its tenant. An administrator of the whole server is a site administrator;
-// another administrator one of their tenant.
-func SubjectFor(role string, siteAdmin bool, tenant string) Subject {
+// SubjectOf is the subject of a person from whether they administer the whole
+// server and the memberships they hold. An administrator of the server holds
+// the site keys, which include every tenant key in every tenant, so their
+// memberships add nothing to what they hold (they stay in Members). For anyone
+// else each active membership holds the keys of its role in its tenant, and a
+// suspended one holds nothing; a role this build does not know holds nothing.
+// A person with no membership holds nothing outside spaces.
+func SubjectOf(siteAdmin bool, ms []Membership) Subject {
 	buildRoles()
-	switch {
-	case role == "admin" && siteAdmin:
-		return Subject{Site: siteAdminSet}
-	case role == "admin":
-		return Subject{Tenant: map[string]Set{tenant: tenantAdminSet}}
-	case role == "member":
-		return Subject{Tenant: map[string]Set{tenant: memberSet}}
-	case role == "viewer":
-		return Subject{Tenant: map[string]Set{tenant: viewerSet}}
+	var sub Subject
+	if siteAdmin {
+		sub.Site = siteAdminSet
 	}
-	return Subject{}
+	if len(ms) == 0 {
+		return sub
+	}
+	sub.Members = make(map[string]Member, len(ms))
+	for _, m := range ms {
+		sub.Members[m.Tenant] = Member{Role: m.Role, State: m.State, Emergency: m.Emergency}
+		if siteAdmin || m.State != MemberActive {
+			continue
+		}
+		role := m.Role
+		if role == "admin" { // a membership's administrator is the built-in tenant administrator
+			role = RoleTenantAdmin
+		}
+		if set, ok := RoleSet(role); ok {
+			if sub.Tenant == nil {
+				sub.Tenant = make(map[string]Set, len(ms))
+			}
+			sub.Tenant[m.Tenant] = set
+		}
+	}
+	return sub
 }
 
 // SpaceCeiling is the most of a space's permissions an account of this role

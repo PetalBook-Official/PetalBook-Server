@@ -60,11 +60,8 @@ CREATE INDEX tenants_created_by ON tenants(created_by) WHERE created_by <> '';
 -- a site administrator; 'provider:<slug>' a trusted sign-in; 'tenant_admin' a
 -- tenant administrator
 -- alone, which does not count for merging a sign-in by address).
--- role_source is who gave the role: '' for a person (an administrator, an invite,
--- the way the account was made) and 'idp:<provider id>:<role held before>' for
--- a tenant's own identity provider, which gave the administrator role to a
--- group at sign-in and takes it back (giving the old role back) when the person
--- leaves the group; any change by a person clears it.
+-- The person's role and who gave it are the membership's (tenant_members): the
+-- account has none of its own.
 -- terms_accepted is JSON (at, termsUrl, privacyUrl; '' when never asked), quota
 -- a person's own limits (JSON; '' follows the tenant and the site).
 -- deleted_at is when the person was deleted (NULL for everyone else) and
@@ -80,7 +77,6 @@ CREATE TABLE users (
   name_key          TEXT COLLATE "C" NOT NULL DEFAULT '',
   email             TEXT COLLATE "C" NOT NULL DEFAULT '',
   email_key         TEXT COLLATE "C" NOT NULL DEFAULT '',
-  role              TEXT COLLATE "C" NOT NULL,
   disabled          BIGINT NOT NULL DEFAULT 0,
   created           BIGINT NOT NULL,
   email_verified    BIGINT NOT NULL DEFAULT 0,
@@ -88,7 +84,6 @@ CREATE TABLE users (
   passkey_required  BIGINT NOT NULL DEFAULT 0,
   remote_exempt     BIGINT NOT NULL DEFAULT 0,
   site_admin        BIGINT NOT NULL DEFAULT 0,
-  role_source       TEXT COLLATE "C" NOT NULL DEFAULT '',
   terms_accepted    TEXT COLLATE "C" NOT NULL DEFAULT '',
   quota             TEXT COLLATE "C" NOT NULL DEFAULT '',
   deleted_at        BIGINT,
@@ -98,31 +93,33 @@ CREATE TABLE users (
   first_write       BIGINT
 );
 CREATE INDEX users_created ON users(created);
-CREATE INDEX users_role ON users(role, disabled);
 -- The lists of people read this partial index, which holds only those who are
 -- not deleted.
 CREATE INDEX users_live ON users(tenant_id, created, id) WHERE deleted_at IS NULL;
+-- The administrators of the whole server, a handful among the people: the checks
+-- that keep one read this, not the table.
+CREATE INDEX users_site_admins ON users(id) WHERE site_admin = 1 AND deleted_at IS NULL;
 -- The administration's list of people (3.10) pages by keyset over one of these
 -- for each sort; the *_all ones serve an administrator of the whole server.
 CREATE INDEX users_live_all ON users(created, id) WHERE deleted_at IS NULL;
--- The administrators of one tenant, for its overview: a tenant's few
--- administrators are read without walking its people.
-CREATE INDEX users_admins ON users(tenant_id, created, id) WHERE role = 'admin' AND deleted_at IS NULL;
 CREATE INDEX users_live_name ON users(tenant_id, name_key, id) WHERE deleted_at IS NULL;
 CREATE INDEX users_live_name_all ON users(name_key, id) WHERE deleted_at IS NULL;
 CREATE INDEX users_live_active ON users(tenant_id, last_active DESC, id) WHERE deleted_at IS NULL;
 CREATE INDEX users_live_active_all ON users(last_active DESC, id) WHERE deleted_at IS NULL;
 
--- Who is in which organisation (3.7). A person is in the default tenant
--- (their personal home) without a row: it has no memberships, and only site
--- administrators administer it. role is the person's role in the tenant and
+-- Who is in which organisation (3.7), and the one place a person's role is
+-- kept: users has none. role is the person's role in the tenant and
 -- role_source who gave it ('' a person, or what IdPRoleSource makes); via how
--- they came in (open: the tenant's registration was open); state 'suspended' keeps the row and shuts the person out of
--- the tenant; emergency marks one of the at most two administrators who may
--- sign in when the tenant's single sign-on is down (the cap is kept in the
--- transaction that sets it). joined and name_key (copied from the account)
--- serve the lists by keyset. Until the reads move here (3.7) the account's own
--- tenant_id, role and role_source are written alongside, with the same values.
+-- they came in (open: the tenant's registration was open); state 'suspended'
+-- keeps the row and shuts the person out of the tenant; emergency marks one of
+-- the at most two administrators who may sign in when the tenant's single
+-- sign-on is down (the cap is kept in the transaction that sets it). joined and
+-- name_key (copied from the account) serve the lists by keyset.
+-- The default tenant is the personal home of everyone, so a person is in it
+-- without a row, as a member (a site administrator as an administrator): a
+-- million personal accounts cost no rows. A row there records only a role that
+-- is not that: a viewer, or an administrator of the default tenant who is not a
+-- site administrator. The people of any other tenant all have one.
 CREATE TABLE tenant_members (
   tenant_id   TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   user_id     TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -53,13 +53,13 @@ func TestMakingAViewerCountsTheSpacesAGroupOwns(t *testing.T) {
 		if err := store.AddLocalMembers(ctx, st.Q(), "GOWN000000", []string{"U-mel"}, now); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := store.OwnedSharedSpaces(ctx, st.Q(), "U-mel"); err != nil || len(got) != 0 {
+		if got, err := store.OwnedSharedSpaces(ctx, st.Q(), "U-mel", store.DefaultTenantID); err != nil || len(got) != 0 {
 			t.Fatalf("%v %v", got, err)
 		}
 		if err := store.AddSpaceGroup(ctx, st.Q(), "S1", "GOWN000000", "owner", now); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := store.OwnedSharedSpaces(ctx, st.Q(), "U-mel"); err != nil || !slices.Equal(got, []string{"S1"}) {
+		if got, err := store.OwnedSharedSpaces(ctx, st.Q(), "U-mel", store.DefaultTenantID); err != nil || !slices.Equal(got, []string{"S1"}) {
 			t.Fatalf("%v %v", got, err)
 		}
 	})

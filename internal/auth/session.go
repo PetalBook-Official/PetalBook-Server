@@ -220,15 +220,17 @@ func (s *Service) cachedEntry(ctx context.Context, id string) (*store.User, auth
 	return u, access, nil
 }
 
-// AccessOf is what an account holds outside spaces by its built-in role: from
-// its role and site-administrator flag (3.7 adds its memberships of
-// organizations). SubjectOf adds the custom roles it holds.
+// AccessOf is what an account holds outside spaces by its role in its own
+// tenant and its site-administrator flag, for a caller that has not read its
+// memberships (single-user mode, where there is one account). SubjectOf reads
+// all of them, and adds the custom roles it holds.
 func AccessOf(u store.User) authz.Subject {
-	return authz.SubjectFor(u.Role, u.SiteAdmin, u.TenantID)
+	return authz.SubjectOf(u.IsSiteAdmin(), store.MembershipsOf(u, nil))
 }
 
-// SubjectOf is what an account holds outside spaces: its built-in role and
-// the custom roles given to it or to its groups. The grants are read only
+// SubjectOf is what an account holds outside spaces: its role in each
+// organisation it is in (one indexed read of its memberships) and the custom
+// roles given to it or to its groups. The grants are read only
 // while some custom role exists (store.Store.CustomRoles, one atomic load), so
 // a server without any pays nothing. The session cache keeps the result.
 //
@@ -240,7 +242,11 @@ func AccessOf(u store.User) authz.Subject {
 // the account functions take the caller's subject as a parameter and never
 // rebuild it.
 func (s *Service) SubjectOf(ctx context.Context, u store.User) (authz.Subject, error) {
-	sub := AccessOf(u)
+	ms, err := store.ListMemberships(ctx, s.st.Q(), u.ID)
+	if err != nil {
+		return authz.Subject{}, err
+	}
+	sub := authz.SubjectOf(u.IsSiteAdmin(), store.MembershipsOf(u, ms))
 	if !s.st.CustomRoles() {
 		return sub, nil
 	}

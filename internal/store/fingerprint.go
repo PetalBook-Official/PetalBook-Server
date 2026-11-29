@@ -142,7 +142,7 @@ func UserFingerprints(ctx context.Context, q Q, sc Scope, ids []string) (map[str
 	for i, id := range ids {
 		idArgs[i] = id
 	}
-	rows, err := q.Query(ctx, `SELECT id, tenant_id, role, disabled, site_admin FROM users WHERE deleted_at IS NULL AND `+cond+` AND id IN (`+ph+`)`, append(args, idArgs...)...)
+	rows, err := q.Query(ctx, `SELECT id, tenant_id, `+userRoleSQL("users")+`, disabled, site_admin FROM users WHERE deleted_at IS NULL AND `+cond+` AND id IN (`+ph+`)`, append(args, idArgs...)...)
 	if err != nil {
 		return nil, err
 	}

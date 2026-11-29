@@ -1127,7 +1127,7 @@ func TestABulkJobChecksTheAdministratorForEachItem(t *testing.T) {
 		var once sync.Once
 		demote.Store(func() {
 			once.Do(func() {
-				if _, err := a.st.Q().Exec(context.Background(), `UPDATE users SET role = 'member' WHERE id = ?`, admAID); err != nil {
+				if _, err := a.st.Q().Exec(context.Background(), `INSERT INTO tenant_members(tenant_id, user_id, role, via, joined) VALUES (?, ?, 'member', 'admin', 0) ON CONFLICT (tenant_id, user_id) DO UPDATE SET role = 'member'`, store.DefaultTenantID, admAID); err != nil {
 					t.Error(err)
 				}
 				a.auth.Forget(admAID)

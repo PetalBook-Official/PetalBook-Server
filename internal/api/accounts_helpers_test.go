@@ -142,12 +142,14 @@ func eachAccountsWith(t *testing.T, o accOpts, fn func(t *testing.T, a *acc)) {
 	})
 }
 
-// assertMembershipsMatchAccounts is the dual-write invariant of 3.7, checked
-// at the end of every accounts-mode test: every account whose tenant is not the
-// default one has an active membership there with the same role (and role
-// source), whatever way the account was made. It reads the database the test
-// ended with, so a way of making accounts that forgets the membership fails the
-// first test that uses it.
+// assertMembershipsMatchAccounts is the invariant of 3.7, checked at the end of
+// every accounts-mode test: every account whose tenant is not the default one
+// has an active membership there (the account's role is that membership's),
+// and every link of a person to a space or a group of a tenant, and every role
+// they hold in it, has a membership of that tenant behind it (unless the tenant
+// is the default, or they administer the server). It reads the database the
+// test ended with, so a way of making accounts or links that forgets the
+// membership fails the first test that uses it.
 func assertMembershipsMatchAccounts(t *testing.T, st *store.Store) {
 	t.Helper()
 	bad, err := store.MembershipMismatches(context.Background(), st.Q())
@@ -156,6 +158,13 @@ func assertMembershipsMatchAccounts(t *testing.T, st *store.Store) {
 	}
 	if len(bad) > 0 {
 		t.Errorf("accounts of a tenant without a matching active membership: %v", bad)
+	}
+	links, err := store.LinksWithoutMembership(context.Background(), st.Q())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links) > 0 {
+		t.Errorf("links of people without a membership of the tenant: %v", links)
 	}
 }
 

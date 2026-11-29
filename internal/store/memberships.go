@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"petalbook.app/server/internal/authz"
 )
 
 // Memberships (3.7): who is in which organisation, with what role. The default
-// tenant is the personal home of everyone and has no rows. AddMembership is
+// tenant is the personal home of everyone and has rows only for a role that is
+// not the implicit one (HomeRoleIsImplicit). AddMembership is
 // the one way a person comes into an organisation; the quota of people and the
 // cap of emergency accounts are kept in the transaction that adds them.
 
@@ -42,6 +45,10 @@ var (
 	ErrInvalidMembership = errors.New("invalid membership")
 	// ErrEmergencyLimit: the tenant has its two emergency accounts.
 	ErrEmergencyLimit = errors.New("a tenant has at most two emergency accounts")
+	// ErrHeirRequired: the person is the only owner of a space of the tenant,
+	// which would be left with none: it passes to someone first (3.7 PR 8 makes
+	// the transfer and the plan of leaving).
+	ErrHeirRequired = errors.New("the person is the only owner of a space")
 	// ErrNotMember: the person is not in the tenant.
 	ErrNotMember = errors.New("not a member of the tenant")
 )
@@ -342,12 +349,37 @@ func SetEmergency(ctx context.Context, q Q, tenant, user string, on bool) error 
 	})
 }
 
-// RemoveMembership takes a person out of a tenant, with the custom roles they
-// held there. ErrNotFound when they were not in it.
+// RemoveMembership takes a person out of a tenant, with what they held there:
+// their places in its spaces and groups (their own personal space stays theirs)
+// and the custom roles they held. ErrNotFound when they were not in it, and
+// ErrHeirRequired, with nothing changed, when they are the only owner of one of
+// its spaces (direct, with no other owner and no group owning it): a space is
+// never left without an owner. Handing the space on, and the plan that asks
+// for it, are PR 8's. The caller drops the person's cached session and space
+// list after the commit (auth.Service.RemoveMember does).
 func RemoveMembership(ctx context.Context, q Q, tenant, user string) error {
 	return atomically(ctx, q, func(q Q) error {
+		if _, err := GetMembership(ctx, q, tenant, user); err != nil {
+			return err
+		}
+		sole, err := strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
+			WHERE m.user_id = ? AND m.role = 'owner' AND s.tenant_id = ? AND s.personal_of IS NULL
+			AND NOT EXISTS (SELECT 1 FROM space_members o WHERE o.space_id = m.space_id AND o.role = 'owner' AND o.user_id <> m.user_id)
+			AND NOT EXISTS (SELECT 1 FROM space_groups g WHERE g.space_id = m.space_id AND g.role = 'owner') ORDER BY m.space_id`, user, tenant)
+		if err != nil {
+			return err
+		}
+		if len(sole) > 0 {
+			return ErrHeirRequired
+		}
 		res, err := q.Exec(ctx, `DELETE FROM tenant_members WHERE tenant_id = ? AND user_id = ?`, tenant, user)
 		if err := oneRow(res, err); err != nil {
+			return err
+		}
+		if _, err = q.Exec(ctx, `DELETE FROM space_members WHERE user_id = ? AND space_id IN (SELECT id FROM spaces WHERE tenant_id = ? AND personal_of IS NULL)`, user, tenant); err != nil {
+			return err
+		}
+		if _, err = q.Exec(ctx, `DELETE FROM group_members WHERE user_id = ? AND group_id IN (SELECT id FROM groups WHERE tenant_id = ?)`, user, tenant); err != nil {
 			return err
 		}
 		// Their custom roles of the tenant: held in it, by a role of it, or in
@@ -360,19 +392,75 @@ func RemoveMembership(ctx context.Context, q Q, tenant, user string) error {
 }
 
 // MembershipMismatches lists the accounts that live in a tenant other than the
-// default and have no active membership there with their role, its source and name key:
-// the account's own columns and the membership are written together (until the
-// reads move to the memberships), and any left apart is a bug.
+// default and have no membership there (suspended is still one) with their name key: the
+// account's tenant is a membership's (3.7 reads every role from it), and the
+// name key is the one thing the account and the membership still both hold.
+// Any left apart is a bug.
 func MembershipMismatches(ctx context.Context, q Q) ([]string, error) {
 	return strCol(ctx, q, `SELECT u.id FROM users u WHERE u.tenant_id <> ? AND NOT EXISTS (
-		SELECT 1 FROM tenant_members m WHERE m.tenant_id = u.tenant_id AND m.user_id = u.id AND m.state = 'active'
-		AND m.role = u.role AND m.role_source = u.role_source AND m.name_key = u.name_key) ORDER BY u.id`, DefaultTenantID)
+		SELECT 1 FROM tenant_members m WHERE m.tenant_id = u.tenant_id AND m.user_id = u.id
+		AND m.name_key = u.name_key) ORDER BY u.id`, DefaultTenantID)
 }
 
-// syncMemberRole writes an account's role and its source to its membership in
-// the tenant the account is in (a person of the default tenant has none).
-func syncMemberRole(ctx context.Context, q Q, user, role, source string) error {
-	_, err := q.Exec(ctx, `UPDATE tenant_members SET role = ?, role_source = ?, emergency = CASE WHEN ? = 'admin' THEN emergency ELSE 0 END
-		WHERE user_id = ? AND tenant_id = (SELECT tenant_id FROM users WHERE id = ?)`, role, source, role, user, user)
-	return err
+// LinksWithoutMembership lists the links of people to a tenant's spaces and
+// groups, and the custom roles they hold there, whose person has no membership
+// in that tenant: every space_members, group_members and role_grants row has
+// one, unless the tenant is the default, whose people are all in it, or the
+// person administers the server (a takeover makes one a member of a space of
+// any tenant). Each row is "table person tenant". Any is a bug.
+func LinksWithoutMembership(ctx context.Context, q Q) ([]string, error) {
+	return strCol(ctx, q, `SELECT 'space_members ' || x.user_id || ' ' || x.tenant_id FROM (
+			SELECT m.user_id, s.tenant_id FROM space_members m JOIN spaces s ON s.id = m.space_id
+			UNION SELECT m.user_id, g.tenant_id FROM group_members m JOIN groups g ON g.id = m.group_id
+		) x WHERE x.tenant_id <> ? AND NOT EXISTS (SELECT 1 FROM tenant_members t WHERE t.tenant_id = x.tenant_id AND t.user_id = x.user_id)
+		AND NOT EXISTS (SELECT 1 FROM users a WHERE a.id = x.user_id AND `+siteAdminSQL("a")+`)
+		UNION ALL
+		SELECT 'role_grants ' || g.subject_id || ' ' || g.tenant_id FROM role_grants g
+		WHERE g.subject_kind = 'user' AND g.tenant_id <> '' AND g.tenant_id <> ?
+		AND NOT EXISTS (SELECT 1 FROM tenant_members t WHERE t.tenant_id = g.tenant_id AND t.user_id = g.subject_id)
+		ORDER BY 1`, DefaultTenantID, DefaultTenantID)
+}
+
+// HomeRoleIsImplicit reports whether a role is the one a person has in the
+// tenant without a row: only in the default tenant, where everyone is a member
+// and an administrator of the server an administrator. Any other role there
+// (a viewer, an administrator who is not one of the server) has a row, and so
+// does every role of any other tenant.
+func HomeRoleIsImplicit(tenant, role string, siteAdmin bool) bool {
+	if tenant != DefaultTenantID {
+		return false
+	}
+	if siteAdmin {
+		return role == "admin"
+	}
+	return role == "member"
+}
+
+// inTenantSQL is the condition that the person of the users row u (its alias)
+// is in the tenant of the column tenantCol, for the statements that link a
+// person to a tenant's space or group (a link is made only by joining on it,
+// so nothing the caller checked can be got round): an active membership there,
+// or the default tenant for a person whose own tenant it is, where everyone is
+// in without a row.
+func inTenantSQL(u, tenantCol string) string {
+	return `(` + u + `.tenant_id = ` + tenantCol + ` AND ` + tenantCol + ` = '` + DefaultTenantID + `'
+		OR EXISTS (SELECT 1 FROM tenant_members tm WHERE tm.tenant_id = ` + tenantCol + ` AND tm.user_id = ` + u + `.id AND tm.state = 'active'))`
+}
+
+// MembershipsOf is the memberships of a person as authz.SubjectOf takes them:
+// the rows ms (ListMemberships), and their own tenant's, from the role the
+// account was read with, when no row says it: the default tenant has none for a
+// person who is a member there (or an administrator of the server). ms may be
+// nil for a caller that did not read them: the own tenant's is then all there is.
+func MembershipsOf(u User, ms []Membership) []authz.Membership {
+	out := make([]authz.Membership, 0, len(ms)+1)
+	home := false
+	for _, m := range ms {
+		out = append(out, authz.Membership{Tenant: m.TenantID, Role: m.Role, State: m.State, Emergency: m.Emergency})
+		home = home || m.TenantID == u.TenantID
+	}
+	if !home && u.Role != "" {
+		out = append(out, authz.Membership{Tenant: u.TenantID, Role: u.Role, State: authz.MemberActive})
+	}
+	return out
 }

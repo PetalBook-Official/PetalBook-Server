@@ -62,6 +62,10 @@ func (m *Manager) syncNotice(id, prev string, st space.RemoteStatus) {
 		if mb.Role != "owner" {
 			continue
 		}
+		// A suspended or removed owner is no one to tell about the space.
+		if _, _, err := store.MemberStanding(ctx, q, id, mb.UserID); err != nil {
+			continue
+		}
 		err := store.NotifyUser(ctx, q, mb.UserID, store.NotifySync, id, map[string]string{"space": name, "event": event, "state": st.State, "kind": st.Kind}, now)
 		if err != nil {
 			m.log.Warn("could not write a notification", "space", id, "error", err)

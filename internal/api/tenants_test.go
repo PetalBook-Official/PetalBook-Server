@@ -177,7 +177,7 @@ func TestTenantAdministratorsSeeAndChangeOnlyTheirTenant(t *testing.T) {
 		if got := names(f.admB, "/api/users"); fmt.Sprint(got) != "[adm-b mem-b]" {
 			t.Fatal(got)
 		}
-		if got := names(f.root, "/api/users"); len(got) != 5 {
+		if got := names(f.root, "/api/users"); len(got) != 6 { // root, A's three (adm-a, mem-a, dual) and B's two
 			t.Fatal(got)
 		}
 		if got := names(f.root, "/api/users?tenant="+f.tenB); fmt.Sprint(got) != "[adm-b mem-b]" {
