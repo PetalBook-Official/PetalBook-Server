@@ -868,7 +868,7 @@ type UserAccess struct {
 	// there, or the default tenant, which everyone is in. An administrator of the
 	// server stands in every tenant they were made a member of a space of (a
 	// takeover makes one without a membership).
-	Member bool
+	Member    bool
 	Role      string // the direct role, "" when none
 	Direct    bool
 	GroupRole string // one role of a group of theirs; the caller unions them
