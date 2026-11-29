@@ -77,12 +77,11 @@ const (
 	// administrator turns one off for one tenant with a rule (value false,
 	// locked), or a plan does; a feature is on unless a rule says otherwise
 	// (MailOwnSender: off unless).
-	FeatureOwnSSO          = "features.ownSso"
-	FeatureDomains         = "features.domains"
-	FeatureManagedAccounts = "features.managedAccounts"
-	FeatureIdPAdmins       = "features.idpAdmins"
-	FeatureAdminView       = "features.adminView"
-	FeatureAuditDownload   = "features.auditDownload"
+	FeatureOwnSSO        = "features.ownSso"
+	FeatureDomains       = "features.domains"
+	FeatureIdPAdmins     = "features.idpAdmins"
+	FeatureAdminView     = "features.adminView"
+	FeatureAuditDownload = "features.auditDownload"
 	// FeatureTenantAudit is whether a tenant's administrators read the
 	// tenant's audit log (the tenant console's audit tab and its routes). On
 	// unless a rule says otherwise; a tenant made after the site's
@@ -400,7 +399,6 @@ func baseDefinitions() []*Def {
 		// The features of 3.1: site-wide on, off for one tenant by a rule.
 		{Key: FeatureOwnSSO, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeatureDomains, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
-		{Key: FeatureManagedAccounts, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeatureIdPAdmins, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: FeatureAdminView, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeatureAuditDownload, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},

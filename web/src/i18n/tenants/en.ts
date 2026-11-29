@@ -372,7 +372,6 @@ export const tenantsEn: TenantsMessages = {
       'storage.assets.ownStorageExempt': 'Spaces on their own storage are exempt',
       'features.ownSso': "The tenant's own single sign-on providers",
       'features.domains': 'Email domain claims and joining by domain',
-      'features.managedAccounts': 'Managed accounts',
       'features.idpAdmins': 'Administrators chosen by the identity provider',
       'features.adminView': "Administrators viewing the content of the organisation's spaces",
       'features.auditDownload': 'Downloading the audit log',

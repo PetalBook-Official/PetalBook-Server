@@ -137,7 +137,10 @@ type Role struct {
 	Scope    string
 	Name     string
 	// Keys are the names of its permission keys, as stored.
-	Keys             []string
+	Keys []string
+	// Ceiling is the most of a space's permissions a holder has: "" for none
+	// set, "read" or "write" (reserved: nothing sets it yet).
+	Ceiling          string
 	Created, Updated time.Time
 }
 
@@ -202,8 +205,8 @@ func (s *Store) InsertRole(ctx context.Context, q Q, r Role) error {
 		return err
 	}
 	s.customRoles.Store(true)
-	_, err = q.Exec(ctx, `INSERT INTO roles(id, tenant_id, scope, name, keys, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.TenantID, r.Scope, r.Name, keys, ms(r.Created), ms(r.Updated))
+	_, err = q.Exec(ctx, `INSERT INTO roles(id, tenant_id, scope, name, keys, ceiling, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.TenantID, r.Scope, r.Name, keys, r.Ceiling, ms(r.Created), ms(r.Updated))
 	return err
 }
 
@@ -233,13 +236,13 @@ func DeleteRole(ctx context.Context, q Q, id string) error {
 	return oneRow(res, err)
 }
 
-const roleCols = `id, tenant_id, scope, name, keys, created, updated`
+const roleCols = `id, tenant_id, scope, name, keys, ceiling, created, updated`
 
 func scanRole(sc interface{ Scan(...any) error }) (*Role, error) {
 	var r Role
 	var keys string
 	var cr, up int64
-	if err := sc.Scan(&r.ID, &r.TenantID, &r.Scope, &r.Name, &keys, &cr, &up); err != nil {
+	if err := sc.Scan(&r.ID, &r.TenantID, &r.Scope, &r.Name, &keys, &r.Ceiling, &cr, &up); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -286,6 +289,38 @@ func InsertRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
 	}
 	if tenant != "" && g.TenantID != "" && g.TenantID != tenant {
 		return fmt.Errorf("%w: a role of a tenant is held in that tenant only", ErrInvalidRole)
+	}
+	// A person holds a role in a tenant only while they are in it: the insert
+	// selects from the membership, so a grant to a stranger writes nothing. The
+	// default tenant has no memberships (everyone is in it).
+	held := g.TenantID
+	if held == "" {
+		held = tenant
+	}
+	if held == "" && g.SpaceID != "" {
+		// A grant in a space is held in the space's tenant.
+		if err := q.QueryRow(ctx, `SELECT tenant_id FROM spaces WHERE id = ?`, g.SpaceID).Scan(&held); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	// On PostgreSQL the membership row is share-locked while the grant is
+	// written, so a membership removed at the same time waits and then deletes
+	// the grant too (RemoveMembership deletes after its own delete).
+	lock := ""
+	if isPostgres(q) {
+		lock = ` FOR SHARE OF m`
+	}
+	if g.SubjectKind == GrantToUser && held != "" && held != DefaultTenantID {
+		res, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, space_id, created)
+			SELECT ?, ?, m.user_id, ?, ?, ? FROM tenant_members m WHERE m.tenant_id = ? AND m.user_id = ?`+lock,
+			g.RoleID, g.SubjectKind, g.TenantID, g.SpaceID, ms(g.Created), held, g.SubjectID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotMember
+		}
+		return nil
 	}
 	_, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, space_id, created) VALUES (?, ?, ?, ?, ?, ?)`,
 		g.RoleID, g.SubjectKind, g.SubjectID, g.TenantID, g.SpaceID, ms(g.Created))

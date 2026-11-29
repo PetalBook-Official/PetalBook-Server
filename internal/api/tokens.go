@@ -274,7 +274,7 @@ func (s *server) createToken(c *call) {
 			return
 		}
 	}
-	t, secret, err := s.tokens.Create(c.r.Context(), tokens.CreateParams{UserID: c.user().ID, Name: req.Name, Access: req.Access,
+	t, secret, err := s.tokens.Create(c.r.Context(), tokens.CreateParams{UserID: c.user().ID, TenantID: c.tenant(), Name: req.Name, Access: req.Access,
 		Spaces: req.Spaces, ExpiresIn: time.Duration(days) * 24 * time.Hour})
 	if err != nil {
 		s.failTokenRequest(c.w, err)

@@ -11,7 +11,7 @@ import (
 
 func mkGrant(t *testing.T, st *store.Store, id, user, hash string, created time.Time, spaces ...string) {
 	t.Helper()
-	g := store.OAuthGrant{ID: id, UserID: user, ClientID: "pbc_x", ClientName: "Helper", Access: "write", Resource: "https://n.example/mcp",
+	g := store.OAuthGrant{ID: id, UserID: user, TenantID: store.DefaultTenantID, ClientID: "pbc_x", ClientName: "Helper", Access: "write", Resource: "https://n.example/mcp",
 		Created: created, LastUsed: created, RefreshHash: hash}
 	for _, s := range spaces {
 		g.Spaces = append(g.Spaces, store.TokenSpace{ID: s})
@@ -155,7 +155,7 @@ func TestOAuthClients(t *testing.T) {
 		}
 		mk("pbc_4", "f4", now)
 		store.TouchOAuthClient(ctx, st.Q(), "pbc_4", now)
-		g := store.OAuthGrant{ID: "G", UserID: "A", ClientID: "pbc_4", ClientName: "x", Access: "read", Resource: "r", Created: now, LastUsed: now, RefreshHash: "h"}
+		g := store.OAuthGrant{ID: "G", UserID: "A", TenantID: store.DefaultTenantID, ClientID: "pbc_4", ClientName: "x", Access: "read", Resource: "r", Created: now, LastUsed: now, RefreshHash: "h"}
 		st.Tx(ctx, func(q store.Q) error { return store.InsertOAuthGrant(ctx, q, g) })
 		if n, _ := store.PruneOAuthClients(ctx, st.Q(), now, now.Add(time.Hour)); n != 0 {
 			t.Fatal("a client with a grant went")

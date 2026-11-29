@@ -103,7 +103,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor store.User, access 
 	}
 	// What lets the person in is written with the account, in its transaction.
 	var tok string
-	cp := CreateParams{Username: p.Username, Name: p.Name, Email: p.Email, Role: p.Role, TenantID: tenantID, SiteAdmin: site}
+	cp := CreateParams{Username: p.Username, Name: p.Name, Email: p.Email, Role: p.Role, TenantID: tenantID, SiteAdmin: site, Via: store.ViaAdmin}
 	cp.AfterCreate = func(ctx context.Context, q store.Q, u store.User) (err error) {
 		if viaSSO {
 			return store.SetAwaitingSSO(ctx, q, u.ID, u.TenantID, s.now())

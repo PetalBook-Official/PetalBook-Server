@@ -75,7 +75,7 @@ func newFixture(t *testing.T, st *store.Store) *fixture {
 
 func (f *fixture) create(user, access string, days int, spaces ...string) (store.APIToken, string) {
 	f.t.Helper()
-	tok, secret, err := f.svc.Create(ctx, tokens.CreateParams{UserID: user, Name: "n", Access: access, Spaces: spaces, ExpiresIn: time.Duration(days) * 24 * time.Hour})
+	tok, secret, err := f.svc.Create(ctx, tokens.CreateParams{UserID: user, TenantID: store.DefaultTenantID, Name: "n", Access: access, Spaces: spaces, ExpiresIn: time.Duration(days) * 24 * time.Hour})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestUnknownIsRememberedAndAFreshOneIsFound(t *testing.T) {
 		}
 		// Not asked again for 30 seconds: a token made by the command line in
 		// that time is found after it.
-		if _, err := f.st.Q().Exec(ctx, `INSERT INTO api_tokens(id, user_id, name, prefix, hash, access, created) VALUES ('X1', 'A', 'n', 'p', ?, 'read', 0)`, tokens.HashSecret(secret)); err != nil {
+		if _, err := f.st.Q().Exec(ctx, `INSERT INTO api_tokens(id, user_id, tenant_id, name, prefix, hash, access, created) VALUES ('X1', 'A', '0000000000', 'n', 'p', ?, 'read', 0)`, tokens.HashSecret(secret)); err != nil {
 			t.Fatal(err)
 		}
 		if got := code(f.auth(secret)); got != "token_invalid" {
@@ -469,8 +469,9 @@ func TestCreateRules(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
-		ok := tokens.CreateParams{UserID: "A", Name: "n", Spaces: []string{"S1"}}
+		ok := tokens.CreateParams{UserID: "A", TenantID: store.DefaultTenantID, Name: "n", Spaces: []string{"S1"}}
 		with := func(f func(*tokens.CreateParams)) tokens.CreateParams { p := ok; f(&p); return p }
+		bad("no tenant", with(func(p *tokens.CreateParams) { p.TenantID = "" }))
 		bad("no name", with(func(p *tokens.CreateParams) { p.Name = "  " }))
 		bad("long name", with(func(p *tokens.CreateParams) { p.Name = strings.Repeat("x", 81) }))
 		bad("control character", with(func(p *tokens.CreateParams) { p.Name = "a\nb" }))
@@ -487,7 +488,7 @@ func TestCreateRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Repeats are one space; the name is trimmed; 80 characters (of any width) is fine.
-		tok, _, err := f.svc.Create(ctx, tokens.CreateParams{UserID: "A", Name: " " + strings.Repeat("花", 80) + " ", Spaces: []string{"S1", "S1"}})
+		tok, _, err := f.svc.Create(ctx, tokens.CreateParams{UserID: "A", TenantID: store.DefaultTenantID, Name: " " + strings.Repeat("花", 80) + " ", Spaces: []string{"S1", "S1"}})
 		if err != nil || len(tok.Spaces) != 1 || tok.Name != strings.Repeat("花", 80) {
 			t.Fatalf("%+v %v", tok, err)
 		}
@@ -502,7 +503,7 @@ func TestAtMostFiftyLiveTokens(t *testing.T) {
 			ids = append(ids, tok.ID)
 			f.clk.Advance(time.Second)
 		}
-		_, _, err := f.svc.Create(ctx, tokens.CreateParams{UserID: "A", Name: "n", Spaces: []string{"S1"}})
+		_, _, err := f.svc.Create(ctx, tokens.CreateParams{UserID: "A", TenantID: store.DefaultTenantID, Name: "n", Spaces: []string{"S1"}})
 		if !errors.Is(err, tokens.ErrLimit) {
 			t.Fatal(err)
 		}
@@ -514,7 +515,7 @@ func TestAtMostFiftyLiveTokens(t *testing.T) {
 		}
 		f.create("A", "read", 90, "S1")
 		// Nor does an expired one.
-		if _, _, err := f.svc.Create(ctx, tokens.CreateParams{UserID: "A", Name: "n", Spaces: []string{"S1"}}); !errors.Is(err, tokens.ErrLimit) {
+		if _, _, err := f.svc.Create(ctx, tokens.CreateParams{UserID: "A", TenantID: store.DefaultTenantID, Name: "n", Spaces: []string{"S1"}}); !errors.Is(err, tokens.ErrLimit) {
 			t.Fatal(err)
 		}
 		f.clk.Advance(91 * 24 * time.Hour)

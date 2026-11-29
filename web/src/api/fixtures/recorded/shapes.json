@@ -2860,7 +2860,6 @@
    "features.domains": "boolean",
    "features.githubConnect": "boolean",
    "features.idpAdmins": "boolean",
-   "features.managedAccounts": "boolean",
    "features.mcp": "boolean",
    "features.offline": "boolean",
    "features.orgCreation": "boolean",

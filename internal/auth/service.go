@@ -656,6 +656,11 @@ type CreateParams struct {
 	// site administrator of the default tenant.
 	TenantID  string
 	SiteAdmin bool
+	// Via is how the account came into its tenant (store.ViaInvite and the
+	// others): the membership it is given there says so (store.ViaAdmin when
+	// empty; a NewTenant is always ViaCreated). The default tenant, everyone's
+	// home, has no memberships.
+	Via string
 	// PasswordHash is a hash already made (a confirmed registration); it is
 	// used instead of Password. RegistrationID is the pending registration the
 	// account uses up, and Terms what the person accepted ("" for none).
@@ -768,6 +773,15 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	}
 	if p.TenantID == "" {
 		p.TenantID, p.SiteAdmin = store.DefaultTenantID, store.IsAdminRole(p.Role)
+	}
+	via := p.Via
+	if p.NewTenant != nil {
+		via = store.ViaCreated
+	}
+	if via == "" {
+		// Code that makes an account in a tenant and says nothing of how: an
+		// administrator's act (every way of the product names its own).
+		via = store.ViaAdmin
 	}
 	var planID string
 	if nt := p.NewTenant; nt != nil {
@@ -899,6 +913,17 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			// held to a cap that is no one's yet.
 			if !p.Setup && p.NewTenant == nil {
 				if err := withinPeople(ctx, q, cand.TenantID, peopleCap, p.FirstOK); err != nil {
+					return err
+				}
+			}
+			// The account is in its tenant (3.7): a membership, written beside
+			// the account's own tenant and role until the reads move to it. The
+			// default tenant is everyone's home and has none.
+			if cand.TenantID != store.DefaultTenantID {
+				if _, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: cand.TenantID, User: cand.ID, Role: cand.Role, Via: via,
+					Now: s.now(), PeopleCap: peopleCap}); errors.Is(err, store.ErrPeopleLimit) {
+					return errPeopleLimit()
+				} else if err != nil {
 					return err
 				}
 			}

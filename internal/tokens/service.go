@@ -279,9 +279,12 @@ func (s *Service) touch(ctx context.Context, key [32]byte, now time.Time) {
 // CreateParams describes a new token.
 type CreateParams struct {
 	UserID string
-	Name   string
-	Access string   // "" is read
-	Spaces []string // ids
+	// TenantID is the tenant the token is bound to: the one it acts in (empty
+	// only for the single user's own).
+	TenantID string
+	Name     string
+	Access   string   // "" is read
+	Spaces   []string // ids
 	// ExpiresIn is how long the token lasts; 0 is forever.
 	ExpiresIn time.Duration
 }
@@ -336,8 +339,17 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (store.APIToken, s
 	if err != nil {
 		return store.APIToken{}, "", err
 	}
+	if p.TenantID == "" {
+		// Only the single user's own tokens (the command line's, in single-user
+		// mode) are bound to the default tenant without being told; for anyone
+		// else a token with no tenant is a caller's mistake.
+		if p.UserID != store.LocalUserID {
+			return store.APIToken{}, "", &Invalid{"a token is bound to a tenant"}
+		}
+		p.TenantID = store.DefaultTenantID
+	}
 	now := s.now().UTC().Truncate(time.Millisecond)
-	t := store.APIToken{ID: page.NewID(now), UserID: p.UserID, Name: name, Prefix: ShownPrefix(secret), Hash: HashSecret(secret),
+	t := store.APIToken{ID: page.NewID(now), UserID: p.UserID, TenantID: p.TenantID, Name: name, Prefix: ShownPrefix(secret), Hash: HashSecret(secret),
 		Access: access, Created: now, Spaces: spaces}
 	if p.ExpiresIn > 0 {
 		t.Expires = now.Add(p.ExpiresIn)

@@ -947,7 +947,6 @@
     "outbound.tenantPerMinute",
     "features.ownSso",
     "features.domains",
-    "features.managedAccounts",
     "features.idpAdmins",
     "features.adminView",
     "features.auditDownload",

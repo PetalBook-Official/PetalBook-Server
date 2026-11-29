@@ -194,6 +194,12 @@ func grantRole(t *testing.T, a *acc, id, scope, tenant, kind, subject string, ke
 	if err := a.st.InsertRole(ctx, a.st.Q(), store.Role{ID: id, TenantID: tenant, Scope: scope, Name: id, Keys: keys, Created: now, Updated: now}); err != nil {
 		t.Fatal(err)
 	}
+	// A role is held by someone who is in the tenant.
+	if kind == store.GrantToUser && tenant != "" && tenant != store.DefaultTenantID {
+		if _, err := store.AddMembership(ctx, a.st.Q(), store.NewMembership{Tenant: tenant, User: subject, Role: "member", Via: store.ViaAdmin, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := store.InsertRoleGrant(ctx, a.st.Q(), store.RoleGrant{RoleID: id, SubjectKind: kind, SubjectID: subject, Created: now}); err != nil {
 		t.Fatal(err)
 	}

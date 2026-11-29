@@ -12617,9 +12617,34 @@ index on `role = 'admin'` that replaces `users_admins`; at most two `emergency`
 rows per tenant, checked in the transaction); `tenant_id` NOT NULL with no
 default on API tokens and OAuth grants; `tenant_id` in the key of `usage`; a
 unique `(tenant_id, user_id)` on pending `join_requests`; `roles.ceiling`
-(reserved for custom roles). `users.role` and `users.role_source` move to the
-membership. `current_tenant`, `proofs` and `client` on sessions already exist
-(3.6).
+(reserved for custom roles: `''`, `read` or `write`). `users.role` and
+`users.role_source` move to the membership. `current_tenant`, `proofs` and
+`client` on sessions already exist (3.6).
+
+How the storage behaves:
+
+- `via` is `invite`, `open` (the tenant's registration was open), `domain`,
+  `request`, `sso`, `created` (the person made the organisation) or `admin`.
+- **`AddMembership` is the only way a person comes into an organisation.** It
+  refuses the default tenant, takes the tenant's lock (a write to its `usage`
+  row), checks `quota.people` against active memberships of people who are not
+  deleted (the cap is read before the transaction, never inside it), and does
+  nothing when the person is already in (no error, `added` false). A full
+  tenant answers `409 people_limit`. The audit row `member_added` and dropping
+  the person's cached session belong to the caller, after the commit, when
+  `added` is true. Setting an emergency account takes the same lock, so two
+  per tenant holds under concurrent writes (`ErrEmergencyLimit`).
+- API tokens and OAuth grants carry the tenant they are bound to; a token made
+  with no tenant is refused (only the single user's own is bound to the default
+  tenant unasked).
+- `usage` is keyed `(kind, id, tenant_id)`, but until usage is kept per tenant
+  and person (PR 7) a person's row is always under their own tenant, whatever
+  tenant the space they own is in.
+- A role grant of a person needs their membership in the tenant it is held in
+  (for a grant in a space, the space's tenant); removing the membership deletes
+  those grants (`ErrNotMember` otherwise).
+- Until the reads move to memberships, the account's own tenant, role, role
+  source and name key are written beside the membership, with the same values.
 
 ### Audit
 

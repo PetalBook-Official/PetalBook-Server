@@ -121,7 +121,7 @@ It cannot be shown again.`,
 			}
 			defer st.Close()
 			svc := tokens.New(tokens.Config{Store: st})
-			t, secret, err := svc.Create(cmd.Context(), tokens.CreateParams{UserID: u.ID, Name: name, Access: access,
+			t, secret, err := svc.Create(cmd.Context(), tokens.CreateParams{UserID: u.ID, TenantID: u.TenantID, Name: name, Access: access,
 				Spaces: []string{spaces.SingleID}, ExpiresIn: ttl})
 			if err != nil {
 				var inv *tokens.Invalid

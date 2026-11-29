@@ -12,7 +12,7 @@ import (
 
 func mkToken(t *testing.T, st *store.Store, id, user, hash string, created time.Time, spaces ...string) store.APIToken {
 	t.Helper()
-	tok := store.APIToken{ID: id, UserID: user, Name: "token " + id, Prefix: "pbk_" + id, Hash: hash, Access: "write", Created: created}
+	tok := store.APIToken{ID: id, UserID: user, TenantID: store.DefaultTenantID, Name: "token " + id, Prefix: "pbk_" + id, Hash: hash, Access: "write", Created: created}
 	for _, s := range spaces {
 		tok.Spaces = append(tok.Spaces, store.TokenSpace{ID: s})
 	}
@@ -50,7 +50,7 @@ func TestAPITokens(t *testing.T) {
 
 		t.Run("the hash is unique", func(t *testing.T) {
 			err := st.Tx(ctx, func(q store.Q) error {
-				return store.InsertAPIToken(ctx, q, store.APIToken{ID: "T9", UserID: "A", Name: "x", Prefix: "p", Hash: "h1", Access: "read", Created: now})
+				return store.InsertAPIToken(ctx, q, store.APIToken{ID: "T9", UserID: "A", TenantID: store.DefaultTenantID, Name: "x", Prefix: "p", Hash: "h1", Access: "read", Created: now})
 			})
 			if !store.IsUnique(err) {
 				t.Fatalf("%v", err)
@@ -134,7 +134,7 @@ func TestAPITokens(t *testing.T) {
 
 		t.Run("live tokens are those not revoked and not expired", func(t *testing.T) {
 			if err := st.Tx(ctx, func(q store.Q) error {
-				return store.InsertAPIToken(ctx, q, store.APIToken{ID: "E1", UserID: "B", Name: "x", Prefix: "p", Hash: "he", Access: "read", Created: now, Expires: now.Add(time.Hour), Spaces: []store.TokenSpace{{ID: "S1"}}})
+				return store.InsertAPIToken(ctx, q, store.APIToken{ID: "E1", UserID: "B", TenantID: store.DefaultTenantID, Name: "x", Prefix: "p", Hash: "he", Access: "read", Created: now, Expires: now.Add(time.Hour), Spaces: []store.TokenSpace{{ID: "S1"}}})
 			}); err != nil {
 				t.Fatal(err)
 			}
