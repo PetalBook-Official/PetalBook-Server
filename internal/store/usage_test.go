@@ -13,10 +13,7 @@ import (
 // usageIs checks a usage row: spaces, bytes, pages (people for a tenant).
 func usageIs(t *testing.T, st *store.Store, kind, id string, spaces, bytes, pages int64) store.Usage {
 	t.Helper()
-	u, err := store.GetUsage(ctx, st.Q(), kind, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	u := mustUsage(t, st, kind, id)
 	if u.Spaces != spaces || u.Bytes != bytes || u.Pages != pages {
 		t.Fatalf("%s %s: spaces %d bytes %d pages %d, want %d %d %d", kind, id, u.Spaces, u.Bytes, u.Pages, spaces, bytes, pages)
 	}
@@ -324,6 +321,20 @@ func TestConcurrentChangesKeepTheCountersExact(t *testing.T) {
 
 func mustUsage(t *testing.T, st *store.Store, kind, id string) store.Usage {
 	t.Helper()
+	if kind == store.UsageUser {
+		// A person's usage is a row for each tenant: these tests ask what they
+		// have in all (the rows in one tenant are asked for with GetUserUsage).
+		u := store.Usage{Kind: kind, ID: id}
+		var measured int64
+		if err := st.Q().QueryRow(ctx, `SELECT COALESCE(SUM(spaces), 0), COALESCE(SUM(bytes), 0), COALESCE(SUM(pages), 0), COALESCE(MAX(measured), 0) FROM usage WHERE kind = 'user' AND id = ?`, id).
+			Scan(&u.Spaces, &u.Bytes, &u.Pages, &measured); err != nil {
+			t.Fatal(err)
+		}
+		if measured > 0 {
+			u.Measured = time.UnixMilli(measured)
+		}
+		return u
+	}
 	u, err := store.GetUsage(ctx, st.Q(), kind, id)
 	if err != nil {
 		t.Fatal(err)
@@ -376,11 +387,11 @@ func TestUsageListIsByBytesWithACursorAndAScope(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].ID != "Ub" || rows[0].Username != "user-b" {
 			t.Fatalf("%v %v", rows, err)
 		}
-		if rows, _, _ = store.ListUserUsage(ctx, q, store.AllTenants(), store.UsageFilter{}); len(rows) != 7 {
+		if rows, _, _ = store.ListUserUsage(ctx, q, store.AllTenants(), store.UsageFilter{}); len(rows) != 11 { // each person's home row, and the four rows of tenA that hold bytes
 			t.Fatalf("%d", len(rows))
 		}
 		// A person marked over a limit is what over=1 keeps.
-		if _, err := store.SetUsageOver(ctx, q, store.UsageUser, "L1", []string{"bytes"}); err != nil {
+		if _, err := store.SetUsageOver(ctx, q, store.UsageUser, "L1", store.DefaultTenantID, []string{"bytes"}); err != nil {
 			t.Fatal(err)
 		}
 		rows, _, _ = store.ListUserUsage(ctx, q, store.AllTenants(), store.UsageFilter{OverOnly: true})
@@ -391,7 +402,7 @@ func TestUsageListIsByBytesWithACursorAndAScope(t *testing.T) {
 			t.Fatal("a bad cursor was taken")
 		}
 		// Setting the same set again changes nothing, which is how a crossing is noticed once.
-		if changed, _ := store.SetUsageOver(ctx, q, store.UsageUser, "L1", []string{"bytes"}); changed {
+		if changed, _ := store.SetUsageOver(ctx, q, store.UsageUser, "L1", store.DefaultTenantID, []string{"bytes"}); changed {
 			t.Fatal("the same set was a change")
 		}
 	})
@@ -544,11 +555,16 @@ func TestASiteAdministratorOwningAnotherTenantsSpaceKeepsOneUsageRow(t *testing.
 			t.Fatal(err)
 		}
 		measure(t, st, "Sb", 500, 3)
-		if n := count(t, st, `SELECT COUNT(*) FROM usage WHERE kind = 'user' AND id = 'Ux'`); n != 1 {
-			t.Fatalf("%d usage rows for one person", n)
+		// One row for each tenant: the personal home's, the one the person is a
+		// member of (tenA), and the one whose space they own (tenB), which counts it.
+		if n := count(t, st, `SELECT COUNT(*) FROM usage WHERE kind = 'user' AND id = 'Ux'`); n != 3 {
+			t.Fatalf("%d usage rows for the person, want 3", n)
 		}
-		if n := count(t, st, `SELECT COUNT(*) FROM usage WHERE kind = 'user' AND id = 'Ux' AND tenant_id = ?`, store.DefaultTenantID); n != 1 {
-			t.Fatal("the row is not under the person's personal home")
+		if u, err := store.GetUserUsage(ctx, st.Q(), tenB, "Ux"); err != nil || u.Spaces != 1 || u.Bytes != 500 || u.Pages != 3 {
+			t.Fatalf("the space's tenant's row: %+v %v", u, err)
+		}
+		if u, err := store.GetUserUsage(ctx, st.Q(), tenA, "Ux"); err != nil || u.Spaces != 0 {
+			t.Fatalf("the person's own tenant's row: %+v %v", u, err)
 		}
 		usageIs(t, st, store.UsageUser, "Ux", 1, 500, 3)
 		list, _, err := store.ListUserUsage(ctx, st.Q(), store.AllTenants(), store.UsageFilter{Limit: 50})
@@ -561,7 +577,7 @@ func TestASiteAdministratorOwningAnotherTenantsSpaceKeepsOneUsageRow(t *testing.
 				seen++
 			}
 		}
-		if seen != 1 {
+		if seen != 2 { // the home's row, and the row of tenB that holds the space
 			t.Fatalf("listed %d times", seen)
 		}
 		consistent(t, st)

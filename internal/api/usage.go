@@ -81,7 +81,7 @@ func (s *server) accountUsage(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	row, err := store.GetUsage(ctx, q, store.UsageUser, u.ID)
+	row, err := store.GetUserUsage(ctx, q, c.tenant(), u.ID)
 	if err != nil {
 		s.fail(c.w, err)
 		return

@@ -190,9 +190,25 @@ func hasConnectionSQL(id string) string {
 // so the look at the connections below takes its snapshot only once any other
 // transaction that held the row has committed. SQLite has one writer at a time.
 func settleConnected(ctx context.Context, q Q, userID string) error {
+	read := func() (have, want int64, found bool, err error) {
+		err = q.QueryRow(ctx, `SELECT u.connected, CASE WHEN `+hasConnectionSQL("u.id")+` THEN 1 ELSE 0 END
+			FROM usage u WHERE u.kind = 'user' AND u.id = ? AND u.tenant_id = ?`, userID, DefaultTenantID).Scan(&have, &want)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, false, nil
+		}
+		return have, want, err == nil, err
+	}
+	// The locks are taken before the first look, even when nothing will be
+	// written: a connection change that finds the row right still has to hold
+	// the person's row, or a disconnect beside it decides from a view without
+	// it (TestConnectedHoldsWhenADisconnectRacesAConnect fails when it does not).
+	// The home's row first (see addUsage), then the person's.
+	if err := lockHomeFor(ctx, q, userID); err != nil {
+		return err
+	}
 	if isPostgres(q) {
 		var one int
-		err := q.QueryRow(ctx, `SELECT 1 FROM usage WHERE kind = 'user' AND id = ? FOR UPDATE`, userID).Scan(&one)
+		err := q.QueryRow(ctx, `SELECT 1 FROM usage WHERE kind = 'user' AND id = ? AND tenant_id = ? FOR UPDATE`, userID, DefaultTenantID).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -200,24 +216,15 @@ func settleConnected(ctx context.Context, q Q, userID string) error {
 			return err
 		}
 	}
-	var have, want int64
-	err := q.QueryRow(ctx, `SELECT u.connected, CASE WHEN `+hasConnectionSQL("u.id")+` THEN 1 ELSE 0 END
-		FROM usage u WHERE u.kind = 'user' AND u.id = ?`, userID).Scan(&have, &want)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && have == want) {
-		return nil
+	have, want, found, err := read()
+	if err != nil || !found || have == want {
+		return err
 	}
+	c, err := countedIn(ctx, q, userID)
 	if err != nil {
 		return err
 	}
-	ts, err := personTenants(ctx, q, userID)
-	if err != nil {
-		return err
-	}
-	ds := []usageDelta{{kind: UsageUser, id: userID, tenant: DefaultTenantID, connected: want - have}}
-	for _, t := range ts {
-		ds = append(ds, usageDelta{kind: UsageTenant, id: t, tenant: t, connected: want - have})
-	}
-	return addUsage(ctx, q, ds...)
+	return addUsage(ctx, q, append(c.deltas(0, want-have, 0), usageDelta{kind: UsageUser, id: userID, tenant: DefaultTenantID, connected: want - have})...)
 }
 
 // personFlags are what a person's usage row says of them that a tenant's row
@@ -225,7 +232,7 @@ func settleConnected(ctx context.Context, q Q, userID string) error {
 // leaves the tenant's people (a deletion) takes them out of the tenant's row;
 // one who comes back puts them in.
 func personFlags(ctx context.Context, q Q, userID string) (connected, dormant int64, err error) {
-	err = q.QueryRow(ctx, `SELECT connected, dormant FROM usage WHERE kind = 'user' AND id = ?`, userID).Scan(&connected, &dormant)
+	err = q.QueryRow(ctx, `SELECT connected, dormant FROM usage WHERE kind = 'user' AND id = ? AND tenant_id = ?`, userID, DefaultTenantID).Scan(&connected, &dormant)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, nil
 	}

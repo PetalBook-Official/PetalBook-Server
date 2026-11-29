@@ -14,6 +14,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -589,8 +590,9 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 		return nil, "", ErrBadFilter
 	}
 	cond, cargs := sc.person("p.id")
-	where := []string{`p.kind = 'user'`, cond, `u.deleted_at IS NULL`}
-	args := append([]any(nil), cargs...)
+	tcond, targs := sc.listRows("p.tenant_id")
+	where := []string{`p.kind = 'user'`, cond, tcond, `u.deleted_at IS NULL`}
+	args := append(append([]any(nil), cargs...), targs...)
 	add := func(c string, a ...any) { where, args = append(where, c), append(args, a...) }
 	if f.ID != "" {
 		add(`p.id = ?`, f.ID)
@@ -649,9 +651,6 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 				return 0, err
 			}
 			e.Disabled, e.Created, e.Dormant, e.Connected = disabled != 0, fromMS(created), dormant != 0, connected != 0
-			if !sc.all && sc.tenant != "" {
-				e.TenantID = sc.tenant // a person's row is the account's: the tenant is the one asked about
-			}
 			if active > 0 {
 				e.LastActive = fromMS(active)
 			}
@@ -704,7 +703,22 @@ func GetPerson(ctx context.Context, q Q, d Dialect, sc Scope, id string) (Person
 	if len(rows) == 0 {
 		return PersonUsage{}, ErrNotFound
 	}
-	return rows[0], nil
+	e := rows[0]
+	if sc.all {
+		// Across the site a person is one: what their spaces hold in every
+		// tenant, where the list shows their row of the personal home.
+		var measured int64
+		if err := q.QueryRow(ctx, `SELECT COALESCE(SUM(spaces), 0), COALESCE(SUM(remote_spaces), 0), COALESCE(SUM(evicted_spaces), 0), COALESCE(SUM(pinned_spaces), 0),
+			COALESCE(SUM(grace_spaces), 0), COALESCE(SUM(overdue_spaces), 0), COALESCE(SUM(bytes), 0), COALESCE(SUM(held_bytes), 0), COALESCE(MAX(measured), 0)
+			FROM usage WHERE kind = 'user' AND id = ?`, id).
+			Scan(&e.Spaces, &e.RemoteSpaces, &e.EvictedSpaces, &e.PinnedSpaces, &e.GraceSpaces, &e.OverdueSpaces, &e.UsageBytes, &e.HeldBytes, &measured); err != nil {
+			return PersonUsage{}, err
+		}
+		if measured > 0 {
+			e.Measured = fromMS(measured)
+		}
+	}
+	return e, nil
 }
 
 // --- the summary -----------------------------------------------------------------
@@ -728,12 +742,13 @@ type StorageSummary struct {
 func GetStorageSummary(ctx context.Context, q Q, sc Scope) (StorageSummary, error) {
 	var s StorageSummary
 	cond, args := sc.cond("tenant_id")
-	// Everyone is in the personal home, and a person of an organisation is in
-	// it too: across the site the people (and the dormant among them) are the
-	// default tenant's, not a sum that counts a person once for each place.
+	// The personal home counts the accounts in no organisation, and an
+	// organisation its active members: across the site the people (and the dormant
+	// among them) are the home's together with the accounts in an organisation
+	// (org_people), once each, not a sum that counts a person once for each place.
 	people, dormant := "SUM(people)", "SUM(dormant)"
 	if sc.all {
-		people, dormant = "SUM(CASE WHEN id = '"+DefaultTenantID+"' THEN people ELSE 0 END)", "SUM(CASE WHEN id = '"+DefaultTenantID+"' THEN dormant ELSE 0 END)"
+		people, dormant = "SUM(CASE WHEN id = '"+DefaultTenantID+"' THEN people + org_people ELSE 0 END)", "SUM(CASE WHEN id = '"+DefaultTenantID+"' THEN dormant + org_dormant ELSE 0 END)"
 	}
 	var spaces, remote, partial, measured int64
 	err := q.QueryRow(ctx, `SELECT COALESCE(SUM(spaces), 0), COALESCE(SUM(remote_spaces), 0), COALESCE(SUM(partial_spaces), 0), COALESCE(SUM(evicted_spaces), 0),
@@ -798,8 +813,8 @@ func (s *Store) SettleDeadlines(ctx context.Context, p RemotePolicy) (changed in
 				return 0, err
 			}
 			if user != "" {
-				w := want[UsageUser+"\x00"+user]
-				want[UsageUser+"\x00"+user] = pair{w.grace + g, w.overdue + o}
+				w := want[UsageUser+"\x00"+user+"\x00"+tenant]
+				want[UsageUser+"\x00"+user+"\x00"+tenant] = pair{w.grace + g, w.overdue + o}
 			}
 			w := want[UsageTenant+"\x00"+tenant]
 			want[UsageTenant+"\x00"+tenant] = pair{w.grace + g, w.overdue + o}
@@ -810,17 +825,20 @@ func (s *Store) SettleDeadlines(ctx context.Context, p RemotePolicy) (changed in
 		}
 	}
 	err = s.Tx(ctx, func(q Q) error {
-		rows, err := q.Query(ctx, `SELECT kind, id, grace_spaces, overdue_spaces FROM usage WHERE grace_spaces <> 0 OR overdue_spaces <> 0`)
+		rows, err := q.Query(ctx, `SELECT kind, id, tenant_id, grace_spaces, overdue_spaces FROM usage WHERE grace_spaces <> 0 OR overdue_spaces <> 0`)
 		if err != nil {
 			return err
 		}
 		have := map[string]pair{}
 		for rows.Next() {
-			var kind, id string
+			var kind, id, tenant string
 			var g, o int64
-			if err := rows.Scan(&kind, &id, &g, &o); err != nil {
+			if err := rows.Scan(&kind, &id, &tenant, &g, &o); err != nil {
 				rows.Close()
 				return err
+			}
+			if kind == UsageUser {
+				id += "\x00" + tenant
 			}
 			have[kind+"\x00"+id] = pair{g, o}
 		}
@@ -829,9 +847,13 @@ func (s *Store) SettleDeadlines(ctx context.Context, p RemotePolicy) (changed in
 			return err
 		}
 		set := func(k string, w pair) error {
-			kind, id, _ := strings.Cut(k, "\x00")
-			res, err := q.Exec(ctx, `UPDATE usage SET grace_spaces = ?, overdue_spaces = ? WHERE kind = ? AND id = ? AND (grace_spaces <> ? OR overdue_spaces <> ?)`,
-				w.grace, w.overdue, kind, id, w.grace, w.overdue)
+			parts := strings.SplitN(k, "\x00", 3)
+			tenant := parts[1] // a tenant's row is under itself
+			if len(parts) == 3 {
+				tenant = parts[2]
+			}
+			res, err := q.Exec(ctx, `UPDATE usage SET grace_spaces = ?, overdue_spaces = ? WHERE kind = ? AND id = ? AND tenant_id = ? AND (grace_spaces <> ? OR overdue_spaces <> ?)`,
+				w.grace, w.overdue, parts[0], parts[1], tenant, w.grace, w.overdue)
 			if err != nil {
 				return err
 			}
@@ -840,18 +862,36 @@ func (s *Store) SettleDeadlines(ctx context.Context, p RemotePolicy) (changed in
 			}
 			return nil
 		}
+		// The rows are written in the global order of the usage rows (the
+		// personal home's first, then the tenants', then the people's; see
+		// addUsage), never in the order of a map, so that a pass cannot wait for
+		// an organisation's row while holding one a membership change wants first.
+		type write struct {
+			k string
+			w pair
+		}
+		var writes []write
 		for k, w := range want {
 			if have[k] != w {
-				if err := set(k, w); err != nil {
-					return err
-				}
+				writes = append(writes, write{k, w})
 			}
 		}
 		for k := range have {
 			if _, ok := want[k]; !ok {
-				if err := set(k, pair{}); err != nil {
-					return err
-				}
+				writes = append(writes, write{k, pair{}})
+			}
+		}
+		home := UsageTenant + "\x00" + DefaultTenantID
+		sort.Slice(writes, func(i, j int) bool {
+			a, b := writes[i].k, writes[j].k
+			if (a == home) != (b == home) {
+				return a == home
+			}
+			return a < b
+		})
+		for _, x := range writes {
+			if err := set(x.k, x.w); err != nil {
+				return err
 			}
 		}
 		return nil

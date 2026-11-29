@@ -1327,3 +1327,35 @@ func TestRestoringAPersonIsHeldToThePeopleQuota(t *testing.T) {
 		f.admin.do("POST", "/api/admin/recycle/"+item+"/restore", map[string]any{}).want(t, 200, "")
 	})
 }
+
+// Deleting a person takes them out of the home's counter and restoring one puts
+// them back, with nothing for the recount to correct.
+func TestDeletingAndRestoringAPersonMovesTheHomeCounter(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newUdFix(t, a)
+		home := func() int64 {
+			n, err := store.CountHomePeople(context.Background(), a.st.Q())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		live := func() int64 { return int64(a.countRows(t, `SELECT COUNT(*) FROM users WHERE deleted_at IS NULL`)) }
+		if home() != live() {
+			t.Fatalf("home %d, accounts %d", home(), live())
+		}
+		before := home()
+		item := f.admin.do("DELETE", "/api/users/"+f.ownerID, map[string]any{"heir": f.viewerID}).want(t, 200, "").body["id"].(string)
+		if home() != before-1 || home() != live() {
+			t.Fatalf("after the deletion: home %d, accounts %d, was %d", home(), live(), before)
+		}
+		f.admin.do("POST", "/api/admin/recycle/"+item+"/restore", map[string]any{}).want(t, 200, "")
+		if home() != before || home() != live() {
+			t.Fatalf("after the restore: home %d, accounts %d, was %d", home(), live(), before)
+		}
+		if n, err := a.st.RecountUsage(context.Background()); err != nil || n != 0 {
+			t.Fatalf("the recount corrected %d rows: %v", n, err)
+		}
+	})
+}

@@ -36,7 +36,9 @@ type counters struct {
 func rawUsage(t *testing.T, st *store.Store, kind, id string) counters {
 	t.Helper()
 	var c counters
-	err := st.Q().QueryRow(ctx, `SELECT spaces, bytes, held_bytes, remote_spaces, partial_spaces, evicted_spaces, archived_spaces, pinned_spaces, connected, dormant FROM usage WHERE kind = ? AND id = ?`, kind, id).
+	// A person has a row for each tenant (the sums are what they have in all; connected and dormant are on each).
+	err := st.Q().QueryRow(ctx, `SELECT COALESCE(SUM(spaces), 0), COALESCE(SUM(bytes), 0), COALESCE(SUM(held_bytes), 0), COALESCE(SUM(remote_spaces), 0), COALESCE(SUM(partial_spaces), 0),
+		COALESCE(SUM(evicted_spaces), 0), COALESCE(SUM(archived_spaces), 0), COALESCE(SUM(pinned_spaces), 0), COALESCE(MAX(connected), 0), COALESCE(MAX(dormant), 0) FROM usage WHERE kind = ? AND id = ?`, kind, id).
 		Scan(&c.spaces, &c.bytes, &c.held, &c.remote, &c.partial, &c.evicted, &c.archived, &c.pinned, &c.connected, &c.dormant)
 	if err != nil {
 		t.Fatal(kind, id, err)

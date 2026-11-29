@@ -1210,8 +1210,8 @@ func (s *Service) PeopleCap(ctx context.Context, tenant string) (*int64, error) 
 // this is the one place that holds the cap. first is the command line's account:
 // the very first of the tenant is not held to it. It touches nothing but q.
 // withinHomePeople is withinPeople for the personal home, whose people are the
-// accounts of no active organisation membership (counted live, only when a cap
-// is set: the home's usage row counts every account).
+// accounts of no active organisation membership, which the home's usage row
+// counts (a maintained counter, read under the row's lock that the insert took).
 func withinHomePeople(ctx context.Context, q store.Q, limit *int64, first bool) error {
 	if limit == nil {
 		return nil

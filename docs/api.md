@@ -7926,6 +7926,13 @@ theirs or does not exist). People by usage, largest bytes first, then by id:
  "next": "52428800:01JD3K7A2M"}
 ```
 
+An entry is one person's row of one tenant: what their spaces in that tenant use
+(`tenant` says which). A tenant's scope lists that tenant's rows. Across the site
+(a site administrator without `?tenant=`) a person has their personal home's
+row and every other row that holds something or is over a limit, so `over=1`
+finds anyone over a limit in any organisation; `bytes` is the row's, not a sum.
+The cursor then also names the tenant (`bytes:id:tenant`).
+
 `limits` are the limits in force (`null` none) and `own` the person's own
 (what the edit form starts with). `ownInEffect` is `false` for an own limit
 that a lock or a restriction put on the setting later forbids (see `quota` on
@@ -12619,9 +12626,11 @@ writes `member_added`, and drops the person's permission cache.
   per-person allowance of whoever created it, in that tenant; personal spaces
   count against the default tenant. 3.3's totals and their rules are unchanged;
   `GET /api/account/usage` answers per tenant.
-- **`quota.people`** counts the active memberships of a tenant (the default tenant
-  counts all accounts), checked in `AddMembership` inside the transaction so two
-  joins cannot pass the last place together.
+- **`quota.people`** counts the active memberships of an organisation, checked in
+  `AddMembership` inside the transaction so two joins cannot pass the last place
+  together. The personal home's `quota.people` counts only the accounts with no
+  active organisation membership (a maintained counter, not a scan); each
+  organisation is bounded by its own cap.
 - Rates follow the token's bound tenant, otherwise the space's tenant or the
   current tenant.
 - Audit rows carry the tenant they are about: a space's tenant; for a

@@ -295,6 +295,9 @@ type opening struct {
 }
 
 // Manager is safe for concurrent use.
+// ownerKey is a person in a tenant: what a person's quota is counted by.
+type ownerKey struct{ tenant, user string }
+
 type Manager struct {
 	opt Options
 	// onMembers is told of MembershipChanged (see OnMembershipChanged).
@@ -343,10 +346,10 @@ type Manager struct {
 	trimAgain bool       // a space was opened while it ran: it runs once more (guarded by mu)
 	// testCost, set by tests only, replaces space.MemoryCost.
 	testCost  func(id string, sp *space.Space) int64
-	createMu  sync.Mutex      // space creation is one at a time, so the limit cannot be passed by racing
-	staging   map[string]bool // spaces being made with a repository on a provider, whose first push needs no member yet (guarded by mu)
-	reserved  map[string]int  // spaces being made with a repository on a provider, by owner (guarded by createMu)
-	reservedT map[string]int  // the same, by tenant (guarded by createMu)
+	createMu  sync.Mutex       // space creation is one at a time, so the limit cannot be passed by racing
+	staging   map[string]bool  // spaces being made with a repository on a provider, whose first push needs no member yet (guarded by mu)
+	reserved  map[ownerKey]int // spaces being made with a repository on a provider, by tenant and owner (guarded by createMu)
+	reservedT map[string]int   // the same, by tenant (guarded by createMu)
 
 	quota quotaHooks // see SetQuota
 
@@ -480,7 +483,7 @@ func newManager(opt Options, single *space.Space) *Manager {
 	if opt.PushDeadline <= 0 {
 		opt.PushDeadline = 15 * time.Second
 	}
-	return &Manager{staging: map[string]bool{}, reserved: map[string]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), sizeSem: make(chan struct{}, 1)}
+	return &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), sizeSem: make(chan struct{}, 1)}
 }
 
 // SetSingleInbox sets the inbox folder of single-user mode (the --inbox flag).

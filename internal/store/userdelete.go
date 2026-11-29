@@ -584,12 +584,16 @@ func RestoreUserRows(ctx context.Context, q Q, it *RecycleItem, now time.Time, m
 		if err := countPerson(ctx, q, it.UserID, 1, conn, dorm); err != nil {
 			return out, err
 		}
-		// A person who is back counts as one: a tenant at its quota.people
-		// refuses it (the count is read after the add, which holds the row).
+		// A person who is back counts as one of the personal home's, unless they
+		// are in an organisation (its cap is the one it counts them in): a home at
+		// its quota.people refuses it (the count is read after the add, which holds
+		// the row).
 		if maxPeople != nil {
-			if u, err := GetUsage(ctx, q, UsageTenant, DefaultTenantID); err != nil {
+			if c, err := countedIn(ctx, q, it.UserID); err != nil {
 				return out, err
-			} else if u.People > *maxPeople {
+			} else if n, err := CountHomePeople(ctx, q); err != nil {
+				return out, err
+			} else if c.home && n > *maxPeople {
 				return out, ErrPeopleLimit
 			}
 		}

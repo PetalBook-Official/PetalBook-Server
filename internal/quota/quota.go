@@ -333,7 +333,7 @@ func (s *Service) settle(ctx context.Context, u store.Usage, now []string, p Per
 	if sameSet(u.Over, now) {
 		return nil // nothing to store: looking at everyone writes only what changed
 	}
-	changed, err := store.SetUsageOver(ctx, s.st.Q(), u.Kind, u.ID, now)
+	changed, err := store.SetUsageOver(ctx, s.st.Q(), u.Kind, u.ID, u.TenantID, now)
 	if err != nil || !changed || s.audit == nil {
 		return err
 	}
@@ -357,11 +357,11 @@ func (s *Service) settle(ctx context.Context, u store.Usage, now []string, p Per
 func (s *Service) Evaluate(ctx context.Context, touched []store.Touched) error {
 	s.evalMu.Lock()
 	defer s.evalMu.Unlock()
-	seenU, seenT := map[string]bool{}, map[string]bool{}
+	seenU, seenT := map[[2]string]bool{}, map[string]bool{}
 	for _, t := range touched {
-		if t.UserID != "" && !seenU[t.UserID] {
-			seenU[t.UserID] = true
-			if err := s.person(ctx, t.UserID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if k := [2]string{t.TenantID, t.UserID}; t.UserID != "" && !seenU[k] {
+			seenU[k] = true
+			if err := s.person(ctx, t.TenantID, t.UserID); err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
 		}
@@ -375,17 +375,31 @@ func (s *Service) Evaluate(ctx context.Context, touched []store.Touched) error {
 	return nil
 }
 
-func (s *Service) person(ctx context.Context, id string) error {
+// person looks at one person's row of a tenant (what their spaces there use), or
+// at every row of theirs when no tenant is named (their own limits changed).
+func (s *Service) person(ctx context.Context, tenant, id string) error {
 	q := s.st.Q()
+	if tenant == "" {
+		ts, err := store.UserUsageTenants(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		for _, t := range ts {
+			if err := s.person(ctx, t, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	raw, err := store.UserQuota(ctx, q, store.AllTenants(), id)
 	if err != nil {
 		return err
 	}
-	u, err := store.GetUsage(ctx, q, store.UsageUser, id)
+	u, err := store.GetUserUsage(ctx, q, tenant, id)
 	if err != nil {
 		return err
 	}
-	l, err := s.Limits(ctx, u.TenantID, ParseOwn(raw))
+	l, err := s.Limits(ctx, tenant, ParseOwn(raw))
 	if err != nil {
 		return err
 	}
@@ -414,7 +428,7 @@ func (s *Service) EvaluateScope(ctx context.Context, sc store.Scope) error {
 		return err
 	}
 	limits := map[string]Person{}
-	after := ""
+	var after store.UsageRowKey
 	for {
 		rows, err := store.UserUsageRows(ctx, q, sc, after, 500)
 		if err != nil {
@@ -441,7 +455,7 @@ func (s *Service) EvaluateScope(ctx context.Context, sc store.Scope) error {
 		if len(rows) < 500 {
 			break
 		}
-		after = rows[len(rows)-1].ID
+		after = store.UsageRowKey{ID: rows[len(rows)-1].ID, Tenant: rows[len(rows)-1].TenantID}
 	}
 	for _, id := range s.st.TenantIDs() {
 		if !sc.All() && sc.Tenant() != id {

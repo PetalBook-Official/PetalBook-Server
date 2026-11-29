@@ -211,14 +211,14 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	}
 	// Whose space it is: the creator's own in the default tenant, else their organisation's.
 	sc := connections.ScopeOfSpace(tenantID, false)
-	m.reserved[userID]++
+	m.reserved[ownerKey{tenantID, userID}]++
 	m.reservedT[tenantID]++
 	m.createMu.Unlock()
 	held := true
 	unreserve := func() { // under createMu
-		m.reserved[userID]--
-		if m.reserved[userID] == 0 {
-			delete(m.reserved, userID)
+		m.reserved[ownerKey{tenantID, userID}]--
+		if m.reserved[ownerKey{tenantID, userID}] == 0 {
+			delete(m.reserved, ownerKey{tenantID, userID})
 		}
 		m.reservedT[tenantID]--
 		if m.reservedT[tenantID] == 0 {
@@ -753,14 +753,14 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		m.createMu.Unlock()
 		return Info{}, err
 	}
-	m.reserved[userID]++
+	m.reserved[ownerKey{tenantID, userID}]++
 	m.reservedT[tenantID]++
 	m.createMu.Unlock()
 	held := true
 	unreserve := func() { // under createMu
-		m.reserved[userID]--
-		if m.reserved[userID] == 0 {
-			delete(m.reserved, userID)
+		m.reserved[ownerKey{tenantID, userID}]--
+		if m.reserved[ownerKey{tenantID, userID}] == 0 {
+			delete(m.reserved, ownerKey{tenantID, userID})
 		}
 		m.reservedT[tenantID]--
 		if m.reservedT[tenantID] == 0 {

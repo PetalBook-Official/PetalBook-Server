@@ -249,3 +249,75 @@ func TestEvaluatingEveryoneCosts(t *testing.T) {
 		})
 	})
 }
+
+// A person in two organisations has a row of usage in each, charged where the
+// space is: only the one over its limit is found over, and the audit row is
+// about that organisation.
+func TestADualMembersQuotaIsFoundAndAuditedInTheSpacesTenant(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		svc, rows, mu := newService(t, st)
+		now := time.Now()
+		q := st.Q()
+		const ta, tb = "TENANT0001", "TENANT0002"
+		for _, id := range []string{ta, tb} {
+			if err := st.CreateTenant(ctx, store.Tenant{ID: id, Slug: "org-" + id, Name: id, Created: now, Updated: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.InsertUser(ctx, q, store.User{ID: "P1", Username: "p1", Name: "P", Role: "member", Created: now}); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{ta, tb} {
+			if _, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: id, User: "P1", Role: "member", Via: store.ViaAdmin, Now: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for sid, x := range map[string]struct {
+			tenant string
+			bytes  int64
+		}{"SA": {ta, 100}, "SB": {tb, 10}} {
+			if err := st.Tx(ctx, func(q store.Q) error {
+				if err := store.InsertSpace(ctx, q, x.tenant, sid, sid, "", "", now); err != nil {
+					return err
+				}
+				return store.AddMember(ctx, q, sid, "P1", "owner", now)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.RecordMeasurement(ctx, sid, store.Measurement{Bytes: x.bytes, Pages: 1, HavePages: true, At: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := svc.set.SetSite(ctx, settings.QuotaBytesPerPerson, settings.Change{HasValue: true, Value: int64(50)}); err != nil {
+			t.Fatal(err)
+		}
+		// A change in B reaches B's row alone; nothing is over there.
+		if err := svc.Evaluate(ctx, []store.Touched{{UserID: "P1", TenantID: tb}}); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		got := len(*rows)
+		mu.Unlock()
+		if got != 0 {
+			t.Fatalf("%d crossings found in the tenant that holds 10 bytes", got)
+		}
+		// A change of the person's own limits (no tenant named) reaches every row.
+		if err := svc.Evaluate(ctx, []store.Touched{{UserID: "P1"}}); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(*rows) != 1 || (*rows)[0]["tenant"] != ta || (*rows)[0]["user"] != "P1" || (*rows)[0]["used"] != int64(100) {
+			t.Fatalf("%v", *rows)
+		}
+		if u, _ := store.GetUserUsage(ctx, q, ta, "P1"); len(u.Over) != 1 {
+			t.Fatalf("A: %v", u.Over)
+		}
+		if u, _ := store.GetUserUsage(ctx, q, tb, "P1"); len(u.Over) != 0 {
+			t.Fatalf("B: %v", u.Over)
+		}
+		if u, _ := store.GetUserUsage(ctx, q, store.DefaultTenantID, "P1"); len(u.Over) != 0 || u.Bytes != 0 {
+			t.Fatalf("the home: %+v", u)
+		}
+	})
+}
