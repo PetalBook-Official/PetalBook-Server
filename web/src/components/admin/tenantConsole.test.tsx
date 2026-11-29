@@ -54,13 +54,15 @@ async function open(path: (id: string) => string, scene?: (d: FixtureData, tenan
 }
 const sidebarLinks = () =>
   [...document.querySelectorAll(`aside nav[aria-label="${tc.nav}"] a`)].map((a) => a.textContent?.trim())
+// The people of a console: the accounts across the site, an organization's members inside its scope (3.7).
+const isPeople = (url: string) => url.startsWith('/api/users') || /^\/api\/admin\/tenants\/[^/]+\/members/.test(url)
 const scoped = () => m!.requests.filter((r) => r.scope)
 
 describe("the console in a tenant's scope", () => {
   it('sends the scope header on administration calls from /admin/t/<id> and nowhere else', async () => {
     await open((id) => `/admin/t/${id}/users/all`)
-    await settle(() => m!.requests.some((r) => r.url.startsWith('/api/users')), 'the people')
-    const users = m!.requests.filter((r) => r.url.startsWith('/api/users'))
+    await settle(() => m!.requests.some((r) => isPeople(r.url)), 'the people')
+    const users = m!.requests.filter((r) => isPeople(r.url))
     expect(users.length).toBeGreaterThan(0)
     for (const r of users) expect(r.scope).toBe(`tenant:${tenant}`)
     // The page speaks of the tenant, not of the server.
@@ -91,7 +93,7 @@ describe("the console in a tenant's scope", () => {
 
   it('sends none in the whole site, and none on the tenant page except for the people, spaces and audit tabs', async () => {
     await open(() => '/admin/users/all')
-    await settle(() => m!.requests.some((r) => r.url.startsWith('/api/users')), 'the people')
+    await settle(() => m!.requests.some((r) => isPeople(r.url)), 'the people')
     expect(scoped()).toEqual([])
 
     // The tenant's page for the site: its overview is the site's call.
@@ -104,7 +106,7 @@ describe("the console in a tenant's scope", () => {
       (a) => a.textContent === tt.detail.tabs.members,
     )!
     await click(tab)
-    await settle(() => scoped().some((r) => r.url.startsWith('/api/users')), 'the members, in scope')
+    await settle(() => scoped().some((r) => isPeople(r.url)), 'the members, in scope')
     expect(locationText()).toBe(`/admin/tenants/${tenant}/members`)
 
     // The page around the tab is the site's: its overview and the server's status, read again while the members
@@ -180,18 +182,16 @@ describe("the console in a tenant's scope", () => {
   it("decides the audit log from the scoped tenant's features, not the administrator's own tenant's", async () => {
     const off = (d: FixtureData, id: string) =>
       ownRule(d, id, 'features.tenantAudit', { value: false, lower: { mode: 'lock' }, siteLocked: true })
-    const personTabs = () =>
-      [...document.querySelectorAll(`nav[aria-label="${tc.person.tabsLabel}"] a`)].map((a) => a.textContent?.trim())
     // The site withholds it from this tenant: neither the section nor a person's audit tab is there in its scope.
     await open((id) => `/admin/t/${id}/users/all`, off)
     await settle(() => sidebarLinks().includes(tc.sections.users), 'the sidebar')
     await settle(() => !sidebarLinks().includes(tc.sections.audit), 'no audit section in the scope')
+    // A person's page is the site's (an organization manages memberships only): in the scope it sends to the members.
     await open(() => `/admin/t/${tenant}/user/${person}`, off)
-    await settle(() => personTabs().length > 0, 'the person tabs')
-    expect(personTabs()).not.toContain(tc.person.tabs.audit)
-    // The tenant has it: both are there. The whole site's console has them whatever a tenant has.
-    await open(() => `/admin/t/${tenant}/user/${person}`)
-    await settle(() => personTabs().includes(tc.person.tabs.audit), 'the audit tab')
+    await settle(() => locationText() === `/admin/t/${tenant}/users`, 'sent to the members')
+    // The tenant has it: its section is there.
+    await open((id) => `/admin/t/${id}/users/all`)
+    await settle(() => sidebarLinks().includes(tc.sections.audit), 'the audit section in the scope')
     await open(() => '/admin/users/all', off)
     await settle(() => sidebarLinks().includes(tc.sections.audit), 'the site has the audit section')
   })

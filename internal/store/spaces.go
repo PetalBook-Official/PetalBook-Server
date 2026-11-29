@@ -156,6 +156,32 @@ func ListUserSpaces(ctx context.Context, q Q, userID string) ([]SpaceInfo, error
 	return out, rows.Err()
 }
 
+// ListUserSpacesIn is ListUserSpaces for what a scope reaches of them: an
+// organisation's administrators see the spaces of that organisation the person
+// is in, never their personal one nor another organisation's.
+func ListUserSpacesIn(ctx context.Context, q Q, sc Scope, userID string) ([]SpaceInfo, error) {
+	cond, cargs := sc.spaceCond("s.tenant_id", "s.personal_of IS NULL")
+	rows, err := q.Query(ctx, `SELECT s.id, s.name, m.role, s.personal_of, s.inbox, s.created
+		FROM space_members m JOIN spaces s ON s.id = m.space_id
+		WHERE m.user_id = ? AND `+cond, append([]any{userID}, cargs...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SpaceInfo
+	for rows.Next() {
+		var s SpaceInfo
+		var personal sql.NullString
+		var created int64
+		if err := rows.Scan(&s.ID, &s.Name, &s.Role, &personal, &s.Inbox, &created); err != nil {
+			return nil, err
+		}
+		s.Personal, s.Created = personal.Valid, fromMS(created)
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 // GetSpace returns a space by id, with no member's role: for an administrator
 // who is not a member. One primary-key lookup; a space of a tenant outside the
 // scope is not found.

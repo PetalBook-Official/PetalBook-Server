@@ -160,6 +160,18 @@ function seedAccounts(d: FixtureData) {
       const id = `01TN${slug.toUpperCase().padEnd(6, 'X').slice(0, 6)}`
       d.admin.tenants.push({ ...d.admin.tenants[0], id, slug, name, default: false, origin: 'admin' })
       d.admin.scopeTenants.push(id)
+      // The organization's people are memberships of accounts of the personal home (3.7): an administrator first,
+      // then a member who came in by an invitation, a viewer who is suspended, and so on.
+      const roles = ['admin', 'member', 'viewer', 'member', 'member'] as const
+      const vias = ['created', 'invite', 'domain', 'sso', 'request']
+      d.admin.members[id] = d.auth.users.slice(0, 5).map((u, i) => ({
+        userId: u.id,
+        role: roles[i],
+        via: vias[i],
+        state: i === 2 ? 'suspended' : 'active',
+        emergency: false,
+        joined: `2026-11-0${i + 1}T09:00:00Z`,
+      }))
     }
   }
   if (process.env.MOCK_JOIN === '1') {

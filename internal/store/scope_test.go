@@ -29,7 +29,7 @@ var scopeAllowlist = map[string]string{
 	"SpaceDiskBytes":   "the pin check reads the size of a space it has already found in the caller's scope",
 	// --- memberships (3.7): the caller names the tenant, and the row is that pair's ---
 	"AddMembership":          "the tenant is named by the caller (an invite, a domain, an administrator), who has found it in its own scope; the person is checked to exist",
-	"ListTenantMembers":      "the caller names the tenant whose people it lists, within its own scope",
+	"ListTenantMemberRows":   "the caller names the tenant whose people it lists, within its own scope",
 	"InsertRoleGrant":        "a grant names its role, whose tenant and the person's membership the statement checks",
 	"RemoveMembership":       "the pair is named by the caller, within its own scope",
 	"MembershipMismatches":   "the invariant over every account of every tenant, for tests and the daily check",
@@ -89,7 +89,6 @@ var scopeAllowlist = map[string]string{
 	"GroupSourceOf":           "a group already found in scope",
 	"ListGroupSpaces":         "a group already found in scope",
 	"ListGroupPeople":         "a group already found in scope",
-	"UserGroups":              "the groups of one person: memberships are same-tenant by construction",
 	"GroupSources":            "groups by ids already read in scope",
 	"ListSpaceGroups":         "a space already opened by the caller",
 	"UserSpaceGroups":         "a space already opened by the caller",

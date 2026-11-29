@@ -183,8 +183,14 @@ func SearchGroups(ctx context.Context, q Q, d Dialect, sc Scope, query string, l
 
 // UserGroups lists the groups a user is in, by name.
 func UserGroups(ctx context.Context, q Q, userID string) ([]GroupRef, error) {
+	return UserGroupsIn(ctx, q, AllTenants(), userID)
+}
+
+// UserGroupsIn is UserGroups for the groups of the scope's tenants.
+func UserGroupsIn(ctx context.Context, q Q, sc Scope, userID string) ([]GroupRef, error) {
+	cond, cargs := sc.cond("g.tenant_id")
 	rows, err := q.Query(ctx, `SELECT g.id, g.name, g.source FROM groups g
-		WHERE g.id IN (SELECT group_id FROM group_members WHERE user_id = ?)`, userID)
+		WHERE g.id IN (SELECT group_id FROM group_members WHERE user_id = ?) AND `+cond, append([]any{userID}, cargs...)...)
 	if err != nil {
 		return nil, err
 	}

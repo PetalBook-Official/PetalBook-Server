@@ -2823,6 +2823,7 @@
     "null",
     {
      "created?": "string",
+     "current?": "string",
      "disabled?": "boolean",
      "email": "string",
      "emailVerified?": "boolean",
@@ -2839,6 +2840,7 @@
       "name": "string",
       "slug": "string"
      },
+     "tenants?": [],
      "username": "string"
     }
    ]
@@ -5597,6 +5599,7 @@
   "hold": "null",
   "user": {
    "created": "string",
+   "current": "string",
    "disabled": "boolean",
    "email": "string",
    "emailVerified": "boolean",
@@ -5613,6 +5616,15 @@
     "name": "string",
     "slug": "string"
    },
+   "tenants": [
+    {
+     "id": "string",
+     "name": "string",
+     "role": "string",
+     "slug": "string",
+     "state": "string"
+    }
+   ],
    "username": "string"
   }
  },
@@ -5643,6 +5655,7 @@
   "hold": "null|string",
   "user": {
    "created": "string",
+   "current": "string",
    "disabled": "boolean",
    "email": "string",
    "emailVerified": "boolean",
@@ -5659,6 +5672,7 @@
     "name": "string",
     "slug": "string"
    },
+   "tenants": [],
    "username": "string"
   }
  },

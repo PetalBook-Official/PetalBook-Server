@@ -99,6 +99,8 @@ var registered = []Kind{
 	{Name: "user_deleted", Category: Admin},
 	{Name: "user_restored", Category: Admin},
 	{Name: "user_purged", Category: Admin},
+	{Name: "member_changed", Category: Admin},
+	{Name: "member_removed", Category: Admin},
 	{Name: "members_batch", Category: Admin, AddressFields: []string{"results[].user"}},
 	{Name: "invites_batch", Category: Admin, AddressFields: []string{"results[].user"}},
 	{Name: "group_created", Category: Admin},

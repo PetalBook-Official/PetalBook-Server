@@ -255,6 +255,9 @@ func ParseMemberCursor(sort, s string) (*MemberCursor, error) {
 	return c, nil
 }
 
+// IsMemberRole reports whether a word is a role a membership may have.
+func IsMemberRole(role string) bool { return memberRoles[role] }
+
 // MemberQuery picks a page of a tenant's people: Sort (MembersByJoined by
 // default), the cursor After the previous page, Limit (50 by default, 200 at
 // most), and optionally only one Role, State or way in (Via), or those whose

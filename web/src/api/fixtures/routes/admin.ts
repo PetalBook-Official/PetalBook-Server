@@ -50,6 +50,7 @@ import {
   AUDIT_CATEGORIES,
   DEFAULT_TENANT,
   type GroupRec,
+  type OrgMemberRec,
   type PersonRec,
 } from '../data/admin.ts'
 import type { FixtureData, SpaceData } from '../data/model.ts'
@@ -612,7 +613,62 @@ function applyBulk(c: Ctx, plan: { action: string; spaces: string[]; users: stri
     A(c).recycle = A(c).recycle.filter((r) => !plan.items.includes(r.id))
 }
 
+// An organization's memberships as the members list shows them: the name and address of the account and nothing else.
+function memberView(c: Ctx, m: OrgMemberRec) {
+  const u = find(c.data.auth.users, (x) => x.id === m.userId, 'the person')
+  return {
+    userId: u.id,
+    username: u.username,
+    name: u.name,
+    email: u.email,
+    role: m.role,
+    via: m.via,
+    state: m.state,
+    emergency: m.emergency,
+    joined: m.joined,
+    disabled: u.disabled,
+    you: u.id === c.data.auth.signedIn,
+  }
+}
+const membersOf = (c: Ctx, tenant: string): OrgMemberRec[] => (A(c).members[tenant] ??= [])
+const memberOf = (c: Ctx): OrgMemberRec =>
+  find(membersOf(c, c.params.tenant), (m) => m.userId === c.params.id, 'the member')
+
 export const adminRoutes: Route[] = [
+  // --- an organization's members: role, suspension and removal; never the account ---
+  [
+    'GET',
+    '/api/admin/tenants/:tenant/members',
+    (c) => {
+      const q = c.query
+      const rows = membersOf(c, c.params.tenant)
+        .map((m) => memberView(c, m))
+        .filter((m) => has(`${m.username} ${m.name}`, q.get('q')))
+        .filter((m) => !q.get('role') || m.role === q.get('role'))
+        .filter((m) => !q.get('state') || m.state === q.get('state'))
+      rows.sort((a, b) => a.name.localeCompare(b.name))
+      const p = page(c, rows)
+      return { members: p.items, next: p.next }
+    },
+  ],
+  [
+    'PATCH',
+    '/api/admin/tenants/:tenant/members/:id',
+    (c) => {
+      const m = memberOf(c)
+      const b = c.body as { role?: OrgMemberRec['role']; state?: OrgMemberRec['state'] }
+      if (b.role) m.role = b.role
+      if (b.state) m.state = b.state
+      return { member: memberView(c, m) }
+    },
+  ],
+  [
+    'DELETE',
+    '/api/admin/tenants/:tenant/members/:id',
+    (c) => {
+      remove(membersOf(c, c.params.tenant), memberOf(c))
+    },
+  ],
   // --- people ---
   [
     'GET',

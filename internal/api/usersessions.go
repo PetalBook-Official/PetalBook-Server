@@ -162,12 +162,12 @@ func (s *server) userMemberships(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	spaces, err := store.ListUserSpaces(ctx, s.opt.Store.Q(), id)
+	spaces, err := store.ListUserSpacesIn(ctx, s.opt.Store.Q(), c.adminReach(), id)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	groups, err := store.UserGroups(ctx, s.opt.Store.Q(), id)
+	groups, err := store.UserGroupsIn(ctx, s.opt.Store.Q(), c.reach(), id)
 	if err != nil {
 		s.fail(c.w, err)
 		return

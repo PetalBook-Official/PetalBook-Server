@@ -79,7 +79,8 @@ export const NAV: readonly NavSection[] = [
     tabs: [
       { key: 'all', label: tc.tabs.users.all, render: () => <UsersList /> },
       { key: 'invites', label: tc.tabs.users.invites, render: () => <InvitesPanel /> },
-      { key: 'deleted', label: tc.tabs.users.deleted, render: () => later(<DeletedPeople />) },
+      // A deleted person's item is their account's, which an organisation's console never acts on (3.7).
+      { key: 'deleted', label: tc.tabs.users.deleted, siteOnly: true, render: () => later(<DeletedPeople />) },
     ],
   },
   {

@@ -7,6 +7,9 @@ import { newDomain } from './routes/admin.ts'
 
 // What the contract suite does not record, and why.
 export const ADMIN_UNRECORDED: Record<string, string> = {
+  'GET /api/admin/tenants/{}/members 200':
+    'no contract case lists an organisation members page yet (the Go API tests do)',
+  'PATCH /api/admin/tenants/{}/members/{} 200': 'no contract case changes a membership yet (the Go API tests do)',
   'GET /api/users/{}/passkeys 200': 'the suite has no person with a passkey',
   'POST /api/users/{}/password-reset 200': 'needs mail',
   'GET /api/admin/tenants/{}/overview 200': 'no contract case reads a tenant overview yet',
@@ -228,6 +231,16 @@ export function adminProbes(fx: FixtureServer): Call[] {
   const U = '/api/users/01FXDAVE01'
   const T = '/api/admin/tenants/01TNTWO001'
 
+  d.admin.members['01TNTWO001'] = [
+    {
+      userId: '01FXDAVE01',
+      role: 'member',
+      via: 'invite',
+      state: 'active',
+      emergency: false,
+      joined: '2026-01-01T00:00:00Z',
+    },
+  ]
   const G = '/api/admin/groups/01GPONE001'
   return [
     // the check page
@@ -246,6 +259,9 @@ export function adminProbes(fx: FixtureServer): Call[] {
     ['DELETE', `${U}/sessions`],
     ['POST', `${U}/password`, { password: 'a-long-password' }],
     ['POST', `${U}/password-reset`, {}],
+    ['GET', `${T}/members`],
+    ['PATCH', `${T}/members/01FXDAVE01`, { state: 'suspended' }],
+    ['DELETE', `${T}/members/01FXDAVE01`],
     ['GET', '/api/invites'],
     ['POST', '/api/invites', { role: 'member' }],
     ['POST', '/api/admin/users', { username: 'erin', name: 'Erin', email: 'erin@example.test', role: 'member' }],

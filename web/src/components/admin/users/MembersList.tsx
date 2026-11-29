@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import { Ban, CircleCheck, Ellipsis, Search, UserMinus } from 'lucide-react'
+import { Link } from 'react-router'
+import { Ban, CircleCheck, Ellipsis, Search, UserMinus, UserPlus } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { adminApi, useOrgMembersPage } from '@/api/admin'
@@ -18,6 +19,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import {
   DropdownMenu,
@@ -36,6 +38,8 @@ import { useTablePrefs } from '@/lib/tablePrefs'
 import { useInScope } from '@/lib/scopedClient'
 import { t } from '@/i18n'
 import { tc } from '@/i18n/console'
+import { AdminPageActions } from '../AdminPageHeader'
+import { useAdminPaths } from '../TenantScope'
 import { Avatar } from './Avatar'
 
 // An organization's members (3.7). An organization manages memberships only: the role, the suspension and the removal
@@ -54,6 +58,8 @@ export function MembersList({ tenant }: { tenant: string }) {
   const me = useSession().data?.user
   // What the person holds in this organization: who may only read is not offered the writes.
   const canManage = can(me, 'tenant.users.manage')
+  const canInvite = can(me, 'tenant.invites.manage')
+  const { path: adminPath } = useAdminPaths()
   const qc = useQueryClient()
   const inScope = useInScope()
   const prefs = useTablePrefs('members')
@@ -116,7 +122,7 @@ export function MembersList({ tenant }: { tenant: string }) {
         id: 'member',
         header: tm.cols.member,
         required: true,
-        min: 170,
+        min: 150,
         weight: 3,
         cell: (m) => (
           <div className="flex min-w-0 items-center gap-3">
@@ -127,6 +133,12 @@ export function MembersList({ tenant }: { tenant: string }) {
                 {m.you && <span className="shrink-0 text-xs text-muted-foreground">{tm.you}</span>}
               </div>
               <div className="truncate text-xs text-muted-foreground">{m.username}</div>
+              {m.state === 'suspended' && (
+                // The state column is among the first to go on a phone: the one thing that matters is not lost.
+                <Badge variant="secondary" className="mt-0.5 sm:hidden">
+                  {tm.stateSuspended}
+                </Badge>
+              )}
             </div>
           </div>
         ),
@@ -140,7 +152,7 @@ export function MembersList({ tenant }: { tenant: string }) {
         cell: (m) =>
           canManage ? (
             <NativeSelect
-              className="h-9 w-32 max-w-full"
+              className="h-9 w-full max-w-40 min-w-28"
               aria-label={tm.roleOf(m.name)}
               value={m.role}
               disabled={busy === m.userId}
@@ -238,6 +250,14 @@ export function MembersList({ tenant }: { tenant: string }) {
             <option value="suspended">{tm.stateSuspended}</option>
           </NativeSelect>
         </div>
+        {canInvite && (
+          <AdminPageActions>
+            <Button className="h-10" render={<Link to={adminPath('users', 'invites')} />} nativeButton={false}>
+              <UserPlus aria-hidden="true" />
+              {tc.users.invite}
+            </Button>
+          </AdminPageActions>
+        )}
       </div>
       <FormMessage>{error}</FormMessage>
       <DataTable

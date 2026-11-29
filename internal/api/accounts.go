@@ -474,8 +474,14 @@ type userEx struct {
 	LastActive string `json:"lastActive,omitempty"`
 }
 
-func (s *server) userEx(e store.UserRow) userEx {
-	out := userEx{userResp: s.toUser(e.User), Passkeys: e.Passkeys, SSO: e.Identities}
+// userEx is the row of the people list. An organisation's administrators read a member's name and address and nothing
+// more of the account (wide false): not its sign-in methods, limits or last activity, which are the account's (3.7).
+func (s *server) userEx(e store.UserRow, wide bool) userEx {
+	out := userEx{userResp: s.toUser(e.User)}
+	if !wide {
+		return out
+	}
+	out.Passkeys, out.SSO = e.Passkeys, e.Identities
 	out.Quota = toOwnQuota(e.Quota)
 	if !e.LastActive.IsZero() {
 		out.LastActive = rfc3339(e.LastActive)
@@ -547,7 +553,7 @@ func (s *server) listUsers(c *call) {
 	}
 	out := make([]userEx, len(rows))
 	for i, e := range rows {
-		out[i] = s.userEx(e)
+		out[i] = s.userEx(e, c.siteWide(authz.TenantUsersRead))
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Users []userEx `json:"users"`
@@ -581,7 +587,7 @@ func (s *server) getUser(c *call) {
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		User withEmails `json:"user"`
-	}{withEmails{s.userEx(e), toEmails(emails)}})
+	}{withEmails{s.userEx(e, c.siteWide(authz.TenantUsersRead)), toEmails(emails)}})
 }
 
 func (s *server) patchUser(c *call) {

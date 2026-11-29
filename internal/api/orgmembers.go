@@ -63,7 +63,7 @@ func (s *server) adminListMembers(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Sort is joined or name.")
 		return
 	}
-	if f.Role != "" && f.Role != "admin" && f.Role != "member" && f.Role != "viewer" {
+	if f.Role != "" && !store.IsMemberRole(f.Role) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Role is admin, member or viewer.")
 		return
 	}
@@ -124,7 +124,7 @@ func (s *server) adminPatchMember(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Send a role or a state.")
 		return
 	}
-	if req.Role != nil && *req.Role != "admin" && *req.Role != "member" && *req.Role != "viewer" {
+	if req.Role != nil && !store.IsMemberRole(*req.Role) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Role is admin, member or viewer.")
 		return
 	}
@@ -155,7 +155,7 @@ func (s *server) adminPatchMember(c *call) {
 		newState = *req.State
 	}
 	// Losing an administrator: by demoting or suspending, the last one stays.
-	losesAdmin := mem.Role == "admin" && mem.State == store.MemberActive && (newRole != "admin" || newState != store.MemberActive)
+	losesAdmin := store.IsAdminRole(mem.Role) && mem.State == store.MemberActive && (!store.IsAdminRole(newRole) || newState != store.MemberActive)
 	if losesAdmin {
 		if id == c.user().ID && !c.siteWide(authz.TenantUsersManage) {
 			writeError(c.w, http.StatusConflict, "conflict", "You cannot take your own administrator role away; another administrator does it.")
@@ -180,7 +180,7 @@ func (s *server) adminPatchMember(c *call) {
 	}
 	// A viewer owns no space of their organisation: they are made one when what
 	// they own has been handed to someone else.
-	if newRole == "viewer" && mem.Role != "viewer" {
+	if newRole == authz.RoleViewer && mem.Role != authz.RoleViewer {
 		owned, err := store.OwnedSharedSpaces(ctx, s.opt.Store.Q(), id, t)
 		if err != nil {
 			s.fail(c.w, err)
@@ -242,7 +242,7 @@ func (s *server) adminRemoveMember(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	if mem.Role == "admin" && mem.State == store.MemberActive {
+	if store.IsAdminRole(mem.Role) && mem.State == store.MemberActive {
 		if id == c.user().ID && !c.siteWide(authz.TenantUsersManage) {
 			writeError(c.w, http.StatusConflict, "conflict", "You cannot remove yourself from the organization this way; leave it from your account.")
 			return
