@@ -243,6 +243,8 @@ export const githubZhCN: GitHubMessages = {
       '如果这台服务器要求每个空间都同步到仓库，它们会被当作没有仓库，每个空间都从你断开的这一刻起获得惯常的期限来选择新的仓库，即使它原来的期限已经用完。',
     disconnectSpaces: (n: number) => `${n} 个空间通过它同步：`,
     disconnectMore: (n: number) => `还有 ${n} 个`,
+    disconnectTarget: (n: number) =>
+      `这个安装是组织的存储目标：重新安装应用之前，不能再在这里建新空间。已有 ${n} 个空间的仓库建在这里。`,
     disconnectNone: '没有空间通过它同步。',
     loadingSpaces: '正在查找空间……',
     spacesFailed: '没能查到通过它同步的空间',

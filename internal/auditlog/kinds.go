@@ -33,6 +33,8 @@ var registered = []Kind{
 	{Name: "account_disconnected", Category: Security},
 	{Name: "github_installation_connected", Category: Security},
 	{Name: "github_installation_disconnected", Category: Security},
+	// An organisation's storage target (3.6): set, changed, checked or broken by GitHub.
+	{Name: "storage_target_changed", Category: Security},
 	{Name: "provider_created", Category: Security, Visibility: Site},
 	{Name: "provider_changed", Category: Security, Visibility: Site},
 	{Name: "provider_deleted", Category: Security, Visibility: Site},

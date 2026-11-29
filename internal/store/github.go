@@ -282,72 +282,103 @@ func DisconnectGitHubInstallation(ctx context.Context, q Q, id int64, o InstallO
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrNotFound
 		}
-		oc, oa := ownersSpace(o)
-		rows, err := q.Query(ctx, `SELECT DISTINCT r.space_id FROM remotes r JOIN spaces s ON s.id = r.space_id WHERE `+onInstallation+` AND `+oc,
-			append([]any{id}, oa...)...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var sid string
-			if err := rows.Scan(&sid); err != nil {
-				rows.Close()
+		// The organisation's storage target made through it cannot make
+		// repositories until the App is installed there again.
+		if o.TenantID != "" {
+			if _, err := BreakStorageTargets(ctx, q, o.TenantID, id, TargetNotInstalled, now); err != nil {
 				return err
 			}
-			ids = append(ids, sid)
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		// Only those spaces' remotes, in batches of the ids found above.
-		for rest := ids; len(rest) > 0; {
-			n := min(len(rest), 500)
-			marks := strings.Repeat(",?", n-1)
-			args := []any{RemoteError, AccessLost, msg, ms(now), id}
-			for _, sid := range rest[:n] {
-				args = append(args, sid)
-			}
-			if _, err := q.Exec(ctx, `UPDATE remotes SET state = ?, error_kind = ?, last_error = ?, updated = ?
-				WHERE installation_id = ? AND installation_id <> 0 AND url <> '' AND cred_type = 'connection' AND provider = 'github' AND via = 'app'
-				AND space_id IN (?`+marks+`)`, args...); err != nil {
-				return err
-			}
-			sargs := []any{RemoteError, RemoteError}
-			for _, sid := range rest[:n] {
-				sargs = append(sargs, sid)
-			}
-			if _, err := q.Exec(ctx, `UPDATE spaces SET remote_state = ? WHERE remote_state <> ? AND id IN (?`+marks+`)
-				AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.role = 'content' AND `+onInstallation+`)`, append(sargs, id)...); err != nil {
-				return err
-			}
-			// Their grace period under the storage requirement starts again now:
-			// time to get a new repository (a space whose remote is only an
-			// attachment repository has not lost its content remote). Only
-			// when the remote synced well since the last loss, or there was
-			// none: connecting and disconnecting again without a successful
-			// sync does not give more time. The value is never cleared on a
-			// reconnect (a space with a usable remote is not asked for one,
-			// and the first loss comes back if it is disconnected again); a
-			// later loss after a good sync replaces it.
-			largs := []any{ms(now)}
-			for _, sid := range rest[:n] {
-				largs = append(largs, sid)
-			}
-			// (Only when the requirement accepts a GitHub remote: losing one
-			// that did not count gives no new time.)
-			if AcceptsProvider(require, ProviderGitHub) {
-				if _, err := q.Exec(ctx, `UPDATE spaces SET remote_lost_at = ? WHERE id IN (?`+marks+`)
-					AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.role = 'content' AND `+onInstallation+`
-						AND (spaces.remote_lost_at = 0 OR r.last_sync > spaces.remote_lost_at))`, append(largs, id)...); err != nil {
-					return err
-				}
-			}
-			rest = rest[n:]
-		}
-		return nil
+		ids, err = markAccessLost(ctx, q, id, o, msg, require, now)
+		return err
 	})
 	return ids, err
+}
+
+// MarkInstallationAccessLost marks every remote of the owner that syncs
+// through an installation as having lost GitHub access, as disconnecting it
+// does, but keeps the owner's claim of it (the installation is suspended on
+// GitHub). It reports the ids of the spaces marked.
+func MarkInstallationAccessLost(ctx context.Context, q Q, id int64, o InstallOwner, msg, require string, now time.Time) ([]string, error) {
+	if !o.Valid() {
+		return nil, nil
+	}
+	var ids []string
+	err := atomically(ctx, q, func(q Q) (err error) {
+		ids, err = markAccessLost(ctx, q, id, o, msg, require, now)
+		return err
+	})
+	return ids, err
+}
+
+// markAccessLost is what the two share: the owner's spaces on the installation
+// and their remotes.
+func markAccessLost(ctx context.Context, q Q, id int64, o InstallOwner, msg, require string, now time.Time) ([]string, error) {
+	var ids []string
+	oc, oa := ownersSpace(o)
+	rows, err := q.Query(ctx, `SELECT DISTINCT r.space_id FROM remotes r JOIN spaces s ON s.id = r.space_id WHERE `+onInstallation+` AND `+oc,
+		append([]any{id}, oa...)...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var sid string
+		if err := rows.Scan(&sid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, sid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Only those spaces' remotes, in batches of the ids found above.
+	for rest := ids; len(rest) > 0; {
+		n := min(len(rest), 500)
+		marks := strings.Repeat(",?", n-1)
+		args := []any{RemoteError, AccessLost, msg, ms(now), id}
+		for _, sid := range rest[:n] {
+			args = append(args, sid)
+		}
+		if _, err := q.Exec(ctx, `UPDATE remotes SET state = ?, error_kind = ?, last_error = ?, updated = ?
+			WHERE installation_id = ? AND installation_id <> 0 AND url <> '' AND cred_type = 'connection' AND provider = 'github' AND via = 'app'
+			AND space_id IN (?`+marks+`)`, args...); err != nil {
+			return nil, err
+		}
+		sargs := []any{RemoteError, RemoteError}
+		for _, sid := range rest[:n] {
+			sargs = append(sargs, sid)
+		}
+		if _, err := q.Exec(ctx, `UPDATE spaces SET remote_state = ? WHERE remote_state <> ? AND id IN (?`+marks+`)
+			AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.role = 'content' AND `+onInstallation+`)`, append(sargs, id)...); err != nil {
+			return nil, err
+		}
+		// Their grace period under the storage requirement starts again now:
+		// time to get a new repository (a space whose remote is only an
+		// attachment repository has not lost its content remote). Only
+		// when the remote synced well since the last loss, or there was
+		// none: connecting and disconnecting again without a successful
+		// sync does not give more time. The value is never cleared on a
+		// reconnect (a space with a usable remote is not asked for one,
+		// and the first loss comes back if it is disconnected again); a
+		// later loss after a good sync replaces it.
+		largs := []any{ms(now)}
+		for _, sid := range rest[:n] {
+			largs = append(largs, sid)
+		}
+		// (Only when the requirement accepts a GitHub remote: losing one
+		// that did not count gives no new time.)
+		if AcceptsProvider(require, ProviderGitHub) {
+			if _, err := q.Exec(ctx, `UPDATE spaces SET remote_lost_at = ? WHERE id IN (?`+marks+`)
+				AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.role = 'content' AND `+onInstallation+`
+					AND (spaces.remote_lost_at = 0 OR r.last_sync > spaces.remote_lost_at))`, append(largs, id)...); err != nil {
+				return nil, err
+			}
+		}
+		rest = rest[n:]
+	}
+	return ids, nil
 }
 
 // ClaimedBySpaceOwner is the SQL that a remote r of a space s syncs through an

@@ -403,6 +403,7 @@ export const securityZhCN = {
       account_disconnected: '断开账号',
       github_installation_connected: '连接 GitHub 安装',
       github_installation_disconnected: '断开 GitHub 安装',
+      storage_target_changed: '修改存储目标',
       connection_provider_changed: '修改连接提供方',
       mail_changed: '修改邮件设置',
       mail_test: '测试邮件',

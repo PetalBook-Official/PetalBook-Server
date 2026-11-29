@@ -141,6 +141,8 @@ type server struct {
 	domains *domains.Service
 	// tdaily is the tenants' own daily text interfaces (tenantdaily.go).
 	tdaily tenantDaily
+	// tchecks limits the checks of a tenant's storage target by hand (storagetarget.go).
+	tchecks targetChecks
 	// featureFault, set by tests only, fails a route gate's read of a feature.
 	featureFault func(tenant, feature string) error
 	// vault is the secrets of the site and of tenants.
@@ -355,6 +357,7 @@ func New(opt Options) *Handler {
 	if s.domains == nil {
 		s.domains = domains.New(domains.Options{Store: opt.Store, Settings: s.settings, SiteHost: SiteHostOf(opt.PublicURL), Now: now, Logger: s.log})
 	}
+	s.bindStorageTargets()
 	if !s.single {
 		if err := s.domains.Load(context.Background()); err != nil {
 			s.log.Error("could not read the verified email domains", "error", err)

@@ -32,6 +32,8 @@ import type {
   Tenant,
   TenantDomain,
   TenantMail,
+  StorageTarget,
+  StorageTargets,
   TenantCaptcha,
   TenantSetting,
   User,
@@ -273,6 +275,12 @@ function tenantMailOf(c: Ctx): TenantMail {
   const useSite = A(c).tenantRules[c.params.id]?.['mail.useSite']
   const lent = (useSite?.rules?.[0]?.value ?? useSite?.value) !== false
   return { ...base, sender: base.enabled ? 'tenant' : lent && A(c).mail.enabled ? 'site' : '' }
+}
+
+// A tenant's storage target as the server shows it: the one in use (none: null) and the earlier ones with spaces on them.
+function storageTargetsOf(c: Ctx): StorageTargets {
+  const s = A(c).storageTarget[c.params.id]
+  return s ? { target: s.target, old: [...s.old] } : { target: null, old: [] }
 }
 
 // A tenant's own captcha provider as the server shows it: in force (`ready`) when it is on and complete.
@@ -1808,6 +1816,71 @@ export const adminRoutes: Route[] = [
       return c.body.token === 'good'
         ? { ok: true }
         : { ok: false, message: 'the provider did not accept the token or the secret' }
+    },
+  ],
+
+  // --- a tenant's storage target (3.6): the GitHub organisation its spaces' repositories are made in ---
+  ['GET', '/api/admin/tenants/:id/storage/target', (c) => storageTargetsOf(c)],
+  [
+    'PUT',
+    '/api/admin/tenants/:id/storage/target',
+    (c) => {
+      const inst = c.data.area.connections.installations.find(
+        (i) => i.id === c.body.installation && i.owner.kind === 'organization' && i.accountType === 'Organization',
+      )
+      if (!inst)
+        throw new Refusal(400, 'invalid', 'That installation is not one of this organization’s.', {
+          reason: 'installation_not_yours',
+        })
+      const cur = storageTargetsOf(c)
+      const prefix = String(c.body.prefix ?? '')
+      const at = now(c)
+      let target: StorageTarget
+      if (cur.target && cur.target.installation === inst.id) {
+        target = { ...cur.target, prefix, state: 'ok', reason: '', checkedAt: at, updated: at }
+      } else {
+        if (cur.target && cur.target.spaces > 0) cur.old.unshift({ ...cur.target, inUse: false })
+        target = {
+          id: newId(c.data),
+          kind: 'github',
+          app: 'site',
+          installation: inst.id,
+          owner: inst.account,
+          accountId: String(inst.id * 10),
+          prefix,
+          state: 'ok',
+          reason: '',
+          checkedAt: at,
+          spaces: 0,
+          inUse: true,
+          updatedBy: c.data.auth.users[0]?.id ?? '',
+          updated: at,
+        }
+      }
+      A(c).storageTarget[c.params.id] = { target, old: cur.old }
+      return storageTargetsOf(c)
+    },
+  ],
+  [
+    'DELETE',
+    '/api/admin/tenants/:id/storage/target',
+    (c) => {
+      const cur = storageTargetsOf(c)
+      if (!cur.target) throw new Refusal(404, 'not_found', 'This organization has no storage target.')
+      if (cur.target.spaces > 0)
+        throw new Refusal(409, 'conflict', 'Spaces are made at this target.', { spaces: cur.target.spaces })
+      A(c).storageTarget[c.params.id] = { target: null, old: cur.old }
+    },
+  ],
+  [
+    'POST',
+    '/api/admin/tenants/:id/storage/target/check',
+    (c) => {
+      const cur = storageTargetsOf(c)
+      if (!cur.target) throw new Refusal(404, 'not_found', 'This organization has no storage target.')
+      cur.target = { ...cur.target, checkedAt: now(c) }
+      A(c).storageTarget[c.params.id] = cur
+      return cur
     },
   ],
 

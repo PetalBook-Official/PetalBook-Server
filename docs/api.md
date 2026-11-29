@@ -2300,6 +2300,8 @@ access; `by: "github"`, with no actor, when the App was uninstalled on GitHub),
 the last two in the owner's tenant (a person's, or the
 organisation's). `connection_provider_changed` is the server's own kind: a
 tenant administrator's `GET /api/admin/audit` does not list it.
+`storage_target_changed` is the organisation's storage target (see "The
+tenant's storage target"), in its tenant.
 
 ## The GitHub provider
 
@@ -2505,10 +2507,20 @@ turns it on). It is public (no session, no token) and answers GitHub only:
   succeeds, and an event for an installation connected here records nothing.
   `action: deleted`: the installation is disconnected from whoever has it here,
   as `DELETE …/installations/{id}` does (its spaces show `access_lost`), and
-  who installed it, and the claims waiting for it, are forgotten.
+  who installed it, and the claims waiting for it, are forgotten. A deleted
+  installation also breaks the storage target made through it
+  (`not_installed`, see "The tenant's storage target").
+- `action: suspend`, `unsuspend` and `new_permissions_accepted` concern the
+  storage targets of tenants made through that installation (none: nothing is
+  done): a suspension breaks the target and marks its spaces `access_lost`
+  without disconnecting the installation; the other two check a broken target
+  again, which asks GitHub (once for each target, from the tenant's outbound
+  share) and, when it works, fetches its spaces again. When an organisation
+  claims an installation on the GitHub organisation of one of its broken
+  targets, the target is rebound to it.
 - Any other event or action: `204`, nothing done. Every handled one: `204`.
-  A delivery is a few statements on the state database; GitHub is not asked
-  anything.
+  A delivery is a few statements on the state database; only the checks of a
+  storage target ask GitHub anything.
 
 ### Tokens, and how they reach Git
 
@@ -11226,57 +11238,106 @@ Option A (owner, 2026-11-23). A space is stored in one of three modes:
 
 #### The tenant's storage target
 
-`GET`, `PUT`, `DELETE /api/admin/tenants/{tenant}/storage/target`: the tenant's
-administrators (needs `tenant` in the tenant's `storage.modes`, `403
-feature_off` otherwise) and site administrators (who may add `"siteLock":
-true`).
+`GET`, `PUT`, `DELETE /api/admin/tenants/{tenant}/storage/target` and `POST
+…/storage/target/check`: the tenant's administrators (key `tenant.storage.manage`,
+held by every tenant administrator; a GitHub target also needs
+`tenant.github.manage`) and site administrators. `PUT` and the check need
+`tenant` among the modes the tenant's `storage.mode` allows (`403 feature_off`
+with `feature: "storage.mode"` otherwise); reading and removing a target stay
+possible when it does not. The default tenant has none (`403 forbidden`).
+
+Reading answers the target in use (`null` when there is none) and the earlier
+ones that spaces are still on:
 
 ```json
-{"kind": "github", "app": "tenant", "installation": 51234567, "owner": "acme-notes",
- "prefix": "", "state": "ok", "checkedAt": "2026-11-23T09:00:00Z", "spaces": 69,
- "updatedBy": {"role": "tenant", "user": {"id": "…", "username": "wu"}, "at": "…"}}
+{"target": {"id": "…", "kind": "github", "app": "site", "installation": 51234567,
+            "owner": "acme-notes", "accountId": "9876", "prefix": "n-",
+            "state": "ok", "reason": "", "checkedAt": "2026-11-28T09:00:00Z",
+            "spaces": 69, "inUse": true, "updatedBy": "…", "updated": "…"},
+ "old": []}
 ```
 
-```json
-{"kind": "gitlab", "host": "gitlab.acme.example", "namespace": "notes/petalbook",
- "hasSecret": true, "prefix": "pb-", "state": "ok", "spaces": 12}
-```
-
-- A target is a place at a provider (2.7b): `kind` is the provider's type and,
-  for GitLab and Gitea, `provider` names the provider (3.8; until 3.8 is merged
-  only `github` targets exist).
-- `kind` `github` (github.com only): `app` is `tenant` (the tenant's own App,
-  planned, not built) or `site` (an installation of the site's
-  App shared with the tenant); `installation` is on the organisation `owner`
-  and needs 2.7's permission to make repositories. `kind` `gitlab` or `gitea`
-  (Gitea and Forgejo): `host`, `namespace` (a group, subgroup or organisation)
-  and a `token` (write-only, sealed with the tenant's id in the purpose) that
-  may make repositories there. A Git host without such an interface cannot be a
-  target (its spaces use `own`).
-- The host must be in the tenant's effective `storage.hosts` and pass the
-  public-address check when connecting. `PUT` checks the target once (the
-  organisation or namespace exists and the credential may make repositories
-  there): `400 invalid` with `reason` otherwise. The check counts against the
-  tenant's outbound share.
+- A target is a place at a provider; only `kind: "github"` (github.com) exists
+  so far. `app` is `site`: the tenant's own installation of the site's App.
+  `tenant`, the tenant's own App, is reserved and answers `501
+  not_implemented`. `owner` is the GitHub organisation, `accountId` its id,
+  which a renamed organisation keeps (the login is refreshed by a check).
+  `spaces` counts the spaces whose content repository was made at the target.
+- `PUT` takes `{"kind": "github", "installation": 51234567, "prefix": ""}` and
+  answers the same body as `GET`. The organisation is never taken from the
+  request: it is read from the installation, which must be one of the tenant's
+  own on a GitHub organisation (see "Installations"). `prefix` is `""` or
+  lowercase letters, digits and dashes, up to 20 characters, starting with a
+  letter or a digit, optionally ending with a dash; it goes before the names of
+  the repositories of spaces made from then on.
+- **Checks**, in this order, on `PUT` and on a check by hand:
+  1. the host (github.com) is in `storage.hosts`: it says nothing of any
+     installation and asks GitHub nothing (`400 invalid`, `reason:
+     "host_not_allowed"` on a `PUT`; a check by hand marks the target broken
+     with it);
+  2. the installation is the tenant's own, on an organisation: anything else
+     (another tenant's installation, a person's, one that does not exist) is
+     the same `400 invalid` with `reason: "installation_not_yours"`, so the
+     route is no way to find out about installations (`reason:
+     "not_organization"` for an installation on a person's account);
+  3. GitHub, asked as the App: the installation is not suspended, it was granted
+     `administration: write` and `contents: write`, and a token with
+     `administration: write` and no repository named can be made. When
+     `repository_selection` is `selected` the answer carries `warnings:
+     ["repository_selection_selected"]`: a repository made later has to be
+     added to the installation on GitHub.
+  Each check spends one request of the tenant's outbound share
+  (`rate.outboundPerMinute`, `429 rate_limited` with `Retry-After` when it is
+  spent), and a check by hand runs at most once a minute for each tenant
+  (`429`). A re-check that GitHub's event asked for, or that follows a
+  reinstall, and that the share or an unreachable GitHub refused, is tried
+  again a minute later (up to five times), not dropped.
+- **State.** `ok`, `checking` (not checked yet), or `broken` with `reason`:
+  `suspended`, `not_installed` (the App was uninstalled, or the installation
+  was disconnected here), `not_organization`, `host_not_allowed` or
+  `missing_permission:administration` / `missing_permission:contents`. What
+  landed while a `PUT` was checking (a suspension, a disconnect) is not written
+  over with `ok`. Two `PUT`s at once that both create the target: the second is
+  `409 conflict`. When a target works again after a suspension or a reinstall,
+  its spaces' remotes leave `access_lost`. A target
+  that fails the permission or suspension check is saved as `broken`, with its
+  reason, rather than refused: the page shows what to fix.
 - **One repository per space**, never one repository for the tenant. A space
-  made in `tenant` mode first gets a private repository at the target (2.7's
-  path: `POST /orgs/{owner}/repos` with the installation's token; GitLab's
-  `POST /projects` with the namespace; Gitea's `POST /orgs/{org}/repos`), named
-  `prefix` + the space's slug (a name taken adds the last 6 characters of the
-  space's id), then its attachment repository when needed, and is then made,
-  connected with `via: "tenant"`. When the repository cannot be made, no space
-  is made: `502 storage_target_error` with what the host answered (`reason`,
-  `status`). Those API calls count against the tenant's outbound share; fetch
-  and push follow 3.1 as for any remote and do not.
-- **Credentials.** A `tenant` space uses the target's credential, not a
-  person's: deleting a person (3.5) never leaves it without one, and a new token
-  applies to every space at once (they refer to the one sealed record).
-- **Changing the target** (another owner, host or namespace) makes a new target
-  for new spaces; the old one is kept, read only on the page, for the spaces on
-  it until they move. `DELETE` of a target that spaces use answers
-  `409 conflict` with the count. A tenant has one target in use, plus old ones
-  that still have spaces.
-- Deleting a space (3.5) never deletes its repositories at the target.
+  made in `tenant` mode first gets a private repository at the target, named
+  `prefix` + the space's name, then its attachment repository when needed, and
+  is then made, connected with `via: "tenant"`. (Making spaces at the target is
+  not built yet: `POST /api/spaces` in `tenant` mode answers `501
+  not_implemented`.) Fetch and push follow 3.1 as for any remote.
+- **Credentials.** A `tenant` space uses the target's installation, not a
+  person's: deleting a person (3.5) never leaves it without one. Organisation
+  spaces never sync through a member's personal token.
+- **Changing the installation** makes a new target for new spaces; the old one
+  is kept, read only (`inUse: false`, listed in `old`), while spaces are on it,
+  and goes when none is. The same installation with another `prefix` changes
+  the row in place, for spaces made from then on. `DELETE` of the target in use
+  answers `409 conflict` with `spaces: n` while any space was made at it, `404`
+  when there is none, `204` otherwise.
+- **What happens to the installation** is followed, whoever does it:
+  - GitHub's `installation` events `suspend` (the target is `broken`,
+    `suspended`, and the spaces that sync through the installation show
+    `access_lost` without losing their notes; the organisation's claim of the
+    installation stays), `unsuspend` and `new_permissions_accepted` (a broken
+    target is checked again; when it works the spaces are fetched again at
+    once) and `deleted` (the target is `broken`, `not_installed`, in the same
+    transaction that marks its spaces `access_lost`);
+  - disconnecting the installation in the console
+    (`DELETE /api/admin/github/installations/{id}`) stays allowed and breaks the
+    target the same way (the web page shows what is made at it first);
+  - when the organisation installs the App on the same GitHub organisation
+    again (the account id matches) and claims it, its broken targets are
+    rebound to the new installation, their spaces' remotes with them, and
+    checked.
+- **Audit.** Every change is `storage_target_changed` (`action`: `set`,
+  `removed`, `checked` or `changed`; `target`, `installation`, `owner`,
+  `prefix`, `state`, `reason`; `by: "github"`, `"disconnect"` or `"reinstall"`
+  with no actor when it was not a person's doing), in the tenant's audit.
+- Deleting or purging a space never deletes or archives its repositories at the
+  target.
 
 #### When the mode changes
 
@@ -11787,6 +11848,7 @@ held by the built-in site administrator only: no custom role may hold it.
 | `tenant.tokens.revoke` | tenant | — | Revoke people's API tokens and app authorizations |
 | `tenant.permissions.read` | tenant | — | List the permission keys |
 | `tenant.github.manage` | tenant | — | Install the site's GitHub App on the organisation's GitHub account, and see, change or disconnect the organisation's installations |
+| `tenant.storage.manage` | tenant | — | See, set, check and remove the organisation's storage target: the GitHub organisation its spaces' repositories are made in |
 | `tenant.domains.manage` | tenant | `features.domains` | Claim the organisation's email domains, verify them by DNS, keep others from making organisations on them, and remove them |
 | `tenant.signin.manage` | tenant | `features.ownSso` | Add, change, test and remove the organisation's own single sign-on providers (OpenID Connect and SAML), and route its verified domains to them |
 | `tenant.mail.manage` | tenant | `mail.ownSender` | See, change and remove the organisation's own mail sender (SMTP), and send a test message through it |

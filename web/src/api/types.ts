@@ -849,6 +849,39 @@ export interface GitHubInstallationSpaces {
 // Whose installations a list is: the person's own, or the organisation's of the console.
 export type GitHubInstallationsOf = 'mine' | 'org'
 
+// An organisation's storage target (docs/api.md, "The tenant's storage target"): the GitHub organisation `owner`,
+// reached through the organisation's own installation of the site's App. `reason` says why a broken target is
+// (suspended, not_installed, host_not_allowed, missing_permission:<name>); `warnings` come with a change or a check.
+export type StorageTargetState = 'checking' | 'ok' | 'broken'
+export interface StorageTarget {
+  id: string
+  kind: 'github'
+  app: 'site' | 'tenant'
+  installation: number
+  owner: string
+  accountId: string
+  prefix: string
+  state: StorageTargetState
+  reason: string
+  checkedAt: string | null
+  // The spaces whose repository was made at it.
+  spaces: number
+  inUse: boolean
+  updatedBy: string
+  updated: string
+  warnings?: string[]
+}
+// The target in use (none: null) and the old ones that spaces are still on.
+export interface StorageTargets {
+  target: StorageTarget | null
+  old: StorageTarget[]
+}
+export interface StorageTargetInput {
+  kind: 'github'
+  installation: number
+  prefix: string
+}
+
 export interface PutAdminGitHubInput {
   appId?: string
   privateKey?: string

@@ -69,6 +69,7 @@ export const consoleEn: ConsoleMessages = {
       rules: 'Rules',
       connections: 'Connections',
       github: 'GitHub',
+      target: 'Storage target',
     },
     security: { signin: 'Sign-in', providers: 'Providers', access: 'Machine access' },
     tenants: { tenants: 'Tenants', plans: 'Plans' },

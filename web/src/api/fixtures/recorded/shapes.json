@@ -336,6 +336,15 @@
    }
   ]
  },
+ "DELETE /api/admin/tenants/{}/storage/target 403": {
+  "error": "string",
+  "message": "string",
+  "permission": "string"
+ },
+ "DELETE /api/admin/tenants/{}/storage/target 404": {
+  "error": "string",
+  "message": "string"
+ },
  "DELETE /api/admin/tokens/{} 404": {
   "error": "string",
   "message": "string"
@@ -2497,6 +2506,15 @@
   ]
  },
  "GET /api/admin/tenants/{}/settings 403": {
+  "error": "string",
+  "message": "string",
+  "permission": "string"
+ },
+ "GET /api/admin/tenants/{}/storage/target 200": {
+  "old": [],
+  "target": "null"
+ },
+ "GET /api/admin/tenants/{}/storage/target 403": {
   "error": "string",
   "message": "string",
   "permission": "string"
@@ -5486,6 +5504,15 @@
   "error": "string",
   "message": "string"
  },
+ "POST /api/admin/tenants/{}/storage/target/check 403": {
+  "error": "string",
+  "message": "string",
+  "permission": "string"
+ },
+ "POST /api/admin/tenants/{}/storage/target/check 404": {
+  "error": "string",
+  "message": "string"
+ },
  "POST /api/admin/users 201": {
   "expires": "string",
   "link": "string",
@@ -7198,6 +7225,24 @@
   "permission": "string"
  },
  "PUT /api/admin/tenants/{}/settings/{} 409": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/admin/tenants/{}/storage/target 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/admin/tenants/{}/storage/target 403": {
+  "error": "string",
+  "message": "string",
+  "permission": "string"
+ },
+ "PUT /api/admin/tenants/{}/storage/target 409": {
+  "error": "string",
+  "message": "string",
+  "provider": "string"
+ },
+ "PUT /api/admin/tenants/{}/storage/target 501": {
   "error": "string",
   "message": "string"
  },

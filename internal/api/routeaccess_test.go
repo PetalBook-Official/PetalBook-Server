@@ -87,6 +87,11 @@ var routeAccessAdded = map[string][4]string{
 	"DELETE /api/admin/tenants/{tenant}/captcha":    {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/tenants/{tenant}/captcha/test": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"POST /api/auth/oidc/{slug}/callback":           {"ok", "ok", "ok", "403 token_scope"},
+	// An organisation's storage target (3.6): tenant.storage.manage, held by every tenant administrator.
+	"GET /api/admin/tenants/{tenant}/storage/target":        {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/tenants/{tenant}/storage/target":        {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/tenants/{tenant}/storage/target":     {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/tenants/{tenant}/storage/target/check": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// Finding the SSO by an address (3.6 d4): public.
 	"POST /api/auth/discover": {"ok", "ok", "ok", "403 token_scope"},
 	// Joining by email domain (3.6 d5): the waiting page is public; a tenant's

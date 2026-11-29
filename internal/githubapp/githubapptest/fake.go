@@ -248,6 +248,14 @@ type Fake struct {
 	// WebhookSecret signs the webhook events the fake delivers; an App made
 	// from a manifest is given it.
 	WebhookSecret string
+	// FailCreate, when set, is asked for every repository creation (owner and
+	// name); a status other than 0 is the answer, and nothing is made.
+	FailCreate func(owner, name string) int
+	// CreateLimit is how many repositories an installation's token may create
+	// in CreateWindow (a minute when 0) before GitHub's secondary limit
+	// answers 403 with Retry-After; 0 is no limit.
+	CreateLimit  int
+	CreateWindow time.Duration
 
 	mu       sync.Mutex
 	nextID   int64
@@ -265,7 +273,8 @@ type Fake struct {
 	reqs     []Request
 	gitRoot  string
 	gitUsed  []string
-	hidden   int // Git requests answered "not found" because a repository was new
+	hidden   int         // Git requests answered "not found" because a repository was new
+	created  []time.Time // when repositories were created by an installation's token
 	git      *cgi.Handler
 }
 
@@ -980,6 +989,17 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 		f.createRepo(w, r, p, "")
 	case r.Method == "GET" && len(seg) == 3 && seg[0] == "repos":
 		f.getRepo(w, p, seg[1], seg[2])
+	case r.Method == "DELETE" && len(seg) == 3 && seg[0] == "repos":
+		f.deleteRepo(w, p, seg[1], seg[2])
+	case r.Method == "GET" && len(seg) == 2 && seg[0] == "orgs":
+		f.mu.Lock()
+		a := f.accounts[strings.ToLower(seg[1])]
+		f.mu.Unlock()
+		if a == nil || !a.Org {
+			apiError(w, 404, "Not Found")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"id": a.ID, "login": a.Login, "type": "Organization"})
 	case r.Method == "GET" && path == "/installation/repositories" && p.kind == "installation":
 		f.mu.Lock()
 		in := f.installs[p.inst.install]
@@ -1272,6 +1292,43 @@ func (f *Fake) getRepo(w http.ResponseWriter, p principal, owner, name string) {
 	}
 }
 
+// deleteRepo deletes a repository: an installation's token needs administration
+// write on an installation that reaches it; a user needs to be its owner.
+func (f *Fake) deleteRepo(w http.ResponseWriter, p principal, owner, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rp := f.repos[strings.ToLower(owner+"/"+name)]
+	if rp == nil {
+		apiError(w, 404, "Not Found")
+		return
+	}
+	switch p.kind {
+	case "installation":
+		if !f.reaches(f.installs[p.inst.install], rp) {
+			apiError(w, 404, "Not Found")
+			return
+		}
+		if p.inst.perms["administration"] != "write" {
+			apiError(w, 403, "Resource not accessible by integration")
+			return
+		}
+	case "user":
+		if !f.canPush(p.login, rp) {
+			apiError(w, 404, "Not Found")
+			return
+		}
+	default:
+		apiError(w, 403, "Resource not accessible")
+		return
+	}
+	delete(f.repos, strings.ToLower(owner+"/"+name))
+	for _, in := range f.installs {
+		delete(in.Repos, rp.ID)
+	}
+	_ = os.RemoveAll(filepath.Join(f.gitRoot, strings.ToLower(owner), strings.ToLower(name)+".git"))
+	w.WriteHeader(204)
+}
+
 func (f *Fake) installOfLocked(account string) *Install {
 	for _, in := range f.installs {
 		if !in.Deleted && strings.EqualFold(in.Account, account) {
@@ -1345,6 +1402,32 @@ func (f *Fake) createRepo(w http.ResponseWriter, r *http.Request, p principal, o
 	if b.AutoInit {
 		apiError(w, 422, "auto_init is not supported by this fake")
 		return
+	}
+	if f.FailCreate != nil {
+		if code := f.FailCreate(owner, b.Name); code != 0 {
+			apiError(w, code, "The repository could not be created.")
+			return
+		}
+	}
+	if f.CreateLimit > 0 && p.kind == "installation" {
+		win := f.CreateWindow
+		if win <= 0 {
+			win = time.Minute
+		}
+		now := f.Clock.Now()
+		live := f.created[:0]
+		for _, t := range f.created {
+			if now.Sub(t) < win {
+				live = append(live, t)
+			}
+		}
+		f.created = live
+		if len(f.created) >= f.CreateLimit {
+			w.Header().Set("Retry-After", strconv.Itoa(int(win/time.Second)))
+			apiError(w, 403, "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.")
+			return
+		}
+		f.created = append(f.created, now)
 	}
 	if b.Private && acc.NoPrivate {
 		apiError(w, 403, "Private repositories are not allowed in this organization.")
@@ -1566,6 +1649,37 @@ func (f *Fake) Uninstall(id int64, sender string) {
 	in := f.installs[id]
 	in.Deleted = true
 	f.events = append(f.events, f.installationEventLocked("deleted", in, sender))
+}
+
+// Suspend suspends the installation, as sender on GitHub: the suspend event
+// waits for Events.
+func (f *Fake) Suspend(id int64, sender string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	in := f.installs[id]
+	in.Suspended = true
+	f.events = append(f.events, f.installationEventLocked("suspend", in, sender))
+}
+
+// Unsuspend lifts the suspension of the installation, as sender: the unsuspend
+// event waits for Events.
+func (f *Fake) Unsuspend(id int64, sender string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	in := f.installs[id]
+	in.Suspended = false
+	f.events = append(f.events, f.installationEventLocked("unsuspend", in, sender))
+}
+
+// AcceptPermissions makes the installation hold perms (nil: what the App has),
+// as sender accepting the App's new permissions: the new_permissions_accepted
+// event waits for Events.
+func (f *Fake) AcceptPermissions(id int64, sender string, perms map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	in := f.installs[id]
+	in.Perms = perms
+	f.events = append(f.events, f.installationEventLocked("new_permissions_accepted", in, sender))
 }
 
 // InstallationOn is the App's installation on an account (0: none).
