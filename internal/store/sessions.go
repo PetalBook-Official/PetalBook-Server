@@ -363,3 +363,13 @@ func ReleaseUserSessions(ctx context.Context, q Q, userID string) error {
 	_, err := q.Exec(ctx, `UPDATE sessions SET held = 0 WHERE user_id = ?`, userID)
 	return err
 }
+
+// SetSessionTenant sets the organisation a session is in (3.7), leaving its
+// proofs as they are. ErrNotFound when there is no such session.
+func SetSessionTenant(ctx context.Context, q Q, id, tenant string) error {
+	res, err := q.Exec(ctx, `UPDATE sessions SET current_tenant = ? WHERE id = ?`, tenant, id)
+	if err != nil {
+		return err
+	}
+	return oneRow(res, nil)
+}

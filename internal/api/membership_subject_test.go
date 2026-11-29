@@ -67,9 +67,16 @@ func TestTheCeilingOfASpaceIsThatOfTheMembershipOfItsTenant(t *testing.T) {
 		// B: an editor there. A viewer of B reads only, and is a viewer in B alone.
 		f.admB.do("POST", "/api/spaces/"+f.spaceB+"/members", map[string]any{"username": "dual", "role": "editor"}).want(t, 201, "")
 		role := func(space string) string {
-			for _, x := range f.dual.do("GET", "/api/spaces", nil).want(t, 200, "").body["spaces"].([]any) {
-				if m := x.(map[string]any); m["id"] == space {
-					return m["role"].(string)
+			// The lists follow the current organisation: B's, and the personal home's.
+			for _, tenant := range []string{f.tenB, store.DefaultTenantID} {
+				r := f.dual.do("GET", "/api/spaces", nil, tenantHeader, tenant)
+				if r.code == 404 {
+					continue // an organisation they are suspended in is not one they act in
+				}
+				for _, x := range r.want(t, 200, "").body["spaces"].([]any) {
+					if m := x.(map[string]any); m["id"] == space {
+						return m["role"].(string)
+					}
 				}
 			}
 			return ""

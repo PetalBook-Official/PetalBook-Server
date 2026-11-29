@@ -117,7 +117,7 @@ func TestAnOrganisationsModesAreItsOwnAndPersonalSpacesAreNotAskedAboutThem(t *t
 		}
 		// A personal space is made local at sign-in whatever the modes say.
 		hasPersonal := func(c *client) bool {
-			for _, s := range c.do("GET", "/api/spaces", nil).want(t, 200, "").body["spaces"].([]any) {
+			for _, s := range c.do("GET", "/api/spaces", nil, tenantHeader, store.DefaultTenantID).want(t, 200, "").body["spaces"].([]any) {
 				if s.(map[string]any)["personal"] == true {
 					return true
 				}

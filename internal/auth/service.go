@@ -248,6 +248,10 @@ type Principal struct {
 	// permission keys (internal/authz). A grant never widens it, and no route
 	// outside a space takes a grant.
 	Access authz.Subject
+	// CurrentTenant is the organisation the session last chose (3.7), "" when
+	// it has not; it is only the fallback of a request that names none, and may
+	// no longer be one the person is in (the API checks it).
+	CurrentTenant string
 	// Grant is set when the request is made with a credential of narrower
 	// reach than the person (an API token, later an OAuth access token); nil
 	// for a session and for the built-in user.
@@ -277,6 +281,13 @@ type Grant struct {
 func (g *Grant) BoundTo(tenant string) *Grant {
 	g.Tenant = tenant
 	return g
+}
+
+// InTenant reports whether a space of tenant is one the credential may reach: it
+// is bound to that tenant. (Single-user mode has no tenants: a credential or a
+// space of none reaches all.)
+func (g *Grant) InTenant(tenant string) bool {
+	return g.Tenant == "" || tenant == "" || g.Tenant == tenant
 }
 
 // NewGrant makes a grant; spaces need not be sorted or free of repeats.

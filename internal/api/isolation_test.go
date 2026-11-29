@@ -32,6 +32,8 @@ type tenFx struct {
 	// nothing of B.
 	dual     *client
 	userDual string
+	// dualA and dualB are the same person with a session each, acting in A and in B by the header (3.7 PR 5).
+	dualA, dualB *client
 	// tenant B's
 	admB, memB *client
 
@@ -98,6 +100,11 @@ func newTenFx(t *testing.T, a *acc) *tenFx {
 	}
 	f.dual = a.newClient("")
 	f.dual.do("POST", "/api/login", map[string]any{"identifier": "dual", "password": pw}).want(t, 200, "")
+	for tenant, c := range map[string]**client{f.tenA: &f.dualA, f.tenB: &f.dualB} {
+		*c = a.newClient("")
+		(*c).do("POST", "/api/login", map[string]any{"identifier": "dual", "password": pw}).want(t, 200, "")
+		(*c).headers[tenantHeader] = tenant
+	}
 
 	f.userA, f.userB = mustUserID(t, a, "mem-a"), mustUserID(t, a, "mem-b")
 	f.spaceA = f.admA.do("POST", "/api/spaces", map[string]any{"name": "Space A"}).want(t, 201, "").body["id"].(string)
@@ -222,6 +229,7 @@ type isoEntry struct {
 var isolationRoutes = map[string]isoEntry{
 	"GET /api/meta":                        {kind: isoList},
 	"GET /api/session":                     {kind: isoExempt, reason: "the caller's own user"},
+	"PUT /api/session/tenant":              {kind: isoExempt, reason: "names a tenant the caller must be a member of (else 404 as for one that does not exist): tested in currenttenant_test.go"},
 	"GET /api/admin/scopes":                {kind: isoExempt, reason: "lists the caller's own subject: the tenants they hold tenant.settings.read in, never another's"},
 	"GET /api/admin/permissions":           {kind: isoExempt, reason: "the registry of permission keys: the same for every tenant"},
 	"POST /api/setup":                      {kind: isoExempt, reason: "public: nothing of a tenant"},
@@ -620,7 +628,7 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 		callers := []struct {
 			name string
 			c    *client
-		}{{"tenant administrator", f.admA}, {"member", f.memA}, {"token", f.tokA}, {dualName, f.dual}}
+		}{{"tenant administrator", f.admA}, {"member", f.memA}, {"token", f.tokA}, {dualName, f.dual}, {dualName + ", current A", f.dualA}}
 		b := f.bIDs()
 		checked := 0
 		routes := api.Routes()
@@ -718,6 +726,24 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 					checked++
 				}
 			}
+		}
+		// The same person acting in B (they are a member of it) sees nothing of A in any list, and holds nothing
+		// of A's administration there: the current tenant narrows the lists, it never adds A's.
+		aIDs := []string{f.tenA, f.userA, f.spaceA, f.groupA, f.inviteA, "adm-a", "mem-a", "Space A", "Group A", "Globex"}
+		for _, rt := range routes {
+			if rt.Method != "GET" || strings.Contains(rt.Pattern, "{") || rt.Admin || rt.SiteAdmin {
+				continue
+			}
+			if e, ok := isolationRoutes[rt.Method+" "+rt.Pattern]; !ok || e.kind != isoList {
+				continue
+			}
+			r := f.dualB.do("GET", rt.Pattern, nil)
+			for _, id := range aIDs {
+				if strings.Contains(r.raw, id) {
+					t.Errorf("%s as %s acting in B: the answer names %q of tenant A: %s", rt.Pattern, dualName, id, r.raw)
+				}
+			}
+			checked++
 		}
 		if checked < 150 {
 			t.Fatalf("only %d calls were made: the table is not being read", checked)

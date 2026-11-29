@@ -142,10 +142,57 @@ type consentSpace struct {
 	Name        string   `json:"name"`
 	Permissions []string `json:"permissions"`
 	Personal    bool     `json:"personal"`
+	// Tenant is the tenant the space is in: a grant bound to a tenant reaches only its spaces.
+	Tenant string `json:"tenant"`
+}
+
+// consentTenant is one place a grant may be bound to: the personal home or an organisation the person is an
+// active member of. Enabled: its features.mcp is on.
+type consentTenant struct {
+	ID      string `json:"id"`
+	Slug    string `json:"slug"`
+	Name    string `json:"name"`
+	Home    bool   `json:"home"`
+	Enabled bool   `json:"enabled"`
+}
+
+// consentTenants are the places the person may bind a grant to, and which of them have MCP on. It refuses with
+// feature_off (answered, false) when none has: MCP is off wherever they could use it.
+func (s *server) consentTenants(c *call) ([]consentTenant, bool) {
+	if s.oauth == nil {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such endpoint.")
+		return nil, false
+	}
+	ids, err := s.oauth.BindableTenants(c.r.Context(), c.user().ID)
+	if err != nil {
+		s.fail(c.w, err)
+		return nil, false
+	}
+	out := make([]consentTenant, 0, len(ids))
+	anyOn := false
+	for _, id := range ids {
+		ref := s.toTenantRef(id)
+		if ref == nil {
+			continue
+		}
+		on, err := s.oauth.OnFor(c.r.Context(), id)
+		if err != nil {
+			s.fail(c.w, err)
+			return nil, false
+		}
+		anyOn = anyOn || on
+		out = append(out, consentTenant{ID: id, Slug: ref.Slug, Name: ref.Name, Home: id == store.DefaultTenantID, Enabled: on})
+	}
+	if !anyOn {
+		s.refuseMCPOff(c.w)
+		return nil, false
+	}
+	return out, true
 }
 
 func (s *server) oauthConsentInfo(c *call) {
-	if !s.oauthOn(c) {
+	tenants, ok := s.consentTenants(c)
+	if !ok || !s.oauthOn(c) {
 		return
 	}
 	u := c.user()
@@ -168,7 +215,14 @@ func (s *server) oauthConsentInfo(c *call) {
 		if in.Disabled {
 			continue
 		}
-		sp = append(sp, consentSpace{in.ID, in.Name, in.Perms.Names(), in.Personal})
+		sp = append(sp, consentSpace{in.ID, in.Name, in.Perms.Names(), in.Personal, in.TenantID})
+	}
+	// The organisation the grant is bound to unless the person chooses another: the current one, when MCP is on in it.
+	chosen := ""
+	for _, t := range tenants {
+		if t.Enabled && (chosen == "" || t.ID == c.tenant()) {
+			chosen = t.ID
+		}
 	}
 	type client struct {
 		Name string `json:"name"`
@@ -180,17 +234,19 @@ func (s *server) oauthConsentInfo(c *call) {
 		Name string `json:"name"`
 	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Client       client         `json:"client"`
-		RedirectHost string         `json:"redirectHost"`
-		Punycode     bool           `json:"punycode"`
-		Scopes       []string       `json:"scopes"`
-		Spaces       []consentSpace `json:"spaces"`
-		User         user           `json:"user"`
-	}{client{info.ClientName, info.ClientID, info.ClientHost}, info.RedirectHost, info.Punycode, info.Scopes, sp, user{u.ID, u.Name}})
+		Client       client          `json:"client"`
+		RedirectHost string          `json:"redirectHost"`
+		Punycode     bool            `json:"punycode"`
+		Scopes       []string        `json:"scopes"`
+		Spaces       []consentSpace  `json:"spaces"`
+		Tenant       string          `json:"tenant"`
+		Tenants      []consentTenant `json:"tenants"`
+		User         user            `json:"user"`
+	}{client{info.ClientName, info.ClientID, info.ClientHost}, info.RedirectHost, info.Punycode, info.Scopes, sp, chosen, tenants, user{u.ID, u.Name}})
 }
 
 func (s *server) oauthConsentDecide(c *call) {
-	if !s.oauthOn(c) {
+	if _, ok := s.consentTenants(c); !ok || !s.oauthOn(c) {
 		return
 	}
 	var req struct {
@@ -198,12 +254,33 @@ func (s *server) oauthConsentDecide(c *call) {
 		Approve bool     `json:"approve"`
 		Spaces  []string `json:"spaces"`
 		Access  string   `json:"access"`
+		// Tenant is the organisation (id or slug) or the personal home the grant is bound to; absent, the current one.
+		Tenant string `json:"tenant"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
 	u := c.user()
-	d := oauth.Decision{Req: req.Req, Approve: req.Approve, Spaces: req.Spaces, Access: req.Access}
+	tenant := c.tenant()
+	if asked := strings.TrimSpace(req.Tenant); asked != "" {
+		id, ok := s.resolveTenant(asked)
+		if !ok || !mayAct(c.p, id) {
+			tenantNotFound(c)
+			return
+		}
+		tenant = id
+	}
+	if req.Approve {
+		// A tenant with MCP off binds no grant.
+		if on, err := s.oauth.OnFor(c.r.Context(), tenant); err != nil {
+			s.fail(c.w, err)
+			return
+		} else if !on {
+			s.refuseMCPOff(c.w)
+			return
+		}
+	}
+	d := oauth.Decision{Req: req.Req, Approve: req.Approve, Spaces: req.Spaces, Access: req.Access, Tenant: tenant}
 	if req.Approve && req.Access == "write" && !u.SpaceCeiling().Has(perm.Write) {
 		writeError(c.w, http.StatusForbidden, "forbidden", viewerCredentialsMsg)
 		return
@@ -217,7 +294,7 @@ func (s *server) oauthConsentDecide(c *call) {
 		}
 		member := make(map[string]bool, len(l))
 		for _, in := range l {
-			member[in.ID] = !in.Disabled
+			member[in.ID] = !in.Disabled && in.TenantID == tenant
 		}
 		for _, id := range req.Spaces {
 			if !member[id] {

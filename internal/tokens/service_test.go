@@ -372,7 +372,7 @@ func TestSwitchedOff(t *testing.T) {
 		if _, err := set.SetSite(ctx, settings.FeatureTokens, off); err != nil {
 			t.Fatal(err)
 		}
-		if got := code(f.auth(secret)); got != "tokens_off" {
+		if got := code(f.auth(secret)); got != "feature_off" {
 			t.Fatal(got)
 		}
 		// Nothing was deleted; on again, it works.
@@ -414,7 +414,7 @@ func TestSwitchedOffForOneTenant(t *testing.T) {
 		if err := f.auth(a); err != nil {
 			t.Fatalf("the default tenant's token: %v", err)
 		}
-		if got := code(f.auth(b)); got != "tokens_off" {
+		if got := code(f.auth(b)); got != "feature_off" {
 			t.Fatalf("the other tenant's token: %q", got)
 		}
 		// MCP is its own switch: the tenant that lost tokens keeps it.

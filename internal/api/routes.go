@@ -221,6 +221,7 @@ var routeTable = []route{
 	{"POST", "/api/invites/check", public.always(), true, false, false, (*server).checkInvite},
 	{"POST", "/api/invites/accept", public.always(), true, false, false, (*server).acceptInvite},
 
+	{"PUT", "/api/session/tenant", signedIn.always(), true, false, false, (*server).putSessionTenant},
 	{"GET", "/api/account", signedIn.always(), true, false, false, (*server).getAccount},
 	{"PATCH", "/api/account", signedIn.always(), true, false, false, (*server).patchAccount},
 	{"POST", "/api/account/password", signedIn.always(), true, false, false, (*server).changePassword},
@@ -230,8 +231,9 @@ var routeTable = []route{
 	{"DELETE", "/api/account/tokens/{id}", signedIn.always(), true, false, false, (*server).revokeMyToken},
 	{"GET", "/api/account/grants", signedIn.always(), true, false, false, (*server).listMyGrants},
 	{"DELETE", "/api/account/grants/{id}", signedIn.always(), true, false, false, (*server).revokeMyGrant},
-	{"GET", "/api/oauth/consent", signedIn.on(settings.FeatureMCP), true, false, false, (*server).oauthConsentInfo},
-	{"POST", "/api/oauth/consent", signedIn.on(settings.FeatureMCP), true, false, false, (*server).oauthConsentDecide},
+	// The grant is bound to an organisation the person chooses; the handlers refuse with feature_off when MCP is off in every one they could choose.
+	{"GET", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentInfo},
+	{"POST", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentDecide},
 
 	{"GET", "/api/groups", signedIn.always(), true, false, false, (*server).findGroups},
 	{"GET", "/api/people", signedIn.always(), true, false, false, (*server).findPeople},
@@ -696,6 +698,13 @@ func (s *server) openSpace(c *call, rt route) bool {
 		}
 		if err != nil {
 			s.fail(w, err)
+			return false
+		}
+		if !g.InTenant(h.Info.TenantID) {
+			// A space of another tenant is out of reach whatever the token names, and whatever the
+			// owner is there: as for a space that does not exist.
+			h.Release()
+			writeError(w, http.StatusNotFound, "not_found", "No such space.")
 			return false
 		}
 		h.Info.Perms &= g.Perms()

@@ -180,8 +180,8 @@ func (s *Service) OnFor(ctx context.Context, tenant string) (bool, error) {
 	return s.cfg.Machine.MCPOn(ctx, tenant)
 }
 
-// onForUser says whether MCP is on for a person: in the tenant a new grant of
-// theirs would be bound to (their primary one, see Store.PrimaryTenant).
+// onForUser says whether MCP is on for a person: in some tenant a new grant of
+// theirs may be bound to (the person chooses it at consent).
 func (s *Service) onForUser(ctx context.Context, userID string) (bool, error) {
 	_, err := s.cfg.Users.CachedUser(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -190,11 +190,32 @@ func (s *Service) onForUser(ctx context.Context, userID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	tenant, err := s.cfg.Store.PrimaryTenant(ctx, userID)
+	ts, err := s.BindableTenants(ctx, userID)
 	if err != nil {
 		return false, err
 	}
-	return s.OnFor(ctx, tenant)
+	for _, t := range ts {
+		if on, err := s.OnFor(ctx, t); err != nil || on {
+			return on, err
+		}
+	}
+	return false, nil
+}
+
+// BindableTenants are the tenants a grant of a person may be bound to: their
+// personal home and the organisations where their membership is active.
+func (s *Service) BindableTenants(ctx context.Context, userID string) ([]string, error) {
+	ms, err := store.ListMemberships(ctx, s.cfg.Store.Q(), userID)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{store.DefaultTenantID}
+	for _, m := range ms {
+		if m.State == store.MemberActive && m.TenantID != store.DefaultTenantID {
+			out = append(out, m.TenantID)
+		}
+	}
+	return out, nil
 }
 
 // Run keeps the tables tidy until ctx ends: grants nobody refreshed for 90 days

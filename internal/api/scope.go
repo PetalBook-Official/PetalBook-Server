@@ -29,6 +29,12 @@ import (
 // ScopeHeader names the tenant an administration request acts in.
 const ScopeHeader = "PetalBook-Scope"
 
+// TenantHeader names the organisation a request acts in (3.7): the id or the
+// slug of a tenant the person is an active member of, or of the personal home.
+// Without it the session's last choice is used (PUT /api/session/tenant), and
+// without that the tenant the person acts in by default (authz.Subject.ActingTenant).
+const TenantHeader = "X-PetalBook-Tenant"
+
 // ScopeParam is the query parameter that stands for ScopeHeader on an
 // administration route's GET.
 const ScopeParam = "scope"
@@ -63,13 +69,26 @@ func (s *server) enterScope(c *call, rt route) bool {
 	if c.p == nil {
 		return true
 	}
-	// Without a header the request acts in the tenant the person administers
-	// when it is exactly one, else in their primary one (the first
-	// organisation they are in; their personal home when they are in none),
-	// until the session names the current organisation (3.7, PR 5). A site
-	// administrator acts in the site's own tenant.
+	// The request acts in the current organisation: the one it names
+	// (X-PetalBook-Tenant), else the session's last choice, else the tenant the
+	// person administers when it is exactly one, else their primary one (the
+	// first organisation they are in; their personal home when they are in
+	// none). A site administrator then acts in the site's own tenant. A token
+	// or a grant acts in the tenant it is bound to.
+	cur, ok := s.currentTenant(c)
+	if !ok {
+		return false
+	}
+	admin := rt.access.kind == kindKey && administers(rt.access.key)
 	c.scope = actingScope{tenant: s.defaultScope(c.p), own: store.DefaultTenantID}
-	if rt.access.kind == kindKey && rt.access.key == authz.TenantSpacesCreate && !c.p.User.IsSiteAdmin() {
+	if cur != "" {
+		c.scope.tenant = cur
+		if admin && c.p.Grant == nil && !c.p.Access.Can(authz.TenantSettingsRead, cur) {
+			// The console is for an organisation the person administers: when the current one is not
+			// that, it opens the one they do (PetalBook-Scope, below, still wins).
+			c.scope.tenant = s.defaultScope(c.p)
+		}
+	} else if rt.access.kind == kindKey && rt.access.key == authz.TenantSpacesCreate && !c.p.User.IsSiteAdmin() {
 		// A new space is made where the person may make one (a viewer of A who
 		// is a member of B lands in B): the acting tenant with the requirement
 		// the creation itself uses (Store.PrimaryTenant), so the permission,
@@ -80,7 +99,6 @@ func (s *server) enterScope(c *call, rt route) bool {
 		// A token or an OAuth grant acts in the tenant it is bound to.
 		c.scope.tenant = boundTenant(c.p)
 	}
-	admin := rt.access.kind == kindKey && administers(rt.access.key)
 	if admin {
 		c.scope.capacity = auditlog.CapacityTenantAdmin
 		for _, k := range rt.access.keys() {
@@ -139,7 +157,99 @@ func (s *server) enterScope(c *call, rt route) bool {
 	if c.scope.capacity != "" {
 		c.r = c.r.WithContext(auditlog.WithCapacity(c.r.Context(), c.scope.capacity))
 	}
+	if !s.single && !c.scope.narrowed {
+		// What acts for the person without a principal of its own (a new space, a new OAuth grant, the GitHub
+		// installations) follows the request's organisation.
+		c.r = c.r.WithContext(store.WithActingTenant(c.r.Context(), c.scope.tenant))
+	}
 	return true
+}
+
+// currentTenant is the organisation a request names, "" when it names none
+// and the session has not chosen one. A tenant the person is not an active
+// member of (and that is not the personal home) answers 404 as one that does
+// not exist, so a membership is never told. A token or a grant acts in its
+// bound tenant: the header may only repeat it, and another is 404. The
+// session's fallback, which may have stopped being the person's, is ignored
+// then. It answers and returns false on a refusal.
+func (s *server) currentTenant(c *call) (string, bool) {
+	vals := c.r.Header.Values(TenantHeader)
+	if s.single {
+		return "", true
+	}
+	if len(vals) > 1 {
+		writeError(c.w, http.StatusBadRequest, "invalid", TenantHeader+" is given once.")
+		return "", false
+	}
+	asked := ""
+	if len(vals) == 1 {
+		asked = strings.TrimSpace(vals[0])
+	}
+	if g := c.p.Grant; g != nil {
+		if asked != "" {
+			if id, ok := s.resolveTenant(asked); !ok || id != boundTenant(c.p) {
+				tenantNotFound(c)
+				return "", false
+			}
+		}
+		return boundTenant(c.p), true
+	}
+	if asked != "" {
+		id, ok := s.resolveTenant(asked)
+		if !ok || !mayAct(c.p, id) {
+			tenantNotFound(c)
+			return "", false
+		}
+		return id, true
+	}
+	if t := c.p.CurrentTenant; t != "" && mayAct(c.p, t) && s.knownTenant(t) {
+		return t, true
+	}
+	return "", true
+}
+
+// resolveTenant is the id of the tenant a request names by id or by slug, from
+// memory; ok is false for one that does not exist.
+func (s *server) resolveTenant(name string) (string, bool) {
+	if _, ok := s.opt.Store.TenantRefOf(name); ok {
+		return name, true
+	}
+	return s.opt.Store.TenantIDBySlug(name)
+}
+
+// mayAct reports whether a person may act in a tenant: their personal home, or
+// an organisation where they are an active member. It is the one question the
+// header, the session's choice and a token's binding are asked.
+func mayAct(p *auth.Principal, tenant string) bool {
+	return tenant == store.DefaultTenantID || p.Access.Active(tenant)
+}
+
+// putSessionTenant answers PUT /api/session/tenant: the session's current
+// organisation, which the switcher sets and which plain links fall back to.
+func (s *server) putSessionTenant(c *call) {
+	var req struct {
+		Tenant string `json:"tenant"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	name := strings.TrimSpace(req.Tenant)
+	if name == "" {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Give the tenant: its id or its slug.")
+		return
+	}
+	id, ok := s.resolveTenant(name)
+	if !ok || !mayAct(c.p, id) || c.p.SessionID == "" {
+		tenantNotFound(c)
+		return
+	}
+	if err := s.auth.SetCurrentTenant(c.r.Context(), c.p.SessionID, id); err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Current string `json:"current"`
+	}{id})
 }
 
 // defaultScope is the tenant a request acts in when it names none: see
@@ -286,6 +396,13 @@ func (s *server) consoleOpened(c *call) {
 
 // tenant is the tenant the request acts in.
 func (c *call) tenant() string { return c.scope.tenant }
+
+// homeIsFull reports that the request acts in the personal home for a person who has one only for their personal
+// space: one of organisations (the home admits to its shared spaces only people of none, and the server's
+// administrators), so a new space is not made there.
+func (c *call) homeIsFull() bool {
+	return c.tenant() == store.DefaultTenantID && !c.user().IsSiteAdmin() && inOrganisations(c.p.Access)
+}
 
 // inOtherTenant reports whether the request acts, narrowed, in another tenant
 // than the person's own: what only a site key allows (becoming a member

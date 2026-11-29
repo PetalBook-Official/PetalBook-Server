@@ -490,7 +490,7 @@ func TestARefreshTokenOfADisabledTenantIsRefused(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		g := grant(t, a, f.memB, "read", f.memB.personalSpace())
+		g := grant(t, a, f.memB, "read", f.spaceB)
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": true}).want(t, 200, "")
 		refreshWith(t, a, g.cid, g.refresh).want(t, 400, "invalid_grant")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": false}).want(t, 200, "")

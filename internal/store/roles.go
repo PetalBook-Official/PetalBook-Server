@@ -431,13 +431,32 @@ func (s *Store) SubjectOf(ctx context.Context, u User) (authz.Subject, error) {
 	return sub.WithGrants(gs), nil
 }
 
-// PrimaryTenant is the one tenant a person acts in when nothing says which: the
-// answer of authz.Subject.ActingTenant for the subject the session uses (custom
-// roles included), the personal home when there is none to act in. need, when
-// given, are keys they must hold there (a new space needs
+// actingKey carries the tenant a request acts in (WithActingTenant).
+type actingKey struct{}
+
+// WithActingTenant marks ctx with the tenant the request acts in (3.7: the
+// current organisation, or the one a token or grant is bound to). The API sets
+// it once, after it has checked that the person is in the tenant; PrimaryTenant
+// then answers it, so that a new space, a new OAuth grant, the GitHub
+// installations and MCP all follow the request instead of computing a tenant of
+// their own.
+func WithActingTenant(ctx context.Context, tenant string) context.Context {
+	if tenant == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, actingKey{}, tenant)
+}
+
+// PrimaryTenant is the tenant a person acts in. When the request carries one
+// (WithActingTenant) it is that one, provided the person is an active member of
+// it (or it is the personal home) and holds the keys in need there; otherwise
+// ErrNotFound, as for a tenant that does not exist. Without one it is the
+// answer of authz.Subject.ActingTenant for the subject the session uses
+// (custom roles included), the personal home when there is none to act in.
+// need, when given, are keys they must hold there (a new space needs
 // authz.TenantSpacesCreate). It exists for the paths that have a person's id
 // and no principal (a new space, an OAuth grant, the GitHub installations,
-// MCP) until the session names its current organisation (3.7, PR 5).
+// MCP).
 func (s *Store) PrimaryTenant(ctx context.Context, user string, need ...authz.Key) (string, error) {
 	u, err := GetUser(ctx, s.Q(), AllTenants(), user)
 	if errors.Is(err, ErrNotFound) {
@@ -448,6 +467,20 @@ func (s *Store) PrimaryTenant(ctx context.Context, user string, need ...authz.Ke
 	sub, err := s.SubjectOf(ctx, *u)
 	if err != nil {
 		return "", err
+	}
+	if t, _ := ctx.Value(actingKey{}).(string); t != "" {
+		if t == DefaultTenantID {
+			return t, nil
+		}
+		if !sub.Active(t) {
+			return "", ErrNotFound
+		}
+		for _, k := range need {
+			if !sub.Can(k, t) {
+				return "", ErrNotFound
+			}
+		}
+		return t, nil
 	}
 	return sub.ActingTenant(DefaultTenantID, need...), nil
 }
