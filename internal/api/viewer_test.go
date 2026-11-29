@@ -147,7 +147,7 @@ func TestMakingAMemberAViewerWantsTheirSpacesTransferredFirst(t *testing.T) {
 		tm := newTeam(t, a)
 		// The owner of a shared space: refused, with the spaces named.
 		r := admin.do("PATCH", "/api/users/"+tm.ownerID, map[string]any{"role": "viewer"}).want(t, 409, "owns_spaces")
-		if !strings.Contains(r.raw, tm.sid) {
+		if !strings.Contains(r.raw, tm.sid) || r.body["via"] != "direct" {
 			t.Fatalf("the answer names the space: %s", r.raw)
 		}
 		admin.do("POST", "/api/admin/spaces/"+tm.sid+"/transfer", map[string]any{"userId": tm.editorID}).want(t, 204, "")
@@ -239,7 +239,7 @@ func TestAViewerIsNeverAnOwnerThroughAGroupEither(t *testing.T) {
 		// A member in an owner group owns the space through it: not made a viewer until it is handed over.
 		admin.groupAdd(t, own, tm.editorID).want(t, 200, "")
 		r := admin.do("PATCH", "/api/users/"+tm.editorID, map[string]any{"role": "viewer"}).want(t, 409, "owns_spaces")
-		if !strings.Contains(r.raw, tm.sid) {
+		if !strings.Contains(r.raw, tm.sid) || r.body["via"] != "group" || !strings.Contains(r.body["message"].(string), "owner group") {
 			t.Fatalf("%s", r.raw)
 		}
 		// A viewer is not put in a group that owns a space.

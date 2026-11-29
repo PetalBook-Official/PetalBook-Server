@@ -74,6 +74,8 @@ var scopeAllowlist = map[string]string{
 	"SetRole":                 "a user already found in scope",
 	"SetRoleFromIdP":          "a user already found in the tenant of the provider that signed them in",
 	"RoleSource":              "a user already found in scope",
+	"OwnedSpacesDirect":       "the spaces one person owns: same-tenant by construction, for a person already found in scope",
+	"UsersWithRoleSource":     "the people a provider of one tenant gave a role to, read inside the deletion of that provider",
 	"OwnedSharedSpaces":       "the spaces one person owns: same-tenant by construction, for a person already found in scope",
 	"SetSiteAdmin":            "a user already found in scope",
 	"SetDisabled":             "a user already found in scope",

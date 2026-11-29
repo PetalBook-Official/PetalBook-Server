@@ -491,7 +491,18 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 				return err
 			}
 			if len(owned) > 0 {
-				return coded(409, "owns_spaces", "They own spaces of their organisation, which a viewer cannot: transfer them first (%s).", strings.Join(owned, ", "))
+				direct, err := store.OwnedSpacesDirect(ctx, q, u.ID)
+				if err != nil {
+					return err
+				}
+				if len(direct) > 0 {
+					e := coded(409, "owns_spaces", "They own spaces of their organisation, which a viewer cannot: transfer them first (%s).", strings.Join(direct, ", "))
+					e.Via, e.Spaces = "direct", direct
+					return e
+				}
+				e := coded(409, "owns_spaces", "They own spaces of their organisation through a group, which a viewer cannot: remove them from the owner group, or take the owner role away from the group (%s).", strings.Join(owned, ", "))
+				e.Via, e.Spaces = "group", owned
+				return e
 			}
 		}
 		if disabled && !u.Disabled && u.ID == actorID {

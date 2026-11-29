@@ -79,9 +79,16 @@ var ErrViewerOwner = errors.New("a viewer cannot own a space")
 // not their personal one. It writes nothing; the callers that make an owner
 // ask it in their own transaction.
 func refuseViewerOwner(ctx context.Context, q Q, spaceID, userID string) error {
-	// The person's row is locked first: a change of their role to viewer takes
-	// the same lock before it looks at what they own, so the two cannot pass
-	// each other (on PostgreSQL; SQLite has one writer).
+	// Locks are taken in one order everywhere: the space, then the group, then
+	// the person. The space first (callers mostly hold it already), so that
+	// adding an owner and a transfer, which both lock a person, never wait for
+	// each other's space. The person's row is locked before it is looked at: a
+	// change of their role to viewer takes the same lock before it looks at what
+	// they own, so the two cannot pass each other (on PostgreSQL; SQLite has one
+	// writer).
+	if err := lockRow(ctx, q, "spaces", spaceID); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
 	if err := lockRow(ctx, q, "users", userID); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
@@ -103,6 +110,18 @@ func OwnedSharedSpaces(ctx context.Context, q Q, userID string) ([]string, error
 	if err := lockRow(ctx, q, "users", userID); err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
+	return ownedSharedSpaces(ctx, q, userID)
+}
+
+// OwnedSpacesDirect is OwnedSharedSpaces without the spaces a group owns for
+// the person: the ones they own themselves (no lock of its own; call it in the
+// transaction that locked the person).
+func OwnedSpacesDirect(ctx context.Context, q Q, userID string) ([]string, error) {
+	return strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
+		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL ORDER BY m.space_id`, userID)
+}
+
+func ownedSharedSpaces(ctx context.Context, q Q, userID string) ([]string, error) {
 	return strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
 		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL
 		UNION

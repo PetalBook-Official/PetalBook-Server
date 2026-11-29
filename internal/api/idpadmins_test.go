@@ -307,3 +307,87 @@ func TestOnlyTheProviderThatGaveTheRoleTakesItBackAndRestoresWhatTheyWere(t *tes
 		}
 	})
 }
+
+// A viewer the group made an administrator goes back to viewer even when a
+// group of theirs owns a space (the ceiling caps it); an emptied list takes the
+// role back at the next sign-in as switching the feature off does.
+func TestTheRoleGoesBackToViewerThroughAGroupAndAnEmptiedListTakesIt(t *testing.T) {
+	t.Parallel()
+	idp := idpAdminsIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newSSOFx(t, a, idp)
+		idpAdminsFeature(t, f, true)
+		id := f.orgProvider(t, f.admB, f.tenB, "acme-sso", map[string]any{"_open": true, "groups": adminGroups("ops")})
+		inv := f.admB.do("POST", "/api/invites", map[string]any{"role": "viewer"}).want(t, 201, "")
+		a.newClient("").do("POST", "/api/invites/accept", map[string]any{"token": inv.body["token"], "username": "ivy", "name": "ivy", "password": pw}).want(t, 201, "")
+		f.link(t, id, "ivy", "sub-ivy")
+		idp.idp.Users["ivy"]["groups"] = []string{"ops"}
+		idp.signIn2(t, a.newClient(""), "acme-sso", "ivy", nil)
+		// As an administrator she is put in a group that owns a space.
+		owner := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
+		g := f.admB.mkGroup(t, "owners", "local")
+		f.admB.do("POST", spacePath(owner)+"/groups", map[string]any{"groupId": g, "role": "owner"}).want(t, 201, "")
+		f.admB.groupAdd(t, g, mustUserID(t, a, "ivy")).want(t, 200, "")
+		idp.idp.Users["ivy"]["groups"] = []string{"staff"}
+		idp.signIn2(t, a.newClient(""), "acme-sso", "ivy", nil)
+		if u := userTenant(t, a, "ivy"); u.Role != "viewer" {
+			t.Fatalf("a viewer again, capped through the group: %+v", u)
+		}
+
+		// The list is emptied while someone it promoted is out of the group: the next sign-in takes the role back.
+		idp.idp.Users["sam"]["groups"] = []string{"ops"}
+		idp.signIn2(t, a.newClient(""), "acme-sso", "sam", nil)
+		if u := userTenant(t, a, "sam"); u.Role != "admin" {
+			t.Fatalf("%+v", u)
+		}
+		f.admB.do("PATCH", providersPath(f.tenB)+"/"+id, map[string]any{"groups": map[string]any{"adminGroups": []string{}}}).want(t, 200, "")
+		idp.signIn2(t, a.newClient(""), "acme-sso", "sam", nil)
+		if u := userTenant(t, a, "sam"); u.Role != "member" {
+			t.Fatalf("an emptied list is a definite no: %+v", u)
+		}
+	})
+}
+
+// Deleting the provider that gave the role gives every person their old role
+// back inside the delete, one audit row each; the last password administrator
+// of a tenant that requires single sign-on stays one, made manual.
+func TestDeletingTheProviderGivesBackTheRolesItGave(t *testing.T) {
+	t.Parallel()
+	idp := idpAdminsIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newSSOFx(t, a, idp)
+		idpAdminsFeature(t, f, true)
+		id := f.orgProvider(t, f.admB, f.tenB, "acme-sso", map[string]any{"_open": true, "groups": adminGroups("ops")})
+		for _, n := range []string{"sam", "ned"} {
+			idp.idp.Users[n]["groups"] = []string{"ops"}
+			idp.signIn2(t, a.newClient(""), "acme-sso", n, nil)
+		}
+		// ivy has a password and is the last such administrator once the tenant requires its SSO.
+		inv := f.admB.do("POST", "/api/invites", map[string]any{"role": "viewer"}).want(t, 201, "")
+		a.newClient("").do("POST", "/api/invites/accept", map[string]any{"token": inv.body["token"], "username": "ivy", "name": "ivy", "password": pw}).want(t, 201, "")
+		f.link(t, id, "ivy", "sub-ivy")
+		idp.idp.Users["ivy"]["groups"] = []string{"ops"}
+		idp.signIn2(t, a.newClient(""), "acme-sso", "ivy", nil)
+		// A second provider keeps the tenant able to sign in by SSO.
+		idp.idp.RedirectURIs = append(idp.idp.RedirectURIs, testPublic+"/api/auth/oidc/acme-two/callback")
+		f.orgProvider(t, f.admB, f.tenB, "acme-two", nil)
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "member"}).want(t, 200, "")
+		f.root.do("DELETE", providersPath(f.tenB)+"/"+id+"?force=1", nil).want(t, 204, "")
+		for _, n := range []string{"sam", "ned"} {
+			if u := userTenant(t, a, n); u.Role != "member" || roleSourceOf(t, a, n) != "" {
+				t.Fatalf("%s: %+v", n, u)
+			}
+		}
+		if u := userTenant(t, a, "ivy"); u.Role != "admin" || roleSourceOf(t, a, "ivy") != "" {
+			t.Fatalf("kept, and no longer the provider's: %+v", u)
+		}
+		rows := roleRows(t, a, f.root, "ivy")
+		if len(rows) < 2 || rows[len(rows)-1]["detail"].(map[string]any)["skipped"] != "last_local_admin" {
+			t.Fatalf("%v", rows)
+		}
+		if rows := roleRows(t, a, f.root, "sam"); len(rows) != 2 || rows[1]["detail"].(map[string]any)["to"] != "member" {
+			t.Fatalf("%v", rows)
+		}
+	})
+}

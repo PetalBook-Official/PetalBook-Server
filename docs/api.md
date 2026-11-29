@@ -11644,9 +11644,15 @@ account in its tenant at first sign-in when the tenant's `registration.mode` is
     role**, and through the same provider (`users.role_source` is
     `idp:<provider id>:<the role held before>`, set by the promotion), with
     its list in force and a definite answer: the person is in none of the
-    groups, or the claim is missing and `groups.missing` is `clear`. The role
+    groups, the list was emptied, or the claim is missing and `groups.missing`
+    is `clear`. The role
     given back is the one they held before (a viewer promoted and then taken
-    out of the group is a viewer again; a member if they own spaces now). A
+    out of the group is a viewer again, capped through any group that owns a
+    space; a member if they own spaces themselves now). **Deleting the
+    provider** gives every person it promoted their old role back inside the
+    delete, one `role_from_idp` row each (`providerDeleted: true`); the last
+    administrator with a password of a tenant that requires single sign-on stays
+    one, as a role of a person's now (`skipped: "last_local_admin"`). A
     read of the feature that fails changes nothing. An
     administrator made by a person (an invitation, the console, the account's
     own history) is never touched, and saying a role in `PATCH /api/users/{id}`
@@ -11933,8 +11939,12 @@ batch of people by file, and to people who join by domain (`domains.joinRole`).
   offers no write choice.
 - **Making a person a viewer.** `PATCH /api/users/{id}` with `role: "viewer"`
   answers `409 owns_spaces` while they own a space of their organisation (its
-  ids in the message) or any group of theirs owns one: transfer it first (`POST /api/admin/spaces/{id}/transfer`,
-  or the person themselves by making someone else its owner). Their personal
+  ids in the message, and in `owned`) or any group of theirs owns one: transfer
+  it first (`POST /api/admin/spaces/{id}/transfer`,
+  or the person themselves by making someone else its owner). The answer says
+  `via`: `direct` (they own it themselves) or `group` (a group of theirs owns
+  it: remove them from the owner group, or take the owner role away from the
+  group). Their personal
   space does not count. The change takes effect at once: their cached space
   list is dropped with it.
 - **Passkeys.** `signin.passkeyRoles` accepts `viewer`. `member` in a list also

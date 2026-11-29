@@ -229,6 +229,12 @@ func ParseIdPRoleSource(src string) (providerID, role string, ok bool) {
 	return providerID, role, found && providerID != "" && role != ""
 }
 
+// UsersWithRoleSource lists the people whose role_source starts with prefix
+// (the ones a provider gave a role to: "idp:<provider id>:"), by id.
+func UsersWithRoleSource(ctx context.Context, q Q, prefix string) ([]string, error) {
+	return strCol(ctx, q, `SELECT id FROM users WHERE deleted_at IS NULL AND substr(role_source, 1, ?) = ? ORDER BY id`, len(prefix), prefix)
+}
+
 // SetRoleFromIdP changes an account's role as the identity provider's, and
 // records who gave it (source: IdPRoleSource, or "" when the role is given
 // back). It changes only a row that is still as the caller read it (fromRole

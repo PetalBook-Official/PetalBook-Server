@@ -674,7 +674,10 @@ func SpaceGroupRole(ctx context.Context, q Q, spaceID, groupID string) (string, 
 // refuseViewerInOwnerGroup is ErrViewerOwner when the group, about to own a
 // space, has a viewer in it. The group and its people are locked, as the
 // changes that put a viewer in it or make someone one lock them.
-func refuseViewerInOwnerGroup(ctx context.Context, q Q, groupID string) error {
+func refuseViewerInOwnerGroup(ctx context.Context, q Q, spaceID, groupID string) error {
+	if err := lockRow(ctx, q, "spaces", spaceID); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
 	if err := LockGroup(ctx, q, groupID); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
@@ -707,7 +710,7 @@ func CountSpaceGroups(ctx context.Context, q Q, spaceID string) (n int, err erro
 // unique violation, and a group that does not exist ErrNotFound.
 func AddSpaceGroup(ctx context.Context, q Q, spaceID, groupID, role string, now time.Time) error {
 	if role == "owner" {
-		if err := refuseViewerInOwnerGroup(ctx, q, groupID); err != nil {
+		if err := refuseViewerInOwnerGroup(ctx, q, spaceID, groupID); err != nil {
 			return err
 		}
 	}
@@ -727,7 +730,7 @@ func AddSpaceGroup(ctx context.Context, q Q, spaceID, groupID, role string, now 
 // SetSpaceGroupRole changes a group's role in a space.
 func SetSpaceGroupRole(ctx context.Context, q Q, spaceID, groupID, role string) error {
 	if role == "owner" {
-		if err := refuseViewerInOwnerGroup(ctx, q, groupID); err != nil {
+		if err := refuseViewerInOwnerGroup(ctx, q, spaceID, groupID); err != nil {
 			return err
 		}
 	}
