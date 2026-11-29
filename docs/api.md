@@ -12722,7 +12722,7 @@ and takes `{"role": "admin"|"member"|"viewer"}` and/or
 `member_changed` audit row (with `role` and `state` as `{from, to}`). Naming
 an administrator's role again makes it the person's own (an identity provider
 that gave it no longer takes it back). `409 last_admin` when it would leave the
-organisation with no active administrator (a site key may),
+organisation with no active administrator (counted in the transaction of the write under the tenant's lock, so two administrators changing each other at once leave one; a site key may),
 `409 conflict` when an administrator would demote, suspend or remove themself,
 `409 owns_spaces` when the person owns spaces of the organisation and becomes a
 viewer, `409 last_local_admin` as 3.6, `404 not_found` for a person who is not a

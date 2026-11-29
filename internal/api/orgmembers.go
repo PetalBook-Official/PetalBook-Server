@@ -161,15 +161,6 @@ func (s *server) adminPatchMember(c *call) {
 			writeError(c.w, http.StatusConflict, "conflict", "You cannot take your own administrator role away; another administrator does it.")
 			return
 		}
-		admins, total, err := store.TenantAdmins(ctx, s.opt.Store.Q(), store.InTenant(t), 2)
-		if err != nil {
-			s.fail(c.w, err)
-			return
-		}
-		if total <= 1 && len(admins) <= 1 && !c.siteWide(authz.TenantUsersManage) {
-			writeError(c.w, http.StatusConflict, "last_admin", "An organization keeps at least one administrator.")
-			return
-		}
 		if last, err := s.auth.LastLocalAdminIn(ctx, s.opt.Store.Q(), t, *acct, true); err != nil {
 			s.fail(c.w, err)
 			return
@@ -192,22 +183,25 @@ func (s *server) adminPatchMember(c *call) {
 		}
 	}
 	changed := map[string]any{}
+	ch := store.MembershipChange{KeepAdmin: !c.siteWide(authz.TenantUsersManage)}
 	// Saying an administrator is one makes it theirs: an identity provider that gave the role no longer takes it back.
 	if newRole != mem.Role || req.Role != nil && mem.RoleSource != "" && store.IsAdminRole(newRole) {
-		if err := s.auth.SetMemberRole(ctx, t, id, newRole); err != nil {
-			s.failMember(c, err)
-			return
-		}
+		ch.Role = &newRole
 		if newRole != mem.Role {
 			changed["role"] = map[string]string{"from": mem.Role, "to": newRole}
 		}
 	}
 	if newState != mem.State {
-		if err := s.auth.SetMemberState(ctx, t, id, newState); err != nil {
+		ch.State = &newState
+		changed["state"] = map[string]string{"from": mem.State, "to": newState}
+	}
+	// The last administrator is counted in the transaction of the write, under the tenant's lock, so that two
+	// administrators demoting each other at once cannot both succeed.
+	if ch.Role != nil || ch.State != nil {
+		if err := s.auth.ChangeMember(ctx, t, id, ch); err != nil {
 			s.failMember(c, err)
 			return
 		}
-		changed["state"] = map[string]string{"from": mem.State, "to": newState}
 	}
 	if len(changed) > 0 {
 		s.audit(c, auth.AuditEvent{Kind: "member_changed", Actor: c.user().ID, User: id, Username: acct.Username, Tenant: t, Detail: changed})
@@ -247,15 +241,6 @@ func (s *server) adminRemoveMember(c *call) {
 			writeError(c.w, http.StatusConflict, "conflict", "You cannot remove yourself from the organization this way; leave it from your account.")
 			return
 		}
-		admins, total, err := store.TenantAdmins(ctx, s.opt.Store.Q(), store.InTenant(t), 2)
-		if err != nil {
-			s.fail(c.w, err)
-			return
-		}
-		if total <= 1 && len(admins) <= 1 && !c.siteWide(authz.TenantUsersManage) {
-			writeError(c.w, http.StatusConflict, "last_admin", "An organization keeps at least one administrator.")
-			return
-		}
 		acct, err := store.GetUser(ctx, s.opt.Store.Q(), store.AllTenants(), id)
 		if err != nil {
 			s.fail(c.w, err)
@@ -270,7 +255,7 @@ func (s *server) adminRemoveMember(c *call) {
 		}
 	}
 	acct, _ := store.GetUser(ctx, s.opt.Store.Q(), store.AllTenants(), id)
-	if err := s.auth.RemoveMember(ctx, t, id); err != nil {
+	if err := s.auth.RemoveMember(ctx, t, id, !c.siteWide(authz.TenantUsersManage)); err != nil {
 		s.failMember(c, err)
 		return
 	}
@@ -286,6 +271,8 @@ func (s *server) adminRemoveMember(c *call) {
 // failMember answers the errors of the membership writes.
 func (s *server) failMember(c *call, err error) {
 	switch {
+	case errors.Is(err, store.ErrLastAdmin):
+		writeError(c.w, http.StatusConflict, "last_admin", "An organization keeps at least one administrator.")
 	case errors.Is(err, store.ErrHeirRequired):
 		writeError(c.w, http.StatusConflict, "heir_required", "They are the only owner of a space of this organization: hand it to someone first.")
 	case errors.Is(err, store.ErrNotFound):

@@ -244,30 +244,77 @@ func TrimSessions(ctx context.Context, q Q, userID string, n int) error {
 	return err
 }
 
+// EndTenantSessions ends every session of the people with an active membership
+// of a tenant, recording reason for each (disabling the tenant: the interim
+// rule of 3.7 until PR 6, where a disabled organisation shuts only its own
+// context).
+func EndTenantSessions(ctx context.Context, q Q, tenantID, reason string, at time.Time) error {
+	if _, err := q.Exec(ctx, `INSERT INTO session_ends(id, user_id, reason, ended)
+		SELECT s.id, s.user_id, ?, ? FROM sessions s WHERE s.user_id IN (`+activeMembersSQL+`)
+		ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, ended = excluded.ended`, reason, ms(at), tenantID); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, `DELETE FROM sessions WHERE user_id IN (`+activeMembersSQL+`)`, tenantID)
+	return err
+}
+
+// DeleteTenantSessionEnds is DeleteUserSessionEnds for every enabled person with
+// an active membership of a tenant (one who is disabled on their own stays so).
+func DeleteTenantSessionEnds(ctx context.Context, q Q, tenantID, reason string) error {
+	_, err := q.Exec(ctx, `DELETE FROM session_ends WHERE reason = ? AND user_id IN (`+activeMembersSQL+`)
+		AND user_id IN (SELECT id FROM users WHERE disabled = 0 AND deleted_at IS NULL)`, reason, tenantID)
+	return err
+}
+
+// activeMembersSQL selects the people with an active membership of the tenant
+// its one argument names.
+const activeMembersSQL = `SELECT user_id FROM tenant_members WHERE tenant_id = ? AND state = 'active'`
+
 // DeleteExpiredSessions removes sessions idle since idleBefore or older than
 // createdBefore (recording each as ended at `at` for want of use), and reports
-// how many. The cutoffs are the site's, except for the people of the personal
-// home when it has its own (home: an account's session follows its personal
-// home, the default tenant; an organisation's lifetimes cap only its own proof).
-func DeleteExpiredSessions(ctx context.Context, q Q, idleBefore, createdBefore, at time.Time, home *SessionCutoff) (int64, error) {
+// how many. The cutoffs are the site's, except for the people of the tenants in
+// own, whose sessions end at that tenant's cutoff when they have an active
+// membership there (the shortest of their organisations' lifetimes: the interim
+// rule of 3.7 until PR 6), and for those of no organisation when the personal
+// home has its own (home). Site administrators follow the site's.
+func DeleteExpiredSessions(ctx context.Context, q Q, idleBefore, createdBefore, at time.Time, home *SessionCutoff, own []SessionCutoff) (int64, error) {
 	var total int64
 	type cut struct {
 		col string
 		at  time.Time
 	}
-	rest := ""
-	if home != nil {
-		for _, c := range []cut{{"last_used", home.IdleBefore}, {"created", home.CreatedBefore}} {
-			n, err := deleteExpired(ctx, q, c.col, c.at, at, ` AND user_id IN (SELECT id FROM users WHERE site_admin = 0)`)
+	member := func(tenant string) (string, []any) {
+		return ` AND user_id IN (` + activeMembersSQL + `) AND user_id IN (SELECT id FROM users WHERE site_admin = 0)`, []any{tenant}
+	}
+	inOrg := `user_id IN (SELECT user_id FROM tenant_members WHERE tenant_id <> ? AND state = 'active')`
+	var restSQL string
+	var restArgs []any
+	for _, o := range own {
+		extra, args := member(o.Tenant)
+		for _, c := range []cut{{"last_used", o.IdleBefore}, {"created", o.CreatedBefore}} {
+			n, err := deleteExpired(ctx, q, c.col, c.at, at, extra, args...)
 			total += n
 			if err != nil {
 				return total, err
 			}
 		}
-		rest = ` AND user_id NOT IN (SELECT id FROM users WHERE site_admin = 0)`
+		restSQL += ` AND NOT (` + `user_id IN (` + activeMembersSQL + `) AND user_id IN (SELECT id FROM users WHERE site_admin = 0))`
+		restArgs = append(restArgs, o.Tenant)
+	}
+	if home != nil {
+		extra := ` AND NOT ` + inOrg + ` AND user_id IN (SELECT id FROM users WHERE site_admin = 0)`
+		for _, c := range []cut{{"last_used", home.IdleBefore}, {"created", home.CreatedBefore}} {
+			n, err := deleteExpired(ctx, q, c.col, c.at, at, extra, DefaultTenantID)
+			total += n
+			if err != nil {
+				return total, err
+			}
+		}
+		restSQL += ` AND NOT (NOT ` + inOrg + ` AND user_id IN (SELECT id FROM users WHERE site_admin = 0))`
+		restArgs = append(restArgs, DefaultTenantID)
 	}
 	for _, c := range []cut{{"last_used", idleBefore}, {"created", createdBefore}} {
-		n, err := deleteExpired(ctx, q, c.col, c.at, at, rest)
+		n, err := deleteExpired(ctx, q, c.col, c.at, at, restSQL, restArgs...)
 		total += n
 		if err != nil {
 			return total, err
@@ -277,8 +324,9 @@ func DeleteExpiredSessions(ctx context.Context, q Q, idleBefore, createdBefore, 
 }
 
 // SessionCutoff is when the sessions expire of those whose lifetimes differ
-// from the site's.
+// from the site's: the people of Tenant (unused for the personal home's).
 type SessionCutoff struct {
+	Tenant                    string
 	IdleBefore, CreatedBefore time.Time
 }
 

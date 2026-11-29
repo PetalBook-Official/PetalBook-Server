@@ -32,8 +32,19 @@ func (s *Service) SetMemberRole(ctx context.Context, tenant, user, role string) 
 // RemoveMember takes a person out of a tenant (store.RemoveMembership: their
 // places there go with it, and ErrHeirRequired when they are the only owner of
 // a space) and drops what is remembered of them.
-func (s *Service) RemoveMember(ctx context.Context, tenant, user string) error {
-	if err := store.RemoveMembership(ctx, s.st.Q(), tenant, user); err != nil {
+func (s *Service) RemoveMember(ctx context.Context, tenant, user string, keepAdmin bool) error {
+	if err := store.RemoveMembershipKeeping(ctx, s.st.Q(), tenant, user, keepAdmin); err != nil {
+		return err
+	}
+	s.membershipDropped(user)
+	return nil
+}
+
+// ChangeMember changes a person's role and/or state in a tenant in one
+// transaction (store.ChangeMembership), refusing with store.ErrLastAdmin, when
+// keepAdmin, a change that would leave the tenant no active administrator.
+func (s *Service) ChangeMember(ctx context.Context, tenant, user string, ch store.MembershipChange) error {
+	if err := store.ChangeMembership(ctx, s.st.Q(), tenant, user, ch); err != nil {
 		return err
 	}
 	s.membershipDropped(user)

@@ -243,7 +243,6 @@ func TestUsernamesAreUniqueOnTheWholeServerAndGroupNamesPerTenant(t *testing.T) 
 }
 
 func TestADisabledTenantSignsNobodyIn(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	eachAccounts(t, accOpts{oauth: true}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
@@ -280,7 +279,6 @@ func TestADisabledTenantSignsNobodyIn(t *testing.T) {
 // refused as on every other route, its spaces cannot be read through the sync
 // routes by anyone, and heads does not show them.
 func TestADisabledTenantSyncsNothing(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)

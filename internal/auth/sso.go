@@ -1084,7 +1084,7 @@ func (s *Service) ssoLogin(ctx context.Context, rt *providerRT, c claimed, ip st
 		if err != nil {
 			return nil, false, nil, err
 		}
-		if u.Disabled {
+		if s.disabledFor(ctx, u) {
 			return nil, false, nil, ssoErr("disabled")
 		}
 		// The link row is not trusted to keep to the provider's tenant: the
@@ -1224,7 +1224,7 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	var err error
 	if rt.row.Kind == KindSAML {
 		u, e := store.GetUser(ctx, s.st.Q(), store.AllTenants(), userID)
-		if e != nil || u.Disabled {
+		if e != nil || s.disabledFor(ctx, u) {
 			return ssoErr("expired")
 		}
 		access, e := s.SubjectOf(ctx, *u)

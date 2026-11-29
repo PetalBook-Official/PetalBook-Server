@@ -379,6 +379,12 @@ func (s *Store) TenantDisabled(id string) bool {
 	return st.disabled[id]
 }
 
+// AnyTenantDisabled says whether some tenant is disabled: one atomic load.
+func (s *Store) AnyTenantDisabled() bool {
+	st := s.tenantState.Load()
+	return st != nil && len(st.disabled) > 0
+}
+
 // TenantRefOf names a tenant from memory; ok is false for one that does not exist.
 func (s *Store) TenantRefOf(id string) (TenantRef, bool) {
 	st := s.tenantState.Load()

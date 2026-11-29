@@ -14,7 +14,6 @@ import (
 // signin.ssoOnlyAdmins is read as ssoOnly is: the tenant's own layer, or the
 // site's rule for it. The site's own layer alone holds no tenant's administrators.
 func TestTheSitesOwnSSOOnlyAdminsValueHoldsNoTenantsAdministrators(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	idp := ssoIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
@@ -33,7 +32,6 @@ func TestTheSitesOwnSSOOnlyAdminsValueHoldsNoTenantsAdministrators(t *testing.T)
 // site's social sign-in are refused as a member's are; a site administrator of
 // the tenant keeps the password.
 func TestSSOOnlyAdminsRefusesPasskeyResetAndSocialToATenantAdministrator(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	idp := ssoIDP(t)
 	idp.idp.RedirectURIs = append(idp.idp.RedirectURIs, testPublic+"/api/auth/oidc/soc/callback")

@@ -170,7 +170,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	if !good || u == nil || hash == s.hasher.dummy {
 		return nil, s.wrongPassword(st, p, ukey, pkey, "bad_password", &reserved)
 	}
-	if u.Disabled {
+	if s.disabledFor(ctx, u) {
 		return nil, s.wrongPassword(st, p, ukey, pkey, "disabled", &reserved)
 	}
 	// The password is right: what stands against the name is forgiven.
@@ -282,7 +282,7 @@ func (s *Service) passkeyRequiredOf(ctx context.Context, st *secState, u store.U
 	if !st.Passkeys.Enabled || s.pk == nil {
 		return false
 	}
-	return u.PasskeyRequired || s.passkeyRoleHeld(ctx, st, tenantOfPerson(&u), u.Role)
+	return u.PasskeyRequired || s.passkeyRoleHeldBy(ctx, st, &u)
 }
 
 // Setup creates the first administrator from the first-run token.

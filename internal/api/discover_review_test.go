@@ -74,7 +74,6 @@ func TestARouteOfATenantWithoutDomainsDoesNotAskFirst(t *testing.T) {
 // people can use. The site's own checks (open registration, the site's
 // administrators) are not what decides.
 func TestAPlanThatRequiresSSOIsCheckedPerTenant(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	idp := ssoIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
@@ -101,7 +100,6 @@ func TestAPlanThatRequiresSSOIsCheckedPerTenant(t *testing.T) {
 // 409 last_local_admin, as the site's 2.8 rule. Another with a password, or
 // ssoOnly off, lets it go.
 func TestTheLastPasswordAdministratorOfAnSSOOnlyTenantStays(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	idp := ssoIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
@@ -116,9 +114,9 @@ func TestTheLastPasswordAdministratorOfAnSSOOnlyTenantStays(t *testing.T) {
 		ssoOnly(true)
 		admB, admB2 := mustUserID(t, a, "adm-b"), mustUserID(t, a, "adm-b2")
 		// Two with a password: one may go.
-		f.root.do("PATCH", "/api/users/"+admB2, map[string]any{"role": "member"}).want(t, 200, "")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+admB2, map[string]any{"role": "member"}).want(t, 200, "")
 		// The last one stays, however it would go.
-		f.root.do("PATCH", "/api/users/"+admB, map[string]any{"role": "member"}).want(t, 409, "last_local_admin")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+admB, map[string]any{"role": "member"}).want(t, 409, "last_local_admin")
 		f.root.do("PATCH", "/api/users/"+admB, map[string]any{"disabled": true}).want(t, 409, "last_local_admin")
 		f.root.do("DELETE", "/api/users/"+admB, map[string]any{}).want(t, 409, "last_local_admin")
 		// ssoOnly off: it may go.
@@ -130,7 +128,6 @@ func TestTheLastPasswordAdministratorOfAnSSOOnlyTenantStays(t *testing.T) {
 // The tenant's ssoOnly, for passkeys and resets: a member's passkey and reset
 // link are refused, an administrator's passkey gets through.
 func TestATenantsSSOOnlyRefusesMembersPasskeysAndResets(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	idp := ssoIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
@@ -162,7 +159,6 @@ func TestATenantsSSOOnlyRefusesMembersPasskeysAndResets(t *testing.T) {
 // the last-password-administrator guard does not apply, and a site
 // administrator keeps the password. Off (the default), nothing changes.
 func TestSSOOnlyAdminsHoldsAdministratorsToSSOToo(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	idp := ssoIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {

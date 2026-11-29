@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"petalbook.app/server/internal/authz"
@@ -36,10 +37,68 @@ func (s *Service) tenantValue(ctx context.Context, tenant, key string) (any, boo
 	return e.Value, true
 }
 
-// tenantOfPerson is the tenant whose sign-in policy applies to a person's own
-// sign-in: the personal home's (the default tenant), except for a site
-// administrator, who always follows the site's (as for ssoOnly): "".
-func tenantOfPerson(u *store.User) string { return u.PolicyTenant() }
+// held is one organisation whose gate a person is held to, with the role they
+// have there ("" tenant: the site's own rules, for a site administrator).
+type held struct{ tenant, role string }
+
+// heldTo lists the gates a person is held to when they sign in or use a
+// session. INTERIM RULE until 3.7 PR 6 replaces it with per-organisation
+// proofs: every organisation where the person has an ACTIVE membership holds
+// them to its sign-in rules (ssoOnly, passkeyRoles, session lifetimes, a
+// disabled organisation), the strictest answer winning. A person of no
+// organisation is held to the personal home's, and a site administrator to the
+// site's. A person with one organisation is held exactly as the account's
+// single tenant held them before 3.7.
+func (s *Service) heldTo(ctx context.Context, u *store.User) []held {
+	if u.IsSiteAdmin() {
+		return []held{{"", u.Role}}
+	}
+	var out []held
+	if _, acc, err := s.cachedEntry(ctx, u.ID); err == nil {
+		for t, m := range acc.Members {
+			if t != store.DefaultTenantID && m.State == authz.MemberActive {
+				out = append(out, held{t, m.Role})
+			}
+		}
+	}
+	if len(out) == 0 {
+		return []held{{store.DefaultTenantID, u.Role}}
+	}
+	slices.SortFunc(out, func(a, b held) int { return strings.Compare(a.tenant, b.tenant) })
+	return out
+}
+
+// disabledFor says whether a person may not sign in or keep a session for want
+// of an enabled account: the account is disabled, or an organisation they are
+// an active member of is (the interim rule of heldTo).
+func (s *Service) disabledFor(ctx context.Context, u *store.User) bool {
+	if u.Disabled {
+		return true
+	}
+	if !s.st.AnyTenantDisabled() {
+		return false
+	}
+	for _, h := range s.heldTo(ctx, u) {
+		if s.st.TenantDisabled(h.tenant) {
+			return true
+		}
+	}
+	return false
+}
+
+// lifetimesOfPerson is the shortest lifetimes of the organisations a person is
+// held to (the interim rule of heldTo).
+func (s *Service) lifetimesOfPerson(ctx context.Context, st *secState, u *store.User) (idle, max time.Duration) {
+	for i, h := range s.heldTo(ctx, u) {
+		i2, m2 := s.lifetimesOf(ctx, st, h.tenant)
+		if i == 0 {
+			idle, max = i2, m2
+		} else {
+			idle, max = min(idle, i2), min(max, m2)
+		}
+	}
+	return idle, max
+}
 
 func days(n int64) time.Duration { return time.Duration(n) * 24 * time.Hour }
 
@@ -70,6 +129,17 @@ func (s *Service) passkeyRoleHeld(ctx context.Context, st *secState, tenant, rol
 		return slices.Contains(l, role) || role == authz.RoleViewer && slices.Contains(l, "member")
 	}
 	return st.roles[role]
+}
+
+// passkeyRoleHeldBy says whether any organisation a person is held to requires
+// a passkey of their role there (the interim rule of heldTo).
+func (s *Service) passkeyRoleHeldBy(ctx context.Context, st *secState, u *store.User) bool {
+	for _, h := range s.heldTo(ctx, u) {
+		if s.passkeyRoleHeld(ctx, st, h.tenant, h.role) {
+			return true
+		}
+	}
+	return false
 }
 
 // captchaCtxOf is the setting of one captcha form for a request scoped to the
@@ -144,10 +214,44 @@ func (s *Service) modeOf(ctx context.Context, st *secState, tenant string) strin
 	return s.storedModeOf(ctx, st, tenant)
 }
 
-// homeCutoff is when the sessions of the personal home's people expire, for the
-// sweep of expired sessions, when the home's session lifetimes differ from the
-// site's (nil otherwise). An account's session follows its personal home;
-// the lifetimes of an organisation cap only its own proof (3.7).
+// sessionCutoffs lists the tenants whose session lifetimes differ from the
+// site's, with their cutoffs at now, for the sweep of expired sessions. Only
+// a tenant with a value or a rule of its own for the two keys, or a plan with
+// one, can differ, so only those are looked at (a read from the cache each).
+func (s *Service) sessionCutoffs(ctx context.Context, st *secState, now time.Time) []store.SessionCutoff {
+	owners, err := store.LayeredOwners(ctx, s.st.Q(), settings.SessionsIdleDays, settings.SessionsMaxDays)
+	if err != nil {
+		s.log.Warn("could not list the tenants with their own session lifetimes", "error", err)
+		return nil
+	}
+	set := s.settings.Load()
+	var candidates []string
+	for _, o := range owners {
+		switch {
+		case o[0] != store.LayeredPlan:
+			candidates = append(candidates, o[1])
+		case set != nil:
+			candidates = append(candidates, set.TenantsOfPlan(o[1])...)
+		}
+	}
+	slices.Sort(candidates)
+	candidates = slices.Compact(candidates)
+	var out []store.SessionCutoff
+	for _, id := range candidates {
+		if id == store.DefaultTenantID {
+			continue // the personal home's: homeCutoff
+		}
+		idle, max := s.lifetimesOf(ctx, st, id)
+		if idle != st.idle || max != st.max {
+			out = append(out, store.SessionCutoff{Tenant: id, IdleBefore: now.Add(-idle), CreatedBefore: now.Add(-max)})
+		}
+	}
+	return out
+}
+
+// homeCutoff is when the sessions of the people of no organisation expire, for
+// the sweep of expired sessions, when the personal home's session lifetimes
+// differ from the site's (nil otherwise).
 func (s *Service) homeCutoff(ctx context.Context, st *secState, now time.Time) *store.SessionCutoff {
 	idle, max := s.lifetimesOf(ctx, st, store.DefaultTenantID)
 	if idle == st.idle && max == st.max {
@@ -155,3 +259,8 @@ func (s *Service) homeCutoff(ctx context.Context, st *secState, now time.Time) *
 	}
 	return &store.SessionCutoff{IdleBefore: now.Add(-idle), CreatedBefore: now.Add(-max)}
 }
+
+// DisabledFor is disabledFor for a caller outside the package: the account is
+// disabled, or an organisation the person is an active member of is (the
+// interim rule of heldTo).
+func (s *Service) DisabledFor(ctx context.Context, u *store.User) bool { return s.disabledFor(ctx, u) }

@@ -430,12 +430,105 @@ func SetEmergency(ctx context.Context, q Q, tenant, user string, on bool) error 
 // for it, are PR 8's. The caller drops the person's cached session and space
 // list after the commit (auth.Service.RemoveMember does).
 func RemoveMembership(ctx context.Context, q Q, tenant, user string) error {
+	return RemoveMembershipKeeping(ctx, q, tenant, user, false)
+}
+
+// ErrLastAdmin refuses a change that would leave a tenant with no active
+// administrator.
+var ErrLastAdmin = errors.New("store: a tenant keeps at least one active administrator")
+
+// keepAnAdmin is the last-administrator check of a change that takes the
+// person's administration of the tenant away. It runs in the transaction of
+// the change, after the tenant's lock (lockTenantRow), so that two changes
+// that each leave the other administrator in place cannot both succeed: the
+// second counts what the first committed.
+func keepAnAdmin(ctx context.Context, q Q, tenant, user string) error {
+	if err := lockTenantRow(ctx, q, tenant); err != nil {
+		return err
+	}
+	var others int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL
+		WHERE m.tenant_id = ? AND m.role = 'admin' AND m.state = 'active' AND m.user_id <> ?`, tenant, user).Scan(&others); err != nil {
+		return err
+	}
+	if others == 0 {
+		return ErrLastAdmin
+	}
+	return nil
+}
+
+// MembershipChange is a change of one membership: a role (a role a person
+// gave: its source is cleared), a state, or both.
+type MembershipChange struct {
+	Role  *string
+	State *string
+	// KeepAdmin refuses (ErrLastAdmin) a change that would leave the tenant
+	// with no active administrator, counted in the same transaction as the
+	// write under the tenant's lock.
+	KeepAdmin bool
+}
+
+// ChangeMembership makes a MembershipChange atomically.
+func ChangeMembership(ctx context.Context, q Q, tenant, user string, ch MembershipChange) error {
 	if tenant == DefaultTenantID {
 		return ErrDefaultTenantMembership
 	}
 	return atomically(ctx, q, func(q Q) error {
-		if _, err := GetMembership(ctx, q, tenant, user); err != nil {
+		if ch.KeepAdmin {
+			if err := lockTenantRow(ctx, q, tenant); err != nil {
+				return err
+			}
+		}
+		m, err := GetMembership(ctx, q, tenant, user)
+		if err != nil {
 			return err
+		}
+		newRole, newState := m.Role, m.State
+		if ch.Role != nil {
+			newRole = *ch.Role
+		}
+		if ch.State != nil {
+			newState = *ch.State
+		}
+		if ch.KeepAdmin && IsAdminRole(m.Role) && m.State == MemberActive && (!IsAdminRole(newRole) || newState != MemberActive) {
+			if err := keepAnAdmin(ctx, q, tenant, user); err != nil {
+				return err
+			}
+		}
+		if ch.Role != nil {
+			if err := SetMembershipRole(ctx, q, tenant, user, *ch.Role, ""); err != nil {
+				return err
+			}
+		}
+		if ch.State != nil && *ch.State != m.State {
+			if err := SetMembershipState(ctx, q, tenant, user, *ch.State); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// RemoveMembershipKeeping is RemoveMembership, refusing with ErrLastAdmin
+// (when keepAdmin) to take the tenant's last active administrator out.
+func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keepAdmin bool) error {
+	if tenant == DefaultTenantID {
+		return ErrDefaultTenantMembership
+	}
+	return atomically(ctx, q, func(q Q) error {
+		if keepAdmin {
+			if err := lockTenantRow(ctx, q, tenant); err != nil {
+				return err
+			}
+		}
+		m, err := GetMembership(ctx, q, tenant, user)
+		if err != nil {
+			return err
+		}
+		if keepAdmin && IsAdminRole(m.Role) && m.State == MemberActive {
+			if err := keepAnAdmin(ctx, q, tenant, user); err != nil {
+				return err
+			}
 		}
 		sole, err := strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
 			WHERE m.user_id = ? AND m.role = 'owner' AND s.tenant_id = ? AND s.personal_of IS NULL

@@ -375,7 +375,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 		}
 		return nil, err
 	}
-	if u.Disabled {
+	if s.disabledFor(ctx, u) {
 		return nil, fail("disabled", u)
 	}
 	if s.localRefusedUser(ctx, st, u) {

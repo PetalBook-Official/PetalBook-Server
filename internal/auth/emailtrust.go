@@ -231,9 +231,19 @@ func (s *Service) mayUse(ctx context.Context, rt *providerRT, u store.User) erro
 	// A tenant that requires its single sign-on refuses the site's social
 	// sign-in to its people (3.6 d4); a site administrator is never refused
 	// by a tenant's setting.
-	if rt.row.Class == ClassSocial && s.socialAllowed(ctx, store.DefaultTenantID, rt.row.Slug) {
-		if !u.IsSiteAdmin() && s.tenantSSOOnly(ctx, store.DefaultTenantID) {
-			return &ssoError{code: "sso_required", user: &u}
+	// Interim rule (heldTo; PR 6 replaces it with proofs): every organisation
+	// the person is held to must allow the provider, and none may be ssoOnly.
+	if rt.row.Class == ClassSocial {
+		gates := s.heldTo(ctx, &u)
+		for _, h := range gates {
+			if !s.socialAllowed(ctx, orHome(h.tenant), rt.row.Slug) {
+				return notAllowed(&u)
+			}
+		}
+		for _, h := range gates {
+			if !u.IsSiteAdmin() && s.tenantSSOOnly(ctx, orHome(h.tenant)) {
+				return &ssoError{code: "sso_required", user: &u}
+			}
 		}
 		return nil
 	}
@@ -365,4 +375,12 @@ func configuredDomainKey(domain string) (string, bool) {
 		return "", false
 	}
 	return k[2:], true
+}
+
+// orHome is the personal home for the site's own gate ("").
+func orHome(tenant string) string {
+	if tenant == "" {
+		return store.DefaultTenantID
+	}
+	return tenant
 }

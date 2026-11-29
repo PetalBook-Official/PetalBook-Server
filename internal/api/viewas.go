@@ -335,7 +335,7 @@ func (s *server) adminStartViewAs(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "You see the app as yourself already.")
 		return
 	}
-	if u.Disabled {
+	if u.Disabled || s.auth.DisabledFor(c.r.Context(), u) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "This person's account is disabled.")
 		return
 	}

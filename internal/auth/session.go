@@ -74,14 +74,14 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	}
 	// The lifetimes are the person's tenant's (sessions.idleDays and .maxDays):
 	// two lookups in the settings' cache, no query.
-	idle, max := s.lifetimesOf(ctx, s.sec(ctx), tenantOfPerson(u))
+	idle, max := s.lifetimesOfPerson(ctx, s.sec(ctx), u)
 	if now.Sub(snap.lastUsed) > idle || now.Sub(snap.created) > max {
 		s.endSession(ctx, id, snap.userID, store.EndExpired)
 		return nil, ended(store.EndExpired, "Your session has ended; sign in again.")
 	}
-	// A disabled tenant is a disabled account: one atomic load, and a map lookup
-	// only while some tenant is disabled.
-	if u.Disabled {
+	// A disabled tenant is a disabled account (the interim rule of heldTo): one
+	// atomic load, and a map lookup only while some tenant is disabled.
+	if s.disabledFor(ctx, u) {
 		s.endSession(ctx, id, u.ID, store.EndDisabled)
 		return nil, ended(store.EndDisabled, "Sign in to continue.")
 	}
@@ -363,13 +363,19 @@ func (s *Service) forgetRefusals() {
 	s.cmu.Unlock()
 }
 
-// TenantAccessChanged follows a tenant being disabled or enabled again. A
-// disabled organisation shuts only its own context: nobody's account or session
-// ends with it (a person's account is their own, whatever organisations they
-// are in), so the caches are all that is emptied (a rare administrator action).
-// Safe to repeat.
+// TenantAccessChanged follows a tenant being disabled or enabled again.
+// Disabled: every session of its active members ends now, recorded as
+// `disabled`, so a cookie that is idle until long after says so rather than
+// `expired`. Enabled: those records are forgotten. Either way the caches are
+// emptied (a rare administrator action). Safe to repeat. INTERIM RULE until
+// 3.7 PR 6: a disabled organisation will then shut only its own context.
 func (s *Service) TenantAccessChanged(ctx context.Context, tenantID string, disabled bool) error {
 	var err error
+	if disabled {
+		err = store.EndTenantSessions(ctx, s.st.Q(), tenantID, store.EndDisabled, s.now())
+	} else {
+		err = store.DeleteTenantSessionEnds(ctx, s.st.Q(), tenantID, store.EndDisabled)
+	}
 	s.cmu.Lock()
 	s.gen++
 	clear(s.sessions)

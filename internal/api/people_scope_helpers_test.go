@@ -2,15 +2,6 @@ package api_test
 
 import "testing"
 
-// skipUntilPR6 marks a test of what an organisation's own rules do to the people
-// who sign in. Until 3.7 PR 6 gives each organisation its gate (the session's
-// proofs, the disabled tenant's blocked context), an account's sign-in follows its
-// personal home, which is the site's: no rule of an organisation refuses it.
-func skipUntilPR6(t *testing.T) {
-	t.Helper()
-	t.Skip("3.7 PR 6: an organisation's sign-in rules gate entering it through the session's proofs; the account's own sign-in follows the personal home")
-}
-
 // orgRole is the role the session's user object gives in the organisation whose field (id or slug) is value, ""
 // when it lists none: the memberships are the user's "tenants" (3.7), its "tenant" being the personal home.
 func orgRole(u map[string]any, field, value string) string {

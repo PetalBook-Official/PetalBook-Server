@@ -260,9 +260,16 @@ func (s *Service) localRefused(ctx context.Context, st *secState, tenant, role s
 	return !siteAdmin && s.tenantSSOOnly(ctx, tenant) && s.tenantSSOOnlyAdmins(ctx, tenant)
 }
 
-// localRefusedUser is localRefused for an account.
+// localRefusedUser is localRefused for an account: refused when any
+// organisation they are held to refuses it (the interim rule of heldTo, which
+// PR 6 replaces with proofs).
 func (s *Service) localRefusedUser(ctx context.Context, st *secState, u *store.User) bool {
-	return s.localRefused(ctx, st, store.DefaultTenantID, u.Role, u.SiteAdmin)
+	for _, h := range s.heldTo(ctx, u) {
+		if s.localRefused(ctx, st, h.tenant, h.role, u.SiteAdmin) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkTenantSSOOnly is the check of a tenant turning its signin.ssoOnly on

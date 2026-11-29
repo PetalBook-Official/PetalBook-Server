@@ -209,7 +209,6 @@ func TestTheRecordOfAnEndedSessionIsSweptAfterThirtyDays(t *testing.T) {
 // cookie that is idle until after it would have expired still says disabled,
 // whether the sweeper or the next request finds it.
 func TestADisabledTenantAnswersDisabledLongAfter(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
@@ -224,7 +223,6 @@ func TestADisabledTenantAnswersDisabledLongAfter(t *testing.T) {
 // Enabling a person, or their tenant, again forgets that their sessions ended
 // for being disabled: the old cookie is then one the server knows nothing of.
 func TestEnablingAgainForgetsDisabled(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		admin := a.setup("kazuha", pw)
@@ -238,7 +236,7 @@ func TestEnablingAgainForgetsDisabled(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		// One of them is disabled on their own, and stays so when the tenant is enabled again.
-		f.admB.do("PATCH", "/api/users/"+f.userB, map[string]any{"disabled": true}).want(t, 200, "")
+		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"disabled": true}).want(t, 200, "")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": true}).want(t, 200, "")
 		wantReason(t, f.admB, "disabled")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": false}).want(t, 200, "")

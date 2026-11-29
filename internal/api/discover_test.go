@@ -161,7 +161,6 @@ func TestDiscoverRoutesToTheTenantsOwnOrAnOfferedSiteSSO(t *testing.T) {
 // administrator is never refused, and C is not touched. The site's social
 // sign-in is refused to B's people too, and left off B's page.
 func TestATenantsSSOOnlyIsItsOwn(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	idp := ssoIDP(t)
 	idp.idp.RedirectURIs = append(idp.idp.RedirectURIs, testPublic+"/api/auth/oidc/soc/callback")

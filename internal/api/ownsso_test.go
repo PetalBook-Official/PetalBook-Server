@@ -414,7 +414,6 @@ func TestASiteProviderOfferedToAList(t *testing.T) {
 // signin.social's tenant layer: an identity of a social provider the
 // account's tenant does not allow is refused once it is resolved.
 func TestSigninSocialRefusesWhatTheTenantDoesNotAllow(t *testing.T) {
-	skipUntilPR6(t)
 	t.Parallel()
 	idp := ssoIDP(t)
 	idp.idp.RedirectURIs = append(idp.idp.RedirectURIs, testPublic+"/api/auth/oidc/soc/callback")

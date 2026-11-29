@@ -42,17 +42,6 @@ type User struct {
 // LocalUserID is the built-in user of single-user mode.
 const LocalUserID = "local"
 
-// PolicyTenant is the tenant whose policy applies to the person's own sign-in:
-// the personal home's, the default tenant, for everyone but a site
-// administrator, who follows the site's ("") alone. An organisation's policy
-// gates only entering it (3.7, PR 6), never the account's own sign-in.
-func (u User) PolicyTenant() string {
-	if u.SiteAdmin {
-		return ""
-	}
-	return DefaultTenantID
-}
-
 // userInsertCols are the columns InsertUser writes.
 const userInsertCols = `id, username, name, email, disabled, created, email_verified, passkey_required, site_admin, remote_exempt`
 
