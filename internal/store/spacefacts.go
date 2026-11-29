@@ -198,12 +198,11 @@ func settleConnected(ctx context.Context, q Q, userID string) error {
 		}
 		return have, want, err == nil, err
 	}
-	// Nothing to write, nothing to lock: the common case.
-	if have, want, found, err := read(); err != nil || !found || have == want {
-		return err
-	}
-	// A change will be written: the home's row first (see addUsage), then the
-	// person's, and the look is made again under the locks.
+	// The locks are taken before the first look, even when nothing will be
+	// written: a connection change that finds the row right still has to hold
+	// the person's row, or a disconnect beside it decides from a view without
+	// it (TestConnectedHoldsWhenADisconnectRacesAConnect fails when it does not).
+	// The home's row first (see addUsage), then the person's.
 	if err := lockHomeFor(ctx, q, userID); err != nil {
 		return err
 	}
