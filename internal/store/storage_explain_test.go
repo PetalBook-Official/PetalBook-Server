@@ -503,7 +503,10 @@ func walksThePeople(d store.Dialect, plan string) string {
 			if strings.HasPrefix(m[1], "Seq Scan") {
 				return "a scan of the people: " + l
 			}
-			if !strings.Contains(m[5], "pkey") && !strings.Contains(l, "usage_user") {
+			// A person's rows of usage are one for each tenant: the tenant's own
+			// range of an index that starts with the tenant is its size, not the site's.
+			own := m[6] == "usage" && !strings.HasSuffix(m[5], "_all") && strings.Contains(plan, "Index Cond: (tenant_id = ")
+			if !strings.Contains(m[5], "pkey") && !strings.Contains(l, "usage_user") && !own {
 				return "a walk of the people by " + m[5] + ": " + l
 			}
 		}
