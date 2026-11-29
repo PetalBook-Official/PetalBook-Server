@@ -40,19 +40,19 @@ func TestAccountUsageIsTheCallersOwnNumbers(t *testing.T) {
 	eachAccounts(t, accOpts{defaultQuota: true}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		u := usageOf(t, f.memA)
-		// The personal space is one; the person has nothing measured yet.
-		if usedOf(t, u, "spaces") != 1 || limitOf(u, "spaces") != float64(3) || usedOf(t, u, "bytes") != 0 || limitOf(u, "bytes") != nil ||
+		// A person's usage in an organisation is what their spaces there use: the
+		// personal space is the home's. Nothing is measured yet.
+		if usedOf(t, u, "spaces") != 0 || limitOf(u, "spaces") != float64(3) || usedOf(t, u, "bytes") != 0 || limitOf(u, "bytes") != nil ||
 			limitOf(u, "pages") != nil || u["measuredAt"] != nil || len(u["notices"].([]any)) != 0 {
 			t.Fatalf("%v", u)
 		}
-		f.memA.do("POST", "/api/spaces", map[string]any{"name": "Second"}).want(t, 201, "")
-		mine := f.memA.personalSpace()
-		addPages(t, f.memA, mine, 3)
+		second := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Second"}).want(t, 201, "").body["id"].(string)
+		addPages(t, f.memA, second, 3)
 		// Nothing is measured on the request path: the numbers are the stored ones.
-		if u = usageOf(t, f.memA); usedOf(t, u, "spaces") != 2 || usedOf(t, u, "bytes") != 0 || usedOf(t, u, "pages") != 0 {
+		if u = usageOf(t, f.memA); usedOf(t, u, "spaces") != 1 || usedOf(t, u, "bytes") != 0 || usedOf(t, u, "pages") != 0 {
 			t.Fatalf("%v", u)
 		}
-		f.measure(t, f.root, mine) // a personal space: the site measures it, a tenant administrator never reaches it
+		f.measure(t, f.root, second)
 		u = usageOf(t, f.memA)
 		if usedOf(t, u, "bytes") <= 0 || usedOf(t, u, "pages") != 3 || u["measuredAt"] == nil {
 			t.Fatalf("%v", u)
@@ -62,15 +62,8 @@ func TestAccountUsageIsTheCallersOwnNumbers(t *testing.T) {
 			t.Fatalf("%v", o)
 		}
 		// Deleting a space gives its numbers back.
-		sec := f.memA.do("GET", "/api/spaces", nil).body["spaces"].([]any)
-		var second string
-		for _, s := range sec {
-			if s.(map[string]any)["name"] == "Second" {
-				second = s.(map[string]any)["id"].(string)
-			}
-		}
 		f.admA.do("DELETE", "/api/admin/spaces/"+second, nil).want(t, 200, "")
-		if u = usageOf(t, f.memA); usedOf(t, u, "spaces") != 1 {
+		if u = usageOf(t, f.memA); usedOf(t, u, "spaces") != 0 {
 			t.Fatalf("%v", u)
 		}
 		a.newClient("").do("GET", "/api/account/usage", nil).want(t, 401, "")
@@ -84,7 +77,11 @@ func TestTheSpaceLimitIsLayeredAndRefused(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		mk := func(c *client, name string) result { return c.do("POST", "/api/spaces", map[string]any{"name": name}) }
-		// The site: 3 each (the personal space is the first).
+		// A person's spaces are counted in the organisation they are in (the
+		// personal space is the home's): each has one already.
+		mk(f.memA, "A1").want(t, 201, "")
+		mk(f.memB, "B1").want(t, 201, "")
+		// The site: 3 each.
 		f.root.do("PUT", "/api/admin/settings/quota.spacesPerPerson", map[string]any{"value": 3}).want(t, 200, "")
 		mk(f.memA, "A2").want(t, 201, "")
 		mk(f.memA, "A3").want(t, 201, "")
@@ -247,11 +244,11 @@ func TestBytesAndPagesWarnOncePerCrossing(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		mine := f.memA.personalSpace()
+		mine := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Work"}).want(t, 201, "").body["id"].(string)
 		addPages(t, f.memA, mine, 4)
 		f.root.do("PUT", "/api/admin/settings/quota.pagesPerPerson", map[string]any{"value": 3}).want(t, 200, "")
 		f.root.do("PUT", "/api/admin/settings/quota.bytesPerPerson", map[string]any{"value": 1}).want(t, 200, "")
-		f.measure(t, f.root, mine) // a personal space: the site measures it, a tenant administrator never reaches it
+		f.measure(t, f.root, mine)
 		u := usageOf(t, f.memA)
 		notices := u["notices"].([]any)
 		if len(notices) != 2 {
@@ -272,14 +269,21 @@ func TestBytesAndPagesWarnOncePerCrossing(t *testing.T) {
 		if len(rows) != 2 {
 			t.Fatalf("%d rows: %v", len(rows), rows)
 		}
-		f.measure(t, f.root, mine) // a personal space: the site measures it, a tenant administrator never reaches it
-		f.measure(t, f.root, mine) // a personal space: the site measures it, a tenant administrator never reaches it
+		f.measure(t, f.root, mine)
+		f.measure(t, f.root, mine)
 		if rows = f.root.audit(t, "quota_exceeded"); len(rows) != 2 {
 			t.Fatalf("a crossing was audited again: %d rows", len(rows))
 		}
 		detail := rows[0]["detail"].(map[string]any)
 		if (detail["quota"] != "pages" && detail["quota"] != "bytes") || detail["scope"] != "person" || detail["limit"] == nil || detail["used"] == nil || rows[0]["user"] != f.userA {
 			t.Fatalf("%v", rows[0])
+		}
+		// The row is about the organisation the space is in, which reads it.
+		if got := f.admA.audit(t, "quota_exceeded"); len(got) != 2 {
+			t.Fatalf("the organisation's own log has %d rows, want 2", len(got))
+		}
+		if got := f.admB.audit(t, "quota_exceeded"); len(got) != 0 {
+			t.Fatalf("another organisation's log has %d rows", len(got))
 		}
 		// The administrators see who is over.
 		r := f.admA.do("GET", "/api/admin/usage?over=1", nil).want(t, 200, "")
@@ -341,7 +345,8 @@ func TestTenantUsageAndItsTotals(t *testing.T) {
 			if m["id"] == f.tenB && usage["pages"] == float64(2) {
 				seen++
 			}
-			if m["id"] == store.DefaultTenantID && usage["people"].(float64) < 3 {
+			// The home's people are the accounts of no organisation: the site's own.
+			if m["id"] == store.DefaultTenantID && usage["people"].(float64) != 1 {
 				t.Fatalf("%v", usage)
 			}
 		}
@@ -395,13 +400,16 @@ func TestAdminUsageListsPeopleByBytesInTheirScope(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{defaultQuota: true}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		for _, c := range []*client{f.memA, f.admA} {
-			addPages(t, c, c.personalSpace(), 1)
+		// The spaces they make in their organisations (the personal space is the home's).
+		mk := func(c *client, name string) string {
+			return c.do("POST", "/api/spaces", map[string]any{"name": name}).want(t, 201, "").body["id"].(string)
 		}
-		addPages(t, f.memA, f.memA.personalSpace(), 5)
-		f.measure(t, f.root, f.memA.personalSpace())
-		f.measure(t, f.root, f.admA.personalSpace())
-		f.measure(t, f.root, f.memB.personalSpace())
+		wA, wAdm, wB := mk(f.memA, "Work A"), mk(f.admA, "Admin work A"), mk(f.memB, "Work B")
+		addPages(t, f.admA, wAdm, 1)
+		addPages(t, f.memA, wA, 6)
+		f.measure(t, f.root, wA)
+		f.measure(t, f.root, wAdm)
+		f.measure(t, f.root, wB)
 		r := f.admA.do("GET", "/api/admin/usage", nil).want(t, 200, "")
 		raw := r.raw
 		for _, id := range f.bIDs() {
@@ -576,6 +584,7 @@ func TestAPersonsOwnLimitAnswersToALaterLockOrRestriction(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		mk := func(name string) result { return f.memB.do("POST", "/api/spaces", map[string]any{"name": name}) }
+		mk("B1").want(t, 201, "") // counted in the organisation, where the personal space is not
 		row := func() map[string]any {
 			for _, it := range f.root.do("GET", "/api/admin/usage?tenant="+f.tenB, nil).want(t, 200, "").body["items"].([]any) {
 				if m := it.(map[string]any); m["user"].(map[string]any)["id"] == f.userB {
