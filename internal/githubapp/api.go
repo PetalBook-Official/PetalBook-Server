@@ -167,6 +167,40 @@ func (c *Client) GetRepo(ctx context.Context, token, owner, name string) (*Repo,
 	return &out, nil
 }
 
+// SetTopics replaces a repository's topics.
+func (c *Client) SetTopics(ctx context.Context, token, owner, name string, topics []string) error {
+	if !validName(owner) || !validName(name) {
+		return errors.New("github: unusable repository name")
+	}
+	_, err := c.bearer(ctx, token, http.MethodPut, "/repos/"+owner+"/"+name+"/topics", nil, map[string][]string{"names": topics}, nil)
+	return err
+}
+
+// RepoIsEmpty says whether a repository has no commit: GitHub answers 409
+// (Git Repository is empty) for the list of its commits then.
+func (c *Client) RepoIsEmpty(ctx context.Context, token, owner, name string) (bool, error) {
+	if !validName(owner) || !validName(name) {
+		return false, errors.New("github: unusable repository name")
+	}
+	_, err := c.bearer(ctx, token, http.MethodGet, "/repos/"+owner+"/"+name+"/commits", url.Values{"per_page": {"1"}}, nil, nil)
+	switch {
+	case err == nil:
+		return false, nil
+	case IsStatus(err, http.StatusConflict) && !isLimited(err):
+		return true, nil
+	}
+	return false, err
+}
+
+// DeleteRepo deletes a repository.
+func (c *Client) DeleteRepo(ctx context.Context, token, owner, name string) error {
+	if !validName(owner) || !validName(name) {
+		return errors.New("github: unusable repository name")
+	}
+	_, err := c.bearer(ctx, token, http.MethodDelete, "/repos/"+owner+"/"+name, nil, nil, nil)
+	return err
+}
+
 // InstallationRepos lists the repositories an installation token reaches (one
 // page, and the next page or 0).
 func (c *Client) InstallationRepos(ctx context.Context, token string, page int) ([]Repo, int, error) {

@@ -1855,6 +1855,7 @@ export const adminRoutes: Route[] = [
           inUse: true,
           updatedBy: c.data.auth.users[0]?.id ?? '',
           updated: at,
+          leftovers: [],
         }
       }
       A(c).storageTarget[c.params.id] = { target, old: cur.old }

@@ -958,6 +958,7 @@
     "features.ownDaily",
     "features.githubConnect",
     "storage.mode",
+    "storage.target.createsPerHour",
     "storage.pinnedBytes",
     "quota.people",
     "quota.spaces",

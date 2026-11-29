@@ -52,6 +52,46 @@ func (s *server) targetCheckAllowed(tenant string) (time.Duration, bool) {
 	return s.tchecks.by.Take(tenant)
 }
 
+// ownStorage is the set of tenants that have a storage target in use, read
+// when the server starts and changed with the target.
+type ownStorage struct {
+	mu sync.RWMutex
+	by map[string]bool
+}
+
+func (o *ownStorage) has(tenant string) bool {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.by[tenant]
+}
+
+func (o *ownStorage) set(tenant string, on bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.by == nil {
+		o.by = map[string]bool{}
+	}
+	if on {
+		o.by[tenant] = true
+	} else {
+		delete(o.by, tenant)
+	}
+}
+
+// bindTargetSpaces gives the space manager the tenant's outbound share for its
+// calls to the platform, and loads which tenants have a target.
+func (s *server) bindTargetSpaces() {
+	s.spaces.SetTargetOutbound(func(ctx context.Context, tenant string) bool { return s.domains.TakeOutbound(ctx, tenant) })
+	ids, err := store.TenantsWithStorageTarget(s.bgCtx, s.opt.Store.Q())
+	if err != nil {
+		s.log.Error("could not read which organizations have a storage target", "error", err)
+		return
+	}
+	for _, id := range ids {
+		s.ownStorage.set(id, true)
+	}
+}
+
 // storageTenant is the {tenant} of a route of the target: one the caller may
 // manage the storage of. The default tenant is nobody's organisation: its
 // people's spaces are their own.
@@ -117,16 +157,34 @@ type storageTargetResp struct {
 	UpdatedBy string   `json:"updatedBy"`
 	Updated   string   `json:"updated"`
 	Warnings  []string `json:"warnings,omitempty"`
+	// Leftovers are repositories made at the target for a space that was not
+	// made, and kept: the server deletes only an empty repository its own
+	// failed request made, so what it could not is listed here for the
+	// organisation to deal with on GitHub.
+	Leftovers []targetLeftoverResp `json:"leftovers"`
+}
+
+type targetLeftoverResp struct {
+	FullName string `json:"fullName"`
+	Role     string `json:"role"`
+	Created  string `json:"created"`
 }
 
 func toStorageTarget(t store.StorageTarget, spaces int, warnings []string) storageTargetResp {
 	r := storageTargetResp{ID: t.ID, Kind: t.ProviderID, App: t.App, Installation: t.InstallationID, Owner: t.Namespace, AccountID: t.NamespaceID,
-		Prefix: t.Prefix, State: t.State, Reason: t.StateError, Spaces: spaces, InUse: t.InUse, UpdatedBy: t.UpdatedBy, Updated: rfc3339(t.Updated), Warnings: warnings}
+		Prefix: t.Prefix, State: t.State, Reason: t.StateError, Spaces: spaces, InUse: t.InUse, UpdatedBy: t.UpdatedBy, Updated: rfc3339(t.Updated), Warnings: warnings,
+		Leftovers: []targetLeftoverResp{}}
 	if !t.CheckedAt.IsZero() {
 		c := rfc3339(t.CheckedAt)
 		r.CheckedAt = &c
 	}
 	return r
+}
+
+func (r *storageTargetResp) addLeftovers(l []store.TargetRepo) {
+	for _, x := range l {
+		r.Leftovers = append(r.Leftovers, targetLeftoverResp{FullName: x.FullName, Role: x.Role, Created: rfc3339(x.Created)})
+	}
 }
 
 // storageTargets is the tenant's targets as the API shows them: the one in use
@@ -148,12 +206,19 @@ func (s *server) storageTargets(ctx context.Context, tenant string, warnings []s
 	var cur *storageTargetResp
 	old := []storageTargetResp{}
 	for _, t := range all {
+		left, err := store.ListTargetLeftovers(ctx, q, t.ID)
+		if err != nil {
+			return nil, nil, err
+		}
 		switch {
 		case t.InUse:
 			r := toStorageTarget(t, counts[t.ID], warnings)
+			r.addLeftovers(left)
 			cur = &r
-		case counts[t.ID] > 0:
-			old = append(old, toStorageTarget(t, counts[t.ID], nil))
+		case counts[t.ID] > 0 || len(left) > 0:
+			r := toStorageTarget(t, counts[t.ID], nil)
+			r.addLeftovers(left)
+			old = append(old, r)
 		}
 	}
 	return cur, old, nil
@@ -293,6 +358,7 @@ func (s *server) tenantPutStorageTarget(c *call) {
 		s.failTargetWrite(c.w, err)
 		return
 	}
+	s.ownStorage.set(tenant, true)
 	d := map[string]any{"action": "set", "target": row.ID, "installation": row.InstallationID, "owner": row.Namespace, "prefix": row.Prefix, "state": row.State}
 	if row.StateError != "" {
 		d["reason"] = row.StateError
@@ -373,6 +439,7 @@ func (s *server) tenantDeleteStorageTarget(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.ownStorage.set(tenant, false)
 	s.auditTarget(c, tenant, map[string]any{"action": "removed", "target": gone.ID, "installation": gone.InstallationID, "owner": gone.Namespace})
 	c.w.WriteHeader(http.StatusNoContent)
 }

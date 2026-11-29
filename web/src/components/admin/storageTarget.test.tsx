@@ -64,6 +64,7 @@ const target = (extra: Partial<StorageTarget> = {}): StorageTarget => ({
   inUse: true,
   updatedBy: 'admin-id',
   updated: '2026-11-27T08:00:00Z',
+  leftovers: [],
   ...extra,
 })
 
@@ -191,6 +192,26 @@ describe("an organisation's storage target, in its console", () => {
     expect(old.textContent).toContain('petal-team')
     expect(old.textContent).toContain(tst.spaces(4))
     expect(old.querySelector('button')).toBeNull()
+  })
+
+  it('lists the repositories a failed creation left, with what each was for', async () => {
+    await open((d, id) => {
+      d.admin.storageTarget[id] = {
+        target: target({
+          leftovers: [
+            { fullName: 'kazuhahub/notes', role: 'content', created: '2026-11-27T08:00:00Z' },
+            { fullName: 'kazuhahub/notes-assets', role: 'assets', created: '2026-11-27T08:00:00Z' },
+          ],
+        }),
+        old: [],
+      }
+    })
+    await settle(() => document.querySelector('[data-slot="target-leftovers"]') !== null, 'the leftovers')
+    const list = document.querySelector('[data-slot="target-leftovers"]')!
+    expect(list.textContent).toContain('kazuhahub/notes-assets')
+    expect(list.textContent).toContain(tst.leftoverRole.assets)
+    expect(text()).toContain(tst.leftovers)
+    expect(list.querySelector('button')).toBeNull()
   })
 
   it('points to the GitHub tab when the organisation has no installation yet', async () => {

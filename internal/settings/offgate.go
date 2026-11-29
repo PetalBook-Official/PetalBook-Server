@@ -10,7 +10,9 @@ import (
 
 // What a change would switch off (docs/api.md, change_capabilities): for a
 // boolean setting and a tenant, whether the change leaves it off at some
-// moment from now on at which it is on as things stand. The moments are now
+// moment from now on at which it is on as things stand. Two choices count too:
+// storage.mode is "on" while it allows "tenant", storage.assets while it allows
+// "repository" (a tenant that stores spaces at its own target loses new ones). The moments are now
 // and every start and end of a rule's window, before the change and after it:
 // the value only changes there, so a rule dated to switch it off later, or a
 // change that leaves it to go off when a rule holding it on ends, is seen.
@@ -45,14 +47,29 @@ func (s *Service) inputsOf(ctx context.Context, tenant string, d *Def) (inputs, 
 	return in, nil
 }
 
-// at is the value the inputs give at t.
-func (in inputs) at(d *Def, t time.Time) any {
+// at is the effective setting the inputs give at t.
+func (in inputs) at(d *Def, t time.Time) *Effective {
 	var own *TenantView
 	if in.own != nil {
 		own = &TenantView{InEffect: true, Value: in.own.Value, Lower: in.own.Lower}
 	}
 	e, _ := tenantEffective(d, in.site, in.rules, own, t)
-	return e.Value
+	return e
+}
+
+// gated says what "on" is for a setting that has a count of its use: a boolean
+// that is true, or a choice that leaves the value the use depends on.
+type gated func(e *Effective) bool
+
+// gatedChoice is the choice a setting must still allow for what is in use to
+// count as on ("" for a boolean).
+var gatedChoice = map[string]string{StorageMode: "tenant", StorageAssets: "repository"}
+
+func onOf(d *Def) gated {
+	if v := gatedChoice[d.Key]; v != "" {
+		return func(e *Effective) bool { return slices.Contains(ModeRuleOf(e).Allowed, v) }
+	}
+	return func(e *Effective) bool { return e.Value == true }
 }
 
 // without is the rules but those of a source.
@@ -82,6 +99,7 @@ func (in inputs) with(src Source, r *Rule) inputs {
 // lost says whether a boolean that is on before at some moment from now is
 // not on after at the same moment.
 func lost(d *Def, before, after inputs, now time.Time) bool {
+	on := onOf(d)
 	times := []time.Time{now}
 	for _, in := range []inputs{before, after} {
 		for _, r := range in.rules {
@@ -96,7 +114,7 @@ func lost(d *Def, before, after inputs, now time.Time) bool {
 		}
 	}
 	for _, t := range times {
-		if before.at(d, t) == true && after.at(d, t) != true {
+		if on(before.at(d, t)) && !on(after.at(d, t)) {
 			return true
 		}
 	}
@@ -105,10 +123,25 @@ func lost(d *Def, before, after inputs, now time.Time) bool {
 
 func (s *Service) boolDef(key string) (*Def, error) {
 	d, ok := s.byK[key]
-	if !ok || !d.PerTenant() || d.Kind != Bool {
+	if !ok || !d.PerTenant() || (d.Kind != Bool && gatedChoice[key] == "") {
 		return nil, &Error{Code: CodeNotFound, Msg: "no such feature"}
 	}
 	return d, nil
+}
+
+// Allowing says whether the tenant has what the setting's use depends on now:
+// a boolean that is on, storage.mode that allows "tenant", storage.assets that
+// allows "repository".
+func (s *Service) Allowing(ctx context.Context, tenant, key string) (bool, error) {
+	d, err := s.boolDef(key)
+	if err != nil {
+		return true, err
+	}
+	e, err := s.Get(ctx, tenant, key)
+	if err != nil {
+		return true, err
+	}
+	return onOf(d)(e), nil
 }
 
 // SiteSwitchesOff lists those of the tenants a change of the site's layer

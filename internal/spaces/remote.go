@@ -78,6 +78,9 @@ type ConnectionView struct {
 	UserID         string
 	Username       string
 	Login          string
+	// Target is the storage target the space's repository was made at ("" for
+	// another).
+	Target string
 }
 
 // Rewritten says which commits the paused remote is about.
@@ -314,7 +317,7 @@ func (m *Manager) viewOf(h *Handle, r *store.Remote) *RemoteView {
 
 // connectionView says what a connection credential is: no secret, only where it points.
 func (m *Manager) connectionView(r *store.Remote) *ConnectionView {
-	g := &ConnectionView{Via: r.Via, InstallationID: r.InstallationID, RepoID: r.RepoID, UserID: r.CredUserID}
+	g := &ConnectionView{Via: r.Via, InstallationID: r.InstallationID, RepoID: r.RepoID, UserID: r.CredUserID, Target: r.TargetID}
 	if u, err := url.Parse(r.URL); err == nil {
 		// The account is the namespace: a person's, an organisation's, or a group
 		// with its subgroups.
@@ -479,6 +482,16 @@ func (m *Manager) Connect(ctx context.Context, h *Handle, req ConnectRequest) (*
 	}
 	m.remoteMu.Lock()
 	defer m.remoteMu.Unlock()
+	{
+		var repoID int64
+		prov := store.ProviderGit
+		if ghCred != nil {
+			repoID, prov = ghCred.RepoID, req.Provider
+		}
+		if err := m.checkRepoFree(ctx, id, store.RoleContent, prov, repoID, remote.URL); err != nil {
+			return nil, err
+		}
+	}
 	old, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
@@ -487,6 +500,14 @@ func (m *Manager) Connect(ctx context.Context, h *Handle, req ConnectRequest) (*
 	row := store.Remote{SpaceID: id, URL: remote.URL, Branch: branch, State: store.RemoteOK}
 	if old != nil {
 		row.PrivKeyEnc, row.PubKey, row.TokenEnc, row.Username = old.PrivKeyEnc, old.PubKey, old.TokenEnc, old.Username
+		if old.TargetID != "" {
+			// A space made at the organisation's target stays at it: the same
+			// repository may be connected again, never another.
+			if old.URL != remote.URL || req.CredType != CredConnection || req.Via == connections.ViaUser {
+				return nil, ErrTargetBound
+			}
+			row.TargetID = old.TargetID
+		}
 	}
 	switch req.CredType {
 	case CredToken:

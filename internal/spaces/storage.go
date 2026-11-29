@@ -631,6 +631,9 @@ func (m *Manager) CheckRemoval(ctx context.Context, id string) error {
 	if m.single != nil {
 		return nil
 	}
+	if r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); err == nil && r.TargetID != "" {
+		return ErrTargetBound
+	}
 	f, err := m.policyFacts(ctx, id)
 	if err != nil {
 		return err

@@ -58,6 +58,9 @@ export const githubEn = {
       notAuthorized: 'Connect your GitHub account first (Settings, Connected accounts).',
       notConfigured: 'This server has no GitHub App set up.',
       rateLimited: 'GitHub is limiting this server for a moment. Try again shortly.',
+      capReached: 'Your organisation has made as many repositories as it may for now. Try again in a few minutes.',
+      targetError: (why: string) =>
+        `The organisation’s storage could not make the repository${why ? ` (${why})` : ''}. Nothing was kept.`,
       unavailable: 'GitHub could not be reached. Nothing was created; try again.',
       notInstalled: (login: string) =>
         `The App is not installed on your account ${login}, and GitHub lets nothing be made there until it is. Use “Install on my account” first.`,
@@ -157,6 +160,9 @@ export const githubEn = {
     needConnection: 'Connect your GitHub account first (Settings, Connected accounts).',
     mismatchGitHub: 'Use the sync location’s address on GitHub (https://github.com/owner/name), or owner/name.',
     viaAppOf: (account: string) => `GitHub App (${account})`,
+    viaTenantOf: (account: string) => `Your organisation’s repository on ${account}`,
+    atTargetNote:
+      'This space was made at your organisation’s storage and stays there: its repository cannot be changed or disconnected. Deleting the space leaves the repository as it is.',
     viaUserOf: (username: string, login: string) => `GitHub connection of ${username}${login ? ` (${login})` : ''}`,
     reconnect: 'Connect GitHub again',
     accountLinks: 'Open connected accounts',

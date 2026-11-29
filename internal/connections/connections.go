@@ -311,6 +311,15 @@ type NewRepoSpec struct {
 	Name        string
 	Private     bool
 	Description string
+	// Topics are set on the repository when it is made (best effort).
+	Topics []string
+}
+
+// RepoRemover is a provider that can delete the empty repository a plan's
+// token has just made, for the clean-up of a failed creation: it deletes only
+// while the repository has no commit (deleted false, no error, when it has).
+type RepoRemover interface {
+	DeleteEmptyRepo(ctx context.Context, p *Plan, repo *Repo) (deleted bool, err error)
 }
 
 // Plan says where a repository will be created and with whose token.

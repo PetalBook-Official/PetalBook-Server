@@ -377,6 +377,8 @@ CREATE TABLE remotes (
 -- "The spaces using a connection": one index scan for both roles.
 CREATE INDEX remotes_installation ON remotes(installation_id) WHERE installation_id <> 0;
 CREATE INDEX remotes_cred_user ON remotes(cred_user_id) WHERE cred_user_id <> '';
+-- "Is this repository some space's remote".
+CREATE INDEX remotes_repo ON remotes(repo_id) WHERE repo_id <> 0;
 -- "The spaces made at a storage target".
 CREATE INDEX remotes_target ON remotes(target_id) WHERE target_id <> '';
 
@@ -1033,6 +1035,24 @@ CREATE TABLE storage_targets (
 CREATE INDEX storage_targets_owner ON storage_targets(owner);
 -- A tenant has one target in use; the site's own may be several.
 CREATE UNIQUE INDEX storage_targets_in_use ON storage_targets(owner) WHERE in_use <> 0 AND owner <> 'site';
+
+-- The repositories made at a target: each is written as soon as the platform
+-- made it ('made'), flipped to 'used' in the transaction that records its space,
+-- and to 'released' when the space is purged (the repository itself is kept). One
+-- that a failed creation could not delete, or that a request left without
+-- finishing, is 'left': listed to the tenant, never deleted by the server.
+CREATE TABLE storage_target_repos (
+  target_id TEXT COLLATE "C" NOT NULL REFERENCES storage_targets(id) ON DELETE CASCADE,
+  repo_id   BIGINT NOT NULL,
+  full_name TEXT COLLATE "C" NOT NULL,
+  role      TEXT COLLATE "C" NOT NULL CHECK (role IN ('content', 'assets')),
+  space_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  state     TEXT COLLATE "C" NOT NULL CHECK (state IN ('made', 'used', 'released', 'left')),
+  created   BIGINT NOT NULL,
+  PRIMARY KEY (target_id, repo_id)
+);
+CREATE INDEX storage_target_repos_space ON storage_target_repos(space_id) WHERE space_id <> '';
+CREATE INDEX storage_target_repos_made ON storage_target_repos(created) WHERE state = 'made';
 
 -- A target of the site offered to a tenant (as provider_shares does for sign-in).
 CREATE TABLE storage_target_shares (

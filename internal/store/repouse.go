@@ -1,0 +1,81 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+)
+
+// NormRepoURL is the address of a repository as one string whatever the form it
+// was written in: lowercase, no scheme, no user, the scp form (git@host:o/n)
+// as host/o/n, no ".git" and no trailing slash. Two addresses of one
+// repository on one host are equal.
+func NormRepoURL(u string) string {
+	u = strings.ToLower(strings.TrimSpace(u))
+	if i := strings.Index(u, "://"); i >= 0 {
+		u = u[i+3:]
+	} else if at := strings.Index(u, "@"); at >= 0 {
+		if c := strings.Index(u[at:], ":"); c >= 0 {
+			u = u[at+1:at+c] + "/" + strings.TrimPrefix(u[at+c+1:], "/")
+		}
+	}
+	if at := strings.LastIndex(strings.SplitN(u, "/", 2)[0], "@"); at >= 0 {
+		u = u[at+1:]
+	}
+	u = strings.TrimRight(u, "/")
+	u = strings.TrimSuffix(u, ".git")
+	return strings.TrimRight(u, "/")
+}
+
+// RepoInUse says whether a repository is the remote of a space other than the
+// one asking: it is looked for by the provider's id where the row has one, else
+// by its normalised address. The row of the space exceptSpace in exceptRole is
+// left out (a space may connect the repository it has again), the other role of
+// that space is not: its attachments are not its own content. It also looks at
+// the repositories made at a storage target for another space, in any state.
+func RepoInUse(ctx context.Context, q Q, provider string, repoID int64, url, exceptSpace, exceptRole string) (bool, error) {
+	norm := NormRepoURL(url)
+	if repoID != 0 {
+		var one int
+		err := q.QueryRow(ctx, `SELECT 1 FROM remotes WHERE repo_id = ? AND provider = ? AND NOT (space_id = ? AND role = ?) LIMIT 1`,
+			repoID, provider, exceptSpace, exceptRole).Scan(&one)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		err = q.QueryRow(ctx, `SELECT 1 FROM storage_target_repos r JOIN storage_targets t ON t.id = r.target_id
+			WHERE r.repo_id = ? AND t.provider_id = ? AND r.space_id <> '' AND r.space_id <> ? LIMIT 1`, repoID, provider, exceptSpace).Scan(&one)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+	}
+	if norm == "" {
+		return false, nil
+	}
+	tail := norm
+	if i := strings.Index(norm, "/"); i >= 0 {
+		tail = norm[i:]
+	}
+	rows, err := q.Query(ctx, `SELECT url FROM remotes WHERE url <> '' AND NOT (space_id = ? AND role = ?) AND lower(url) LIKE ? ESCAPE '\'`,
+		exceptSpace, exceptRole, "%"+likeEscape(tail)+"%")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return false, err
+		}
+		if NormRepoURL(u) == norm {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}

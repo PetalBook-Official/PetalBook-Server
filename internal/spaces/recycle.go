@@ -730,6 +730,13 @@ func (m *Manager) finishPurge(ctx context.Context, it *store.RecycleItem) error 
 			return err
 		}
 	}
+	if it.SpaceID != "" {
+		// The repositories made at a storage target for the space are kept,
+		// untouched: only the record of whose they were says "released".
+		if err := store.ReleaseTargetRepos(ctx, m.opt.Store.Q(), it.SpaceID); err != nil {
+			return err
+		}
+	}
 	err := store.DeleteRecycleItem(ctx, m.opt.Store.Q(), it.ID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err

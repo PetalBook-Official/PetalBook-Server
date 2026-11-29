@@ -9987,6 +9987,7 @@ tenant is set, see "Rules for a tenant"; "S!" is the server's alone):
 | `outbound.perMinute`, `outbound.tenantPerMinute` | limit, 1 or more, default 600 and 120 | S! (the cap counts the requests made for every tenant's configuration together) |
 | `storage.assets` | choice `space` < `repository` | S, T, Sp (the owner's request when the space is made) |
 | `storage.assets.ownStorageExempt`, `storage.pinnedBytes` | boolean, limit | S + rule |
+| `storage.target.createsPerHour` | limit, 0 or more, default 20 (a burst of 5): the repositories a tenant's spaces make at its storage target in an hour | S + rule |
 | `storage.remotes.require`, `.scope`, `.graceDays`, `storage.localSpaces.maxBytes` | text, choice, limits | S, T (the site's lock: a tenant may only tighten) |
 | `storage.hosts`, `cache.*` | list, limits | S! |
 | `files.maxBytes`, `registration.perHour`, `registration.domains`, `legal.*` | limit, list, text | S, T |
@@ -11179,8 +11180,11 @@ Option A (owner, 2026-11-23). A space is stored in one of three modes:
     without, it is made local and its owner connects a remote afterwards
     (unless `server` is not allowed, below).
   - `tenant`: the tenant's storage target must exist and not be `broken`
-    (`409 no_storage_target` otherwise). Until the server makes spaces at a
-    target (3.6, later), a tenant that has one answers `501 not_implemented`.
+    (`409 no_storage_target` otherwise). The server makes the space's repository
+    at the target, in the organisation's account (see "The tenant's storage
+    target", "Making a space at the target"); a request that names no mode gets
+    this when it is the tenant's default, and `storage.sync` or `remote` with it
+    is `400 invalid`.
 - In `GET /api/settings` a mode that is allowed but cannot be used now is in
   `missing`, so a client leaves it out. The effective value of a tenant is
   cached by the settings; `missing` is read when the list is asked for.
@@ -11263,6 +11267,7 @@ ones that spaces are still on:
   not_implemented`. `owner` is the GitHub organisation, `accountId` its id,
   which a renamed organisation keeps (the login is refreshed by a check).
   `spaces` counts the spaces whose content repository was made at the target.
+- Each target also lists its `leftovers` (see "Making a space at the target").
 - `PUT` takes `{"kind": "github", "installation": 51234567, "prefix": ""}` and
   answers the same body as `GET`. The organisation is never taken from the
   request: it is read from the installation, which must be one of the tenant's
@@ -11305,9 +11310,77 @@ ones that spaces are still on:
 - **One repository per space**, never one repository for the tenant. A space
   made in `tenant` mode first gets a private repository at the target, named
   `prefix` + the space's name, then its attachment repository when needed, and
-  is then made, connected with `via: "tenant"`. (Making spaces at the target is
-  not built yet: `POST /api/spaces` in `tenant` mode answers `501
-  not_implemented`.) Fetch and push follow 3.1 as for any remote.
+  is then made, connected with `via: "tenant"` (below). Fetch and push follow
+  3.1 as for any remote.
+- **Making a space at the target** (`POST /api/spaces` in `tenant` mode, which
+  needs no other body than `name` and `inbox`):
+  - **The repository's name** is the space's name lowercased, with its accents
+    taken off (NFKD), every run of anything but letters and digits turned into
+    one dash, and none at either end, after the target's `prefix`; a name with
+    nothing left takes the space's id. It is cut so that `<name>-<id6>-assets`
+    is at most 100 characters. It is all letters, digits and dashes, so it can
+    name nothing outside the target's organisation, and it is held to the
+    platform's rules for a repository name. A taken name is tried once more
+    with the last 6 characters of the space's id added; if that is taken too,
+    the answer is `502 storage_target_error`.
+  - **What it is made as.** Private; its description is `PetalBook space <name>
+    (<space id>, tenant <tenant id>)`; it has the topic `petalbook`; and the
+    space's `.petalbook/space.yml` carries `id` and `tenant`, so the repository
+    says what it is whatever happens to the server's data. With `storage.assets`
+    resolving to `repository` the space gets `<name>-assets` made with it, the
+    same way.
+  - **Credentials and view.** The remote syncs through the target's
+    installation (`cred_user_id` is empty); its `credential` is
+    `{"type": "connection", "provider": "github", "via": "tenant", "target":
+    "…", "installationId": …, "account": "acme-notes", "repoId": …}`.
+  - **No repository is leaked.** Each repository is written to a list
+    (`storage_target_repos`) the moment the platform has made it, and the
+    transaction that records the space marks it used. If the creation fails
+    after that, the server deletes a repository only if the same request made
+    it and it still has no commit; any other (the platform refused the delete,
+    a commit was pushed, the tenant's share of outgoing requests is spent) is
+    kept and is listed in the target's `leftovers` (`fullName`, `role`,
+    `created`) for the organisation to deal with on GitHub. A repository whose
+    request ended without finishing (a crash) is listed the same way after ten
+    minutes (looked at every five minutes, and at once at a start); one that is
+    taken by its space after all is the space's again. The server checks that
+    the repository at the name still has the id it made, and is in the target's
+    organisation, before it deletes. A repository that was there already is never touched.
+  - **The cap.** The organisation may make `storage.target.createsPerHour`
+    repositories an hour (a limit; 20 by default; a rule for one tenant may
+    replace it), with a burst of 5: each repository takes one, so a space with
+    its attachment repository takes two, taken together before anything is made
+    (a cap of 1 an hour gives up a default attachment repository, and refuses a
+    space whose attachment repository is locked). Over it, `429 rate_limited` with
+    `Retry-After`, and nothing is made. Each call to GitHub also spends one
+    request of the tenant's outbound share (`rate.outboundPerMinute`).
+  - **A failure** to make the repository at the target is `502
+    storage_target_error` with `reason` (the code the platform's refusal had);
+    nothing is kept, and the space does not exist.
+  - **Deleting or purging the space keeps the repository**, untouched and with
+    no archive: its record goes to `released`.
+  - **One repository, one space.** For every space, whatever its mode or
+    credential, a repository that another space follows (in either role) cannot
+    be connected, as a remote or an attachment repository, nor taken by a new
+    space: `409 repo_in_use`. A space's attachment repository is not its own
+    content repository either. The repository is found by the provider's id
+    where the row has one, else by its address (any spelling of it); one made at
+    a target for another space is refused in any state, also after that space was
+    purged. The same space connecting the repository it has again is allowed.
+  - **A space stays at its target.** `PUT` of another repository, or any other
+    credential, and `DELETE` of its remote answer `409 conflict`; the same
+    repository connected again is allowed. The same holds for its attachment
+    repository (`…/remote/assets`): it cannot be disconnected or replaced, and
+    one a space has none of may be added only as an existing repository in the
+    target's organisation through the target's installation (`via: "app"`),
+    never with `sync` (which would make one with a person's token); it is then
+    at the target too.
+  - **Switching off.** A change of `storage.mode` that leaves out `tenant`, or of
+    `storage.assets` that leaves out `repository`, for a tenant whose spaces
+    are at its target, goes through the confirmation (`change_capabilities`,
+    with `spaces` and `assetRepos` in the preview): the spaces keep working,
+    only new ones are affected. A tenant's `OwnStorage` for the
+    `storage.assets.ownStorageExempt` rule is whether it has a target in use.
 - **Credentials.** A `tenant` space uses the target's installation, not a
   person's: deleting a person (3.5) never leaves it without one. Organisation
   spaces never sync through a member's personal token.
@@ -12232,12 +12305,13 @@ exist, a `before` that is not a time, or a `dry_run` that is not a boolean.
 | `email_not_ascii` | 400 | an address with characters outside ASCII while `users.emailNonAscii` is off; also asking to verify such a stored address then |
 | `feature_off` | 403 | the tenant does not have the feature (`features.*`) what was asked needs; with `feature` (and `permission`, the key, when a route's key needs it); the message is a capitalised sentence naming it ("The API tokens feature is turned off for this organization.") |
 | `takeover_required` | 403 | an administrator who is not a member of the space asked for what only taking it over gives (see "Taking over a space") |
-| `confirm_required` | 409 | a change of a feature, a plan or its assignment that stops something in use (`features.domains`, `features.ownSso`, `features.ownCaptcha`), now or at a later start or end of a rule, without the confirmation of `change_capabilities`; turning a domain's join off, or removing the domain, while requests to join by it wait, without the confirmation of `domain_join_off`; with `plan` |
+| `confirm_required` | 409 | a change of a feature, a plan or its assignment that stops something in use (`features.domains`, `features.ownSso`, `features.ownCaptcha`, and `storage.mode` or `storage.assets` for a tenant that has spaces at its storage target), now or at a later start or end of a rule, without the confirmation of `change_capabilities`; turning a domain's join off, or removing the domain, while requests to join by it wait, without the confirmation of `domain_join_off`; with `plan` |
 | `plan_in_use` | 409 | deleting a plan that tenants use; with `tenants` |
 | `partial_unsupported` | 409 | connecting a space to a host that cannot sync partially while `storage.partial.unsupported` is `refuse`; with `host` and `provider` |
+| `repo_in_use` | 409 | connecting a space (or making one) with a repository that another space already follows, in either role (found by the provider's repository id, else by its address), or that was made at a storage target for another space; a space's attachment repository is not its own content repository either; the same space connecting the repository it has again is fine |
 | `no_storage_target` | 409 | making a space in `tenant` mode when the organisation has no usable storage target |
-| `not_implemented` | 501 | making a space at a storage target, which the server does not do yet |
-| `storage_target_error` | 502 | the storage target refused to make a space's repository; with `reason`, `status` |
+| `not_implemented` | 501 | an organisation's own GitHub App as the target's App |
+| `storage_target_error` | 502 | the storage target could not make a space's repository (the name was taken twice, the platform refused); with `reason` |
 | `rate_limited` | 429 | as today, also a domain check within its cooldown, with `Retry-After` |
 | `domain_claimed` | 409 | another tenant holds the verified claim |
 | `domain_limit`, `provider_limit` | 409 | a tenant's 20 domains, 10 providers |

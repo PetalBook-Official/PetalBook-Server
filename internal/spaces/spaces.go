@@ -258,6 +258,9 @@ type Options struct {
 	// SyncHook, if set, is told the steps of making a space with a provider's
 	// repository ("repo-created", "connected"), before the next one (tests).
 	SyncHook func(step string)
+	// TargetSweepEvery is how often the repositories made at storage targets that
+	// no space took are looked at while serving (5 minutes when 0).
+	TargetSweepEvery time.Duration
 }
 
 // Defaults for closing spaces that are not in use.
@@ -347,6 +350,8 @@ type Manager struct {
 
 	quota quotaHooks // see SetQuota
 
+	tgate targetGates // the caps of making a space at a storage target (target.go)
+
 	// assetsPolicy decides where attachments go (SetAssetsPolicy); nil: separate.
 	assetsPolicy func(ctx context.Context, tenantID string) (AssetsPolicy, error)
 
@@ -418,6 +423,14 @@ func NewAccounts(opt Options) (*Manager, error) {
 		} else if n > 0 {
 			m.log.Info("removed spaces a crash left half made", "count", n)
 		}
+		// No request is in progress at a start: every repository still "made"
+		// belongs to one that ended without finishing.
+		if n, err := store.SweepTargetRepos(context.Background(), m.opt.Store.Q(), m.opt.Now().Add(time.Hour)); err != nil {
+			m.log.Warn("could not list the repositories a crash left at storage targets", "error", err)
+		} else if n > 0 {
+			m.log.Info("listed repositories a crash left at storage targets", "count", n)
+		}
+		go m.sweepTargetReposEvery(targetSweepEvery)
 	}
 	if err := m.loadEvicted(context.Background()); err != nil {
 		m.log.Warn("could not look at the spaces whose clone was removed", "error", err)
@@ -1017,6 +1030,12 @@ func (s *Staged) Name() string { return s.name }
 // Stage creates the directory and Git repository of a new space, with author
 // as the Git author of its commits. Nothing refers to it until Commit.
 func (m *Manager) Stage(name string, author Identity) (*Staged, error) {
+	return m.stage(name, author, nil)
+}
+
+// stage is Stage for a space whose space.yml records who it is: ident has the
+// tenant, and the space's id (made here) is added.
+func (m *Manager) stage(name string, author Identity, ident *space.Identity) (*Staged, error) {
 	if m.single != nil {
 		return nil, errors.New("single-user mode has one space")
 	}
@@ -1050,8 +1069,12 @@ func (m *Manager) Stage(name string, author Identity) (*Staged, error) {
 			return nil, err
 		}
 	}
+	var sid *space.Identity
+	if ident != nil {
+		sid = &space.Identity{SpaceID: id, TenantID: ident.TenantID}
+	}
 	sp, err := space.Open(space.Options{
-		Root: root, Name: name, StateDir: state, Committer: m.opt.Committer, Author: author.String(),
+		Root: root, Name: name, Identity: sid, StateDir: state, Committer: m.opt.Committer, Author: author.String(),
 		CommitIdle: m.opt.CommitIdle, CommitMax: m.opt.CommitMax, Logger: m.log.With("space", id),
 		WriteGate: func() error { return m.CheckWritable(id) },
 	})
@@ -1122,6 +1145,10 @@ func (m *Manager) SweepStaged(ctx context.Context) (int, error) {
 	if m.single != nil {
 		return 0, nil
 	}
+	// The repositories a request made at a target and no space took are listed to the tenant.
+	if _, err := m.SweepTargetRepos(ctx); err != nil {
+		m.log.Warn("could not sweep the repositories made at storage targets", "error", err)
+	}
 	ents, err := os.ReadDir(m.stagingDir())
 	if os.IsNotExist(err) {
 		return 0, nil
@@ -1191,8 +1218,13 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 	if _, err := ValidName(name); err != nil {
 		return Info{}, err
 	}
-	if _, err := m.resolveFor(ctx, userID, mode, false); err != nil {
+	tenantID, resolved, err := m.resolveForMode(ctx, userID, mode, false)
+	if err != nil {
 		return Info{}, err
+	}
+	if resolved == ModeTenant {
+		// Stored at the organisation's target: a repository is made there with the space.
+		return m.createAtTarget(ctx, userID, tenantID, name, inbox)
 	}
 	if err := m.CheckNewSpace(ctx, userID, "", ""); err != nil {
 		return Info{}, err

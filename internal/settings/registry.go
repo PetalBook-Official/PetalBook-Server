@@ -104,6 +104,10 @@ const (
 	StorageMode = "storage.mode"
 	// StoragePinnedBytes is what the tenant's administrators may pin.
 	StoragePinnedBytes = "storage.pinnedBytes"
+	// StorageTargetCreatesPerHour is how many repositories a tenant's spaces
+	// may make at its storage target in an hour (a burst of 5 at most): the
+	// site's value, which a rule for one tenant may replace.
+	StorageTargetCreatesPerHour = "storage.target.createsPerHour"
 
 	// What a tenant may use in all: set for a tenant by a site rule or its
 	// plan, never by the tenant (no tenant layer); null is no limit.
@@ -409,6 +413,7 @@ func baseDefinitions() []*Def {
 
 		// Where new spaces may sync; restrict is the modes allowed.
 		{Key: StorageMode, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "server", Choices: []string{"server", "own", "tenant"}, Lower: Lower{Mode: Allow}},
+		{Key: StorageTargetCreatesPerHour, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(20), Min: 0, Max: 100000, Lower: Lower{Mode: Allow}},
 		{Key: StoragePinnedBytes, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(0), Min: 0, Max: 1 << 50, Lower: Lower{Mode: Allow}},
 
 		// The tenant's totals: the site's, for each tenant by a rule (manual,

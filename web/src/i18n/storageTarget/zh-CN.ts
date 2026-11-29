@@ -50,6 +50,9 @@ export const storageTargetZhCN = {
   removed: '已移除',
   old: '以前的目标',
   oldHelp: '只读：这些目标上还有空间，它们的仓库留在原处。',
+  leftovers: '遗留的仓库',
+  leftoversHelp: '没建成的空间留下了这些仓库；服务器不会删除无法确认为空的仓库。请在 GitHub 上删除，或用它们建空间。',
+  leftoverRole: { content: '空间的仓库', assets: '附件的仓库' } as Record<string, string>,
   errors: {
     feature_off: '这个组织不能把空间存放在自己的目标上。',
     installation_not_yours: '这不是本组织的 GitHub 安装。',

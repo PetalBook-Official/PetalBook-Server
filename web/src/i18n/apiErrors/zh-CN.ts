@@ -71,6 +71,8 @@ export const apiErrorsZhCN: ApiErrorTexts = {
   not_fixable: '这种问题不能在这里修复。',
   remote_required: '这个空间需要先连接远程仓库。',
   partial_unsupported: (p) => `${p.host ?? '这个主机'}不支持只同步仓库的一部分，管理员不允许空间放在这样的主机上。`,
+  storage_target_error: '组织的存储位置没能建出仓库，什么也没有保留。请再试，或联系组织管理员。',
+  repo_in_use: '这个仓库已经是另一个空间的远程仓库，请换一个专用的仓库。',
   no_storage_target: '你的组织还没有存储目标。请让组织管理员先设置，或选择别的存放位置。',
   not_implemented: '这台服务器暂时还不支持这个功能。',
   confirm_stale: '确认之后情况有变化，请重新确认。',
