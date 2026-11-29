@@ -624,7 +624,12 @@ func (m *Manager) openForIndex(ctx context.Context, user store.User, access auth
 		// tenant.spaces.manage there: asked first in their own tenant (no query
 		// for anyone else), then in the space's.
 		if !haveAccess {
-			access = AccessOf(user)
+			// Their real memberships, with their states: a suspended one holds nothing.
+			ms, err := store.ListMemberships(ctx, m.opt.Store.Q(), user.ID)
+			if err != nil {
+				return nil, err
+			}
+			access = authz.SubjectOf(user.IsSiteAdmin(), store.MembershipsOf(user, ms))
 		}
 		if !access.Can(authz.TenantSpacesManage, user.TenantID) && !access.SiteWide(authz.TenantSpacesManage) {
 			return nil, ErrNotFound

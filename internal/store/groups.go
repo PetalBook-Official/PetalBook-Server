@@ -880,7 +880,7 @@ type UserAccess struct {
 // It is the cache fill of a person; groups are never expanded anywhere else.
 func ListUserAccess(ctx context.Context, q Q, userID string) ([]UserAccess, error) {
 	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.personal_of, s.inbox, s.tenant_id, u.role, u.direct, COALESCE(m.role, ''), COALESCE(m.state, ''),
-			COALESCE((SELECT site_admin FROM users WHERE id = ? AND deleted_at IS NULL), 0)
+			COALESCE((SELECT CASE WHEN `+siteAdminSQL("x")+` THEN 1 ELSE 0 END FROM users x WHERE x.id = ? AND x.deleted_at IS NULL), 0)
 		FROM (SELECT space_id, role, 1 AS direct FROM space_members WHERE user_id = ?
 			UNION ALL
 			SELECT sg.space_id, sg.role, 0 AS direct FROM space_groups sg

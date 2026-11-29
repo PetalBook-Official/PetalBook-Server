@@ -80,12 +80,29 @@ func (s Subject) In(tenant string) Set { return s.Site.Union(s.Tenant[tenant]) }
 // are set aside, and no key is held across the site, so the tenant's features
 // bind it (Decide). It never holds more than s. s is not changed.
 // It costs one intersection of bit sets: the tenant keys are built once.
+//
+// The standing is the subject's own: a person narrowed to a tenant where they
+// have a membership keeps that membership (with its state), and holds keys
+// there only while it is active. A person with none holds keys there only when
+// the site gives them (an administrator of the server entering the tenant), and
+// then stands in it as its administrator; nothing else makes a standing up.
 func (s Subject) NarrowTo(tenant string) Subject {
 	buildRoles()
-	return Subject{
-		Tenant:  map[string]Set{tenant: s.In(tenant).Intersect(tenantAdminSet)},
-		Members: map[string]Member{tenant: {Role: "admin", State: MemberActive}},
+	m, has := s.Members[tenant]
+	siteKeys := s.Site.Intersect(tenantAdminSet)
+	switch {
+	case has && m.State == MemberActive:
+	case !siteKeys.Empty():
+		m, has = Member{Role: "admin", State: MemberActive}, true
 	}
+	out := Subject{Tenant: map[string]Set{tenant: {}}}
+	if has {
+		out.Members = map[string]Member{tenant: m}
+		if m.State == MemberActive {
+			out.Tenant[tenant] = s.In(tenant).Intersect(tenantAdminSet)
+		}
+	}
+	return out
 }
 
 // TenantKeys are the keys the subject holds acting in tenant (what NarrowTo keeps): the tenant keys of its site keys
@@ -136,6 +153,11 @@ func (s Subject) WithGrants(gs []Grant) Subject {
 		case g.Scope == ScopeSite && g.Tenant == "":
 			out.Site = out.Site.Union(g.Keys.Intersect(OfScope(ScopeSite).Intersect(grantable).Union(tenantKeys)))
 		case (g.Scope == ScopeSite || g.Scope == ScopeTenant) && g.Tenant != "":
+			// A role is held in a tenant by someone who stands in it: a
+			// suspended or removed member holds nothing there.
+			if !s.Active(g.Tenant) {
+				continue
+			}
 			out.Tenant[g.Tenant] = out.Tenant[g.Tenant].Union(g.Keys.Intersect(tenantKeys))
 		}
 	}

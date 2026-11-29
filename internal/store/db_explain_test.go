@@ -218,6 +218,10 @@ func TestLookupsUseTheirIndexes(t *testing.T) {
 				{`SELECT 1 FROM drafts WHERE user_id = ?`, "drafts_user"},
 				// store.TenantAdmins.
 				{`SELECT m.user_id FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL WHERE m.tenant_id = ? AND m.role = 'admin' ORDER BY m.joined, m.user_id LIMIT 10`, "tenant_members_admins"},
+				// store.TenantAdmins and CountTenantPasswordAdmins of the default tenant:
+				// the two indexes of its administrators, never the people.
+				{`SELECT id FROM users WHERE site_admin = 1 AND deleted_at IS NULL UNION SELECT user_id FROM tenant_members WHERE tenant_id = ? AND role = 'admin' AND state = 'active'`, "users_site_admins"},
+				{`SELECT id FROM users WHERE site_admin = 1 AND deleted_at IS NULL UNION SELECT user_id FROM tenant_members WHERE tenant_id = ? AND role = 'admin' AND state = 'active'`, "tenant_members_admins"},
 				{`SELECT 1 FROM invites WHERE created_by = ?`, "invites_created_by"},
 				{`SELECT 1 FROM repo_leftovers WHERE user_id = ?`, "repo_leftovers_user"},
 				{`SELECT id FROM session_ends WHERE ended < ?`, "session_ends_ended"},

@@ -301,3 +301,110 @@ func groupPeople(t *testing.T, st *store.Store, group string) int {
 	}
 	return n
 }
+
+func TestRemovingAMembershipTakesTheirPlacesInThatTenantOnly(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		threeTenants(t, st)
+		q := st.Q()
+		now := time.Now()
+		addMember(t, st, tenC, "Ub", "member")
+		for _, s := range []string{"Sb", "Sc"} {
+			if err := store.AddMember(ctx, q, s, "Ub", "editor", now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.AddLocalMembers(ctx, q, "Gb", []string{"Ub"}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddLocalMembers(ctx, q, "Gc", []string{"Ub"}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RemoveMembership(ctx, q, tenB, "Ub"); err != nil {
+			t.Fatal(err)
+		}
+		count := func(sql string, args ...any) int {
+			var n int
+			if err := q.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		if n := count(`SELECT COUNT(*) FROM space_members WHERE user_id = 'Ub' AND space_id = 'Sb'`); n != 0 {
+			t.Errorf("still in B's space: %d", n)
+		}
+		if n := count(`SELECT COUNT(*) FROM group_members WHERE user_id = 'Ub' AND group_id = 'Gb'`); n != 0 {
+			t.Errorf("still in B's group: %d", n)
+		}
+		if n := count(`SELECT COUNT(*) FROM space_members WHERE user_id = 'Ub' AND space_id = 'Sc'`); n != 1 {
+			t.Errorf("C's space was touched: %d", n)
+		}
+		if n := count(`SELECT COUNT(*) FROM group_members WHERE user_id = 'Ub' AND group_id = 'Gc'`); n != 1 {
+			t.Errorf("C's group was touched: %d", n)
+		}
+		if bad, err := store.LinksWithoutMembership(ctx, q); err != nil || len(bad) != 0 {
+			t.Errorf("%v %v", bad, err)
+		}
+	})
+}
+
+func TestRemovingTheOnlyOwnerOfASpaceNeedsAnHeir(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		threeTenants(t, st)
+		q := st.Q()
+		now := time.Now()
+		if err := store.AddMember(ctx, q, "Sb", "Ub", "owner", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RemoveMembership(ctx, q, tenB, "Ub"); !errors.Is(err, store.ErrHeirRequired) {
+			t.Fatalf("the space would have no owner: %v", err)
+		}
+		if _, err := store.GetMembership(ctx, q, tenB, "Ub"); err != nil {
+			t.Fatalf("nothing was removed: %v", err)
+		}
+		// With a second owner they can go.
+		if err := store.InsertUser(ctx, q, store.User{ID: "Uo", Username: "uo", Name: "uo", Role: "member", Created: now, TenantID: tenB}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddMember(ctx, q, "Sb", "Uo", "owner", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RemoveMembership(ctx, q, tenB, "Ub"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestADefaultTenantAdministratorListReadsOnlyActiveAdministrators(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Now()
+		q := st.Q()
+		for _, u := range []store.User{
+			{ID: "Dsite", Username: "s", Name: "s", Role: "admin", SiteAdmin: true, Created: now},
+			{ID: "Dadm", Username: "a", Name: "a", Role: "admin", Created: now},
+			{ID: "Dmem", Username: "m", Name: "m", Role: "member", Created: now},
+		} {
+			if err := store.InsertUser(ctx, q, u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.SetMembershipState(ctx, q, store.DefaultTenantID, "Dadm", store.MemberSuspended); err != nil {
+			t.Fatal(err)
+		}
+		admins, total, err := store.TenantAdmins(ctx, q, store.InTenant(store.DefaultTenantID), 10)
+		if err != nil || total != 1 || len(admins) != 1 || admins[0].ID != "Dsite" {
+			t.Fatalf("a suspended administrator is not listed: %+v %d %v", admins, total, err)
+		}
+		// Nor in tenant B.
+		threeTenants(t, st)
+		addMember(t, st, tenC, "Ub", "admin")
+		if err := store.SetMembershipState(ctx, q, tenC, "Ub", store.MemberSuspended); err != nil {
+			t.Fatal(err)
+		}
+		if _, total, err := store.TenantAdmins(ctx, q, store.InTenant(tenC), 10); err != nil || total != 0 {
+			t.Fatalf("%d %v", total, err)
+		}
+	})
+}

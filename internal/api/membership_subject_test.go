@@ -2,8 +2,11 @@ package api_test
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 
+	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/store"
 )
@@ -75,11 +78,9 @@ func TestTheCeilingOfASpaceIsThatOfTheMembershipOfItsTenant(t *testing.T) {
 			t.Fatalf("a member of B edits in B: %q", got)
 		}
 		ctx := context.Background()
-		if err := store.SetMembershipRole(ctx, a.st.Q(), f.tenB, f.userDual, "viewer", ""); err != nil {
+		if err := a.auth.SetMemberRole(ctx, f.tenB, f.userDual, "viewer"); err != nil {
 			t.Fatal(err)
 		}
-		a.auth.Forget(f.userDual)
-		a.dropMembershipCache(t, "dual")
 		if got := role(f.spaceB); got != "viewer" {
 			t.Fatalf("a viewer of B reads in B: %q", got)
 		}
@@ -91,11 +92,9 @@ func TestTheCeilingOfASpaceIsThatOfTheMembershipOfItsTenant(t *testing.T) {
 		}
 		f.dual.do("GET", "/api/users", nil).want(t, 200, "")
 		// A suspension in B shuts them out of B's spaces and leaves A alone.
-		if err := store.SetMembershipState(ctx, a.st.Q(), f.tenB, f.userDual, store.MemberSuspended); err != nil {
+		if err := a.auth.SetMemberState(ctx, f.tenB, f.userDual, store.MemberSuspended); err != nil {
 			t.Fatal(err)
 		}
-		a.auth.Forget(f.userDual)
-		a.dropMembershipCache(t, "dual")
 		if got := role(f.spaceB); got != "" {
 			t.Fatalf("a suspended member is outside B's spaces: %q", got)
 		}
@@ -116,15 +115,13 @@ func TestAKeyOfACustomRoleNeedsAnActiveMembership(t *testing.T) {
 		ctx := context.Background()
 		grantRole(t, a, "RV", store.RoleScopeTenant, f.tenB, store.GrantToUser, f.userB, "tenant.users.read")
 		f.memB.do("GET", "/api/users", nil).want(t, 200, "")
-		if err := store.SetMembershipState(ctx, a.st.Q(), f.tenB, f.userB, store.MemberSuspended); err != nil {
+		if err := a.auth.SetMemberState(ctx, f.tenB, f.userB, store.MemberSuspended); err != nil {
 			t.Fatal(err)
 		}
-		a.auth.Forget(f.userB)
 		f.memB.do("GET", "/api/users", nil).want(t, 403, "forbidden")
-		if err := store.SetMembershipState(ctx, a.st.Q(), f.tenB, f.userB, store.MemberActive); err != nil {
+		if err := a.auth.SetMemberState(ctx, f.tenB, f.userB, store.MemberActive); err != nil {
 			t.Fatal(err)
 		}
-		a.auth.Forget(f.userB)
 		f.memB.do("GET", "/api/users", nil).want(t, 200, "")
 	})
 }
@@ -136,4 +133,99 @@ func containsStr(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// suspend ends a person's standing in a tenant the way a caller of 3.7 does.
+func suspend(t *testing.T, a *acc, tenant, user string) {
+	t.Helper()
+	if err := a.auth.SetMemberState(context.Background(), tenant, user, store.MemberSuspended); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A custom role granted in a tenant the person is suspended in holds nothing,
+// not in their own scope and not in the tenant's scope they enter by header
+// (the narrowed subject never makes a standing up).
+func TestASuspendedMemberHoldsNoCustomRoleInTheTenantsScope(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		grantRole(t, a, "RS", store.RoleScopeTenant, f.tenB, store.GrantToUser, f.userDual, "tenant.users.read", "tenant.settings.read", "tenant.signin.manage")
+		scope := []string{"PetalBook-Scope", "tenant:" + f.tenB}
+		f.dual.do("GET", "/api/users", nil, scope...).want(t, 200, "")
+		suspend(t, a, f.tenB, f.userDual)
+		// Refused, and told as a tenant that is not theirs: no standing, no say.
+		if r := f.dual.do("GET", "/api/users", nil, scope...); r.code != 403 && r.code != 404 {
+			t.Fatalf("a suspended member enters B's scope: %d %s", r.code, r.raw)
+		}
+		// A handler that asks the subject itself is refused too.
+		r := f.dual.do("GET", "/api/admin/tenants/"+f.tenB+"/providers", nil)
+		if r.code != 403 && r.code != 404 {
+			t.Fatalf("a suspended member manages B's sign-in: %d %s", r.code, r.raw)
+		}
+	})
+}
+
+// A suspended administrator of a tenant has no role there and no say in its
+// spaces: the account reads no role, and the space's settings are out of reach.
+func TestASuspendedAdministratorHasNoRoleAndNoSpace(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		admB := mustUserID(t, a, "adm-b")
+		suspend(t, a, f.tenB, admB)
+		if r := userTenant(t, a, "adm-b").Role; r != "" {
+			t.Fatalf("a suspended membership gives no role: %q", r)
+		}
+		r := f.admB.do("GET", "/api/settings?space="+f.spaceB, nil)
+		if r.code != 403 && r.code != 404 {
+			t.Fatalf("settings of B's space: %d %s", r.code, r.raw)
+		}
+		f.admB.do("GET", "/api/users", nil).want(t, 403, "forbidden")
+		// And the store's standing in the space is gone, so nothing syncs for them.
+		if _, _, err := store.MemberStanding(context.Background(), a.st.Q(), f.spaceB, admB); err == nil {
+			t.Fatal("a suspended owner still stands in the space")
+		}
+	})
+}
+
+// Every route that names a tenant in its path and asks a tenant key is refused
+// to a person who holds that key through a custom role in a tenant they are
+// suspended in, whether the route asks the decision of allow or reads the
+// subject itself (the handlers that look at the {tenant} of their path).
+func TestASuspendedMemberIsRefusedEveryTenantRouteOfThatTenant(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		var keys []string
+		for _, rt := range api.Routes() {
+			if rt.Admin && strings.Contains(rt.Pattern, "{tenant}") && !rt.SiteAdmin && !slices.Contains(keys, rt.Key) {
+				keys = append(keys, rt.Key)
+			}
+		}
+		grantRole(t, a, "RALL", store.RoleScopeTenant, f.tenB, store.GrantToUser, f.userDual, keys...)
+		call := func(rt api.RouteInfo) result {
+			path := strings.NewReplacer("{tenant}", f.tenB, "{id}", fakeID, "{key}", "legal.termsUrl", "{slug}", "x", "{user}", fakeID, "{space}", fakeID, "{group}", fakeID).Replace(rt.Pattern)
+			return f.dual.do(rt.Method, path, map[string]any{})
+		}
+		var open int
+		for _, rt := range api.Routes() {
+			if rt.Admin && strings.Contains(rt.Pattern, "{tenant}") && !rt.SiteAdmin {
+				if r := call(rt); r.code != 403 && r.code != 404 && r.code != 401 {
+					open++
+				}
+			}
+		}
+		if open == 0 {
+			t.Fatal("the custom role opens no route of B: the test proves nothing")
+		}
+		suspend(t, a, f.tenB, f.userDual)
+		for _, rt := range api.Routes() {
+			if rt.Admin && strings.Contains(rt.Pattern, "{tenant}") {
+				if r := call(rt); r.code != 403 && r.code != 404 {
+					t.Errorf("%s %s as a suspended member of B: %d %s", rt.Method, rt.Pattern, r.code, r.raw)
+				}
+			}
+		}
+	})
 }

@@ -45,6 +45,10 @@ var (
 	ErrInvalidMembership = errors.New("invalid membership")
 	// ErrEmergencyLimit: the tenant has its two emergency accounts.
 	ErrEmergencyLimit = errors.New("a tenant has at most two emergency accounts")
+	// ErrHeirRequired: the person is the only owner of a space of the tenant,
+	// which would be left with none: it passes to someone first (3.7 PR 8 makes
+	// the transfer and the plan of leaving).
+	ErrHeirRequired = errors.New("the person is the only owner of a space")
 	// ErrNotMember: the person is not in the tenant.
 	ErrNotMember = errors.New("not a member of the tenant")
 )
@@ -345,12 +349,37 @@ func SetEmergency(ctx context.Context, q Q, tenant, user string, on bool) error 
 	})
 }
 
-// RemoveMembership takes a person out of a tenant, with the custom roles they
-// held there. ErrNotFound when they were not in it.
+// RemoveMembership takes a person out of a tenant, with what they held there:
+// their places in its spaces and groups (their own personal space stays theirs)
+// and the custom roles they held. ErrNotFound when they were not in it, and
+// ErrHeirRequired, with nothing changed, when they are the only owner of one of
+// its spaces (direct, with no other owner and no group owning it): a space is
+// never left without an owner. Handing the space on, and the plan that asks
+// for it, are PR 8's. The caller drops the person's cached session and space
+// list after the commit (auth.Service.RemoveMember does).
 func RemoveMembership(ctx context.Context, q Q, tenant, user string) error {
 	return atomically(ctx, q, func(q Q) error {
+		if _, err := GetMembership(ctx, q, tenant, user); err != nil {
+			return err
+		}
+		sole, err := strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
+			WHERE m.user_id = ? AND m.role = 'owner' AND s.tenant_id = ? AND s.personal_of IS NULL
+			AND NOT EXISTS (SELECT 1 FROM space_members o WHERE o.space_id = m.space_id AND o.role = 'owner' AND o.user_id <> m.user_id)
+			AND NOT EXISTS (SELECT 1 FROM space_groups g WHERE g.space_id = m.space_id AND g.role = 'owner') ORDER BY m.space_id`, user, tenant)
+		if err != nil {
+			return err
+		}
+		if len(sole) > 0 {
+			return ErrHeirRequired
+		}
 		res, err := q.Exec(ctx, `DELETE FROM tenant_members WHERE tenant_id = ? AND user_id = ?`, tenant, user)
 		if err := oneRow(res, err); err != nil {
+			return err
+		}
+		if _, err = q.Exec(ctx, `DELETE FROM space_members WHERE user_id = ? AND space_id IN (SELECT id FROM spaces WHERE tenant_id = ? AND personal_of IS NULL)`, user, tenant); err != nil {
+			return err
+		}
+		if _, err = q.Exec(ctx, `DELETE FROM group_members WHERE user_id = ? AND group_id IN (SELECT id FROM groups WHERE tenant_id = ?)`, user, tenant); err != nil {
 			return err
 		}
 		// Their custom roles of the tenant: held in it, by a role of it, or in
@@ -363,13 +392,13 @@ func RemoveMembership(ctx context.Context, q Q, tenant, user string) error {
 }
 
 // MembershipMismatches lists the accounts that live in a tenant other than the
-// default and have no active membership there with their name key: the
+// default and have no membership there (suspended is still one) with their name key: the
 // account's tenant is a membership's (3.7 reads every role from it), and the
 // name key is the one thing the account and the membership still both hold.
 // Any left apart is a bug.
 func MembershipMismatches(ctx context.Context, q Q) ([]string, error) {
 	return strCol(ctx, q, `SELECT u.id FROM users u WHERE u.tenant_id <> ? AND NOT EXISTS (
-		SELECT 1 FROM tenant_members m WHERE m.tenant_id = u.tenant_id AND m.user_id = u.id AND m.state = 'active'
+		SELECT 1 FROM tenant_members m WHERE m.tenant_id = u.tenant_id AND m.user_id = u.id
 		AND m.name_key = u.name_key) ORDER BY u.id`, DefaultTenantID)
 }
 
@@ -384,7 +413,7 @@ func LinksWithoutMembership(ctx context.Context, q Q) ([]string, error) {
 			SELECT m.user_id, s.tenant_id FROM space_members m JOIN spaces s ON s.id = m.space_id
 			UNION SELECT m.user_id, g.tenant_id FROM group_members m JOIN groups g ON g.id = m.group_id
 		) x WHERE x.tenant_id <> ? AND NOT EXISTS (SELECT 1 FROM tenant_members t WHERE t.tenant_id = x.tenant_id AND t.user_id = x.user_id)
-		AND NOT EXISTS (SELECT 1 FROM users a WHERE a.id = x.user_id AND a.site_admin = 1)
+		AND NOT EXISTS (SELECT 1 FROM users a WHERE a.id = x.user_id AND `+siteAdminSQL("a")+`)
 		UNION ALL
 		SELECT 'role_grants ' || g.subject_id || ' ' || g.tenant_id FROM role_grants g
 		WHERE g.subject_kind = 'user' AND g.tenant_id <> '' AND g.tenant_id <> ?

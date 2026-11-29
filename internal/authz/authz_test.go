@@ -148,7 +148,8 @@ func TestPersonalContentIsNotGrantable(t *testing.T) {
 }
 
 func TestCustomGrantsKeepToTheirScope(t *testing.T) {
-	mem := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "member", State: authz.MemberActive}})
+	// A role is held in a tenant the person stands in (they are in B, as a member, too).
+	mem := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "member", State: authz.MemberActive}, {Tenant: "B", Role: "member", State: authz.MemberActive}})
 	got := mem.WithGrants([]authz.Grant{
 		// A tenant role naming a site key and a space key: only its tenant key counts.
 		{Scope: authz.ScopeTenant, Tenant: "A", Keys: authz.Of(authz.TenantAuditRead, authz.SiteSettingsManage, authz.SpaceManage)},
@@ -253,5 +254,23 @@ func TestNarrowedSubjectStandsInItsTenant(t *testing.T) {
 	n := site.NarrowTo("A")
 	if !n.Active("A") || n.Active("B") || !n.Can(authz.TenantUsersRead, "A") || n.Can(authz.TenantUsersRead, "B") {
 		t.Fatal("narrowed to A")
+	}
+}
+
+func TestGrantsAndNarrowingNeverMakeAStandingUp(t *testing.T) {
+	s := authz.SubjectOf(false, []authz.Membership{
+		{Tenant: "A", Role: "member", State: authz.MemberActive},
+		{Tenant: "B", Role: "member", State: authz.MemberSuspended},
+	})
+	keys := authz.Of(authz.TenantUsersRead)
+	s = s.WithGrants([]authz.Grant{{Scope: authz.ScopeTenant, Keys: keys, Tenant: "A"}, {Scope: authz.ScopeTenant, Keys: keys, Tenant: "B"}, {Scope: authz.ScopeTenant, Keys: keys, Tenant: "C"}})
+	if !s.Can(authz.TenantUsersRead, "A") || s.Can(authz.TenantUsersRead, "B") || s.Can(authz.TenantUsersRead, "C") {
+		t.Fatal("a role is held where the person stands")
+	}
+	if n := s.NarrowTo("B"); n.Active("B") || n.Can(authz.TenantUsersRead, "B") || n.Members["B"].State != authz.MemberSuspended {
+		t.Fatalf("narrowing keeps the real membership: %+v", n.Members)
+	}
+	if n := s.NarrowTo("C"); n.Active("C") || !n.In("C").Empty() {
+		t.Fatalf("no membership, no standing: %+v", n.Members)
 	}
 }

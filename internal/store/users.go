@@ -55,12 +55,13 @@ func (u User) PolicyTenant() string {
 const userInsertCols = `id, username, name, email, disabled, created, email_verified, passkey_required, tenant_id, site_admin, remote_exempt`
 
 // userRoleSQL is the role of the account of table t (its alias, or "users") as
-// the memberships say it: the membership in the account's own tenant, and
+// the memberships say it: the active membership in the account's own tenant (a
+// suspended one gives none), and
 // without a row an administrator of the whole server is an administrator and
 // anyone else of the default tenant, where a plain member has no row, a member.
 // Written as one probe of the membership's primary key.
 func userRoleSQL(t string) string {
-	return `COALESCE((SELECT m.role FROM tenant_members m WHERE m.tenant_id = ` + t + `.tenant_id AND m.user_id = ` + t + `.id),
+	return `COALESCE((SELECT CASE WHEN m.state = 'active' THEN m.role ELSE '' END FROM tenant_members m WHERE m.tenant_id = ` + t + `.tenant_id AND m.user_id = ` + t + `.id),
 		CASE WHEN ` + t + `.site_admin = 1 THEN 'admin' WHEN ` + t + `.tenant_id = '` + DefaultTenantID + `' THEN 'member' ELSE '' END)`
 }
 
@@ -218,8 +219,8 @@ func CountEnabledPasswordAdmins(ctx context.Context, q Q) (n int, err error) {
 func CountTenantPasswordAdmins(ctx context.Context, q Q, tenantID string) (n int, err error) {
 	if tenantID == DefaultTenantID {
 		// The default tenant's administrators: the site's, and the ones with a row.
-		err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users u JOIN passwords p ON p.user_id = u.id WHERE u.tenant_id = ? AND u.deleted_at IS NULL AND u.disabled = 0
-			AND `+userRoleSQL("u")+` = 'admin'`, tenantID).Scan(&n)
+		err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users u JOIN passwords p ON p.user_id = u.id WHERE u.id IN (`+defaultAdminIDsSQL+`) AND u.tenant_id = ? AND u.deleted_at IS NULL AND u.disabled = 0
+			AND `+userRoleSQL("u")+` = 'admin'`, DefaultTenantID, tenantID).Scan(&n)
 		return
 	}
 	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id JOIN passwords p ON p.user_id = u.id
