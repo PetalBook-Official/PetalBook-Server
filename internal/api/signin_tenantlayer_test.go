@@ -182,8 +182,8 @@ func TestATenantsPasskeyRolesApplyToItsPeople(t *testing.T) {
 }
 
 // The interim rule of 3.7 (until each organisation's proofs): a person is held to the gate of every organisation
-// they are an active member of, so one that requires a passkey of its members holds a person of two, and
-// suspending that membership lifts it.
+// they are an active member of, so one that requires a passkey of its members holds a person of two, a
+// suspended membership included; leaving the organisation lifts it.
 func TestAPersonOfTwoTenantsIsHeldToEachOnesGate(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
@@ -203,8 +203,12 @@ func TestAPersonOfTwoTenantsIsHeldToEachOnesGate(t *testing.T) {
 			t.Fatal("a person of B and C is held to C's passkey rule")
 		}
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenC+"/members/"+mbID, map[string]any{"state": "suspended"}).want(t, 200, "")
+		if !held("mb") {
+			t.Fatal("a suspension never loosens a rule: a suspended membership still holds them")
+		}
+		f.root.do("DELETE", "/api/admin/tenants/"+f.tenC+"/members/"+mbID, nil).want(t, 204, "")
 		if held("mb") {
-			t.Fatal("a suspended membership holds nobody")
+			t.Fatal("a person who left the organisation is no longer held to it")
 		}
 	})
 }

@@ -203,16 +203,21 @@ func (s *Service) ownSSOOn(ctx context.Context, tenant string) bool {
 //
 // The refusal is not_allowed, audited with the account.
 func (s *Service) mayUse(ctx context.Context, rt *providerRT, u store.User) error {
+	// Interim rule (heldTo; PR 6 replaces it with proofs): the strictest wins,
+	// so the provider must be allowed by every organisation the person is held
+	// to, and a read of the memberships that fails refuses.
+	gates, err := s.heldTo(ctx, &u)
+	if err != nil {
+		return err
+	}
 	if rt.row.Owner != store.ProviderSite {
 		if u.IsSiteAdmin() {
 			return notAllowed(&u)
 		}
-		in, err := store.ActiveMember(ctx, s.st.Q(), rt.row.Owner, u.ID)
-		if err != nil {
-			return err
-		}
-		if !in {
-			return notAllowed(&u)
+		for _, h := range gates {
+			if h.tenant != rt.row.Owner {
+				return notAllowed(&u)
+			}
 		}
 		sub, err := s.SubjectOf(ctx, u)
 		if err != nil {
@@ -231,10 +236,7 @@ func (s *Service) mayUse(ctx context.Context, rt *providerRT, u store.User) erro
 	// A tenant that requires its single sign-on refuses the site's social
 	// sign-in to its people (3.6 d4); a site administrator is never refused
 	// by a tenant's setting.
-	// Interim rule (heldTo; PR 6 replaces it with proofs): every organisation
-	// the person is held to must allow the provider, and none may be ssoOnly.
 	if rt.row.Class == ClassSocial {
-		gates := s.heldTo(ctx, &u)
 		for _, h := range gates {
 			if !s.socialAllowed(ctx, orHome(h.tenant), rt.row.Slug) {
 				return notAllowed(&u)
@@ -247,20 +249,12 @@ func (s *Service) mayUse(ctx context.Context, rt *providerRT, u store.User) erro
 		}
 		return nil
 	}
-	// The personal home, or any organisation the person is in, may offer it.
-	ms, err := store.ListMemberships(ctx, s.st.Q(), u.ID)
-	if err != nil {
-		return err
-	}
-	if s.tenantMayUse(ctx, rt, store.DefaultTenantID) {
-		return nil
-	}
-	for _, m := range ms {
-		if m.State == store.MemberActive && s.tenantMayUse(ctx, rt, m.TenantID) {
-			return nil
+	for _, h := range gates {
+		if !s.tenantMayUse(ctx, rt, orHome(h.tenant)) {
+			return notAllowed(&u)
 		}
 	}
-	return notAllowed(&u)
+	return nil
 }
 
 // tenantMayUse is what mayUse asks of the account's tenant alone: what an

@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/net/idna"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -149,7 +150,7 @@ func (m *Manager) resolveForMode(ctx context.Context, userID, asked string, hasR
 	if _, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), userID); err != nil { // the creator, by id
 		return "", "", err
 	}
-	tenant, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID)
+	tenant, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID, authz.TenantSpacesCreate)
 	if err != nil {
 		return "", "", err
 	}

@@ -17,7 +17,7 @@ type PersonRef struct {
 // with query or whose name holds it, by name, at most limit of them. It reads
 // the users_live_name_all index and stops after its rows.
 func SearchPeople(ctx context.Context, q Q, sc Scope, query string, limit int) ([]PersonRef, error) {
-	cond, cargs := sc.person("id")
+	cond, cargs := sc.activePerson("id")
 	rows, err := q.Query(ctx, `SELECT id, username, name FROM users WHERE deleted_at IS NULL AND disabled = 0 AND `+cond+
 		` AND (username LIKE ? ESCAPE '\' OR name_key LIKE ? ESCAPE '\') ORDER BY name_key, id LIMIT ?`,
 		append(cargs, likeEscape(strings.ToLower(query))+"%", "%"+likeEscape(FoldName(query))+"%", limit)...)
@@ -55,10 +55,10 @@ func (h PersonHit) InTenant() bool { return h.Role != "" }
 
 // roleInSQL is the role of the account of table t in a tenant (two arguments,
 // the tenant twice): its active membership there, the personal home's role in
-// the default tenant, otherwise "".
+// the default tenant of a person of the home (homePersonSQL), otherwise "".
 func roleInSQL(t string) string {
 	return `COALESCE((SELECT m.role FROM tenant_members m WHERE m.tenant_id = ? AND m.user_id = ` + t + `.id AND m.state = 'active'),
-		CASE WHEN ? = '` + DefaultTenantID + `' THEN ` + userRoleSQL(t) + ` ELSE '' END)`
+		CASE WHEN ? = '` + DefaultTenantID + `' AND ` + homePersonSQL(t) + ` THEN ` + userRoleSQL(t) + ` ELSE '' END)`
 }
 
 // FindPeople looks up accounts that are not deleted by username (already

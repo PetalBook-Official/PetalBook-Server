@@ -264,7 +264,11 @@ func (s *Service) localRefused(ctx context.Context, st *secState, tenant, role s
 // organisation they are held to refuses it (the interim rule of heldTo, which
 // PR 6 replaces with proofs).
 func (s *Service) localRefusedUser(ctx context.Context, st *secState, u *store.User) bool {
-	for _, h := range s.heldTo(ctx, u) {
+	gates, err := s.heldTo(ctx, u)
+	if err != nil {
+		return true // fails closed
+	}
+	for _, h := range gates {
 		if s.localRefused(ctx, st, h.tenant, h.role, u.SiteAdmin) {
 			return true
 		}

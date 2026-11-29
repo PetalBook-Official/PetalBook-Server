@@ -81,9 +81,20 @@ func (sc Scope) person(col string) (string, []any) {
 		// (only a caller across the site, the all scope, sees every account).
 		return "NOT EXISTS (SELECT 1 FROM tenant_members sm WHERE sm.user_id = " + col + " AND sm.tenant_id <> ?)", []any{DefaultTenantID}
 	}
-	// A probe of the membership's primary key per row: a page of a list stops
-	// after its rows.
-	return "EXISTS (SELECT 1 FROM tenant_members sm WHERE sm.tenant_id = ? AND sm.user_id = " + col + ")", []any{sc.tenant}
+	// The list is driven by the tenant's memberships (an index search on the
+	// tenant, then the people by key), never by a walk of the site's people
+	// with a probe for each: a small organisation in a large site costs its own
+	// size.
+	return col + " IN (SELECT user_id FROM tenant_members WHERE tenant_id = ?)", []any{sc.tenant}
+}
+
+// activePerson is person for a picker (who may be offered to be added to a
+// space or a group): a suspended member of the tenant is left out.
+func (sc Scope) activePerson(col string) (string, []any) {
+	if sc.all || sc.tenant == "" || sc.tenant == DefaultTenantID {
+		return sc.person(col)
+	}
+	return col + " IN (SELECT user_id FROM tenant_members WHERE tenant_id = ? AND state = 'active')", []any{sc.tenant}
 }
 
 // ofUser is person, for the tables that hang under a user (tokens, grants).

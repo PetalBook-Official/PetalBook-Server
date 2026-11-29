@@ -146,13 +146,7 @@ func homeScope(u store.User, access authz.Subject) string {
 	if u.IsSiteAdmin() {
 		return store.DefaultTenantID
 	}
-	if t, ok := access.OnlyHeldIn(authz.TenantSettingsRead, store.DefaultTenantID); ok {
-		return t
-	}
-	if t := access.PrimaryTenant(store.DefaultTenantID); t != "" {
-		return t
-	}
-	return store.DefaultTenantID
+	return access.ActingTenant(store.DefaultTenantID)
 }
 
 // narrowTo is the person as that tenant's administrator: not a site

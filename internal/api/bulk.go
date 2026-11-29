@@ -348,6 +348,9 @@ func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, ac
 			return mapNotFound(err)
 		}
 		if it.Kind == store.RecycleUser {
+			if !access.SiteWide(authz.TenantUsersManage) {
+				return &auth.Error{Kind: auth.NotFound, Msg: "No such item in the recycle bin."}
+			}
 			res, err := s.spaces.RestoreUser(ctx, sc, id)
 			if err != nil {
 				return err

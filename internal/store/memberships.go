@@ -437,7 +437,7 @@ func RemoveMembership(ctx context.Context, q Q, tenant, user string) error {
 // administrator.
 var ErrLastAdmin = errors.New("store: a tenant keeps at least one active administrator")
 
-// keepAnAdmin is the last-administrator check of a change that takes the
+// keepAnAdmin is the last-administrator check (the administrators that count are enabled accounts) of a change that takes the
 // person's administration of the tenant away. It runs in the transaction of
 // the change, after the tenant's lock (lockTenantRow), so that two changes
 // that each leave the other administrator in place cannot both succeed: the
@@ -447,7 +447,7 @@ func keepAnAdmin(ctx context.Context, q Q, tenant, user string) error {
 		return err
 	}
 	var others int
-	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.disabled = 0
 		WHERE m.tenant_id = ? AND m.role = 'admin' AND m.state = 'active' AND m.user_id <> ?`, tenant, user).Scan(&others); err != nil {
 		return err
 	}
@@ -616,31 +616,61 @@ func HomeRoleIsImplicit(tenant, role string, siteAdmin bool) bool {
 	return role == "member"
 }
 
+// homePersonSQL is the condition that the account of the users row u (its
+// alias) belongs to the personal home as an account's tenant did before 3.7: it
+// is in no organisation (of any state: a suspended membership is still the
+// organisation's person), or it administers the server. The home is where
+// everyone's account lives, but it admits to its own spaces and groups only
+// these people; a person of an organisation is reached through it.
+func homePersonSQL(u string) string {
+	return `(` + siteAdminSQL(u) + ` OR NOT EXISTS (SELECT 1 FROM tenant_members hm WHERE hm.user_id = ` + u + `.id AND hm.tenant_id <> '` + DefaultTenantID + `'))`
+}
+
 // inTenantSQL is the condition that the person of the users row u (its alias)
 // is in the tenant of the column tenantCol, for the statements that link a
-// person to a tenant's space or group (a link is made only by joining on it,
-// so nothing the caller checked can be got round): an active membership there,
-// or the default tenant, the personal home, where everyone is in without a row.
+// person to a tenant's group (a link is made only by joining on it, so nothing
+// the caller checked can be got round): an active membership there, or, in the
+// default tenant, being a person of the personal home (homePersonSQL).
 func inTenantSQL(u, tenantCol string) string {
-	return `(` + tenantCol + ` = '` + DefaultTenantID + `'
+	return `((` + tenantCol + ` = '` + DefaultTenantID + `' AND ` + homePersonSQL(u) + `)
 		OR EXISTS (SELECT 1 FROM tenant_members tm WHERE tm.tenant_id = ` + tenantCol + ` AND tm.user_id = ` + u + `.id AND tm.state = 'active'))`
 }
 
+// inSpaceTenantSQL is inTenantSQL for a person linked to the space of the row s
+// (its alias): the same, except that a personal space, which lives in the
+// default tenant, is shared only with people who share an active organisation
+// with its owner (docs/api.md, "Data isolation, updated"), or, when neither is
+// in one, with another person of the home. The owner and the server's
+// administrators are exempt.
+func inSpaceTenantSQL(u, s string) string {
+	owner := s + `.personal_of`
+	return `((` + s + `.personal_of IS NULL AND ` + inTenantSQL(u, s+`.tenant_id`) + `)
+		OR (` + s + `.tenant_id <> '` + DefaultTenantID + `' AND ` + inTenantSQL(u, s+`.tenant_id`) + `)
+		OR (` + s + `.personal_of IS NOT NULL AND ` + s + `.tenant_id = '` + DefaultTenantID + `' AND (` + u + `.id = ` + owner + ` OR ` + siteAdminSQL(u) + `
+			OR EXISTS (SELECT 1 FROM tenant_members ua JOIN tenant_members oa ON oa.tenant_id = ua.tenant_id
+				WHERE ua.user_id = ` + u + `.id AND oa.user_id = ` + owner + ` AND ua.state = 'active' AND oa.state = 'active' AND ua.tenant_id <> '` + DefaultTenantID + `')
+			OR (` + homePersonSQL(u) + ` AND NOT EXISTS (SELECT 1 FROM tenant_members om WHERE om.user_id = ` + owner + ` AND om.tenant_id <> '` + DefaultTenantID + `')))))`
+}
+
 // PrimaryTenant is the one tenant a person acts in when nothing says which: the
-// first (by tenant id, as ListMemberships orders them) of the organisations
-// they are an active member of, otherwise the default tenant, their personal
-// home. It exists for the paths that still need a single organisation for a
-// person until the session names its current one (3.7, PR 5); a person of one
-// organisation gets it, as before. One indexed read.
-func PrimaryTenant(ctx context.Context, q Q, user string) (string, error) {
-	ts, err := strCol(ctx, q, `SELECT tenant_id FROM tenant_members WHERE user_id = ? AND state = 'active' AND tenant_id <> ? ORDER BY tenant_id LIMIT 1`, user, DefaultTenantID)
+// answer of authz.Subject.ActingTenant for their memberships (the same one the
+// session's default tenant gives), the personal home when they have none to act
+// in. need, when given, are keys they must hold there (a new space needs
+// authz.TenantSpacesCreate). It exists for the paths that still need a single
+// organisation for a person until the session names its current one (3.7,
+// PR 5). Two indexed reads.
+func PrimaryTenant(ctx context.Context, q Q, user string, need ...authz.Key) (string, error) {
+	var site int64
+	if err := q.QueryRow(ctx, `SELECT site_admin FROM users WHERE id = ? AND deleted_at IS NULL`, user).Scan(&site); errors.Is(err, sql.ErrNoRows) {
+		return DefaultTenantID, nil
+	} else if err != nil {
+		return "", err
+	}
+	ms, err := ListMemberships(ctx, q, user)
 	if err != nil {
 		return "", err
 	}
-	if len(ts) == 0 {
-		return DefaultTenantID, nil
-	}
-	return ts[0], nil
+	return authz.SubjectOf(site != 0, MembershipsOf(User{}, ms)).ActingTenant(DefaultTenantID, need...), nil
 }
 
 // ActiveMember reports whether a live person is in a tenant: an active

@@ -91,14 +91,21 @@ func TestListQueriesUseIndexes(t *testing.T) {
 	}
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-		for _, tn := range []string{"T000000002", "T000000003"} {
+		for _, tn := range []string{"T000000002", "T000000003", "T000000004"} {
 			if err := st.CreateTenant(ctx, store.Tenant{ID: tn, Slug: "t" + tn[len(tn)-1:], Name: tn, Created: now, Updated: now}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		tenants := []string{store.DefaultTenantID, "T000000002", "T000000003"}
+		// The fourth tenant is tiny, a two-hundredth of the people in a large site: its lists must be driven
+		// by its own memberships, never by a walk of the site's people.
+		tenants := []string{store.DefaultTenantID, "T000000002", "T000000003", "T000000004"}
 		const n = 8000
-		tenantOf := func(i int) string { return tenants[[]int{0, 0, 0, 0, 1, 1, 2, 0}[i%8]] }
+		tenantOf := func(i int) string {
+			if i%200 == 7 {
+				return tenants[3]
+			}
+			return tenants[[]int{0, 0, 0, 0, 1, 1, 2, 0}[i%8]]
+		}
 		bulk(t, st, "users", "id, username, name, name_key, disabled, created, last_active", n, 200, func(i int) []any {
 			var active any
 			if i%3 != 0 {
@@ -204,7 +211,8 @@ func checkPlans(t *testing.T, st *store.Store, q store.Q, now time.Time, tenants
 		pq := &planQ{Q: q, d: st.Dialect()}
 		pol := store.RemotePolicy{Require: "any", Since: now.Add(-200 * 24 * time.Hour), Grace: 30 * 24 * time.Hour, Now: now, All: true}
 		// The third tenant is the small one (an eighth of the rows): the planner has
-		// a reason to search by the tenant.
+		// a reason to search by the tenant. The lists of people of a tenant read its memberships (see the tiny
+		// one below) and put its own rows in order: the order of a person's lists is not an index's.
 		small := tenants[2]
 		tenantScope, site := store.InTenant(small), store.AllTenants()
 		tenantAdmin := store.AdminScopeIn(store.User{Role: "admin"}, small)
@@ -281,18 +289,18 @@ func checkPlans(t *testing.T, st *store.Store, q store.Q, now time.Time, tenants
 		var pcases []peopleCase
 		for _, sortName := range store.PersonSorts {
 			for _, order := range []string{"asc", "desc"} {
-				pcases = append(pcases, peopleCase{"people tenant " + sortName + " " + order, tenantScope, store.PeopleFilter{Sort: sortName, Order: order, Limit: 50}, true},
+				pcases = append(pcases, peopleCase{"people tenant " + sortName + " " + order, tenantScope, store.PeopleFilter{Sort: sortName, Order: order, Limit: 50}, false},
 					peopleCase{"people site " + sortName + " " + order, site, store.PeopleFilter{Sort: sortName, Order: order, Limit: 50}, true})
 			}
 		}
 		pcases = append(pcases,
-			peopleCase{"people dormant", tenantScope, store.PeopleFilter{Dormant: true, Sort: "created", Limit: 50}, true},
+			peopleCase{"people dormant", tenantScope, store.PeopleFilter{Dormant: true, Sort: "created", Limit: 50}, false},
 			peopleCase{"people dormant, held", tenantScope, store.PeopleFilter{Dormant: true, Limit: 50}, false},
-			peopleCase{"people inactive", tenantScope, store.PeopleFilter{InactiveBefore: now, Sort: "lastActive", Order: "asc", Limit: 50}, true},
-			peopleCase{"people remote none", tenantScope, store.PeopleFilter{Remote: "none", Limit: 50}, true},
+			peopleCase{"people inactive", tenantScope, store.PeopleFilter{InactiveBefore: now, Sort: "lastActive", Order: "asc", Limit: 50}, false},
+			peopleCase{"people remote none", tenantScope, store.PeopleFilter{Remote: "none", Limit: 50}, false},
 			peopleCase{"people overdue", tenantScope, store.PeopleFilter{Deadline: "overdue", Limit: 50}, false},
 			peopleCase{"people by id", tenantScope, store.PeopleFilter{ID: "U0000004", Limit: 1}, false},
-			peopleCase{"people cursor", tenantScope, store.PeopleFilter{After: "people.held.desc:5000:U0001000", Limit: 50}, true},
+			peopleCase{"people cursor", tenantScope, store.PeopleFilter{After: "people.held.desc:5000:U0001000", Limit: 50}, false},
 		)
 		for _, c := range pcases {
 			pq.plans = nil
@@ -340,7 +348,7 @@ func checkPlans(t *testing.T, st *store.Store, q store.Q, now time.Time, tenants
 				if strings.Contains(p, "passkeys") || strings.Contains(p, "identities") {
 					continue
 				}
-				if why := planProblem(st.Dialect(), p, c.f.Query == "" && c.f.Role == ""); why != "" {
+				if why := planProblem(st.Dialect(), p, c.f.Query == "" && c.f.Role == "" && c.sc.All()); why != "" {
 					bad = append(bad, c.name+": "+why+"\n"+p)
 				}
 			}
@@ -403,10 +411,104 @@ func checkPlans(t *testing.T, st *store.Store, q store.Q, now time.Time, tenants
 				t.Logf("%s:\n%s", dc.name, strings.Join(pq.plans, "\n--\n"))
 			}
 		}
+		// A tiny organisation within a large site: each of the lists of people reads its own memberships, and
+		// walks none of the site's people (a probe by key of one person is the way into a row).
+		tiny := store.InTenant(tenants[3])
+		// Sorting the rows of a tiny organisation is what it should do: the sorts are allowed again here, and a
+		// plan that walks the site's people by an index in order to avoid one is the problem.
+		if st.Dialect() == store.Postgres {
+			if _, err := q.Exec(ctx, `SET LOCAL enable_sort = on`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		type tinyCase struct {
+			name string
+			run  func() error
+		}
+		for _, tc := range []tinyCase{
+			{"tiny users created", func() error {
+				_, _, err := store.ListUserRows(ctx, pq, tiny, store.UserFilter{Sort: "created", Limit: 50})
+				return err
+			}},
+			{"tiny users name", func() error {
+				_, _, err := store.ListUserRows(ctx, pq, tiny, store.UserFilter{Sort: "name", Limit: 50})
+				return err
+			}},
+			{"tiny users lastActive", func() error {
+				_, _, err := store.ListUserRows(ctx, pq, tiny, store.UserFilter{Sort: "lastActive", Limit: 50})
+				return err
+			}},
+			{"tiny users search", func() error {
+				_, _, err := store.ListUserRows(ctx, pq, tiny, store.UserFilter{Query: "user 77", Limit: 50})
+				return err
+			}},
+			{"tiny people search", func() error {
+				_, err := store.SearchPeople(ctx, pq, tiny, "user 7", 20)
+				return err
+			}},
+			{"tiny people usage", func() error {
+				_, _, err := store.ListPeople(ctx, pq, st.Dialect(), tiny, store.PeopleFilter{Sort: "created", Limit: 50})
+				return err
+			}},
+		} {
+			pq.plans = nil
+			if err := tc.run(); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			for _, p := range pq.plans {
+				if strings.Contains(p, "passkeys") || strings.Contains(p, "identities") || strings.Contains(p, "linked_accounts") {
+					continue
+				}
+				if why := walksThePeople(st.Dialect(), p); why != "" {
+					bad = append(bad, tc.name+": "+why+"\n"+p)
+				}
+			}
+			if testing.Verbose() {
+				t.Logf("%s:\n%s", tc.name, strings.Join(pq.plans, "\n--\n"))
+			}
+		}
 		for _, b := range bad {
 			t.Error(b)
 		}
 	}
+}
+
+var (
+	sqliteWalk = regexp.MustCompile(`^\s*(SCAN|SEARCH) (users|u|usage|p)\b(.*)$`)
+	pgWalk     = regexp.MustCompile(`(Seq Scan on (users|usage)|Index (Only )?Scan( Backward)? using (\S+) on (users|usage))`)
+)
+
+// walksThePeople is what is wrong with the plan of a tiny organisation's list: it reads no table of the site's
+// people (users, usage) in the order of an index or whole, and does read the memberships. The ways into one
+// person's row (the primary key, the unique indexes) are the joins of a page.
+func walksThePeople(d store.Dialect, plan string) string {
+	if !strings.Contains(plan, "tenant_members") {
+		return "the memberships are not read"
+	}
+	for _, l := range strings.Split(plan, "\n") {
+		if d == store.SQLite {
+			m := sqliteWalk.FindStringSubmatch(l)
+			if m == nil {
+				continue
+			}
+			if m[1] == "SCAN" && !strings.Contains(l, "SCAN p") {
+				return "a walk of the people: " + l
+			}
+			if m[1] == "SEARCH" && !strings.Contains(m[3], "id=?") {
+				return "a search of the people that is not by key: " + l
+			}
+			continue
+		}
+		if m := pgWalk.FindStringSubmatch(l); m != nil {
+			if strings.HasPrefix(m[1], "Seq Scan") {
+				return "a scan of the people: " + l
+			}
+			if !strings.Contains(m[5], "pkey") && !strings.Contains(l, "usage_user") {
+				return "a walk of the people by " + m[5] + ": " + l
+			}
+		}
+	}
+	return ""
 }
 
 var sqliteScan = regexp.MustCompile(`^\s*SCAN (\S+)(.*)$`)

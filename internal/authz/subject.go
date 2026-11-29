@@ -54,37 +54,47 @@ func (s Subject) Active(tenant string) bool {
 	return ok && m.State == MemberActive
 }
 
-// PrimaryTenant is the first (by tenant id) of the organisations the subject
-// has an active membership in, other than home (the personal home, which
-// everyone is in): "" when it has none. It is what a request acts in when
-// nothing says which, until the session names the current organisation.
-func (s Subject) PrimaryTenant(home string) string {
-	first := ""
+// ActingTenant is the tenant a person acts in when nothing says which, until
+// the session names its current organisation: the one place the default is
+// decided, for the session's default tenant, a new space, a new OAuth grant,
+// the GitHub installations and MCP alike. A site administrator acts in home
+// (the personal home). Otherwise it is among the organisations where the
+// person has an ACTIVE membership (never a suspended one) and, when need names
+// keys, holds all of them there (a new space needs TenantSpacesCreate: a
+// viewer's organisation is not one to create in): the one they administer
+// (TenantSettingsRead) when exactly one candidate is, else the first by tenant
+// id, and home when there is none.
+func (s Subject) ActingTenant(home string, need ...Key) string {
+	if !s.Site.Empty() {
+		return home
+	}
+	first, admin, admins := "", "", 0
 	for t, m := range s.Members {
-		if t != home && m.State == MemberActive && (first == "" || t < first) {
-			first = t
-		}
-	}
-	return first
-}
-
-// OnlyHeldIn is the one tenant, other than home, the subject holds k in through
-// its roles there, when it holds it in exactly one and not across the site.
-func (s Subject) OnlyHeldIn(k Key, home string) (string, bool) {
-	if s.Site.Has(k) {
-		return "", false
-	}
-	only := ""
-	for t, set := range s.Tenant {
-		if t == home || !set.Has(k) {
+		if t == home || m.State != MemberActive {
 			continue
 		}
-		if only != "" {
-			return "", false
+		held := s.Tenant[t]
+		ok := true
+		for _, k := range need {
+			ok = ok && held.Has(k)
 		}
-		only = t
+		if !ok {
+			continue
+		}
+		if first == "" || t < first {
+			first = t
+		}
+		if held.Has(TenantSettingsRead) {
+			admin, admins = t, admins+1
+		}
 	}
-	return only, only != ""
+	switch {
+	case admins == 1:
+		return admin
+	case first != "":
+		return first
+	}
+	return home
 }
 
 // Can reports whether the subject holds k in tenant (tenant is ignored for a

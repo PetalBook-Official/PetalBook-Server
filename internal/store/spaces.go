@@ -60,7 +60,7 @@ func AddMember(ctx context.Context, q Q, spaceID, userID, role string, now time.
 		}
 	}
 	res, err := q.Exec(ctx, `INSERT INTO space_members(space_id, user_id, role, created)
-		SELECT s.id, u.id, ?, ? FROM spaces s JOIN users u ON `+inTenantSQL("u", "s.tenant_id")+` WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0`, role, ms(now), spaceID, userID)
+		SELECT s.id, u.id, ?, ? FROM spaces s JOIN users u ON `+inSpaceTenantSQL("u", "s")+` WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0`, role, ms(now), spaceID, userID)
 	if err := oneRow(res, err); err != nil {
 		return err
 	}

@@ -111,6 +111,11 @@ func (s *server) recycleItemFound(c *call, id string) (*store.RecycleItem, bool)
 		s.fail(c.w, err)
 		return nil, false
 	}
+	// A deleted person is an account: only a site key sees or restores their item.
+	if it.Kind == store.RecycleUser && !c.canAdministerAccount("", authz.TenantUsersManage) {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such item in the recycle bin.")
+		return nil, false
+	}
 	return it, true
 }
 
@@ -134,7 +139,7 @@ func (s *server) adminListRecycle(c *call) {
 	if !ok {
 		return
 	}
-	rows, next, err := store.ListRecycle(c.r.Context(), s.opt.Store.Q(), sc, store.RecycleFilter{Kind: kind, Query: q.Get("q"), After: q.Get("cursor"), Limit: limit})
+	rows, next, err := store.ListRecycle(c.r.Context(), s.opt.Store.Q(), sc, store.RecycleFilter{Kind: kind, NoUsers: !c.canAdministerAccount("", authz.TenantUsersManage), Query: q.Get("q"), After: q.Get("cursor"), Limit: limit})
 	if errors.Is(err, store.ErrBadCursor) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "That cursor is not one this list gave.")
 		return
@@ -412,6 +417,12 @@ func (s *server) planItems(c *call, sc store.Scope, req confirmRequest) (confirm
 	if len(items) != len(req.Items) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such item in the recycle bin.")
 		return confirmPlan{}, false
+	}
+	for _, it := range items {
+		if it.Kind == store.RecycleUser && !c.canAdministerAccount("", authz.TenantUsersManage) {
+			writeError(c.w, http.StatusNotFound, "not_found", "No such item in the recycle bin.")
+			return confirmPlan{}, false
+		}
 	}
 	ids := append([]string(nil), req.Items...)
 	sort.Strings(ids)

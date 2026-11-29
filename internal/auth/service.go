@@ -123,6 +123,10 @@ type Config struct {
 
 // Service is safe for concurrent use.
 type Service struct {
+	// entryHook replaces the read of a person's account and memberships that
+	// the sign-in gates make (tests inject a failure with it).
+	entryHook func(ctx context.Context, id string) (*store.User, authz.Subject, error)
+
 	cfg    Config
 	st     *store.Store
 	log    *slog.Logger
@@ -475,7 +479,9 @@ func (s *Service) SessionCookie(ctx context.Context, token string) *http.Cookie 
 	max := st.max
 	if row, _, err := store.LookupSession(ctx, s.st.Q(), hashToken(token)); err == nil {
 		if u, _, err := s.cachedEntry(ctx, row.UserID); err == nil {
-			_, max = s.lifetimesOfPerson(ctx, st, u)
+			if _, m := s.lifetimesOfPerson(ctx, st, u); m > 0 {
+				max = m
+			}
 		}
 	}
 	return s.newCookie(s.SessionCookieName(), token, int(max/time.Second))
@@ -819,11 +825,19 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	// them may take a second connection of the pool, and accounts made as many
 	// at a time as the pool has connections would each hold one and wait for
 	// another. Nothing inside the transaction below may touch the settings.
-	var peopleCap *int64
+	var peopleCap, homeCap *int64
 	if !p.Setup && p.NewTenant == nil {
 		var err error
 		if peopleCap, err = s.PeopleCap(ctx, p.TenantID); err != nil {
 			return nil, err
+		}
+		// Every account lives in the personal home: an organisation's accounts
+		// count against the home's cap too.
+		homeCap = peopleCap
+		if p.TenantID != store.DefaultTenantID {
+			if homeCap, err = s.PeopleCap(ctx, store.DefaultTenantID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	neverReuse, err := s.neverReuseNames(ctx)
@@ -916,13 +930,14 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			if err := store.InsertUser(ctx, q, row); err != nil {
 				return err
 			}
-			// The cap of the personal home is checked after the row is counted: the
-			// insert locks the tenant's usage row until the transaction ends, so
-			// concurrent accounts count one after the other (READ COMMITTED
-			// included). An organisation's cap is AddMembership's, below. The first
-			// account is not held to a cap that is no one's yet.
-			if !p.Setup && p.NewTenant == nil && p.TenantID == store.DefaultTenantID {
-				if err := withinPeople(ctx, q, p.TenantID, peopleCap, p.FirstOK); err != nil {
+			// The cap of the personal home is checked after the row is counted, for
+			// every account (they all live in it): the insert locks the tenant's
+			// usage row until the transaction ends, so concurrent accounts count
+			// one after the other (READ COMMITTED included). An organisation's cap
+			// is AddMembership's, below. The first account is not held to a cap
+			// that is no one's yet.
+			if !p.Setup && p.NewTenant == nil {
+				if err := withinPeople(ctx, q, store.DefaultTenantID, homeCap, p.FirstOK); err != nil {
 					return err
 				}
 			}

@@ -244,7 +244,7 @@ func TrimSessions(ctx context.Context, q Q, userID string, n int) error {
 	return err
 }
 
-// EndTenantSessions ends every session of the people with an active membership
+// EndTenantSessions ends every session of the people with a membership (suspended too)
 // of a tenant, recording reason for each (disabling the tenant: the interim
 // rule of 3.7 until PR 6, where a disabled organisation shuts only its own
 // context).
@@ -266,9 +266,9 @@ func DeleteTenantSessionEnds(ctx context.Context, q Q, tenantID, reason string) 
 	return err
 }
 
-// activeMembersSQL selects the people with an active membership of the tenant
+// activeMembersSQL selects the people with a membership (suspended too: the gates of heldTo count it) of the tenant
 // its one argument names.
-const activeMembersSQL = `SELECT user_id FROM tenant_members WHERE tenant_id = ? AND state = 'active'`
+const activeMembersSQL = `SELECT user_id FROM tenant_members WHERE tenant_id = ?`
 
 // DeleteExpiredSessions removes sessions idle since idleBefore or older than
 // createdBefore (recording each as ended at `at` for want of use), and reports
@@ -286,7 +286,7 @@ func DeleteExpiredSessions(ctx context.Context, q Q, idleBefore, createdBefore, 
 	member := func(tenant string) (string, []any) {
 		return ` AND user_id IN (` + activeMembersSQL + `) AND user_id IN (SELECT id FROM users WHERE site_admin = 0)`, []any{tenant}
 	}
-	inOrg := `user_id IN (SELECT user_id FROM tenant_members WHERE tenant_id <> ? AND state = 'active')`
+	inOrg := `user_id IN (SELECT user_id FROM tenant_members WHERE tenant_id <> ?)`
 	var restSQL string
 	var restArgs []any
 	for _, o := range own {

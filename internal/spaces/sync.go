@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/gitstore"
 	"petalbook.app/server/internal/perm"
@@ -199,7 +200,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		m.createMu.Unlock()
 		return Info{}, err
 	}
-	tenantID, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID)
+	tenantID, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID, authz.TenantSpacesCreate)
 	if err != nil {
 		m.createMu.Unlock()
 		return Info{}, err
@@ -743,7 +744,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		m.createMu.Unlock()
 		return Info{}, err
 	}
-	tenantID, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID)
+	tenantID, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID, authz.TenantSpacesCreate)
 	if err != nil {
 		m.createMu.Unlock()
 		return Info{}, err

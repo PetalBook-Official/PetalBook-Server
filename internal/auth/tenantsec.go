@@ -43,34 +43,44 @@ type held struct{ tenant, role string }
 
 // heldTo lists the gates a person is held to when they sign in or use a
 // session. INTERIM RULE until 3.7 PR 6 replaces it with per-organisation
-// proofs: every organisation where the person has an ACTIVE membership holds
-// them to its sign-in rules (ssoOnly, passkeyRoles, session lifetimes, a
-// disabled organisation), the strictest answer winning. A person of no
-// organisation is held to the personal home's, and a site administrator to the
-// site's. A person with one organisation is held exactly as the account's
-// single tenant held them before 3.7.
-func (s *Service) heldTo(ctx context.Context, u *store.User) []held {
+// proofs: every organisation where the person has a membership holds them to
+// its sign-in rules (ssoOnly, ssoOnlyAdmins, passkeyRoles, signin.social, the
+// session lifetimes, a disabled organisation), the strictest answer winning. A
+// SUSPENDED membership counts too, as the account's one tenant did before 3.7
+// (a suspension never loosens a rule). A person of no organisation is held to
+// the personal home's, and a site administrator to the site's. A person with
+// one organisation is held exactly as the account's single tenant held them.
+//
+// It fails closed: when the memberships cannot be read the error is returned,
+// and every gate built on it refuses (never the personal home's gates instead).
+func (s *Service) heldTo(ctx context.Context, u *store.User) ([]held, error) {
 	if u.IsSiteAdmin() {
-		return []held{{"", u.Role}}
+		return []held{{"", u.Role}}, nil
+	}
+	entry := s.cachedEntry
+	if s.entryHook != nil {
+		entry = s.entryHook
+	}
+	_, acc, err := entry(ctx, u.ID)
+	if err != nil {
+		return nil, err
 	}
 	var out []held
-	if _, acc, err := s.cachedEntry(ctx, u.ID); err == nil {
-		for t, m := range acc.Members {
-			if t != store.DefaultTenantID && m.State == authz.MemberActive {
-				out = append(out, held{t, m.Role})
-			}
+	for t, m := range acc.Members {
+		if t != store.DefaultTenantID {
+			out = append(out, held{t, m.Role})
 		}
 	}
 	if len(out) == 0 {
-		return []held{{store.DefaultTenantID, u.Role}}
+		return []held{{store.DefaultTenantID, u.Role}}, nil
 	}
 	slices.SortFunc(out, func(a, b held) int { return strings.Compare(a.tenant, b.tenant) })
-	return out
+	return out, nil
 }
 
 // disabledFor says whether a person may not sign in or keep a session for want
 // of an enabled account: the account is disabled, or an organisation they are
-// an active member of is (the interim rule of heldTo).
+// a member of is (the interim rule of heldTo). It fails closed.
 func (s *Service) disabledFor(ctx context.Context, u *store.User) bool {
 	if u.Disabled {
 		return true
@@ -78,7 +88,12 @@ func (s *Service) disabledFor(ctx context.Context, u *store.User) bool {
 	if !s.st.AnyTenantDisabled() {
 		return false
 	}
-	for _, h := range s.heldTo(ctx, u) {
+	gates, err := s.heldTo(ctx, u)
+	if err != nil {
+		s.log.Warn("could not read a person's memberships: refusing", "error", err)
+		return true
+	}
+	for _, h := range gates {
 		if s.st.TenantDisabled(h.tenant) {
 			return true
 		}
@@ -89,7 +104,11 @@ func (s *Service) disabledFor(ctx context.Context, u *store.User) bool {
 // lifetimesOfPerson is the shortest lifetimes of the organisations a person is
 // held to (the interim rule of heldTo).
 func (s *Service) lifetimesOfPerson(ctx context.Context, st *secState, u *store.User) (idle, max time.Duration) {
-	for i, h := range s.heldTo(ctx, u) {
+	gates, err := s.heldTo(ctx, u)
+	if err != nil {
+		return 0, 0 // fails closed: a session of no lifetime is ended
+	}
+	for i, h := range gates {
 		i2, m2 := s.lifetimesOf(ctx, st, h.tenant)
 		if i == 0 {
 			idle, max = i2, m2
@@ -134,7 +153,11 @@ func (s *Service) passkeyRoleHeld(ctx context.Context, st *secState, tenant, rol
 // passkeyRoleHeldBy says whether any organisation a person is held to requires
 // a passkey of their role there (the interim rule of heldTo).
 func (s *Service) passkeyRoleHeldBy(ctx context.Context, st *secState, u *store.User) bool {
-	for _, h := range s.heldTo(ctx, u) {
+	gates, err := s.heldTo(ctx, u)
+	if err != nil {
+		return true // fails closed
+	}
+	for _, h := range gates {
 		if s.passkeyRoleHeld(ctx, st, h.tenant, h.role) {
 			return true
 		}

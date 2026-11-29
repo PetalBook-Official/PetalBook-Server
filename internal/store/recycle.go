@@ -136,6 +136,9 @@ func GetRecycleItem(ctx context.Context, q Q, sc Scope, id string, withRecords b
 type RecycleFilter struct {
 	Kind  string
 	Query string
+	// NoUsers leaves the items of deleted people out (a person's account is the
+	// site's to restore, never an organisation's: 3.7).
+	NoUsers bool
 	// After is the cursor of the page ("<deleted ms>:<id>"; "" for the first).
 	After string
 	Limit int
@@ -153,6 +156,9 @@ func ListRecycle(ctx context.Context, q Q, sc Scope, f RecycleFilter) (out []Rec
 	where := []string{cond}
 	if f.Kind != "" {
 		where, args = append(where, `kind = ?`), append(args, f.Kind)
+	}
+	if f.NoUsers {
+		where = append(where, `kind <> 'user'`)
 	}
 	if f.Query != "" {
 		where, args = append(where, `name_key LIKE ? ESCAPE '\'`), append(args, "%"+likeEscape(FoldName(f.Query))+"%")
@@ -728,7 +734,7 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 			where := `WHERE s.id = ?`
 			wargs := []any{item.SpaceID}
 			if userCol >= 0 {
-				from += ` JOIN users u ON ` + inTenantSQL("u", "s.tenant_id")
+				from += ` JOIN users u ON ` + inSpaceTenantSQL("u", "s")
 				where += ` AND u.id = ? AND u.deleted_at IS NULL`
 				wargs = append(wargs, jsonValue(r[userCol]))
 			}
@@ -759,7 +765,7 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 			return out, err
 		}
 		res, err := q.Exec(ctx, `INSERT INTO space_members(space_id, user_id, role, created)
-			SELECT s.id, u.id, 'owner', ? FROM spaces s JOIN users u ON `+inTenantSQL("u", "s.tenant_id")+`
+			SELECT s.id, u.id, 'owner', ? FROM spaces s JOIN users u ON `+inSpaceTenantSQL("u", "s")+`
 			WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0
 			ON CONFLICT (space_id, user_id) DO UPDATE SET role = 'owner'`, ms(now), item.SpaceID, owner)
 		if err := oneRow(res, err); err != nil {
