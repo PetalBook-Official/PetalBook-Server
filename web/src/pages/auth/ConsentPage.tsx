@@ -66,8 +66,12 @@ function ConsentForm({ req, info, leave }: { req: string; info: ConsentInfo; lea
   const canWrite = info.scopes.includes('write') && !viewer
   const [access, setAccess] = useState<TokenAccess>('read')
   // Only the personal space is ticked to start with: the common wish, and a safe one.
+  // A grant is bound to one organization (or the personal home) and reaches only its spaces: the choice comes first,
+  // and the spaces offered are that place's. A person of one place is not asked.
+  const [tenant, setTenant] = useState(info.tenant)
   const [picked, setPicked] = useState<Set<string> | null>(null)
-  const chosen = picked ?? new Set(info.spaces.filter((s) => s.personal).map((s) => s.id))
+  const offered = info.spaces.filter((s) => s.tenant === tenant)
+  const chosen = picked ?? new Set(offered.filter((s) => s.personal).map((s) => s.id))
   const [busy, setBusy] = useState<'allow' | 'deny' | null>(null)
   const [left, setLeft] = useState(false)
   const [error, setError] = useState('')
@@ -96,8 +100,9 @@ function ConsentForm({ req, info, leave }: { req: string; info: ConsentInfo; lea
           ? {
               req,
               approve: true,
-              spaces: info.spaces.filter((s) => chosen.has(s.id)).map((s) => s.id),
+              spaces: offered.filter((s) => chosen.has(s.id)).map((s) => s.id),
               access: canWrite ? access : 'read',
+              tenant,
             }
           : { req, approve: false },
       )
@@ -153,6 +158,31 @@ function ConsentForm({ req, info, leave }: { req: string; info: ConsentInfo; lea
           )}
         </dl>
 
+        {info.tenants.length > 1 && (
+          <div className="grid min-w-0 gap-1.5" data-slot="consent-tenant">
+            <Label htmlFor="consent-tenant">{oa.consent.tenant}</Label>
+            <NativeSelect
+              id="consent-tenant"
+              value={tenant}
+              onChange={(e) => {
+                setTenant(e.target.value)
+                setPicked(null)
+                setProblem('')
+              }}
+              aria-describedby="consent-tenant-help"
+            >
+              {info.tenants.map((p) => (
+                <option key={p.id} value={p.id} disabled={!p.enabled}>
+                  {(p.home ? oa.consent.tenantHome : p.name) + (p.enabled ? '' : oa.consent.tenantOff)}
+                </option>
+              ))}
+            </NativeSelect>
+            <p id="consent-tenant-help" className="text-xs text-muted-foreground">
+              {oa.consent.tenantHelp}
+            </p>
+          </div>
+        )}
+
         {canWrite ? (
           <div className="grid min-w-0 gap-1.5">
             <Label htmlFor="consent-access">{oa.consent.access}</Label>
@@ -177,11 +207,11 @@ function ConsentForm({ req, info, leave }: { req: string; info: ConsentInfo; lea
 
         <fieldset className="grid min-w-0 gap-2" aria-describedby="consent-spaces-help">
           <legend className="mb-1 text-sm font-medium">{oa.consent.spaces}</legend>
-          {info.spaces.length === 0 ? (
+          {offered.length === 0 ? (
             <p className="text-sm text-muted-foreground">{oa.consent.noSpaces}</p>
           ) : (
             <ul className="grid min-w-0 gap-1.5">
-              {info.spaces.map((s) => (
+              {offered.map((s) => (
                 <li key={s.id} className="min-w-0">
                   <label className="flex min-w-0 items-start gap-2 text-sm">
                     <input
@@ -209,7 +239,7 @@ function ConsentForm({ req, info, leave }: { req: string; info: ConsentInfo; lea
         <FormMessage focusRef={messageRef}>{error}</FormMessage>
         {left && <FormMessage tone="info">{oa.consent.going}</FormMessage>}
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={busy !== null || left || info.spaces.length === 0} className="max-sm:w-full">
+          <Button type="submit" disabled={busy !== null || left || offered.length === 0} className="max-sm:w-full">
             {busy === 'allow' ? oa.consent.allowing : oa.consent.allow}
           </Button>
           <Button

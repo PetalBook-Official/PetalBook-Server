@@ -17,6 +17,8 @@ import { NotFoundPage } from '@/pages/NotFoundPage'
 import { RememberAccount } from '@/components/auth/RememberAccount'
 import { loginUrl } from '@/lib/auth'
 import { refreshFeaturesOnRefusal } from '@/lib/features'
+import { activeTenantClient } from '@/lib/tenantClient'
+import { TenantProvider } from '@/components/layout/TenantProvider'
 import { installSyncedPrefs } from '@/lib/syncedPrefs'
 import { t } from '@/i18n'
 import { ViewAsBanner, ViewAsEnded } from '@/components/viewas/Banner'
@@ -150,7 +152,10 @@ function AuthGate() {
   }
   return (
     <PrefsGate key={s.user?.id ?? 'local'} userId={s.user?.id ?? 'local'}>
-      <Outlet />
+      {/* What the tab reads is the current organization's (its own cache; every request names it). */}
+      <TenantProvider>
+        <Outlet />
+      </TenantProvider>
     </PrefsGate>
   )
 }
@@ -264,14 +269,19 @@ export default function App() {
   // A request refused because the space was switched off, or the person's role
   // no longer allows it, or a space that is not there: the list says so too, once it
   // is read again (and the space an administrator is viewing, which the list lacks).
-  useEffect(() => onSpaceAccess((space, notFound) => void refreshSpaceAccess(queryClient, space, notFound)), [])
+  useEffect(
+    () =>
+      onSpaceAccess((space, notFound) => void refreshSpaceAccess(activeTenantClient() ?? queryClient, space, notFound)),
+    [],
+  )
   // A write refused because the remote cannot be reached says the sync state
   // changed: look again, so the indicator by the space name is not out of date.
   useEffect(
     () =>
       onUnavailable(() => {
-        void queryClient.invalidateQueries({ queryKey: keys.spaces })
-        void queryClient.invalidateQueries({
+        const qc = activeTenantClient() ?? queryClient
+        void qc.invalidateQueries({ queryKey: keys.spaces })
+        void qc.invalidateQueries({
           predicate: (q) => q.queryKey[0] === 'space' && q.queryKey[2] === 'remote',
         })
       }),

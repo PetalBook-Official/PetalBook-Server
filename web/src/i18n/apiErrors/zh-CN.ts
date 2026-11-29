@@ -164,7 +164,6 @@ export const apiErrorsZhCN: ApiErrorTexts = {
   token_revoked: '这个授权已被撤销。',
   token_owner_disabled: '这个授权所属的账号已被停用。',
   token_scope: '这个令牌的范围不包括这里。',
-  tokens_off: '管理员已关闭 API 令牌。',
 
   // Connections and repositories.
   provider_not_configured: '服务器还没有配置这个平台。',

@@ -335,8 +335,11 @@ describe('what the app knows of a space it is showing', () => {
     await settle(() => text().includes(t.spaces.disabledTitle), 'the notice')
     // And back again.
     fx.call('POST', `/api/admin/spaces/${space}/enable`)
+    // The viewed space is read in the cache of the organization the app acts in.
     const { queryClient } = await import('@/App')
-    await act(async () => void (await queryClient.invalidateQueries({ queryKey: keys.viewedSpace(space) })))
+    const { activeTenantClient } = await import('@/lib/tenantClient')
+    const qc = activeTenantClient() ?? queryClient
+    await act(async () => void (await qc.invalidateQueries({ queryKey: keys.viewedSpace(space) })))
     await settle(() => text().includes('别人写的页面'), 'the pages again')
   })
 

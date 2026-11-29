@@ -1084,9 +1084,9 @@ export interface User {
   siteAdmin?: boolean
   // The personal home: always the default tenant (3.7); absent in single-user mode, which has none.
   tenant?: TenantRef
-  // The session user only: the organizations the person is in (memberships), and the tenant a request acts in when it
-  // names none, which the permissions are held in (the organization they administer, else the first they are in,
-  // else the home).
+  // The session user only: the organizations the person is in (memberships), and the tenant the request acts in, which
+  // the permissions are held in: the one it names (X-PetalBook-Tenant), else the session's last choice, else the
+  // organization they administer, else the first they are in, else the home.
   tenants?: UserTenant[]
   current?: string
   // The person's own limits (null follows the tenant); only the administrators' list and PATCH answer have it.
@@ -1194,6 +1194,8 @@ export interface ApiToken {
   prefix: string
   access: TokenAccess
   spaces: ApiTokenSpace[]
+  // The id of the tenant it is bound to.
+  tenant: string
   created: string
   expires: string | null
   lastUsed: string | null
@@ -1238,7 +1240,12 @@ export interface ConsentInfo {
   // The host may show as letters that look like others.
   punycode: boolean
   scopes: TokenAccess[]
-  spaces: { id: string; name: string; permissions: Permission[]; personal: boolean }[]
+  // Each space with the tenant it is in: a grant bound to a tenant reaches only that tenant's spaces.
+  spaces: { id: string; name: string; permissions: Permission[]; personal: boolean; tenant: string }[]
+  // The places the grant may be bound to (the personal home and the organisations the person is in); `enabled` is
+  // whether MCP is on there. `tenant` is the one chosen to start with.
+  tenants: { id: string; slug: string; name: string; home: boolean; enabled: boolean }[]
+  tenant: string
   user: { id: string; name: string }
 }
 export interface ConsentDecision {
@@ -1246,6 +1253,7 @@ export interface ConsentDecision {
   approve: boolean
   spaces?: string[]
   access?: TokenAccess
+  tenant?: string
 }
 
 export type ProviderKind = 'oidc' | 'saml' | 'github' | 'oauth2'

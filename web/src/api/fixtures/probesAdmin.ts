@@ -104,6 +104,7 @@ export function adminProbes(fx: FixtureServer): Call[] {
     prefix: 'pb_abc',
     access: 'read',
     spaces: [],
+    tenant: '0000000000',
     created: at,
     expires: '2027-01-01T00:00:00Z',
     lastUsed: null,

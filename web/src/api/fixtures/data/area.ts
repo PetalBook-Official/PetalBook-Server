@@ -149,6 +149,7 @@ export function addToken(d: Scene, name: string) {
     prefix: `pbk_${name}`.padEnd(12, 'x').slice(0, 12),
     access: 'read',
     spaces: [{ id: space.id, name: space.name }],
+    tenant: '0000000000',
     created: SETTLED,
     expires: '2099-01-01T00:00:00Z',
     lastUsed: null,

@@ -1,21 +1,28 @@
 // Who is signed in, and the pages around signing in: sessions, login, logout, setup, invites, providers, captcha,
 // passkeys, registration, password reset, OAuth consent; and the few reads every page makes at start (meta, settings). A login signs in the person named, whatever password came; a refusal is for `fx.fail`.
 
-import type { SessionInfo, SessionUser, SignInAnswer } from '../../types.ts'
-import type { AuthData } from '../data/model.ts'
+import type { ConsentInfo, SessionInfo, SessionUser, SignInAnswer } from '../../types.ts'
+import type { AuthData, FixtureData } from '../data/model.ts'
+import { actingTenant, currentTenantOf, HOME_ID, membershipsOf, tenantOfId } from '../places.ts'
 import { DEMO_ADMIN, DEMO_MEMBER, DEMO_VIEWER, type UserRec } from '../data/people.ts'
 import { add, newId, Refusal, reply, rfc3339, type Ctx, type Route } from '../kit.ts'
 
 export const view = ({ password: _p, passkeys: _k, ...user }: UserRec): SessionUser => (void _p, void _k, user)
-// The person as a session and a sign-in say them: with the memberships (none) and the organization a request acts in.
-const sessionView = (u: UserRec): SessionUser => ({ ...view(u), tenants: [], current: u.tenant?.id ?? '0000000000' })
+// The person as a session and a sign-in say them: with the memberships and the organization a request acts in.
+const sessionView = (d: FixtureData, u: UserRec, header?: string | null): SessionUser => ({
+  ...view(u),
+  tenants: membershipsOf(d, u.id),
+  current: currentTenantOf(d, u.id, header),
+})
 export const current = (a: AuthData) => a.users.find((u) => u.id === a.signedIn)
 
 // What every sign-in answers: the person with their permissions, and the hold on the session.
-function signIn(a: AuthData, u: UserRec): SignInAnswer {
+function signIn(d: FixtureData, u: UserRec): SignInAnswer {
+  const a = d.auth
   a.signedIn = u.id
   a.ended = undefined
-  return { user: sessionView(u), hold: a.hold }
+  a.currentTenant = undefined
+  return { user: sessionView(d, u), hold: a.hold }
 }
 
 // A new account takes after the demo person of its role: what that role holds is declared in data/people.ts.
@@ -42,7 +49,7 @@ export const authRoutes: Route[] = [
       const user = current(a)
       return {
         mode: a.mode,
-        user: user ? sessionView(user) : null,
+        user: user ? sessionView(c.data, user, c.headers?.get('x-petalbook-tenant')) : null,
         setup: a.setup,
         hold: user ? a.hold : null,
         ...(a.ended && !user ? { endedReason: a.ended } : {}),
@@ -60,7 +67,7 @@ export const authRoutes: Route[] = [
       // An address (it has an @) finds the account by its email, a name by its username.
       const u = a.users.find((x) => (id.includes('@') ? x.email.toLowerCase() === id : x.username === id))
       if (!u) throw new Refusal(401, 'unauthenticated', 'wrong username or password')
-      return signIn(a, u)
+      return signIn(c.data, u)
     },
   ],
   [
@@ -77,7 +84,7 @@ export const authRoutes: Route[] = [
       const a = c.data.auth
       const u = add(a.users, accountFrom(c, 'admin'))
       a.setup = false
-      return signIn(a, u)
+      return signIn(c.data, u)
     },
   ],
   [
@@ -94,7 +101,7 @@ export const authRoutes: Route[] = [
     '/api/invites/accept',
     (c) => {
       const a = c.data.auth
-      return reply(201, signIn(a, add(a.users, accountFrom(c, c.data.auth.invite?.role ?? 'member'))))
+      return reply(201, signIn(c.data, add(a.users, accountFrom(c, c.data.auth.invite?.role ?? 'member'))))
     },
   ],
   [
@@ -146,7 +153,7 @@ export const authRoutes: Route[] = [
     (c) => {
       const a = c.data.auth
       const u = a.users.find((x) => x.passkeys) ?? a.users[0]
-      return { ...signIn(a, u), return: c.query.get('return') ?? '/' }
+      return { ...signIn(c.data, u), return: c.query.get('return') ?? '/' }
     },
   ],
   // registration, password reset, email links
@@ -199,7 +206,7 @@ export const authRoutes: Route[] = [
           throw new Refusal(404, 'not_found', 'That link is not valid.')
         return reply(202, { request: waiting })
       }
-      return signIn(a, add(a.users, accountFrom(c, 'member')))
+      return signIn(c.data, add(a.users, accountFrom(c, 'member')))
     },
   ],
   [
@@ -239,18 +246,52 @@ export const authRoutes: Route[] = [
   [
     'GET',
     '/api/oauth/consent',
-    (c) => {
+    (c): ConsentInfo => {
       const info = c.data.auth.consents[c.query.get('req') ?? '']
       if (!info) throw new Refusal(404, 'not_found', 'no such request')
-      return info
+      // The places the grant may be bound to are the person's: their home and the organizations they are in.
+      const who = c.data.auth.signedIn ?? ''
+      const tenants = [
+        { id: HOME_ID, slug: 'default', name: 'Default', home: true, enabled: true },
+        ...membershipsOf(c.data, who)
+          .filter((m) => m.state === 'active')
+          .map((m) => ({ id: m.id, slug: m.slug, name: m.name, home: false, enabled: true })),
+      ]
+      return {
+        ...info,
+        tenants,
+        tenant: actingTenant(c),
+        spaces: info.spaces.map((s) => ({
+          ...s,
+          tenant: tenantOfId(c.data, s.id),
+        })),
+      }
     },
   ],
   [
     'POST',
     '/api/oauth/consent',
-    (c) => ({
-      redirect: c.body.approve ? 'https://client.example/cb?code=ok' : 'https://client.example/cb?error=access_denied',
-    }),
+    (c) => {
+      if (c.body.approve && c.body.tenant !== undefined)
+        currentTenantOf(c.data, c.data.auth.signedIn ?? '', String(c.body.tenant))
+      return {
+        redirect: c.body.approve
+          ? 'https://client.example/cb?code=ok'
+          : 'https://client.example/cb?error=access_denied',
+      }
+    },
+  ],
+  // The session's last choice of organization, which a request that names none falls back to.
+  [
+    'PUT',
+    '/api/session/tenant',
+    (c) => {
+      const who = c.data.auth.signedIn
+      if (!who || !c.body.tenant) throw new Refusal(400, 'invalid', 'Give the tenant: its id or its slug.')
+      const id = currentTenantOf(c.data, who, String(c.body.tenant))
+      c.data.auth.currentTenant = id
+      return { current: id }
+    },
   ],
 
   // what every page reads at start

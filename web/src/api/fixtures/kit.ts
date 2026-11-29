@@ -45,6 +45,8 @@ export interface Ctx {
   // The JSON the request carried ({} when it carried none).
   body: any
   raw?: Uint8Array
+  // The request's headers (null when a test calls the server without any).
+  headers: Headers | null
   now: () => number
 }
 export type Handler = (c: Ctx) => unknown

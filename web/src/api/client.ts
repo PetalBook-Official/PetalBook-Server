@@ -8,6 +8,7 @@ import { noteNetworkOk } from '@/lib/offline/status'
 import { forgetLastAccount } from '@/lib/lastAccount'
 import { scopeHeaderFor, scopeOfRequest } from '@/lib/adminScope'
 import { viewAsHeaders, viewAsId } from '@/lib/viewAs'
+import { tenantHeader } from '@/lib/currentTenant'
 
 import { ENDED_REASONS } from './types'
 import type {
@@ -412,6 +413,8 @@ export async function request<T>(
         // The console in a tenant's scope names it on every administration call (the one place that does), and a tab
         // that views the app as a person names its view on every call (lib/viewAs).
         ...scopeHeaderFor(path, scope),
+        // The organisation this tab acts in (lib/currentTenant), on every call.
+        ...tenantHeader(),
         ...viewAsHeaders(),
         ...(payload === undefined ? {} : { 'Content-Type': blob ? 'application/octet-stream' : 'application/json' }),
       },
@@ -782,6 +785,9 @@ export const api = {
     }
     return s
   },
+  // The session's current organisation, which a request that names none falls back to (the switcher sets it).
+  setSessionTenant: (tenant: string) =>
+    request<{ current: string }>('/session/tenant', { method: 'PUT', body: { tenant } }),
   setup: async (input: {
     token: string
     username: string
@@ -880,8 +886,14 @@ export const api = {
     request<MySettings>(`/settings${space ? `?space=${enc(space)}` : ''}`, { signal }),
   tokens: (signal?: AbortSignal) => request<{ tokens: ApiToken[] }>('/account/tokens', { signal }),
   // `expiresInDays` 0 is a token that never expires; left out, 90 days.
-  createToken: (input: { name: string; access: TokenAccess; spaces: string[]; expiresInDays?: number }) =>
-    request<CreatedToken>('/account/tokens', { method: 'POST', body: input }),
+  // `tenant` is the organisation (or the personal home) the token is bound to; left out, the current one.
+  createToken: (input: {
+    name: string
+    access: TokenAccess
+    spaces: string[]
+    expiresInDays?: number
+    tenant?: string
+  }) => request<CreatedToken>('/account/tokens', { method: 'POST', body: input }),
   revokeToken: (id: string) => request<void>(`/account/tokens/${enc(id)}`, { method: 'DELETE' }),
 
   // --- the notification centre and the person's own preferences ---

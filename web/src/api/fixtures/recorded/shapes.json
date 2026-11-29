@@ -797,7 +797,8 @@
       "name": "string"
      }
     ],
-    "state": "string"
+    "state": "string",
+    "tenant": "string"
    }
   ]
  },
@@ -2541,7 +2542,8 @@
       "name": "string"
      }
     ],
-    "state": "string"
+    "state": "string",
+    "tenant": "string"
    }
   ],
   "next": "string"
@@ -2923,6 +2925,10 @@
   "reason?": "string"
  },
  "GET /api/spaces 403": {
+  "error": "string",
+  "message": "string"
+ },
+ "GET /api/spaces 404": {
   "error": "string",
   "message": "string"
  },
@@ -4931,7 +4937,8 @@
      "name": "string"
     }
    ],
-   "state": "string"
+   "state": "string",
+   "tenant": "string"
   }
  },
  "POST /api/account/tokens 400": {
@@ -7256,6 +7263,17 @@
   "provider": "string"
  },
  "PUT /api/admin/tenants/{}/storage/target 501": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/session/tenant 200": {
+  "current": "string"
+ },
+ "PUT /api/session/tenant 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/session/tenant 404": {
   "error": "string",
   "message": "string"
  },

@@ -34,6 +34,8 @@ export interface Sent {
   type?: string | null
   scope?: string | null
   viewAs?: string | null
+  // The organization the page named (X-PetalBook-Tenant).
+  tenant?: string | null
 }
 
 interface Override {
@@ -95,6 +97,7 @@ export function createFixtureServer(options: FixtureOptions = {}): FixtureServer
       type: headers?.get('content-type') ?? null,
       scope: headers?.get('petalbook-scope') ?? null,
       viewAs: headers?.get('petalbook-view-as') ?? null,
+      tenant: headers?.get('x-petalbook-tenant') ?? null,
     })
     const at = overrides.findLastIndex((o) => o.method === method && match(o.pattern, path))
     if (at >= 0) {
@@ -126,6 +129,7 @@ export function createFixtureServer(options: FixtureOptions = {}): FixtureServer
           query: new URLSearchParams(search),
           body: json,
           raw,
+          headers,
           now,
         })
         if (isReply(out)) return out

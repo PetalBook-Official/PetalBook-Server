@@ -13,6 +13,8 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { openView } from '@/lib/adminView'
+import { adoptCurrentTenantId } from '@/lib/currentTenant'
+import { forgetTenantClients, mainClientOf } from '@/lib/tenantClient'
 import { browserNotifyOn } from '@/lib/browserNotify'
 import { waitForSaves } from '@/editor/saveController'
 import { noteWrote, wroteKey } from '@/lib/homePrefs'
@@ -184,13 +186,20 @@ export const syncOf = (s: SpaceInfo | undefined): SyncState => s?.sync ?? 'local
 
 // Fetched once and kept: it only changes when this app signs in or out, or a
 // request comes back 401 (see App.tsx), and each of those updates the cache.
+//
+// One for the tab, whatever organisation it acts in: it is read from the site's client even under an organisation's
+// (lib/tenantClient). Its `current` and permissions are those of the organisation the tab acts in (the requests carry it).
 export function useSession() {
-  return useQuery({
-    queryKey: keys.session,
-    queryFn: ({ signal }) => api.session(signal),
-    staleTime: Infinity,
-    gcTime: Infinity,
-  })
+  const qc = mainClientOf(useQueryClient())
+  return useQuery(
+    {
+      queryKey: keys.session,
+      queryFn: ({ signal }) => api.session(signal),
+      staleTime: Infinity,
+      gcTime: Infinity,
+    },
+    qc,
+  )
 }
 
 // Changes with create and rename, which update the cache themselves. While a
@@ -398,10 +407,22 @@ function startOver(qc: QueryClient) {
   qc.getMutationCache().clear()
 }
 
-export function applySession(qc: QueryClient, user: User | null) {
-  const prev = qc.getQueryData<SessionInfo>(keys.session)
+// Nobody acts in an organisation now: every organisation's cache is dropped with the person's, and the tab has no
+// current organisation until the next person's session names one.
+function startOverEverywhere(qc: QueryClient) {
+  const main = mainClientOf(qc)
   startOver(qc)
-  qc.setQueryData<SessionInfo>(keys.session, { ...(prev ?? { mode: 'accounts' as const }), user, setup: false })
+  if (main !== qc) startOver(main)
+  forgetTenantClients()
+  adoptCurrentTenantId(null)
+  return main
+}
+
+export function applySession(qc: QueryClient, user: User | null) {
+  const main = mainClientOf(qc)
+  const prev = main.getQueryData<SessionInfo>(keys.session)
+  startOverEverywhere(qc)
+  main.setQueryData<SessionInfo>(keys.session, { ...(prev ?? { mode: 'accounts' as const }), user, setup: false })
 }
 
 // After a sign-in: the cache starts over for the new person, and the session is the server's answer to the sign-in
@@ -410,12 +431,13 @@ export function applySession(qc: QueryClient, user: User | null) {
 // how it happened.
 export function applySignIn(qc: QueryClient, answer: SignInAnswer) {
   clearPendingMethod()
-  const prev = qc.getQueryData<SessionInfo>(keys.session)
-  startOver(qc)
+  const main = mainClientOf(qc)
+  const prev = main.getQueryData<SessionInfo>(keys.session)
+  startOverEverywhere(qc)
   // Why an earlier session ended is not this one's: a later sign-out must not show it again.
   const { endedReason: _ended, ...kept } = prev ?? { mode: 'accounts' as const }
   void _ended
-  qc.setQueryData<SessionInfo>(keys.session, {
+  main.setQueryData<SessionInfo>(keys.session, {
     ...kept,
     user: answer.user,
     hold: answer.hold,

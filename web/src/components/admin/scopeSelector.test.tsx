@@ -35,7 +35,8 @@ const routes = (
 )
 
 const ids: Record<string, string> = {}
-async function open(path: (id: Record<string, string>) => string, scene: (d: FixtureData) => void) {
+// `member`: the person at the console is one of Acme's people (else their reach there is the scope list alone).
+async function open(path: (id: Record<string, string>) => string, scene: (d: FixtureData) => void, member = true) {
   await m?.unmount()
   m = await mount(routes, {
     signIn: true,
@@ -47,8 +48,8 @@ async function open(path: (id: Record<string, string>) => string, scene: (d: Fix
         ids.acme = addTenant(d, 'acme', 'Acme').id
         ids.beta = addTenant(d, 'beta', 'Beta Labs').id
         scene(d)
-        // An organization's people are its memberships (3.7).
-        d.admin.members[ids.acme] = d.auth.users.slice(0, 2).map((u) => ({
+        // An organization's people are its memberships (3.7); the person at the console is not one of them (their reach is the scope list).
+        d.admin.members[ids.acme] = d.auth.users.slice(member ? 0 : 1, 2).map((u) => ({
           userId: u.id,
           role: 'member',
           via: 'invite',
@@ -135,6 +136,7 @@ describe("the console's scope selector", () => {
         asTenantAdmin(d)
         d.admin.scopeTenants.push(ids.acme)
       },
+      false,
     )
     await settle(() => adminCalls().some((r) => r.scope === `tenant:${ids.acme}`), "Acme's people")
     expect(locationText()).toBe(`/admin/t/${ids.acme}/users/all`)
@@ -149,6 +151,7 @@ describe("the console's scope selector", () => {
         asTenantAdmin(d)
         d.admin.scopeTenants.push(ids.acme)
       },
+      false,
     )
     await settle(() => locationText() === '/admin/users/all', 'sent to their own console')
     expect(adminCalls().filter((r) => r.scope)).toEqual([])

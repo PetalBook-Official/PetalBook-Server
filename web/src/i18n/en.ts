@@ -513,6 +513,17 @@ export const en: Messages = {
     disabledAdminLink: 'Go to administration',
     disabledBack: 'Back to my spaces',
   },
+  // The switcher of the organization the app acts in (the top of the sidebar).
+  tenantSwitcher: {
+    label: 'Switch organization',
+    title: 'Switch organization',
+    home: 'Personal',
+    homeNote: 'Your own spaces',
+    search: 'Search organizations',
+    noMatch: 'No organization matches',
+    current: 'Current',
+    failed: 'Could not switch organization',
+  },
   view: { label: 'View', list: 'List', cards: 'Cards', table: 'Table', board: 'Board', read: 'Reading' },
   // The saved views of a folder or a tag: the tabs above the listing.
   views: {

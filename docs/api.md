@@ -42,7 +42,7 @@ The web app talks to the server only through this API.
   `Retry-After`) and `space_full` (507).
   Requests with an API token or an OAuth access token have codes of their
   own: `token_invalid`, `token_expired`, `token_revoked`,
-  `token_owner_disabled` (401), `token_scope` and `tokens_off` (403); see
+  `token_owner_disabled` (401), `token_scope` and `feature_off` (403); see
   "API tokens".
 - **Cross-site requests.** These rules keep other web sites from using a
   browser to change pages, and in loopback-only mode from reading them. They
@@ -5989,8 +5989,10 @@ is not open to tokens. So:
 | `token_revoked` | revoked by its owner or an administrator |
 | `token_owner_disabled` | the owner's account is disabled; the token works again if it is enabled |
 
-`403 tokens_off` when an administrator has switched tokens off (see
-"Machine access" under "Administration"); the tokens are kept. After 10
+`403 feature_off` (with `feature: "features.tokens"`) when the organisation the
+token is bound to has switched tokens off (see "Machine access" under
+"Administration"; from 3.7 a token is bound to one tenant, whichever the person
+is acting in); the tokens are kept. After 10
 failed tokens (`token_invalid`, `token_expired`, `token_revoked`) from one
 client address in a minute, further token requests from it answer
 `429 rate_limited` with `Retry-After`, as sign-in does. OAuth access tokens on
@@ -6049,6 +6051,15 @@ never. Every space must be one the caller is a member of now
 (`404 not_found` naming the first that is not); `write` is accepted for a
 space where the caller is only a viewer, since what counts is the role when the
 token is used.
+
+**The token is bound to one tenant** (3.7): `tenant` (an id or a slug, optional)
+names it, by default the current organisation (`X-PetalBook-Tenant`, see "The
+current organisation"). It must be the personal home or an organisation the
+caller is an active member of (`404 not_found` otherwise, as for one that does
+not exist), and every space must be one of that tenant's: a space of another
+tenant is "not one the caller is a member of" for this token, though they are a
+member of both. `features.tokens` is read for the tenant the token is bound to
+(`403 feature_off`). The token's JSON has `tenant`, the id it is bound to.
 
 `201` with `{"token": Token, "secret": "pbk_…"}` and `Cache-Control: no-store`.
 The secret is in this answer only; it cannot be shown again.
@@ -6229,19 +6240,36 @@ The consent page reads `GET /api/oauth/consent?req=…`:
 ```json
 {"client": {"name": "Notes helper", "id": "https://app.example/client.json", "host": "app.example"},
  "redirectHost": "localhost", "punycode": false, "scopes": ["read", "write"],
- "spaces": [{"id": "01JD3K8Q7Z", "name": "My notes", "permissions": ["read", "write", "members", "manage"], "personal": true}],
+ "spaces": [{"id": "01JD3K8Q7Z", "name": "My notes", "permissions": ["read", "write", "members", "manage"], "personal": true,
+             "tenant": "0000000000"}],
+ "tenants": [{"id": "0000000000", "slug": "default", "name": "Default", "home": true, "enabled": true},
+             {"id": "01JDT3NANT", "slug": "acme", "name": "Acme", "home": false, "enabled": true}],
+ "tenant": "01JDT3NANT",
  "user": {"id": "01JD3K7A2M", "name": "Kazuha"}}
 ```
 
 The page shows who asks (the name is the client's own claim; the host is what
 can be trusted, and `punycode` warns of a host that may look like another), where
-the answer goes, and the person's spaces to choose from (none chosen at first
-except the personal one), and offers read or read-and-write when `write` was
-asked for. It answers with `POST /api/oauth/consent`:
+the answer goes, which organisation the grant is bound to, and that
+organisation's spaces to choose from (none chosen at first except the personal
+one), and offers read or read-and-write when `write` was asked for.
+
+**The grant is bound to one tenant** (3.7), chosen here: `tenants` are the
+places the person may choose (their personal home and the organisations they
+are an active member of; `enabled` is whether `features.mcp` is on there), `tenant` the one the page starts
+with (the current organisation, when MCP is on there), and each space says which
+tenant it is in. The grant reaches only that tenant's spaces, whatever else the
+person is a member of. The authorization starts when MCP is on in at least one of the places
+(`403 access_denied` otherwise). It answers with `POST /api/oauth/consent`:
 
 ```json
-{"req": "…", "approve": true, "spaces": ["01JD3K8Q7Z"], "access": "write"}
+{"req": "…", "approve": true, "spaces": ["01JD3K8Q7Z"], "access": "write", "tenant": "01JDT3NANT"}
 ```
+
+`tenant` (an id or a slug) is optional and defaults to the current organisation. A
+tenant the person is not an active member of is `404 not_found`; one where
+`features.mcp` is off is `403 feature_off`. Both consent routes answer
+`403 feature_off` when MCP is off in every place the person could choose.
 
 `200` with `{"redirect": "https://…?code=…&state=…&iss=…"}` (or
 `error=access_denied` when `approve` is false), to which the page sends the
@@ -7143,7 +7171,9 @@ not have the feature, the route is `403 feature_off` before its handler runs**
   not belong to it: listing and revoking one's tokens and grants, the
   administration of the settings themselves.
 - Routes that belong to a feature: `POST /api/account/tokens`
-  (`features.tokens`); `GET`/`POST /api/oauth/consent` (`features.mcp`);
+  (`features.tokens`, for the current tenant and for the tenant named in the body);
+  `GET`/`POST /api/oauth/consent` (`features.mcp`, asked by the handler: it is that of the tenant the person
+  chooses, so the route declares none);
   `GET /api/sync/heads`, `…/sync/catalog`, `…/changes`, `…/sync/pages`
   (`features.offline`); `POST /api/admin/tenants` (`features.tenancy`);
   `POST /api/account/emails`, `…/emails/verify`, `…/emails/primary` and
@@ -7151,8 +7181,8 @@ not have the feature, the route is `403 feature_off` before its handler runs**
   that is off by default);
   `POST`/`DELETE /api/admin/spaces/{space}/view` (`features.adminView`, through
   its key). Checks that depend on more than the switch stay where they are: a
-  token or an OAuth access token is refused with `tokens_off` or `404` at `/mcp`
-  when its owner's tenant has the feature off, registration is also held to mail
+  token or an OAuth access token is refused with `feature_off` (also at `/mcp`)
+  when the tenant it is bound to has the feature off, registration is also held to mail
   being ready and answers before anybody is known, and a secret of a tenant is
   refused by the feature of the secret named in the path.
 - `GET /api/settings` says which features the caller's tenant has, with an
@@ -12384,12 +12414,21 @@ membership is listed with `state: "suspended"` and reaches nothing.
 ### The current organisation
 
 - The web app's addresses carry the organisation: `/o/{slug}/…`, and `/` for the
-  personal home. `/s/{space}` stays: the space decides its own tenant. Every
-  request the app makes sends `X-PetalBook-Tenant: {id}` (the default tenant's id
-  for the personal home).
+  personal home (the addresses are the web part's last PR; until then the app
+  switches by the header alone and goes to `/`). `/s/{space}` stays: the space
+  decides its own tenant. Every request the app makes sends
+  `X-PetalBook-Tenant: {id}` (the default tenant's id for the personal home);
+  the slug is accepted too.
 - A request without the header uses the session's last current tenant
-  (`PUT /api/session/tenant` with `{"tenant": id}` sets it; the switcher calls
-  it), so plain links work. The session field is only a fallback.
+  (`PUT /api/session/tenant` with `{"tenant": id}` sets it and answers
+  `{"current": id}`; the switcher calls it), so plain links work. The session
+  field is only a fallback: one that stopped being the person's (they were
+  removed, or suspended) is ignored, never an error. With neither, the tenant the
+  person acts in by default is the organisation they administer when exactly one,
+  else the first they are an active member of, else the personal home; a site
+  administrator acts in the personal home. `PUT /api/session/tenant` answers `404 not_found` for a
+  tenant the person is not an active member of, `400 invalid` for no tenant, and
+  is a person's own route (`403 token_scope` with a token).
 - The header is checked against the person's active memberships held in memory
   with their permission entry (one lookup): a tenant they are not an active
   member of (and that is not the personal home) answers `404 not_found`, as an
@@ -12400,32 +12439,44 @@ membership is listed with `state: "suspended"` and reaches nothing.
   `viewer` gets `403 forbidden`; see "The viewer role"), the settings layer of
   everything that is not a space, and the administration pages (`/api/admin/…`
   act on the current tenant for a tenant administrator; site administrators keep
-  `?tenant=`). In the personal home a new space is a personal space.
+  `?tenant=`; `PetalBook-Scope` still wins on administration routes, and when the
+  current organisation is not one the person administers the console opens the
+  one they do). In the personal home a new space is a personal space: the home
+  admits to its shared spaces only people of no organisation, so a person of
+  organisations has their personal space there and `POST /api/spaces` answers
+  `403 forbidden` (switch to an organisation first).
 - What it does not decide: a route that names a space acts on the space's
   tenant. The person's permission there is their effective permission
   (memberships and groups, as 3.2), capped by their role in that tenant
   (`viewer`).
 - Two tabs may show two organisations at once: the session is not bound to one.
 
-`GET /api/session` gains `current` (tenant id), `home` and `tenants` (the
-switcher's list: id, slug, name, role, and whether the organisation needs a
-verification the session lacks), answered from the cache.
+`GET /api/session` gains `current` (the tenant id the request acts in: the header's,
+else the session's, else the default; a token's own is the tenant it is bound
+to), `home` and `tenants` (the switcher's list: id, slug, name, role and state,
+and, from PR 6, whether the organisation needs a verification the session
+lacks), answered from the cache. `permissions` are those held in `current`.
 
 ### Tokens, OAuth and MCP
 
 - An API token and an OAuth grant are **bound to one tenant** when made
-  (`tenant_id` is required, with no default in storage): `POST /api/tokens` takes
+  (`tenant_id` is required, with no default in storage): `POST /api/account/tokens` takes
   `tenant` (default: the current one); the OAuth consent page asks which
   organisation (or the personal home) the client may reach. The binding never
   changes, and the bound tenant must be one the person is an active member of.
 - A bound token reaches only spaces of its tenant the person can reach; for any
-  other space the answer is `404 not_found`. The check is one comparison of the
-  space's tenant with the token's, next to 3.2's.
+  other space the answer is `404 not_found` (a space it does not name is still
+  `403 token_scope`). The check is one comparison of the
+  space's tenant with the token's, next to 3.2's. A token's requests act in its
+  tenant: `X-PetalBook-Tenant` may only repeat it (another tenant, the personal
+  home included, is `404 not_found`), and `GET /api/spaces` lists only its tenant's.
 - MCP's `tools/list`, `spaces_list` and search see only the bound tenant's spaces.
 - Leaving or being removed from a tenant revokes the tokens and grants bound to
   it (the person's other tokens stay).
 - While the bound tenant lacks `features.tokens` (tokens) or `features.mcp`
-  (OAuth grants and MCP), they answer `403 feature_off`.
+  (OAuth grants and MCP), they answer `403 feature_off` with `feature`. The
+  authorization server itself is not there (`404`) only while MCP is off
+  everywhere (the site's own value).
 - A token bound to an organisation whose rules need a proof (`ssoOnly`) is
   authorised once through that organisation's SSO; the later expiry of a
   session's proof does not affect an authorised token.
@@ -13684,14 +13735,14 @@ rule or lock can force: "Settings by layer"). `GET /api/admin/access` and `PUT
 /api/admin/access` are gone (`404`).
 
 `features.tokens`: API tokens of the people of the tenant are accepted (off:
-every API token of the tenant answers `403 tokens_off`; nothing is deleted, and
+every API token bound to the tenant answers `403 feature_off`; nothing is deleted, and
 turning it on again brings them back). It is known once the token's owner is,
 so an unknown token is `401 token_invalid` whatever the settings say. OAuth
 grants are not API tokens: they keep working on `/mcp` until `features.mcp` is
 switched off for the tenant.
 
-`features.mcp`: `/mcp` is served to the tenant's people (off: `404 not_found`
-after the credential is read; grants are kept). The authorization server's own
+`features.mcp`: `/mcp` is served to credentials bound to the tenant (off: `403
+feature_off`, with `feature: "features.mcp"`, after the credential is read; grants are kept). The authorization server's own
 endpoints (`/.well-known/…`, `/oauth/…`) answer `404` while the site's own value
 is off. Both are read from the settings' cache, so no request costs a query for
 them.
