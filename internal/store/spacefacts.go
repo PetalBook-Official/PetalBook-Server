@@ -190,7 +190,21 @@ func hasConnectionSQL(id string) string {
 // so the look at the connections below takes its snapshot only once any other
 // transaction that held the row has committed. SQLite has one writer at a time.
 func settleConnected(ctx context.Context, q Q, userID string) error {
-	if err := lockHomeFor(ctx, q, userID); err != nil { // the home's row first (see addUsage)
+	read := func() (have, want int64, found bool, err error) {
+		err = q.QueryRow(ctx, `SELECT u.connected, CASE WHEN `+hasConnectionSQL("u.id")+` THEN 1 ELSE 0 END
+			FROM usage u WHERE u.kind = 'user' AND u.id = ? AND u.tenant_id = ?`, userID, DefaultTenantID).Scan(&have, &want)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, false, nil
+		}
+		return have, want, err == nil, err
+	}
+	// Nothing to write, nothing to lock: the common case.
+	if have, want, found, err := read(); err != nil || !found || have == want {
+		return err
+	}
+	// A change will be written: the home's row first (see addUsage), then the
+	// person's, and the look is made again under the locks.
+	if err := lockHomeFor(ctx, q, userID); err != nil {
 		return err
 	}
 	if isPostgres(q) {
@@ -203,13 +217,8 @@ func settleConnected(ctx context.Context, q Q, userID string) error {
 			return err
 		}
 	}
-	var have, want int64
-	err := q.QueryRow(ctx, `SELECT u.connected, CASE WHEN `+hasConnectionSQL("u.id")+` THEN 1 ELSE 0 END
-		FROM usage u WHERE u.kind = 'user' AND u.id = ? AND u.tenant_id = ?`, userID, DefaultTenantID).Scan(&have, &want)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && have == want) {
-		return nil
-	}
-	if err != nil {
+	have, want, found, err := read()
+	if err != nil || !found || have == want {
 		return err
 	}
 	c, err := countedIn(ctx, q, userID)

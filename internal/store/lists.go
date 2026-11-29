@@ -15,6 +15,7 @@ import (
 	"context"
 	"database/sql"
 	"strconv"
+	"sort"
 	"strings"
 	"time"
 )
@@ -861,18 +862,36 @@ func (s *Store) SettleDeadlines(ctx context.Context, p RemotePolicy) (changed in
 			}
 			return nil
 		}
+		// The rows are written in the global order of the usage rows (the
+		// personal home's first, then the tenants', then the people's; see
+		// addUsage), never in the order of a map, so that a pass cannot wait for
+		// an organisation's row while holding one a membership change wants first.
+		type write struct {
+			k string
+			w pair
+		}
+		var writes []write
 		for k, w := range want {
 			if have[k] != w {
-				if err := set(k, w); err != nil {
-					return err
-				}
+				writes = append(writes, write{k, w})
 			}
 		}
 		for k := range have {
 			if _, ok := want[k]; !ok {
-				if err := set(k, pair{}); err != nil {
-					return err
-				}
+				writes = append(writes, write{k, pair{}})
+			}
+		}
+		home := UsageTenant + "\x00" + DefaultTenantID
+		sort.Slice(writes, func(i, j int) bool {
+			a, b := writes[i].k, writes[j].k
+			if (a == home) != (b == home) {
+				return a == home
+			}
+			return a < b
+		})
+		for _, x := range writes {
+			if err := set(x.k, x.w); err != nil {
+				return err
 			}
 		}
 		return nil
