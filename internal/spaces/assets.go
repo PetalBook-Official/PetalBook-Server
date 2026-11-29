@@ -565,6 +565,16 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	}
 	m.remoteMu.Lock()
 	defer m.remoteMu.Unlock()
+	{
+		var repoID int64
+		prov := store.ProviderGit
+		if ghCred != nil {
+			repoID, prov = ghCred.RepoID, req.Provider
+		}
+		if err := m.checkRepoFree(ctx, id, store.RoleAssets, prov, repoID, remote.URL); err != nil {
+			return nil, err
+		}
+	}
 	old, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err

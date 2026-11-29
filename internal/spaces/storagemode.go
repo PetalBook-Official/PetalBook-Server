@@ -26,6 +26,14 @@ const (
 // storage target, and the tenant has none (409 no_storage_target).
 var ErrNoStorageTarget = errors.New("the organization has no storage target")
 
+// RepoInUseError refuses connecting a space to a repository that another space
+// follows (409 repo_in_use): one repository is one space's remote.
+type RepoInUseError struct{ Repo string }
+
+func (e *RepoInUseError) Error() string {
+	return "The repository " + e.Repo + " is already the remote of a space: a repository belongs to one space."
+}
+
 // ErrTargetBound refuses moving a space made at its organisation's storage
 // target off it: its remote is not changed or removed, though the same
 // repository may be connected again (409 conflict).

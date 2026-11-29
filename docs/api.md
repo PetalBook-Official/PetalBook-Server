@@ -11359,6 +11359,14 @@ ones that spaces are still on:
     nothing is kept, and the space does not exist.
   - **Deleting or purging the space keeps the repository**, untouched and with
     no archive: its record goes to `released`.
+  - **One repository, one space.** For every space, whatever its mode or
+    credential, a repository that another space follows (in either role) cannot
+    be connected, as a remote or an attachment repository, nor taken by a new
+    space: `409 repo_in_use`. A space's attachment repository is not its own
+    content repository either. The repository is found by the provider's id
+    where the row has one, else by its address (any spelling of it); one made at
+    a target for another space is refused in any state, also after that space was
+    purged. The same space connecting the repository it has again is allowed.
   - **A space stays at its target.** `PUT` of another repository, or any other
     credential, and `DELETE` of its remote answer `409 conflict`; the same
     repository connected again is allowed. The same holds for its attachment
@@ -12300,6 +12308,7 @@ exist, a `before` that is not a time, or a `dry_run` that is not a boolean.
 | `confirm_required` | 409 | a change of a feature, a plan or its assignment that stops something in use (`features.domains`, `features.ownSso`, `features.ownCaptcha`, and `storage.mode` or `storage.assets` for a tenant that has spaces at its storage target), now or at a later start or end of a rule, without the confirmation of `change_capabilities`; turning a domain's join off, or removing the domain, while requests to join by it wait, without the confirmation of `domain_join_off`; with `plan` |
 | `plan_in_use` | 409 | deleting a plan that tenants use; with `tenants` |
 | `partial_unsupported` | 409 | connecting a space to a host that cannot sync partially while `storage.partial.unsupported` is `refuse`; with `host` and `provider` |
+| `repo_in_use` | 409 | connecting a space (or making one) with a repository that another space already follows, in either role (found by the provider's repository id, else by its address), or that was made at a storage target for another space; a space's attachment repository is not its own content repository either; the same space connecting the repository it has again is fine |
 | `no_storage_target` | 409 | making a space in `tenant` mode when the organisation has no usable storage target |
 | `not_implemented` | 501 | an organisation's own GitHub App as the target's App |
 | `storage_target_error` | 502 | the storage target could not make a space's repository (the name was taken twice, the platform refused); with `reason` |

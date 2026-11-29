@@ -482,6 +482,16 @@ func (m *Manager) Connect(ctx context.Context, h *Handle, req ConnectRequest) (*
 	}
 	m.remoteMu.Lock()
 	defer m.remoteMu.Unlock()
+	{
+		var repoID int64
+		prov := store.ProviderGit
+		if ghCred != nil {
+			repoID, prov = ghCred.RepoID, req.Provider
+		}
+		if err := m.checkRepoFree(ctx, id, store.RoleContent, prov, repoID, remote.URL); err != nil {
+			return nil, err
+		}
+	}
 	old, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err

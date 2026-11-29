@@ -258,6 +258,9 @@ type Options struct {
 	// SyncHook, if set, is told the steps of making a space with a provider's
 	// repository ("repo-created", "connected"), before the next one (tests).
 	SyncHook func(step string)
+	// TargetSweepEvery is how often the repositories made at storage targets that
+	// no space took are looked at while serving (5 minutes when 0).
+	TargetSweepEvery time.Duration
 }
 
 // Defaults for closing spaces that are not in use.

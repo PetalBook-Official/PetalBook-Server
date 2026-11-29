@@ -171,6 +171,33 @@ func (b *createBucket) take(key string, perHour, n int, now time.Time) (time.Dur
 	return 0, true
 }
 
+// refund gives back tokens for repositories that were never made.
+func (b *createBucket) refund(key string, perHour, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.by[key]; e != nil {
+		e.tokens = min(float64(min(burstOfCreates, perHour)), e.tokens+float64(n))
+	}
+}
+
+// refundCreates gives back what was reserved for repositories that were not
+// made (the platform failed before the repository, or the attachment repository
+// was given up).
+func (m *Manager) refundCreates(ctx context.Context, tenant string, n int) {
+	if n <= 0 {
+		return
+	}
+	perHour := 20
+	if m.st.set != nil {
+		if e, err := m.st.set.Get(ctx, tenant, settings.StorageTargetCreatesPerHour); err == nil {
+			if v, ok := e.Value.(int64); ok {
+				perHour = int(min(v, 1<<30))
+			}
+		}
+	}
+	m.tgate.creates.refund(tenant, perHour, n)
+}
+
 // takeCreates spends n repositories of the tenant's hourly cap
 // (storage.target.createsPerHour, 20 by default; a burst of 5), all or none.
 // A cap whose burst cannot hold all n gives optional ones up: it returns how
@@ -272,6 +299,9 @@ const targetSweepEvery = 5 * time.Minute
 
 // sweepTargetReposEvery sweeps until the manager is closed.
 func (m *Manager) sweepTargetReposEvery(every time.Duration) {
+	if m.opt.TargetSweepEvery > 0 {
+		every = m.opt.TargetSweepEvery
+	}
 	ctx := m.closedCtx()
 	t := time.NewTicker(every)
 	defer t.Stop()

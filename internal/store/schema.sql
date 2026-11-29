@@ -377,6 +377,8 @@ CREATE TABLE remotes (
 -- "The spaces using a connection": one index scan for both roles.
 CREATE INDEX remotes_installation ON remotes(installation_id) WHERE installation_id <> 0;
 CREATE INDEX remotes_cred_user ON remotes(cred_user_id) WHERE cred_user_id <> '';
+-- "Is this repository some space's remote".
+CREATE INDEX remotes_repo ON remotes(repo_id) WHERE repo_id <> 0;
 -- "The spaces made at a storage target".
 CREATE INDEX remotes_target ON remotes(target_id) WHERE target_id <> '';
 

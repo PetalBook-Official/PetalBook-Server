@@ -262,6 +262,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		}
 	}
 
+	madeRepos := 0 // repositories made at a target, to give back what was reserved for the rest
 	var plan *connections.Plan
 	var cred *connections.Cred
 	var repo *connections.Repo
@@ -279,6 +280,9 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		if took < n {
 			assetsName = "" // the cap leaves room for the space's own repository only
 		}
+		// What was reserved for repositories that are not made is given back.
+		reserved := took
+		defer func() { m.refundCreates(ctx, tenantID, reserved-madeRepos) }()
 		plan = tgt.plan
 	} else if g.Create {
 		if plan, err = planCreate(ctx, gh, sc, userID, g.Owner); err != nil {
@@ -286,6 +290,9 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		}
 	} else {
 		if cred, repo, err = resolveExisting(ctx, gh, sc, userID, g.Owner, g.Name, ""); err != nil {
+			return Info{}, err
+		}
+		if err := m.checkRepoFree(ctx, "", store.RoleContent, g.Provider, repo.ID, gh.RepoURL(repo.Owner, repo.Name)); err != nil {
 			return Info{}, err
 		}
 	}
@@ -327,6 +334,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 			}
 		}
 		created = true
+		madeRepos++
 		m.hook("repo-created")
 	} else if g.Create {
 		if repo, err = gh.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: g.Name, Private: g.Private, Description: g.Description}); err != nil {
@@ -391,6 +399,9 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 				alt = suffixed(g.Name, stg.ID()) + "-assets"
 			}
 			arepo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, alt, stg.ID(), store.RoleAssets)
+			if err == nil {
+				madeRepos++
+			}
 		} else {
 			arepo, err = gh.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: assetsName, Private: g.Private, Description: "Attachments of " + g.Name})
 		}
@@ -443,6 +454,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 			c.Msg = fmt.Sprintf("the attachment repository %s/%s cannot be used (%s); the space's repository %s can", g.Owner, assetsName, ge.Msg, repo.FullName)
 			c.Repo = repo.Ref()
 			return Info{}, &c
+		}
+	}
+	if !g.Create && arepo != nil {
+		if err := m.checkRepoFree(ctx, "", store.RoleAssets, g.Provider, arepo.ID, gh.RepoURL(arepo.Owner, arepo.Name)); err != nil {
+			return Info{}, err
 		}
 	}
 	id := stg.ID()
@@ -710,6 +726,9 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		return Info{}, err
 	}
 	if err := m.CheckPartialHost(ctx, creator, remote.Host); err != nil {
+		return Info{}, err
+	}
+	if err := m.checkRepoFree(ctx, "", store.RoleContent, store.ProviderGit, 0, remote.URL); err != nil {
 		return Info{}, err
 	}
 	// The quota counts the spaces being made as well as the ones that exist;

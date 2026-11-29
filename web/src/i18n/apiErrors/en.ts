@@ -84,6 +84,7 @@ export const apiErrorsEn: ApiErrorTexts = {
     'Your organisation has no storage target yet. Ask its administrators to set one up, or pick another place.',
   storage_target_error:
     'Your organisation’s storage could not make the repository, so nothing was kept. Try again, or ask its administrators.',
+  repo_in_use: 'That repository is already the remote of another space. Use a repository of its own.',
   not_implemented: 'This is not available on this server yet.',
   confirm_stale: 'Things changed after the confirmation. Confirm again.',
   confirm_required: 'This feature is in use. Look at what would stop, then confirm.',

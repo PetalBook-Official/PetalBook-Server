@@ -854,6 +854,7 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 	var req *spaces.RequiredError
 	var pue *spaces.PartialUnsupportedError
 	var tgte *spaces.TargetError
+	var riu *spaces.RepoInUseError
 	var rle *spaces.RateLimitedError
 	var full *spaces.SpaceFullError
 	var setErr *settings.Error
@@ -886,6 +887,8 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 			size = ftl.Size
 		}
 		tooLarge(w, ftl.Limit, size, ftl.Name)
+	case errors.As(err, &riu):
+		writeError(w, http.StatusConflict, "repo_in_use", riu.Error())
 	case errors.Is(err, spaces.ErrTargetBound):
 		writeError(w, http.StatusConflict, "conflict", err.Error()+": connect the same repository again, or ask for a new space elsewhere.")
 	case errors.As(err, &tgte):
