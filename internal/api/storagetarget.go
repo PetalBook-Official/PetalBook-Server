@@ -234,6 +234,7 @@ func (s *server) tenantPutStorageTarget(c *call) {
 			Msg: "This server does not allow storing spaces on that GitHub host: an administrator of the server adds it to storage.hosts."})
 		return
 	}
+	started := s.now()
 	res, err := svc.VerifyTarget(ctx, tenant, req.Installation)
 	if err != nil {
 		s.fail(c.w, err)
@@ -252,6 +253,17 @@ func (s *server) tenantPutStorageTarget(c *call) {
 		}
 		row = store.StorageTarget{Owner: tenant, ProviderID: github.ProviderID, InstallationID: req.Installation, Namespace: res.Account, NamespaceID: res.AccountID,
 			App: "site", Prefix: prefix, State: res.State(), StateError: res.Error, CheckedAt: now, InUse: true, UpdatedBy: c.user().ID, Created: now, Updated: now}
+		// What landed since the check (GitHub suspended the installation, it was
+		// disconnected here) is not written over with "ok".
+		if row.State == store.TargetOK {
+			gone, err := s.targetBrokenSince(ctx, q, tenant, req.Installation, started)
+			if err != nil {
+				return err
+			}
+			if gone != "" {
+				row.State, row.StateError = store.TargetBroken, gone
+			}
+		}
 		if cur != nil && cur.ProviderID == row.ProviderID && cur.InstallationID == row.InstallationID {
 			// The same installation: its prefix (for new spaces) and state change.
 			row.ID, row.Created = cur.ID, cur.Created
@@ -278,7 +290,7 @@ func (s *server) tenantPutStorageTarget(c *call) {
 		return store.PutStorageTarget(ctx, q, row)
 	})
 	if err != nil {
-		s.fail(c.w, err)
+		s.failTargetWrite(c.w, err)
 		return
 	}
 	d := map[string]any{"action": "set", "target": row.ID, "installation": row.InstallationID, "owner": row.Namespace, "prefix": row.Prefix, "state": row.State}
@@ -290,6 +302,41 @@ func (s *server) tenantPutStorageTarget(c *call) {
 	}
 	s.auditTarget(c, tenant, d)
 	s.answerStorageTarget(c, tenant, http.StatusOK, res.Warnings)
+}
+
+// targetBrokenSince says why the tenant's use of an installation stopped after
+// a moment, inside the transaction that is about to say it works: the claim is
+// gone, or a target of the tenant on it was broken since then. "" when nothing
+// did.
+func (s *server) targetBrokenSince(ctx context.Context, q store.Q, tenant string, installation int64, since time.Time) (string, error) {
+	claim, err := store.GetGitHubInstallation(ctx, q, installation)
+	switch {
+	case errors.Is(err, store.ErrNotFound) || (err == nil && claim.OwnerTenant != tenant):
+		return store.TargetNotInstalled, nil
+	case err != nil:
+		return "", err
+	}
+	on, err := store.StorageTargetsOnInstallation(ctx, q, installation)
+	if err != nil {
+		return "", err
+	}
+	for _, t := range on {
+		if t.Owner == tenant && t.State == store.TargetBroken && t.Updated.After(since) {
+			return t.StateError, nil
+		}
+	}
+	return "", nil
+}
+
+// failTargetWrite answers a failed write of a target: two PUTs at once that
+// both found none in use meet the unique index, and the second is a conflict
+// to try again, not a server error.
+func (s *server) failTargetWrite(w http.ResponseWriter, err error) {
+	if store.IsUnique(err) {
+		writeError(w, http.StatusConflict, "conflict", "Another change of the storage target was made at the same time: look again and retry.")
+		return
+	}
+	s.fail(w, err)
 }
 
 func (s *server) tenantDeleteStorageTarget(c *call) {

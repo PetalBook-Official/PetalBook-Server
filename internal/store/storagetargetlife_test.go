@@ -140,6 +140,9 @@ func TestStorageTargetsFollowTheirInstallation(t *testing.T) {
 			t.Fatalf("%+v", r)
 		}
 		// Another organisation's account, or a target that is not broken, is left.
+		if err := store.RecordStorageTargetCheck(ctx, q, "TG1", store.TargetOK, "", "", now); err != nil {
+			t.Fatal(err)
+		}
 		if rb, _ = store.RebindStorageTargets(ctx, q, "T1", "51", 10, now); len(rb) != 0 {
 			t.Fatalf("%v", rb)
 		}

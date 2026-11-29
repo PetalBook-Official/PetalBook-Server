@@ -106,19 +106,21 @@ type Service struct {
 	c     *githubapp.Client
 	tok   *connections.Tokens
 
-	mu        sync.Mutex
-	cur       *appState // nil: not loaded
-	curAt     time.Time
-	attempts  *attemptStore
-	manifests *attemptStore           // the attempts to make the App: apart from attempts (see manifestCapacity)
-	noApp     map[string]time.Time    // GitHub logins the App is known not to be installed for, until (guarded by mu)
-	rechecked map[string]time.Time    // PetalBook user ids, until when their next recheck is refused (guarded by mu)
-	pending   map[string]*pendingApp  // Apps GitHub made that could not be saved, by administrator (guarded by mu)
-	onLost    func(spaceIDs []string) // told the spaces that lost GitHub access (guarded by mu)
-	onChange  func(userID string)
-	gate      func(ctx context.Context, tenant string) bool // what a check of a storage target is paid with (guarded by mu)
-	onTarget  func(ctx context.Context, c TargetChange)     // told a target changed by itself (guarded by mu)
-	autoAt    time.Time                                     // when the App was last re-checked because a token was refused
+	mu         sync.Mutex
+	cur        *appState // nil: not loaded
+	curAt      time.Time
+	attempts   *attemptStore
+	manifests  *attemptStore           // the attempts to make the App: apart from attempts (see manifestCapacity)
+	noApp      map[string]time.Time    // GitHub logins the App is known not to be installed for, until (guarded by mu)
+	rechecked  map[string]time.Time    // PetalBook user ids, until when their next recheck is refused (guarded by mu)
+	pending    map[string]*pendingApp  // Apps GitHub made that could not be saved, by administrator (guarded by mu)
+	onLost     func(spaceIDs []string) // told the spaces that lost GitHub access (guarded by mu)
+	onChange   func(userID string)
+	gate       func(ctx context.Context, tenant string) bool // what a check of a storage target is paid with (guarded by mu)
+	retryEvery time.Duration                                 // how long a check of a storage target that could not run waits to be tried again (guarded by mu)
+	verifyHook func()                                        // called after a verification, by tests only (guarded by mu)
+	onTarget   func(ctx context.Context, c TargetChange)     // told a target changed by itself (guarded by mu)
+	autoAt     time.Time                                     // when the App was last re-checked because a token was refused
 	// guard says whether a person's sign-in link may be given up (they have
 	// another way to sign in); providersChanged is told when the GitHub row
 	// was written, so the sign-in side reads it again.

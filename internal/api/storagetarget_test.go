@@ -226,7 +226,7 @@ func TestASuspendedInstallationBreaksTheTargetAndItsSpacesUntilItIsLifted(t *tes
 		f := ghTenFx(t, a)
 		inst := connectOrg(t, a, f, "adm-b-gh", "acme-gh")
 		tg := targetOf(t, putTarget(f.admB, f.tenB, inst, "").want(t, 200, ""))
-		sp := spaceAtTarget(t, a, f, "At target", tg["id"].(string), inst)
+		sp := realSpaceAtTarget(t, a, f, "At target", tg["id"].(string))
 		deliver := func() {
 			for _, e := range a.fake.Events() {
 				deliverGitHub(t, a, e).want(t, 204, "")
@@ -254,6 +254,18 @@ func TestASuspendedInstallationBreaksTheTargetAndItsSpacesUntilItIsLifted(t *tes
 		deliver()
 		if g = targetOf(t, f.admB.do("GET", tpath(f.tenB), nil).want(t, 200, "")); g["state"] != "ok" || g["reason"] != "" {
 			t.Fatalf("%v", g)
+		}
+		// Its space works again: the remote leaves access_lost.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			rem, err = store.GetRemote(t.Context(), a.st.Q(), sp, store.RoleContent)
+			if err == nil && rem.State != store.RemoteError {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the space is still %+v %v", rem, err)
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 		// GitHub's doing is audited, with no one to blame.
 		a.auth.FlushAudit(t.Context())

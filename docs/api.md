@@ -11271,13 +11271,15 @@ ones that spaces are still on:
   letter or a digit, optionally ending with a dash; it goes before the names of
   the repositories of spaces made from then on.
 - **Checks**, in this order, on `PUT` and on a check by hand:
-  1. the installation is the tenant's own, on an organisation: anything else
+  1. the host (github.com) is in `storage.hosts`: it says nothing of any
+     installation and asks GitHub nothing (`400 invalid`, `reason:
+     "host_not_allowed"` on a `PUT`; a check by hand marks the target broken
+     with it);
+  2. the installation is the tenant's own, on an organisation: anything else
      (another tenant's installation, a person's, one that does not exist) is
      the same `400 invalid` with `reason: "installation_not_yours"`, so the
      route is no way to find out about installations (`reason:
      "not_organization"` for an installation on a person's account);
-  2. the host (github.com) is in `storage.hosts` (`reason: "host_not_allowed"`
-     on a `PUT`; a check marks the target broken with it);
   3. GitHub, asked as the App: the installation is not suspended, it was granted
      `administration: write` and `contents: write`, and a token with
      `administration: write` and no repository named can be made. When
@@ -11287,11 +11289,17 @@ ones that spaces are still on:
   Each check spends one request of the tenant's outbound share
   (`rate.outboundPerMinute`, `429 rate_limited` with `Retry-After` when it is
   spent), and a check by hand runs at most once a minute for each tenant
-  (`429`).
+  (`429`). A re-check that GitHub's event asked for, or that follows a
+  reinstall, and that the share or an unreachable GitHub refused, is tried
+  again a minute later (up to five times), not dropped.
 - **State.** `ok`, `checking` (not checked yet), or `broken` with `reason`:
   `suspended`, `not_installed` (the App was uninstalled, or the installation
   was disconnected here), `not_organization`, `host_not_allowed` or
-  `missing_permission:administration` / `missing_permission:contents`. A target
+  `missing_permission:administration` / `missing_permission:contents`. What
+  landed while a `PUT` was checking (a suspension, a disconnect) is not written
+  over with `ok`. Two `PUT`s at once that both create the target: the second is
+  `409 conflict`. When a target works again after a suspension or a reinstall,
+  its spaces' remotes leave `access_lost`. A target
   that fails the permission or suspension check is saved as `broken`, with its
   reason, rather than refused: the page shows what to fix.
 - **One repository per space**, never one repository for the tenant. A space

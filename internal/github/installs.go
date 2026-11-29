@@ -405,7 +405,7 @@ func (s *Service) disconnect(ctx context.Context, o store.InstallOwner, id int64
 		return nil, err
 	}
 	for _, t := range targets {
-		if t.Owner == o.TenantID {
+		if t.Owner == o.TenantID && !(t.State == store.TargetBroken && t.StateError == store.TargetNotInstalled) {
 			t.State, t.StateError = store.TargetBroken, store.TargetNotInstalled
 			s.targetChanged(ctx, t, "disconnect")
 		}

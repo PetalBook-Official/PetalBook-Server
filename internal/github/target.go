@@ -112,6 +112,70 @@ func reasonErr(reason, format string, a ...any) *connections.Error {
 // spent (429) or GitHub that cannot be reached. Each check spends one request
 // of the tenant's outbound share.
 func (s *Service) VerifyTarget(ctx context.Context, tenant string, id int64) (*TargetCheck, error) {
+	res, err := s.verifyTarget(ctx, tenant, id)
+	s.mu.Lock()
+	f := s.verifyHook
+	s.mu.Unlock()
+	if f != nil && err == nil {
+		f()
+	}
+	return res, err
+}
+
+// SetVerifyHook sets a function called after each verification, before its
+// result is used. For tests, which make something happen in that gap.
+func (s *Service) SetVerifyHook(f func()) {
+	s.mu.Lock()
+	s.verifyHook = f
+	s.mu.Unlock()
+}
+
+// SetTargetRetry sets how long a check of a target that could not run (the
+// tenant's outbound share was spent, GitHub could not be reached) waits before
+// it is tried again; a minute by default.
+func (s *Service) SetTargetRetry(d time.Duration) {
+	s.mu.Lock()
+	s.retryEvery = d
+	s.mu.Unlock()
+}
+
+// maxTargetRetries bounds the later tries of one check that could not run.
+const maxTargetRetries = 5
+
+// retryCheck tries a check of a target again later: the one a spent share or
+// an unreachable GitHub refused is not dropped. A target that works by then,
+// or is gone, ends it.
+func (s *Service) retryCheck(id, by string, attempt int) {
+	if attempt >= maxTargetRetries {
+		return
+	}
+	s.mu.Lock()
+	d := s.retryEvery
+	s.mu.Unlock()
+	if d <= 0 {
+		d = time.Minute
+	}
+	time.AfterFunc(d, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		t, err := store.GetStorageTarget(ctx, s.opt.Store.Q(), id)
+		if err != nil || t.State == store.TargetOK {
+			return
+		}
+		got, res, err := s.CheckTarget(ctx, t)
+		if err != nil {
+			s.retryCheck(id, by, attempt+1)
+			return
+		}
+		s.targetChanged(ctx, *got, by)
+		if res.Error == "" {
+			s.restoreSpaces(ctx, *got)
+			s.changed("")
+		}
+	})
+}
+
+func (s *Service) verifyTarget(ctx context.Context, tenant string, id int64) (*TargetCheck, error) {
 	st, err := s.need(ctx)
 	if err != nil {
 		return nil, err
@@ -257,10 +321,12 @@ func (s *Service) targetEvent(ctx context.Context, action string, id int64) erro
 			got, res, err := s.CheckTarget(ctx, t)
 			if err != nil {
 				s.log.Warn("could not check a storage target after GitHub's event", "action", action, "reason", reason(err))
+				s.retryCheck(t.ID, "github", 0)
 				continue
 			}
 			if res.Error == "" {
 				fixed = true
+				s.restoreSpaces(ctx, *got)
 			}
 			s.targetChanged(ctx, *got, "github")
 		}
@@ -285,10 +351,14 @@ func (s *Service) rebindTargets(ctx context.Context, tenant string, acct githuba
 		if err != nil {
 			continue
 		}
-		if got, _, err := s.CheckTarget(ctx, t); err == nil {
+		if got, res, err := s.CheckTarget(ctx, t); err == nil {
 			t = *got
+			if res.Error == "" {
+				s.restoreSpaces(ctx, t)
+			}
 		} else {
 			s.log.Warn("could not check a storage target after its installation came back", "reason", reason(err))
+			s.retryCheck(tid, "reinstall", 0)
 		}
 		s.targetChanged(ctx, t, "reinstall")
 	}
@@ -296,6 +366,14 @@ func (s *Service) rebindTargets(ctx context.Context, tenant string, acct githuba
 
 // suspendedMessage is what a space on a suspended installation says.
 const suspendedMessage = "this space lost GitHub access: the installation it syncs through is suspended on GitHub; it works again when the installation is unsuspended"
+
+// restoreSpaces gives the spaces of a target that works again the access they
+// lost when its installation was suspended or went away.
+func (s *Service) restoreSpaces(ctx context.Context, t store.StorageTarget) {
+	if _, err := store.RestoreInstallationAccessLost(ctx, s.opt.Store.Q(), t.InstallationID, store.InstallOwner{TenantID: t.Owner}, s.opt.Now()); err != nil {
+		s.log.Error("could not give a storage target's spaces their access back", "error", err)
+	}
+}
 
 func (s *Service) lost(ids []string) {
 	s.mu.Lock()

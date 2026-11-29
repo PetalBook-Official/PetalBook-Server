@@ -81,8 +81,8 @@ func RebindStorageTargets(ctx context.Context, q Q, tenant, accountID string, in
 		ids = nil
 		olds := map[string]int64{}
 		rows, err := q.Query(ctx, `SELECT id, installation_id FROM storage_targets
-			WHERE owner = ? AND provider_id = ? AND namespace_id = ? AND state = ? AND installation_id <> ? ORDER BY id`,
-			tenant, ProviderGitHub, accountID, TargetBroken, installation)
+			WHERE owner = ? AND provider_id = ? AND namespace_id = ? AND state IN (?, ?) AND installation_id <> ? ORDER BY id`,
+			tenant, ProviderGitHub, accountID, TargetBroken, TargetChecking, installation)
 		if err != nil {
 			return err
 		}
