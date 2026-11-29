@@ -19,8 +19,7 @@ Decided:
     site admin can change them; the tenant admin can only view them. At least
     these exist (key names and defaults are in `docs/api.md`):
     - Sign-in: the tenant's own SSO providers (`signin.sso`), domain
-      verification (`signin.domains`), managed accounts
-      (`signin.managedAccounts`, 3.7), the choice of social sign-in methods
+      verification (`signin.domains`), the choice of social sign-in methods
       (`signin.socialChoice`), IdP group mapping to organization admin
       (`signin.idpAdmins`, formerly the site-wide switch `auth.idpAdmins`);
     - Data: **letting tenant admins view and export the contents of organization
@@ -812,239 +811,230 @@ For the owner to decide (do it by the default in parentheses for now):
    created any more. The alternative is a grace period, after which they become
    read-only, which will work better once billing exists).
 
-**The 3.7 contract** (2026-11-23): the endpoints and error codes are written in
-the new "Several organisations per account" section of `docs/api.md`. On the same
-day the owner brought "one account in several organizations" forward from phase 5
-(formerly 5.14) to here, following Notion. The design is written after 3.6 is
-merged.
+**The 3.7 contract** (2026-11-23, revised 2026-11-29): the endpoints and error
+codes are written in the "Several organisations per account" section of
+`docs/api.md`, and the design is in `docs/design/3-7.md`. On 2026-11-23 the owner
+brought "one account in several organizations" forward from phase 5 (formerly
+5.14) to here, following Notion. On 2026-11-29 the owner made the final
+decisions below, which replace the earlier "managed accounts" part entirely.
 
 **Session shapes reserved in 3.6** (no behaviour yet): `sessions` has
 `current_tenant` ('' is the person's own context), `proofs` (JSON: tenant id to
 `{method, provider, at, seen}`, method `sso|domain|password|passkey|social`, times
-in epoch milliseconds) and `client` (`web|app`, which picks the site-set sliding
-lifetime: app 30 days, web 7). An organization that enforces its SSO or verified
-domain gates only its own context: its spaces open only in a session that holds a
-live proof for it; switching between verified contexts is free. Sign-in fills
-`client` (`web` until a request says otherwise) and the home proof. The session
-cache keeps what it read, never writes it back, and the hourly update writes
-`last_used` only; `current_tenant` and `proofs` change only through
+in epoch milliseconds; 3.7 adds `emergency`) and `client` (`web|app`, which picks
+the site-set sliding lifetime: app 30 days, web 7). An organization that enforces
+its SSO or verified domain gates only its own context: its spaces open only in a
+session that holds a live proof for it; switching between verified contexts is
+free. Sign-in fills `client` (`web` until a request says otherwise) and the home
+proof. The session cache keeps what it read, never writes it back, and the hourly
+update writes `last_used` only; `current_tenant` and `proofs` change only through
 `UpdateSessionState`, which drops the session's cache entry. A request adds no
 query and no write.
 
-Decided:
+Decided (owner, 2026-11-29, final): **organisations manage only organisation
+things; a person manages their own account, whatever its email** ("组织只管组织，
+个人管个人，无论邮箱").
 
-- **A person's home and organizations**: each account has one home
-  (`users.tenant_id` is now called the home, with the column name unchanged) and a
-  membership table `tenant_members` (tenant, person, role
-  `admin` / `member` / `viewer`, how they joined, when). Personal spaces are in the
-  home, and a shared space belongs to one organization. An account can be a member
-  of several organizations: by invitation, by joining by domain, by instant join
-  through the organization's SSO, or by creating one itself. The organization is
-  switched at the top left of the UI, and "Personal" is one of the entries. When
-  there is only one place to go, the switcher is not shown.
-- **Organization-enforced SSO and per-organization verification** (the owner
-  2026-11-24):
-  - An organization admin can turn on "enforce SSO" (`signin.enforceSSO`, which can
-    be turned on only after the 3.6 tenant SSO is configured and has passed its
-    test): to access this organization's spaces and data, the session must carry
-    this organization's most recent SSO verification. A session signed in with a
-    password, social sign-in or a passkey cannot enter this organization. **The
-    personal area and other organizations are not affected.**
-  - **No sign-out, no signing in again**: the session additionally records
-    "per-organization verification" (tenant, provider, verification time, expiry).
-    When switching from the personal area to this organization, the organization
-    in the switcher list has a lock next to it (not an exclamation mark, which
-    looks like an error) and "Verification needed". Clicking it opens a dialog:
-    "Acme requires signing in with your company account", saying that the
-    personal space is not affected and the person will not be signed out, with
-    "Cancel" on the left of the buttons and the main button "Continue with
-    <IdP name>" on the right. The IdP's name and icon are filled in by the tenant
-    itself when configuring SSO. After verification the person returns to where
-    they were going. Opening a page in the organization directly from a link opens
-    the same dialog in place, and opens that page after verification. The API
-    answers `403 sso_required` (with `tenant`, the provider's name and icon, and
-    the address to start verification).
-  - **Validity periods differ by client** (the owner 2026-11-24):
-    - By default **all are sliding**: the app **30 days**, the web **7 days**
-      (used within the period, it is extended by another period);
-    - **Set only by the site admin** (`signin.orgVerify.app`, `.web`: sliding or
-      fixed, the number of days, and an optional "maximum validity", not set by
-      default). **Tenants have no such layer**, following the practice of OpenAI
-      Business and others, and organization admins cannot change it. This is a
-      setting that exists only at the site layer (see "Every site-wide setting can
-      be "default" or "forced"" above).
+- **No managed or held accounts.** There is no `users.held`, no `managed_by`, no
+  managed domains, no `features.managedAccounts` or `signin.managedAccounts`, and
+  no "move into the organization" for personal spaces. "Managed accounts" is
+  dropped from 3.7. An account made by an organization admin (#137) is an
+  ordinary personal account plus a membership.
+- **Organization admins manage memberships only**: role, suspend, remove. They
+  never act on the account itself (password reset, disabling, deleting, name,
+  email, passkeys, sessions, links, tokens). Only site admins act on accounts;
+  anyone else gets `403 account_not_held`.
+- **A person's home and organizations**: the personal home is the default tenant
+  (`0000000000`). It has no membership rows (every account is implicitly in it,
+  and only site admins administer it), and **personal spaces always live in the
+  default tenant**. The membership table `tenant_members` (tenant, person, role
+  `admin` / `member` / `viewer`, `role_source`, how they joined, state `active` /
+  `suspended`, `emergency`, when) replaces the person's single tenant: `role` and
+  `role_source` move off `users` onto the membership, and `users.tenant_id` goes
+  (or stays only as the always-default `home_tenant`, if something still needs
+  it). An account can be a member of several organizations: by invitation, by
+  joining by domain, by instant join through the organization's SSO, by an
+  admin adding it, or by creating one itself. The organization is switched at the
+  top left of the UI, and "Personal" is one of the entries. When there is only one
+  place to go, the switcher is not shown.
+- **Organization-enforced SSO is `signin.ssoOnly`** (the key 3.6 built; the name
+  `signin.enforceSSO` of the 2026-11-24 text is dropped) and **per-organization
+  verification** (the owner 2026-11-24):
+  - An organization admin can turn on `signin.ssoOnly` (which needs the 3.6 tenant
+    SSO to be configured and to have passed its test, and at least one emergency
+    account, below): to access this organization's spaces and data, the session
+    must carry this organization's most recent SSO verification. A session signed
+    in with a password, social sign-in or a passkey cannot enter this
+    organization. **The personal area and other organizations are not affected.**
+  - **No sign-out, no signing in again**: the session records, per organization,
+    "tenant, provider, verification time, expiry" in `sessions.proofs`. When
+    switching from the personal area to this organization, the organization in the
+    switcher list has a lock next to it (not an exclamation mark, which looks like
+    an error) and "Verification needed". Clicking it opens a dialog: "Acme
+    requires signing in with your company account", saying that the personal
+    space is not affected and the person will not be signed out, with "Cancel" on
+    the left of the buttons and the main button "Continue with <IdP name>" on the
+    right. The IdP's name and icon are filled in by the tenant itself when
+    configuring SSO. After verification the person returns to where they were
+    going. Opening a page in the organization directly from a link opens the same
+    dialog in place, and opens that page after verification. The API answers
+    `403 tenant_sso_required` (with `tenant`, the provider's name and icon, and
+    the address to start verification). `sso_required` is the 409 of registration
+    (3.6) and keeps that meaning only.
+  - **Lifetimes** (revised 2026-11-29): the account's session follows the
+    personal home, which is the site's layer. An organization's `sessions.*`
+    (`sessions.idleDays`, `sessions.maxDays`, 3.6) caps **only the lifetime of that
+    organization's proof**, and can only tighten the site's values. The site's
+    sliding defaults for the client type (the app 30 days, the web 7, by how the
+    session was created, not by request headers) are the ceiling a proof is under;
+    the separate `signin.orgVerify.*` settings of the 2026-11-24 text were never
+    built and are dropped, because `sessions.*` already carries the same layers.
     The cost of sliding is stated: if the company disables a person on its side,
     they will not be signed out automatically as long as they keep using it. The
-    answers are that the organization admin removes them in PetalBook (effective
-    at once), the site sets a maximum validity, and SCIM later. The client type is
-    decided by how the session was created (the app's sign-in flow and device
-    token), not by request headers. Even if someone imitates the app in a browser,
-    they only get the period the site set for the app.
-  - **Tokens by scope**: when creating a token one chooses the scope (the personal
-    area only, or tick several organizations). A token for the personal area
-    always works, regardless of any organization's settings. To access the data of
-    an organization with enforced SSO, the token must first be authorized once
-    through that organization's SSO (following GitHub), and the expiry of the
+    answers are that the organization admin removes or suspends them in PetalBook
+    (effective at once), the organization sets a shorter `sessions.maxDays`, and
+    SCIM later.
+  - **Tokens by scope**: when creating a token one chooses the organization it is
+    bound to (the personal area, or one organization). A token for the personal
+    area always works, regardless of any organization's settings. To access the
+    data of an organization with `ssoOnly`, the token must first be authorized
+    once through that organization's SSO (following GitHub), and the expiry of the
     session's verification does not affect an already authorized token. When a
     person is removed from the organization, the token becomes invalid for that
-    organization. An organization turning off the token capability
-    (`integrations.tokens`) affects only that organization.
-  - **Emergency accounts**: an organization can designate one or two owners as
-    emergency accounts, which enter without SSO to fix the configuration. Every
-    use is audited and the other admins are notified.
+    organization. An organization turning off `features.tokens` affects only that
+    organization.
+  - **Emergency accounts replace `signin.ssoOnlyAdmins` and `last_local_admin`**
+    (owner, 2026-11-29): each organization names **one or two** emergency admins
+    (`tenant_members.emergency`), who must have a password and a passkey. Using
+    one gives a **1-hour, non-sliding, console-only** proof for that organization.
+    Every use is audited (`emergency_signin`) and the organization's other admins
+    are notified. While `ssoOnly` is on, **all** of the organization's admins are
+    held to SSO; turning it on needs at least one emergency account (replacing
+    `local_admin_required`), and removing the last one answers
+    `409 last_emergency_account` (replacing `last_local_admin`).
   - Site admins are not bound by organization SSO, and content still goes only
     through the audited "view". Offline copies: when the verification expires, the
     copy of this organization in the app stops syncing and shows a lock, and
     continues after verification again.
-  - Part 4 of 3.6 does the enforced-SSO setting and tenant SSO. The per-organization
-    verification, the lock and dialog at switching, and token scopes are done in
-    3.7 (they all depend on an account belonging to several organizations).
-- **Who manages the account**: when `users.held` is true, the admin of the tenant
-  that is the home manages the account itself (disable, reset password, change
-  email, delete, that is, those of 3.3 and 3.5). When false (a personal account),
-  only the site admin and the person themselves can. All accounts are personal
-  accounts: the home is the default tenant, and an organization entered through
-  invitation, sign-up, by domain or by SSO adds only a membership row. Only
-  managed accounts (below) are `held`.
+  - Part 4 of 3.6 does the enforced-SSO setting and tenant SSO. The
+    per-organization verification, the lock and dialog at switching, and token
+    scopes are done in 3.7 (they all depend on an account belonging to several
+    organizations).
 - **An organization admin manages only the organization's things**: this
-  organization's spaces, groups, members (roles, removal), joining methods and
-  settings. They never look at members' personal spaces (decided by the owner
-  2026-11-23, no exceptions), and cannot touch the account itself of one that is
-  not managed by this organization. Removing a person follows the rules of 3.5 for
+  organization's spaces, groups, members (role, suspend, removal), joining methods
+  and settings. They never look at members' personal spaces (decided by the owner
+  2026-11-23, no exceptions). Removing a person follows the rules of 3.5 for
   deleting a person, done only in this organization's spaces (spaces that are
   theirs alone and have no other members go into this organization's recycle bin,
   those with other members are transferred, and the rest are left), and their
-  group memberships in this organization and the tokens bound to this organization
-  are removed together. A person can also leave an organization themselves (the
-  last admin cannot leave). The site admin still sees and manages everything.
+  group memberships, role grants, tokens and grants bound to this organization,
+  proofs, links whose provider belongs to it and pending invites are removed
+  together. The account itself is not touched. A person can also leave an
+  organization themselves (the last active admin, and the last emergency account
+  under `ssoOnly`, cannot leave). The site admin still sees and manages
+  everything.
 - **Requests carry the current organization**: every request from the web client
-  carries `X-PetalBook-Tenant` (the organization's `slug` is also in the address).
-  When it is absent, the one last used in the session is used. The server compares
-  it with this person's membership set in memory (one lookup), and if the person
-  is not a member it is treated as nonexistent. Endpoints addressed by space id do
-  not look at it, and judge by the organization the space is in. The session is
-  not bound to an organization, so two tabs can be open on different
-  organizations.
+  carries `X-PetalBook-Tenant` (the organization's `slug` is also in the address
+  as `/o/{slug}/…`; `/` is the personal home). When it is absent, the one last
+  used in the session is used. The server compares it with this person's
+  membership set in memory (one lookup), and if the person is not an active
+  member it is treated as nonexistent. Endpoints addressed by space id do not
+  look at it, and judge by the organization the space is in. The session is not
+  bound to an organization, so two tabs can be open on different organizations.
 - **Permission cache**: in the per-person cache of 1.7 / 3.2, each space also
-  stores its organization, plus the person's membership set and the role in each
-  organization (the ceiling for `viewer`). When membership changes, this person's
-  cache is invalidated, the same as for group changes. The check on each request
-  is still one lookup, and tokens get one extra comparison, "the space's
+  stores its organization, plus the person's memberships and the role in each
+  (the ceiling for `viewer`, per membership). When membership changes, this
+  person's cache is invalidated, the same as for group changes. The check on each
+  request is still one lookup, and tokens get one extra comparison, "the space's
   organization equals the token's organization".
 - **Tokens, OAuth, MCP**: an API token and an OAuth authorization are bound to one
   organization (or "Personal") when created, and afterwards reach only the spaces
   there. The authorization page lets the person choose the organization. MCP tools
-  see only that organization's spaces. When the organization does not have the
-  capability `integrations.tokens` / `.mcp`, tokens and authorizations bound to it
-  answer `403 capability_off`.
+  see only that organization's spaces. When the organization has the feature
+  `features.tokens` / `features.mcp` off, tokens and authorizations bound to it
+  answer `403 feature_off` (the code is `feature_off`; `capability_off` was
+  renamed in 3.6).
 - **An organization's security requirements govern only its own content**: the
-  organization's `ssoOnly`, requiring a passkey and session length are checked
-  when this person enters this organization. The session records, per
-  organization, "what was used and when it was proven": if the organization
-  enforces SSO and this session was not signed in through its SSO, entering this
-  organization answers `403 tenant_sso_required` with the entry point, and signing
-  in once through SSO makes it up, without signing in to the whole account again.
-  The person's home and other organizations are not affected. The account's own
-  sign-in rules (failure cap, lockout) are still site-wide, and the account-level
-  session length follows the home.
-- **Usage and quota**: `usage` rows are recorded by (tenant, person). A space is
-  counted against the organization it is in and the share of the person who
-  created it in this organization, and a personal space is counted against the
-  home. The total rules for site and tenant (3.3) do not change.
+  organization's `ssoOnly`, `signin.passkeyRoles` (judged by the role in that
+  organization) and its proof lifetime are checked when this person enters this
+  organization. The person's home and other organizations are not affected. The
+  account's own sign-in rules (failure cap, lockout, captcha) are still
+  site-wide. A disabled tenant blocks only that organization's context, never the
+  account.
+- **Usage and quota**: `usage` rows are recorded by (tenant, person), and the key
+  becomes `(kind, id, tenant_id)`. A space is counted against the organization it
+  is in and the share of the person who created it in this organization, and a
+  personal space is counted against the default tenant. `quota.people` counts the
+  active memberships of the tenant, in `AddMembership`, inside the transaction. The
+  total rules for site and tenant (3.3) do not change.
 - **Audit**: each row carries the organization it speaks of. An organization admin
   sees this organization's rows (members joining and leaving, roles, matters of
-  this organization's spaces, sign-ins through this organization's SSO). Matters of
-  the account itself (password, passkey, changing email) are written in the home
-  and seen by whoever manages this account.
+  this organization's spaces, sign-ins through this organization's SSO, emergency
+  sign-ins). Matters of the account itself (password, passkey, changing email)
+  are written in the default tenant and seen by site admins.
 - **Admin page**: the organization's "Members" page reads the membership table and
-  lists the role, how they joined, whether they are managed by this organization,
-  and whether they are held. Operations on the account itself are shown only for
-  people managed by this organization. The site admin's "Users" page lists each
-  account's home and all its organizations.
+  lists the role, how they joined, the state and whether the member is an
+  emergency account. It offers no operation on the account itself. The site
+  admin's "Users" page lists each account and all its organizations.
 - **Several things from 3.6 become multi-membership here** (the shape of the API
-  does not change):
+  does not change), all through the one function `AddMembership`:
   - Automatic join by domain: an existing account is added to the organization at
     its next sign-in (or when an address on this domain is verified), and the
-    person is told. They can leave (except managed accounts).
+    person is told. They can leave.
   - Applying to join: a signed-in person applies under "Organizations you can
     join", and the admin approves or rejects from the list as in 3.6.
-  - Instant join through SSO: new accounts follow 3.6. For existing accounts see
-    open question 1 below for the owner.
+  - Instant join through SSO: new accounts follow 3.6. For an existing account
+    see the owner's answer to question 1 below.
   - Invitation: when the invited address already has an account, accepting the
     invitation adds a membership row (3.6 answers `409 email_taken`). The
     invitation's response no longer differs by whether the address has an account.
   - Creating an organization by oneself: a signed-in person creates it from the
     switcher menu, 3 per person counted by account (3.6 counts by address), and
     `restrictOrgs` is checked against the domain of this person's verified email.
-- **Managed accounts** (following Notion's managed users): turned on per verified
-  domain, off by default. It needs this organization to have the capability
-  `signin.managedAccounts` (when the capability is turned off, management stops and
-  the accounts become personal accounts again), and also an enabled SSO provider
-  that routes to this domain. When on, accounts whose verified email is on this
-  domain belong to this organization (`held`, with this organization as the home):
-  - They cannot create personal spaces, and cannot create other organizations
-    (`403 managed_account`);
-  - They must sign in through this organization's SSO, and password, passkey and
-    social sign-in do not work (the site admin is not managed: skipped when turning
-    on, and audited);
-  - Joining follows the rules above;
-  - Existing personal spaces are not deleted and the organization admin cannot see
-    them. The person chooses "move into the organization" (it becomes an
-    organization space, and the person is still its owner) or "export" (the person
-    exports their own personal space, the export of 3.5, 7 days);
-  - Before turning on there is a preview (how many accounts will be managed, how
-    many are skipped because they are managed by another organization), and the
-    second confirmation of 3.5 is needed. One audit record is written for each
-    managed account, and the person sees an explanation at their next sign-in.
-    When management is turned off the accounts become personal accounts again, and
-    existing memberships are left alone.
-  - When management is not turned on, people on this domain keep their own personal
-    spaces and are also members of the organization (the owner's main use).
-- **Migration** `0022_memberships.sql`, tested on both SQLite and PostgreSQL.
-  Databases used only for development and demos can open it. No upgrade that keeps
-  data is promised, and there are no "migrated" members or management: the rules
-  are as written above.
+- **Mail**: account and security mail uses the site's sender; organization mail
+  (invite, join decision, removal, emergency notice) the organization's sender;
+  space notifications the space's tenant's sender.
+- **No migration or compatibility code** (v0.x, the owner 2026-11-23): the
+  baseline schema is edited in place, with no `0022_memberships.sql` and no
+  "migrated" members. Databases used for development and demos are recreated.
 - **Isolation**: the isolation table and three tests of 3.3 stay as they are, and
   the check of `INSERT … SELECT` changes from "two rows with the same `tenant_id`"
-  to "this person has a membership row in the organization the space is in". A
-  personal space can be shared only with people who are in some organization
-  together with the owner. The fixed data adds an account that is in two
-  organizations, and every route must answer separately by the current
+  to "this person has an active membership row in the organization the space is
+  in". A personal space can be shared only with people who are in some
+  organization together with the owner. The fixed data adds an account that is in
+  two organizations, and every route must answer separately by the current
   organization.
 
 Not doing (reasons in parentheses):
 
 - Telling organizations apart by host name (same as 3.3, still in 5.14).
-- Moving spaces between organizations (still in 5.14; the "move into the
-  organization" of managed accounts only moves from a person's home to an
-  organization).
+- Moving spaces between organizations (still in 5.14).
+- Managed accounts, held accounts and managed domains (the owner, 2026-11-29: the
+  organization manages only organization things).
 - Guests (people who are not members and enter only some spaces; the
   organization's `viewer` stands in for now).
 - SCIM (still in 5.10).
+- Moves between storage modes (deferred past 3.7).
 
 Decided by the owner 2026-11-23:
 
 1. An organization admin sees only the organization's spaces, and cannot see
    anyone's personal spaces, with no exceptions. Personal spaces can be seen only
    by the person and the site admin.
-2. Only managed accounts are managed by the organization (`held`). All other
-   accounts are personal accounts, and the organization manages only membership.
+2. (Superseded 2026-11-29.) The organization manages only membership. There are
+   no managed or held accounts.
 
-For the owner to decide (do it by the default in parentheses for now):
+Decided by the owner 2026-11-29:
 
-1. When an organization's SSO meets an existing personal account whose verified
-   email is on a domain the organization has verified, can it sign straight in and
-   add membership (yes, but the session obtained this way reaches only this
-   organization, and entering the person's home and other organizations requires
-   the account's own sign-in methods. It never signs in the site admin. The
-   alternative is that the person must first sign in by their own method and
-   confirm the link once).
-2. Whether a managed account can also be a member of other organizations (yes:
-   when management is turned on, existing memberships are kept, and later it can
-   join other organizations by invitation, but cannot create organizations itself.
-   The alternative is that turning it on removes them from other organizations and
-   forbids joining any later, which gives the company stricter control over where
-   data goes).
+1. **SSO auto-link (question 1).** When an organization's SSO meets an existing
+   personal account, it signs in to that account only when the identity
+   provider's address is verified and on the organization's verified domain (and
+   is a verified address of the account). It never signs in a site admin. The
+   session so made carries only that organization's proof, and entering the
+   person's home and other organizations requires the account's own sign-in
+   methods.
+2. Question 2 of the earlier text (whether a managed account can be in other
+   organizations) is void: there are no managed accounts.
 
 **The 3.8 contract** (2026-11-23): connections to GitLab and Gitea. The endpoints
 and error codes are written in the new "Connections to GitLab and Gitea" section
