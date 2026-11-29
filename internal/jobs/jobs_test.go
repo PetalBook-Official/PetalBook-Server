@@ -154,9 +154,12 @@ func (f *fix) running() string {
 }
 
 // finish lets a job end and waits until it has released its slots (it wakes
-// the runner last; no loop reads the wake-up here).
+// the runner last; no loop reads the wake-up here). Enqueue leaves a wake-up in
+// the channel; it is emptied first, or it would stand for the job's end and the
+// next dispatch could find the job's slots still taken.
 func (f *fix) finish(id string) {
 	f.t.Helper()
+	f.drain()
 	close(f.k.gate(id))
 	select {
 	case <-f.k.ended:
