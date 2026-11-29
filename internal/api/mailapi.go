@@ -517,6 +517,9 @@ func (s *server) passwordReset(c *call) {
 }
 
 func (s *server) userPasswordReset(c *call) {
+	if !s.heldAccount(c, authz.TenantUsersManage) {
+		return
+	}
 	var req struct {
 		Lang string `json:"lang"`
 	}

@@ -16,8 +16,10 @@ import (
 	"petalbook.app/server/internal/store/storetest"
 )
 
-func limitsOf(person, tenant int64) func(ctxT, store.User) (SpaceLimits, error) {
-	return func(ctxT, store.User) (SpaceLimits, error) { return SpaceLimits{Person: person, Tenant: tenant}, nil }
+func limitsOf(person, tenant int64) func(ctxT, store.User, string) (SpaceLimits, error) {
+	return func(ctxT, store.User, string) (SpaceLimits, error) {
+		return SpaceLimits{Person: person, Tenant: tenant}, nil
+	}
 }
 
 // The number of spaces is the one quota that is refused: a person's, then a

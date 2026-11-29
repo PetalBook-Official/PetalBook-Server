@@ -489,7 +489,7 @@ func TestAnAdministratorSendsAResetLinkToAVerifiedAddress(t *testing.T) {
 		f.root.do("POST", "/api/users/nobody/password-reset", map[string]any{}).want(t, 404, "not_found")
 		// A tenant administrator reaches only their tenant, and never a site administrator.
 		f.admB.do("POST", "/api/users/"+uid+"/password-reset", map[string]any{}).want(t, 404, "not_found")
-		f.admA.do("POST", "/api/users/"+mustUserID(t, a, "root")+"/password-reset", map[string]any{}).want(t, 403, "forbidden")
+		f.admA.do("POST", "/api/users/"+mustUserID(t, a, "root")+"/password-reset", map[string]any{}).want(t, 404, "not_found")
 		f.memA.do("POST", "/api/users/"+uid+"/password-reset", map[string]any{}).want(t, 403, "forbidden")
 		f.root.do("PUT", "/api/admin/mail", map[string]any{"enabled": false}).want(t, 200, "")
 		f.root.do("POST", "/api/users/"+uid+"/password-reset", map[string]any{}).want(t, 409, "mail_not_configured")

@@ -232,7 +232,7 @@ func (s *server) enterViewAs(c *call) bool {
 	// with the feature on: losing either ends the view.
 	viewer := *c.p
 	viewer.Access = access
-	if err := s.allow(&call{w: c.w, r: c.r, p: &viewer}, authz.TenantUsersViewAs, v.target.TenantID); err != nil {
+	if err := s.allow(&call{w: c.w, r: c.r, p: &viewer}, authz.TenantUsersViewAs, store.DefaultTenantID); err != nil {
 		var ae *accessError
 		if !errors.As(err, &ae) {
 			s.fail(c.w, err)
@@ -309,6 +309,9 @@ func (s *server) viewAsTarget(c *call) (*store.User, bool) {
 
 // adminStartViewAs opens a view as a person.
 func (s *server) adminStartViewAs(c *call) {
+	if !s.heldAccount(c, authz.TenantUsersViewAs) {
+		return
+	}
 	var req struct {
 		Reason string `json:"reason"`
 	}
@@ -332,8 +335,8 @@ func (s *server) adminStartViewAs(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "You see the app as yourself already.")
 		return
 	}
-	if u.Disabled || s.opt.Store.TenantDisabled(u.TenantID) {
-		writeError(c.w, http.StatusBadRequest, "invalid", "This person's account, or their tenant, is disabled.")
+	if u.Disabled {
+		writeError(c.w, http.StatusBadRequest, "invalid", "This person's account is disabled.")
 		return
 	}
 	if !c.can(authz.SiteAdminsManage) {
@@ -375,7 +378,7 @@ func (s *server) viewAsStarted(c *call, v *viewAs, reason string) error {
 		to = []string{v.target.ID}
 	}
 	return notify.WithAudit(c.r.Context(), s.opt.Store.Q(), notify.ViewedAs, notify.Entry{
-		Actor: v.viewer, User: v.target.ID, IP: s.auth.ClientAddr(c.r), Tenant: v.target.TenantID,
+		Actor: v.viewer, User: v.target.ID, IP: s.auth.ClientAddr(c.r), Tenant: store.DefaultTenantID,
 		Detail:  map[string]any{"viewAs": v.id, "reason": reason, "until": rfc3339(v.until)},
 		To:      to,
 		Ref:     v.id,
@@ -391,7 +394,7 @@ func (s *server) adminEndViewAs(c *call) {
 		return
 	}
 	if v, ok := s.viewsAs.end(c.p.SessionID, u.ID); ok && c.p.SessionID != "" {
-		s.audit(c, auth.AuditEvent{Kind: "view_as_ended", Actor: v.viewer, User: v.target.ID, Tenant: v.target.TenantID,
+		s.audit(c, auth.AuditEvent{Kind: "view_as_ended", Actor: v.viewer, User: v.target.ID, Tenant: store.DefaultTenantID,
 			Capacity: v.capacity, Detail: map[string]any{"viewAs": v.id}})
 	}
 	c.w.WriteHeader(http.StatusNoContent)

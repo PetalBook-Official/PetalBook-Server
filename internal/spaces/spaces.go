@@ -631,10 +631,10 @@ func (m *Manager) openForIndex(ctx context.Context, user store.User, access auth
 			}
 			access = authz.SubjectOf(user.IsSiteAdmin(), store.MembershipsOf(user, ms))
 		}
-		if !access.Can(authz.TenantSpacesManage, user.TenantID) && !access.SiteWide(authz.TenantSpacesManage) {
+		if !access.SiteWide(authz.TenantSpacesManage) && !holdsInSomeTenant(access, authz.TenantSpacesManage) {
 			return nil, ErrNotFound
 		}
-		sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.ScopeOf(user), spaceID)
+		sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), spaceID) // whose tenant the subject must hold the key in, below
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, ErrNotFound
 		}
@@ -1240,7 +1240,7 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 	if err != nil {
 		return Info{}, err
 	}
-	if err := m.checkSpaceQuota(ctx, *u); err != nil {
+	if err := m.checkSpaceQuota(ctx, *u, tenantID); err != nil {
 		return Info{}, err
 	}
 	stg, err := m.Stage(name, IdentityOf(*u))
@@ -1249,7 +1249,7 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 	}
 	now := m.opt.Now()
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
-		if err := store.InsertSpace(ctx, q, u.TenantID, stg.ID(), stg.Name(), "", inbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, stg.ID(), stg.Name(), "", inbox, now); err != nil {
 			return err
 		}
 		return store.AddMember(ctx, q, stg.ID(), userID, perm.Owner, now)
@@ -1259,7 +1259,7 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 		return Info{}, err
 	}
 	stg.Commit(userID)
-	m.usageAdded(ctx, store.Touched{UserID: userID, TenantID: u.TenantID})
+	m.usageAdded(ctx, store.Touched{UserID: userID, TenantID: tenantID})
 	return Info{ID: stg.ID(), Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: "local"}, nil
 }
 
@@ -1704,4 +1704,15 @@ func (m *Manager) closeIdle(id string, e *opening) bool {
 	close(e.closing)
 	m.mu.Unlock()
 	return true
+}
+
+// holdsInSomeTenant reports whether the subject holds the key in any tenant, a
+// cheap early answer before the space is read.
+func holdsInSomeTenant(access authz.Subject, k authz.Key) bool {
+	for _, set := range access.Tenant {
+		if set.Has(k) {
+			return true
+		}
+	}
+	return false
 }

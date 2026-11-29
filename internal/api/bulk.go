@@ -83,7 +83,7 @@ func jobWriteFault(j *store.Job, state string, try int) error {
 // jobTenants are the tenants a confirmed action works on: a job waits in the
 // queue of each (a site administrator's job on one tenant is that tenant's
 // turn, not their own tenant's). With none found, the caller's tenant.
-func (s *server) jobTenants(ctx context.Context, req confirmRequest, caller store.User) ([]string, error) {
+func (s *server) jobTenants(ctx context.Context, req confirmRequest, acting string) ([]string, error) {
 	set := map[string]bool{}
 	add := func(kind string, ids []string) error {
 		m, err := store.TenantsOf(ctx, s.opt.Store.Q(), kind, ids)
@@ -102,7 +102,7 @@ func (s *server) jobTenants(ctx context.Context, req confirmRequest, caller stor
 		return nil, err
 	}
 	if len(set) == 0 {
-		set[caller.TenantID] = true
+		set[acting] = true
 	}
 	out := make([]string, 0, len(set))
 	for t := range set {
@@ -133,7 +133,7 @@ func (s *server) jobActor(ctx context.Context, id string, sc actingScope) (store
 	if sc.narrowed {
 		actor, access = narrowTo(actor, access, sc.tenant)
 	}
-	if !access.Can(authz.TenantBulkRun, actor.TenantID) {
+	if !access.Can(authz.TenantBulkRun, sc.tenant) {
 		return store.User{}, authz.Subject{}, gone
 	}
 	return actor, access, nil
@@ -170,7 +170,7 @@ func (s *server) adminBulk(c *call) {
 		return
 	}
 	ids := e.req.idList()
-	queue, err := s.jobTenants(c.r.Context(), e.req, c.user())
+	queue, err := s.jobTenants(c.r.Context(), e.req, c.tenant())
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -229,7 +229,7 @@ func (k bulkKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 			var cur store.User
 			var access authz.Subject
 			if cur, access, err = s.jobActor(ctx, j.MadeBy, sc); err == nil {
-				err = s.bulkExport(ctx, bp.confirmRequest, cur, access)
+				err = s.bulkExport(ctx, bp.confirmRequest, cur, access, sc.tenant)
 			}
 		}
 		switch {
@@ -250,7 +250,7 @@ func (k bulkKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 		}
 		cur, access, err := s.jobActor(ctx, j.MadeBy, sc)
 		if err == nil {
-			err = s.bulkItem(ctx, bp.confirmRequest, id, cur, access, bp.IP, j.ID)
+			err = s.bulkItem(ctx, bp.confirmRequest, id, cur, access, sc.tenant, bp.IP, j.ID)
 		}
 		if err != nil && ctx.Err() != nil {
 			// Cut short by the close: not this item's failure.
@@ -289,9 +289,9 @@ func errorCodeOf(s *server, err error) (string, string) {
 }
 
 // bulkItem does one item of a job with the rules of the action's own endpoint.
-func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, actor store.User, access authz.Subject, ip, job string) error {
-	can := func(k authz.Key) bool { return access.Can(k, actor.TenantID) }
-	sc := store.AdminScopeOf(actor)
+func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, actor store.User, access authz.Subject, acting, ip, job string) error {
+	can := func(k authz.Key) bool { return access.Can(k, acting) }
+	sc := store.AdminScopeIn(actor, acting)
 	by := func(kind string, tenant string, detail map[string]any) {
 		if s.auth == nil {
 			return
@@ -374,8 +374,8 @@ func mapNotFound(err error) error {
 }
 
 // bulkExport makes one export of the spaces and items of a confirmed export.
-func (s *server) bulkExport(ctx context.Context, req confirmRequest, actor store.User, access authz.Subject) error {
-	sc := store.AdminScopeOf(actor)
+func (s *server) bulkExport(ctx context.Context, req confirmRequest, actor store.User, access authz.Subject, acting string) error {
+	sc := store.AdminScopeIn(actor, acting)
 	var sources []store.ExportSource
 	tenants := map[string]bool{}
 	personal := false
@@ -401,7 +401,7 @@ func (s *server) bulkExport(ctx context.Context, req confirmRequest, actor store
 		tenants[it.TenantID] = true
 		personal = personal || it.Personal
 	}
-	tenant := actor.TenantID
+	tenant := acting
 	if len(tenants) == 1 {
 		for t := range tenants {
 			tenant = t

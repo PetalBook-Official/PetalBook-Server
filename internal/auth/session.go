@@ -81,7 +81,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	}
 	// A disabled tenant is a disabled account: one atomic load, and a map lookup
 	// only while some tenant is disabled.
-	if u.Disabled || s.st.TenantDisabled(u.TenantID) {
+	if u.Disabled {
 		s.endSession(ctx, id, u.ID, store.EndDisabled)
 		return nil, ended(store.EndDisabled, "Sign in to continue.")
 	}
@@ -363,18 +363,13 @@ func (s *Service) forgetRefusals() {
 	s.cmu.Unlock()
 }
 
-// TenantAccessChanged follows a tenant being disabled or enabled again. Disabled:
-// every session of its people ends now, recorded as `disabled`, so a cookie that
-// is idle until long after says so rather than `expired`. Enabled: those records
-// are forgotten. Either way the caches are emptied (a rare administrator action).
+// TenantAccessChanged follows a tenant being disabled or enabled again. A
+// disabled organisation shuts only its own context: nobody's account or session
+// ends with it (a person's account is their own, whatever organisations they
+// are in), so the caches are all that is emptied (a rare administrator action).
 // Safe to repeat.
 func (s *Service) TenantAccessChanged(ctx context.Context, tenantID string, disabled bool) error {
 	var err error
-	if disabled {
-		err = store.EndTenantSessions(ctx, s.st.Q(), tenantID, store.EndDisabled, s.now())
-	} else {
-		err = store.DeleteTenantSessionEnds(ctx, s.st.Q(), tenantID, store.EndDisabled)
-	}
 	s.cmu.Lock()
 	s.gen++
 	clear(s.sessions)
@@ -451,11 +446,9 @@ func (s *Service) issueSession(ctx context.Context, userID string, held bool, me
 		client = "web"
 	}
 	err := s.st.Tx(ctx, func(q store.Q) error {
-		// The person's own context is proved by the way they signed in.
-		var tenant string
-		if err := q.QueryRow(ctx, `SELECT tenant_id FROM users WHERE id = ?`, userID).Scan(&tenant); err != nil {
-			return err
-		}
+		// The person's own context, their personal home, is proved by the way
+		// they signed in.
+		tenant := store.DefaultTenantID
 		at := now.UnixMilli()
 		proof := store.Proof{Method: proofMethod(method), At: at, Seen: at}
 		if slug, ok := strings.CutPrefix(method, "sso:"); ok {

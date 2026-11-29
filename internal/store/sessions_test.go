@@ -79,8 +79,12 @@ func TestExpiredSessionsGoByTheirTenantsCutoffs(t *testing.T) {
 		if err := st.CreateTenant(ctx, store.Tenant{ID: other, Slug: "acme", Name: "Acme", Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
-		mkUser(t, st, "site", "site", "member")
-		if err := store.InsertUser(ctx, st.Q(), store.User{ID: "own", Username: "own", Name: "own", Role: "member", TenantID: other, Created: now}); err != nil {
+		// The site's administrators follow the site's cutoffs; everyone else, the
+		// personal home's (an organisation's lifetimes cap only its own proof).
+		if err := store.InsertUser(ctx, st.Q(), store.User{ID: "site", Username: "site", Name: "site", Role: "admin", SiteAdmin: true, Created: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "own", Username: "own", Name: "own", Role: "member", Created: now}, other); err != nil {
 			t.Fatal(err)
 		}
 		old := now.Add(-48 * time.Hour)
@@ -89,8 +93,8 @@ func TestExpiredSessionsGoByTheirTenantsCutoffs(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// The site lets a session sit idle 30 days: nothing goes. The tenant's own cutoff is a day: its person's goes.
-		own := []store.SessionCutoff{{Tenant: other, IdleBefore: now.Add(-24 * time.Hour), CreatedBefore: now.Add(-90 * 24 * time.Hour)}}
+		// The site lets a session sit idle 30 days: nothing goes. The home's own cutoff is a day: the person's goes.
+		own := &store.SessionCutoff{IdleBefore: now.Add(-24 * time.Hour), CreatedBefore: now.Add(-90 * 24 * time.Hour)}
 		n, err := store.DeleteExpiredSessions(ctx, st.Q(), now.Add(-30*24*time.Hour), now.Add(-90*24*time.Hour), now, own)
 		if err != nil || n != 1 {
 			t.Fatalf("%d %v", n, err)
@@ -101,11 +105,11 @@ func TestExpiredSessionsGoByTheirTenantsCutoffs(t *testing.T) {
 		if _, _, err := store.LookupSession(ctx, st.Q(), "s-site"); err != nil {
 			t.Fatalf("site: %v", err)
 		}
-		// The other way: the tenant lets its people sit idle longer than the site does.
+		// The other way: the home lets its people sit idle longer than the site does.
 		if err := store.InsertSession(ctx, st.Q(), store.Session{ID: "s-own2", UserID: "own", Created: old, LastUsed: old}); err != nil {
 			t.Fatal(err)
 		}
-		own = []store.SessionCutoff{{Tenant: other, IdleBefore: now.Add(-60 * 24 * time.Hour), CreatedBefore: now.Add(-90 * 24 * time.Hour)}}
+		own = &store.SessionCutoff{IdleBefore: now.Add(-60 * 24 * time.Hour), CreatedBefore: now.Add(-90 * 24 * time.Hour)}
 		n, err = store.DeleteExpiredSessions(ctx, st.Q(), now.Add(-24*time.Hour), now.Add(-90*24*time.Hour), now, own)
 		if err != nil || n != 1 {
 			t.Fatalf("%d %v", n, err)

@@ -220,29 +220,10 @@ func EndSession(ctx context.Context, q Q, id, userID, reason string, at time.Tim
 	return DeleteSession(ctx, q, id)
 }
 
-// EndTenantSessions ends every session of the people of a tenant, recording
-// reason for each (disabling the tenant).
-func EndTenantSessions(ctx context.Context, q Q, tenantID, reason string, at time.Time) error {
-	if _, err := q.Exec(ctx, `INSERT INTO session_ends(id, user_id, reason, ended)
-		SELECT s.id, s.user_id, ?, ? FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.tenant_id = ?
-		ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, ended = excluded.ended`, reason, ms(at), tenantID); err != nil {
-		return err
-	}
-	_, err := q.Exec(ctx, `DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ?)`, tenantID)
-	return err
-}
-
 // DeleteUserSessionEnds forgets the records of a user's sessions that ended for
 // reason (enabling a person again forgets `disabled`).
 func DeleteUserSessionEnds(ctx context.Context, q Q, userID, reason string) error {
 	_, err := q.Exec(ctx, `DELETE FROM session_ends WHERE user_id = ? AND reason = ?`, userID, reason)
-	return err
-}
-
-// DeleteTenantSessionEnds is DeleteUserSessionEnds for every enabled person of a
-// tenant (one who is disabled on their own stays so).
-func DeleteTenantSessionEnds(ctx context.Context, q Q, tenantID, reason string) error {
-	_, err := q.Exec(ctx, `DELETE FROM session_ends WHERE reason = ? AND user_id IN (SELECT id FROM users WHERE tenant_id = ? AND disabled = 0)`, reason, tenantID)
 	return err
 }
 
@@ -263,50 +244,42 @@ func TrimSessions(ctx context.Context, q Q, userID string, n int) error {
 	return err
 }
 
-// SessionCutoff is when the sessions of one tenant's people expire, for a
-// tenant whose session lifetimes differ from the site's.
-type SessionCutoff struct {
-	Tenant                    string
-	IdleBefore, CreatedBefore time.Time
-}
-
 // DeleteExpiredSessions removes sessions idle since idleBefore or older than
 // createdBefore (recording each as ended at `at` for want of use), and reports
-// how many. The cutoffs are the site's, except for the people of the tenants in
-// own, who have their own.
-func DeleteExpiredSessions(ctx context.Context, q Q, idleBefore, createdBefore, at time.Time, own []SessionCutoff) (int64, error) {
+// how many. The cutoffs are the site's, except for the people of the personal
+// home when it has its own (home: an account's session follows its personal
+// home, the default tenant; an organisation's lifetimes cap only its own proof).
+func DeleteExpiredSessions(ctx context.Context, q Q, idleBefore, createdBefore, at time.Time, home *SessionCutoff) (int64, error) {
 	var total int64
 	type cut struct {
 		col string
 		at  time.Time
 	}
-	for _, o := range own {
-		for _, c := range []cut{{"last_used", o.IdleBefore}, {"created", o.CreatedBefore}} {
-			n, err := deleteExpired(ctx, q, c.col, c.at, at, ` AND user_id IN (SELECT id FROM users WHERE tenant_id = ? AND site_admin = 0)`, o.Tenant)
+	rest := ""
+	if home != nil {
+		for _, c := range []cut{{"last_used", home.IdleBefore}, {"created", home.CreatedBefore}} {
+			n, err := deleteExpired(ctx, q, c.col, c.at, at, ` AND user_id IN (SELECT id FROM users WHERE site_admin = 0)`)
 			total += n
 			if err != nil {
 				return total, err
 			}
 		}
-	}
-	// Everyone else, by the site's.
-	rest, args := "", []any(nil)
-	if len(own) > 0 {
-		marks := make([]string, len(own))
-		for i, o := range own {
-			marks[i] = "?"
-			args = append(args, o.Tenant)
-		}
-		rest = ` AND user_id NOT IN (SELECT id FROM users WHERE site_admin = 0 AND tenant_id IN (` + strings.Join(marks, ",") + `))`
+		rest = ` AND user_id NOT IN (SELECT id FROM users WHERE site_admin = 0)`
 	}
 	for _, c := range []cut{{"last_used", idleBefore}, {"created", createdBefore}} {
-		n, err := deleteExpired(ctx, q, c.col, c.at, at, rest, args...)
+		n, err := deleteExpired(ctx, q, c.col, c.at, at, rest)
 		total += n
 		if err != nil {
 			return total, err
 		}
 	}
 	return total, nil
+}
+
+// SessionCutoff is when the sessions expire of those whose lifetimes differ
+// from the site's.
+type SessionCutoff struct {
+	IdleBefore, CreatedBefore time.Time
 }
 
 // deleteExpired removes the sessions whose col is before cutoff and which match

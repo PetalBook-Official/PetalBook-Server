@@ -204,7 +204,14 @@ func (s *Service) ownSSOOn(ctx context.Context, tenant string) bool {
 // The refusal is not_allowed, audited with the account.
 func (s *Service) mayUse(ctx context.Context, rt *providerRT, u store.User) error {
 	if rt.row.Owner != store.ProviderSite {
-		if u.TenantID != rt.row.Owner || u.IsSiteAdmin() {
+		if u.IsSiteAdmin() {
+			return notAllowed(&u)
+		}
+		in, err := store.ActiveMember(ctx, s.st.Q(), rt.row.Owner, u.ID)
+		if err != nil {
+			return err
+		}
+		if !in {
 			return notAllowed(&u)
 		}
 		sub, err := s.SubjectOf(ctx, u)
@@ -224,16 +231,26 @@ func (s *Service) mayUse(ctx context.Context, rt *providerRT, u store.User) erro
 	// A tenant that requires its single sign-on refuses the site's social
 	// sign-in to its people (3.6 d4); a site administrator is never refused
 	// by a tenant's setting.
-	if rt.row.Class == ClassSocial && s.socialAllowed(ctx, u.TenantID, rt.row.Slug) {
-		if !u.IsSiteAdmin() && s.tenantSSOOnly(ctx, u.TenantID) {
+	if rt.row.Class == ClassSocial && s.socialAllowed(ctx, store.DefaultTenantID, rt.row.Slug) {
+		if !u.IsSiteAdmin() && s.tenantSSOOnly(ctx, store.DefaultTenantID) {
 			return &ssoError{code: "sso_required", user: &u}
 		}
 		return nil
 	}
-	if !s.tenantMayUse(ctx, rt, u.TenantID) {
-		return notAllowed(&u)
+	// The personal home, or any organisation the person is in, may offer it.
+	ms, err := store.ListMemberships(ctx, s.st.Q(), u.ID)
+	if err != nil {
+		return err
 	}
-	return nil
+	if s.tenantMayUse(ctx, rt, store.DefaultTenantID) {
+		return nil
+	}
+	for _, m := range ms {
+		if m.State == store.MemberActive && s.tenantMayUse(ctx, rt, m.TenantID) {
+			return nil
+		}
+	}
+	return notAllowed(&u)
 }
 
 // tenantMayUse is what mayUse asks of the account's tenant alone: what an

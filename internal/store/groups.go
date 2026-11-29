@@ -400,7 +400,7 @@ func ListGroupPeople(ctx context.Context, q Q, d Dialect, groupID, query, after 
 // ExistingUsers returns which of ids are users, in a set.
 func ExistingUsers(ctx context.Context, q Q, sc Scope, ids []string) (map[string]bool, error) {
 	have := map[string]bool{}
-	cond, cargs := sc.cond("tenant_id")
+	cond, cargs := sc.person("id")
 	for i := 0; i < len(ids); i += 200 {
 		chunk := ids[i:min(i+200, len(ids))]
 		ph := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")

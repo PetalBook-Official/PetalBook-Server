@@ -116,9 +116,9 @@ func TestAWaitingAccountsAddressStaysOnTheTenantsDomains(t *testing.T) {
 		f := ssoClaimFx(t, a, idp, "open")
 		r := f.admB.do("POST", adminUsers, map[string]any{"username": "al", "email": "someone@acme.example"}).want(t, 201, "")
 		id := r.user()["id"].(string)
-		f.admB.do("PATCH", "/api/users/"+id, map[string]any{"email": "carol@beta.example"}).want(t, 400, "email_domain_not_verified")
-		f.admB.do("PATCH", "/api/users/"+id, map[string]any{"email": ""}).want(t, 400, "email_domain_not_verified")
-		f.admB.do("PATCH", "/api/users/"+id, map[string]any{"email": "other@acme.example"}).want(t, 200, "")
+		f.root.do("PATCH", "/api/users/"+id, map[string]any{"email": "carol@beta.example"}).want(t, 400, "email_domain_not_verified")
+		f.root.do("PATCH", "/api/users/"+id, map[string]any{"email": ""}).want(t, 400, "email_domain_not_verified")
+		f.root.do("PATCH", "/api/users/"+id, map[string]any{"email": "other@acme.example"}).want(t, 200, "")
 		// Carol is not locked out of her own address at C.
 		f.orgProvider(t, f.admC, f.tenC, "beta-sso", map[string]any{"_open": true})
 		c := a.newClient("")

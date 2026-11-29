@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"petalbook.app/server/internal/authz"
 	"strconv"
 	"strings"
 	"time"
@@ -347,6 +348,9 @@ func (s *server) revokeGrant(c *call, owner string) {
 }
 
 func (s *server) adminListGrants(c *call) {
+	if !s.accountsOnly(c, authz.TenantTokensRead) {
+		return
+	}
 	if !s.oauthThere(c) {
 		return
 	}
@@ -398,4 +402,9 @@ func (s *server) adminListGrants(c *call) {
 	}{items, next})
 }
 
-func (s *server) adminRevokeGrant(c *call) { s.revokeGrant(c, "") }
+func (s *server) adminRevokeGrant(c *call) {
+	if !s.accountsOnly(c, authz.TenantTokensRevoke) {
+		return
+	}
+	s.revokeGrant(c, "")
+}

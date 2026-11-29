@@ -131,12 +131,15 @@ func TestUserSessionsAndIdentitiesAreForSiteAdministrators(t *testing.T) {
 				t.Fatalf("a tenant's administrator saw a personal space: %s", m.raw)
 			}
 		}
+		// An organisation's administrator never acts on the account: the sign-ins are the account's (403), and a
+		// person of another organisation does not exist for them (404).
 		for _, p := range []string{"/sessions", "/links"} {
-			f.admA.do("GET", path+p, nil).want(t, 404, "not_found")
+			f.admA.do("GET", path+p, nil).want(t, 403, "account_not_held")
+			f.admA.do("GET", "/api/users/"+f.userB+p, nil).want(t, 404, "not_found")
 		}
-		f.admA.do("DELETE", path+"/sessions", nil).want(t, 404, "not_found")
-		f.admA.do("DELETE", path+"/sessions/"+fakeID, nil).want(t, 404, "not_found")
-		f.admA.do("DELETE", path+"/links/"+fakeID, nil).want(t, 404, "not_found")
+		f.admA.do("DELETE", path+"/sessions", nil).want(t, 403, "account_not_held")
+		f.admA.do("DELETE", path+"/sessions/"+fakeID, nil).want(t, 403, "account_not_held")
+		f.admA.do("DELETE", path+"/links/"+fakeID, nil).want(t, 403, "account_not_held")
 		f.memA.do("GET", path+"/sessions", nil).want(t, 403, "forbidden")
 		desktop.do("GET", "/api/account", nil).want(t, 200, "")
 
@@ -155,7 +158,7 @@ func TestUserSessionsAndIdentitiesAreForSiteAdministrators(t *testing.T) {
 			case strings.Contains(m["userAgent"].(string), "Safari"):
 				safari = m
 			}
-			if m["method"] != "password" {
+			if m["method"] != "password" && m["method"] != "invite" {
 				t.Fatalf("%s", r.raw)
 			}
 		}
@@ -216,7 +219,7 @@ func TestUserSessionsAndIdentitiesAreForSiteAdministrators(t *testing.T) {
 		if len(ids) != 1 || ids[0].(map[string]any)["id"] != "IDENT00001" || ids[0].(map[string]any)["label"] != "mem@idp" {
 			t.Fatalf("%v", ids)
 		}
-		f.admA.do("DELETE", path+"/links/IDENT00001", nil).want(t, 404, "not_found")
+		f.admA.do("DELETE", path+"/links/IDENT00001", nil).want(t, 403, "account_not_held")
 		f.root.do("DELETE", path+"/links/"+fakeID, nil).want(t, 404, "not_found")
 		f.root.do("DELETE", path+"/links/IDENT00001", nil).want(t, 204, "")
 		if ids := f.root.do("GET", path+"/links", nil).want(t, 200, "").body["links"].([]any); len(ids) != 0 {
@@ -226,7 +229,7 @@ func TestUserSessionsAndIdentitiesAreForSiteAdministrators(t *testing.T) {
 		// Only the ways that work now count: a person with no password whose two
 		// connected accounts are of providers that are not set up has no way in
 		// left once one of them goes, so neither can be disconnected.
-		if err := store.InsertUser(t.Context(), a.st.Q(), store.User{ID: "NOPASS0001", Username: "nopass", Name: "No Pass", Role: "member", Created: a.clock.Now(), TenantID: store.DefaultTenantID}); err != nil {
+		if err := store.InsertUser(t.Context(), a.st.Q(), store.User{ID: "NOPASS0001", Username: "nopass", Name: "No Pass", Role: "member", Created: a.clock.Now()}); err != nil {
 			t.Fatal(err)
 		}
 		for _, id := range []string{"IDENT00002", "IDENT00003"} {

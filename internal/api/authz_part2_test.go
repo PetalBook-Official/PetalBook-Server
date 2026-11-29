@@ -173,10 +173,10 @@ func TestAHandlerAsksTheKeyNotTheRole(t *testing.T) {
 		adm := a.newClient("")
 		adm.do("POST", "/api/login", map[string]any{"identifier": "adm", "password": pw}).want(t, 200, "")
 		rootID := mustUserID(t, a, "root")
-		adm.do("PATCH", "/api/users/"+rootID, map[string]any{"passkeyRequired": false}).want(t, 403, "forbidden")
+		adm.do("PATCH", "/api/users/"+rootID, map[string]any{"passkeyRequired": false}).want(t, 403, "account_not_held")
 
 		ctx, now := context.Background(), time.Now()
-		if err := a.st.InsertRole(ctx, a.st.Q(), store.Role{ID: "R1", Scope: store.RoleScopeSite, Name: "admin keepers", Keys: []string{"site.admins.manage"}, Created: now, Updated: now}); err != nil {
+		if err := a.st.InsertRole(ctx, a.st.Q(), store.Role{ID: "R1", Scope: store.RoleScopeSite, Name: "admin keepers", Keys: []string{"site.admins.manage", "tenant.users.manage"}, Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.InsertRoleGrant(ctx, a.st.Q(), store.RoleGrant{RoleID: "R1", SubjectKind: store.GrantToUser, SubjectID: mustUserID(t, a, "adm"), Created: now}); err != nil {

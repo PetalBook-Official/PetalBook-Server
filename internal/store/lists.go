@@ -588,7 +588,7 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 	if !ok {
 		return nil, "", ErrBadFilter
 	}
-	cond, cargs := sc.cond("p.tenant_id")
+	cond, cargs := sc.person("p.id")
 	where := []string{`p.kind = 'user'`, cond, `u.deleted_at IS NULL`}
 	args := append([]any(nil), cargs...)
 	add := func(c string, a ...any) { where, args = append(where, c), append(args, a...) }
@@ -649,6 +649,9 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 				return 0, err
 			}
 			e.Disabled, e.Created, e.Dormant, e.Connected = disabled != 0, fromMS(created), dormant != 0, connected != 0
+			if !sc.all && sc.tenant != "" {
+				e.TenantID = sc.tenant // a person's row is the account's: the tenant is the one asked about
+			}
 			if active > 0 {
 				e.LastActive = fromMS(active)
 			}
@@ -725,9 +728,16 @@ type StorageSummary struct {
 func GetStorageSummary(ctx context.Context, q Q, sc Scope) (StorageSummary, error) {
 	var s StorageSummary
 	cond, args := sc.cond("tenant_id")
+	// Everyone is in the personal home, and a person of an organisation is in
+	// it too: across the site the people (and the dormant among them) are the
+	// default tenant's, not a sum that counts a person once for each place.
+	people, dormant := "SUM(people)", "SUM(dormant)"
+	if sc.all {
+		people, dormant = "SUM(CASE WHEN id = '"+DefaultTenantID+"' THEN people ELSE 0 END)", "SUM(CASE WHEN id = '"+DefaultTenantID+"' THEN dormant ELSE 0 END)"
+	}
 	var spaces, remote, partial, measured int64
 	err := q.QueryRow(ctx, `SELECT COALESCE(SUM(spaces), 0), COALESCE(SUM(remote_spaces), 0), COALESCE(SUM(partial_spaces), 0), COALESCE(SUM(evicted_spaces), 0),
-		COALESCE(SUM(archived_spaces), 0), COALESCE(SUM(people), 0), COALESCE(SUM(dormant), 0), COALESCE(SUM(held_bytes), 0), COALESCE(SUM(bytes), 0),
+		COALESCE(SUM(archived_spaces), 0), COALESCE(`+people+`, 0), COALESCE(`+dormant+`, 0), COALESCE(SUM(held_bytes), 0), COALESCE(SUM(bytes), 0),
 		COALESCE(SUM(grace_spaces), 0), COALESCE(SUM(overdue_spaces), 0)
 		FROM usage WHERE kind = 'tenant' AND `+cond, args...).
 		Scan(&spaces, &remote, &partial, &s.Evicted, &s.Archived, &s.People, &s.Dormant, &s.HeldBytes, &s.UsageBytes, &s.InGrace, &s.Overdue)

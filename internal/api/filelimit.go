@@ -6,6 +6,7 @@ import (
 
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
+	"petalbook.app/server/internal/store"
 )
 
 // The size of one file (files.maxBytes, docs/api.md "The size of one file").
@@ -30,12 +31,14 @@ func (s *server) bindDraftFileLimit() {
 		return
 	}
 	s.opt.Drafts.SetFileLimit(func(ctx context.Context, userID string) int64 {
-		// The person's tenant comes from the user cache the sessions share: no
-		// query for a draft that is written again and again.
+		// A draft belongs to the person, not to an organisation: the personal
+		// home's limit applies (the user cache the sessions share is asked only
+		// to tell that the person exists, no query for a draft that is written
+		// again and again).
 		tenant := ""
 		if !s.single && s.auth != nil {
-			if u, err := s.auth.CachedUser(ctx, userID); err == nil {
-				tenant = u.TenantID
+			if _, err := s.auth.CachedUser(ctx, userID); err == nil {
+				tenant = store.DefaultTenantID
 			}
 		}
 		return s.fileLimitFor(ctx, tenant)

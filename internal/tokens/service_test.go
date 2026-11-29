@@ -49,7 +49,7 @@ func (u *users) CachedUser(_ context.Context, id string) (*store.User, error) {
 	if u.gone[id] {
 		return nil, store.ErrNotFound
 	}
-	return &store.User{ID: id, Username: id, Role: "admin", SiteAdmin: true, Disabled: u.disabled[id], TenantID: u.tenant[id]}, nil
+	return &store.User{ID: id, Username: id, Role: "admin", SiteAdmin: true, Disabled: u.disabled[id]}, nil
 }
 
 type fixture struct {
@@ -75,7 +75,11 @@ func newFixture(t *testing.T, st *store.Store) *fixture {
 
 func (f *fixture) create(user, access string, days int, spaces ...string) (store.APIToken, string) {
 	f.t.Helper()
-	tok, secret, err := f.svc.Create(ctx, tokens.CreateParams{UserID: user, TenantID: store.DefaultTenantID, Name: "n", Access: access, Spaces: spaces, ExpiresIn: time.Duration(days) * 24 * time.Hour})
+	bound := f.us.tenant[user] // the tenant a token is bound to: the person's, in these tests
+	if bound == "" {
+		bound = store.DefaultTenantID
+	}
+	tok, secret, err := f.svc.Create(ctx, tokens.CreateParams{UserID: user, TenantID: bound, Name: "n", Access: access, Spaces: spaces, ExpiresIn: time.Duration(days) * 24 * time.Hour})
 	if err != nil {
 		f.t.Fatal(err)
 	}

@@ -21,12 +21,12 @@ func TestASiteAdministratorWithANarrowRoleInATenantActsAsSiteAdmin(t *testing.T)
 		grantRole(t, a, "RN", store.RoleScopeTenant, f.tenB, store.GrantToUser, mustUserID(t, a, "root"), "tenant.settings.read")
 
 		f.root.do("GET", "/api/users", nil, inB...).want(t, 200, "")
-		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"name": "By root"}, inB...).want(t, 200, "")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.userB, map[string]any{"role": "viewer"}, inB...).want(t, 200, "")
 		a.auth.FlushAudit(context.Background())
 		if rows := f.admB.audit(t, "tenant_console_opened"); len(rows) != 1 || rows[0]["capacity"] != "site_admin" {
 			t.Fatalf("entering B with site keys must be recorded once: %v", rows)
 		}
-		if rows := f.admB.audit(t, "user_changed"); len(rows) == 0 || rows[len(rows)-1]["capacity"] != "site_admin" {
+		if rows := f.admB.audit(t, "member_changed"); len(rows) == 0 || rows[len(rows)-1]["capacity"] != "site_admin" {
 			t.Fatalf("the write's row: %v", rows)
 		}
 		// The list reports what is enforced: the tenant's own keys do not cover what the console uses here.

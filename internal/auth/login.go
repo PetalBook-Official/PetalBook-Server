@@ -170,7 +170,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	if !good || u == nil || hash == s.hasher.dummy {
 		return nil, s.wrongPassword(st, p, ukey, pkey, "bad_password", &reserved)
 	}
-	if u.Disabled || s.st.TenantDisabled(u.TenantID) {
+	if u.Disabled {
 		return nil, s.wrongPassword(st, p, ukey, pkey, "disabled", &reserved)
 	}
 	// The password is right: what stands against the name is forgiven.
@@ -224,7 +224,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	if err != nil {
 		return nil, err
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: u.TenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password"}})
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password"}})
 	return &LoginResult{User: u, Token: tok, Held: held, HeldBy: holdBy}, nil
 }
 
@@ -324,7 +324,7 @@ func (s *Service) Setup(ctx context.Context, token, username, name, password, ip
 	if err != nil {
 		return nil, err
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: u.TenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}})
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}})
 	return &LoginResult{User: u, Token: tok, Held: held}, nil
 }
 
@@ -405,6 +405,6 @@ func (s *Service) AcceptInvite(ctx context.Context, token, username, name, passw
 	if err != nil {
 		return nil, err
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: u.TenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}})
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}})
 	return &LoginResult{User: u, Token: tok, Held: held}, nil
 }

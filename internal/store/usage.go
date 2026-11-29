@@ -101,27 +101,33 @@ func addUsage(ctx context.Context, q Q, ds ...usageDelta) error {
 	}
 	for _, d := range list {
 		if d.kind == UsageUser && (d.remote != 0 || d.connected != 0 || d.refresh) {
-			t := usageDelta{kind: UsageTenant, id: d.tenant, tenant: d.tenant}
-			if byKey[t.key()] == nil {
-				byKey[t.key()] = &t
-				list = append(list, t)
+			// The tenants the person is counted in: their home and every
+			// organisation they are in.
+			ts, err := personTenants(ctx, q, d.id)
+			if err != nil {
+				return err
+			}
+			for _, tid := range ts {
+				t := usageDelta{kind: UsageTenant, id: tid, tenant: tid}
+				if byKey[t.key()] == nil {
+					byKey[t.key()] = &t
+					list = append(list, t)
+				}
 			}
 		}
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].key() < list[j].key() })
 	for _, d := range list {
-		// A person's row is under their own tenant, whichever tenant the space
-		// that changed it is in (a site administrator owns spaces of others):
-		// one person, one row, until usage is kept per tenant and person.
-		tenantArg := "?"
-		args := []any{d.kind, d.id}
+		// A person's row is under their personal home, the default tenant,
+		// whichever tenant the space that changed it is in: one person, one row,
+		// until usage is kept per tenant and person.
+		tenant := d.tenant
 		if d.kind == UsageUser {
-			tenantArg = "COALESCE((SELECT tenant_id FROM users WHERE id = ?), ?)"
-			args = append(args, d.id)
+			tenant = DefaultTenantID
 		}
-		args = append(args, d.tenant, d.spaces, d.bytes, d.pages, d.people, d.measured, d.held, d.remote, d.partial, d.evicted, d.archived, d.pinned, d.connected, d.dormant, d.created)
+		args := []any{d.kind, d.id, tenant, d.spaces, d.bytes, d.pages, d.people, d.measured, d.held, d.remote, d.partial, d.evicted, d.archived, d.pinned, d.connected, d.dormant, d.created}
 		if _, err := q.Exec(ctx, `INSERT INTO usage(kind, id, tenant_id, spaces, bytes, pages, people, measured, held_bytes, remote_spaces, partial_spaces, evicted_spaces, archived_spaces, pinned_spaces, connected, dormant, created)
-			VALUES (?, ?, `+tenantArg+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (kind, id, tenant_id) DO UPDATE SET spaces = usage.spaces + excluded.spaces, bytes = usage.bytes + excluded.bytes,
 				pages = usage.pages + excluded.pages, people = usage.people + excluded.people,
 				held_bytes = usage.held_bytes + excluded.held_bytes, remote_spaces = usage.remote_spaces + excluded.remote_spaces,
@@ -135,7 +141,7 @@ func addUsage(ctx context.Context, q Q, ds ...usageDelta) error {
 	}
 	for _, d := range list {
 		if d.kind == UsageUser && (d.remote != 0 || d.connected != 0 || d.refresh) {
-			if err := refreshDormant(ctx, q, d.id, d.tenant); err != nil {
+			if err := refreshDormant(ctx, q, d.id); err != nil {
 				return err
 			}
 		}
@@ -147,10 +153,10 @@ func addUsage(ctx context.Context, q Q, ds ...usageDelta) error {
 // registered, never changed anything, follows no remote, has no connection.
 const dormantNow = `(CASE WHEN u.remote_spaces = 0 AND u.connected = 0 AND NOT EXISTS (SELECT 1 FROM users p WHERE p.id = u.id AND p.first_write IS NOT NULL) THEN 1 ELSE 0 END)`
 
-// refreshDormant works out a person's dormant flag again, and moves the
-// tenant's count by the difference. The tenant's row is already locked by the
-// caller (addUsage).
-func refreshDormant(ctx context.Context, q Q, userID, tenant string) error {
+// refreshDormant works out a person's dormant flag again, and moves the count
+// of every tenant they are counted in by the difference. The tenants' rows are
+// already locked by the caller (addUsage).
+func refreshDormant(ctx context.Context, q Q, userID string) error {
 	var old, now int64
 	err := q.QueryRow(ctx, `SELECT u.dormant, `+dormantNow+` FROM usage u WHERE u.kind = 'user' AND u.id = ?`, userID).Scan(&old, &now)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && old == now) {
@@ -162,8 +168,16 @@ func refreshDormant(ctx context.Context, q Q, userID, tenant string) error {
 	if _, err := q.Exec(ctx, `UPDATE usage SET dormant = ? WHERE kind = 'user' AND id = ?`, now, userID); err != nil {
 		return err
 	}
-	_, err = q.Exec(ctx, `UPDATE usage SET dormant = dormant + ? WHERE kind = 'tenant' AND id = ?`, now-old, tenant)
-	return err
+	ts, err := personTenants(ctx, q, userID)
+	if err != nil {
+		return err
+	}
+	for _, t := range ts {
+		if _, err := q.Exec(ctx, `UPDATE usage SET dormant = dormant + ? WHERE kind = 'tenant' AND id = ?`, now-old, t); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // usageOfNewUser is what InsertUser adds: the person's own row (dormant until
@@ -172,6 +186,31 @@ func usageOfNewUser(ctx context.Context, q Q, id, tenant string, created time.Ti
 	return addUsage(ctx, q,
 		usageDelta{kind: UsageUser, id: id, tenant: tenant, created: ms(created), refresh: true},
 		usageDelta{kind: UsageTenant, id: tenant, tenant: tenant, people: 1})
+}
+
+// personTenants are the tenants a person is counted in: their personal home
+// (the default tenant) and every organisation they have a membership in.
+func personTenants(ctx context.Context, q Q, id string) ([]string, error) {
+	ts, err := strCol(ctx, q, `SELECT tenant_id FROM tenant_members WHERE user_id = ? AND tenant_id <> ? ORDER BY tenant_id`, id, DefaultTenantID)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{DefaultTenantID}, ts...), nil
+}
+
+// countPerson moves the people, connected and dormant counts of every tenant a
+// person is counted in (a deleted person leaves them, a restored one comes
+// back).
+func countPerson(ctx context.Context, q Q, id string, people, connected, dormant int64) error {
+	ts, err := personTenants(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	ds := make([]usageDelta, 0, len(ts))
+	for _, t := range ts {
+		ds = append(ds, usageDelta{kind: UsageTenant, id: t, tenant: t, people: people, connected: connected, dormant: dormant})
+	}
+	return addUsage(ctx, q, ds...)
 }
 
 // usageOfNewSpace is what InsertSpace adds: one more space of the tenant. The
@@ -544,7 +583,7 @@ func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []Usa
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
-	cond, args := sc.cond("tenant_id")
+	cond, args := sc.person("id")
 	where := []string{"kind = 'user'", cond}
 	if f.OverOnly {
 		where = append(where, "over <> ''")
@@ -577,6 +616,9 @@ func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []Usa
 			return nil, "", err
 		}
 		e.Over = splitOver(over)
+		if !sc.all && sc.tenant != "" {
+			e.TenantID = sc.tenant // a person's row is the account's: the tenant is the one asked about
+		}
 		if measured > 0 {
 			e.Measured = fromMS(measured)
 		}
@@ -602,7 +644,7 @@ var (
 
 // UserQuota returns a person's own limits (JSON, "" for none) and tenant.
 func UserQuota(ctx context.Context, q Q, sc Scope, id string) (quota string, err error) {
-	cond, args := sc.cond("tenant_id")
+	cond, args := sc.person("id")
 	err = q.QueryRow(ctx, `SELECT quota FROM users WHERE id = ? AND `+cond, append([]any{id}, args...)...).Scan(&quota)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
@@ -612,7 +654,7 @@ func UserQuota(ctx context.Context, q Q, sc Scope, id string) (quota string, err
 
 // SetUserQuota stores a person's own limits.
 func SetUserQuota(ctx context.Context, q Q, sc Scope, id, quota string) error {
-	cond, args := sc.cond("tenant_id")
+	cond, args := sc.person("id")
 	res, err := q.Exec(ctx, `UPDATE users SET quota = ? WHERE id = ? AND `+cond, append([]any{quota, id}, args...)...)
 	return oneRow(res, err)
 }
@@ -621,7 +663,7 @@ func SetUserQuota(ctx context.Context, q Q, sc Scope, id, quota string) error {
 // have limits of their own (a person's limit applies over the tenant's); a
 // deleted person counts for nobody's quota. It reads the index users_live.
 func UsersWithQuota(ctx context.Context, q Q, sc Scope) (map[string]string, error) {
-	cond, args := sc.cond("tenant_id")
+	cond, args := sc.person("id")
 	rows, err := q.Query(ctx, `SELECT id, quota FROM users WHERE quota <> '' AND deleted_at IS NULL AND `+cond, args...)
 	if err != nil {
 		return nil, err
@@ -642,7 +684,7 @@ func UsersWithQuota(ctx context.Context, q Q, sc Scope) (map[string]string, erro
 // code that looks at everyone's limits (after a limit changed, or the daily
 // recount). It returns the rows after the id given.
 func UserUsageRows(ctx context.Context, q Q, sc Scope, after string, limit int) ([]Usage, error) {
-	cond, args := sc.cond("tenant_id")
+	cond, args := sc.person("id")
 	rows, err := q.Query(ctx, `SELECT id, tenant_id, spaces, bytes, pages, over FROM usage WHERE kind = 'user' AND id > ? AND `+cond+` ORDER BY id LIMIT ?`,
 		append(append([]any{after}, args...), limit)...)
 	if err != nil {
@@ -800,16 +842,16 @@ func recountUsage(ctx context.Context, q Q) (int, error) {
 	}
 	// Every person and every tenant has a row, with the people counted, and
 	// what a person is (connected, dormant) worked out again.
-	rows, err = q.Query(ctx, `SELECT tenant_id, id, CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END, created, COALESCE(last_active, 0),
+	rows, err = q.Query(ctx, `SELECT id, CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END, created, COALESCE(last_active, 0),
 		CASE WHEN first_write IS NULL THEN 0 ELSE 1 END, CASE WHEN `+hasConnectionSQL("users.id")+` THEN 1 ELSE 0 END FROM users`)
 	if err != nil {
 		return 0, err
 	}
 	for rows.Next() {
-		var tenant, id string
+		var id string
 		var gone, written, connected int64
 		var created, active int64
-		if err := rows.Scan(&tenant, &id, &gone, &created, &active, &written, &connected); err != nil {
+		if err := rows.Scan(&id, &gone, &created, &active, &written, &connected); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -818,13 +860,33 @@ func recountUsage(ctx context.Context, q Q) (int, error) {
 		if written == 0 && u.remote == 0 && connected == 0 {
 			u.dormant = 1
 		}
-		tenantOf[UsageUser+"\x00"+id] = tenant
+		tenantOf[UsageUser+"\x00"+id] = DefaultTenantID
 		if gone == 0 {
-			t := get(UsageTenant, tenant)
-			t.people++ // a deleted person is not one of the tenant's people
+			t := get(UsageTenant, DefaultTenantID)
+			t.people++ // a deleted person is not one of the people
 			t.connected += u.connected
 			t.dormant += u.dormant
 		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	// The people of an organisation are its memberships (of people not deleted).
+	rows, err = q.Query(ctx, `SELECT m.tenant_id, m.user_id FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL WHERE m.tenant_id <> ?`, DefaultTenantID)
+	if err != nil {
+		return 0, err
+	}
+	for rows.Next() {
+		var tenant, id string
+		if err := rows.Scan(&tenant, &id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		u, t := get(UsageUser, id), get(UsageTenant, tenant)
+		t.people++
+		t.connected += u.connected
+		t.dormant += u.dormant
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

@@ -118,6 +118,8 @@ export const apiErrorsZhCN: ApiErrorTexts = {
   already_linked: '你在这个提供方已经关联了一个账号。请先取消关联，再关联另一个。',
   last_method: '这是最后一种登录方式。请先设置密码或关联另一种登录方式。',
   github_app_client: '这个提供方的客户端就是 GitHub 应用的客户端：请在仓库提供方里改应用的设置。',
+  account_not_held: '只有站点管理员能处理一个人的账号。组织只管理成员关系：角色、暂停、移出。',
+  last_admin: '组织至少要保留一位管理员。',
   local_admin_required: '要先有一个能用密码登录的管理员，才能这样设置。',
   last_local_admin: '这个组织要求单点登录：至少要留一位能用密码登录、未停用的组织管理员。',
   sso_only_with_registration: '关闭密码登录后没人能完成组织的注册，请先关闭自助创建组织。',

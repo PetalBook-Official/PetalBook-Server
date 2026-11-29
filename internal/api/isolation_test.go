@@ -22,19 +22,20 @@ import (
 // tenFx is the fixture.
 type tenFx struct {
 	a    *acc
-	root *client // a site administrator (tenant A, the default one)
+	root *client // a site administrator (the default tenant's)
 
 	// tenant A's people
 	admA, memA, tokA *client
-	// dual is a person of both: an administrator of A (their home, with a
-	// personal space there) and a plain member of B, whose membership is added
-	// with AddMembership (3.7). They are linked to nothing of B.
+	// dual is a person of both: an administrator of A and a plain member of B,
+	// whose membership is added with AddMembership (3.7). Their account is in
+	// the personal home (with a personal space there) and they are linked to
+	// nothing of B.
 	dual     *client
 	userDual string
 	// tenant B's
 	admB, memB *client
 
-	tenB                                           string
+	tenA, tenB                                     string
 	userB, spaceB, groupB, inviteB, tokenB, grantB string
 	userA, spaceA, groupA, inviteA                 string
 	secretB                                        string
@@ -76,17 +77,19 @@ func newTenFx(t *testing.T, a *acc) *tenFx {
 	f.memB.do("POST", "/api/invites/accept", map[string]any{"token": ri.body["token"], "username": "mem-b", "name": "Member B", "password": pw}).want(t, 201, "")
 	f.inviteB = f.admB.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "").body["id"].(string)
 
-	// Tenant A: the site administrator is in it too; a tenant administrator and a member.
-	if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "adm-a", Role: "admin", Password: pw, TenantID: store.DefaultTenantID}); err != nil {
-		t.Fatal(err)
-	}
+	// Tenant A, an organisation like B: its administrator and a member.
+	ra := f.root.do("POST", "/api/admin/tenants", map[string]any{"slug": "globex", "name": "Globex", "admin": map[string]any{"username": "adm-a"}}).want(t, 201, "")
+	f.tenA = ra.body["id"].(string)
 	f.admA = a.newClient("")
-	f.admA.do("POST", "/api/login", map[string]any{"identifier": "adm-a", "password": pw}).want(t, 200, "")
-	f.memA = a.addUser("mem-a", pw, "member")
+	f.admA.do("POST", "/api/invites/accept", map[string]any{"token": ra.body["invite"].(map[string]any)["token"], "username": "adm-a", "name": "Admin A", "password": pw}).want(t, 201, "")
+	rma := f.admA.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
+	f.memA = a.newClient("")
+	f.memA.do("POST", "/api/invites/accept", map[string]any{"token": rma.body["token"], "username": "mem-a", "name": "Member A", "password": pw}).want(t, 201, "")
 	f.inviteA = f.admA.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "").body["id"].(string)
 
-	// A person in two organisations: an administrator of A, a member of B.
-	if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "dual", Role: "admin", Password: pw, TenantID: store.DefaultTenantID}); err != nil {
+	// A person in two organisations: an administrator of A, a member of B, with
+	// a personal space in their home (which neither organisation's administrators reach).
+	if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "dual", Role: "admin", Password: pw, TenantID: f.tenA}); err != nil {
 		t.Fatal(err)
 	}
 	f.userDual = mustUserID(t, a, "dual")
@@ -109,9 +112,9 @@ func newTenFx(t *testing.T, a *acc) *tenFx {
 	f.admB.do("POST", "/api/spaces/"+f.spaceB+"/groups", map[string]any{"groupId": f.groupB, "role": "viewer"}).want(t, 201, "")
 
 	// Tokens: A's member has one; B's has one (with its secret, for the tokens' own tests).
-	ra := f.memA.do("POST", "/api/account/tokens", map[string]any{"name": "a", "access": "read", "spaces": []string{f.spaceA}}).want(t, 201, "")
+	rta := f.memA.do("POST", "/api/account/tokens", map[string]any{"name": "a", "access": "read", "spaces": []string{f.spaceA}}).want(t, 201, "")
 	f.tokA = a.newClient("")
-	f.tokA.headers["Authorization"] = "Bearer " + ra.body["secret"].(string)
+	f.tokA.headers["Authorization"] = "Bearer " + rta.body["secret"].(string)
 	rb := f.memB.do("POST", "/api/account/tokens", map[string]any{"name": "b", "access": "read", "spaces": []string{f.spaceB}}).want(t, 201, "")
 	f.tokenB = rb.body["token"].(map[string]any)["id"].(string)
 	f.secretB = rb.body["secret"].(string)
@@ -191,11 +194,12 @@ func (f *tenFx) mappingsOfB(t *testing.T) int {
 type isoKind int
 
 const (
-	isoParam  isoKind = iota + 1 // an id of the path or body: B's id must answer as a made-up one
-	isoList                      // a list: nothing of B in it, and ?tenant=B as for a made-up tenant
-	isoSite                      // the server's own: a tenant administrator is refused
-	isoExempt                    // nothing of another tenant can be named, with the reason
-	isoEcho                      // ids of the query that are answered back: B's id must answer exactly as a made-up one
+	isoParam   isoKind = iota + 1 // an id of the path or body: B's id must answer as a made-up one
+	isoList                       // a list: nothing of B in it, and ?tenant=B as for a made-up tenant
+	isoSite                       // the server's own: a tenant administrator is refused
+	isoExempt                     // nothing of another tenant can be named, with the reason
+	isoEcho                       // ids of the query that are answered back: B's id must answer exactly as a made-up one
+	isoAccount                    // acts on accounts (3.7): an organisation's administrator is refused with account_not_held, the one thing they never do
 )
 
 type isoEntry struct {
@@ -383,10 +387,10 @@ var isolationRoutes = map[string]isoEntry{
 	}},
 	"DELETE /api/admin/groups/{group}/members/{user}": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"group": f.groupB, "user": f.userB} }},
 	"GET /api/admin/groups/{group}/spaces":            {kind: isoParam},
-	"GET /api/admin/tokens":                           {kind: isoList},
-	"DELETE /api/admin/tokens/{id}":                   {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.tokenB} }},
-	"GET /api/admin/grants":                           {kind: isoList},
-	"DELETE /api/admin/grants/{id}":                   {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.grantB} }},
+	"GET /api/admin/tokens":                           {kind: isoAccount},
+	"DELETE /api/admin/tokens/{id}":                   {kind: isoAccount},
+	"GET /api/admin/grants":                           {kind: isoAccount},
+	"DELETE /api/admin/grants/{id}":                   {kind: isoAccount},
 	"GET /api/admin/audit":                            {kind: isoList},
 	"GET /api/admin/audit/kinds":                      {kind: isoList},
 	"GET /api/admin/audit/download":                   {kind: isoList},
@@ -416,6 +420,14 @@ var isolationRoutes = map[string]isoEntry{
 	}},
 	"POST /api/admin/tenants/{tenant}/join-requests/{id}/deny": {kind: isoParam, ids: func(f *tenFx) map[string]string {
 		return map[string]string{"tenant": f.tenB, "id": f.joinB}
+	}},
+	// 3.7: an organisation's memberships; B's member in B, and a made-up one.
+	"GET /api/admin/tenants/{tenant}/members": {kind: isoParam},
+	"PATCH /api/admin/tenants/{tenant}/members/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string {
+		return map[string]string{"tenant": f.tenB, "id": f.userB}
+	}, body: func(f *tenFx, id string) any { return map[string]any{"state": "suspended"} }},
+	"DELETE /api/admin/tenants/{tenant}/members/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string {
+		return map[string]string{"tenant": f.tenB, "id": f.userB}
 	}},
 	"GET /api/admin/tenants/{tenant}/mail": {kind: isoParam},
 	"PUT /api/admin/tenants/{tenant}/mail": {kind: isoParam, body: func(f *tenFx, id string) any {
@@ -641,6 +653,12 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 					}
 					checked++
 				}
+			case isoAccount:
+				// The people's tokens and grants are the accounts': only a site key acts on them.
+				path := strings.NewReplacer("{tenant}", f.tenB, "{id}", f.tokenB).Replace(rt.Pattern)
+				f.admA.do(rt.Method, path, nil).want(t, 403, "account_not_held")
+				f.dual.do(rt.Method, path, nil).want(t, 403, "account_not_held")
+				continue
 			case isoSite:
 				for _, cl := range callers[:2] {
 					path := strings.NewReplacer("{tenant}", f.tenB, "{key}", "legal.termsUrl", "{id}", "x", "{slug}", "x").Replace(rt.Pattern)
@@ -754,7 +772,7 @@ func assertNoCrossTenantMemberships(t *testing.T, a *acc) {
 	}
 	for name, q := range map[string]string{
 		"space_groups": `SELECT COUNT(*) FROM space_groups x JOIN spaces s ON s.id = x.space_id JOIN groups g ON g.id = x.group_id WHERE s.tenant_id <> g.tenant_id`,
-		"token spaces": `SELECT COUNT(*) FROM api_token_spaces x JOIN api_tokens k ON k.id = x.token_id JOIN users u ON u.id = k.user_id JOIN spaces s ON s.id = x.space_id WHERE s.tenant_id <> u.tenant_id`,
+		"token spaces": `SELECT COUNT(*) FROM api_token_spaces x JOIN api_tokens k ON k.id = x.token_id JOIN spaces s ON s.id = x.space_id WHERE s.tenant_id <> k.tenant_id`,
 	} {
 		var n int
 		if err := a.st.Q().QueryRow(context.Background(), q).Scan(&n); err != nil {
@@ -779,10 +797,13 @@ func TestPersonalSpacesDoNotExistForATenantAdministratorOnEveryRoute(t *testing.
 		f := newTenFx(t, a)
 		own := f.memA.personalSpace()
 		// A personal space in the recycle bin: the one of a person of A who was deleted.
-		pat := a.addUser("pat", pw, "member")
+		rpat := f.admA.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
+		pat := a.newClient("")
+		pat.do("POST", "/api/invites/accept", map[string]any{"token": rpat.body["token"], "username": "pat", "name": "Pat", "password": pw}).want(t, 201, "")
 		patSpace := pat.personalSpace()
 		patID := mustUserID(t, a, "pat")
-		userItem := f.admA.do("DELETE", "/api/users/"+patID, map[string]any{}).want(t, 200, "").body["id"].(string)
+		// Deleting a person is the site's: an organisation's administrators never act on the account.
+		userItem := f.root.do("DELETE", "/api/users/"+patID, map[string]any{}).want(t, 200, "").body["id"].(string)
 		var personalItem string
 		if err := a.st.Q().QueryRow(context.Background(), `SELECT id FROM recycle_items WHERE space_id = ? AND personal = 1`, patSpace).Scan(&personalItem); err != nil {
 			t.Fatal(err)
@@ -883,8 +904,8 @@ func TestPersonalSpacesDoNotExistForATenantAdministratorOnEveryRoute(t *testing.
 		if r := f.root.do("GET", "/api/admin/spaces?owner="+f.userA, nil).want(t, 200, ""); !strings.Contains(r.raw, `"id":"`+own+`"`) {
 			t.Errorf("a site administrator does not see the personal space in the list: %s", r.raw)
 		}
-		// The person's own item is the tenant's: restoring it brings their personal space back with them.
-		f.admA.do("POST", "/api/admin/recycle/"+userItem+"/restore", map[string]any{}).want(t, 200, "")
+		// The person's own item is their account's (the site's): restoring it brings their personal space back with them.
+		f.root.do("POST", "/api/admin/recycle/"+userItem+"/restore", map[string]any{}).want(t, 200, "")
 		pat.do("POST", "/api/login", map[string]any{"identifier": "pat", "password": pw}).want(t, 200, "")
 		if pat.personalSpace() != patSpace {
 			t.Fatal("the personal space did not come back with its person")

@@ -279,7 +279,7 @@ func CountSpaces(ctx context.Context, q Q, sc Scope) (n int, err error) {
 }
 
 func CountUsers(ctx context.Context, q Q, sc Scope) (n int, err error) {
-	cond, args := sc.cond("tenant_id")
+	cond, args := sc.person("id")
 	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE deleted_at IS NULL AND `+cond, args...).Scan(&n)
 	return
 }

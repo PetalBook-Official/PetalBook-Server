@@ -24,8 +24,8 @@ func TestUserRowsSortFilterAndPage(t *testing.T) {
 			if i%5 == 0 {
 				role = "admin"
 			}
-			u := store.User{ID: id, Username: fmt.Sprintf("p%02d", i), Name: fmt.Sprintf("Person %d", i%3), Role: role, Created: base.Add(time.Duration(i/2) * time.Hour), TenantID: tenA, SiteAdmin: i == 5}
-			if err := store.InsertUser(ctx, q, u); err != nil {
+			u := store.User{ID: id, Username: fmt.Sprintf("p%02d", i), Name: fmt.Sprintf("Person %d", i%3), Role: role, Created: base.Add(time.Duration(i/2) * time.Hour), SiteAdmin: i == 5}
+			if err := storetest.InsertUserIn(ctx, q, u, tenA); err != nil {
 				t.Fatal(err)
 			}
 			if i%3 != 0 {
@@ -113,10 +113,10 @@ func TestUserRowsSortFilterAndPage(t *testing.T) {
 			want string
 		}{
 			{store.UserFilter{Query: "person 1"}, "P01 P04 P07 P10"},
-			{store.UserFilter{Role: "admin"}, "P00 P05 P10"},
+			{store.UserFilter{Role: "admin"}, "P05"}, // the account's own (home) role: an organisation's is the membership's
 			{store.UserFilter{Role: "site"}, "P05"},
 			{store.UserFilter{State: "disabled"}, "P05"},
-			{store.UserFilter{State: "enabled", Role: "admin"}, "P00 P10"},
+			{store.UserFilter{State: "enabled", Role: "admin"}, ""},
 			{store.UserFilter{InactiveBefore: base.Add(24 * time.Hour)}, "P00 P03 P04 P06 P08 P09 Ua"},
 			{store.UserFilter{ActiveSince: base.Add(24 * time.Hour)}, "P01 P02 P05 P07 P10"},
 		} {
@@ -163,7 +163,7 @@ func TestUserRowsSortFilterAndPage(t *testing.T) {
 			t.Fatalf("%v", err)
 		}
 		// The search finds a person by the address too.
-		if err := store.InsertUser(ctx, q, store.User{ID: "P90", Username: "zed", Name: "Zed", Email: "Zed.Mail@Example.org", Role: "member", Created: base, TenantID: tenA}); err != nil {
+		if err := storetest.InsertUserIn(ctx, q, store.User{ID: "P90", Username: "zed", Name: "Zed", Email: "Zed.Mail@Example.org", Role: "member", Created: base}, tenA); err != nil {
 			t.Fatal(err)
 		}
 		if rows := all(inA, store.UserFilter{Query: "zed.mail@exam"}, 100); len(rows) != 1 || rows[0].ID != "P90" {

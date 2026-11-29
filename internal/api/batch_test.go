@@ -65,7 +65,7 @@ func TestSpaceMembersBatchChecksThenAddsAndAudits(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		base := "/api/spaces/" + f.spaceA + "/members/batch"
-		extra := a.addUser("extra-a", pw, "member")
+		extra := f.addToA(t, "extra-a")
 		body := func(dry bool, rs []map[string]any) map[string]any { return map[string]any{"dryRun": dry, "rows": rs} }
 		rs := batchRows("mem-a", "EXTRA-A", "mem-b", "nobody", "extra-a", "")
 		rs[0]["role"] = "editor"
@@ -90,7 +90,7 @@ func TestSpaceMembersBatchChecksThenAddsAndAudits(t *testing.T) {
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_members WHERE space_id = ?`, f.spaceA); n != 3 {
 			t.Fatalf("%d members", n)
 		}
-		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_members m JOIN users u ON u.id = m.user_id WHERE u.tenant_id <> (SELECT tenant_id FROM spaces WHERE id = m.space_id)`); n != 0 {
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_members m JOIN spaces s ON s.id = m.space_id WHERE s.tenant_id <> '0000000000' AND NOT EXISTS (SELECT 1 FROM tenant_members t WHERE t.tenant_id = s.tenant_id AND t.user_id = m.user_id)`); n != 0 {
 			t.Fatal("a person of another tenant was added")
 		}
 		// The new member was told.
@@ -124,7 +124,7 @@ func TestGroupMembersBatch(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		a.addUser("extra-a", pw, "member")
+		f.addToA(t, "extra-a")
 		base := "/api/admin/groups/" + f.groupA + "/members/batch"
 		rs := batchRows("mem-a", "extra-a", "mem-b", "nobody", "adm-a")
 		r := f.admA.do("POST", base, map[string]any{"dryRun": true, "rows": rs}).want(t, 200, "")
@@ -154,7 +154,7 @@ func TestTenantMembersBatchInvitesNewAddressesWithoutMail(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		a.addUser("extra-a", pw, "member")
+		f.addToA(t, "extra-a")
 		rs := []map[string]any{
 			{"user": "extra-a", "role": "member", "groups": []string{"group a"}},
 			{"user": "mem-a", "role": "member"},
@@ -197,7 +197,7 @@ func TestTenantMembersBatchInvitesNewAddressesWithoutMail(t *testing.T) {
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM group_members WHERE group_id = ?`, f.groupA); n != 3 {
 			t.Fatalf("%d in the group after accepting", n)
 		}
-		if n := rowCount(t, a, `SELECT COUNT(*) FROM users WHERE email = 'new@example.test' AND tenant_id = ?`, store.DefaultTenantID); n != 1 {
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM users u JOIN tenant_members m ON m.user_id = u.id WHERE u.email = 'new@example.test' AND m.tenant_id = ?`, f.tenA); n != 1 {
 			t.Fatal("the account is not in the tenant")
 		}
 		// Only an administrator, and only of the tenant.
@@ -257,7 +257,7 @@ func TestSpaceMembersBatchTellsAnOwnerNobodyOutsideAndIsLimited(t *testing.T) {
 		if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "far-b", Password: pw, Role: "member", TenantID: f.tenB, Email: "far@example.test"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "dis-a", Password: pw, Role: "member", Email: "dis@example.test"}); err != nil {
+		if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "dis-a", Password: pw, Role: "member", TenantID: f.tenA, Email: "dis@example.test"}); err != nil {
 			t.Fatal(err)
 		}
 		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "dis-a"), map[string]any{"disabled": true}).want(t, 200, "")
@@ -293,9 +293,9 @@ func TestTenantMembersBatchNeedsGroupsManageForGroups(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		inv := a.addUser("inviter", pw, "member")
-		grantRole(t, a, "INVITES", store.RoleScopeTenant, store.DefaultTenantID, store.GrantToUser, mustUserID(t, a, "inviter"), "tenant.invites.manage")
-		a.addUser("extra-a", pw, "member")
+		inv := f.addToA(t, "inviter")
+		grantRole(t, a, "INVITES", store.RoleScopeTenant, f.tenA, store.GrantToUser, mustUserID(t, a, "inviter"), "tenant.invites.manage")
+		f.addToA(t, "extra-a")
 		rs := []map[string]any{
 			{"user": "g@example.test", "groups": []string{"Group A"}},
 			{"user": "extra-a", "groups": []string{"Group A"}},
@@ -331,7 +331,7 @@ func TestTenantMembersBatchNeverInvitesAHeldAddress(t *testing.T) {
 		f := newTenFx(t, a)
 		ctx := t.Context()
 		for _, p := range [][2]string{{"dis-a", "dis@example.test"}, {"gone-a", "gone@example.test"}} {
-			if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: p[0], Password: pw, Role: "member", Email: p[1]}); err != nil {
+			if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: p[0], Password: pw, Role: "member", TenantID: f.tenA, Email: p[1]}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -373,7 +373,7 @@ func TestPeopleSearchOfAMemberAndOfWhatIsManaged(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		a.addUser("dis-a", pw, "member")
+		f.addToA(t, "dis-a")
 		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "dis-a"), map[string]any{"disabled": true}).want(t, 200, "")
 		names := func(r result) string {
 			var out []string
@@ -388,8 +388,8 @@ func TestPeopleSearchOfAMemberAndOfWhatIsManaged(t *testing.T) {
 		if got := names(f.memA.do("GET", "/api/people?q=dis", nil).want(t, 200, "")); got != "" {
 			t.Fatal(got)
 		}
-		// Root is of tenant A: its own search does not reach B, the space's and the group's do.
-		if got := names(f.root.do("GET", "/api/people?q=mem", nil).want(t, 200, "")); got != "mem-a" {
+		// Root is of the personal home, which holds everyone: its own search reaches both organisations' people.
+		if got := names(f.root.do("GET", "/api/people?q=mem", nil).want(t, 200, "")); got != "mem-a,mem-b" {
 			t.Fatal(got)
 		}
 		if got := names(f.root.do("GET", "/api/spaces/"+f.spaceB+"/people?q=mem", nil).want(t, 200, "")); got != "mem-b" {

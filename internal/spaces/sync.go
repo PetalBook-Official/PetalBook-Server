@@ -199,11 +199,15 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		m.createMu.Unlock()
 		return Info{}, err
 	}
-	if err := m.checkSpaceQuota(ctx, *u); err != nil {
+	tenantID, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID)
+	if err != nil {
 		m.createMu.Unlock()
 		return Info{}, err
 	}
-	tenantID := u.TenantID
+	if err := m.checkSpaceQuota(ctx, *u, tenantID); err != nil {
+		m.createMu.Unlock()
+		return Info{}, err
+	}
 	// Whose space it is: the creator's own in the default tenant, else their organisation's.
 	sc := connections.ScopeOfSpace(tenantID, false)
 	m.reserved[userID]++
@@ -739,11 +743,15 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		m.createMu.Unlock()
 		return Info{}, err
 	}
-	if err := m.checkSpaceQuota(ctx, *u); err != nil {
+	tenantID, err := store.PrimaryTenant(ctx, m.opt.Store.Q(), userID)
+	if err != nil {
 		m.createMu.Unlock()
 		return Info{}, err
 	}
-	tenantID := u.TenantID
+	if err := m.checkSpaceQuota(ctx, *u, tenantID); err != nil {
+		m.createMu.Unlock()
+		return Info{}, err
+	}
 	m.reserved[userID]++
 	m.reservedT[tenantID]++
 	m.createMu.Unlock()

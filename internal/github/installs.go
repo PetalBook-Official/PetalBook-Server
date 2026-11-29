@@ -75,10 +75,12 @@ func ctxOf(sc connections.SpaceScope, userID string) spaceCtx {
 // userCtx is the context of the spaces a person makes: their tenant's, or
 // their own when they are in the default tenant (no organisation).
 func (s *Service) userCtx(ctx context.Context, userID string) (spaceCtx, error) {
-	t, err := store.UserTenant(ctx, s.opt.Store.Q(), userID)
-	if errors.Is(err, store.ErrNotFound) {
+	if _, err := store.GetUser(ctx, s.opt.Store.Q(), store.AllTenants(), userID); errors.Is(err, store.ErrNotFound) {
 		return spaceCtx{}, errf(http.StatusForbidden, CodeForbidden, "No such user.")
+	} else if err != nil {
+		return spaceCtx{}, err
 	}
+	t, err := store.PrimaryTenant(ctx, s.opt.Store.Q(), userID)
 	if err != nil {
 		return spaceCtx{}, err
 	}

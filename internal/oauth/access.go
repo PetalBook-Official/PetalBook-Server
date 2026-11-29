@@ -20,6 +20,7 @@ import (
 type grantEntry struct {
 	id       string
 	userID   string
+	tenant   string // the tenant the grant is bound to
 	name     string // the client's
 	write    bool
 	spaces   []string
@@ -83,17 +84,17 @@ func (s *Service) Authenticate(ctx context.Context, raw, ip string) (*auth.Princ
 	if err != nil {
 		return nil, err
 	}
-	if u.Disabled || s.cfg.Store != nil && s.cfg.Store.TenantDisabled(u.TenantID) { // a disabled tenant is a disabled account
+	if u.Disabled || s.cfg.Store != nil && s.cfg.Store.TenantDisabled(e.tenant) { // a disabled tenant shuts what acts in it
 		return nil, refuse(http.StatusUnauthorized, "token_owner_disabled", "The account this authorization belongs to is disabled.")
 	}
-	if on, err := s.OnFor(ctx, u.TenantID); err != nil {
+	if on, err := s.OnFor(ctx, e.tenant); err != nil {
 		return nil, err
 	} else if !on {
 		return nil, refuse(http.StatusNotFound, "not_found", "No such endpoint.")
 	}
 	g := e.grant
 	if e.write && !v.write { // a refresh asked for less than the grant
-		g = auth.NewGrant(GrantKind, e.id, e.name, false, e.spaces)
+		g = auth.NewGrant(GrantKind, e.id, e.name, false, e.spaces).BoundTo(e.tenant)
 	}
 	if s.st != nil {
 		if err := s.st.NoteActive(ctx, u.ID, now); err != nil {
@@ -202,8 +203,8 @@ func (s *Service) lookupGrant(ctx context.Context, gid string, now time.Time) (*
 	for i, sp := range g.Spaces {
 		ids[i] = sp.ID
 	}
-	e := &grantEntry{id: g.ID, userID: g.UserID, name: g.ClientName, write: g.Access == scopeWrite, spaces: ids, lastUsed: g.LastUsed, loaded: now,
-		grant: auth.NewGrant(GrantKind, g.ID, g.ClientName, g.Access == scopeWrite, ids)}
+	e := &grantEntry{id: g.ID, userID: g.UserID, tenant: g.TenantID, name: g.ClientName, write: g.Access == scopeWrite, spaces: ids, lastUsed: g.LastUsed, loaded: now,
+		grant: auth.NewGrant(GrantKind, g.ID, g.ClientName, g.Access == scopeWrite, ids).BoundTo(g.TenantID)}
 	s.gmu.Lock()
 	if s.gen == gen { // nothing was revoked while we read
 		if len(s.grants) >= maxCached {

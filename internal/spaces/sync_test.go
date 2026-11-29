@@ -589,11 +589,11 @@ func TestConnectingAnotherTenantsSpaceChecksTheSpacesTenant(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		owner := store.User{ID: "UB", Username: "bee", Name: "bee", Role: "member", Created: now, TenantID: tenB}
-		if err := store.InsertUser(ctx, st.Q(), owner); err != nil {
+		owner := store.User{ID: "UB", Username: "bee", Name: "bee", Role: "member", Created: now}
+		if err := storetest.InsertUserIn(ctx, st.Q(), owner, tenB); err != nil {
 			t.Fatal(err)
 		}
-		admin := store.User{ID: "UA", Username: "root", Name: "root", Role: "admin", Created: now, TenantID: store.DefaultTenantID}
+		admin := store.User{ID: "UA", Username: "root", Name: "root", Role: "admin", Created: now}
 		if err := store.InsertUser(ctx, st.Q(), admin); err != nil {
 			t.Fatal(err)
 		}
@@ -1352,8 +1352,8 @@ func (e *ghEnv) org() {
 	if err := e.st.CreateTenant(ctx, store.Tenant{ID: orgTenant, Slug: "kazuha-org", Name: "Kazuha", Created: now, Updated: now}); err != nil {
 		e.t.Fatal(err)
 	}
-	u := store.User{ID: "UO", Username: "orga", Name: "orga", Role: "member", Created: now, TenantID: orgTenant}
-	if err := store.InsertUser(ctx, e.st.Q(), u); err != nil {
+	u := store.User{ID: "UO", Username: "orga", Name: "orga", Role: "member", Created: now}
+	if err := storetest.InsertUserIn(ctx, e.st.Q(), u, orgTenant); err != nil {
 		e.t.Fatal(err)
 	}
 	if id := e.claimOrg(orgTenant, "kazuhahub"); id != e.kazuhub {

@@ -99,19 +99,30 @@ func TestListQueriesUseIndexes(t *testing.T) {
 		tenants := []string{store.DefaultTenantID, "T000000002", "T000000003"}
 		const n = 8000
 		tenantOf := func(i int) string { return tenants[[]int{0, 0, 0, 0, 1, 1, 2, 0}[i%8]] }
-		bulk(t, st, "users", "id, username, name, name_key, disabled, created, tenant_id, last_active", n, 200, func(i int) []any {
+		bulk(t, st, "users", "id, username, name, name_key, disabled, created, last_active", n, 200, func(i int) []any {
 			var active any
 			if i%3 != 0 {
 				active = now.Add(-time.Duration(i%977) * time.Hour).UnixMilli()
 			}
-			return []any{fmt.Sprintf("U%07d", i), fmt.Sprintf("user%d", i), fmt.Sprintf("User %d", i), fmt.Sprintf("user %d", i), 0, now.Add(time.Duration(i) * time.Minute).UnixMilli(), tenantOf(i), active}
+			return []any{fmt.Sprintf("U%07d", i), fmt.Sprintf("user%d", i), fmt.Sprintf("User %d", i), fmt.Sprintf("user %d", i), 0, now.Add(time.Duration(i) * time.Minute).UnixMilli(), active}
+		})
+		// The people of the two organisations are the memberships; everyone is in the personal home.
+		var members []int
+		for i := 0; i < n; i++ {
+			if tenantOf(i) != store.DefaultTenantID {
+				members = append(members, i)
+			}
+		}
+		bulk(t, st, "tenant_members", "tenant_id, user_id, role, via, joined, name_key", len(members), 200, func(j int) []any {
+			i := members[j]
+			return []any{tenantOf(i), fmt.Sprintf("U%07d", i), "member", "admin", now.Add(time.Duration(i) * time.Minute).UnixMilli(), fmt.Sprintf("user %d", i)}
 		})
 		bulk(t, st, "usage", "kind, id, tenant_id, spaces, bytes, held_bytes, remote_spaces, dormant, created, last_active, grace_spaces, overdue_spaces", n, 100, func(i int) []any {
 			over := 0
 			if i%500 == 0 {
 				over = 1
 			}
-			return []any{"user", fmt.Sprintf("U%07d", i), tenantOf(i), i % 5, (i * 37) % 100000, (i * 91) % 100000, i % 2, i % 3 / 2, now.Add(time.Duration(i) * time.Minute).UnixMilli(), (i % 4) * 1000, 0, over}
+			return []any{"user", fmt.Sprintf("U%07d", i), store.DefaultTenantID, i % 5, (i * 37) % 100000, (i * 91) % 100000, i % 2, i % 3 / 2, now.Add(time.Duration(i) * time.Minute).UnixMilli(), (i % 4) * 1000, 0, over}
 		})
 		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, size_bytes, last_used, remote_via, remote_state, location, cache_state, pinned, exempt, usage_user", n, 100, func(i int) []any {
 			var size any
@@ -196,7 +207,7 @@ func checkPlans(t *testing.T, st *store.Store, q store.Q, now time.Time, tenants
 		// a reason to search by the tenant.
 		small := tenants[2]
 		tenantScope, site := store.InTenant(small), store.AllTenants()
-		tenantAdmin := store.AdminScopeOf(store.User{TenantID: small, Role: "admin"})
+		tenantAdmin := store.AdminScopeIn(store.User{Role: "admin"}, small)
 		type spaceCase struct {
 			name    string
 			sc      store.Scope

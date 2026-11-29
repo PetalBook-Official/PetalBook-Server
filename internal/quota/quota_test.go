@@ -115,7 +115,7 @@ func TestACrossingIsAuditedOnceAndEvaluateScopeFindsEveryone(t *testing.T) {
 		// 600 people (more than a page of 500) each with a space of 100 bytes.
 		for i := 0; i < 600; i++ {
 			id := fmt.Sprintf("U%04d", i)
-			if err := store.InsertUser(ctx, q, store.User{ID: id, Username: id, Name: id, Role: "member", Created: now, TenantID: store.DefaultTenantID}); err != nil {
+			if err := store.InsertUser(ctx, q, store.User{ID: id, Username: id, Name: id, Role: "member", Created: now}); err != nil {
 				t.Fatal(err)
 			}
 			if i%10 != 0 {
@@ -148,7 +148,7 @@ func TestACrossingIsAuditedOnceAndEvaluateScopeFindsEveryone(t *testing.T) {
 		if err := svc.EvaluateScope(ctx, store.AllTenants()); err != nil || count() != 60 {
 			t.Fatalf("%d", count())
 		}
-		if err := svc.Evaluate(ctx, []store.Touched{{UserID: "U0000", TenantID: store.DefaultTenantID}}); err != nil || count() != 60 {
+		if err := svc.Evaluate(ctx, []store.Touched{{UserID: "U0000"}}); err != nil || count() != 60 {
 			t.Fatalf("%d", count())
 		}
 		d := (*rows)[0]
@@ -179,11 +179,11 @@ func TestACrossingIsAuditedOnceAndEvaluateScopeFindsEveryone(t *testing.T) {
 func TestSpaceLimitsAreThePersonsAndTheTenants(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		svc, _, _ := newService(t, st)
-		u := store.User{ID: "U1", Username: "one", Name: "one", Role: "member", Created: time.Now(), TenantID: store.DefaultTenantID}
+		u := store.User{ID: "U1", Username: "one", Name: "one", Role: "member", Created: time.Now()}
 		if err := store.InsertUser(ctx, st.Q(), u); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := svc.SpaceLimits(ctx, u); err != nil || got != (spaces.SpaceLimits{Person: 3}) {
+		if got, err := svc.SpaceLimits(ctx, u, store.DefaultTenantID); err != nil || got != (spaces.SpaceLimits{Person: 3}) {
 			t.Fatalf("%+v %v", got, err)
 		}
 		if err := store.SetUserQuota(ctx, st.Q(), store.AllTenants(), "U1", Own{Spaces: n(4)}.Encode()); err != nil {
@@ -192,7 +192,7 @@ func TestSpaceLimitsAreThePersonsAndTheTenants(t *testing.T) {
 		if err := svc.set.SetTenant(ctx, store.DefaultTenantID, settings.QuotaSpaces, settings.Change{Site: true, HasSiteRule: true, SiteRule: &settings.Rule{Value: int64(9)}}); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := svc.SpaceLimits(ctx, u); err != nil || got != (spaces.SpaceLimits{Person: 4, Tenant: 9}) {
+		if got, err := svc.SpaceLimits(ctx, u, store.DefaultTenantID); err != nil || got != (spaces.SpaceLimits{Person: 4, Tenant: 9}) {
 			t.Fatalf("%+v %v", got, err)
 		}
 	})

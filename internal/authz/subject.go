@@ -54,6 +54,39 @@ func (s Subject) Active(tenant string) bool {
 	return ok && m.State == MemberActive
 }
 
+// PrimaryTenant is the first (by tenant id) of the organisations the subject
+// has an active membership in, other than home (the personal home, which
+// everyone is in): "" when it has none. It is what a request acts in when
+// nothing says which, until the session names the current organisation.
+func (s Subject) PrimaryTenant(home string) string {
+	first := ""
+	for t, m := range s.Members {
+		if t != home && m.State == MemberActive && (first == "" || t < first) {
+			first = t
+		}
+	}
+	return first
+}
+
+// OnlyHeldIn is the one tenant, other than home, the subject holds k in through
+// its roles there, when it holds it in exactly one and not across the site.
+func (s Subject) OnlyHeldIn(k Key, home string) (string, bool) {
+	if s.Site.Has(k) {
+		return "", false
+	}
+	only := ""
+	for t, set := range s.Tenant {
+		if t == home || !set.Has(k) {
+			continue
+		}
+		if only != "" {
+			return "", false
+		}
+		only = t
+	}
+	return only, only != ""
+}
+
 // Can reports whether the subject holds k in tenant (tenant is ignored for a
 // site key). Space keys are never held here: a space's permissions are its
 // members' (internal/perm).

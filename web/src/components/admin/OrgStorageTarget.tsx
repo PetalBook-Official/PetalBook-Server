@@ -34,6 +34,7 @@ import { absoluteTime } from '@/lib/time'
 import { t } from '@/i18n'
 import { tst } from '@/i18n/storageTarget'
 import { useAdminPaths, useScope } from './TenantScope'
+import { ownTenantOf } from '@/lib/access'
 
 const PREFIX = /^[a-z0-9][a-z0-9-]{0,19}-?$/
 
@@ -45,7 +46,7 @@ const errorText = (e: unknown) =>
 // works, and the earlier targets that spaces are still on.
 export function OrgStorageTarget() {
   const scope = useScope()
-  const own = useSession().data?.user?.tenant?.id ?? ''
+  const own = ownTenantOf(useSession().data?.user)?.id ?? ''
   const tenant = scope ?? own
   const targets = useStorageTarget(tenant)
   if (targets.isPending) return <PageFallback />

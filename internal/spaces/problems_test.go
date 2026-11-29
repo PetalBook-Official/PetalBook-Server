@@ -110,7 +110,7 @@ func TestOwnersAreToldWhenARemoteNeedsAttention(t *testing.T) {
 		}
 		report := m.persistStatus(a.ID)
 		told := func(u store.User) []store.Notification {
-			l, err := store.ListNotifications(ctx, st.Q(), u.ID, u.TenantID, store.NotifyFilter{Kind: store.NotifySync, Limit: 50})
+			l, err := store.ListNotifications(ctx, st.Q(), u.ID, store.DefaultTenantID, store.NotifyFilter{Kind: store.NotifySync, Limit: 50})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +128,7 @@ func TestOwnersAreToldWhenARemoteNeedsAttention(t *testing.T) {
 		report(space.RemoteStatus{State: space.RemoteError, Kind: space.KindAuth})
 		report(space.RemoteStatus{State: space.RemoteRewritten})
 		l := told(owner)
-		if len(l) != 2 || l[0].Ref != a.ID || l[0].Tenant != owner.TenantID {
+		if len(l) != 2 || l[0].Ref != a.ID || l[0].Tenant != store.DefaultTenantID {
 			t.Fatalf("%+v", l)
 		}
 		if l[1].Payload != `{"event":"failed","kind":"auth","space":"Notes","state":"error"}` {

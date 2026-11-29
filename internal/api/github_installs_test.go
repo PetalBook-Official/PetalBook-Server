@@ -54,18 +54,20 @@ func TestAPersonInstallsTheAppOnTheirOwnAccount(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f := ghTenFx(t, a)
+		// A person of the personal home (an organisation's member syncs only through its own installation).
+		pers := a.addUser("pers", pw, "member")
 		a.fake.AddUser("mem-a-gh")
 		a.fake.AddRepo("mem-a-gh", "notes", true)
-		to := installGitHub(t, a, f.memA, "/api/account/github/install", map[string]any{}, "mem-a-gh", "mem-a-gh")
+		to := installGitHub(t, a, pers, "/api/account/github/install", map[string]any{}, "mem-a-gh", "mem-a-gh")
 		if to != "/settings/connections" {
 			t.Fatalf("%q", to)
 		}
-		list := items(t, f.memA.do("GET", "/api/account/github/installations", nil).want(t, 200, ""))
+		list := items(t, pers.do("GET", "/api/account/github/installations", nil).want(t, 200, ""))
 		if len(list) != 1 || list[0]["account"] != "mem-a-gh" || list[0]["accountType"] != "User" || list[0]["owner"].(map[string]any)["kind"] != "person" {
 			t.Fatalf("%v", list)
 		}
 		id := itoa(int64(list[0]["id"].(float64)))
-		repos := items(t, f.memA.do("GET", "/api/account/github/installations/"+id+"/repos", nil).want(t, 200, ""))
+		repos := items(t, pers.do("GET", "/api/account/github/installations/"+id+"/repos", nil).want(t, 200, ""))
 		if len(repos) != 1 || repos[0]["fullName"] != "mem-a-gh/notes" {
 			t.Fatalf("%v", repos)
 		}
@@ -79,16 +81,16 @@ func TestAPersonInstallsTheAppOnTheirOwnAccount(t *testing.T) {
 		}
 		f.admB.do("DELETE", "/api/admin/github/installations/"+id, nil).want(t, 404, "not_found")
 		// Their space syncs through it.
-		r := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Mine", "storage": ghSync(map[string]any{"owner": "mem-a-gh", "name": "notes", "create": false})}).want(t, 201, "")
-		rem := f.memA.do("GET", "/api/spaces/"+r.body["id"].(string)+"/remote", nil).want(t, 200, "")
+		r := pers.do("POST", "/api/spaces", map[string]any{"name": "Mine", "storage": ghSync(map[string]any{"owner": "mem-a-gh", "name": "notes", "create": false})}).want(t, 201, "")
+		rem := pers.do("GET", "/api/spaces/"+r.body["id"].(string)+"/remote", nil).want(t, 200, "")
 		if rem.body["credential"].(map[string]any)["via"] != "app" {
 			t.Fatalf("%s", rem.raw)
 		}
-		sp := f.memA.do("GET", "/api/account/github/installations/"+id+"/spaces", nil).want(t, 200, "")
+		sp := pers.do("GET", "/api/account/github/installations/"+id+"/spaces", nil).want(t, 200, "")
 		if sp.body["total"] != float64(1) {
 			t.Fatalf("%s", sp.raw)
 		}
-		d := f.memA.do("DELETE", "/api/account/github/installations/"+id, nil).want(t, 200, "")
+		d := pers.do("DELETE", "/api/account/github/installations/"+id, nil).want(t, 200, "")
 		if d.body["spaces"] != float64(1) {
 			t.Fatalf("%s", d.raw)
 		}
@@ -112,7 +114,7 @@ func TestATenantAdministratorInstallsTheAppForTheOrganisation(t *testing.T) {
 		f.memB.do("POST", "/api/admin/github/install", map[string]any{"account": "acme-gh"}).want(t, 403, "forbidden")
 		f.memB.do("GET", "/api/admin/github/installations", nil).want(t, 403, "forbidden")
 		// Nor for the default tenant, which is no organisation.
-		f.admA.do("POST", "/api/admin/github/install", map[string]any{"account": "acme-gh"}).want(t, 403, "forbidden")
+		f.root.do("POST", "/api/admin/github/install", map[string]any{"account": "acme-gh"}).want(t, 403, "forbidden")
 		to := installGitHub(t, a, f.admB, "/api/admin/github/install", map[string]any{"account": "acme-gh"}, "adm-b-gh", "acme-gh")
 		if to != "/admin/storage/github" {
 			t.Fatalf("%q", to)
@@ -132,12 +134,13 @@ func TestATenantAdministratorInstallsTheAppForTheOrganisation(t *testing.T) {
 		}
 		// A person of another tenant, a member of acme-gh on GitHub, never syncs
 		// through it: their own space in acme-gh goes through their own link.
-		f.memA.do("POST", "/api/spaces", map[string]any{"name": "Theirs", "storage": ghSync(map[string]any{"owner": "acme-gh", "name": "x"})}).want(t, 409, "not_connected")
+		f.memA.do("POST", "/api/spaces", map[string]any{"name": "Theirs", "storage": ghSync(map[string]any{"owner": "acme-gh", "name": "x"})}).want(t, 403, "owner_not_allowed")
 		a.fake.AddUser("mem-a-gh")
 		a.fake.SetAccount("acme-gh", func(x *ghAccount) { x.Members["mem-a-gh"] = true })
-		connectGitHub(t, a, f.memA, "mem-a-gh")
-		theirs := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Theirs", "storage": ghSync(map[string]any{"owner": "acme-gh", "name": "x"})}).want(t, 201, "")
-		trem := f.memA.do("GET", "/api/spaces/"+theirs.body["id"].(string)+"/remote", nil).want(t, 200, "")
+		pers := a.addUser("pers", pw, "member") // of the personal home: its own link serves a space of its own
+		connectGitHub(t, a, pers, "mem-a-gh")
+		theirs := pers.do("POST", "/api/spaces", map[string]any{"name": "Theirs", "storage": ghSync(map[string]any{"owner": "acme-gh", "name": "x"})}).want(t, 201, "")
+		trem := pers.do("GET", "/api/spaces/"+theirs.body["id"].(string)+"/remote", nil).want(t, 200, "")
 		if c := trem.body["credential"].(map[string]any); c["via"] != "user" || c["installationId"] != nil {
 			t.Fatalf("%s", trem.raw)
 		}

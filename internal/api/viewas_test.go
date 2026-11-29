@@ -111,12 +111,12 @@ func TestViewAsAPersonReadsTheirOrganisationsSpacesOnly(t *testing.T) {
 		f := newViewAsFx(t, a)
 		path := "/api/admin/users/" + f.userA + "/view-as"
 		// A reason is required.
-		f.admA.do("POST", path, map[string]any{}).want(t, 400, "invalid")
-		f.admA.do("POST", path, map[string]any{"reason": strings.Repeat("x", 501)}).want(t, 400, "invalid")
+		f.root.do("POST", path, map[string]any{}).want(t, 400, "invalid")
+		f.root.do("POST", path, map[string]any{"reason": strings.Repeat("x", 501)}).want(t, 400, "invalid")
 		f.memA.do("POST", "/api/admin/users/"+f.userB+"/view-as", map[string]any{"reason": "x"}).want(t, 403, "forbidden")
 
 		start := a.clock.Now()
-		r := f.admA.do("POST", path, map[string]any{"reason": "Support ticket 12"}).want(t, 200, "")
+		r := f.root.do("POST", path, map[string]any{"reason": "Support ticket 12"}).want(t, 200, "")
 		id := r.body["id"].(string)
 		if until, _ := time.Parse(time.RFC3339, r.body["until"].(string)); until.Sub(start) != time.Hour {
 			t.Fatalf("%s", r.raw)
@@ -124,7 +124,7 @@ func TestViewAsAPersonReadsTheirOrganisationsSpacesOnly(t *testing.T) {
 		as := []string{viewAsHeader, id}
 
 		// The session is the person's public profile, with no keys and no address.
-		s := f.admA.do("GET", "/api/session", nil, as...).want(t, 200, "")
+		s := f.root.do("GET", "/api/session", nil, as...).want(t, 200, "")
 		u := s.body["user"].(map[string]any)
 		if u["username"] != "mem-a" || u["email"] != "" || len(u["permissions"].([]any)) != 0 {
 			t.Fatalf("%s", s.raw)
@@ -135,7 +135,7 @@ func TestViewAsAPersonReadsTheirOrganisationsSpacesOnly(t *testing.T) {
 		}
 		// The organisation's space, read only; never the personal one.
 		var listed []string
-		for _, it := range f.admA.do("GET", "/api/spaces", nil, as...).want(t, 200, "").body["spaces"].([]any) {
+		for _, it := range f.root.do("GET", "/api/spaces", nil, as...).want(t, 200, "").body["spaces"].([]any) {
 			sp := it.(map[string]any)
 			listed = append(listed, sp["id"].(string))
 			if perms := sp["permissions"].([]any); len(perms) != 1 || perms[0] != "read" {
@@ -145,55 +145,56 @@ func TestViewAsAPersonReadsTheirOrganisationsSpacesOnly(t *testing.T) {
 		if !slices.Contains(listed, f.spaceA) || slices.Contains(listed, f.personal) {
 			t.Fatalf("spaces in the view: %v", listed)
 		}
-		f.admA.do("GET", spacePath(f.personal)+"/pages", nil, as...).want(t, 404, "not_found")
-		f.admA.do("GET", spacePath(f.spaceB)+"/pages", nil, as...).want(t, 404, "not_found")
-		f.admA.do("GET", "/api/settings?space="+f.personal, nil, as...).want(t, 404, "not_found")
+		f.root.do("GET", spacePath(f.personal)+"/pages", nil, as...).want(t, 404, "not_found")
+		f.root.do("GET", spacePath(f.spaceB)+"/pages", nil, as...).want(t, 404, "not_found")
+		f.root.do("GET", "/api/settings?space="+f.personal, nil, as...).want(t, 404, "not_found")
 
 		// The page, never the person's draft of it.
-		pg := f.admA.do("GET", spacePath(f.spaceA)+"/pages/"+f.page, nil, as...).want(t, 200, "")
+		pg := f.root.do("GET", spacePath(f.spaceA)+"/pages/"+f.page, nil, as...).want(t, 200, "")
 		if _, ok := pg.body["draft"]; ok || strings.Contains(pg.raw, "unsaved") {
 			t.Fatalf("a view read a draft: %s", pg.raw)
 		}
-		f.admA.do("GET", spacePath(f.spaceA)+"/tree", nil, as...).want(t, 200, "")
-		f.admA.do("GET", spacePath(f.spaceA)+"/pages/"+f.page+"/history", nil, as...).want(t, 200, "")
+		f.root.do("GET", spacePath(f.spaceA)+"/tree", nil, as...).want(t, 200, "")
+		f.root.do("GET", spacePath(f.spaceA)+"/pages/"+f.page+"/history", nil, as...).want(t, 200, "")
 		// The person's draft is still there for them.
 		if d := f.memA.do("GET", spacePath(f.spaceA)+"/pages/"+f.page, nil).want(t, 200, "").body["draft"]; d == nil {
 			t.Fatal("the person's draft is gone")
 		}
 
 		// Nothing else: no write, nothing of the person's own.
-		f.admA.do("PUT", spacePath(f.spaceA)+"/pages/"+f.page, map[string]any{"baseRev": f.rev, "meta": map[string]any{"title": "x"}, "body": "x"}, as...).want(t, 403, "view_as_read_only")
-		f.admA.do("PUT", spacePath(f.spaceA)+"/pages/"+f.page+"/draft", map[string]any{"baseRev": f.rev, "meta": map[string]any{"title": "x"}, "body": "x"}, as...).want(t, 403, "view_as_read_only")
+		f.root.do("PUT", spacePath(f.spaceA)+"/pages/"+f.page, map[string]any{"baseRev": f.rev, "meta": map[string]any{"title": "x"}, "body": "x"}, as...).want(t, 403, "view_as_read_only")
+		f.root.do("PUT", spacePath(f.spaceA)+"/pages/"+f.page+"/draft", map[string]any{"baseRev": f.rev, "meta": map[string]any{"title": "x"}, "body": "x"}, as...).want(t, 403, "view_as_read_only")
 		for _, p := range []string{"/api/account", "/api/account/tokens", "/api/notifications", "/api/prefs", "/api/account/links", "/api/users/" + f.userA + "/sessions", spacePath(f.spaceA) + "/favorites"} {
-			f.admA.do("GET", p, nil, as...).want(t, 403, "view_as_read_only")
+			f.root.do("GET", p, nil, as...).want(t, 403, "view_as_read_only")
 		}
-		f.admA.do("POST", "/api/account/password", map[string]any{"current": pw, "password": "another one 1"}, as...).want(t, 403, "view_as_read_only")
+		f.root.do("POST", "/api/account/password", map[string]any{"current": pw, "password": "another one 1"}, as...).want(t, 403, "view_as_read_only")
 
 		// Bound to the session that opened it: another session, a token, two ids.
 		other := a.newClient("")
-		other.do("POST", "/api/login", map[string]any{"identifier": "adm-a", "password": pw}).want(t, 200, "")
+		other.do("POST", "/api/login", map[string]any{"identifier": "root", "password": pw}).want(t, 200, "")
 		other.do("GET", "/api/spaces", nil, as...).want(t, 403, "view_as_ended")
-		_, secret := mkToken(t, f.admA, "read", nil, f.spaceA)
+		rsp := f.root.do("POST", "/api/spaces", map[string]any{"name": "Root's"}).want(t, 201, "").body["id"].(string)
+		_, secret := mkToken(t, f.root, "read", nil, rsp)
 		a.bearer(secret, "").do("GET", "/api/spaces", nil, as...).want(t, 403, "token_scope")
-		f.admA.do("GET", "/api/spaces", nil, viewAsHeader, "va_unknown").want(t, 403, "view_as_ended")
+		f.root.do("GET", "/api/spaces", nil, viewAsHeader, "va_unknown").want(t, 403, "view_as_ended")
 		// Without the header the administrator is themself.
-		if got := f.admA.do("GET", "/api/session", nil).want(t, 200, "").body["user"].(map[string]any)["username"]; got != "adm-a" {
+		if got := f.root.do("GET", "/api/session", nil).want(t, 200, "").body["user"].(map[string]any)["username"]; got != "root" {
 			t.Fatalf("%v", got)
 		}
 
 		// Audited: the start with its reason, the page opened in it, the end.
 		a.auth.FlushAudit(context.Background())
-		started := f.admA.audit(t, "view_as_started")
+		started := f.root.audit(t, "view_as_started")
 		if len(started) != 1 {
 			t.Fatalf("%v", started)
 		}
 		row := started[0]
-		if d := row["detail"].(map[string]any); d["reason"] != "Support ticket 12" || d["viewAs"] != id || row["user"] != f.userA || row["capacity"] != "tenant_admin" || row["actor"] == f.userA {
+		if d := row["detail"].(map[string]any); d["reason"] != "Support ticket 12" || d["viewAs"] != id || row["user"] != f.userA || row["capacity"] != "site_admin" || row["actor"] == f.userA {
 			t.Fatalf("%v", row)
 		}
 		n := 0
-		for _, pv := range f.admA.audit(t, "page_viewed") {
-			if d := pv["detail"].(map[string]any); d["page"] == f.page && d["viewAs"] == id && pv["user"] == f.userA && pv["capacity"] == "tenant_admin" {
+		for _, pv := range f.root.audit(t, "page_viewed") {
+			if d := pv["detail"].(map[string]any); d["page"] == f.page && d["viewAs"] == id && pv["user"] == f.userA && pv["capacity"] == "site_admin" {
 				n++
 			}
 		}
@@ -205,10 +206,10 @@ func TestViewAsAPersonReadsTheirOrganisationsSpacesOnly(t *testing.T) {
 			t.Fatalf("the person was notified: %s", got)
 		}
 
-		f.admA.do("DELETE", path, nil).want(t, 204, "")
-		f.admA.do("GET", "/api/spaces", nil, as...).want(t, 403, "view_as_ended")
+		f.root.do("DELETE", path, nil).want(t, 204, "")
+		f.root.do("GET", "/api/spaces", nil, as...).want(t, 403, "view_as_ended")
 		a.auth.FlushAudit(context.Background())
-		if ended := f.admA.audit(t, "view_as_ended"); len(ended) != 1 || ended[0]["user"] != f.userA {
+		if ended := f.root.audit(t, "view_as_ended"); len(ended) != 1 || ended[0]["user"] != f.userA {
 			t.Fatalf("%v", ended)
 		}
 	})
@@ -218,21 +219,17 @@ func TestViewAsEndsAfterAnHourAndWithTheKey(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newViewAsFx(t, a)
-		as := []string{viewAsHeader, f.start(t, f.admA, f.userA)}
+		as := []string{viewAsHeader, f.start(t, f.root, f.userA)}
 		a.clock.Advance(59 * time.Minute)
-		f.admA.do("GET", "/api/spaces", nil, as...).want(t, 200, "")
+		f.root.do("GET", "/api/spaces", nil, as...).want(t, 200, "")
 		a.clock.Advance(2 * time.Minute)
-		f.admA.do("GET", "/api/spaces", nil, as...).want(t, 403, "view_as_ended")
+		f.root.do("GET", "/api/spaces", nil, as...).want(t, 403, "view_as_ended")
 
 		// A new view replaces the session's last one.
-		first := f.start(t, f.admA, f.userA)
-		second := f.start(t, f.admA, f.userA)
-		f.admA.do("GET", "/api/spaces", nil, viewAsHeader, first).want(t, 403, "view_as_ended")
-		f.admA.do("GET", "/api/spaces", nil, viewAsHeader, second).want(t, 200, "")
-		// The feature switched off takes the key with it: the view ends.
-		f.root.putSetting("features.adminView", false).want(t, 200, "")
-		f.admA.do("GET", "/api/spaces", nil, viewAsHeader, second).want(t, 403, "view_as_ended")
-		f.admA.do("POST", "/api/admin/users/"+f.userA+"/view-as", map[string]any{"reason": "x"}).want(t, 403, "feature_off")
+		first := f.start(t, f.root, f.userA)
+		second := f.start(t, f.root, f.userA)
+		f.root.do("GET", "/api/spaces", nil, viewAsHeader, first).want(t, 403, "view_as_ended")
+		f.root.do("GET", "/api/spaces", nil, viewAsHeader, second).want(t, 200, "")
 	})
 }
 
@@ -242,29 +239,20 @@ func TestWhoMayBeViewedAs(t *testing.T) {
 		f := newViewAsFx(t, a)
 		reason := map[string]any{"reason": "x"}
 		rootID := mustUserID(t, a, "root")
-		admAID := mustUserID(t, a, "adm-a")
-		// Another tenant's person does not exist for a tenant administrator.
+		// An organisation's administrators never view as a person: it is an act on the account.
+		// Another organisation's person does not exist for them.
+		f.admA.do("POST", "/api/admin/users/"+f.userA+"/view-as", reason).want(t, 403, "account_not_held")
 		f.admA.do("POST", "/api/admin/users/"+f.userB+"/view-as", reason).want(t, 404, "not_found")
 		f.admB.do("POST", "/api/admin/users/"+f.userA+"/view-as", reason).want(t, 404, "not_found")
-		// Never oneself; never a site administrator, for a tenant administrator.
-		f.admA.do("POST", "/api/admin/users/"+admAID+"/view-as", reason).want(t, 400, "invalid")
-		f.admA.do("POST", "/api/admin/users/"+rootID+"/view-as", reason).want(t, 403, "forbidden")
+		// Never oneself.
+		f.root.do("POST", "/api/admin/users/"+rootID+"/view-as", reason).want(t, 400, "invalid")
 		// The site administrator may view anyone, in any tenant.
-		f.start(t, f.root, admAID)
+		f.start(t, f.root, f.userA)
 		f.start(t, f.root, f.userB)
-		// In B's scope, the site administrator views B's person as B's
-		// administrator would (the rows say a site administrator did); A's
-		// person is not there.
+		// In an organisation's scope no site key is held, so no view is opened: it is an act on the account.
 		inB := []string{scopeHeader, "tenant:" + f.tenB}
+		f.root.do("POST", "/api/admin/users/"+f.userB+"/view-as", reason, inB...).want(t, 403, "account_not_held")
 		f.root.do("POST", "/api/admin/users/"+f.userA+"/view-as", reason, inB...).want(t, 404, "not_found")
-		as := []string{viewAsHeader, f.start(t, f.root, f.userB, inB...)}
-		var listed []string
-		for _, it := range f.root.do("GET", "/api/spaces", nil, as...).want(t, 200, "").body["spaces"].([]any) {
-			listed = append(listed, it.(map[string]any)["id"].(string))
-		}
-		if !slices.Contains(listed, f.spaceB) {
-			t.Fatalf("%v", listed)
-		}
 		a.auth.FlushAudit(context.Background())
 		for _, row := range f.root.audit(t, "view_as_started") {
 			if row["capacity"] != "site_admin" {
@@ -281,13 +269,13 @@ func TestEachViewAuditsThePagesItOpens(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newViewAsFx(t, a)
 		for range 2 {
-			as := []string{viewAsHeader, f.start(t, f.admA, f.userA)}
-			f.admA.do("GET", spacePath(f.spaceA)+"/pages/"+f.page, nil, as...).want(t, 200, "")
-			f.admA.do("GET", spacePath(f.spaceA)+"/pages/"+f.page, nil, as...).want(t, 200, "")
+			as := []string{viewAsHeader, f.start(t, f.root, f.userA)}
+			f.root.do("GET", spacePath(f.spaceA)+"/pages/"+f.page, nil, as...).want(t, 200, "")
+			f.root.do("GET", spacePath(f.spaceA)+"/pages/"+f.page, nil, as...).want(t, 200, "")
 		}
 		a.auth.FlushAudit(context.Background())
 		ids := map[any]bool{}
-		for _, pv := range f.admA.audit(t, "page_viewed") {
+		for _, pv := range f.root.audit(t, "page_viewed") {
 			if d := pv["detail"].(map[string]any); d["page"] == f.page {
 				ids[d["viewAs"]] = true
 			}
@@ -303,10 +291,10 @@ func TestAViewEndsWhenThePersonIsDisabled(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newViewAsFx(t, a)
-		as := []string{viewAsHeader, f.start(t, f.admA, f.userA)}
-		f.admA.do("GET", "/api/spaces", nil, as...).want(t, 200, "")
-		f.admA.do("PATCH", "/api/users/"+f.userA, map[string]any{"disabled": true}).want(t, 200, "")
-		f.admA.do("GET", "/api/spaces", nil, as...).want(t, 403, "view_as_ended")
+		as := []string{viewAsHeader, f.start(t, f.root, f.userA)}
+		f.root.do("GET", "/api/spaces", nil, as...).want(t, 200, "")
+		f.root.do("PATCH", "/api/users/"+f.userA, map[string]any{"disabled": true}).want(t, 200, "")
+		f.root.do("GET", "/api/spaces", nil, as...).want(t, 403, "view_as_ended")
 	})
 }
 
@@ -318,9 +306,9 @@ func TestAViewShowsSpacesWhereTheFeatureIsOn(t *testing.T) {
 		f := newViewAsFx(t, a)
 		grantRole(t, a, "RB", store.RoleScopeTenant, f.tenB, store.GrantToUser, mustUserID(t, a, "adm-a"), "tenant.users.viewAs")
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/features.adminView", map[string]any{"siteLock": true, "value": false}).want(t, 200, "")
-		as := []string{viewAsHeader, f.start(t, f.admA, f.userA)}
+		as := []string{viewAsHeader, f.start(t, f.root, f.userA)}
 		var listed []string
-		for _, it := range f.admA.do("GET", "/api/spaces", nil, as...).want(t, 200, "").body["spaces"].([]any) {
+		for _, it := range f.root.do("GET", "/api/spaces", nil, as...).want(t, 200, "").body["spaces"].([]any) {
 			listed = append(listed, it.(map[string]any)["id"].(string))
 		}
 		if !slices.Contains(listed, f.spaceA) || slices.Contains(listed, f.spaceB) {

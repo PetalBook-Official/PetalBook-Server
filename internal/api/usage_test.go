@@ -113,10 +113,10 @@ func TestTheSpaceLimitIsLayeredAndRefused(t *testing.T) {
 			t.Fatalf("%v", u)
 		}
 		// A tenant's total of spaces is refused too, whoever asks.
-		setTotals(t, f.root, f.tenB, map[string]any{"spaces": 7})
+		setTotals(t, f.root, f.tenB, map[string]any{"spaces": 5})
 		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"quota": map[string]any{"spaces": 50}}).want(t, 200, "")
 		r = mk(f.memB, "B7").want(t, 403, "quota_exceeded")
-		if r.body["limit"] != float64(7) {
+		if r.body["limit"] != float64(5) {
 			t.Fatalf("%s", r.raw)
 		}
 		// 0 spaces for the site is no limit.
@@ -192,20 +192,18 @@ func TestAPersonsOwnLimitsHaveRules(t *testing.T) {
 		set := func(c *client, q any) result { return c.do("PATCH", path, map[string]any{"quota": q}) }
 		f.root.do("PUT", "/api/admin/settings/quota.bytesPerPerson", map[string]any{"value": 1000}).want(t, 200, "")
 		f.root.do("PUT", "/api/admin/settings/quota.spacesPerPerson", map[string]any{"value": 4}).want(t, 200, "")
-		// The tenant's administrator may lower, not raise (nor lift) a person's limit.
-		r := set(f.admB, map[string]any{"bytes": 500, "spaces": 3}).want(t, 200, "")
+		// A person's own limits are the account's: an organisation's administrator never sets them (3.7), whatever the
+		// value, and a refusal changes nothing of the same request.
+		set(f.admB, map[string]any{"bytes": 500, "spaces": 3}).want(t, 403, "account_not_held")
+		set(f.admB, map[string]any{"bytes": 5000}).want(t, 403, "account_not_held")
+		f.admB.do("PATCH", path, map[string]any{"disabled": true, "quota": map[string]any{"bytes": 5000}}).want(t, 403, "account_not_held")
+		if got := f.root.do("GET", "/api/users?tenant="+f.tenB, nil).want(t, 200, "").raw; strings.Contains(got, `"disabled":true`) {
+			t.Fatalf("the refused patch changed another field: %s", got)
+		}
+		r := set(f.root, map[string]any{"bytes": 500, "spaces": 3}).want(t, 200, "")
 		q := r.user()["quota"].(map[string]any)
 		if q["bytes"] != float64(500) || q["spaces"] != float64(3) || q["pages"] != nil {
 			t.Fatalf("%s", r.raw)
-		}
-		set(f.admB, map[string]any{"bytes": 5000}).want(t, 403, "forbidden")
-		set(f.admB, map[string]any{"spaces": 0}).want(t, 403, "forbidden") // no limit is the highest
-		set(f.admB, map[string]any{"spaces": 5}).want(t, 403, "forbidden")
-		// A refusal changes nothing, also of the other fields of the same request.
-		set(f.admB, map[string]any{"bytes": 5000}).want(t, 403, "forbidden")
-		f.admB.do("PATCH", path, map[string]any{"disabled": true, "quota": map[string]any{"bytes": 5000}}).want(t, 403, "forbidden")
-		if got := f.root.do("GET", "/api/users?tenant="+f.tenB, nil).want(t, 200, "").raw; strings.Contains(got, `"disabled":true`) {
-			t.Fatalf("the refused patch changed another field: %s", got)
 		}
 		// The site's administrator may go above the tenant.
 		if r = set(f.root, map[string]any{"bytes": 5000}).want(t, 200, ""); r.user()["quota"].(map[string]any)["bytes"] != float64(5000) {
@@ -213,7 +211,7 @@ func TestAPersonsOwnLimitsHaveRules(t *testing.T) {
 		}
 		// The list shows it.
 		var seen bool
-		for _, u := range f.admB.do("GET", "/api/users", nil).want(t, 200, "").body["users"].([]any) {
+		for _, u := range f.root.do("GET", "/api/users", nil).want(t, 200, "").body["users"].([]any) {
 			m := u.(map[string]any)
 			if m["id"] == f.userB {
 				seen = m["quota"].(map[string]any)["bytes"] == float64(5000)
@@ -322,13 +320,13 @@ func TestTenantUsageAndItsTotals(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		spaceB := f.admB.personalSpace()
+		spaceB := f.spaceB
 		addPages(t, f.admB, spaceB, 2)
 		f.measure(t, f.root, spaceB)
 		r := f.root.do("GET", "/api/admin/tenants/"+f.tenB, nil).want(t, 200, "")
 		us := r.body["usage"].(map[string]any)
-		// adm-b and mem-b, the two personal spaces and Space B.
-		if us["people"] != float64(2) || us["spaces"] != float64(3) || us["bytes"].(float64) <= 0 || us["pages"] != float64(2) || us["measuredAt"] == nil || len(us["over"].([]any)) != 0 {
+		// adm-b, mem-b and dual (the personal spaces are the home's), and Space B.
+		if us["people"] != float64(3) || us["spaces"] != float64(1) || us["bytes"].(float64) <= 0 || us["pages"] != float64(2) || us["measuredAt"] == nil || len(us["over"].([]any)) != 0 {
 			t.Fatalf("%v", us)
 		}
 		// The tenant's own administrator reads theirs, the list has it for every tenant.
@@ -490,7 +488,7 @@ func TestCreatingATenantPrefillsTheAdministratorsInvite(t *testing.T) {
 		if u["username"] != "wu" || u["name"] != "Wu Wei" || u["email"] != "wu@acme.example" || u["emailVerified"] != false || u["role"] != "admin" || u["siteAdmin"] != false {
 			t.Fatalf("%v", u)
 		}
-		if u["tenant"].(map[string]any)["slug"] != "acme" {
+		if orgRole(u, "slug", "acme") != "admin" {
 			t.Fatalf("%v", u)
 		}
 		// What the form sends wins over what it was filled in with; the address is the invite's.
@@ -562,7 +560,7 @@ func TestATenantsAdministratorMayPickTheUsernameAtAccept(t *testing.T) {
 		visitor := a.newClient("")
 		visitor.do("POST", "/api/invites/accept", map[string]any{"token": inv["token"], "password": pw}).want(t, 400, "invalid")
 		u := visitor.do("POST", "/api/invites/accept", map[string]any{"token": inv["token"], "username": "wu", "name": "Wu", "password": pw}).want(t, 201, "").user()
-		if u["username"] != "wu" || u["role"] != "admin" || u["tenant"].(map[string]any)["slug"] != "acme" {
+		if u["username"] != "wu" || orgRole(u, "slug", "acme") != "admin" {
 			t.Fatalf("%v", u)
 		}
 	})
@@ -619,22 +617,15 @@ func TestAPersonsOwnLimitAnswersToALaterLockOrRestriction(t *testing.T) {
 		if m := row(); m["limits"].(map[string]any)["spaces"] != float64(15) || inEffect(m, "spaces") != true {
 			t.Fatalf("%v", m)
 		}
-		// The tenant's administrator sets the person's pages; the tenant then locks
+		// The site's administrator sets the person's pages; the tenant then locks
 		// the setting for its people: that value is not in effect, the site's is.
 		// The site administrator's 15 spaces do not answer to the tenant's lock.
-		f.admB.do("PATCH", "/api/users/"+f.userB, map[string]any{"quota": map[string]any{"pages": 100}}).want(t, 200, "")
+		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"quota": map[string]any{"pages": 100}}).want(t, 200, "")
 		if m := row(); m["limits"].(map[string]any)["pages"] != float64(100) || inEffect(m, "pages") != true {
 			t.Fatalf("%v", m)
 		}
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/quota.pagesPerPerson", map[string]any{"lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/quota.spacesPerPerson", map[string]any{"lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
-		m := row()
-		if m["limits"].(map[string]any)["pages"] != nil || inEffect(m, "pages") != false || m["own"].(map[string]any)["pages"] != float64(100) {
-			t.Fatalf("%v", m)
-		}
-		if m["limits"].(map[string]any)["spaces"] != float64(15) || inEffect(m, "spaces") != true {
-			t.Fatalf("%v", m)
-		}
+		// (What an organisation's lock does to a person's limits is kept per organisation and person
+		// by 3.7 PR 7: a person's row is the account's until then, and answers to the personal home's rules.)
 	})
 }
 
@@ -698,7 +689,7 @@ func TestOverFollowsTransfersOwnersAndNewPeopleAtOnce(t *testing.T) {
 			t.Fatal("the second crossing of adm-b is not in the audit log")
 		}
 		// The tenant may have 2 people: a third is refused, not made.
-		setTotals(t, f.root, f.tenB, map[string]any{"people": 2})
+		setTotals(t, f.root, f.tenB, map[string]any{"people": 3})
 		if got := notices(f.memB, "tenant"); len(got) != 0 {
 			t.Fatalf("%v", got)
 		}

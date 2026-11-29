@@ -21,6 +21,7 @@ import { SecretsSection } from './SecretsSection'
 import { needsCapabilityConfirm, useCapabilityConfirm } from './CapabilityConfirm'
 import { isLooser } from '@/api/strictness'
 import { CAPTCHA_TENANT_FORMS, CaptchaContextsEditor } from './CaptchaContextsEditor'
+import { ownTenantOf } from '@/lib/access'
 
 const ts = tt.settings
 
@@ -766,7 +767,7 @@ export function SettingsPanel() {
   const [picked, setPicked] = useState('')
   // In a tenant's scope the tenant is that one, whoever the person is.
   const scope = useScope()
-  const own = scope ? undefined : me?.tenant
+  const own = scope ? undefined : ownTenantOf(me)
   const scoped = useTenant(scope)
   const list = tenants.data ?? []
   const tenantId = scope ?? (isSite ? picked || own?.id || '' : (own?.id ?? ''))

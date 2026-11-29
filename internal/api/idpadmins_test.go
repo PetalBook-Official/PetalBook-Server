@@ -25,7 +25,7 @@ func adminGroups(v ...string) map[string]any {
 
 func roleSourceOf(t *testing.T, a *acc, username string) string {
 	t.Helper()
-	src, err := store.RoleSource(context.Background(), a.st.Q(), mustUserID(t, a, username))
+	src, err := store.RoleSource(context.Background(), a.st.Q(), userTenant(t, a, username).TenantID, mustUserID(t, a, username))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestAnAdministratorMadeByAPersonIsNeverTakenBackBySignIn(t *testing.T) {
 		if !strings.HasPrefix(roleSourceOf(t, a, "ivy"), "idp:") {
 			t.Fatal("made by the group")
 		}
-		f.admB.do("PATCH", "/api/users/"+mustUserID(t, a, "ivy"), map[string]any{"role": "admin"}).want(t, 200, "")
+		f.admB.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+mustUserID(t, a, "ivy"), map[string]any{"role": "admin"}).want(t, 200, "")
 		if roleSourceOf(t, a, "ivy") != "" {
 			t.Fatal("a person saying so makes it theirs")
 		}
@@ -212,7 +212,7 @@ func TestTheProviderNeverDemotesTheLastPasswordAdministratorOfAnSSOOnlyTenant(t 
 		}
 		// She is the last one with a password once the tenant's own is a member and its sign-in is SSO only.
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
-		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "member"}).want(t, 200, "")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "member"}).want(t, 200, "")
 		idp.idp.Users["ivy"]["groups"] = []string{"staff"}
 		idp.signIn2(t, a.newClient(""), "acme-sso", "ivy", nil)
 		if u := userTenant(t, a, "ivy"); u.Role != "admin" || !strings.HasPrefix(roleSourceOf(t, a, "ivy"), "idp:") {
@@ -224,7 +224,7 @@ func TestTheProviderNeverDemotesTheLastPasswordAdministratorOfAnSSOOnlyTenant(t 
 			t.Fatalf("%v", rows)
 		}
 		// Another administrator with a password lets her go.
-		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "admin"}).want(t, 200, "")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "admin"}).want(t, 200, "")
 		idp.signIn2(t, a.newClient(""), "acme-sso", "ivy", nil)
 		if u := userTenant(t, a, "ivy"); u.Role != "member" {
 			t.Fatalf("%+v", u)
@@ -372,7 +372,7 @@ func TestDeletingTheProviderGivesBackTheRolesItGave(t *testing.T) {
 		idp.idp.RedirectURIs = append(idp.idp.RedirectURIs, testPublic+"/api/auth/oidc/acme-two/callback")
 		f.orgProvider(t, f.admB, f.tenB, "acme-two", nil)
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
-		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "member"}).want(t, 200, "")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "member"}).want(t, 200, "")
 		f.root.do("DELETE", providersPath(f.tenB)+"/"+id+"?force=1", nil).want(t, 204, "")
 		for _, n := range []string{"sam", "ned"} {
 			if u := userTenant(t, a, n); u.Role != "member" || roleSourceOf(t, a, n) != "" {

@@ -64,19 +64,26 @@ func (sc Scope) cond(col string) (string, []any) {
 	return col + " = ?", []any{sc.tenant}
 }
 
-// ofUser is the condition that the user in column col is in the scope, for the
-// tables that hang under a user (tokens, grants).
-func (sc Scope) ofUser(col string) (string, []any) {
+// person is the condition that the person in column col (a users id) is in the
+// scope: has a membership in its tenant (a suspended one is still the
+// tenant's people, whom its administrators see to lift it). The default
+// tenant, the personal home, holds everyone. It is the one definition of whose
+// accounts a scope sees; the lists of people, their counts, their search and
+// what hangs under a person (tokens, grants, usage rows) all read it.
+func (sc Scope) person(col string) (string, []any) {
 	switch {
-	case sc.all:
+	case sc.all || sc.tenant == DefaultTenantID:
 		return "1 = 1", nil
 	case sc.tenant == "":
 		return "1 = 0", nil
 	}
-	// A probe of each row's user by its key: no index of users by tenant is
-	// needed, and a page of a list stops after its rows.
-	return "EXISTS (SELECT 1 FROM users ou WHERE ou.id = " + col + " AND ou.tenant_id = ?)", []any{sc.tenant}
+	// A probe of the membership's primary key per row: a page of a list stops
+	// after its rows.
+	return "EXISTS (SELECT 1 FROM tenant_members sm WHERE sm.tenant_id = ? AND sm.user_id = " + col + ")", []any{sc.tenant}
 }
+
+// ofUser is person, for the tables that hang under a user (tokens, grants).
+func (sc Scope) ofUser(col string) (string, []any) { return sc.person(col) }
 
 // AdminScopeOf is ScopeOf for what an administrator reaches of spaces through
 // the administration: a tenant administrator's scope leaves personal spaces
@@ -106,12 +113,33 @@ func (sc Scope) spaceCond(tenantCol, notPersonal string) (string, []any) {
 }
 
 // ScopeOf is the scope an administrator acts in: every tenant for a site
-// administrator, their own tenant for any other user.
+// administrator, the personal home (the default tenant) for any other user.
+// What an organisation's administrator acts in is the organisation the request
+// names, never the account's.
 func ScopeOf(u User) Scope {
 	if u.IsSiteAdmin() {
 		return AllTenants()
 	}
-	return InTenant(u.TenantID)
+	return InTenant(DefaultTenantID)
+}
+
+// ScopeIn is the scope an administrator acts in when the request acts in
+// tenant: every tenant for a site administrator, that tenant for any other.
+func ScopeIn(u User, tenant string) Scope {
+	if u.IsSiteAdmin() {
+		return AllTenants()
+	}
+	return InTenant(tenant)
+}
+
+// AdminScopeIn is ScopeIn for what an administrator reaches of spaces
+// (AdminScopeOf).
+func AdminScopeIn(u User, tenant string) Scope {
+	sc := ScopeIn(u, tenant)
+	if !sc.all {
+		sc.noPersonal = true
+	}
+	return sc
 }
 
 // Tenant is a tenant of the server.
@@ -289,11 +317,12 @@ type TenantCounts struct {
 // CountTenantRows counts the users, spaces, groups and invites of a tenant.
 func CountTenantRows(ctx context.Context, q Q, id string) (c TenantCounts, err error) {
 	err = q.QueryRow(ctx, `SELECT
-		(SELECT COUNT(*) FROM users WHERE tenant_id = ? AND deleted_at IS NULL),
+		(SELECT CASE WHEN ? = '0000000000' THEN (SELECT COUNT(*) FROM users WHERE deleted_at IS NULL)
+			ELSE (SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL WHERE m.tenant_id = ?) END),
 		(SELECT COUNT(*) FROM spaces WHERE tenant_id = ?),
 		(SELECT COUNT(*) FROM groups WHERE tenant_id = ?),
 		(SELECT COUNT(*) FROM invites WHERE tenant_id = ?),
-		(SELECT COUNT(*) FROM recycle_items WHERE tenant_id = ?)`, id, id, id, id, id).Scan(&c.Users, &c.Spaces, &c.Groups, &c.Invites, &c.Recycle)
+		(SELECT COUNT(*) FROM recycle_items WHERE tenant_id = ?)`, id, id, id, id, id, id).Scan(&c.Users, &c.Spaces, &c.Groups, &c.Invites, &c.Recycle)
 	return
 }
 
@@ -530,7 +559,6 @@ func (s *Store) DeleteTenant(ctx context.Context, id string) error {
 			return err
 		}
 		for _, st := range []string{
-			`UPDATE users SET tenant_id = '` + DefaultTenantID + `' WHERE tenant_id = ? AND deleted_at IS NOT NULL`,
 			`UPDATE jobs SET tenant_id = '` + DefaultTenantID + `', site_only = 1 WHERE tenant_id = ?`,
 			`DELETE FROM usage WHERE tenant_id = ?`,
 		} {
@@ -581,7 +609,7 @@ func TenantAdmins(ctx context.Context, q Q, sc Scope, limit int) (out []TenantAd
 	// Only active administrators count: a suspended one administers nothing.
 	from, order, args := `tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL WHERE m.tenant_id = ? AND m.role = 'admin' AND m.state = 'active'`, `m.joined, m.user_id`, []any{sc.tenant}
 	if sc.tenant == DefaultTenantID {
-		from, order, args = `users u WHERE u.id IN (`+defaultAdminIDsSQL+`) AND u.tenant_id = ? AND u.deleted_at IS NULL AND `+userRoleSQL("u")+` = 'admin'`, `u.created, u.id`, []any{DefaultTenantID, DefaultTenantID}
+		from, order, args = `users u WHERE u.id IN (`+defaultAdminIDsSQL+`) AND u.deleted_at IS NULL AND `+userRoleSQL("u")+` = 'admin'`, `u.created, u.id`, []any{DefaultTenantID}
 	}
 	if err = q.QueryRow(ctx, `SELECT COUNT(*) FROM `+from, args...).Scan(&total); err != nil {
 		return nil, 0, err

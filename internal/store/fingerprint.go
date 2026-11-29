@@ -136,25 +136,25 @@ func UserFingerprints(ctx context.Context, q Q, sc Scope, ids []string) (map[str
 	if len(ids) == 0 {
 		return out, nil
 	}
-	cond, args := sc.cond("tenant_id")
+	cond, args := sc.person("id")
 	ph := strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ")
 	idArgs := make([]any, len(ids))
 	for i, id := range ids {
 		idArgs[i] = id
 	}
-	rows, err := q.Query(ctx, `SELECT id, tenant_id, `+userRoleSQL("users")+`, disabled, site_admin FROM users WHERE deleted_at IS NULL AND `+cond+` AND id IN (`+ph+`)`, append(args, idArgs...)...)
+	rows, err := q.Query(ctx, `SELECT id, `+userRoleSQL("users")+`, disabled, site_admin FROM users WHERE deleted_at IS NULL AND `+cond+` AND id IN (`+ph+`)`, append(args, idArgs...)...)
 	if err != nil {
 		return nil, err
 	}
 	base := map[string]string{}
 	for rows.Next() {
-		var id, tenant, role string
+		var id, role string
 		var disabled, site int64
-		if err := rows.Scan(&id, &tenant, &role, &disabled, &site); err != nil {
+		if err := rows.Scan(&id, &role, &disabled, &site); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		base[id] = strings.Join([]string{id, tenant, role, itoa(disabled), itoa(site)}, "|")
+		base[id] = strings.Join([]string{id, role, itoa(disabled), itoa(site)}, "|")
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

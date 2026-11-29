@@ -3,6 +3,7 @@ package store_test
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,20 +12,37 @@ import (
 )
 
 const (
-	tenA = store.DefaultTenantID
+	tenA = "T000000001"
 	tenB = "T000000002"
 )
+
+// ensureTenants makes the tenants that do not exist yet, named after their ids.
+func ensureTenants(t *testing.T, st *store.Store, ids ...string) {
+	t.Helper()
+	now := time.Now()
+	for _, id := range ids {
+		if _, err := store.GetTenant(ctx, st.Q(), id); err == nil {
+			continue
+		}
+		if err := st.CreateTenant(ctx, store.Tenant{ID: id, Slug: "t-" + strings.ToLower(id), Name: id, Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 // twoTenants makes a second tenant and, in each, a user, a shared space and a
 // group, with ids that say where they are.
 func twoTenants(t *testing.T, st *store.Store) {
 	t.Helper()
 	now := time.Now()
-	if err := st.CreateTenant(ctx, store.Tenant{ID: tenB, Slug: "acme", Name: "Acme", Created: now, Updated: now}); err != nil {
-		t.Fatal(err)
+	for _, tn := range []store.Tenant{{ID: tenA, Slug: "globex", Name: "Globex"}, {ID: tenB, Slug: "acme", Name: "Acme"}} {
+		tn.Created, tn.Updated = now, now
+		if err := st.CreateTenant(ctx, tn); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, x := range []struct{ tenant, tag string }{{tenA, "a"}, {tenB, "b"}} {
-		if err := store.InsertUser(ctx, st.Q(), store.User{ID: "U" + x.tag, Username: "user-" + x.tag, Name: "User " + x.tag, Role: "member", Created: now, TenantID: x.tenant}); err != nil {
+		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "U" + x.tag, Username: "user-" + x.tag, Name: "User " + x.tag, Role: "member", Created: now}, x.tenant); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.InsertSpace(ctx, st.Q(), x.tenant, "S"+x.tag, "Space "+x.tag, "", "", now); err != nil {
@@ -88,8 +106,8 @@ func TestLinksAcrossTenantsAreRefusedByTheStatement(t *testing.T) {
 func assertNoCrossTenantLinks(t *testing.T, st *store.Store) {
 	t.Helper()
 	for name, q := range map[string]string{
-		"space_members": `SELECT COUNT(*) FROM space_members m JOIN spaces s ON s.id = m.space_id JOIN users u ON u.id = m.user_id WHERE s.tenant_id <> u.tenant_id`,
-		"group_members": `SELECT COUNT(*) FROM group_members m JOIN groups g ON g.id = m.group_id JOIN users u ON u.id = m.user_id WHERE g.tenant_id <> u.tenant_id`,
+		"space_members": `SELECT COUNT(*) FROM space_members m JOIN spaces s ON s.id = m.space_id WHERE s.tenant_id <> '` + store.DefaultTenantID + `' AND NOT EXISTS (SELECT 1 FROM tenant_members t WHERE t.tenant_id = s.tenant_id AND t.user_id = m.user_id)`,
+		"group_members": `SELECT COUNT(*) FROM group_members m JOIN groups g ON g.id = m.group_id WHERE g.tenant_id <> '` + store.DefaultTenantID + `' AND NOT EXISTS (SELECT 1 FROM tenant_members t WHERE t.tenant_id = g.tenant_id AND t.user_id = m.user_id)`,
 		"space_groups":  `SELECT COUNT(*) FROM space_groups x JOIN spaces s ON s.id = x.space_id JOIN groups g ON g.id = x.group_id WHERE s.tenant_id <> g.tenant_id`,
 	} {
 		if n := count(t, st, q); n != 0 {
@@ -107,7 +125,7 @@ func TestScopeSeesOnlyItsTenant(t *testing.T) {
 		if _, err := store.GetUser(ctx, q, inB, "Ua"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
-		if u, err := store.GetUser(ctx, q, inB, "Ub"); err != nil || u.TenantID != tenB {
+		if u, err := store.GetUser(ctx, q, inB, "Ub"); err != nil || u.ID != "Ub" {
 			t.Fatalf("%v %v", u, err)
 		}
 		if _, err := store.GetUser(ctx, q, none, "Ua"); !errors.Is(err, store.ErrNotFound) {
@@ -167,11 +185,11 @@ func TestScopeSeesOnlyItsTenant(t *testing.T) {
 			t.Fatalf("%v", err)
 		}
 		if err := store.InsertAudit(ctx, q, []store.AuditRow{
-			{ID: "1", At: now, Kind: "login", UserID: "Ua"},                         // takes the tenant of its user
-			{ID: "2", At: now, Kind: "login", UserID: "Ub"},                         //
-			{ID: "3", At: now, Kind: "provider_created", Actor: "Ua"},               // a site kind, in A
-			{ID: "4", At: now, Kind: "setting_changed", Actor: "Ua", TenantID: "-"}, // the server's own
-			{ID: "5", At: now, Kind: "dropped"},                                     // no user: the server's own
+			{ID: "1", At: now, Kind: "login", UserID: "Ua", TenantID: tenA},           // the tenant it was done in
+			{ID: "2", At: now, Kind: "login", UserID: "Ub", TenantID: tenB},           //
+			{ID: "3", At: now, Kind: "provider_created", Actor: "Ua", TenantID: tenA}, // a site kind, in A
+			{ID: "4", At: now, Kind: "setting_changed", Actor: "Ua", TenantID: "-"},   // the server's own
+			{ID: "5", At: now, Kind: "dropped"},                                       // no user: the server's own
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +270,7 @@ func TestTenantsTable(t *testing.T) {
 		}
 		// Not empty: refused with the counts; empty: deleted with its settings.
 		mkUser(t, st, "U1", "u1", "member")
-		store.InsertUser(ctx, st.Q(), store.User{ID: "U2", Username: "u2", Name: "u2", Role: "member", Created: now, TenantID: "T000000003"})
+		storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "U2", Username: "u2", Name: "u2", Role: "member", Created: now}, "T000000003")
 		var ne *store.ErrTenantNotEmpty
 		if err := st.DeleteTenant(ctx, "T000000003"); !errors.As(err, &ne) || ne.Users != 1 {
 			t.Fatalf("%v", err)
@@ -317,49 +335,6 @@ func TestSiteAdminFlagFollowsTheRole(t *testing.T) {
 	})
 }
 
-func TestSiteAdministratorsOfADisabledTenantAreNotCounted(t *testing.T) {
-	t.Parallel()
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		twoTenants(t, st)
-		now := time.Now()
-		for _, u := range []store.User{
-			{ID: "Ra", Username: "root", Role: "admin", SiteAdmin: true, Created: now, TenantID: tenA},
-			{ID: "Xb", Username: "adm-x", Role: "admin", SiteAdmin: true, Created: now, TenantID: tenB},
-		} {
-			if err := store.InsertUser(ctx, st.Q(), u); err != nil {
-				t.Fatal(err)
-			}
-		}
-		count := func() (all, outsideB, outsideA int) {
-			var err error
-			if all, err = store.CountEnabledAdmins(ctx, st.Q()); err != nil {
-				t.Fatal(err)
-			}
-			if outsideB, err = store.CountEnabledAdminsOutside(ctx, st.Q(), tenB); err != nil {
-				t.Fatal(err)
-			}
-			if outsideA, err = store.CountEnabledAdminsOutside(ctx, st.Q(), tenA); err != nil {
-				t.Fatal(err)
-			}
-			return
-		}
-		if a, b, c := count(); a != 2 || b != 1 || c != 1 {
-			t.Fatalf("%d %d %d", a, b, c)
-		}
-		tb, err := store.GetTenant(ctx, st.Q(), tenB)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tb.Disabled = true
-		if err := st.UpdateTenant(ctx, *tb); err != nil {
-			t.Fatal(err)
-		}
-		if a, b, c := count(); a != 1 || b != 1 || c != 0 {
-			t.Fatalf("with B disabled: %d %d %d", a, b, c)
-		}
-	})
-}
-
 // A person in the recycle bin moves to the default tenant when their tenant is
 // deleted; the wait for that tenant's SSO must not follow them (the restored
 // account would be stuck, and its address refused to every other sign-in).
@@ -370,7 +345,7 @@ func TestDeletingATenantEndsTheWaitOfItsRecycledPeople(t *testing.T) {
 		if err := st.CreateTenant(ctx, store.Tenant{ID: tenB, Slug: "acme", Name: "Acme", Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertUser(ctx, st.Q(), store.User{ID: "UW", Username: "waiting", Name: "w", Role: "member", Created: now, TenantID: tenB}); err != nil {
+		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "UW", Username: "waiting", Name: "w", Role: "member", Created: now}, tenB); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.SetAwaitingSSO(ctx, st.Q(), "UW", tenB, now); err != nil {

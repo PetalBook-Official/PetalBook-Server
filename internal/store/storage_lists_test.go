@@ -188,7 +188,7 @@ func TestUsageCountsWhereTheStorageLives(t *testing.T) {
 
 func mkSameTenantUser(t *testing.T, st *store.Store, id, tenant string) {
 	t.Helper()
-	if err := store.InsertUser(ctx, st.Q(), store.User{ID: id, Username: "u-" + strings.ToLower(id), Name: id, Role: "member", Created: time.Now(), TenantID: tenant}); err != nil {
+	if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: id, Username: "u-" + strings.ToLower(id), Name: id, Role: "member", Created: time.Now()}, tenant); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -818,8 +818,8 @@ func TestListsAreScopedAndHidePersonalSpaces(t *testing.T) {
 		if err := store.InsertSpace(ctx, q, tenB, "PSb", "Personal of Ub", "Ub", "", now); err != nil {
 			t.Fatal(err)
 		}
-		tenantAdmin := store.AdminScopeOf(store.User{TenantID: tenA, Role: "admin"})
-		siteAdmin := store.AdminScopeOf(store.User{TenantID: tenA, Role: "admin", SiteAdmin: true})
+		tenantAdmin := store.AdminScopeIn(store.User{Role: "admin"}, tenA)
+		siteAdmin := store.AdminScopeIn(store.User{Role: "admin", SiteAdmin: true}, tenA)
 		all := pageThrough(t, st, tenantAdmin, store.SpaceFilter{Sort: "bytes"}, 7)
 		for _, r := range all {
 			if r.TenantID != tenA || r.Personal || r.ID == "PSa" {
@@ -870,7 +870,7 @@ func TestPeopleListSortsFiltersAndPages(t *testing.T) {
 		base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 		for i := 0; i < 12; i++ {
 			id := fmt.Sprintf("P%02d", i)
-			if err := store.InsertUser(ctx, q, store.User{ID: id, Username: fmt.Sprintf("p%02d", i), Name: fmt.Sprintf("Person %d", i%3), Role: "member", Created: base.Add(time.Duration(i/2) * time.Hour), TenantID: tenA}); err != nil {
+			if err := storetest.InsertUserIn(ctx, q, store.User{ID: id, Username: fmt.Sprintf("p%02d", i), Name: fmt.Sprintf("Person %d", i%3), Role: "member", Created: base.Add(time.Duration(i/2) * time.Hour)}, tenA); err != nil {
 				t.Fatal(err)
 			}
 			if i%3 != 0 {

@@ -654,7 +654,7 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 		}
 		var live int
 		if who != "" {
-			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE id = ? AND deleted_at IS NULL AND tenant_id = ?`, who, item.TenantID).Scan(&live); err != nil {
+			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE id = ? AND deleted_at IS NULL`, who).Scan(&live); err != nil {
 				return out, err
 			}
 		}

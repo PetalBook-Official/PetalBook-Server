@@ -246,7 +246,7 @@ func TenantsOf(ctx context.Context, q Q, kind string, ids []string) (map[string]
 	case "spaces":
 		query = `SELECT id, tenant_id FROM spaces WHERE id IN (` + ph + `)`
 	case "users":
-		query = `SELECT id, tenant_id FROM users WHERE deleted_at IS NULL AND id IN (` + ph + `)`
+		query = `SELECT id, '` + DefaultTenantID + `' FROM users WHERE deleted_at IS NULL AND id IN (` + ph + `)`
 	case "items":
 		query = `SELECT id, tenant_id FROM recycle_items WHERE id IN (` + ph + `)`
 	default:

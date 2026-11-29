@@ -3,7 +3,7 @@
 // the site-administrator flag, so a custom role on the server needs no change in the app. A lint-style test
 // (access.test.ts) keeps such checks out of every other file. What a person may do in a space is lib/permissions.ts.
 
-import type { PermissionKey, SessionUser, User } from '@/api/types'
+import type { PermissionKey, SessionUser, TenantRef, User } from '@/api/types'
 
 type Caller = Pick<SessionUser, 'permissions'> | null | undefined
 
@@ -39,4 +39,13 @@ export function isAdminAccount(u: Pick<User, 'role'>): boolean {
 export function adminKindOf(u: Pick<User, 'role' | 'siteAdmin'>): 'site' | 'tenant' | null {
   if (u.role !== 'admin') return null
   return u.siteAdmin ? 'site' : 'tenant'
+}
+
+// The organization the person acts in when nothing says which: the one the session user's `current` names among their
+// memberships, else their personal home. (3.7 PR 5 lets the session choose; until then the server picks it.)
+export function ownTenantOf(
+  user: Pick<SessionUser, 'tenant' | 'tenants' | 'current'> | null | undefined,
+): TenantRef | undefined {
+  const here = user?.tenants?.find((t) => t.id === user.current)
+  return here ? { id: here.id, slug: here.slug, name: here.name } : user?.tenant
 }

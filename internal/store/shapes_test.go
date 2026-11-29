@@ -204,6 +204,7 @@ func TestStorageTargetRoundTrip(t *testing.T) {
 		q := st.Q()
 		now := time.UnixMilli(1_700_000_000_000)
 		const ten, other = "T000000007", "T000000008"
+		ensureTenants(t, st, tenA)
 		for _, id := range []string{ten, other} {
 			if err := st.CreateTenant(ctx, store.Tenant{ID: id, Slug: "t" + id, Name: id, Created: now, Updated: now}); err != nil {
 				t.Fatal(err)

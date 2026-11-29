@@ -180,13 +180,36 @@ func errLastLocalAdmin() *Error {
 	return coded(409, "last_local_admin", "This organization requires single sign-on: keep at least one enabled administrator of it with a password.")
 }
 
-// LastLocalAdmin says whether u is its tenant's last enabled administrator
-// with a password while the tenant's ssoOnly is on: demoting, disabling or
-// deleting them is refused (409 last_local_admin). q is the transaction the
-// change is made in.
+// LastLocalAdmin says whether u is the last enabled administrator with a
+// password of any tenant they administer (their personal home, or an
+// organisation they are an active administrator of) while that tenant's
+// ssoOnly is on: disabling or deleting the account is refused (409
+// last_local_admin). q is the transaction the change is made in.
 func (s *Service) LastLocalAdmin(ctx context.Context, q store.Q, u store.User) (bool, error) {
+	if last, err := s.LastLocalAdminIn(ctx, q, store.DefaultTenantID, u, u.IsAdmin()); err != nil || last {
+		return last, err
+	}
+	ms, err := store.ListMemberships(ctx, q, u.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, m := range ms {
+		if m.TenantID == store.DefaultTenantID || !store.IsAdminRole(m.Role) || m.State != store.MemberActive {
+			continue
+		}
+		if last, err := s.LastLocalAdminIn(ctx, q, m.TenantID, u, true); err != nil || last {
+			return last, err
+		}
+	}
+	return false, nil
+}
+
+// LastLocalAdminIn is LastLocalAdmin for one tenant: admin says whether u is an
+// administrator of it (their membership's role, before the change). It is what
+// demoting, suspending or removing a membership asks.
+func (s *Service) LastLocalAdminIn(ctx context.Context, q store.Q, tenant string, u store.User, admin bool) (bool, error) {
 	// With ssoOnlyAdmins its administrators sign in through the SSO, so none needs a password.
-	if !u.IsAdmin() || u.Disabled || !s.tenantSSOOnlyOn(ctx, u.TenantID) || s.tenantSSOOnlyAdmins(ctx, u.TenantID) {
+	if !admin || u.Disabled || !s.tenantSSOOnlyOn(ctx, tenant) || s.tenantSSOOnlyAdmins(ctx, tenant) {
 		return false, nil
 	}
 	if _, err := store.GetPasswordHash(ctx, q, u.ID); errors.Is(err, store.ErrNotFound) {
@@ -194,8 +217,15 @@ func (s *Service) LastLocalAdmin(ctx context.Context, q store.Q, u store.User) (
 	} else if err != nil {
 		return false, err
 	}
-	n, err := store.CountTenantPasswordAdmins(ctx, q, u.TenantID)
+	n, err := store.CountTenantPasswordAdmins(ctx, q, tenant)
 	return n <= 1, err
+}
+
+// ErrAccountNotHeld is the refusal of an act on a person's account by anyone
+// who is not a site administrator: an organisation manages memberships, never
+// the account itself (403 account_not_held).
+func ErrAccountNotHeld() *Error {
+	return coded(403, "account_not_held", "Only a site administrator acts on a person's account; an organization manages their membership.")
 }
 
 // ErrLastLocalAdmin is the refusal LastLocalAdmin calls for.
@@ -232,7 +262,7 @@ func (s *Service) localRefused(ctx context.Context, st *secState, tenant, role s
 
 // localRefusedUser is localRefused for an account.
 func (s *Service) localRefusedUser(ctx context.Context, st *secState, u *store.User) bool {
-	return s.localRefused(ctx, st, u.TenantID, u.Role, u.SiteAdmin)
+	return s.localRefused(ctx, st, store.DefaultTenantID, u.Role, u.SiteAdmin)
 }
 
 // checkTenantSSOOnly is the check of a tenant turning its signin.ssoOnly on

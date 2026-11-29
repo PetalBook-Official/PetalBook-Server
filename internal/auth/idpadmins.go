@@ -51,9 +51,17 @@ func (s *Service) idpAdminsOn(ctx context.Context, tenant string) bool {
 // be logged and the person keeps what they had. user is updated when the role
 // changes.
 func (s *Service) syncAdminRole(ctx context.Context, rt *providerRT, user *store.User, ip string, gc groupClaim) error {
-	if rt.row.Owner == store.ProviderSite || user.TenantID != rt.row.Owner || user.IsSiteAdmin() {
+	if rt.row.Owner == store.ProviderSite || user.IsSiteAdmin() {
 		return nil
 	}
+	// Only the membership in the provider's own tenant changes.
+	mem, err := store.GetMembership(ctx, s.st.Q(), rt.row.Owner, user.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	isAdmin := store.IsAdminRole(mem.Role)
 	on, known := s.idpAdminsState(ctx, rt.row.Owner)
 	if !known {
 		return nil
@@ -72,11 +80,11 @@ func (s *Service) syncAdminRole(ctx context.Context, rt *providerRT, user *store
 		}
 	}
 	switch {
-	case !user.IsAdmin():
+	case !isAdmin:
 		if mapped && definite && in {
 			return s.changeRoleFromIdP(ctx, rt, user, ip, true)
 		}
-	case user.IsAdmin():
+	case isAdmin:
 		// Takes back a role this provider gave: when its list says the person is
 		// out, when the list is empty (nobody is in an administrator group) or
 		// when the organisation no longer has the feature: each a definite
@@ -84,7 +92,7 @@ func (s *Service) syncAdminRole(ctx context.Context, rt *providerRT, user *store
 		// and another provider's is never taken back). Not on an answer it could
 		// not read, or a claim that is missing and kept.
 		if !on || cfg == nil || len(cfg.AdminGroups) == 0 || definite && !in {
-			if src, err := store.RoleSource(ctx, s.st.Q(), user.ID); err != nil || !strings.HasPrefix(src, "idp:"+rt.row.ID+":") {
+			if src := mem.RoleSource; !strings.HasPrefix(src, "idp:"+rt.row.ID+":") {
 				return nil // nothing of this provider's to take back
 			}
 			return s.changeRoleFromIdP(ctx, rt, user, ip, false)
@@ -102,35 +110,40 @@ func (s *Service) syncAdminRole(ctx context.Context, rt *providerRT, user *store
 func (s *Service) changeRoleFromIdP(ctx context.Context, rt *providerRT, user *store.User, ip string, grant bool) error {
 	s.adminMu.Lock()
 	defer s.adminMu.Unlock()
-	from, to := user.Role, ""
+	owner := rt.row.Owner
+	from, to := "", ""
 	skipped := ""
 	changed := false
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		skipped, changed = "", false
-		u, err := store.GetUser(ctx, q, store.InTenant(rt.row.Owner), user.ID)
+		u, err := store.GetUser(ctx, q, store.AllTenants(), user.ID)
 		if errors.Is(err, store.ErrNotFound) {
-			return nil // deleted, or moved, meanwhile
+			return nil // deleted meanwhile
 		}
 		if err != nil {
 			return err
 		}
-		from = u.Role
-		if u.IsSiteAdmin() || u.Disabled || u.IsAdmin() == grant {
+		m, err := store.GetMembership(ctx, q, owner, u.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil // removed meanwhile
+		}
+		if err != nil {
+			return err
+		}
+		from = m.Role
+		if u.IsSiteAdmin() || u.Disabled || store.IsAdminRole(m.Role) == grant {
 			return nil
 		}
-		src, err := store.RoleSource(ctx, q, u.ID)
-		if err != nil {
-			return err
-		}
+		src := m.RoleSource
 		if grant {
 			to = "admin"
-			err = store.SetRoleFromIdP(ctx, q, u.ID, u.Role, src, to, store.IdPRoleSource(rt.row.ID, u.Role))
+			err = store.SetRoleFromIdP(ctx, q, owner, u.ID, m.Role, src, to, store.IdPRoleSource(rt.row.ID, m.Role))
 		} else {
 			provider, prior, ok := store.ParseIdPRoleSource(src)
 			if !ok || provider != rt.row.ID {
 				return nil // made by a person, or by another provider: not taken back here
 			}
-			to, skipped, changed, err = s.giveBackRole(ctx, q, u, src, prior, false)
+			to, skipped, changed, err = s.giveBackRole(ctx, q, owner, u, m.Role, src, prior, false)
 			return err
 		}
 		if errors.Is(err, store.ErrNotFound) {
@@ -149,9 +162,8 @@ func (s *Service) changeRoleFromIdP(ctx context.Context, rt *providerRT, user *s
 	if skipped != "" {
 		detail["skipped"] = skipped
 	}
-	s.Audit(AuditEvent{Kind: "role_from_idp", User: user.ID, Username: user.Username, IP: ip, Tenant: user.TenantID, Detail: detail})
+	s.Audit(AuditEvent{Kind: "role_from_idp", User: user.ID, Username: user.Username, IP: ip, Tenant: owner, Detail: detail})
 	if changed {
-		user.Role = to
 		s.evictUser(user.ID, "")
 		// What the person holds in their spaces follows their role.
 		s.cfg.Spaces.MembershipChanged(user.ID)
@@ -165,12 +177,12 @@ func (s *Service) changeRoleFromIdP(ctx context.Context, rt *providerRT, user *s
 // While the tenant requires single sign-on its last administrator with a
 // password is kept (skipped "last_local_admin"): with keepManual the role then
 // stays theirs, no longer the provider's. q is the transaction of the change.
-func (s *Service) giveBackRole(ctx context.Context, q store.Q, u *store.User, src, prior string, keepManual bool) (to, skipped string, changed bool, err error) {
-	if last, err := s.LastLocalAdmin(ctx, q, *u); err != nil {
+func (s *Service) giveBackRole(ctx context.Context, q store.Q, tenant string, u *store.User, role, src, prior string, keepManual bool) (to, skipped string, changed bool, err error) {
+	if last, err := s.LastLocalAdminIn(ctx, q, tenant, *u, store.IsAdminRole(role)); err != nil {
 		return "", "", false, err
 	} else if last {
 		if keepManual {
-			if err := store.SetRoleFromIdP(ctx, q, u.ID, u.Role, src, u.Role, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
+			if err := store.SetRoleFromIdP(ctx, q, tenant, u.ID, role, src, role, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
 				return "", "", false, err
 			}
 		}
@@ -181,13 +193,13 @@ func (s *Service) giveBackRole(ctx context.Context, q store.Q, u *store.User, sr
 		to = "member"
 	}
 	if to == "viewer" {
-		if owned, err := store.OwnedSpacesDirect(ctx, q, u.ID, u.TenantID); err != nil {
+		if owned, err := store.OwnedSpacesDirect(ctx, q, u.ID, tenant); err != nil {
 			return "", "", false, err
 		} else if len(owned) > 0 {
 			to = "member"
 		}
 	}
-	err = store.SetRoleFromIdP(ctx, q, u.ID, u.Role, src, to, "")
+	err = store.SetRoleFromIdP(ctx, q, tenant, u.ID, role, src, to, "")
 	if errors.Is(err, store.ErrNotFound) {
 		return to, "", false, nil
 	}
@@ -196,6 +208,7 @@ func (s *Service) giveBackRole(ctx context.Context, q store.Q, u *store.User, sr
 
 // roleChange is a role a provider's deletion gave back (or kept).
 type roleChange struct {
+	tenant   string
 	user     store.User
 	from, to string
 	skipped  string
@@ -214,27 +227,31 @@ func (s *Service) giveBackProviderRoles(ctx context.Context, q store.Q, owner, i
 	}
 	var out []roleChange
 	for _, uid := range ids {
-		u, err := store.GetUser(ctx, q, store.InTenant(owner), uid)
+		u, err := store.GetUser(ctx, q, store.AllTenants(), uid)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		src, err := store.RoleSource(ctx, q, uid)
+		m, err := store.GetMembership(ctx, q, owner, uid)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
+		src := m.RoleSource
 		_, prior, ok := store.ParseIdPRoleSource(src)
 		if !ok {
 			continue
 		}
-		if !u.IsAdmin() {
+		if !store.IsAdminRole(m.Role) {
 			// Not an administrator now (a person changed it, and cleared the source: nothing to do).
 			continue
 		}
-		c := roleChange{user: *u, from: u.Role}
-		c.to, c.skipped, c.changed, err = s.giveBackRole(ctx, q, u, src, prior, true)
+		c := roleChange{tenant: owner, user: *u, from: m.Role}
+		c.to, c.skipped, c.changed, err = s.giveBackRole(ctx, q, owner, u, m.Role, src, prior, true)
 		if err != nil {
 			return nil, err
 		}
@@ -251,7 +268,7 @@ func (s *Service) afterProviderRoles(slug string, ip string, changes []roleChang
 		if c.skipped != "" {
 			detail["skipped"] = c.skipped
 		}
-		s.Audit(AuditEvent{Kind: "role_from_idp", User: c.user.ID, Username: c.user.Username, IP: ip, Tenant: c.user.TenantID, Detail: detail})
+		s.Audit(AuditEvent{Kind: "role_from_idp", User: c.user.ID, Username: c.user.Username, IP: ip, Tenant: c.tenant, Detail: detail})
 		s.evictUser(c.user.ID, "")
 		s.cfg.Spaces.MembershipChanged(c.user.ID)
 	}

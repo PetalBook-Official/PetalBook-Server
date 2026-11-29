@@ -50,7 +50,7 @@ func TestAuditAddressKindsAreHiddenFromTenantAdministrators(t *testing.T) {
 			}
 		}
 		for kind, d := range details {
-			a.auth.Audit(auth.AuditEvent{Kind: kind, Actor: f.userB, User: f.userB, Detail: d})
+			a.auth.Audit(auth.AuditEvent{Kind: kind, Actor: f.userB, User: f.userB, Tenant: f.tenB, Detail: d})
 		}
 		list := func(c *client, h ...string) string {
 			return c.do("GET", "/api/admin/audit?limit=200&user="+f.userB, nil, h...).want(t, 200, "").raw

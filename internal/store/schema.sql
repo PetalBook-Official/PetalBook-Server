@@ -71,7 +71,6 @@ CREATE INDEX tenants_created_by ON tenants(created_by) WHERE created_by <> '';
 -- space) are NULL until then.
 CREATE TABLE users (
   id                TEXT COLLATE "C" PRIMARY KEY,
-  tenant_id         TEXT COLLATE "C" NOT NULL DEFAULT '0000000000' REFERENCES tenants(id),
   username          TEXT COLLATE "C" NOT NULL UNIQUE,
   name              TEXT COLLATE "C" NOT NULL,
   name_key          TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -95,16 +94,13 @@ CREATE TABLE users (
 CREATE INDEX users_created ON users(created);
 -- The lists of people read this partial index, which holds only those who are
 -- not deleted.
-CREATE INDEX users_live ON users(tenant_id, created, id) WHERE deleted_at IS NULL;
 -- The administrators of the whole server, a handful among the people: the checks
 -- that keep one read this, not the table.
 CREATE INDEX users_site_admins ON users(id) WHERE site_admin = 1 AND deleted_at IS NULL;
 -- The administration's list of people (3.10) pages by keyset over one of these
 -- for each sort; the *_all ones serve an administrator of the whole server.
 CREATE INDEX users_live_all ON users(created, id) WHERE deleted_at IS NULL;
-CREATE INDEX users_live_name ON users(tenant_id, name_key, id) WHERE deleted_at IS NULL;
 CREATE INDEX users_live_name_all ON users(name_key, id) WHERE deleted_at IS NULL;
-CREATE INDEX users_live_active ON users(tenant_id, last_active DESC, id) WHERE deleted_at IS NULL;
 CREATE INDEX users_live_active_all ON users(last_active DESC, id) WHERE deleted_at IS NULL;
 
 -- Who is in which organisation (3.7), and the one place a person's role is

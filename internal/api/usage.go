@@ -259,7 +259,7 @@ func (s *server) mergeOwnQuota(c *call, target store.User, raw json.RawMessage, 
 	}
 	own := quota.ParseOwn(cur)
 	site := c.can(authz.SiteTenantsManage)
-	eff, err := s.settings.For(c.r.Context(), target.TenantID)
+	eff, err := s.settings.For(c.r.Context(), store.DefaultTenantID)
 	if err != nil {
 		s.fail(c.w, err)
 		return "", false
@@ -351,7 +351,7 @@ func (s *server) checkQuotaPatch(c *call, id string, raw json.RawMessage) (apply
 			s.fail(c.w, err)
 			return false
 		}
-		s.audit(c, auth.AuditEvent{Kind: "user_changed", Actor: c.user().ID, User: id, Tenant: target.TenantID,
+		s.audit(c, auth.AuditEvent{Kind: "user_changed", Actor: c.user().ID, User: id, Tenant: store.DefaultTenantID,
 			Detail: map[string]any{"quota": toOwnQuota(next)}})
 		_ = s.quota.Evaluate(ctx, []store.Touched{{UserID: id}})
 		return true

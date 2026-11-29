@@ -105,6 +105,10 @@ import type {
   User,
   UsersPage,
   UsersParams,
+  MemberState,
+  OrgMember,
+  OrgMembersPage,
+  OrgMembersParams,
   Link,
   ProviderTestResult,
   PersonMemberships,
@@ -160,6 +164,26 @@ export const adminApi = {
     const query = q.toString()
     return request<UsersPage>(`/users${query ? `?${query}` : ''}`, { signal })
   },
+  // An organization's memberships (3.7), by keyset: its administrators change a role, suspend or remove; the account is
+  // never theirs (403 account_not_held).
+  orgMembers: (tenant: string, params: OrgMembersParams = {}, signal?: AbortSignal) => {
+    const q = new URLSearchParams()
+    if (params.q) q.set('q', params.q)
+    if (params.role) q.set('role', params.role)
+    if (params.state) q.set('state', params.state)
+    if (params.sort) q.set('sort', params.sort)
+    if (params.limit) q.set('limit', String(params.limit))
+    if (params.cursor) q.set('cursor', params.cursor)
+    const query = q.toString()
+    return request<OrgMembersPage>(`/admin/tenants/${enc(tenant)}/members${query ? `?${query}` : ''}`, { signal })
+  },
+  patchOrgMember: (tenant: string, id: string, input: { role?: Role; state?: MemberState }) =>
+    request<{ member: OrgMember }>(`/admin/tenants/${enc(tenant)}/members/${enc(id)}`, {
+      method: 'PATCH',
+      body: input,
+    }),
+  removeOrgMember: (tenant: string, id: string) =>
+    request<void>(`/admin/tenants/${enc(tenant)}/members/${enc(id)}`, { method: 'DELETE' }),
   // One person, as the list shows them.
   user: (id: string, signal?: AbortSignal) => request<{ user: User }>(`/users/${enc(id)}`, { signal }),
   // The spaces they are a member of and their groups.
@@ -664,6 +688,16 @@ export function useUsersPage(params: UsersParams) {
   return useQuery({
     queryKey: [...keys.users, 'page', JSON.stringify(params)],
     queryFn: ({ signal }) => adminApi.users(params, signal),
+    staleTime: 10_000,
+    placeholderData: (prev) => prev,
+  })
+}
+
+// One page of an organization's memberships, as the server cuts it for this search, filter, sort and page size.
+export function useOrgMembersPage(tenant: string, params: OrgMembersParams) {
+  return useQuery({
+    queryKey: [...keys.users, 'members', tenant, JSON.stringify(params)],
+    queryFn: ({ signal }) => adminApi.orgMembers(tenant, params, signal),
     staleTime: 10_000,
     placeholderData: (prev) => prev,
   })

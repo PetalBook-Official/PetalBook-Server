@@ -92,7 +92,7 @@ func InsertAudit(ctx context.Context, q Q, rows []AuditRow) error {
 			cat = string(auditlog.CategoryOf(r.Kind))
 		}
 		if _, err := q.Exec(ctx, `INSERT INTO audit_log(id, at, kind, actor, user_id, username, ip, detail, tenant_id, category, capacity)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = '-' THEN '' ELSE COALESCE(NULLIF(?, ''), (SELECT tenant_id FROM users WHERE id = ?), (SELECT tenant_id FROM users WHERE id = ?), '') END, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = '-' THEN '' ELSE COALESCE(NULLIF(?, ''), (SELECT '`+DefaultTenantID+`' FROM users WHERE id = ?), (SELECT '`+DefaultTenantID+`' FROM users WHERE id = ?), '') END, ?, ?)
 			ON CONFLICT (id) DO NOTHING`, r.ID, ms(r.At), r.Kind, r.Actor, r.UserID, r.Username, r.IP, r.Detail, r.TenantID, r.TenantID, r.UserID, r.Actor, cat, r.Capacity); err != nil {
 			return err
 		}

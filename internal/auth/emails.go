@@ -48,7 +48,7 @@ func (s *Service) userBySignInEmail(ctx context.Context, email string) (*store.U
 	if err != nil {
 		return nil, nil, err
 	}
-	if !s.rowCounts(ctx, u.TenantID, *row) {
+	if !s.rowCounts(ctx, store.DefaultTenantID, *row) {
 		return nil, nil, store.ErrNotFound
 	}
 	return u, row, nil
@@ -61,7 +61,7 @@ func (s *Service) Emails(ctx context.Context, u store.User) ([]store.EmailRow, e
 	if err != nil {
 		return nil, err
 	}
-	if s.MultipleEmails(ctx, u.TenantID) {
+	if s.MultipleEmails(ctx, store.DefaultTenantID) {
 		return rows, nil
 	}
 	out := rows[:0]
@@ -80,12 +80,12 @@ func (s *Service) Emails(ctx context.Context, u store.User) ([]store.EmailRow, e
 // addresses in the tenant's verified domains (orgDomains), nothing else: the
 // other addresses are the person's own business. Until a tenant has a verified
 // domain that is the primary address alone.
-func (s *Service) EmailsForAdmin(ctx context.Context, u store.User, wide bool) ([]store.EmailRow, error) {
+func (s *Service) EmailsForAdmin(ctx context.Context, u store.User, tenant string, wide bool) ([]store.EmailRow, error) {
 	rows, err := s.Emails(ctx, u)
 	if err != nil || wide {
 		return rows, err
 	}
-	domains := s.orgDomains(ctx, u.TenantID)
+	domains := s.orgDomains(ctx, tenant)
 	out := rows[:0]
 	for _, r := range rows {
 		if r.Primary || inDomain(r.Email, domains) {
@@ -122,7 +122,7 @@ func (s *Service) TenantAddressRule(ctx context.Context, tenant string) func(pri
 // add that another account holds unverified, which have no row until the link
 // sent to them is followed. None while the switch is off.
 func (s *Service) PendingClaims(ctx context.Context, u store.User) ([]store.EmailClaim, error) {
-	if !s.MultipleEmails(ctx, u.TenantID) {
+	if !s.MultipleEmails(ctx, store.DefaultTenantID) {
 		return nil, nil
 	}
 	return store.PendingEmailClaims(ctx, s.st.Q(), u.ID, s.now())
@@ -235,10 +235,10 @@ func (s *Service) AddEmail(ctx context.Context, u store.User, email, lang, ip st
 	if claim {
 		kind = mail.KindEmailClaim
 	}
-	if err := s.sendMail(u.TenantID, kind, lang, e, mail.Vars{Name: u.Name, Username: u.Username, Email: e, Link: s.link("/verify-email", tok), Hours: 24}); err != nil {
+	if err := s.sendMail(store.DefaultTenantID, kind, lang, e, mail.Vars{Name: u.Name, Username: u.Username, Email: e, Link: s.link("/verify-email", tok), Hours: 24}); err != nil {
 		return err
 	}
-	s.noteAddresses(ctx, u.TenantID, mail.KindEmailAdded, lang, e, u.Email)
+	s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailAdded, lang, e, u.Email)
 	return nil
 }
 
@@ -277,7 +277,7 @@ func (s *Service) ResendEmailVerify(ctx context.Context, u store.User, email, la
 	}); err != nil {
 		return err
 	}
-	return s.sendMail(u.TenantID, mail.KindVerify, mail.PickLang(lang, ""), row.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: row.Email, Link: s.link("/verify-email", tok), Hours: 24})
+	return s.sendMail(store.DefaultTenantID, mail.KindVerify, mail.PickLang(lang, ""), row.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: row.Email, Link: s.link("/verify-email", tok), Hours: 24})
 }
 
 // MakePrimaryEmail makes one of the person's verified addresses the primary
@@ -311,7 +311,7 @@ func (s *Service) MakePrimaryEmail(ctx context.Context, u store.User, email, lan
 	s.dropUser(u.ID)
 	u.Email, u.EmailVerified = row.Email, true
 	s.cfg.Spaces.UserChanged(ctx, u)
-	s.noteAddresses(ctx, u.TenantID, mail.KindEmailPrimary, mail.PickLang(lang, ""), row.Email, row.Email, old)
+	s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailPrimary, mail.PickLang(lang, ""), row.Email, row.Email, old)
 	return &u, nil
 }
 
@@ -348,7 +348,7 @@ func (s *Service) RemoveEmail(ctx context.Context, u store.User, email, lang, ip
 	if row.Holds() {
 		to = append(to, row.Email)
 	}
-	s.noteAddresses(ctx, u.TenantID, mail.KindEmailRemoved, mail.PickLang(lang, ""), row.Email, to...)
+	s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailRemoved, mail.PickLang(lang, ""), row.Email, to...)
 	return nil
 }
 
@@ -406,7 +406,7 @@ func (s *Service) noteAddresses(ctx context.Context, tenant, kind, lang, about s
 // verified, and an address it claimed (another account held it unverified)
 // is taken. Another account that proved it first is 409 email_taken.
 func (s *Service) confirmOtherEmail(ctx context.Context, u store.User, t store.EmailToken, hash string) (*store.Released, error) {
-	if !s.MultipleEmails(ctx, u.TenantID) {
+	if !s.MultipleEmails(ctx, store.DefaultTenantID) {
 		return nil, errBadLink()
 	}
 	var released *store.Released

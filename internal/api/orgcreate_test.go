@@ -95,7 +95,7 @@ func TestAPersonRegistersAnOrganisationAndIsItsAdministrator(t *testing.T) {
 		if tn["slug"] != "acme" || tn["name"] != "Acme" || tn["renamed"] != false {
 			t.Fatal(r.raw)
 		}
-		if u["role"] != "admin" || u["siteAdmin"] != false || u["tenant"].(map[string]any)["slug"] != "acme" {
+		if orgRole(u, "slug", "acme") != "admin" || u["siteAdmin"] != false {
 			t.Fatalf("the person is the tenant's administrator and never the site's: %s", r.raw)
 		}
 		anon.personalSpace()

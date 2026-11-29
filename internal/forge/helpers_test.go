@@ -18,6 +18,7 @@ import (
 	"petalbook.app/server/internal/forge/forgetest"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/store/storetest"
 )
 
 var ctx = context.Background()
@@ -124,7 +125,7 @@ func (h *harness) tenantUser(tenant, id, username string) {
 			h.t.Fatal(err)
 		}
 	}
-	if err := store.InsertUser(ctx, h.st.Q(), store.User{ID: id, TenantID: tenant, Username: username, Name: username, Role: "member", Created: h.now}); err != nil {
+	if err := storetest.InsertUserIn(ctx, h.st.Q(), store.User{ID: id, Username: username, Name: username, Role: "member", Created: h.now}, tenant); err != nil {
 		h.t.Fatal(err)
 	}
 }

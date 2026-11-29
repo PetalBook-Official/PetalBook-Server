@@ -250,6 +250,10 @@ var routeTable = []route{
 	{"DELETE", "/api/users/{id}", needs(authz.TenantUsersDelete).always(), true, false, false, (*server).adminDeleteUser},
 	{"POST", "/api/invites", needs(authz.TenantInvitesManage).always(), true, false, false, (*server).createInvite},
 	{"POST", "/api/admin/members/batch", needs(authz.TenantInvitesManage).always(), true, false, false, (*server).adminAddMembersBatch},
+	// An organisation's administrators manage memberships (role, state, removal), never accounts.
+	{"GET", "/api/admin/tenants/{tenant}/members", needs(authz.TenantUsersRead).always(), true, false, false, (*server).adminListMembers},
+	{"PATCH", "/api/admin/tenants/{tenant}/members/{id}", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminPatchMember},
+	{"DELETE", "/api/admin/tenants/{tenant}/members/{id}", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminRemoveMember},
 	{"GET", "/api/invites", needs(authz.TenantInvitesManage).always(), true, false, false, (*server).listInvites},
 	{"DELETE", "/api/invites/{id}", needs(authz.TenantInvitesManage).always(), true, false, false, (*server).deleteInvite},
 
@@ -549,7 +553,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				writeError(w, http.StatusForbidden, "token_scope", "This token is read only.")
 				return
 			}
-			if !s.meterRequest(w, p.User.TenantID, false) {
+			if !s.meterRequest(w, boundTenant(p), false) {
 				return
 			}
 			c.p = p
@@ -557,7 +561,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			// The api category: the call is recorded when it is over, if its
 			// person's tenant has it on.
 			var done func()
-			if w, done = s.apiCalls(w, c, rt.pattern, p.User.TenantID); done != nil {
+			if w, done = s.apiCalls(w, c, rt.pattern, boundTenant(p)); done != nil {
 				c.w = w
 				defer done()
 			}

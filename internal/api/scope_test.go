@@ -77,7 +77,10 @@ func TestASiteAdministratorInATenantsScopeActsAsItsAdministrator(t *testing.T) {
 		f.root.do("GET", "/api/admin/settings", nil).want(t, 200, "")
 
 		// Writes reach B and nothing else.
-		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"name": "Member B2"}, inB...).want(t, 200, "")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.userB, map[string]any{"role": "member"}, inB...).want(t, 200, "")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.userA, map[string]any{"role": "viewer"}, inB...).want(t, 404, "")
+		// The account is never acted on in a tenant's scope: the site key is set aside there.
+		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"name": "Member B2"}, inB...).want(t, 403, "account_not_held")
 		f.root.do("PATCH", "/api/users/"+f.userA, map[string]any{"name": "nope"}, inB...).want(t, 404, "")
 
 		// A transfer inside B works as for B's administrator. A takeover would
@@ -119,7 +122,7 @@ func TestTheScopeHeaderNeverWidens(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		inB := []string{scopeHeader, "tenant:" + f.tenB}
-		inA := []string{scopeHeader, "tenant:" + store.DefaultTenantID}
+		inA := []string{scopeHeader, "tenant:" + f.tenA}
 
 		f.memB.do("GET", "/api/users", nil, inB...).want(t, 404, "not_found")
 		f.memB.do("GET", "/api/admin/tenants/"+f.tenB, nil, inB...).want(t, 404, "not_found")
@@ -150,14 +153,18 @@ func TestAuditRowsRecordTheCapacity(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		inB := []string{scopeHeader, "tenant:" + f.tenB}
-		f.admB.do("PATCH", "/api/users/"+f.userB, map[string]any{"name": "by B"}).want(t, 200, "")
-		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"name": "by root"}).want(t, 200, "")
-		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"name": "by root in B"}, inB...).want(t, 200, "")
+		member := func(c *client, role string, scope ...string) {
+			c.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.userB, map[string]any{"role": role}, scope...).want(t, 200, "")
+		}
+		member(f.admB, "viewer")        // member -> viewer, by B
+		member(f.root, "member")        // viewer -> member, by root
+		member(f.root, "admin", inB...) // member -> admin, by root in B
 		f.memA.do("PATCH", "/api/account", map[string]any{"name": "me"}).want(t, 200, "")
 		// Rows written by the accounts service (a notice and an audit row in one
 		// transaction, and a queued row).
 		f.root.do("DELETE", "/api/users/"+f.userB+"/sessions", nil).want(t, 200, "")
-		f.admB.do("POST", "/api/users/"+f.userB+"/password", map[string]any{"password": "Another-pass-1"}).want(t, 204, "")
+		f.admB.do("POST", "/api/users/"+f.userB+"/password", map[string]any{"password": "Another-pass-1"}).want(t, 403, "account_not_held")
+		f.root.do("POST", "/api/users/"+f.userB+"/password", map[string]any{"password": "Another-pass-1"}).want(t, 204, "")
 		a.auth.FlushAudit(context.Background())
 
 		capOf := func(kind string) map[string]any {
@@ -166,27 +173,32 @@ func TestAuditRowsRecordTheCapacity(t *testing.T) {
 				d, _ := r["detail"].(map[string]any)
 				if n, ok := d["name"].(string); ok {
 					out[n] = r["capacity"]
+				} else if role, ok := d["role"].(map[string]any); ok {
+					out[role["from"].(string)+"->"+role["to"].(string)] = r["capacity"]
 				} else {
 					out[kind] = r["capacity"]
 				}
 			}
 			return out
 		}
-		got := capOf("user_changed")
-		want := map[string]any{"by B": "tenant_admin", "by root": "site_admin", "by root in B": "site_admin", "me": nil}
+		got := capOf("member_changed")
+		want := map[string]any{"member->viewer": "tenant_admin", "viewer->member": "site_admin", "member->admin": "site_admin"}
 		for k, v := range want {
 			if got[k] != v {
-				t.Errorf("user_changed %q: capacity %v, want %v (all: %v)", k, got[k], v, got)
+				t.Errorf("member_changed %q: capacity %v, want %v (all: %v)", k, got[k], v, got)
 			}
 		}
-		if c := capOf("password_set_by_admin")["password_set_by_admin"]; c != "tenant_admin" {
+		if own := capOf("user_changed"); own["me"] != nil {
+			t.Errorf("user_changed by the person: capacity %v", own["me"])
+		}
+		if c := capOf("password_set_by_admin")["password_set_by_admin"]; c != "site_admin" {
 			t.Errorf("password_set_by_admin: capacity %v", c)
 		}
 		if c := capOf("sessions_ended")["sessions_ended"]; c != "site_admin" {
 			t.Errorf("sessions_ended: capacity %v", c)
 		}
 		// A capacity filter finds them.
-		r := f.root.do("GET", "/api/admin/audit?capacity=tenant_admin&kind=user_changed", nil).want(t, 200, "")
+		r := f.root.do("GET", "/api/admin/audit?capacity=tenant_admin&kind=member_changed", nil).want(t, 200, "")
 		if n := len(r.body["items"].([]any)); n != 1 {
 			t.Fatalf("capacity=tenant_admin: %d rows", n)
 		}
@@ -333,14 +345,13 @@ func TestTheAccountsServiceDecidesByTheRequestsSubject(t *testing.T) {
 		f := newTenFx(t, a)
 		inB := []string{scopeHeader, "tenant:" + f.tenB}
 		admBID := mustUserID(t, a, "adm-b")
-		f.root.do("PATCH", "/api/users/"+admBID, map[string]any{"siteAdmin": true}).want(t, 200, "")
 		grantRole(t, a, "RS", store.RoleScopeSite, "", store.GrantToUser, mustUserID(t, a, "root"),
 			"site.admins.manage", "site.storage.manage", "tenant.invites.manage")
 
 		// Site actions are refused in B's scope, whatever site role root holds.
-		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"remoteExempt": true}, inB...).want(t, 403, "forbidden")
-		f.root.do("PATCH", "/api/users/"+admBID, map[string]any{"name": "nope"}, inB...).want(t, 403, "forbidden")
-		f.root.do("POST", "/api/users/"+admBID+"/password", map[string]any{"password": "Another-pass-1"}, inB...).want(t, 403, "forbidden")
+		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"remoteExempt": true}, inB...).want(t, 403, "account_not_held")
+		f.root.do("PATCH", "/api/users/"+admBID, map[string]any{"name": "nope"}, inB...).want(t, 403, "account_not_held")
+		f.root.do("POST", "/api/users/"+admBID+"/password", map[string]any{"password": "Another-pass-1"}, inB...).want(t, 403, "account_not_held")
 		f.root.do("POST", "/api/invites", map[string]any{"role": "admin", "siteAdmin": true}, inB...).want(t, 403, "forbidden")
 		f.root.do("POST", "/api/invites", map[string]any{"tenant": store.DefaultTenantID}, inB...).want(t, 404, "not_found")
 		f.root.do("POST", "/api/admin/members/batch", map[string]any{"tenant": store.DefaultTenantID, "dryRun": true,
@@ -351,7 +362,8 @@ func TestTheAccountsServiceDecidesByTheRequestsSubject(t *testing.T) {
 		// A's administrator with a custom role in B holds there what it grants.
 		grantRole(t, a, "RB", store.RoleScopeTenant, f.tenB, store.GrantToUser, mustUserID(t, a, "adm-a"),
 			"tenant.settings.read", "tenant.users.read", "tenant.users.manage")
-		f.admA.do("PATCH", "/api/users/"+f.userB, map[string]any{"name": "by A in B"}, inB...).want(t, 200, "")
+		f.admA.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.userB, map[string]any{"state": "active"}, inB...).want(t, 200, "")
+		f.admA.do("PATCH", "/api/users/"+f.userB, map[string]any{"name": "by A in B"}, inB...).want(t, 403, "account_not_held")
 		f.admA.do("POST", "/api/invites", map[string]any{"role": "member"}, inB...).want(t, 403, "forbidden")
 		f.admA.do("POST", "/api/admin/members/batch", map[string]any{"dryRun": true, "rows": []map[string]any{{"user": "x@example.test"}}}, inB...).want(t, 403, "forbidden")
 	})

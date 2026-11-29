@@ -36,9 +36,9 @@ func (s *Service) tenantValue(ctx context.Context, tenant, key string) (any, boo
 	return e.Value, true
 }
 
-// tenantOfPerson is the tenant whose sign-in policy applies to a person: their
-// own, except for a site administrator, who always follows the site's (as for
-// ssoOnly): "".
+// tenantOfPerson is the tenant whose sign-in policy applies to a person's own
+// sign-in: the personal home's (the default tenant), except for a site
+// administrator, who always follows the site's (as for ssoOnly): "".
 func tenantOfPerson(u *store.User) string { return u.PolicyTenant() }
 
 func days(n int64) time.Duration { return time.Duration(n) * 24 * time.Hour }
@@ -144,34 +144,14 @@ func (s *Service) modeOf(ctx context.Context, st *secState, tenant string) strin
 	return s.storedModeOf(ctx, st, tenant)
 }
 
-// sessionCutoffs lists the tenants whose session lifetimes differ from the
-// site's, with their cutoffs at now, for the sweep of expired sessions. Only
-// a tenant with a value or a rule of its own for the two keys, or a plan with
-// one, can differ, so only those are looked at (a read from the cache each).
-func (s *Service) sessionCutoffs(ctx context.Context, st *secState, now time.Time) []store.SessionCutoff {
-	owners, err := store.LayeredOwners(ctx, s.st.Q(), settings.SessionsIdleDays, settings.SessionsMaxDays)
-	if err != nil {
-		s.log.Warn("could not list the tenants with their own session lifetimes", "error", err)
+// homeCutoff is when the sessions of the personal home's people expire, for the
+// sweep of expired sessions, when the home's session lifetimes differ from the
+// site's (nil otherwise). An account's session follows its personal home;
+// the lifetimes of an organisation cap only its own proof (3.7).
+func (s *Service) homeCutoff(ctx context.Context, st *secState, now time.Time) *store.SessionCutoff {
+	idle, max := s.lifetimesOf(ctx, st, store.DefaultTenantID)
+	if idle == st.idle && max == st.max {
 		return nil
 	}
-	set := s.settings.Load()
-	var candidates []string
-	for _, o := range owners {
-		switch {
-		case o[0] != store.LayeredPlan:
-			candidates = append(candidates, o[1])
-		case set != nil:
-			candidates = append(candidates, set.TenantsOfPlan(o[1])...)
-		}
-	}
-	slices.Sort(candidates)
-	candidates = slices.Compact(candidates)
-	var out []store.SessionCutoff
-	for _, id := range candidates {
-		idle, max := s.lifetimesOf(ctx, st, id)
-		if idle != st.idle || max != st.max {
-			out = append(out, store.SessionCutoff{Tenant: id, IdleBefore: now.Add(-idle), CreatedBefore: now.Add(-max)})
-		}
-	}
-	return out
+	return &store.SessionCutoff{IdleBefore: now.Add(-idle), CreatedBefore: now.Add(-max)}
 }

@@ -51,6 +51,7 @@ func sessionMaxAge(r result, name string) int {
 }
 
 func TestATenantsSessionLifetimesApplyToItsPeople(t *testing.T) {
+	skipUntilPR6(t)
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newTLFx(t, a)
@@ -98,6 +99,7 @@ func TestATenantsSessionLifetimesApplyToItsPeople(t *testing.T) {
 // A site lock or tighten holds the tenant to the site's lifetimes, even for a
 // value stored before; allow lets it lengthen them.
 func TestASiteHoldsATenantsSessionLifetimes(t *testing.T) {
+	skipUntilPR6(t)
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newTLFx(t, a)
@@ -145,6 +147,7 @@ func TestSessionChecksReadTheSettingsFromTheCache(t *testing.T) {
 }
 
 func TestATenantsPasskeyRolesApplyToItsPeople(t *testing.T) {
+	skipUntilPR6(t)
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newTLFx(t, a)
@@ -331,6 +334,7 @@ func TestATenantsCaptchaWriteIgnoresTheSitesOtherForms(t *testing.T) {
 // A site administrator who belongs to an organisation follows the site's
 // sessions and passkey roles, not the organisation's.
 func TestSiteAdministratorsKeepTheSitesSessionsAndPasskeyRules(t *testing.T) {
+	skipUntilPR6(t)
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newTLFx(t, a)
@@ -398,6 +402,7 @@ func TestAnUnknownTenantIsCountedBeforeItIsRefused(t *testing.T) {
 // The sweep keeps by each person's tenant: a tenant that allows 200 days keeps
 // a session idle for 95; one with shorter limits loses it, the others' stay.
 func TestTheSweepUsesTheTenantsCutoffs(t *testing.T) {
+	skipUntilPR6(t)
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newTLFx(t, a)

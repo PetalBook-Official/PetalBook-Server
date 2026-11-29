@@ -15,11 +15,11 @@ type User struct {
 	Username string
 	Name     string
 	Email    string
-	// Role is the person's role in their own tenant (TenantID), read from their
-	// membership there (userSelect); a person of the default tenant has the
-	// role of one without a row: member, or administrator for a site
-	// administrator. It is never written with the account: a role is the
-	// membership's (SetRole).
+	// Role is the person's role in their personal home, the default tenant
+	// (userSelect): a member, or administrator for a site administrator, unless
+	// a row says otherwise. Roles in organisations are the memberships' and are
+	// never read from the account. It is never written with the account
+	// (SetRole).
 	Role     string // "admin", "member" or "viewer"
 	Disabled bool
 	Created  time.Time
@@ -33,36 +33,37 @@ type User struct {
 	// PasskeyRequired: this person must sign in with a passkey (set for them
 	// alone; a requirement of their role is in the security settings).
 	PasskeyRequired bool
-	// TenantID is the tenant the user belongs to (DefaultTenantID when empty
-	// at insert); SiteAdmin makes an administrator one of the whole server.
-	TenantID  string
+	// SiteAdmin makes an administrator one of the whole server. An account has
+	// no tenant of its own: its personal home is the default tenant, and the
+	// organisations it is in are its memberships.
 	SiteAdmin bool
 }
 
 // LocalUserID is the built-in user of single-user mode.
 const LocalUserID = "local"
 
-// PolicyTenant is the tenant whose sign-in policy applies to the person: their
-// own, except for a site administrator, who follows the site's ("").
+// PolicyTenant is the tenant whose policy applies to the person's own sign-in:
+// the personal home's, the default tenant, for everyone but a site
+// administrator, who follows the site's ("") alone. An organisation's policy
+// gates only entering it (3.7, PR 6), never the account's own sign-in.
 func (u User) PolicyTenant() string {
 	if u.SiteAdmin {
 		return ""
 	}
-	return u.TenantID
+	return DefaultTenantID
 }
 
 // userInsertCols are the columns InsertUser writes.
-const userInsertCols = `id, username, name, email, disabled, created, email_verified, passkey_required, tenant_id, site_admin, remote_exempt`
+const userInsertCols = `id, username, name, email, disabled, created, email_verified, passkey_required, site_admin, remote_exempt`
 
-// userRoleSQL is the role of the account of table t (its alias, or "users") as
-// the memberships say it: the active membership in the account's own tenant (a
-// suspended one gives none), and
-// without a row an administrator of the whole server is an administrator and
-// anyone else of the default tenant, where a plain member has no row, a member.
-// Written as one probe of the membership's primary key.
+// userRoleSQL is the role of the account of table t (its alias, or "users") in
+// its personal home, the default tenant: the membership row there when it has
+// one (a suspended one gives none), otherwise an administrator of the whole
+// server is an administrator and anyone else a member. One probe of the
+// membership's primary key.
 func userRoleSQL(t string) string {
-	return `COALESCE((SELECT CASE WHEN m.state = 'active' THEN m.role ELSE '' END FROM tenant_members m WHERE m.tenant_id = ` + t + `.tenant_id AND m.user_id = ` + t + `.id),
-		CASE WHEN ` + t + `.site_admin = 1 THEN 'admin' WHEN ` + t + `.tenant_id = '` + DefaultTenantID + `' THEN 'member' ELSE '' END)`
+	return `COALESCE((SELECT CASE WHEN m.state = 'active' THEN m.role ELSE '' END FROM tenant_members m WHERE m.tenant_id = '` + DefaultTenantID + `' AND m.user_id = ` + t + `.id),
+		CASE WHEN ` + t + `.site_admin = 1 THEN 'admin' ELSE 'member' END)`
 }
 
 // siteAdminSQL is the condition that the account of table t administers the
@@ -74,13 +75,13 @@ func siteAdminSQL(t string) string {
 // userSelect is the columns scanUser reads of the table t (its alias, or "users").
 func userSelect(t string) string {
 	return t + `.id, ` + t + `.username, ` + t + `.name, ` + t + `.email, ` + userRoleSQL(t) + `, ` + t + `.disabled, ` + t + `.created, ` +
-		t + `.email_verified, ` + t + `.passkey_required, ` + t + `.tenant_id, ` + t + `.site_admin, ` + t + `.remote_exempt`
+		t + `.email_verified, ` + t + `.passkey_required, ` + t + `.site_admin, ` + t + `.remote_exempt`
 }
 
 func scanUser(sc interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var disabled, created, verified, required, siteAdmin, exempt int64
-	if err := sc.Scan(&u.ID, &u.Username, &u.Name, &u.Email, &u.Role, &disabled, &created, &verified, &required, &u.TenantID, &siteAdmin, &exempt); err != nil {
+	if err := sc.Scan(&u.ID, &u.Username, &u.Name, &u.Email, &u.Role, &disabled, &created, &verified, &required, &siteAdmin, &exempt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -94,7 +95,7 @@ func scanUser(sc interface{ Scan(...any) error }) (*User, error) {
 // GetUser returns the user with this id, or ErrNotFound; a user of a tenant
 // outside the scope is not found.
 func GetUser(ctx context.Context, q Q, sc Scope, id string) (*User, error) {
-	cond, args := sc.cond("tenant_id")
+	cond, args := sc.person("id")
 	return scanUser(q.QueryRow(ctx, `SELECT `+userSelect("users")+` FROM users WHERE id = ? AND deleted_at IS NULL AND `+cond, append([]any{id}, args...)...))
 }
 
@@ -123,7 +124,7 @@ func HasUsers(ctx context.Context, q Q) (bool, error) {
 
 // ListUsers returns the users in the scope, oldest first.
 func ListUsers(ctx context.Context, q Q, sc Scope) ([]User, error) {
-	cond, args := sc.cond("tenant_id")
+	cond, args := sc.person("id")
 	rows, err := q.Query(ctx, `SELECT `+userSelect("users")+` FROM users WHERE deleted_at IS NULL AND `+cond+` ORDER BY created, id`, args...)
 	if err != nil {
 		return nil, err
@@ -146,7 +147,7 @@ func ListUsers(ctx context.Context, q Q, sc Scope) ([]User, error) {
 func SearchUsers(ctx context.Context, q Q, d Dialect, sc Scope, query string, enabledOnly bool, limit int) ([]User, error) {
 	conds := []string{`deleted_at IS NULL`}
 	args := []any{}
-	sCond, sArgs := sc.cond("tenant_id")
+	sCond, sArgs := sc.person("id")
 	conds, args = append(conds, sCond), append(args, sArgs...)
 	if query != "" {
 		c, a := personMatches("", query)
@@ -202,14 +203,10 @@ func personMatches(alias, query string) (string, []any) {
 	return `(` + alias + `username LIKE ? ESCAPE '\' OR ` + alias + `name_key LIKE ? ESCAPE '\')`, []any{pat, pat}
 }
 
-// inEnabledTenant is the condition on a users row (alias u) of a tenant that is
-// not disabled: a disabled tenant signs nobody in.
-const inEnabledTenant = `u.tenant_id NOT IN (SELECT id FROM tenants WHERE disabled = 1)`
-
-// CountEnabledPasswordAdmins counts the enabled site administrators of enabled
-// tenants who have a password.
+// CountEnabledPasswordAdmins counts the enabled site administrators who have a
+// password.
 func CountEnabledPasswordAdmins(ctx context.Context, q Q) (n int, err error) {
-	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users u JOIN passwords p ON p.user_id = u.id WHERE u.deleted_at IS NULL AND `+siteAdminSQL("u")+` AND u.disabled = 0 AND `+inEnabledTenant).Scan(&n)
+	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users u JOIN passwords p ON p.user_id = u.id WHERE u.deleted_at IS NULL AND `+siteAdminSQL("u")+` AND u.disabled = 0`).Scan(&n)
 	return
 }
 
@@ -219,8 +216,8 @@ func CountEnabledPasswordAdmins(ctx context.Context, q Q) (n int, err error) {
 func CountTenantPasswordAdmins(ctx context.Context, q Q, tenantID string) (n int, err error) {
 	if tenantID == DefaultTenantID {
 		// The default tenant's administrators: the site's, and the ones with a row.
-		err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users u JOIN passwords p ON p.user_id = u.id WHERE u.id IN (`+defaultAdminIDsSQL+`) AND u.tenant_id = ? AND u.deleted_at IS NULL AND u.disabled = 0
-			AND `+userRoleSQL("u")+` = 'admin'`, DefaultTenantID, tenantID).Scan(&n)
+		err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users u JOIN passwords p ON p.user_id = u.id WHERE u.id IN (`+defaultAdminIDsSQL+`) AND u.deleted_at IS NULL AND u.disabled = 0
+			AND `+userRoleSQL("u")+` = 'admin'`, DefaultTenantID).Scan(&n)
 		return
 	}
 	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id JOIN passwords p ON p.user_id = u.id
@@ -228,10 +225,11 @@ func CountTenantPasswordAdmins(ctx context.Context, q Q, tenantID string) (n int
 	return
 }
 
-// SetRole changes a user's role in their tenant: the role of their membership
-// there. A person of the default tenant has a row only for a role other than
+// SetRole changes a user's role in their personal home, the default tenant: the
+// role of their membership there. A person has a row only for a role other than
 // the one they have without one (HomeRoleIsImplicit), so the row is written or
-// dropped as the role needs. (A site administrator is an administrator with the
+// dropped as the role needs. A role in an organisation is the membership's
+// (SetMembershipRole). (A site administrator is an administrator with the
 // flag: the callers that demote one clear the flag too, see SetSiteAdmin.)
 //
 // A role set by a person is no longer one the identity provider gave
@@ -241,26 +239,23 @@ func SetRole(ctx context.Context, q Q, id, role string) error {
 		return fmt.Errorf("%w: no role %q", ErrInvalidMembership, role)
 	}
 	return atomically(ctx, q, func(q Q) error {
-		tenant, site, err := accountTenant(ctx, q, id)
+		site, err := accountIsSite(ctx, q, id)
 		if err != nil {
 			return err
-		}
-		if tenant != DefaultTenantID {
-			return SetMembershipRole(ctx, q, tenant, id, role, "")
 		}
 		return setHomeRole(ctx, q, id, role, site)
 	})
 }
 
-// accountTenant is a live account's own tenant and whether it administers the
-// server, or ErrNotFound.
-func accountTenant(ctx context.Context, q Q, id string) (tenant string, site bool, err error) {
+// accountIsSite is whether a live account administers the server, or
+// ErrNotFound.
+func accountIsSite(ctx context.Context, q Q, id string) (site bool, err error) {
 	var s int64
-	err = q.QueryRow(ctx, `SELECT tenant_id, site_admin FROM users WHERE id = ? AND deleted_at IS NULL`, id).Scan(&tenant, &s)
+	err = q.QueryRow(ctx, `SELECT site_admin FROM users WHERE id = ? AND deleted_at IS NULL`, id).Scan(&s)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, ErrNotFound
+		return false, ErrNotFound
 	}
-	return tenant, s != 0, err
+	return s != 0, err
 }
 
 // setHomeRole writes the role of a person of the default tenant: no row when it
@@ -283,14 +278,17 @@ func setHomeRole(ctx context.Context, q Q, id, role string, site bool) error {
 	return err
 }
 
-// RoleSource says who gave the account's role: "" for a person, or what
-// IdPRoleSource makes for a tenant's own identity provider (the membership's
-// role_source in the account's tenant).
-func RoleSource(ctx context.Context, q Q, id string) (string, error) {
+// RoleSource says who gave a person's role in a tenant: "" for a person, or
+// what IdPRoleSource makes for the tenant's own identity provider (the
+// membership's role_source). ErrNotFound when they are not in it.
+func RoleSource(ctx context.Context, q Q, tenant, id string) (string, error) {
 	var src string
-	err := q.QueryRow(ctx, `SELECT COALESCE((SELECT m.role_source FROM tenant_members m WHERE m.tenant_id = u.tenant_id AND m.user_id = u.id), '')
-		FROM users u WHERE u.id = ? AND u.deleted_at IS NULL`, id).Scan(&src)
+	err := q.QueryRow(ctx, `SELECT m.role_source FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL
+		WHERE m.tenant_id = ? AND m.user_id = ?`, tenant, id).Scan(&src)
 	if errors.Is(err, sql.ErrNoRows) {
+		if tenant == DefaultTenantID {
+			return "", nil // the personal home's implicit role is nobody's gift
+		}
 		return "", ErrNotFound
 	}
 	return src, err
@@ -324,16 +322,16 @@ func UsersWithRoleSource(ctx context.Context, q Q, prefix string) ([]string, err
 // records who gave it (source: IdPRoleSource, or "" when the role is given
 // back). It changes only a membership that is still as the caller read it
 // (fromRole and fromSource), and never a site administrator's: a change made
-// meanwhile by a person wins and the answer is ErrNotFound. Only the person's
-// own tenant has a provider, so a person of the default tenant is never changed.
-func SetRoleFromIdP(ctx context.Context, q Q, id, fromRole, fromSource, role, source string) error {
+// meanwhile by a person wins and the answer is ErrNotFound. Only the provider's
+// own tenant is touched, and it has one only when it is not the default.
+func SetRoleFromIdP(ctx context.Context, q Q, tenant, id, fromRole, fromSource, role, source string) error {
 	if !memberRoles[role] {
 		return fmt.Errorf("%w: no role %q", ErrInvalidMembership, role)
 	}
 	res, err := q.Exec(ctx, `UPDATE tenant_members SET role = ?, role_source = ?, emergency = CASE WHEN ? = 'admin' THEN emergency ELSE 0 END
-		WHERE user_id = ? AND role = ? AND role_source = ? AND tenant_id <> ?
-		AND tenant_id = (SELECT tenant_id FROM users WHERE id = ? AND site_admin = 0 AND deleted_at IS NULL)`,
-		role, source, role, id, fromRole, fromSource, DefaultTenantID, id)
+		WHERE user_id = ? AND role = ? AND role_source = ? AND tenant_id = ? AND tenant_id <> ?
+		AND EXISTS (SELECT 1 FROM users WHERE id = ? AND site_admin = 0 AND deleted_at IS NULL)`,
+		role, source, role, id, fromRole, fromSource, tenant, DefaultTenantID, id)
 	return oneRow(res, err)
 }
 
@@ -343,9 +341,9 @@ func SetRoleFromIdP(ctx context.Context, q Q, id, fromRole, fromSource, role, so
 // with one when they are not (they keep the role, as before the flag).
 func SetSiteAdmin(ctx context.Context, q Q, id string, on bool) error {
 	return atomically(ctx, q, func(q Q) error {
-		var tenant, role string
+		var role string
 		var site int64
-		err := q.QueryRow(ctx, `SELECT u.tenant_id, u.site_admin, `+userRoleSQL("u")+` FROM users u WHERE u.id = ?`, id).Scan(&tenant, &site, &role)
+		err := q.QueryRow(ctx, `SELECT u.site_admin, `+userRoleSQL("u")+` FROM users u WHERE u.id = ?`, id).Scan(&site, &role)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
@@ -357,7 +355,7 @@ func SetSiteAdmin(ctx context.Context, q Q, id string, on bool) error {
 		if _, err := q.Exec(ctx, `UPDATE users SET site_admin = ? WHERE id = ?`, b2i(on), id); err != nil {
 			return err
 		}
-		if tenant != DefaultTenantID || on == (site != 0) {
+		if on == (site != 0) {
 			return nil
 		}
 		if on { // an administrator of the default tenant is one without a row
@@ -375,16 +373,11 @@ func SetDisabled(ctx context.Context, q Q, id string, disabled bool) error {
 	return oneRow(res, err)
 }
 
-// CountEnabledAdmins counts the site administrators who can sign in (enabled,
-// in an enabled tenant): the rule "keep one administrator" is about the server.
+// CountEnabledAdmins counts the site administrators who can sign in (enabled):
+// the rule "keep one administrator" is about the server. A site administrator
+// belongs to no organisation, so disabling one never takes one away.
 func CountEnabledAdmins(ctx context.Context, q Q) (n int, err error) {
-	return CountEnabledAdminsOutside(ctx, q, "")
-}
-
-// CountEnabledAdminsOutside is CountEnabledAdmins leaving out one tenant's
-// (the one about to be disabled; "" leaves out none).
-func CountEnabledAdminsOutside(ctx context.Context, q Q, tenantID string) (n int, err error) {
-	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users u WHERE u.deleted_at IS NULL AND `+siteAdminSQL("u")+` AND u.disabled = 0 AND u.tenant_id <> ? AND `+inEnabledTenant, tenantID).Scan(&n)
+	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users u WHERE u.deleted_at IS NULL AND `+siteAdminSQL("u")+` AND u.disabled = 0`).Scan(&n)
 	return
 }
 

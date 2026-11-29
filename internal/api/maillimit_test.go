@@ -29,7 +29,7 @@ func TestInvitationMailIsCountedAndHeldToTheDailyLimit(t *testing.T) {
 		f := newTenFx(t, a)
 		srv := fakeMail(t)
 		enableMail(t, f.root, srv)
-		f.root.do("PUT", "/api/admin/tenants/"+store0+"/settings/rate.mailPerDay", map[string]any{"siteRule": map[string]any{"value": 2}}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/rate.mailPerDay", map[string]any{"siteRule": map[string]any{"value": 2}}).want(t, 200, "")
 		rows := []map[string]any{}
 		for i := range 4 {
 			rows = append(rows, map[string]any{"user": fmt.Sprintf("inv%d@example.test", i), "role": "member"})
@@ -47,7 +47,7 @@ func TestInvitationMailIsCountedAndHeldToTheDailyLimit(t *testing.T) {
 		if sent != 2 || limited != 2 {
 			t.Fatalf("sent %d, limited %d: %s", sent, limited, r.raw)
 		}
-		if got := mailCount(t, a, store0); got != 2 {
+		if got := mailCount(t, a, f.tenA); got != 2 {
 			t.Fatalf("counted %d", got)
 		}
 		if n := len(srv.Wait(2)); n != 2 {
@@ -182,6 +182,7 @@ func TestSecurityMailIsCountedButNotCapped(t *testing.T) {
 		srv := fakeMail(t)
 		enableMail(t, f.root, srv)
 		f.root.do("PUT", "/api/admin/tenants/"+store0+"/settings/rate.mailPerDay", map[string]any{"siteRule": map[string]any{"value": 1}}).want(t, 200, "")
+		// A security message is the account's: the personal home's sender and allowance, whatever organisation the person is in.
 		f.memA.do("PATCH", "/api/account", map[string]any{"email": "mem@example.test"}).want(t, 200, "")
 		for range 3 {
 			f.memA.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
@@ -190,7 +191,7 @@ func TestSecurityMailIsCountedButNotCapped(t *testing.T) {
 			t.Fatalf("counted %d, want 3", got)
 		}
 		// Other mail is held: the allowance of 1 is spent.
-		r := f.admA.do("POST", "/api/admin/members/batch", map[string]any{"rows": []map[string]any{{"user": "x@example.test", "role": "member"}}}).want(t, 200, "")
+		r := f.root.do("POST", "/api/admin/members/batch", map[string]any{"rows": []map[string]any{{"user": "x@example.test", "role": "member"}}}).want(t, 200, "")
 		if r.body["results"].([]any)[0].(map[string]any)["mail"] != "limited" {
 			t.Fatalf("%s", r.raw)
 		}
@@ -205,7 +206,7 @@ func TestTheLastMessageOfTheDayGoesToOneRequestOnly(t *testing.T) {
 		f := newTenFx(t, a)
 		srv := fakeMail(t)
 		enableMail(t, f.root, srv)
-		f.root.do("PUT", "/api/admin/tenants/"+store0+"/settings/rate.mailPerDay", map[string]any{"siteRule": map[string]any{"value": 3}}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/rate.mailPerDay", map[string]any{"siteRule": map[string]any{"value": 3}}).want(t, 200, "")
 		var wg sync.WaitGroup
 		results := make(chan string, 12)
 		for i := range 12 {

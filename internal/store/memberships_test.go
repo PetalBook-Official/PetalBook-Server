@@ -320,7 +320,7 @@ func TestAccountColumnsAndMembershipStayTogether(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := st.Tx(ctx, func(q store.Q) error {
-			if err := store.InsertUser(ctx, q, store.User{ID: "Ux", Username: "ux", Name: "Ux", Role: "member", Created: now, TenantID: tenB}); err != nil {
+			if err := storetest.InsertUserIn(ctx, q, store.User{ID: "Ux", Username: "ux", Name: "Ux", Role: "member", Created: now}, tenB); err != nil {
 				return err
 			}
 			_, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: tenB, User: "Ux", Role: "member", Via: "invite", Now: now})
@@ -328,13 +328,13 @@ func TestAccountColumnsAndMembershipStayTogether(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.SetRole(ctx, st.Q(), "Ux", "admin"); err != nil {
+		if err := store.SetMembershipRole(ctx, st.Q(), tenB, "Ux", "admin", ""); err != nil {
 			t.Fatal(err)
 		}
 		if m, _ := store.GetMembership(ctx, st.Q(), tenB, "Ux"); m.Role != "admin" || m.RoleSource != "" {
 			t.Fatalf("%+v", m)
 		}
-		if err := store.SetRoleFromIdP(ctx, st.Q(), "Ux", "admin", "", "member", "idp:P:admin"); err != nil {
+		if err := store.SetRoleFromIdP(ctx, st.Q(), tenB, "Ux", "admin", "", "member", "idp:P:admin"); err != nil {
 			t.Fatal(err)
 		}
 		if m, _ := store.GetMembership(ctx, st.Q(), tenB, "Ux"); m.Role != "member" || m.RoleSource != "idp:P:admin" {

@@ -79,7 +79,7 @@ func TestUsageFollowsSpacesMembersAndMeasurements(t *testing.T) {
 		// Not the person's: a second owner, an editor, a viewer.
 		for i, role := range []string{"owner", "editor", "viewer"} {
 			id := fmt.Sprintf("X%d", i)
-			if err := store.InsertUser(ctx, q, store.User{ID: id, Username: "x" + id, Name: id, Role: "member", Created: now, TenantID: tenA}); err != nil {
+			if err := storetest.InsertUserIn(ctx, q, store.User{ID: id, Username: "x" + id, Name: id, Role: "member", Created: now}, tenA); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.AddMember(ctx, q, "Sa", id, role, now.Add(time.Second)); err != nil {
@@ -241,12 +241,13 @@ func TestAMeasurementCorrectsWhatTheRowsHold(t *testing.T) {
 func TestConcurrentChangesKeepTheCountersExact(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		ensureTenants(t, st, tenA)
 		now := time.Now()
 		q := st.Q()
 		const people, perPerson = 6, 4
 		for p := 0; p < people; p++ {
 			id := fmt.Sprintf("P%d", p)
-			if err := store.InsertUser(ctx, q, store.User{ID: id, Username: id, Name: id, Role: "member", Created: now, TenantID: tenA}); err != nil {
+			if err := storetest.InsertUserIn(ctx, q, store.User{ID: id, Username: id, Name: id, Role: "member", Created: now}, tenA); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -338,7 +339,7 @@ func TestUsageListIsByBytesWithACursorAndAScope(t *testing.T) {
 		q := st.Q()
 		for i, b := range []int64{300, 100, 300, 0, 50} {
 			id := fmt.Sprintf("L%d", i)
-			if err := store.InsertUser(ctx, q, store.User{ID: id, Username: id, Name: "Person " + id, Role: "member", Created: now, TenantID: tenA}); err != nil {
+			if err := storetest.InsertUserIn(ctx, q, store.User{ID: id, Username: id, Name: "Person " + id, Role: "member", Created: now}, tenA); err != nil {
 				t.Fatal(err)
 			}
 			sid := "SL" + id
@@ -433,6 +434,7 @@ func TestDeletingATenantDeletesItsUsage(t *testing.T) {
 func TestARecountDuringWritesLeavesTheCountersExact(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		ensureTenants(t, st, tenA)
 		now := time.Now()
 		// SQLite has one writer at a time, so its recount cannot interleave
 		// with a write: two rounds show it, the repeats are for PostgreSQL.
@@ -469,7 +471,7 @@ func TestARecountDuringWritesLeavesTheCountersExact(t *testing.T) {
 					owner := fmt.Sprintf("R%d-%d", round, w)
 					next := owner + "b"
 					for _, id := range []string{owner, next} {
-						if err := store.InsertUser(ctx, st.Q(), store.User{ID: id, Username: id, Name: id, Role: "member", Created: now, TenantID: tenA}); err != nil {
+						if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: id, Username: id, Name: id, Role: "member", Created: now}, tenA); err != nil {
 							errs <- err
 							return
 						}
@@ -532,7 +534,7 @@ func TestASiteAdministratorOwningAnotherTenantsSpaceKeepsOneUsageRow(t *testing.
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		twoTenants(t, st)
 		now := time.Now()
-		if err := store.InsertUser(ctx, st.Q(), store.User{ID: "Ux", Username: "site-x", Name: "X", Role: "admin", SiteAdmin: true, Created: now, TenantID: tenA}); err != nil {
+		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "Ux", Username: "site-x", Name: "X", Role: "admin", SiteAdmin: true, Created: now}, tenA); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.Tx(ctx, func(q store.Q) error {
@@ -545,8 +547,8 @@ func TestASiteAdministratorOwningAnotherTenantsSpaceKeepsOneUsageRow(t *testing.
 		if n := count(t, st, `SELECT COUNT(*) FROM usage WHERE kind = 'user' AND id = 'Ux'`); n != 1 {
 			t.Fatalf("%d usage rows for one person", n)
 		}
-		if n := count(t, st, `SELECT COUNT(*) FROM usage WHERE kind = 'user' AND id = 'Ux' AND tenant_id = ?`, tenA); n != 1 {
-			t.Fatal("the row is not under the person's own tenant")
+		if n := count(t, st, `SELECT COUNT(*) FROM usage WHERE kind = 'user' AND id = 'Ux' AND tenant_id = ?`, store.DefaultTenantID); n != 1 {
+			t.Fatal("the row is not under the person's personal home")
 		}
 		usageIs(t, st, store.UsageUser, "Ux", 1, 500, 3)
 		list, _, err := store.ListUserUsage(ctx, st.Q(), store.AllTenants(), store.UsageFilter{Limit: 50})

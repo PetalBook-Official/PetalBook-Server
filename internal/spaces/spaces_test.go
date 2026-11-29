@@ -47,7 +47,7 @@ func testManager(t *testing.T, st *store.Store) *Manager {
 
 func addUser(t *testing.T, st *store.Store, id, username string) store.User {
 	t.Helper()
-	u := store.User{ID: id, Username: username, Name: username, Role: "member", Created: time.Now(), TenantID: store.DefaultTenantID}
+	u := store.User{ID: id, Username: username, Name: username, Role: "member", Created: time.Now()}
 	if err := store.InsertUser(ctx, st.Q(), u); err != nil {
 		t.Fatal(err)
 	}
@@ -941,8 +941,8 @@ func TestAPersonalSpaceIsNotOpenedByATenantAdministrator(t *testing.T) {
 		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET personal_of = ? WHERE id = ?`, person.ID, personal.ID); err != nil {
 			t.Fatal(err)
 		}
-		tenantAdmin := store.User{ID: "A1", Username: "tadmin", Role: "admin", TenantID: store.DefaultTenantID}
-		siteAdmin := store.User{ID: "A2", Username: "sadmin", Role: "admin", SiteAdmin: true, TenantID: store.DefaultTenantID}
+		tenantAdmin := store.User{ID: "A1", Username: "tadmin", Role: "admin"}
+		siteAdmin := store.User{ID: "A2", Username: "sadmin", Role: "admin", SiteAdmin: true}
 		if _, err := m.Open(ctx, tenantAdmin, personal.ID); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("a tenant administrator opened a personal space: %v", err)
 		}

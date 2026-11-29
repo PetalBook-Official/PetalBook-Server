@@ -88,7 +88,7 @@ func TestAnOrganisationAdministratorMakesAccountsOnlyInTheirOwnTenant(t *testing
 		f := newDomFx(t, a)
 		// Their own tenant, whatever role they may grant there.
 		r := f.admB.do("POST", adminUsers, map[string]any{"username": "b1", "email": "b1@mail.test", "role": "admin"}).want(t, 201, "")
-		if tn := r.user()["tenant"].(map[string]any); tn["id"] != f.tenB || r.user()["role"] != "admin" || r.user()["siteAdmin"] != false {
+		if ut := userTenant(t, a, "b1"); ut.TenantID != f.tenB || ut.Role != "admin" || r.user()["siteAdmin"] != false {
 			t.Fatalf("made in the administrator's tenant: %s", r.raw)
 		}
 		f.admB.do("POST", adminUsers, map[string]any{"username": "b2", "email": "b2@mail.test", "tenant": f.tenB}).want(t, 201, "")
@@ -107,17 +107,17 @@ func TestASiteAdministratorMakesAccountsInTheDefaultTenantOrAnOrganisation(t *te
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newDomFx(t, a)
 		r := f.root.do("POST", adminUsers, map[string]any{"username": "d1", "email": "d1@mail.test"}).want(t, 201, "")
-		if id := r.user()["tenant"].(map[string]any)["id"]; id == f.tenB || id == f.tenC || r.user()["siteAdmin"] != false {
+		if id := userTenant(t, a, "d1").TenantID; id == f.tenB || id == f.tenC || r.user()["siteAdmin"] != false {
 			t.Fatalf("a personal account: %s", r.raw)
 		}
 		r = f.root.do("POST", adminUsers, map[string]any{"username": "c1", "email": "c1@mail.test", "tenant": f.tenC}).want(t, 201, "")
-		if r.user()["tenant"].(map[string]any)["id"] != f.tenC {
+		if userTenant(t, a, "c1").TenantID != f.tenC {
 			t.Fatalf("made in the organisation: %s", r.raw)
 		}
 		f.admC.do("GET", "/api/users/"+r.user()["id"].(string), nil).want(t, 200, "")
 		// Acting in an organisation's scope, the account lands there.
 		r = f.root.do("POST", adminUsers, map[string]any{"username": "b1", "email": "b1@mail.test"}, "PetalBook-Scope", "tenant:"+f.tenB).want(t, 201, "")
-		if r.user()["tenant"].(map[string]any)["id"] != f.tenB {
+		if userTenant(t, a, "b1").TenantID != f.tenB {
 			t.Fatalf("made in the acting scope: %s", r.raw)
 		}
 		// In an organisation's scope nothing reaches another one, and a site administrator is not made there.

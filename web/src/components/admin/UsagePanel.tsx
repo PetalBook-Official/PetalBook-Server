@@ -18,6 +18,7 @@ import { formatLimit, formatUsed, share } from '@/lib/usage'
 import { absoluteTime } from '@/lib/time'
 import { tu } from '@/i18n/usage'
 import { OwnLimits } from './OwnLimits'
+import { ownTenantOf } from '@/lib/access'
 
 // Usage, for administrators: what each tenant uses (a site administrator sees them all) and what each person uses, the
 // most disk first. A tenant's row narrows the people to it. Every number is a stored measurement: nothing here measures.
@@ -30,7 +31,7 @@ export function UsagePanel() {
   const many = site && (tenants.data?.length ?? 0) > 1
   // A tenant's administrator exports their own tenant's usage; a site administrator, in the tenant's page, any tenant's.
   const scope = useScope()
-  const own = useSession().data?.user?.tenant?.id
+  const own = ownTenantOf(useSession().data?.user)?.id
   const exportTenant = site ? null : (scope ?? own ?? null)
   return (
     <div className="grid min-w-0 gap-8">

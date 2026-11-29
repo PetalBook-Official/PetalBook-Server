@@ -129,7 +129,7 @@ func TestAnOrganisationsModesAreItsOwnAndPersonalSpacesAreNotAskedAboutThem(t *t
 		}
 		// The site's restriction beats the organisation's value: it cannot choose what the site left out.
 		putMode(t, f.root, "/api/admin/settings/storage.mode", map[string]any{"lower": map[string]any{"mode": "restrict", "options": []string{"server", "own"}}})
-		f.admA.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/storage.mode", map[string]any{"value": "tenant"}).want(t, 409, "setting_restricted")
+		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/storage.mode", map[string]any{"value": "tenant"}).want(t, 409, "setting_restricted")
 		invB := f.admB.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "").body
 		late := a.newClient("")
 		late.do("POST", "/api/invites/accept", map[string]any{"token": invB["token"], "username": "late-b", "name": "Late", "password": pw}).want(t, 201, "")

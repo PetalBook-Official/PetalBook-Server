@@ -690,7 +690,7 @@ func TestATenantAdministratorCannotExemptAPersonFromTheRemoteRequirement(t *test
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		f.admB.do("PATCH", "/api/users/"+f.userB, map[string]any{"remoteExempt": true}).want(t, 403, "forbidden")
+		f.admB.do("PATCH", "/api/users/"+f.userB, map[string]any{"remoteExempt": true}).want(t, 403, "account_not_held")
 		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"remoteExempt": true}).want(t, 200, "")
 	})
 }

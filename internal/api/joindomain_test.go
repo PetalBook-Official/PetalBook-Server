@@ -167,7 +167,7 @@ func TestAutoJoinMakesTheAccountInTheOrganisation(t *testing.T) {
 		}
 		r := anon.do("POST", "/api/register/confirm", map[string]any{"token": m.Token(t)}).want(t, 201, "")
 		u := r.user()
-		if u["role"] != "member" || u["siteAdmin"] != false || u["tenant"].(map[string]any)["slug"] != "acme" {
+		if orgRole(u, "slug", "acme") != "member" || u["siteAdmin"] != false {
 			t.Fatal(r.raw)
 		}
 		if j, _ := r.body["joined"].(map[string]any); j == nil || j["slug"] != "acme" || j["name"] != "Acme" {

@@ -23,7 +23,7 @@ import { BulkBar } from '@/components/admin/manage/BulkBar'
 import { BulkDialog } from '@/components/admin/manage/BulkDialog'
 import { DeletePersonDialog } from '@/components/admin/manage/DeletePersonDialog'
 import { absoluteTime } from '@/lib/time'
-import { useAcrossSite, useAdminPaths } from '../TenantScope'
+import { useAcrossSite, useAdminPaths, useScope } from '../TenantScope'
 import { useCursorPages } from '@/lib/useCursorPages'
 import { useDebounced } from '@/lib/useDebounced'
 import { adminKindOf, can, isAdminAccount } from '@/lib/access'
@@ -34,6 +34,7 @@ import { tg } from '@/i18n/manage'
 import { AdminPageActions } from '../AdminPageHeader'
 import { Avatar } from './Avatar'
 import { CreateAccountDialog } from './CreateAccountDialog'
+import { MembersList } from './MembersList'
 import { useUserChange } from './useUserChange'
 
 const INACTIVE_DAYS = 90
@@ -41,9 +42,16 @@ const ACTIVE_DAYS = 30
 const SORTS: readonly UserSort[] = ['created', 'name', 'lastActive']
 const isSort = (v: string): v is UserSort => (SORTS as readonly string[]).includes(v)
 
+// The console's people. In an organization's scope (3.7) they are its members, whose memberships its administrators
+// manage; across the site they are the accounts, which only the site's administrators act on.
+export function UsersList() {
+  const scope = useScope()
+  return scope ? <MembersList tenant={scope} /> : <AccountsList />
+}
+
 // Everyone the administrator may see, a page at a time: the server searches, filters, sorts and cuts the page, and the
 // table keeps which columns, how wide and how many to a page in this browser.
-export function UsersList() {
+function AccountsList() {
   const { path: adminPath, userPath: adminUserPath } = useAdminPaths()
   const me = useSession().data?.user
   // What the person holds in the scope the console is in (a tenant's, inside it): who may only read is not offered the writes.

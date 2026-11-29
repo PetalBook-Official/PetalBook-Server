@@ -499,7 +499,7 @@ func (s *Service) heldAddress(ctx context.Context, email string) (decoy bool, ex
 	} else if err != nil {
 		return false, nil, err
 	}
-	if u.Disabled || s.st.TenantDisabled(u.TenantID) {
+	if u.Disabled {
 		return true, nil, nil
 	}
 	u.Email = row.Email
@@ -695,11 +695,11 @@ func (s *Service) RegisterConfirm(ctx context.Context, token, lang, ip string) (
 		return nil, err
 	}
 	res := &Registered{User: u, Token: tok, Held: held}
-	s.Audit(AuditEvent{Kind: "registered", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": reg.Email}})
+	s.Audit(AuditEvent{Kind: "registered", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Tenant: reg.TenantID, Detail: map[string]any{"email": reg.Email}})
 	if joinMode == store.JoinModeAuto {
-		ref, _ := s.st.TenantRefOf(u.TenantID)
+		ref, _ := s.st.TenantRefOf(reg.TenantID)
 		res.Joined = &ref
-		err := notify.WithAudit(ctx, s.st.Q(), notify.JoinAuto, notify.Entry{Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Tenant: u.TenantID, Now: s.now(),
+		err := notify.WithAudit(ctx, s.st.Q(), notify.JoinAuto, notify.Entry{Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Tenant: reg.TenantID, Now: s.now(),
 			Detail: map[string]any{"username": u.Username, "email": reg.Email, "domain": reg.JoinDomain}})
 		if err != nil {
 			s.log.Warn("could not audit a join", "error", err)
@@ -710,7 +710,7 @@ func (s *Service) RegisterConfirm(ctx context.Context, token, lang, ip string) (
 		res.Org, res.Renamed = &t, t.Slug != reg.OrgSlug
 		s.Audit(AuditEvent{Kind: "tenant_created", Actor: u.ID, Tenant: t.ID, IP: ip, Detail: map[string]any{"tenant": t.ID, "slug": t.Slug, "origin": store.OriginSelf}})
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: u.TenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}})
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}})
 	return res, nil
 }
 
@@ -752,7 +752,7 @@ func (s *Service) RequestEmailVerify(ctx context.Context, u store.User, lang, ip
 	if err != nil {
 		return err
 	}
-	return s.sendMail(u.TenantID, mail.KindVerify, mail.PickLang(lang, ""), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: u.Email, Link: s.link("/verify-email", tok), Hours: 24})
+	return s.sendMail(store.DefaultTenantID, mail.KindVerify, mail.PickLang(lang, ""), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: u.Email, Link: s.link("/verify-email", tok), Hours: 24})
 }
 
 // ConfirmEmail marks the address a link was sent to as verified, by the person
@@ -772,7 +772,7 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 		return err
 	}
 	u, err := store.GetUser(ctx, s.st.Q(), store.AllTenants(), t.UserID)
-	if errors.Is(err, store.ErrNotFound) || err == nil && (u.Disabled || s.st.TenantDisabled(u.TenantID) || !s.mailable(ctx, t.Email) || !ctEqual(t.Hash, hash)) {
+	if errors.Is(err, store.ErrNotFound) || err == nil && (u.Disabled || !s.mailable(ctx, t.Email) || !ctEqual(t.Hash, hash)) {
 		return errBadLink()
 	} else if err != nil {
 		return err
@@ -818,7 +818,7 @@ func (s *Service) NoteEmailChange(old store.User, lang, ip string) {
 	if _, ok := s.mailSlot(old.Email, ip); !ok {
 		return
 	}
-	if err := s.sendMail(old.TenantID, mail.KindEmailChanged, mail.PickLang(lang, ""), old.Email, mail.Vars{}); err != nil {
+	if err := s.sendMail(store.DefaultTenantID, mail.KindEmailChanged, mail.PickLang(lang, ""), old.Email, mail.Vars{}); err != nil {
 		s.log.Warn("could not queue a message", "reason", err.Error())
 	}
 }
@@ -862,7 +862,7 @@ func (s *Service) Forgot(ctx context.Context, p ForgotParams) error {
 			u, row, err := s.userBySignInEmail(ctx, login)
 			switch {
 			case err == nil:
-				if !u.Disabled && !s.st.TenantDisabled(u.TenantID) && s.rowMailable(ctx, *row) {
+				if !u.Disabled && s.rowMailable(ctx, *row) {
 					u.Email = row.Email
 					accounts = append(accounts, *u)
 				}
@@ -873,7 +873,7 @@ func (s *Service) Forgot(ctx context.Context, p ForgotParams) error {
 	} else if un, err := NormalizeUsername(login); err == nil {
 		switch u, err := store.GetUserByUsername(ctx, s.st.Q(), un); {
 		case err == nil:
-			if !u.Disabled && !s.st.TenantDisabled(u.TenantID) {
+			if !u.Disabled {
 				if ok, err := s.resetAddressOK(ctx, *u); err != nil {
 					return err
 				} else if ok {
@@ -1029,7 +1029,7 @@ func (s *Service) findReset(ctx context.Context, token string) (*store.EmailToke
 	// The link is for the address it was sent to: once the account no longer
 	// signs in by that address (it was changed or removed, or it is not the
 	// primary and the switch is off) it is no good, however that came about.
-	if u.Disabled || s.st.TenantDisabled(u.TenantID) {
+	if u.Disabled {
 		return nil, nil, errBadLink()
 	}
 	if t.Email != u.Email {
@@ -1131,6 +1131,9 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, ip string)
 
 // AdminPasswordReset sends a reset link to a person's verified address.
 func (s *Service) AdminPasswordReset(ctx context.Context, actor store.User, access authz.Subject, ip, targetID, lang string) error {
+	if !access.SiteWide(authz.TenantUsersManage) {
+		return ErrAccountNotHeld()
+	}
 	u, err := store.GetUser(ctx, s.st.Q(), store.ScopeOf(actor), targetID)
 	if errors.Is(err, store.ErrNotFound) {
 		return errf(NotFound, "No such user.")
@@ -1162,7 +1165,7 @@ func (s *Service) AdminPasswordReset(ctx context.Context, actor store.User, acce
 	if err != nil {
 		return err
 	}
-	return s.sendMail(u.TenantID, mail.KindReset, mail.PickLang(lang, ""), u.Email, mail.Vars{Link: links[0].URL, Hours: 1})
+	return s.sendMail(store.DefaultTenantID, mail.KindReset, mail.PickLang(lang, ""), u.Email, mail.Vars{Link: links[0].URL, Hours: 1})
 }
 
 // codePeopleLimit is the refusal of an account that would take a tenant over

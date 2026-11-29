@@ -68,7 +68,7 @@ func ListUserRows(ctx context.Context, q Q, sc Scope, f UserFilter) (out []UserR
 	if !ok {
 		return nil, "", ErrBadFilter
 	}
-	cond, cargs := sc.cond("tenant_id")
+	cond, cargs := sc.person("id")
 	where := []string{`deleted_at IS NULL`, cond}
 	args := append([]any(nil), cargs...)
 	add := func(c string, a ...any) { where, args = append(where, c), append(args, a...) }
@@ -117,7 +117,7 @@ func ListUserRows(ctx context.Context, q Q, sc Scope, f UserFilter) (out []UserR
 			var disabled, created, verified, required, siteAdmin, exempt int64
 			var active sql.NullInt64
 			var key string
-			if err := rows.Scan(&e.ID, &e.Username, &e.Name, &e.Email, &e.Role, &disabled, &created, &verified, &required, &e.TenantID, &siteAdmin, &exempt,
+			if err := rows.Scan(&e.ID, &e.Username, &e.Name, &e.Email, &e.Role, &disabled, &created, &verified, &required, &siteAdmin, &exempt,
 				&key, &active, &e.Quota); err != nil {
 				return 0, err
 			}

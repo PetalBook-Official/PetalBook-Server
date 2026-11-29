@@ -380,9 +380,16 @@ type UserPatch struct {
 // administrator with a password.
 func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz.Subject, ip, targetID string, patch UserPatch) (*store.User, error) {
 	actorID := actor.ID
-	// What the actor may do beyond changing people of their tenant: change
-	// administrators of the whole server (and make or end one), and exempt a
-	// person from the site's requirement of a remote.
+	// An account is acted on by a site administrator alone: an organisation's
+	// administrators manage memberships (role, suspend, remove), never the
+	// person's name, address, role at home, state or anything else of the
+	// account (3.7).
+	if !access.SiteWide(authz.TenantUsersManage) {
+		return nil, ErrAccountNotHeld()
+	}
+	// What the actor may do beyond changing people: change administrators of the
+	// whole server (and make or end one), and exempt a person from the site's
+	// requirement of a remote.
 	admins, storage := access.Can(authz.SiteAdminsManage, ""), access.Can(authz.SiteStorageManage, "")
 	// An address is vouched for, for merging a sign-in, by who manages people
 	// across the site; one of a tenant administrator alone is marked as such.
@@ -486,12 +493,12 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 		// what they own has been handed to someone else (their personal space
 		// is theirs and does not count).
 		if role == authz.RoleViewer && u.Role != role {
-			owned, err := store.OwnedSharedSpaces(ctx, q, u.ID, u.TenantID)
+			owned, err := store.OwnedSharedSpaces(ctx, q, u.ID, store.DefaultTenantID)
 			if err != nil {
 				return err
 			}
 			if len(owned) > 0 {
-				direct, err := store.OwnedSpacesDirect(ctx, q, u.ID, u.TenantID)
+				direct, err := store.OwnedSpacesDirect(ctx, q, u.ID, store.DefaultTenantID)
 				if err != nil {
 					return err
 				}
@@ -514,7 +521,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 		switch {
 		case patch.MakeSiteAdmin != nil:
 			site = *patch.MakeSiteAdmin
-		case admins && store.IsAdminRole(role) && !u.IsAdmin() && u.TenantID == store.DefaultTenantID:
+		case admins && store.IsAdminRole(role) && !u.IsAdmin():
 			site = true
 		}
 		if !store.IsAdminRole(role) {
@@ -525,7 +532,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 		}
 		// One of a disabled tenant cannot sign in, so is not counted: losing
 		// them loses no one.
-		losesAdmin := u.IsSiteAdmin() && !u.Disabled && !s.st.TenantDisabled(u.TenantID) && (!site || disabled)
+		losesAdmin := u.IsSiteAdmin() && !u.Disabled && (!site || disabled)
 		if losesAdmin {
 			if n, err := store.CountEnabledAdmins(ctx, q); err != nil {
 				return err
@@ -597,8 +604,8 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 				if err := store.DeleteUserSessions(ctx, q, u.ID, "", store.EndDisabled, s.now()); err != nil {
 					return err
 				}
-			} else if !s.st.TenantDisabled(u.TenantID) {
-				// Enabled again (and their tenant is not disabled): their old cookies no longer say disabled.
+			} else {
+				// Enabled again: their old cookies no longer say disabled.
 				if err := store.DeleteUserSessionEnds(ctx, q, u.ID, store.EndDisabled); err != nil {
 					return err
 				}
@@ -797,7 +804,7 @@ func (s *Service) CreateInvite(ctx context.Context, actor store.User, access aut
 	now := s.now().UTC()
 	token := randomToken()
 	if tenantID == "" {
-		tenantID = actor.TenantID
+		tenantID = store.DefaultTenantID
 	}
 	// Inviting into another tenant is for who invites across the site; making
 	// a site administrator, for who manages them.
@@ -931,7 +938,7 @@ func (s *Service) SweepSessionEnds(ctx context.Context) {
 func (s *Service) Sweep(ctx context.Context) {
 	now := s.now()
 	sec := s.sec(ctx)
-	if n, err := store.DeleteExpiredSessions(ctx, s.st.Q(), now.Add(-sec.idle), now.Add(-sec.max), now, s.sessionCutoffs(ctx, sec, now)); err != nil {
+	if n, err := store.DeleteExpiredSessions(ctx, s.st.Q(), now.Add(-sec.idle), now.Add(-sec.max), now, s.homeCutoff(ctx, sec, now)); err != nil {
 		s.log.Warn("could not delete expired sessions", "error", err)
 	} else if n > 0 {
 		s.log.Info("deleted expired sessions", "count", n)
@@ -1141,6 +1148,9 @@ func accountChangeFields(actor store.User, targetID string, changed map[string]a
 // whom is as for UpdateUser: a site administrator's password needs
 // site.admins.manage, and a tenant's administrator reaches their own tenant.
 func (s *Service) SetTemporaryPassword(ctx context.Context, actor store.User, access authz.Subject, ip, targetID, password string) error {
+	if !access.SiteWide(authz.TenantUsersManage) {
+		return ErrAccountNotHeld()
+	}
 	if err := CheckPassword(password); err != nil {
 		return err
 	}

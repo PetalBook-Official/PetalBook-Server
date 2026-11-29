@@ -19,7 +19,7 @@ func sessionStateOf(t *testing.T, a *acc, c *client) (*store.Session, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, p.User.TenantID
+	return s, store.DefaultTenantID
 }
 
 // Signing in says which client it is and proves the person's own context.
