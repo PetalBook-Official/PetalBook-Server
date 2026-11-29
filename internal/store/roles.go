@@ -93,6 +93,18 @@ const DefaultJoinRole = "member"
 // ask this; what a caller may do is asked of their keys (internal/authz).
 func IsAdminRole(role string) bool { return role == "admin" }
 
+// CappedRole is the space role (owner, editor or viewer) a person of the
+// account role userRole holds in a space of their organisation, given the role
+// they were given: the given role's permissions under the account's ceiling,
+// named as the built-in space role that holds exactly them ("" for none).
+func CappedRole(userRole, role string) string {
+	ps, ok := perm.ForRole(role)
+	if !ok {
+		return role
+	}
+	return perm.RoleFor(ps & authz.SpaceCeiling(userRole))
+}
+
 // IsViewer reports whether the account's role is the viewer's: a fact about the
 // account, for the rules about it as the one acted on (it owns no space of its
 // organisation, and its credentials read only).

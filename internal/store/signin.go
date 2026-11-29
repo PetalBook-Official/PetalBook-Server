@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -413,6 +414,10 @@ func PasskeysOfOtherHost(ctx context.Context, q Q, rpID string) (n int, err erro
 // UsersWithoutPasskey counts the users matched by want (a role, or a flag on
 // the user) that have no passkey. roles may be empty.
 func CountPasskeyRequired(ctx context.Context, q Q, roles []string) (required, without int, err error) {
+	// "member" covers a viewer too.
+	if slices.Contains(roles, "member") && !slices.Contains(roles, "viewer") {
+		roles = append(slices.Clone(roles), "viewer")
+	}
 	where := `u.passkey_required = 1`
 	args := []any{}
 	if len(roles) > 0 {

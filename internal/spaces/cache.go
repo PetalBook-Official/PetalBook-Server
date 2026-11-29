@@ -167,9 +167,9 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 		c := &cells[i]
 		// The ceiling of the person's role (a viewer reads) caps everything
 		// they are given in a space of an organisation, direct or through a
-		// group; their personal space is theirs and is not capped.
+		// group; their own personal space is theirs and is not capped.
 		ceiling := perm.All
-		if !r.Personal {
+		if r.PersonalOf != userID {
 			ceiling = authz.SpaceCeiling(r.UserRole)
 		}
 		// A role this build does not know holds nothing: the person sees the

@@ -252,7 +252,7 @@ export const tenantsZhCN = {
         sso_redirect: '直接跳到单点登录',
         local_only: '只用密码',
       },
-      'signin.passkeyRoles': { admin: '管理员', member: '成员' },
+      'signin.passkeyRoles': { admin: '管理员', member: '成员', viewer: '只读成员' },
       'registration.mode': {
         open: '开放：谁都能建号',
         invite: '凭邀请：只有邀请链接能建号',

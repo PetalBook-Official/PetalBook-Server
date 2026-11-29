@@ -1872,7 +1872,7 @@ These rows join those of "Audit log":
 | `members_batch`, `group_members_batch`, `invites_batch` | a batch of people by file was checked or applied ("Adding people in batches") | `dryRun`, `rows`, `counts`, `results` (one per row) and `space`, `group` or `tenant` |
 | `group_self_added` | an administrator added themselves to a group that gave them more in some spaces, or a custom role, with a reason (see "Taking over a space") | `group`, `spaces`, `roles`, `reason` |
 | `groups_synced` | a sign-in changed a person's synced groups | `provider`, `added`, `removed` (group ids) |
-| `role_from_idp` | a sign-in through an organisation's own provider made a person an administrator of it, took the role back, or could not (`skipped`) | `provider`, `from`, `to` (`admin` or `member`), and `skipped: "last_local_admin"` when the role was kept |
+| `role_from_idp` | a sign-in through an organisation's own provider made a person an administrator of it, took the role back, or could not (`skipped`) | `provider`, `from`, `to` (`admin`, or the role given back), and `skipped: "last_local_admin"` when the role was kept |
 | `groups_claim_missing` | a provider with groups on sent no claim (or an overage) | `provider`, `missing` (`keep` or `clear`), `reason` (`absent`, `overage`) |
 | `groups_claim_truncated` | more values than read, or more groups than a person may be in | `provider`, `limit` (`values`, `group_limit`) |
 | `space_group_added`, `space_group_changed`, `space_group_removed` | a group became a member of a space, changed role, or left | `space`, `group`, `role` (old and new for a change) |
@@ -11635,13 +11635,19 @@ account in its tenant at first sign-in when the tenant's `registration.mode` is
     `PUT`/`PATCH` that changes the list to a non-empty one answers
     `403 feature_off`, and turning it off stops promotions at once (people
     promoted before lose the role at their next sign-in through the provider,
-    which demotes them). It reads the claim of `groups.claim` as `groups.map`
+    which demotes them, through the provider that promoted them). It reads the claim of `groups.claim` as `groups.map`
     and `groups.allow` do, whether or not the groups are synced; with the claim
     missing it follows `groups.missing` (`keep`: nothing changes).
     At **each sign-in** through the provider (a login or an invitation): in one
     of the groups, a member or viewer of the tenant is made an `admin`; in none,
     an `admin` is made a `member` again, **but only if the provider gave the
-    role** (`users.role_source` is `idp`, set by the promotion). An
+    role**, and through the same provider (`users.role_source` is
+    `idp:<provider id>:<the role held before>`, set by the promotion), with
+    its list in force and a definite answer: the person is in none of the
+    groups, or the claim is missing and `groups.missing` is `clear`. The role
+    given back is the one they held before (a viewer promoted and then taken
+    out of the group is a viewer again; a member if they own spaces now). A
+    read of the feature that fails changes nothing. An
     administrator made by a person (an invitation, the console, the account's
     own history) is never touched, and saying a role in `PATCH /api/users/{id}`
     makes it a person's. It never grants `siteAdmin` (a site administrator is
@@ -11910,8 +11916,14 @@ batch of people by file, and to people who join by domain (`domains.joinRole`).
 - **No space to make, none to own.** `POST /api/spaces` is `403 forbidden` (the
   key `tenant.spaces.create`). A viewer is never made an owner of a space that
   is not their personal one: adding or changing a member to `owner`, a transfer
-  and a takeover to them answer `409 viewer_cannot_own`; the heir of a deleted
-  person is never a viewer.
+  and a takeover to them answer `409 viewer_cannot_own`; so does adding a viewer
+  to a local group that owns a space, and giving the owner role to a group that
+  has a viewer in it (a group filled by a provider's sync is never refused a
+  sign-in: its viewers are capped as above). The heir of a deleted person is
+  never a viewer, and restoring a space from the recycle bin names no viewer
+  as its owner (`409 viewer_cannot_own`) and brings an old owner row of a person
+  who is a viewer now back as read only (`409 owner_required` when that leaves
+  no owner).
 - **Credentials read only.** `POST /api/account/tokens` with `access: "write"`
   and an approval of the consent page with `access: "write"` answer
   `403 forbidden` for a viewer; a token or grant made before the person became
@@ -11921,12 +11933,18 @@ batch of people by file, and to people who join by domain (`domains.joinRole`).
   offers no write choice.
 - **Making a person a viewer.** `PATCH /api/users/{id}` with `role: "viewer"`
   answers `409 owns_spaces` while they own a space of their organisation (its
-  ids in the message): transfer it first (`POST /api/admin/spaces/{id}/transfer`,
+  ids in the message) or any group of theirs owns one: transfer it first (`POST /api/admin/spaces/{id}/transfer`,
   or the person themselves by making someone else its owner). Their personal
   space does not count. The change takes effect at once: their cached space
   list is dropped with it.
-- **Passkey and sign-in rules** (`signin.passkeyRoles`, SSO only) name `admin`
-  and `member` only; a viewer is held to none of them.
+- **Passkeys.** `signin.passkeyRoles` accepts `viewer`. `member` in a list also
+  covers viewers (a requirement of members made before the role existed is not
+  weaker for them), so a viewer is required a passkey when the list holds
+  `viewer` or `member`; a tenant's list must still hold the site's.
+- **Every read of a role applies the ceiling**: the session's space list, and
+  the check that a remote's credential still belongs to someone who may manage
+  the space (`store.MemberStanding`). A viewer who reached a space through a
+  group that owns it (a sync can put them there) holds `read` and no more.
 
 ### Taking over a space
 

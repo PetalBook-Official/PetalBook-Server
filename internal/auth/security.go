@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/secrets"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -119,6 +120,11 @@ func newSecState(sec Security, serial uint64) *secState {
 	st.roles = map[string]bool{}
 	for _, r := range sec.Passkeys.RequireRoles {
 		st.roles[r] = true
+	}
+	// "member" has always covered every account that is not an administrator:
+	// a viewer is held to it too, so an existing requirement is never weaker.
+	if st.roles["member"] {
+		st.roles[authz.RoleViewer] = true
 	}
 	return st
 }
@@ -353,8 +359,8 @@ func (s *Service) bindSettings() {
 		in, _ := v.([]string)
 		var roles []string
 		for _, r := range in {
-			if r != "admin" && r != "member" {
-				return nil, errf(Invalid, "signin.passkeyRoles holds admin and member.")
+			if r != "admin" && r != "member" && r != authz.RoleViewer {
+				return nil, errf(Invalid, "signin.passkeyRoles holds admin, member and viewer.")
 			}
 			if !slices.Contains(roles, r) {
 				roles = append(roles, r)

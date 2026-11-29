@@ -79,6 +79,12 @@ var ErrViewerOwner = errors.New("a viewer cannot own a space")
 // not their personal one. It writes nothing; the callers that make an owner
 // ask it in their own transaction.
 func refuseViewerOwner(ctx context.Context, q Q, spaceID, userID string) error {
+	// The person's row is locked first: a change of their role to viewer takes
+	// the same lock before it looks at what they own, so the two cannot pass
+	// each other (on PostgreSQL; SQLite has one writer).
+	if err := lockRow(ctx, q, "users", userID); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
 	var n int
 	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u, spaces s WHERE u.id = ? AND u.deleted_at IS NULL AND u.role = 'viewer' AND s.id = ? AND s.personal_of IS NULL`, userID, spaceID).Scan(&n); err != nil {
 		return err
@@ -89,12 +95,19 @@ func refuseViewerOwner(ctx context.Context, q Q, spaceID, userID string) error {
 	return nil
 }
 
-// OwnedSharedSpaces lists the spaces of an organisation a person owns (their
-// personal space is not one), by id: the spaces to transfer before they are
-// made a viewer.
+// OwnedSharedSpaces lists the spaces of an organisation a person owns, by id,
+// directly or through a group that owns them (their personal space is not one):
+// the spaces to hand over before they are made a viewer. It locks the person's
+// row first, in the transaction that then changes their role.
 func OwnedSharedSpaces(ctx context.Context, q Q, userID string) ([]string, error) {
+	if err := lockRow(ctx, q, "users", userID); err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
 	return strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
-		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL ORDER BY m.space_id`, userID)
+		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL
+		UNION
+		SELECT sg.space_id FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id JOIN spaces s ON s.id = sg.space_id
+		WHERE gm.user_id = ? AND sg.role = 'owner' AND s.personal_of IS NULL ORDER BY 1`, userID, userID)
 }
 
 // ListUserSpaces returns the spaces a user is a member of, the personal one

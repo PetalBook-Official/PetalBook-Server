@@ -61,9 +61,10 @@ CREATE INDEX tenants_created_by ON tenants(created_by) WHERE created_by <> '';
 -- tenant administrator
 -- alone, which does not count for merging a sign-in by address).
 -- role_source is who gave the role: '' for a person (an administrator, an invite,
--- the way the account was made) and 'idp' for a tenant's own identity provider,
--- which gave the administrator role to a group at sign-in and takes it back
--- when the person leaves the group; any change by a person clears it.
+-- the way the account was made) and 'idp:<provider id>:<role held before>' for
+-- a tenant's own identity provider, which gave the administrator role to a
+-- group at sign-in and takes it back (giving the old role back) when the person
+-- leaves the group; any change by a person clears it.
 -- terms_accepted is JSON (at, termsUrl, privacyUrl; '' when never asked), quota
 -- a person's own limits (JSON; '' follows the tenant and the site).
 -- deleted_at is when the person was deleted (NULL for everyone else) and

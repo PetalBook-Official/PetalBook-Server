@@ -266,7 +266,7 @@ export const tenantsEn: TenantsMessages = {
         sso_redirect: 'Go straight to single sign-on',
         local_only: 'Password only',
       },
-      'signin.passkeyRoles': { admin: 'Administrators', member: 'Members' },
+      'signin.passkeyRoles': { admin: 'Administrators', member: 'Members', viewer: 'Viewers' },
       'registration.mode': {
         open: 'Open: anyone may make an account',
         invite: 'By invitation: only with an invite link',

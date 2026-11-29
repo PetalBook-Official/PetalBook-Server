@@ -202,11 +202,8 @@ func SetRole(ctx context.Context, q Q, id, role string) error {
 	return oneRow(res, err)
 }
 
-// RoleSourceIdP is the role_source of a role a tenant's identity provider gave.
-const RoleSourceIdP = "idp"
-
-// RoleSource says who gave the account's role: "" for a person, RoleSourceIdP
-// for a tenant's own identity provider (users.role_source).
+// RoleSource says who gave the account's role: "" for a person, or what
+// IdPRoleSource makes for a tenant's own identity provider (users.role_source).
 func RoleSource(ctx context.Context, q Q, id string) (string, error) {
 	var src string
 	err := q.QueryRow(ctx, `SELECT role_source FROM users WHERE id = ? AND deleted_at IS NULL`, id).Scan(&src)
@@ -216,17 +213,30 @@ func RoleSource(ctx context.Context, q Q, id string) (string, error) {
 	return src, err
 }
 
-// SetRoleFromIdP gives an account the role as the identity provider's: it is
-// marked as such when it is the administrator's (so that only such a role is
-// taken back at sign-in), and plain otherwise. Only an account that is not a
-// site administrator is changed, and only from the role it has now (from): a
-// change made meanwhile by a person wins and the answer is ErrNotFound.
-func SetRoleFromIdP(ctx context.Context, q Q, id, from, role string) error {
-	src := ""
-	if role == "admin" {
-		src = RoleSourceIdP
+// IdPRoleSource is the role_source of an administrator role the identity
+// provider with this id gave to a person who held role before: only a sign-in
+// through that provider takes it back, and gives them role again.
+func IdPRoleSource(providerID, role string) string { return "idp:" + providerID + ":" + role }
+
+// ParseIdPRoleSource reads a role_source made by IdPRoleSource: the provider
+// and the role to give back; false for any other (a role a person gave).
+func ParseIdPRoleSource(src string) (providerID, role string, ok bool) {
+	rest, found := strings.CutPrefix(src, "idp:")
+	if !found {
+		return "", "", false
 	}
-	res, err := q.Exec(ctx, `UPDATE users SET role = ?, role_source = ? WHERE id = ? AND role = ? AND site_admin = 0 AND deleted_at IS NULL`, role, src, id, from)
+	providerID, role, found = strings.Cut(rest, ":")
+	return providerID, role, found && providerID != "" && role != ""
+}
+
+// SetRoleFromIdP changes an account's role as the identity provider's, and
+// records who gave it (source: IdPRoleSource, or "" when the role is given
+// back). It changes only a row that is still as the caller read it (fromRole
+// and fromSource), and never a site administrator: a change made meanwhile by
+// a person wins and the answer is ErrNotFound.
+func SetRoleFromIdP(ctx context.Context, q Q, id, fromRole, fromSource, role, source string) error {
+	res, err := q.Exec(ctx, `UPDATE users SET role = ?, role_source = ? WHERE id = ? AND role = ? AND role_source = ? AND site_admin = 0 AND deleted_at IS NULL`,
+		role, source, id, fromRole, fromSource)
 	return oneRow(res, err)
 }
 

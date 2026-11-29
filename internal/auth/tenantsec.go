@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -65,7 +66,8 @@ func (s *Service) lifetimesOf(ctx context.Context, st *secState, tenant string) 
 func (s *Service) passkeyRoleHeld(ctx context.Context, st *secState, tenant, role string) bool {
 	if v, ok := s.tenantValue(ctx, tenant, settings.SigninPasskeyRoles); ok {
 		l, _ := v.([]string)
-		return slices.Contains(l, role)
+		// "member" in a list covers a viewer (see newSecState).
+		return slices.Contains(l, role) || role == authz.RoleViewer && slices.Contains(l, "member")
 	}
 	return st.roles[role]
 }
