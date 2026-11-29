@@ -4,7 +4,9 @@ import { CircleAlert, ExternalLink, Lock, Plus, RefreshCw, Unlink } from 'lucide
 import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ApiError } from '@/api/client'
-import { useProvider } from '@/api/hooks'
+import { useProvider, useSession } from '@/api/hooks'
+import { useStorageTarget } from '@/api/storageTarget'
+import { useScope } from '@/components/admin/TenantScope'
 import {
   PENDING_RETRY_MS,
   githubInstallsApi,
@@ -335,6 +337,12 @@ function Disconnect({
   const c = tg.installs
   const spaces = useGitHubInstallationSpaces(of, i.id, true)
   const disconnect = useDisconnectGitHubInstallation(of)
+  // The organisation's storage target made through it: the warning says what stops working (docs/api.md, "The
+  // tenant's storage target").
+  const scope = useScope()
+  const own = useSession().data?.user?.tenant?.id ?? ''
+  const targets = useStorageTarget(scope ?? own, of === 'org')
+  const asTarget = [targets.data?.target, ...(targets.data?.old ?? [])].find((x) => x?.installation === i.id)
   const go = async () => {
     try {
       await disconnect.mutateAsync(i.id)
@@ -354,6 +362,11 @@ function Disconnect({
           <AlertDialogTitle>{c.disconnectTitle(i.account)}</AlertDialogTitle>
           <AlertDialogDescription>{c.disconnectBody}</AlertDialogDescription>
         </AlertDialogHeader>
+        {asTarget && (
+          <p className="text-sm text-destructive" data-slot="target-warning">
+            {c.disconnectTarget(asTarget.spaces)}
+          </p>
+        )}
         <div className="grid grid-cols-1 gap-2 text-sm" aria-live="polite">
           {spaces.isPending ? (
             <p className="text-muted-foreground">{c.loadingSpaces}</p>

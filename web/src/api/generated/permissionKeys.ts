@@ -42,6 +42,7 @@ export type PermissionKey =
   | 'tenant.tokens.revoke'
   | 'tenant.permissions.read'
   | 'tenant.github.manage'
+  | 'tenant.storage.manage'
   | 'tenant.domains.manage'
   | 'tenant.signin.manage'
   | 'tenant.mail.manage'

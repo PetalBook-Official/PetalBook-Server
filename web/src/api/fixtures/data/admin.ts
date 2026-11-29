@@ -22,6 +22,7 @@ import type {
   Invite,
   MailSettings,
   TenantMail,
+  StorageTargets,
   TenantCaptcha,
   Passkey,
   Link,
@@ -86,6 +87,8 @@ export interface AdminData {
   tenantMail: Record<string, TenantMail>
   // Each tenant's own captcha provider (3.6), by tenant id; one with no record is the defaults.
   tenantCaptcha: Record<string, TenantCaptcha>
+  // Each tenant's storage target (3.6) and the earlier ones, by tenant id; one with no record has none.
+  storageTarget: Record<string, StorageTargets>
   // Each tenant's own daily text interfaces and built-in providers (3.6), by tenant id; none is the defaults.
   tenantDaily: Record<string, Pick<AdminDailyBody, 'apis' | 'providers'>>
   captcha: { siteKey: string; hasSecret: boolean }
@@ -183,6 +186,7 @@ export function createAdminData(now: number, admin: { id: string; username: stri
     },
     tenantMail: {},
     tenantCaptcha: {},
+    storageTarget: {},
     tenantDaily: {},
     captcha: { siteKey: '', hasSecret: false },
     security: { passkeysAvailable: true, notices: [] },

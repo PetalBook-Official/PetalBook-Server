@@ -281,6 +281,13 @@
       "builtInOnly": false
     },
     {
+      "name": "tenant.storage.manage",
+      "scope": "tenant",
+      "feature": "",
+      "description": "See, set, check and remove the organisation's storage target: the GitHub organisation its spaces' repositories are made in",
+      "builtInOnly": false
+    },
+    {
       "name": "tenant.domains.manage",
       "scope": "tenant",
       "feature": "features.domains",
@@ -505,6 +512,10 @@
         },
         {
           "name": "sessions_ended",
+          "site": false
+        },
+        {
+          "name": "storage_target_changed",
           "site": false
         },
         {

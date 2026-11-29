@@ -16,6 +16,9 @@ export const ADMIN_UNRECORDED: Record<string, string> = {
   'POST /api/admin/mail/test 200': 'needs mail',
   'POST /api/admin/tenants/{}/mail/test 200': 'needs a mail server',
   'POST /api/admin/tenants/{}/captcha/test 200': 'needs a captcha provider',
+  'PUT /api/admin/tenants/{}/storage/target 200': 'needs a GitHub installation',
+  'POST /api/admin/tenants/{}/storage/target/check 200': 'needs a GitHub installation',
+  'DELETE /api/admin/tenants/{}/storage/target 204': 'needs a GitHub installation',
   'POST /api/admin/tenants/{}/daily/try 200': 'needs an interface to ask',
   'GET /api/admin/security 200': 'no contract case reads the sign-in security yet',
   'PUT /api/admin/security 200': 'needs a captcha',
@@ -385,6 +388,11 @@ export function adminProbes(fx: FixtureServer): Call[] {
     ['PUT', `${T}/captcha`, { enabled: false, provider: 'turnstile', siteKey: '1x00', secret: 'x' }],
     ['POST', `${T}/captcha/test`, { token: 'x' }],
     ['DELETE', `${T}/captcha`],
+    // A tenant's storage target (3.6): the contract suite has no GitHub App, so only the empty answer is recorded.
+    ['GET', `${T}/storage/target`],
+    ['PUT', `${T}/storage/target`, { kind: 'github', installation: 5001, prefix: 'n-' }],
+    ['POST', `${T}/storage/target/check`],
+    ['DELETE', `${T}/storage/target`],
     // A tenant's own daily text interfaces (3.6): the contract suite records the settings; it asks no interface.
     ['GET', `${T}/daily`],
     [

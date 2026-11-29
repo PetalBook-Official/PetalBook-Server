@@ -1964,6 +1964,45 @@ function suite(target: Target) {
           }
         })
 
+        it("a tenant's storage target: is empty until its administrators choose an installation, which needs the GitHub App", async () => {
+          const was = await siteValue(admin, 'features.tenancy')
+          await putSite(admin, 'features.tenancy', true)
+          const t = (await call(admin, 'POST', '/api/admin/tenants', { slug: slugOf('st'), name: 'Storage target' }))
+            .json as {
+            id: string
+          }
+          try {
+            const path = `/api/admin/tenants/${t.id}/storage/target`
+            expect((await call(admin, 'GET', path)).json).toEqual({ target: null, old: [] })
+            // What is wrong with the request is refused before GitHub is asked; with no App set up nothing can be chosen.
+            for (const body of [
+              { kind: 'gitlab', installation: 1 },
+              { kind: 'github' },
+              { kind: 'github', installation: 1, prefix: 'Bad Prefix' },
+            ])
+              expect((await call(admin, 'PUT', path, body)).json.error).toBe('invalid')
+            expect((await call(admin, 'PUT', path, { kind: 'github', app: 'tenant', installation: 1 })).status).toBe(
+              501,
+            )
+            expect((await call(admin, 'PUT', path, { kind: 'github', installation: 1, prefix: 'n-' })).json.error).toBe(
+              'provider_not_configured',
+            )
+            expect((await call(admin, 'POST', `${path}/check`)).status).toBe(404)
+            expect((await call(admin, 'DELETE', path)).status).toBe(404)
+            const m = await newMember(uniq('st'))
+            for (const [method, p] of [
+              ['GET', path],
+              ['PUT', path],
+              ['DELETE', path],
+              ['POST', `${path}/check`],
+            ] as const)
+              expect((await call(m.browser, method, p, method === 'GET' ? undefined : {})).status, p).toBe(403)
+          } finally {
+            await call(admin, 'DELETE', `/api/admin/tenants/${t.id}`)
+            await putSite(admin, 'features.tenancy', was)
+          }
+        })
+
         it("a tenant's own daily text interfaces: keeps its keys to itself, switches built-in ones on for itself only, and goes with its tenant", async () => {
           const was = await siteValue(admin, 'features.tenancy')
           await putSite(admin, 'features.tenancy', true)

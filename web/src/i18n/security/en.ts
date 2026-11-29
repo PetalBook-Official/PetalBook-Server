@@ -445,6 +445,7 @@ export const securityEn: SecurityMessages = {
       account_disconnected: 'Account disconnected',
       github_installation_connected: 'GitHub installation connected',
       github_installation_disconnected: 'GitHub installation disconnected',
+      storage_target_changed: 'Storage target changed',
       connection_provider_changed: 'Connection provider changed',
       mail_changed: 'Mail settings changed',
       mail_test: 'Test mail sent',

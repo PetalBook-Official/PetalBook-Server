@@ -259,6 +259,8 @@ export const githubEn = {
       'Where this server requires every space to sync to a repository, they count as having none, and each gets the usual time to choose a new repository, counted from the moment you disconnect, even if its earlier time had run out.',
     disconnectSpaces: (n: number) => (n === 1 ? '1 space syncs through it:' : `${n} spaces sync through it:`),
     disconnectMore: (n: number) => `and ${n} more`,
+    disconnectTarget: (n: number) =>
+      `This installation is the organisation’s storage target: no new space can be made at it until the App is installed again. ${n === 1 ? '1 space has its repository' : `${n} spaces have their repositories`} there.`,
     disconnectNone: 'No space syncs through it.',
     loadingSpaces: 'Looking up the spaces…',
     spacesFailed: 'Could not look up the spaces that sync through it',

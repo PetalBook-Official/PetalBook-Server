@@ -38,6 +38,7 @@ const AccessPanel = lazyNamed(() => import('./AccessPanel'), 'AccessPanel')
 const StorageRules = lazyNamed(() => import('./StorageRules'), 'StorageRules')
 const ConnectionsSection = lazyNamed(() => import('./ConnectionsSection'), 'ConnectionsSection')
 const OrgGitHub = lazyNamed(() => import('./OrgGitHub'), 'OrgGitHub')
+const OrgStorageTarget = lazyNamed(() => import('./OrgStorageTarget'), 'OrgStorageTarget')
 const MailPanel = lazyNamed(() => import('./MailPanel'), 'MailPanel')
 const OrgMail = lazyNamed(() => import('./TenantMail'), 'OrgMail')
 const OrgCaptcha = lazyNamed(() => import('./TenantCaptcha'), 'OrgCaptcha')
@@ -111,6 +112,7 @@ export const NAV: readonly NavSection[] = [
         render: () => later(<ConnectionsSection />),
       },
       { key: 'github', label: tc.tabs.storage.github, orgOnly: true, render: () => later(<OrgGitHub />) },
+      { key: 'target', label: tc.tabs.storage.target, orgOnly: true, render: () => later(<OrgStorageTarget />) },
     ],
   },
   {
