@@ -82,7 +82,7 @@ func (m *Manager) checkSpaceQuota(ctx context.Context, u store.User, tenant stri
 	}
 	q := m.opt.Store.Q()
 	if lim.Person > 0 {
-		row, err := store.GetUsage(ctx, q, store.UsageUser, u.ID)
+		row, err := store.GetUserUsage(ctx, q, tenant, u.ID)
 		if err != nil {
 			return err
 		}

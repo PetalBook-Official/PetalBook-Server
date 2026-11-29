@@ -113,6 +113,69 @@ func lockTenantRow(ctx context.Context, q Q, tenant string) error {
 	return err
 }
 
+// lockHomeFor takes the personal home's row first when the change about to be
+// made to one of the person's memberships may move them into or out of the home
+// (they have at most one active membership of an organisation now). The home's
+// row is always the first of the usage rows a transaction takes, whatever the
+// organisation's own is, so that two changes of memberships, and an account that
+// is made, cannot wait for each other's rows.
+func lockHomeFor(ctx context.Context, q Q, user string) error {
+	var n int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE user_id = ? AND tenant_id <> ? AND state = 'active'`, user, DefaultTenantID).Scan(&n); err != nil {
+		return err
+	}
+	if n > 1 {
+		return nil
+	}
+	return lockTenantRow(ctx, q, DefaultTenantID)
+}
+
+// liveFlags says whether a person is live and, if so, what they are (connected,
+// dormant); a person who was deleted is counted nowhere.
+func liveFlags(ctx context.Context, q Q, user string) (live bool, conn, dorm int64, err error) {
+	var n int
+	if err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE id = ? AND deleted_at IS NULL`, user).Scan(&n); err != nil || n == 0 {
+		return false, 0, 0, err
+	}
+	conn, dorm, err = personFlags(ctx, q, user)
+	return true, conn, dorm, err
+}
+
+// joinedOrg counts a live person into an organisation: one more of its people,
+// and, when they were in the personal home (no other active membership of an
+// organisation), one fewer of the home's, which counts them as an organisation's
+// from now (org_people).
+func joinedOrg(ctx context.Context, q Q, tenant string, wasHome bool, conn, dorm int64) error {
+	ds := []usageDelta{{kind: UsageTenant, id: tenant, tenant: tenant, people: 1, connected: conn, dormant: dorm}}
+	if wasHome {
+		ds = append(ds, usageDelta{kind: UsageTenant, id: DefaultTenantID, tenant: DefaultTenantID,
+			people: -1, connected: -conn, dormant: -dorm, orgPeople: 1, orgDormant: dorm})
+	}
+	return addUsage(ctx, q, ds...)
+}
+
+// leftOrg is joinedOrg's opposite: a live person with an active membership is out
+// of an organisation (the membership was removed or suspended), and, when it was
+// their last, back in the personal home's people.
+func leftOrg(ctx context.Context, q Q, tenant string, nowHome bool, conn, dorm int64) error {
+	ds := []usageDelta{{kind: UsageTenant, id: tenant, tenant: tenant, people: -1, connected: -conn, dormant: -dorm}}
+	if nowHome {
+		ds = append(ds, usageDelta{kind: UsageTenant, id: DefaultTenantID, tenant: DefaultTenantID,
+			people: 1, connected: conn, dormant: dorm, orgPeople: -1, orgDormant: -dorm})
+	}
+	return addUsage(ctx, q, ds...)
+}
+
+// ensureUserRow makes the person's row of usage in a tenant (what their spaces
+// there use), with what is theirs on every row (created, last active,
+// connected, dormant) copied from their row in the personal home.
+func ensureUserRow(ctx context.Context, q Q, tenant, user string) error {
+	_, err := q.Exec(ctx, `INSERT INTO usage(kind, id, tenant_id, connected, dormant, created, last_active)
+		SELECT 'user', id, ?, connected, dormant, created, last_active FROM usage WHERE kind = 'user' AND id = ? AND tenant_id = ?
+		ON CONFLICT (kind, id, tenant_id) DO NOTHING`, tenant, user, DefaultTenantID)
+	return err
+}
+
 // AddMembership puts a person in an organisation, and says whether it did
 // (false: they were in it already, which is no error and changes nothing). It
 // refuses the personal home (ErrDefaultTenantMembership), a role or way in that
@@ -138,6 +201,9 @@ func AddMembership(ctx context.Context, q Q, m NewMembership) (added bool, err e
 		return false, fmt.Errorf("%w: no way in %q", ErrInvalidMembership, m.Via)
 	}
 	err = atomically(ctx, q, func(q Q) error {
+		if err := lockHomeFor(ctx, q, m.User); err != nil {
+			return err
+		}
 		if err := lockTenantRow(ctx, q, m.Tenant); err != nil {
 			return err
 		}
@@ -168,12 +234,20 @@ func AddMembership(ctx context.Context, q Q, m NewMembership) (added bool, err e
 		}
 		added = true
 		// One more person of the tenant (its row is locked above), with what
-		// they are (connected, dormant).
-		conn, dorm, err := personFlags(ctx, q, m.User)
-		if err != nil {
+		// they are (connected, dormant); a person of the home who is in no other
+		// organisation leaves the home's people.
+		if err := ensureUserRow(ctx, q, m.Tenant, m.User); err != nil {
 			return err
 		}
-		return addUsage(ctx, q, usageDelta{kind: UsageTenant, id: m.Tenant, tenant: m.Tenant, people: 1, connected: conn, dormant: dorm})
+		live, conn, dorm, err := liveFlags(ctx, q, m.User)
+		if err != nil || !live {
+			return err
+		}
+		var others int
+		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE user_id = ? AND tenant_id <> ? AND tenant_id <> ? AND state = 'active'`, m.User, DefaultTenantID, m.Tenant).Scan(&others); err != nil {
+			return err
+		}
+		return joinedOrg(ctx, q, m.Tenant, others == 0, conn, dorm)
 	})
 	if err != nil {
 		return false, err
@@ -375,8 +449,42 @@ func SetMembershipState(ctx context.Context, q Q, tenant, user, state string) er
 	if state != MemberActive && state != MemberSuspended {
 		return fmt.Errorf("%w: no state %q", ErrInvalidMembership, state)
 	}
-	res, err := q.Exec(ctx, `UPDATE tenant_members SET state = ? WHERE tenant_id = ? AND user_id = ?`, state, tenant, user)
-	return oneRow(res, err)
+	return atomically(ctx, q, func(q Q) error {
+		if tenant == DefaultTenantID {
+			res, err := q.Exec(ctx, `UPDATE tenant_members SET state = ? WHERE tenant_id = ? AND user_id = ?`, state, tenant, user)
+			return oneRow(res, err)
+		}
+		if err := lockHomeFor(ctx, q, user); err != nil {
+			return err
+		}
+		var old string
+		if err := q.QueryRow(ctx, `SELECT state FROM tenant_members WHERE tenant_id = ? AND user_id = ?`, tenant, user).Scan(&old); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if old == state {
+			return nil
+		}
+		// A person's other active memberships say where a change of this one
+		// leaves them: the home when they have none.
+		var others int
+		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE user_id = ? AND tenant_id <> ? AND tenant_id <> ? AND state = 'active'`, user, DefaultTenantID, tenant).Scan(&others); err != nil {
+			return err
+		}
+		res, err := q.Exec(ctx, `UPDATE tenant_members SET state = ? WHERE tenant_id = ? AND user_id = ?`, state, tenant, user)
+		if err := oneRow(res, err); err != nil {
+			return err
+		}
+		live, conn, dorm, err := liveFlags(ctx, q, user)
+		if err != nil || !live {
+			return err
+		}
+		if state == MemberActive {
+			return joinedOrg(ctx, q, tenant, others == 0, conn, dorm)
+		}
+		return leftOrg(ctx, q, tenant, others == 0, conn, dorm)
+	})
 }
 
 // SetEmergency makes an administrator one of the tenant's emergency accounts
@@ -474,6 +582,9 @@ func ChangeMembership(ctx context.Context, q Q, tenant, user string, ch Membersh
 		return ErrDefaultTenantMembership
 	}
 	return atomically(ctx, q, func(q Q) error {
+		if err := lockHomeFor(ctx, q, user); err != nil {
+			return err
+		}
 		if ch.KeepAdmin {
 			if err := lockTenantRow(ctx, q, tenant); err != nil {
 				return err
@@ -516,6 +627,9 @@ func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keep
 		return ErrDefaultTenantMembership
 	}
 	return atomically(ctx, q, func(q Q) error {
+		if err := lockHomeFor(ctx, q, user); err != nil {
+			return err
+		}
 		if keepAdmin {
 			if err := lockTenantRow(ctx, q, tenant); err != nil {
 				return err
@@ -545,19 +659,24 @@ func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keep
 			return err
 		}
 		// A person who was deleted is no longer counted in the tenant (their
-		// deletion took them out of it).
-		var live int
-		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE id = ? AND deleted_at IS NULL`, user).Scan(&live); err != nil {
+		// deletion took them out of it), and a suspended member never was; a
+		// person whose last active membership this was is back among the home's
+		// people.
+		if live, conn, dorm, err := liveFlags(ctx, q, user); err != nil {
 			return err
-		}
-		if live > 0 {
-			conn, dorm, err := personFlags(ctx, q, user)
+		} else if live && m.State == MemberActive {
+			c, err := countedIn(ctx, q, user)
 			if err != nil {
 				return err
 			}
-			if err := addUsage(ctx, q, usageDelta{kind: UsageTenant, id: tenant, tenant: tenant, people: -1, connected: -conn, dormant: -dorm}); err != nil {
+			if err := leftOrg(ctx, q, tenant, c.home, conn, dorm); err != nil {
 				return err
 			}
+		}
+		// Their row of usage in the tenant goes when no space is counted on it (a
+		// space they shared the ownership of is moved by the recount).
+		if _, err := q.Exec(ctx, `DELETE FROM usage WHERE kind = 'user' AND id = ? AND tenant_id = ? AND spaces = 0`, user, tenant); err != nil {
+			return err
 		}
 		if _, err = q.Exec(ctx, `DELETE FROM space_members WHERE user_id = ? AND space_id IN (SELECT id FROM spaces WHERE tenant_id = ? AND personal_of IS NULL)`, user, tenant); err != nil {
 			return err
@@ -652,13 +771,19 @@ func inSpaceTenantSQL(u, s string) string {
 			OR (` + homePersonSQL(u) + ` AND NOT EXISTS (SELECT 1 FROM tenant_members om WHERE om.user_id = ` + owner + ` AND om.tenant_id <> '` + DefaultTenantID + `')))))`
 }
 
-// CountHomePeople is how many people the personal home has: the accounts not
-// deleted and in no organisation (no active membership of one). The home's cap,
-// quota.people, bounds these only; an organisation is bounded by its own.
+// CountHomePeople is how many people the personal home has: the live accounts
+// in no organisation (no active membership of one). The home's cap, quota.people,
+// bounds these only; an organisation is bounded by its own. It is the home's
+// counter (the default tenant's people, kept by the statements that make, delete,
+// restore and purge an account and by those that add, remove and suspend a
+// membership, and corrected by the recount), one row read: it holds under the
+// row's lock for the transaction that made an account.
 func CountHomePeople(ctx context.Context, q Q) (int64, error) {
 	var n int64
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u WHERE u.deleted_at IS NULL AND NOT EXISTS
-		(SELECT 1 FROM tenant_members m WHERE m.user_id = u.id AND m.tenant_id <> ? AND m.state = 'active')`, DefaultTenantID).Scan(&n)
+	err := q.QueryRow(ctx, `SELECT people FROM usage WHERE kind = 'tenant' AND id = ? AND tenant_id = ?`, DefaultTenantID, DefaultTenantID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
 	return n, err
 }
 
