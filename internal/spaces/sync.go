@@ -803,9 +803,9 @@ func resolveExisting(ctx context.Context, p connections.Provider, sc connections
 }
 
 // AccessLost tells the manager that these spaces lost the GitHub access they
-// synced with (their installation was disconnected): what the storage
-// requirement knows of them is read again, and the open ones are fetched now,
-// so they show it at once rather than at their next turn.
+// synced with (their installation was disconnected or suspended): what the
+// storage requirement knows of them is read again, and the open ones take the
+// loss now, so they show it at once rather than at their next turn.
 func (m *Manager) AccessLost(ids []string) {
 	if m.single != nil {
 		return
@@ -817,7 +817,11 @@ func (m *Manager) AccessLost(ids []string) {
 	for _, id := range ids {
 		want[id] = true
 	}
-	var due []*opening
+	type openSpace struct {
+		id string
+		e  *opening
+	}
+	var open []openSpace
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -836,15 +840,19 @@ func (m *Manager) AccessLost(ids []string) {
 			continue
 		}
 		e.refs++
-		due = append(due, e)
+		open = append(open, openSpace{id, e})
 	}
 	m.mu.Unlock()
-	for _, e := range due {
-		go func() {
-			defer func() { m.mu.Lock(); e.refs--; m.mu.Unlock() }()
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			_ = e.sp.Pull(ctx, true) // it fails with access_lost, which the space records
-		}()
+	// The loss is stored already (the caller marked the remotes): the open
+	// space takes what is stored, at once and without a request to the
+	// remote, whose answer could land after the access is given back.
+	for _, o := range open {
+		e := o.e
+		if r, err := store.GetRemote(context.Background(), m.opt.Store.Q(), o.id, store.RoleContent); err == nil && r.State == store.RemoteError && r.ErrorKind == store.AccessLost {
+			e.sp.LoseAccess(r.ErrorKind, r.LastError)
+		}
+		m.mu.Lock()
+		e.refs--
+		m.mu.Unlock()
 	}
 }

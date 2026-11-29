@@ -252,6 +252,20 @@ func (s *Space) Remote() (RemoteStatus, bool) {
 	return r.status(), true
 }
 
+// LoseAccess records, without asking the remote, that the remote's credential
+// is gone (kind is a connection kind, msg what to tell): what the owner of the
+// credential's side decided (a suspended installation) and has already stored.
+// A rewritten history keeps its state.
+func (s *Space) LoseAccess(kind, msg string) {
+	if r := s.rem.Load(); r != nil {
+		r.set(func(st *RemoteStatus) {
+			if st.State != RemoteRewritten {
+				st.State, st.Kind, st.Error = RemoteError, kind, msg
+			}
+		})
+	}
+}
+
 // IsRemote reports whether the space follows a remote repository.
 func (s *Space) IsRemote() bool { return s.rem.Load() != nil }
 
