@@ -14,7 +14,9 @@ func TestARepositoryWithACommitIsNotDeletedWhenALaterStepFails(t *testing.T) {
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
 		// The attachment repository refuses its first look, after the space's own received the history.
-		a.fake.RejectRepo = func(full string) bool { return strings.HasSuffix(full, "gone-assets.git") || strings.HasSuffix(full, "gone-assets") }
+		a.fake.RejectRepo = func(full string) bool {
+			return strings.HasSuffix(full, "gone-assets.git") || strings.HasSuffix(full, "gone-assets")
+		}
 		mkAtTarget(f.memB, "Gone").want(t, 502, "storage_target_error")
 		if a.fake.RepoByName("acme-gh/gone") == nil {
 			t.Fatal("a repository that got a push was deleted")
