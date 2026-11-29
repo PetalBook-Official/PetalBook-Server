@@ -146,7 +146,7 @@ What the conventions above became in code:
   there.
 - **The check** is `allow(c, key, tenant)`, the tenant always explicit (the
   route table checks the caller's own): (1) the tenant's capability, which a
-  holder of the key across the site is not bound by, `403 capability_off`;
+  holder of the key across the site is not bound by, `403 feature_off`;
   (2) the key, `403 forbidden` naming it; (3) a hook that allows everything
   until 3.7 checks the caller's standing in that organisation.
 - **Routes** say `needs(key)` in place of the old `admin` and `siteAdmin`
