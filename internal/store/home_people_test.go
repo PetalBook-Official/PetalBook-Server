@@ -3,6 +3,7 @@ package store_test
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -355,5 +356,124 @@ func TestUsageIsChargedToTheSpacesTenantForADualMember(t *testing.T) {
 			t.Fatalf("%s counts %d dormant people, want Ub alone", tenB, d)
 		}
 		consistent(t, st)
+	})
+}
+
+// A person in two organisations, taken out of both at once, is back among the
+// home's people exactly once.
+func TestRemovingFromTwoOrganisationsAtOnceCountsThePersonInTheHome(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		ids := orgWithPeople(t, st, tenB, 30)
+		now := time.Now()
+		if err := st.CreateTenant(ctx, store.Tenant{ID: tenA, Slug: "org-a", Name: "Org A", Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range ids {
+			for _, tn := range []string{tenA, tenB} {
+				if _, err := add(st, tn, id, "member", "admin", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		peopleAre(t, st, "all in two", tenA, tenB)
+		var wg sync.WaitGroup
+		for _, id := range ids {
+			for _, tn := range []string{tenA, tenB} {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if err := store.RemoveMembership(ctx, st.Q(), tn, id); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+		}
+		wg.Wait()
+		peopleAre(t, st, "removed from both", tenA, tenB)
+		if n, _ := store.CountHomePeople(ctx, st.Q()); n != 30 {
+			t.Fatalf("home %d, want 30", n)
+		}
+	})
+}
+
+// A recount that corrects a person's remote spaces corrects their dormant flag,
+// and what the tenants count of it, once.
+func TestRecountCorrectsRemoteAndDormantOnce(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		twoTenants(t, st)
+		now := time.Now()
+		if err := store.AddMember(ctx, st.Q(), "Sa", "Ua", "owner", now); err != nil {
+			t.Fatal(err)
+		}
+		measure(t, st, "Sa", 10, 1)
+		putRemote(t, st, "Sa", "ok")
+		consistent(t, st)
+		// The counters drift: the person's remote spaces and dormant flag, and what
+		// their tenant counts of it.
+		if _, err := st.Q().Exec(ctx, `UPDATE usage SET remote_spaces = 0, dormant = 1 WHERE kind = 'user' AND id = 'Ua'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Q().Exec(ctx, `UPDATE usage SET dormant = dormant + 1, remote_spaces = 0 WHERE kind = 'tenant' AND id = ?`, tenA); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := st.RecountUsage(ctx); err != nil || n == 0 {
+			t.Fatalf("corrected %d: %v", n, err)
+		}
+		for _, tn := range []string{store.DefaultTenantID, tenA} {
+			if d := count(t, st, `SELECT dormant FROM usage WHERE kind = 'user' AND id = 'Ua' AND tenant_id = ?`, tn); d != 0 {
+				t.Fatalf("Ua's dormant in %s is %d, want 0", tn, d)
+			}
+		}
+		if d := count(t, st, `SELECT dormant FROM usage WHERE kind = 'tenant' AND id = ?`, tenA); d != 0 {
+			t.Fatalf("%s counts %d dormant", tenA, d)
+		}
+		if d := count(t, st, `SELECT dormant + org_dormant FROM usage WHERE kind = 'tenant' AND id = ?`, store.DefaultTenantID); d != 1 {
+			t.Fatalf("the site counts %d dormant, want Ub alone", d)
+		}
+		consistent(t, st)
+	})
+}
+
+// A site administrator's list finds a person over a limit in any organisation,
+// pages through every row once, and shows the rows that hold something beside
+// the home's.
+func TestSiteUsageListFindsRowsOverInAnyOrganisation(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		twoTenants(t, st)
+		now := time.Now()
+		if err := store.AddMember(ctx, st.Q(), "Sa", "Ua", "owner", now); err != nil {
+			t.Fatal(err)
+		}
+		measure(t, st, "Sa", 100, 1)
+		if _, err := store.SetUsageOver(ctx, st.Q(), store.UsageUser, "Ua", tenA, []string{"bytes"}); err != nil {
+			t.Fatal(err)
+		}
+		over, _, err := store.ListUserUsage(ctx, st.Q(), store.AllTenants(), store.UsageFilter{OverOnly: true, Limit: 10})
+		if err != nil || len(over) != 1 || over[0].ID != "Ua" || over[0].TenantID != tenA || over[0].Bytes != 100 {
+			t.Fatalf("%+v %v", over, err)
+		}
+		// By pages of one: each row once, the row with bytes first.
+		var got []string
+		cursor := ""
+		for {
+			page, next, err := store.ListUserUsage(ctx, st.Q(), store.AllTenants(), store.UsageFilter{After: cursor, Limit: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range page {
+				got = append(got, e.ID+"@"+e.TenantID)
+			}
+			if next == "" {
+				break
+			}
+			cursor = next
+		}
+		want := "Ua@" + tenA + ",Ua@" + store.DefaultTenantID + ",Ub@" + store.DefaultTenantID
+		if strings.Join(got, ",") != want {
+			t.Fatalf("%v, want %s", got, want)
+		}
 	})
 }

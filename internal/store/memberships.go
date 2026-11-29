@@ -113,20 +113,14 @@ func lockTenantRow(ctx context.Context, q Q, tenant string) error {
 	return err
 }
 
-// lockHomeFor takes the personal home's row first when the change about to be
-// made to one of the person's memberships may move them into or out of the home
-// (they have at most one active membership of an organisation now). The home's
-// row is always the first of the usage rows a transaction takes, whatever the
-// organisation's own is, so that two changes of memberships, and an account that
-// is made, cannot wait for each other's rows.
-func lockHomeFor(ctx context.Context, q Q, user string) error {
-	var n int
-	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE user_id = ? AND tenant_id <> ? AND state = 'active'`, user, DefaultTenantID).Scan(&n); err != nil {
-		return err
-	}
-	if n > 1 {
-		return nil
-	}
+// lockHomeFor takes the personal home's row before any other usage row of the
+// transaction. The global order of the usage rows is: the personal home's, then an
+// organisation's, then a person's (lessRow orders what one addUsage writes; a
+// transaction that may touch both calls this first). Every change of a person's
+// memberships takes it, whatever they hold: the counter it guards moves when
+// their last active membership goes or their first comes, and a decision on
+// whether it will cannot be made before the lock without a race.
+func lockHomeFor(ctx context.Context, q Q, _ string) error {
 	return lockTenantRow(ctx, q, DefaultTenantID)
 }
 

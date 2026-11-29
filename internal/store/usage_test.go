@@ -387,7 +387,7 @@ func TestUsageListIsByBytesWithACursorAndAScope(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].ID != "Ub" || rows[0].Username != "user-b" {
 			t.Fatalf("%v %v", rows, err)
 		}
-		if rows, _, _ = store.ListUserUsage(ctx, q, store.AllTenants(), store.UsageFilter{}); len(rows) != 7 {
+		if rows, _, _ = store.ListUserUsage(ctx, q, store.AllTenants(), store.UsageFilter{}); len(rows) != 11 { // each person's home row, and the four rows of tenA that hold bytes
 			t.Fatalf("%d", len(rows))
 		}
 		// A person marked over a limit is what over=1 keeps.
@@ -577,8 +577,8 @@ func TestASiteAdministratorOwningAnotherTenantsSpaceKeepsOneUsageRow(t *testing.
 				seen++
 			}
 		}
-		if seen != 1 {
-			t.Fatalf("listed %d times", seen) // the site's list shows a person once
+		if seen != 2 { // the home's row, and the row of tenB that holds the space
+			t.Fatalf("listed %d times", seen)
 		}
 		consistent(t, st)
 	})

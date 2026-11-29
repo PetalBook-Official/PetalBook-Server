@@ -700,6 +700,9 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 	if err != nil {
 		return out, err
 	}
+	if err := lockHomeFor(ctx, q, ""); err != nil { // the home's row first (see addUsage)
+		return out, err
+	}
 	if err := addUsage(ctx, q, back.delta(UsageTenant, item.TenantID, 1)); err != nil {
 		return out, err
 	}

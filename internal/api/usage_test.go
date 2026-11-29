@@ -439,7 +439,8 @@ func TestAdminUsageListsPeopleByBytesInTheirScope(t *testing.T) {
 		for {
 			p := f.root.do("GET", "/api/admin/usage?limit=2&cursor="+cursor, nil).want(t, 200, "")
 			for _, it := range p.body["items"].([]any) {
-				ids = append(ids, it.(map[string]any)["user"].(map[string]any)["id"].(string))
+				m := it.(map[string]any)
+				ids = append(ids, m["user"].(map[string]any)["id"].(string)+"@"+m["tenant"].(string))
 			}
 			cursor, _ = p.body["next"].(string)
 			if cursor == "" {
@@ -453,7 +454,7 @@ func TestAdminUsageListsPeopleByBytesInTheirScope(t *testing.T) {
 			}
 			seen[id] = true
 		}
-		if !seen[f.userA] || !seen[f.userB] {
+		if !seen[f.userA+"@"+f.tenA] || !seen[f.userB+"@"+f.tenB] {
 			t.Fatalf("%v", ids)
 		}
 		// A site administrator narrows to a tenant; a tenant administrator cannot leave theirs.
@@ -461,6 +462,13 @@ func TestAdminUsageListsPeopleByBytesInTheirScope(t *testing.T) {
 			if it.(map[string]any)["tenant"] != f.tenB {
 				t.Fatalf("%v", it)
 			}
+		}
+		// Without ?tenant= a site administrator still finds a person over a limit in an organisation.
+		f.root.do("PUT", "/api/admin/settings/quota.pagesPerPerson", map[string]any{"value": 2}).want(t, 200, "")
+		f.measure(t, f.root, wA)
+		over := f.root.do("GET", "/api/admin/usage?over=1", nil).want(t, 200, "").body["items"].([]any)
+		if len(over) != 1 || over[0].(map[string]any)["user"].(map[string]any)["id"] != f.userA || over[0].(map[string]any)["tenant"] != f.tenA {
+			t.Fatalf("%v", over)
 		}
 		f.admA.do("GET", "/api/admin/usage?tenant="+f.tenB, nil).want(t, 404, "not_found")
 		f.root.do("GET", "/api/admin/usage?tenant="+fakeID, nil).want(t, 404, "not_found")

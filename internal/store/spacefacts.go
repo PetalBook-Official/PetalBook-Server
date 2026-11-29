@@ -190,6 +190,9 @@ func hasConnectionSQL(id string) string {
 // so the look at the connections below takes its snapshot only once any other
 // transaction that held the row has committed. SQLite has one writer at a time.
 func settleConnected(ctx context.Context, q Q, userID string) error {
+	if err := lockHomeFor(ctx, q, userID); err != nil { // the home's row first (see addUsage)
+		return err
+	}
 	if isPostgres(q) {
 		var one int
 		err := q.QueryRow(ctx, `SELECT 1 FROM usage WHERE kind = 'user' AND id = ? AND tenant_id = ? FOR UPDATE`, userID, DefaultTenantID).Scan(&one)

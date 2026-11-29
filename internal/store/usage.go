@@ -68,6 +68,9 @@ type usageDelta struct {
 	// refresh asks for the person's dormant flag to be worked out again once the
 	// deltas are in (it is also done for any delta that moves remote or connected).
 	refresh bool
+	// exact says the delta is the difference to what the rows should hold (the
+	// recount's), dormancy included: it asks for no flag to be worked out again.
+	exact bool
 }
 
 // key is the row: a tenant's is its id; a person's is under the tenant the
@@ -101,6 +104,7 @@ func (d *usageDelta) merge(o usageDelta) {
 		d.measured = o.measured
 	}
 	d.refresh = d.refresh || o.refresh
+	d.exact = d.exact || o.exact
 }
 
 // addUsage applies deltas, the rows in a fixed order (lessRow). A row that does
@@ -110,7 +114,22 @@ func (d *usageDelta) merge(o usageDelta) {
 // dormant flag worked out again afterwards, and the count of every tenant they
 // are counted in with it (those tenants' rows are taken with the others, so the
 // order of locks stays one).
+//
+// The order of the usage rows a transaction takes, everywhere, is: the personal
+// home's row, then an organisation's, then a person's (lessRow orders what one
+// call writes). A transaction that may take the home's row after another usage
+// row therefore takes it first (lockHomeFor): a change of memberships, of who is
+// counted (countPerson), of a connection, and a new space; and this call does
+// before it reads where a person is counted, when it will.
 func addUsage(ctx context.Context, q Q, ds ...usageDelta) error {
+	for _, d := range ds {
+		if d.kind == UsageUser && !d.exact && (d.remote != 0 || d.connected != 0 || d.refresh) {
+			if err := lockHomeFor(ctx, q, d.id); err != nil {
+				return err
+			}
+			break
+		}
+	}
 	byKey := map[string]*usageDelta{}
 	var list []usageDelta
 	for _, d := range ds {
@@ -125,7 +144,7 @@ func addUsage(ctx context.Context, q Q, ds ...usageDelta) error {
 		list = append(list, *p)
 	}
 	for _, d := range list {
-		if d.kind == UsageUser && (d.remote != 0 || d.connected != 0 || d.refresh) {
+		if d.kind == UsageUser && !d.exact && (d.remote != 0 || d.connected != 0 || d.refresh) {
 			c, err := countedIn(ctx, q, d.id)
 			if err != nil {
 				return err
@@ -167,14 +186,14 @@ func addUsage(ctx context.Context, q Q, ds ...usageDelta) error {
 		}
 	}
 	for _, d := range list {
-		if d.kind == UsageUser && (d.connected != 0 || d.dormant != 0) {
+		if d.kind == UsageUser && !d.exact && (d.connected != 0 || d.dormant != 0) {
 			if _, err := q.Exec(ctx, `UPDATE usage SET connected = connected + ?, dormant = dormant + ? WHERE kind = 'user' AND id = ?`, d.connected, d.dormant, d.id); err != nil {
 				return err
 			}
 		}
 	}
 	for _, d := range list {
-		if d.kind == UsageUser && (d.remote != 0 || d.connected != 0 || d.refresh) {
+		if d.kind == UsageUser && !d.exact && (d.remote != 0 || d.connected != 0 || d.refresh) {
 			if err := refreshDormant(ctx, q, d.id); err != nil {
 				return err
 			}
@@ -259,6 +278,9 @@ func (c counted) deltas(people, connected, dormant int64) []usageDelta {
 // person is counted in (a deleted person leaves them, a restored one comes
 // back).
 func countPerson(ctx context.Context, q Q, id string, people, connected, dormant int64) error {
+	if err := lockHomeFor(ctx, q, id); err != nil {
+		return err
+	}
 	c, err := countedIn(ctx, q, id)
 	if err != nil {
 		return err
@@ -269,6 +291,9 @@ func countPerson(ctx context.Context, q Q, id string, people, connected, dormant
 // usageOfNewSpace is what InsertSpace adds: one more space of the tenant. The
 // person it is counted for comes with its first owner (settleOwner).
 func usageOfNewSpace(ctx context.Context, q Q, tenant string) error {
+	if err := lockHomeFor(ctx, q, ""); err != nil { // before the tenant's row, see addUsage
+		return err
+	}
 	return addUsage(ctx, q, usageDelta{kind: UsageTenant, id: tenant, tenant: tenant, spaces: 1})
 }
 
@@ -646,32 +671,47 @@ type UsageFilter struct {
 // ListUserUsage returns one page of people in the scope, the most bytes first
 // (then by id): one query over the usage table's index, cut before the people's
 // names are looked up. next is the cursor of the following page.
+//
+// A tenant's scope lists the person's row of that tenant. Across the site a
+// person is listed with their row of the personal home and with each other row
+// that holds something or is over a limit, so that someone over a limit in any
+// organisation is found (over=1 lists exactly the rows that are over); each entry
+// is one row, its tenant is the row's and its bytes are the row's.
 func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []UsageEntry, next string, err error) {
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
 	cond, args := sc.person("id")
 	tcond, targs := sc.listRows("tenant_id")
+	if sc.all {
+		tcond = "(tenant_id = ? OR bytes > 0 OR over <> '')"
+	}
 	args = append(args, targs...)
 	where := []string{"kind = 'user'", cond, tcond}
 	if f.OverOnly {
 		where = append(where, "over <> ''")
 	}
 	if f.After != "" {
-		bytes, id, ok := strings.Cut(f.After, ":")
+		bytes, rest, ok := strings.Cut(f.After, ":")
+		id, tenant, hasTenant := strings.Cut(rest, ":")
 		n, perr := strconv.ParseInt(bytes, 10, 64)
-		if !ok || perr != nil || id == "" {
+		if !ok || perr != nil || id == "" || hasTenant != sc.all || sc.all && tenant == "" {
 			return nil, "", ErrBadCursor
 		}
-		where = append(where, "(bytes < ? OR (bytes = ? AND id > ?))")
-		args = append(args, n, n, id)
+		if sc.all {
+			where = append(where, "(bytes < ? OR (bytes = ? AND (id > ? OR (id = ? AND tenant_id > ?))))")
+			args = append(args, n, n, id, id, tenant)
+		} else {
+			where = append(where, "(bytes < ? OR (bytes = ? AND id > ?))")
+			args = append(args, n, n, id)
+		}
 	}
 	args = append(args, f.Limit+1)
 	rows, err := q.Query(ctx, `SELECT p.id, p.tenant_id, p.spaces, p.bytes, p.pages, p.over, p.measured, u.username, u.name, u.quota
 		FROM (SELECT id, tenant_id, spaces, bytes, pages, over, measured FROM usage WHERE `+strings.Join(where, " AND ")+`
-			ORDER BY bytes DESC, id LIMIT ?) p
+			ORDER BY bytes DESC, id, tenant_id LIMIT ?) p
 		JOIN users u ON u.id = p.id AND u.deleted_at IS NULL
-		ORDER BY p.bytes DESC, p.id`, args...)
+		ORDER BY p.bytes DESC, p.id, p.tenant_id`, args...)
 	if err != nil {
 		return nil, "", err
 	}
@@ -697,6 +737,9 @@ func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []Usa
 		out = out[:f.Limit]
 		last := out[len(out)-1]
 		next = strconv.FormatInt(last.Bytes, 10) + ":" + last.ID
+		if sc.all {
+			next += ":" + last.TenantID
+		}
 	}
 	return out, next, nil
 }
@@ -1121,9 +1164,12 @@ func recountApply(ctx context.Context, q Q, ds []usageDelta) error {
 	}
 	var fixes []fix
 	for _, d := range ds {
-		if d.kind == UsageUser && (d.connected != 0 || d.dormant != 0) {
-			fixes = append(fixes, fix{d.id, d.tenant, d.connected, d.dormant})
-			d.connected, d.dormant = 0, 0
+		if d.kind == UsageUser {
+			d.exact = true
+			if d.connected != 0 || d.dormant != 0 {
+				fixes = append(fixes, fix{d.id, d.tenant, d.connected, d.dormant})
+				d.connected, d.dormant = 0, 0
+			}
 		}
 		own = append(own, d)
 	}
