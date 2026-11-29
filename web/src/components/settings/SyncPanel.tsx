@@ -616,7 +616,9 @@ function ConnectForm({ space, existing, onDone }: { space: string; existing: Rem
   const github = useProvider('github')
   const githubOffered = !!github.data?.app || existing?.credential.type === 'connection'
   const [via, setVia] = useState<ConnectionVia>(
-    existing?.credential.type === 'connection' && existing.credential.via !== 'tenant' ? existing.credential.via : 'app',
+    existing?.credential.type === 'connection' && existing.credential.via !== 'tenant'
+      ? existing.credential.via
+      : 'app',
   )
   // Until the person picks one, the address decides.
   const [chose, setChose] = useState(existing !== null)

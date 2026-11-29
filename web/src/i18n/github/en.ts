@@ -59,7 +59,8 @@ export const githubEn = {
       notConfigured: 'This server has no GitHub App set up.',
       rateLimited: 'GitHub is limiting this server for a moment. Try again shortly.',
       capReached: 'Your organisation has made as many repositories as it may for now. Try again in a few minutes.',
-      targetError: (why: string) => `The organisation’s storage could not make the repository${why ? ` (${why})` : ''}. Nothing was kept.`,
+      targetError: (why: string) =>
+        `The organisation’s storage could not make the repository${why ? ` (${why})` : ''}. Nothing was kept.`,
       unavailable: 'GitHub could not be reached. Nothing was created; try again.',
       notInstalled: (login: string) =>
         `The App is not installed on your account ${login}, and GitHub lets nothing be made there until it is. Use “Install on my account” first.`,

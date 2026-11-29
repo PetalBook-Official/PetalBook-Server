@@ -299,7 +299,12 @@ export const fileRoutes: Route[] = [
       c.data.spaces.push(s)
       // At the organisation's storage target: the repository is the organisation's, named from the space.
       if ((c.body as { storage?: { mode?: string } }).storage?.mode === 'tenant') {
-        const repo = `${String(c.body.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || s.info.id.toLowerCase()}`
+        const repo = `${
+          String(c.body.name)
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '') || s.info.id.toLowerCase()
+        }`
         s.info.sync = 'ok'
         c.data.area.remotes[s.info.id] = {
           remote: {
