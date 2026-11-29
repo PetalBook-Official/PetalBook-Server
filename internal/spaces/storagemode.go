@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/net/idna"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -146,12 +147,15 @@ func (m *Manager) resolveForMode(ctx context.Context, userID, asked string, hasR
 	if m.single != nil {
 		return "", "", nil
 	}
-	u, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), userID) // the creator, by id
+	if _, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), userID); err != nil { // the creator, by id
+		return "", "", err
+	}
+	tenant, err := m.opt.Store.PrimaryTenant(ctx, userID, authz.TenantSpacesCreate)
 	if err != nil {
 		return "", "", err
 	}
-	mode, err := m.ResolveMode(ctx, userID, u.TenantID, asked, hasRemote)
-	return u.TenantID, mode, err
+	mode, err := m.ResolveMode(ctx, userID, tenant, asked, hasRemote)
+	return tenant, mode, err
 }
 
 func modeWords(mode string) string {

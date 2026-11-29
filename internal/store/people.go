@@ -15,9 +15,9 @@ type PersonRef struct {
 
 // SearchPeople finds the enabled people of the scope whose username starts
 // with query or whose name holds it, by name, at most limit of them. It reads
-// the users_live_name index of the tenant and stops after its rows.
+// the users_live_name_all index and stops after its rows.
 func SearchPeople(ctx context.Context, q Q, sc Scope, query string, limit int) ([]PersonRef, error) {
-	cond, cargs := sc.cond("tenant_id")
+	cond, cargs := sc.activePerson("id")
 	rows, err := q.Query(ctx, `SELECT id, username, name FROM users WHERE deleted_at IS NULL AND disabled = 0 AND `+cond+
 		` AND (username LIKE ? ESCAPE '\' OR name_key LIKE ? ESCAPE '\') ORDER BY name_key, id LIMIT ?`,
 		append(cargs, likeEscape(strings.ToLower(query))+"%", "%"+likeEscape(FoldName(query))+"%", limit)...)
@@ -36,16 +36,29 @@ func SearchPeople(ctx context.Context, q Q, sc Scope, query string, limit int) (
 	return out, rows.Err()
 }
 
-// PersonHit is an account a file's row names, with the tenant it is in so that
-// the caller can tell a person of another tenant from one nobody has.
+// PersonHit is an account a file's row names, with the place it has in the
+// tenant asked about, so that the caller can tell a person who is not in it
+// from one nobody has.
 type PersonHit struct {
 	ID       string
-	TenantID string
 	Username string
 	Name     string
 	Disabled bool
-	// Role is their role in their tenant (admin or member).
+	// Role is their role in the tenant (admin, member or viewer): their active
+	// membership there, or the one everyone has in the personal home. "" when
+	// they are not in it (no membership, or a suspended one).
 	Role string
+}
+
+// InTenant reports whether the person is in the tenant asked about.
+func (h PersonHit) InTenant() bool { return h.Role != "" }
+
+// roleInSQL is the role of the account of table t in a tenant (two arguments,
+// the tenant twice): its active membership there, the personal home's role in
+// the default tenant of a person of the home (homePersonSQL), otherwise "".
+func roleInSQL(t string) string {
+	return `COALESCE((SELECT m.role FROM tenant_members m WHERE m.tenant_id = ? AND m.user_id = ` + t + `.id AND m.state = 'active'),
+		CASE WHEN ? = '` + DefaultTenantID + `' AND ` + homePersonSQL(t) + ` THEN ` + userRoleSQL(t) + ` ELSE '' END)`
 }
 
 // FindPeople looks up accounts that are not deleted by username (already
@@ -53,14 +66,15 @@ type PersonHit struct {
 // only the primary one), in groups of 200 keys: one statement per group on
 // the unique index of each key, never a scan. It returns them keyed by the
 // key that matched.
-func FindPeople(ctx context.Context, q Q, usernames, emailKeys []string) (byUsername, byEmail map[string]PersonHit, err error) {
+func FindPeople(ctx context.Context, q Q, tenant string, usernames, emailKeys []string) (byUsername, byEmail map[string]PersonHit, err error) {
 	byUsername, byEmail = map[string]PersonHit{}, map[string]PersonHit{}
 	scan := func(query string, keys []string, into map[string]PersonHit) error {
 		for i := 0; i < len(keys); i += 200 {
 			chunk := keys[i:min(i+200, len(keys))]
-			args := make([]any, len(chunk))
-			for j, k := range chunk {
-				args[j] = k
+			args := make([]any, 0, len(chunk)+2)
+			args = append(args, tenant, tenant)
+			for _, k := range chunk {
+				args = append(args, k)
 			}
 			rows, err := q.Query(ctx, strings.Replace(query, "(?)", "("+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+")", 1), args...)
 			if err != nil {
@@ -70,7 +84,7 @@ func FindPeople(ctx context.Context, q Q, usernames, emailKeys []string) (byUser
 				var h PersonHit
 				var key string
 				var disabled int64
-				if err := rows.Scan(&key, &h.ID, &h.TenantID, &h.Username, &h.Name, &disabled, &h.Role); err != nil {
+				if err := rows.Scan(&key, &h.ID, &h.Username, &h.Name, &disabled, &h.Role); err != nil {
 					rows.Close()
 					return err
 				}
@@ -84,10 +98,10 @@ func FindPeople(ctx context.Context, q Q, usernames, emailKeys []string) (byUser
 		}
 		return nil
 	}
-	if err = scan(`SELECT username, id, tenant_id, username, name, disabled, `+userRoleSQL("users")+` FROM users WHERE deleted_at IS NULL AND username IN (?)`, usernames, byUsername); err != nil {
+	if err = scan(`SELECT username, id, username, name, disabled, `+roleInSQL("users")+` FROM users WHERE deleted_at IS NULL AND username IN (?)`, usernames, byUsername); err != nil {
 		return nil, nil, err
 	}
-	err = scan(`SELECT e.email_key, u.id, u.tenant_id, u.username, u.name, u.disabled, `+userRoleSQL("u")+` FROM user_emails e JOIN users u ON u.id = e.user_id
+	err = scan(`SELECT e.email_key, u.id, u.username, u.name, u.disabled, `+roleInSQL("u")+` FROM user_emails e JOIN users u ON u.id = e.user_id
 		WHERE u.deleted_at IS NULL AND e.email_key <> '' AND e.email_key IN (?)`, emailKeys, byEmail)
 	if err != nil {
 		return nil, nil, err

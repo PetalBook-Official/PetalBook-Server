@@ -1,10 +1,12 @@
 package api_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/store"
 )
 
 // The sign-in policy an organisation decides inside what the site allows:
@@ -176,6 +178,38 @@ func TestATenantsPasskeyRolesApplyToItsPeople(t *testing.T) {
 		// Locked at the site: the tenant writes nothing.
 		f.lowerOf(t, "signin.passkeyRoles", map[string]any{"mode": "lock"})
 		f.tset(f.admB, f.tenB, "signin.passkeyRoles", []string{"admin", "member"}).want(t, 409, "setting_locked")
+	})
+}
+
+// The interim rule of 3.7 (until each organisation's proofs): a person is held to the gate of every organisation
+// they are an active member of, so one that requires a passkey of its members holds a person of two, a
+// suspended membership included; leaving the organisation lifts it.
+func TestAPersonOfTwoTenantsIsHeldToEachOnesGate(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newTLFx(t, a)
+		held := func(user string) bool {
+			c := a.newClient("")
+			c.do("POST", "/api/login", good(user)).want(t, 200, "")
+			return c.do("GET", "/api/session", nil).want(t, 200, "").body["hold"] == "passkey"
+		}
+		mbID := mustUserID(t, a, "mb")
+		if _, err := store.AddMembership(context.Background(), a.st.Q(), store.NewMembership{Tenant: f.tenC, User: mbID, Role: "member", Via: store.ViaAdmin, Now: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		a.auth.Forget(mbID) // the membership was written under the service: its cache is stale
+		f.tset(f.admC, f.tenC, "signin.passkeyRoles", []string{"member"}).want(t, 200, "")
+		if !held("mb") {
+			t.Fatal("a person of B and C is held to C's passkey rule")
+		}
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenC+"/members/"+mbID, map[string]any{"state": "suspended"}).want(t, 200, "")
+		if !held("mb") {
+			t.Fatal("a suspension never loosens a rule: a suspended membership still holds them")
+		}
+		f.root.do("DELETE", "/api/admin/tenants/"+f.tenC+"/members/"+mbID, nil).want(t, 204, "")
+		if held("mb") {
+			t.Fatal("a person who left the organisation is no longer held to it")
+		}
 	})
 }
 

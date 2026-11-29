@@ -212,15 +212,16 @@ func (s *Service) Layered(ctx context.Context, tenant string, own Own) (Person, 
 	return p, in, nil
 }
 
-// SpaceLimits is what the space manager asks when someone makes a space: the
-// person's and the tenant's numbers of spaces (0: none).
-func (s *Service) SpaceLimits(ctx context.Context, u store.User) (spaces.SpaceLimits, error) {
+// SpaceLimits is what the space manager asks when someone makes a space in a
+// tenant: the person's and the tenant's numbers of spaces (0: none), both as
+// the tenant's layer says them.
+func (s *Service) SpaceLimits(ctx context.Context, u store.User, tenant string) (spaces.SpaceLimits, error) {
 	q := s.st.Q()
 	raw, err := store.UserQuota(ctx, q, store.AllTenants(), u.ID)
 	if err != nil {
 		return spaces.SpaceLimits{}, err
 	}
-	l, err := s.Limits(ctx, u.TenantID, ParseOwn(raw))
+	l, err := s.Limits(ctx, tenant, ParseOwn(raw))
 	if err != nil {
 		return spaces.SpaceLimits{}, err
 	}
@@ -228,7 +229,7 @@ func (s *Service) SpaceLimits(ctx context.Context, u store.User) (spaces.SpaceLi
 	if l.Spaces != nil {
 		out.Person = *l.Spaces
 	}
-	if tl := s.Totals(ctx, u.TenantID); tl.Spaces != nil {
+	if tl := s.Totals(ctx, tenant); tl.Spaces != nil {
 		out.Tenant = *tl.Spaces
 	}
 	return out, nil

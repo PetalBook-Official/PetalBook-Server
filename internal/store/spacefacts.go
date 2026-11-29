@@ -149,7 +149,6 @@ func (s *Store) NoteWrite(ctx context.Context, userID string, at time.Time) erro
 	s.people.busy[userID] = true
 	s.people.mu.Unlock()
 	err := s.Tx(ctx, func(q Q) error {
-		var tenant string
 		res, err := q.Exec(ctx, `UPDATE users SET first_write = ? WHERE id = ? AND first_write IS NULL AND deleted_at IS NULL`, ms(at), userID)
 		if err != nil {
 			return err
@@ -157,10 +156,7 @@ func (s *Store) NoteWrite(ctx context.Context, userID string, at time.Time) erro
 		if n, _ := res.RowsAffected(); n == 0 {
 			return nil
 		}
-		if err := q.QueryRow(ctx, `SELECT tenant_id FROM users WHERE id = ? AND deleted_at IS NULL`, userID).Scan(&tenant); err != nil {
-			return err
-		}
-		return addUsage(ctx, q, usageDelta{kind: UsageUser, id: userID, tenant: tenant, refresh: true})
+		return addUsage(ctx, q, usageDelta{kind: UsageUser, id: userID, tenant: DefaultTenantID, refresh: true})
 	})
 	s.people.mu.Lock()
 	delete(s.people.busy, userID)
@@ -204,19 +200,24 @@ func settleConnected(ctx context.Context, q Q, userID string) error {
 			return err
 		}
 	}
-	var tenant string
 	var have, want int64
-	err := q.QueryRow(ctx, `SELECT u.tenant_id, u.connected, CASE WHEN `+hasConnectionSQL("u.id")+` THEN 1 ELSE 0 END
-		FROM usage u WHERE u.kind = 'user' AND u.id = ?`, userID).Scan(&tenant, &have, &want)
+	err := q.QueryRow(ctx, `SELECT u.connected, CASE WHEN `+hasConnectionSQL("u.id")+` THEN 1 ELSE 0 END
+		FROM usage u WHERE u.kind = 'user' AND u.id = ?`, userID).Scan(&have, &want)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && have == want) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return addUsage(ctx, q,
-		usageDelta{kind: UsageUser, id: userID, tenant: tenant, connected: want - have},
-		usageDelta{kind: UsageTenant, id: tenant, tenant: tenant, connected: want - have})
+	ts, err := personTenants(ctx, q, userID)
+	if err != nil {
+		return err
+	}
+	ds := []usageDelta{{kind: UsageUser, id: userID, tenant: DefaultTenantID, connected: want - have}}
+	for _, t := range ts {
+		ds = append(ds, usageDelta{kind: UsageTenant, id: t, tenant: t, connected: want - have})
+	}
+	return addUsage(ctx, q, ds...)
 }
 
 // personFlags are what a person's usage row says of them that a tenant's row

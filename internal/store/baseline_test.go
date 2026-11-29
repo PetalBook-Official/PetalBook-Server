@@ -34,7 +34,7 @@ func TestFreshDatabaseHasTheDefaultTenant(t *testing.T) {
 		}
 		mkUser(t, st, "A", "alice", "admin")
 		u, err := store.GetUser(ctx, st.Q(), store.AllTenants(), "A")
-		if err != nil || u.TenantID != store.DefaultTenantID {
+		if err != nil || u == nil {
 			t.Fatalf("%+v %v", u, err)
 		}
 		// What the baseline makes is what the daily recount finds.
@@ -82,7 +82,7 @@ func TestTenantForeignKeys(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Now()
-		if err := store.InsertUser(ctx, st.Q(), store.User{ID: "U1", Username: "u1", Name: "u1", Role: "member", Created: now, TenantID: "nowhere"}); err == nil {
+		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "U1", Username: "u1", Name: "u1", Role: "member", Created: now}, "nowhere"); err == nil {
 			t.Fatal("a user of a tenant that does not exist was stored")
 		}
 		if err := store.InsertSpace(ctx, st.Q(), "nowhere", "S1", "S1", "", "", now); err == nil {
@@ -127,7 +127,7 @@ func TestDeletingATenantMovesItsLeftovers(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A tombstone and jobs (an export is one) do not keep it.
-		if err := store.InsertUser(ctx, st.Q(), store.User{ID: "U1", Username: "deleted-U1", Name: "", Role: "member", Created: now, TenantID: tn}); err != nil {
+		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "U1", Username: "deleted-U1", Name: "", Role: "member", Created: now}, tn); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.Q().Exec(ctx, `UPDATE users SET deleted_at = 1 WHERE id = 'U1'`); err != nil {
@@ -142,7 +142,7 @@ func TestDeletingATenantMovesItsLeftovers(t *testing.T) {
 		if err := st.DeleteTenant(ctx, tn); err != nil {
 			t.Fatal(err)
 		}
-		if n := count(t, st, `SELECT COUNT(*) FROM users WHERE id = 'U1' AND tenant_id = ?`, store.DefaultTenantID); n != 1 {
+		if n := count(t, st, `SELECT COUNT(*) FROM users WHERE id = 'U1'`); n != 1 {
 			t.Fatal("the tombstone did not move to the default tenant")
 		}
 		if n := count(t, st, `SELECT COUNT(*) FROM jobs WHERE tenant_id = ? AND site_only = 1`, store.DefaultTenantID); n != 2 {

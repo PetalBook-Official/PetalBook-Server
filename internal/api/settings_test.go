@@ -119,7 +119,7 @@ func TestTenantSettingsHonourTheSitesLocksAndRestrictions(t *testing.T) {
 			t.Fatal(r.raw)
 		}
 		// The other tenant is not touched.
-		if s := settingOf(t, f.admA.do("GET", "/api/admin/tenants/"+store.DefaultTenantID+"/settings", nil).want(t, 200, ""), "registration.domains"); len(s["effective"].([]any)) != 0 {
+		if s := settingOf(t, f.admA.do("GET", "/api/admin/tenants/"+f.tenA+"/settings", nil).want(t, 200, ""), "registration.domains"); len(s["effective"].([]any)) != 0 {
 			t.Fatal(s)
 		}
 	})
@@ -171,7 +171,7 @@ func TestDailyTextSwitchesAreTheSameRecordAsTheLayeredSettings(t *testing.T) {
 		f.root.do("PUT", "/api/admin/settings/daily.api", map[string]any{"lower": nil}).want(t, 200, "")
 		// With the site's lock on, a tenant cannot set it, and the value it kept stays.
 		f.root.do("PUT", "/api/admin/settings/daily.own", map[string]any{"lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
-		f.admA.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/daily.own", map[string]any{"value": false}).want(t, 409, "setting_locked")
+		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/daily.own", map[string]any{"value": false}).want(t, 409, "setting_locked")
 		if own(f.admB, f.spaceB)["inEffect"] != true {
 			t.Fatal("a locked tenant value counted")
 		}

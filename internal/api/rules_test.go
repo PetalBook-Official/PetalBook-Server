@@ -198,8 +198,8 @@ func TestTheEndOfAWindowIsAuditedOnceWithNoActor(t *testing.T) {
 		until := a.clock.Now().Add(time.Hour)
 		f.root.do("PUT", path, map[string]any{"siteRule": map[string]any{"value": 1, "until": until.Format(time.RFC3339)}}).want(t, 200, "")
 		a.h.CheckBoundaries()
-		if n := peopleOver(t, f, 2); n == 0 {
-			t.Fatal("tenant B has two people over a limit of one")
+		if n := peopleOver(t, f, 3); n == 0 {
+			t.Fatal("tenant B has three people over a limit of one")
 		}
 		a.clock.Advance(time.Hour)
 		a.h.CheckBoundaries()

@@ -4,7 +4,7 @@ import { useTenant } from '@/api/admin'
 import { useSession } from '@/api/hooks'
 import { PageFallback } from '@/components/common'
 import { NotFoundPage } from '@/pages/NotFoundPage'
-import { acrossSite, administers } from '@/lib/access'
+import { acrossSite, administers, ownTenantOf } from '@/lib/access'
 import { useDocumentTitle } from '@/lib/useDocumentTitle'
 import { t } from '@/i18n'
 import { tc } from '@/i18n/console'
@@ -47,7 +47,7 @@ export default function AdminRoute() {
   // of scopes says which); their own tenant is their console already, and any other is an address that leads there.
   if (scope !== null && !siteUser) {
     if (scopes.isPending) return <PageFallback />
-    const listed = scope !== user?.tenant?.id && scopes.data?.some((s) => s.kind === 'tenant' && s.id === scope)
+    const listed = scope !== ownTenantOf(user)?.id && scopes.data?.some((s) => s.kind === 'tenant' && s.id === scope)
     if (!listed) return <Navigate to={['/admin', ...rest].join('/')} replace />
   }
   // Someone who administers nothing in their own tenant, only others (a role there), lands in the first of them.
@@ -70,7 +70,7 @@ function Console({ scope, segments, siteUser }: { scope: string | null; segments
   const actsAsSite = siteUser
   const site = actsAsSite && scope === null
   const tenant = useTenant(scope)
-  const ownTenant = useSession().data?.user?.tenant
+  const ownTenant = ownTenantOf(useSession().data?.user)
   const ownTenantName = ownTenant?.name
   // An organisation's console: a tenant's (its own administrator's, or a site administrator's in its scope), not the
   // default tenant's, which is no organisation.
@@ -97,6 +97,9 @@ function Console({ scope, segments, siteUser }: { scope: string | null; segments
     return <NotFoundPage />
   if (scope !== null && tenant.isPending) return <PageFallback />
   if (!section) return <Navigate to={path('users')} replace />
+  // A person's page is their account's, which only the site's administrators act on: an organization's console lists
+  // its members and has no page of a person (3.7).
+  if (person && scope !== null) return <Navigate to={path('users')} replace />
   if (!person && !ofTenant && second !== undefined && tab?.key !== second)
     return <Navigate to={path(section.key)} replace />
   if (!person && !ofTenant && third !== undefined) return <Navigate to={path(section.key, tab?.key)} replace />

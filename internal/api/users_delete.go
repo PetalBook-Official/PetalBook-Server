@@ -96,7 +96,7 @@ func (s *server) blockersOf(ctx context.Context, actor store.User, access authz.
 	if target.ID == actor.ID {
 		blockers = append(blockers, map[string]any{"reason": "self", "message": "you cannot delete your own account"})
 	}
-	if target.IsSiteAdmin() && !target.Disabled && !s.opt.Store.TenantDisabled(target.TenantID) {
+	if target.IsSiteAdmin() && !target.Disabled {
 		n, err := store.CountEnabledAdmins(ctx, s.opt.Store.Q())
 		if err != nil {
 			return nil, false, err
@@ -201,6 +201,9 @@ func (s *server) userDeletionOf(c *call, id, heir string, transfers map[string]s
 }
 
 func (s *server) adminUserDeletion(c *call) {
+	if !s.heldAccount(c, authz.TenantUsersDelete, "user_not_found") {
+		return
+	}
 	out, ok := s.userDeletionOf(c, c.r.PathValue("user"), c.r.URL.Query().Get("heir"), nil)
 	if !ok {
 		return
@@ -230,6 +233,9 @@ type deletedUser struct {
 // deleteUser deletes a person, in the order that makes a half done deletion
 // harmless (see the top of the file).
 func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*deletedUser, error) {
+	if !in.Access.SiteWide(authz.TenantUsersDelete) {
+		return nil, auth.ErrAccountNotHeld()
+	}
 	sc := store.ScopeOf(in.Actor)
 	target, err := store.GetUser(ctx, s.opt.Store.Q(), sc, id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -348,7 +354,7 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 		if ids == nil {
 			ids = []string{}
 		}
-		s.auth.AuditIn(ctx, auth.AuditEvent{Kind: "user_deleted", Actor: in.Actor.ID, User: id, Username: target.Username, Tenant: target.TenantID, IP: in.IP,
+		s.auth.AuditIn(ctx, auth.AuditEvent{Kind: "user_deleted", Actor: in.Actor.ID, User: id, Username: target.Username, Tenant: store.DefaultTenantID, IP: in.IP,
 			Detail: map[string]any{"item": item.ID, "user": id, "username": target.Username, "transfers": transfersDetail(out.Transfers), "recycled": ids, "reason": in.Reason, "bulk": in.Bulk}})
 	}
 	return out, nil
@@ -428,6 +434,9 @@ func (s *server) revokeUserAccess(ctx context.Context, id string) error {
 }
 
 func (s *server) adminDeleteUser(c *call) {
+	if !s.heldAccount(c, authz.TenantUsersDelete, "user_not_found") {
+		return
+	}
 	var req struct {
 		Heir      string            `json:"heir"`
 		Transfers map[string]string `json:"transfers"`

@@ -38,6 +38,7 @@ import { absoluteTime } from '@/lib/time'
 import { t } from '@/i18n'
 import { tg } from '@/i18n/github'
 import { SettingsNote, SettingsSection } from './SettingsParts'
+import { ownTenantOf } from '@/lib/access'
 
 // The installations of the site's GitHub App that belong to one owner (docs/api.md, "The GitHub provider",
 // "Installations"): the person's own, in their settings, and the organisation's, in its console. Both offer "Install
@@ -340,7 +341,7 @@ function Disconnect({
   // The organisation's storage target made through it: the warning says what stops working (docs/api.md, "The
   // tenant's storage target").
   const scope = useScope()
-  const own = useSession().data?.user?.tenant?.id ?? ''
+  const own = ownTenantOf(useSession().data?.user)?.id ?? ''
   const targets = useStorageTarget(scope ?? own, of === 'org')
   const asTarget = [targets.data?.target, ...(targets.data?.old ?? [])].find((x) => x?.installation === i.id)
   const go = async () => {

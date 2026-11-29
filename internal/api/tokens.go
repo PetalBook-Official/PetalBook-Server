@@ -291,7 +291,7 @@ func (s *server) createToken(c *call) {
 	for i, sp := range t.Spaces {
 		ids[i] = sp.ID
 	}
-	s.audit(c, auth.AuditEvent{Kind: "token_created", Actor: c.user().ID, User: c.user().ID,
+	s.audit(c, auth.AuditEvent{Kind: "token_created", Actor: c.user().ID, User: c.user().ID, Tenant: t.TenantID,
 		Detail: map[string]any{"token": t.ID, "name": t.Name, "access": t.Access, "spaces": ids}})
 	c.w.Header().Set("Location", "/api/account/tokens")
 	writeJSON(c.w, http.StatusCreated, struct {
@@ -396,6 +396,9 @@ func (s *server) audit(c *call, ev auth.AuditEvent) {
 // --- administration -----------------------------------------------------------
 
 func (s *server) adminListTokens(c *call) {
+	if !s.accountsOnly(c, authz.TenantTokensRead) {
+		return
+	}
 	sc, ok := s.adminScope(c)
 	if !ok {
 		return
@@ -444,4 +447,9 @@ func (s *server) adminListTokens(c *call) {
 	}{items, next})
 }
 
-func (s *server) adminRevokeToken(c *call) { s.revokeToken(c, "") }
+func (s *server) adminRevokeToken(c *call) {
+	if !s.accountsOnly(c, authz.TenantTokensRevoke) {
+		return
+	}
+	s.revokeToken(c, "")
+}

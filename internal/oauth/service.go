@@ -180,16 +180,21 @@ func (s *Service) OnFor(ctx context.Context, tenant string) (bool, error) {
 	return s.cfg.Machine.MCPOn(ctx, tenant)
 }
 
-// onForUser says whether MCP is on for a person (their tenant's, from the cache).
+// onForUser says whether MCP is on for a person: in the tenant a new grant of
+// theirs would be bound to (their primary one, see Store.PrimaryTenant).
 func (s *Service) onForUser(ctx context.Context, userID string) (bool, error) {
-	u, err := s.cfg.Users.CachedUser(ctx, userID)
+	_, err := s.cfg.Users.CachedUser(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) {
 		return true, nil // a person who is gone is refused at the exchange (ownerUsable)
 	}
 	if err != nil {
 		return false, err
 	}
-	return s.OnFor(ctx, u.TenantID)
+	tenant, err := s.cfg.Store.PrimaryTenant(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return s.OnFor(ctx, tenant)
 }
 
 // Run keeps the tables tidy until ctx ends: grants nobody refreshed for 90 days

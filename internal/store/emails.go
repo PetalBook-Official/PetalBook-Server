@@ -165,27 +165,25 @@ func storedEmailKey(email string) string {
 // transaction. A taken username or id is a unique violation (see UniqueOn); a
 // taken address is ErrEmailTaken.
 //
-// The account has no role of its own: u.Role, when it is not empty, is written
-// as the person's membership of their tenant (via ViaAdmin; a person of the
-// default tenant has one only for a role other than the one they have without
-// a row, see HomeRoleIsImplicit). The paths that need a way in, a cap or an
-// audit row leave Role empty and call AddMembership after.
+// The account has no tenant and no role of its own: u.Role, when it is not
+// empty, is written as the person's membership of the default tenant, their
+// personal home (via ViaAdmin; only for a role other than the one they have
+// without a row, see HomeRoleIsImplicit). A membership of an organisation is
+// the caller's, with AddMembership after (it needs a way in, a cap and an audit
+// row of its own).
 func InsertUser(ctx context.Context, q Q, u User) error {
-	if u.TenantID == "" {
-		u.TenantID = DefaultTenantID
-	}
 	return atomically(ctx, q, func(q Q) error {
 		// The row starts without its address; SetPrimaryEmail writes it and
 		// its copy.
-		_, err := q.Exec(ctx, `INSERT INTO users(`+userInsertCols+`, name_key, email_key) VALUES (?, ?, ?, '', ?, ?, 0, ?, ?, ?, ?, ?, '')`,
-			u.ID, u.Username, u.Name, b2i(u.Disabled), ms(u.Created), b2i(u.PasskeyRequired), u.TenantID, b2i(u.SiteAdmin), b2i(u.RemoteExempt),
+		_, err := q.Exec(ctx, `INSERT INTO users(`+userInsertCols+`, name_key, email_key) VALUES (?, ?, ?, '', ?, ?, 0, ?, ?, ?, ?, '')`,
+			u.ID, u.Username, u.Name, b2i(u.Disabled), ms(u.Created), b2i(u.PasskeyRequired), b2i(u.SiteAdmin), b2i(u.RemoteExempt),
 			FoldName(u.Name))
 		if err != nil {
 			return err
 		}
-		if u.Role != "" && !HomeRoleIsImplicit(u.TenantID, u.Role, u.SiteAdmin) {
+		if u.Role != "" && !HomeRoleIsImplicit(DefaultTenantID, u.Role, u.SiteAdmin) {
 			if _, err := q.Exec(ctx, `INSERT INTO tenant_members(`+memberCols+`)
-				VALUES (?, ?, ?, '', ?, 'active', 0, ?, ?)`, u.TenantID, u.ID, u.Role, ViaAdmin, ms(u.Created), FoldName(u.Name)); err != nil {
+				VALUES (?, ?, ?, '', ?, 'active', 0, ?, ?)`, DefaultTenantID, u.ID, u.Role, ViaAdmin, ms(u.Created), FoldName(u.Name)); err != nil {
 				return err
 			}
 		}
@@ -194,7 +192,7 @@ func InsertUser(ctx context.Context, q Q, u User) error {
 				return err
 			}
 		}
-		return usageOfNewUser(ctx, q, u.ID, u.TenantID, u.Created)
+		return usageOfNewUser(ctx, q, u.ID, DefaultTenantID, u.Created)
 	})
 }
 

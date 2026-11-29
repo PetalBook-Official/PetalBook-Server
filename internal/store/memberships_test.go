@@ -320,7 +320,7 @@ func TestAccountColumnsAndMembershipStayTogether(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := st.Tx(ctx, func(q store.Q) error {
-			if err := store.InsertUser(ctx, q, store.User{ID: "Ux", Username: "ux", Name: "Ux", Role: "member", Created: now, TenantID: tenB}); err != nil {
+			if err := storetest.InsertUserIn(ctx, q, store.User{ID: "Ux", Username: "ux", Name: "Ux", Role: "member", Created: now}, tenB); err != nil {
 				return err
 			}
 			_, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: tenB, User: "Ux", Role: "member", Via: "invite", Now: now})
@@ -328,13 +328,13 @@ func TestAccountColumnsAndMembershipStayTogether(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.SetRole(ctx, st.Q(), "Ux", "admin"); err != nil {
+		if err := store.SetMembershipRole(ctx, st.Q(), tenB, "Ux", "admin", ""); err != nil {
 			t.Fatal(err)
 		}
 		if m, _ := store.GetMembership(ctx, st.Q(), tenB, "Ux"); m.Role != "admin" || m.RoleSource != "" {
 			t.Fatalf("%+v", m)
 		}
-		if err := store.SetRoleFromIdP(ctx, st.Q(), "Ux", "admin", "", "member", "idp:P:admin"); err != nil {
+		if err := store.SetRoleFromIdP(ctx, st.Q(), tenB, "Ux", "admin", "", "member", "idp:P:admin"); err != nil {
 			t.Fatal(err)
 		}
 		if m, _ := store.GetMembership(ctx, st.Q(), tenB, "Ux"); m.Role != "member" || m.RoleSource != "idp:P:admin" {
@@ -440,6 +440,63 @@ func TestGrantAndRemovalAtTheSameTimeLeaveNoOrphan(t *testing.T) {
 		wg.Wait()
 		if k := count(t, st, `SELECT COUNT(*) FROM role_grants g WHERE NOT EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = g.tenant_id AND m.user_id = g.subject_id)`); k != 0 {
 			t.Fatalf("%d grants without a membership", k)
+		}
+	})
+}
+
+// Two administrators of a tenant who demote, suspend or remove each other at
+// the same time leave it one: the last-administrator check is counted in the
+// transaction of the write, under the tenant's lock.
+func TestAdministratorsChangingEachOtherAtOnceLeaveOne(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		ids := orgWithPeople(t, st, tenB, 2)
+		x, y := ids[0], ids[1]
+		member, suspended := "member", store.MemberSuspended
+		changes := map[string]func(user string) error{
+			"demote": func(user string) error {
+				return store.ChangeMembership(ctx, st.Q(), tenB, user, store.MembershipChange{Role: &member, KeepAdmin: true})
+			},
+			"suspend": func(user string) error {
+				return store.ChangeMembership(ctx, st.Q(), tenB, user, store.MembershipChange{State: &suspended, KeepAdmin: true})
+			},
+			"remove": func(user string) error {
+				return store.RemoveMembershipKeeping(ctx, st.Q(), tenB, user, true)
+			},
+		}
+		for name, change := range changes {
+			for round := 0; round < 5; round++ {
+				for _, id := range []string{x, y} {
+					if err := st.Tx(ctx, func(q store.Q) error { return store.RemoveMembership(ctx, q, tenB, id) }); err != nil && !errors.Is(err, store.ErrNotFound) {
+						t.Fatal(err)
+					}
+					if _, err := add(st, tenB, id, "admin", "invite", nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var wg sync.WaitGroup
+				errs := make([]error, 2)
+				for i, id := range []string{x, y} {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						errs[i] = change(id)
+					}()
+				}
+				wg.Wait()
+				refused := 0
+				for _, err := range errs {
+					switch {
+					case errors.Is(err, store.ErrLastAdmin):
+						refused++
+					case err != nil:
+						t.Fatalf("%s: %v", name, err)
+					}
+				}
+				if _, total, err := store.TenantAdmins(ctx, st.Q(), store.InTenant(tenB), 5); err != nil || total != 1 || refused != 1 {
+					t.Fatalf("%s round %d: %d administrators left, %d refused, %v", name, round, total, refused, err)
+				}
+			}
 		}
 	})
 }

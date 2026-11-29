@@ -7,13 +7,15 @@ import { DEMO_ADMIN, DEMO_MEMBER, DEMO_VIEWER, type UserRec } from '../data/peop
 import { add, newId, Refusal, reply, rfc3339, type Ctx, type Route } from '../kit.ts'
 
 export const view = ({ password: _p, passkeys: _k, ...user }: UserRec): SessionUser => (void _p, void _k, user)
+// The person as a session and a sign-in say them: with the memberships (none) and the organization a request acts in.
+const sessionView = (u: UserRec): SessionUser => ({ ...view(u), tenants: [], current: u.tenant?.id ?? '0000000000' })
 export const current = (a: AuthData) => a.users.find((u) => u.id === a.signedIn)
 
 // What every sign-in answers: the person with their permissions, and the hold on the session.
 function signIn(a: AuthData, u: UserRec): SignInAnswer {
   a.signedIn = u.id
   a.ended = undefined
-  return { user: view(u), hold: a.hold }
+  return { user: sessionView(u), hold: a.hold }
 }
 
 // A new account takes after the demo person of its role: what that role holds is declared in data/people.ts.
@@ -40,7 +42,7 @@ export const authRoutes: Route[] = [
       const user = current(a)
       return {
         mode: a.mode,
-        user: user ? view(user) : null,
+        user: user ? sessionView(user) : null,
         setup: a.setup,
         hold: user ? a.hold : null,
         ...(a.ended && !user ? { endedReason: a.ended } : {}),

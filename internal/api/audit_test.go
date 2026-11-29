@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/csv"
+	"petalbook.app/server/internal/store"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func TestAuditFiltersCategoriesAndVisibility(t *testing.T) {
 		}
 		// The fixture's own administration records its capacity too (the site
 		// administrator's setting and new tenant; B's administrator's invites).
-		if got := auditCounts(t, f.root, "&capacity=site_admin"); got["setting_changed"] != 4 || got["tenant_created"] != 1 || got["invites_batch"] != 0 || got["tenant_changed"] != 0 {
+		if got := auditCounts(t, f.root, "&capacity=site_admin"); got["setting_changed"] != 5 || got["tenant_created"] != 2 || got["invites_batch"] != 0 || got["tenant_changed"] != 0 {
 			t.Fatalf("capacity: %v", got)
 		}
 		for _, it := range f.root.do("GET", "/api/admin/audit?limit=200&capacity=tenant_admin", nil).want(t, 200, "").body["items"].([]any) {
@@ -113,7 +114,8 @@ func TestAuditOptionalCategoriesFollowTheirSettings(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		logins := func() int { return auditCounts(t, f.root, "&kind=login&tenant="+f.tenB)["login"] }
+		// A sign-in is the account's: the personal home's rows, whatever organisations the person is in.
+		logins := func() int { return auditCounts(t, f.root, "&kind=login&tenant="+store.DefaultTenantID)["login"] }
 		signIn := func() {
 			a.newClient("").do("POST", "/api/login", map[string]any{"identifier": "mem-b", "password": pw}).want(t, 200, "")
 		}
@@ -142,7 +144,7 @@ func TestAuditOptionalCategoriesFollowTheirSettings(t *testing.T) {
 		}
 		// A tenant may switch it back on for itself while the site only allows.
 		f.root.putSetting("audit.signins", true).want(t, 200, "")
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/audit.signins", map[string]any{"value": false}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/audit.signins", map[string]any{"value": false}).want(t, 200, "")
 		signIn()
 		if logins() != before+1 {
 			t.Fatal("a sign-in was written for a tenant that turned them off")

@@ -33,6 +33,7 @@ import { t } from '@/i18n'
 import { tm } from '@/i18n/mail'
 import { mailLang } from '@/pages/auth/MailPages'
 import { useScope } from './TenantScope'
+import { ownTenantOf } from '@/lib/access'
 
 const to = tm.org
 const OWN_SENDER = 'mail.ownSender'
@@ -44,7 +45,7 @@ const errorText = (e: unknown) => (e instanceof ApiError ? (to.errors[e.code] ??
 // console: the tenant whose scope the console is in, or the administrator's own.
 export function OrgMail() {
   const scope = useScope()
-  const own = useSession().data?.user?.tenant?.id ?? ''
+  const own = ownTenantOf(useSession().data?.user)?.id ?? ''
   return (
     <div className="max-w-3xl">
       <TenantMail tenant={scope ?? own} />

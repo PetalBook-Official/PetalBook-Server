@@ -131,7 +131,7 @@ func TestTheWebhookTakesUninstallsWhenOffAndRechecksTheClaimer(t *testing.T) {
 		}
 		// adm-b is no longer an administrator when GitHub's event comes.
 		admBID := f.admB.do("GET", "/api/session", nil).body["user"].(map[string]any)["id"].(string)
-		b2.do("PATCH", "/api/users/"+admBID, map[string]any{"role": "member"}).want(t, 200, "")
+		b2.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+admBID, map[string]any{"role": "member"}).want(t, 200, "")
 		for _, e := range a.fake.Events() {
 			deliverGitHub(t, a, e).want(t, 204, "")
 		}

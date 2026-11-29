@@ -206,7 +206,7 @@ func TestStorageSummaryIsStoredNumbersPerTenant(t *testing.T) {
 			return r.body["summary"].(map[string]any)
 		}
 		sa, sb, site := sumOf(f.admA, "/api/admin/storage"), sumOf(f.admB, "/api/admin/storage"), sumOf(f.root, "/api/admin/storage")
-		if sa["tenant"] != store.DefaultTenantID || sb["tenant"] != f.tenB || site["tenant"] != nil {
+		if sa["tenant"] != f.tenA || sb["tenant"] != f.tenB || site["tenant"] != nil {
 			t.Fatalf("%v %v %v", sa["tenant"], sb["tenant"], site["tenant"])
 		}
 		if sa["usageBytes"] != float64(4096) || sb["usageBytes"] != float64(4096) || site["usageBytes"] != float64(8192) {

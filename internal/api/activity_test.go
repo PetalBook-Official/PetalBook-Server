@@ -47,7 +47,7 @@ func TestOptionalAuditCategoriesWriteRowsOnlyWhenOn(t *testing.T) {
 
 		// Tenant A switches them on; tenant B's own are still off.
 		for _, k := range []string{"audit.reads", "audit.downloads", "audit.api"} {
-			f.admA.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/"+k, map[string]any{"value": true}).want(t, 200, "")
+			f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/"+k, map[string]any{"value": true}).want(t, 200, "")
 		}
 		use()
 		use() // a reload loop: the read and the download are noted once
@@ -111,7 +111,7 @@ func TestActivityNeedsTheThingToExist(t *testing.T) {
 		ctx := context.Background()
 		f := newTenFx(t, a)
 		for _, k := range []string{"audit.reads", "audit.downloads"} {
-			f.admA.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/"+k, map[string]any{"value": true}).want(t, 200, "")
+			f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/"+k, map[string]any{"value": true}).want(t, 200, "")
 		}
 		base := "/api/spaces/" + f.spaceA
 		f.memA.do("GET", base+"/pages/"+fakeID, nil).want(t, 404, "")
@@ -140,7 +140,7 @@ func TestAuditShowsFilePathsOnlyToWhoCanOpenTheSpace(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		ctx := context.Background()
 		f := newTenFx(t, a)
-		f.admA.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/audit.reads", map[string]any{"value": true}).want(t, 200, "")
+		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/audit.reads", map[string]any{"value": true}).want(t, 200, "")
 		base := "/api/spaces/" + f.spaceA
 		id := f.admA.do("POST", base+"/pages", map[string]any{"meta": map[string]any{"title": "P"}, "body": "x\n"}).want(t, 201, "").body["id"].(string)
 		file := f.memA.upload(base, id, "secret-merger.txt", []byte("hello")).want(t, 201, "").body["path"].(string)
@@ -148,7 +148,7 @@ func TestAuditShowsFilePathsOnlyToWhoCanOpenTheSpace(t *testing.T) {
 		a.auth.FlushAudit(ctx)
 
 		// A tenant administrator who is not a member of the space.
-		if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "adm-a2", Role: "admin", Password: pw, TenantID: store.DefaultTenantID}); err != nil {
+		if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "adm-a2", Role: "admin", Password: pw, TenantID: f.tenA}); err != nil {
 			t.Fatal(err)
 		}
 		other := a.newClient("")
@@ -230,7 +230,7 @@ func TestMCPPageReadIsRecordedLikeTheRESTRead(t *testing.T) {
 		f := newTenFx(t, a)
 		base := "/api/spaces/" + f.spaceA
 		id := f.admA.do("POST", base+"/pages", map[string]any{"meta": map[string]any{"title": "T"}, "body": "x\n"}).want(t, 201, "").body["id"].(string)
-		f.admA.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/audit.reads", map[string]any{"value": true}).want(t, 200, "")
+		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/audit.reads", map[string]any{"value": true}).want(t, 200, "")
 		f.tokA.tool("page_get", map[string]any{"space": f.spaceA, "id": id}).ok(t)
 		f.tokA.tool("page_get", map[string]any{"space": f.spaceA, "id": id}).ok(t)
 		f.tokA.tool("page_get", map[string]any{"space": f.spaceA, "id": fakeID}) // nothing there: no row

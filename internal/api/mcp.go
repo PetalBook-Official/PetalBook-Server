@@ -150,14 +150,14 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request, sdk http.Handl
 		s.fail(w, err)
 		return
 	}
-	if on, err := s.mcpOnFor(r.Context(), p.User.TenantID); err != nil {
+	if on, err := s.mcpOnFor(r.Context(), boundTenant(p)); err != nil {
 		s.fail(w, err)
 		return
 	} else if !on {
 		writeError(w, http.StatusNotFound, "not_found", "No such endpoint.")
 		return
 	}
-	if !s.meterRequest(w, p.User.TenantID, true) {
+	if !s.meterRequest(w, boundTenant(p), true) {
 		return
 	}
 	// The request is read here, so that one that is too large answers 413 in
@@ -171,7 +171,7 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request, sdk http.Handl
 		writeError(w, http.StatusRequestEntityTooLarge, "invalid", fmt.Sprintf("The request body is larger than %d bytes.", mcpMaxRequest))
 		return
 	}
-	if wrapped, done := s.apiCalls(w, &call{w: w, r: r, p: p}, mcpPath, p.User.TenantID); done != nil {
+	if wrapped, done := s.apiCalls(w, &call{w: w, r: r, p: p}, mcpPath, boundTenant(p)); done != nil {
 		w = wrapped
 		defer done()
 	}
@@ -372,7 +372,7 @@ func addTool[In any](t *mcpTools, name, desc string, write bool, kinds map[strin
 		if p == nil {
 			return t.errorResult(mcpErr("internal", "the request has no credential")), nil, nil
 		}
-		c := &mcpCall{t: t, s: t.s, ctx: space.ContextWithMaxFile(space.ContextWithVia(ctx, space.ViaMCP), t.s.fileLimitFor(ctx, p.User.TenantID)), p: p, req: req}
+		c := &mcpCall{t: t, s: t.s, ctx: space.ContextWithMaxFile(space.ContextWithVia(ctx, space.ViaMCP), t.s.fileLimitFor(ctx, boundTenant(p))), p: p, req: req}
 		out, err := fn(c, in)
 		if err != nil {
 			return t.errorResult(t.s.toolError(err)), nil, nil

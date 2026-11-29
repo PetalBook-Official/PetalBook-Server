@@ -375,7 +375,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 		}
 		return nil, err
 	}
-	if u.Disabled || s.st.TenantDisabled(u.TenantID) {
+	if s.disabledFor(ctx, u) {
 		return nil, fail("disabled", u)
 	}
 	if s.localRefusedUser(ctx, st, u) {
@@ -397,7 +397,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 	if err := store.PasskeyTouch(ctx, s.st.Q(), credID(res.Credential.ID), s.now()); err != nil {
 		s.log.Warn("could not record the sign-in on its passkey", "error", err)
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: u.TenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "passkey"}})
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "passkey"}})
 	return &LoginResult{User: u, Token: tok, Held: held, HeldBy: holdBy}, nil
 }
 
@@ -550,7 +550,9 @@ func (s *Service) DeletePasskey(ctx context.Context, actor *Principal, userID, i
 	by := "user"
 	if actor.User.ID != userID {
 		by = "admin"
-		// A person of another tenant is no person at all.
+		if !actor.Access.SiteWide(authz.TenantUsersManage) {
+			return ErrAccountNotHeld()
+		}
 		u, err := store.GetUser(ctx, s.st.Q(), store.ScopeOf(actor.User), userID)
 		if errors.Is(err, store.ErrNotFound) {
 			return errf(NotFound, "No such user.")

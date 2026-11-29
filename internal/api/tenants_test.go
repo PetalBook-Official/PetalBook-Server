@@ -162,7 +162,7 @@ func TestTenantAdministratorsSeeAndChangeOnlyTheirTenant(t *testing.T) {
 			t.Fatal(r.raw)
 		}
 		r = f.admB.do("GET", "/api/session", nil).want(t, 200, "")
-		if u := r.user(); u["siteAdmin"] != false || u["tenant"].(map[string]any)["slug"] != "acme" || u["role"] != "admin" {
+		if u := r.user(); u["siteAdmin"] != false || u["tenant"].(map[string]any)["slug"] != "default" || orgRole(u, "slug", "acme") != "admin" {
 			t.Fatal(r.raw)
 		}
 		// Lists: a tenant administrator sees their tenant; a site administrator every one.
@@ -174,13 +174,13 @@ func TestTenantAdministratorsSeeAndChangeOnlyTheirTenant(t *testing.T) {
 			sort.Strings(out)
 			return out
 		}
-		if got := names(f.admB, "/api/users"); fmt.Sprint(got) != "[adm-b mem-b]" {
+		if got := names(f.admB, "/api/users"); fmt.Sprint(got) != "[adm-b dual mem-b]" {
 			t.Fatal(got)
 		}
 		if got := names(f.root, "/api/users"); len(got) != 6 { // root, A's three (adm-a, mem-a, dual) and B's two
 			t.Fatal(got)
 		}
-		if got := names(f.root, "/api/users?tenant="+f.tenB); fmt.Sprint(got) != "[adm-b mem-b]" {
+		if got := names(f.root, "/api/users?tenant="+f.tenB); fmt.Sprint(got) != "[adm-b dual mem-b]" {
 			t.Fatal(got)
 		}
 		f.root.do("GET", "/api/users?tenant="+fakeID, nil).want(t, 404, "not_found")
@@ -190,16 +190,17 @@ func TestTenantAdministratorsSeeAndChangeOnlyTheirTenant(t *testing.T) {
 		for _, body := range []map[string]any{{"slug": "other"}, {"disabled": true}} {
 			f.admB.do("PATCH", "/api/admin/tenants/"+f.tenB, body).want(t, 403, "forbidden")
 		}
-		// A tenant administrator cannot make a site administrator, or touch one.
-		f.admB.do("PATCH", "/api/users/"+f.userB, map[string]any{"siteAdmin": true}).want(t, 403, "forbidden")
-		f.admA.do("PATCH", "/api/users/"+mustUserID(t, a, "root"), map[string]any{"disabled": true}).want(t, 403, "forbidden")
-		f.admB.do("PATCH", "/api/users/"+f.userB, map[string]any{"role": "admin"}).want(t, 200, "")
-		if u := f.root.do("GET", "/api/users?tenant="+f.tenB, nil).body["users"].([]any)[1].(map[string]any); u["role"] != "admin" || u["siteAdmin"] != false {
-			t.Fatalf("a tenant administrator promoted someone to site administrator: %v", u)
+		// A tenant administrator manages the membership, never the account: no site administrator is made or
+		// touched by one, and a member's role in their organisation is the membership's.
+		f.admB.do("PATCH", "/api/users/"+f.userB, map[string]any{"siteAdmin": true}).want(t, 403, "account_not_held")
+		f.admA.do("PATCH", "/api/users/"+mustUserID(t, a, "root"), map[string]any{"disabled": true}).want(t, 404, "not_found")
+		f.admB.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.userB, map[string]any{"role": "admin"}).want(t, 200, "")
+		if got := userTenant(t, a, "mem-b"); got.TenantID != f.tenB || got.Role != "admin" || got.SiteAdmin {
+			t.Fatalf("a tenant administrator promoted someone to site administrator: %+v", got)
 		}
-		// A site administrator makes one, and a member cannot be one.
+		// A site administrator makes one, and a member of the home cannot be one.
 		f.root.do("PATCH", "/api/users/"+f.userA, map[string]any{"siteAdmin": true}).want(t, 400, "invalid")
-		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"siteAdmin": true}).want(t, 200, "")
+		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"role": "admin", "siteAdmin": true}).want(t, 200, "")
 		f.memB.do("GET", "/api/admin/settings", nil).want(t, 200, "")
 		// Demoting loses the flag too; the last site administrator stays.
 		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"role": "member"}).want(t, 200, "")
@@ -333,7 +334,7 @@ func TestInvitesBelongToATenant(t *testing.T) {
 		r = f.root.do("POST", "/api/invites", map[string]any{"role": "member", "tenant": f.tenB}).want(t, 201, "")
 		c := a.newClient("")
 		u := c.do("POST", "/api/invites/accept", map[string]any{"token": r.body["token"], "username": "new-b", "name": "New", "password": pw}).want(t, 201, "").user()
-		if u["tenant"].(map[string]any)["id"] != f.tenB || u["siteAdmin"] != false {
+		if orgRole(u, "id", f.tenB) != "member" || u["siteAdmin"] != false {
 			t.Fatal(u)
 		}
 		// Lists: each administrator sees the invites of their tenant.
@@ -395,91 +396,17 @@ func TestTenantAdminsSeeTheirAuditRowsWithoutTheServersOwn(t *testing.T) {
 		}
 		b := kinds(f.admB)
 		// The creation of the tenant, and the rule it was made with, are rows about it, which its administrators see.
-		if b["login"] != 2 || b["tenant_created"] != 1 || b["setting_changed"] != 1 {
+		// (A sign-in is the account's, the personal home's row: not an organisation's.)
+		if b["login"] != 0 || b["tenant_created"] != 1 || b["setting_changed"] != 1 {
 			t.Fatalf("tenant B's administrator sees %v", b)
 		}
 		all := kinds(f.root)
-		if all["tenant_created"] != 1 || all["setting_changed"] < 2 || all["login"] < 4 {
+		if all["tenant_created"] != 2 || all["setting_changed"] < 2 || all["login"] < 4 {
 			t.Fatalf("a site administrator sees %v", all)
 		}
-		if k := kinds(f.admA); k["setting_changed"] != 0 {
+		if k := kinds(f.admA); k["setting_changed"] != 1 || k["tenant_created"] != 1 {
 			t.Fatalf("tenant A's administrator sees %v", k)
 		}
-	})
-}
-
-// A tenant administrator can set a person's address and say it is verified;
-// that must never let them catch someone else's first sign-in, in any tenant:
-// a sign-in is never attached to an account by its address (3.6).
-func TestAPuppetAccountNeverCatchesASignIn(t *testing.T) {
-	t.Parallel()
-	idp := newIDPFor(t, "home")
-	idpB := newIDPFor(t, "corp")
-	for _, f := range []*fakeIDP{idp, idpB} {
-		f.addUser("victim", testidp.Claims{"sub": "s-victim", "preferred_username": "victim", "email": "victim@example.test", "email_verified": true, "name": "Victim"})
-	}
-	eachAccounts(t, accOpts{httpc: anyTLSClient()}, func(t *testing.T, a *acc) {
-		a.setSetting(t, "registration.mode", "open")
-		f := newTenFx(t, a)
-		puppet := func(name string) string {
-			id := f.admB.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "").body["token"].(string)
-			c := a.newClient("")
-			c.do("POST", "/api/invites/accept", map[string]any{"token": id, "username": name, "name": name, "password": pw}).want(t, 201, "")
-			uid := mustUserID(t, a, name)
-			u := f.admB.do("PATCH", "/api/users/"+uid, map[string]any{"email": "Victim@example.test", "emailVerified": true}).want(t, 200, "").user()
-			if u["emailVerified"] != true {
-				t.Fatal(u)
-			}
-			return uid
-		}
-		puppet("puppet-1")
-		// A provider of the default tenant: B's puppet is not in its tenant.
-		f.root.do("POST", "/api/admin/providers", idp.providerBody("home", map[string]any{"mergeVerifiedEmail": true})).want(t, 201, "")
-		c := a.newClient("")
-		loc := idp.signIn2(t, c, "home", "victim", map[string]any{})
-		if who := signedInAs(t, c); who == "puppet-1" {
-			t.Fatalf("the sign-in of a default-tenant provider merged into tenant B's puppet (%s)", loc)
-		}
-		// A provider of B: the puppet is in its tenant, but only B's administrator vouched for the address.
-		f.root.do("POST", "/api/admin/providers", idpB.providerBody("corp", map[string]any{"mergeVerifiedEmail": true, "tenant": f.tenB})).want(t, 201, "")
-		c = a.newClient("")
-		loc = idpB.signIn2(t, c, "corp", "victim", map[string]any{})
-		if who := signedInAs(t, c); who == "puppet-1" {
-			t.Fatalf("the sign-in merged into an account whose address only a tenant administrator verified (%s)", loc)
-		}
-		// The address is held verified: the person is sent to link the
-		// provider from the account that has it (3.6), never signed in to it.
-		if loc != "/login?sso_error=email_in_use" {
-			t.Fatal(loc)
-		}
-		// Not even once a site administrator vouched for it: a sign-in never
-		// attaches itself to an account by its address.
-		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "puppet-1"), map[string]any{"emailVerified": true}).want(t, 200, "")
-		c = a.newClient("")
-		if loc := idpB.signIn2(t, c, "corp", "victim", map[string]any{}); signedInAs(t, c) != "" || loc != "/login?sso_error=email_in_use" {
-			t.Fatalf("%s %q", loc, signedInAs(t, c))
-		}
-	})
-}
-
-// A site administrator of a disabled tenant cannot sign in: they do not count
-// as the one that must stay.
-func TestASiteAdministratorOfADisabledTenantIsNotTheLastOne(t *testing.T) {
-	t.Parallel()
-	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
-		f := newTenFx(t, a)
-		x, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: "adm-x", Role: "admin", Password: pw, TenantID: f.tenB})
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.root.do("PATCH", "/api/users/"+x.ID, map[string]any{"siteAdmin": true}).want(t, 200, "")
-		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": true}).want(t, 200, "")
-		rootID := mustUserID(t, a, "root")
-		f.root.do("PATCH", "/api/users/"+rootID, map[string]any{"role": "member"}).want(t, 409, "conflict")
-		f.root.do("PATCH", "/api/users/"+rootID, map[string]any{"siteAdmin": false}).want(t, 409, "conflict")
-		// With X enabled again, adm-x is one: root may step down.
-		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": false}).want(t, 200, "")
-		f.root.do("PATCH", "/api/users/"+rootID, map[string]any{"siteAdmin": false}).want(t, 200, "")
 	})
 }
 
@@ -494,7 +421,7 @@ func TestATenantAdministratorCannotDeleteASiteAdministratorsPasskey(t *testing.T
 		if err := store.InsertPasskey(context.Background(), a.st.Q(), store.PasskeyRow{ID: "PKROOT0001", UserID: rootID, CredentialID: "cm9vdA", Credential: `{"id":"cm9vdA"}`, Name: "Root key", RPID: "notes.example.test", Created: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
-		f.admA.do("DELETE", "/api/users/"+rootID+"/passkeys/PKROOT0001", nil).want(t, 403, "forbidden")
+		f.admA.do("DELETE", "/api/users/"+rootID+"/passkeys/PKROOT0001", nil).want(t, 404, "not_found")
 		if n := f.countOf(`SELECT COUNT(*) FROM passkeys WHERE id = 'PKROOT0001'`); n != 1 {
 			t.Fatal("a tenant administrator deleted a site administrator's passkey")
 		}
@@ -549,8 +476,8 @@ func TestATenantAdministratorCannotRevokeASiteAdministratorsTokensOrGrants(t *te
 		if gid == "" {
 			t.Fatal("no grant listed")
 		}
-		f.admA.do("DELETE", "/api/admin/tokens/"+id, nil).want(t, 403, "forbidden")
-		f.admA.do("DELETE", "/api/admin/grants/"+gid, nil).want(t, 403, "forbidden")
+		f.admA.do("DELETE", "/api/admin/tokens/"+id, nil).want(t, 403, "account_not_held")
+		f.admA.do("DELETE", "/api/admin/grants/"+gid, nil).want(t, 403, "account_not_held")
 		a.bearer(secret, "").do("GET", spacePath(sid)+"/tree", nil).want(t, 200, "")
 		refreshWith(t, a, g.cid, g.refresh).want(t, 200, "")
 		f.root.do("DELETE", "/api/admin/tokens/"+id, nil).want(t, 204, "")

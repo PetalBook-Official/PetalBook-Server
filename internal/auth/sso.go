@@ -539,7 +539,7 @@ func (s *Service) ssoFailFor(kind, slug, intent, code, ip string, u *store.User,
 	if intent == "test" {
 		return Outcome{Redirect: failURL(intent, code), Clear: clear}
 	}
-	s.Audit(AuditEvent{Kind: "login_failed", Tenant: u.TenantID, User: u.ID, Username: u.Username, IP: ip,
+	s.Audit(AuditEvent{Kind: "login_failed", Tenant: store.DefaultTenantID, User: u.ID, Username: u.Username, IP: ip,
 		Detail: map[string]any{"method": kind, "reason": code, "provider": slug}})
 	return Outcome{Redirect: failURL(intent, code), Clear: clear}
 }
@@ -1062,7 +1062,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		}
 	}
 	s.log.Info("signed in", "user", user.ID, "method", kind, "provider", slug)
-	s.Audit(AuditEvent{Kind: "login", Tenant: user.TenantID, User: user.ID, Username: user.Username, IP: ip, Detail: map[string]any{"method": kind, "provider": slug, "created": created}})
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, User: user.ID, Username: user.Username, IP: ip, Detail: map[string]any{"method": kind, "provider": slug, "created": created}})
 	return out
 }
 
@@ -1084,7 +1084,7 @@ func (s *Service) ssoLogin(ctx context.Context, rt *providerRT, c claimed, ip st
 		if err != nil {
 			return nil, false, nil, err
 		}
-		if u.Disabled || s.st.TenantDisabled(u.TenantID) {
+		if s.disabledFor(ctx, u) {
 			return nil, false, nil, ssoErr("disabled")
 		}
 		// The link row is not trusted to keep to the provider's tenant: the
@@ -1224,7 +1224,7 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	var err error
 	if rt.row.Kind == KindSAML {
 		u, e := store.GetUser(ctx, s.st.Q(), store.AllTenants(), userID)
-		if e != nil || u.Disabled {
+		if e != nil || s.disabledFor(ctx, u) {
 			return ssoErr("expired")
 		}
 		access, e := s.SubjectOf(ctx, *u)
@@ -1540,7 +1540,9 @@ func (s *Service) claimWaiting(ctx context.Context, rt *providerRT, c claimed, e
 	} else if err != nil {
 		return nil, false, err
 	}
-	if u.Disabled || u.TenantID != tenant || s.st.TenantDisabled(tenant) || !row.Primary || !sameAddress(u.Email, email) {
+	if in, err := store.ActiveMember(ctx, s.st.Q(), tenant, u.ID); err != nil {
+		return nil, false, err
+	} else if u.Disabled || !in || s.st.TenantDisabled(tenant) || !row.Primary || !sameAddress(u.Email, email) {
 		return nil, false, nil
 	}
 	if err := s.mayUse(ctx, rt, *u); err != nil {

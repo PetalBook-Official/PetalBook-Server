@@ -52,10 +52,20 @@ func TestNotificationsListNewestFirstInPages(t *testing.T) {
 		if len(all) != 6 || all[0].Kind != store.NotifySync {
 			t.Fatalf("all: %+v", all)
 		}
-		// Another person's rows, and another tenant's, are never listed.
-		other, _ := store.ListNotifications(ctx, st.Q(), "A", "0000000ZZZ", store.NotifyFilter{})
-		if len(other) != 0 {
-			t.Fatalf("a row of one tenant listed in another: %+v", other)
+		// Another person's rows, and another organisation's, are never listed; the
+		// rows of the person's account (their personal home's) are theirs in any
+		// organisation they act in.
+		ensureTenants(t, st, "T000000005")
+		if _, err := store.InsertNotification(ctx, st.Q(), store.Notification{UserID: "A", Tenant: "T000000005", Kind: store.NotifyInvite, Ref: "org", Created: base}); err != nil {
+			t.Fatal(err)
+		}
+		other, _ := store.ListNotifications(ctx, st.Q(), "A", "0000000YYY", store.NotifyFilter{})
+		if len(other) != 6 {
+			t.Fatalf("a row of one organisation listed in another: %+v", other)
+		}
+		own, _ := store.ListNotifications(ctx, st.Q(), "A", "T000000005", store.NotifyFilter{})
+		if len(own) != 7 {
+			t.Fatalf("the organisation's own and the account's: %+v", own)
 		}
 		for _, n := range all {
 			if n.UserID != "A" {

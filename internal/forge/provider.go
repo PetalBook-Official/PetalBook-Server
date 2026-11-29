@@ -185,11 +185,11 @@ func (p *Provider) visibleTo(ctx context.Context, userID string) error {
 	if r.Owner == store.ConnProviderSite {
 		return nil
 	}
-	t, err := store.UserTenant(ctx, p.m.opt.Store.Q(), userID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	in, err := store.ActiveMember(ctx, p.m.opt.Store.Q(), r.Owner, userID)
+	if err != nil {
 		return err
 	}
-	if err != nil || t != r.Owner {
+	if !in {
 		return p.errf(http.StatusNotFound, connections.CodeNotFound, "No such provider.")
 	}
 	return nil

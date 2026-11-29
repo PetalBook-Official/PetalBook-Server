@@ -60,7 +60,7 @@ func AddMember(ctx context.Context, q Q, spaceID, userID, role string, now time.
 		}
 	}
 	res, err := q.Exec(ctx, `INSERT INTO space_members(space_id, user_id, role, created)
-		SELECT s.id, u.id, ?, ? FROM spaces s JOIN users u ON `+inTenantSQL("u", "s.tenant_id")+` WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0`, role, ms(now), spaceID, userID)
+		SELECT s.id, u.id, ?, ? FROM spaces s JOIN users u ON `+inSpaceTenantSQL("u", "s")+` WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0`, role, ms(now), spaceID, userID)
 	if err := oneRow(res, err); err != nil {
 		return err
 	}
@@ -138,6 +138,32 @@ func ListUserSpaces(ctx context.Context, q Q, userID string) ([]SpaceInfo, error
 	rows, err := q.Query(ctx, `SELECT s.id, s.name, m.role, s.personal_of, s.inbox, s.created
 		FROM space_members m JOIN spaces s ON s.id = m.space_id
 		WHERE m.user_id = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SpaceInfo
+	for rows.Next() {
+		var s SpaceInfo
+		var personal sql.NullString
+		var created int64
+		if err := rows.Scan(&s.ID, &s.Name, &s.Role, &personal, &s.Inbox, &created); err != nil {
+			return nil, err
+		}
+		s.Personal, s.Created = personal.Valid, fromMS(created)
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// ListUserSpacesIn is ListUserSpaces for what a scope reaches of them: an
+// organisation's administrators see the spaces of that organisation the person
+// is in, never their personal one nor another organisation's.
+func ListUserSpacesIn(ctx context.Context, q Q, sc Scope, userID string) ([]SpaceInfo, error) {
+	cond, cargs := sc.spaceCond("s.tenant_id", "s.personal_of IS NULL")
+	rows, err := q.Query(ctx, `SELECT s.id, s.name, m.role, s.personal_of, s.inbox, s.created
+		FROM space_members m JOIN spaces s ON s.id = m.space_id
+		WHERE m.user_id = ? AND `+cond, append([]any{userID}, cargs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -372,8 +398,8 @@ func SpaceOwner(ctx context.Context, q Q, spaceID string) (*User, string, error)
 // EnsureLocal makes the built-in user and the one space of single-user mode
 // exist, so drafts can refer to them like to any other user and space.
 func EnsureLocal(ctx context.Context, q Q, spaceID, spaceName string, now time.Time) error {
-	if _, err := q.Exec(ctx, `INSERT INTO users(`+userInsertCols+`, name_key, email_key) VALUES (?, 'local', 'Local user', '', 0, ?, 0, 0, ?, 1, 0, ?, '')
-		ON CONFLICT (id) DO NOTHING`, LocalUserID, ms(now), DefaultTenantID, FoldName("Local user")); err != nil {
+	if _, err := q.Exec(ctx, `INSERT INTO users(`+userInsertCols+`, name_key, email_key) VALUES (?, 'local', 'Local user', '', 0, ?, 0, 0, 1, 0, ?, '')
+		ON CONFLICT (id) DO NOTHING`, LocalUserID, ms(now), FoldName("Local user")); err != nil {
 		return err
 	}
 	if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, personal_of, created) VALUES (?, ?, ?, ?, ?)

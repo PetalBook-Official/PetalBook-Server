@@ -80,7 +80,7 @@ func TestExpiredSessionsGoByTheirTenantsCutoffs(t *testing.T) {
 			t.Fatal(err)
 		}
 		mkUser(t, st, "site", "site", "member")
-		if err := store.InsertUser(ctx, st.Q(), store.User{ID: "own", Username: "own", Name: "own", Role: "member", TenantID: other, Created: now}); err != nil {
+		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "own", Username: "own", Name: "own", Role: "member", Created: now}, other); err != nil {
 			t.Fatal(err)
 		}
 		old := now.Add(-48 * time.Hour)
@@ -91,7 +91,7 @@ func TestExpiredSessionsGoByTheirTenantsCutoffs(t *testing.T) {
 		}
 		// The site lets a session sit idle 30 days: nothing goes. The tenant's own cutoff is a day: its person's goes.
 		own := []store.SessionCutoff{{Tenant: other, IdleBefore: now.Add(-24 * time.Hour), CreatedBefore: now.Add(-90 * 24 * time.Hour)}}
-		n, err := store.DeleteExpiredSessions(ctx, st.Q(), now.Add(-30*24*time.Hour), now.Add(-90*24*time.Hour), now, own)
+		n, err := store.DeleteExpiredSessions(ctx, st.Q(), now.Add(-30*24*time.Hour), now.Add(-90*24*time.Hour), now, nil, own)
 		if err != nil || n != 1 {
 			t.Fatalf("%d %v", n, err)
 		}
@@ -106,7 +106,7 @@ func TestExpiredSessionsGoByTheirTenantsCutoffs(t *testing.T) {
 			t.Fatal(err)
 		}
 		own = []store.SessionCutoff{{Tenant: other, IdleBefore: now.Add(-60 * 24 * time.Hour), CreatedBefore: now.Add(-90 * 24 * time.Hour)}}
-		n, err = store.DeleteExpiredSessions(ctx, st.Q(), now.Add(-24*time.Hour), now.Add(-90*24*time.Hour), now, own)
+		n, err = store.DeleteExpiredSessions(ctx, st.Q(), now.Add(-24*time.Hour), now.Add(-90*24*time.Hour), now, nil, own)
 		if err != nil || n != 1 {
 			t.Fatalf("%d %v", n, err)
 		}

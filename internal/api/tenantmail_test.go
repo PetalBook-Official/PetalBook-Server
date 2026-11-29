@@ -101,6 +101,7 @@ func TestATenantsSMTPSettingsAreItsOwnAndThePasswordIsWriteOnly(t *testing.T) {
 		}
 		// Scoping: another tenant's administrators, members and nobody at all.
 		f.root.do("PUT", "/api/admin/tenants/"+store0+"/settings/mail.ownSender", map[string]any{"siteRule": map[string]any{"value": true}}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/mail.ownSender", map[string]any{"siteRule": map[string]any{"value": true}}).want(t, 200, "")
 		for _, c := range []struct {
 			who  *client
 			code int
@@ -201,7 +202,7 @@ func TestTheSenderOfATenantsMessagesIsItsOwnThenTheSitesThenNone(t *testing.T) {
 		}
 		verifiedTenantUser(t, a, f, "emb", "emb@example.test")
 		// A reset is security mail: the site's sender, whatever mail.useSite says.
-		f.admB.do("POST", "/api/users/"+mustUserID(t, a, "emb")+"/password-reset", nil).want(t, 202, "")
+		f.root.do("POST", "/api/users/"+mustUserID(t, a, "emb")+"/password-reset", nil).want(t, 202, "")
 		lastTo(t, siteSrv, "emb@example.test")
 		a.auth.FlushAudit(ctx)
 		if n := len(auditKinds(t, f.root, "mail_not_sent")); n != 1 {

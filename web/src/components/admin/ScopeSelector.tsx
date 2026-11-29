@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router'
 import { Building2, ChevronsUpDown, Globe } from 'lucide-react'
 import { consoleScopesQuery, useTenant } from '@/api/admin'
 import { useSession } from '@/api/hooks'
-import { acrossSite } from '@/lib/access'
+import { acrossSite, ownTenantOf } from '@/lib/access'
 import { adminPath, type AdminSection } from '@/lib/urls'
 import {
   DropdownMenu,
@@ -40,7 +40,7 @@ interface Choice {
 function useChoices(): { choices: Choice[]; current: string } | null {
   const user = useSession().data?.user
   const site = acrossSite(user)
-  const own = user?.tenant?.id
+  const own = ownTenantOf(user)?.id
   const scope = useScope()
   const listed = useConsoleScopes().data
   // A tenant the site's administrator entered from the tenant list is not in the list: it is shown too, and is the way

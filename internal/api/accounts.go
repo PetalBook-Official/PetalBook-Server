@@ -29,8 +29,9 @@ type userResp struct {
 	// EmailVerified and PasskeyRequired: see docs/api.md, "User".
 	EmailVerified   bool `json:"emailVerified"`
 	PasskeyRequired bool `json:"passkeyRequired"`
-	// SiteAdmin is an administrator of the whole server; Tenant is the tenant
-	// the user belongs to (absent in single-user mode, which has none).
+	// SiteAdmin is an administrator of the whole server; Tenant is the
+	// personal home, always the default tenant (absent in single-user mode,
+	// which has none).
 	SiteAdmin bool           `json:"siteAdmin"`
 	Tenant    *tenantRefResp `json:"tenant,omitempty"`
 	// Quota is the person's own limits (null follows the tenant); the
@@ -50,7 +51,7 @@ func (s *server) toUser(u store.User) userResp {
 	}
 	r := userResp{u.ID, u.Username, u.Name, u.Email, u.Role, u.Disabled, rfc3339(u.Created), u.EmailVerified, req, u.IsSiteAdmin(), nil, nil, u.RemoteExempt}
 	if !s.single {
-		r.Tenant = s.toTenantRef(u.TenantID)
+		r.Tenant = s.toTenantRef(store.DefaultTenantID)
 	}
 	return r
 }
@@ -172,7 +173,7 @@ func (s *server) getSession(c *call) {
 		} `json:"token"`
 	}{Mode: "single"}
 	if c.p != nil {
-		su := newSessionUser(c.user(), s.toUser(c.user()), permissionsOf(c))
+		su := s.newSessionUser(c.user(), c.p.Access, permissionsOf(c))
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
 		if g := c.p.Grant; g != nil {
@@ -473,8 +474,14 @@ type userEx struct {
 	LastActive string `json:"lastActive,omitempty"`
 }
 
-func (s *server) userEx(e store.UserRow) userEx {
-	out := userEx{userResp: s.toUser(e.User), Passkeys: e.Passkeys, SSO: e.Identities}
+// userEx is the row of the people list. An organisation's administrators read a member's name and address and nothing
+// more of the account (wide false): not its sign-in methods, limits or last activity, which are the account's (3.7).
+func (s *server) userEx(e store.UserRow, wide bool) userEx {
+	out := userEx{userResp: s.toUser(e.User)}
+	if !wide {
+		return out
+	}
+	out.Passkeys, out.SSO = e.Passkeys, e.Identities
 	out.Quota = toOwnQuota(e.Quota)
 	if !e.LastActive.IsZero() {
 		out.LastActive = rfc3339(e.LastActive)
@@ -546,7 +553,7 @@ func (s *server) listUsers(c *call) {
 	}
 	out := make([]userEx, len(rows))
 	for i, e := range rows {
-		out[i] = s.userEx(e)
+		out[i] = s.userEx(e, c.siteWide(authz.TenantUsersRead))
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Users []userEx `json:"users"`
@@ -568,7 +575,7 @@ func (s *server) getUser(c *call) {
 	// A site administrator across the whole site sees every address; a
 	// tenant's administrator (and a site administrator in a tenant's scope)
 	// the primary one and those in the tenant's verified domains.
-	emails, err := s.auth.EmailsForAdmin(c.r.Context(), e.User, c.siteWide(authz.TenantUsersRead))
+	emails, err := s.auth.EmailsForAdmin(c.r.Context(), e.User, c.tenant(), c.siteWide(authz.TenantUsersRead))
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -580,10 +587,13 @@ func (s *server) getUser(c *call) {
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		User withEmails `json:"user"`
-	}{withEmails{s.userEx(e), toEmails(emails)}})
+	}{withEmails{s.userEx(e, c.siteWide(authz.TenantUsersRead)), toEmails(emails)}})
 }
 
 func (s *server) patchUser(c *call) {
+	if !s.heldAccount(c, authz.TenantUsersManage) {
+		return
+	}
 	var req struct {
 		Name            *string `json:"name"`
 		Username        *string `json:"username"`
@@ -681,7 +691,7 @@ func (s *server) adminCreateUser(c *call) {
 		return
 	}
 	u := res.User
-	s.audit(c, auth.AuditEvent{Kind: "user_created", Actor: c.user().ID, User: u.ID, Username: u.Username, Tenant: u.TenantID,
+	s.audit(c, auth.AuditEvent{Kind: "user_created", Actor: c.user().ID, User: u.ID, Username: u.Username, Tenant: req.Tenant,
 		Detail: map[string]any{"role": u.Role, "siteAdmin": u.IsSiteAdmin(), "email": u.Email, "signIn": res.SignIn, "mail": res.Mail}})
 	out := struct {
 		User    userResp `json:"user"`
@@ -700,6 +710,9 @@ func (s *server) adminCreateUser(c *call) {
 // setTemporaryPassword gives a person a password the administrator typed:
 // they must replace it at their next sign-in, and their sessions end.
 func (s *server) setTemporaryPassword(c *call) {
+	if !s.heldAccount(c, authz.TenantUsersManage) {
+		return
+	}
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -728,6 +741,9 @@ func (s *server) createInvite(c *call) {
 	}
 	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
 		return
+	}
+	if req.Tenant == "" {
+		req.Tenant = c.tenant()
 	}
 	inv, err := s.auth.CreateInvite(c.r.Context(), c.user(), c.p.Access, req.Tenant, req.Role, req.Days, req.SiteAdmin)
 	if err != nil {

@@ -4,6 +4,7 @@
 
 import registries from '../../generated/registries.json' with { type: 'json' }
 import type {
+  Role,
   JoinRequest,
   PermissionKey,
   AdminDailyBody,
@@ -60,10 +61,22 @@ export interface PersonRec {
   quota?: { spaces: number | null; bytes: number | null; pages: number | null }
 }
 
+// One person's place in one organization (3.7): the memberships an organization's administrators manage.
+export interface OrgMemberRec {
+  userId: string
+  role: Role
+  via: string
+  state: 'active' | 'suspended'
+  emergency: boolean
+  joined: string
+}
+
 export interface AdminData {
   // The site's settings with the site's value of each; what a tenant sets of its own is in `tenantRules`.
   settings: SiteSetting[]
   tenants: Tenant[]
+  // Each organization's memberships, by tenant id (the default tenant, the personal home, has none).
+  members: Record<string, OrgMemberRec[]>
   // The tenants the signed-in person administers by a role of their own besides their home one (the console's scope
   // selector lists them).
   scopeTenants: string[]
@@ -149,6 +162,7 @@ export function createAdminData(now: number, admin: { id: string; username: stri
   return {
     settings: structuredClone(SETTING_DEFS),
     tenants: [tenant],
+    members: {},
     scopeTenants: [],
     scopeKeys: {},
     tenantRules: {},

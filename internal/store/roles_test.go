@@ -191,6 +191,11 @@ func TestATenantsRolesGoWithIt(t *testing.T) {
 		if err := store.InsertRoleGrant(ctx, st.Q(), store.RoleGrant{RoleID: "R2", SubjectKind: store.GrantToUser, SubjectID: "U9", TenantID: tn, Created: now}); err != nil {
 			t.Fatal(err)
 		}
+		// A tenant with people is not empty: the person's place is taken away
+		// first, as the tenant's delete asks, leaving the grant for it to remove.
+		if _, err := st.Q().Exec(ctx, `DELETE FROM tenant_members WHERE tenant_id = ? AND user_id = 'U9'`, tn); err != nil {
+			t.Fatal(err)
+		}
 		if err := st.DeleteTenant(ctx, tn); err != nil {
 			t.Fatal(err)
 		}

@@ -1082,8 +1082,13 @@ export interface User {
   passkeyRequired: boolean
   // An administrator of the whole server (3.3); false for one of a tenant. Absent in single-user mode.
   siteAdmin?: boolean
-  // The tenant the person belongs to; absent in single-user mode, which has none.
+  // The personal home: always the default tenant (3.7); absent in single-user mode, which has none.
   tenant?: TenantRef
+  // The session user only: the organizations the person is in (memberships), and the tenant a request acts in when it
+  // names none, which the permissions are held in (the organization they administer, else the first they are in,
+  // else the home).
+  tenants?: UserTenant[]
+  current?: string
   // The person's own limits (null follows the tenant); only the administrators' list and PATCH answer have it.
   quota?: OwnQuota
   created: string
@@ -2844,9 +2849,47 @@ export interface UsersParams {
   activeDays?: number
   tenant?: string
 }
+export interface UserTenant {
+  id: string
+  slug: string
+  name: string
+  role: Role
+  state: 'active' | 'suspended'
+}
 export interface UsersPage {
   users: User[]
   next: string
+}
+// One person's place in one organization (3.7): what the organization's administrators manage. The organization never
+// holds the account itself, so a row carries the name and address a members list shows and nothing else of it.
+export type MemberState = 'active' | 'suspended'
+export interface OrgMember {
+  userId: string
+  username: string
+  name: string
+  email: string
+  role: Role
+  // How they came in: invite, open, domain, request, sso, created or admin.
+  via: string
+  // A suspended membership keeps the row and shuts the person out of the organization; their account is untouched.
+  state: MemberState
+  emergency: boolean
+  joined: string
+  // The account is disabled (the site's act; the organization sees it and cannot change it).
+  disabled: boolean
+  you: boolean
+}
+export interface OrgMembersPage {
+  members: OrgMember[]
+  next: string
+}
+export interface OrgMembersParams {
+  q?: string
+  role?: Role
+  state?: MemberState
+  sort?: 'joined' | 'name'
+  limit?: number
+  cursor?: string
 }
 // One sign-in of a person, for a site administrator. `method` is password, passkey, invite, registration, setup or sso:<slug>.
 export interface PersonSession {

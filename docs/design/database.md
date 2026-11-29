@@ -135,7 +135,7 @@ database is rejected at startup and is not converted.
   `provider_leftovers_user`. Removed the duplicates: `spaces_last_used`
   (`spaces_used` already covers it), `spaces_usage_user` (a prefix of
   `spaces_owner`), `users_tenant` (`UsersWithQuota` with `deleted_at IS NULL`
-  uses `users_live`; the tenant conditions of the token and grant lists were
+  uses `users_live_all`, or the memberships' indexes for an organisation (3.7); the tenant conditions of the token and grant lists were
   changed to look up the user row by primary key, row by row);
   `asset_remotes_move` was made a partial index. The 12 list indexes of the usage
   table include only people's rows (`WHERE kind = 'user'`): the per-tenant ones

@@ -47,32 +47,23 @@ func TestTheAccountsRoleIsReadFromItsMembership(t *testing.T) {
 		if u, err := store.GetUser(ctx, q, store.AllTenants(), "Ub"); err != nil || u.Role != "member" {
 			t.Fatalf("%+v %v", u, err)
 		}
-		if err := store.SetRole(ctx, q, "Ub", "viewer"); err != nil {
+		if err := store.SetMembershipRole(ctx, q, tenB, "Ub", "viewer", ""); err != nil {
 			t.Fatal(err)
 		}
 		if m, _ := store.GetMembership(ctx, q, tenB, "Ub"); m.Role != "viewer" {
 			t.Fatalf("the membership holds the role: %+v", m)
 		}
-		if u, _ := store.GetUser(ctx, q, store.AllTenants(), "Ub"); u.Role != "viewer" {
-			t.Fatalf("the account reads it: %+v", u)
+		// The account's own role is its personal home's: an organisation's never reaches it.
+		if u, _ := store.GetUser(ctx, q, store.AllTenants(), "Ub"); u.Role != "member" {
+			t.Fatalf("the account reads its home's role: %+v", u)
 		}
-		// A person of an organisation who has no membership has no role.
-		if err := store.InsertUser(ctx, q, store.User{ID: "Ux", Username: "ux", Name: "ux", Created: time.Now(), TenantID: tenB}); err != nil {
-			t.Fatal(err)
-		}
-		if u, _ := store.GetUser(ctx, q, store.AllTenants(), "Ux"); u.Role != "" {
-			t.Fatalf("no membership, no role: %+v", u)
-		}
-		if err := store.SetRole(ctx, q, "Ux", "admin"); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("a role is the membership's: %v", err)
-		}
-		// The list reads it too, and filters by it.
-		rows, _, err := store.ListUserRows(ctx, q, store.InTenant(tenB), store.UserFilter{Role: "viewer"})
-		if err != nil || len(rows) != 1 || rows[0].ID != "Ub" || rows[0].Role != "viewer" {
-			t.Fatalf("%+v %v", rows, err)
+		// The members list reads the membership's role, and filters by it.
+		members, _, err := store.ListTenantMembers(ctx, q, tenB, store.MemberQuery{Role: "viewer"})
+		if err != nil || len(members) != 1 || members[0].UserID != "Ub" || members[0].Role != "viewer" {
+			t.Fatalf("%+v %v", members, err)
 		}
 		// The administrators of a tenant are the memberships' administrators.
-		if err := store.SetRole(ctx, q, "Ub", "admin"); err != nil {
+		if err := store.SetMembershipRole(ctx, q, tenB, "Ub", "admin", ""); err != nil {
 			t.Fatal(err)
 		}
 		admins, total, err := store.TenantAdmins(ctx, q, store.InTenant(tenB), 10)
@@ -195,7 +186,10 @@ func TestAPersonIsLinkedToSpacesAndGroupsOfTheirOrganisationsOnly(t *testing.T) 
 		if err := store.InsertUser(ctx, q, store.User{ID: "Uh", Username: "uh", Name: "uh", Role: "member", Created: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.AddMember(ctx, q, "Sa", "Uh", "editor", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sd", "Space d", "", "", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddMember(ctx, q, "Sd", "Uh", "editor", now); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -209,7 +203,7 @@ func TestTheViewerCeilingIsThatOfEachMembership(t *testing.T) {
 		now := time.Now()
 		// A person who is an administrator of B and a viewer of C.
 		addMember(t, st, tenC, "Ub", "viewer")
-		if err := store.SetRole(ctx, q, "Ub", "admin"); err != nil {
+		if err := store.SetMembershipRole(ctx, q, tenB, "Ub", "admin", ""); err != nil {
 			t.Fatal(err)
 		}
 		for _, s := range []string{"Sb", "Sc"} {
@@ -364,7 +358,7 @@ func TestRemovingTheOnlyOwnerOfASpaceNeedsAnHeir(t *testing.T) {
 			t.Fatalf("nothing was removed: %v", err)
 		}
 		// With a second owner they can go.
-		if err := store.InsertUser(ctx, q, store.User{ID: "Uo", Username: "uo", Name: "uo", Role: "member", Created: now, TenantID: tenB}); err != nil {
+		if err := storetest.InsertUserIn(ctx, q, store.User{ID: "Uo", Username: "uo", Name: "uo", Role: "member", Created: now}, tenB); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, q, "Sb", "Uo", "owner", now); err != nil {

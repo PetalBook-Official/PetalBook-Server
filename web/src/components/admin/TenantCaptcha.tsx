@@ -25,6 +25,7 @@ import { Switch } from '@/components/ui/switch'
 import { t } from '@/i18n'
 import { tm } from '@/i18n/mail'
 import { useScope } from './TenantScope'
+import { ownTenantOf } from '@/lib/access'
 
 const to = tm.orgCaptcha
 const OWN_CAPTCHA = 'features.ownCaptcha'
@@ -36,7 +37,7 @@ const errorText = (e: unknown) => (e instanceof ApiError ? (to.errors[e.code] ??
 // in its console: the tenant whose scope the console is in, or the administrator's own.
 export function OrgCaptcha() {
   const scope = useScope()
-  const own = useSession().data?.user?.tenant?.id ?? ''
+  const own = ownTenantOf(useSession().data?.user)?.id ?? ''
   return (
     <div className="max-w-3xl">
       <TenantCaptcha tenant={scope ?? own} />

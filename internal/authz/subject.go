@@ -54,6 +54,49 @@ func (s Subject) Active(tenant string) bool {
 	return ok && m.State == MemberActive
 }
 
+// ActingTenant is the tenant a person acts in when nothing says which, until
+// the session names its current organisation: the one place the default is
+// decided, for the session's default tenant, a new space, a new OAuth grant,
+// the GitHub installations and MCP alike. A site administrator acts in home
+// (the personal home). Otherwise it is among the organisations where the
+// person has an ACTIVE membership (never a suspended one) and, when need names
+// keys, holds all of them there (a new space needs TenantSpacesCreate: a
+// viewer's organisation is not one to create in): the one they administer
+// (TenantSettingsRead) when exactly one candidate is, else the first by tenant
+// id, and home when there is none.
+func (s Subject) ActingTenant(home string, need ...Key) string {
+	if !s.Site.Empty() {
+		return home
+	}
+	first, admin, admins := "", "", 0
+	for t, m := range s.Members {
+		if t == home || m.State != MemberActive {
+			continue
+		}
+		held := s.Tenant[t]
+		ok := true
+		for _, k := range need {
+			ok = ok && held.Has(k)
+		}
+		if !ok {
+			continue
+		}
+		if first == "" || t < first {
+			first = t
+		}
+		if held.Has(TenantSettingsRead) {
+			admin, admins = t, admins+1
+		}
+	}
+	switch {
+	case admins == 1:
+		return admin
+	case first != "":
+		return first
+	}
+	return home
+}
+
 // Can reports whether the subject holds k in tenant (tenant is ignored for a
 // site key). Space keys are never held here: a space's permissions are its
 // members' (internal/perm).

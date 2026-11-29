@@ -501,21 +501,25 @@ func TestADeletedPersonIsRefusedBySSOInsteadOfGettingANewAccount(t *testing.T) {
 	})
 }
 
-func TestATenantAdministratorDeletesOnlyTheirTenantsPeopleAndNoSiteAdministrator(t *testing.T) {
+func TestOnlyASiteAdministratorDeletesAPerson(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		f.admA.do("DELETE", "/api/users/"+f.userB, nil).want(t, 404, "user_not_found")
-		f.admA.do("DELETE", "/api/users/"+mustUserID(t, a, "root"), nil).want(t, 403, "forbidden")
+		f.admA.do("DELETE", "/api/users/"+mustUserID(t, a, "root"), nil).want(t, 404, "user_not_found")
 		f.memA.do("DELETE", "/api/users/"+f.userA, nil).want(t, 403, "forbidden")
-		// Their own tenant's person, yes; and it is audited on their tenant's rows only.
-		f.admA.do("DELETE", "/api/users/"+f.userA, nil).want(t, 200, "")
+		// An organisation manages memberships: its own member's account is the site's to delete (3.7).
+		f.admA.do("DELETE", "/api/users/"+f.userA, nil).want(t, 403, "account_not_held")
+		f.root.do("DELETE", "/api/users/"+f.userA, nil).want(t, 200, "")
 		a.auth.FlushAudit(context.Background())
-		if rows := f.admA.audit(t, "user_deleted"); len(rows) != 1 {
+		if rows := f.root.audit(t, "user_deleted"); len(rows) != 1 {
 			t.Fatalf("%v", rows)
 		}
-		if rows := f.admB.audit(t, "user_deleted"); len(rows) != 0 {
-			t.Fatalf("B sees A's deletion: %v", rows)
+		// The account's own rows are the personal home's: neither organisation's administrators read them.
+		for _, c := range []*client{f.admA, f.admB} {
+			if rows := c.audit(t, "user_deleted"); len(rows) != 0 {
+				t.Fatalf("an organisation sees an account's deletion: %v", rows)
+			}
 		}
 		// The last enabled site administrator cannot be deleted, by anyone.
 		f.root.do("DELETE", "/api/users/"+mustUserID(t, a, "root"), nil).want(t, 409, "conflict")
@@ -1127,7 +1131,7 @@ func TestABulkJobChecksTheAdministratorForEachItem(t *testing.T) {
 		var once sync.Once
 		demote.Store(func() {
 			once.Do(func() {
-				if _, err := a.st.Q().Exec(context.Background(), `INSERT INTO tenant_members(tenant_id, user_id, role, via, joined) VALUES (?, ?, 'member', 'admin', 0) ON CONFLICT (tenant_id, user_id) DO UPDATE SET role = 'member'`, store.DefaultTenantID, admAID); err != nil {
+				if _, err := a.st.Q().Exec(context.Background(), `INSERT INTO tenant_members(tenant_id, user_id, role, via, joined) VALUES (?, ?, 'member', 'admin', 0) ON CONFLICT (tenant_id, user_id) DO UPDATE SET role = 'member'`, f.tenA, admAID); err != nil {
 					t.Error(err)
 				}
 				a.auth.Forget(admAID)
@@ -1195,35 +1199,6 @@ func TestABulkJobStartedInATenantsScopeKeepsItsScopeAndCapacity(t *testing.T) {
 			if n == 0 {
 				t.Fatalf("no %s rows of the job", kind)
 			}
-		}
-	})
-}
-
-// The answer to restoring a person shows a tenant administrator no personal
-// space (its id or its name); it counts them. The site administrator and the
-// audit row see them.
-func TestRestoringAPersonShowsATenantAdministratorNoPersonalSpace(t *testing.T) {
-	t.Parallel()
-	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
-		f := newTenFx(t, a)
-		personal := f.memA.personalSpace()
-		del := func(c *client) string {
-			return c.do("DELETE", "/api/users/"+f.userA, nil).want(t, 200, "").body["id"].(string)
-		}
-		r := f.admA.do("POST", "/api/admin/recycle/"+del(f.admA)+"/restore", map[string]any{}).want(t, 200, "")
-		if strings.Contains(r.raw, personal) {
-			t.Fatalf("a tenant administrator sees the personal space: %s", r.raw)
-		}
-		if n, _ := r.body["restored"].(map[string]any)["personal"].(float64); n != 1 {
-			t.Fatalf("the personal spaces are not counted: %s", r.raw)
-		}
-		r = f.root.do("POST", "/api/admin/recycle/"+del(f.root)+"/restore", map[string]any{}).want(t, 200, "")
-		if !strings.Contains(r.raw, personal) {
-			t.Fatalf("the site administrator does not see it: %s", r.raw)
-		}
-		a.auth.FlushAudit(context.Background())
-		if rows := f.root.audit(t, "user_restored"); len(rows) != 2 || !strings.Contains(fmt.Sprint(rows), personal) {
-			t.Fatalf("the audit row is incomplete: %v", rows)
 		}
 	})
 }

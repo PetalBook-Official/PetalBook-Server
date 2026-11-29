@@ -643,6 +643,14 @@
           "site": false
         },
         {
+          "name": "member_changed",
+          "site": false
+        },
+        {
+          "name": "member_removed",
+          "site": false
+        },
+        {
           "name": "members_batch",
           "site": false
         },

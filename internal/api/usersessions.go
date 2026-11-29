@@ -13,13 +13,58 @@ import (
 // the places they belong to. A tenant's administrator is answered as for a
 // person who does not exist, so nothing tells them the page is there.
 
-// siteOnly answers "no such user" to anyone but an administrator of the server.
-func (s *server) siteOnly(c *call) bool {
-	if c.siteWide(authz.TenantUsersRead) {
+// canAdministerAccount is the one check of every act on a person's account
+// (password, address, name, passkeys, sessions, linked sign-ins, tokens, state,
+// deletion, viewing as them): a site key, held across the site, and nothing
+// else. An organisation's administrators manage memberships (role, suspend,
+// remove), never the account (3.7, owner 2026-11-29: "orgs manage only org
+// things; a person manages their own account"). A site administrator who
+// entered an organisation's scope holds no site key there, so is refused too:
+// accounts are acted on in the site's own console.
+func (c *call) canAdministerAccount(target string, key authz.Key) bool {
+	return c.p != nil && c.siteWide(key)
+}
+
+// heldAccount answers for a person's account an organisation's administrator
+// asks about: 404 no such user for anyone outside the scope (a person only in
+// another organisation is as if not there), 403 account_not_held for a member
+// of the scope when the caller holds no site key for the act. It returns
+// whether the act may go on. The id is the path's {id} (or {user}).
+func (s *server) heldAccount(c *call, key authz.Key, missing ...string) bool {
+	id := c.r.PathValue("id")
+	if id == "" {
+		id = c.r.PathValue("user")
+	}
+	code := "not_found"
+	if len(missing) > 0 {
+		code = missing[0] // the deletion's own code, user_not_found
+	}
+	if _, err := store.GetUser(c.r.Context(), s.opt.Store.Q(), c.reach(), id); errors.Is(err, store.ErrNotFound) {
+		writeError(c.w, http.StatusNotFound, code, "No such user.")
+		return false
+	} else if err != nil {
+		s.fail(c.w, err)
+		return false
+	}
+	if c.canAdministerAccount(id, key) {
 		return true
 	}
-	writeError(c.w, http.StatusNotFound, "not_found", "No such user.")
+	s.accountNotHeld(c)
 	return false
+}
+
+// accountsOnly is heldAccount for an act on accounts that names no one (the
+// people's tokens and grants).
+func (s *server) accountsOnly(c *call, key authz.Key) bool {
+	if c.canAdministerAccount("", key) {
+		return true
+	}
+	s.accountNotHeld(c)
+	return false
+}
+
+func (s *server) accountNotHeld(c *call) {
+	writeError(c.w, http.StatusForbidden, "account_not_held", "Only a site administrator acts on a person's account; an organization manages their membership.")
 }
 
 type sessionResp struct {
@@ -35,7 +80,7 @@ type sessionResp struct {
 }
 
 func (s *server) userSessions(c *call) {
-	if !s.siteOnly(c) {
+	if !s.heldAccount(c, authz.TenantUsersRead) {
 		return
 	}
 	rows, err := s.auth.UserSessions(c.r.Context(), c.p, c.r.PathValue("id"))
@@ -53,7 +98,7 @@ func (s *server) userSessions(c *call) {
 }
 
 func (s *server) endUserSession(c *call) {
-	if !s.siteOnly(c) {
+	if !s.heldAccount(c, authz.TenantUsersManage) {
 		return
 	}
 	if err := s.auth.EndUserSession(c.r.Context(), c.p, c.r.PathValue("id"), c.r.PathValue("session"), s.auth.ClientAddr(c.r)); err != nil {
@@ -64,7 +109,7 @@ func (s *server) endUserSession(c *call) {
 }
 
 func (s *server) endUserSessions(c *call) {
-	if !s.siteOnly(c) {
+	if !s.heldAccount(c, authz.TenantUsersManage) {
 		return
 	}
 	n, err := s.auth.EndUserSessions(c.r.Context(), c.p, c.r.PathValue("id"), s.auth.ClientAddr(c.r))
@@ -78,7 +123,7 @@ func (s *server) endUserSessions(c *call) {
 }
 
 func (s *server) userLinks(c *call) {
-	if !s.siteOnly(c) {
+	if !s.heldAccount(c, authz.TenantUsersRead) {
 		return
 	}
 	rows, err := s.auth.UserLinks(c.r.Context(), c.p, c.r.PathValue("id"))
@@ -92,7 +137,7 @@ func (s *server) userLinks(c *call) {
 }
 
 func (s *server) disconnectUserLink(c *call) {
-	if !s.siteOnly(c) {
+	if !s.heldAccount(c, authz.TenantUsersManage) {
 		return
 	}
 	if err := s.auth.DisconnectLink(c.r.Context(), c.p, c.r.PathValue("id"), c.r.PathValue("link"), s.auth.ClientAddr(c.r)); err != nil {
@@ -117,12 +162,12 @@ func (s *server) userMemberships(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	spaces, err := store.ListUserSpaces(ctx, s.opt.Store.Q(), id)
+	spaces, err := store.ListUserSpacesIn(ctx, s.opt.Store.Q(), c.adminReach(), id)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	groups, err := store.UserGroups(ctx, s.opt.Store.Q(), id)
+	groups, err := store.UserGroupsIn(ctx, s.opt.Store.Q(), c.reach(), id)
 	if err != nil {
 		s.fail(c.w, err)
 		return

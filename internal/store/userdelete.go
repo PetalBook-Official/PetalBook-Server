@@ -32,9 +32,9 @@ type UserState struct {
 // GetUserState reads whether a person is deleted, whoever they are (a deleted
 // person is invisible to GetUser).
 func GetUserState(ctx context.Context, q Q, id string) (UserState, error) {
-	var st UserState
+	st := UserState{Tenant: DefaultTenantID}
 	var deleted sql.NullInt64
-	err := q.QueryRow(ctx, `SELECT deleted_at, recycle_item, tenant_id FROM users WHERE id = ?`, id).Scan(&deleted, &st.Item, &st.Tenant)
+	err := q.QueryRow(ctx, `SELECT deleted_at, recycle_item FROM users WHERE id = ?`, id).Scan(&deleted, &st.Item)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, ErrNotFound
 	}
@@ -51,6 +51,8 @@ type PlanSpace struct {
 	Personal bool
 	Role     string
 	Bytes    int64
+	// tenant is the space's tenant: an heir is a member of it.
+	tenant string
 }
 
 // PlanTransfer is a space handed to someone else.
@@ -86,12 +88,12 @@ type UserPlan struct {
 // a space; heir is the fallback of the contract's order (named, the earliest
 // direct editor, heir). The person must be in the scope and not deleted.
 func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, transfers map[string]string) (*UserPlan, error) {
-	u, err := GetUser(ctx, q, sc, userID)
+	_, err := GetUser(ctx, q, sc, userID)
 	if err != nil {
 		return nil, err
 	}
 	p := &UserPlan{}
-	rows, err := q.Query(ctx, `SELECT s.id, s.name, m.role, COALESCE(s.personal_of, ''), COALESCE(s.size_bytes, 0) + s.index_bytes
+	rows, err := q.Query(ctx, `SELECT s.id, s.name, m.role, COALESCE(s.personal_of, ''), COALESCE(s.size_bytes, 0) + s.index_bytes, s.tenant_id
 		FROM space_members m JOIN spaces s ON s.id = m.space_id WHERE m.user_id = ? ORDER BY s.created, s.id`, userID)
 	if err != nil {
 		return nil, err
@@ -100,7 +102,7 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 	for rows.Next() {
 		var s PlanSpace
 		var personal string
-		if err := rows.Scan(&s.ID, &s.Name, &s.Role, &personal, &s.Bytes); err != nil {
+		if err := rows.Scan(&s.ID, &s.Name, &s.Role, &personal, &s.Bytes, &s.tenant); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -183,18 +185,24 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 	if err := cr.Err(); err != nil {
 		return nil, err
 	}
-	// Who may inherit: enabled, not deleted, of the person's tenant.
-	canInherit := map[string]string{} // id -> username
-	check := func(id string) (string, bool) {
+	// Who may inherit a space: enabled, not deleted, in the space's tenant (the
+	// personal home takes everyone; an organisation, an active member), and not
+	// a viewer there.
+	canInherit := map[string]string{} // tenant, id -> username
+	check := func(id, tenant string) (string, bool) {
 		if id == "" || id == userID {
 			return "", false
 		}
-		if n, ok := canInherit[id]; ok {
+		key := tenant + "\x00" + id
+		if n, ok := canInherit[key]; ok {
 			return n, n != ""
 		}
 		var name string
-		err := q.QueryRow(ctx, `SELECT username FROM users WHERE id = ? AND tenant_id = ? AND NOT EXISTS (SELECT 1 FROM tenant_members tv WHERE tv.tenant_id = users.tenant_id AND tv.user_id = users.id AND tv.role = 'viewer') AND disabled = 0 AND deleted_at IS NULL`, id, u.TenantID).Scan(&name)
-		canInherit[id] = name
+		err := q.QueryRow(ctx, `SELECT username FROM users WHERE id = ?
+			AND (? = ? OR EXISTS (SELECT 1 FROM tenant_members tm WHERE tm.tenant_id = ? AND tm.user_id = users.id AND tm.state = 'active'))
+			AND NOT EXISTS (SELECT 1 FROM tenant_members tv WHERE tv.tenant_id = ? AND tv.user_id = users.id AND tv.role = 'viewer')
+			AND disabled = 0 AND deleted_at IS NULL`, id, tenant, DefaultTenantID, tenant, tenant).Scan(&name)
+		canInherit[key] = name
 		return name, err == nil
 	}
 	for _, s := range mine {
@@ -207,18 +215,18 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 				continue
 			}
 			to, why := "", ""
-			if _, ok := check(transfers[s.ID]); ok {
+			if _, ok := check(transfers[s.ID], s.tenant); ok {
 				to, why = transfers[s.ID], "named"
 			} else if e := firstEditor[s.ID]; e != "" {
 				to, why = e, "editor"
-			} else if _, ok := check(heir); ok {
+			} else if _, ok := check(heir, s.tenant); ok {
 				to, why = heir, "heir"
 			}
 			if to == "" {
 				p.NeedsHeir = append(p.NeedsHeir, s)
 				continue
 			}
-			name, _ := check(to)
+			name, _ := check(to, s.tenant)
 			t := PlanTransfer{Space: s, To: to, ToUsername: name, Why: why}
 			if cred[s.ID] {
 				t.Credential = "user"
@@ -495,7 +503,7 @@ func FinishUserDeletion(ctx context.Context, q Q, sc Scope, in FinishUserDeletio
 	}
 	if _, err := q.Exec(ctx, `INSERT INTO recycle_items(id, tenant_id, kind, space_id, user_id, parent, name, name_key, personal, records, dirs, bytes, deleted_at, deleted_by, deleted_by_name, reason)
 		VALUES (?, ?, 'user', '', ?, '', ?, ?, 0, ?, '[]', ?, ?, ?, ?, ?)`,
-		in.ItemID, u.TenantID, u.ID, u.Username, FoldName(u.Username), string(raw), bytesHeld, ms(in.Now), in.By, in.ByName, in.Reason); err != nil {
+		in.ItemID, DefaultTenantID, u.ID, u.Username, FoldName(u.Username), string(raw), bytesHeld, ms(in.Now), in.By, in.ByName, in.Reason); err != nil {
 		return nil, err
 	}
 	res, err := q.Exec(ctx, `UPDATE users SET deleted_at = ?, recycle_item = ?, disabled = 1, delete_pending = '' WHERE id = ? AND deleted_at IS NULL`, ms(in.Now), in.ItemID, in.UserID)
@@ -512,9 +520,9 @@ func FinishUserDeletion(ctx context.Context, q Q, sc Scope, in FinishUserDeletio
 	if err != nil {
 		return nil, err
 	}
-	// A deleted person is not one of the tenant's people, nor of its dormant or
-	// connected ones.
-	if err := addUsage(ctx, q, usageDelta{kind: UsageTenant, id: u.TenantID, tenant: u.TenantID, people: -1, connected: -conn, dormant: -dorm}); err != nil {
+	// A deleted person is not one of the people, nor of the dormant or
+	// connected ones, of their home or of any organisation they are in.
+	if err := countPerson(ctx, q, in.UserID, -1, -conn, -dorm); err != nil {
 		return nil, err
 	}
 	return scanRecycle(q.QueryRow(ctx, `SELECT `+recycleCols+` FROM recycle_items WHERE id = ?`, in.ItemID), false)
@@ -561,7 +569,7 @@ func RestoreUserRows(ctx context.Context, q Q, it *RecycleItem, now time.Time, m
 	if err := q.QueryRow(ctx, `SELECT username, deleted_at, recycle_item FROM users WHERE id = ?`, it.UserID).Scan(&username, &deleted, &recycleItem); err != nil {
 		return out, mapNoRows(err)
 	}
-	out.Username, out.TenantID = username, it.TenantID
+	out.Username, out.TenantID = username, DefaultTenantID
 	// A person whose row is not marked (a deletion cut short before its last step)
 	// is only enabled again as they were; a marked one is brought back.
 	if deleted.Valid && recycleItem == it.ID {
@@ -573,13 +581,13 @@ func RestoreUserRows(ctx context.Context, q Q, it *RecycleItem, now time.Time, m
 		if err != nil {
 			return out, err
 		}
-		if err := addUsage(ctx, q, usageDelta{kind: UsageTenant, id: it.TenantID, tenant: it.TenantID, people: 1, connected: conn, dormant: dorm}); err != nil {
+		if err := countPerson(ctx, q, it.UserID, 1, conn, dorm); err != nil {
 			return out, err
 		}
 		// A person who is back counts as one: a tenant at its quota.people
 		// refuses it (the count is read after the add, which holds the row).
 		if maxPeople != nil {
-			if u, err := GetUsage(ctx, q, UsageTenant, it.TenantID); err != nil {
+			if u, err := GetUsage(ctx, q, UsageTenant, DefaultTenantID); err != nil {
 				return out, err
 			} else if u.People > *maxPeople {
 				return out, ErrPeopleLimit

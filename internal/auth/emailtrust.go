@@ -203,9 +203,21 @@ func (s *Service) ownSSOOn(ctx context.Context, tenant string) bool {
 //
 // The refusal is not_allowed, audited with the account.
 func (s *Service) mayUse(ctx context.Context, rt *providerRT, u store.User) error {
+	// Interim rule (heldTo; PR 6 replaces it with proofs): the strictest wins,
+	// so the provider must be allowed by every organisation the person is held
+	// to, and a read of the memberships that fails refuses.
+	gates, err := s.heldTo(ctx, &u)
+	if err != nil {
+		return err
+	}
 	if rt.row.Owner != store.ProviderSite {
-		if u.TenantID != rt.row.Owner || u.IsSiteAdmin() {
+		if u.IsSiteAdmin() {
 			return notAllowed(&u)
+		}
+		for _, h := range gates {
+			if h.tenant != rt.row.Owner {
+				return notAllowed(&u)
+			}
 		}
 		sub, err := s.SubjectOf(ctx, u)
 		if err != nil {
@@ -224,14 +236,23 @@ func (s *Service) mayUse(ctx context.Context, rt *providerRT, u store.User) erro
 	// A tenant that requires its single sign-on refuses the site's social
 	// sign-in to its people (3.6 d4); a site administrator is never refused
 	// by a tenant's setting.
-	if rt.row.Class == ClassSocial && s.socialAllowed(ctx, u.TenantID, rt.row.Slug) {
-		if !u.IsSiteAdmin() && s.tenantSSOOnly(ctx, u.TenantID) {
-			return &ssoError{code: "sso_required", user: &u}
+	if rt.row.Class == ClassSocial {
+		for _, h := range gates {
+			if !s.socialAllowed(ctx, orHome(h.tenant), rt.row.Slug) {
+				return notAllowed(&u)
+			}
+		}
+		for _, h := range gates {
+			if !u.IsSiteAdmin() && s.tenantSSOOnly(ctx, orHome(h.tenant)) {
+				return &ssoError{code: "sso_required", user: &u}
+			}
 		}
 		return nil
 	}
-	if !s.tenantMayUse(ctx, rt, u.TenantID) {
-		return notAllowed(&u)
+	for _, h := range gates {
+		if !s.tenantMayUse(ctx, rt, orHome(h.tenant)) {
+			return notAllowed(&u)
+		}
 	}
 	return nil
 }
@@ -348,4 +369,12 @@ func configuredDomainKey(domain string) (string, bool) {
 		return "", false
 	}
 	return k[2:], true
+}
+
+// orHome is the personal home for the site's own gate ("").
+func orHome(tenant string) string {
+	if tenant == "" {
+		return store.DefaultTenantID
+	}
+	return tenant
 }

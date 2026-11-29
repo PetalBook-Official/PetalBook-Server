@@ -74,14 +74,14 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	}
 	// The lifetimes are the person's tenant's (sessions.idleDays and .maxDays):
 	// two lookups in the settings' cache, no query.
-	idle, max := s.lifetimesOf(ctx, s.sec(ctx), tenantOfPerson(u))
+	idle, max := s.lifetimesOfPerson(ctx, s.sec(ctx), u)
 	if now.Sub(snap.lastUsed) > idle || now.Sub(snap.created) > max {
 		s.endSession(ctx, id, snap.userID, store.EndExpired)
 		return nil, ended(store.EndExpired, "Your session has ended; sign in again.")
 	}
-	// A disabled tenant is a disabled account: one atomic load, and a map lookup
-	// only while some tenant is disabled.
-	if u.Disabled || s.st.TenantDisabled(u.TenantID) {
+	// A disabled tenant is a disabled account (the interim rule of heldTo): one
+	// atomic load, and a map lookup only while some tenant is disabled.
+	if s.disabledFor(ctx, u) {
 		s.endSession(ctx, id, u.ID, store.EndDisabled)
 		return nil, ended(store.EndDisabled, "Sign in to continue.")
 	}
@@ -242,39 +242,7 @@ func AccessOf(u store.User) authz.Subject {
 // the account functions take the caller's subject as a parameter and never
 // rebuild it.
 func (s *Service) SubjectOf(ctx context.Context, u store.User) (authz.Subject, error) {
-	ms, err := store.ListMemberships(ctx, s.st.Q(), u.ID)
-	if err != nil {
-		return authz.Subject{}, err
-	}
-	sub := authz.SubjectOf(u.IsSiteAdmin(), store.MembershipsOf(u, ms))
-	if !s.st.CustomRoles() {
-		return sub, nil
-	}
-	held, err := store.HeldRoles(ctx, s.st.Q(), u.ID)
-	if err != nil {
-		return authz.Subject{}, err
-	}
-	gs := make([]authz.Grant, 0, len(held))
-	for _, h := range held {
-		if h.SpaceID != "" {
-			continue // the space level's (reserved)
-		}
-		var sc authz.Scope
-		switch h.Scope {
-		case store.RoleScopeSite:
-			sc = authz.ScopeSite
-		case store.RoleScopeTenant:
-			sc = authz.ScopeTenant
-		default:
-			continue
-		}
-		keys, unknown := authz.SetOf(h.Keys)
-		if len(unknown) > 0 {
-			s.log.Warn("a custom role names keys that do not exist; they grant nothing", "keys", unknown)
-		}
-		gs = append(gs, authz.Grant{Scope: sc, Keys: keys, Tenant: h.TenantID})
-	}
-	return sub.WithGrants(gs), nil
+	return s.st.SubjectOf(ctx, u)
 }
 
 // membershipChanged follows a change of people's groups (and spaces): while
@@ -363,11 +331,12 @@ func (s *Service) forgetRefusals() {
 	s.cmu.Unlock()
 }
 
-// TenantAccessChanged follows a tenant being disabled or enabled again. Disabled:
-// every session of its people ends now, recorded as `disabled`, so a cookie that
-// is idle until long after says so rather than `expired`. Enabled: those records
-// are forgotten. Either way the caches are emptied (a rare administrator action).
-// Safe to repeat.
+// TenantAccessChanged follows a tenant being disabled or enabled again.
+// Disabled: every session of its active members ends now, recorded as
+// `disabled`, so a cookie that is idle until long after says so rather than
+// `expired`. Enabled: those records are forgotten. Either way the caches are
+// emptied (a rare administrator action). Safe to repeat. INTERIM RULE until
+// 3.7 PR 6: a disabled organisation will then shut only its own context.
 func (s *Service) TenantAccessChanged(ctx context.Context, tenantID string, disabled bool) error {
 	var err error
 	if disabled {
@@ -451,11 +420,9 @@ func (s *Service) issueSession(ctx context.Context, userID string, held bool, me
 		client = "web"
 	}
 	err := s.st.Tx(ctx, func(q store.Q) error {
-		// The person's own context is proved by the way they signed in.
-		var tenant string
-		if err := q.QueryRow(ctx, `SELECT tenant_id FROM users WHERE id = ?`, userID).Scan(&tenant); err != nil {
-			return err
-		}
+		// The person's own context, their personal home, is proved by the way
+		// they signed in.
+		tenant := store.DefaultTenantID
 		at := now.UnixMilli()
 		proof := store.Proof{Method: proofMethod(method), At: at, Seen: at}
 		if slug, ok := strings.CutPrefix(method, "sso:"); ok {

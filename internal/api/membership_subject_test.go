@@ -24,8 +24,8 @@ func TestAPersonHoldsOneRoleInEachOrganisation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Administrator of A (the default tenant), member of B.
-		if !sub.Can(authz.TenantUsersManage, store.DefaultTenantID) || !sub.Active(store.DefaultTenantID) {
+		// Administrator of A, member of B.
+		if !sub.Can(authz.TenantUsersManage, f.tenA) || !sub.Active(f.tenA) {
 			t.Fatalf("an administrator of A holds A's keys: %+v", sub.Members)
 		}
 		if sub.Can(authz.TenantUsersManage, f.tenB) || sub.Can(authz.TenantUsersRead, f.tenB) {
@@ -39,7 +39,7 @@ func TestAPersonHoldsOneRoleInEachOrganisation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bsub.Can(authz.TenantUsersManage, f.tenB) || bsub.Can(authz.TenantUsersRead, store.DefaultTenantID) || bsub.Active(store.DefaultTenantID) {
+		if !bsub.Can(authz.TenantUsersManage, f.tenB) || bsub.Can(authz.TenantUsersRead, f.tenA) || bsub.Active(f.tenA) {
 			t.Fatalf("B's administrator is B's only: %+v", bsub.Members)
 		}
 		// The routes judge by the role of the tenant they act in: in A the person
@@ -174,8 +174,8 @@ func TestASuspendedAdministratorHasNoRoleAndNoSpace(t *testing.T) {
 		f := newTenFx(t, a)
 		admB := mustUserID(t, a, "adm-b")
 		suspend(t, a, f.tenB, admB)
-		if r := userTenant(t, a, "adm-b").Role; r != "" {
-			t.Fatalf("a suspended membership gives no role: %q", r)
+		if m, err := store.GetMembership(context.Background(), a.st.Q(), f.tenB, admB); err != nil || m.State != store.MemberSuspended {
+			t.Fatalf("the membership is suspended: %+v %v", m, err)
 		}
 		r := f.admB.do("GET", "/api/settings?space="+f.spaceB, nil)
 		if r.code != 403 && r.code != 404 {

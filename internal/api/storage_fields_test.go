@@ -277,7 +277,7 @@ func TestAnExportOfAPersonalSpaceIsOpenOnlyToWhoMayOpenIt(t *testing.T) {
 			t.Fatal("a site administrator may open it")
 		}
 		// The ones a tenant administrator sees never hold a personal space, so this is the store's rule on its own.
-		ids, err := store.OpenableSpaces(context.Background(), a.st.Q(), store.AdminScopeOf(mustUser(t, a, "adm-a")), []string{personal, f.spaceA, f.spaceB})
+		ids, err := store.OpenableSpaces(context.Background(), a.st.Q(), store.AdminScopeIn(mustUser(t, a, "adm-a"), f.tenA), []string{personal, f.spaceA, f.spaceB})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -47,6 +47,15 @@ async function open(path: (id: Record<string, string>) => string, scene: (d: Fix
         ids.acme = addTenant(d, 'acme', 'Acme').id
         ids.beta = addTenant(d, 'beta', 'Beta Labs').id
         scene(d)
+        // An organization's people are its memberships (3.7).
+        d.admin.members[ids.acme] = d.auth.users.slice(0, 2).map((u) => ({
+          userId: u.id,
+          role: 'member',
+          via: 'invite',
+          state: 'active',
+          emergency: false,
+          joined: '2026-01-01T00:00:00Z',
+        }))
       },
     },
     entries: () => [path(ids)],
@@ -65,7 +74,13 @@ const choose = async (name: string) => {
   await click(items().find((i) => label(i) === name))
   await settle(() => items().length === 0, 'the menu closed')
 }
-const adminCalls = () => m!.requests.filter((r) => r.url.startsWith('/api/users') || r.url.startsWith('/api/invites'))
+const adminCalls = () =>
+  m!.requests.filter(
+    (r) =>
+      r.url.startsWith('/api/users') ||
+      r.url.startsWith('/api/invites') ||
+      /^\/api\/admin\/tenants\/[^/]+\/members/.test(r.url),
+  )
 
 // A site administrator who administers two tenants of their own besides.
 const dual = (d: FixtureData) => void d.admin.scopeTenants.push(ids.acme, ids.beta)
@@ -265,7 +280,7 @@ describe("the console's scope selector", () => {
     })
 
     const inviteButton = () => [...document.querySelectorAll('a')].find((a) => a.textContent === tc.users.invite)
-    const rowMenus = () => document.querySelectorAll(`button[aria-label*="${tc.table.more}"]`)
+    const rowMenus = () => document.querySelectorAll(`button[aria-label*="${tc.members.more}"]`)
     const checks = () => document.querySelectorAll('tbody input[type="checkbox"], tbody [role="checkbox"]')
 
     it("offers a person who administers only B all of B's controls, from the keys B gives them", async () => {
@@ -276,7 +291,7 @@ describe("the console's scope selector", () => {
           d.admin.scopeTenants.push(ids.acme)
         },
       )
-      await settle(() => document.querySelectorAll('[data-user]').length > 0, "Acme's people")
+      await settle(() => document.querySelectorAll('[data-member]').length > 0, "Acme's people")
       expect(inviteButton()).toBeDefined()
       expect(rowMenus().length).toBeGreaterThan(0)
     })
@@ -301,7 +316,7 @@ describe("the console's scope selector", () => {
           d.admin.scopeKeys[ids.acme] = ['tenant.settings.read', 'tenant.users.read']
         },
       )
-      await settle(() => document.querySelectorAll('[data-user]').length > 0, "Acme's people")
+      await settle(() => document.querySelectorAll('[data-member]').length > 0, "Acme's people")
       expect(inviteButton()).toBeUndefined()
       expect(rowMenus().length).toBe(0)
       expect(checks().length).toBe(0)

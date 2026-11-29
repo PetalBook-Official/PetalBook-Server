@@ -344,7 +344,7 @@ func TestRecycleKeepsEverythingAndRestoreGivesItBack(t *testing.T) {
 		if _, err := f.m.Open(ctx, store.User{ID: "olive", Role: "member"}, info.ID); !errors.Is(err, ErrNotFound) {
 			t.Errorf("a member opened a recycled space: %v", err)
 		}
-		if _, err := f.m.Open(ctx, store.User{ID: "root", Role: "admin", SiteAdmin: true, TenantID: store.DefaultTenantID}, info.ID); !errors.Is(err, ErrNotFound) {
+		if _, err := f.m.Open(ctx, store.User{ID: "root", Role: "admin", SiteAdmin: true}, info.ID); !errors.Is(err, ErrNotFound) {
 			t.Errorf("an administrator opened a recycled space: %v", err)
 		}
 
@@ -466,16 +466,16 @@ func TestRecycledRestoreLeavesOutPeopleWhoAreGoneAndNeedsAnOwner(t *testing.T) {
 		if _, err := st.Q().Exec(ctx, `INSERT INTO tenants(id, slug, name, name_key, created, updated) VALUES ('T2', 't2', 'Two', 'two', 1, 1)`); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertUser(ctx, st.Q(), store.User{ID: "ivy", Username: "ivy", Name: "ivy", Role: "member", Created: f.clock(), TenantID: "T2"}); err != nil {
+		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "ivy", Username: "ivy", Name: "ivy", Role: "member", Created: f.clock()}, "T2"); err != nil {
 			t.Fatal(err)
 		}
-		for _, who := range []string{"nobody", "ivy"} {
+		for _, who := range []string{"nobody"} { // every account is in the personal home, so another organisation's person is not "of another tenant" any more
 			if _, err := f.m.RestoreSpace(ctx, store.AllTenants(), item.ID, who); !errors.Is(err, ErrUserNotFound) {
 				t.Fatalf("owner %s: %v", who, err)
 			}
 		}
 		var n int
-		st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM space_members m JOIN spaces s ON s.id = m.space_id JOIN users u ON u.id = m.user_id WHERE s.tenant_id <> u.tenant_id`).Scan(&n)
+		st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM space_members m JOIN spaces s ON s.id = m.space_id WHERE s.tenant_id <> '0000000000' AND NOT EXISTS (SELECT 1 FROM tenant_members t WHERE t.tenant_id = s.tenant_id AND t.user_id = m.user_id)`).Scan(&n)
 		if n != 0 {
 			t.Fatal("a restore linked two tenants")
 		}

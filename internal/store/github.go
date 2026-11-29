@@ -476,16 +476,6 @@ func LoseUserRemotes(ctx context.Context, q Q, providerID, userID, require strin
 // at a provider: the newest.
 const MaxGitHubLeftovers = 20
 
-// UserTenant returns the tenant of a user, or ErrNotFound.
-func UserTenant(ctx context.Context, q Q, userID string) (string, error) {
-	var t string
-	err := q.QueryRow(ctx, `SELECT tenant_id FROM users WHERE id = ?`, userID).Scan(&t)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return t, err
-}
-
 // standingInSpaceSQL is the condition (on a users row u, with the space's id as
 // its one argument) that the person stands in the tenant of the space: an active
 // membership there, the default tenant (everyone is in it), their own personal

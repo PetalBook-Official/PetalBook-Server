@@ -98,7 +98,8 @@ func (s *server) claimerMayStill(ctx context.Context, o store.InstallOwner, user
 		if o.UserID != userID {
 			return refused
 		}
-		tenant = u.TenantID
+		// A person's own connection is the personal home's.
+		tenant = store.DefaultTenantID
 	}
 	if !s.single && s.settings != nil {
 		on, err := s.featureOn(ctx, tenant, settings.FeatureGitHubConnect)

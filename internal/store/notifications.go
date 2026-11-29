@@ -189,12 +189,13 @@ func InsertNotification(ctx context.Context, q Q, n Notification) (string, error
 	return n.ID, err
 }
 
-// NotifyUser adds a row for a person whose tenant is looked up (the producers
-// know who, not which tenant). A person who is gone or deleted gets nothing and
-// no error. payload is marshalled as JSON.
+// NotifyUser adds a row for a person in their personal home, the default tenant
+// (the producers know who, not which tenant). A person who is gone or deleted
+// gets nothing and no error. payload is marshalled as JSON.
 func NotifyUser(ctx context.Context, q Q, userID, kind, ref string, payload any, now time.Time) error {
-	var tenant string
-	err := q.QueryRow(ctx, `SELECT tenant_id FROM users WHERE id = ? AND deleted_at IS NULL`, userID).Scan(&tenant)
+	tenant := DefaultTenantID
+	var one int
+	err := q.QueryRow(ctx, `SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL`, userID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -220,9 +221,10 @@ type NotifyFilter struct {
 // ListNotifications returns a person's rows, newest first, one more than Limit
 // at most (the caller cuts it and reads the cursor off the last row it keeps).
 // It is one range scan of notifications_user. tenantID is the caller's: a row
-// of another tenant is never in the answer, whatever the user id.
+// of another tenant is never in the answer, whatever the user id; the rows of
+// the person's account (the personal home's) are always theirs to read.
 func ListNotifications(ctx context.Context, q Q, userID, tenantID string, f NotifyFilter) ([]Notification, error) {
-	conds := []string{`user_id = ?`, `tenant_id = ?`}
+	conds := []string{`user_id = ?`, `(tenant_id = ? OR tenant_id = '` + DefaultTenantID + `')`}
 	args := []any{userID, tenantID}
 	if f.Kind != "" {
 		conds = append(conds, `kind = ?`)
@@ -264,7 +266,7 @@ func ListNotifications(ctx context.Context, q Q, userID, tenantID string, f Noti
 // notifications_unread.
 func UnreadCapped(ctx context.Context, q Q, userID, tenantID string, limit int) (int, error) {
 	var n int
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM notifications WHERE user_id = ? AND tenant_id = ? AND read_at IS NULL LIMIT ?) AS u`,
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM notifications WHERE user_id = ? AND (tenant_id = ? OR tenant_id = '`+DefaultTenantID+`') AND read_at IS NULL LIMIT ?) AS u`,
 		userID, tenantID, limit).Scan(&n)
 	return n, err
 }
@@ -283,7 +285,7 @@ func MarkNotificationsRead(ctx context.Context, q Q, userID, tenantID string, id
 		for _, id := range batch {
 			args = append(args, id)
 		}
-		res, err := q.Exec(ctx, `UPDATE notifications SET read_at = ? WHERE user_id = ? AND tenant_id = ? AND read_at IS NULL AND id IN (`+marks+`)`, args...)
+		res, err := q.Exec(ctx, `UPDATE notifications SET read_at = ? WHERE user_id = ? AND (tenant_id = ? OR tenant_id = '`+DefaultTenantID+`') AND read_at IS NULL AND id IN (`+marks+`)`, args...)
 		if err != nil {
 			return total, err
 		}
@@ -296,7 +298,7 @@ func MarkNotificationsRead(ctx context.Context, q Q, userID, tenantID string, id
 // MarkAllNotificationsRead marks every unread row of the person (of one kind
 // when kind is not "") as read.
 func MarkAllNotificationsRead(ctx context.Context, q Q, userID, tenantID, kind string, now time.Time) (int64, error) {
-	stmt := `UPDATE notifications SET read_at = ? WHERE user_id = ? AND tenant_id = ? AND read_at IS NULL`
+	stmt := `UPDATE notifications SET read_at = ? WHERE user_id = ? AND (tenant_id = ? OR tenant_id = '` + DefaultTenantID + `') AND read_at IS NULL`
 	args := []any{ms(now), userID, tenantID}
 	if kind != "" {
 		stmt += ` AND kind = ?`

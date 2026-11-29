@@ -100,7 +100,7 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 			names = append(names, norm[i])
 		}
 	}
-	byName, byMail, err := store.FindPeople(ctx, q, names, emails)
+	byName, byMail, err := store.FindPeople(ctx, q, tenant, names, emails)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 		switch {
 		case !ok:
 			out[i].Status = BatchNotFound
-		case h.TenantID != tenant:
+		case !h.InTenant():
 			out[i].Status = BatchOtherTenant
 		case h.Disabled:
 			out[i].Status = BatchDisabled

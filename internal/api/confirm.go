@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/domains"
 )
 
@@ -293,6 +294,11 @@ func (s *server) planFor(c *call, req confirmRequest) (confirmPlan, bool) {
 	case "items":
 		return s.planItems(c, sc, req)
 	case "users":
+		// Deleting, disabling and enabling people are acts on accounts: a site key only (3.7).
+		if !c.canAdministerAccount("", authz.TenantUsersManage) {
+			s.accountNotHeld(c)
+			return confirmPlan{}, false
+		}
 		return s.planUsers(c, sc, req)
 	case "key":
 		return s.planCapabilities(c, req)

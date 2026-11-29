@@ -88,13 +88,34 @@ func (f *ssoFx) link(t *testing.T, providerID, username, subject string) {
 	}
 }
 
-func userTenant(t *testing.T, a *acc, username string) store.User {
+// tenantUser is an account with the place the old single tenant gave it: the
+// first organisation they are an active member of (else the default tenant),
+// and their role there.
+type tenantUser struct {
+	store.User
+	TenantID string
+	Role     string
+}
+
+func userTenant(t *testing.T, a *acc, username string) tenantUser {
 	t.Helper()
 	u, err := store.GetUser(context.Background(), a.st.Q(), store.AllTenants(), mustUserID(t, a, username))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return *u
+	tenant, err := a.st.PrimaryTenant(context.Background(), u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := tenantUser{User: *u, TenantID: tenant, Role: u.Role}
+	if tenant != store.DefaultTenantID {
+		m, err := store.GetMembership(context.Background(), a.st.Q(), tenant, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Role = m.Role
+	}
+	return out
 }
 
 // refusedAudit is the login_failed row of a refusal not_allowed of username,
@@ -201,7 +222,7 @@ func TestAForgedLinkRowCannotCrossTenants(t *testing.T) {
 			t.Fatalf("%s %q", loc, signedInAs(t, c))
 		}
 		// The refusal is written to the account's tenant: its administrators read it.
-		refusedAudit(t, a, f.admC, "cm")
+		refusedAudit(t, a, f.root, "cm")
 		refusedAudit(t, a, f.root, "cm")
 	})
 }
@@ -254,7 +275,7 @@ func TestASiteAdministratorIsRefusedThroughATenantProvider(t *testing.T) {
 		if loc := idp.signIn2(t, c, "acme-sso", "alice", nil); loc != "/login?sso_error=not_allowed" || signedInAs(t, c) != "" {
 			t.Fatalf("%s %q", loc, signedInAs(t, c))
 		}
-		refusedAudit(t, a, f.admB, "boss")
+		refusedAudit(t, a, f.root, "boss")
 		// Nor does the site administrator link it.
 		boss := a.newClient("")
 		boss.do("POST", "/api/login", map[string]any{"identifier": "boss", "password": pw}).want(t, 200, "")
@@ -410,7 +431,7 @@ func TestSigninSocialRefusesWhatTheTenantDoesNotAllow(t *testing.T) {
 		if loc := idp.signIn2(t, c, "soc", "carol", nil); loc != "/login?sso_error=not_allowed" || signedInAs(t, c) != "" {
 			t.Fatal(loc)
 		}
-		refusedAudit(t, a, f.admC, "cm")
+		refusedAudit(t, a, f.root, "cm")
 		b := a.newClient("")
 		if loc := idp.signIn2(t, b, "soc", "alice", nil); loc != "/" || signedInAs(t, b) != "bm" {
 			t.Fatal(loc)

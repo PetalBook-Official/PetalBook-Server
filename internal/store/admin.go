@@ -220,7 +220,7 @@ func TransferOwnership(ctx context.Context, q Q, spaceID, newOwner string, now t
 	// LockSpace, as every change of members does.
 	res, err := q.Exec(ctx, `INSERT INTO space_members(space_id, user_id, role, created)
 		SELECT s.id, u.id, 'owner', ? FROM spaces s JOIN users u
-			ON `+inTenantSQL("u", "s.tenant_id")+` OR (? = 1 AND `+siteAdminSQL("u")+`)
+			ON `+inSpaceTenantSQL("u", "s")+` OR (? = 1 AND `+siteAdminSQL("u")+`)
 		WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL
 		ON CONFLICT (space_id, user_id) DO UPDATE SET role = 'owner'`, ms(now), anyTenant, spaceID, newOwner)
 	if err := oneRow(res, err); err != nil {
@@ -279,7 +279,7 @@ func CountSpaces(ctx context.Context, q Q, sc Scope) (n int, err error) {
 }
 
 func CountUsers(ctx context.Context, q Q, sc Scope) (n int, err error) {
-	cond, args := sc.cond("tenant_id")
+	cond, args := sc.person("id")
 	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE deleted_at IS NULL AND `+cond, args...).Scan(&n)
 	return
 }

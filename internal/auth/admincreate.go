@@ -63,7 +63,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor store.User, access 
 	}
 	tenantID := p.Tenant
 	if tenantID == "" {
-		tenantID = actor.TenantID
+		tenantID = store.DefaultTenantID
 	}
 	// Making people in another tenant is for who manages people across the site.
 	if !access.Can(authz.TenantUsersManage, tenantID) {
@@ -106,7 +106,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor store.User, access 
 	cp := CreateParams{Username: p.Username, Name: p.Name, Email: p.Email, Role: p.Role, TenantID: tenantID, SiteAdmin: site, Via: store.ViaAdmin}
 	cp.AfterCreate = func(ctx context.Context, q store.Q, u store.User) (err error) {
 		if viaSSO {
-			return store.SetAwaitingSSO(ctx, q, u.ID, u.TenantID, s.now())
+			return store.SetAwaitingSSO(ctx, q, u.ID, tenantID, s.now())
 		}
 		tok, err = s.newEmailToken(ctx, q, store.TokenWelcome, u.ID, u.Email, welcomeTTL)
 		return err
@@ -122,7 +122,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor store.User, access 
 	}
 	out.Link, out.Expires = s.link("/reset-password", tok), s.now().Add(welcomeTTL).UTC()
 	if u.Email != "" && s.MailEnabled() {
-		out.Mail = s.mailWelcome(ctx, *u, p.Lang)
+		out.Mail = s.mailWelcome(ctx, *u, tenantID, p.Lang)
 	}
 	return out, nil
 }
@@ -143,7 +143,7 @@ func (s *Service) ssoCanVouch(ctx context.Context, tenantID, email string) bool 
 
 // mailWelcome sends the person the link that sets their password and proves
 // their address, and says how it went.
-func (s *Service) mailWelcome(ctx context.Context, u store.User, lang string) string {
+func (s *Service) mailWelcome(ctx context.Context, u store.User, tenant, lang string) string {
 	if _, ok := s.mailSlot(u.Email, ""); !ok {
 		return MailLimited
 	}
@@ -155,7 +155,7 @@ func (s *Service) mailWelcome(ctx context.Context, u store.User, lang string) st
 		s.log.Warn("could not make the mailed link of a new account", "error", err)
 		return MailNone
 	}
-	err := s.sendMail(u.TenantID, mail.KindWelcome, mail.PickLang(lang, ""), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Link: s.link("/reset-password", tok), Hours: int(welcomeTTL.Hours())})
+	err := s.sendMail(tenant, mail.KindWelcome, mail.PickLang(lang, ""), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Link: s.link("/reset-password", tok), Hours: int(welcomeTTL.Hours())})
 	if err == nil {
 		return MailSent
 	}

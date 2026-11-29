@@ -12543,7 +12543,8 @@ writes `member_added`, and drops the person's permission cache.
   one query over `tenant_members` joined to `users`, keyset cursor;
   `PATCH …/members/{user}` with `{"role", "state"}` (role, suspend). Each row has
   `role`, `via`, `state`, `emergency` and `joined`, and nothing about the account
-  beyond the name and address a member list shows. Account actions
+  beyond the name and address a member list shows ("The members of an
+  organisation", below). Account actions
   (`PATCH /api/users/{id}` beyond what a membership holds, password reset,
   disable, `DELETE /api/users/{id}`) answer `403 account_not_held` for a caller
   who is not a site administrator acting on another person. `/api/users…` lists
@@ -12654,6 +12655,100 @@ How the storage behaves:
 | `tenant_created` | as 3.6, plus `by: "member"` for a signed-in person | `tenant`, `user` |
 | `emergency_set`, `emergency_cleared` | an emergency account designated or released | `tenant`, `user` |
 | `emergency_signin` | an emergency account used (the organisation's other administrators are notified) | `tenant`, `user` |
+
+### Who sees and who acts (as built in 3.7 part 4)
+
+- **`quota.people` bounds what is its own** (owner's ruling of 2026-11-27: the
+  site's own settings govern personal accounts only, and each organisation is
+  bounded by its own `quota.people` rule). The personal home's cap counts and
+  checks only the accounts that have no active organisation membership. An
+  account an organisation makes (an invitation to it, its administrator's
+  creation, its registration) is counted by that organisation's cap alone: it
+  neither counts against the home's cap nor is checked by it, so an
+  organisation under its own cap keeps accepting people when the site has more
+  accounts than the home's cap.
+
+- **An account has no tenant of its own.** `User.tenant` is always the default
+  tenant (the personal home), and `role` the role there. The session user
+  (`GET /api/session` and every sign-in answer) also has `tenants`, the
+  memberships (`id`, `slug`, `name`, `role`, `state`; a suspended one is listed
+  with `state: "suspended"`), and `current`, the tenant a request acts in when
+  it names none and the one `permissions` are held in: the organisation the
+  person administers when it is exactly one, otherwise the first (by tenant id)
+  they are an active member of, otherwise the personal home. A site
+  administrator's is the personal home. (The session will choose its own
+  current organisation in part 5.)
+- **People lists by membership.** `GET /api/users`, its filters, counts and
+  search, `GET /api/people`, `GET /api/admin/storage/people` and
+  `GET /api/admin/usage` list, for an organisation's administrator, the people
+  with a membership of that organisation (a suspended one included, so that it
+  can be lifted); for a site administrator they list
+  every account, and in the personal home's scope for anyone else only those of no organisation. An organisation's administrator sees a member's name and
+  address and, in the list, nothing of the account: no `passkeys`, `sso`,
+  `quota` or `lastActive`. A person who is only in another organisation answers
+  `404 not_found`, as one who does not exist. (A person's row of storage and
+  usage is still one row for the account until part 7 keeps usage per
+  organisation and person.)
+- **One check for every act on an account.** An account is acted on by a site
+  key held across the site, and by nothing else. The acts are: `PATCH
+  /api/users/{id}` (name, username, address, role at home, state, passkey
+  requirement, limits, exemptions), `POST /api/users/{id}/password`,
+  `POST /api/users/{id}/password-reset`, `GET`/`DELETE
+  /api/users/{id}/passkeys…`, `GET`/`DELETE /api/users/{id}/sessions…`,
+  `GET`/`DELETE /api/users/{id}/links…`, `DELETE /api/users/{id}` and its
+  preview, the bulk actions `delete_users`, `disable_users` and `enable_users`,
+  `POST /api/admin/users/{id}/view-as`, and the people's tokens and grants
+  (`GET /api/admin/tokens`, `…/grants` and their `DELETE`s). For anyone else
+  the answer is `403 account_not_held` when the person is in their scope, and
+  `404` when not. A site administrator who entered an organisation's scope
+  (`PetalBook-Scope`) holds no site key there and is refused the same way:
+  accounts are acted on in the site's own console. Accounts an organisation's
+  administrators make (`POST /api/admin/users`, invitations, batches) are
+  ordinary accounts of the personal home plus a membership.
+
+### The members of an organisation
+
+`GET /api/admin/tenants/{tenant}/members?q=&role=&state=&via=&sort=&cursor=&limit=`
+needs `tenant.users.read` in the tenant (an administrator of it, or a site
+key); `sort` is `joined` (the default) or `name`; `limit` is 1 to 200.
+`{"members": […], "next": ""}`, each member:
+
+```json
+{"userId": "01JD3K7A2M", "username": "tang", "name": "Tang", "email": "tang@acme.example",
+ "role": "member", "via": "invite", "state": "active", "emergency": false,
+ "joined": "2026-11-21T08:00:00Z", "disabled": false, "you": false}
+```
+
+`role` is the membership's whatever its `state`: a suspended person's row says
+`state: "suspended"` and keeps their role (it is never shown as empty). The
+account is shown by its name and address and whether it is `disabled` (the
+site's act), nothing else of it. The personal home has no members
+(`404 not_found`), and a tenant the caller does not administer answers as an
+unknown one.
+
+`PATCH /api/admin/tenants/{tenant}/members/{id}` needs `tenant.users.manage`
+and takes `{"role": "admin"|"member"|"viewer"}` and/or
+`{"state": "active"|"suspended"}`; it answers `{"member": {…}}` and writes a
+`member_changed` audit row (with `role` and `state` as `{from, to}`). Naming
+an administrator's role again makes it the person's own (an identity provider
+that gave it no longer takes it back). `409 last_admin` when it would leave the
+organisation with no active administrator (counted in the transaction of the write under the tenant's lock, so two administrators changing each other at once leave one; a site key may),
+`409 conflict` when an administrator would demote, suspend or remove themself,
+`409 owns_spaces` when the person owns spaces of the organisation and becomes a
+viewer, `409 last_local_admin` as 3.6, `404 not_found` for a person who is not a
+member.
+
+`DELETE /api/admin/tenants/{tenant}/members/{id}` removes the membership
+(`auth.Service.RemoveMember`: their places in the organisation's spaces and
+groups and their custom roles of it go, and their caches are dropped; the
+account, their personal space and their other memberships are untouched) and
+writes `member_removed`. `204`. `409 heir_required` when they are the only owner
+of a space of the organisation (hand it on first), `409 last_admin` and
+`409 conflict` as above. The personal home cannot be left: it has no membership.
+
+A person's session of a suspended member keeps working for their account; the
+organisation's spaces, groups and settings are out of reach until the
+suspension is lifted.
 
 ### Errors of this section
 

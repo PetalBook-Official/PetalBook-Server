@@ -38,14 +38,14 @@ type UsageEvent struct {
 }
 
 type quotaHooks struct {
-	limits func(ctx context.Context, u store.User) (SpaceLimits, error)
+	limits func(ctx context.Context, u store.User, tenant string) (SpaceLimits, error)
 	usage  func(ctx context.Context, ev UsageEvent)
 }
 
 // SetQuota installs what the manager cannot know: the limits in force for a
 // person (limits) and the code to tell when usage changed in the background
 // (usage); either may be nil. Call it before serving.
-func (m *Manager) SetQuota(limits func(ctx context.Context, u store.User) (SpaceLimits, error), usage func(ctx context.Context, ev UsageEvent)) {
+func (m *Manager) SetQuota(limits func(ctx context.Context, u store.User, tenant string) (SpaceLimits, error), usage func(ctx context.Context, ev UsageEvent)) {
 	m.quota = quotaHooks{limits: limits, usage: usage}
 }
 
@@ -72,11 +72,11 @@ func (e *QuotaError) Is(target error) bool { return target == ErrLimit }
 // Two lookups of rows by key; createMu keeps two creations from both passing.
 // Spaces being made with a GitHub repository (reserved, reservedT) count as
 // made: the caller holds createMu.
-func (m *Manager) checkSpaceQuota(ctx context.Context, u store.User) error {
+func (m *Manager) checkSpaceQuota(ctx context.Context, u store.User, tenant string) error {
 	lim := SpaceLimits{Person: int64(m.opt.MaxSpaces)}
 	if m.quota.limits != nil {
 		var err error
-		if lim, err = m.quota.limits(ctx, u); err != nil {
+		if lim, err = m.quota.limits(ctx, u, tenant); err != nil {
 			return err
 		}
 	}
@@ -91,11 +91,11 @@ func (m *Manager) checkSpaceQuota(ctx context.Context, u store.User) error {
 		}
 	}
 	if lim.Tenant > 0 {
-		row, err := store.GetUsage(ctx, q, store.UsageTenant, u.TenantID)
+		row, err := store.GetUsage(ctx, q, store.UsageTenant, tenant)
 		if err != nil {
 			return err
 		}
-		if used := row.Spaces + int64(m.reservedT[u.TenantID]); used >= lim.Tenant {
+		if used := row.Spaces + int64(m.reservedT[tenant]); used >= lim.Tenant {
 			return &QuotaError{Quota: "spaces", Limit: lim.Tenant, Used: used, Tenant: true}
 		}
 	}

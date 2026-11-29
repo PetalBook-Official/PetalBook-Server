@@ -94,6 +94,7 @@ type entry struct {
 	key       [32]byte
 	id        string
 	userID    string
+	tenant    string // the tenant the token is bound to
 	grant     *auth.Grant
 	expires   time.Time // zero: never
 	revoked   bool
@@ -166,10 +167,12 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 	if err != nil {
 		return nil, err
 	}
-	if u.Disabled || s.st != nil && s.st.TenantDisabled(u.TenantID) { // a disabled tenant is a disabled account
+	// A token acts in the tenant it is bound to: its features and its being
+	// disabled are that tenant's, not the account's.
+	if u.Disabled || s.st != nil && s.st.TenantDisabled(e.tenant) { // a disabled tenant shuts what acts in it
 		return nil, refuse(http.StatusUnauthorized, "token_owner_disabled", "The account this token belongs to is disabled.")
 	}
-	if on, err := s.TokensOn(ctx, u.TenantID); err != nil {
+	if on, err := s.TokensOn(ctx, e.tenant); err != nil {
 		return nil, err
 	} else if !on {
 		return nil, refuse(http.StatusForbidden, "tokens_off", "An administrator has switched API tokens off.")
@@ -226,7 +229,7 @@ func (s *Service) lookup(ctx context.Context, key [32]byte, now time.Time) (*ent
 	for i, sp := range row.Spaces {
 		ids[i] = sp.ID
 	}
-	e := &entry{key: key, id: row.ID, userID: row.UserID, grant: auth.NewGrant("token", row.ID, row.Name, row.Access == Write, ids),
+	e := &entry{key: key, id: row.ID, userID: row.UserID, tenant: row.TenantID, grant: auth.NewGrant("token", row.ID, row.Name, row.Access == Write, ids).BoundTo(row.TenantID),
 		expires: row.Expires, revoked: !row.Revoked.IsZero(), loaded: now, persisted: row.LastUsed}
 	s.mu.Lock()
 	if s.gen == gen { // nothing was revoked while we read

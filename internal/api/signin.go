@@ -442,6 +442,9 @@ func (s *server) deleteAccountPasskey(c *call) {
 }
 
 func (s *server) listUserPasskeys(c *call) {
+	if !s.heldAccount(c, authz.TenantUsersRead) {
+		return
+	}
 	l, err := s.auth.UserPasskeys(c.r.Context(), c.reach(), c.r.PathValue("id"))
 	if err != nil {
 		s.fail(c.w, err)
@@ -453,6 +456,9 @@ func (s *server) listUserPasskeys(c *call) {
 }
 
 func (s *server) deleteUserPasskey(c *call) {
+	if !s.heldAccount(c, authz.TenantUsersManage) {
+		return
+	}
 	if err := s.auth.DeletePasskey(c.r.Context(), c.p, c.r.PathValue("id"), c.r.PathValue("passkey"), s.auth.ClientAddr(c.r)); err != nil {
 		s.fail(c.w, err)
 		return

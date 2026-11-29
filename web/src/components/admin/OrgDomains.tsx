@@ -7,12 +7,13 @@ import { JOIN_ROLE_KEY, JoinRole } from './JoinRole'
 import { JoinRequests } from './JoinRequests'
 import { ProvidersSection } from './ProvidersSection'
 import { useScope } from './TenantScope'
+import { ownTenantOf } from '@/lib/access'
 
 // The organisation's sign-in, in its console (Settings, Sign-in): its own single sign-on (3.6 d3) and its email
 // domains (d2), for the tenant whose scope the console is in, or the administrator's own.
 export function OrgDomains() {
   const scope = useScope()
-  const own = useSession().data?.user?.tenant?.id ?? ''
+  const own = ownTenantOf(useSession().data?.user)?.id ?? ''
   return (
     <div className="max-w-3xl">
       <TenantSignin tenant={scope ?? own} />

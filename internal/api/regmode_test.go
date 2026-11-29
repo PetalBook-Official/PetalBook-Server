@@ -507,7 +507,7 @@ func TestRegModeQuotaPeopleHoldsUnderConcurrency(t *testing.T) {
 		if made != 1 || refused != n-1 {
 			t.Fatalf("made %d, refused %d: %v", made, refused, codes)
 		}
-		if got := rowCount(t, a, `SELECT COUNT(*) FROM users WHERE tenant_id = ?`, f.tenB); got != 2 {
+		if got := rowCount(t, a, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ?`, f.tenB); got != 2 {
 			t.Fatalf("%d people in the organisation", got)
 		}
 	})

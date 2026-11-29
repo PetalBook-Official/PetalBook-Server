@@ -9,12 +9,14 @@ import (
 
 // Who may edit whom, and what an edit leaves behind: the audit row with what it
 // replaced, and a notice to the person.
-func TestAdminEditsNameAndUsernameOfAPersonOfTheirTenant(t *testing.T) {
+func TestOnlyASiteAdministratorEditsNameAndUsernameOfAPerson(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		url := "/api/users/" + f.userB
-		r := f.admB.do("PATCH", url, map[string]any{"name": "  Member Bee ", "username": "Bee-B"}).want(t, 200, "")
+		// An organisation's administrator manages the membership, never the account (3.7).
+		f.admB.do("PATCH", url, map[string]any{"name": "x"}).want(t, 403, "account_not_held")
+		r := f.root.do("PATCH", url, map[string]any{"name": "  Member Bee ", "username": "Bee-B"}).want(t, 200, "")
 		if u := r.body["user"].(map[string]any); u["name"] != "Member Bee" || u["username"] != "bee-b" {
 			t.Fatal(r.raw)
 		}
@@ -24,7 +26,7 @@ func TestAdminEditsNameAndUsernameOfAPersonOfTheirTenant(t *testing.T) {
 		c.do("POST", "/api/login", map[string]any{"identifier": "bee-b", "password": pw}).want(t, 200, "")
 		// What it replaced is in the audit row.
 		a.auth.FlushAudit(t.Context())
-		items := f.admB.do("GET", "/api/admin/audit?kind=user_changed", nil).want(t, 200, "").body["items"].([]any)
+		items := f.root.do("GET", "/api/admin/audit?kind=user_changed", nil).want(t, 200, "").body["items"].([]any)
 		d := items[0].(map[string]any)["detail"].(map[string]any)
 		old := d["old"].(map[string]any)
 		if d["name"] != "Member Bee" || d["username"] != "bee-b" || old["name"] != "Member B" || old["username"] != "mem-b" {
@@ -32,15 +34,15 @@ func TestAdminEditsNameAndUsernameOfAPersonOfTheirTenant(t *testing.T) {
 		}
 		// The person is told that someone else changed these, and by whom, never the values.
 		n := f.memB.do("GET", "/api/notifications", nil).want(t, 200, "").raw
-		if !contains(n, "account_changed", "Admin B") || strings.Contains(n, "Bee-B") {
+		if !contains(n, "account_changed", "root") || strings.Contains(n, "Bee-B") {
 			t.Fatal(n)
 		}
 		// Taken, malformed, and not theirs to edit.
-		f.admB.do("PATCH", url, map[string]any{"username": "adm-b"}).want(t, 409, "exists")
-		f.admB.do("PATCH", url, map[string]any{"username": "no spaces"}).want(t, 400, "invalid")
-		f.admB.do("PATCH", url, map[string]any{"name": " "}).want(t, 400, "invalid")
+		f.root.do("PATCH", url, map[string]any{"username": "adm-b"}).want(t, 409, "exists")
+		f.root.do("PATCH", url, map[string]any{"username": "no spaces"}).want(t, 400, "invalid")
+		f.root.do("PATCH", url, map[string]any{"name": " "}).want(t, 400, "invalid")
 		f.admB.do("PATCH", "/api/users/"+f.userA, map[string]any{"name": "x"}).want(t, 404, "not_found")
-		f.admA.do("PATCH", "/api/users/"+mustUserID(t, a, "root"), map[string]any{"name": "x"}).want(t, 403, "forbidden")
+		f.admA.do("PATCH", "/api/users/"+mustUserID(t, a, "root"), map[string]any{"name": "x"}).want(t, 404, "not_found")
 		f.memB.do("PATCH", url, map[string]any{"name": "x"}).want(t, 403, "forbidden")
 		// A site administrator edits anyone, another site administrator included.
 		f.root.do("PATCH", url, map[string]any{"name": "Member B"}).want(t, 200, "")
@@ -92,8 +94,9 @@ func TestTemporaryPasswordForcesAChangeAtTheNextSignIn(t *testing.T) {
 		f := newTenFx(t, a)
 		url := "/api/users/" + f.userB + "/password"
 		const temp = "temporary-pass-1"
-		f.admB.do("POST", url, map[string]any{"password": "short"}).want(t, 400, "invalid")
-		f.admB.do("POST", url, map[string]any{"password": temp}).want(t, 204, "")
+		f.admB.do("POST", url, map[string]any{"password": temp}).want(t, 403, "account_not_held")
+		f.root.do("POST", url, map[string]any{"password": "short"}).want(t, 400, "invalid")
+		f.root.do("POST", url, map[string]any{"password": temp}).want(t, 204, "")
 		// Every session of theirs ended, and so did their API tokens and OAuth grants.
 		f.memB.do("GET", "/api/spaces", nil).want(t, 401, "")
 		tok := a.newClient("")
@@ -134,7 +137,7 @@ func TestTemporaryPasswordForcesAChangeAtTheNextSignIn(t *testing.T) {
 			t.Fatal(n)
 		}
 		// Not for a site administrator by a tenant administrator, nor across tenants.
-		f.admA.do("POST", "/api/users/"+mustUserID(t, a, "root")+"/password", map[string]any{"password": temp}).want(t, 403, "forbidden")
+		f.admA.do("POST", "/api/users/"+mustUserID(t, a, "root")+"/password", map[string]any{"password": temp}).want(t, 404, "not_found")
 		f.admB.do("POST", "/api/users/"+f.userA+"/password", map[string]any{"password": temp}).want(t, 404, "not_found")
 		f.memA.do("POST", url, map[string]any{"password": temp}).want(t, 403, "forbidden")
 	})
@@ -155,7 +158,7 @@ func TestAPersonChangesTheirOwnUsername(t *testing.T) {
 		c := a.newClient("")
 		c.do("POST", "/api/login", map[string]any{"identifier": "bee.two", "password": pw}).want(t, 200, "")
 		a.auth.FlushAudit(t.Context())
-		d := f.admB.do("GET", "/api/admin/audit?kind=user_changed", nil).want(t, 200, "").body["items"].([]any)[0].(map[string]any)["detail"].(map[string]any)
+		d := f.root.do("GET", "/api/admin/audit?kind=user_changed", nil).want(t, 200, "").body["items"].([]any)[0].(map[string]any)["detail"].(map[string]any)
 		if d["username"] != "bee.two" || d["old"].(map[string]any)["username"] != "mem-b" {
 			t.Fatalf("%v", d)
 		}

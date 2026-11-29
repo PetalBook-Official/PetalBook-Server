@@ -183,8 +183,14 @@ func SearchGroups(ctx context.Context, q Q, d Dialect, sc Scope, query string, l
 
 // UserGroups lists the groups a user is in, by name.
 func UserGroups(ctx context.Context, q Q, userID string) ([]GroupRef, error) {
+	return UserGroupsIn(ctx, q, AllTenants(), userID)
+}
+
+// UserGroupsIn is UserGroups for the groups of the scope's tenants.
+func UserGroupsIn(ctx context.Context, q Q, sc Scope, userID string) ([]GroupRef, error) {
+	cond, cargs := sc.cond("g.tenant_id")
 	rows, err := q.Query(ctx, `SELECT g.id, g.name, g.source FROM groups g
-		WHERE g.id IN (SELECT group_id FROM group_members WHERE user_id = ?)`, userID)
+		WHERE g.id IN (SELECT group_id FROM group_members WHERE user_id = ?) AND `+cond, append([]any{userID}, cargs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +406,7 @@ func ListGroupPeople(ctx context.Context, q Q, d Dialect, groupID, query, after 
 // ExistingUsers returns which of ids are users, in a set.
 func ExistingUsers(ctx context.Context, q Q, sc Scope, ids []string) (map[string]bool, error) {
 	have := map[string]bool{}
-	cond, cargs := sc.cond("tenant_id")
+	cond, cargs := sc.person("id")
 	for i := 0; i < len(ids); i += 200 {
 		chunk := ids[i:min(i+200, len(ids))]
 		ph := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")

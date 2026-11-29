@@ -135,6 +135,9 @@ export const apiErrorsEn: ApiErrorTexts = {
   last_method: 'This is the last way to sign in. Set a password or link another sign-in method first.',
   github_app_client:
     "This provider's client is the GitHub App's: change it with the App's settings in the repository providers.",
+  account_not_held:
+    "Only a site administrator acts on a person's account. An organisation manages memberships: role, suspension, removal.",
+  last_admin: 'An organisation keeps at least one administrator.',
   local_admin_required: 'An administrator who can sign in with a password has to exist first.',
   last_local_admin:
     'This organisation requires single sign-on: keep at least one enabled administrator of it with a password.',

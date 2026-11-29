@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -165,7 +167,13 @@ func AddMembership(ctx context.Context, q Q, m NewMembership) (added bool, err e
 			return ErrNotFound
 		}
 		added = true
-		return nil
+		// One more person of the tenant (its row is locked above), with what
+		// they are (connected, dormant).
+		conn, dorm, err := personFlags(ctx, q, m.User)
+		if err != nil {
+			return err
+		}
+		return addUsage(ctx, q, usageDelta{kind: UsageTenant, id: m.Tenant, tenant: m.Tenant, people: 1, connected: conn, dormant: dorm})
 	})
 	if err != nil {
 		return false, err
@@ -215,19 +223,74 @@ type MemberCursor struct {
 	UserID  string
 }
 
+// MemberCursorString writes a cursor for the URL of the next page.
+func MemberCursorString(sort string, c MemberCursor) string {
+	key := strconv.FormatInt(ms(c.Joined), 10)
+	if sort == MembersByName {
+		key = c.NameKey
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte(key + "\x00" + c.UserID))
+}
+
+// ParseMemberCursor reads what MemberCursorString wrote, for the same sort.
+func ParseMemberCursor(sort, s string) (*MemberCursor, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return nil, ErrBadCursor
+	}
+	key, id, ok := strings.Cut(string(raw), "\x00")
+	if !ok || id == "" {
+		return nil, ErrBadCursor
+	}
+	c := &MemberCursor{UserID: id}
+	if sort == MembersByName {
+		c.NameKey = key
+		return c, nil
+	}
+	n, err := strconv.ParseInt(key, 10, 64)
+	if err != nil {
+		return nil, ErrBadCursor
+	}
+	c.Joined = fromMS(n)
+	return c, nil
+}
+
+// IsMemberRole reports whether a word is a role a membership may have.
+func IsMemberRole(role string) bool { return memberRoles[role] }
+
 // MemberQuery picks a page of a tenant's people: Sort (MembersByJoined by
 // default), the cursor After the previous page, Limit (50 by default, 200 at
-// most), and optionally only one Role or State.
+// most), and optionally only one Role, State or way in (Via), or those whose
+// username or name hold Query.
 type MemberQuery struct {
 	Sort        string
 	After       *MemberCursor
 	Limit       int
 	Role, State string
+	Via, Query  string
+}
+
+// MemberRow is a membership with the account's name and address, as a members
+// list shows it: nothing else of the account.
+type MemberRow struct {
+	Membership
+	Username, Name, Email string
+	Disabled              bool
 }
 
 // ListTenantMembers returns one page of the live people of a tenant by keyset over
 // the index of its sort, and the cursor of the next page (nil at the end).
 func ListTenantMembers(ctx context.Context, q Q, tenant string, f MemberQuery) ([]Membership, *MemberCursor, error) {
+	rows, next, err := ListTenantMemberRows(ctx, q, tenant, f)
+	out := make([]Membership, len(rows))
+	for i, r := range rows {
+		out[i] = r.Membership
+	}
+	return out, next, err
+}
+
+// ListTenantMemberRows is ListTenantMembers with the account's name and address.
+func ListTenantMemberRows(ctx context.Context, q Q, tenant string, f MemberQuery) ([]MemberRow, *MemberCursor, error) {
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 50
@@ -259,20 +322,29 @@ func ListTenantMembers(ctx context.Context, q Q, tenant string, f MemberQuery) (
 	if f.State != "" {
 		where, args = append(where, `t.state = ?`), append(args, f.State)
 	}
+	if f.Via != "" {
+		where, args = append(where, `t.via = ?`), append(args, f.Via)
+	}
+	if f.Query != "" {
+		c, a := personMatches("u.", f.Query)
+		where, args = append(where, c), append(args, a...)
+	}
 	args = append(args, limit+1)
-	rows, err := q.Query(ctx, `SELECT t.tenant_id, t.user_id, t.role, t.role_source, t.via, t.state, t.emergency, t.joined, t.name_key
+	rows, err := q.Query(ctx, `SELECT t.tenant_id, t.user_id, t.role, t.role_source, t.via, t.state, t.emergency, t.joined, t.name_key, u.username, u.name, u.email, u.disabled
 		FROM tenant_members t JOIN users u ON u.id = t.user_id AND u.deleted_at IS NULL
 		WHERE `+strings.Join(where, ` AND `)+` ORDER BY `+key+`, t.user_id LIMIT ?`, args...)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
-	var out []Membership
+	var out []MemberRow
 	for rows.Next() {
-		m, err := scanMembership(rows)
-		if err != nil {
+		var m MemberRow
+		var em, joined, disabled int64
+		if err := rows.Scan(&m.TenantID, &m.UserID, &m.Role, &m.RoleSource, &m.Via, &m.State, &em, &joined, &m.NameKey, &m.Username, &m.Name, &m.Email, &disabled); err != nil {
 			return nil, nil, err
 		}
+		m.Emergency, m.Joined, m.Disabled = em != 0, fromMS(joined), disabled != 0
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -358,9 +430,105 @@ func SetEmergency(ctx context.Context, q Q, tenant, user string, on bool) error 
 // for it, are PR 8's. The caller drops the person's cached session and space
 // list after the commit (auth.Service.RemoveMember does).
 func RemoveMembership(ctx context.Context, q Q, tenant, user string) error {
+	return RemoveMembershipKeeping(ctx, q, tenant, user, false)
+}
+
+// ErrLastAdmin refuses a change that would leave a tenant with no active
+// administrator.
+var ErrLastAdmin = errors.New("store: a tenant keeps at least one active administrator")
+
+// keepAnAdmin is the last-administrator check (the administrators that count are enabled accounts) of a change that takes the
+// person's administration of the tenant away. It runs in the transaction of
+// the change, after the tenant's lock (lockTenantRow), so that two changes
+// that each leave the other administrator in place cannot both succeed: the
+// second counts what the first committed.
+func keepAnAdmin(ctx context.Context, q Q, tenant, user string) error {
+	if err := lockTenantRow(ctx, q, tenant); err != nil {
+		return err
+	}
+	var others int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.disabled = 0
+		WHERE m.tenant_id = ? AND m.role = 'admin' AND m.state = 'active' AND m.user_id <> ?`, tenant, user).Scan(&others); err != nil {
+		return err
+	}
+	if others == 0 {
+		return ErrLastAdmin
+	}
+	return nil
+}
+
+// MembershipChange is a change of one membership: a role (a role a person
+// gave: its source is cleared), a state, or both.
+type MembershipChange struct {
+	Role  *string
+	State *string
+	// KeepAdmin refuses (ErrLastAdmin) a change that would leave the tenant
+	// with no active administrator, counted in the same transaction as the
+	// write under the tenant's lock.
+	KeepAdmin bool
+}
+
+// ChangeMembership makes a MembershipChange atomically.
+func ChangeMembership(ctx context.Context, q Q, tenant, user string, ch MembershipChange) error {
+	if tenant == DefaultTenantID {
+		return ErrDefaultTenantMembership
+	}
 	return atomically(ctx, q, func(q Q) error {
-		if _, err := GetMembership(ctx, q, tenant, user); err != nil {
+		if ch.KeepAdmin {
+			if err := lockTenantRow(ctx, q, tenant); err != nil {
+				return err
+			}
+		}
+		m, err := GetMembership(ctx, q, tenant, user)
+		if err != nil {
 			return err
+		}
+		newRole, newState := m.Role, m.State
+		if ch.Role != nil {
+			newRole = *ch.Role
+		}
+		if ch.State != nil {
+			newState = *ch.State
+		}
+		if ch.KeepAdmin && IsAdminRole(m.Role) && m.State == MemberActive && (!IsAdminRole(newRole) || newState != MemberActive) {
+			if err := keepAnAdmin(ctx, q, tenant, user); err != nil {
+				return err
+			}
+		}
+		if ch.Role != nil {
+			if err := SetMembershipRole(ctx, q, tenant, user, *ch.Role, ""); err != nil {
+				return err
+			}
+		}
+		if ch.State != nil && *ch.State != m.State {
+			if err := SetMembershipState(ctx, q, tenant, user, *ch.State); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// RemoveMembershipKeeping is RemoveMembership, refusing with ErrLastAdmin
+// (when keepAdmin) to take the tenant's last active administrator out.
+func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keepAdmin bool) error {
+	if tenant == DefaultTenantID {
+		return ErrDefaultTenantMembership
+	}
+	return atomically(ctx, q, func(q Q) error {
+		if keepAdmin {
+			if err := lockTenantRow(ctx, q, tenant); err != nil {
+				return err
+			}
+		}
+		m, err := GetMembership(ctx, q, tenant, user)
+		if err != nil {
+			return err
+		}
+		if keepAdmin && IsAdminRole(m.Role) && m.State == MemberActive {
+			if err := keepAnAdmin(ctx, q, tenant, user); err != nil {
+				return err
+			}
 		}
 		sole, err := strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
 			WHERE m.user_id = ? AND m.role = 'owner' AND s.tenant_id = ? AND s.personal_of IS NULL
@@ -375,6 +543,21 @@ func RemoveMembership(ctx context.Context, q Q, tenant, user string) error {
 		res, err := q.Exec(ctx, `DELETE FROM tenant_members WHERE tenant_id = ? AND user_id = ?`, tenant, user)
 		if err := oneRow(res, err); err != nil {
 			return err
+		}
+		// A person who was deleted is no longer counted in the tenant (their
+		// deletion took them out of it).
+		var live int
+		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE id = ? AND deleted_at IS NULL`, user).Scan(&live); err != nil {
+			return err
+		}
+		if live > 0 {
+			conn, dorm, err := personFlags(ctx, q, user)
+			if err != nil {
+				return err
+			}
+			if err := addUsage(ctx, q, usageDelta{kind: UsageTenant, id: tenant, tenant: tenant, people: -1, connected: -conn, dormant: -dorm}); err != nil {
+				return err
+			}
 		}
 		if _, err = q.Exec(ctx, `DELETE FROM space_members WHERE user_id = ? AND space_id IN (SELECT id FROM spaces WHERE tenant_id = ? AND personal_of IS NULL)`, user, tenant); err != nil {
 			return err
@@ -391,15 +574,12 @@ func RemoveMembership(ctx context.Context, q Q, tenant, user string) error {
 	})
 }
 
-// MembershipMismatches lists the accounts that live in a tenant other than the
-// default and have no membership there (suspended is still one) with their name key: the
-// account's tenant is a membership's (3.7 reads every role from it), and the
-// name key is the one thing the account and the membership still both hold.
-// Any left apart is a bug.
+// MembershipMismatches lists the memberships whose name key differs from their
+// account's: the name key is the one thing the account and the membership both
+// hold. Any left apart is a bug.
 func MembershipMismatches(ctx context.Context, q Q) ([]string, error) {
-	return strCol(ctx, q, `SELECT u.id FROM users u WHERE u.tenant_id <> ? AND NOT EXISTS (
-		SELECT 1 FROM tenant_members m WHERE m.tenant_id = u.tenant_id AND m.user_id = u.id
-		AND m.name_key = u.name_key) ORDER BY u.id`, DefaultTenantID)
+	return strCol(ctx, q, `SELECT m.user_id FROM tenant_members m JOIN users u ON u.id = m.user_id
+		WHERE m.name_key <> u.name_key ORDER BY m.user_id`)
 }
 
 // LinksWithoutMembership lists the links of people to a tenant's spaces and
@@ -436,31 +616,74 @@ func HomeRoleIsImplicit(tenant, role string, siteAdmin bool) bool {
 	return role == "member"
 }
 
+// homePersonSQL is the condition that the account of the users row u (its
+// alias) belongs to the personal home as an account's tenant did before 3.7: it
+// is in no organisation (of any state: a suspended membership is still the
+// organisation's person), or it administers the server. The home is where
+// everyone's account lives, but it admits to its own spaces and groups only
+// these people; a person of an organisation is reached through it.
+func homePersonSQL(u string) string {
+	return `(` + siteAdminSQL(u) + ` OR NOT EXISTS (SELECT 1 FROM tenant_members hm WHERE hm.user_id = ` + u + `.id AND hm.tenant_id <> '` + DefaultTenantID + `'))`
+}
+
 // inTenantSQL is the condition that the person of the users row u (its alias)
 // is in the tenant of the column tenantCol, for the statements that link a
-// person to a tenant's space or group (a link is made only by joining on it,
-// so nothing the caller checked can be got round): an active membership there,
-// or the default tenant for a person whose own tenant it is, where everyone is
-// in without a row.
+// person to a tenant's group (a link is made only by joining on it, so nothing
+// the caller checked can be got round): an active membership there, or, in the
+// default tenant, being a person of the personal home (homePersonSQL).
 func inTenantSQL(u, tenantCol string) string {
-	return `(` + u + `.tenant_id = ` + tenantCol + ` AND ` + tenantCol + ` = '` + DefaultTenantID + `'
+	return `((` + tenantCol + ` = '` + DefaultTenantID + `' AND ` + homePersonSQL(u) + `)
 		OR EXISTS (SELECT 1 FROM tenant_members tm WHERE tm.tenant_id = ` + tenantCol + ` AND tm.user_id = ` + u + `.id AND tm.state = 'active'))`
 }
 
+// inSpaceTenantSQL is inTenantSQL for a person linked to the space of the row s
+// (its alias): the same, except that a personal space, which lives in the
+// default tenant, is shared only with people who share an active organisation
+// with its owner (docs/api.md, "Data isolation, updated"), or, when neither is
+// in one, with another person of the home. The owner and the server's
+// administrators are exempt.
+func inSpaceTenantSQL(u, s string) string {
+	owner := s + `.personal_of`
+	return `((` + s + `.personal_of IS NULL AND ` + inTenantSQL(u, s+`.tenant_id`) + `)
+		OR (` + s + `.tenant_id <> '` + DefaultTenantID + `' AND ` + inTenantSQL(u, s+`.tenant_id`) + `)
+		OR (` + s + `.personal_of IS NOT NULL AND ` + s + `.tenant_id = '` + DefaultTenantID + `' AND (` + u + `.id = ` + owner + ` OR ` + siteAdminSQL(u) + `
+			OR EXISTS (SELECT 1 FROM tenant_members ua JOIN tenant_members oa ON oa.tenant_id = ua.tenant_id
+				WHERE ua.user_id = ` + u + `.id AND oa.user_id = ` + owner + ` AND ua.state = 'active' AND oa.state = 'active' AND ua.tenant_id <> '` + DefaultTenantID + `')
+			OR (` + homePersonSQL(u) + ` AND NOT EXISTS (SELECT 1 FROM tenant_members om WHERE om.user_id = ` + owner + ` AND om.tenant_id <> '` + DefaultTenantID + `')))))`
+}
+
+// CountHomePeople is how many people the personal home has: the accounts not
+// deleted and in no organisation (no active membership of one). The home's cap,
+// quota.people, bounds these only; an organisation is bounded by its own.
+func CountHomePeople(ctx context.Context, q Q) (int64, error) {
+	var n int64
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u WHERE u.deleted_at IS NULL AND NOT EXISTS
+		(SELECT 1 FROM tenant_members m WHERE m.user_id = u.id AND m.tenant_id <> ? AND m.state = 'active')`, DefaultTenantID).Scan(&n)
+	return n, err
+}
+
+// ActiveMember reports whether a live person is in a tenant: an active
+// membership there, or the default tenant, which everyone is in.
+func ActiveMember(ctx context.Context, q Q, tenant, user string) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u WHERE u.id = ? AND u.deleted_at IS NULL AND `+inTenantSQL("u", "CAST(? AS TEXT)"), user, tenant, tenant).Scan(&n)
+	return n > 0, err
+}
+
 // MembershipsOf is the memberships of a person as authz.SubjectOf takes them:
-// the rows ms (ListMemberships), and their own tenant's, from the role the
+// the rows ms (ListMemberships), and the personal home's, from the role the
 // account was read with, when no row says it: the default tenant has none for a
 // person who is a member there (or an administrator of the server). ms may be
-// nil for a caller that did not read them: the own tenant's is then all there is.
+// nil for a caller that did not read them: the home's is then all there is.
 func MembershipsOf(u User, ms []Membership) []authz.Membership {
 	out := make([]authz.Membership, 0, len(ms)+1)
 	home := false
 	for _, m := range ms {
 		out = append(out, authz.Membership{Tenant: m.TenantID, Role: m.Role, State: m.State, Emergency: m.Emergency})
-		home = home || m.TenantID == u.TenantID
+		home = home || m.TenantID == DefaultTenantID
 	}
 	if !home && u.Role != "" {
-		out = append(out, authz.Membership{Tenant: u.TenantID, Role: u.Role, State: authz.MemberActive})
+		out = append(out, authz.Membership{Tenant: DefaultTenantID, Role: u.Role, State: authz.MemberActive})
 	}
 	return out
 }

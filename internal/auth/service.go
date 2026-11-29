@@ -123,6 +123,10 @@ type Config struct {
 
 // Service is safe for concurrent use.
 type Service struct {
+	// entryHook replaces the read of a person's account and memberships that
+	// the sign-in gates make (tests inject a failure with it).
+	entryHook func(ctx context.Context, id string) (*store.User, authz.Subject, error)
+
 	cfg    Config
 	st     *store.Store
 	log    *slog.Logger
@@ -263,7 +267,16 @@ type Grant struct {
 	Write bool
 	// Spaces are the ids of the spaces it names, sorted.
 	Spaces []string
+	// Tenant is the tenant the credential is bound to: what it acts in.
+	Tenant string
 	set    map[string]struct{}
+}
+
+// BoundTo sets the tenant the grant acts in, on a grant just made (before it
+// is shared), and returns it.
+func (g *Grant) BoundTo(tenant string) *Grant {
+	g.Tenant = tenant
+	return g
 }
 
 // NewGrant makes a grant; spaces need not be sorted or free of repeats.
@@ -466,7 +479,9 @@ func (s *Service) SessionCookie(ctx context.Context, token string) *http.Cookie 
 	max := st.max
 	if row, _, err := store.LookupSession(ctx, s.st.Q(), hashToken(token)); err == nil {
 		if u, _, err := s.cachedEntry(ctx, row.UserID); err == nil {
-			_, max = s.lifetimesOf(ctx, st, tenantOfPerson(u))
+			if _, m := s.lifetimesOfPerson(ctx, st, u); m > 0 {
+				max = m
+			}
 		}
 	}
 	return s.newCookie(s.SessionCookieName(), token, int(max/time.Second))
@@ -799,7 +814,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 		}
 	}
 	u := store.User{Username: username, Name: name, Email: email, EmailVerified: p.EmailVerified && email != "", Role: p.Role, Created: s.now().UTC(),
-		TenantID: p.TenantID, SiteAdmin: store.IsSiteAdminRole(p.Role, p.SiteAdmin)}
+		SiteAdmin: store.IsSiteAdminRole(p.Role, p.SiteAdmin)}
 	stg, err := s.cfg.Spaces.Stage("My notes", spaces.IdentityOf(u))
 	if err != nil {
 		return nil, err
@@ -886,7 +901,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			}
 			// The tenant must exist, and take new people: an invite of a disabled
 			// tenant is no invite.
-			if t, err := store.GetTenant(ctx, q, cand.TenantID); errors.Is(err, store.ErrNotFound) || err == nil && t.Disabled {
+			if t, err := store.GetTenant(ctx, q, p.TenantID); errors.Is(err, store.ErrNotFound) || err == nil && t.Disabled {
 				return errf(NotFound, "That invite is not valid.")
 			} else if err != nil {
 				return err
@@ -907,27 +922,31 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			if err := store.InsertUser(ctx, q, row); err != nil {
 				return err
 			}
-			// The cap is checked after the row is counted: the insert locks the
-			// tenant's usage row until the transaction ends, so concurrent accounts
-			// of one tenant count one after the other (READ COMMITTED included).
-			// The first account, and an organisation's own administrator, are not
-			// held to a cap that is no one's yet.
-			if !p.Setup && p.NewTenant == nil {
-				if err := withinPeople(ctx, q, cand.TenantID, peopleCap, p.FirstOK); err != nil {
+			// The cap of the personal home is checked after the row is counted, for
+			// a personal account only: the site's settings govern personal
+			// accounts, and an organisation is bounded by its own quota.people
+			// (owner's ruling of 2026-11-27), so an account an organisation makes
+			// is neither counted by this cap nor checked against it. The insert
+			// locks the tenant's usage row until the transaction ends, so
+			// concurrent accounts count one after the other (READ COMMITTED
+			// included). An organisation's cap is AddMembership's, below. The
+			// first account is not held to a cap that is no one's yet.
+			if !p.Setup && p.NewTenant == nil && p.TenantID == store.DefaultTenantID {
+				if err := withinHomePeople(ctx, q, peopleCap, p.FirstOK); err != nil {
 					return err
 				}
 			}
 			// The account is in its tenant (3.7), and its role is the membership's.
 			// The default tenant is everyone's home and has a row only for a
 			// role that is not the one a person has there without one.
-			if cand.TenantID != store.DefaultTenantID {
-				if _, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: cand.TenantID, User: cand.ID, Role: cand.Role, Via: via,
+			if p.TenantID != store.DefaultTenantID {
+				if _, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: p.TenantID, User: cand.ID, Role: cand.Role, Via: via,
 					Now: s.now(), PeopleCap: peopleCap}); errors.Is(err, store.ErrPeopleLimit) {
 					return errPeopleLimit()
 				} else if err != nil {
 					return err
 				}
-			} else if !store.HomeRoleIsImplicit(cand.TenantID, cand.Role, cand.SiteAdmin) {
+			} else if !store.HomeRoleIsImplicit(store.DefaultTenantID, cand.Role, cand.SiteAdmin) {
 				if err := store.SetRole(ctx, q, cand.ID, cand.Role); err != nil {
 					return err
 				}
@@ -964,7 +983,9 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 					return err
 				}
 			}
-			if err := store.InsertSpace(ctx, q, cand.TenantID, stg.ID(), stg.Name(), cand.ID, "", s.now()); err != nil {
+			// A personal space always lives in the default tenant, whatever
+			// organisation the person joins.
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, stg.ID(), stg.Name(), cand.ID, "", s.now()); err != nil {
 				return err
 			}
 			if err := store.AddMember(ctx, q, stg.ID(), cand.ID, "owner", s.now()); err != nil {
@@ -1023,7 +1044,11 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 		s.emailReleased(ctx, *released, u)
 	}
 	if s.onNewUser != nil {
-		s.onNewUser(context.WithoutCancel(ctx), []store.Touched{{UserID: u.ID, TenantID: u.TenantID}})
+		touched := []store.Touched{{UserID: u.ID, TenantID: store.DefaultTenantID}}
+		if p.TenantID != store.DefaultTenantID {
+			touched = append(touched, store.Touched{TenantID: p.TenantID})
+		}
+		s.onNewUser(context.WithoutCancel(ctx), touched)
 	}
 	return &u, nil
 }

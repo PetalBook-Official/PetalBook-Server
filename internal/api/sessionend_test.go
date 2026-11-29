@@ -236,7 +236,7 @@ func TestEnablingAgainForgetsDisabled(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		// One of them is disabled on their own, and stays so when the tenant is enabled again.
-		f.admB.do("PATCH", "/api/users/"+f.userB, map[string]any{"disabled": true}).want(t, 200, "")
+		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"disabled": true}).want(t, 200, "")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": true}).want(t, 200, "")
 		wantReason(t, f.admB, "disabled")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": false}).want(t, 200, "")

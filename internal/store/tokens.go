@@ -82,7 +82,7 @@ func CountLiveAPITokens(ctx context.Context, q Q, userID string, now time.Time) 
 // ids of its spaces, in one query on the unique index. ErrNotFound when there
 // is none.
 func GetAPITokenByHash(ctx context.Context, q Q, hash string) (*APIToken, error) {
-	rows, err := q.Query(ctx, `SELECT t.id, t.user_id, t.name, t.prefix, t.hash, t.access, t.created, t.expires, t.last_used, t.revoked, ts.space_id
+	rows, err := q.Query(ctx, `SELECT t.id, t.user_id, t.tenant_id, t.name, t.prefix, t.hash, t.access, t.created, t.expires, t.last_used, t.revoked, ts.space_id
 		FROM api_tokens t LEFT JOIN api_token_spaces ts ON ts.token_id = t.id WHERE t.hash = ?`, hash)
 	if err != nil {
 		return nil, err
@@ -93,7 +93,7 @@ func GetAPITokenByHash(ctx context.Context, q Q, hash string) (*APIToken, error)
 		var cur APIToken
 		var created, expires, used, revoked int64
 		var space sql.NullString
-		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.Name, &cur.Prefix, &cur.Hash, &cur.Access, &created, &expires, &used, &revoked, &space); err != nil {
+		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Name, &cur.Prefix, &cur.Hash, &cur.Access, &created, &expires, &used, &revoked, &space); err != nil {
 			return nil, err
 		}
 		if t == nil {

@@ -37,8 +37,11 @@ const ScopeParam = "scope"
 type actingScope struct {
 	// tenant is the tenant the request acts in.
 	tenant string
-	// own is the person's own tenant.
+	// own is the person's personal home, the default tenant.
 	own string
+	// member: the header named a tenant the person is an active member of
+	// (not one they entered with a site key).
+	member bool
 	// narrowed: the header named it, and the subject was cut to it.
 	narrowed bool
 	// capacity is what the person acts as on this route: site_admin,
@@ -60,7 +63,23 @@ func (s *server) enterScope(c *call, rt route) bool {
 	if c.p == nil {
 		return true
 	}
-	c.scope = actingScope{tenant: c.p.User.TenantID, own: c.p.User.TenantID}
+	// Without a header the request acts in the tenant the person administers
+	// when it is exactly one, else in their primary one (the first
+	// organisation they are in; their personal home when they are in none),
+	// until the session names the current organisation (3.7, PR 5). A site
+	// administrator acts in the site's own tenant.
+	c.scope = actingScope{tenant: s.defaultScope(c.p), own: store.DefaultTenantID}
+	if rt.access.kind == kindKey && rt.access.key == authz.TenantSpacesCreate && !c.p.User.IsSiteAdmin() {
+		// A new space is made where the person may make one (a viewer of A who
+		// is a member of B lands in B): the acting tenant with the requirement
+		// the creation itself uses (Store.PrimaryTenant), so the permission,
+		// the quota and the space agree.
+		c.scope.tenant = c.p.Access.ActingTenant(store.DefaultTenantID, authz.TenantSpacesCreate)
+	}
+	if c.p.Grant != nil {
+		// A token or an OAuth grant acts in the tenant it is bound to.
+		c.scope.tenant = boundTenant(c.p)
+	}
 	admin := rt.access.kind == kindKey && administers(rt.access.key)
 	if admin {
 		c.scope.capacity = auditlog.CapacityTenantAdmin
@@ -111,6 +130,7 @@ func (s *server) enterScope(c *call, rt route) bool {
 				}
 			}
 		}
+		c.scope.member = c.p.Access.Active(id)
 		p := *c.p
 		p.User, p.Access = narrowTo(p.User, p.Access, id)
 		c.p = &p
@@ -122,11 +142,25 @@ func (s *server) enterScope(c *call, rt route) bool {
 	return true
 }
 
-// narrowTo is the person as that tenant's administrator: in its tenant, not a
-// site administrator, and holding only the tenant keys they hold there. A
-// bulk job started in a tenant's scope runs with it too.
+// defaultScope is the tenant a request acts in when it names none: see
+// enterScope.
+func (s *server) defaultScope(p *auth.Principal) string {
+	return homeScope(p.User, p.Access)
+}
+
+// homeScope is that tenant for a person and what they hold.
+func homeScope(u store.User, access authz.Subject) string {
+	if u.IsSiteAdmin() {
+		return store.DefaultTenantID
+	}
+	return access.ActingTenant(store.DefaultTenantID)
+}
+
+// narrowTo is the person as that tenant's administrator: not a site
+// administrator, and holding only the tenant keys they hold there. A bulk job
+// started in a tenant's scope runs with it too (with the tenant named).
 func narrowTo(u store.User, access authz.Subject, tenant string) (store.User, authz.Subject) {
-	u.TenantID, u.SiteAdmin = tenant, false
+	u.SiteAdmin = false
 	return u, access.NarrowTo(tenant)
 }
 
@@ -256,19 +290,29 @@ func (c *call) tenant() string { return c.scope.tenant }
 // inOtherTenant reports whether the request acts, narrowed, in another tenant
 // than the person's own: what only a site key allows (becoming a member
 // across tenants) is not done there, but in the site's scope.
-func (c *call) inOtherTenant() bool { return c.scope.narrowed && c.scope.tenant != c.scope.own }
+func (c *call) inOtherTenant() bool { return c.scope.narrowed && !c.scope.member }
 
 // tenant is the tenant an MCP call acts in: its owner's (MCP has no scope).
-func (c *mcpCall) tenant() string { return c.p.User.TenantID }
+func (c *mcpCall) tenant() string { return boundTenant(c.p) }
+
+// boundTenant is the tenant a bearer credential (an API token, an OAuth grant)
+// is bound to: what its requests act in. A person's own request (a session)
+// acts in the scope's (c.tenant()), never this.
+func boundTenant(p *auth.Principal) string {
+	if p != nil && p.Grant != nil && p.Grant.Tenant != "" {
+		return p.Grant.Tenant
+	}
+	return store.DefaultTenantID
+}
 
 // reach is what an administrator's request reaches of people and of things
 // that hang under them: every tenant for a site administrator in the site's
 // scope, else the acting tenant.
-func (c *call) reach() store.Scope { return store.ScopeOf(c.user()) }
+func (c *call) reach() store.Scope { return store.ScopeIn(c.user(), c.tenant()) }
 
 // adminReach is reach for spaces: in a tenant, personal spaces are left out
 // (store.AdminScopeOf).
-func (c *call) adminReach() store.Scope { return store.AdminScopeOf(c.user()) }
+func (c *call) adminReach() store.Scope { return store.AdminScopeIn(c.user(), c.tenant()) }
 
 // can reports whether the caller holds k in the acting tenant (a site key:
 // across the site). A handler asks this for what it does beyond the key of

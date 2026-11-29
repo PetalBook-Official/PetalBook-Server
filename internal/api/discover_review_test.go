@@ -114,9 +114,9 @@ func TestTheLastPasswordAdministratorOfAnSSOOnlyTenantStays(t *testing.T) {
 		ssoOnly(true)
 		admB, admB2 := mustUserID(t, a, "adm-b"), mustUserID(t, a, "adm-b2")
 		// Two with a password: one may go.
-		f.root.do("PATCH", "/api/users/"+admB2, map[string]any{"role": "member"}).want(t, 200, "")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+admB2, map[string]any{"role": "member"}).want(t, 200, "")
 		// The last one stays, however it would go.
-		f.root.do("PATCH", "/api/users/"+admB, map[string]any{"role": "member"}).want(t, 409, "last_local_admin")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+admB, map[string]any{"role": "member"}).want(t, 409, "last_local_admin")
 		f.root.do("PATCH", "/api/users/"+admB, map[string]any{"disabled": true}).want(t, 409, "last_local_admin")
 		f.root.do("DELETE", "/api/users/"+admB, map[string]any{}).want(t, 409, "last_local_admin")
 		// ssoOnly off: it may go.

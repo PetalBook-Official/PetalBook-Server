@@ -20,8 +20,8 @@ import (
 
 func addPerson(t *testing.T, q store.Q, id, tenant, email string, verified bool) {
 	t.Helper()
-	u := store.User{ID: id, Username: strings.ToLower(id), Name: id, Email: email, EmailVerified: verified, Role: "member", Created: time.Now(), TenantID: tenant}
-	if err := store.InsertUser(ctx, q, u); err != nil {
+	u := store.User{ID: id, Username: strings.ToLower(id), Name: id, Email: email, EmailVerified: verified, Role: "member", Created: time.Now()}
+	if err := storetest.InsertUserIn(ctx, q, u, tenant); err != nil {
 		t.Fatalf("%s: %v", id, err)
 	}
 }
@@ -85,7 +85,7 @@ func TestAnAddressBelongsToOneAccountOnTheServer(t *testing.T) {
 		}
 		addPerson(t, q, "A", store.DefaultTenantID, "Ann@Example.COM", false)
 		addPerson(t, q, "B", "T000000009", "", false)
-		if err := store.InsertUser(ctx, q, store.User{ID: "C", Username: "c", Name: "C", Email: "ann@example.com", Role: "member", Created: now, TenantID: "T000000009"}); !errors.Is(err, store.ErrEmailTaken) {
+		if err := storetest.InsertUserIn(ctx, q, store.User{ID: "C", Username: "c", Name: "C", Email: "ann@example.com", Role: "member", Created: now}, "T000000009"); !errors.Is(err, store.ErrEmailTaken) {
 			t.Fatalf("a new account with a taken address: %v", err)
 		}
 		if n := count(t, st, `SELECT COUNT(*) FROM users WHERE id = 'C'`); n != 0 {

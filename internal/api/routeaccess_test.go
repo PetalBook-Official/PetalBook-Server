@@ -66,6 +66,10 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// An organisation's memberships (3.7): its administrators manage them, a site administrator in the site's scope too.
+	"GET /api/admin/tenants/{tenant}/members":         {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"PATCH /api/admin/tenants/{tenant}/members/{id}":  {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/tenants/{tenant}/members/{id}": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// The usage export (3.6 limits): a tenant's administrators export their tenant's rows (the handler answers 404 for another).
 	"GET /api/admin/tenants/{tenant}/usage/export": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// Social sign-in templates and Apple's form_post (3.6 d1).

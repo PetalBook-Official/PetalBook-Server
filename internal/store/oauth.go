@@ -182,7 +182,7 @@ func InsertOAuthGrant(ctx context.Context, q Q, g OAuthGrant) error {
 // primary key; ErrNotFound when there is none. withRetired adds the replaced
 // refresh tokens.
 func GetOAuthGrant(ctx context.Context, q Q, id string, withRetired bool) (*OAuthGrant, error) {
-	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.client_id, g.client_name, g.access, g.resource, g.created, g.last_used, g.refresh_hash, gs.space_id
+	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.tenant_id, g.client_id, g.client_name, g.access, g.resource, g.created, g.last_used, g.refresh_hash, gs.space_id
 		FROM oauth_grants g LEFT JOIN oauth_grant_spaces gs ON gs.grant_id = g.id WHERE g.id = ?`, id)
 	if err != nil {
 		return nil, err
@@ -193,7 +193,7 @@ func GetOAuthGrant(ctx context.Context, q Q, id string, withRetired bool) (*OAut
 		var cur OAuthGrant
 		var created, used int64
 		var space sql.NullString
-		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.ClientID, &cur.ClientName, &cur.Access, &cur.Resource, &created, &used, &cur.RefreshHash, &space); err != nil {
+		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.ClientID, &cur.ClientName, &cur.Access, &cur.Resource, &created, &used, &cur.RefreshHash, &space); err != nil {
 			return nil, err
 		}
 		if g == nil {

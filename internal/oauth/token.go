@@ -60,12 +60,18 @@ func (s *Service) ownerUsable(ctx context.Context, userID string) (tenant string
 	if err != nil {
 		return "", false, err
 	}
-	if u.Disabled || s.cfg.Store.TenantDisabled(u.TenantID) {
-		return u.TenantID, false, nil
+	// A new grant is bound to the tenant the person acts in: their primary one
+	// until the session names its current organisation (3.7, PR 5).
+	tenant, err = s.cfg.Store.PrimaryTenant(ctx, userID)
+	if err != nil {
+		return "", false, err
+	}
+	if u.Disabled || s.cfg.Store.TenantDisabled(tenant) {
+		return tenant, false, nil
 	}
 	// Nor a person whose tenant has MCP off.
-	ok, err = s.OnFor(ctx, u.TenantID)
-	return u.TenantID, ok, err
+	ok, err = s.OnFor(ctx, tenant)
+	return tenant, ok, err
 }
 
 func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {

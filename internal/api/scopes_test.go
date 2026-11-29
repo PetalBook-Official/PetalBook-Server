@@ -37,7 +37,7 @@ func TestTheScopeListHoldsExactlyWhatThePersonAdministers(t *testing.T) {
 		eq("root", scopeList(t, f.root), []string{"site:=site_admin"})
 		// A tenant's administrator holds their own tenant alone.
 		eq("adm-b", scopeList(t, f.admB), []string{"tenant:" + f.tenB + "=tenant_admin"})
-		eq("adm-a", scopeList(t, f.admA), []string{"tenant:" + store.DefaultTenantID + "=tenant_admin"})
+		eq("adm-a", scopeList(t, f.admA), []string{"tenant:" + f.tenA + "=tenant_admin"})
 		// Nothing to administer: no console.
 		f.memB.do("GET", "/api/admin/scopes", nil).want(t, 403, "forbidden")
 		a.newClient("").do("GET", "/api/admin/scopes", nil).want(t, 401, "")
@@ -45,7 +45,7 @@ func TestTheScopeListHoldsExactlyWhatThePersonAdministers(t *testing.T) {
 		// One person who administers several tenants, and the site.
 		grantRole(t, a, "RB", store.RoleScopeTenant, f.tenB, store.GrantToUser, mustUserID(t, a, "adm-a"), "tenant.settings.read", "tenant.users.read")
 		eq("adm-a with a role in B", scopeList(t, f.admA), []string{
-			"tenant:" + f.tenB + "=tenant_admin", "tenant:" + store.DefaultTenantID + "=tenant_admin"})
+			"tenant:" + f.tenB + "=tenant_admin", "tenant:" + f.tenA + "=tenant_admin"})
 		// Holding only a narrow role in B, a site administrator acts there with the site's keys: a site_admin.
 		grantRole(t, a, "RC", store.RoleScopeTenant, f.tenB, store.GrantToUser, mustUserID(t, a, "root"), "tenant.settings.read")
 		eq("root with a role in B", scopeList(t, f.root), []string{"site:=site_admin", "tenant:" + f.tenB + "=site_admin"})
@@ -63,7 +63,7 @@ func TestAnotherTenantsIdInTheScopeIsRefusedAndACapacityFollowsTheList(t *testin
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		inA := []string{scopeHeader, "tenant:" + store.DefaultTenantID}
+		inA := []string{scopeHeader, "tenant:" + f.tenA}
 		inB := []string{scopeHeader, "tenant:" + f.tenB}
 		f.admB.do("GET", "/api/users", nil, inA...).want(t, 404, "not_found")
 		f.admA.do("GET", "/api/users", nil, inB...).want(t, 404, "not_found")
@@ -77,9 +77,9 @@ func TestAnotherTenantsIdInTheScopeIsRefusedAndACapacityFollowsTheList(t *testin
 
 		// A site administrator who also holds a key in B acts there as its administrator.
 		grantRole(t, a, "RC", store.RoleScopeTenant, f.tenB, store.GrantToUser, mustUserID(t, a, "root"), "tenant.settings.read", "tenant.users.manage")
-		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"name": "By root in B"}, inB...).want(t, 200, "")
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.userB, map[string]any{"role": "viewer"}, inB...).want(t, 200, "")
 		a.auth.FlushAudit(context.Background())
-		if rows := f.admB.audit(t, "user_changed"); len(rows) == 0 || rows[len(rows)-1]["capacity"] != "tenant_admin" {
+		if rows := f.admB.audit(t, "member_changed"); len(rows) == 0 || rows[len(rows)-1]["capacity"] != "tenant_admin" {
 			t.Fatalf("a role held in B is a tenant administrator's: %v", rows)
 		}
 		if rows := f.admB.audit(t, "tenant_console_opened"); len(rows) != 0 {
@@ -96,7 +96,7 @@ func TestAMemberOfOneTenantWhoAdministersAnotherGetsItsConsole(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		inA := []string{scopeHeader, "tenant:" + store.DefaultTenantID}
+		inA := []string{scopeHeader, "tenant:" + f.tenA}
 		inB := []string{scopeHeader, "tenant:" + f.tenB}
 		// Before the role: nothing to administer, no console.
 		f.memA.do("GET", "/api/admin/scopes", nil).want(t, 403, "forbidden")
@@ -109,7 +109,8 @@ func TestAMemberOfOneTenantWhoAdministersAnotherGetsItsConsole(t *testing.T) {
 		// They act in B, as its administrator, and not in A (their own).
 		f.memA.do("GET", "/api/users", nil, inB...).want(t, 200, "")
 		f.memA.do("GET", "/api/users", nil, inA...).want(t, 404, "not_found")
-		f.memA.do("GET", "/api/users", nil).want(t, 403, "forbidden")
+		// Without a header the console defaults to the one tenant they administer (3.7).
+		f.memA.do("GET", "/api/users", nil).want(t, 200, "")
 		f.memA.do("PATCH", "/api/users/"+f.userB, map[string]any{"name": "nope"}, inB...).want(t, 403, "forbidden")
 
 		// The scopes list is a person's own route: it never takes the scope header.

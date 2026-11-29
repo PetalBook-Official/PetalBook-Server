@@ -1,4 +1,5 @@
 [
+  "account_not_held",
   "already_invited",
   "already_linked",
   "answer_reveals_secret",
@@ -63,6 +64,7 @@
   "join_limit",
   "join_pending",
   "key_invalid",
+  "last_admin",
   "last_local_admin",
   "last_method",
   "last_owner",
