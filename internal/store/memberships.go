@@ -109,7 +109,14 @@ func lockTenantRow(ctx context.Context, q Q, tenant string) error {
 // refuses the personal home (ErrDefaultTenantMembership), a role or way in that
 // does not exist (ErrInvalidMembership), an account or tenant that does not
 // exist (ErrNotFound), and a tenant whose active people are the cap's number
-// (ErrPeopleLimit). The count is taken after the tenant's lock, so adds that
+// (ErrPeopleLimit).
+//
+// The audit row (member_added) and dropping the person's cached session are
+// the caller's, after the commit and only when added is true: the store writes
+// neither (the audit log and the session cache are not its). The account paths
+// that call it from CreateUser already audit their own event (invite used, join,
+// sign-up) and the account has no cache yet; a path that adds an existing person
+// (PR 8) must do both. The count is taken after the tenant's lock, so adds that
 // run at the same time are counted one after the other. A person who is in
 // already is never refused for the cap.
 func AddMembership(ctx context.Context, q Q, m NewMembership) (added bool, err error) {
@@ -321,8 +328,17 @@ func SetEmergency(ctx context.Context, q Q, tenant, user string, on bool) error 
 				return ErrEmergencyLimit
 			}
 		}
-		_, err = q.Exec(ctx, `UPDATE tenant_members SET emergency = ? WHERE tenant_id = ? AND user_id = ?`, b2i(on), tenant, user)
-		return err
+		// Only an active administrator is turned on; the statement itself says
+		// so, whatever was read above.
+		res, err := q.Exec(ctx, `UPDATE tenant_members SET emergency = ? WHERE tenant_id = ? AND user_id = ?`+
+			map[bool]string{true: ` AND role = 'admin' AND state = 'active'`, false: ``}[on], b2i(on), tenant, user)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return fmt.Errorf("%w: an emergency account is an active administrator", ErrInvalidMembership)
+		}
+		return nil
 	})
 }
 
@@ -334,20 +350,23 @@ func RemoveMembership(ctx context.Context, q Q, tenant, user string) error {
 		if err := oneRow(res, err); err != nil {
 			return err
 		}
-		_, err = q.Exec(ctx, `DELETE FROM role_grants WHERE subject_kind = 'user' AND subject_id = ?
-			AND (tenant_id = ? OR tenant_id = '' AND role_id IN (SELECT id FROM roles WHERE tenant_id = ?))`, user, tenant, tenant)
+		// Their custom roles of the tenant: held in it, by a role of it, or in
+		// one of its spaces.
+		_, err = q.Exec(ctx, `DELETE FROM role_grants WHERE subject_kind = 'user' AND subject_id = ? AND (tenant_id = ?
+			OR tenant_id = '' AND (role_id IN (SELECT id FROM roles WHERE tenant_id = ?)
+				OR space_id <> '' AND space_id IN (SELECT id FROM spaces WHERE tenant_id = ?)))`, user, tenant, tenant, tenant)
 		return err
 	})
 }
 
 // MembershipMismatches lists the accounts that live in a tenant other than the
-// default and have no active membership there with their role and its source:
+// default and have no active membership there with their role, its source and name key:
 // the account's own columns and the membership are written together (until the
 // reads move to the memberships), and any left apart is a bug.
 func MembershipMismatches(ctx context.Context, q Q) ([]string, error) {
 	return strCol(ctx, q, `SELECT u.id FROM users u WHERE u.tenant_id <> ? AND NOT EXISTS (
 		SELECT 1 FROM tenant_members m WHERE m.tenant_id = u.tenant_id AND m.user_id = u.id AND m.state = 'active'
-		AND m.role = u.role AND m.role_source = u.role_source) ORDER BY u.id`, DefaultTenantID)
+		AND m.role = u.role AND m.role_source = u.role_source AND m.name_key = u.name_key) ORDER BY u.id`, DefaultTenantID)
 }
 
 // syncMemberRole writes an account's role and its source to its membership in

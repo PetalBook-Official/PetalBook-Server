@@ -279,8 +279,8 @@ func (s *Service) touch(ctx context.Context, key [32]byte, now time.Time) {
 // CreateParams describes a new token.
 type CreateParams struct {
 	UserID string
-	// TenantID is the tenant the token is bound to: the one it acts in (the
-	// default tenant when empty).
+	// TenantID is the tenant the token is bound to: the one it acts in (empty
+	// only for the single user's own).
 	TenantID string
 	Name     string
 	Access   string   // "" is read
@@ -340,7 +340,13 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (store.APIToken, s
 		return store.APIToken{}, "", err
 	}
 	if p.TenantID == "" {
-		p.TenantID = store.DefaultTenantID // single-user mode, and the command line's own
+		// Only the single user's own tokens (the command line's, in single-user
+		// mode) are bound to the default tenant without being told; for anyone
+		// else a token with no tenant is a caller's mistake.
+		if p.UserID != store.LocalUserID {
+			return store.APIToken{}, "", &Invalid{"a token is bound to a tenant"}
+		}
+		p.TenantID = store.DefaultTenantID
 	}
 	now := s.now().UTC().Truncate(time.Millisecond)
 	t := store.APIToken{ID: page.NewID(now), UserID: p.UserID, TenantID: p.TenantID, Name: name, Prefix: ShownPrefix(secret), Hash: HashSecret(secret),

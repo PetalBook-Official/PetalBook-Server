@@ -692,6 +692,7 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM oauth_grant_spaces WHERE grant_id IN (SELECT id FROM oauth_grants WHERE user_id = ?)`,
 		`DELETE FROM oauth_grants WHERE user_id = ?`,
 		`DELETE FROM repo_leftovers WHERE user_id = ?`,
+		`UPDATE tenant_members SET name_key = '' WHERE user_id = ?`,
 		`DELETE FROM usage WHERE kind = 'user' AND id = ?`,
 		`DELETE FROM user_emails WHERE user_id = ?`,
 		`DELETE FROM awaiting_sso WHERE user_id = ?`,

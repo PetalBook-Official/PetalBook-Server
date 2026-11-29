@@ -110,8 +110,18 @@ func addUsage(ctx context.Context, q Q, ds ...usageDelta) error {
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].key() < list[j].key() })
 	for _, d := range list {
+		// A person's row is under their own tenant, whichever tenant the space
+		// that changed it is in (a site administrator owns spaces of others):
+		// one person, one row, until usage is kept per tenant and person.
+		tenantArg := "?"
+		args := []any{d.kind, d.id}
+		if d.kind == UsageUser {
+			tenantArg = "COALESCE((SELECT tenant_id FROM users WHERE id = ?), ?)"
+			args = append(args, d.id)
+		}
+		args = append(args, d.tenant, d.spaces, d.bytes, d.pages, d.people, d.measured, d.held, d.remote, d.partial, d.evicted, d.archived, d.pinned, d.connected, d.dormant, d.created)
 		if _, err := q.Exec(ctx, `INSERT INTO usage(kind, id, tenant_id, spaces, bytes, pages, people, measured, held_bytes, remote_spaces, partial_spaces, evicted_spaces, archived_spaces, pinned_spaces, connected, dormant, created)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, `+tenantArg+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (kind, id, tenant_id) DO UPDATE SET spaces = usage.spaces + excluded.spaces, bytes = usage.bytes + excluded.bytes,
 				pages = usage.pages + excluded.pages, people = usage.people + excluded.people,
 				held_bytes = usage.held_bytes + excluded.held_bytes, remote_spaces = usage.remote_spaces + excluded.remote_spaces,
@@ -119,7 +129,7 @@ func addUsage(ctx context.Context, q Q, ds ...usageDelta) error {
 				archived_spaces = usage.archived_spaces + excluded.archived_spaces, pinned_spaces = usage.pinned_spaces + excluded.pinned_spaces,
 				connected = usage.connected + excluded.connected, dormant = usage.dormant + excluded.dormant,
 				measured = CASE WHEN excluded.measured > 0 THEN excluded.measured ELSE usage.measured END`,
-			d.kind, d.id, d.tenant, d.spaces, d.bytes, d.pages, d.people, d.measured, d.held, d.remote, d.partial, d.evicted, d.archived, d.pinned, d.connected, d.dormant, d.created); err != nil {
+			args...); err != nil {
 			return err
 		}
 	}

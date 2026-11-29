@@ -523,3 +523,45 @@ func TestARecountDuringWritesLeavesTheCountersExact(t *testing.T) {
 		}
 	})
 }
+
+// A site administrator who owns a space of another tenant has one usage row,
+// under their own tenant: the space's tenant must not make a second row of the
+// same person (one person, one row, until usage is kept per tenant and person).
+func TestASiteAdministratorOwningAnotherTenantsSpaceKeepsOneUsageRow(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		twoTenants(t, st)
+		now := time.Now()
+		if err := store.InsertUser(ctx, st.Q(), store.User{ID: "Ux", Username: "site-x", Name: "X", Role: "admin", SiteAdmin: true, Created: now, TenantID: tenA}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Tx(ctx, func(q store.Q) error {
+			_, err := store.TransferOwnership(ctx, q, "Sb", "Ux", now, true)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		measure(t, st, "Sb", 500, 3)
+		if n := count(t, st, `SELECT COUNT(*) FROM usage WHERE kind = 'user' AND id = 'Ux'`); n != 1 {
+			t.Fatalf("%d usage rows for one person", n)
+		}
+		if n := count(t, st, `SELECT COUNT(*) FROM usage WHERE kind = 'user' AND id = 'Ux' AND tenant_id = ?`, tenA); n != 1 {
+			t.Fatal("the row is not under the person's own tenant")
+		}
+		usageIs(t, st, store.UsageUser, "Ux", 1, 500, 3)
+		list, _, err := store.ListUserUsage(ctx, st.Q(), store.AllTenants(), store.UsageFilter{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := 0
+		for _, e := range list {
+			if e.ID == "Ux" {
+				seen++
+			}
+		}
+		if seen != 1 {
+			t.Fatalf("listed %d times", seen)
+		}
+		consistent(t, st)
+	})
+}

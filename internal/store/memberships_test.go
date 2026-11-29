@@ -351,3 +351,95 @@ func TestAccountColumnsAndMembershipStayTogether(t *testing.T) {
 		}
 	})
 }
+
+// A purged person keeps no name anywhere: the copy of it in their memberships
+// is blanked with the account's.
+func TestPurgeBlanksTheNameCopiedIntoMemberships(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		ids := orgWithPeople(t, st, tenB, 1)
+		if _, err := add(st, tenB, ids[0], "member", "invite", nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Q().Exec(ctx, `UPDATE users SET deleted_at = ?, recycle_item = 'R1' WHERE id = ?`, time.Now().UnixMilli(), ids[0]); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Tx(ctx, func(q store.Q) error { return store.PurgeUserData(ctx, q, ids[0], "R1", time.Now()) }); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, st, `SELECT COUNT(*) FROM tenant_members WHERE user_id = ? AND name_key <> ''`, ids[0]); n != 0 {
+			t.Fatalf("%d memberships keep the name", n)
+		}
+	})
+}
+
+// A grant in a space is held in the space's tenant: it needs a membership
+// there, and leaving takes it along.
+func TestSpaceGrantsNeedAndFollowTheMembership(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		ids := orgWithPeople(t, st, tenB, 2)
+		now := time.Now()
+		if err := store.InsertSpace(ctx, st.Q(), tenB, "SP1", "Space", "", "", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.InsertRole(ctx, st.Q(), store.Role{ID: "RS", Scope: store.RoleScopeSpace, Name: "rs", Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		g := store.RoleGrant{RoleID: "RS", SubjectKind: store.GrantToUser, SubjectID: ids[0], SpaceID: "SP1", Created: now}
+		if err := store.InsertRoleGrant(ctx, st.Q(), g); !errors.Is(err, store.ErrNotMember) {
+			t.Fatalf("a stranger in the space: %v", err)
+		}
+		if _, err := add(st, tenB, ids[0], "member", "invite", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.InsertRoleGrant(ctx, st.Q(), g); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RemoveMembership(ctx, st.Q(), tenB, ids[0]); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, st, `SELECT COUNT(*) FROM role_grants WHERE subject_id = ?`, ids[0]); n != 0 {
+			t.Fatalf("%d space grants outlived the membership", n)
+		}
+	})
+}
+
+// A grant written while the membership is removed never outlives it.
+func TestGrantAndRemovalAtTheSameTimeLeaveNoOrphan(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		const n = 20
+		ids := orgWithPeople(t, st, tenB, n)
+		now := time.Now()
+		if err := st.InsertRole(ctx, st.Q(), store.Role{ID: "R1", TenantID: tenB, Scope: store.RoleScopeTenant, Name: "r", Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range ids {
+			if _, err := add(st, tenB, id, "member", "invite", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var wg sync.WaitGroup
+		for _, id := range ids {
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				err := store.InsertRoleGrant(ctx, st.Q(), store.RoleGrant{RoleID: "R1", SubjectKind: store.GrantToUser, SubjectID: id, TenantID: tenB, Created: now})
+				if err != nil && !errors.Is(err, store.ErrNotMember) {
+					t.Error(err)
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				if err := store.RemoveMembership(ctx, st.Q(), tenB, id); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		if k := count(t, st, `SELECT COUNT(*) FROM role_grants g WHERE NOT EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = g.tenant_id AND m.user_id = g.subject_id)`); k != 0 {
+			t.Fatalf("%d grants without a membership", k)
+		}
+	})
+}

@@ -297,9 +297,22 @@ func InsertRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
 	if held == "" {
 		held = tenant
 	}
+	if held == "" && g.SpaceID != "" {
+		// A grant in a space is held in the space's tenant.
+		if err := q.QueryRow(ctx, `SELECT tenant_id FROM spaces WHERE id = ?`, g.SpaceID).Scan(&held); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	// On PostgreSQL the membership row is share-locked while the grant is
+	// written, so a membership removed at the same time waits and then deletes
+	// the grant too (RemoveMembership deletes after its own delete).
+	lock := ""
+	if isPostgres(q) {
+		lock = ` FOR SHARE OF m`
+	}
 	if g.SubjectKind == GrantToUser && held != "" && held != DefaultTenantID {
 		res, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, space_id, created)
-			SELECT ?, ?, m.user_id, ?, ?, ? FROM tenant_members m WHERE m.tenant_id = ? AND m.user_id = ?`,
+			SELECT ?, ?, m.user_id, ?, ?, ? FROM tenant_members m WHERE m.tenant_id = ? AND m.user_id = ?`+lock,
 			g.RoleID, g.SubjectKind, g.TenantID, g.SpaceID, ms(g.Created), held, g.SubjectID)
 		if err != nil {
 			return err

@@ -30,6 +30,8 @@ var scopeAllowlist = map[string]string{
 	// --- memberships (3.7): the caller names the tenant, and the row is that pair's ---
 	"AddMembership":        "the tenant is named by the caller (an invite, a domain, an administrator), who has found it in its own scope; the person is checked to exist",
 	"ListTenantMembers":    "the caller names the tenant whose people it lists, within its own scope",
+	"InsertRoleGrant":      "a grant names its role, whose tenant and the person's membership the statement checks",
+	"RemoveMembership":     "the pair is named by the caller, within its own scope",
 	"MembershipMismatches": "the invariant over every account of every tenant, for tests and the daily check",
 	// --- the account decides the tenant: a sign-in, a session, a token, a CLI ---
 	"GetUserByUsername":          "sign-in by username: usernames are unique on the server, and the account found decides the tenant",
@@ -297,6 +299,7 @@ var sqlTable = regexp.MustCompile(`(?is)\b(FROM|JOIN|INTO|UPDATE)\s+(users|space
 // (docs/api.md, "Deleting a user": a deleted person is invisible). A query on the
 // users table that does not say deleted_at is on this list with the reason.
 var deletedAllowlist = map[string]string{
+	"addUsage":                "finds the tenant a person's usage row is under; a deleted person keeps their row until the purge",
 	"MembershipMismatches":    "the invariant covers every account that has a tenant, deleted ones included: their rows stay as they were",
 	"syncMemberRole":          "writes the role of an account to its membership, by the person the caller has already found",
 	"DeleteExpiredSessions":   "background job: an expired session of a deleted person ends too; the join only picks the tenant's people",
