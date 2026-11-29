@@ -26,7 +26,6 @@ var featureNames = map[string]string{
 	settings.FeatureTenantAudit:     "audit log",
 	settings.FeatureOwnSSO:          "own single sign-on",
 	settings.FeatureDomains:         "claimed email domains",
-	settings.FeatureManagedAccounts: "managed accounts",
 	settings.FeatureIdPAdmins:       "administrators from the identity provider",
 	settings.FeatureOwnCaptcha:      "own CAPTCHA",
 	settings.FeatureOwnConnections:  "own repository providers",

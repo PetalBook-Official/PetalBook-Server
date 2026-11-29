@@ -395,7 +395,7 @@ func (s *Service) AcceptInvite(ctx context.Context, token, username, name, passw
 	if s.localRefused(ctx, st, inv.TenantID, inv.Role, inv.SiteAdmin) {
 		return nil, errLocalRefused()
 	}
-	u, err := s.CreateUser(ctx, CreateParams{Username: username, Name: name, Email: inv.Email, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups})
+	u, err := s.CreateUser(ctx, CreateParams{Username: username, Name: name, Email: inv.Email, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups, Via: store.ViaInvite})
 	if err != nil {
 		return nil, err
 	}

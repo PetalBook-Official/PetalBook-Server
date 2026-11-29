@@ -51,20 +51,21 @@ func (s *Service) token(w http.ResponseWriter, r *http.Request) {
 }
 
 // ownerUsable says the person a grant acts for may still use the server, and
-// MCP with it.
-func (s *Service) ownerUsable(ctx context.Context, userID string) (bool, error) {
+// MCP with it, and gives the tenant they are in (the one a new grant is bound to).
+func (s *Service) ownerUsable(ctx context.Context, userID string) (tenant string, ok bool, err error) {
 	u, err := s.cfg.Users.CachedUser(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
+		return "", false, nil
 	}
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	if u.Disabled || s.cfg.Store.TenantDisabled(u.TenantID) {
-		return false, nil
+		return u.TenantID, false, nil
 	}
 	// Nor a person whose tenant has MCP off.
-	return s.OnFor(ctx, u.TenantID)
+	ok, err = s.OnFor(ctx, u.TenantID)
+	return u.TenantID, ok, err
 }
 
 func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +105,7 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_target", "resource does not match the authorization request")
 		return
 	}
-	ok, err := s.ownerUsable(r.Context(), c.userID)
+	tenant, ok, err := s.ownerUsable(r.Context(), c.userID)
 	if err != nil {
 		s.fail(w, "reading the owner", err)
 		return
@@ -124,7 +125,7 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refresh := RefreshPrefix + gid + "." + sec
-	g := store.OAuthGrant{ID: gid, UserID: c.userID, ClientID: c.client.ID, ClientName: c.client.Name, Access: c.access, Resource: c.resource,
+	g := store.OAuthGrant{ID: gid, UserID: c.userID, TenantID: tenant, ClientID: c.client.ID, ClientName: c.client.Name, Access: c.access, Resource: c.resource,
 		Created: now, LastUsed: now, RefreshHash: hashToken(sec)}
 	for _, id := range c.spaces {
 		g.Spaces = append(g.Spaces, store.TokenSpace{ID: id})
@@ -238,7 +239,7 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		end("idle")
 		return
 	}
-	usable, err := s.ownerUsable(ctx, g.UserID)
+	_, usable, err := s.ownerUsable(ctx, g.UserID)
 	if err != nil {
 		s.fail(w, "reading the owner", err)
 		return

@@ -106,7 +106,7 @@ func newTenFx(t *testing.T, a *acc) *tenFx {
 	if err := store.InsertOAuthClient(ctx, a.st.Q(), store.OAuthClient{ID: "CLIENTB001", Name: "client", RedirectURIs: []string{"https://c.example/cb"}, Fingerprint: "fp-b", Created: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.InsertOAuthGrant(ctx, a.st.Q(), store.OAuthGrant{ID: f.grantB, UserID: f.userB, ClientID: "CLIENTB001", ClientName: "client B", Access: "read",
+	if err := store.InsertOAuthGrant(ctx, a.st.Q(), store.OAuthGrant{ID: f.grantB, UserID: f.userB, TenantID: f.tenB, ClientID: "CLIENTB001", ClientName: "client B", Access: "read",
 		Resource: "https://notes.example.test/mcp", Created: now, LastUsed: now, RefreshHash: "rh", Spaces: []store.TokenSpace{{ID: f.spaceB}}}); err != nil {
 		t.Fatal(err)
 	}

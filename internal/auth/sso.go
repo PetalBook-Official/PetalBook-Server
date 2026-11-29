@@ -1172,7 +1172,7 @@ func (s *Service) ssoLogin(ctx context.Context, rt *providerRT, c claimed, ip st
 	default:
 		return nil, false, nil, ssoErr("registration_closed")
 	}
-	u, err := s.createFromClaims(ctx, c, "member", "", false, tenant, false)
+	u, err := s.createFromClaims(ctx, c, "member", "", false, tenant, false, store.ViaSSO)
 	return u, true, nil, err
 }
 
@@ -1182,7 +1182,7 @@ func (s *Service) ssoSetup(ctx context.Context, c claimed, token string) (*store
 	} else if !open || !s.setupTokenOK(token) {
 		return nil, ssoErr("setup_invalid")
 	}
-	u, err := s.createFromClaims(ctx, c, "admin", "", true, store.DefaultTenantID, true)
+	u, err := s.createFromClaims(ctx, c, "admin", "", true, store.DefaultTenantID, true, "")
 	var ae *Error
 	if errors.As(err, &ae) && ae.Kind == Exists {
 		return nil, ssoErr("setup_invalid")
@@ -1207,7 +1207,7 @@ func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, toke
 	if s.RegistrationMode(ctx, inv.TenantID) == settings.RegClosed {
 		return nil, ssoErr("registration_closed")
 	}
-	u, err := s.createFromClaims(ctx, c, inv.Role, inv.ID, false, inv.TenantID, inv.SiteAdmin)
+	u, err := s.createFromClaims(ctx, c, inv.Role, inv.ID, false, inv.TenantID, inv.SiteAdmin, store.ViaInvite)
 	if errors.As(err, &ae) && ae.Kind == NotFound {
 		return nil, ssoErr("invite_invalid")
 	}
@@ -1285,7 +1285,7 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 // vouches for is taken from an account that holds it unverified; any other
 // holder keeps it and the account is made without one (as for an address the
 // site does not accept).
-func (s *Service) createFromClaims(ctx context.Context, c claimed, role, inviteID string, setup bool, tenantID string, siteAdmin bool) (*store.User, error) {
+func (s *Service) createFromClaims(ctx context.Context, c claimed, role, inviteID string, setup bool, tenantID string, siteAdmin bool, via string) (*store.User, error) {
 	base := usernameFrom(c)
 	name := nameFrom(c, base)
 	email, verified, by := "", false, ""
@@ -1297,7 +1297,7 @@ func (s *Service) createFromClaims(ctx context.Context, c claimed, role, inviteI
 	}
 	u, err := s.CreateUser(ctx, CreateParams{Username: base, Name: name, Role: role, Email: email, EmailVerified: verified, VerifiedBy: by,
 		TakeUnverified: verified && matchesByAddress(c.src), DropTakenEmail: true,
-		Identity: c.params(), InviteID: inviteID, Setup: setup, RetryUsername: true, TenantID: tenantID, SiteAdmin: siteAdmin})
+		Identity: c.params(), InviteID: inviteID, Setup: setup, RetryUsername: true, TenantID: tenantID, SiteAdmin: siteAdmin, Via: via})
 	var ae *Error
 	if errors.As(err, &ae) && ae.Kind == Conflict && ae == errInUse {
 		return nil, ssoErr("identity_in_use")

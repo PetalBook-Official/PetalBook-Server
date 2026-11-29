@@ -13,8 +13,10 @@ import (
 // secret is stored. The zero Expires means never, the zero Revoked not revoked,
 // the zero LastUsed never used.
 type APIToken struct {
-	ID       string
-	UserID   string
+	ID     string
+	UserID string
+	// TenantID is the tenant the token is bound to (3.7): the one it acts in.
+	TenantID string
 	Name     string
 	Prefix   string
 	Hash     string
@@ -54,8 +56,11 @@ func msOrZero(v int64) time.Time {
 // InsertAPIToken stores a token and the spaces it names. Call it in a
 // transaction.
 func InsertAPIToken(ctx context.Context, q Q, t APIToken) error {
-	if _, err := q.Exec(ctx, `INSERT INTO api_tokens(id, user_id, name, prefix, hash, access, created, expires, last_used, revoked)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`, t.ID, t.UserID, t.Name, t.Prefix, t.Hash, t.Access, ms(t.Created), zeroMS(t.Expires)); err != nil {
+	if t.TenantID == "" {
+		return errors.New("store: a token is bound to a tenant")
+	}
+	if _, err := q.Exec(ctx, `INSERT INTO api_tokens(id, user_id, tenant_id, name, prefix, hash, access, created, expires, last_used, revoked)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`, t.ID, t.UserID, t.TenantID, t.Name, t.Prefix, t.Hash, t.Access, ms(t.Created), zeroMS(t.Expires)); err != nil {
 		return err
 	}
 	for _, s := range t.Spaces {

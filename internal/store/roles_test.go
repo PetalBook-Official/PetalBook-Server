@@ -184,6 +184,10 @@ func TestATenantsRolesGoWithIt(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A site role held in the tenant: the grant goes, the role stays.
+		mkUser(t, st, "U9", "u9", "member")
+		if _, err := store.AddMembership(ctx, st.Q(), store.NewMembership{Tenant: tn, User: "U9", Role: "member", Via: store.ViaAdmin, Now: now}); err != nil {
+			t.Fatal(err)
+		}
 		if err := store.InsertRoleGrant(ctx, st.Q(), store.RoleGrant{RoleID: "R2", SubjectKind: store.GrantToUser, SubjectID: "U9", TenantID: tn, Created: now}); err != nil {
 			t.Fatal(err)
 		}

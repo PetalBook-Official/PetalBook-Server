@@ -237,7 +237,7 @@ func (s *Service) socialJoin(ctx context.Context, rt *providerRT, c claimed, ema
 		return nil, false, ssoErr("not_allowed")
 	}
 	if mode != store.JoinModeRequest {
-		u, err := s.createFromClaims(ctx, c, s.joinRole(ctx, tenant), "", false, tenant, false)
+		u, err := s.createFromClaims(ctx, c, s.joinRole(ctx, tenant), "", false, tenant, false, store.ViaDomain)
 		if err != nil {
 			return nil, false, err
 		}
@@ -395,7 +395,7 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, tena
 		}
 	}
 	p := CreateParams{Username: r.Username, Name: r.Name, Email: r.Email, EmailVerified: true, TakeUnverified: true, Role: role,
-		PasswordHash: r.PasswordHash, TenantID: tenant, Terms: r.Terms, JoinRequestID: r.ID, JoinDecidedBy: actor.ID}
+		PasswordHash: r.PasswordHash, TenantID: tenant, Terms: r.Terms, JoinRequestID: r.ID, JoinDecidedBy: actor.ID, Via: store.ViaRequest}
 	if r.ProviderID != "" {
 		// Made with a social sign-in: the account is that identity's, with no password.
 		p.Identity = &IdentityParams{ProviderID: r.ProviderID, Subject: r.Subject, Label: r.IdentityLabel, Email: r.Email, EmailTrusted: true}

@@ -27,6 +27,10 @@ var scopeAllowlist = map[string]string{
 	"PinnedBytes":      "the pin check names the tenant of the space it has already found in the caller's scope",
 	"PinSpaceWithin":   "the pin names a space the caller has already found in its scope, and that space's tenant",
 	"SpaceDiskBytes":   "the pin check reads the size of a space it has already found in the caller's scope",
+	// --- memberships (3.7): the caller names the tenant, and the row is that pair's ---
+	"AddMembership":        "the tenant is named by the caller (an invite, a domain, an administrator), who has found it in its own scope; the person is checked to exist",
+	"ListTenantMembers":    "the caller names the tenant whose people it lists, within its own scope",
+	"MembershipMismatches": "the invariant over every account of every tenant, for tests and the daily check",
 	// --- the account decides the tenant: a sign-in, a session, a token, a CLI ---
 	"GetUserByUsername":          "sign-in by username: usernames are unique on the server, and the account found decides the tenant",
 	"FindUsableInvite":           "an invite by the hash of its secret token: the invite decides the tenant",
@@ -293,6 +297,8 @@ var sqlTable = regexp.MustCompile(`(?is)\b(FROM|JOIN|INTO|UPDATE)\s+(users|space
 // (docs/api.md, "Deleting a user": a deleted person is invisible). A query on the
 // users table that does not say deleted_at is on this list with the reason.
 var deletedAllowlist = map[string]string{
+	"MembershipMismatches":    "the invariant covers every account that has a tenant, deleted ones included: their rows stay as they were",
+	"syncMemberRole":          "writes the role of an account to its membership, by the person the caller has already found",
 	"DeleteExpiredSessions":   "background job: an expired session of a deleted person ends too; the join only picks the tenant's people",
 	"EndSessionsByMethod":     "ends the sessions that started through a provider when it is deleted, whatever tenant their people are in",
 	"EndTenantSessions":       "ends every session of a tenant's people when it is disabled; ending the (already ended) sessions of a deleted person too is harmless",

@@ -198,8 +198,13 @@ func CountTenantPasswordAdmins(ctx context.Context, q Q, tenantID string) (n int
 // A role set by a person is no longer one the identity provider gave
 // (role_source), so a sign-in never takes it back.
 func SetRole(ctx context.Context, q Q, id, role string) error {
-	res, err := q.Exec(ctx, `UPDATE users SET role = ?, role_source = '' WHERE id = ?`, role, id)
-	return oneRow(res, err)
+	return atomically(ctx, q, func(q Q) error {
+		res, err := q.Exec(ctx, `UPDATE users SET role = ?, role_source = '' WHERE id = ?`, role, id)
+		if err := oneRow(res, err); err != nil {
+			return err
+		}
+		return syncMemberRole(ctx, q, id, role, "")
+	})
 }
 
 // RoleSource says who gave the account's role: "" for a person, or what
@@ -241,9 +246,14 @@ func UsersWithRoleSource(ctx context.Context, q Q, prefix string) ([]string, err
 // and fromSource), and never a site administrator: a change made meanwhile by
 // a person wins and the answer is ErrNotFound.
 func SetRoleFromIdP(ctx context.Context, q Q, id, fromRole, fromSource, role, source string) error {
-	res, err := q.Exec(ctx, `UPDATE users SET role = ?, role_source = ? WHERE id = ? AND role = ? AND role_source = ? AND site_admin = 0 AND deleted_at IS NULL`,
-		role, source, id, fromRole, fromSource)
-	return oneRow(res, err)
+	return atomically(ctx, q, func(q Q) error {
+		res, err := q.Exec(ctx, `UPDATE users SET role = ?, role_source = ? WHERE id = ? AND role = ? AND role_source = ? AND site_admin = 0 AND deleted_at IS NULL`,
+			role, source, id, fromRole, fromSource)
+		if err := oneRow(res, err); err != nil {
+			return err
+		}
+		return syncMemberRole(ctx, q, id, role, source)
+	})
 }
 
 // SetSiteAdmin makes an administrator a site administrator or not; a member

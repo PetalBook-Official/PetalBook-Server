@@ -272,7 +272,7 @@ func TestUnknownIsRememberedAndAFreshOneIsFound(t *testing.T) {
 		}
 		// Not asked again for 30 seconds: a token made by the command line in
 		// that time is found after it.
-		if _, err := f.st.Q().Exec(ctx, `INSERT INTO api_tokens(id, user_id, name, prefix, hash, access, created) VALUES ('X1', 'A', 'n', 'p', ?, 'read', 0)`, tokens.HashSecret(secret)); err != nil {
+		if _, err := f.st.Q().Exec(ctx, `INSERT INTO api_tokens(id, user_id, tenant_id, name, prefix, hash, access, created) VALUES ('X1', 'A', '0000000000', 'n', 'p', ?, 'read', 0)`, tokens.HashSecret(secret)); err != nil {
 			t.Fatal(err)
 		}
 		if got := code(f.auth(secret)); got != "token_invalid" {

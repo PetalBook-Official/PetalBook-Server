@@ -670,9 +670,10 @@ func (s *Service) RegisterConfirm(ctx context.Context, token, lang, ip string) (
 		return &Registered{Request: req}, nil
 	}
 	p := CreateParams{Username: reg.Username, Name: reg.Name, Email: reg.Email, EmailVerified: true, TakeUnverified: true, Role: "member",
-		PasswordHash: reg.PasswordHash, TenantID: reg.TenantID, RegistrationID: reg.ID, Terms: reg.Terms}
+		PasswordHash: reg.PasswordHash, TenantID: reg.TenantID, RegistrationID: reg.ID, Terms: reg.Terms, Via: store.ViaOpen}
 	if joinMode == store.JoinModeAuto {
 		p.Role = s.joinRole(ctx, reg.TenantID)
+		p.Via = store.ViaDomain
 	}
 	if org {
 		p.Role = "admin"

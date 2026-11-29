@@ -138,8 +138,10 @@ type OAuthRetired struct {
 // OAuthGrant is one approval of one client by one person. RefreshHash is the
 // SHA-256 of the one refresh token that works now.
 type OAuthGrant struct {
-	ID          string
-	UserID      string
+	ID     string
+	UserID string
+	// TenantID is the tenant the grant is bound to (3.7): the one it acts in.
+	TenantID    string
 	ClientID    string
 	ClientName  string
 	Access      string // "read" or "write"
@@ -161,8 +163,11 @@ type OAuthGrantRow struct {
 // InsertOAuthGrant stores a grant, its spaces and the use of its client, in the
 // caller's transaction.
 func InsertOAuthGrant(ctx context.Context, q Q, g OAuthGrant) error {
-	if _, err := q.Exec(ctx, `INSERT INTO oauth_grants(id, user_id, client_id, client_name, access, resource, created, last_used, refresh_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.UserID, g.ClientID, g.ClientName, g.Access, g.Resource, ms(g.Created), ms(g.LastUsed), g.RefreshHash); err != nil {
+	if g.TenantID == "" {
+		return errors.New("store: a grant is bound to a tenant")
+	}
+	if _, err := q.Exec(ctx, `INSERT INTO oauth_grants(id, user_id, tenant_id, client_id, client_name, access, resource, created, last_used, refresh_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.UserID, g.TenantID, g.ClientID, g.ClientName, g.Access, g.Resource, ms(g.Created), ms(g.LastUsed), g.RefreshHash); err != nil {
 		return err
 	}
 	for _, s := range g.Spaces {

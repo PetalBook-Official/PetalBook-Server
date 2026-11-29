@@ -112,7 +112,7 @@ func addUsage(ctx context.Context, q Q, ds ...usageDelta) error {
 	for _, d := range list {
 		if _, err := q.Exec(ctx, `INSERT INTO usage(kind, id, tenant_id, spaces, bytes, pages, people, measured, held_bytes, remote_spaces, partial_spaces, evicted_spaces, archived_spaces, pinned_spaces, connected, dormant, created)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (kind, id) DO UPDATE SET spaces = usage.spaces + excluded.spaces, bytes = usage.bytes + excluded.bytes,
+			ON CONFLICT (kind, id, tenant_id) DO UPDATE SET spaces = usage.spaces + excluded.spaces, bytes = usage.bytes + excluded.bytes,
 				pages = usage.pages + excluded.pages, people = usage.people + excluded.people,
 				held_bytes = usage.held_bytes + excluded.held_bytes, remote_spaces = usage.remote_spaces + excluded.remote_spaces,
 				partial_spaces = usage.partial_spaces + excluded.partial_spaces, evicted_spaces = usage.evicted_spaces + excluded.evicted_spaces,

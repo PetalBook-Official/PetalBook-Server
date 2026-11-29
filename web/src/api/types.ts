@@ -2537,7 +2537,6 @@ export type FeatureKey =
   | 'features.tenantAudit'
   | 'features.ownSso'
   | 'features.domains'
-  | 'features.managedAccounts'
   | 'features.idpAdmins'
   | 'features.ownCaptcha'
   | 'features.ownConnections'

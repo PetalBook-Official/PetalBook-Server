@@ -195,6 +195,9 @@ func UpdateProfile(ctx context.Context, q Q, id, name, email string, verified bo
 		if err := oneRow(res, err); err != nil {
 			return err
 		}
+		if _, err := q.Exec(ctx, `UPDATE tenant_members SET name_key = ? WHERE user_id = ?`, FoldName(name), id); err != nil {
+			return err
+		}
 		var cur, by string
 		var curVerified int64
 		if err := q.QueryRow(ctx, `SELECT email, email_verified, email_verified_by FROM users WHERE id = ?`, id).Scan(&cur, &curVerified, &by); err != nil {

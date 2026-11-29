@@ -113,6 +113,35 @@ CREATE INDEX users_live_name_all ON users(name_key, id) WHERE deleted_at IS NULL
 CREATE INDEX users_live_active ON users(tenant_id, last_active DESC, id) WHERE deleted_at IS NULL;
 CREATE INDEX users_live_active_all ON users(last_active DESC, id) WHERE deleted_at IS NULL;
 
+-- Who is in which organisation (3.7). A person is in the default tenant
+-- (their personal home) without a row: it has no memberships, and only site
+-- administrators administer it. role is the person's role in the tenant and
+-- role_source who gave it ('' a person, or what IdPRoleSource makes); via how
+-- they came in (open: the tenant's registration was open); state 'suspended' keeps the row and shuts the person out of
+-- the tenant; emergency marks one of the at most two administrators who may
+-- sign in when the tenant's single sign-on is down (the cap is kept in the
+-- transaction that sets it). joined and name_key (copied from the account)
+-- serve the lists by keyset. Until the reads move here (3.7) the account's own
+-- tenant_id, role and role_source are written alongside, with the same values.
+CREATE TABLE tenant_members (
+  tenant_id   TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id     TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role        TEXT COLLATE "C" NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+  role_source TEXT COLLATE "C" NOT NULL DEFAULT '',
+  via         TEXT COLLATE "C" NOT NULL CHECK (via IN ('invite', 'open', 'domain', 'request', 'sso', 'created', 'admin')),
+  state       TEXT COLLATE "C" NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'suspended')),
+  emergency   BIGINT NOT NULL DEFAULT 0 CHECK (emergency IN (0, 1)),
+  joined      BIGINT NOT NULL,
+  name_key    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  PRIMARY KEY (tenant_id, user_id)
+);
+-- A person's organisations (the session's one indexed read).
+CREATE INDEX tenant_members_user ON tenant_members(user_id);
+CREATE INDEX tenant_members_name ON tenant_members(tenant_id, name_key, user_id);
+CREATE INDEX tenant_members_joined ON tenant_members(tenant_id, joined, user_id);
+-- The administrators of one tenant: a few are read without walking its people.
+CREATE INDEX tenant_members_admins ON tenant_members(tenant_id, joined, user_id) WHERE role = 'admin';
+
 -- The addresses of people (3.6). An address belongs to one account on the
 -- whole server, verified or not, and also to a deleted one until it is purged
 -- (the purge deletes its rows). email_key is the address as addresses are
@@ -538,11 +567,13 @@ CREATE TABLE folder_moves (
 );
 
 -- API tokens (2.6). Only the SHA-256 of the secret is kept, with its first
--- characters. A token's spaces are not foreign keys: a deleted space stays
+-- characters. tenant_id is the tenant the token is bound to (3.7): the one it
+-- acts in, whatever other tenants its owner is in; the same on oauth_grants. A token's spaces are not foreign keys: a deleted space stays
 -- listed and does nothing.
 CREATE TABLE api_tokens (
   id        TEXT COLLATE "C" PRIMARY KEY,
   user_id   TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tenant_id TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   name      TEXT COLLATE "C" NOT NULL,
   prefix    TEXT COLLATE "C" NOT NULL,
   hash      TEXT COLLATE "C" NOT NULL,
@@ -585,6 +616,7 @@ CREATE INDEX oauth_clients_created ON oauth_clients(created);
 CREATE TABLE oauth_grants (
   id           TEXT COLLATE "C" PRIMARY KEY,
   user_id      TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tenant_id    TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   client_id    TEXT COLLATE "C" NOT NULL,
   client_name  TEXT COLLATE "C" NOT NULL,
   access       TEXT COLLATE "C" NOT NULL,
@@ -710,6 +742,9 @@ CREATE TABLE roles (
   scope     TEXT COLLATE "C" NOT NULL CHECK (scope IN ('site', 'tenant', 'space')),
   name      TEXT COLLATE "C" NOT NULL,
   keys      TEXT COLLATE "C" NOT NULL DEFAULT '[]',
+  -- ceiling (3.7, reserved) is the most a holder has of a space's permissions:
+  -- '' for none set, or 'read' or 'write'.
+  ceiling   TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (ceiling IN ('', 'read', 'write')),
   created   BIGINT NOT NULL,
   updated   BIGINT NOT NULL,
   UNIQUE (tenant_id, name)
@@ -804,7 +839,7 @@ CREATE TABLE usage (
   dormant         BIGINT NOT NULL DEFAULT 0,
   created         BIGINT NOT NULL DEFAULT 0,
   last_active     BIGINT NOT NULL DEFAULT 0,
-  PRIMARY KEY (kind, id)
+  PRIMARY KEY (kind, id, tenant_id)
 );
 -- The lists of people: one index for each sort, within a tenant and across all
 -- of them (a site administrator's). They hold the people's rows only (kind
@@ -1164,7 +1199,7 @@ CREATE TABLE retired_usernames (
 -- verified). provider_id is the tenant's own sign-in provider the domain
 -- routes to ('' for none; 3.6 d3, cleared when the provider is deleted);
 -- join_mode is how people of the domain join the tenant at sign-up (3.6 d5):
--- '' (off), 'auto' or 'request'; managed (3.7) is reserved and always 0 until then.
+-- '' (off), 'auto' or 'request'.
 CREATE TABLE tenant_domains (
   tenant_id     TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   domain        TEXT COLLATE "C" NOT NULL,
@@ -1179,7 +1214,6 @@ CREATE TABLE tenant_domains (
   provider_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
   join_mode     TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (join_mode IN ('', 'auto', 'request')),
   restrict_orgs BIGINT NOT NULL DEFAULT 0,
-  managed       BIGINT NOT NULL DEFAULT 0 CHECK (managed = 0),
   created_by    TEXT COLLATE "C" NOT NULL DEFAULT '',
   created       BIGINT NOT NULL,
   updated       BIGINT NOT NULL,
@@ -1237,6 +1271,8 @@ CREATE TABLE join_requests (
 -- pending request per tenant.
 CREATE UNIQUE INDEX join_requests_username ON join_requests(username) WHERE state = 'pending';
 CREATE UNIQUE INDEX join_requests_person ON join_requests(tenant_id, email_key) WHERE state = 'pending';
+-- And an account (3.7: one that asks to join) has one per tenant.
+CREATE UNIQUE INDEX join_requests_account ON join_requests(tenant_id, user_id) WHERE state = 'pending' AND user_id <> '';
 -- The administrators' lists, newest first: a tenant's pending ones, and all of them.
 CREATE INDEX join_requests_list ON join_requests(tenant_id, state, created, id);
 CREATE INDEX join_requests_all ON join_requests(tenant_id, created, id);

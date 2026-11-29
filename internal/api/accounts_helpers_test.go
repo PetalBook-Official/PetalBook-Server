@@ -136,7 +136,27 @@ func eachAccounts(t *testing.T, o accOpts, fn func(t *testing.T, a *acc)) {
 func eachAccountsWith(t *testing.T, o accOpts, fn func(t *testing.T, a *acc)) {
 	t.Helper()
 	needGit(t)
-	storetest.Each(t, func(t *testing.T, st *store.Store) { fn(t, newAcc(t, st, o)) })
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		fn(t, newAcc(t, st, o))
+		assertMembershipsMatchAccounts(t, st)
+	})
+}
+
+// assertMembershipsMatchAccounts is the dual-write invariant of 3.7, checked
+// at the end of every accounts-mode test: every account whose tenant is not the
+// default one has an active membership there with the same role (and role
+// source), whatever way the account was made. It reads the database the test
+// ended with, so a way of making accounts that forgets the membership fails the
+// first test that uses it.
+func assertMembershipsMatchAccounts(t *testing.T, st *store.Store) {
+	t.Helper()
+	bad, err := store.MembershipMismatches(context.Background(), st.Q())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bad) > 0 {
+		t.Errorf("accounts of a tenant without a matching active membership: %v", bad)
+	}
 }
 
 func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {

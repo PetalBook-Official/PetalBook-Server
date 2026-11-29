@@ -352,7 +352,6 @@ export const tenantsZhCN = {
       'storage.assets.ownStorageExempt': '放在自己存储上的空间不受此限制',
       'features.ownSso': '租户自己的单点登录提供方',
       'features.domains': '邮箱域名认领与按域名加入',
-      'features.managedAccounts': '受管账号',
       'features.idpAdmins': '由身份提供方指定管理员',
       'features.adminView': '管理员查看组织空间的内容',
       'features.auditDownload': '下载审计日志',

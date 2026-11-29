@@ -135,7 +135,6 @@ export const DEFAULT_FEATURES: Record<string, boolean> = {
   'features.domains': false,
   'features.githubConnect': true,
   'features.idpAdmins': false,
-  'features.managedAccounts': false,
   'features.mcp': false,
   'features.offline': true,
   'features.orgCreation': false,
