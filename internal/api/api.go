@@ -143,6 +143,9 @@ type server struct {
 	tdaily tenantDaily
 	// tchecks limits the checks of a tenant's storage target by hand (storagetarget.go).
 	tchecks targetChecks
+	// ownStorage is which tenants have a storage target in use, from memory
+	// (storagetarget.go): what settings.AssetsInput.OwnStorage is made from.
+	ownStorage ownStorage
 	// featureFault, set by tests only, fails a route gate's read of a feature.
 	featureFault func(tenant, feature string) error
 	// vault is the secrets of the site and of tenants.
@@ -390,6 +393,7 @@ func New(opt Options) *Handler {
 	}
 	if s.spaces != nil && !s.single {
 		s.bindAssetsPolicy()
+		s.bindTargetSpaces()
 	}
 	mux := http.NewServeMux()
 	uploads := map[string]bool{}
@@ -849,6 +853,8 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 	var ghe *connections.Error
 	var req *spaces.RequiredError
 	var pue *spaces.PartialUnsupportedError
+	var tgte *spaces.TargetError
+	var rle *spaces.RateLimitedError
 	var full *spaces.SpaceFullError
 	var setErr *settings.Error
 	var secErr *secrets.Error
@@ -880,6 +886,19 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 			size = ftl.Size
 		}
 		tooLarge(w, ftl.Limit, size, ftl.Name)
+	case errors.Is(err, spaces.ErrTargetBound):
+		writeError(w, http.StatusConflict, "conflict", err.Error()+": connect the same repository again, or ask for a new space elsewhere.")
+	case errors.As(err, &tgte):
+		reason := tgte.Reason
+		var cause *connections.Error
+		if errors.As(tgte.Err, &cause) {
+			reason = cause.Code
+		}
+		writeJSON(w, http.StatusBadGateway, errorBody{Error: "storage_target_error", Message: tgte.Error(), Reason: reason})
+	case errors.As(err, &rle):
+		secs := int((rle.RetryAfter + time.Second - 1) / time.Second)
+		w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
+		writeError(w, http.StatusTooManyRequests, "rate_limited", rle.Msg)
 	case errors.As(err, &ghe):
 		s.failConnection(w, ghe)
 	case errors.As(err, &req):
@@ -892,8 +911,6 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "partial_unsupported", Message: pue.Error(), Provider: pue.Provider, Host: pue.Host})
 	case errors.Is(err, spaces.ErrNoStorageTarget):
 		writeError(w, http.StatusConflict, "no_storage_target", "This organization has no storage target to make a space at: ask its administrators to set one up, or pick another storage mode.")
-	case errors.Is(err, spaces.ErrTargetNotBuilt):
-		writeError(w, http.StatusNotImplemented, "not_implemented", err.Error()+".")
 	case errors.As(err, &full):
 		writeError(w, http.StatusInsufficientStorage, "space_full", full.Error())
 	case errors.As(err, &nc):

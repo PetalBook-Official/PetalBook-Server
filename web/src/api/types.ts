@@ -508,6 +508,17 @@ export type RemoteCredential =
   | { type: 'token'; username: string }
   // A provider's connection (docs/api.md, "Connections"): no secret is stored for the space or returned.
   | { type: 'connection'; provider: string; via: 'app'; installationId: number; account: string; repoId: number }
+  // The repository was made at the organisation's storage target: it belongs to the organisation's own installation,
+  // and the space stays at it.
+  | {
+      type: 'connection'
+      provider: string
+      via: 'tenant'
+      target: string
+      installationId: number
+      account: string
+      repoId: number
+    }
   | {
       type: 'connection'
       provider: string
@@ -870,6 +881,9 @@ export interface StorageTarget {
   updatedBy: string
   updated: string
   warnings?: string[]
+  // Repositories made here for a space that was not made, and kept: a failed creation deletes only an empty
+  // repository it made itself, and lists the rest.
+  leftovers: { fullName: string; role: 'content' | 'assets'; created: string }[]
 }
 // The target in use (none: null) and the old ones that spaces are still on.
 export interface StorageTargets {

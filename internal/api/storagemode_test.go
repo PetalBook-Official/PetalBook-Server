@@ -61,8 +61,8 @@ func TestANewSpaceIsMadeInAModeTheSettingsAllow(t *testing.T) {
 		// "tenant" needs the organisation's storage target.
 		mk("h", "tenant", false).want(t, 409, "no_storage_target")
 		addTarget(t, a, store.DefaultTenantID, "gitlab")
-		// It has one: this server does not make spaces at it yet.
-		mk("i", "tenant", false).want(t, 501, "not_implemented")
+		// It has one, on a provider this server cannot make repositories at.
+		mk("i", "tenant", false).want(t, 502, "storage_target_error")
 		if m := modeOf(t, member); m["missing"] != nil {
 			t.Fatal(m)
 		}

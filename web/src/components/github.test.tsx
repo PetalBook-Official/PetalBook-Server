@@ -715,6 +715,28 @@ describe('the sync settings of a space', () => {
     expect(panel()!.textContent).not.toMatch(/ghs_|ghu_|token/i)
   })
 
+  it('shows a space made at the organisation’s storage as its repository, with nothing to change or disconnect', async () => {
+    await openSync()
+    await follow(
+      appRemote({
+        credential: {
+          type: 'connection',
+          provider: 'github',
+          via: 'tenant',
+          target: '01TARGET01',
+          installationId: 5001,
+          account: 'kazuhahub',
+          repoId: 880_000_002,
+        },
+      }),
+    )
+    await settle(() => panel()!.textContent!.includes(tg.sync.viaTenantOf('kazuhahub')), 'the remote at the target')
+    expect(panel()!.textContent).toContain(tg.sync.atTargetNote)
+    expect(button(t.remote.disconnect, panel()!)).toBeFalsy()
+    expect(button(t.remote.editConnection, panel()!)).toBeFalsy()
+    expect(button(t.remote.syncNow, panel()!)).toBeTruthy()
+  })
+
   it('says why a host that cannot sync partially was refused, and what to do', async () => {
     await openSync()
     m!.fx.fail('PUT', remotePath, 409, { code: 'partial_unsupported', host: 'git.example.test' })

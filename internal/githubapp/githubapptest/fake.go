@@ -25,6 +25,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -151,6 +152,7 @@ type Repo struct {
 	Name    string
 	Private bool
 	Desc    string
+	Topics  []string
 	hide    int // Git requests still answered "not found"
 }
 
@@ -256,6 +258,9 @@ type Fake struct {
 	// answers 403 with Retry-After; 0 is no limit.
 	CreateLimit  int
 	CreateWindow time.Duration
+	// FailDelete, when set, is asked for every repository deletion (owner and
+	// name); a status other than 0 is the answer, and nothing is deleted.
+	FailDelete func(owner, name string) int
 
 	mu       sync.Mutex
 	nextID   int64
@@ -991,6 +996,10 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 		f.getRepo(w, p, seg[1], seg[2])
 	case r.Method == "DELETE" && len(seg) == 3 && seg[0] == "repos":
 		f.deleteRepo(w, p, seg[1], seg[2])
+	case r.Method == "PUT" && len(seg) == 4 && seg[0] == "repos" && seg[3] == "topics":
+		f.putTopics(w, r, p, seg[1], seg[2])
+	case r.Method == "GET" && len(seg) == 4 && seg[0] == "repos" && seg[3] == "commits":
+		f.listCommits(w, p, seg[1], seg[2])
 	case r.Method == "GET" && len(seg) == 2 && seg[0] == "orgs":
 		f.mu.Lock()
 		a := f.accounts[strings.ToLower(seg[1])]
@@ -1297,6 +1306,12 @@ func (f *Fake) getRepo(w http.ResponseWriter, p principal, owner, name string) {
 func (f *Fake) deleteRepo(w http.ResponseWriter, p principal, owner, name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.FailDelete != nil {
+		if code := f.FailDelete(owner, name); code != 0 {
+			apiError(w, code, "The repository could not be deleted.")
+			return
+		}
+	}
 	rp := f.repos[strings.ToLower(owner+"/"+name)]
 	if rp == nil {
 		apiError(w, 404, "Not Found")
@@ -1327,6 +1342,73 @@ func (f *Fake) deleteRepo(w http.ResponseWriter, p principal, owner, name string
 	}
 	_ = os.RemoveAll(filepath.Join(f.gitRoot, strings.ToLower(owner), strings.ToLower(name)+".git"))
 	w.WriteHeader(204)
+}
+
+// putTopics replaces a repository's topics: an installation's token needs
+// administration write on an installation that reaches it.
+func (f *Fake) putTopics(w http.ResponseWriter, r *http.Request, p principal, owner, name string) {
+	var b struct {
+		Names []string `json:"names"`
+	}
+	if json.NewDecoder(r.Body).Decode(&b) != nil {
+		apiError(w, 422, "Invalid request.")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rp := f.repos[strings.ToLower(owner+"/"+name)]
+	if rp == nil || p.kind != "installation" || !f.reaches(f.installs[p.inst.install], rp) {
+		apiError(w, 404, "Not Found")
+		return
+	}
+	if p.inst.perms["administration"] != "write" {
+		apiError(w, 403, "Resource not accessible by integration")
+		return
+	}
+	rp.Topics = append([]string(nil), b.Names...)
+	writeJSON(w, 200, map[string]any{"names": rp.Topics})
+}
+
+// listCommits answers 409 for a repository with no commit, as GitHub does.
+func (f *Fake) listCommits(w http.ResponseWriter, p principal, owner, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rp := f.repos[strings.ToLower(owner+"/"+name)]
+	if rp == nil || p.kind != "installation" || !f.reaches(f.installs[p.inst.install], rp) {
+		apiError(w, 404, "Not Found")
+		return
+	}
+	if f.emptyLocked(rp) {
+		apiError(w, 409, "Git Repository is empty.")
+		return
+	}
+	writeJSON(w, 200, []map[string]any{{"sha": "0000000000000000000000000000000000000000"}})
+}
+
+// emptyLocked says whether a repository has no branch.
+func (f *Fake) emptyLocked(rp *Repo) bool {
+	dir := filepath.Join(f.gitRoot, strings.ToLower(rp.Owner), strings.ToLower(rp.Name)+".git")
+	if b, err := os.ReadFile(filepath.Join(dir, "packed-refs")); err == nil && strings.Contains(string(b), "refs/heads/") {
+		return false
+	}
+	empty := true
+	_ = filepath.WalkDir(filepath.Join(dir, "refs", "heads"), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			empty = false
+		}
+		return nil
+	})
+	return empty
+}
+
+// Topics are the topics of a repository (nil when there is none).
+func (f *Fake) Topics(full string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r := f.repos[strings.ToLower(full)]; r != nil {
+		return append([]string(nil), r.Topics...)
+	}
+	return nil
 }
 
 func (f *Fake) installOfLocked(account string) *Install {
@@ -1404,7 +1486,10 @@ func (f *Fake) createRepo(w http.ResponseWriter, r *http.Request, p principal, o
 		return
 	}
 	if f.FailCreate != nil {
-		if code := f.FailCreate(owner, b.Name); code != 0 {
+		if code := f.FailCreate(owner, b.Name); code == 422 {
+			apiError(w, code, "Repository creation failed.", "name already exists on this account")
+			return
+		} else if code != 0 {
 			apiError(w, code, "The repository could not be created.")
 			return
 		}

@@ -198,6 +198,7 @@ function Following({ space, remote }: { space: string; remote: Remote }) {
   const disconnect = useDisconnectRemote(space)
   const [editing, setEditing] = useState(false)
   const [confirmDisconnect, setConfirmDisconnect] = useState(false)
+  const atTarget = remote.credential.type === 'connection' && remote.credential.via === 'tenant'
 
   const syncNow = async () => {
     try {
@@ -270,14 +271,23 @@ function Following({ space, remote }: { space: string; remote: Remote }) {
           {sync.isPending ? <Spinner /> : <RefreshCw />}
           {sync.isPending ? t.remote.syncing : t.remote.syncNow}
         </Button>
-        <Button variant="outline" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>
-          {editing ? t.remote.cancelEdit : t.remote.editConnection}
-        </Button>
-        <Button variant="outline" onClick={() => setConfirmDisconnect(true)}>
-          <Unlink aria-hidden="true" />
-          {t.remote.disconnect}
-        </Button>
+        {atTarget ? null : (
+          <>
+            <Button variant="outline" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>
+              {editing ? t.remote.cancelEdit : t.remote.editConnection}
+            </Button>
+            <Button variant="outline" onClick={() => setConfirmDisconnect(true)}>
+              <Unlink aria-hidden="true" />
+              {t.remote.disconnect}
+            </Button>
+          </>
+        )}
       </div>
+      {atTarget && (
+        <p className="text-xs break-words text-muted-foreground" data-slot="at-target-note">
+          {tg.sync.atTargetNote}
+        </p>
+      )}
 
       {editing && (
         <div className="rounded-lg border bg-muted/20 p-4">
@@ -312,6 +322,7 @@ function credentialText(remote: Remote): string {
   const c = remote.credential
   if (c.type === 'ssh') return t.remote.ssh
   if (c.type === 'token') return t.remote.tokenOf(c.username)
+  if (c.via === 'tenant') return tg.sync.viaTenantOf(c.account)
   return c.via === 'app' ? tg.sync.viaAppOf(c.account) : tg.sync.viaUserOf(c.user.username, c.login)
 }
 
@@ -605,7 +616,7 @@ function ConnectForm({ space, existing, onDone }: { space: string; existing: Rem
   const github = useProvider('github')
   const githubOffered = !!github.data?.app || existing?.credential.type === 'connection'
   const [via, setVia] = useState<ConnectionVia>(
-    existing?.credential.type === 'connection' ? existing.credential.via : 'app',
+    existing?.credential.type === 'connection' && existing.credential.via !== 'tenant' ? existing.credential.via : 'app',
   )
   // Until the person picks one, the address decides.
   const [chose, setChose] = useState(existing !== null)

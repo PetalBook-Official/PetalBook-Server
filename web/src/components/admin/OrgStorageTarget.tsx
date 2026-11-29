@@ -67,6 +67,20 @@ export function OrgStorageTarget() {
         )}
         <Choose tenant={tenant} target={target} />
       </SettingsSection>
+      {[target, ...old].some((x) => (x?.leftovers ?? []).length > 0) && (
+        <SettingsSection title={tst.leftovers} description={tst.leftoversHelp}>
+          <ul className="grid grid-cols-1 gap-2" data-slot="target-leftovers">
+            {[target, ...old].flatMap((x) =>
+              (x?.leftovers ?? []).map((l) => (
+                <li key={l.fullName} className="min-w-0 rounded-md border p-3 text-sm">
+                  <span className="min-w-0 font-medium break-all">{l.fullName}</span>
+                  <span className="ml-2 text-xs text-muted-foreground">{tst.leftoverRole[l.role] ?? l.role}</span>
+                </li>
+              )),
+            )}
+          </ul>
+        </SettingsSection>
+      )}
       {old.length > 0 && (
         <SettingsSection title={tst.old} description={tst.oldHelp}>
           <ul className="grid grid-cols-1 gap-2" data-slot="old-targets">

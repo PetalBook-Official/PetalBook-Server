@@ -248,7 +248,9 @@ function NewSpaceForm({
       case 'provider_not_configured':
         return setError(tg.newSpace.errors.notConfigured)
       case 'rate_limited':
-        return setError(tg.newSpace.errors.rateLimited)
+        return setError(where === TENANT ? tg.newSpace.errors.capReached : tg.newSpace.errors.rateLimited)
+      case 'storage_target_error':
+        return setError(tg.newSpace.errors.targetError((err.body as { reason?: string } | undefined)?.reason ?? ''))
       case 'unavailable':
         return setError(tg.newSpace.errors.unavailable)
       default:

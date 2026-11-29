@@ -126,6 +126,7 @@ var scopeAllowlist = map[string]string{
 	"GitHubSpaceCounts":             "the count per installation, shown to the installation's owner (whose installation the caller checked)",
 	"SpacesOnGitHubInstallation":    "the spaces on one installation, listed to its owner only (the caller checked the owner); the owner's own spaces sync through it",
 	"LoseUserRemotes":               "the remotes a person's own tokens synced, by the person and the provider: called in the transaction that removes the tokens",
+	"TargetUseByTenant":             "the remotes at a target counted for each tenant: the confirmation of a site setting, which runs for the whole site",
 	"StorageTargetSpaceCounts":      "the count of a tenant's target's spaces, by the ids of targets the caller already found for its tenant",
 	"RestoreInstallationAccessLost": "the owner's remotes through one installation (by owner, a tenant), when GitHub lifts its suspension",
 	"RebindStorageTargets":          "a tenant's own broken targets and their remotes, by the tenant that claimed the installation again",

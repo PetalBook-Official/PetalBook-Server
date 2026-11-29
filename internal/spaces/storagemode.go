@@ -26,9 +26,10 @@ const (
 // storage target, and the tenant has none (409 no_storage_target).
 var ErrNoStorageTarget = errors.New("the organization has no storage target")
 
-// ErrTargetNotBuilt: the tenant has a storage target, but this server does not
-// make spaces at one yet (501 not_implemented).
-var ErrTargetNotBuilt = errors.New("making a space at a storage target is not available yet")
+// ErrTargetBound refuses moving a space made at its organisation's storage
+// target off it: its remote is not changed or removed, though the same
+// repository may be connected again (409 conflict).
+var ErrTargetBound = errors.New("the space was made at the organization's storage target and stays at it")
 
 // PartialUnsupportedError refuses connecting a space to a host that cannot sync
 // partially while storage.partial.unsupported is "refuse" (409
@@ -115,7 +116,7 @@ func (m *Manager) ResolveMode(ctx context.Context, userID, tenantID, asked strin
 		if slices.Contains(rule.Missing, ModeTenant) {
 			return "", ErrNoStorageTarget
 		}
-		return "", ErrTargetNotBuilt
+		return mode, nil
 	case mode == ModeOwn && !hasRemote && !slices.Contains(rule.Allowed, ModeServer):
 		if u, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), userID); err == nil && u.RemoteExempt { // the creator, by id
 			return mode, nil
@@ -128,15 +129,21 @@ func (m *Manager) ResolveMode(ctx context.Context, userID, tenantID, asked strin
 // resolveFor is ResolveMode for the tenant the creator belongs to, which it
 // returns: the space is made in it.
 func (m *Manager) resolveFor(ctx context.Context, userID, asked string, hasRemote bool) (string, error) {
+	tenant, _, err := m.resolveForMode(ctx, userID, asked, hasRemote)
+	return tenant, err
+}
+
+// resolveForMode is resolveFor that also returns the mode decided.
+func (m *Manager) resolveForMode(ctx context.Context, userID, asked string, hasRemote bool) (string, string, error) {
 	if m.single != nil {
-		return "", nil
+		return "", "", nil
 	}
 	u, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), userID) // the creator, by id
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	_, err = m.ResolveMode(ctx, userID, u.TenantID, asked, hasRemote)
-	return u.TenantID, err
+	mode, err := m.ResolveMode(ctx, userID, u.TenantID, asked, hasRemote)
+	return u.TenantID, mode, err
 }
 
 func modeWords(mode string) string {

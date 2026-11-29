@@ -56,6 +56,8 @@ export const githubZhCN: GitHubMessages = {
       notAuthorized: '请先连接你的 GitHub 账号（设置里的「已连接的账号」）。',
       notConfigured: '这台服务器没有设置 GitHub App。',
       rateLimited: 'GitHub 暂时在限制这台服务器，请稍后再试。',
+      capReached: '你的组织暂时建不了更多仓库了，请几分钟后再试。',
+      targetError: (why: string) => `组织的存储位置没能建出仓库${why ? `（${why}）` : ''}，什么也没有保留。`,
       unavailable: '连不上 GitHub，什么也没有建，请再试。',
       notInstalled: (login: string) =>
         `App 还没有装到你的账号 ${login} 上，装好之前 GitHub 不让在里面创建。请先点「安装到我的账号」。`,
@@ -144,6 +146,8 @@ export const githubZhCN: GitHubMessages = {
     needConnection: '请先连接你的 GitHub 账号（设置里的「已连接的账号」）。',
     mismatchGitHub: '请填同步位置在 GitHub 上的地址（https://github.com/所有者/名称），或者 所有者/名称。',
     viaAppOf: (account: string) => `GitHub App（${account}）`,
+    viaTenantOf: (account: string) => `组织在 ${account} 的仓库`,
+    atTargetNote: '这个空间建在组织的存储位置上，会一直留在那里：它的仓库不能更换或断开。删除空间不会动这个仓库。',
     viaUserOf: (username: string, login: string) => `${username} 的 GitHub 连接${login ? `（${login}）` : ''}`,
     reconnect: '重新连接 GitHub',
     accountLinks: '打开已连接的账号',

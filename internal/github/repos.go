@@ -155,38 +155,91 @@ func repoOf(r *githubapp.Repo) *connections.Repo {
 	return &connections.Repo{ID: r.ID, Owner: owner, Name: name, FullName: r.FullName, HTMLURL: r.HTMLURL, Private: r.Private}
 }
 
-// CreateRepo creates the empty repository the plan describes.
+// repoToken is the token that makes (or deletes) repositories for the plan: a
+// person's own, or one request's token with administration write on the
+// installation, no repository named. extra are more permissions asked with it.
+func (s *Service) repoToken(ctx context.Context, st *appState, p *connections.Plan, extra map[string]string) (string, error) {
+	var err error
+	var token string
+	switch p.Via {
+	case ViaUser:
+		if token, err = s.UserToken(ctx, p.UserID); err != nil {
+			return "", s.tokenError(err)
+		}
+	default:
+		perms := map[string]string{"administration": "write"}
+		for k, v := range extra {
+			perms[k] = v
+		}
+		if token, err = st.app.Token(ctx, githubapp.TokenSpec{Installation: p.InstallationID, Perms: perms, Once: true}); err != nil {
+			switch {
+			case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
+				return "", errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
+			case githubapp.IsPermissionRefusal(err):
+				return "", s.missingPermission(ctx, st, p.InstallationID, administrationWrite)
+			case githubapp.IsStatus(err, http.StatusUnprocessableEntity, http.StatusForbidden, http.StatusNotFound) && !limited(err):
+				return "", errf(http.StatusForbidden, CodeRefused, "The App is not installed there, or GitHub refused it a token for the installation.")
+			}
+			return "", s.wrap(err)
+		}
+	}
+	return token, nil
+}
+
+// CreateRepo creates the empty repository the plan describes, with the topics
+// the spec names. A topic that GitHub does not take is not a failure: the
+// repository is there, and its description says the same.
 func (s *Service) CreateRepo(ctx context.Context, p *connections.Plan, n connections.NewRepoSpec) (*connections.Repo, error) {
 	st, err := s.need(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var token string
-	switch p.Via {
-	case ViaUser:
-		if token, err = s.UserToken(ctx, p.UserID); err != nil {
-			return nil, s.tokenError(err)
-		}
-	default:
-		// One request's token: administration write on the installation, no repository named.
-		if token, err = st.app.Token(ctx, githubapp.TokenSpec{Installation: p.InstallationID, Perms: map[string]string{"administration": "write"}, Once: true}); err != nil {
-			switch {
-			case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
-				return nil, errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
-			case githubapp.IsPermissionRefusal(err):
-				return nil, s.missingPermission(ctx, st, p.InstallationID, administrationWrite)
-			case githubapp.IsStatus(err, http.StatusUnprocessableEntity, http.StatusForbidden, http.StatusNotFound) && !limited(err):
-				return nil, errf(http.StatusForbidden, CodeRefused, "The App is not installed there, or GitHub refused it a token for the installation.")
-			}
-			return nil, s.wrap(err)
-		}
+	token, err := s.repoToken(ctx, st, p, nil)
+	if err != nil {
+		return nil, err
 	}
 	r, err := s.c.CreateRepo(ctx, token, p.Org, githubapp.NewRepo{Name: n.Name, Private: n.Private, Description: n.Description})
 	if err != nil {
 		return nil, s.createError(ctx, p, err)
 	}
 	s.forgetNoApp(p.Owner) // it worked: the App is there
-	return repoOf(r), nil
+	repo := repoOf(r)
+	if len(n.Topics) > 0 {
+		owner, name, _ := strings.Cut(r.FullName, "/")
+		if terr := s.c.SetTopics(ctx, token, owner, name, n.Topics); terr != nil {
+			s.log.Warn("could not set the topics of a new repository", "repo", r.FullName, "error", terr)
+		}
+	}
+	return repo, nil
+}
+
+// DeleteEmptyRepo deletes a repository the plan's token made a moment ago, only
+// while it still has no commit: false (and no error) when it has one. It is the
+// clean-up of a failed creation, never a way to remove a repository of anyone's.
+func (s *Service) DeleteEmptyRepo(ctx context.Context, p *connections.Plan, repo *connections.Repo) (bool, error) {
+	st, err := s.need(ctx)
+	if err != nil {
+		return false, err
+	}
+	token, err := s.repoToken(ctx, st, p, map[string]string{"contents": "read"})
+	if err != nil {
+		return false, err
+	}
+	owner, name, ok := strings.Cut(repo.FullName, "/")
+	if !ok || !strings.EqualFold(owner, p.Owner) {
+		return false, errf(http.StatusBadRequest, CodeInvalid, "That repository is not in %s.", p.Owner)
+	}
+	empty, err := s.c.RepoIsEmpty(ctx, token, owner, name)
+	if err != nil {
+		return false, s.wrap(err)
+	}
+	if !empty {
+		return false, nil
+	}
+	if err := s.c.DeleteRepo(ctx, token, owner, name); err != nil {
+		return false, s.wrap(err)
+	}
+	return true, nil
 }
 
 // tokenError maps what UserToken fails with.

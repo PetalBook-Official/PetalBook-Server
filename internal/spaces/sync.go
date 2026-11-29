@@ -168,6 +168,29 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 			assetsName = ""
 		}
 	}
+	return m.createWithRepo(ctx, repoCreate{userID: userID, name: name, inbox: inbox, g: g, gh: gh, assetsName: assetsName})
+}
+
+// repoCreate is what createWithRepo makes a space and its repository from, once
+// the request is checked: CreateWithSync's, or CreateAtTarget's (tgt set).
+type repoCreate struct {
+	userID, name, inbox string
+	g                   SyncCreate
+	gh                  connections.Provider
+	// assetsName is the name of the attachment repository, "" for none; at a
+	// target any non-empty value asks for one, named once the space's id is known.
+	assetsName string
+	tgt        *atTarget
+}
+
+// createWithRepo is the creation both CreateWithSync and CreateAtTarget share:
+// the reservation, the repository (and its attachment repository), the
+// credential, the first connection and the one transaction that records the
+// space. Nothing is visible, and nothing stays on the server, unless every step
+// works.
+func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, error) {
+	userID, name, inbox, g, gh, assetsName, tgt := rc.userID, rc.name, rc.inbox, rc.g, rc.gh, rc.assetsName, rc.tgt
+	var err error
 	// The limit counts the spaces being made as well as the ones that exist.
 	// The space is the creator's tenant's, as Create's is.
 	m.createMu.Lock()
@@ -242,7 +265,18 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 	var plan *connections.Plan
 	var cred *connections.Cred
 	var repo *connections.Repo
-	if g.Create {
+	if tgt != nil {
+		// The repositories this space makes count against the tenant's hourly cap,
+		// all or none, before anything is made.
+		n := 1
+		if assetsName != "" {
+			n = 2
+		}
+		if err := m.takeCreates(ctx, tenantID, n); err != nil {
+			return Info{}, err
+		}
+		plan = tgt.plan
+	} else if g.Create {
 		if plan, err = planCreate(ctx, gh, sc, userID, g.Owner); err != nil {
 			return Info{}, err
 		}
@@ -252,9 +286,20 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 		}
 	}
 
-	stg, err := m.Stage(name, IdentityOf(*u))
+	var ident *space.Identity
+	if tgt != nil {
+		ident = &space.Identity{TenantID: tenantID}
+	}
+	stg, err := m.stage(name, IdentityOf(*u), ident)
 	if err != nil {
 		return Info{}, err
+	}
+	if tgt != nil {
+		g.Name = tgt.nameOf(stg.Name(), stg.ID())
+		g.Description = tgt.describe(stg.Name(), stg.ID(), tenantID)
+		if assetsName != "" {
+			assetsName = g.Name + "-assets"
+		}
 	}
 	committed := false
 	defer func() {
@@ -264,7 +309,20 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 	}()
 
 	created := false
-	if g.Create {
+	if tgt != nil {
+		spec := connections.NewRepoSpec{Name: g.Name, Private: true, Description: g.Description, Topics: targetTopics}
+		if repo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, suffixed(g.Name, stg.ID()), stg.ID(), store.RoleContent); err != nil {
+			return Info{}, err
+		}
+		if repo.Name != g.Name {
+			g.Name = repo.Name // the name was taken: the suffixed one, and the attachments follow it
+			if assetsName != "" {
+				assetsName = g.Name + "-assets"
+			}
+		}
+		created = true
+		m.hook("repo-created")
+	} else if g.Create {
 		if repo, err = gh.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: g.Name, Private: g.Private, Description: g.Description}); err != nil {
 			return Info{}, err
 		}
@@ -282,8 +340,14 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 		}
 		// A reminder the person sees later, so the repository is not forgotten
 		// (each repository that was made: the space's and its attachments').
+		// At a target the server deletes what it just made while it is empty,
+		// and lists the rest to the tenant.
 		for _, r := range []*connections.Repo{repo, arepo} {
 			if r == nil || (r == repo && !created) || (r == arepo && !acreated) {
+				continue
+			}
+			if tgt != nil {
+				m.dropMadeRepo(ctx, gh, tgt, tenantID, r)
 				continue
 			}
 			if rerr := gh.RecordLeftover(ctx, userID, r, name); rerr != nil {
@@ -300,6 +364,9 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 		} else {
 			he = &connections.Error{Provider: g.Provider, Code: code, Status: status, Msg: err.Error(), Err: err}
 		}
+		if tgt != nil {
+			return he // the repositories were dealt with: a retry makes new ones
+		}
 		if created && he.Repo == nil {
 			he.Repo = repo.Ref()
 		}
@@ -311,7 +378,13 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 	// Both repositories are made before either is checked for the credential, so
 	// that a failure of the check names both and the retry can use them.
 	if assetsName != "" && g.Create {
-		if arepo, err = gh.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: assetsName, Private: g.Private, Description: "Attachments of " + g.Name}); err != nil {
+		if tgt != nil {
+			spec := connections.NewRepoSpec{Name: assetsName, Private: true, Description: tgt.describeAssets(stg.Name(), stg.ID(), tenantID), Topics: targetTopics}
+			arepo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, "", stg.ID(), store.RoleAssets)
+		} else {
+			arepo, err = gh.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: assetsName, Private: g.Private, Description: "Attachments of " + g.Name})
+		}
+		if err != nil {
 			if !assetsOptional || !withoutSecondRepo(err) {
 				return Info{}, failed(connections.CodePushFailed, http.StatusBadGateway, err)
 			}
@@ -321,7 +394,10 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 		}
 	}
 	if created {
-		if cred, err = gh.ChooseCredential(ctx, plan, repo); err != nil {
+		if err = m.targetGate(ctx, tgt, tenantID); err == nil {
+			cred, err = gh.ChooseCredential(ctx, plan, repo)
+		}
+		if err != nil {
 			return Info{}, failed(connections.CodePushFailed, http.StatusBadGateway, err)
 		}
 	}
@@ -329,12 +405,17 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 		// The credential of the attachment repository is chosen the same way (an
 		// installation with selected repositories gets it added).
 		if g.Create {
-			if acred, err = gh.ChooseCredential(ctx, plan, arepo); err != nil {
+			if err = m.targetGate(ctx, tgt, tenantID); err == nil {
+				acred, err = gh.ChooseCredential(ctx, plan, arepo)
+			}
+			if err != nil {
 				if !assetsOptional || !withoutSecondRepo(err) {
 					return Info{}, failed(connections.CodePushFailed, http.StatusBadGateway, err)
 				}
 				// Made but unusable: remembered for the person, and the space goes on without it.
-				if rerr := gh.RecordLeftover(ctx, userID, arepo, name); rerr != nil {
+				if tgt != nil {
+					m.dropMadeRepo(ctx, gh, tgt, tenantID, arepo)
+				} else if rerr := gh.RecordLeftover(ctx, userID, arepo, name); rerr != nil {
 					m.log.Warn("could not remember an attachment repository left empty", "repo", arepo.FullName, "error", rerr)
 				}
 				arepo, acred, acreated, assetsName = nil, nil, false, ""
@@ -362,6 +443,9 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 	defer endStaging()
 	row := store.Remote{SpaceID: id, URL: gh.RepoURL(repo.Owner, repo.Name), Branch: "main", CredType: CredConnection, Provider: g.Provider, State: store.RemoteOK,
 		Via: cred.Via, InstallationID: cred.InstallationID, RepoID: cred.RepoID, CredUserID: cred.UserID, Updated: m.opt.Now()}
+	if tgt != nil {
+		row.TargetID = tgt.t.ID
+	}
 	if err := m.connectRetry(ctx, stg.sp, *m.remoteOptions(id, &row)); err != nil {
 		return Info{}, failed(connections.CodePushFailed, http.StatusBadGateway, err)
 	}
@@ -372,6 +456,9 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 		// the first fetch proves it works, before the space is recorded.
 		arow = &store.Remote{SpaceID: id, Role: store.RoleAssets, URL: gh.RepoURL(arepo.Owner, arepo.Name), Branch: "main", CredType: CredConnection, Provider: g.Provider, State: store.RemoteOK,
 			Via: acred.Via, InstallationID: acred.InstallationID, RepoID: acred.RepoID, CredUserID: acred.UserID, Updated: m.opt.Now()}
+		if tgt != nil {
+			arow.TargetID = tgt.t.ID
+		}
 		if err := m.probeAssetsRepo(ctx, id, arow); err != nil {
 			os.RemoveAll(m.assetsDir(id))
 			return Info{}, failed(connections.CodePushFailed, http.StatusBadGateway, err)
@@ -398,6 +485,16 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 		}
 		if arow != nil {
 			if err := store.PutRemote(ctx, q, *arow); err != nil {
+				return err
+			}
+		}
+		if tgt != nil {
+			// The repositories the space follows are its now: not "made" any more.
+			ids := []int64{repo.ID}
+			if arow != nil {
+				ids = append(ids, arepo.ID)
+			}
+			if err := store.UseTargetRepos(ctx, q, tgt.t.ID, id, ids...); err != nil {
 				return err
 			}
 		}

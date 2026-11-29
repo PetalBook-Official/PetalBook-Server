@@ -43,6 +43,10 @@ type Options struct {
 	// Name is the display name. When empty it is read from .petalbook/space.yml,
 	// else DefaultName. It is written to space.yml only when that file is created.
 	Name string
+	// Identity, when set, is written to space.yml with the name when that file
+	// is created (keys "id" and "tenant"): a repository that carries it can be
+	// recognised again whatever happens to the server's data.
+	Identity *Identity
 	// StateDir holds the index, the journal and the notices. Default:
 	// DefaultStateDir(Root), in the Git directory.
 	StateDir string
@@ -322,7 +326,7 @@ func Open(opt Options) (*Space, error) {
 		}
 		d.Close()
 		var madeConfig bool
-		if name, madeConfig, err = ensureSpaceConfig(root, opt.Name); err != nil {
+		if name, madeConfig, err = ensureSpaceConfig(root, opt.Name, opt.Identity); err != nil {
 			return nil, err
 		}
 		if madeConfig {
@@ -706,15 +710,27 @@ func readSpaceName(root, name string) string {
 	return cfg.Name
 }
 
+// Identity is who a space is, as its space.yml records it.
+type Identity struct{ SpaceID, TenantID string }
+
 // ensureSpaceConfig creates space.yml with the name if it is missing, and
 // returns the name in effect.
-func ensureSpaceConfig(root, name string) (string, bool, error) {
+func ensureSpaceConfig(root, name string, id *Identity) (string, bool, error) {
 	data, _, _, err := readIn(root, spaceFile, maxSpaceFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		if name == "" {
 			name = DefaultName
 		}
-		out, err := yaml.Marshal(map[string]string{"name": name})
+		doc := map[string]string{"name": name}
+		if id != nil {
+			if id.SpaceID != "" {
+				doc["id"] = id.SpaceID
+			}
+			if id.TenantID != "" {
+				doc["tenant"] = id.TenantID
+			}
+		}
+		out, err := yaml.Marshal(doc)
 		if err != nil {
 			return "", false, err
 		}

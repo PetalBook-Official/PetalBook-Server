@@ -29,6 +29,37 @@ var capabilityUse = map[string]func(s *server, ctx context.Context) (map[string]
 	settings.FeatureOwnSSO:  (*server).ownSSOUse,
 	// features.ownCaptcha (3.6): the tenants whose own captcha provider is in force.
 	settings.FeatureOwnCaptcha: (*server).ownCaptchaUse,
+	// storage.mode losing "tenant" and storage.assets losing "repository" (3.6):
+	// the spaces made at a tenant's storage target, and their attachment
+	// repositories. They keep working; the preview says so.
+	settings.StorageMode:   (*server).targetSpaceUse,
+	settings.StorageAssets: (*server).targetAssetsUse,
+}
+
+// targetSpaceUse counts the spaces made at each tenant's storage target.
+func (s *server) targetSpaceUse(ctx context.Context) (map[string]capabilityCount, error) {
+	n, err := store.TargetUseByTenant(ctx, s.opt.Store.Q(), store.RoleContent)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]capabilityCount{}
+	for t, c := range n {
+		out[t] = capabilityCount{Spaces: c}
+	}
+	return out, nil
+}
+
+// targetAssetsUse counts the attachment repositories made at each tenant's target.
+func (s *server) targetAssetsUse(ctx context.Context) (map[string]capabilityCount, error) {
+	n, err := store.TargetUseByTenant(ctx, s.opt.Store.Q(), store.RoleAssets)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]capabilityCount{}
+	for t, c := range n {
+		out[t] = capabilityCount{AssetRepos: c}
+	}
+	return out, nil
 }
 
 // ownCaptchaUse lists the tenants that have an own captcha provider in force, from memory.
@@ -51,6 +82,9 @@ type capabilityCount struct {
 	// Requests are features.domains' pending requests to join by a domain
 	// (3.6 d5): turning the feature off leaves them waiting, without effect.
 	Requests int
+	// Spaces are the spaces made at the tenant's storage target (storage.mode),
+	// AssetRepos their attachment repositories (storage.assets).
+	Spaces, AssetRepos int
 }
 
 // ownSSOUse counts the tenants' own sign-in providers, from memory.
@@ -129,6 +163,10 @@ type capabilityItem struct {
 	Enabled   *int   `json:"enabled,omitempty"`
 	Requests  *int   `json:"requests,omitempty"`
 	Captcha   string `json:"captcha,omitempty"`
+	// Spaces and AssetRepos are what storage.mode and storage.assets would stop
+	// making new at the tenant's storage target; the ones there keep working.
+	Spaces     *int `json:"spaces,omitempty"`
+	AssetRepos *int `json:"assetRepos,omitempty"`
 }
 
 // itemOf is the preview's line of a tenant's count of the feature key.
@@ -136,6 +174,10 @@ func itemOf(ref store.TenantRef, key string, n capabilityCount) capabilityItem {
 	it := capabilityItem{Tenant: ref.ID, Slug: ref.Slug, Name: ref.Name, Feature: key}
 	if key == settings.FeatureOwnCaptcha {
 		it.Captcha = n.Captcha
+	} else if key == settings.StorageMode {
+		it.Spaces = &n.Spaces
+	} else if key == settings.StorageAssets {
+		it.AssetRepos = &n.AssetRepos
 	} else if key == settings.FeatureOwnSSO {
 		it.Providers, it.Enabled = &n.Providers, &n.Active
 	} else {
@@ -166,7 +208,7 @@ func (s *server) capabilityPlan(ctx context.Context, key, tenant string) (confir
 		if !ok || (tenant != "" && ref.ID != tenant) {
 			continue
 		}
-		on, err := s.settings.Feature(ctx, ref.ID, key)
+		on, err := s.settings.Allowing(ctx, ref.ID, key)
 		if err != nil {
 			return confirmPlan{}, err
 		}
@@ -174,7 +216,7 @@ func (s *server) capabilityPlan(ctx context.Context, key, tenant string) (confir
 			continue
 		}
 		plan = append(plan, itemOf(ref, key, n))
-		parts = append(parts, ref.ID, strconv.Itoa(n.Claims), strconv.Itoa(n.Verified), strconv.Itoa(n.Providers), strconv.Itoa(n.Active), strconv.Itoa(n.Requests), n.Captcha)
+		parts = append(parts, ref.ID, strconv.Itoa(n.Claims), strconv.Itoa(n.Verified), strconv.Itoa(n.Providers), strconv.Itoa(n.Active), strconv.Itoa(n.Requests), n.Captcha, strconv.Itoa(n.Spaces), strconv.Itoa(n.AssetRepos))
 	}
 	return confirmPlan{Plan: plan, Hash: hashOf(append([]string{key, tenant}, parts...)...)}, nil
 }

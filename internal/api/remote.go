@@ -24,6 +24,9 @@ type credentialResp struct {
 	RepoID         *int64        `json:"repoId,omitempty"`
 	User           *connUserResp `json:"user,omitempty"`
 	Login          string        `json:"login,omitempty"`
+	// Target is the organisation's storage target the repository was made at
+	// (via is then "tenant").
+	Target string `json:"target,omitempty"`
 }
 
 type connUserResp struct {
@@ -63,6 +66,9 @@ func toRemote(v *spaces.RemoteView) remoteResp {
 			c.InstallationID = &inst
 		} else {
 			c.User = &connUserResp{ID: g.UserID, Username: g.Username}
+		}
+		if g.Target != "" {
+			c.Via, c.Target = "tenant", g.Target
 		}
 	}
 	if !v.LastSync.IsZero() {

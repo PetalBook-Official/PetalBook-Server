@@ -297,6 +297,33 @@ export const fileRoutes: Route[] = [
       }
       s.info = newSpace(c, c.body.name)
       c.data.spaces.push(s)
+      // At the organisation's storage target: the repository is the organisation's, named from the space.
+      if ((c.body as { storage?: { mode?: string } }).storage?.mode === 'tenant') {
+        const repo = `${String(c.body.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || s.info.id.toLowerCase()}`
+        s.info.sync = 'ok'
+        c.data.area.remotes[s.info.id] = {
+          remote: {
+            url: `https://github.com/acme-gh/${repo}.git`,
+            branch: 'main',
+            provider: 'github',
+            credential: {
+              type: 'connection',
+              provider: 'github',
+              via: 'tenant',
+              target: 'TGFIXTURE',
+              installationId: 51234567,
+              account: 'acme-gh',
+              repoId: 1,
+            },
+            state: 'ok',
+            lastSync: rfc3339(c.now()),
+            error: '',
+            errorCode: '',
+            rewritten: null,
+          },
+          assets: null,
+        }
+      }
       return reply(201, s.info)
     },
   ],
