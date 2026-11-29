@@ -88,6 +88,17 @@ func (sc Scope) person(col string) (string, []any) {
 	return col + " IN (SELECT user_id FROM tenant_members WHERE tenant_id = ?)", []any{sc.tenant}
 }
 
+// listRows is the condition on the tenant column col of the usage rows of
+// people (one for each tenant a person is in) for a list that shows a person
+// once: a tenant's own rows, and, across the site, the personal home's, which
+// every person has (an organisation's rows are listed by narrowing to it).
+func (sc Scope) listRows(col string) (string, []any) {
+	if sc.all {
+		return col + " = ?", []any{DefaultTenantID}
+	}
+	return sc.cond(col)
+}
+
 // activePerson is person for a picker (who may be offered to be added to a
 // space or a group): a suspended member of the tenant is left out.
 func (sc Scope) activePerson(col string) (string, []any) {

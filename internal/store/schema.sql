@@ -803,13 +803,16 @@ CREATE TABLE email_tokens (
 CREATE INDEX email_tokens_user ON email_tokens(user_id, kind);
 CREATE INDEX email_tokens_expires ON email_tokens(expires);
 
--- One row per person ('user') and per tenant ('tenant'): what they use, so that
--- reading anyone's usage is one row. Kept in step by the statements that change
+-- One row per person and tenant ('user': what the person's spaces in that tenant
+-- use; every person has one in the default tenant, and one for each membership)
+-- and one per tenant ('tenant'): what they use, so that reading anyone's usage
+-- in a tenant is one row. Kept in step by the statements that change
 -- a space, a member or a measurement, and recounted once a day. 'over' lists the
 -- quotas the row is over, 'measured' is when a measurement last changed it.
 -- held_bytes and the counts of spaces are what the storage lists show; a
--- tenant's row holds the sums over its people and spaces. created and
--- last_active copy the person's, so that a list of people is one index.
+-- tenant's row holds the sums over its people and spaces. connected, dormant,
+-- created and last_active are the person's own and copied to each of their rows,
+-- so that a list of people is one index.
 CREATE TABLE usage (
   kind            TEXT COLLATE "C" NOT NULL,
   id              TEXT COLLATE "C" NOT NULL,
@@ -818,6 +821,12 @@ CREATE TABLE usage (
   bytes           BIGINT NOT NULL DEFAULT 0,
   pages           BIGINT NOT NULL DEFAULT 0,
   people          BIGINT NOT NULL DEFAULT 0,
+  -- The default tenant's row only: the live accounts that have an active
+  -- membership of an organisation (and, of those, the dormant ones). people and
+  -- dormant there are the personal home's own (the accounts in no organisation,
+  -- what its quota.people caps); the whole site is the two together.
+  org_people      BIGINT NOT NULL DEFAULT 0,
+  org_dormant     BIGINT NOT NULL DEFAULT 0,
   over            TEXT COLLATE "C" NOT NULL DEFAULT '',
   measured        BIGINT NOT NULL DEFAULT 0,
   held_bytes      BIGINT NOT NULL DEFAULT 0,

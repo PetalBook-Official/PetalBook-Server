@@ -279,15 +279,18 @@ func TestStoragePeopleListAndItem(t *testing.T) {
 			t.Fatalf("%s", item.raw)
 		}
 		adm := f.admB.do("GET", base+"/"+mustUserID(t, a, "adm-b"), nil).want(t, 200, "")
-		if adm.body["dormant"] != true || adm.body["firstWrite"] != nil || adm.body["spaces"] != float64(2) {
+		if adm.body["dormant"] != true || adm.body["firstWrite"] != nil || adm.body["spaces"] != float64(1) {
 			t.Fatalf("%s", adm.raw)
 		}
 		// The spaces counted for them, without their personal one for a tenant administrator.
 		if l := adm.body["items"].([]any); len(l) != 1 || l[0].(map[string]any)["id"] != f.spaceB || l[0].(map[string]any)["owner"] == nil {
 			t.Fatalf("a person's item lists the spaces counted for them: %s", adm.raw)
 		}
-		if l := f.root.do("GET", base+"/"+mustUserID(t, a, "adm-b"), nil).want(t, 200, "").body["items"].([]any); len(l) < 2 {
-			t.Fatalf("a site administrator sees the personal space too: %v", l)
+		// Their spaces in the organisation are what the organisation's list counts;
+		// the site's administrator sees the personal space too, and the sum.
+		site := f.root.do("GET", base+"/"+mustUserID(t, a, "adm-b"), nil).want(t, 200, "")
+		if l := site.body["items"].([]any); len(l) < 2 || site.body["spaces"] != float64(2) {
+			t.Fatalf("a site administrator sees the personal space too: %v", site.raw)
 		}
 		f.admB.do("GET", base+"/"+f.userA, nil).want(t, 404, "not_found")
 		f.admB.do("GET", base+"/"+fakeID, nil).want(t, 404, "not_found")
