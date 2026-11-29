@@ -29,7 +29,8 @@ func TestAScopeSeesThePeopleOfItsMemberships(t *testing.T) {
 			}
 			return s
 		}
-		if ids(inA) != "Ua" || ids(inB) != "Ub" || ids(home) != "UaUb" || ids(all) != "UaUb" || ids(store.Scope{}) != "" {
+		// The personal home reaches the accounts of no organisation: those of an organisation are seen through it.
+		if ids(inA) != "Ua" || ids(inB) != "Ub" || ids(home) != "" || ids(all) != "UaUb" || ids(store.Scope{}) != "" {
 			t.Fatalf("%q %q %q %q", ids(inA), ids(inB), ids(home), ids(all))
 		}
 		// A person of both is in both lists, by one account.

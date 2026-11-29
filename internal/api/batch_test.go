@@ -388,8 +388,9 @@ func TestPeopleSearchOfAMemberAndOfWhatIsManaged(t *testing.T) {
 		if got := names(f.memA.do("GET", "/api/people?q=dis", nil).want(t, 200, "")); got != "" {
 			t.Fatal(got)
 		}
-		// Root is of the personal home, which holds everyone: its own search reaches both organisations' people.
-		if got := names(f.root.do("GET", "/api/people?q=mem", nil).want(t, 200, "")); got != "mem-a,mem-b" {
+		// Root is of the personal home, which holds the accounts of no organisation: its own search finds neither
+		// organisation's people (a home administrator who is not a site administrator reaches none of them).
+		if got := names(f.root.do("GET", "/api/people?q=mem", nil).want(t, 200, "")); got != "" {
 			t.Fatal(got)
 		}
 		if got := names(f.root.do("GET", "/api/spaces/"+f.spaceB+"/people?q=mem", nil).want(t, 200, "")); got != "mem-b" {

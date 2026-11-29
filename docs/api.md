@@ -12672,8 +12672,8 @@ How the storage behaves:
   search, `GET /api/people`, `GET /api/admin/storage/people` and
   `GET /api/admin/usage` list, for an organisation's administrator, the people
   with a membership of that organisation (a suspended one included, so that it
-  can be lifted); in the personal home's scope (a site administrator) they list
-  every account. An organisation's administrator sees a member's name and
+  can be lifted); for a site administrator they list
+  every account, and in the personal home's scope for anyone else only those of no organisation. An organisation's administrator sees a member's name and
   address and, in the list, nothing of the account: no `passkeys`, `sso`,
   `quota` or `lastActive`. A person who is only in another organisation answers
   `404 not_found`, as one who does not exist. (A person's row of storage and

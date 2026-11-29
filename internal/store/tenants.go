@@ -67,15 +67,19 @@ func (sc Scope) cond(col string) (string, []any) {
 // person is the condition that the person in column col (a users id) is in the
 // scope: has a membership in its tenant (a suspended one is still the
 // tenant's people, whom its administrators see to lift it). The default
-// tenant, the personal home, holds everyone. It is the one definition of whose
+// tenant, the personal home, holds the accounts of no organisation. It is the one definition of whose
 // accounts a scope sees; the lists of people, their counts, their search and
 // what hangs under a person (tokens, grants, usage rows) all read it.
 func (sc Scope) person(col string) (string, []any) {
 	switch {
-	case sc.all || sc.tenant == DefaultTenantID:
+	case sc.all:
 		return "1 = 1", nil
 	case sc.tenant == "":
 		return "1 = 0", nil
+	case sc.tenant == DefaultTenantID:
+		// The personal home reaches the accounts that belong to no organisation: whoever is in one is seen through it
+		// (only a caller across the site, the all scope, sees every account).
+		return "NOT EXISTS (SELECT 1 FROM tenant_members sm WHERE sm.user_id = " + col + " AND sm.tenant_id <> ?)", []any{DefaultTenantID}
 	}
 	// A probe of the membership's primary key per row: a page of a list stops
 	// after its rows.
