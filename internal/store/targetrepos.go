@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -40,9 +42,25 @@ func PutTargetRepo(ctx context.Context, q Q, r TargetRepo) error {
 // in the transaction that records it. Only a repository still "made" changes.
 func UseTargetRepos(ctx context.Context, q Q, targetID, spaceID string, repoIDs ...int64) error {
 	for _, id := range repoIDs {
-		if _, err := q.Exec(ctx, `UPDATE storage_target_repos SET state = ?, space_id = ? WHERE target_id = ? AND repo_id = ? AND state = ?`,
-			TargetRepoUsed, spaceID, targetID, id, TargetRepoMade); err != nil {
+		// One a sweep listed as left meanwhile is the space's after all.
+		res, err := q.Exec(ctx, `UPDATE storage_target_repos SET state = ?, space_id = ? WHERE target_id = ? AND repo_id = ? AND state IN (?, ?)`,
+			TargetRepoUsed, spaceID, targetID, id, TargetRepoMade, TargetRepoLeft)
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			continue
+		}
+		// None changed: fine when it is the space's already, not when it is not there.
+		var state string
+		if err := q.QueryRow(ctx, `SELECT state FROM storage_target_repos WHERE target_id = ? AND repo_id = ?`, targetID, id).Scan(&state); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if state != TargetRepoUsed {
+			return ErrNotFound
 		}
 	}
 	return nil

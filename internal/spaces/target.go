@@ -139,7 +139,10 @@ func (b *createBucket) take(key string, perHour, n int, now time.Time) (time.Dur
 		return time.Hour, false
 	}
 	burst := float64(min(burstOfCreates, perHour))
-	want := float64(min(n, int(burst)))
+	want := float64(n)
+	if want > burst {
+		return time.Hour, false // it never fits: the caller asks for what the burst holds
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.by == nil {
@@ -169,23 +172,31 @@ func (b *createBucket) take(key string, perHour, n int, now time.Time) (time.Dur
 }
 
 // takeCreates spends n repositories of the tenant's hourly cap
-// (storage.target.createsPerHour, 20 by default; a burst of 5).
-func (m *Manager) takeCreates(ctx context.Context, tenant string, n int) error {
+// (storage.target.createsPerHour, 20 by default; a burst of 5), all or none.
+// A cap whose burst cannot hold all n gives optional ones up: it returns how
+// many it took (1, when the attachment repository was optional), else refuses.
+func (m *Manager) takeCreates(ctx context.Context, tenant string, n int, optional bool) (int, error) {
 	perHour := 20
 	m.initStorage(ctx)
 	if m.st.set != nil {
 		e, err := m.st.set.Get(ctx, tenant, settings.StorageTargetCreatesPerHour)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if v, ok := e.Value.(int64); ok {
 			perHour = int(min(v, 1<<30))
 		}
 	}
-	if wait, ok := m.tgate.creates.take(tenant, perHour, n, m.opt.Now()); !ok {
-		return &RateLimitedError{Msg: "This organization has made as many repositories as it may for now: try again later.", RetryAfter: max(wait, time.Second)}
+	if burst := min(burstOfCreates, perHour); n > burst {
+		if !optional || burst < 1 {
+			return 0, &RateLimitedError{Msg: "This organization's hourly cap on repositories is too small for a space with its attachment repository.", RetryAfter: time.Hour}
+		}
+		n = burst
 	}
-	return nil
+	if wait, ok := m.tgate.creates.take(tenant, perHour, n, m.opt.Now()); !ok {
+		return 0, &RateLimitedError{Msg: "This organization has made as many repositories as it may for now: try again later.", RetryAfter: max(wait, time.Second)}
+	}
+	return n, nil
 }
 
 // targetGates is what the caps of a creation at a target need.
@@ -252,6 +263,27 @@ func (m *Manager) dropMadeRepo(ctx context.Context, gh connections.Provider, tgt
 	}
 	if err := store.LeaveTargetRepo(ctx, q, tgt.t.ID, repo.ID); err != nil {
 		m.log.Warn("could not list a repository left by a failed space", "repo", repo.FullName, "error", err)
+	}
+}
+
+// targetSweepEvery is how often the repositories left "made" are looked at while
+// the server runs.
+const targetSweepEvery = 5 * time.Minute
+
+// sweepTargetReposEvery sweeps until the manager is closed.
+func (m *Manager) sweepTargetReposEvery(every time.Duration) {
+	ctx := m.closedCtx()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if _, err := m.SweepTargetRepos(ctx); err != nil && ctx.Err() == nil {
+				m.log.Warn("could not sweep the repositories made at storage targets", "error", err)
+			}
+		}
 	}
 }
 

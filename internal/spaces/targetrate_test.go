@@ -37,8 +37,11 @@ func TestTheHourlyCapOfAGitHubTargetHasABurstAndRefills(t *testing.T) {
 	if _, ok := b.take("T4", 2, 1, now); ok {
 		t.Fatal("a third in the burst of 2")
 	}
-	if _, ok := b.take("T5", 1, 2, now); !ok { // 2 asked, a burst of 1: it takes the one
-		t.Fatal("a request bigger than the burst can never be made")
+	if _, ok := b.take("T5", 1, 2, now); ok { // 2 asked, a burst of 1: never, and nothing is spent
+		t.Fatal("a request bigger than the burst was allowed")
+	}
+	if _, ok := b.take("T5", 1, 1, now); !ok {
+		t.Fatal("the refused request spent the token")
 	}
 	if _, ok := b.take("T6", 20, 5, now); !ok {
 		t.Fatal("the whole burst at once")

@@ -261,6 +261,13 @@ type Fake struct {
 	// FailDelete, when set, is asked for every repository deletion (owner and
 	// name); a status other than 0 is the answer, and nothing is deleted.
 	FailDelete func(owner, name string) int
+	// RejectRepo, when set, is asked for every Git request with a repository's
+	// lowercase "owner/name"; true answers it as a refused credential.
+	RejectRepo func(full string) bool
+	// ReachAll makes every installation reach every repository, in any account
+	// (what an over-broad grant would do): for tests of what the server itself
+	// refuses to touch.
+	ReachAll bool
 
 	mu       sync.Mutex
 	nextID   int64
@@ -868,6 +875,9 @@ func page(r *http.Request, w http.ResponseWriter, total int) (lo, hi int) {
 
 // reaches reports whether an installation reaches a repository.
 func (f *Fake) reaches(in *Install, repo *Repo) bool {
+	if f.ReachAll && in != nil && !in.Deleted {
+		return true
+	}
 	if in == nil || in.Deleted || !strings.EqualFold(in.Account, repo.Owner) {
 		return false
 	}
@@ -1643,6 +1653,9 @@ func (f *Fake) serveGit(w http.ResponseWriter, r *http.Request) {
 			allowed = f.reaches(in, repo) && !in.Suspended && narrowed && (level == "write" || (level == "read" && !push))
 		} else if ut, ok := f.users[pw]; ok && !ut.revoked && (ut.expires.IsZero() || now.Before(ut.expires)) {
 			allowed = f.canPush(ut.login, repo)
+		}
+		if f.RejectRepo != nil && f.RejectRepo(repoPath) {
+			allowed = false
 		}
 		switch {
 		case !allowed:

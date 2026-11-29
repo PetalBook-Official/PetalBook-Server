@@ -572,6 +572,11 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	if old != nil && old.URL == "" {
 		old = nil
 	}
+	if spaceRow.TargetID != "" {
+		if err := m.checkTargetAssets(ctx, spaceRow.TargetID, old, req, remote, ghCred); err != nil {
+			return nil, err
+		}
+	}
 	if old != nil && m.moveActive(ctx, old) {
 		return nil, assetsConflict("The attachments are being moved.")
 	}
@@ -585,7 +590,7 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 			return nil, assetsConflict("The attachment repository has files; it cannot be replaced by another one.")
 		}
 	}
-	row := store.Remote{SpaceID: id, URL: remote.URL, Branch: branch, State: store.RemoteOK, Updated: m.opt.Now()}
+	row := store.Remote{SpaceID: id, URL: remote.URL, Branch: branch, State: store.RemoteOK, Updated: m.opt.Now(), TargetID: spaceRow.TargetID}
 	switch req.CredType {
 	case CredToken:
 		if remote.Scheme != "https" && remote.Scheme != "http" && remote.Scheme != "file" {
@@ -707,6 +712,32 @@ func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *ass
 	return m.assetRepoLocked(ctx, id)
 }
 
+// checkTargetAssets holds the attachment repository of a space made at a target
+// to the target: only a repository in the target's organisation, through the
+// target's installation, and the one it has already when it has one. old is the
+// row there is (nil for none).
+func (m *Manager) checkTargetAssets(ctx context.Context, targetID string, old *store.Remote, req ConnectRequest, remote gitstore.Remote, cred *connections.Cred) error {
+	if old != nil && (old.TargetID != targetID || old.URL != remote.URL) {
+		return ErrTargetBound
+	}
+	if req.CredType != CredConnection || cred == nil || cred.Via != connections.ViaApp {
+		return ErrTargetBound
+	}
+	t, err := store.GetStorageTarget(ctx, m.opt.Store.Q(), targetID)
+	if err != nil {
+		return err
+	}
+	p, err := m.provider(req.Provider)
+	if err != nil {
+		return err
+	}
+	owner, _, ok := p.ParseRepoURL(remote.URL)
+	if !ok || !strings.EqualFold(owner, t.Namespace) || cred.InstallationID != t.InstallationID {
+		return ErrTargetBound
+	}
+	return nil
+}
+
 // DisconnectAssets takes the attachment repository away from the space, while
 // nothing has gone to it.
 func (m *Manager) DisconnectAssets(ctx context.Context, h *Handle) error {
@@ -725,6 +756,9 @@ func (m *Manager) DisconnectAssets(ctx context.Context, h *Handle) error {
 	}
 	if m.moveActive(ctx, row) {
 		return assetsConflict("The attachments are being moved.")
+	}
+	if row.TargetID != "" {
+		return ErrTargetBound
 	}
 	if row.HasAssets() {
 		return assetsConflict("Attachments have gone to the attachment repository; moving them back into the space is not possible.")
@@ -866,8 +900,15 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 	if m.single != nil {
 		return nil, ErrNotFound
 	}
-	if _, err := m.needSpaceRemote(ctx, h.Info.ID); err != nil {
+	spaceRemote, err := m.needSpaceRemote(ctx, h.Info.ID)
+	if err != nil {
 		return nil, err
+	}
+	if spaceRemote.TargetID != "" {
+		// A space made at the target gets its attachment repository there (a
+		// repository that exists, with the target's installation), never one
+		// the person's own token makes.
+		return nil, ErrTargetBound
 	}
 	gh, err := m.provider(g.Provider)
 	if err != nil {

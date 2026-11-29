@@ -229,6 +229,15 @@ func (s *Service) DeleteEmptyRepo(ctx context.Context, p *connections.Plan, repo
 	if !ok || !strings.EqualFold(owner, p.Owner) {
 		return false, errf(http.StatusBadRequest, CodeInvalid, "That repository is not in %s.", p.Owner)
 	}
+	// GitHub deletes by name only: the repository at the name must still be the
+	// one that was made (it could have been deleted and made again by someone).
+	got, err := s.c.GetRepo(ctx, token, owner, name)
+	if err != nil {
+		return false, s.wrap(err)
+	}
+	if got.ID != repo.ID {
+		return false, errf(http.StatusConflict, CodeRefused, "The repository %s is not the one that was made.", repo.FullName)
+	}
 	empty, err := s.c.RepoIsEmpty(ctx, token, owner, name)
 	if err != nil {
 		return false, s.wrap(err)

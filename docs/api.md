@@ -11342,11 +11342,16 @@ ones that spaces are still on:
     kept and is listed in the target's `leftovers` (`fullName`, `role`,
     `created`) for the organisation to deal with on GitHub. A repository whose
     request ended without finishing (a crash) is listed the same way after ten
-    minutes. A repository that was there already is never touched.
+    minutes (looked at every five minutes, and at once at a start); one that is
+    taken by its space after all is the space's again. The server checks that
+    the repository at the name still has the id it made, and is in the target's
+    organisation, before it deletes. A repository that was there already is never touched.
   - **The cap.** The organisation may make `storage.target.createsPerHour`
     repositories an hour (a limit; 20 by default; a rule for one tenant may
     replace it), with a burst of 5: each repository takes one, so a space with
-    its attachment repository takes two. Over it, `429 rate_limited` with
+    its attachment repository takes two, taken together before anything is made
+    (a cap of 1 an hour gives up a default attachment repository, and refuses a
+    space whose attachment repository is locked). Over it, `429 rate_limited` with
     `Retry-After`, and nothing is made. Each call to GitHub also spends one
     request of the tenant's outbound share (`rate.outboundPerMinute`).
   - **A failure** to make the repository at the target is `502
@@ -11356,7 +11361,12 @@ ones that spaces are still on:
     no archive: its record goes to `released`.
   - **A space stays at its target.** `PUT` of another repository, or any other
     credential, and `DELETE` of its remote answer `409 conflict`; the same
-    repository connected again is allowed.
+    repository connected again is allowed. The same holds for its attachment
+    repository (`…/remote/assets`): it cannot be disconnected or replaced, and
+    one a space has none of may be added only as an existing repository in the
+    target's organisation through the target's installation (`via: "app"`),
+    never with `sync` (which would make one with a person's token); it is then
+    at the target too.
   - **Switching off.** A change of `storage.mode` that leaves out `tenant`, or of
     `storage.assets` that leaves out `repository`, for a tenant whose spaces
     are at its target, goes through the confirmation (`change_capabilities`,

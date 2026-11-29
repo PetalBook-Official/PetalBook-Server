@@ -272,8 +272,12 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		if assetsName != "" {
 			n = 2
 		}
-		if err := m.takeCreates(ctx, tenantID, n); err != nil {
+		took, err := m.takeCreates(ctx, tenantID, n, assetsOptional)
+		if err != nil {
 			return Info{}, err
+		}
+		if took < n {
+			assetsName = "" // the cap leaves room for the space's own repository only
 		}
 		plan = tgt.plan
 	} else if g.Create {
@@ -309,12 +313,14 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	}()
 
 	created := false
+	contentSuffixed := false
 	if tgt != nil {
 		spec := connections.NewRepoSpec{Name: g.Name, Private: true, Description: g.Description, Topics: targetTopics}
 		if repo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, suffixed(g.Name, stg.ID()), stg.ID(), store.RoleContent); err != nil {
 			return Info{}, err
 		}
 		if repo.Name != g.Name {
+			contentSuffixed = true
 			g.Name = repo.Name // the name was taken: the suffixed one, and the attachments follow it
 			if assetsName != "" {
 				assetsName = g.Name + "-assets"
@@ -380,7 +386,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	if assetsName != "" && g.Create {
 		if tgt != nil {
 			spec := connections.NewRepoSpec{Name: assetsName, Private: true, Description: tgt.describeAssets(stg.Name(), stg.ID(), tenantID), Topics: targetTopics}
-			arepo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, "", stg.ID(), store.RoleAssets)
+			alt := ""
+			if !contentSuffixed { // else the name is as long as it may be
+				alt = suffixed(g.Name, stg.ID()) + "-assets"
+			}
+			arepo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, alt, stg.ID(), store.RoleAssets)
 		} else {
 			arepo, err = gh.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: assetsName, Private: g.Private, Description: "Attachments of " + g.Name})
 		}
