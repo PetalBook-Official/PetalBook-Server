@@ -19,6 +19,12 @@ export function administers(user: Caller): boolean {
   return user.permissions.some((k) => k !== 'tenant.spaces.create' && !k.startsWith('space.'))
 }
 
+// Whether the account is held to reading what is shared with it (a viewer): its tokens and grants read only. The
+// server enforces it whatever the app shows; the app only does not offer what would be refused.
+export function readsOnly(user: Pick<SessionUser, 'readOnly'> | null | undefined): boolean {
+  return user?.readOnly === true
+}
+
 // Whether the person acts across the whole site (a site administrator): sees every tenant and the server's own
 // state. Asked by the key of the tenants themselves.
 export function acrossSite(user: Caller): boolean {

@@ -458,24 +458,31 @@ func UserTenant(ctx context.Context, q Q, userID string) (string, error) {
 // MemberStanding is every role through which a user reaches a space (their
 // direct role, if any, then the roles of their groups that are members of it)
 // and whether they are disabled; ErrNotFound when they reach it by neither
-// (or are not a user). Their permission is the union of the roles.
+// (or are not a user). Their permission is the union of the roles. The roles
+// are those the person holds: a viewer's (authz.SpaceCeiling) are capped to
+// the viewer role in the spaces of their organisation, as everywhere a role is
+// read outside the session's space list, so that a remote credential never
+// outlives the permission to manage.
 func MemberStanding(ctx context.Context, q Q, spaceID, userID string) (roles []string, disabled bool, err error) {
-	rows, err := q.Query(ctx, `SELECT x.role, u.disabled FROM users u JOIN (
+	rows, err := q.Query(ctx, `SELECT x.role, u.disabled, u.role, COALESCE((SELECT personal_of FROM spaces WHERE id = ?), '') FROM users u JOIN (
 			SELECT role, 0 AS ord FROM space_members WHERE space_id = ? AND user_id = ?
 			UNION ALL
 			SELECT sg.role, 1 AS ord FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id
 				WHERE sg.space_id = ? AND gm.user_id = ?
 		) x ON 1 = 1
-		WHERE u.id = ? ORDER BY x.ord, x.role`, spaceID, userID, spaceID, userID, userID)
+		WHERE u.id = ? ORDER BY x.ord, x.role`, spaceID, spaceID, userID, spaceID, userID, userID)
 	if err != nil {
 		return nil, false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var role string
+		var role, userRole, personalOf string
 		var d int64
-		if err := rows.Scan(&role, &d); err != nil {
+		if err := rows.Scan(&role, &d, &userRole, &personalOf); err != nil {
 			return nil, false, err
+		}
+		if personalOf != userID {
+			role = CappedRole(userRole, role)
 		}
 		roles = append(roles, role)
 		disabled = d != 0

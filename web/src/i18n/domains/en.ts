@@ -131,7 +131,7 @@ export const domainsEn: DomainsMessages = {
     title: 'Role of people who join',
     help: 'The role given to a person who joins this organization by the domain of their address, at once or when an administrator approves the request. Administrators are never made this way.',
     label: 'Role at joining',
-    roles: { member: 'Member' } as Record<string, string>,
+    roles: { member: 'Member', viewer: 'Viewer' } as Record<string, string>,
     saved: 'Saved',
   },
   // Turning join off or removing the domain cancels the requests that wait (domain_join_off).

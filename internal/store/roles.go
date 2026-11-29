@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/perm"
 )
 
 // Custom roles (3.6, reserved: no endpoint makes them yet). A role is a named
@@ -79,10 +80,10 @@ func roleKeys(scope, tenantID string, names []string) ([]string, error) {
 // JoinRoles are the account roles a person joining an organisation by the
 // domain of their address may be given (auto, or when an administrator
 // approves the request): the roles that exist and are not the administrator's.
-// A role added to accounts later (a viewer) is added here, and the
-// organisation's setting domains.joinRole offers it. DefaultJoinRole is what a
-// joiner gets until the organisation chooses.
-var JoinRoles = []string{"member"}
+// A role added to accounts later is added here, and the organisation's setting
+// domains.joinRole offers it. DefaultJoinRole is what a joiner gets until the
+// organisation chooses.
+var JoinRoles = []string{"member", "viewer"}
 
 // DefaultJoinRole is the role a person who joins by domain gets by default.
 const DefaultJoinRole = "member"
@@ -91,6 +92,27 @@ const DefaultJoinRole = "member"
 // rules about an account itself (an invitation's role, a person signing in)
 // ask this; what a caller may do is asked of their keys (internal/authz).
 func IsAdminRole(role string) bool { return role == "admin" }
+
+// CappedRole is the space role (owner, editor or viewer) a person of the
+// account role userRole holds in a space of their organisation, given the role
+// they were given: the given role's permissions under the account's ceiling,
+// named as the built-in space role that holds exactly them ("" for none).
+func CappedRole(userRole, role string) string {
+	ps, ok := perm.ForRole(role)
+	if !ok {
+		return role
+	}
+	return perm.RoleFor(ps & authz.SpaceCeiling(userRole))
+}
+
+// IsViewer reports whether the account's role is the viewer's: a fact about the
+// account, for the rules about it as the one acted on (it owns no space of its
+// organisation, and its credentials read only).
+func (u User) IsViewer() bool { return u.Role == authz.RoleViewer }
+
+// SpaceCeiling is the most of a space's permissions the account holds in the
+// spaces of its organisation (authz.SpaceCeiling).
+func (u User) SpaceCeiling() perm.Set { return authz.SpaceCeiling(u.Role) }
 
 // IsAdmin reports whether the account is an administrator (of its tenant, or
 // with SiteAdmin of the server): a fact about the account, for the rules about

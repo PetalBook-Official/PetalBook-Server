@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
@@ -164,14 +165,23 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 			cells = append(cells, spaceCell{id: id})
 		}
 		c := &cells[i]
+		// The ceiling of the person's role (a viewer reads) caps everything
+		// they are given in a space of an organisation, direct or through a
+		// group; their own personal space is theirs and is not capped.
+		ceiling := perm.All
+		if r.PersonalOf != userID {
+			ceiling = authz.SpaceCeiling(r.UserRole)
+		}
 		// A role this build does not know holds nothing: the person sees the
 		// space in their list and is refused everywhere in it.
 		if r.Direct {
 			ps, _ := perm.ForRole(r.Role)
+			ps &= ceiling
 			c.perms |= ps
 			c.direct, c.flags = ps, c.flags|cellDirect
 		} else {
 			ps, _ := perm.ForRole(r.GroupRole)
+			ps &= ceiling
 			c.perms |= ps
 			c.flags |= cellGroup
 		}

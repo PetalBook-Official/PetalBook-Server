@@ -153,7 +153,7 @@ describe('the list of people', () => {
       asTenantAdmin(d)
     })
     await settle(() => rows().length >= 1, 'people')
-    expect([...select(tc.users.role).options].map((o) => o.value)).toEqual(['', 'member', 'admin'])
+    expect([...select(tc.users.role).options].map((o) => o.value)).toEqual(['', 'member', 'viewer', 'admin'])
   })
 })
 

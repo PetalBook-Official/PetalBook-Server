@@ -40,6 +40,8 @@ export const apiErrorsZhCN: ApiErrorTexts = {
   personal_space: '个人空间只属于一个人，不能共享、转让或删除。',
   last_owner: '空间至少要留一个所有者，请先让别人成为所有者。',
   owner_required: '没有可以恢复的所有者，请指定一位。',
+  viewer_cannot_own: '只读成员不能当空间的所有者：他们只能阅读别人分享的内容。请选别人。',
+  owns_spaces: '他们还是组织里某些空间的所有者，只读成员不能当所有者。请先转让这些空间。',
   owner_not_allowed: '不能用这个所有者。',
   user_not_found: '没有这个用户，或者这个用户已被停用。请检查用户名。',
   user_disabled: '这个用户已被停用，不能拥有空间。',

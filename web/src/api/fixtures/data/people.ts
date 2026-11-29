@@ -47,6 +47,24 @@ export const DEMO_SINGLE_USER: UserRec = {
   emailVerified: false,
 }
 
+// A viewer reads what is shared with them: no key of their own, and tokens and grants that only read.
+export const DEMO_VIEWER: UserRec = {
+  id: '01FXVIEWR1',
+  username: 'vera',
+  password: 'a-long-password',
+  name: '薇拉',
+  email: 'vera@example.test',
+  emailVerified: true,
+  role: 'viewer',
+  disabled: false,
+  passkeyRequired: false,
+  siteAdmin: false,
+  tenant,
+  created,
+  permissions: [],
+  readOnly: true,
+}
+
 export const DEMO_MEMBER: UserRec = {
   id: '01FXMEMBR1',
   username: 'carol',

@@ -3,6 +3,8 @@ package authz
 import (
 	"context"
 	"sync"
+
+	"petalbook.app/server/internal/perm"
 )
 
 // Subject is what a person holds outside the content of spaces: the keys they
@@ -175,6 +177,21 @@ func SubjectFor(role string, siteAdmin bool, tenant string) Subject {
 		return Subject{Tenant: map[string]Set{tenant: viewerSet}}
 	}
 	return Subject{}
+}
+
+// SpaceCeiling is the most of a space's permissions an account of this role
+// holds in the spaces of its organisation, whatever its members' roles, its
+// groups' roles or a share give it: every permission, except for a viewer,
+// who holds read. It caps what the person is given (a share as editor is kept
+// and counts as read) and is applied once, where the session's space list is
+// built, so a request pays nothing for it. A person's own personal space is
+// not an organisation's and is outside it (internal/spaces). Custom roles
+// (3.7) add their own ceilings here.
+func SpaceCeiling(role string) perm.Set {
+	if role == RoleViewer {
+		return perm.Of(perm.Read)
+	}
+	return perm.All
 }
 
 // Features says whether a feature (a boolean setting, features.*) is on for a

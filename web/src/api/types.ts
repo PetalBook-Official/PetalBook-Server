@@ -876,6 +876,8 @@ export type ErrorCode =
   | 'file_too_large'
   | 'heir_required'
   | 'owner_required'
+  | 'viewer_cannot_own'
+  | 'owns_spaces'
   | 'confirm_stale'
   | 'exports_full'
   | 'feature_off'
@@ -1019,7 +1021,7 @@ export type ErrorCode =
 
 // --- accounts -----------------------------------------------------------------
 
-export type Role = 'admin' | 'member'
+export type Role = 'admin' | 'member' | 'viewer'
 
 export interface User {
   id: string
@@ -1090,6 +1092,8 @@ export interface PermissionInfo {
 // app put into the session itself (after signing in) until the session is read again.
 export interface SessionUser extends User {
   permissions?: PermissionKey[]
+  // The account's role caps it to reading the spaces of its organisation (a viewer); absent otherwise.
+  readOnly?: boolean
 }
 
 // What every JSON sign-in answers: GET /api/session's `user` (with the keys the person holds) and `hold`.
@@ -1547,6 +1551,9 @@ export interface GroupsMapping {
   map: { value: string; groupId: string }[]
   // Only people whose claim names one of these sign in, at every sign-in (3.6 d3); [] lets everyone through.
   allow: string[]
+  // Whose people are the tenant's administrators while the claim holds one of these (3.6 d6): only on a tenant's own
+  // provider, and only while the tenant has features.idpAdmins; [] names none.
+  adminGroups?: string[]
 }
 
 // --- administration (docs/api.md, "Administration") -----------------------------------
@@ -2785,7 +2792,7 @@ export interface UsersParams {
   cursor?: string
   sort?: UserSort
   order?: 'asc' | 'desc'
-  role?: 'member' | 'admin' | 'site'
+  role?: 'member' | 'viewer' | 'admin' | 'site'
   state?: 'enabled' | 'disabled'
   inactiveDays?: number
   activeDays?: number

@@ -132,6 +132,7 @@ export const consoleZhCN = {
     role: '角色',
     roleAll: '全部角色',
     roleMember: '成员',
+    roleViewer: '只读',
     roleAdmin: '管理员',
     roleSite: '全站管理员',
     state: '状态',

@@ -92,6 +92,7 @@
   "org_limit",
   "owner_not_allowed",
   "owner_required",
+  "owns_spaces",
   "partial_unsupported",
   "passkey_failed",
   "passkey_required",
@@ -168,5 +169,6 @@
   "user_disabled",
   "user_not_found",
   "view_as_ended",
-  "view_as_read_only"
+  "view_as_read_only",
+  "viewer_cannot_own"
 ]

@@ -615,8 +615,8 @@ func (s *Service) mailable(ctx context.Context, email string) bool {
 }
 
 func checkRole(r string) error {
-	if r != "admin" && r != "member" {
-		return errf(Invalid, "Role is admin or member.")
+	if r != "admin" && r != "member" && r != authz.RoleViewer {
+		return errf(Invalid, "Role is admin, member or viewer.")
 	}
 	return nil
 }
@@ -628,7 +628,7 @@ type CreateParams struct {
 	Username string
 	Name     string // defaults to the username
 	Email    string
-	Role     string // admin or member
+	Role     string // admin, member or viewer
 	Password string // "" for an account that signs in through an identity only
 	Identity *IdentityParams
 	InviteID string   // the invite this account uses up

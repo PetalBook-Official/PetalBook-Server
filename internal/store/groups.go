@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -469,6 +470,36 @@ func CountGroupPeople(ctx context.Context, q Q, groupID string) (n int, err erro
 
 // AddLocalMembers adds people to a local group (ids are all new to it).
 func AddLocalMembers(ctx context.Context, q Q, groupID string, ids []string, now time.Time) error {
+	// A viewer is not put in a group that owns a space (ErrViewerOwner). The
+	// group is locked, as the change that makes a group an owner locks it, and
+	// each person, as the change that makes them a viewer does.
+	if len(ids) > 0 {
+		if err := LockGroup(ctx, q, groupID); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		var owns int
+		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM space_groups WHERE group_id = ? AND role = 'owner'`, groupID).Scan(&owns); err != nil {
+			return err
+		}
+		if owns > 0 {
+			for _, id := range slices.Sorted(slices.Values(ids)) {
+				if err := lockRow(ctx, q, "users", id); err != nil && !errors.Is(err, ErrNotFound) {
+					return err
+				}
+			}
+			var viewers int
+			args := make([]any, len(ids))
+			for i, id := range ids {
+				args[i] = id
+			}
+			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE role = 'viewer' AND id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, args...).Scan(&viewers); err != nil {
+				return err
+			}
+			if viewers > 0 {
+				return ErrViewerOwner
+			}
+		}
+	}
 	for _, id := range ids {
 		// The statement joins the group and the person on the same tenant: a
 		// person of another tenant is not added (the callers have said so
@@ -640,6 +671,35 @@ func SpaceGroupRole(ctx context.Context, q Q, spaceID, groupID string) (string, 
 	return role, err
 }
 
+// refuseViewerInOwnerGroup is ErrViewerOwner when the group, about to own a
+// space, has a viewer in it. The group and its people are locked, as the
+// changes that put a viewer in it or make someone one lock them.
+func refuseViewerInOwnerGroup(ctx context.Context, q Q, spaceID, groupID string) error {
+	if err := lockRow(ctx, q, "spaces", spaceID); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if err := LockGroup(ctx, q, groupID); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	ids, err := strCol(ctx, q, `SELECT DISTINCT user_id FROM group_members WHERE group_id = ? ORDER BY user_id`, groupID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := lockRow(ctx, q, "users", id); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	var n int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM group_members gm JOIN users u ON u.id = gm.user_id WHERE gm.group_id = ? AND u.role = 'viewer' AND u.deleted_at IS NULL`, groupID).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrViewerOwner
+	}
+	return nil
+}
+
 // CountSpaceGroups counts the groups that are members of a space.
 func CountSpaceGroups(ctx context.Context, q Q, spaceID string) (n int, err error) {
 	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM space_groups WHERE space_id = ?`, spaceID).Scan(&n)
@@ -649,6 +709,11 @@ func CountSpaceGroups(ctx context.Context, q Q, spaceID string) (n int, err erro
 // AddSpaceGroup makes a group a member of a space; a group already there is a
 // unique violation, and a group that does not exist ErrNotFound.
 func AddSpaceGroup(ctx context.Context, q Q, spaceID, groupID, role string, now time.Time) error {
+	if role == "owner" {
+		if err := refuseViewerInOwnerGroup(ctx, q, spaceID, groupID); err != nil {
+			return err
+		}
+	}
 	// The space and the group are joined on the same tenant, so they are never
 	// linked across tenants; no row written is ErrNotFound.
 	res, err := q.Exec(ctx, `INSERT INTO space_groups(space_id, group_id, role, created)
@@ -664,6 +729,11 @@ func AddSpaceGroup(ctx context.Context, q Q, spaceID, groupID, role string, now 
 
 // SetSpaceGroupRole changes a group's role in a space.
 func SetSpaceGroupRole(ctx context.Context, q Q, spaceID, groupID, role string) error {
+	if role == "owner" {
+		if err := refuseViewerInOwnerGroup(ctx, q, spaceID, groupID); err != nil {
+			return err
+		}
+	}
 	res, err := q.Exec(ctx, `UPDATE space_groups SET role = ? WHERE space_id = ? AND group_id = ?`, role, spaceID, groupID)
 	return oneRow(res, err)
 }
@@ -785,23 +855,28 @@ type UserAccess struct {
 	SpaceID, Name, Inbox string
 	TenantID             string
 	Personal             bool
-	Role                 string // the direct role, "" when none
-	Direct               bool
-	GroupRole            string // one role of a group of theirs; the caller unions them
-	ViaGroup             bool
+	// PersonalOf is whose personal space it is ("" for a shared one).
+	PersonalOf string
+	// UserRole is the person's account role, the same on every row: what caps
+	// their permissions in the spaces of an organisation (authz.SpaceCeiling).
+	UserRole  string
+	Role      string // the direct role, "" when none
+	Direct    bool
+	GroupRole string // one role of a group of theirs; the caller unions them
+	ViaGroup  bool
 }
 
 // ListUserAccess reads, in one query, every space a person can reach: their
 // direct memberships and, grouped by space and role, those of their groups.
 // It is the cache fill of a person; groups are never expanded anywhere else.
 func ListUserAccess(ctx context.Context, q Q, userID string) ([]UserAccess, error) {
-	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.personal_of, s.inbox, s.tenant_id, u.role, u.direct
+	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.personal_of, s.inbox, s.tenant_id, u.role, u.direct, COALESCE((SELECT role FROM users WHERE id = ? AND deleted_at IS NULL), '')
 		FROM (SELECT space_id, role, 1 AS direct FROM space_members WHERE user_id = ?
 			UNION ALL
 			SELECT sg.space_id, sg.role, 0 AS direct FROM space_groups sg
 			WHERE sg.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?)
 			GROUP BY sg.space_id, sg.role) u
-		JOIN spaces s ON s.id = u.space_id`, userID, userID)
+		JOIN spaces s ON s.id = u.space_id`, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -812,10 +887,10 @@ func ListUserAccess(ctx context.Context, q Q, userID string) ([]UserAccess, erro
 		var personal sql.NullString
 		var direct int64
 		var role string
-		if err := rows.Scan(&a.SpaceID, &a.Name, &personal, &a.Inbox, &a.TenantID, &role, &direct); err != nil {
+		if err := rows.Scan(&a.SpaceID, &a.Name, &personal, &a.Inbox, &a.TenantID, &role, &direct, &a.UserRole); err != nil {
 			return nil, err
 		}
-		a.Personal = personal.Valid
+		a.Personal, a.PersonalOf = personal.Valid, personal.String
 		if direct == 1 {
 			a.Direct, a.Role = true, role
 		} else {

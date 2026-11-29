@@ -147,7 +147,7 @@ at most `--max-upload`. `maxImport` is the same for an import
 {"id": "01JD3K8Q7Z", "username": "kazuha", "name": "Kazuha", "email": "", "emailVerified": false, "role": "admin", "disabled": false, "passkeyRequired": false, "created": "2026-11-21T08:30:00Z"}
 ```
 
-`role` is `admin` or `member`. `username` is 2–32 characters of `a-z`, `0-9`,
+`role` is `admin`, `member` or `viewer` (see "The viewer role"). `username` is 2–32 characters of `a-z`, `0-9`,
 `.`, `_`, `-`, starting with a letter or digit; it is stored in lower case and
 upper case in a request is folded. `email` may be empty. It never decides which
 account an identity signs in to, with one exception the administrators switch on
@@ -1068,7 +1068,7 @@ another sort, order or list is `400 invalid`: it begins with the name of the lis
 | `limit` | 1 to 200, default 50 |
 | `sort`, `order` | `created` (default, oldest first), `name` (by the name, ignoring case, then the id) or `lastActive` (most recent first; people who were never active last, in id order); `order` is `asc` or `desc`, the sort's own when left out |
 | `q` | keeps the users whose `username`, `name` or email address contains the text, ignoring case (Unicode case folding, so `STRASSE` finds `Straße`, the same on SQLite and PostgreSQL) |
-| `role` | `member`, `admin` (of a tenant or of the server) or `site` (administrators of the whole server) |
+| `role` | `member`, `viewer`, `admin` (of a tenant or of the server) or `site` (administrators of the whole server) |
 | `state` | `enabled` or `disabled` |
 | `inactiveDays`, `activeDays` | last active before the last `n` days (or never), or within them; 0 to 36500 |
 | `enabled` | `1` is `state=enabled`; the picker's older spelling (`0` keeps all) |
@@ -1241,7 +1241,7 @@ in the tenant.
 ```
 
 Only `username` is required. `name` defaults to the username; `role` is `member`
-(the default) or `admin`; `lang` (`en` or `zh-Hans`; else `Accept-Language`) is the
+(the default), `viewer` or `admin`; `lang` (`en` or `zh-Hans`; else `Accept-Language`) is the
 language of the message sent to the person. The rules are sign-up's: the username
 as in `POST /api/invites/accept` (`409 exists` when taken, or retired), the address
 as in "Email as the unique UPN" (`409 email_taken` when any account holds it,
@@ -1252,7 +1252,7 @@ administrator's own, or the one the `PetalBook-Scope` header names (see "Acting
 scope"). A **site administrator** may make accounts in the default tenant (personal
 accounts) or in any organisation; an **organisation administrator** only in their own
 (another tenant is `404 not_found`, as a tenant that does not exist). Either may
-grant `member` or `admin`. `siteAdmin` follows an
+grant `member`, `viewer` or `admin`. `siteAdmin` follows an
 invite's rule, but has to be said: an administrator of the default tenant made by
 someone who manages site administrators (`site.admins.manage`) is one of the whole
 server, so `role: "admin"` there without `siteAdmin` is `400 site_admin_explicit`;
@@ -1583,7 +1583,7 @@ result per row, in order: `{"row" (from 1), "user" (as sent), "role", "status",
 | `invited` | tenant batch: a new address; an invite is (would be) made |
 | `failed` | tenant batch: the group could not take the person (`detail` says why) |
 
-Tenant batch rows. `role` is `member` (default) or `admin`; `name` is the name
+Tenant batch rows. `role` is `member` (default), `viewer` or `admin`; `name` is the name
 the invite starts with; `groups` are names of local groups of the tenant (an
 unknown name is `invalid`). Naming groups needs `tenant.groups.manage` in the
 tenant as well (a row with groups is `forbidden` without it, and no group is
@@ -1785,7 +1785,7 @@ A sign-in provider (see "Sign-in providers") may carry a `groups` setting:
 "groups": {"enabled": true, "claim": "groups", "missing": "keep",
            "map": [{"value": "5f1c…-engineering", "groupId": "01JD4A2K9P"},
                    {"value": "/staff", "groupId": "01JD4A3B7Q"}],
-           "allow": []}
+           "allow": [], "adminGroups": []}
 ```
 
 - `claim`: where the values are read. OpenID Connect: a claim of the ID token
@@ -1802,6 +1802,11 @@ A sign-in provider (see "Sign-in providers") may carry a `groups` setting:
   `allow` of the company's organisation cuts off whoever leaves it at their
   next sign-in, through an existing link too (if GitHub's organisation list
   cannot be read, nobody passes).
+- `adminGroups` (3.6 d6): values whose people are the organisation's
+  administrators; only on a tenant's own provider and only while it has
+  `features.idpAdmins` (see "Joining an organisation",
+  `groups.adminGroups`, and `role_from_idp`). The claim is read for this alone when it is
+  the only use.
 - `missing`: what happens when the claim is not there at all: `keep` (default:
   the person's groups from this provider stay as they are) or `clear` (as if
   the list were empty). OpenID Connect's "groups overage" (Entra ID sends
@@ -1867,6 +1872,7 @@ These rows join those of "Audit log":
 | `members_batch`, `group_members_batch`, `invites_batch` | a batch of people by file was checked or applied ("Adding people in batches") | `dryRun`, `rows`, `counts`, `results` (one per row) and `space`, `group` or `tenant` |
 | `group_self_added` | an administrator added themselves to a group that gave them more in some spaces, or a custom role, with a reason (see "Taking over a space") | `group`, `spaces`, `roles`, `reason` |
 | `groups_synced` | a sign-in changed a person's synced groups | `provider`, `added`, `removed` (group ids) |
+| `role_from_idp` | a sign-in through an organisation's own provider made a person an administrator of it, took the role back, or could not (`skipped`) | `provider`, `from`, `to` (`admin`, or the role given back), and `skipped: "last_local_admin"` when the role was kept |
 | `groups_claim_missing` | a provider with groups on sent no claim (or an overage) | `provider`, `missing` (`keep` or `clear`), `reason` (`absent`, `overage`) |
 | `groups_claim_truncated` | more values than read, or more groups than a person may be in | `provider`, `limit` (`values`, `group_limit`) |
 | `space_group_added`, `space_group_changed`, `space_group_removed` | a group became a member of a space, changed role, or left | `space`, `group`, `role` (old and new for a change) |
@@ -2097,7 +2103,9 @@ generic shape replaces the GitHub-only one; there are no aliases.
 ```
 
 - `id`: the provider's id, used in every path below. `github` is the site's
-  GitHub App; a tenant's own GitHub App (3.6) has the id `t-<tenant slug>-github`;
+  GitHub App; a tenant's own GitHub App (planned, not built: the owner decided on
+  2026-11-28 to keep room for it and not build it now) would have the id
+  `t-<tenant slug>-github`;
   3.8's are chosen by the administrator, of the site or of a tenant (`gitlab`,
   `gitlab-acme`, `codeberg`, …; lowercase letters, digits and `-`, at most 40,
   unique on the server). `git` is always there and has no connection.
@@ -2140,9 +2148,10 @@ Any signed-in user: `{"links": [Link], "providers": [Provider]}`.
   `connection_error=last_method` when the link is the person's only way to sign
   in, and with `different_account` while spaces sync through the old one).
 - `providers`, in a stable order (GitHub, GitLab, Gitea, then by name, `git`
-  last). From 3.6 the list is the providers the caller may use: the site's while
-  `connections.useSiteApps` is in effect for their tenant, and their tenant's
-  own. The providers are the ones the server has, whether set up or not
+  last). From 3.6 the list is the providers the caller may use: the site's and
+  their tenant's installations of it. (A tenant's own GitHub App is planned, not
+  built, and `connections.useSiteApps`, which would choose between it and the
+  site's, is registered and reserved: not in effect yet.) The providers are the ones the server has, whether set up or not
   (`configured`), so a client can say there is nothing to connect to. Read from
   memory; one query for the caller's connections and leftovers.
 
@@ -6971,7 +6980,7 @@ The User object gains:
 {"…": "…", "role": "admin", "siteAdmin": true, "tenant": {"id": "0000000000", "slug": "default", "name": "Default"}}
 ```
 
-- `role` keeps its meaning inside the user's tenant: `admin` or `member`.
+- `role` keeps its meaning inside the user's tenant: `admin`, `member` or `viewer`.
 - `siteAdmin`: an administrator of the whole server. It needs `role: "admin"`.
   Only a site administrator can set `siteAdmin`
   (`PATCH /api/users/{id}`); the rule "at least one enabled administrator" of
@@ -9948,7 +9957,7 @@ tenant is set, see "Rules for a tenant"; "S!" is the server's alone):
 | `features.ownSso`, `.domains`, `.managedAccounts`, `.idpAdmins`, `.adminView`, `.auditDownload`, `.tenantAudit`, `.ownCaptcha`, `.ownConnections`, `.ownDaily`, `.githubConnect`; `mail.ownSender` | boolean (features) | S + rule |
 | `features.passkeys`, `features.tenancy` | boolean | S! |
 | `signin.social` | list: provider slugs, or `["*"]` (default) | S, T (3.6 d3) |
-| `domains.joinRole` | choice: `member` (the account roles that are not administrator's) | S, T (3.6 d5) |
+| `domains.joinRole` | choice: `member` or `viewer` (the account roles that are not administrator's) | S, T (3.6 d5) |
 | `signin.ssoOnly`, `signin.ssoOnlyAdmins` | boolean (`true` is stricter; tenant layer only tightens) | S, T (3.6 d4) |
 | `signin.mode` | choice `dual`, `sso_first`, `sso_redirect`, `local_only`; no order, default rule `allow` | S, T |
 | `signin.passkeyRoles` | list of `admin`, `member`; `superset`; default rule `tighten` | S, T |
@@ -11084,7 +11093,9 @@ administrator is not bound by it and may read and change any tenant's).
 
 The tenant's own providers (2.7b). For GitHub:
 
-- A tenant may register its **own GitHub App** (`GET/PUT/DELETE
+- **Planned, not built** (the owner decided on 2026-11-28 to keep the room and
+  not build it now; the design stays): a tenant may register its **own GitHub
+  App** (`GET/PUT/DELETE
   …/connections/github`, the shape of 2.7b's `/api/admin/providers/github`),
   only on `github.com`. Its installations (`GET …/connections/github/installations`,
   `PUT …/installations/{id}` with `shared`) are shared within the tenant only.
@@ -11097,8 +11108,10 @@ The tenant's own providers (2.7b). For GitHub:
   `{"tenants": "all"}` (every tenant, those made later included).
   `GET /api/admin/tenants/{tenant}/connections/github` also lists, read only, the site
   installations shared with the tenant.
-- A person connects their GitHub account through their tenant's App when it has
-  one, else through the site's while `connections.useSiteApps` is in effect. One
+- **Planned, not built** with the tenant's own App: a person would connect their
+  GitHub account through their tenant's App when it has
+  one, else through the site's while `connections.useSiteApps` is in effect (today
+  every person connects through the site's, and that key is reserved). One
   GitHub account still links to one PetalBook user on the server (2.7). The
   callback address stays one (`/api/account/links/github/callback`);
   the state names the App.
@@ -11233,7 +11246,7 @@ true`).
   for GitLab and Gitea, `provider` names the provider (3.8; until 3.8 is merged
   only `github` targets exist).
 - `kind` `github` (github.com only): `app` is `tenant` (the tenant's own App,
-  which needs `integrations.connections`) or `site` (an installation of the site's
+  planned, not built) or `site` (an installation of the site's
   App shared with the tenant); `installation` is on the organisation `owner`
   and needs 2.7's permission to make repositories. `kind` `gitlab` or `gitea`
   (Gitea and Forgejo): `host`, `namespace` (a group, subgroup or organisation)
@@ -11438,8 +11451,8 @@ Each tenant chooses how people join it; any combination of these may be on:
 (b) and (c) are built in 3.6 d5, **at sign-up only**: 3.6 is one person, one
 tenant, so an existing account never joins another organisation (that is 3.7's
 membership, which keeps these endpoints). A social provider's sign-in
-does not join by domain yet; nor is there a tenant-wide default, a `viewer`
-role of accounts, or `defaultRole` (the joined person is a `member`).
+does not join by domain yet; nor is there a tenant-wide default or
+`defaultRole` (the joined person is a `member`, or a `viewer` when `domains.joinRole` says so).
 
 **The mode is per verified domain** (`PATCH /api/admin/tenants/{tenant}/domains/{domain}`
 with `{"join": "off" | "auto" | "request"}`, `tenant.domains.manage`,
@@ -11512,8 +11525,8 @@ Following the link (`POST /api/register/confirm`) asks the domain's mode again:
 default `member`; `tenant.settings.write`). The role a person gets who joins by
 domain, whether by `auto` (a password sign-up or a social sign-in) or when an
 administrator approves the request without naming a role. The choices are the
-account roles that exist and are not the administrator's (today only `member`;
-a viewer role, when accounts have one, is added to the choices): `400 invalid`
+account roles that exist and are not the administrator's (`member` and
+`viewer`; an approver may name either): `400 invalid`
 for any other value, `admin` included. It is read when the account is made, so
 a change touches no account that exists and no request already approved.
 
@@ -11613,17 +11626,42 @@ account in its tenant at first sign-in when the tenant's `registration.mode` is
   `reason: "group_required"`). A missing claim is "none of them".
 - Groups and roles from the IdP reuse 3.2's `groups` setting:
   - `groups.map` maps values to the tenant's synced groups, as 3.2.
-  - `groups.admins` (a list of values) makes a person the tenant's `admin` while
-    their claim has one of the values. **Off unless the site allows it** for the
-    tenant: the feature `features.idpAdmins` (`false` in the site's default);
-    while it is off, `PUT`/`PATCH` with a non-empty `admins` answers
-    `403 feature_off`, and turning it off stops promotions at once (people promoted before keep the role
-    until their next sign-in, which demotes them). Every promotion and demotion
-    through it is audited (`role_from_idp`). It only demotes people it promoted
-    (`roleSource: "idp"` on the User, on the membership from 3.7); an
-    administrator made by hand is never touched. It never grants `siteAdmin`, and never demotes the last
-    enabled administrator of the tenant with a password (`local_admin_required`
-    is kept; the row says `skipped`).
+  - `groups.adminGroups` (a list of values, built in 3.6 d6) makes a person the
+    tenant's `admin` while their claim has one of the values. Only a tenant's
+    own provider has it (a site provider's `PUT`/`PATCH` with a non-empty list
+    is `400 invalid`: the site's providers never make administrators), and it
+    acts **only while the site allows it** for the tenant: the feature
+    `features.idpAdmins` (`false` in the site's default); while it is off,
+    `PUT`/`PATCH` that changes the list to a non-empty one answers
+    `403 feature_off`, and turning it off stops promotions at once (people
+    promoted before lose the role at their next sign-in through the provider,
+    which demotes them, through the provider that promoted them). It reads the claim of `groups.claim` as `groups.map`
+    and `groups.allow` do, whether or not the groups are synced; with the claim
+    missing it follows `groups.missing` (`keep`: nothing changes).
+    At **each sign-in** through the provider (a login or an invitation): in one
+    of the groups, a member or viewer of the tenant is made an `admin`; in none,
+    an `admin` is made a `member` again, **but only if the provider gave the
+    role**, and through the same provider (`users.role_source` is
+    `idp:<provider id>:<the role held before>`, set by the promotion), with
+    its list in force and a definite answer: the person is in none of the
+    groups, the list was emptied, or the claim is missing and `groups.missing`
+    is `clear`. The role
+    given back is the one they held before (a viewer promoted and then taken
+    out of the group is a viewer again, capped through any group that owns a
+    space; a member if they own spaces themselves now). **Deleting the
+    provider** gives every person it promoted their old role back inside the
+    delete, one `role_from_idp` row each (`providerDeleted: true`); the last
+    administrator with a password of a tenant that requires single sign-on stays
+    one, as a role of a person's now (`skipped: "last_local_admin"`). A
+    read of the feature that fails changes nothing. An
+    administrator made by a person (an invitation, the console, the account's
+    own history) is never touched, and saying a role in `PATCH /api/users/{id}`
+    makes it a person's. It never grants `siteAdmin` (a site administrator is
+    refused at a tenant's provider anyway), never works through a site
+    provider, and never demotes the last enabled administrator with a password
+    while the tenant's `signin.ssoOnly` is on (`last_local_admin`'s rule; the
+    row says `skipped`). Every promotion and demotion is audited
+    (`role_from_idp`, `user` the person, no `actor`).
 - Leaving a group at the IdP takes effect at the person's next sign-in through
   the provider (3.2's rule): their sessions and tokens keep what they had until
   then. SCIM, which would make it immediate, stays in phase 5 (5.10).
@@ -11761,8 +11799,9 @@ held by the built-in site administrator only: no custom role may hold it.
 
 - **Built-in roles**, in code: a **site administrator** holds every site and
   tenant key, in every tenant; a **tenant administrator** every tenant key in
-  their tenant; a **member** `tenant.spaces.create`; a **viewer** (3.6 part 7)
-  none. Custom roles are a later part of 3.6.
+  their tenant; a **member** `tenant.spaces.create`; a **viewer** none, and a
+  ceiling on what spaces give it ("The viewer role"). Custom roles are a later
+  part of 3.6.
 - **The check**, in this order: (1) the tenant's feature the key needs
   (`403 feature_off` with `feature` and `permission`; a site
   administrator is not bound by features); (2) the key, among what the caller
@@ -11788,7 +11827,8 @@ Needs `tenant.permissions.read`. The registry, in its order:
 
 `GET /api/session` lists the keys the caller holds in their own tenant as
 `user.permissions` (site keys included; `[]` for a request with an API token,
-which no route outside spaces takes).
+which no route outside spaces takes). `user.readOnly` is `true` for an account
+held to reading (a viewer, see "The viewer role") and absent for the others.
 
 #### Acting scope: `PetalBook-Scope: tenant:{id}`
 
@@ -11855,6 +11895,66 @@ console). It reads the session's cached subject and the cached tenants' names:
 no query. It is a person's own route, so the scope header on it is `400`. A
 site administrator's other tenants are not listed (there may be thousands):
 they are entered from the tenant list.
+
+### The viewer role
+
+3.6 (part 7, built). `viewer` is an account role beside `member` and `admin`
+(`users.role`): a person who **reads what is shared with them** in their
+organisation. It is given the way the others are: by invitation
+(`POST /api/invites`, `role`), by an administrator who makes the account
+(`POST /api/admin/users`), by a change of role (`PATCH /api/users/{id}`), in a
+batch of people by file, and to people who join by domain (`domains.joinRole`).
+`GET /api/users` filters by it (`role=viewer`).
+
+- **A ceiling, not a set of its own.** The viewer holds no tenant key (they
+  create no space and change no setting of the organisation) and every space
+  permission they are given in a space of their organisation (as a member, or
+  through a group) is capped to `read` where the person's list of spaces is
+  built (`authz.SpaceCeiling`), so a request pays nothing for it. A share as
+  `editor` is kept, shown to the owners as it was made, and counts as `read`
+  for the viewer: `role` in `GET /api/spaces` is `viewer` and every write
+  answers `403 no_permission` naming `write` (or `members`, `manage`).
+  Custom roles (3.7) add their own ceilings to the same place.
+- **Their personal space is theirs.** The ceiling is on the spaces of an
+  organisation; a viewer keeps their personal space, where they are its owner
+  and write as anyone does (a personal space is not shared and not an
+  organisation's).
+- **No space to make, none to own.** `POST /api/spaces` is `403 forbidden` (the
+  key `tenant.spaces.create`). A viewer is never made an owner of a space that
+  is not their personal one: adding or changing a member to `owner`, a transfer
+  and a takeover to them answer `409 viewer_cannot_own`; so does adding a viewer
+  to a local group that owns a space, and giving the owner role to a group that
+  has a viewer in it (a group filled by a provider's sync is never refused a
+  sign-in: its viewers are capped as above). The heir of a deleted person is
+  never a viewer, and restoring a space from the recycle bin names no viewer
+  as its owner (`409 viewer_cannot_own`) and brings an old owner row of a person
+  who is a viewer now back as read only (`409 owner_required` when that leaves
+  no owner).
+- **Credentials read only.** `POST /api/account/tokens` with `access: "write"`
+  and an approval of the consent page with `access: "write"` answer
+  `403 forbidden` for a viewer; a token or grant made before the person became
+  one stays, and writes nothing (the ceiling applies to it as to the session:
+  MCP write tools answer `no_permission`). `GET /api/session` says
+  `user.readOnly: true` for them (absent for everyone else), so that a client
+  offers no write choice.
+- **Making a person a viewer.** `PATCH /api/users/{id}` with `role: "viewer"`
+  answers `409 owns_spaces` while they own a space of their organisation (its
+  ids in the message, and in `owned`) or any group of theirs owns one: transfer
+  it first (`POST /api/admin/spaces/{id}/transfer`,
+  or the person themselves by making someone else its owner). The answer says
+  `via`: `direct` (they own it themselves) or `group` (a group of theirs owns
+  it: remove them from the owner group, or take the owner role away from the
+  group). Their personal
+  space does not count. The change takes effect at once: their cached space
+  list is dropped with it.
+- **Passkeys.** `signin.passkeyRoles` accepts `viewer`. `member` in a list also
+  covers viewers (a requirement of members made before the role existed is not
+  weaker for them), so a viewer is required a passkey when the list holds
+  `viewer` or `member`; a tenant's list must still hold the site's.
+- **Every read of a role applies the ceiling**: the session's space list, and
+  the check that a remote's credential still belongs to someone who may manage
+  the space (`store.MemberStanding`). A viewer who reached a space through a
+  group that owns it (a sync can put them there) holds `read` and no more.
 
 ### Taking over a space
 
@@ -12145,7 +12245,7 @@ administrator sees only the entry of their own tenant.
   favourites, the home page's daily text and its settings layer), where a new
   space is made (`POST /api/spaces` makes it in the current tenant; a tenant
   `viewer`, or a managed account in its personal home, gets `403 forbidden` or
-  `403 managed_account`), the settings layer of everything that is not a space,
+  `403 managed_account`; see "The viewer role"), the settings layer of everything that is not a space,
   and the administration pages (`/api/admin/…` act on the current tenant for a
   tenant administrator; site administrators keep `?tenant=`).
 - What it does not decide: a route that names a space acts on the space's

@@ -27,6 +27,8 @@ export function TenantSignin({ tenant }: { tenant: string }) {
   const feature = (key: string) => settings.data?.settings.find((s) => s.key === key)?.effective
   const joinRole = settings.data?.settings.find((s) => s.key === JOIN_ROLE_KEY)
   const ssoOff = feature('features.ownSso') === false
+  // Naming administrators by the identity provider's groups is off unless the site allows it for the tenant.
+  const idpAdmins = feature('features.idpAdmins') === true
   const domainsOff = feature('features.domains') === false
   // Both share their cache with the sections' own: no request of their own.
   // The list also carries the site's SSO offered to the tenant, which its domains may use without its own (3.6 d4).
@@ -41,7 +43,7 @@ export function TenantSignin({ tenant }: { tenant: string }) {
       {settings.isPending ? (
         <PageFallback />
       ) : (
-        <ProvidersSection tenant={tenant} off={ssoOff}>
+        <ProvidersSection tenant={tenant} off={ssoOff} idpAdmins={idpAdmins}>
           {!verified && (
             <p className="text-xs text-muted-foreground" data-slot="org-need-domain">
               {tsec.providers.org.needDomain}

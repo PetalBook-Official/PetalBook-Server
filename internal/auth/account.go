@@ -482,6 +482,29 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 		if patch.Disabled != nil {
 			disabled = *patch.Disabled
 		}
+		// A viewer owns no space of their organisation: they are made one when
+		// what they own has been handed to someone else (their personal space
+		// is theirs and does not count).
+		if role == authz.RoleViewer && u.Role != role {
+			owned, err := store.OwnedSharedSpaces(ctx, q, u.ID)
+			if err != nil {
+				return err
+			}
+			if len(owned) > 0 {
+				direct, err := store.OwnedSpacesDirect(ctx, q, u.ID)
+				if err != nil {
+					return err
+				}
+				if len(direct) > 0 {
+					e := coded(409, "owns_spaces", "They own spaces of their organisation, which a viewer cannot: transfer them first (%s).", strings.Join(direct, ", "))
+					e.Via, e.Spaces = "direct", direct
+					return e
+				}
+				e := coded(409, "owns_spaces", "They own spaces of their organisation through a group, which a viewer cannot: remove them from the owner group, or take the owner role away from the group (%s).", strings.Join(owned, ", "))
+				e.Via, e.Spaces = "group", owned
+				return e
+			}
+		}
 		if disabled && !u.Disabled && u.ID == actorID {
 			return errf(Conflict, "You cannot disable your own account.")
 		}
@@ -535,6 +558,12 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 				return err
 			}
 			old["role"], changed["role"] = u.Role, role
+		} else if patch.Role != nil && store.IsAdminRole(role) {
+			// Saying an administrator is one makes it theirs: an identity
+			// provider that gave the role no longer takes it back.
+			if err := store.SetRole(ctx, q, u.ID, role); err != nil {
+				return err
+			}
 		}
 		if site != u.IsSiteAdmin() {
 			if err := store.SetSiteAdmin(ctx, q, u.ID, site); err != nil {
@@ -648,6 +677,10 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	// The space manager remembers a user's role and whether they are disabled
 	// for a minute (the drafts sweeper asks it); a change here applies at once.
 	s.cfg.Spaces.UserChanged(ctx, *out)
+	if _, ok := changed["role"]; ok {
+		// What the person holds in their spaces follows their role (a viewer's ceiling).
+		s.cfg.Spaces.MembershipChanged(out.ID)
+	}
 	if exemptChanged {
 		s.cfg.Spaces.PolicyChanged()
 	}

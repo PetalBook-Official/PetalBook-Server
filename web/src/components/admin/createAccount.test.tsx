@@ -64,7 +64,7 @@ describe('Create account', () => {
     await settle(() => tenant!.options.length > 0, 'the tenants')
     expect(tenant!.selectedOptions[0].textContent).toContain('Default')
     const role = dlg()!.querySelector<HTMLSelectElement>('#create-account-role')!
-    expect([...role.options].map((o) => o.value)).toEqual(['member', 'admin'])
+    expect([...role.options].map((o) => o.value)).toEqual(['member', 'viewer', 'admin'])
   })
 
   it('makes the account, then shows the link once with a copy button, and the list gets the person', async () => {

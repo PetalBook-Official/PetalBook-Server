@@ -29,6 +29,10 @@ type Error struct {
 	// (the codes of the sign-in section have their own); Kind is then Coded.
 	Code   string
 	Status int
+	// Via and Spaces, on owns_spaces: whether the person owns them themselves
+	// ("direct") or through a group that owns them ("group"), and which.
+	Via    string
+	Spaces []string
 	// Accounts is the count a provider_in_use answer carries.
 	Accounts *int
 	// Organization is the organisation a domain_managed answer names.

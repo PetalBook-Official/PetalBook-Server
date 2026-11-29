@@ -100,6 +100,8 @@ function tenantApi(tenant: string): ProviderApi {
 
 const ProviderScope = createContext<ProviderApi>(siteApi)
 const useProviderApi = () => useContext(ProviderScope)
+// Whether the tenant whose providers these are has features.idpAdmins: only then its provider names administrators.
+const IdpAdmins = createContext(false)
 
 // What a refusal of the provider endpoints says, in words.
 function refusal(e: unknown): string {
@@ -116,14 +118,16 @@ function refusal(e: unknown): string {
 export function ProvidersSection({
   tenant,
   off = false,
+  idpAdmins = false,
   children,
 }: {
   tenant?: string
   off?: boolean
+  idpAdmins?: boolean
   children?: ReactNode
 }) {
   return tenant ? (
-    <TenantProviders tenant={tenant} off={off}>
+    <TenantProviders tenant={tenant} off={off} idpAdmins={idpAdmins}>
       {children}
     </TenantProviders>
   ) : (
@@ -140,14 +144,26 @@ function SiteProviders() {
   )
 }
 
-function TenantProviders({ tenant, off, children }: { tenant: string; off: boolean; children?: ReactNode }) {
+function TenantProviders({
+  tenant,
+  off,
+  idpAdmins,
+  children,
+}: {
+  tenant: string
+  off: boolean
+  idpAdmins: boolean
+  children?: ReactNode
+}) {
   const providers = useTenantProviders(tenant, !off)
   const [api] = useState(() => tenantApi(tenant))
   return (
     <ProviderScope.Provider value={api}>
-      <ProvidersBody providers={providers} title={tp.org.title} help={tp.org.help} id="org-providers" off={off}>
-        {children}
-      </ProvidersBody>
+      <IdpAdmins.Provider value={idpAdmins}>
+        <ProvidersBody providers={providers} title={tp.org.title} help={tp.org.help} id="org-providers" off={off}>
+          {children}
+        </ProvidersBody>
+      </IdpAdmins.Provider>
     </ProviderScope.Provider>
   )
 }
@@ -527,6 +543,8 @@ interface F {
     map: { value: string; groupId: string }[]
     // The allowlist, one value per line.
     allow: string
+    // The groups that make administrators, one value per line.
+    adminGroups: string
   }
 }
 
@@ -567,7 +585,7 @@ const blank = (): F => ({
     clientId: '',
     secret: null,
   },
-  groups: { enabled: false, claim: 'groups', missing: 'keep', map: [], allow: '' },
+  groups: { enabled: false, claim: 'groups', missing: 'keep', map: [], allow: '', adminGroups: '' },
 })
 
 function formOf(p: AuthProvider): F {
@@ -606,6 +624,7 @@ function formOf(p: AuthProvider): F {
     missing: p.groups.missing,
     map: p.groups.map.map((e) => ({ ...e })),
     allow: (p.groups.allow ?? []).join('\n'),
+    adminGroups: (p.groups.adminGroups ?? []).join('\n'),
   }
   if (p.github)
     f.github = {
@@ -661,6 +680,7 @@ function inputOf(f: F, was: AuthProvider | null): ProviderInput {
   const rows = f.groups.map.filter((e) => e.value !== '' || e.groupId !== '')
   if (JSON.stringify(rows) !== JSON.stringify(gb?.map ?? [])) groups.map = rows
   if (f.groups.allow.trim() !== (gb?.allow ?? '').trim()) groups.allow = lines(f.groups.allow)
+  if (f.groups.adminGroups.trim() !== (gb?.adminGroups ?? '').trim()) groups.adminGroups = lines(f.groups.adminGroups)
   if (Object.keys(groups).length > 0 && f.kind !== 'oauth2') out.groups = groups
   if (f.kind === 'oidc') {
     const o = f.oidc
@@ -889,6 +909,7 @@ function GroupsFields({ f, set }: { f: F; set: (p: Partial<F>) => void }) {
     if (items) setNames((old) => ({ ...old, ...Object.fromEntries(items.map((c) => [c.id, c.name])) }))
   }
   const g = f.groups
+  const idpAdmins = useContext(IdpAdmins)
   const up = (p: Partial<F['groups']>) => set({ groups: { ...g, ...p } })
   const choices = items ?? []
   // Every synced group is in the list only when nothing was searched and there is no further page.
@@ -942,6 +963,22 @@ function GroupsFields({ f, set }: { f: F; set: (p: Partial<F>) => void }) {
         />
         <p className="text-xs text-muted-foreground">{tgp.allowHelp}</p>
       </div>
+      {/* Only a tenant's own provider, and only while the tenant has features.idpAdmins. */}
+      {idpAdmins && (
+        <div className="grid gap-1.5" data-slot="groups-admins">
+          <Label htmlFor="groups-admins">{tgp.adminGroups}</Label>
+          <Textarea
+            id="groups-admins"
+            value={g.adminGroups}
+            onChange={(e) => up({ adminGroups: e.target.value })}
+            rows={3}
+            autoComplete="off"
+            spellCheck={false}
+            className="font-mono text-base break-all sm:text-sm"
+          />
+          <p className="text-xs text-muted-foreground">{tgp.adminGroupsHelp}</p>
+        </div>
+      )}
       <div className="grid gap-2" data-slot="groups-map">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <span className="text-sm font-medium">

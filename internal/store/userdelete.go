@@ -145,7 +145,7 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 	// The earliest direct editor of each space who could be an heir.
 	firstEditor := map[string]string{}
 	er, err := q.Query(ctx, `SELECT m.space_id, m.user_id FROM space_members m JOIN users u ON u.id = m.user_id
-		WHERE m.role = 'editor' AND m.user_id <> ? AND u.disabled = 0 AND u.deleted_at IS NULL AND m.`+inMine+` ORDER BY m.created, m.user_id`, userID, userID)
+		WHERE m.role = 'editor' AND m.user_id <> ? AND u.role <> 'viewer' AND u.disabled = 0 AND u.deleted_at IS NULL AND m.`+inMine+` ORDER BY m.created, m.user_id`, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +193,7 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 			return n, n != ""
 		}
 		var name string
-		err := q.QueryRow(ctx, `SELECT username FROM users WHERE id = ? AND tenant_id = ? AND disabled = 0 AND deleted_at IS NULL`, id, u.TenantID).Scan(&name)
+		err := q.QueryRow(ctx, `SELECT username FROM users WHERE id = ? AND tenant_id = ? AND role <> 'viewer' AND disabled = 0 AND deleted_at IS NULL`, id, u.TenantID).Scan(&name)
 		canInherit[id] = name
 		return name, err == nil
 	}

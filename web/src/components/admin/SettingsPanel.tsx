@@ -36,7 +36,7 @@ export function settingError(e: unknown): string {
 const nameOf = (key: string) => ts.names[key] ?? key
 
 // A list that holds some of a few fixed entries is a row of boxes, not a text area.
-const LIST_ENTRIES: Record<string, string[]> = { 'signin.passkeyRoles': ['admin', 'member'] }
+const LIST_ENTRIES: Record<string, string[]> = { 'signin.passkeyRoles': ['admin', 'member', 'viewer'] }
 // A document with an editor of its own on this page (the others are edited where they belong).
 const DOC_EDITORS = new Set(['captcha.contexts'])
 

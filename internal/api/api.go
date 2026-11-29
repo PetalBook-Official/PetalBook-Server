@@ -685,7 +685,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 type errorBody struct {
 	Error   string `json:"error"`
 	Message string `json:"message"`
-	Current any    `json:"current,omitempty"`
+	// Via and Owned: how a person owns the spaces an owns_spaces answer names, and which.
+	Via     string   `json:"via,omitempty"`
+	Owned   []string `json:"owned,omitempty"`
+	Current any      `json:"current,omitempty"`
 	// Provider is the id of the provider an error of a connection is about.
 	Provider string `json:"provider,omitempty"`
 	// Host is the host a refused connection is about (partial_unsupported).
@@ -975,6 +978,8 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "personal_space", "A personal space belongs to one person and cannot be transferred or deleted.")
 	case errors.Is(err, spaces.ErrUserDisabled):
 		writeError(w, http.StatusConflict, "user_disabled", "That user is disabled and cannot own a space.")
+	case errors.Is(err, store.ErrViewerOwner):
+		writeError(w, http.StatusConflict, "viewer_cannot_own", "A viewer cannot own a space: they read what is shared with them. Make them a member first, or choose someone else.")
 	case errors.Is(err, spaces.ErrForbidden):
 		writeError(w, http.StatusForbidden, "no_permission", "Your role in this space does not allow that.")
 	case errors.Is(err, spaces.ErrTakeover):
@@ -1082,7 +1087,7 @@ func (s *server) failAuth(w http.ResponseWriter, e *auth.Error) {
 		if e.Status == http.StatusTooManyRequests {
 			w.Header().Set("Retry-After", strconv.Itoa(max(int((e.RetryAfter+time.Second-1)/time.Second), 1)))
 		}
-		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: e.Msg, Accounts: e.Accounts, Organization: e.Organization, SSO: e.SSO})
+		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: e.Msg, Accounts: e.Accounts, Organization: e.Organization, SSO: e.SSO, Via: e.Via, Owned: e.Spaces})
 	case auth.Invalid:
 		writeError(w, http.StatusBadRequest, "invalid", e.Msg)
 	case auth.Unauthenticated:

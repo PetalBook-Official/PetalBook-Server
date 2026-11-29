@@ -1033,6 +1033,9 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		return out // the session stays as it is
 	case "login", "invite":
 		s.syncGroups(ctx, rt, user.ID, user.Username, ip, c.groups)
+		if err := s.syncAdminRole(ctx, rt, user, ip, c.groups); err != nil {
+			s.log.Error("could not apply the administrator groups of a sign-in", "provider", slug, "user", user.ID, "error", err)
+		}
 		// What the sync changed is asked again before a session starts: a
 		// tenant's provider never signs in an account that holds a site key.
 		if rt.row.Owner != store.ProviderSite {

@@ -3,7 +3,7 @@
 
 import type { SessionInfo, SessionUser, SignInAnswer } from '../../types.ts'
 import type { AuthData } from '../data/model.ts'
-import { DEMO_ADMIN, DEMO_MEMBER, type UserRec } from '../data/people.ts'
+import { DEMO_ADMIN, DEMO_MEMBER, DEMO_VIEWER, type UserRec } from '../data/people.ts'
 import { add, newId, Refusal, reply, rfc3339, type Ctx, type Route } from '../kit.ts'
 
 export const view = ({ password: _p, passkeys: _k, ...user }: UserRec): SessionUser => (void _p, void _k, user)
@@ -17,7 +17,7 @@ function signIn(a: AuthData, u: UserRec): SignInAnswer {
 }
 
 // A new account takes after the demo person of its role: what that role holds is declared in data/people.ts.
-const BASE = { admin: DEMO_ADMIN, member: DEMO_MEMBER }
+const BASE = { admin: DEMO_ADMIN, member: DEMO_MEMBER, viewer: DEMO_VIEWER }
 function accountFrom(c: Ctx, role: keyof typeof BASE): UserRec {
   const { username, name, email = '', password = '' } = c.body
   return {

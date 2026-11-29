@@ -115,7 +115,7 @@ export function UsersList() {
         priority: 2,
         cell: (u) => (
           <span className="flex items-center gap-1.5">
-            <span className="min-w-0 truncate">{isAdminAccount(u) ? t.roles.admin : t.roles.member}</span>
+            <span className="min-w-0 truncate">{t.roles[u.role]}</span>
             {isAdminAccount(u) && u.siteAdmin !== undefined && (
               <Badge variant="outline" data-slot="admin-kind">
                 {adminKindOf(u) === 'site' ? tc.users.adminKinds.site : tc.users.adminKinds.tenant}
@@ -226,6 +226,7 @@ export function UsersList() {
           >
             <option value="">{tc.users.roleAll}</option>
             <option value="member">{tc.users.roleMember}</option>
+            <option value="viewer">{tc.users.roleViewer}</option>
             <option value="admin">{tc.users.roleAdmin}</option>
             {site && <option value="site">{tc.users.roleSite}</option>}
           </NativeSelect>

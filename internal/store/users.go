@@ -14,7 +14,7 @@ type User struct {
 	Username string
 	Name     string
 	Email    string
-	Role     string // "admin" or "member"
+	Role     string // "admin", "member" or "viewer"
 	Disabled bool
 	Created  time.Time
 	// RemoteExempt: the storage policy does not ask the spaces this user owns
@@ -194,8 +194,55 @@ func CountTenantPasswordAdmins(ctx context.Context, q Q, tenantID string) (n int
 // SetRole changes a user's role in their tenant. (A site administrator is an
 // administrator with the flag: the callers that demote one clear the flag too,
 // see SetSiteAdmin.)
+//
+// A role set by a person is no longer one the identity provider gave
+// (role_source), so a sign-in never takes it back.
 func SetRole(ctx context.Context, q Q, id, role string) error {
-	res, err := q.Exec(ctx, `UPDATE users SET role = ? WHERE id = ?`, role, id)
+	res, err := q.Exec(ctx, `UPDATE users SET role = ?, role_source = '' WHERE id = ?`, role, id)
+	return oneRow(res, err)
+}
+
+// RoleSource says who gave the account's role: "" for a person, or what
+// IdPRoleSource makes for a tenant's own identity provider (users.role_source).
+func RoleSource(ctx context.Context, q Q, id string) (string, error) {
+	var src string
+	err := q.QueryRow(ctx, `SELECT role_source FROM users WHERE id = ? AND deleted_at IS NULL`, id).Scan(&src)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return src, err
+}
+
+// IdPRoleSource is the role_source of an administrator role the identity
+// provider with this id gave to a person who held role before: only a sign-in
+// through that provider takes it back, and gives them role again.
+func IdPRoleSource(providerID, role string) string { return "idp:" + providerID + ":" + role }
+
+// ParseIdPRoleSource reads a role_source made by IdPRoleSource: the provider
+// and the role to give back; false for any other (a role a person gave).
+func ParseIdPRoleSource(src string) (providerID, role string, ok bool) {
+	rest, found := strings.CutPrefix(src, "idp:")
+	if !found {
+		return "", "", false
+	}
+	providerID, role, found = strings.Cut(rest, ":")
+	return providerID, role, found && providerID != "" && role != ""
+}
+
+// UsersWithRoleSource lists the people whose role_source starts with prefix
+// (the ones a provider gave a role to: "idp:<provider id>:"), by id.
+func UsersWithRoleSource(ctx context.Context, q Q, prefix string) ([]string, error) {
+	return strCol(ctx, q, `SELECT id FROM users WHERE deleted_at IS NULL AND substr(role_source, 1, ?) = ? ORDER BY id`, len(prefix), prefix)
+}
+
+// SetRoleFromIdP changes an account's role as the identity provider's, and
+// records who gave it (source: IdPRoleSource, or "" when the role is given
+// back). It changes only a row that is still as the caller read it (fromRole
+// and fromSource), and never a site administrator: a change made meanwhile by
+// a person wins and the answer is ErrNotFound.
+func SetRoleFromIdP(ctx context.Context, q Q, id, fromRole, fromSource, role, source string) error {
+	res, err := q.Exec(ctx, `UPDATE users SET role = ?, role_source = ? WHERE id = ? AND role = ? AND role_source = ? AND site_admin = 0 AND deleted_at IS NULL`,
+		role, source, id, fromRole, fromSource)
 	return oneRow(res, err)
 }
 

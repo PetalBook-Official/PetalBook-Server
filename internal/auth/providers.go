@@ -1772,7 +1772,17 @@ func (s *Service) DeleteProvider(ctx context.Context, actorID, ip, id string, fo
 	// What the provider brought goes with it, in the same transaction, and the
 	// linked accounts with the row (by cascade).
 	var dropped []string
+	var roles []roleChange
 	err := s.st.Tx(ctx, func(q store.Q) error {
+		roles = nil
+		// The administrator roles it gave go back first, while the person's
+		// rows say which provider gave them.
+		if cur.row.Owner != store.ProviderSite {
+			var err error
+			if roles, err = s.giveBackProviderRoles(ctx, q, cur.row.Owner, id); err != nil {
+				return err
+			}
+		}
 		if err := store.DeleteProvider(ctx, q, id); err != nil {
 			return err
 		}
@@ -1798,6 +1808,7 @@ func (s *Service) DeleteProvider(ctx context.Context, actorID, ip, id string, fo
 	}
 	s.forgetSessions()
 	s.cfg.Spaces.MembershipChanged(dropped...)
+	s.afterProviderRoles(cur.row.Slug, ip, roles)
 	if err := s.reloadProviders(ctx); err != nil {
 		return err
 	}

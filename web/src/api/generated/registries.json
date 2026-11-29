@@ -656,6 +656,10 @@
           "site": false
         },
         {
+          "name": "role_from_idp",
+          "site": false
+        },
+        {
           "name": "setting_changed",
           "site": false
         },

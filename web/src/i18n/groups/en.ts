@@ -169,6 +169,9 @@ export const groupsEn: GroupsMessages = {
     allow: 'Only people in these groups sign in',
     allowHelp:
       'One value of the groups claim per line. When it is not empty, only people whose claim holds one of them sign in, checked at every sign-in; anyone without the claim is refused. Empty lets everyone through. Syncing the groups need not be on.',
+    adminGroups: 'Groups whose people are administrators',
+    adminGroupsHelp:
+      'One value of the groups claim per line. A person in one of them is made an administrator of this organization at every sign-in through this provider, and made a member again when they leave the group, but only if this provider gave them the role: an administrator made by hand is never changed here. Never an administrator of the whole server.',
     findGroup: 'Find a synced group',
     findMore: 'Showing the first 200 by name; type part of a name to find the others.',
     findNone: 'No synced group has that in its name.',

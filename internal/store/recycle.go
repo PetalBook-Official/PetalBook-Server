@@ -754,6 +754,10 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 	// An owner named is made an owner, in the same tenant and only if they can
 	// be one (they exist, are not deleted, are not disabled).
 	if owner != "" {
+		// A viewer is never named the owner (409), however they came to be one.
+		if err := refuseViewerOwner(ctx, q, item.SpaceID, owner); err != nil {
+			return out, err
+		}
 		res, err := q.Exec(ctx, `INSERT INTO space_members(space_id, user_id, role, created)
 			SELECT s.id, u.id, 'owner', ? FROM spaces s JOIN users u ON u.tenant_id = s.tenant_id
 			WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0
@@ -761,6 +765,14 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 		if err := oneRow(res, err); err != nil {
 			return out, err // ErrNotFound: not a person who can own it
 		}
+	}
+	// A restored row of an owner who is a viewer now comes back as read only:
+	// the ceiling would cap it anyway, and a space is never left owned by a
+	// person who cannot own it.
+	if _, err := q.Exec(ctx, `UPDATE space_members SET role = 'viewer' WHERE space_id = ? AND role = 'owner'
+		AND user_id IN (SELECT id FROM users WHERE role = 'viewer')
+		AND EXISTS (SELECT 1 FROM spaces s WHERE s.id = space_members.space_id AND s.personal_of IS NULL)`, item.SpaceID); err != nil {
+		return out, err
 	}
 	var owners int
 	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM space_members WHERE space_id = ? AND role = 'owner'`, item.SpaceID).Scan(&owners); err != nil {

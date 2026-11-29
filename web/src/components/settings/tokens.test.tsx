@@ -50,6 +50,24 @@ describe('API tokens in the settings', () => {
     expect(text()).toContain(tk.create)
   })
 
+  it('offers a viewer read only tokens: no write choice, and why', async () => {
+    m = await mount(routes, {
+      entries: ['/settings/tokens'],
+      signIn: true,
+      fixtures: {
+        mode: 'accounts',
+        data: (d) => {
+          for (const u of d.auth.users) u.readOnly = true
+        },
+      },
+    })
+    await settle(() => button(tk.create) !== null, 'the button')
+    await click(button(tk.create))
+    const select = dialog().querySelector<HTMLSelectElement>('#token-access')!
+    expect([...select.options].map((o) => o.value)).toEqual(['read'])
+    expect(text()).toContain(tk.readOnlyAccount)
+  })
+
   it('does not exist in single-user mode', async () => {
     await open({ mode: 'single' })
     expect(text()).not.toContain(tk.title)
