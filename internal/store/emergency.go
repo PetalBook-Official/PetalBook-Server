@@ -26,16 +26,21 @@ var (
 // not import the settings).
 const ssoOnlyKey = "signin.ssoOnly"
 
-// SSOOnlyStored says whether the tenant has signin.ssoOnly set to true, in its
-// own layer or by a rule the site (or billing) holds for it, whether or not it
-// is in effect at this moment. It reads the stored rows, never the settings'
-// computation (which a store transaction does not read): a rule that is only
-// not in effect yet, or no single sign-on meets, still holds an emergency
-// account in place, the stricter reading. The caller holds the tenant's lock.
+// SSOOnlyStored says whether the tenant has signin.ssoOnly set to true by any
+// layer that can put it in effect for the tenant: its own layer, a rule the
+// site holds for it (manual, dated or billing's), or a rule of its plan,
+// whether or not it is in effect at this moment. It reads the stored rows,
+// never the settings' computation (which a store transaction does not read): a
+// rule that is only not in effect yet, or no single sign-on meets, still holds
+// an emergency account in place, the stricter reading. The caller holds the
+// tenant's lock (a plan's rule is not written under it: a site
+// administrator's change of a plan is warned of, never refused, see
+// SSOOnlyWithoutEmergency).
 func SSOOnlyStored(ctx context.Context, q Q, tenant string) (bool, error) {
 	var n int
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM layered_settings WHERE key = ? AND layer_id = ? AND layer IN (?, ?) AND value = 'true'`,
-		ssoOnlyKey, tenant, LayeredTenant, LayeredSite).Scan(&n)
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM layered_settings WHERE key = ? AND value = 'true'
+		AND (layer_id = ? AND layer IN (?, ?) OR layer = ? AND layer_id IN (SELECT plan_id FROM tenants WHERE id = ? AND plan_id IS NOT NULL))`,
+		ssoOnlyKey, tenant, LayeredTenant, LayeredSite, LayeredPlan, tenant).Scan(&n)
 	return n > 0, err
 }
 

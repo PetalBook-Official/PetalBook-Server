@@ -203,3 +203,52 @@ func TestAConcurrentReleaseOfBothEmergencyAccountsLeavesOne(t *testing.T) {
 		}
 	})
 }
+
+// Every layer that can put the organisation's ssoOnly in effect keeps its last
+// emergency account, read under the lock: the site's rule for it (undated or
+// dated), billing's rule, and a rule of its plan. IsLastEmergency, which the
+// plans shown to the console ask, agrees.
+func TestTheLastEmergencyAccountStaysWhateverLayerHoldsSSOOnly(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for name, row := range map[string]func(st *store.Store, tenant string) store.LayeredRow{
+		"site rule":  func(*store.Store, string) store.LayeredRow { return store.LayeredRow{Layer: store.LayeredSite, LayerID: tenB, Source: store.SourceManual} },
+		"dated rule": func(*store.Store, string) store.LayeredRow { return store.LayeredRow{Layer: store.LayeredSite, LayerID: tenB, Source: store.SourceManual, Starts: now.Add(-time.Hour), Ends: now.Add(time.Hour)} },
+		"billing":    func(*store.Store, string) store.LayeredRow { return store.LayeredRow{Layer: store.LayeredSite, LayerID: tenB, Source: store.SourceBilling} },
+		"plan": func(st *store.Store, tenant string) store.LayeredRow {
+			if err := store.InsertPlan(ctx, st.Q(), store.Plan{ID: "P1", Slug: "strict", Name: "Strict"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetTenantPlan(ctx, st.Q(), tenant, "P1"); err != nil {
+				t.Fatal(err)
+			}
+			return store.LayeredRow{Layer: store.LayeredPlan, LayerID: "P1", Source: store.SourcePlan}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			storetest.Each(t, func(t *testing.T, st *store.Store) {
+				ids := admins(t, st, tenB, 1)
+				ready(t, st, ids[0], false)
+				if err := store.SetEmergency(ctx, st.Q(), tenB, ids[0], true); err != nil {
+					t.Fatal(err)
+				}
+				r := row(st, tenB)
+				r.Key, r.Value, r.Updated = "signin.ssoOnly", "true", now
+				if err := store.PutLayered(ctx, st.Q(), r); err != nil {
+					t.Fatal(err)
+				}
+				m, _ := store.GetMembership(ctx, st.Q(), tenB, ids[0])
+				if last, err := store.IsLastEmergency(ctx, st.Q(), tenB, m); err != nil || !last {
+					t.Fatalf("the plan does not see the last one: %v %v", last, err)
+				}
+				if err := store.SetEmergency(ctx, st.Q(), tenB, ids[0], false); !errors.Is(err, store.ErrLastEmergency) {
+					t.Fatalf("releasing the last: %v", err)
+				}
+				if _, err := store.RemoveMembershipFull(ctx, st.Q(), tenB, ids[0], false, now); !errors.Is(err, store.ErrLastEmergency) {
+					t.Fatalf("removing the last: %v", err)
+				}
+			})
+		})
+	}
+}
