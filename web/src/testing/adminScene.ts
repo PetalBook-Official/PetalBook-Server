@@ -191,6 +191,7 @@ export function addToken(d: FixtureData, owner: UserRec, name: string, extra: Pa
     id: `01TK${(d.admin.tokens.length + 1).toString().padStart(6, '0')}`,
     name,
     prefix: 'pb_abc',
+    needsRemake: false,
     access: 'read',
     spaces: [],
     tenant: '0000000000',
@@ -210,6 +211,7 @@ export function addGrant(d: FixtureData, owner: UserRec, client: string): AdminG
   const g: AdminGrant = {
     id: `01GR${(d.admin.grants.length + 1).toString().padStart(6, '0')}`,
     client: { name: client, id: `https://${client.replace(/\W/g, '')}.example/` },
+    needsRemake: false,
     access: 'write',
     spaces: [],
     created: '2026-11-20T08:00:00Z',

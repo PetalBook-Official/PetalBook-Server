@@ -1218,6 +1218,9 @@ export interface ApiToken {
   lastUsed: string | null
   revoked: string | null
   state: TokenState
+  // The organisation it is bound to asks for its single sign-on and it was made without it: it is refused
+  // until a new one is made after verifying through it.
+  needsRemake: boolean
 }
 // The secret is in the response of the creating request only.
 export interface CreatedToken {
@@ -1242,6 +1245,8 @@ export interface Grant {
   created: string
   // The last refresh; the creation until the first.
   lastUsed: string | null
+  // As for a token: refused until the person authorises again after verifying through the organisation's single sign-on.
+  needsRemake: boolean
 }
 export interface AdminGrant extends Grant {
   owner: { id: string; username: string; name: string }

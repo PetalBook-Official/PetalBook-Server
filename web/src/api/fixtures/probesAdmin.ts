@@ -112,6 +112,7 @@ export function adminProbes(fx: FixtureServer): Call[] {
   })
   d.admin.tokens.push({
     id: '01TK000001',
+    needsRemake: false,
     name: 'script',
     prefix: 'pb_abc',
     access: 'read',
@@ -126,6 +127,7 @@ export function adminProbes(fx: FixtureServer): Call[] {
   })
   d.admin.grants.push({
     id: '01GR000001',
+    needsRemake: false,
     client: { name: 'app', id: 'https://app.example/' },
     access: 'read',
     spaces: [],

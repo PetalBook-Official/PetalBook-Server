@@ -2,6 +2,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { Route, Routes } from 'react-router'
 import { byLabel, click, installDomShims, mount, settle, type, type FxMounted } from '@/testing/harness'
+import { addToken } from '@/api/fixtures/data/area'
 import { tk } from '@/i18n/tokens'
 import { t } from '@/i18n'
 import SettingsRoute from './SettingsRoute'
@@ -181,5 +182,26 @@ describe('API tokens in the settings', () => {
     await m.qc.invalidateQueries({ queryKey: ['tokens'] })
     await settle(() => items().length === 1 && items()[0].dataset.state === 'expired', 'expired')
     expect(items()[0].querySelector('button')).toBeNull()
+  })
+
+  it('says a token that needs to be made again, with one line of help, and leaves the others alone', async () => {
+    m = await mount(routes, {
+      entries: ['/settings/tokens'],
+      signIn: true,
+      fixtures: {
+        mode: 'accounts',
+        data: (d) => {
+          addToken(d, 'refused')
+          addToken(d, 'fine')
+          d.area.account.tokens[0].needsRemake = true
+        },
+      },
+    })
+    await settle(() => items().length === 2, 'the two tokens')
+    const refused = items().find((i) => i.textContent?.includes('refused'))!
+    const fine = items().find((i) => i.textContent?.includes('fine'))!
+    expect(refused.textContent).toContain(tk.needsRemake)
+    expect(refused.textContent).toContain(tk.needsRemakeHelp)
+    expect(fine.textContent).not.toContain(tk.needsRemake)
   })
 })

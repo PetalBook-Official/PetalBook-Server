@@ -18,7 +18,9 @@ export function GrantItem({ grant, owner, action }: { grant: Grant; owner?: stri
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="min-w-0 text-sm font-medium break-words">{grant.client.name}</span>
           <Badge variant="outline">{tk.accessNames[grant.access]}</Badge>
+          {grant.needsRemake && <Badge variant="destructive">{tk.needsRemake}</Badge>}
         </div>
+        {grant.needsRemake && <p className="min-w-0 text-xs break-words text-muted-foreground">{tk.needsRemakeHelp}</p>}
         <code className="min-w-0 text-xs break-all text-muted-foreground" aria-label={oa.yours.clientId}>
           {grant.client.id}
         </code>
