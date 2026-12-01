@@ -280,6 +280,13 @@ func (s *Service) ProofFor(ctx context.Context, p *Principal, tenant string) sto
 		return store.Proof{}
 	}
 	home, own, has, sso := s.tenantProofs(ctx, p, tenant)
+	// A single sign-on older than the organisation's sessions.maxDays no longer counts for the session (the gate
+	// let it in by something later): it is not recorded, or the credential would outlive what the session proved.
+	if sso != nil {
+		if _, max := s.lifetimesOf(ctx, s.sec(ctx), tenant); s.now().Sub(time.UnixMilli(sso.At)) > max {
+			sso = nil
+		}
+	}
 	base := sso
 	if base == nil {
 		if has && own.Method == store.ProofPasskey {

@@ -95,13 +95,9 @@ func (s *Service) autoLink(ctx context.Context, rt *providerRT, c claimed, email
 	added := false
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		added = false
-		// The address was the account's verified one when it was read; it must
-		// still be, under its row's lock, where the link is made.
-		if holds, err := store.HoldsAddress(ctx, q, u.ID, email); err != nil {
-			return err
-		} else if !holds {
-			return errAddressLeft
-		}
+		// The membership's locks (the personal home's usage row, then the
+		// organisation's) come first, in the store's order; the address's row
+		// after them.
 		if !has {
 			ok, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: tenant, User: u.ID, Role: "member", Via: store.ViaSSO, Now: s.now(), PeopleCap: peopleCap, Automatic: true})
 			if errors.Is(err, store.ErrPeopleLimit) {
@@ -110,6 +106,14 @@ func (s *Service) autoLink(ctx context.Context, rt *providerRT, c claimed, email
 				return err
 			}
 			added = ok
+		}
+		// The address was the account's verified one when it was read; it must
+		// still be, under its row's lock, where the link is made (a membership
+		// added above goes with the transaction otherwise).
+		if holds, err := store.HoldsAddress(ctx, q, u.ID, email); err != nil {
+			return err
+		} else if !holds {
+			return errAddressLeft
 		}
 		if err := store.InsertLink(ctx, q, link); err != nil {
 			return err

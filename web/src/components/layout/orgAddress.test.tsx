@@ -351,4 +351,17 @@ describe('a space address that names another place of theirs than the one the sp
     const id = spaceOf(fx, 'Globex 公告')
     await settle(() => path() === `/o/globex/s/${id}` && text().includes('Globex 公告'), "Globex's space")
   })
+
+  it('of an organization that asks for a verification, when asking where the space is fails: the error, not the step', async () => {
+    lookupFails = 1
+    const fx = await boot((f) => `/o/globex/s/${spaceOf(f, 'Acme 手册')}`, SSO, true)
+    const retry = () => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === t.list.retry)
+    await settle(() => retry() !== undefined, 'the error, with a retry')
+    // The person is not asked to verify for an organization the space may not be in.
+    expect(text()).not.toContain(t.tenantVerify.ssoTitle('Globex'))
+    await click(retry())
+    const id = spaceOf(fx, 'Acme 手册')
+    await settle(() => path() === `/o/acme/s/${id}` && text().includes('Acme 手册'), "Acme's space")
+    expect(text()).not.toContain(t.tenantVerify.ssoTitle('Globex'))
+  })
 })

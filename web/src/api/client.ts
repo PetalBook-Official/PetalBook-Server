@@ -8,7 +8,7 @@ import { noteNetworkOk } from '@/lib/offline/status'
 import { forgetLastAccount } from '@/lib/lastAccount'
 import { scopeHeaderFor, scopeOfRequest } from '@/lib/adminScope'
 import { viewAsHeaders, viewAsId } from '@/lib/viewAs'
-import { tenantHeaderFor, tenantOfRequest } from '@/lib/currentTenant'
+import { keepMadeFor, tenantHeaderFor, tenantOfRequest } from '@/lib/currentTenant'
 
 import { ENDED_REASONS } from './types'
 import type {
@@ -1065,9 +1065,10 @@ export const api = {
     }),
   // Drops the repository tokens of the person's link at the provider (a sign-in at it stays).
   connectionDisconnect: async (provider: string) => {
+    const madeFor = keepMadeFor()
     const { links } = await api.accountLinks()
     const link = links.find((l) => l.providerId === provider && l.repos)
-    if (link) await request<void>(`/account/links/${enc(link.id)}/repos`, { method: 'DELETE' })
+    if (link) await madeFor(() => request<void>(`/account/links/${enc(link.id)}/repos`, { method: 'DELETE' }))
   },
   connectionDismissLeftover: (provider: string, repoId: number) =>
     request<void>(`/account/leftovers/${enc(provider)}/${repoId}`, { method: 'DELETE' }),

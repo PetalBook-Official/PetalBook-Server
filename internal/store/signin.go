@@ -337,6 +337,17 @@ func CountPasskeys(ctx context.Context, q Q, userID string) (n int, err error) {
 	return
 }
 
+// LockedPasskeyCount is CountPasskeys under the account's row lock (lockRow), in
+// the transaction that then adds one: two registrations at once are judged one
+// after the other (PostgreSQL; SQLite has one writer). ErrNotFound when the
+// account is gone.
+func LockedPasskeyCount(ctx context.Context, q Q, userID string) (n int, err error) {
+	if err := lockRow(ctx, q, "users", userID); err != nil {
+		return 0, err
+	}
+	return CountPasskeys(ctx, q, userID)
+}
+
 // CountPasskeysForRP counts a user's passkeys made for the relying party
 // rpID: the ones that can be used on this host.
 func CountPasskeysForRP(ctx context.Context, q Q, userID, rpID string) (n int, err error) {

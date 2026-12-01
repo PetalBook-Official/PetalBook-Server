@@ -94,6 +94,29 @@ func SSOOnlyUncovered(ctx context.Context, q Q, plan, tenant string, limit int) 
 // by any layer: those left without a usable one if the person stops being ready.
 // One query over the person's memberships.
 func LastReadyEmergencyOf(ctx context.Context, q Q, user string) ([]UncoveredTenant, error) {
+	return readyEmergencyOf(ctx, q, user, true)
+}
+
+// ReadyEmergencyOf is LastReadyEmergencyOf with the other ready emergency
+// accounts left out of the question: every organisation of which the person is
+// a ready emergency account while its signin.ssoOnly is stored on. A change that
+// may end the person's readiness reads it before, and asks each of them again
+// after (ReadyEmergencyCount): whether another was ready is only known then.
+func ReadyEmergencyOf(ctx context.Context, q Q, user string) ([]UncoveredTenant, error) {
+	return readyEmergencyOf(ctx, q, user, false)
+}
+
+// readyEmergencyOf is the query of both. It takes no Scope: one person by id,
+// given, read for that person's own account (their page, a change to it) or by
+// its site administrator.
+func readyEmergencyOf(ctx context.Context, q Q, user string, last bool) ([]UncoveredTenant, error) {
+	others := ``
+	if last {
+		others = `AND NOT EXISTS (SELECT 1 FROM tenant_members o JOIN users ou ON ou.id = o.user_id AND ou.deleted_at IS NULL AND ou.disabled = 0
+			WHERE o.tenant_id = t.id AND o.user_id <> m.user_id AND o.emergency = 1 AND o.role = 'admin' AND o.state = 'active'
+			AND EXISTS (SELECT 1 FROM passwords p WHERE p.user_id = ou.id)
+			AND EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id = ou.id AND k.unpresented = 0))`
+	}
 	rows, err := q.Query(ctx, `SELECT t.id, t.slug, t.name FROM tenant_members m JOIN tenants t ON t.id = m.tenant_id
 		JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.disabled = 0
 		WHERE m.user_id = ? AND m.emergency = 1 AND m.role = 'admin' AND m.state = 'active'
@@ -101,10 +124,7 @@ func LastReadyEmergencyOf(ctx context.Context, q Q, user string) ([]UncoveredTen
 		AND EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id = u.id AND k.unpresented = 0)
 		AND EXISTS (SELECT 1 FROM layered_settings l WHERE l.key = ? AND l.value = 'true'
 			AND (l.layer_id = t.id AND l.layer IN (?, ?) OR l.layer = ? AND l.layer_id = t.plan_id))
-		AND NOT EXISTS (SELECT 1 FROM tenant_members o JOIN users ou ON ou.id = o.user_id AND ou.deleted_at IS NULL AND ou.disabled = 0
-			WHERE o.tenant_id = t.id AND o.user_id <> m.user_id AND o.emergency = 1 AND o.role = 'admin' AND o.state = 'active'
-			AND EXISTS (SELECT 1 FROM passwords p WHERE p.user_id = ou.id)
-			AND EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id = ou.id AND k.unpresented = 0))
+		`+others+`
 		ORDER BY t.slug`, user, ssoOnlyKey, LayeredTenant, LayeredSite, LayeredPlan)
 	if err != nil {
 		return nil, err
@@ -205,6 +225,17 @@ func EmergencyReady(ctx context.Context, q Q, user string) (bool, error) {
 		AND EXISTS (SELECT 1 FROM passwords p WHERE p.user_id = u.id)
 		AND EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id = u.id AND k.unpresented = 0)`, user).Scan(&n)
 	return n == 1, err
+}
+
+// ReadyEmergencyCount is how many of the tenant's emergency accounts can be used
+// now (EmergencyReady, as an active administrator).
+func ReadyEmergencyCount(ctx context.Context, q Q, tenant string) (int, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.disabled = 0
+		WHERE m.tenant_id = ? AND m.emergency = 1 AND m.role = 'admin' AND m.state = 'active'
+		AND EXISTS (SELECT 1 FROM passwords p WHERE p.user_id = u.id)
+		AND EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id = u.id AND k.unpresented = 0)`, tenant).Scan(&n)
+	return n, err
 }
 
 // markEmergencyReady sets Ready on the administrators among the rows, in one

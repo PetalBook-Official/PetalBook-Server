@@ -16,6 +16,7 @@ import { API_BASE, ApiError, enc, request } from './client'
 import { keys, useSession } from './hooks'
 import { administers } from '@/lib/access'
 import { SCOPE_PARAM } from '@/lib/adminScope'
+import { keepMadeFor } from '@/lib/currentTenant'
 import {
   dailyOf,
   dailyWrites,
@@ -1248,20 +1249,24 @@ const isCredentials = (s: SecurityStep): s is { credentials: CaptchaCredentials 
 
 // The steps, one after the other: the first one the server refuses stops the rest, and its error is the answer. What
 // was written before it stays written. Whatever happens, the pages read again.
+// Every step is made for the organisation (and the console's scope) the write was made for (keepMadeFor).
+export async function writeSettingSteps(steps: SecurityStep[]): Promise<void> {
+  const madeFor = keepMadeFor()
+  for (const step of steps) {
+    try {
+      if (isCredentials(step)) await madeFor(() => adminApi.putSecurity(step.credentials))
+      else await madeFor(() => adminApi.putSiteSetting(step.key, { value: step.value }))
+    } catch (e) {
+      if (typeof e === 'object' && e !== null) failedAt.set(e, isCredentials(step) ? CREDENTIALS : step.key)
+      throw e
+    }
+  }
+}
+
 export function useWriteSettings() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (steps: SecurityStep[]): Promise<void> => {
-      for (const step of steps) {
-        try {
-          if (isCredentials(step)) await adminApi.putSecurity(step.credentials)
-          else await adminApi.putSiteSetting(step.key, { value: step.value })
-        } catch (e) {
-          if (typeof e === 'object' && e !== null) failedAt.set(e, isCredentials(step) ? CREDENTIALS : step.key)
-          throw e
-        }
-      }
-    },
+    mutationFn: writeSettingSteps,
     onSettled: () => settingsChanged(qc),
   })
 }

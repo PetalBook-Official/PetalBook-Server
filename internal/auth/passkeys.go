@@ -185,7 +185,8 @@ func (d *dbCreds) Save(ctx context.Context, sc passkey.StoredCredential) error {
 	userID := string(sc.UserHandle)
 	presented, _ := ctx.Value(ctxPasskeyPresented).(bool)
 	return d.s.st.Tx(ctx, func(q store.Q) error {
-		n, err := store.CountPasskeys(ctx, q, userID)
+		// The count and the insert are one decision: the account's row is held until the end.
+		n, err := store.LockedPasskeyCount(ctx, q, userID)
 		if err != nil {
 			return err
 		} else if n >= maxPasskeys {
@@ -598,8 +599,8 @@ func (s *Service) DeletePasskey(ctx context.Context, actor *Principal, userID, i
 			return errf(Conflict, "This is the only way you can sign in; set a password first.")
 		}
 	}
-	// The organisations this person is the only ready emergency account of: told if the passkey was their last.
-	before, err := s.LastEmergencyOf(ctx, userID)
+	// The organisations this person is a ready emergency account of: asked again after the delete (emergencyLost).
+	before, err := s.readyEmergencyOf(ctx, userID)
 	if err != nil {
 		return err
 	}

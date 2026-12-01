@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MutationObserver, QueryClient } from '@tanstack/react-query'
 import { api, ApiError, currentUserId } from '@/api/client'
+import { writeSettingSteps } from '@/api/admin'
 import { adoptCurrentTenantId, TENANT_HEADER } from '@/lib/currentTenant'
 import { forgetTenantClients, tenantClient } from '@/lib/tenantClient'
 import { DEFAULT_CONFIG } from './store'
@@ -115,6 +116,32 @@ describe('an organisation’s query client', () => {
     }).mutate()
     const made = sent.filter((r) => r.url === '/api/spaces' || r.url.startsWith('/api/spaces/default/pages'))
     expect(made).toHaveLength(3)
+    for (const r of made) expect(r.tenant, r.url).toBe('TENANTA')
+  })
+
+  it('has a write of several steps carry its organisation in every step, when the tab moves between them', async () => {
+    const client = tenantClient(new QueryClient(), me(), 'TENANTA')
+    adoptCurrentTenantId('TENANTA')
+    // Each step is answered once the tab moved to another organisation.
+    instead = (url) => {
+      if (!url.startsWith('/api/admin/settings/')) return undefined
+      adoptCurrentTenantId(url.endsWith('/first') ? 'TENANTB' : 'TENANTC')
+      return new Response(JSON.stringify({ key: 'x' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    await new MutationObserver(client, { mutationFn: writeSettingSteps }).mutate([
+      { key: 'first', value: 1 },
+      { key: 'second', value: 2 },
+      { key: 'third', value: 3 },
+    ])
+    const made = sent.filter((r) => r.url.startsWith('/api/admin/settings/'))
+    expect(made.map((r) => r.url)).toEqual([
+      '/api/admin/settings/first',
+      '/api/admin/settings/second',
+      '/api/admin/settings/third',
+    ])
     for (const r of made) expect(r.tenant, r.url).toBe('TENANTA')
   })
 })

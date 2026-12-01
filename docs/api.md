@@ -6047,7 +6047,10 @@ that is in memory costs no query.
 A token or an OAuth grant bound to an organisation (3.7) records how the session
 that made it had proved itself to that organisation at that moment: the method
 (`sso`, `passkey`, `password`, `social`, or none), and for `sso` the id of the
-provider, with the time. For a grant it is the proof of the session that gave the
+provider, with the time. A single sign-on older than the organisation's
+`sessions.maxDays` no longer counts for the session (it was let in again by
+something later, a passkey) and is not recorded: the method of what let it in is.
+For a grant it is the proof of the session that gave the
 consent; a refresh keeps it. The personal home asks nothing, so a token or a
 grant bound to it records none, and neither does the one `petalbook token create`
 makes in single-user mode.
@@ -7425,7 +7428,10 @@ setting_locked`. A server-wide setting is `404 not_found` here.
 
 Any signed-in user; `space` optional (needs `read`). What the caller may know of
 the settings in their context, made from their tenant's cached settings (no
-query):
+query). A `space` is judged by its organisation's gate before it is opened (as
+on the space's own routes): a session without that organisation's proof is
+answered as there (`403 tenant_sso_required`, …), and the space is not opened
+or restored.
 
 - `features`: every feature (`features.*`, `mail.ownSender`, see "Features") as
   the caller's tenant has it, `true` or `false`. A client shows or hides what
@@ -12792,6 +12798,12 @@ held to its SSO; the way back in when the SSO fails is an emergency account.
   its single sign-on to remove them). For a member who only takes part in spaces
   the plan answers `"spacesWithheld": true` with no space named (`leave` empty), and
   the removal goes through.
+- **The audit log under an emergency proof** (the list and the download) lists
+  every row, but the rows about content (the categories `data`, `reads`,
+  `downloads` and `api`: a space deleted, purged or viewed, a page read, a
+  download, an API call) come with `detail: null` (an empty cell in the
+  download): their details name spaces, pages and files. The security and
+  administration rows are whole.
 - Every entry writes `emergency_signin` to the organisation's audit (and the
   person who entered is not told); the organisation's other enabled administrators
   get an `emergency_signin` notification and a mail. The mail is security mail: it
@@ -12803,7 +12815,12 @@ held to its SSO; the way back in when the SSO fails is an emergency account.
   be deleted), or a site administrator deletes that passkey, disables the account
   or deletes it, the organisation's other enabled administrators get an
   `emergency_unready` notification and security mail by the same path as the
-  entry notice, with an `emergency_unready` audit row. `GET /api/account` answers
+  entry notice, with an `emergency_unready` audit row. Whether another emergency
+  account is still ready is asked after the change, so two that stop being ready
+  at the same time are told too. The mail goes once an hour at most for an
+  account and an organisation (an account that adds a passkey and deletes it
+  again does not mail each time); the notification and the audit row are written
+  each time. `GET /api/account` answers
   `lastEmergency: [{id, slug, name}]`, the organisations of which the person is
   that only ready account (they are its administrator and see its members'
   readiness already), and each passkey's `presents`; the security page warns in

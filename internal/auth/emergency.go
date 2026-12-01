@@ -299,8 +299,8 @@ func (s *Service) tellAdmins(ctx context.Context, tenant, except string, ev noti
 		e.Detail["notified"] = len(to)
 		return notify.WithAudit(ctx, q, ev, e)
 	})
-	if err != nil {
-		return err
+	if err != nil || kind == "" {
+		return err // kind "": no mail
 	}
 	ref, _ := s.st.TenantRefOf(tenant)
 	v.Org = ref.Name
@@ -336,10 +336,27 @@ func (s *Service) LastEmergencyOf(ctx context.Context, user string) ([]store.Unc
 	return slices.DeleteFunc(l, func(t store.UncoveredTenant) bool { return !s.tenantSSOOnlyOn(ctx, t.ID) }), nil
 }
 
+// readyEmergencyOf lists the organisations of which the person is a ready
+// emergency account while their ssoOnly is in effect: what a change to the
+// person's account that may end their readiness reads before it, for
+// emergencyLost to ask again after.
+func (s *Service) readyEmergencyOf(ctx context.Context, user string) ([]store.UncoveredTenant, error) {
+	l, err := store.ReadyEmergencyOf(ctx, s.st.Q(), user)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(l, func(t store.UncoveredTenant) bool { return !s.tenantSSOOnlyOn(ctx, t.ID) }), nil
+}
+
 // emergencyLost is called after a change to the person's account that may end
 // their readiness (a passkey deleted, the account disabled), with what
-// LastEmergencyOf answered before it: once the person is no longer ready, each
-// of those organisations' other administrators is told (tellAdmins). The
+// readyEmergencyOf answered before it: once the person is no longer ready, each
+// of those organisations that has no ready emergency account left now has its
+// other administrators told (tellAdmins). Whether another one is ready is asked
+// after the change, not before: two emergency accounts that stop being ready at
+// the same time each judged the other ready before it, and the later of the two
+// to ask sees that none is. The mail goes once an hour at most for the person
+// and the organisation (the notification and the audit row each time). The
 // change is made already and never refused for this; a failure is logged.
 func (s *Service) emergencyLost(ctx context.Context, actor, user, ip string, before []store.UncoveredTenant) {
 	if len(before) == 0 {
@@ -358,11 +375,21 @@ func (s *Service) emergencyLost(ctx context.Context, actor, user, ip string, bef
 		return
 	}
 	for _, t := range before {
+		if n, err := store.ReadyEmergencyCount(ctx, s.st.Q(), t.ID); err != nil {
+			s.log.Warn("could not count an organisation's ready emergency accounts", "tenant", t.ID, "error", err)
+			continue
+		} else if n > 0 {
+			continue
+		}
+		kind := mail.KindEmergencyUnready
+		if _, ok := s.emergencyCaps.TakeAll(ratelimit.Cost{Key: "unready:" + user + ":" + t.ID, Limit: 1}); !ok {
+			kind = "" // mailed within the hour: the notification and the audit row only
+		}
 		err := s.tellAdmins(ctx, t.ID, user, notify.EmergencyUnready, notify.Entry{Actor: actor, User: user, Username: u.Username, IP: ip,
 			Detail:  map[string]any{"tenant": t.ID, "user": user},
 			Ref:     user,
 			Payload: map[string]any{"username": u.Username, "name": u.Name}},
-			mail.KindEmergencyUnready, mail.Vars{Name: u.Name, Username: u.Username}, "")
+			kind, mail.Vars{Name: u.Name, Username: u.Username}, "")
 		if err != nil {
 			s.log.Warn("could not tell an organisation that its emergency account is not ready", "tenant", t.ID, "error", err)
 		}
