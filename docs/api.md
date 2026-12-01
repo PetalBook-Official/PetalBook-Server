@@ -13030,7 +13030,7 @@ viewer, `409 last_local_admin` as 3.6, `404 not_found` for a person who is not a
 member.
 
 `DELETE /api/admin/tenants/{tenant}/members/{id}` removes the membership,
-with the plan of "Joining and leaving, as built" below (`GET …/removal` says what
+with the plan of "Joining and leaving, as built" above (`GET …/removal` says what
 it would do; the body names an heir, `transfers` and a `reason`): their places in
 the organisation's spaces and groups, custom roles, tokens and grants bound to it
 and proofs end, their caches are dropped, and the account, their personal space
