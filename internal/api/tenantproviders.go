@@ -147,6 +147,7 @@ func (s *server) tenantPatchProvider(c *call) {
 		return
 	}
 	if em && was && !s.auth.ProviderEnabled(id) {
+		c.emergencyTold = true
 		s.auth.NoticeEmergencyAction(c.r.Context(), c.p, t, auth.EmergencyProviderDisabled, s.auth.ClientAddr(c.r), c.r.Header.Get("Accept-Language"))
 	}
 	s.writeTenantProvider(c, http.StatusOK, id)
@@ -176,6 +177,7 @@ func (s *server) tenantDeleteProvider(c *call) {
 		return
 	}
 	if em {
+		c.emergencyTold = true
 		s.auth.NoticeEmergencyAction(c.r.Context(), c.p, t, auth.EmergencyProviderDeleted, s.auth.ClientAddr(c.r), c.r.Header.Get("Accept-Language"))
 	}
 	c.w.WriteHeader(http.StatusNoContent)

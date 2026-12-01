@@ -65,7 +65,7 @@ type Vars struct {
 	Links    []Link // reset: one per account sharing the address
 	Provider string // "sign in with {provider}"
 	Hours    int
-	What     string // emergency_action: sso_only_off, provider_disabled or provider_deleted
+	What     string // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off
 }
 
 // Link is a link and the account it is for.
@@ -182,7 +182,7 @@ func en(kind string, v Vars) body {
 	case KindEmergencyUnready:
 		return body{subject: "The emergency account of " + v.Org + " is no longer ready", paras: []string{fmt.Sprintf("%s (%s) was the only emergency account of %s on %s that could be used, and no longer is: its last passkey was deleted, or the account was disabled. The organization requires single sign-on, so if the identity provider fails no administrator can get in. Name another emergency account, or ask them to add a passkey again.", v.Name, v.Username, v.Org, v.Site)}}
 	case KindEmergencyAction:
-		what := map[string]string{"sso_only_off": "turned single sign-on only off", "provider_disabled": "disabled a sign-in provider", "provider_deleted": "deleted a sign-in provider"}[v.What]
+		what := map[string]string{"sso_only_off": "turned single sign-on only off", "provider_disabled": "disabled a sign-in provider", "provider_deleted": "deleted a sign-in provider", "sign_in_off": "made a change that left single sign-on unable to sign anyone in"}[v.What]
 		return body{subject: "Emergency access changed how " + v.Org + " is entered", paras: []string{fmt.Sprintf("%s (%s), in %s on %s with an emergency account, %s. Emergency access reaches administration only and for one hour while single sign-on is required; this change ends that limit. If this was not agreed, review the organization's sign-in settings and members.", v.Name, v.Username, v.Org, v.Site, what)}}
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
@@ -237,7 +237,7 @@ func zh(kind string, v Vars) body {
 	case KindEmergencyUnready:
 		return body{subject: v.Org + " 的紧急账号不能用了", paras: []string{fmt.Sprintf("%s（%s）原本是 %s（%s）唯一能用的紧急账号，现在不能用了：它最后一个通行密钥被删除，或者账号被停用。这个组织要求单点登录，身份提供方出问题时，没有管理员能进来。请指定另一个紧急账号，或者请对方重新添加通行密钥。", v.Name, v.Username, v.Org, v.Site)}}
 	case KindEmergencyAction:
-		what := map[string]string{"sso_only_off": "关闭了「只许单点登录」", "provider_disabled": "停用了一个登录方式", "provider_deleted": "删除了一个登录方式"}[v.What]
+		what := map[string]string{"sso_only_off": "关闭了「只许单点登录」", "provider_disabled": "停用了一个登录方式", "provider_deleted": "删除了一个登录方式", "sign_in_off": "做了一项改动，使单点登录无法再登录任何人"}[v.What]
 		return body{subject: "紧急进入改变了 " + v.Org + " 的进入方式", paras: []string{fmt.Sprintf("%s（%s）用紧急账号进入 %s（%s）后，%s。要求单点登录时，紧急进入只能使用管理功能、只有一小时；这个改动让这个限制不再起作用。如果这没有经过同意，请检查组织的登录设置和成员。", v.Name, v.Username, v.Org, v.Site, what)}}
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}

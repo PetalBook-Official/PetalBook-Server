@@ -375,6 +375,7 @@ func (s *server) adminPutTenantSetting(c *call) {
 		return
 	}
 	if emOff && !s.auth.SSOOnlyOn(ctx, t.ID) {
+		c.emergencyTold = true
 		s.auth.NoticeEmergencyAction(ctx, c.p, t.ID, auth.EmergencySSOOnlyOff, s.auth.ClientAddr(c.r), c.r.Header.Get("Accept-Language"))
 	}
 	s.closedRegistration(ctx, key)

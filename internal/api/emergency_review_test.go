@@ -269,3 +269,43 @@ func TestAnEmergencyProofEndingItsLimitIsTold(t *testing.T) {
 		want(3)
 	})
 }
+
+// An emergency proof that makes the organisation's single sign-on unusable by another way than the rule or a
+// provider (here: removing its domains, without which its providers sign nobody in) has ended its own limit just
+// the same, and the other administrators are told.
+func TestAnEmergencyProofEndingItsLimitAnotherWayIsTold(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newEmFx(t, a)
+		f.emergency(t, f.admB, "adm-b", true).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		em := f.signIn(t, "adm-b")
+		f.enter(t, em, f.keys["adm-b"], f.tenB).want(t, 204, "")
+		told := func() int {
+			t.Helper()
+			got := f.notices(t, "emergency_action")
+			if got["adm-b"] != 0 || got["adm-b2"] != got["adm-b3"] {
+				t.Fatalf("who was told: %v", got)
+			}
+			return got["adm-b2"]
+		}
+		// A write that leaves the limit in place tells nobody.
+		em.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.social", map[string]any{"value": false})
+		if n := told(); n != 0 {
+			t.Fatalf("%d told of a write that ends nothing", n)
+		}
+		list := em.do("GET", "/api/admin/tenants/"+f.tenB+"/domains", nil).want(t, 200, "")
+		domains, _ := list.body["domains"].([]any)
+		if len(domains) == 0 {
+			t.Fatalf("no domains: %s", list.raw)
+		}
+		for _, d := range domains {
+			em.do("DELETE", "/api/admin/tenants/"+f.tenB+"/domains/"+d.(map[string]any)["domain"].(string), nil).want(t, 204, "")
+		}
+		// The organisation is open to the session now: its limit is gone.
+		em.do("GET", "/api/spaces", nil, tenantHeader, f.tenB).want(t, 200, "")
+		if n := told(); n != 1 {
+			t.Fatalf("%d told of the limit ending, want 1", n)
+		}
+	})
+}

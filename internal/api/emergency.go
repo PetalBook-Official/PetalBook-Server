@@ -79,6 +79,26 @@ func (s *server) emergencyHolds(c *call, tenant string) bool {
 	return tenant != "" && s.gateOf(c, tenant).Code == auth.GateEmergency
 }
 
+// emergencyEnded runs after the handler of every request: when the request was let into an organisation by an
+// emergency proof, wrote, and the organisation is open to the same session afterwards, the write ended the proof's
+// limit (one hour, administration only), whatever it was: the rule turned off, the last provider that could sign in
+// disabled or deleted, the domains its providers stand on removed, or a way added later. The other administrators
+// are told once. The handlers that know what they did (the rule, a provider) have told already.
+func (s *server) emergencyEnded(c *call) {
+	if c.emergencyIn == "" || c.emergencyTold || c.p == nil || s.auth == nil {
+		return
+	}
+	switch c.r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return
+	}
+	if !s.gateOf(c, c.emergencyIn).Open() {
+		return
+	}
+	c.emergencyTold = true
+	s.auth.NoticeEmergencyAction(c.r.Context(), c.p, c.emergencyIn, auth.EmergencySignInOff, s.auth.ClientAddr(c.r), c.r.Header.Get("Accept-Language"))
+}
+
 // emergencyWarning is auth.Service.EmergencyWarning; none in single-user mode.
 func (s *server) emergencyWarning(c *call, tenant string) (bool, error) {
 	if s.single || s.auth == nil {

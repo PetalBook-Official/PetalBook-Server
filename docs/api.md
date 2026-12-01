@@ -12785,8 +12785,11 @@ held to its SSO; the way back in when the SSO fails is an emergency account.
   off, and disabling or deleting a sign-in provider of the organisation, each
   tell the other administrators once (`emergency_action` notification, payload
   `action` `sso_only_off`, `provider_disabled` or `provider_deleted`; security
-  mail; an `emergency_action` audit row), by the same path. The same acts by
-  anyone else tell nobody.
+  mail; an `emergency_action` audit row), by the same path. So does any other
+  write made under the proof after which the organisation is open to that
+  session (`action` `sign_in_off`: removing the domains its providers stand on,
+  for one), checked after every such request, so a way added later is told too.
+  The same acts by anyone else tell nobody.
 - Site administrators are not held to an organisation's SSO and need none.
 
 ### Joining, leaving, and creating organisations

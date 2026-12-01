@@ -84,7 +84,7 @@ const (
 	// NotifyEmergencyAction: someone in the person's organisation by emergency
 	// access did what ends its one-hour limit in practice (payload {"username",
 	// "name", "action": "sso_only_off" | "provider_disabled" |
-	// "provider_deleted"}; ref is that person). Sent to the organisation's other
+	// "provider_deleted" | "sign_in_off"}; ref is that person). Sent to the organisation's other
 	// enabled administrators.
 	NotifyEmergencyAction = "emergency_action"
 )

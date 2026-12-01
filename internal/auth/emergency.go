@@ -375,6 +375,9 @@ const (
 	EmergencySSOOnlyOff       = "sso_only_off"
 	EmergencyProviderDisabled = "provider_disabled"
 	EmergencyProviderDeleted  = "provider_deleted"
+	// EmergencySignInOff: single sign-on stopped holding the organisation by
+	// another change (its domains removed, say).
+	EmergencySignInOff = "sign_in_off"
 )
 
 // NoticeEmergencyAction tells the organisation's other administrators, once,

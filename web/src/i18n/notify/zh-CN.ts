@@ -130,6 +130,7 @@ export const notifyZhCN = {
         sso_only_off: '关闭了「只许单点登录」',
         provider_disabled: '停用了一个登录方式',
         provider_deleted: '删除了一个登录方式',
+        sign_in_off: '一项改动使单点登录无法再登录任何人',
       } as Record<string, string>,
     },
     joinRequested: {

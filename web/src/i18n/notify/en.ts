@@ -130,6 +130,7 @@ export const notifyEn: NotifyMessages = {
         sso_only_off: 'Single sign-on only was turned off',
         provider_disabled: 'A sign-in provider was disabled',
         provider_deleted: 'A sign-in provider was deleted',
+        sign_in_off: 'A change left single sign-on unable to sign anyone in',
       } as Record<string, string>,
     },
     joinRequested: {

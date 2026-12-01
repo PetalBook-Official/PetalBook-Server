@@ -158,6 +158,7 @@ func (s *server) enter(c *call, tenant string) bool {
 	}
 	// An emergency proof reaches the routes emergencyRoutes lists, and no other.
 	if g.Code == auth.GateEmergency && c.emergencyOK {
+		c.emergencyIn = tenant
 		return true
 	}
 	e := g.Error()

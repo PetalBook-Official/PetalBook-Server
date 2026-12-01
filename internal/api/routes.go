@@ -189,6 +189,10 @@ type call struct {
 	started string
 	// entered is the tenant of the request's space once its gate was asked and found open.
 	entered string
+	// emergencyIn is the organisation the request was let into by an emergency proof ("" otherwise), and
+	// emergencyTold that its administrators were told of what the request did under it (emergencyEnded).
+	emergencyIn   string
+	emergencyTold bool
 	// emergencyOK is set for a route an emergency proof reaches (emergencyRoutes): for it, and no other, a
 	// gate closed with auth.GateEmergency lets the request in.
 	emergencyOK bool
@@ -699,6 +703,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			s.withFileLimit(c)
 		}
 		rt.h(s, c)
+		s.emergencyEnded(c)
 	}
 }
 
