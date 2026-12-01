@@ -8,13 +8,14 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { t } from '@/i18n'
 import { cn } from 'cn'
 import { useTenant, type Place } from './TenantProvider'
 
-// Past this many places the sheet has a search box.
-const SEARCH_FROM = 8
+// Past this many places the list has a search box.
+export const SEARCH_FROM = 8
 
 const Mark = ({ place }: { place: Place }) =>
   place.home ? <House className="size-4 shrink-0" /> : <Building2 className="size-4 shrink-0" />
@@ -27,10 +28,12 @@ const Locked = () => (
     {t.tenantSwitcher.locked}
   </span>
 )
+const asksSomething = (p: Place) => p.verify !== undefined && p.verify.code !== 'emergency_scope'
 
 // The organization the app acts in, at the top of the sidebar: the personal home and the organizations the person is
-// in. Hidden while there is only one place. On a phone it opens as a full-height sheet with 44px rows (and a search
-// box past SEARCH_FROM places); elsewhere as a menu. An organization's own address is the web part's last PR.
+// in. Hidden while there is only one place. On a phone it opens as a full-height sheet with 44px rows; on a larger
+// screen as a menu, or, with many places, as a list with a search box (SEARCH_FROM). Both put the lock on an
+// organization that needs a verification, and choosing a place goes to its address (TenantProvider).
 export function TenantSwitcher() {
   const { current, places, switching, switchTo } = useTenant()
   const mobile = useIsMobile()
@@ -43,10 +46,16 @@ export function TenantSwitcher() {
   const face = (
     <>
       <Mark place={here} />
-      <span className="min-w-0 flex-1 truncate">{here.name}</span>
+      <span className="min-w-0 flex-1 truncate" title={here.name}>
+        {here.name}
+      </span>
       <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" />
     </>
   )
+  const pick = (id: string) => {
+    setOpen(false)
+    switchTo(id)
+  }
   if (mobile) {
     return (
       <>
@@ -70,17 +79,28 @@ export function TenantSwitcher() {
             <SheetHeader>
               <SheetTitle>{t.tenantSwitcher.title}</SheetTitle>
             </SheetHeader>
-            <PlaceList
-              places={places}
-              current={current}
-              onPick={(id) => {
-                setOpen(false)
-                switchTo(id)
-              }}
-            />
+            <PlaceList places={places} current={current} onPick={pick} />
           </SheetContent>
         </Sheet>
       </>
+    )
+  }
+  if (places.length > SEARCH_FROM) {
+    return (
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          aria-label={label}
+          disabled={switching}
+          className={trigger}
+          data-slot="tenant-switcher"
+          render={<button type="button" />}
+        >
+          {face}
+        </PopoverTrigger>
+        <PopoverContent align="start" className="max-h-[min(30rem,70dvh)] w-80 max-w-[calc(100vw-1rem)] p-1">
+          <PlaceList places={places} current={current} onPick={pick} compact />
+        </PopoverContent>
+      </Popover>
     )
   }
   return (
@@ -91,11 +111,11 @@ export function TenantSwitcher() {
       <DropdownMenuContent align="start" className="max-w-[min(24rem,calc(100vw-1rem))] min-w-56">
         <DropdownMenuRadioGroup value={current} onValueChange={(v) => switchTo(String(v))}>
           {places.map((p) => (
-            <DropdownMenuRadioItem key={p.id} value={p.id}>
+            <DropdownMenuRadioItem key={p.id} value={p.id} closeOnClick title={p.name}>
               <Mark place={p} />
               <span className="min-w-0 flex-1 truncate">{p.name}</span>
               {p.home && <span className="text-xs text-muted-foreground">{t.tenantSwitcher.homeNote}</span>}
-              {p.verify && p.verify.code !== 'emergency_scope' && <Locked />}
+              {asksSomething(p) && <Locked />}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
@@ -104,21 +124,25 @@ export function TenantSwitcher() {
   )
 }
 
-// The rows of the sheet: 44px tall, with a search box once there are many.
+// The list of places, with a search box once there are many. 44px rows on a phone (a name that is too long for the row
+// goes on to a second line there); `compact` is the same list in a popover on a larger screen, where a name is cut
+// short and the whole of it is in the row's title.
 export function PlaceList({
   places,
   current,
   onPick,
+  compact = false,
 }: {
   places: Place[]
   current: string
   onPick: (id: string) => void
+  compact?: boolean
 }) {
   const [query, setQuery] = useState('')
   const q = query.trim().toLocaleLowerCase()
   const shown = q ? places.filter((p) => p.name.toLocaleLowerCase().includes(q) || p.slug.includes(q)) : places
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 px-4 pb-4">
+    <div className={cn('flex min-h-0 flex-1 flex-col gap-2', compact ? 'p-1' : 'px-4 pb-4')}>
       {places.length > SEARCH_FROM && (
         <input
           type="search"
@@ -126,7 +150,7 @@ export function PlaceList({
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t.tenantSwitcher.search}
           aria-label={t.tenantSwitcher.search}
-          className="h-11 w-full rounded-lg border border-input bg-background px-3 text-base outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="h-11 w-full rounded-lg border border-input bg-background px-3 text-base outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:h-9 md:text-sm"
         />
       )}
       <ul className="min-h-0 flex-1 overflow-y-auto" role="listbox" aria-label={t.tenantSwitcher.title}>
@@ -135,15 +159,16 @@ export function PlaceList({
             <button
               type="button"
               onClick={() => onPick(p.id)}
+              title={p.name}
               className={cn(
-                'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-left text-base outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50',
+                'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg px-3 py-1.5 text-left text-base outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 md:min-h-9 md:text-sm',
                 p.id === current && 'font-medium',
               )}
             >
               <Mark place={p} />
-              <span className="min-w-0 flex-1 truncate">{p.name}</span>
+              <span className={cn('min-w-0 flex-1', compact ? 'truncate' : 'break-words')}>{p.name}</span>
               {p.home && <span className="shrink-0 text-xs text-muted-foreground">{t.tenantSwitcher.homeNote}</span>}
-              {p.verify && p.verify.code !== 'emergency_scope' && <Locked />}
+              {asksSomething(p) && <Locked />}
               {p.id === current && <Check className="size-4 shrink-0" aria-label={t.tenantSwitcher.current} />}
             </button>
           </li>

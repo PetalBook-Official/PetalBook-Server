@@ -142,6 +142,53 @@ describe('the organization switcher', () => {
   })
 })
 
+// The administrator is in `n` organizations, so the switcher has n + 1 places with their personal home.
+function organisations(n: number) {
+  return (d: FixtureData) => {
+    for (let i = 1; i <= n; i++) {
+      const org = addTenant(d, `org${String(i).padStart(2, '0')}`, `Organization ${i}`)
+      d.admin.members[org.id] = [
+        {
+          userId: d.auth.users[0].id,
+          role: 'admin',
+          via: 'created',
+          state: 'active',
+          emergency: false,
+          joined: '2026-11-01T09:00:00Z',
+        },
+      ]
+      sharedSpace(d, 'owner', `Space ${i}`).tenant = org.id
+    }
+  }
+}
+
+describe('the list of places on a larger screen', () => {
+  it('is a menu, with no search box, up to eight places', async () => {
+    await boot(organisations(7))
+    await settle(() => switcher() !== null, 'the switcher')
+    await click(switcher())
+    await settle(() => document.querySelectorAll('[role="menuitemradio"]').length === 8, 'eight places')
+    expect(document.querySelector('input[type="search"]')).toBeNull()
+  })
+
+  it('has a search box past eight, which finds an organization by its name', async () => {
+    await boot(organisations(9))
+    await settle(() => switcher() !== null, 'the switcher')
+    await click(switcher())
+    await settle(() => document.querySelector('input[type="search"]') !== null, 'the search box')
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(10)
+    const box = document.querySelector<HTMLInputElement>('input[type="search"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box, 'organization 7')
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect([...document.querySelectorAll('[role="option"]')].map((r) => r.textContent)).toEqual(['Organization 7'])
+    await click(document.querySelector('[role="option"] button'))
+    await settle(() => switcher()!.textContent!.includes('Organization 7'), 'the organization chosen')
+    expect(window.location.pathname.startsWith('/o/org07/')).toBe(true)
+  })
+})
+
 describe('the sheet of places (a phone)', () => {
   const places = (n: number) =>
     Array.from({ length: n }, (_, i) => ({
