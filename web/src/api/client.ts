@@ -307,10 +307,10 @@ export function onHold(fn: HoldListener): () => void {
   return () => void holdListeners.delete(fn)
 }
 
-// Paths where a 401 is an answer to the request itself (wrong password), not
-// a lost session.
+// Paths where a 401 is an answer to the request itself (wrong password, a
+// passkey not accepted at an organisation's verification), not a lost session.
 const SIGN_IN_PATHS =
-  /^\/(login|logout|setup|session|meta|captcha|invites\/(check|accept)|auth\/(providers|passkey\/(begin|finish)|oidc\/start|(oidc|saml|github)\/[^/]+\/start))$/
+  /^\/(login|logout|setup|session|session\/verify\/passkey\/(begin|finish)|meta|captcha|invites\/(check|accept)|auth\/(providers|passkey\/(begin|finish)|oidc\/start|(oidc|saml|github)\/[^/]+\/start))$/
 // Paths where 403 is an answer about the request itself (a wrong setup token,
 // a wrong current password, a member asking for admin things), not a refused
 // origin. Page and space endpoints have no such 403: a space of someone else
