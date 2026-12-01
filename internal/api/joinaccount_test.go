@@ -107,7 +107,9 @@ func TestInvitesAcceptedAtOnceAddThePersonOnce(t *testing.T) {
 		codes := make([]int, n)
 		var wg sync.WaitGroup
 		for i := range toks {
-			wg.Go(func() { codes[i] = clients[i].do("POST", "/api/account/invites/accept", map[string]any{"token": toks[i]}).code })
+			wg.Go(func() {
+				codes[i] = clients[i].do("POST", "/api/account/invites/accept", map[string]any{"token": toks[i]}).code
+			})
 		}
 		wg.Wait()
 		ok := 0
