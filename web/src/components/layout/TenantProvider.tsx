@@ -17,14 +17,7 @@ import { keys, useSession } from '@/api/hooks'
 import type { TenantVerify } from '@/api/types'
 import { adoptCurrentTenantId, HOME_TENANT } from '@/lib/currentTenant'
 import { keepOnlyIn, setOfflineAllowed } from '@/lib/offline'
-import {
-  addressFor,
-  addressSettled,
-  addressSlug,
-  parseAddress,
-  settleAddress,
-  writeAddressOrg,
-} from '@/lib/orgAddress'
+import { addressFor, addressSettled, addressSlug, parseAddress, settleAddress, writeAddressOrg } from '@/lib/orgAddress'
 import { mainClientOf, tenantClient } from '@/lib/tenantClient'
 import { viewAsId } from '@/lib/viewAs'
 import { t } from '@/i18n'
@@ -312,7 +305,9 @@ function Provider({ children }: { children: ReactNode }) {
     },
     [current, places],
   )
+  // The address is the browser's, written outside React (adopt writes it, then moves the tab): an effect's work.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (slug !== null && lookup.tenant) adopt(lookup.tenant)
   }, [slug, lookup.tenant, adopt])
   const state = useMemo(
