@@ -4253,6 +4253,13 @@
   "error": "string",
   "message": "string"
  },
+ "GET /api/spaces/{}/tenant 200": {
+  "tenant": "string"
+ },
+ "GET /api/spaces/{}/tenant 404": {
+  "error": "string",
+  "message": "string"
+ },
  "GET /api/spaces/{}/tree 200": {
   "folders": [
    {

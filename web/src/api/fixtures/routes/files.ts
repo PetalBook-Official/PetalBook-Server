@@ -17,7 +17,7 @@ import type {
 } from '../../types.ts'
 import type { DraftRec, SpaceData, StoredPage } from '../data/model.ts'
 import { add, find, hash, newId, paged, Refusal, remove, reply, rfc3339, type Ctx, type Route } from '../kit.ts'
-import { actingTenant, HOME_ID, inOrganisations, tenantOfSpace } from '../places.ts'
+import { actingTenant, HOME_ID, inOrganisations, membershipsOf, tenantOfSpace } from '../places.ts'
 import { matches, sortValue } from './query.ts'
 
 export const spaceOf = (c: Ctx): SpaceData =>
@@ -509,6 +509,21 @@ export const fileRoutes: Route[] = [
     (c) => {
       const name = c.query.get('name') ?? 'file'
       return reply(201, { path: `assets/${name}`, name, size: c.raw?.length ?? 0 })
+    },
+  ],
+
+  // The organization a space is in (a link to a space of another organization of the person's): only for a space the
+  // person is in, in an organization they are an active member of; any other is a space that does not exist.
+  [
+    'GET',
+    '/api/spaces/:space/tenant',
+    (c) => {
+      const s = spaceOf(c)
+      const who = c.data.auth.signedIn
+      const tenant = tenantOfSpace(s)
+      const active = who && membershipsOf(c.data, who).some((m) => m.id === tenant && m.state === 'active')
+      if (s.info.role === '' || (tenant !== HOME_ID && !active)) throw new Refusal(404, 'not_found', 'No such space.')
+      return { tenant }
     },
   ],
 

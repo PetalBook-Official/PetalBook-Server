@@ -450,3 +450,48 @@ func TestATokenOrGrantForAnOrganisationTheyAreNotInIsRefusedByMembership(t *test
 		f.memA.do("POST", "/api/oauth/consent", map[string]any{"req": req, "approve": true, "spaces": []string{f.spaceB}, "access": "read", "tenant": f.tenB}).want(t, 404, "not_found")
 	})
 }
+
+// A plain link to a space of another organisation of the same person needs the space's organisation: one answer
+// for members, and for anyone else the answer of a space that does not exist.
+func TestASpaceSaysItsOrganisationToItsMembersOnly(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{oauth: true, httpc: anyTLSClient()}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		inA, inB, home := f.dualSpaces(t)
+		for space, want := range map[string]string{inA: f.tenA, inB: f.tenB, home: store.DefaultTenantID} {
+			// Whatever organisation the tab is in: the space decides.
+			for _, h := range []string{f.tenA, f.tenB, store.DefaultTenantID} {
+				r := f.dual.do("GET", spacePath(space)+"/tenant", nil, tenantHeader, h).want(t, 200, "")
+				if r.body["tenant"] != want {
+					t.Errorf("space %s with header %s: %v, want %s", space, h, r.body, want)
+				}
+			}
+		}
+		none := f.admA.do("GET", spacePath(fakeID)+"/tenant", nil)
+		if none.code != 404 || none.body["error"] != "not_found" {
+			t.Fatalf("a space that does not exist answered %d %s", none.code, none.raw)
+		}
+		// Not a member of the space (and, for the first four, not of its organisation): the same answer, byte for byte.
+		// An administrator of the space's own organisation is told what every space route tells them (they manage it).
+		for name, c := range map[string]struct {
+			c     *client
+			space string
+		}{
+			"administrator of A, space of B": {f.admA, inB}, "member of A, space of B": {f.memA, inB},
+			"member of B, space of A": {f.memB, inA}, "administrator of B, space of A": {f.admB, inA},
+			"member of A, space of A": {f.memA, inA}, "member of B, space of B": {f.memB, inB},
+		} {
+			if r := c.c.do("GET", spacePath(c.space)+"/tenant", nil); r.code != 404 || r.raw != none.raw {
+				t.Errorf("%s: %d %s, want %s", name, r.code, r.raw, none.raw)
+			}
+		}
+		// A member of the space who is no longer an active member of its organisation is told no more.
+		if err := a.auth.SetMemberState(context.Background(), f.tenB, f.userDual, "suspended"); err != nil {
+			t.Fatal(err)
+		}
+		if r := f.dual.do("GET", spacePath(inB)+"/tenant", nil); r.code != 404 || r.raw != none.raw {
+			t.Errorf("a suspended member: %d %s", r.code, r.raw)
+		}
+		f.dual.do("GET", spacePath(inA)+"/tenant", nil).want(t, 200, "")
+	})
+}
