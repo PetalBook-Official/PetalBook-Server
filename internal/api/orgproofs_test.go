@@ -993,3 +993,27 @@ func TestTheHeadsOfASpaceWhoseOrganisationIsUnknownAreMissing(t *testing.T) {
 		}
 	})
 }
+
+// An administrator reaching a space of their organisation they are not a
+// member of is asked the organisation's proof before the space is opened: a
+// refused request never opens (or restores) it.
+func TestAnAdministratorsWayIntoASpaceAsksTheProofBeforeOpeningIt(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.duoID, map[string]any{"role": "admin"}).want(t, 200, "")
+		other := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Not duo's"}).want(t, 201, "").body["id"].(string)
+		f.tset(f.admB, f.tenB, "signin.passkeyRoles", []string{"admin"}).want(t, 200, "")
+		// Closed: switched off and on again.
+		f.root.do("POST", "/api/admin/spaces/"+other+"/disable", "{}").want(t, 204, "")
+		f.root.do("POST", "/api/admin/spaces/"+other+"/enable", "{}").want(t, 204, "")
+		a.mgr.Trim()
+		open := a.mgr.OpenCount()
+		duo := f.signIn(t, "duo")
+		duo.do("GET", "/api/spaces/"+other+"/members", nil, tenantHeader, store.DefaultTenantID).want(t, 403, "passkey_required")
+		if n := a.mgr.OpenCount(); n != open {
+			t.Fatalf("the refused request opened the space (%d open, %d before)", n, open)
+		}
+	})
+}

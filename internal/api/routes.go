@@ -765,20 +765,34 @@ func (s *server) openSpace(c *call, rt route) bool {
 		h, err = s.spaces.OpenMembership(r.Context(), c.p.User, spaceID)
 	}
 	if !self || errors.Is(err, spaces.ErrNotFound) {
-		if indexOnly(rt, r) {
-			h, err = s.spaces.OpenIndexAs(r.Context(), c.p.User, c.p.Access, spaceID)
-		} else {
-			h, err = s.spaces.OpenAs(r.Context(), c.p.User, c.p.Access, spaceID)
+		// A space reached otherwise than as its member (an administrator's way in) is its tenant's too: the
+		// organisation's proof comes before anything is said of the space, and before it is opened or restored.
+		admit := func(tenant string) bool {
+			if s.single || tenant == c.entered {
+				return true
+			}
+			if !s.enter(c, tenant) {
+				return false
+			}
+			c.entered = tenant
+			return true
 		}
+		if indexOnly(rt, r) {
+			h, err = s.spaces.OpenIndexAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
+		} else {
+			h, err = s.spaces.OpenAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
+		}
+	}
+	if errors.Is(err, spaces.ErrRefused) {
+		return false // answered by the gate
 	}
 	if err != nil {
 		s.fail(w, err)
 		return false
 	}
 	c.sp = h
-	// A space reached otherwise than as its member (an administrator's way in) is its tenant's too: the
-	// organisation's proof comes before anything is said of the space.
 	if !s.single && h.Info.TenantID != c.entered && !s.enter(c, h.Info.TenantID) {
+		// The way in as a member (leaving a space): no space was opened.
 		h.Release()
 		c.sp = nil
 		return false
