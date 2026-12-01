@@ -153,13 +153,15 @@ describe('an address that names an organization', () => {
       // The address is left as it was given, and nothing was asked of the organization.
       expect(path()).toBe(`/o/${slug}/`)
       expect(fx.requests.some((r) => r.tenant !== null && r.tenant === tenantOf(fx, 'hidden'))).toBe(false)
-      seen = [...seen, document.body.textContent ?? '']
+      // (Only the page itself: the frame around it, the switcher and the sidebar, fills in at its own pace.)
+      seen = [...seen, document.querySelector('main')?.textContent ?? '']
       await act(async () => root!.unmount())
       root = undefined
       host?.remove()
       vi.resetModules()
     }
     // The page says the same for both: nothing tells the one that exists from the one that does not.
+    expect(seen[0]).toContain(t.notFound)
     expect(seen[0].replace('hidden', '')).toBe(seen[1].replace('nowhere', ''))
   })
 

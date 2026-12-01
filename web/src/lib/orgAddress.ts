@@ -95,9 +95,12 @@ const withOrg = <T extends To>(to: T): T => {
   return { ...(to as Partial<Path>), pathname } as T
 }
 
+// (A path that starts with `//` and names no organization is folded too: the router would write it back as it holds
+// it, and the browser reads such a path as another site's.)
 const without = <L extends Pick<Location, 'pathname'>>(loc: L): L => {
   const { slug, path } = parseAddress(loc.pathname)
-  return slug === null ? loc : { ...loc, pathname: path }
+  if (slug !== null) return { ...loc, pathname: path }
+  return loc.pathname.startsWith('//') ? { ...loc, pathname: loc.pathname.replace(/^\/{2,}/, '/') } : loc
 }
 
 // The history of the browser, seen without `/o/{slug}`. What the router pushes is its own location, and the address

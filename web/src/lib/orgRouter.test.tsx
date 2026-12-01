@@ -96,3 +96,14 @@ describe('the routes under an address that names an organization', () => {
     }
   })
 })
+
+describe('an address whose path starts with two slashes', () => {
+  // `https://site//other.example` is this site's address with the path `//other.example`. Held as it stands, the
+  // router would write it back on its next navigation, where the browser reads it as another site's.
+  it('is seen by the routes as a path of this site, and never written back as another site', async () => {
+    const s = scene()
+    await boot(`${window.location.origin}//other.example/x`, s.routes)
+    expect(s.seen.every((p) => !p.startsWith('//'))).toBe(true)
+    expect(s.seen.at(-1)).toBe('/other.example/x')
+  })
+})
