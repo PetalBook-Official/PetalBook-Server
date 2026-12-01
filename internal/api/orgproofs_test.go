@@ -963,3 +963,33 @@ func TestAGrantIsAuthorisedByTheOrganisationsProofAtConsent(t *testing.T) {
 		dec(store.DefaultTenantID, home).want(t, 200, "")
 	})
 }
+
+// The heads of spaces ask each space's organisation for its proof; a space
+// whose organisation cannot be read is answered as one that is not there,
+// never with its head.
+func TestTheHeadsOfASpaceWhoseOrganisationIsUnknownAreMissing(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.ssoOnly(t, f.admB, f.tenB, true)
+		duo := f.signIn(t, "duo")
+		home := store.DefaultTenantID
+		heads := func() map[string]any {
+			t.Helper()
+			r := duo.do("GET", "/api/sync/heads?space="+f.spaceB, nil, tenantHeader, home).want(t, 200, "")
+			return r.body["heads"].(map[string]any)
+		}
+		if h := heads(); len(h) != 0 {
+			t.Fatalf("B's head without its proof: %v", h)
+		}
+		// The space's name is read again (it was renamed), and its row cannot be found: its tenant is unknown.
+		f.admB.do("PATCH", "/api/spaces/"+f.spaceB, map[string]any{"name": "Renamed"}).want(t, 200, "")
+		if _, err := a.st.Q().Exec(context.Background(), `DELETE FROM spaces WHERE id = ?`, f.spaceB); err != nil {
+			t.Fatal(err)
+		}
+		if h := heads(); len(h) != 0 {
+			t.Fatalf("the head of a space whose organisation is unknown: %v", h)
+		}
+	})
+}
