@@ -227,6 +227,11 @@ func AddMembership(ctx context.Context, q Q, m NewMembership) (added bool, err e
 			return ErrNotFound
 		}
 		added = true
+		// Joining by any way ends what a person's leaving said to the domain's
+		// automatic join.
+		if _, err := q.Exec(ctx, `DELETE FROM join_declined WHERE user_id = ? AND tenant_id = ?`, m.User, m.Tenant); err != nil {
+			return err
+		}
 		// One more person of the tenant (its row is locked above), with what
 		// they are (connected, dormant); a person of the home who is in no other
 		// organisation leaves the home's people.
@@ -752,6 +757,10 @@ func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdm
 		// What their sessions proved to the tenant: a membership made again
 		// starts with no proof.
 		if err := dropProofs(ctx, q, user, tenant); err != nil {
+			return err
+		}
+		// A domain's automatic join does not put them back at their next sign-in.
+		if _, err := q.Exec(ctx, `INSERT INTO join_declined(user_id, tenant_id, at) VALUES (?, ?, ?) ON CONFLICT (user_id, tenant_id) DO NOTHING`, user, tenant, ms(now)); err != nil {
 			return err
 		}
 		// Their tokens and OAuth grants bound to the tenant end with it, with the

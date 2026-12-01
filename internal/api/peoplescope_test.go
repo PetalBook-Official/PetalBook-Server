@@ -156,7 +156,9 @@ func TestRemovingTheSoleOwnerOrTheLastAdministratorIsRefused(t *testing.T) {
 		f := newTenFx(t, a)
 		base := "/api/admin/tenants/" + f.tenB + "/members/"
 		admB := mustUserID(t, a, "adm-b")
-		// adm-b alone owns Space B (mem-b is its editor): they cannot be removed from B without an heir.
+		// adm-b alone owns Space B, which only a group of viewers is in besides: they cannot be removed from B
+		// without an heir (an editor would inherit it by the plan, so mem-b leaves the space first).
+		f.admB.do("DELETE", "/api/spaces/"+f.spaceB+"/members/"+f.userB, nil).want(t, 204, "")
 		f.root.do("DELETE", base+admB, nil).want(t, 409, "heir_required")
 		// An administrator does not demote or remove themself.
 		f.admB.do("PATCH", base+admB, map[string]any{"role": "member"}).want(t, 409, "conflict")

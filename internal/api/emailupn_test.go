@@ -23,12 +23,9 @@ func TestATakenAddressIs409InEveryTenantAndSpelling(t *testing.T) {
 		mem := a.newClient("")
 		mem.do("POST", "/api/login", good("mem-b")).want(t, 200, "")
 		mem.do("PATCH", "/api/account", map[string]any{"email": "Ann@example.TEST"}).want(t, 409, "email_taken")
-		// An invite that would make an account with it (a new tenant's first
-		// administrator), before anything is made.
-		f.root.do("POST", "/api/admin/tenants", map[string]any{"slug": "zeta", "name": "Zeta", "admin": map[string]any{"username": "adm-z", "email": "ann@EXAMPLE.test"}}).want(t, 409, "email_taken")
-		if n := rowCount(t, a, `SELECT COUNT(*) FROM tenants WHERE slug = 'zeta'`); n != 0 {
-			t.Fatal("the tenant was made")
-		}
+		// An invite to an address an account holds is no refusal (3.7: its holder accepts it
+		// signed in, and the answer does not tell that an account holds it).
+		f.root.do("POST", "/api/admin/tenants", map[string]any{"slug": "zeta", "name": "Zeta", "admin": map[string]any{"username": "adm-z", "email": "ann@EXAMPLE.test"}}).want(t, 201, "")
 		// The holder may write it in another case.
 		f.root.do("PATCH", "/api/users/"+f.userA, map[string]any{"email": "Ann@Example.test"}).want(t, 200, "")
 	})

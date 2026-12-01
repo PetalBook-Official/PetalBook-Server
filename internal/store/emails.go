@@ -302,8 +302,8 @@ func EmailOwner(ctx context.Context, q Q, email string) (*EmailRow, error) {
 
 // EmailsHeld says which of the keys (EmailKey form) an account holds, under
 // the rule of EmailOwner (verified or not, primary or not, a deleted account
-// too): one statement per 200 keys on the unique index of the key.
-func EmailsHeld(ctx context.Context, q Q, keys []string) (map[string]bool, error) {
+// too, or only a deleted one, deletedOnly): one statement per 200 keys on the unique index of the key.
+func EmailsHeld(ctx context.Context, q Q, keys []string, deletedOnly bool) (map[string]bool, error) {
 	out := map[string]bool{}
 	for i := 0; i < len(keys); i += 200 {
 		chunk := keys[i:min(i+200, len(keys))]
@@ -311,8 +311,12 @@ func EmailsHeld(ctx context.Context, q Q, keys []string) (map[string]bool, error
 		for j, k := range chunk {
 			args[j] = k
 		}
+		cond := ``
+		if deletedOnly {
+			cond = ` AND u.deleted_at IS NOT NULL`
+		}
 		got, err := strCol(ctx, q, `SELECT e.email_key FROM user_emails e JOIN users u ON u.id = e.user_id WHERE e.email_key <> '' AND e.email_key IN (`+
-			strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`, args...)
+			strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`+cond, args...)
 		if err != nil {
 			return nil, err
 		}

@@ -438,6 +438,11 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 		}
 		return store.TrimSessions(ctx, q, userID, maxSessionsPerUser)
 	})
+	if err == nil && only == "" && !held {
+		// A domain that joins people by itself (auto) puts the account in at its
+		// sign-in; it asks the database nothing while no domain does.
+		s.joinByDomain(ctx, userID, "")
+	}
 	return token, err
 }
 

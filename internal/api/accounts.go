@@ -299,7 +299,9 @@ func (s *server) checkInvite(c *call) {
 		Username string `json:"username"`
 		Name     string `json:"name"`
 		Email    string `json:"email"`
-	}{inv.Role, rfc3339(inv.Expires), inv.Username, inv.Name, inv.Email})
+		// Tenant is the organisation the invitation is for (null for none): what the page says it asks of the person.
+		Tenant *tenantRefResp `json:"tenant"`
+	}{inv.Role, rfc3339(inv.Expires), inv.Username, inv.Name, inv.Email, s.inviteTenant(inv)})
 }
 
 func (s *server) acceptInvite(c *call) {

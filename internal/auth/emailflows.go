@@ -805,6 +805,8 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 		s.cfg.Spaces.UserChanged(ctx, *u)
 	}
 	s.Audit(AuditEvent{Kind: "email_verified", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": t.Email, "primary": primary}})
+	// An address of a domain that joins people by itself puts the account in.
+	s.joinByDomain(ctx, u.ID, ip)
 	return nil
 }
 

@@ -239,6 +239,10 @@ var routeTable = []route{
 	{"DELETE", "/api/account/tokens/{id}", signedIn.always(), true, false, false, (*server).revokeMyToken},
 	{"GET", "/api/account/grants", signedIn.always(), true, false, false, (*server).listMyGrants},
 	{"DELETE", "/api/account/grants/{id}", signedIn.always(), true, false, false, (*server).revokeMyGrant},
+	{"POST", "/api/account/invites/accept", signedIn.always(), true, false, false, (*server).acceptInviteAsAccount},
+	{"GET", "/api/account/joinable", signedIn.always(), true, false, false, (*server).joinable},
+	{"POST", "/api/join-requests", signedIn.always(), true, false, false, (*server).requestJoin},
+	{"DELETE", "/api/account/join-requests/{id}", signedIn.always(), true, false, false, (*server).withdrawJoin},
 	{"GET", "/api/account/tenants/{tenant}/leave", signedIn.always(), true, false, false, (*server).leavePlan},
 	{"DELETE", "/api/account/tenants/{tenant}", signedIn.always(), true, false, false, (*server).leaveTenant},
 	// The grant is bound to an organisation the person chooses; the handlers refuse with feature_off when MCP is off in every one they could choose.

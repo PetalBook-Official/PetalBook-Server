@@ -110,18 +110,18 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 		out[i] = InviteOutcome{ID: invs[i].ID, Token: token, Link: s.inviteLink(token)}
 		made = append(made, i)
 	}
-	// An address any account holds (a disabled or deleted one's too) is 409
-	// email_taken, as CleanInviteFill says: the invite would make an account it
-	// cannot have, and its mail would go to someone else's address. One with an
-	// open invite of the tenant is not invited (nor mailed) again. One lookup
-	// per 200 addresses for each.
+	// An address an account holds is invited like any other (3.7): the person
+	// accepts signed in and gets a membership, and the row says the same either
+	// way. One held by a deleted account is 409 email_taken, as CleanInviteFill
+	// says: nobody could accept it. One with an open invite of the tenant is not
+	// invited (nor mailed) again. One lookup per 200 addresses for each.
 	mailKeys := make([]string, 0, len(made))
 	for _, i := range made {
 		if k, ok := store.EmailKey(invs[i].Email); ok {
 			mailKeys = append(mailKeys, k)
 		}
 	}
-	held, err := store.EmailsHeld(ctx, s.st.Q(), mailKeys)
+	held, err := store.EmailsHeld(ctx, s.st.Q(), mailKeys, true)
 	if err != nil {
 		return nil, nil, err
 	}

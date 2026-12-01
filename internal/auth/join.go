@@ -96,6 +96,7 @@ func (s *Service) DomainJoinOpen(ctx context.Context) bool {
 
 // JoinStatus is a request as the person who made it sees it (the waiting page).
 type JoinStatus struct {
+	ID         string
 	State      string
 	TenantSlug string
 	TenantName string
@@ -108,7 +109,7 @@ type JoinStatus struct {
 
 func (s *Service) joinStatus(ctx context.Context, r store.JoinRequest) *JoinStatus {
 	ref, _ := s.st.TenantRefOf(r.TenantID)
-	return &JoinStatus{State: r.StateAt(s.now()), TenantSlug: ref.Slug, TenantName: ref.Name, Username: r.Username, Email: r.Email,
+	return &JoinStatus{ID: r.ID, State: r.StateAt(s.now()), TenantSlug: ref.Slug, TenantName: ref.Name, Username: r.Username, Email: r.Email,
 		Created: r.Created, Expires: r.Expires, DecidedAt: r.DecidedAt}
 }
 
@@ -383,6 +384,10 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, tena
 	}
 	if s.st.TenantDisabled(tenant) {
 		return r, nil, errTenantDisabled()
+	}
+	// A request an account made (3.7) makes no account: it adds a membership.
+	if r.UserID != "" {
+		return s.approveAccountJoin(ctx, actor, r, role, ip)
 	}
 	// A request made with a social sign-in makes no password account: only the
 	// password ones are held to ssoOnly (the social one is asked below).

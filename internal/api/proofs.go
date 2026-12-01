@@ -28,6 +28,10 @@ var proofFree = map[string]bool{
 	"PUT /api/session/tenant": true,
 	// Leaving an organisation needs none of its proofs: nobody is kept in by what they cannot verify.
 	"GET /api/account/tenants/{tenant}/leave": true,
+	"POST /api/account/invites/accept":        true,
+	"GET /api/account/joinable":               true,
+	"POST /api/join-requests":                 true,
+	"DELETE /api/account/join-requests/{id}":  true,
 	"DELETE /api/account/tenants/{tenant}":    true,
 	"GET /api/account":                        true,
 	"GET /api/account/passkeys":               true,

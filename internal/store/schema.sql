@@ -1282,7 +1282,7 @@ CREATE TABLE join_requests (
 );
 -- A pending request holds its username, and one person (address) has one
 -- pending request per tenant.
-CREATE UNIQUE INDEX join_requests_username ON join_requests(username) WHERE state = 'pending';
+CREATE UNIQUE INDEX join_requests_username ON join_requests(username) WHERE state = 'pending' AND user_id = '';
 CREATE UNIQUE INDEX join_requests_person ON join_requests(tenant_id, email_key) WHERE state = 'pending';
 -- And an account (3.7: one that asks to join) has one per tenant.
 CREATE UNIQUE INDEX join_requests_account ON join_requests(tenant_id, user_id) WHERE state = 'pending' AND user_id <> '';
@@ -1293,6 +1293,17 @@ CREATE INDEX join_requests_all ON join_requests(tenant_id, created, id);
 CREATE INDEX join_requests_expires ON join_requests(expires) WHERE state = 'pending';
 -- Cancelling a domain's pending requests when it goes.
 CREATE INDEX join_requests_domain ON join_requests(tenant_id, domain) WHERE state = 'pending';
+
+-- A person who left an organization, or was taken out of it, is not put back in
+-- by its domain's automatic join at their next sign-in (3.7): one row says so,
+-- until they join it again by any way (AddMembership deletes it). Asking to
+-- join (POST /api/join-requests) is how they come back.
+CREATE TABLE join_declined (
+  user_id   TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tenant_id TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  at        BIGINT NOT NULL,
+  PRIMARY KEY (user_id, tenant_id)
+);
 
 -- Background work, one row per job whatever its kind (internal/jobs): a bulk
 -- action over many spaces, people or items now; exports, recycle actions,
