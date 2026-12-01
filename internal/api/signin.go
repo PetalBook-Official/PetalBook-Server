@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -72,6 +73,9 @@ var signinRoutes = []route{
 
 	{"POST", "/api/auth/passkey/begin", public.always(), true, false, false, (*server).passkeyBegin},
 	{"POST", "/api/auth/passkey/finish", public.always(), true, false, false, (*server).passkeyFinish},
+
+	{"POST", "/api/session/verify/passkey/begin", signedIn.always(), true, false, false, (*server).verifyPasskeyBegin},
+	{"POST", "/api/session/verify/passkey/finish", signedIn.always(), true, false, false, (*server).verifyPasskeyFinish},
 
 	{"GET", "/api/account/passkeys", signedIn.always(), true, false, false, (*server).listAccountPasskeys},
 	{"POST", "/api/account/passkeys/begin", signedIn.always(), true, false, false, (*server).accountPasskeyBegin},
@@ -187,6 +191,8 @@ func (s *server) ssoStartJSON(c *call, kind, slug string) {
 		Intent string `json:"intent"`
 		Token  string `json:"token"`
 		Return string `json:"return"`
+		// Tenant is the organisation (id or slug) a signed-in person verifies themselves to (intent verify).
+		Tenant string `json:"tenant"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
 		return
@@ -200,6 +206,15 @@ func (s *server) ssoStartJSON(c *call, kind, slug string) {
 	if c.p != nil {
 		u := c.user()
 		bp.User = &u
+	}
+	if req.Intent == "verify" && c.self != nil && c.self.Grant == nil {
+		// The session that asks, for an organisation it is an active member of: anything else is answered by
+		// SSOBegin as a provider that is not there.
+		u := c.self.User
+		bp.User, bp.Session = &u, c.self.SessionID
+		if id, ok := s.resolveTenant(strings.TrimSpace(req.Tenant)); ok {
+			bp.Tenant, bp.Member = id, c.self.Access.Active(id)
+		}
 	}
 	res, err := s.auth.SSOBegin(c.r.Context(), kind, slug, bp, s.auth.ClientAddr(c.r))
 	if err != nil {

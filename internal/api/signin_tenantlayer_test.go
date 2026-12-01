@@ -11,8 +11,9 @@ import (
 
 // The sign-in policy an organisation decides inside what the site allows:
 // sessions.*, signin.passkeyRoles, captcha.contexts and signin.mode have a
-// tenant layer, and what enforces them asks for the tenant of the person
-// concerned. The fixture is two organisations (acme and beta) besides the
+// tenant layer. sessions.* and signin.passkeyRoles of an organisation are
+// asked when it is entered (3.7, orgproofs_test.go); a person's own sign-in
+// and session follow the site. The fixture is two organisations (acme and beta) besides the
 // default tenant (root's), each with a member.
 type tlFx struct {
 	*domFx
@@ -52,7 +53,9 @@ func sessionMaxAge(r result, name string) int {
 	return 0
 }
 
-func TestATenantsSessionLifetimesApplyToItsPeople(t *testing.T) {
+// An organisation's lifetimes cap its proof in a session, never the session:
+// the cookie and the account's session are the site's.
+func TestATenantsSessionLifetimesCapItsProof(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newTLFx(t, a)
@@ -61,44 +64,47 @@ func TestATenantsSessionLifetimesApplyToItsPeople(t *testing.T) {
 		// Not above the maximum, and not above what the site allows.
 		f.tset(f.admB, f.tenB, "sessions.idleDays", 2).want(t, 200, "")
 		f.tset(f.admB, f.tenB, "sessions.maxDays", 120).want(t, 409, "setting_restricted")
-		// A new session lasts as long as its person's tenant says.
+		// A new session lasts as long as the site says, whoever's it is.
 		day := 24 * 60 * 60
 		login := func(user string) result {
 			return a.newClient("").do("POST", "/api/login", good(user))
 		}
-		if got := sessionMaxAge(login("mb"), a.auth.SessionCookieName()); got != 5*day {
-			t.Fatalf("acme's cookie lasts %d seconds", got)
+		for _, user := range []string{"mb", "mc", "md"} {
+			if got := sessionMaxAge(login(user), a.auth.SessionCookieName()); got != 90*day {
+				t.Fatalf("the cookie of %s lasts %d seconds", user, got)
+			}
 		}
-		if got := sessionMaxAge(login("mc"), a.auth.SessionCookieName()); got != 90*day {
-			t.Fatalf("beta's cookie lasts %d seconds", got)
-		}
-		if got := sessionMaxAge(login("md"), a.auth.SessionCookieName()); got != 90*day {
-			t.Fatalf("the default tenant's cookie lasts %d seconds", got)
-		}
-		// Idle for two days: acme's people are out; nobody else is.
+		// Idle for two days: acme asks its people again; nobody is signed out, and nobody else is asked.
 		a.clock.Advance(49 * time.Hour)
-		f.mB.do("GET", "/api/account", nil).want(t, 401, "unauthenticated")
-		f.admB.do("GET", "/api/account", nil).want(t, 401, "unauthenticated")
-		f.mC.do("GET", "/api/account", nil).want(t, 200, "")
+		for _, c := range []*client{f.mB, f.admB} {
+			c.do("GET", "/api/account", nil).want(t, 200, "")
+			in(c, f.tenB).want(t, 401, "session_expired_for_tenant")
+			in(c, store.DefaultTenantID).want(t, 200, "")
+		}
+		in(f.mC, f.tenC).want(t, 200, "")
 		f.mD.do("GET", "/api/account", nil).want(t, 200, "")
 		f.root.do("GET", "/api/account", nil).want(t, 200, "")
-		// Used every day, acme's session still ends at its maximum.
+		// Used every day, acme's proof still ends at its maximum; the session goes on.
 		mb := a.newClient("")
 		mb.do("POST", "/api/login", good("mb")).want(t, 200, "")
-		for range 4 {
+		for range 3 {
 			a.clock.Advance(36 * time.Hour)
-			mb.do("GET", "/api/account", nil)
-			f.mC.do("GET", "/api/account", nil).want(t, 200, "")
+			in(mb, f.tenB).want(t, 200, "")
+			in(f.mC, f.tenC).want(t, 200, "")
 		}
-		mb.do("GET", "/api/account", nil).want(t, 401, "unauthenticated")
-		// The sweep keeps by the person's tenant: acme's old sessions go, beta's stay.
+		a.clock.Advance(36 * time.Hour)
+		in(mb, f.tenB).want(t, 401, "session_expired_for_tenant")
+		mb.do("GET", "/api/account", nil).want(t, 200, "")
+		// The sweep goes by the site's lifetimes: nobody's session is removed.
 		a.auth.Sweep(t.Context())
-		f.mC.do("GET", "/api/account", nil).want(t, 200, "")
+		mb.do("GET", "/api/account", nil).want(t, 200, "")
+		in(f.mC, f.tenC).want(t, 200, "")
 	})
 }
 
 // A site lock or tighten holds the tenant to the site's lifetimes, even for a
-// value stored before; allow lets it lengthen them.
+// value stored before. Allow lets it store a longer one, which gives its
+// people nothing: the session is the account's and ends as the site says.
 func TestASiteHoldsATenantsSessionLifetimes(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
@@ -107,16 +113,18 @@ func TestASiteHoldsATenantsSessionLifetimes(t *testing.T) {
 		f.tset(f.admB, f.tenB, "sessions.maxDays", 91).want(t, 409, "setting_restricted")
 		f.lowerOf(t, "sessions.maxDays", map[string]any{"mode": "allow"})
 		f.tset(f.admB, f.tenB, "sessions.maxDays", 200).want(t, 200, "")
-		// Allowed, the tenant's people outlast the site's 90 days (the site's own session does not).
-		for range 5 {
+		// Allowed or not, the tenant's people do not outlast the site's 90 days.
+		for range 4 {
 			a.clock.Advance(20 * 24 * time.Hour)
 			f.mB.do("GET", "/api/account", nil).want(t, 200, "")
+			in(f.mB, f.tenB).want(t, 200, "")
 		}
+		a.clock.Advance(20 * 24 * time.Hour)
+		f.mB.do("GET", "/api/account", nil).want(t, 401, "unauthenticated")
 		f.root = a.newClient("")
 		f.root.do("POST", "/api/login", good("root")).want(t, 200, "")
 		// The site tightens again: the tenant's longer value is kept, not in effect.
 		f.lowerOf(t, "sessions.maxDays", map[string]any{"mode": "tighten"})
-		f.mB.do("GET", "/api/account", nil).want(t, 401, "unauthenticated")
 		// Locked: the tenant cannot write at all.
 		f.lowerOf(t, "sessions.maxDays", map[string]any{"mode": "lock"})
 		f.admB = a.newClient("")
@@ -146,33 +154,43 @@ func TestSessionChecksReadTheSettingsFromTheCache(t *testing.T) {
 	})
 }
 
+// signin.passkeyRoles of an organisation is asked of the role a person has in
+// it, when they enter it: nobody's sign-in is held for it.
 func TestATenantsPasskeyRolesApplyToItsPeople(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newTLFx(t, a)
-		held := func(user string) bool {
+		// asked: a new password session is not held, and the tenant asks it for a passkey.
+		asked := func(user, tenant string) bool {
+			t.Helper()
 			c := a.newClient("")
 			c.do("POST", "/api/login", good(user)).want(t, 200, "")
-			return c.do("GET", "/api/session", nil).want(t, 200, "").body["hold"] == "passkey"
+			if c.do("GET", "/api/session", nil).want(t, 200, "").body["hold"] != nil {
+				t.Fatalf("the sign-in of %s is held for an organisation's rule", user)
+			}
+			r := in(c, tenant)
+			if r.code != 200 {
+				r.want(t, 403, "passkey_required")
+			}
+			return r.code != 200
 		}
+		// acme's administrator registers a first passkey in the fixture's session, which presents it: that session
+		// goes on administering acme once a passkey is asked of administrators (a new one of theirs is asked).
+		f.admB.register(t, newVKey(mustUserID(t, a, "adm-b")), "k").want(t, 201, "")
 		f.tset(f.admB, f.tenB, "signin.passkeyRoles", []string{"nobody"}).want(t, 400, "invalid")
 		f.tset(f.admB, f.tenB, "signin.passkeyRoles", []string{"member"}).want(t, 200, "")
-		if !held("mb") || held("mc") || held("md") || held("adm-b") {
+		if !asked("mb", f.tenB) || asked("mc", f.tenC) || asked("md", store.DefaultTenantID) || asked("adm-b", f.tenB) {
 			t.Fatal("the requirement is acme's members' alone")
 		}
-		// The person's page says so too.
-		mbID := mustUserID(t, a, "mb")
-		if f.admB.do("GET", "/api/users/"+mbID, nil).want(t, 200, "").user()["passkeyRequired"] != true {
-			t.Fatal("passkeyRequired")
-		}
-		// The site requires one of administrators: the tenant keeps the site's role and adds its own.
+		// The site requires one of administrators: the tenant keeps the site's role and adds its own. (The
+		// organisations' administrators are members at home: their sign-in is not held, their organisation asks.)
 		f.root.putSetting("signin.passkeyRoles", []string{"admin"}).want(t, 200, "")
 		f.tset(f.admB, f.tenB, "signin.passkeyRoles", []string{"member"}).want(t, 409, "setting_restricted")
-		if held("mb") || !held("adm-b") || !held("adm-c") || held("mc") {
+		if asked("mb", f.tenB) || !asked("adm-b", f.tenB) || !asked("adm-c", f.tenC) || asked("mc", f.tenC) {
 			t.Fatal("the site's role holds the tenant; its own value is kept, not in effect")
 		}
 		f.tset(f.admB, f.tenB, "signin.passkeyRoles", []string{"admin", "member"}).want(t, 200, "")
-		if !held("mb") || !held("adm-b") || held("mc") {
+		if !asked("mb", f.tenB) || !asked("adm-b", f.tenB) || asked("mc", f.tenC) {
 			t.Fatal("the tenant adds to the site's")
 		}
 		// Locked at the site: the tenant writes nothing.
@@ -181,17 +199,21 @@ func TestATenantsPasskeyRolesApplyToItsPeople(t *testing.T) {
 	})
 }
 
-// The interim rule of 3.7 (until each organisation's proofs): a person is held to the gate of every organisation
-// they are an active member of, so one that requires a passkey of its members holds a person of two, a
-// suspended membership included; leaving the organisation lifts it.
-func TestAPersonOfTwoTenantsIsHeldToEachOnesGate(t *testing.T) {
+// A person of two organisations is asked by each for what it requires, where
+// they enter it (3.7): one that requires a passkey of its members asks them
+// there and nowhere else; a suspended membership asks nothing and reaches
+// nothing; a membership that ended is no tenant of theirs.
+func TestAPersonOfTwoTenantsIsAskedByEachWhereTheyEnterIt(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newTLFx(t, a)
-		held := func(user string) bool {
+		signIn := func() *client {
+			t.Helper()
 			c := a.newClient("")
-			c.do("POST", "/api/login", good(user)).want(t, 200, "")
-			return c.do("GET", "/api/session", nil).want(t, 200, "").body["hold"] == "passkey"
+			if r := c.do("POST", "/api/login", good("mb")).want(t, 200, ""); r.body["hold"] != nil {
+				t.Fatalf("the sign-in is held for an organisation's rule: %s", r.raw)
+			}
+			return c
 		}
 		mbID := mustUserID(t, a, "mb")
 		if _, err := store.AddMembership(context.Background(), a.st.Q(), store.NewMembership{Tenant: f.tenC, User: mbID, Role: "member", Via: store.ViaAdmin, Now: time.Now()}); err != nil {
@@ -199,17 +221,18 @@ func TestAPersonOfTwoTenantsIsHeldToEachOnesGate(t *testing.T) {
 		}
 		a.auth.Forget(mbID) // the membership was written under the service: its cache is stale
 		f.tset(f.admC, f.tenC, "signin.passkeyRoles", []string{"member"}).want(t, 200, "")
-		if !held("mb") {
-			t.Fatal("a person of B and C is held to C's passkey rule")
-		}
+		c := signIn()
+		in(c, f.tenC).want(t, 403, "passkey_required")
+		in(c, f.tenB).want(t, 200, "")
+		in(c, store.DefaultTenantID).want(t, 200, "")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenC+"/members/"+mbID, map[string]any{"state": "suspended"}).want(t, 200, "")
-		if !held("mb") {
-			t.Fatal("a suspension never loosens a rule: a suspended membership still holds them")
-		}
+		c = signIn()
+		in(c, f.tenC).want(t, 404, "not_found")
+		in(c, f.tenB).want(t, 200, "")
 		f.root.do("DELETE", "/api/admin/tenants/"+f.tenC+"/members/"+mbID, nil).want(t, 204, "")
-		if held("mb") {
-			t.Fatal("a person who left the organisation is no longer held to it")
-		}
+		c = signIn()
+		in(c, f.tenC).want(t, 404, "not_found")
+		in(c, f.tenB).want(t, 200, "")
 	})
 }
 
@@ -362,8 +385,9 @@ func TestATenantsCaptchaWriteIgnoresTheSitesOtherForms(t *testing.T) {
 	})
 }
 
-// A site administrator who belongs to an organisation follows the site's
-// sessions and passkey roles, not the organisation's.
+// A site administrator who belongs to an organisation is never asked by it:
+// neither its lifetimes nor its passkey roles hold them, where its own people
+// are asked again.
 func TestSiteAdministratorsKeepTheSitesSessionsAndPasskeyRules(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
@@ -384,8 +408,10 @@ func TestSiteAdministratorsKeepTheSitesSessionsAndPasskeyRules(t *testing.T) {
 		for range 4 {
 			a.clock.Advance(36 * time.Hour)
 			sa.do("GET", "/api/account", nil).want(t, 200, "")
+			in(sa, f.tenB).want(t, 200, "")
 		}
-		f.mB.do("GET", "/api/account", nil).want(t, 401, "unauthenticated")
+		f.mB.do("GET", "/api/account", nil).want(t, 200, "")
+		in(f.mB, f.tenB).want(t, 401, "session_expired_for_tenant")
 	})
 }
 
@@ -429,9 +455,10 @@ func TestAnUnknownTenantIsCountedBeforeItIsRefused(t *testing.T) {
 	})
 }
 
-// The sweep keeps by each person's tenant: a tenant that allows 200 days keeps
-// a session idle for 95; one with shorter limits loses it, the others' stay.
-func TestTheSweepUsesTheTenantsCutoffs(t *testing.T) {
+// The sweep goes by the site's lifetimes, whatever an organisation's are: one
+// with a shorter idle time asks its people again and their session is kept;
+// one allowed a longer one keeps nobody past the site's.
+func TestTheSweepUsesTheSitesCutoffs(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newTLFx(t, a)
@@ -445,13 +472,27 @@ func TestTheSweepUsesTheTenantsCutoffs(t *testing.T) {
 		mb, mc := a.newClient(""), a.newClient("")
 		mb.do("POST", "/api/login", good("mb")).want(t, 200, "")
 		mc.do("POST", "/api/login", good("mc")).want(t, 200, "")
+		stored := func(user string) int {
+			var n int
+			if err := a.st.Q().QueryRow(t.Context(), `SELECT COUNT(*) FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.username = ?`, user).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		before := stored("mc")
+		a.clock.Advance(10 * 24 * time.Hour)
+		a.auth.Sweep(t.Context())
+		if stored("mc") != before {
+			t.Fatal("beta's shorter idle time removed a session")
+		}
+		mc.do("GET", "/api/account", nil).want(t, 200, "")
+		in(mc, f.tenC).want(t, 401, "session_expired_for_tenant")
+		in(mb, f.tenB).want(t, 200, "")
 		a.clock.Advance(95 * 24 * time.Hour)
 		a.auth.Sweep(t.Context())
-		mb.do("GET", "/api/account", nil).want(t, 200, "")
-		mc.do("GET", "/api/account", nil).want(t, 401, "unauthenticated")
-		var n int
-		if err := a.st.Q().QueryRow(t.Context(), `SELECT COUNT(*) FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.username = 'mc'`).Scan(&n); err != nil || n != 0 {
-			t.Fatalf("beta's session is still stored: %d %v", n, err)
+		mb.do("GET", "/api/account", nil).want(t, 401, "unauthenticated")
+		if stored("mb") != 0 || stored("mc") != 0 {
+			t.Fatalf("sessions idle past the site's time are still stored: %d %d", stored("mb"), stored("mc"))
 		}
 	})
 }

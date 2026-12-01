@@ -678,6 +678,11 @@ func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keep
 		if _, err = q.Exec(ctx, `DELETE FROM group_members WHERE user_id = ? AND group_id IN (SELECT id FROM groups WHERE tenant_id = ?)`, user, tenant); err != nil {
 			return err
 		}
+		// What their sessions proved to the tenant: a membership made again
+		// starts with no proof.
+		if err := dropProofs(ctx, q, user, tenant); err != nil {
+			return err
+		}
 		// Their custom roles of the tenant: held in it, by a role of it, or in
 		// one of its spaces.
 		_, err = q.Exec(ctx, `DELETE FROM role_grants WHERE subject_kind = 'user' AND subject_id = ? AND (tenant_id = ?

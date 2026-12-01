@@ -80,6 +80,7 @@
   "name_taken",
   "needs_mail",
   "needs_tenancy",
+  "no_passkey",
   "no_permission",
   "no_storage_target",
   "no_text",

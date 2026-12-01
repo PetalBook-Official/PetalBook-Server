@@ -123,10 +123,6 @@ type Config struct {
 
 // Service is safe for concurrent use.
 type Service struct {
-	// entryHook replaces the read of a person's account and memberships that
-	// the sign-in gates make (tests inject a failure with it).
-	entryHook func(ctx context.Context, id string) (*store.User, authz.Subject, error)
-
 	cfg    Config
 	st     *store.Store
 	log    *slog.Logger
@@ -220,9 +216,9 @@ type cachedSession struct {
 	held      bool
 	holdBy    string // what a held session waits for: "" a passkey, HoldPassword a new password
 	loaded    time.Time
-	// The context and the proofs reserved for 3.7, as read with the session.
-	// Never written back; the map is replaced whole (UpdateSessionState drops
-	// the entry), never changed in place.
+	// The organisation the session last chose and its proofs (3.7), as read
+	// with the session. The map is replaced whole, never changed in place: a
+	// request holds it without the lock.
 	currentTenant string
 	proofs        map[string]store.Proof
 }
@@ -252,6 +248,10 @@ type Principal struct {
 	// it has not; it is only the fallback of a request that names none, and may
 	// no longer be one the person is in (the API checks it).
 	CurrentTenant string
+	// Proofs are what the session proved, by tenant (3.7): the personal home's
+	// is the sign-in, an organisation's a verification made for it since. Read
+	// only: the map is shared with the session cache.
+	Proofs map[string]store.Proof
 	// Grant is set when the request is made with a credential of narrower
 	// reach than the person (an API token, later an OAuth access token); nil
 	// for a session and for the built-in user.
@@ -490,7 +490,7 @@ func (s *Service) SessionCookie(ctx context.Context, token string) *http.Cookie 
 	max := st.max
 	if row, _, err := store.LookupSession(ctx, s.st.Q(), hashToken(token)); err == nil {
 		if u, _, err := s.cachedEntry(ctx, row.UserID); err == nil {
-			if _, m := s.lifetimesOfPerson(ctx, st, u); m > 0 {
+			if _, m := s.lifetimesOfPerson(ctx, st, u); m > 0 { // the personal home's
 				max = m
 			}
 		}

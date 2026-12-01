@@ -192,38 +192,35 @@ func (s *Service) ownSSOOn(ctx context.Context, tenant string) bool {
 }
 
 // mayUse says whether the account u may sign in (or link, or be made)
-// through the provider, once the provider has said who it is (3.6 d3):
+// through the provider, once the provider has said who it is. Signing in
+// follows the site (3.7): no organisation's rule is asked here, only whether
+// the provider is one that may speak for this account at all.
 //
-//   - a tenant's own provider: only an account of that tenant, and never a
-//     site administrator (the tenant's administrators control the provider,
-//     and could point it at an identity provider of their own);
-//   - a site SSO provider offered to a list: only an account of a tenant on it;
-//   - a site social provider: only when the account's tenant allows it
-//     (signin.social).
+//   - a tenant's own provider: only a member of that tenant (of any state: a
+//     suspended one still signs in to their own account, and reaches nothing of
+//     the tenant), and never a site administrator or anyone who holds a site
+//     key (the tenant's administrators control the provider, and could point
+//     it at an identity provider of their own). A member of several
+//     organisations uses each one's;
+//   - a site SSO provider offered to a list: an account whose personal home is
+//     on it, or who is a member of an organisation on it;
+//   - a site social provider: when the site allows it (signin.social of the
+//     personal home), and not while the site requires single sign-on.
 //
-// The refusal is not_allowed, audited with the account.
+// What the session so made proves to each organisation is the gate's to say
+// (GateOf). The refusal is not_allowed, audited with the account.
 func (s *Service) mayUse(ctx context.Context, rt *providerRT, u store.User) error {
-	// Interim rule (heldTo; PR 6 replaces it with proofs): the strictest wins,
-	// so the provider must be allowed by every organisation the person is held
-	// to, and a read of the memberships that fails refuses.
-	gates, err := s.heldTo(ctx, &u)
-	if err != nil {
-		return err
-	}
 	if rt.row.Owner != store.ProviderSite {
 		if u.IsSiteAdmin() {
 			return notAllowed(&u)
 		}
-		for _, h := range gates {
-			if h.tenant != rt.row.Owner {
-				return notAllowed(&u)
-			}
-		}
+		// Read now, not from the cache: the sign-in itself may have just made
+		// the membership or changed what the person holds.
 		sub, err := s.SubjectOf(ctx, u)
 		if err != nil {
 			return err
 		}
-		if !sub.Site.Empty() { // a custom role of the site
+		if _, in := sub.Members[rt.row.Owner]; !in || !sub.Site.Empty() {
 			return notAllowed(&u)
 		}
 		return nil
@@ -233,28 +230,28 @@ func (s *Service) mayUse(ctx context.Context, rt *providerRT, u store.User) erro
 	if rt.row.Class == ClassSSO && u.IsSiteAdmin() {
 		return nil
 	}
-	// A tenant that requires its single sign-on refuses the site's social
-	// sign-in to its people (3.6 d4); a site administrator is never refused
-	// by a tenant's setting.
 	if rt.row.Class == ClassSocial {
-		for _, h := range gates {
-			if !s.socialAllowed(ctx, orHome(h.tenant), rt.row.Slug) {
-				return notAllowed(&u)
-			}
+		if !s.socialAllowed(ctx, store.DefaultTenantID, rt.row.Slug) {
+			return notAllowed(&u)
 		}
-		for _, h := range gates {
-			if !u.IsSiteAdmin() && s.tenantSSOOnly(ctx, orHome(h.tenant)) {
-				return &ssoError{code: "sso_required", user: &u}
-			}
+		if !u.IsSiteAdmin() && s.tenantSSOOnly(ctx, store.DefaultTenantID) {
+			return &ssoError{code: "sso_required", user: &u}
 		}
 		return nil
 	}
-	for _, h := range gates {
-		if !s.tenantMayUse(ctx, rt, orHome(h.tenant)) {
-			return notAllowed(&u)
+	if s.tenantMayUse(ctx, rt, store.DefaultTenantID) {
+		return nil
+	}
+	sub, err := s.SubjectOf(ctx, u)
+	if err != nil {
+		return err
+	}
+	for t := range sub.Members {
+		if t != store.DefaultTenantID && s.provs.sharedWith(rt.row.ID, t) {
+			return nil
 		}
 	}
-	return nil
+	return notAllowed(&u)
 }
 
 // tenantMayUse is what mayUse asks of the account's tenant alone: what an

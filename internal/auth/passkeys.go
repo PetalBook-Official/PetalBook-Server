@@ -49,6 +49,9 @@ type passkeyState struct {
 	fakeKey []byte
 	users   *ceremonyUsers
 	names   *ceremonyUsers
+	// verifies: the session and the organisation of a ceremony that presents a
+	// passkey to a session already signed in (VerifyPasskeyBegin).
+	verifies *ceremonyUsers
 }
 
 // passkeyHostOK says whether the public URL can be a relying party: https, or
@@ -89,7 +92,7 @@ func (s *Service) initPasskeys(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.pk = &passkeyState{svc: svc, rpID: rp, fakeKey: key, users: newCeremonyUsers(s.now), names: newCeremonyUsers(s.now)}
+	s.pk = &passkeyState{svc: svc, rpID: rp, fakeKey: key, users: newCeremonyUsers(s.now), names: newCeremonyUsers(s.now), verifies: newCeremonyUsers(s.now)}
 	if n, err := store.PasskeysOfOtherHost(ctx, s.st.Q(), rp); err == nil && n > 0 {
 		s.log.Warn("passkeys were made for another host and cannot be used here: they belong to the host of the old --public-url", "passkeys", n, "host", rp)
 	}
@@ -375,7 +378,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 		}
 		return nil, err
 	}
-	if s.disabledFor(ctx, u) {
+	if u.Disabled {
 		return nil, fail("disabled", u)
 	}
 	if s.localRefusedUser(ctx, st, u) {
@@ -390,7 +393,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 	} else if must {
 		held, method, holdBy = true, holdMethodPassword, HoldPassword
 	}
-	tok, err := s.issueSession(ctx, u.ID, held, method)
+	tok, err := s.issueSessionBy(ctx, u.ID, held, method, true)
 	if err != nil {
 		return nil, err
 	}
@@ -510,6 +513,15 @@ func (s *Service) PasskeyRegisterFinish(ctx context.Context, p *Principal, cerem
 	rows, err := store.ListPasskeys(ctx, s.st.Q(), p.User.ID)
 	if err != nil {
 		return nil, err
+	}
+	// A person's first passkey, registered in this session, was presented in
+	// it: what lifts a hold opens an organisation that asks for a passkey too.
+	// A later one is not: someone who has a passkey presents it
+	// (VerifyPasskeyBegin), or a stolen password could add its own.
+	if len(rows) == 1 && p.SessionID != "" {
+		if err := s.passkeyPresented(ctx, p, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
 	}
 	var id string
 	if len(rows) > 0 {

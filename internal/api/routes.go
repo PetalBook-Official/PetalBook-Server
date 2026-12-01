@@ -181,6 +181,12 @@ type call struct {
 	// viewAs is set on a request made in a view as a person (viewas.go): p is
 	// then the person, and this the view and the administrator's keys.
 	viewAs *viewAsCall
+	// self is who the request is really from: the principal of its session or
+	// credential, before a scope narrowed p or a view replaced it. Its proofs
+	// are what open an organisation (proofs.go).
+	self *auth.Principal
+	// started is the cookie value of the session this request began (a sign-in).
+	started string
 }
 
 func (c *call) user() store.User { return c.p.User }
@@ -480,6 +486,9 @@ type RouteInfo struct {
 	Form bool
 	// Viewable: a view as a person reaches it (viewableRoutes).
 	Viewable bool
+	// ProofFree: a session uses it whatever the organisation the request names asks of it (proofFree). A public
+	// route is not gated either.
+	ProofFree bool
 }
 
 // Routes lists every endpoint with its access.
@@ -488,7 +497,7 @@ func Routes() []RouteInfo {
 	for i, r := range routeTable {
 		a := r.access
 		out[i] = RouteInfo{Method: r.method, Pattern: r.pattern, Feature: a.feature, AlsoFeature: a.also, AlwaysOn: a.alwaysOn, Public: a.kind == kindPublic, Space: a.kind == kindSpace, Perm: a.need, OrSelf: a.orSelf,
-			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern]}
+			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern]}
 		if a.kind == kindKey {
 			out[i].Key = a.key.Name()
 			for _, k := range a.orKeys {
@@ -593,10 +602,22 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "passkey_required", "Register a passkey to continue.")
 			return
 		}
+		c.self = c.p
+		entered := "" // the tenant of the space, once its gate was asked
 		if viewing && (c.p != nil || rt.access.kind != kindPublic) && !s.enterViewAs(c) {
 			return
 		}
 		if !s.enterScope(c, rt) {
+			return
+		}
+		// An organisation is entered only by a session that proved itself to it (3.7): the one the request acts
+		// in, and the one its path names. A space route is judged by the space's tenant, below. It comes before
+		// the route's key and feature, so that nothing of the organisation is told without its proof.
+		gated := rt.access.kind != kindPublic && !proofFree[rt.method+" "+rt.pattern]
+		if gated && rt.access.kind != kindSpace && !s.enter(c, c.scope.tenant) {
+			return
+		}
+		if t := r.PathValue("tenant"); gated && t != "" && t != c.scope.tenant && !s.enter(c, t) {
 			return
 		}
 		if rt.access.kind == kindKey {
@@ -627,6 +648,11 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		if rt.access.kind == kindSpace && !s.single && c.p != nil {
 			if t, ok := s.spaces.TenantOfMember(c.r.Context(), c.p.User.ID, c.r.PathValue("space")); ok {
 				c.scope.tenant = t
+				// Before the space is opened or restored: the organisation's proof.
+				if !s.enter(c, t) {
+					return
+				}
+				entered = t
 			}
 		}
 		if !s.featureGate(c, rt) {
@@ -638,6 +664,10 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 			defer c.sp.Release()
+			// A space reached otherwise than as its member (an administrator's way in) is its tenant's too.
+			if !s.single && c.sp.Info.TenantID != entered && !s.enter(c, c.sp.Info.TenantID) {
+				return
+			}
 			if !s.single && c.p != nil && c.scope.tenant != c.sp.Info.TenantID {
 				c.scope.tenant = c.sp.Info.TenantID
 				if !s.featureGate(c, rt) {

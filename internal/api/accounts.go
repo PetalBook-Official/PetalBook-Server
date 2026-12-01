@@ -173,7 +173,7 @@ func (s *server) getSession(c *call) {
 		} `json:"token"`
 	}{Mode: "single"}
 	if c.p != nil {
-		su := s.newSessionUser(c.user(), c.p.Access, c.tenant(), permissionsOf(c))
+		su := s.newSessionUser(c.user(), c.p.Access, c.tenant(), permissionsOf(c), func(tenant string) auth.Gate { return s.gateOf(c, tenant) })
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
 		if g := c.p.Grant; g != nil {
@@ -205,6 +205,7 @@ func (s *server) getSession(c *call) {
 
 // startSession sends the cookie of a new session.
 func (s *server) startSession(c *call, token string) {
+	c.started = token
 	http.SetCookie(c.w, s.auth.SessionCookie(c.r.Context(), token))
 }
 

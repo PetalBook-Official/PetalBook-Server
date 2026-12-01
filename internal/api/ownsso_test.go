@@ -411,8 +411,9 @@ func TestASiteProviderOfferedToAList(t *testing.T) {
 	})
 }
 
-// signin.social's tenant layer: an identity of a social provider the
-// account's tenant does not allow is refused once it is resolved.
+// signin.social's tenant layer: a social provider an organisation does not
+// allow still signs its people in to their own accounts (the site's list
+// decides that, 3.7), and that sign-in does not enter the organisation.
 func TestSigninSocialRefusesWhatTheTenantDoesNotAllow(t *testing.T) {
 	t.Parallel()
 	idp := ssoIDP(t)
@@ -428,12 +429,20 @@ func TestSigninSocialRefusesWhatTheTenantDoesNotAllow(t *testing.T) {
 		f.admC.do("PUT", "/api/admin/tenants/"+f.tenC+"/settings/signin.social", map[string]any{"value": []string{"github"}}).want(t, 200, "")
 		f.admC.do("PUT", "/api/admin/tenants/"+f.tenC+"/settings/signin.social", map[string]any{"value": []string{"Not A Slug"}}).want(t, 400, "")
 		c := a.newClient("")
-		if loc := idp.signIn2(t, c, "soc", "carol", nil); loc != "/login?sso_error=not_allowed" || signedInAs(t, c) != "" {
+		if loc := idp.signIn2(t, c, "soc", "carol", nil); loc != "/" || signedInAs(t, c) != "cm" {
+			t.Fatal(loc)
+		}
+		in(c, store.DefaultTenantID).want(t, 200, "")
+		in(c, f.tenC).want(t, 403, "passkey_required") // C has no single sign-on to ask for: the person's own passkey
+		// The site's own list refuses the sign-in itself.
+		f.root.putSetting("signin.social", []string{"github"}).want(t, 200, "")
+		if loc := idp.signIn2(t, a.newClient(""), "soc", "carol", nil); loc != "/login?sso_error=not_allowed" {
 			t.Fatal(loc)
 		}
 		refusedAudit(t, a, f.root, "cm")
+		f.root.putSetting("signin.social", []string{"*"}).want(t, 200, "")
 		b := a.newClient("")
-		if loc := idp.signIn2(t, b, "soc", "alice", nil); loc != "/" || signedInAs(t, b) != "bm" {
+		if loc := idp.signIn2(t, b, "soc", "alice", nil); loc != "/" || signedInAs(t, b) != "bm" || in(b, f.tenB).code != 200 {
 			t.Fatal(loc)
 		}
 		pub := a.newClient("").do("GET", "/api/auth/providers?tenant=beta", nil).want(t, 200, "")
@@ -443,10 +452,7 @@ func TestSigninSocialRefusesWhatTheTenantDoesNotAllow(t *testing.T) {
 		}
 		// A site lock for C (a rule) puts it back, whatever C says.
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenC+"/settings/signin.social", map[string]any{"siteRule": map[string]any{"value": []string{"*"}, "lower": map[string]any{"mode": "lock"}}}).want(t, 200, "")
-		c = a.newClient("")
-		if loc := idp.signIn2(t, c, "soc", "carol", nil); loc != "/" || signedInAs(t, c) != "cm" {
-			t.Fatal(loc)
-		}
+		in(c, f.tenC).want(t, 200, "") // the same session: the rule is read when C is entered
 	})
 }
 

@@ -142,8 +142,12 @@ func (s *server) visibleSpaces(c *call) ([]spaces.Info, error) {
 		l, _ = s.viewAsSpaces(c, l)
 		return l, nil
 	}
-	// The current organisation's spaces: the personal home's are the personal ones.
+	// The current organisation's spaces: the personal home's are the personal ones. An organisation the session
+	// has not proved itself to lists none (only a route that needs no session comes this far: GET /api/meta).
 	if !s.single {
+		if s.closed(c, c.tenant()) {
+			return nil, nil
+		}
 		l = slices.DeleteFunc(l, func(in spaces.Info) bool { return in.TenantID != c.tenant() })
 	}
 	g := c.p.Grant
@@ -268,11 +272,18 @@ func (s *server) createToken(c *call) {
 			return
 		}
 		if id != tenant {
-			if !s.gateTokensFor(c, id) {
+			// The organisation's proof comes first: nothing of it (its features) is told without.
+			if !s.enter(c, id) || !s.gateTokensFor(c, id) {
 				return
 			}
 			tenant = id
 		}
+	}
+	// A token bound to an organisation is authorised by the organisation's proof in the session that makes it
+	// (asked again here for the tenant the request acts in, which handle asked already); later it stands on its
+	// own, until its owner leaves or is suspended.
+	if !s.enter(c, tenant) {
+		return
 	}
 	// Every space must be one the caller belongs to now, in that tenant.
 	l, err := s.spaces.List(c.r.Context(), c.user().ID)

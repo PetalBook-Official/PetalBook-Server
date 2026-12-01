@@ -72,18 +72,29 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		}
 		return nil, err
 	}
-	// The lifetimes are the person's tenant's (sessions.idleDays and .maxDays):
-	// two lookups in the settings' cache, no query.
-	idle, max := s.lifetimesOfPerson(ctx, s.sec(ctx), u)
-	if now.Sub(snap.lastUsed) > idle || now.Sub(snap.created) > max {
+	// The lifetimes are the personal home's (sessions.idleDays and .maxDays):
+	// two lookups in the settings' cache, no query. An organisation's never end
+	// the session: they cap its proof there (GateOf).
+	st := s.sec(ctx)
+	idle, max := s.lifetimesOfPerson(ctx, st, u)
+	gap := now.Sub(snap.lastUsed)
+	if gap > idle || now.Sub(snap.created) > max {
 		s.endSession(ctx, id, snap.userID, store.EndExpired)
 		return nil, ended(store.EndExpired, "Your session has ended; sign in again.")
 	}
-	// A disabled tenant is a disabled account (the interim rule of heldTo): one
-	// atomic load, and a map lookup only while some tenant is disabled.
-	if s.disabledFor(ctx, u) {
+	// A disabled organisation shuts its own context (GateOf), never the account.
+	if u.Disabled {
 		s.endSession(ctx, id, u.ID, store.EndDisabled)
 		return nil, ended(store.EndDisabled, "Sign in to continue.")
+	}
+	// A session that sat idle longer than an organisation lets its people
+	// loses that organisation's proof (not the session). No organisation's
+	// idle time is under a day, so a session in use never looks.
+	idled := false
+	if gap > minProofIdle {
+		if np := s.idleProofs(ctx, st, id, u, access, snap.proofs, gap, now); np != nil {
+			snap.proofs, idled = np, true
+		}
 	}
 
 	touch := false
@@ -106,6 +117,9 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		s.sessions[id] = cur
 	}
 	cur.lastUsed = now
+	if idled {
+		cur.proofs = snap.proofs
+	}
 	if now.Sub(cur.persisted) >= touchEvery {
 		cur.persisted = now
 		touch = true
@@ -121,7 +135,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		s.log.Warn("could not record a person's last use", "error", err)
 	}
 	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy,
-		CurrentTenant: snap.currentTenant}, nil
+		CurrentTenant: snap.currentTenant, Proofs: snap.proofs}, nil
 }
 
 // UpdateSessionState sets the context a session is in and its proofs (3.7),
@@ -344,28 +358,6 @@ func (s *Service) forgetRefusals() {
 	s.cmu.Unlock()
 }
 
-// TenantAccessChanged follows a tenant being disabled or enabled again.
-// Disabled: every session of its active members ends now, recorded as
-// `disabled`, so a cookie that is idle until long after says so rather than
-// `expired`. Enabled: those records are forgotten. Either way the caches are
-// emptied (a rare administrator action). Safe to repeat. INTERIM RULE until
-// 3.7 PR 6: a disabled organisation will then shut only its own context.
-func (s *Service) TenantAccessChanged(ctx context.Context, tenantID string, disabled bool) error {
-	var err error
-	if disabled {
-		err = store.EndTenantSessions(ctx, s.st.Q(), tenantID, store.EndDisabled, s.now())
-	} else {
-		err = store.DeleteTenantSessionEnds(ctx, s.st.Q(), tenantID, store.EndDisabled)
-	}
-	s.cmu.Lock()
-	s.gen++
-	clear(s.sessions)
-	clear(s.users)
-	clear(s.negative)
-	s.cmu.Unlock()
-	return err
-}
-
 func (s *Service) dropUser(userID string) {
 	s.cmu.Lock()
 	s.gen++
@@ -408,23 +400,15 @@ func WithClient(ctx context.Context, client string) context.Context {
 	return context.WithValue(ctx, clientKey{}, client)
 }
 
-// proofMethod is the kind of proof a sign-in method makes (sso, domain,
-// password, passkey or social). A person who set a password, accepted an
-// invitation or reset it has proved it as a password is.
-func proofMethod(method string) string {
-	switch {
-	case strings.HasPrefix(method, "sso:"):
-		return "sso"
-	case method == "passkey":
-		return "passkey"
-	default:
-		return "password"
-	}
-}
-
 // issueSession starts a session for a user and returns the cookie value. method
 // is how they signed in (see the sessions table).
 func (s *Service) issueSession(ctx context.Context, userID string, held bool, method string) (string, error) {
+	return s.issueSessionBy(ctx, userID, held, method, method == "passkey")
+}
+
+// issueSessionBy is issueSession for a sign-in whose method does not say
+// whether a passkey was presented (one held for a new password).
+func (s *Service) issueSessionBy(ctx context.Context, userID string, held bool, method string, passkey bool) (string, error) {
 	token := randomToken()
 	now := s.now().UTC()
 	ua, _ := ctx.Value(userAgentKey{}).(string)
@@ -432,17 +416,12 @@ func (s *Service) issueSession(ctx context.Context, userID string, held bool, me
 	if client != "app" {
 		client = "web"
 	}
+	// The sign-in is the proof of the personal home, and what every
+	// organisation's gate reads (GateOf).
+	proof := s.signInProof(method, passkey, now)
 	err := s.st.Tx(ctx, func(q store.Q) error {
-		// The person's own context, their personal home, is proved by the way
-		// they signed in.
-		tenant := store.DefaultTenantID
-		at := now.UnixMilli()
-		proof := store.Proof{Method: proofMethod(method), At: at, Seen: at}
-		if slug, ok := strings.CutPrefix(method, "sso:"); ok {
-			proof.Provider = slug
-		}
 		if err := store.InsertSession(ctx, q, store.Session{ID: hashToken(token), UserID: userID, Created: now, LastUsed: now, Held: held, UserAgent: ua, Method: method,
-			Client: client, Proofs: map[string]store.Proof{tenant: proof}}); err != nil {
+			Client: client, Proofs: map[string]store.Proof{store.DefaultTenantID: proof}}); err != nil {
 			return err
 		}
 		return store.TrimSessions(ctx, q, userID, maxSessionsPerUser)

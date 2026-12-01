@@ -117,11 +117,11 @@ func (m *Manager) peekOpen(id string) (sp *space.Space, release func(), ok bool)
 // SpaceProblems lists the spaces the person can write in that have problems, from
 // memory and the indexes of the spaces that are open (see above), at most
 // problemMax of them in the order of the person's list; more is how many more
-// have problems. Spaces switched off, and those the person reaches only as an
-// administrator, are left out. Only the spaces with problems count towards the
+// have problems. Spaces switched off, those the person reaches only as an
+// administrator, and, with a tenant, those of another tenant are left out. Only the spaces with problems count towards the
 // cap: looking at one costs a lookup in memory, or the count of an open index
 // reused for problemFresh.
-func (m *Manager) SpaceProblems(ctx context.Context, userID string) (list []SpaceProblems, more int, err error) {
+func (m *Manager) SpaceProblems(ctx context.Context, userID, tenant string) (list []SpaceProblems, more int, err error) {
 	l, err := m.list(ctx, userID)
 	if err != nil {
 		return nil, 0, err
@@ -129,7 +129,7 @@ func (m *Manager) SpaceProblems(ctx context.Context, userID string) (list []Spac
 	m.loadDisabled(ctx) // on failure nothing is shown as disabled; the space cannot be opened anyway
 	var out []SpaceProblems
 	for _, in := range l {
-		if !in.Perms.Has(perm.Write) || in.ViaAdmin {
+		if !in.Perms.Has(perm.Write) || in.ViaAdmin || tenant != "" && in.TenantID != tenant {
 			continue
 		}
 		m.mu.Lock()

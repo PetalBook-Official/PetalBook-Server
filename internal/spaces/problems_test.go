@@ -30,7 +30,7 @@ func TestProblemsAreReadFromOpenSpacesAndRememberedWhenTheyClose(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A space with nothing wrong says nothing.
-		if got, _, err := m.SpaceProblems(ctx, owner.ID); err != nil || len(got) != 0 {
+		if got, _, err := m.SpaceProblems(ctx, owner.ID, ""); err != nil || len(got) != 0 {
 			t.Fatalf("%v %v", got, err)
 		}
 		root, _ := m.paths(a.ID)
@@ -42,13 +42,13 @@ func TestProblemsAreReadFromOpenSpacesAndRememberedWhenTheyClose(t *testing.T) {
 		}
 		// The count of an open space is reused for a few seconds, then read again.
 		clk.add(time.Minute)
-		got, _, err := m.SpaceProblems(ctx, owner.ID)
+		got, _, err := m.SpaceProblems(ctx, owner.ID, "")
 		if err != nil || len(got) != 1 || got[0].ID != a.ID || got[0].Name != "Notes" || got[0].Total != 1 || got[0].Counts["no_id"] != 1 || got[0].Sig == "" {
 			t.Fatalf("%+v %v", got, err)
 		}
 		sig := got[0].Sig
 		// Only someone who can write in the space is told.
-		if got, _, err := m.SpaceProblems(ctx, viewer.ID); err != nil || len(got) != 0 {
+		if got, _, err := m.SpaceProblems(ctx, viewer.ID, ""); err != nil || len(got) != 0 {
 			t.Fatalf("a viewer is told: %v %v", got, err)
 		}
 		// Nothing is opened for this: closed, the space still answers, from memory.
@@ -58,7 +58,7 @@ func TestProblemsAreReadFromOpenSpacesAndRememberedWhenTheyClose(t *testing.T) {
 		if m.OpenCount() != 0 {
 			t.Fatal("the space did not close")
 		}
-		got, _, _ = m.SpaceProblems(ctx, owner.ID)
+		got, _, _ = m.SpaceProblems(ctx, owner.ID, "")
 		if len(got) != 1 || got[0].Sig != sig {
 			t.Fatalf("after closing: %+v", got)
 		}
@@ -76,7 +76,7 @@ func TestProblemsAreReadFromOpenSpacesAndRememberedWhenTheyClose(t *testing.T) {
 			t.Fatal(err)
 		}
 		clk.add(time.Minute)
-		if got, _, _ := m.SpaceProblems(ctx, owner.ID); len(got) != 0 {
+		if got, _, _ := m.SpaceProblems(ctx, owner.ID, ""); len(got) != 0 {
 			t.Fatalf("still told: %+v", got)
 		}
 	})
@@ -183,7 +183,7 @@ func TestProblemsCapCountsOnlySpacesWithProblems(t *testing.T) {
 		for _, id := range ids[2:] {
 			m.problems.put(id, map[string]int{"no_id": 1}, clk.now())
 		}
-		got, more, err := m.SpaceProblems(ctx, owner.ID)
+		got, more, err := m.SpaceProblems(ctx, owner.ID, "")
 		if err != nil || len(got) != 2 || more != 1 {
 			t.Fatalf("%d listed, %d more, %v", len(got), more, err)
 		}

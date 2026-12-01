@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"petalbook.app/server/internal/store"
 )
 
 // A request that carries the cookie of a session that ended says why, in
@@ -205,23 +207,29 @@ func TestTheRecordOfAnEndedSessionIsSweptAfterThirtyDays(t *testing.T) {
 	})
 }
 
-// Disabling a tenant ends its people's sessions there and then, as `disabled`: a
-// cookie that is idle until after it would have expired still says disabled,
-// whether the sweeper or the next request finds it.
-func TestADisabledTenantAnswersDisabledLongAfter(t *testing.T) {
+// Disabling a tenant ends nobody's session (3.7): its people stay signed in to
+// their own accounts, whoever looks (the next request or the sweeper), and it
+// is the organisation's context that answers tenant_disabled.
+func TestADisabledTenantEndsNobodysSession(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": true}).want(t, 200, "")
-		a.clock.Advance(31 * 24 * time.Hour)
-		wantReason(t, f.admB, "disabled")
 		a.auth.Sweep(context.Background())
-		wantReason(t, f.memB, "disabled")
+		for _, c := range []*client{f.admB, f.memB} {
+			if r := c.do("GET", "/api/session", nil).want(t, 200, ""); r.user() == nil || r.body["endedReason"] != nil {
+				t.Fatal("a member of a disabled organisation was signed out")
+			}
+			c.do("GET", "/api/spaces", nil, tenantHeader, store.DefaultTenantID).want(t, 200, "")
+			c.do("GET", "/api/spaces", nil).want(t, 403, "tenant_disabled")
+		}
 	})
 }
 
-// Enabling a person, or their tenant, again forgets that their sessions ended
-// for being disabled: the old cookie is then one the server knows nothing of.
+// Enabling a person again forgets that their sessions ended for being
+// disabled: the old cookie is then one the server knows nothing of. A tenant
+// that is disabled and enabled again ends no session, and leaves a person who
+// was disabled on their own as they were.
 func TestEnablingAgainForgetsDisabled(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -238,9 +246,9 @@ func TestEnablingAgainForgetsDisabled(t *testing.T) {
 		// One of them is disabled on their own, and stays so when the tenant is enabled again.
 		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"disabled": true}).want(t, 200, "")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": true}).want(t, 200, "")
-		wantReason(t, f.admB, "disabled")
+		f.admB.do("GET", "/api/spaces", nil).want(t, 403, "tenant_disabled")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": false}).want(t, 200, "")
-		wantReason(t, f.admB, "")
+		f.admB.do("GET", "/api/spaces", nil).want(t, 200, "")
 		wantReason(t, f.memB, "disabled")
 	})
 }
