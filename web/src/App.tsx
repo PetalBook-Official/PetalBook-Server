@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation } from 'react-router'
+import { Navigate, Outlet, RouterProvider, useLocation } from 'react-router'
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '@/providers/theme'
 import { Toaster } from '@/components/ui/sonner'
@@ -16,9 +16,10 @@ import { FolderList, RecentList, SearchList, TagList } from '@/pages/Lists'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { RememberAccount } from '@/components/auth/RememberAccount'
 import { signedOutUrl } from '@/lib/auth'
+import { browserAddress, createOrgRouter } from '@/lib/orgAddress'
 import { refreshFeaturesOnRefusal } from '@/lib/features'
 import { activeTenantClient } from '@/lib/tenantClient'
-import { TenantProvider } from '@/components/layout/TenantProvider'
+import { StripOrgAddress, TenantProvider } from '@/components/layout/TenantProvider'
 import { installSyncedPrefs } from '@/lib/syncedPrefs'
 import { t } from '@/i18n'
 import { ViewAsBanner, ViewAsEnded } from '@/components/viewas/Banner'
@@ -115,7 +116,7 @@ export const queryClient: QueryClient = new QueryClient({
 // editor's drafts are in the browser's storage and are not touched by any of it.
 function AuthGate() {
   const session = useSession()
-  const { pathname, search } = useLocation()
+  useLocation()
   if (session.isPending) return <PageFallback />
   // A tab that views the app as a person shows the person's app under the view's banner, or that the view is over.
   if (viewAsId() !== null) {
@@ -145,7 +146,7 @@ function AuthGate() {
   const s = session.data
   if (s.mode === 'accounts') {
     if (s.setup) return <Navigate to="/setup" replace />
-    if (!s.user) return <Navigate to={signedOutUrl(pathname + search)} replace />
+    if (!s.user) return <Navigate to={signedOutUrl(browserAddress())} replace />
     // A person who must have a passkey and has none: nothing but the page to set one up.
     if (s.hold === 'passkey') return later(<HeldPage />)
     // A person who signed in with a temporary password: nothing but the page to choose their own.
@@ -195,8 +196,9 @@ function ToViewAs() {
   return <PageFallback />
 }
 
-// useBlocker (leave-with-unsaved-text guard) needs a data router.
-const router = createBrowserRouter([
+// useBlocker (leave-with-unsaved-text guard) needs a data router. Its addresses carry the organization the tab is in
+// (`/o/{slug}/…`, lib/orgAddress): the routes below are the app's own, the same in every organization.
+const router = createOrgRouter([
   { path: 'login', element: later(<LoginPage />) },
   { path: 'login/sso', element: later(<SsoEntryPage />) },
   { path: 'setup', element: later(<SetupPage />) },
@@ -214,6 +216,9 @@ const router = createBrowserRouter([
     children: [
       // The page an MCP client sends the person to; no app around it.
       { path: 'oauth/consent', element: later(<ConsentPage />) },
+      // An address of an organization that the router was given whole (the sign-in page sends the person back to one):
+      // the organization is taken off it, and the app goes on at the path inside.
+      { path: 'o/*', element: <StripOrgAddress /> },
       {
         element: <AppShell />,
         children: [

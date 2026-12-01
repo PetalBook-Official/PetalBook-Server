@@ -219,9 +219,9 @@ export function errorParams(code: string, body: unknown, retryAfter: number | un
 // person signs out, it is told whose copy to delete.
 
 export interface OfflineHooks {
-  // Answers a GET (`path` is without the /api prefix) from the device; undefined when it does not. May throw an
-  // ApiError (a page that was not kept).
-  read?: (user: string | null, path: string) => Promise<unknown>
+  // Answers a GET (`path` is without the /api prefix) from the device, for the organisation the tab is in; undefined
+  // when it does not. May throw an ApiError (a page that was not kept).
+  read?: (path: string) => Promise<unknown>
   // Called after a sign-out with the id of the person who signed out, to delete their copies.
   signedOut?: (user: string) => Promise<void>
   // Called when a request was answered from the device, not by the server.
@@ -436,7 +436,7 @@ export async function request<T>(
     // A read that cannot reach the server may be answered by the copy on this device.
     // Never in a view as a person: the copy on this device is the administrator's own.
     if (method === 'GET' && offlineHooks.read && viewAsId() === null) {
-      const local = await offlineHooks.read(knownUser, path).catch((err) => {
+      const local = await offlineHooks.read(path).catch((err) => {
         if (err instanceof ApiError) throw err
         return undefined
       })
@@ -1020,6 +1020,10 @@ export const api = {
 
   // --- spaces ---
   spaces: (signal?: AbortSignal) => request<{ spaces: SpaceInfo[] }>('/spaces', { signal }),
+  // The organization a space is in, for a link to a space of another organization of the person's (docs/api.md,
+  // "GET /api/spaces/{space}/tenant"); a space they cannot read, or whose organization they are not in, is a 404.
+  spaceTenant: (space: string, signal?: AbortSignal) =>
+    request<{ tenant: string }>(`/spaces/${enc(space)}/tenant`, { signal }),
   // `sync` makes the space's repository on a provider too (docs/api.md, "Spaces and remotes").
   createSpace: (name: string, inbox?: string, sync?: NewSync, mode?: 'server' | 'own' | 'tenant') =>
     request<SpaceInfo>('/spaces', {

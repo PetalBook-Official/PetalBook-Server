@@ -9,9 +9,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { useLocation } from 'react-router'
 import { api, ApiError } from '@/api/client'
+import { addressFor } from '@/lib/orgAddress'
 import { getCredential, passkeyFailure, passkeysSupported } from '@/lib/webauthn'
 import { t } from '@/i18n'
+import { cn } from 'cn'
 import type { Place } from './TenantProvider'
 
 // The verification an organization asks of a session before it is entered (docs/api.md, "Security rules per
@@ -226,7 +229,8 @@ export function VerifyDialog({
   onVerified: () => void | Promise<void>
   toSecurity: () => void
 }) {
-  const steps = useSteps(place, '/', onVerified)
+  // The single sign-on comes back to the organization's own address.
+  const steps = useSteps(place, addressFor(place.slug, '/'), onVerified)
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent showCloseButton={false} className="sm:max-w-md">
@@ -236,8 +240,15 @@ export function VerifyDialog({
         </DialogHeader>
         <Notes steps={steps} toSecurity={toSecurity} />
         <Emergency place={place} steps={steps} />
-        <DialogFooter className="sm:flex-wrap">
-          <Button type="button" variant="outline" className="h-11 sm:mr-auto sm:h-10" onClick={onClose}>
+        {/* Three ways to go on do not fit in a row of a dialog this wide: they stand one under another, the way on
+            first, Cancel last. Two stay side by side, Cancel on the left. */}
+        <DialogFooter className={cn(steps.passkey && steps.sso ? 'sm:flex-col-reverse' : 'sm:flex-wrap')}>
+          <Button
+            type="button"
+            variant="outline"
+            className={cn('h-11 sm:h-10', !(steps.passkey && steps.sso) && 'sm:mr-auto')}
+            onClick={onClose}
+          >
             {t.tenantVerify.cancel}
           </Button>
           <Ways place={place} steps={steps} />
@@ -262,8 +273,9 @@ export function VerifyGate({
   toSecurity: () => void
   children?: ReactNode
 }) {
-  const here = typeof window === 'undefined' ? '/' : window.location.pathname + window.location.search
-  const steps = useSteps(place, here.startsWith('/') ? here : '/', onVerified)
+  // Where the person was going: this address, with the organization on it, so that the single sign-on comes back to it.
+  const { pathname, search } = useLocation()
+  const steps = useSteps(place, addressFor(place.slug, pathname + search), onVerified)
   return (
     <main className="flex min-h-dvh w-full items-center justify-center px-4 py-10" data-slot="tenant-verify">
       <div className="flex w-full max-w-md min-w-0 flex-col gap-4 rounded-xl border bg-card p-6">
@@ -271,8 +283,18 @@ export function VerifyGate({
         <h1 className="text-lg font-semibold break-words">{titleOf(place)}</h1>
         <p className="text-sm text-muted-foreground">{helpOf(place)}</p>
         <Notes steps={steps} toSecurity={toSecurity} />
-        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
-          <Button type="button" variant="outline" className="h-11 sm:mr-auto sm:h-10" onClick={onHome}>
+        <div
+          className={cn(
+            'flex flex-col-reverse gap-2',
+            steps.passkey && steps.sso ? '' : 'sm:flex-row sm:flex-wrap sm:justify-end',
+          )}
+        >
+          <Button
+            type="button"
+            variant="outline"
+            className={cn('h-11 sm:h-10', !(steps.passkey && steps.sso) && 'sm:mr-auto')}
+            onClick={onHome}
+          >
             {t.tenantVerify.goHome}
           </Button>
           <Ways place={place} steps={steps} />

@@ -176,7 +176,7 @@ describe('emergency access', () => {
     expect(bar.textContent).toContain('Globex')
     expect(bar.textContent).toContain(t.emergency.more)
     // The tab is in the administration, and nothing of the organization's content was asked.
-    await settle(() => window.location.pathname.startsWith('/admin'), 'the administration')
+    await settle(() => window.location.pathname === '/o/globex/admin', 'the administration, in its address')
     expect(text()).not.toContain('Globex 公告')
     expect(text()).not.toContain(tc.sections.spaces)
     await settle(() => text().includes(tc.members.emergencyTitle) || text().includes(tc.sections.users), 'the console')

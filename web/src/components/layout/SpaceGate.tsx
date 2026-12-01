@@ -1,14 +1,17 @@
 import { useEffect } from 'react'
-import { Outlet, useLocation, useParams } from 'react-router'
+import { Outlet, useLocation, useNavigate, useParams } from 'react-router'
 import { rememberSpace, useActiveSpace, useSpaces } from '@/api/hooks'
 import { ErrorState, PageFallback } from '@/components/common'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { inOpenView } from '@/lib/adminView'
+import { addressSlug } from '@/lib/orgAddress'
 import { t } from '@/i18n'
 import { SettingsNoticeBanner } from './SettingsNoticeBanner'
 import { StorageNoticeBanner } from './StorageNoticeBanner'
 import { SpaceDisabled } from './SpaceDisabled'
 import { AdminViewBanner, AdminViewGate } from './AdminView'
+import { useTenant } from './TenantProvider'
+import { useOtherTenantOfSpace } from './useSpaceTenant'
 
 // Only a space the person can open: anything else is the same "not found",
 // whether it does not exist or is someone else's. (An administrator can open
@@ -20,10 +23,28 @@ export function SpaceGate() {
   const { spaces: all, resolving } = useActiveSpace()
   const current = all.find((s) => s.id === space)
   const { pathname } = useLocation()
+  // A space the current organization's list does not have may be one of another organization of the person's: the
+  // tab goes there (its verification step first, when it asks for one). Only then is it not found.
+  const inList = spaces.data?.spaces.some((s) => s.id === space)
+  const listed = inList ?? true
+  const { adopt, current: tab, places } = useTenant()
+  const other = useOtherTenantOfSpace(space, !spaces.isPending && !listed, tab, places)
+  useEffect(() => {
+    if (other.tenant) adopt(other.tenant)
+  }, [other.tenant, adopt])
+  // The space is in the organization the tab is in: its address says so (a plain link to it is written again, in
+  // place, with the organization on it, so that a reload and back and forward keep it).
+  const navigate = useNavigate()
+  const { search, hash } = useLocation()
+  const org = places.find((p) => p.id === tab)
+  useEffect(() => {
+    if (inList && org && !org.home && addressSlug() === null) navigate({ pathname, search, hash }, { replace: true })
+  }, [inList, org, pathname, search, hash, navigate])
   useEffect(() => {
     if (current && !current.disabled) rememberSpace(space)
   }, [current, space])
-  if (spaces.isPending || resolving) return <PageFallback />
+  // Where it is, before anything of it (an administrator's own way to a space, a view, is asked after).
+  if (spaces.isPending || other.pending || other.tenant || resolving) return <PageFallback />
   if (spaces.isError && !spaces.data)
     return <ErrorState message={spaces.error.message} onRetry={() => void spaces.refetch()} />
   if (!current) return <NotFoundPage message={t.editor.spaceMissing} />

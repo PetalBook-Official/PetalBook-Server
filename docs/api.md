@@ -1419,6 +1419,21 @@ policy requires something of this space that it does not have yet.
 `{"spaces": [{…}]}`: the caller's spaces, the personal one first, then by
 name.
 
+### `GET /api/spaces/{space}/tenant`
+
+`{"tenant": "<id>"}`: the organisation the space is in (the personal home's id for a
+personal space). It exists so that a link to `/s/{space}` of an organisation other than the
+current one can open it there without asking every organisation. It is a space route that
+reads nothing of the space (index only, so an evicted space is not restored): it needs the
+`read` permission. A person who is not a member of the space is told `404 not_found` "No
+such space.", exactly as for a space that does not exist (an administrator of the space's
+own organisation who cannot read it gets the `403 no_permission` every space route gives
+them). A person who is not an active member of the space's organisation (suspended, or
+removed) gets the same `404`. An organisation that asks for a verification first answers
+that step (`403 tenant_sso_required` and the others, with `tenant`), as every space route
+does for its members, so the client knows which organisation to show it for. Whatever
+organisation the request names, the answer is the space's.
+
 ### `POST /api/spaces`
 
 Accounts mode. `{"name": "Tang", "inbox": "收件箱"}`: `name` is 1–80
@@ -6654,6 +6669,16 @@ reads the effective value from `features` of `GET /api/settings`; when it is off
 syncing and polling, and deletes the offline copies of the signed-in account
 on the next start or poll. The app does not encrypt the copies; the client
 clears them on sign-out.
+
+**One person, several organizations.** The setting, and the answers above, are those of the
+organization the request acts in (`X-PetalBook-Tenant`), so a client keeps the copies of a person
+**per organization**: what an organization's pages stored is never shown or synced while the client is
+in another, and switching organizations deletes none. A client syncs the organization it is in, asks
+`heads` for that organization's spaces only, and deletes an organization's copies when the person is no
+longer an active member of it, when the organization asks for a verification (single sign-on, a passkey,
+an emergency proof; see "Security rules per organisation"), when the setting is off there, and on
+sign-out (all of the person's). A session for one organization only, or an emergency proof, stores
+nothing. The web app does all of this (`docs/design/3-7.md`, "As built in PR 10").
 
 The server keeps no record of devices. A client holds a **change cursor** per
 space and asks what changed after it; nothing is registered, and a device that
@@ -12480,9 +12505,11 @@ membership is listed with `state: "suspended"` and reaches nothing.
 ### The current organisation
 
 - The web app's addresses carry the organisation: `/o/{slug}/…`, and `/` for the
-  personal home (the addresses are the web part's last PR; until then the app
-  switches by the header alone and goes to `/`). `/s/{space}` stays: the space
-  decides its own tenant. Every request the app makes sends
+  personal home. `/s/{space}` stays: the space decides its own tenant (a link to a
+  space of another organisation of the person's opens it there; the tenant is asked
+  of `GET /api/spaces/{space}/tenant`). The server serves the app's page for every
+  path; nothing about `/o/…` is checked there (a slug that is not the person's is
+  the app's ordinary not-found page, and the API says nothing about it). Every request the app makes sends
   `X-PetalBook-Tenant: {id}` (the default tenant's id for the personal home);
   the slug is accepted too.
 - A request without the header uses the session's last current tenant

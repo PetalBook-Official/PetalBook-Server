@@ -138,6 +138,23 @@ describe('an organization that needs verification', () => {
     expect(switcher()!.textContent).toContain('Acme')
   })
 
+  it('puts three ways one under another (two stay side by side), the way on first and Cancel last', async () => {
+    ;(globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential = function () {}
+    await boot(scene({ ...SSO, methods: ['sso', 'passkey'] }))
+    await click(await openPlaces())
+    await settle(() => button(t.tenantVerify.usePasskey) !== null, 'the ways')
+    const footer = document.querySelector('[data-slot="dialog-footer"]')!
+    // A column on every width: three buttons do not fit in a row of a dialog this wide.
+    expect(footer.className).toContain('sm:flex-col-reverse')
+    expect([...footer.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      t.tenantVerify.cancel,
+      t.tenantVerify.usePasskey,
+      t.tenantVerify.continueWith('Globex ID'),
+    ])
+    await click(button(t.tenantVerify.cancel))
+    await settle(() => document.querySelector('[data-slot="dialog-footer"]') === null, 'the dialog closing')
+  })
+
   it('goes to its single sign-on for this session, and comes back into the organization', async () => {
     const fx = await boot(scene(SSO))
     const went: string[] = []
@@ -149,7 +166,11 @@ describe('an organization that needs verification', () => {
     await settle(() => went.length === 1, 'leaving for the provider')
     const globex = globexOf(fx)
     const start = fx.requests.find((r) => r.method === 'POST' && r.url === '/api/auth/oidc/globex-sso/start')
-    expect(start && JSON.parse(start.body ?? '{}')).toEqual({ intent: 'verify', tenant: globex.id, return: '/' })
+    expect(start && JSON.parse(start.body ?? '{}')).toEqual({
+      intent: 'verify',
+      tenant: globex.id,
+      return: '/o/globex/',
+    })
     // The server was told where the session is going, so the way back lands there.
     expect(fx.data.auth.currentTenant).toBe(globex.id)
     expect(fx.data.auth.signedIn).not.toBeNull()
