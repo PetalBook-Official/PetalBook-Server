@@ -94,7 +94,8 @@ func proofRow(t *testing.T, a *acc, table, id string) (method, provider string, 
 // refused once B does, on every way a token comes in; one made by a session
 // holding B's single sign-on works, until the provider no longer proves B; B
 // turning the rule off lets the first work again; nothing of another
-// organisation, the personal home or an administrator the rule exempts changes.
+// organisation or the personal home changes. An administrator's token is held
+// like anyone's: every administrator of B is held to its single sign-on.
 func TestATokenMadeWithoutTheSSOIsRefusedOnceTheOrganisationAsksForIt(t *testing.T) {
 	t.Parallel()
 	idp := proofIDP(t)
@@ -150,8 +151,10 @@ func TestATokenMadeWithoutTheSSOIsRefusedOnceTheOrganisationAsksForIt(t *testing
 		everyone := map[string]string{"pw": tPw, "sso": tSSO, "C": tC, "home": tHome, "adm": tAdm}
 		all(200, "no rule yet", everyone)
 
-		f.ssoOnly(t, f.admB, f.tenB, true)
-		all(200, "ssoOnly on: those the rule does not refuse", map[string]string{"sso": tSSO, "C": tC, "home": tHome, "adm": tAdm})
+		f.ssoOnly(t, f.root, f.tenB, true)
+		all(200, "ssoOnly on: those the rule does not refuse", map[string]string{"sso": tSSO, "C": tC, "home": tHome})
+		// An administrator's token made without the single sign-on is refused too.
+		a.bearer(tAdm, "").do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "tenant_sso_required")
 		// The answer.
 		b := a.bearer(tPw, "")
 		r := b.do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "tenant_sso_required")
@@ -179,20 +182,14 @@ func TestATokenMadeWithoutTheSSOIsRefusedOnceTheOrganisationAsksForIt(t *testing
 			}
 		}
 
-		// The administrators are exempt while ssoOnlyAdmins is off, and not after.
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnlyAdmins", map[string]any{"value": true}).want(t, 200, "")
-		a.bearer(tAdm, "").do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "tenant_sso_required")
-		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnlyAdmins", map[string]any{"value": false}).want(t, 200, "")
-		a.bearer(tAdm, "").do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 200, "")
-
 		// The provider that proved it is switched off while B has another: the proof counts for nothing.
-		f.admB.do("PATCH", providersPath(f.tenB)+"/"+f.own, map[string]any{"enabled": false}).want(t, 200, "")
+		f.root.do("PATCH", providersPath(f.tenB)+"/"+f.own, map[string]any{"enabled": false}).want(t, 200, "")
 		a.bearer(tSSO, "").do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "tenant_sso_required")
-		f.admB.do("PATCH", providersPath(f.tenB)+"/"+f.own, map[string]any{"enabled": true}).want(t, 200, "")
+		f.root.do("PATCH", providersPath(f.tenB)+"/"+f.own, map[string]any{"enabled": true}).want(t, 200, "")
 		a.bearer(tSSO, "").do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 200, "")
 
 		// The rule turned off again: the token made without it works again.
-		f.ssoOnly(t, f.admB, f.tenB, false)
+		f.ssoOnly(t, f.root, f.tenB, false)
 		all(200, "ssoOnly off again", everyone)
 
 		// A disabled organisation closes what is bound to it.
@@ -211,10 +208,10 @@ func TestATokenIsNotRefusedWhileTheOrganisationHasNoSingleSignOn(t *testing.T) {
 		f := newTokenFx(t, a, idp)
 		pw := f.signIn(t, "duo")
 		_, tPw := f.token(t, pw, f.tenB, f.spaceB)
-		f.ssoOnly(t, f.admB, f.tenB, true)
+		f.ssoOnly(t, f.root, f.tenB, true)
 		a.bearer(tPw, "").do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "tenant_sso_required")
 		for _, id := range []string{f.own, f.own2} {
-			f.admB.do("PATCH", providersPath(f.tenB)+"/"+id, map[string]any{"enabled": false}).want(t, 200, "")
+			f.root.do("PATCH", providersPath(f.tenB)+"/"+id, map[string]any{"enabled": false}).want(t, 200, "")
 		}
 		a.bearer(tPw, "").do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 200, "")
 	})
@@ -249,7 +246,7 @@ func TestAGrantMadeWithoutTheSSOIsRefusedOnceTheOrganisationAsksForIt(t *testing
 			t.Helper()
 			a.bearer(g.access, "").tool("spaces_list", nil).ok(t)
 		}
-		f.ssoOnly(t, f.admB, f.tenB, true)
+		f.ssoOnly(t, f.root, f.tenB, true)
 		works(gSSO, f.spaceB)
 		works(gC, f.spaceC)
 		works(gHome, f.homeSpace)
@@ -264,16 +261,16 @@ func TestAGrantMadeWithoutTheSSOIsRefusedOnceTheOrganisationAsksForIt(t *testing
 		works(granted{access: rs.body["access_token"].(string)}, f.spaceB)
 		refreshWith(t, a, gC.cid, gC.refresh).want(t, 200, "")
 		// The provider that proved it is off while B has another.
-		f.admB.do("PATCH", providersPath(f.tenB)+"/"+f.own, map[string]any{"enabled": false}).want(t, 200, "")
+		f.root.do("PATCH", providersPath(f.tenB)+"/"+f.own, map[string]any{"enabled": false}).want(t, 200, "")
 		a.bearer(rs.body["access_token"].(string), "").tool("spaces_list", nil).http(t, 401, "tenant_sso_required")
 		refreshWith(t, a, gSSO.cid, rs.body["refresh_token"].(string)).want(t, 400, "invalid_grant")
-		f.admB.do("PATCH", providersPath(f.tenB)+"/"+f.own, map[string]any{"enabled": true}).want(t, 200, "")
+		f.root.do("PATCH", providersPath(f.tenB)+"/"+f.own, map[string]any{"enabled": true}).want(t, 200, "")
 		// The rule lifted: the grant made without it works again, access token and refresh.
-		f.ssoOnly(t, f.admB, f.tenB, false)
+		f.ssoOnly(t, f.root, f.tenB, false)
 		works(gPw, f.spaceB)
 		refreshWith(t, a, gPw.cid, gPw.refresh).want(t, 200, "")
 		// The listing of the grants says which need to be made again.
-		f.ssoOnly(t, f.admB, f.tenB, true)
+		f.ssoOnly(t, f.root, f.tenB, true)
 		remake := 0
 		for _, x := range pw.do("GET", "/api/account/grants", nil, tenantHeader, f.tenC).want(t, 200, "").body["grants"].([]any) {
 			if x.(map[string]any)["needsRemake"] == true {
@@ -299,7 +296,7 @@ func TestACodeApprovedWithoutTheSSOIsNotExchangedOnceTheOrganisationAsksForIt(t 
 		r := pw.do("POST", "/api/oauth/consent", map[string]any{"req": req, "approve": true, "spaces": []string{f.spaceB}, "access": "read", "tenant": f.tenB},
 			tenantHeader, store.DefaultTenantID).want(t, 200, "")
 		u, _ := url.Parse(r.body["redirect"].(string))
-		f.ssoOnly(t, f.admB, f.tenB, true)
+		f.ssoOnly(t, f.root, f.tenB, true)
 		exchange(t, a, cid, u.Query().Get("code"), v).want(t, 400, "invalid_grant")
 	})
 }
@@ -312,7 +309,7 @@ func TestACredentialIsMadeOnlyBySessionsThatPassTheGate(t *testing.T) {
 	eachAccounts(t, tokenSSOOpts(), func(t *testing.T, a *acc) {
 		f := newTokenFx(t, a, idp)
 		pw := f.signIn(t, "duo")
-		f.ssoOnly(t, f.admB, f.tenB, true)
+		f.ssoOnly(t, f.root, f.tenB, true)
 		body := map[string]any{"name": "t", "access": "read", "tenant": f.tenB, "spaces": []string{f.spaceB}}
 		pw.do("POST", "/api/account/tokens", body, tenantHeader, store.DefaultTenantID).want(t, 403, "tenant_sso_required")
 		cid := registerClient(t, a, "Notes helper")
@@ -351,7 +348,7 @@ func TestTheBearerGateReadsNothingFromTheDatabase(t *testing.T) {
 		_, tSSO := f.token(t, viaSSO, f.tenB, f.spaceB)
 		gPw := f.grant(t, pw, f.tenB, f.spaceB)
 		gSSO := f.grant(t, viaSSO, f.tenB, f.spaceB)
-		f.ssoOnly(t, f.admB, f.tenB, true)
+		f.ssoOnly(t, f.root, f.tenB, true)
 		warm := func() {
 			a.bearer(tPw, "").do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "tenant_sso_required")
 			a.bearer(tSSO, "").do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 200, "")

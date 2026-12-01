@@ -1027,7 +1027,14 @@ export type ErrorCode =
   | 'captcha_site_key_required'
   | 'captcha_secret_required'
   | 'local_login_refused'
-  | 'last_local_admin'
+  | 'last_emergency_account'
+  | 'emergency_required'
+  | 'emergency_not_ready'
+  | 'emergency_limit'
+  | 'emergency_scope'
+  | 'not_emergency_account'
+  | 'emergency_not_needed'
+  | 'emergency_password_required'
   | 'passkey_required'
   | 'passkey_failed'
   | 'recent_login_required'
@@ -1307,6 +1314,8 @@ export interface Passkey {
   created: string
   lastUsed?: string | null
   synced: boolean
+  // Not added without presenting another: it counts for an emergency account. Absent from older answers.
+  presents?: boolean
 }
 export interface AccountInfo {
   user: User
@@ -1320,6 +1329,9 @@ export interface AccountInfo {
   // passkey. canUnlink: at least two of them work now.
   methods: AccountMethod[]
   canUnlink: boolean
+  // The organizations of which the person is the only ready emergency account while they require single sign-on:
+  // deleting the last passkey that presents leaves them without a usable one (the person is their administrator).
+  lastEmergency?: { id: string; slug: string; name: string }[]
 }
 
 // One address of an account (docs/api.md, "More than one email address"). markedByAdmin: verified by a tenant
@@ -1541,7 +1553,7 @@ export interface InviteCheck {
 
 // What taking a person out of an organization would do (GET /api/account/tenants/{tenant}/leave, and
 // GET /api/admin/tenants/{tenant}/members/{id}/removal): their spaces of it that are recycled, handed on or left,
-// what ends with it, what stops it (blockers: last_admin, last_local_admin) and the spaces that need an heir.
+// what ends with it, what stops it (blockers: last_admin, last_emergency_account) and the spaces that need an heir.
 export interface MembershipRemovalPlan {
   tenant: TenantRef
   user: { id: string; username: string }
@@ -1563,6 +1575,9 @@ export interface MembershipRemovalPlan {
   // The plan of leaving: the organization's own sign-in is the only way the person signs in. Its link stays after they
   // leave but no longer signs them in, so they set a password or a passkey first. False otherwise.
   onlyWayIn: boolean
+  // Asked under an emergency proof, which reads nothing of spaces: the spaces the person only leaves are not named
+  // (a removal that hands on or recycles spaces is refused to it, 403 emergency_scope).
+  spacesWithheld?: boolean
 }
 // The body of the DELETE: an heir for a space by its id, or one for all of them.
 export interface MembershipRemovalBody {
@@ -2424,6 +2439,8 @@ export interface Tenant extends TenantRef {
   usage: TenantUsage
   created: string
   updated: string
+  // Only on GET /api/admin/tenants/{tenant}: it requires single sign-on (in effect) and has no ready emergency account.
+  emergencyWarning?: boolean
 }
 export type TenantOrigin = 'default' | 'admin' | 'self'
 // GET /api/admin/tenants/{tenant}/overview: a tenant's page in one call.
@@ -2492,6 +2509,12 @@ export interface PlanWrite {
   description?: string
   // A key with null leaves the plan.
   rules?: Record<string, PlanRule | null>
+}
+// The organisations a change of the site's rules left with single sign-on only and no ready emergency account (a plan's
+// rules, a plan given to a tenant): at most 20 of them by slug, and how many in all. The change is not refused.
+export interface SSOOnlyUncovered {
+  tenants: { id: string; slug: string; name: string }[]
+  count: number
 }
 // What a change of plan cleared: the manual rules the tenant had.
 export interface ClearedRule {
@@ -2793,7 +2816,7 @@ export interface UserDeletionPlan {
   }
   groups: number
   needsHeir: PlanSpace[]
-  blockers: { reason: 'self' | 'last_admin' | 'last_local_admin' | string; message?: string }[]
+  blockers: { reason: 'self' | 'last_admin' | 'last_emergency_account' | string; message?: string }[]
   bytes: number
   recycleDays: number
 }
@@ -2813,7 +2836,7 @@ export type ConfirmAction =
 export interface ConfirmRequest {
   // change_capabilities is not a bulk action: switching a feature off that is in use, `key` the feature, `tenant` a
   // site rule's tenant (none: the site's value); its token goes with the setting's change.
-  action: ConfirmAction | 'change_capabilities' | 'domain_join_off'
+  action: ConfirmAction | 'change_capabilities' | 'domain_join_off' | 'set_emergency'
   spaces?: string[]
   users?: string[]
   items?: string[]
@@ -2823,6 +2846,21 @@ export interface ConfirmRequest {
   tenant?: string
   // domain_join_off: the domain whose waiting requests to join are cancelled (with tenant).
   domain?: string
+  // set_emergency: what the person named in `users` would be (with tenant).
+  emergency?: boolean
+}
+// The line of set_emergency's plan: the person, whether they are an emergency account now and what they would be, and
+// what the account and the organisation have.
+export interface EmergencyPlanLine {
+  tenant: string
+  user: string
+  username: string
+  name: string
+  emergency: boolean
+  current: boolean
+  ready: boolean
+  count: number
+  ssoOnly: boolean
 }
 // One line of change_capabilities' plan: a tenant that uses the feature, and how much of it.
 // One tenant of the preview: its claims of features.domains, or its own sign-in providers of features.ownSso.
@@ -2848,6 +2886,7 @@ export type ConfirmPlanLine = (
   | { user: { id: string; username: string }; action: string }
   | { item: string; kind: RecycleKind; name: string; bytes: number; action: string; deletedAt: string }
   | CapabilityPlanLine
+  | EmergencyPlanLine
 ) &
   Record<string, unknown>
 export interface ConfirmResult {
@@ -2958,12 +2997,25 @@ export interface UserTenant {
 // this session (none: the organization is disabled, or only a new sign-in will do), and, for its single sign-on,
 // where it starts and the provider's name.
 export type TenantGateCode =
-  'tenant_sso_required' | 'passkey_required' | 'session_expired_for_tenant' | 'tenant_disabled'
+  | 'tenant_sso_required'
+  | 'passkey_required'
+  | 'session_expired_for_tenant'
+  | 'tenant_disabled'
+  // The session holds the organisation's emergency proof: its administration is open, the rest is not.
+  | 'emergency_scope'
 export interface TenantVerify {
   code: TenantGateCode
   methods: ('sso' | 'passkey')[]
   start?: string
   provider?: string
+  // The person is an emergency account of the organisation and may ask for emergency entry (a session signed in with
+  // their password).
+  emergency?: boolean
+  // The person is an emergency account of the organisation, but this session was not signed in with their password
+  // (a passkey, a social or another single sign-on): emergency entry needs a sign-in with it. Never with emergency.
+  emergencyPassword?: boolean
+  // With emergency_scope: when the emergency proof ends (it does not slide).
+  until?: string
 }
 export interface UsersPage {
   users: User[]
@@ -2983,6 +3035,8 @@ export interface OrgMember {
   // A suspended membership keeps the row and shuts the person out of the organization; their account is untouched.
   state: MemberState
   emergency: boolean
+  // An active administrator with a password and a passkey: one who can be an emergency account.
+  ready: boolean
   joined: string
   // The account is disabled (the site's act; the organization sees it and cannot change it).
   disabled: boolean
@@ -2991,6 +3045,8 @@ export interface OrgMember {
 export interface OrgMembersPage {
   members: OrgMember[]
   next: string
+  // The organization requires single sign-on (in effect) and has no ready emergency account.
+  emergencyWarning?: boolean
 }
 export interface OrgMembersParams {
   q?: string
@@ -3048,6 +3104,9 @@ export const NOTIFY_KINDS = [
   'domain_lapsed',
   'join_requested',
   'join_approved',
+  'emergency_signin',
+  'emergency_unready',
+  'emergency_action',
 ] as const
 export type NotifyKind = (typeof NOTIFY_KINDS)[number]
 

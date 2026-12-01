@@ -120,7 +120,7 @@ func TestARuleOfTheStrongerSourceWins(t *testing.T) {
 		if v := spaces(t, s, ten); v != int64(30) {
 			t.Fatalf("the plan: %v", v)
 		}
-		if err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{settings.QuotaSpaces: {Value: int64(20)}}); err != nil {
+		if _, err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{settings.QuotaSpaces: {Value: int64(20)}}); err != nil {
 			t.Fatal(err)
 		}
 		if v := spaces(t, s, ten); v != int64(20) {
@@ -150,7 +150,7 @@ func TestARuleOfTheStrongerSourceWins(t *testing.T) {
 		if v := spaces(t, s, ten); v != int64(20) {
 			t.Fatalf("after the manual rule: %v", v)
 		}
-		if err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{settings.QuotaSpaces: nil}); err != nil {
+		if _, err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{settings.QuotaSpaces: nil}); err != nil {
 			t.Fatal(err)
 		}
 		if v := spaces(t, s, ten); v != int64(30) {
@@ -418,7 +418,7 @@ func TestARuleThatHasAlreadyEndedIsRefused(t *testing.T) {
 		if code(err) != settings.CodeUntilPast {
 			t.Fatalf("a manual rule that ended: %v", err)
 		}
-		if err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{settings.QuotaSpaces: quotaRule(int64(5), time.Time{}, c.Now())}); code(err) != settings.CodeUntilPast {
+		if _, err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{settings.QuotaSpaces: quotaRule(int64(5), time.Time{}, c.Now())}); code(err) != settings.CodeUntilPast {
 			t.Fatalf("a billing rule that ends now: %v", err)
 		}
 		if v := spaces(t, s, ten); v != nil {
@@ -445,7 +445,7 @@ func TestAPlanOrBillingRuleForALimitWithATenantLayerMustCap(t *testing.T) {
 				if err := s.SetPlanRules(ctx, "P1", "U1", map[string]*settings.Rule{key: r}); code(err) != settings.CodeRuleNeedsMax {
 					t.Fatalf("a plan's %s without a maximum: %v", key, err)
 				}
-				if err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{key: r}); code(err) != settings.CodeRuleNeedsMax {
+				if _, err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{key: r}); code(err) != settings.CodeRuleNeedsMax {
 					t.Fatalf("billing's %s without a maximum: %v", key, err)
 				}
 			}
@@ -455,7 +455,7 @@ func TestAPlanOrBillingRuleForALimitWithATenantLayerMustCap(t *testing.T) {
 		if err := s.SetPlanRules(ctx, "P1", "U1", map[string]*settings.Rule{settings.QuotaSpacesPerPerson: capped, settings.QuotaPagesPerPerson: locked}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{settings.QuotaSpacesPerPerson: locked, settings.FilesMaxBytes: {Lower: capped.Lower}}); err != nil {
+		if _, err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{settings.QuotaSpacesPerPerson: locked, settings.FilesMaxBytes: {Lower: capped.Lower}}); err != nil {
 			t.Fatal(err)
 		}
 		// A key with no tenant layer, and a manual rule, may give a value alone.
@@ -551,7 +551,7 @@ func TestAPlanChangeClearsEveryManualRuleAndLeavesBilling(t *testing.T) {
 			SiteRule: quotaRule(int64(1000), time.Time{}, c.Now().Add(24*time.Hour))}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{settings.QuotaPages: {Value: int64(70)}}); err != nil {
+		if _, err := s.SetBilling(ctx, ten, "billing", map[string]*settings.Rule{settings.QuotaPages: {Value: int64(70)}}); err != nil {
 			t.Fatal(err)
 		}
 		cleared, err := s.SetTenantPlan(ctx, ten, "P1")

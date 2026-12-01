@@ -232,6 +232,8 @@ var isolationRoutes = map[string]isoEntry{
 	"PUT /api/session/tenant":                 {kind: isoExempt, reason: "names a tenant the caller must be a member of (else 404 as for one that does not exist): tested in currenttenant_test.go"},
 	"POST /api/session/verify/passkey/begin":  {kind: isoExempt, reason: "the caller's own passkeys and session; the tenant it names must be one they are an active member of (else 404 as for one that does not exist): tested in orgproofs_test.go"},
 	"POST /api/session/verify/passkey/finish": {kind: isoExempt, reason: "ends the ceremony the same session began, for the tenant that begin checked"},
+	"POST /api/session/emergency/begin":       {kind: isoExempt, reason: "the caller's own session and passkeys; the tenant it names must be one they are an active emergency account of (else 404 or 403 as for one that does not exist): tested in emergency_test.go"},
+	"POST /api/session/emergency/finish":      {kind: isoExempt, reason: "ends the ceremony the same session began, for the tenant that begin checked"},
 	"GET /api/admin/scopes":                   {kind: isoExempt, reason: "lists the caller's own subject: the tenants they hold tenant.settings.read in, never another's"},
 	"GET /api/admin/permissions":              {kind: isoExempt, reason: "the registry of permission keys: the same for every tenant"},
 	"POST /api/setup":                         {kind: isoExempt, reason: "public: nothing of a tenant"},
@@ -439,6 +441,9 @@ var isolationRoutes = map[string]isoEntry{
 	"DELETE /api/admin/tenants/{tenant}/members/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string {
 		return map[string]string{"tenant": f.tenB, "id": f.userB}
 	}},
+	"PUT /api/admin/tenants/{tenant}/members/{id}/emergency": {kind: isoParam, ids: func(f *tenFx) map[string]string {
+		return map[string]string{"tenant": f.tenB, "id": f.userB}
+	}, body: func(f *tenFx, id string) any { return map[string]any{"emergency": true} }},
 	"GET /api/admin/tenants/{tenant}/members/{id}/removal": {kind: isoParam, ids: func(f *tenFx) map[string]string {
 		return map[string]string{"tenant": f.tenB, "id": f.userB}
 	}},

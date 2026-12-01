@@ -120,6 +120,8 @@ export const signinZhCN = {
     remove: '删除',
     removeTitle: '删除这个 passkey？',
     removeHelp: (name: string) => `之后不能再用“${name}”登录。`,
+    lastEmergency: (orgs: string) =>
+      `你是 ${orgs} 唯一能用的应急账号。没有通行密钥，它就不能用了；单点登录出问题时将没有人能进来，组织的其他管理员会收到通知。`,
     removeConfirm: '删除',
     added: 'passkey 已添加',
     removed: 'passkey 已删除',

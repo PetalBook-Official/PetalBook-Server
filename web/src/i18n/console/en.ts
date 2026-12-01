@@ -23,6 +23,10 @@ export const consoleEn: ConsoleMessages = {
     audit: 'Audit log',
     status: 'Server status',
   },
+  emergencyWarning: {
+    title: 'This organization requires single sign-on and has no ready emergency account',
+    body: 'If the identity provider fails, no administrator can get in. On the Members page, make an administrator who has a password and a passkey an emergency account.',
+  },
   version: {
     label: (v) => `Version ${v}`,
     title: 'This server’s version',
@@ -213,6 +217,38 @@ export const consoleEn: ConsoleMessages = {
     more: 'More actions',
     accountDisabled: 'Account disabled',
     emergency: 'Emergency account',
+    notReady: 'Not ready',
+    notReadyHint: 'Needs a password and a passkey',
+    emergencyTitle: 'Emergency accounts',
+    emergencyCount: (n: number) => `${n} of 2`,
+    emergencyHelp:
+      'One or two administrators who get into this organization with a password and a passkey when single sign-on does not work. The entry lasts one hour and opens administration only; every use is recorded and the other administrators are told.',
+    emergencyNone:
+      'No emergency account yet. Name one before this organization requires single sign-on: it is the way back in if the identity provider fails.',
+    emergencyRequired:
+      'This organization requires single sign-on and has no ready emergency account: if the identity provider fails, nobody can get in to manage it. Name one now.',
+    makeEmergency: 'Make emergency account…',
+    releaseEmergency: 'Release emergency account…',
+    emergencyDialog: {
+      makeTitle: (name: string) => `Make ${name} an emergency account?`,
+      releaseTitle: (name: string) => `Release ${name} as an emergency account?`,
+      makeHelp:
+        'When single sign-on does not work, this person can get into the organization with their password and a passkey, for one hour and for its administration only. Each use is recorded in the audit log and the other administrators are told.',
+      releaseHelp: 'This person can no longer get into the organization that way.',
+      count: (n: number) => `${n} of 2 emergency accounts now.`,
+      ssoOnly: 'This organization requires single sign-on now: its last emergency account cannot be released.',
+      confirmMake: 'Make emergency account',
+      confirmRelease: 'Release',
+      working: 'Working…',
+      loadFailed: 'Could not read what this change would do.',
+      blockers: {
+        emergency_not_ready: 'An active administrator with a password and a passkey.',
+        emergency_limit: 'An organization has at most two emergency accounts.',
+        last_emergency_account: 'This organization requires single sign-on: keep at least one emergency account.',
+      } as Record<string, string>,
+      made: (name: string) => `${name} is now an emergency account.`,
+      released: (name: string) => `${name} is no longer an emergency account.`,
+    },
     note: 'An organization manages memberships only: role, suspension, removal. A person’s account, password, sign-in methods and tokens are theirs, and the site’s administrators look after them.',
     roleChanged: (name: string, role: string) => `${name} is now ${role}.`,
     suspended: (name: string) => `${name} was suspended.`,

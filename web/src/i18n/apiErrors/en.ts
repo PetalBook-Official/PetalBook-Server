@@ -150,8 +150,18 @@ export const apiErrorsEn: ApiErrorTexts = {
     "Only a site administrator acts on a person's account. An organisation manages memberships: role, suspension, removal.",
   last_admin: 'An organisation keeps at least one administrator.',
   local_admin_required: 'An administrator who can sign in with a password has to exist first.',
-  last_local_admin:
-    'This organisation requires single sign-on: keep at least one enabled administrator of it with a password.',
+  last_emergency_account: 'This organisation requires single sign-on: keep at least one emergency account.',
+  emergency_required:
+    'Name an emergency account first: once this organisation requires single sign-on, it is the way back in if the identity provider fails.',
+  emergency_not_ready: 'An emergency account is an active administrator with a password and a passkey.',
+  emergency_limit: 'An organisation has at most two emergency accounts.',
+  emergency_scope:
+    "Emergency access reaches this organisation's administration only. Sign in through its single sign-on to use the rest.",
+  not_emergency_account: 'You are not one of this organisation’s emergency accounts.',
+  emergency_not_needed:
+    'This organisation does not ask for its single sign-on now, or this session has already proved it.',
+  emergency_password_required:
+    'Emergency access starts from a session signed in with your password: sign in again with it.',
   sso_only_with_registration:
     'With password sign-in off nobody could finish registering an organisation. Turn organisation creation off first.',
   sso_provider_required:

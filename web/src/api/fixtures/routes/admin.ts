@@ -5,6 +5,7 @@
 
 import type {
   DomainJoinMode,
+  EmergencyPlanLine,
   JoinOffPlanLine,
   JoinRequest,
   JoinRequestList,
@@ -512,9 +513,51 @@ function joinOff(c: Ctx, domain: string, confirm: string | undefined) {
   }
 }
 
+// What set_emergency would do to the membership, and what would refuse it.
+function emergencyPlan(c: Ctx, m: OrgMemberRec, on: boolean) {
+  const u = find(c.data.auth.users, (x) => x.id === m.userId, 'the person')
+  const tenant = c.params.tenant ?? ''
+  const others = membersOf(c, tenant).filter((x) => x.emergency && x.userId !== m.userId).length
+  const count = others + (m.emergency ? 1 : 0)
+  const ready = m.role === 'admin' && m.state === 'active' && !!u.passkeys
+  const ssoOnly = A(c).tenantRules[tenant]?.['signin.ssoOnly']?.value === true
+  const blockers: { reason: 'emergency_not_ready' | 'emergency_limit' | 'last_emergency_account' }[] = []
+  if (on && !m.emergency && !ready) blockers.push({ reason: 'emergency_not_ready' })
+  else if (on && !m.emergency && count >= 2) blockers.push({ reason: 'emergency_limit' })
+  else if (!on && m.emergency && ssoOnly && others === 0) blockers.push({ reason: 'last_emergency_account' })
+  const line: EmergencyPlanLine = {
+    tenant,
+    user: u.id,
+    username: u.username,
+    name: u.name,
+    emergency: on,
+    current: m.emergency,
+    ready,
+    count,
+    ssoOnly,
+  }
+  return { plan: [line], blockers }
+}
+
 function confirmPlan(c: Ctx): ConfirmResult {
   const b = c.body as { action: string; spaces?: string[]; users?: string[]; items?: string[]; heir?: string }
   const token = `c_${newId(c.data, '')}`
+  if (b.action === 'set_emergency') {
+    const body = c.body as { tenant?: string; users?: string[]; emergency?: boolean }
+    c.params.tenant = body.tenant ?? ''
+    const m = find(membersOf(c, c.params.tenant), (x) => x.userId === body.users?.[0], 'the member')
+    const p = emergencyPlan(c, m, body.emergency === true)
+    A(c).confirms[token] = { action: 'set_emergency', spaces: [], users: body.users ?? [], items: [] }
+    return {
+      confirm: token,
+      expires: rfc3339(c.now() + 600_000),
+      count: 3,
+      plan: p.plan as unknown as ConfirmResult['plan'],
+      bytes: 0,
+      needsHeir: [],
+      blockers: p.blockers,
+    }
+  }
   if (b.action === 'domain_join_off') {
     const { tenant = '', domain = '' } = c.body as { tenant?: string; domain?: string }
     const line: JoinOffPlanLine = { tenant, domain, requests: waitingJoins(c, tenant, domain).length }
@@ -614,6 +657,12 @@ function applyBulk(c: Ctx, plan: { action: string; spaces: string[]; users: stri
 }
 
 // An organization's memberships as the members list shows them: the name and address of the account and nothing else.
+// The console's warning: the tenant requires single sign-on and no emergency account of it is ready.
+function emergencyWarning(c: Ctx, tenant: string): boolean {
+  if (A(c).tenantRules[tenant]?.['signin.ssoOnly']?.value !== true) return false
+  return !membersOf(c, tenant).some((m) => m.emergency && memberView(c, m).ready)
+}
+
 function memberView(c: Ctx, m: OrgMemberRec) {
   const u = find(c.data.auth.users, (x) => x.id === m.userId, 'the person')
   return {
@@ -625,6 +674,8 @@ function memberView(c: Ctx, m: OrgMemberRec) {
     via: m.via,
     state: m.state,
     emergency: m.emergency,
+    // An active administrator with a password and a passkey.
+    ready: m.role === 'admin' && m.state === 'active' && !!u.passkeys,
     joined: m.joined,
     disabled: u.disabled,
     you: u.id === c.data.auth.signedIn,
@@ -648,7 +699,7 @@ export const adminRoutes: Route[] = [
         .filter((m) => !q.get('state') || m.state === q.get('state'))
       rows.sort((a, b) => a.name.localeCompare(b.name))
       const p = page(c, rows)
-      return { members: p.items, next: p.next }
+      return { members: p.items, next: p.next, emergencyWarning: emergencyWarning(c, c.params.tenant) }
     },
   ],
   [
@@ -659,6 +710,31 @@ export const adminRoutes: Route[] = [
       const b = c.body as { role?: OrgMemberRec['role']; state?: OrgMemberRec['state'] }
       if (b.role) m.role = b.role
       if (b.state) m.state = b.state
+      return { member: memberView(c, m) }
+    },
+  ],
+  [
+    'PUT',
+    '/api/admin/tenants/:tenant/members/:id/emergency',
+    (c) => {
+      const m = memberOf(c)
+      const b = c.body as { emergency?: boolean; confirm?: string }
+      if (typeof b.emergency !== 'boolean') throw new Refusal(400, 'invalid', 'Send emergency as true or false.')
+      const plan = emergencyPlan(c, m, b.emergency)
+      if (!b.confirm)
+        throw new Refusal(
+          409,
+          'confirm_required',
+          'Designating an emergency account changes how the organization is entered',
+          {
+            plan: plan.plan,
+          },
+        )
+      if (!A(c).confirms[b.confirm]) throw new Refusal(404, 'not_found', 'No such confirmation.')
+      delete A(c).confirms[b.confirm]
+      const refusal = plan.blockers[0]
+      if (refusal) throw new Refusal(409, refusal.reason, refusal.reason)
+      m.emergency = b.emergency
       return { member: memberView(c, m) }
     },
   ],
@@ -1278,11 +1354,13 @@ export const adminRoutes: Route[] = [
   [
     'GET',
     '/api/admin/tenants/:id',
-    (c) =>
-      tenantView(
+    (c) => ({
+      ...tenantView(
         c,
         find(A(c).tenants, (t) => t.id === c.params.id, 'the tenant'),
       ),
+      emergencyWarning: emergencyWarning(c, c.params.id),
+    }),
   ],
   [
     'GET',
@@ -1333,7 +1411,7 @@ export const adminRoutes: Route[] = [
       const plan = c.body.plan ? find(A(c).plans, (p) => p.slug === c.body.plan, 'the plan') : null
       planRefusal(c, plan?.rules as Record<string, unknown> | undefined, [t.id])
       t.plan = plan ? { slug: plan.slug, name: plan.name } : null
-      return { plan: t.plan, cleared: [] }
+      return { plan: t.plan, cleared: [], ssoOnlyUncovered: { tenants: [], count: 0 } }
     },
   ],
   [
@@ -1637,6 +1715,7 @@ export const adminRoutes: Route[] = [
         affected: A(c)
           .tenants.filter((t) => t.plan?.slug === p.slug)
           .map((t) => t.id),
+        ssoOnlyUncovered: { tenants: [], count: 0 },
       }
     },
   ],

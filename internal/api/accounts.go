@@ -333,12 +333,14 @@ type passkeyResp struct {
 	Created  string  `json:"created"`
 	LastUsed *string `json:"lastUsed"`
 	Synced   bool    `json:"synced"`
+	// Presents: not added without presenting another, so it counts for an emergency account.
+	Presents bool `json:"presents"`
 }
 
 func toPasskeys(in []auth.PasskeyView) []passkeyResp {
 	out := make([]passkeyResp, len(in))
 	for i, p := range in {
-		out[i] = passkeyResp{ID: p.ID, Name: p.Name, Created: rfc3339(p.Created), Synced: p.Synced}
+		out[i] = passkeyResp{ID: p.ID, Name: p.Name, Created: rfc3339(p.Created), Synced: p.Synced, Presents: p.Presents}
 		if !p.LastUsed.IsZero() {
 			t := rfc3339(p.LastUsed)
 			out[i].LastUsed = &t
@@ -403,15 +405,23 @@ func (s *server) getAccount(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// The organisations of which the person is the only ready emergency account while they require single sign-on:
+	// the security page warns before the last passkey that presents is deleted. The person is their administrator.
+	last, err := s.auth.LastEmergencyOf(c.r.Context(), c.user().ID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	writeJSON(c.w, http.StatusOK, struct {
-		User        userResp      `json:"user"`
-		HasPassword bool          `json:"hasPassword"`
-		Passkeys    []passkeyResp `json:"passkeys"`
-		Groups      []groupRef    `json:"groups"`
-		Emails      []emailResp   `json:"emails"`
-		Methods     []methodResp  `json:"methods"`
-		CanUnlink   bool          `json:"canUnlink"`
-	}{s.toUser(v.User), v.HasPassword, toPasskeys(v.Passkeys), toGroupRefs(groups), withClaims(toEmails(emails), claims), toMethods(v.Methods), v.CanUnlink})
+		User          userResp                `json:"user"`
+		HasPassword   bool                    `json:"hasPassword"`
+		Passkeys      []passkeyResp           `json:"passkeys"`
+		Groups        []groupRef              `json:"groups"`
+		Emails        []emailResp             `json:"emails"`
+		Methods       []methodResp            `json:"methods"`
+		CanUnlink     bool                    `json:"canUnlink"`
+		LastEmergency []store.UncoveredTenant `json:"lastEmergency"`
+	}{s.toUser(v.User), v.HasPassword, toPasskeys(v.Passkeys), toGroupRefs(groups), withClaims(toEmails(emails), claims), toMethods(v.Methods), v.CanUnlink, last})
 }
 
 func (s *server) patchAccount(c *call) {

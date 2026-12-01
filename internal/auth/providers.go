@@ -599,6 +599,12 @@ func (s *Service) ProviderOwner(id string) string {
 	return ""
 }
 
+// ProviderEnabled says whether the provider with the id is enabled, from memory.
+func (s *Service) ProviderEnabled(id string) bool {
+	rt := s.provs.getID(id)
+	return rt != nil && rt.row.Enabled
+}
+
 // ProviderUse counts each tenant's own sign-in providers, and how many of
 // them are enabled, from memory: what switching features.ownSso off stops.
 func (s *Service) ProviderUse() map[string][2]int {

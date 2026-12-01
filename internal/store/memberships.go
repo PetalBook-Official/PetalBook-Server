@@ -367,6 +367,9 @@ type MemberRow struct {
 	Membership
 	Username, Name, Email string
 	Disabled              bool
+	// Ready: an administrator who has a password and a passkey that presents, so can
+	// be an emergency account (EmergencyReady); false for everyone else.
+	Ready bool
 }
 
 // ListTenantMembers returns one page of the live people of a tenant by keyset over
@@ -441,6 +444,9 @@ func ListTenantMemberRows(ctx context.Context, q Q, tenant string, f MemberQuery
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	if err := markEmergencyReady(ctx, q, out[:min(len(out), limit)]); err != nil {
+		return nil, nil, err
+	}
 	if len(out) <= limit {
 		return out, nil, nil
 	}
@@ -490,7 +496,10 @@ func SetMembershipState(ctx context.Context, q Q, tenant, user, state string) er
 		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE user_id = ? AND tenant_id <> ? AND tenant_id <> ? AND state = 'active'`, user, DefaultTenantID, tenant).Scan(&others); err != nil {
 			return err
 		}
-		res, err := q.Exec(ctx, `UPDATE tenant_members SET state = ? WHERE tenant_id = ? AND user_id = ?`, state, tenant, user)
+		// A suspended administrator is no emergency account: the flag goes with the
+		// suspension, in the same statement.
+		res, err := q.Exec(ctx, `UPDATE tenant_members SET state = ?, emergency = CASE WHEN ? = 'active' THEN emergency ELSE 0 END
+			WHERE tenant_id = ? AND user_id = ?`, state, state, tenant, user)
 		if err := oneRow(res, err); err != nil {
 			return err
 		}
@@ -509,48 +518,6 @@ func SetMembershipState(ctx context.Context, q Q, tenant, user, state string) er
 			return joinedOrg(ctx, q, tenant, others == 0, conn, dorm)
 		}
 		return leftOrg(ctx, q, tenant, others == 0, conn, dorm)
-	})
-}
-
-// SetEmergency makes an administrator one of the tenant's emergency accounts
-// or takes that back. Only an active administrator can be one
-// (ErrInvalidMembership), and a tenant has two at most (ErrEmergencyLimit),
-// counted in the transaction after the tenant's lock.
-func SetEmergency(ctx context.Context, q Q, tenant, user string, on bool) error {
-	return atomically(ctx, q, func(q Q) error {
-		if err := lockTenantRow(ctx, q, tenant); err != nil {
-			return err
-		}
-		m, err := GetMembership(ctx, q, tenant, user)
-		if err != nil {
-			return err
-		}
-		if m.Emergency == on {
-			return nil
-		}
-		if on {
-			if m.Role != "admin" || m.State != MemberActive {
-				return fmt.Errorf("%w: an emergency account is an active administrator", ErrInvalidMembership)
-			}
-			var n int
-			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND emergency = 1`, tenant).Scan(&n); err != nil {
-				return err
-			}
-			if n >= MaxEmergency {
-				return ErrEmergencyLimit
-			}
-		}
-		// Only an active administrator is turned on; the statement itself says
-		// so, whatever was read above.
-		res, err := q.Exec(ctx, `UPDATE tenant_members SET emergency = ? WHERE tenant_id = ? AND user_id = ?`+
-			map[bool]string{true: ` AND role = 'admin' AND state = 'active'`, false: ``}[on], b2i(on), tenant, user)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return fmt.Errorf("%w: an emergency account is an active administrator", ErrInvalidMembership)
-		}
-		return nil
 	})
 }
 
@@ -610,10 +577,10 @@ func ChangeMembership(ctx context.Context, q Q, tenant, user string, ch Membersh
 		if err := lockHomeFor(ctx, q, user); err != nil {
 			return err
 		}
-		if ch.KeepAdmin {
-			if err := lockTenantRow(ctx, q, tenant); err != nil {
-				return err
-			}
+		// The tenant's lock is taken for every change: the last administrator and the last
+		// emergency account are counted after it.
+		if err := lockTenantRow(ctx, q, tenant); err != nil {
+			return err
 		}
 		m, err := GetMembership(ctx, q, tenant, user)
 		if err != nil {
@@ -625,6 +592,11 @@ func ChangeMembership(ctx context.Context, q Q, tenant, user string, ch Membersh
 		}
 		if ch.State != nil {
 			newState = *ch.State
+		}
+		if m.Emergency && (!IsAdminRole(newRole) || newState != MemberActive) {
+			if err := keepEmergency(ctx, q, tenant, m); err != nil {
+				return err
+			}
 		}
 		if ch.KeepAdmin && IsAdminRole(m.Role) && m.State == MemberActive && (!IsAdminRole(newRole) || newState != MemberActive) {
 			if err := keepAnAdmin(ctx, q, tenant, user); err != nil {
@@ -721,13 +693,16 @@ func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdm
 		if err := lockHomeFor(ctx, q, user); err != nil {
 			return err
 		}
-		if keepAdmin {
-			if err := lockTenantRow(ctx, q, tenant); err != nil {
-				return err
-			}
+		// The tenant's lock is taken whoever acts: the last administrator and the
+		// last emergency account are counted after it.
+		if err := lockTenantRow(ctx, q, tenant); err != nil {
+			return err
 		}
 		m, err := GetMembership(ctx, q, tenant, user)
 		if err != nil {
+			return err
+		}
+		if err := keepEmergency(ctx, q, tenant, m); err != nil {
 			return err
 		}
 		if keepAdmin && IsAdminRole(m.Role) && m.State == MemberActive {

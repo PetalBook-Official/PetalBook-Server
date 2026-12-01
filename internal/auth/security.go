@@ -332,7 +332,14 @@ func (s *Service) bindSettings() {
 		}
 		return v, nil
 	}})
-	bind(settings.SigninSSOOnly, settings.SiteBinding{Check: func(ctx context.Context, tenant string, v any) (any, error) {
+	bind(settings.SigninSSOOnly, settings.SiteBinding{InTenantWrite: func(ctx context.Context, q store.Q, tenant string, v any) error {
+		// Turning an organisation's ssoOnly on needs an emergency account, counted in the
+		// transaction of the write, under the tenant's lock: two changes cannot both pass.
+		if v == true {
+			return EmergencyErr(store.RequireEmergency(ctx, q, tenant))
+		}
+		return nil
+	}, Check: func(ctx context.Context, tenant string, v any) (any, error) {
 		if tenant != "" {
 			// A tenant's own layer, or the site's rule for it (3.6 d4).
 			if v != true {

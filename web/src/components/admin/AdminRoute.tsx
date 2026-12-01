@@ -1,7 +1,9 @@
 import { Navigate, useLocation } from 'react-router'
+import { TriangleAlert } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { useTenant } from '@/api/admin'
 import { useSession } from '@/api/hooks'
+import { useTenant as usePlace } from '@/components/layout/TenantProvider'
 import { PageFallback } from '@/components/common'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { acrossSite, administers, ownTenantOf } from '@/lib/access'
@@ -11,7 +13,7 @@ import { tc } from '@/i18n/console'
 import { AdminLayout } from './AdminLayout'
 import { AdminPageHeader } from './AdminPageHeader'
 import { AdminTabs } from './AdminTabs'
-import { navFor } from './adminNav'
+import { emergencyNav, navFor, type NavSection } from './adminNav'
 import { useConsoleFeature } from './useConsoleFeature'
 import { useConsoleScopes } from './ScopeSelector'
 
@@ -43,9 +45,14 @@ export default function AdminRoute() {
   const user = useSession().data?.user
   const siteUser = acrossSite(user)
   const scopes = useConsoleScopes()
+  // A session that holds an organization by its emergency proof has that organization's console and no other: the list
+  // of places it may administer is not open to it, so the address is the organization's own.
+  const forced = usePlace().emergency?.tenant ?? null
+  if (forced !== null && scope !== forced)
+    return <Navigate to={['/admin', 't', encodeURIComponent(forced), ...(scoped ? rest : parts)].join('/')} replace />
   // Who is not a site administrator may enter the scope of a tenant they hold a role in besides their own (the list
   // of scopes says which); their own tenant is their console already, and any other is an address that leads there.
-  if (scope !== null && !siteUser) {
+  if (scope !== null && !siteUser && forced === null) {
     if (scopes.isPending) return <PageFallback />
     // Their own tenant is their console without a scope only while they administer it: someone who holds a role
     // there and administers it only through the list of scopes stays in the scope (the other way, to "/admin", would
@@ -84,7 +91,11 @@ function Console({ scope, segments, siteUser }: { scope: string | null; segments
   // The audit log is the console's tenant's only while the site gives it (features.tenantAudit): a tenant's own
   // administrator's, and a site administrator's in that tenant's scope; the whole site's console always has it.
   const auditOff = useConsoleFeature('features.tenantAudit') === false && !site
-  const sections = navFor(site, org).filter((s) => s.key !== 'audit' || !auditOff)
+  // A session that holds the organization by its emergency proof is offered its administration only.
+  const holding = usePlace().emergency !== null
+  const sections = (holding ? emergencyNav : (s: NavSection[]) => s)(
+    navFor(site, org).filter((s) => s.key !== 'audit' || !auditOff),
+  )
   const person = first === 'user' && second !== undefined
   // A tenant's own page: `/admin/tenants/<id>/<tab>`; the section's own pages are tenants, plans and domains.
   const ofTenant =
@@ -130,12 +141,31 @@ function Console({ scope, segments, siteUser }: { scope: string | null; segments
               active={tab?.key}
             />
           )}
+          {org && scope !== null && tenant.data?.emergencyWarning && <EmergencyWarning />}
           <div className="min-w-0 animate-in duration-150 fade-in-0" key={`${section.key}/${tab?.key}`}>
             {tab?.render()}
           </div>
         </AdminPageHeader>
       )}
     </AdminLayout>
+  )
+}
+
+// The organization requires single sign-on and has no ready emergency account: said on every page of its console, as
+// nobody could get in to manage it if the identity provider failed.
+function EmergencyWarning() {
+  return (
+    <div
+      role="alert"
+      data-slot="emergency-warning"
+      className="mb-3 flex min-w-0 items-start gap-2 rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm"
+    >
+      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
+      <div className="min-w-0 space-y-1">
+        <p className="font-medium break-words text-destructive">{tc.emergencyWarning.title}</p>
+        <p className="break-words text-muted-foreground">{tc.emergencyWarning.body}</p>
+      </div>
+    </div>
   )
 }
 

@@ -201,11 +201,11 @@ func TestATenantsSSOOnlyIsItsOwn(t *testing.T) {
 		bmc := login("203.0.113.60", "bm")
 		in(bmc, store.DefaultTenantID).want(t, 200, "")
 		in(bmc, f.tenB).want(t, 403, "tenant_sso_required")
-		in(login("203.0.113.61", "adm-b"), f.tenB).want(t, 200, "")                                            // the back door
+		in(login("203.0.113.61", "adm-b"), f.tenB).want(t, 403, "tenant_sso_required")                         // its administrators are held too
 		in(login("203.0.113.62", "cm"), f.tenC).want(t, 200, "")                                               // another organisation
 		login("203.0.113.63", "root").do("GET", "/api/admin/tenants/"+f.tenB+"/members", nil).want(t, 200, "") // the site's administrator
 		// A member's invite is not accepted with a password either.
-		inv := f.admB.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
+		inv := a.rootIn(f.tenB).do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
 		a.newClient("").do("POST", "/api/invites/accept", map[string]any{"token": inv.body["token"], "username": "bm3", "name": "bm3", "password": pw}).want(t, 403, "local_login_refused")
 		// The site's social sign-in signs B's people in, and does not enter B; C takes it.
 		soc := a.newClient("")
@@ -233,7 +233,7 @@ func TestATenantsSSOOnlyIsItsOwn(t *testing.T) {
 			t.Fatal("B's own SSO was refused")
 		}
 		// While the site's is off, B may turn its own off again.
-		setSSOOnly(f.admB, f.tenB, false).want(t, 200, "")
+		setSSOOnly(f.root, f.tenB, false).want(t, 200, "")
 		in(bmc, f.tenB).want(t, 200, "")
 		// Under the site's ssoOnly a tenant cannot turn it off.
 		f.root.putSetting("signin.ssoOnly", true).want(t, 200, "")
@@ -241,19 +241,17 @@ func TestATenantsSSOOnlyIsItsOwn(t *testing.T) {
 	})
 }
 
-// The administrators' back door needs an administrator with a password: a
-// tenant whose administrators have none cannot require its SSO.
-func TestATenantsSSOOnlyNeedsAnAdministratorWithAPassword(t *testing.T) {
+// A tenant cannot require its SSO without an emergency account: the way back in
+// when the identity provider fails.
+func TestATenantsSSOOnlyNeedsAnEmergencyAccount(t *testing.T) {
 	t.Parallel()
 	idp := ssoIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newSSOFx(t, a, idp)
 		f.orgProvider(t, f.admB, f.tenB, "acme-sso", nil)
-		// B's only administrator loses the password (a site administrator removes it).
-		if _, err := a.st.Q().Exec(t.Context(), `DELETE FROM passwords WHERE user_id = ?`, mustUserID(t, a, "adm-b")); err != nil {
-			t.Fatal(err)
-		}
-		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 400, "local_admin_required")
+		a.noAutoEmergency = true
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 409, "emergency_required")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"siteRule": map[string]any{"value": true}}).want(t, 409, "emergency_required")
 	})
 }
 

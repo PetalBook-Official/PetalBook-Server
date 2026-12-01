@@ -189,6 +189,13 @@ type call struct {
 	started string
 	// entered is the tenant of the request's space once its gate was asked and found open.
 	entered string
+	// emergencyIn is the organisation the request was let into by an emergency proof ("" otherwise), and
+	// emergencyTold that its administrators were told of what the request did under it (emergencyEnded).
+	emergencyIn   string
+	emergencyTold bool
+	// emergencyOK is set for a route an emergency proof reaches (emergencyRoutes): for it, and no other, a
+	// gate closed with auth.GateEmergency lets the request in.
+	emergencyOK bool
 }
 
 func (c *call) user() store.User { return c.p.User }
@@ -271,6 +278,8 @@ var routeTable = []route{
 	{"GET", "/api/admin/tenants/{tenant}/members", needs(authz.TenantUsersRead).always(), true, false, false, (*server).adminListMembers},
 	{"PATCH", "/api/admin/tenants/{tenant}/members/{id}", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminPatchMember},
 	{"DELETE", "/api/admin/tenants/{tenant}/members/{id}", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminRemoveMember},
+	// The flag of an emergency account is a property of the membership, set by the organisation's administrators.
+	{"PUT", "/api/admin/tenants/{tenant}/members/{id}/emergency", needs(authz.TenantSettingsWrite).always(), true, false, false, (*server).adminSetEmergency},
 	{"GET", "/api/admin/tenants/{tenant}/members/{id}/removal", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminRemovalPlan},
 	{"GET", "/api/invites", needs(authz.TenantInvitesManage).always(), true, false, false, (*server).listInvites},
 	{"DELETE", "/api/invites/{id}", needs(authz.TenantInvitesManage).always(), true, false, false, (*server).deleteInvite},
@@ -499,6 +508,8 @@ type RouteInfo struct {
 	// ProofFree: a session uses it whatever the organisation the request names asks of it (proofFree). A public
 	// route is not gated either.
 	ProofFree bool
+	// Emergency: an emergency proof reaches it (emergencyRoutes).
+	Emergency bool
 	// Session: the route reads the request's session (every route but a public one that does not look for it).
 	Session bool
 }
@@ -509,7 +520,7 @@ func Routes() []RouteInfo {
 	for i, r := range routeTable {
 		a := r.access
 		out[i] = RouteInfo{Method: r.method, Pattern: r.pattern, Feature: a.feature, AlsoFeature: a.also, AlwaysOn: a.alwaysOn, Public: a.kind == kindPublic, Space: a.kind == kindSpace, Perm: a.need, OrSelf: a.orSelf,
-			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern],
+			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern], Emergency: emergencyRoutes[r.method+" "+r.pattern],
 			Session: a.kind != kindPublic || r.optionalUser}
 		if a.kind == kindKey {
 			out[i].Key = a.key.Name()
@@ -550,7 +561,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			// A public route is where a session starts: it keeps the browser's name for the administrator's list of sessions.
 			r = r.WithContext(auth.WithUserAgent(r.Context(), r.UserAgent()))
 		}
-		c := &call{w: w, r: r}
+		c := &call{w: w, r: r, emergencyOK: emergencyRoutes[rt.method+" "+rt.pattern]}
 		if secret, ok := bearerToken(r); ok {
 			if viewing {
 				writeError(w, http.StatusForbidden, "token_scope", "A view as a person is for a browser session, not a token.")
@@ -692,6 +703,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			s.withFileLimit(c)
 		}
 		rt.h(s, c)
+		s.emergencyEnded(c)
 	}
 }
 

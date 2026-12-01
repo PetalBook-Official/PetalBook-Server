@@ -25,9 +25,11 @@ type orgMember struct {
 	Via       string `json:"via"`
 	State     string `json:"state"`
 	Emergency bool   `json:"emergency"`
-	Joined    string `json:"joined"`
-	Disabled  bool   `json:"disabled"`
-	You       bool   `json:"you"`
+	// Ready: an active administrator with a password and a passkey, who can be an emergency account.
+	Ready    bool   `json:"ready"`
+	Joined   string `json:"joined"`
+	Disabled bool   `json:"disabled"`
+	You      bool   `json:"you"`
 }
 
 // memberTenant is the {tenant} of a members route: one the caller holds the key
@@ -92,22 +94,30 @@ func (s *server) adminListMembers(c *call) {
 	if next != nil {
 		nextCur = store.MemberCursorString(f.Sort, *next)
 	}
+	warn, err := s.emergencyWarning(c, t)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Members []orgMember `json:"members"`
 		Next    string      `json:"next"`
-	}{out, nextCur})
+		// EmergencyWarning: the organisation requires single sign-on and has no ready emergency account.
+		EmergencyWarning bool `json:"emergencyWarning"`
+	}{out, nextCur, warn})
 }
 
 func (s *server) toOrgMember(c *call, r store.MemberRow) orgMember {
 	return orgMember{UserID: r.UserID, Username: r.Username, Name: r.Name, Email: r.Email, Role: r.Role, Via: r.Via, State: r.State,
-		Emergency: r.Emergency, Joined: rfc3339(r.Joined), Disabled: r.Disabled, You: r.UserID == c.user().ID}
+		Emergency: r.Emergency, Ready: r.Ready, Joined: rfc3339(r.Joined), Disabled: r.Disabled, You: r.UserID == c.user().ID}
 }
 
 // adminPatchMember is PATCH /api/admin/tenants/{tenant}/members/{id} with
 // {"role"} or {"state": "active"|"suspended"}: what the membership holds, never
 // the account. The last administrator of an organisation is never taken away
-// by this (409 last_admin), nor is the last one who can sign in with a
-// password while its single sign-on is required (409 last_local_admin).
+// by this (409 last_admin), nor is the last emergency account while its single
+// sign-on is required (409 last_emergency_account); demoting or suspending an
+// emergency account releases it.
 func (s *server) adminPatchMember(c *call) {
 	t, ok := s.memberTenant(c, authz.TenantUsersManage)
 	if !ok {
@@ -159,13 +169,6 @@ func (s *server) adminPatchMember(c *call) {
 	if losesAdmin {
 		if id == c.user().ID && !c.siteWide(authz.TenantUsersManage) {
 			writeError(c.w, http.StatusConflict, "conflict", "You cannot take your own administrator role away; another administrator does it.")
-			return
-		}
-		if last, err := s.auth.LastLocalAdminIn(ctx, s.opt.Store.Q(), t, *acct, true); err != nil {
-			s.fail(c.w, err)
-			return
-		} else if last {
-			s.fail(c.w, auth.ErrLastLocalAdmin())
 			return
 		}
 	}
@@ -247,7 +250,7 @@ func (s *server) adminRemoveMember(c *call) {
 		return
 	}
 	acct, _ := store.GetUser(ctx, s.opt.Store.Q(), store.AllTenants(), id)
-	res, err := s.removeFromTenant(ctx, removeMemberIn{Tenant: t, User: id, Actor: c.user(), Heir: req.Heir, Transfers: req.Transfers, Reason: req.Reason, KeepAdmin: !c.siteWide(authz.TenantUsersManage)})
+	res, err := s.removeFromTenant(ctx, removeMemberIn{Tenant: t, User: id, Actor: c.user(), Heir: req.Heir, Transfers: req.Transfers, Reason: req.Reason, KeepAdmin: !c.siteWide(authz.TenantUsersManage), Emergency: s.emergencyHolds(c, t)})
 	if err != nil {
 		s.failMember(c, err)
 		return
@@ -264,8 +267,12 @@ func (s *server) adminRemoveMember(c *call) {
 // failMember answers the errors of the membership writes.
 func (s *server) failMember(c *call, err error) {
 	switch {
+	case errors.Is(err, errEmergencySpaces):
+		emergencySpacesRefused(c)
 	case errors.Is(err, store.ErrLastAdmin):
 		writeError(c.w, http.StatusConflict, "last_admin", "An organization keeps at least one administrator.")
+	case errors.Is(err, store.ErrLastEmergency):
+		s.fail(c.w, auth.EmergencyErr(err))
 	case errors.Is(err, store.ErrHeirRequired):
 		writeError(c.w, http.StatusConflict, "heir_required", "They are the only owner of a space of this organization: hand it to someone first.")
 	case errors.Is(err, store.ErrNotFound):

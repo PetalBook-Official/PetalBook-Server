@@ -231,6 +231,9 @@ func TestEmergencyCapIsTwoUnderConcurrency(t *testing.T) {
 		if _, err := add(st, tenB, ids[7], "member", "admin", nil); err != nil {
 			t.Fatal(err)
 		}
+		for _, id := range ids {
+			ready(t, st, id, false)
+		}
 		// A member is no emergency account.
 		if err := store.SetEmergency(ctx, st.Q(), tenB, ids[7], true); !errors.Is(err, store.ErrInvalidMembership) {
 			t.Fatalf("a member: %v", err)

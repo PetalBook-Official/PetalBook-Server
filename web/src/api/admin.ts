@@ -120,6 +120,7 @@ import type {
   Plan,
   PlanRef,
   PlanWrite,
+  SSOOnlyUncovered,
   GitHubManifestStart,
   PutAdminGitHubInput,
 } from './types'
@@ -180,6 +181,12 @@ export const adminApi = {
   patchOrgMember: (tenant: string, id: string, input: { role?: Role; state?: MemberState }) =>
     request<{ member: OrgMember }>(`/admin/tenants/${enc(tenant)}/members/${enc(id)}`, {
       method: 'PATCH',
+      body: input,
+    }),
+  // Designating (or releasing) an emergency account needs the confirmation of POST /api/admin/confirm (set_emergency).
+  setOrgMemberEmergency: (tenant: string, id: string, input: { emergency: boolean; confirm: string }) =>
+    request<{ member: OrgMember }>(`/admin/tenants/${enc(tenant)}/members/${enc(id)}/emergency`, {
+      method: 'PUT',
       body: input,
     }),
   removeOrgMember: (tenant: string, id: string) =>
@@ -409,14 +416,20 @@ export const adminApi = {
     request<Plan>('/admin/plans', { method: 'POST', body: input }),
   // `confirm`: change_capabilities' token, when the rules switch a feature off for a tenant on the plan that uses it.
   updatePlan: (slug: string, input: PlanWrite & { confirm?: string }) =>
-    request<Plan & { affected: string[] }>(`/admin/plans/${enc(slug)}`, { method: 'PATCH', body: input }),
+    request<Plan & { affected: string[]; ssoOnlyUncovered: SSOOnlyUncovered }>(`/admin/plans/${enc(slug)}`, {
+      method: 'PATCH',
+      body: input,
+    }),
   deletePlan: (slug: string) => request<void>(`/admin/plans/${enc(slug)}`, { method: 'DELETE' }),
   // Gives a tenant a plan (null: none). Every manual rule of the tenant is cleared, and the answer lists them.
   putTenantPlan: (tenant: string, plan: string | null, confirm?: string) =>
-    request<{ plan: PlanRef | null; cleared: ClearedRule[] }>(`/admin/tenants/${enc(tenant)}/plan`, {
-      method: 'PUT',
-      body: confirm ? { plan, confirm } : { plan },
-    }),
+    request<{ plan: PlanRef | null; cleared: ClearedRule[]; ssoOnlyUncovered: SSOOnlyUncovered }>(
+      `/admin/tenants/${enc(tenant)}/plan`,
+      {
+        method: 'PUT',
+        body: confirm ? { plan, confirm } : { plan },
+      },
+    ),
   siteSettings: (signal?: AbortSignal) => request<{ settings: SiteSetting[] }>('/admin/settings', { signal }),
   // `confirm` is change_capabilities' token, for switching off a feature that is in use.
   putSiteSetting: (key: string, input: { value?: unknown; lower?: SettingLower | null; confirm?: string }) =>

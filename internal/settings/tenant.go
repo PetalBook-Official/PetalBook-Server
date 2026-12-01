@@ -582,6 +582,23 @@ func (s *Service) setTenant(ctx context.Context, tenant, key string, ch Change, 
 		if s.beforeTenantWrite != nil && !ch.Site {
 			s.beforeTenantWrite()
 		}
+		// What the binding checks of a value that stands in the same transaction as its write
+		// (the tenant's lock is taken there): the tenant's own value, and the value of the
+		// site's rule for it.
+		if b, ok := s.binding(key); ok && b.InTenantWrite != nil {
+			for _, raw := range []string{rawValue, ruleValue(ruleRow)} {
+				if raw == "" {
+					continue
+				}
+				v, err := decode(raw)
+				if err != nil {
+					return err
+				}
+				if err := b.InTenantWrite(ctx, q, tenant, v); err != nil {
+					return err
+				}
+			}
+		}
 		if ch.HasValue || ch.HasLower {
 			// The tenant's row and the site's rule are separate rows: a write of
 			// one never changes the other, whatever the cache said.
@@ -611,4 +628,12 @@ func (s *Service) setTenant(ctx context.Context, tenant, key string, ch Change, 
 		s.rearm(ctx)
 	}
 	return res, nil, err
+}
+
+// ruleValue is the stored value of a rule's row ("" for none).
+func ruleValue(r *store.LayeredRow) string {
+	if r == nil {
+		return ""
+	}
+	return r.Value
 }

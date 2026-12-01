@@ -33,6 +33,9 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 //   MOCK_ORGS=1      mail, tenants, registration and creating one's own organization are on; the administrator
 //                    also administers two tenants of their own (the console's scope selector); the second one
 //                    asks for a verification (a lock in the switcher, and the verification step)
+//   MOCK_EMERGENCY=1 with MOCK_ORGS: the administrator is an emergency account of Acme and of Northwind (whose single
+//                    sign-on is asked for: the verification step offers "Emergency access", which opens its administration
+//                    for an hour, under a bar that says so); the second administrator of Acme has no passkey (not ready)
 //   MOCK_TENANT_ADMIN=1  the administrator is a tenant administrator, not a site administrator
 //   MOCK_NARROW_ROLE=1   with MOCK_MEMBER_ADMIN: the role in Acme only reads
 //   MOCK_MEMBER_ADMIN=1  with MOCK_ORGS: a plain member who administers only Acme (the console opens in its scope)
@@ -208,8 +211,17 @@ function seedAccounts(d: FixtureData) {
             methods: ['sso', 'passkey'],
             start: '/api/auth/oidc/northwind-sso/start',
             provider: 'Northwind ID',
+            ...(process.env.MOCK_EMERGENCY === '1' ? { emergency: true } : {}),
           },
         }
+      if (process.env.MOCK_EMERGENCY === '1') {
+        d.admin.members[id]![0]!.emergency = true
+        // A second administrator, who has no passkey: designating them is refused (not ready).
+        if (slug === 'acme') {
+          d.admin.members[id]![1]!.role = 'admin'
+          d.auth.users[1]!.passkeys = 0
+        }
+      }
     }
   }
   if (process.env.MOCK_JOIN === '1') {

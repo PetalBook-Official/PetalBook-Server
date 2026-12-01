@@ -166,8 +166,16 @@ func (s *server) adminGetTenant(c *call) {
 	if err == nil {
 		var r tenantResp
 		if r, err = s.toTenant(c.r.Context(), *t, u, nil); err == nil {
-			writeJSON(c.w, http.StatusOK, r)
-			return
+			// The console's warning that the organisation requires single sign-on and has no ready emergency account
+			// (this read only, not the list of tenants).
+			var warn bool
+			if warn, err = s.emergencyWarning(c, t.ID); err == nil {
+				writeJSON(c.w, http.StatusOK, struct {
+					tenantResp
+					EmergencyWarning bool `json:"emergencyWarning"`
+				}{r, warn})
+				return
+			}
 		}
 	}
 	s.fail(c.w, err)

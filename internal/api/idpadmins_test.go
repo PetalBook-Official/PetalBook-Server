@@ -194,7 +194,7 @@ func TestWithoutTheFeatureAGroupMakesNoOneAnAdministratorAndTakesTheRoleBack(t *
 	})
 }
 
-func TestTheProviderNeverDemotesTheLastPasswordAdministratorOfAnSSOOnlyTenant(t *testing.T) {
+func TestTheProviderNeverDemotesTheLastEmergencyAccountOfAnSSOOnlyTenant(t *testing.T) {
 	t.Parallel()
 	idp := idpAdminsIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
@@ -210,8 +210,9 @@ func TestTheProviderNeverDemotesTheLastPasswordAdministratorOfAnSSOOnlyTenant(t 
 		if u := userTenant(t, a, "ivy"); u.Role != "admin" {
 			t.Fatalf("%+v", u)
 		}
-		// She is the last one with a password once the tenant's own is a member and its sign-in is SSO only.
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		// She is the last emergency account once the tenant's own is a member and its sign-in is SSO only.
+		a.designate(f.tenB, "ivy")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "member"}).want(t, 200, "")
 		idp.idp.Users["ivy"]["groups"] = []string{"staff"}
 		idp.signIn2(t, a.newClient(""), "acme-sso", "ivy", nil)
@@ -220,11 +221,12 @@ func TestTheProviderNeverDemotesTheLastPasswordAdministratorOfAnSSOOnlyTenant(t 
 		}
 		rows := roleRows(t, a, f.root, "ivy")
 		last := rows[len(rows)-1]["detail"].(map[string]any)
-		if last["skipped"] != "last_local_admin" || last["to"] != "member" {
+		if last["skipped"] != "last_emergency_account" || last["to"] != "member" {
 			t.Fatalf("%v", rows)
 		}
-		// Another administrator with a password lets her go.
+		// Another emergency account lets her go.
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "admin"}).want(t, 200, "")
+		a.designate(f.tenB, "adm-b")
 		idp.signIn2(t, a.newClient(""), "acme-sso", "ivy", nil)
 		if u := userTenant(t, a, "ivy"); u.Role != "member" {
 			t.Fatalf("%+v", u)
@@ -371,7 +373,8 @@ func TestDeletingTheProviderGivesBackTheRolesItGave(t *testing.T) {
 		// A second provider keeps the tenant able to sign in by SSO.
 		idp.idp.RedirectURIs = append(idp.idp.RedirectURIs, testPublic+"/api/auth/oidc/acme-two/callback")
 		f.orgProvider(t, f.admB, f.tenB, "acme-two", nil)
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		a.designate(f.tenB, "ivy")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "member"}).want(t, 200, "")
 		f.root.do("DELETE", providersPath(f.tenB)+"/"+id+"?force=1", nil).want(t, 204, "")
 		for _, n := range []string{"sam", "ned"} {
@@ -383,7 +386,7 @@ func TestDeletingTheProviderGivesBackTheRolesItGave(t *testing.T) {
 			t.Fatalf("kept, and no longer the provider's: %+v", u)
 		}
 		rows := roleRows(t, a, f.root, "ivy")
-		if len(rows) < 2 || rows[len(rows)-1]["detail"].(map[string]any)["skipped"] != "last_local_admin" {
+		if len(rows) < 2 || rows[len(rows)-1]["detail"].(map[string]any)["skipped"] != "last_emergency_account" {
 			t.Fatalf("%v", rows)
 		}
 		if rows := roleRows(t, a, f.root, "sam"); len(rows) != 2 || rows[1]["detail"].(map[string]any)["to"] != "member" {

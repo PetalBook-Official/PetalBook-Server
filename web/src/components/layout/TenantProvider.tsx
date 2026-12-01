@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { Navigate, useLocation, useNavigate } from 'react-router'
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api, onTenantGate } from '@/api/client'
@@ -9,6 +9,7 @@ import { adoptCurrentTenantId, HOME_TENANT } from '@/lib/currentTenant'
 import { mainClientOf, tenantClient } from '@/lib/tenantClient'
 import { viewAsId } from '@/lib/viewAs'
 import { t } from '@/i18n'
+import { EmergencyBanner } from './EmergencyBanner'
 import { VerifyDialog, VerifyGate } from './TenantVerify'
 
 // The organisation the tab acts in, and the places the person may switch to (docs/api.md, "The current organisation").
@@ -27,6 +28,9 @@ export interface Place {
 }
 
 interface TenantState {
+  // The emergency proof the session holds for the organization the tab is in: only its administration is open until
+  // `until` (docs/api.md, "Emergency accounts"); null when the session holds none.
+  emergency: { tenant: string; until: string } | null
   current: string
   // The personal home first, then the organisations the person is an active member of, by name.
   places: Place[]
@@ -39,7 +43,15 @@ const TenantContext = createContext<TenantState | null>(null)
 // Where the person acts and where else they may. Without the provider (single-user mode, a view as a person, a test of
 // one component) there is one place and nothing to switch.
 export function useTenant(): TenantState {
-  return useContext(TenantContext) ?? { current: HOME_TENANT, places: [], switching: false, switchTo: () => undefined }
+  return (
+    useContext(TenantContext) ?? {
+      emergency: null,
+      current: HOME_TENANT,
+      places: [],
+      switching: false,
+      switchTo: () => undefined,
+    }
+  )
 }
 
 export function TenantProvider({ children }: { children: ReactNode }) {
@@ -51,6 +63,14 @@ export function TenantProvider({ children }: { children: ReactNode }) {
     return children
   }
   return <Provider>{children}</Provider>
+}
+
+// Where an emergency proof reaches: the administration is the only place of the app that reads nothing it does not
+// open, so every other address goes there.
+function OnlyAdministration({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation()
+  if (!pathname.startsWith('/admin')) return <Navigate to="/admin" replace />
+  return children
 }
 
 function Provider({ children }: { children: ReactNode }) {
@@ -109,7 +129,8 @@ function Provider({ children }: { children: ReactNode }) {
     (id: string) => {
       const place = places.find((p) => p.id === id)
       if (id === current || switching || !place) return
-      if (place.verify) setAsking(id)
+      // An emergency proof is held already: the tab goes in, to the administration.
+      if (place.verify && place.verify.code !== 'emergency_scope') setAsking(id)
       else enter(id)
     },
     [current, switching, places, enter],
@@ -150,11 +171,23 @@ function Provider({ children }: { children: ReactNode }) {
   const herePlace = places.find((p) => p.id === current)
   const asked = asking === null ? undefined : places.find((p) => p.id === asking)
 
-  const state = useMemo(() => ({ current, places, switching, switchTo }), [current, places, switching, switchTo])
+  // The tab is in an organization it holds by its emergency proof: its administration, and the bar that says so.
+  const holding = herePlace?.verify?.code === 'emergency_scope' ? herePlace.verify : null
+  const emergency = useMemo(
+    () => (herePlace && holding ? { tenant: herePlace.id, until: holding.until ?? '' } : null),
+    [herePlace, holding],
+  )
+  const state = useMemo(
+    () => ({ emergency, current, places, switching, switchTo }),
+    [emergency, current, places, switching, switchTo],
+  )
   return (
     <TenantContext.Provider value={state}>
       <QueryClientProvider client={client}>
-        {herePlace?.verify ? (
+        {herePlace && emergency && (
+          <EmergencyBanner org={herePlace.name} until={emergency.until} onLeave={() => enter(HOME_TENANT)} />
+        )}
+        {herePlace?.verify && !emergency ? (
           // The organisation the tab is in asks: the step stands in place of its pages.
           <VerifyGate
             key={herePlace.id}
@@ -163,6 +196,8 @@ function Provider({ children }: { children: ReactNode }) {
             onHome={() => enter(HOME_TENANT)}
             toSecurity={toSecurity}
           />
+        ) : emergency ? (
+          <OnlyAdministration>{children}</OnlyAdministration>
         ) : (
           children
         )}

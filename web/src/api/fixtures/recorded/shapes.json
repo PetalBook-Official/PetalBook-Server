@@ -700,6 +700,7 @@
    }
   ],
   "hasPassword": "boolean",
+  "lastEmergency": [],
   "methods": [
    {
     "added": "string",
@@ -2135,6 +2136,7 @@
   "createdBy": "string",
   "default": "boolean",
   "disabled": "boolean",
+  "emergencyWarning": "boolean",
   "id": "string",
   "name": "string",
   "origin": "string",
@@ -4555,6 +4557,10 @@
    }
   },
   "slug": "string",
+  "ssoOnlyUncovered": {
+   "count": "number",
+   "tenants": []
+  },
   "tenants": "number"
  },
  "PATCH /api/admin/plans/{} 400": {
@@ -7162,6 +7168,10 @@
      "slug": "string"
     }
    ]
+  },
+  "ssoOnlyUncovered": {
+   "count": "number",
+   "tenants": []
   }
  },
  "PUT /api/admin/tenants/{}/plan 400": {

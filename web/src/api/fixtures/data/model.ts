@@ -143,6 +143,8 @@ export interface AuthData {
   gates?: Record<string, TenantVerify>
   // The organization a passkey ceremony was begun for (POST /api/session/verify/passkey/begin).
   verifying?: string
+  // The organization an emergency entry was begun for (POST /api/session/emergency/begin).
+  emergencyFor?: string
 }
 
 export type ConsentRec = Omit<ConsentInfo, 'tenants' | 'tenant' | 'spaces'> & {

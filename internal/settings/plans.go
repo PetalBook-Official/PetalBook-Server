@@ -18,40 +18,74 @@ import (
 // manual rule of the same key wins while its window holds. *Service
 // implements it.
 type BillingWriter interface {
-	SetBilling(ctx context.Context, tenant, by string, rules map[string]*Rule) error
+	SetBilling(ctx context.Context, tenant, by string, rules map[string]*Rule) (Uncovered, error)
+}
+
+// MaxUncovered is how many organisations an Uncovered names.
+const MaxUncovered = 20
+
+// Uncovered is the warning of a change of the site's rules that turns
+// signin.ssoOnly on (a plan's rules, a plan given to a tenant, billing's rules):
+// the organisations it leaves with ssoOnly stored and no ready emergency account,
+// at most MaxUncovered of them by slug, and how many in all. Such a change is
+// not refused: it is a site administrator's, over possibly many organisations,
+// whose own administrators are warned in their console.
+type Uncovered struct {
+	Tenants []store.UncoveredTenant `json:"tenants"`
+	Count   int                     `json:"count"`
+}
+
+// TurnsSSOOnlyOn says whether the rules set signin.ssoOnly to true.
+func TurnsSSOOnlyOn(rules map[string]*Rule) bool {
+	r := rules[SigninSSOOnly]
+	return r != nil && r.Value == true
+}
+
+// UncoveredBy is the Uncovered of the plan's tenants (plan) or of one tenant,
+// after a change that turned ssoOnly on (on); nothing is read otherwise. One
+// query.
+func (s *Service) UncoveredBy(ctx context.Context, plan, tenant string, on bool) (Uncovered, error) {
+	if !on {
+		return Uncovered{Tenants: []store.UncoveredTenant{}}, nil
+	}
+	l, n, err := store.SSOOnlyUncovered(ctx, s.st.Q(), plan, tenant, MaxUncovered)
+	return Uncovered{Tenants: l, Count: n}, err
 }
 
 var _ BillingWriter = (*Service)(nil)
 
 // SetBilling writes the billing rules of a tenant in one transaction. Nothing is
-// written when one is invalid.
-func (s *Service) SetBilling(ctx context.Context, tenant, by string, rules map[string]*Rule) error {
+// written when one is invalid. A rule that turns signin.ssoOnly on is not
+// refused for want of an emergency account: the answer says when the tenant has
+// none ready (Uncovered).
+func (s *Service) SetBilling(ctx context.Context, tenant, by string, rules map[string]*Rule) (Uncovered, error) {
+	none := Uncovered{Tenants: []store.UncoveredTenant{}}
 	if _, ok := s.st.TenantRefOf(tenant); !ok {
-		return store.ErrNotFound
+		return none, store.ErrNotFound
 	}
 	rows := make([]*store.LayeredRow, 0, len(rules))
 	for key, r := range rules {
 		d, ok := s.byK[key]
 		if !ok || !d.PerTenant() {
-			return &Error{Code: CodeNotFound, Msg: key + ": no such setting"}
+			return none, &Error{Code: CodeNotFound, Msg: key + ": no such setting"}
 		}
 		// A feature the tenant uses is not switched off by billing: nobody is
 		// there to confirm what would stop (UseGuard).
 		if g := s.guard.Load(); g != nil && d.Kind == Bool {
 			if off, err := s.BillingSwitchesOff(ctx, tenant, key, r); err != nil {
-				return err
+				return none, err
 			} else if off {
 				if err := (*g)(ctx, tenant, key); err != nil {
-					return err
+					return none, err
 				}
 			}
 		}
 		row, err := s.ruleRow(ctx, d, store.LayeredSite, tenant, tenant, store.SourceBilling, by, r)
 		if err != nil {
-			return err
+			return none, err
 		}
 		if err := s.checkRuleMax(d, r); err != nil {
-			return err
+			return none, err
 		}
 		rows = append(rows, row)
 	}
@@ -71,7 +105,10 @@ func (s *Service) SetBilling(ctx context.Context, tenant, by string, rules map[s
 	})
 	s.InvalidateTenant(tenant)
 	s.rearm(ctx)
-	return err
+	if err != nil {
+		return none, err
+	}
+	return s.UncoveredBy(ctx, "", tenant, TurnsSSOOnlyOn(rules))
 }
 
 // checkRuleMax checks a plan's or billing's rule: a limit with a tenant layer

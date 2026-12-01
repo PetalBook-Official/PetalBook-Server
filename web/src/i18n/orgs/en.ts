@@ -62,8 +62,7 @@ export const orgsEn: OrgsMessages = {
   heirNone: 'Nobody found.',
   blockers: {
     last_admin: 'An organization keeps at least one administrator: make someone else one first.',
-    last_local_admin:
-      'This organization requires single sign-on: keep one administrator who can sign in with a password.',
+    last_emergency_account: 'This organization requires single sign-on: keep at least one emergency account.',
   },
   confirmLeave: 'Leave',
   confirmRemove: 'Remove',

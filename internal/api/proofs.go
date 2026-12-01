@@ -43,6 +43,9 @@ var proofFree = map[string]bool{
 	"DELETE /api/account/passkeys/{id}":       true,
 	"POST /api/session/verify/passkey/begin":  true,
 	"POST /api/session/verify/passkey/finish": true,
+	// Asked from an organisation that closes the way in: the person has no proof of it yet.
+	"POST /api/session/emergency/begin":  true,
+	"POST /api/session/emergency/finish": true,
 }
 
 // scopedRoutes are the routes outside a space and outside an organisation's
@@ -100,6 +103,13 @@ type verifyResp struct {
 	Methods  []string `json:"methods"`
 	Start    string   `json:"start,omitempty"`
 	Provider string   `json:"provider,omitempty"`
+	// Emergency: the person is an emergency account of the organisation and may ask for emergency entry.
+	Emergency bool `json:"emergency,omitempty"`
+	// EmergencyPassword: the person is an emergency account of the organisation, but emergency entry starts from a
+	// session signed in with their password, and this one was not.
+	EmergencyPassword bool `json:"emergencyPassword,omitempty"`
+	// Until is when the emergency proof the session holds ends (code emergency_scope).
+	Until string `json:"until,omitempty"`
 }
 
 func toVerify(g auth.Gate) *verifyResp {
@@ -110,7 +120,11 @@ func toVerify(g auth.Gate) *verifyResp {
 	if m == nil {
 		m = []string{}
 	}
-	return &verifyResp{Code: g.Code, Methods: m, Start: g.Start, Provider: g.Provider}
+	v := &verifyResp{Code: g.Code, Methods: m, Start: g.Start, Provider: g.Provider, Emergency: g.Emergency, EmergencyPassword: g.EmergencyPassword}
+	if !g.Until.IsZero() {
+		v.Until = rfc3339(g.Until)
+	}
+	return v
 }
 
 // gateOf is the gate of a tenant for the request's own session.
@@ -140,6 +154,11 @@ func (s *server) closed(c *call, tenant string) bool { return !s.gateOf(c, tenan
 func (s *server) enter(c *call, tenant string) bool {
 	g := s.gateOf(c, tenant)
 	if g.Open() {
+		return true
+	}
+	// An emergency proof reaches the routes emergencyRoutes lists, and no other.
+	if g.Code == auth.GateEmergency && c.emergencyOK {
+		c.emergencyIn = tenant
 		return true
 	}
 	e := g.Error()

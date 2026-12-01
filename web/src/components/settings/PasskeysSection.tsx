@@ -97,6 +97,15 @@ export function PasskeysSection({
 }
 
 // The passkeys of the cached account are replaced by the server's list after a change.
+// The organizations a delete of the passkey leaves without a usable emergency account: the person is the only ready one
+// of each, and this is their last passkey that presents. undefined when none.
+function lastEmergencyOf(account: AccountInfo, p: Passkey): string | undefined {
+  const orgs = account.lastEmergency ?? []
+  const presenting = (account.passkeys ?? []).filter((x) => x.presents !== false)
+  if (orgs.length === 0 || p.presents === false || presenting.length > 1) return undefined
+  return orgs.map((o) => o.name).join(', ')
+}
+
 function useSetPasskeys() {
   const qc = useQueryClient()
   return (passkeys: Passkey[]) => qc.setQueryData<AccountInfo>(keys.account, (prev) => prev && { ...prev, passkeys })
@@ -157,6 +166,11 @@ export function usePasskeyActions(account: AccountInfo): {
               <AlertDialogTitle>{ts.passkeys.removeTitle}</AlertDialogTitle>
               <AlertDialogDescription>{removing ? ts.passkeys.removeHelp(removing.name) : ''}</AlertDialogDescription>
             </AlertDialogHeader>
+            {removing && lastEmergencyOf(account, removing) && (
+              <p data-slot="last-emergency" className="text-sm font-medium break-words text-destructive">
+                {ts.passkeys.lastEmergency(lastEmergencyOf(account, removing)!)}
+              </p>
+            )}
             <AlertDialogFooter>
               <AlertDialogCancel>{ts.passkeys.cancel}</AlertDialogCancel>
               <AlertDialogAction variant="destructive" onClick={() => void confirmRemove()}>

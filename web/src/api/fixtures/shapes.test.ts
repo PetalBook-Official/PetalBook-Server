@@ -173,6 +173,39 @@ function probes(fx: FixtureServer): Call[] {
     ['POST', '/api/auth/passkey/finish?ceremony=c&return=%2F', { id: 'cred' }],
     ['POST', '/api/session/verify/passkey/begin', {}],
     ['POST', '/api/session/verify/passkey/finish?ceremony=c', { id: 'cred' }],
+    ['POST', '/api/login', { identifier: 'admin', password: 'x' }],
+    // An organisation that asks for single sign-on and offers the emergency entry; the entry opens its administration.
+    [
+      'POST',
+      '/api/session/emergency/begin',
+      () => {
+        const me = fx.data.auth.signedIn!
+        const id = '01TNEMERG1'
+        if (!fx.data.admin.tenants.some((t) => t.id === id))
+          fx.data.admin.tenants.push({
+            ...fx.data.admin.tenants[0],
+            id,
+            slug: 'emerg',
+            name: 'Emerg',
+            default: false,
+            origin: 'admin',
+          })
+        fx.data.admin.members[id] = [
+          {
+            userId: me,
+            role: 'admin',
+            via: 'created',
+            state: 'active',
+            emergency: true,
+            joined: '2026-11-01T00:00:00Z',
+          },
+        ]
+        fx.data.auth.gates = { [id]: { code: 'tenant_sso_required', methods: ['sso'], emergency: true } }
+        return { tenant: id }
+      },
+    ],
+    ['POST', '/api/session/emergency/finish?ceremony=c', { id: 'cred' }],
+    ['GET', '/api/meta', () => void delete fx.data.auth.gates],
     ['POST', '/api/account/passkeys/begin', { name: 'Key' }],
     ['POST', '/api/account/passkeys/finish?ceremony=c', { id: 'cred' }],
     ['GET', '/api/register'],
@@ -315,6 +348,7 @@ const UNRECORDED: Record<string, string> = {
   'POST /api/auth/passkey/finish 200': 'needs a passkey',
   'POST /api/account/passkeys/begin 200': 'needs a passkey',
   'POST /api/session/verify/passkey/begin 200': 'needs a passkey',
+  'POST /api/session/emergency/begin 200': 'needs a passkey',
   'POST /api/account/passkeys/finish 200': 'needs a passkey',
   'POST /api/register 202': 'needs mail',
   'POST /api/register/confirm 200': 'needs mail',

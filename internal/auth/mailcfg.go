@@ -362,6 +362,9 @@ var mailKinds = map[string]mailClass{
 	// The notices of a change to an account's addresses are security mail too: a
 	// tenant's own server must not be able to hold back the alert that an address
 	// was changed. Held to the allowance as before.
+	// The notice that an emergency account entered an organisation: security mail, never held back by
+	// the organisation's own sender or its allowance, whatever it has set.
+	mail.KindEmergencySignin: {true, true}, mail.KindEmergencyUnready: {true, true}, mail.KindEmergencyAction: {true, true},
 	mail.KindEmailChanged: {true, false}, mail.KindEmailAdded: {true, false}, mail.KindEmailRemoved: {true, false}, mail.KindEmailPrimary: {true, false},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.

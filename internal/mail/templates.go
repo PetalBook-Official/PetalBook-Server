@@ -38,12 +38,21 @@ const (
 	// with the link that sets its password.
 	KindWelcome = "welcome"
 	KindTest    = "test"
+	// KindEmergencySignin tells an organisation's administrators that one of its
+	// emergency accounts entered it (3.7).
+	KindEmergencySignin = "emergency_signin"
+	// KindEmergencyUnready tells them its only ready emergency account can no
+	// longer be used; KindEmergencyAction that emergency access turned single
+	// sign-on off or removed a sign-in provider (Vars.What).
+	KindEmergencyUnready = "emergency_unready"
+	KindEmergencyAction  = "emergency_action"
 )
 
 // Kinds is every kind of message, for the code that classifies them.
 var Kinds = []string{KindVerify, KindEmailClaim, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
-	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest}
+	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
+	KindEmergencyUnready, KindEmergencyAction}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -56,6 +65,7 @@ type Vars struct {
 	Links    []Link // reset: one per account sharing the address
 	Provider string // "sign in with {provider}"
 	Hours    int
+	What     string // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off
 }
 
 // Link is a link and the account it is for.
@@ -167,6 +177,13 @@ func en(kind string, v Vars) body {
 		return body{subject: "You are invited to " + v.Site, paras: []string{fmt.Sprintf("You were invited to make an account on %s. Follow this link to choose your username and password. It works once and for %d days.", v.Site, v.Hours/24)}, link: v.Link, foot: "If you were not expecting this, you can ignore this message; no account is made until you follow the link."}
 	case KindWelcome:
 		return body{subject: "An account was made for you on " + v.Site, paras: []string{fmt.Sprintf("An administrator made the account %s for you on %s. Follow this link to choose your password. It works once and for %d days.", account(v), v.Site, v.Hours/24)}, link: v.Link, foot: "If you were not expecting this, you can ignore this message; the account stays closed until a password is chosen."}
+	case KindEmergencySignin:
+		return body{subject: "An emergency account entered " + v.Org, paras: []string{fmt.Sprintf("%s (%s) entered %s on %s with an emergency account, in place of its single sign-on. The entry reaches the organization's administration only and ends after %d hour. If this was not agreed, sign in through the single sign-on and review the organization's members and settings.", v.Name, v.Username, v.Org, v.Site, v.Hours)}}
+	case KindEmergencyUnready:
+		return body{subject: "The emergency account of " + v.Org + " is no longer ready", paras: []string{fmt.Sprintf("%s (%s) was the only emergency account of %s on %s that could be used, and no longer is: its last passkey was deleted, or the account was disabled. The organization requires single sign-on, so if the identity provider fails no administrator can get in. Name another emergency account, or ask them to add a passkey again.", v.Name, v.Username, v.Org, v.Site)}}
+	case KindEmergencyAction:
+		what := map[string]string{"sso_only_off": "turned single sign-on only off", "provider_disabled": "disabled a sign-in provider", "provider_deleted": "deleted a sign-in provider", "sign_in_off": "made a change that left single sign-on unable to sign anyone in"}[v.What]
+		return body{subject: "Emergency access changed how " + v.Org + " is entered", paras: []string{fmt.Sprintf("%s (%s), in %s on %s with an emergency account, %s. Emergency access reaches administration only and for one hour while single sign-on is required; this change ends that limit. If this was not agreed, review the organization's sign-in settings and members.", v.Name, v.Username, v.Org, v.Site, what)}}
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
@@ -215,6 +232,13 @@ func zh(kind string, v Vars) body {
 		return body{subject: "邀请你加入 " + v.Site, paras: []string{fmt.Sprintf("你被邀请在 %s 上创建账号。点开下面的链接，设置用户名和密码。链接只能用一次，%d 天内有效。", v.Site, v.Hours/24)}, link: v.Link, foot: "如果你没有预期这封邀请，忽略即可；点开链接之前不会创建任何账号。"}
 	case KindWelcome:
 		return body{subject: "管理员在 " + v.Site + " 上为你创建了账号", paras: []string{fmt.Sprintf("管理员在 %s 上为你创建了账号 %s。点开下面的链接，设置你的密码。链接只能用一次，%d 天内有效。", v.Site, account(v), v.Hours/24)}, link: v.Link, foot: "如果你没有预期这封邮件，忽略即可；设置密码之前账号无法登录。"}
+	case KindEmergencySignin:
+		return body{subject: "紧急账号进入了 " + v.Org, paras: []string{fmt.Sprintf("%s（%s）用紧急账号代替单点登录，进入了 %s（%s）。这次进入只能使用组织的管理功能，%d 小时后结束。如果这没有经过同意，请通过单点登录登录，并检查组织的成员和设置。", v.Name, v.Username, v.Org, v.Site, v.Hours)}}
+	case KindEmergencyUnready:
+		return body{subject: v.Org + " 的紧急账号不能用了", paras: []string{fmt.Sprintf("%s（%s）原本是 %s（%s）唯一能用的紧急账号，现在不能用了：它最后一个通行密钥被删除，或者账号被停用。这个组织要求单点登录，身份提供方出问题时，没有管理员能进来。请指定另一个紧急账号，或者请对方重新添加通行密钥。", v.Name, v.Username, v.Org, v.Site)}}
+	case KindEmergencyAction:
+		what := map[string]string{"sso_only_off": "关闭了「只许单点登录」", "provider_disabled": "停用了一个登录方式", "provider_deleted": "删除了一个登录方式", "sign_in_off": "做了一项改动，使单点登录无法再登录任何人"}[v.What]
+		return body{subject: "紧急进入改变了 " + v.Org + " 的进入方式", paras: []string{fmt.Sprintf("%s（%s）用紧急账号进入 %s（%s）后，%s。要求单点登录时，紧急进入只能使用管理功能、只有一小时；这个改动让这个限制不再起作用。如果这没有经过同意，请检查组织的登录设置和成员。", v.Name, v.Username, v.Org, v.Site, what)}}
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:

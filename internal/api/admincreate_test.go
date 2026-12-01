@@ -171,34 +171,27 @@ func TestMakingAnAccountByHandKeepsTheRulesOfNamesAndAddresses(t *testing.T) {
 	})
 }
 
-// An organisation that requires its single sign-on: a member signs in there,
-// so no set-password link is made (an administrator is held to it only with
-// ssoOnlyAdmins).
+// An organisation that requires its single sign-on: its people sign in there
+// through it, administrators included, so no set-password link is made for them
+// (a site administrator keeps the password).
 func TestAnSSOOnlyTenantsNewPeopleGetNoSetPasswordLink(t *testing.T) {
 	t.Parallel()
 	idp := ssoIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newSSOFx(t, a, idp)
 		f.orgProvider(t, f.admB, f.tenB, "acme-sso", nil)
-		put := func(key string, v bool) {
-			f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/"+key, map[string]any{"value": v}).want(t, 200, "")
-		}
-		put("signin.ssoOnly", true)
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		// B's own administrator is asked for B's single sign-on before acting in it (3.7): the site's acts here.
+		f.admB.do("POST", adminUsers, map[string]any{"username": "m0"}).want(t, 403, "tenant_sso_required")
+		f.admB = a.rootIn(f.tenB)
 		// The SSO finds the account by its address, so one is needed.
 		f.admB.do("POST", adminUsers, map[string]any{"username": "m0"}).want(t, 400, "invalid")
 		r := f.admB.do("POST", adminUsers, map[string]any{"username": "m1", "email": "m1@acme.example"}).want(t, 201, "")
 		if r.body["signIn"] != "sso" || r.body["link"] != nil || r.body["mail"] != "none" {
 			t.Fatalf("a member of an ssoOnly tenant: %s", r.raw)
 		}
-		// An administrator keeps the password unless ssoOnlyAdmins holds them too.
+		// An administrator is held to it like a member.
 		r = f.admB.do("POST", adminUsers, map[string]any{"username": "a2", "email": "a2@acme.example", "role": "admin"}).want(t, 201, "")
-		if r.body["signIn"] != "link" || r.body["link"] == nil {
-			t.Fatalf("an administrator: %s", r.raw)
-		}
-		put("signin.ssoOnlyAdmins", true)
-		// B's own administrator is now asked for B's single sign-on before acting in it (3.7): the site's acts here.
-		f.admB.do("POST", adminUsers, map[string]any{"username": "a3", "email": "a3@acme.example", "role": "admin"}).want(t, 403, "tenant_sso_required")
-		r = f.root.do("POST", adminUsers, map[string]any{"username": "a3", "email": "a3@acme.example", "role": "admin"}, "PetalBook-Scope", "tenant:"+f.tenB).want(t, 201, "")
 		if r.body["signIn"] != "sso" || r.body["link"] != nil {
 			t.Fatalf("an administrator held to the SSO: %s", r.raw)
 		}

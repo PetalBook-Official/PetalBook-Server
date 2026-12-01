@@ -9,6 +9,13 @@ import { Refusal, type Ctx } from './kit.ts'
 
 export const HOME_ID = '0000000000'
 
+// The routes an emergency proof reaches (the server's emergencyRoutes): the organisation's own administration.
+const EMERGENCY_REACHES = [
+  /^\/api\/admin\/tenants\/[^/]+(\/(overview|settings|secrets|domains|join-requests|members|providers)(\/.*)?)?$/,
+  /^\/api\/admin\/(audit(\/.*)?|confirm|members\/batch)$/,
+  /^\/api\/invites(\/.*)?$/,
+]
+
 // The memberships a person has (suspended ones too, with their state), by organization name.
 export function membershipsOf(d: FixtureData, userId: string): UserTenant[] {
   const out: UserTenant[] = []
@@ -72,7 +79,7 @@ export const inOrganisations = (d: FixtureData, userId: string | null) =>
 // The routes a session uses whatever the organization the request names asks of it: what the app needs to show the
 // verification step and to take it (the server's proofFree, and its public routes).
 const GATE_FREE =
-  /^\/api\/(session|meta|login|logout|setup|captcha|session\/tenant|session\/verify\/.*|account|account\/passkeys(\/.*)?|auth\/.*|invites\/(check|accept)|register.*|password\/.*|email\/confirm)$/
+  /^\/api\/(session|meta|login|logout|setup|captcha|session\/tenant|session\/verify\/.*|session\/emergency\/.*|account|account\/passkeys(\/.*)?|auth\/.*|invites\/(check|accept)|register.*|password\/.*|email\/confirm)$/
 
 // The refusal of a request that acts in an organization the session has not proved itself to: the tenant it names
 // (X-PetalBook-Tenant, else the session's choice), the tenant of the space in its path, or the tenant its path
@@ -92,6 +99,7 @@ export function gateOfRequest(d: FixtureData, path: string, header: string | nul
   for (const id of [acting, named]) {
     const v = id ? gates[id] : undefined
     if (!v || !membershipsOf(d, who).some((m) => m.id === id && m.state === 'active')) continue
+    if (v.code === 'emergency_scope' && EMERGENCY_REACHES.some((r) => r.test(path))) continue
     return new Refusal(
       v.code === 'session_expired_for_tenant' ? 401 : 403,
       v.code,

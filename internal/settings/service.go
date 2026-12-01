@@ -36,6 +36,12 @@ type SiteBinding struct {
 	// Check validates a value of any layer beyond its shape; it may read the
 	// database. tenant is the layer's tenant ("" for the site).
 	Check func(ctx context.Context, tenant string, v any) (any, error)
+	// InTenantWrite runs inside the transaction of a write of a tenant's own value or of
+	// the site's rule for the tenant, before the row is written, for each value the write
+	// sets (v, as the setting's kind decodes it). A check that must hold under a lock the
+	// write holds too (a count of other rows) belongs here, not in Check, which reads
+	// before the transaction. It never reads the settings.
+	InTenantWrite func(ctx context.Context, q store.Q, tenant string, v any) error
 	// ReadOnly, when it returns true, makes the site value one a flag set: it
 	// cannot be written (409 conflict).
 	ReadOnly func() bool

@@ -104,8 +104,8 @@ func (s *Service) syncAdminRole(ctx context.Context, rt *providerRT, user *store
 // changeRoleFromIdP makes user an administrator (grant) or gives back the role
 // they held (the provider's own grant only), audited. A promotion changes
 // nothing for an account that was changed meanwhile; a demotion keeps its
-// tenant's last administrator with a password while the tenant requires
-// single sign-on (last_local_admin: the row says skipped), and never gives
+// tenant's last emergency account while the tenant requires single sign-on
+// (last_emergency_account: the row says skipped), and never gives
 // back the viewer role to someone who owns spaces (they become a member).
 func (s *Service) changeRoleFromIdP(ctx context.Context, rt *providerRT, user *store.User, ip string, grant bool) error {
 	s.adminMu.Lock()
@@ -174,19 +174,23 @@ func (s *Service) changeRoleFromIdP(ctx context.Context, rt *providerRT, user *s
 // giveBackRole takes an administrator role the provider gave from u and gives
 // back prior (a member when it was anything else, or a viewer who owns spaces
 // themselves: a space a group owns for a viewer is capped, not a reason).
-// While the tenant requires single sign-on its last administrator with a
-// password is kept (skipped "last_local_admin"): with keepManual the role then
+// While the tenant requires single sign-on its last emergency account is kept
+// (skipped "last_emergency_account"): with keepManual the role then
 // stays theirs, no longer the provider's. q is the transaction of the change.
 func (s *Service) giveBackRole(ctx context.Context, q store.Q, tenant string, u *store.User, role, src, prior string, keepManual bool) (to, skipped string, changed bool, err error) {
-	if last, err := s.LastLocalAdminIn(ctx, q, tenant, *u, store.IsAdminRole(role)); err != nil {
-		return "", "", false, err
-	} else if last {
-		if keepManual {
-			if err := store.SetRoleFromIdP(ctx, q, tenant, u.ID, role, src, role, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
-				return "", "", false, err
+	if store.IsAdminRole(role) {
+		// An emergency account is not taken out of use by an identity provider while it is the
+		// organisation's last (counted under the tenant's lock, in this transaction).
+		if err := store.KeepEmergencyOf(ctx, q, tenant, u.ID); errors.Is(err, store.ErrLastEmergency) {
+			if keepManual {
+				if err := store.SetRoleFromIdP(ctx, q, tenant, u.ID, role, src, role, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
+					return "", "", false, err
+				}
 			}
+			return prior, "last_emergency_account", false, nil
+		} else if err != nil {
+			return "", "", false, err
 		}
-		return prior, "last_local_admin", false, nil
 	}
 	to = prior
 	if to != "viewer" && to != "member" {

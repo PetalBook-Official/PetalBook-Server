@@ -482,7 +482,7 @@ func TestOwnSSOOffNeedsTheConfirmation(t *testing.T) {
 		f.root.do("POST", "/api/admin/plans", map[string]any{"slug": "basic", "name": "Basic", "rules": off}).want(t, 201, "")
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/plan", map[string]any{"plan": "basic"}).want(t, 409, "confirm_required")
 		// Billing is refused.
-		if err := settings.Of(a.st).SetBilling(t.Context(), f.tenB, "billing", map[string]*settings.Rule{"features.ownSso": {Value: false}}); err == nil {
+		if _, err := settings.Of(a.st).SetBilling(t.Context(), f.tenB, "billing", map[string]*settings.Rule{"features.ownSso": {Value: false}}); err == nil {
 			t.Fatal("billing switched it off")
 		} else if se, ok := err.(*settings.Error); !ok || se.Code != "confirm_required" {
 			t.Fatalf("billing: %v", err)

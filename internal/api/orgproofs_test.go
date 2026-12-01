@@ -228,10 +228,10 @@ func TestAnSSOOnlyOrganisationAsksItsProofAndNothingElseDoes(t *testing.T) {
 	})
 }
 
-// B's administrators keep their password under ssoOnly (the back door, until
-// emergency accounts replace it), unless ssoOnlyAdmins holds them too; then
-// the console answers tenant_sso_required like everything else of B. A site
-// administrator is never asked.
+// Under ssoOnly all of B's administrators are held to its single sign-on:
+// their password signs them in to their own account, and the console answers
+// tenant_sso_required like everything else of B (their way back in is an
+// emergency account). A site administrator is never asked.
 func TestTheAdministratorsOfAnSSOOnlyOrganisation(t *testing.T) {
 	t.Parallel()
 	idp := proofIDP(t)
@@ -241,10 +241,6 @@ func TestTheAdministratorsOfAnSSOOnlyOrganisation(t *testing.T) {
 		f.ssoOnly(t, f.admB, f.tenB, true)
 		adm := f.signIn(t, "adm-b")
 		members := "/api/admin/tenants/" + f.tenB + "/members"
-		adm.do("GET", members, nil).want(t, 200, "")
-		adm.do("GET", "/api/users", nil).want(t, 200, "")
-		in(adm, f.tenB).want(t, 200, "")
-		adm.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnlyAdmins", map[string]any{"value": true}).want(t, 200, "")
 		adm.do("GET", members, nil).want(t, 403, "tenant_sso_required")
 		adm.do("GET", "/api/users", nil).want(t, 403, "tenant_sso_required")
 		adm.do("GET", "/api/admin/tenants/"+f.tenB+"/settings", nil).want(t, 403, "tenant_sso_required")
@@ -741,8 +737,8 @@ func TestTheGateReadsNothingFromTheDatabase(t *testing.T) {
 		f.identity(t, f.cOwn, "duo", "sub-carol")
 		f.ssoOnly(t, f.admB, f.tenB, true)
 		f.ssoOnly(t, f.admC, f.tenC, true)
-		f.tset(f.admC, f.tenC, "sessions.maxDays", 30).want(t, 200, "")
-		f.tset(f.admC, f.tenC, "signin.passkeyRoles", []string{"admin"}).want(t, 200, "")
+		f.tset(f.root, f.tenC, "sessions.maxDays", 30).want(t, 200, "")
+		f.tset(f.root, f.tenC, "signin.passkeyRoles", []string{"admin"}).want(t, 200, "")
 		duo := f.signIn(t, "duo")
 		if loc := f.verifySSO(t, duo, "beta-sso", "carol", f.tenC); loc != "/" {
 			t.Fatal(loc)
@@ -832,6 +828,7 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			"GET /api/account/passkeys": true, "POST /api/account/passkeys/begin": true, "POST /api/account/passkeys/finish": true,
 			"PATCH /api/account/passkeys/{id}": true, "DELETE /api/account/passkeys/{id}": true,
 			"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,
+			"POST /api/session/emergency/begin": true, "POST /api/session/emergency/finish": true,
 		}
 		b := f.bIDs()
 		checked := 0
@@ -978,6 +975,8 @@ func TestTheHeadsOfASpaceWhoseOrganisationIsUnknownAreMissing(t *testing.T) {
 	idp := proofIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newProofFx(t, a, idp)
+		// Renamed before the rule turns on: B's administrator is asked for its single sign-on after.
+		f.admB.do("PATCH", "/api/spaces/"+f.spaceB, map[string]any{"name": "Renamed"}).want(t, 200, "")
 		f.ssoOnly(t, f.admB, f.tenB, true)
 		duo := f.signIn(t, "duo")
 		home := store.DefaultTenantID
@@ -989,8 +988,7 @@ func TestTheHeadsOfASpaceWhoseOrganisationIsUnknownAreMissing(t *testing.T) {
 		if h := heads(); len(h) != 0 {
 			t.Fatalf("B's head without its proof: %v", h)
 		}
-		// The space's name is read again (it was renamed), and its row cannot be found: its tenant is unknown.
-		f.admB.do("PATCH", "/api/spaces/"+f.spaceB, map[string]any{"name": "Renamed"}).want(t, 200, "")
+		// Its row cannot be found: its tenant is unknown.
 		if _, err := a.st.Q().Exec(context.Background(), `DELETE FROM spaces WHERE id = ?`, f.spaceB); err != nil {
 			t.Fatal(err)
 		}

@@ -425,12 +425,14 @@ type PasskeyView struct {
 	Created  time.Time
 	LastUsed time.Time
 	Synced   bool
+	// Presents: not added without presenting another (it counts for an emergency account).
+	Presents bool
 }
 
 func viewPasskeys(rows []store.PasskeyRow) []PasskeyView {
 	out := make([]PasskeyView, len(rows))
 	for i, r := range rows {
-		out[i] = PasskeyView{ID: r.ID, Name: r.Name, Created: r.Created, LastUsed: r.LastUsed, Synced: r.Synced}
+		out[i] = PasskeyView{ID: r.ID, Name: r.Name, Created: r.Created, LastUsed: r.LastUsed, Synced: r.Synced, Presents: !r.Unpresented}
 	}
 	return out
 }
@@ -596,6 +598,11 @@ func (s *Service) DeletePasskey(ctx context.Context, actor *Principal, userID, i
 			return errf(Conflict, "This is the only way you can sign in; set a password first.")
 		}
 	}
+	// The organisations this person is the only ready emergency account of: told if the passkey was their last.
+	before, err := s.LastEmergencyOf(ctx, userID)
+	if err != nil {
+		return err
+	}
 	if err := store.DeletePasskey(ctx, s.st.Q(), id, userID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return errf(NotFound, "No such passkey.")
@@ -608,5 +615,6 @@ func (s *Service) DeletePasskey(ctx context.Context, actor *Principal, userID, i
 		ev.Username = u.Username
 	}
 	s.AuditIn(ctx, ev)
+	s.emergencyLost(ctx, actor.User.ID, userID, ip, before)
 	return nil
 }

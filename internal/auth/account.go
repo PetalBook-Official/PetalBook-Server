@@ -436,6 +436,14 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	if patch.PasskeyRequired != nil && *patch.PasskeyRequired && !s.passkeysOn(st) {
 		return nil, coded(400, "passkey_unavailable", "Passkeys cannot be used here: they need a --public-url that is https, and passkeys switched on.")
 	}
+	// Disabling the only ready emergency account of an organisation tells its other administrators (emergencyLost).
+	var lastEmergency []store.UncoveredTenant
+	if patch.Disabled != nil && *patch.Disabled {
+		var err error
+		if lastEmergency, err = s.LastEmergencyOf(ctx, targetID); err != nil {
+			return nil, err
+		}
+	}
 	s.adminMu.Lock()
 	defer s.adminMu.Unlock()
 	var out *store.User
@@ -549,15 +557,6 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 						return errf(Conflict, "Password sign-in is refused to everyone but administrators: keep at least one enabled administrator with a password.")
 					}
 				}
-			}
-		}
-		// While the tenant's ssoOnly is on, its last administrator with a
-		// password stays one, enabled (3.6 d4).
-		if !store.IsAdminRole(role) || disabled {
-			if last, err := s.LastLocalAdmin(ctx, q, *u); err != nil {
-				return err
-			} else if last {
-				return errLastLocalAdmin()
 			}
 		}
 		// Whether the person administers the server and their role are two writes
@@ -697,6 +696,8 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	s.evictUser(targetID, "")
 	if d, ok := changed["disabled"]; ok && d == false {
 		s.forgetRefusals()
+	} else if ok && d == true {
+		s.emergencyLost(ctx, actorID, targetID, ip, lastEmergency)
 	}
 	// The space manager remembers a user's role and whether they are disabled
 	// for a minute (the drafts sweeper asks it); a change here applies at once.

@@ -83,6 +83,27 @@ export function describeNotification(n: NotificationItem): Described {
         body: p2.domainLapsed.body(str(p.missingSince) ? absoluteTime(str(p.missingSince)) : ''),
         to: adminPath('settings', 'signin'),
       }
+    // One of the organisation's emergency accounts entered it by its password and a passkey (3.7): to its other administrators.
+    case 'emergency_signin':
+      return {
+        title: p2.emergencySignin.title(str(p.name, str(p.username))),
+        body: p2.emergencySignin.body(str(p.until) ? absoluteTime(str(p.until)) : ''),
+        to: adminPath('audit'),
+      }
+    // The organisation's only ready emergency account can no longer be used (3.7): to its other administrators.
+    case 'emergency_unready':
+      return {
+        title: p2.emergencyUnready.title(str(p.name, str(p.username))),
+        body: p2.emergencyUnready.body,
+        to: adminPath('users'),
+      }
+    // Under emergency access, single sign-on was turned off or a sign-in provider disabled or deleted (3.7).
+    case 'emergency_action':
+      return {
+        title: p2.emergencyAction.title(str(p.name, str(p.username))),
+        body: p2.emergencyAction.body(p2.emergencyAction.what[str(p.action)] ?? str(p.action)),
+        to: adminPath('settings', 'signin'),
+      }
     // Someone with an address on a verified domain asked to join the organisation (3.6 d5): to its administrators.
     case 'join_requested':
       return {

@@ -70,6 +70,23 @@ const (
 	// NotifyJoinApproved: the person's request to join an organisation was
 	// approved, which made their account (payload {"tenant", "by"}).
 	NotifyJoinApproved = "join_approved"
+	// NotifyEmergencySignin: an emergency account of the person's organisation
+	// was used to enter it while its single sign-on is required (payload
+	// {"username", "name", "until"}; ref is the person who entered). Sent to
+	// the organisation's other enabled administrators.
+	NotifyEmergencySignin = "emergency_signin"
+	// NotifyEmergencyUnready: the only ready emergency account of the person's
+	// organisation, which requires single sign-on, can no longer be used (its
+	// last passkey deleted, or the account disabled; payload {"username",
+	// "name"}; ref is that person). Sent to the organisation's other enabled
+	// administrators.
+	NotifyEmergencyUnready = "emergency_unready"
+	// NotifyEmergencyAction: someone in the person's organisation by emergency
+	// access did what ends its one-hour limit in practice (payload {"username",
+	// "name", "action": "sso_only_off" | "provider_disabled" |
+	// "provider_deleted" | "sign_in_off"}; ref is that person). Sent to the organisation's other
+	// enabled administrators.
+	NotifyEmergencyAction = "emergency_action"
 )
 
 // NotifyKind is one entry of the registry.
@@ -98,6 +115,9 @@ var NotifyKinds = []NotifyKind{
 	{NotifyDomainLapsed, false, "the daily recheck of an organisation's verified email domains"},
 	{NotifyJoinRequested, false, "a request to join an organisation by email domain"},
 	{NotifyJoinApproved, false, "an administrator approving a request to join"},
+	{NotifyEmergencySignin, false, "an emergency account entering an organisation"},
+	{NotifyEmergencyUnready, false, "an organisation's only ready emergency account losing its passkey or being disabled"},
+	{NotifyEmergencyAction, false, "emergency access turning single sign-on off or removing a sign-in provider"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.

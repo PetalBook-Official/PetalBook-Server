@@ -36,6 +36,9 @@ export const notifyEn: NotifyMessages = {
     link_reauth: 'Linked accounts',
     domain_lapsed: 'Email domains',
     join_requested: 'Requests to join',
+    emergency_signin: 'Emergency access',
+    emergency_unready: 'Emergency account not ready',
+    emergency_action: 'Emergency access changes',
     join_approved: 'Joined',
   },
   unreadMark: 'Unread',
@@ -109,6 +112,26 @@ export const notifyEn: NotifyMessages = {
         since
           ? `Its DNS record has been missing since ${since}, so the claim lapsed. Publish the record again with a new code and check it.`
           : 'Its DNS record went missing for 7 days, so the claim lapsed. Publish the record again with a new code and check it.',
+    },
+    emergencySignin: {
+      title: (name: string) => `${name} entered with an emergency account`,
+      body: (until: string) =>
+        `Single sign-on was bypassed: the entry reaches the organization's administration only, until ${until}. Review its members and settings if this was not agreed.`,
+    },
+    emergencyUnready: {
+      title: (name: string) => `${name} is no longer a usable emergency account`,
+      body: 'They were the only emergency account that could be used, and the organization requires single sign-on: if the identity provider fails, nobody can get in. Name another emergency account, or ask them to add a passkey again.',
+    },
+    emergencyAction: {
+      title: (name: string) => `${name} changed sign-in with emergency access`,
+      body: (what: string) =>
+        `${what}. Emergency access is limited to one hour and to administration only while single sign-on is required; this ends that limit. Review the sign-in settings if this was not agreed.`,
+      what: {
+        sso_only_off: 'Single sign-on only was turned off',
+        provider_disabled: 'A sign-in provider was disabled',
+        provider_deleted: 'A sign-in provider was deleted',
+        sign_in_off: 'A change left single sign-on unable to sign anyone in',
+      } as Record<string, string>,
     },
     joinRequested: {
       title: (name: string) => `${name} asks to join`,
