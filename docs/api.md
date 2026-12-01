@@ -458,8 +458,8 @@ cookie; `return` is made safe as for single sign-on.
   copied: refused, recorded in the audit log, and the stored counter is not
   moved), or the account is disabled. One code and one message for all.
 - `403 local_login_refused`: `ssoOnly` is in effect and the account is not an
-  administrator (or is a tenant administrator of a tenant whose
-  `signin.ssoOnlyAdmins` is on; see "Security settings").
+  administrator (the site's: an organisation's own `ssoOnly` gates entering the
+  organisation, never the person's own sign-in; see "Security settings").
 
 A passkey sign-in costs two indexed queries (the credential, by its id or by
 the named user's handle, and the user, by its id: a browser that is signing in
@@ -1284,8 +1284,8 @@ The administrator never learns a password. The account starts with none and an
   hand the link over yourself), or `limited` (the address has had its messages for
   the hour, or the queue was full).
 - `signIn` is `sso`, with `link` and `expires` `null`, when the tenant requires its
-  single sign-on for this person: `signin.ssoOnly` on and the person a member, or an
-  administrator while `signin.ssoOnlyAdmins` is on (a site administrator keeps the
+  single sign-on for this person: `signin.ssoOnly` on, for a member and for an
+  administrator of the organisation alike (a site administrator keeps the
   password). No password link is made, since a password is refused there. The address
   is required (`400 invalid` without one) and must be one the organisation's SSO can
   vouch for: on a domain the tenant verified, or one routed to it (`400
@@ -1879,7 +1879,7 @@ These rows join those of "Audit log":
 | `members_batch`, `group_members_batch`, `invites_batch` | a batch of people by file was checked or applied ("Adding people in batches") | `dryRun`, `rows`, `counts`, `results` (one per row) and `space`, `group` or `tenant` |
 | `group_self_added` | an administrator added themselves to a group that gave them more in some spaces, or a custom role, with a reason (see "Taking over a space") | `group`, `spaces`, `roles`, `reason` |
 | `groups_synced` | a sign-in changed a person's synced groups | `provider`, `added`, `removed` (group ids) |
-| `role_from_idp` | a sign-in through an organisation's own provider made a person an administrator of it, took the role back, or could not (`skipped`) | `provider`, `from`, `to` (`admin`, or the role given back), and `skipped: "last_local_admin"` when the role was kept |
+| `role_from_idp` | a sign-in through an organisation's own provider made a person an administrator of it, took the role back, or could not (`skipped`) | `provider`, `from`, `to` (`admin`, or the role given back), and `skipped: "last_emergency_account"` when the role was kept |
 | `groups_claim_missing` | a provider with groups on sent no claim (or an overage) | `provider`, `missing` (`keep` or `clear`), `reason` (`absent`, `overage`) |
 | `groups_claim_truncated` | more values than read, or more groups than a person may be in | `provider`, `limit` (`values`, `group_limit`) |
 | `space_group_added`, `space_group_changed`, `space_group_removed` | a group became a member of a space, changed role, or left | `space`, `group`, `role` (old and new for a change) |
@@ -5777,6 +5777,7 @@ kinds (a registry in the server's code, `store.NotifyKinds`):
 | `link_reauth` | a linked account's tokens could not be renewed for good (the host revoked or ended the grant): the person connects it again; written once, by the write that marks the link `expired`; `ref` is the provider | `{"provider", "name", "login"}` |
 | `domain_lapsed` | an email domain the person's organisation had verified lapsed: the daily recheck did not find its DNS record for 7 days (see "Email domains and the SSO entry"); to each of the tenant's administrators, with the `domain_lapsed` audit row; `ref` is the domain's key | `{"domain", "missingSince"}` (`domain` as people read it) |
 | `join_requested` | someone with an address on a verified domain asked to join the person's organisation (see "Joining an organisation"); to each of the tenant's enabled administrators, with the `join_requested` audit row; `ref` is the request | `{"username", "name", "domain"}` |
+| `emergency_signin` | one of the organisation's emergency accounts entered it by its password and a passkey, in place of its single sign-on (see "Emergency accounts"); to each of the organisation's other enabled administrators | `username`, `name`, `until` |
 | `join_approved` | the person's request to join was approved, which made this account; with the `join_approved` audit row; `ref` is the request | `{"tenant", "by"}` (names) |
 | `viewed_as` | reserved: an administrator viewed the app as the person; made only once the owner decides the person is told (see "Viewing as a person"); it would be written with the `view_as_started` row | `{"by", "reason", "until"}` |
 
@@ -6038,9 +6039,9 @@ While the organisation has `signin.ssoOnly` in effect, a token or a grant bound
 to it is accepted only if it was made by a session that held **the
 organisation's single sign-on** (its own provider, or a site SSO offered to it,
 enabled now: a provider switched off afterwards proves nothing). The rule is the
-session gate's, with the same exemption: while `signin.ssoOnlyAdmins` is off, the
-organisation's administrators are not held by `ssoOnly`, and nor are their
-tokens; and while the organisation has no single sign-on that can sign in,
+session gate's, with no exemption: every administrator of the organisation is
+held by `ssoOnly`, and so are their tokens (a site administrator never is);
+and while the organisation has no single sign-on that can sign in,
 nothing is refused. It is judged at every request, from memory (no query), so
 turning `ssoOnly` on takes effect at once and turning it off lets the same tokens
 work again. A token or a grant refused is kept, not revoked.
@@ -8779,7 +8780,7 @@ Their username stays taken while they are in the recycle bin.
 - `DELETE /api/users/{id}` answers `409 heir_required` with `spaces` (`id`,
   `name`) before anything is changed; `409 conflict` for the caller themself and
   the last enabled site administrator (the preview lists them as `blockers` with
-  a `reason`: `self`, `last_admin`, from 3.6 d4 `last_local_admin`); `403 forbidden` for a site administrator when
+  a `reason`: `self`, `last_admin`, ; `403 forbidden` for a site administrator when
   the caller is a tenant administrator; `404 user_not_found` for a person who does
   not exist, is in another tenant or is deleted already. The answer is the person's
   recycle item, `with` the spaces recycled with them.
@@ -9984,9 +9985,8 @@ applies to every layered (b) key of the inventory:
   its value and its lower each replacing the site's when it has one). The read
   (`inEffect`), the write check (`409 setting_restricted`), the count of
   `affected` and `reason` all use it, so they cannot differ.
-- The default rule of `signin.ssoOnly` and `signin.ssoOnlyAdmins` is
-  `tighten` (3.6 d4 made them tenant layers that only tighten; the site may
-  now choose `allow` for them too).
+- The default rule of `signin.ssoOnly` is `tighten` (3.6 d4 made it a tenant
+  layer that only tightens; the site may now choose `allow` for it too).
 - `note` (at most 200 characters, optional, any mode but `allow`) is shown to
   the tenant's administrators next to the setting. It is part of `lower`:
   the site's (`PUT /api/admin/settings/{key}`, `"lower": {"mode": …, "note": …}`),
@@ -10063,7 +10063,7 @@ tenant is set, see "Rules for a tenant"; "S!" is the server's alone):
 | `features.passkeys`, `features.tenancy` | boolean | S! |
 | `signin.social` | list: provider slugs, or `["*"]` (default) | S, T (3.6 d3) |
 | `domains.joinRole` | choice: `member` or `viewer` (the account roles that are not administrator's) | S, T (3.6 d5) |
-| `signin.ssoOnly`, `signin.ssoOnlyAdmins` | boolean (`true` is stricter; tenant layer only tightens) | S, T (3.6 d4) |
+| `signin.ssoOnly` | boolean (`true` is stricter; tenant layer only tightens) | S, T (3.6 d4) |
 | `signin.mode` | choice `dual`, `sso_first`, `sso_redirect`, `local_only`; no order, default rule `allow` | S, T |
 | `signin.passkeyRoles` | list of `admin`, `member`; `superset`; default rule `tighten` | S, T |
 | `sessions.idleDays`, `sessions.maxDays` | limits; `lower`; default rule `tighten` | S, T |
@@ -10849,9 +10849,10 @@ tenant with a rule, as for any key.
 
 - **Turning it on** needs a single sign-on the tenant's people can use now (one
   of its own, or a site SSO offered to it): `400 sso_provider_required`
-  otherwise; and an enabled administrator of the tenant with a password:
-  `400 local_admin_required` otherwise. The same checks hold for the site's
-  rule.
+  otherwise; and at least one emergency account (see "Emergency accounts"):
+  `409 emergency_required` otherwise, counted in the transaction that writes
+  the value, under the tenant's lock. The same checks hold for the site's
+  rule for the tenant.
 - **In effect** while it is on (in the tenant's own layer, or by the site's
   rule for the tenant) and the tenant has such a single sign-on; it is read
   from the cached settings by the account's tenant. It then refuses to the
@@ -10861,23 +10862,12 @@ tenant with a rule, as for any key.
   sign-in** (`?sso_error=sso_required`; the social buttons are left off the
   tenant's page). It is met by the tenant's own SSO and by a site SSO offered to
   the tenant.
-- **Replaced in 3.7.** `signin.ssoOnlyAdmins`, `last_local_admin` and
-  `local_admin_required` below are removed by milestone 3.7's emergency accounts
-  (see "Emergency accounts" under "Several organisations per account"): under
-  `ssoOnly` all of the tenant's administrators are held to the SSO, and the way
-  back in is a designated emergency account.
-- **The back door, and `signin.ssoOnlyAdmins`.** By default (`false`) the
-  tenant's administrators and the site's administrators are not refused by it:
-  they keep the password. The tenant-layer key `signin.ssoOnlyAdmins` (boolean,
-  default `false`, site and tenant layers, tightens only, as `ssoOnly`; set with
-  `PUT /api/admin/tenants/{tenant}/settings/signin.ssoOnlyAdmins`) decides
-  whether the tenant's administrators are held to the single sign-on like its
-  members. It matters only while `ssoOnly` is in effect for the tenant. On: a
-  tenant administrator's password and passkey sign-in, a password invite for an
-  administrator, and a reset link are refused (`403 local_login_refused`, as for
-  a member), and the site's social sign-in is refused to them as to members. A
-  site administrator always keeps the password, whatever a tenant sets (owner's
-  decision, 2026-11-27).
+- **Administrators are held too.** Under 3.7 every administrator of the
+  organisation is held to its single sign-on, to enter it (sessions, tokens and
+  grants); their password still signs them in to their own account. A site
+  administrator is never held. The way back in when the identity provider fails
+  is an emergency account. `signin.ssoOnlyAdmins` and the `last_local_admin`
+  rule of 3.6 are gone.
 - Another tenant's people are not touched: the setting is per tenant.
 - **Registration.** Registering with a password answers `409 sso_required`
   with `sso` (the answer of `discover` for the address, or absent when the
@@ -10886,14 +10876,10 @@ tenant with a rule, as for any key.
   organisation of one's own), and for any address in a tenant that requires
   it. The link of a registration made before the tenant turned it on answers
   the same when followed. It is about the domain only, never the account.
-- **The last administrator with a password stays.** While the tenant's
-  `signin.ssoOnly` is on (in its own layer or by the site's rule, whether or not
-  a single sign-on meets it now), demoting, disabling or deleting its last
-  enabled administrator who has a password answers `409 last_local_admin`: the
-  site's 2.8 rule, per tenant. It does not apply while the tenant's
-  `signin.ssoOnlyAdmins` is on (no administrator needs a password then), and
-  turning `ssoOnly` on then does not need an administrator with a password
-  (`local_admin_required`).
+- **The last emergency account stays.** While the tenant's `signin.ssoOnly` is
+  stored on (in its own layer or by the site's rule for it, whether or not a single
+  sign-on meets it now), releasing, demoting, suspending or removing its last
+  emergency account answers `409 last_emergency_account`.
 - **The sign-in calls of a tenant's provider** (discovery, keys, tokens, user
   information) do **not** spend the tenant's outbound share
   (`rate.outboundPerMinute`; decided in the d4 review): anyone may start
@@ -11235,11 +11221,10 @@ The tenant's own providers (2.7b). For GitHub:
 The tenant's layer of `signin.ssoOnly`, `auth.loginMode`,
 `signin.passkeyRoles`, `auth.social`, `session.*` and the captcha
 contexts above, gathered as one page with 2.8's checks scoped to the tenant:
-`local_admin_required` counts the tenant's enabled administrators with a
-password; `ssoOnly` needs an enabled SSO provider of the tenant or offered to
-it. Tenant administrators are not refused a password by `ssoOnly` unless the
-tenant's `signin.ssoOnlyAdmins` is on (2.8's back door, kept per tenant by
-default). A site administrator is never refused by a tenant's setting.
+`ssoOnly` needs an enabled SSO provider of the tenant or offered to it, and an
+emergency account (`409 emergency_required`). Every administrator of the tenant is
+held to its single sign-on to enter it. A site administrator is never refused by a
+tenant's setting.
 
 ### Storage modes
 
@@ -11883,15 +11868,15 @@ account in its tenant at first sign-in when the tenant's `registration.mode` is
     space; a member if they own spaces themselves now). **Deleting the
     provider** gives every person it promoted their old role back inside the
     delete, one `role_from_idp` row each (`providerDeleted: true`); the last
-    administrator with a password of a tenant that requires single sign-on stays
-    one, as a role of a person's now (`skipped: "last_local_admin"`). A
+    emergency account of a tenant that requires single sign-on stays an
+    administrator, as a role of a person's now (`skipped: "last_emergency_account"`). A
     read of the feature that fails changes nothing. An
     administrator made by a person (an invitation, the console, the account's
     own history) is never touched, and saying a role in `PATCH /api/users/{id}`
     makes it a person's. It never grants `siteAdmin` (a site administrator is
     refused at a tenant's provider anyway), never works through a site
-    provider, and never demotes the last enabled administrator with a password
-    while the tenant's `signin.ssoOnly` is on (`last_local_admin`'s rule; the
+    provider, and never demotes the last emergency account
+    while the tenant's `signin.ssoOnly` is on (`last_emergency_account`'s rule; the
     row says `skipped`). Every promotion and demotion is audited
     (`role_from_idp`, `user` the person, no `actor`).
 - Leaving a group at the IdP takes effect at the person's next sign-in through
@@ -12602,8 +12587,7 @@ The account's own session follows the personal home, which is the site's layer.
     provider is enabled (a proof made through a provider disabled later counts
     for nothing); a social sign-in never is, nor another organisation's
     provider. Its administrators are
-    exempt unless `signin.ssoOnlyAdmins` holds them (until emergency accounts
-    replace both). While the organisation has no single sign-on that can sign
+    held too (the way back in is an emergency account). While the organisation has no single sign-on that can sign
     in, nothing is refused (as at the site).
   - **A sign-in the organisation does not take**, with `ssoOnly` off: a social
     provider its `signin.social` does not allow, a site SSO not offered to it,
@@ -12701,23 +12685,59 @@ They replace `signin.ssoOnlyAdmins` and the `last_local_admin` rule (owner,
 held to its SSO; the way back in when the SSO fails is an emergency account.
 
 - Each organisation names **one or two** emergency administrators
-  (`tenant_members.emergency`): `PUT /api/admin/tenants/{tenant}/members/{user}/emergency`
-  with `{"emergency": true|false}`. It needs `tenant.settings.write` and a 3.5
-  confirmation token (`action: "set_emergency"`). The person must be an active
-  administrator of the tenant and have **a password and a passkey**
-  (`409 emergency_not_ready` otherwise). More than two answers
-  `409 emergency_limit`.
+  (`tenant_members.emergency`):
+  `PUT /api/admin/tenants/{tenant}/members/{id}/emergency` with
+  `{"emergency": true|false, "confirm"}`. It needs `tenant.settings.write` and a
+  3.5 confirmation token (`POST /api/admin/confirm`, `action: "set_emergency"`,
+  `tenant`, `users: [id]`, `emergency`; the plan line is `{tenant, user, username,
+  name, emergency, current, ready, count, ssoOnly}` with `blockers`). Without a
+  token the answer is `409 confirm_required` with the plan. The person must be an
+  active administrator of the tenant and have **a password and a passkey that
+  presents** (not one added without presenting another): `409 emergency_not_ready`
+  otherwise. More than two answers `409 emergency_limit`. The answer is
+  `{"member"}` (the members list's row, with `ready`). Writes `emergency_set` or
+  `emergency_cleared`. Every rule is checked in the transaction of the write,
+  after the tenant's lock.
+- The members list's rows carry `emergency` and `ready` (an active administrator
+  with a password and a passkey: one who can be an emergency account). A person
+  who later loses the password or the last passkey keeps the flag (the account is
+  theirs and is not blocked); the row says `ready: false` and the account cannot be
+  used for emergency entry until it is ready again.
 - Turning `signin.ssoOnly` on needs at least one emergency administrator
-  (`409 emergency_required`, which replaces `local_admin_required`). Taking away
-  the last emergency account of a tenant whose `ssoOnly` is on (clearing the
-  flag, demoting, suspending, removing, leaving) answers
-  `409 last_emergency_account`.
-- **Use.** The emergency way in is password plus passkey, started from the page
-  the `403 tenant_sso_required` offers. It gives the proof
-  `{"method": "emergency"}` for that tenant only: **1 hour, not sliding**, and it
-  reaches administration routes only (no spaces, no content). Every use writes
-  `emergency_signin` to the audit and notifies the organisation's other
-  administrators through the organisation's sender.
+  (`409 emergency_required`). Taking away the last one of a tenant whose
+  `ssoOnly` is stored on (releasing, demoting, suspending, removing, leaving, an
+  identity provider taking an administrator role back) answers
+  `409 last_emergency_account`. Suspending, demoting or removing an emergency
+  administrator clears the flag in the same transaction.
+- **Use.** `POST /api/session/emergency/begin` with `{"tenant"}` (the person's own
+  session, signed in with their **password**; the organisation's `ssoOnly` holds
+  and the session has no proof of its single sign-on) answers a passkey ceremony
+  like the verification's, offering only passkeys that were not added without
+  presenting another; `POST /api/session/emergency/finish?ceremony=` ends it
+  (`204`). It is its own request: a passkey presented for an ordinary
+  verification never becomes an emergency proof, and an emergency ceremony is not
+  finished as an ordinary one. Refusals: `403 not_emergency_account`,
+  `403 emergency_password_required` (a session that was not signed in with the
+  password), `409 emergency_not_needed`, `409 emergency_not_ready`, `404` for an
+  organisation the person is not in, `429` (ten begins an hour per account).
+  The proof is `{"method": "emergency"}` for that tenant only: **one hour from
+  when it is made, not sliding**, and it reaches only the administration routes
+  the server lists (`api.Routes()` marks them `Emergency`): the organisation's
+  settings, secrets, members, invitations, domains, requests to join, sign-in
+  providers and audit log, and the confirmations of its own actions. Every
+  other route that needs the organisation's proof (spaces, pages, sync, search,
+  tokens, grants, groups, people lists, storage, exports, the recycle bin, MCP)
+  answers `403 emergency_scope`, and so does making a token or a grant bound to
+  it. The session's `tenants[].verify` is `{"code": "emergency_scope", "until"}`
+  while it lasts; before it, a gate of `tenant_sso_required` carries
+  `"emergency": true` for an emergency account whose session was signed in with
+  its password. A passkey presented later for the organisation does not replace a
+  live emergency proof.
+- Every entry writes `emergency_signin` to the organisation's audit (and the
+  person who entered is not told); the organisation's other enabled administrators
+  get an `emergency_signin` notification and a mail. The mail is security mail: it
+  goes by the site's sender, whatever sender the organisation has, so that nothing
+  can hold the alert back.
 - Site administrators are not held to an organisation's SSO and need none.
 
 ### Joining, leaving, and creating organisations
@@ -12874,7 +12894,7 @@ changes the account.
   editor who may take it over, or `null`: the dialog offers it chosen, and the
   DELETE takes it only when it is sent in `transfers`; without one the DELETE is
   `409 heir_required` with `spaces`, even when the space has an editor),
-  `blockers` (`last_admin`, `last_local_admin`), `recycleDays`, and `onlyWayIn`
+  `blockers` (`last_admin`, `last_emergency_account`), `recycleDays`, and `onlyWayIn`
   (the plan of leaving: `true` when the organisation's own sign-in is the only
   way the person signs in; its link stays after they leave but no longer signs
   them in, so the dialog tells them to set a password or a passkey first;
@@ -12961,8 +12981,8 @@ changes the account.
   through an organisation's SSO and an emergency sign-in are also written to
   that organisation.
 - **Mail**: account and security mail always uses the site's sender;
-  organisation mail (invite, join decision, removal, emergency notice) uses the
-  organisation's sender; space notifications use the space's tenant's sender.
+  organisation mail (invite, removal) uses the organisation's sender (the join
+  decision and the emergency notice are security mail: the site's); space notifications use the space's tenant's sender.
 - **Daily text**: the current tenant's layer; the personal home uses the site's.
 - **IdP admin groups** change only the membership in the provider's owner tenant.
 
@@ -13039,7 +13059,7 @@ How the storage behaves:
 | `member_added`, `member_removed`, `member_role_changed`, `member_left`, `member_suspended` | a membership changed | `tenant`, `user`, `via`, `role`, `transfers`, `recycled` |
 | `tenant_created` | as 3.6, plus `by: "member"` for a signed-in person | `tenant`, `user` |
 | `emergency_set`, `emergency_cleared` | an emergency account designated or released | `tenant`, `user` |
-| `emergency_signin` | an emergency account used (the organisation's other administrators are notified) | `tenant`, `user` |
+| `emergency_signin` | an emergency account used (the organisation's other administrators are notified) | `tenant`, `user`, `method`, `until`, `notified` |
 | `tenant_verified` | a session verified itself for an organisation without signing out | `tenant`, `method` (`sso`, `passkey`), `provider` |
 
 ### Who sees and who acts (as built in 3.7 part 4)
@@ -13121,7 +13141,7 @@ that gave it no longer takes it back). `409 last_admin` when it would leave the
 organisation with no active administrator (counted in the transaction of the write under the tenant's lock, so two administrators changing each other at once leave one; a site key may),
 `409 conflict` when an administrator would demote, suspend or remove themself,
 `409 owns_spaces` when the person owns spaces of the organisation and becomes a
-viewer, `409 last_local_admin` as 3.6, `404 not_found` for a person who is not a
+viewer, `409 last_emergency_account` for the last emergency account while `ssoOnly` is on (demoting or suspending one releases it), `404 not_found` for a person who is not a
 member.
 
 `DELETE /api/admin/tenants/{tenant}/members/{id}` removes the membership,
@@ -13145,7 +13165,11 @@ suspension is lifted.
 | `last_admin` | 409 | the last active administrator of a tenant leaving it, or being demoted, suspended or removed |
 | `last_emergency_account` | 409 | taking away the last emergency account of a tenant whose `signin.ssoOnly` is on (replaces `last_local_admin`) |
 | `emergency_required` | 409 | turning `signin.ssoOnly` on while the tenant has no emergency account (replaces `local_admin_required`) |
-| `emergency_not_ready` | 409 | designating a person who is not an active administrator with a password and a passkey |
+| `emergency_not_ready` | 409 | designating a person who is not an active administrator with a password and a passkey; asking for emergency entry with an account that is not ready |
+| `emergency_scope` | 403 | a route the emergency proof does not reach |
+| `not_emergency_account` | 403 | emergency entry asked by someone who is not an emergency account of the organisation |
+| `emergency_not_needed` | 409 | emergency entry asked while the organisation does not hold the session out, or the session proved its single sign-on |
+| `emergency_password_required` | 403 | emergency entry asked from a session not signed in with a password |
 | `emergency_limit` | 409 | a third emergency account |
 | `tenant_limit` | 409 | a signed-in person over `tenant.selfService.perPerson` |
 | `tenant_sso_required` | 403 | acting in an organisation whose `signin.ssoOnly` is on without that organisation's single sign-on in the session, or after a sign-in it does not take; with `tenant`, `start` and `verify`. (`sso_required` is the 409 of registration and stays) |
@@ -13639,7 +13663,7 @@ the write that breaks them (`400` unless stated):
 
 | `error` | When |
 |---|---|
-| `local_admin_required` | `signin.ssoOnly` to `true`, or `signin.mode` other than `local_only` while `ssoOnly` is on and the stored mode is `local_only`, while no enabled administrator has a password. Creating or enabling a provider while `ssoOnly` is on is refused the same way, and while it is stored (in effect or not) the last enabled administrator with a password cannot be made a member or disabled (`409 conflict`) |
+| `local_admin_required` | the **site's** `signin.ssoOnly` to `true`, or `signin.mode` other than `local_only` while `ssoOnly` is on and the stored mode is `local_only`, while no enabled administrator has a password. Creating or enabling a provider while `ssoOnly` is on is refused the same way, and while it is stored (in effect or not) the last enabled administrator with a password cannot be made a member or disabled (`409 conflict`) |
 | `sso_only_with_registration` | `signin.ssoOnly` to `true` while `features.orgCreation` is open (see "Registration") |
 | `captcha_site_key_required` | a context switched on with a third-party provider and no site key, or a change of provider while a context is on (the keys belong to the provider: a new provider has none) |
 | `captcha_secret_required` | a context switched on with a third-party provider and no secret |
