@@ -200,6 +200,7 @@ type Service struct {
 	testCaps       *ratelimit.Window // test messages
 	regCaps        *ratelimit.Window // registrations per tenant
 	joinCaps       *ratelimit.Window // requests to join by domain, per address and day
+	emergencyCaps  *ratelimit.Window // emergency entries begun, per account and hour
 	settings       atomic.Pointer[settings.Service]
 	// meter counts the tenants' daily usage: the mail of a tenant is counted
 	// there and held to rate.mailPerDay (mailDayLimit).

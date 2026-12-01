@@ -37,6 +37,11 @@ const (
 	GateDisabled = "tenant_disabled"
 	// GateScoped: the session is for one organisation only (see ScopedTo).
 	GateScoped = "session_scoped"
+	// GateEmergency: the session holds the organisation's emergency proof (see
+	// emergency.go), which reaches its administration routes only: anywhere else
+	// the gate is closed with this code. The API opens it for the routes it names
+	// (emergencyRoutes) and for no other.
+	GateEmergency = "emergency_scope"
 )
 
 // ScopedTo is the one organisation a session is for ("" when it is for the
@@ -73,6 +78,12 @@ type Gate struct {
 	// Start is where the organisation's single sign-on begins (the provider's
 	// start address), and Provider its name, when Methods has VerifySSO.
 	Start, Provider string
+	// Emergency says that the person may ask for emergency entry (EmergencyBegin):
+	// they are an emergency account of the organisation, signed in with a password
+	// in this session, and the organisation's ssoOnly holds. Until is when the
+	// emergency proof of a GateEmergency ends.
+	Emergency bool
+	Until     time.Time
 }
 
 // Open reports whether the session may act in the organisation.
@@ -170,9 +181,15 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 	st := s.sec(ctx)
 	home, own, has, sso := s.tenantProofs(ctx, p, tenant)
 	// signin.ssoOnly: only the organisation's single sign-on enters it, for
-	// everyone it holds (its administrators only with ssoOnlyAdmins). While it
-	// has no single sign-on that can sign in, nothing is refused: as at the site.
-	ssoOnly := s.ssoOnlyHolds(ctx, tenant, m.Role, sso != nil)
+	// everyone it holds, its administrators included. While it has no single
+	// sign-on that can sign in, nothing is refused: as at the site.
+	ssoOnly := s.ssoOnlyHolds(ctx, tenant, sso != nil)
+	// An emergency account's own proof, while it lasts, reaches administration only.
+	if ssoOnly && sso == nil && has && own.Method == store.ProofEmergency && m.Emergency && store.IsAdminRole(m.Role) {
+		if until := time.UnixMilli(own.At).Add(EmergencyTTL); s.now().Before(until) {
+			return Gate{Code: GateEmergency, Tenant: tenant, Until: until}
+		}
+	}
 	base := sso
 	if !ssoOnly {
 		if has && own.Method == store.ProofPasskey && (base == nil || own.At > base.At) {
@@ -187,7 +204,9 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 	case has && own.After > 0:
 		return s.gate(ctx, st, GateExpired, tenant, !ssoOnly)
 	case ssoOnly:
-		return s.gate(ctx, st, GateSSO, tenant, false)
+		g := s.gate(ctx, st, GateSSO, tenant, false)
+		g.Emergency = s.emergencyOffered(st, m, home)
+		return g
 	case s.verifierOf(ctx, tenant) != nil:
 		// The sign-in is not one this organisation takes (another's provider, a
 		// social one it does not allow): its own single sign-on, or a passkey.
@@ -233,15 +252,14 @@ func (s *Service) tenantProofs(ctx context.Context, p *Principal, tenant string)
 }
 
 // ssoOnlyHolds says whether signin.ssoOnly of the organisation holds for a
-// member of the role, whoever asks (a session at the gate, a token or a grant
-// at the request): it is on, the role is not exempt (the administrators are
-// while ssoOnlyAdmins is off), and either the asker proved the organisation's
-// single sign-on or the organisation has one that can sign in (while it has
-// none nothing is refused: as at the site). This is the one place that says
-// so.
-func (s *Service) ssoOnlyHolds(ctx context.Context, tenant, role string, ssoProved bool) bool {
-	return s.tenantSSOOnlyOn(ctx, tenant) && (!store.IsAdminRole(role) || s.tenantSSOOnlyAdmins(ctx, tenant)) &&
-		(ssoProved || s.tenantHasSSO(ctx, tenant))
+// member, whoever asks (a session at the gate, a token or a grant at the
+// request): it is on, and either the asker proved the organisation's single
+// sign-on or the organisation has one that can sign in (while it has none
+// nothing is refused: as at the site). Every role is held, administrators
+// included (their way back in is an emergency account); a site administrator
+// is never asked, by the callers. This is the one place that says so.
+func (s *Service) ssoOnlyHolds(ctx context.Context, tenant string, ssoProved bool) bool {
+	return s.tenantSSOOnlyOn(ctx, tenant) && (ssoProved || s.tenantHasSSO(ctx, tenant))
 }
 
 // ProofFor is how the session of p stands to an organisation, as a credential
@@ -282,7 +300,7 @@ func (s *Service) ProofFor(ctx context.Context, p *Principal, tenant string) sto
 //   - a disabled organisation is closed (GateDisabled);
 //   - under signin.ssoOnly the credential must have been made by a session
 //     holding the organisation's single sign-on, through a provider that still
-//     proves it (GateSSO), except where the role is exempt (ssoOnlyHolds).
+//     proves it (GateSSO), for every role (ssoOnlyHolds).
 //
 // signin.passkeyRoles and sessions.maxDays are not asked of a credential.
 func (s *Service) GrantGate(ctx context.Context, userID, tenant string, proof store.Proof) (Gate, error) {
@@ -303,7 +321,7 @@ func (s *Service) GrantGate(ctx context.Context, userID, tenant string, proof st
 	if s.st.TenantDisabled(tenant) {
 		return Gate{Code: GateDisabled, Tenant: tenant}, nil
 	}
-	if sso := proof.Method == store.ProofSSO && s.provesTenant(ctx, proof.ProviderID, tenant); !sso && s.ssoOnlyHolds(ctx, tenant, m.Role, false) {
+	if sso := proof.Method == store.ProofSSO && s.provesTenant(ctx, proof.ProviderID, tenant); !sso && s.ssoOnlyHolds(ctx, tenant, false) {
 		return s.gate(ctx, s.sec(ctx), GateSSO, tenant, false), nil
 	}
 	return Gate{}, nil
@@ -371,6 +389,8 @@ func (g Gate) Error() *Error {
 		return coded(403, "passkey_required", "This organization asks for a passkey to continue. Your personal space is not affected.")
 	case GateScoped:
 		return coded(403, "session_scoped", "This sign-in is for one organization only. Sign in with your own password, passkey or sign-in to use the rest of your account.")
+	case GateEmergency:
+		return coded(403, "emergency_scope", "Emergency access reaches this organization's administration only: its spaces, pages, tokens and the rest are out of reach until you sign in through its single sign-on.")
 	case GateExpired:
 		return coded(401, "session_expired_for_tenant", "Your verification for this organization has ended; verify again to continue. You are still signed in.")
 	default:
@@ -463,6 +483,11 @@ func (s *Service) passkeyPresented(ctx context.Context, p *Principal, tenant str
 		if cur := m[tenant]; sso.Method != "" && cur.Method == store.ProofSSO && cur.At == sso.At && cur.ProviderID == sso.ProviderID {
 			return
 		}
+		// A live emergency proof is not replaced by an ordinary passkey's: that gives no way in under ssoOnly, and the
+		// emergency entry's end is its own.
+		if cur := m[tenant]; cur.Method == store.ProofEmergency && now.Sub(time.UnixMilli(cur.At)) < EmergencyTTL {
+			return
+		}
 		m[tenant] = store.Proof{Method: store.ProofPasskey, At: at, Seen: at, Passkey: at, After: m[tenant].After}
 	})
 	if errors.Is(err, store.ErrNotMember) {
@@ -528,7 +553,7 @@ func (s *Service) VerifyPasskeyBegin(ctx context.Context, p *Principal, tenant s
 		}
 	}
 	as.Response.AllowedCredentials = allowed
-	s.pk.verifies.put(id, []byte(p.SessionID+"\x00"+tenant))
+	s.pk.verifies.put(id, []byte(p.SessionID+"\x00"+tenant+"\x00"))
 	return id, as, nil
 }
 
@@ -553,8 +578,9 @@ func (s *Service) VerifyPasskeyFinish(ctx context.Context, p *Principal, ceremon
 		return errNoPasskeys()
 	}
 	bound, ok := s.pk.verifies.take(ceremony)
-	sid, tenant, _ := strings.Cut(string(bound), "\x00")
-	if !ok || p.SessionID == "" || sid != p.SessionID {
+	sid, tenant, intent := splitCeremony(bound)
+	// A ceremony begun for emergency entry is finished only by it: an ordinary verification never becomes one.
+	if !ok || p.SessionID == "" || sid != p.SessionID || intent != "" {
 		return errPasskeyFailed()
 	}
 	if !verifiable(p, tenant) || tenant != "" && s.st.TenantDisabled(tenant) {

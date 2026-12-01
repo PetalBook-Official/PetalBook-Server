@@ -13,5 +13,6 @@
   "link_reauth",
   "domain_lapsed",
   "join_requested",
-  "join_approved"
+  "join_approved",
+  "emergency_signin"
 ]

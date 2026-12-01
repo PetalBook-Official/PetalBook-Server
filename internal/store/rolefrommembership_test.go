@@ -70,9 +70,6 @@ func TestTheAccountsRoleIsReadFromItsMembership(t *testing.T) {
 		if err != nil || total != 1 || len(admins) != 1 || admins[0].ID != "Ub" {
 			t.Fatalf("%+v %d %v", admins, total, err)
 		}
-		if n, err := store.CountTenantPasswordAdmins(ctx, q, tenB); err != nil || n != 0 {
-			t.Fatalf("no password: %d %v", n, err)
-		}
 	})
 }
 

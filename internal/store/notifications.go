@@ -70,6 +70,11 @@ const (
 	// NotifyJoinApproved: the person's request to join an organisation was
 	// approved, which made their account (payload {"tenant", "by"}).
 	NotifyJoinApproved = "join_approved"
+	// NotifyEmergencySignin: an emergency account of the person's organisation
+	// was used to enter it while its single sign-on is required (payload
+	// {"username", "name", "until"}; ref is the person who entered). Sent to
+	// the organisation's other enabled administrators.
+	NotifyEmergencySignin = "emergency_signin"
 )
 
 // NotifyKind is one entry of the registry.
@@ -98,6 +103,7 @@ var NotifyKinds = []NotifyKind{
 	{NotifyDomainLapsed, false, "the daily recheck of an organisation's verified email domains"},
 	{NotifyJoinRequested, false, "a request to join an organisation by email domain"},
 	{NotifyJoinApproved, false, "an administrator approving a request to join"},
+	{NotifyEmergencySignin, false, "an emergency account entering an organisation"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.

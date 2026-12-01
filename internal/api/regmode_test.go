@@ -281,6 +281,7 @@ func TestRegModeAnOrganisationsOwnSSO(t *testing.T) {
 		enableMail(t, f.root, fakeMail(t))
 		f.orgProvider(t, f.admB, f.tenB, "acme-sso", nil)
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		f.admB = a.rootIn(f.tenB) // its own administrators are held to the single sign-on too
 		for _, org := range regModes {
 			setMode(t, f.root, "", "closed") // the site's does not matter
 			setMode(t, f.admB, f.tenB, org)

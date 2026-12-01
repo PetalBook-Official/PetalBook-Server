@@ -25,6 +25,7 @@ func TestASiteSSORoutedToTheTenantClaimsItsWaitingAccount(t *testing.T) {
 		f.root.do("POST", "/api/admin/providers", corp.providerBody("corp", map[string]any{"enabled": true, "tenants": []string{f.tenC}, "mergeVerifiedEmail": true})).want(t, 201, "")
 		f.route(t, f.admC, f.tenC, "beta.example", "corp")
 		f.admC.do("PUT", "/api/admin/tenants/"+f.tenC+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		f.admC = a.rootIn(f.tenC)
 		setMode(t, f.admC, f.tenC, "closed")
 		f.admC.do("POST", adminUsers, map[string]any{"username": "cm", "email": "carol@beta.example"}).want(t, 201, "")
 		c := a.newClient("")

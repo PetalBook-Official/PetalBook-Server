@@ -46,7 +46,7 @@ var scopeAllowlist = map[string]string{
 	"CountEnabledAdmins":         "the rule 'keep one administrator' counts site administrators, the server's own",
 	"ActiveMember":               "whether one person is in one tenant, both by id, given: the tenant is the question",
 	"CountEnabledPasswordAdmins": "the same rule for password sign-in: the server's own",
-	"CountTenantPasswordAdmins":  "one tenant by its id, given: an organisation requiring its single sign-on keeps an administrator with a password (3.6 d4)",
+	"EmergencyReady":             "one person by id, given: whether they can be an emergency account of a tenant (a password and a passkey); the tenant decides who asks",
 	"CountPasskeyRequired":       "a count for the security page, which is the server's own",
 	"DeleteOldInvites":           "background job: expired invites of every tenant",
 	"DeleteExpiredSessions":      "background job: expired sessions of everyone, by the site's cutoffs and the personal home's (an organisation's lifetimes cap its proof, not the session)",

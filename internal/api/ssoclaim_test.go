@@ -19,6 +19,8 @@ func ssoClaimFx(t *testing.T, a *acc, idp *fakeIDP, mode string) *ssoFx {
 	f := newSSOFx(t, a, idp)
 	f.orgProvider(t, f.admB, f.tenB, "acme-sso", nil)
 	f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+	// Its own administrators are held to the single sign-on now: the site's administrator acts for it.
+	f.admB = a.rootIn(f.tenB)
 	setMode(t, f.root, "", "invite")
 	setMode(t, f.admB, f.tenB, mode)
 	return f

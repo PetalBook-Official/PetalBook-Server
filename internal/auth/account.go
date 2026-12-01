@@ -551,15 +551,6 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 				}
 			}
 		}
-		// While the tenant's ssoOnly is on, its last administrator with a
-		// password stays one, enabled (3.6 d4).
-		if !store.IsAdminRole(role) || disabled {
-			if last, err := s.LastLocalAdmin(ctx, q, *u); err != nil {
-				return err
-			} else if last {
-				return errLastLocalAdmin()
-			}
-		}
 		// Whether the person administers the server and their role are two writes
 		// that depend on each other for a person of the default tenant (who has a
 		// row only for a role other than the one the flag implies): a person

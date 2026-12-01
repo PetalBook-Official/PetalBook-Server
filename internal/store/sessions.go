@@ -64,6 +64,9 @@ const (
 	ProofSSO      = "sso"
 	ProofSocial   = "social"
 	ProofExpired  = "expired"
+	// ProofEmergency is the proof of an emergency account's entry to the organisation it
+	// is one of: one hour, never extended, administration routes only.
+	ProofEmergency = "emergency"
 )
 
 func encodeProofs(p map[string]Proof) string {

@@ -76,6 +76,9 @@ var signinRoutes = []route{
 
 	{"POST", "/api/session/verify/passkey/begin", signedIn.always(), true, false, false, (*server).verifyPasskeyBegin},
 	{"POST", "/api/session/verify/passkey/finish", signedIn.always(), true, false, false, (*server).verifyPasskeyFinish},
+	// Emergency entry to an organisation that requires its single sign-on: its own request, never implied by a verification.
+	{"POST", "/api/session/emergency/begin", signedIn.always(), true, false, false, (*server).emergencyBegin},
+	{"POST", "/api/session/emergency/finish", signedIn.always(), true, false, false, (*server).emergencyFinish},
 
 	{"GET", "/api/account/passkeys", signedIn.always(), true, false, false, (*server).listAccountPasskeys},
 	{"POST", "/api/account/passkeys/begin", signedIn.always(), true, false, false, (*server).accountPasskeyBegin},

@@ -71,6 +71,11 @@ var routeAccessAdded = map[string][4]string{
 	// Presenting a passkey to one's own session, for an organisation (3.7 PR 6): a person's own, never a token's.
 	"POST /api/session/verify/passkey/begin":  {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/session/verify/passkey/finish": {"ok", "ok", "ok", "403 token_scope"},
+	// Emergency entry to an organisation that requires its single sign-on (3.7 PR 9): a person's own session, never a token's.
+	"POST /api/session/emergency/begin":  {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/session/emergency/finish": {"ok", "ok", "ok", "403 token_scope"},
+	// Designating an emergency account: a tenant key of the organisation's administrators.
+	"PUT /api/admin/tenants/{tenant}/members/{id}/emergency": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// An organisation's memberships (3.7): its administrators manage them, a site administrator in the site's scope too.
 	"GET /api/admin/tenants/{tenant}/members": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// Taking a person out of an organisation, and joining one as an account (3.7 PR 8).

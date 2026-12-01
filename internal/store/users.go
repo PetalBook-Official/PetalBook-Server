@@ -199,21 +199,6 @@ func CountEnabledPasswordAdmins(ctx context.Context, q Q) (n int, err error) {
 	return
 }
 
-// CountTenantPasswordAdmins counts the enabled administrators of one tenant
-// who have a password (the back door an organisation that requires its single
-// sign-on keeps, 3.6 d4), over the memberships' index of administrators.
-func CountTenantPasswordAdmins(ctx context.Context, q Q, tenantID string) (n int, err error) {
-	if tenantID == DefaultTenantID {
-		// The default tenant's administrators: the site's, and the ones with a row.
-		err = q.QueryRow(ctx, `SELECT COUNT(*) FROM users u JOIN passwords p ON p.user_id = u.id WHERE u.id IN (`+defaultAdminIDsSQL+`) AND u.deleted_at IS NULL AND u.disabled = 0
-			AND `+userRoleSQL("u")+` = 'admin'`, DefaultTenantID).Scan(&n)
-		return
-	}
-	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id JOIN passwords p ON p.user_id = u.id
-		WHERE m.tenant_id = ? AND m.role = 'admin' AND m.state = 'active' AND u.deleted_at IS NULL AND u.disabled = 0`, tenantID).Scan(&n)
-	return
-}
-
 // SetRole changes a user's role in their personal home, the default tenant: the
 // role of their membership there. A person has a row only for a role other than
 // the one they have without one (HomeRoleIsImplicit), so the row is written or

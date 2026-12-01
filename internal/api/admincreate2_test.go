@@ -19,6 +19,7 @@ func TestAnSSOAccountNeedsAnAddressOnAVerifiedDomain(t *testing.T) {
 		f := newSSOFx(t, a, idp)
 		f.orgProvider(t, f.admB, f.tenB, "acme-sso", nil)
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		f.admB = a.rootIn(f.tenB) // its own administrators are held to the single sign-on too
 		for _, email := range []string{"ceo@othercorp.example", "x@gmail.com", "x@mail.acme.example", "x@beta.example"} {
 			f.admB.do("POST", adminUsers, map[string]any{"username": "m1", "email": email}).want(t, 400, "email_domain_not_verified")
 		}

@@ -435,6 +435,18 @@
           "site": false
         },
         {
+          "name": "emergency_cleared",
+          "site": false
+        },
+        {
+          "name": "emergency_set",
+          "site": false
+        },
+        {
+          "name": "emergency_signin",
+          "site": false
+        },
+        {
           "name": "github_installation_connected",
           "site": false
         },
@@ -935,7 +947,6 @@
     "signin.social",
     "signin.mode",
     "signin.ssoOnly",
-    "signin.ssoOnlyAdmins",
     "signin.passkeyRoles",
     "signin.lockout.enabled",
     "signin.lockout.minutes",
@@ -1018,7 +1029,6 @@
     "signin.perMinute": "lower",
     "signin.social": "subset",
     "signin.ssoOnly": "higher",
-    "signin.ssoOnlyAdmins": "higher",
     "storage.hosts": "subset",
     "storage.localSpaces.maxBytes": "lower",
     "storage.partial.unsupported": "order",

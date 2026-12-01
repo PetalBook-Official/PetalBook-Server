@@ -473,6 +473,7 @@ func TestAnSSOOnlyOrganisationIsJoinedThroughItsSSO(t *testing.T) {
 		anon := a.newClient("")
 		reg(anon, map[string]any{"username": "ann", "email": "ann@acme.example"}).want(t, 202, "")
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		f.admB = a.rootIn(f.tenB) // its own administrators are held to the single sign-on too
 		r := reg(anon, map[string]any{"username": "ann2", "email": "ann2@acme.example"}).want(t, 409, "sso_required")
 		if sso, _ := r.body["sso"].(map[string]any); sso == nil || sso["slug"] != "acme-sso" {
 			t.Fatal(r.raw)

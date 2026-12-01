@@ -86,6 +86,9 @@ type acc struct {
 	// recheck is run by the tests, RecheckDue).
 	dns     *domainstest.Fake
 	domains *domains.Service
+	// noAutoEmergency turns off the emergency account a request that turns an organisation's
+	// signin.ssoOnly on is given when it has none (emergency_helpers_test.go).
+	noAutoEmergency bool
 }
 
 type accOpts struct {
@@ -339,6 +342,7 @@ type result struct {
 // do sends a request as it is.
 func (c *client) do(method, path string, body any, extra ...string) result {
 	c.a.t.Helper()
+	c.a.autoEmergency(method, path, body)
 	var rdr io.Reader
 	switch b := body.(type) {
 	case nil:

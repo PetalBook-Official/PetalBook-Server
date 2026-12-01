@@ -64,9 +64,9 @@ type heirSpaceResp struct {
 }
 
 // removalBlockers says why the person cannot be taken out now: the last
-// administrator stays, and so does the last who can sign in with a password
-// while the organisation requires its single sign-on.
-func (s *server) removalBlockers(ctx context.Context, tenant string, m store.Membership, acct store.User, keepAdmin bool) ([]map[string]any, error) {
+// administrator stays, and so does the last emergency account while the
+// organisation requires its single sign-on.
+func (s *server) removalBlockers(ctx context.Context, tenant string, m store.Membership, keepAdmin bool) ([]map[string]any, error) {
 	out := []map[string]any{}
 	if !(store.IsAdminRole(m.Role) && m.State == store.MemberActive) {
 		return out, nil
@@ -80,10 +80,10 @@ func (s *server) removalBlockers(ctx context.Context, tenant string, m store.Mem
 			out = append(out, map[string]any{"reason": "last_admin", "message": "an organization keeps at least one administrator"})
 		}
 	}
-	if last, err := s.auth.LastLocalAdminIn(ctx, s.opt.Store.Q(), tenant, acct, true); err != nil {
+	if last, err := store.IsLastEmergency(ctx, s.opt.Store.Q(), tenant, m); err != nil {
 		return nil, err
 	} else if last {
-		out = append(out, map[string]any{"reason": "last_local_admin", "message": "the organization requires single sign-on: keep at least one enabled administrator of it with a password"})
+		out = append(out, map[string]any{"reason": "last_emergency_account", "message": "the organization requires single sign-on: keep at least one emergency account"})
 	}
 	return out, nil
 }
@@ -111,7 +111,7 @@ func (s *server) removalPlanOf(c *call, tenant, user, heir string, keepAdmin boo
 		s.fail(c.w, err)
 		return out, false
 	}
-	blockers, err := s.removalBlockers(ctx, tenant, m, *acct, keepAdmin)
+	blockers, err := s.removalBlockers(ctx, tenant, m, keepAdmin)
 	if err != nil {
 		s.fail(c.w, err)
 		return out, false
@@ -186,7 +186,7 @@ type removedMember struct {
 
 // removeFromTenant takes a person out of an organisation: see the top of the
 // file. The refusals before anything is done are the last administrator
-// (store.ErrLastAdmin), the last one with a password under single sign-on, and
+// (store.ErrLastAdmin), the last emergency account under single sign-on, and
 // spaces that need an heir (*heirRequiredError).
 func (s *server) removeFromTenant(ctx context.Context, in removeMemberIn) (*removedMember, error) {
 	q := s.opt.Store.Q()
@@ -198,7 +198,7 @@ func (s *server) removeFromTenant(ctx context.Context, in removeMemberIn) (*remo
 	if err != nil {
 		return nil, err
 	}
-	blockers, err := s.removalBlockers(ctx, in.Tenant, m, *acct, in.KeepAdmin)
+	blockers, err := s.removalBlockers(ctx, in.Tenant, m, in.KeepAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func (s *server) removeFromTenant(ctx context.Context, in removeMemberIn) (*remo
 		if b["reason"] == "last_admin" {
 			return nil, store.ErrLastAdmin
 		}
-		return nil, auth.ErrLastLocalAdmin()
+		return nil, store.ErrLastEmergency
 	}
 	plan, err := store.PlanMembershipRemoval(ctx, q, in.Tenant, in.User, in.Heir, in.Transfers)
 	if err != nil {

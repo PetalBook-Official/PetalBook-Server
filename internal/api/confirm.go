@@ -147,6 +147,8 @@ type confirmRequest struct {
 	// Domain is the domain whose pending requests to join domain_join_off
 	// cancels (with Tenant).
 	Domain string `json:"domain"`
+	// Emergency is what set_emergency would make of the person Users names (with Tenant).
+	Emergency bool `json:"emergency"`
 }
 
 // confirmPlan is what an action would do, as the confirmation shows it.
@@ -179,6 +181,8 @@ var confirmActions = map[string]string{
 	"change_capabilities": "key",
 	// Cancelling the pending requests to join by a domain (domains.go).
 	"domain_join_off": "domain",
+	// Designating or releasing an emergency account (emergency.go).
+	"set_emergency": "emergency",
 }
 
 // ids of the request that this action takes.
@@ -197,6 +201,11 @@ func (r confirmRequest) idList() []string {
 			return nil
 		}
 		return []string{r.Key, "tenant:" + r.Tenant}
+	case "emergency":
+		if r.Tenant == "" || len(r.Users) != 1 || r.Users[0] == "" {
+			return nil
+		}
+		return []string{"tenant:" + r.Tenant, "user:" + r.Users[0], boolWord(r.Emergency)}
 	case "domain":
 		if r.Domain == "" || r.Tenant == "" {
 			return nil
@@ -218,6 +227,12 @@ func (s *server) adminConfirm(c *call) {
 	kind, ok := confirmActions[req.Action]
 	if !ok {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Action is one of "+actionNames()+".")
+		return
+	}
+	// An emergency proof plans what is about the organisation itself; the plans of spaces, items and people
+	// read their content.
+	if _, known := confirmActions[req.Action]; known && !emergencyConfirm[req.Action] && (s.emergencyHolds(c, c.scope.tenant) || s.emergencyHolds(c, req.Tenant)) {
+		emergencyScopeRefused(c, c.scope.tenant)
 		return
 	}
 	ids := req.idList()
@@ -304,6 +319,8 @@ func (s *server) planFor(c *call, req confirmRequest) (confirmPlan, bool) {
 		return s.planCapabilities(c, req)
 	case "domain":
 		return s.joinOffPlan(c, req)
+	case "emergency":
+		return s.emergencyPlan(c, req)
 	case "spaces+items":
 		p1, ok := s.planSpaces(c, sc, confirmRequest{Action: req.Action, Spaces: req.Spaces})
 		if !ok {

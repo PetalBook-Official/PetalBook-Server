@@ -174,8 +174,7 @@ const (
 	// before any tenant is known.
 	SigninMode           = "signin.mode" // dual, sso_first, sso_redirect or local_only
 	SigninSSOOnly        = "signin.ssoOnly"
-	SigninSSOOnlyAdmins  = "signin.ssoOnlyAdmins" // an organisation's ssoOnly holds its administrators too
-	SigninPasskeyRoles   = "signin.passkeyRoles"  // the roles that must hold a passkey: admin, member
+	SigninPasskeyRoles   = "signin.passkeyRoles" // the roles that must hold a passkey: admin, member
 	SigninLockoutEnabled = "signin.lockout.enabled"
 	SigninLockoutMinutes = "signin.lockout.minutes"
 	SigninLockoutScope   = "signin.lockout.scope" // ip_account, ip or account
@@ -343,10 +342,6 @@ func baseDefinitions() []*Def {
 		// An organisation may require its own single sign-on of its people
 		// (3.6 d4); it never lifts the site's.
 		{Key: SigninSSOOnly, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Tighten}, Strict: StrictHigher},
-		// With ssoOnly on, the organisation's administrators are held to its
-		// single sign-on like its members; off (the default) they keep their
-		// password. A site administrator always keeps theirs.
-		{Key: SigninSSOOnlyAdmins, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Tighten}, Strict: StrictHigher},
 		// More roles holding a passkey is stricter. An organisation may add to the
 		// site's roles, never drop one.
 		{Key: SigninPasskeyRoles, Kind: List, Layers: []Layer{Site, Tenant}, Default: []string{}, Lower: Lower{Mode: Tighten}, Strict: StrictSuperset},
