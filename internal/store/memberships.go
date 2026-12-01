@@ -94,6 +94,11 @@ type NewMembership struct {
 	RoleSource string
 	Now        time.Time
 	PeopleCap  *int64
+	// Automatic is a way in that is not the person's own act (a domain's
+	// automatic join at sign-in, an organisation's single sign-on linking by the
+	// address): it never puts back a person who left (ErrJoinDeclined) and
+	// leaves join_declined as it is.
+	Automatic bool
 }
 
 // lockTenantRow takes the lock that serialises what is counted in a tenant
@@ -174,8 +179,10 @@ func ensureUserRow(ctx context.Context, q Q, tenant, user string) error {
 // (false: they were in it already, which is no error and changes nothing). It
 // refuses the personal home (ErrDefaultTenantMembership), a role or way in that
 // does not exist (ErrInvalidMembership), an account or tenant that does not
-// exist (ErrNotFound), and a tenant whose active people are the cap's number
-// (ErrPeopleLimit).
+// exist (ErrNotFound), a tenant whose active people are the cap's number
+// (ErrPeopleLimit), and an automatic way in (NewMembership.Automatic) for a
+// person who left the tenant (ErrJoinDeclined: only the person's own act puts
+// them back).
 //
 // The audit row (member_added) and dropping the person's cached session are
 // the caller's, after the commit and only when added is true: the store writes
@@ -207,6 +214,16 @@ func AddMembership(ctx context.Context, q Q, m NewMembership) (added bool, err e
 		} else if in > 0 {
 			return nil
 		}
+		// An automatic way in never crosses a person's leaving: the row is read
+		// after the locks their leaving takes as well.
+		if m.Automatic {
+			var declined int
+			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM join_declined WHERE user_id = ? AND tenant_id = ?`, m.User, m.Tenant).Scan(&declined); err != nil {
+				return err
+			} else if declined > 0 {
+				return ErrJoinDeclined
+			}
+		}
 		if m.PeopleCap != nil {
 			var n int64
 			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members t JOIN users u ON u.id = t.user_id
@@ -227,8 +244,9 @@ func AddMembership(ctx context.Context, q Q, m NewMembership) (added bool, err e
 			return ErrNotFound
 		}
 		added = true
-		// Joining by any way ends what a person's leaving said to the domain's
-		// automatic join.
+		// Joining by the person's own act (an invitation, a request) ends what
+		// their leaving said to the automatic ways in (an automatic way in has
+		// found no row, above).
 		if _, err := q.Exec(ctx, `DELETE FROM join_declined WHERE user_id = ? AND tenant_id = ?`, m.User, m.Tenant); err != nil {
 			return err
 		}

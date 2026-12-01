@@ -282,3 +282,35 @@ func (f *autoLinkFx) signInAs(t *testing.T, username string) *client {
 	c.do("POST", "/api/login", good(username)).want(t, 200, "")
 	return c
 }
+
+// A person who left the organisation is not made a member again by its single
+// sign-on at their next sign-in with their address: leaving is theirs, and only
+// their own act (an invitation they accept, a request they make) puts them back.
+func TestSSOAutoLinkNeverPutsBackAPersonWhoLeft(t *testing.T) {
+	t.Parallel()
+	idp := autoLinkIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newAutoLinkFx(t, a, idp)
+		vera := f.personal(t, "vera", "vera@acme.example", true, false)
+		c := a.newClient("")
+		if loc := idp.signIn2(t, c, "acme-sso", "vera", nil); loc != "/" || signedInAs(t, c) != "vera" {
+			t.Fatalf("%q %q", loc, signedInAs(t, c))
+		}
+		full := f.signInAs(t, "vera")
+		full.do("DELETE", "/api/account/tenants/"+f.tenB, nil).want(t, 204, "")
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM join_declined WHERE user_id = ? AND tenant_id = ?`, vera, f.tenB); n != 1 {
+			t.Fatalf("join_declined: %d", n)
+		}
+		c2 := a.newClient("")
+		loc := idp.signIn2(t, c2, "acme-sso", "vera", nil)
+		if as := signedInAs(t, c2); as != "" {
+			t.Errorf("signed in as %q (%q)", as, loc)
+		}
+		if _, err := store.GetMembership(context.Background(), a.st.Q(), f.tenB, vera); err == nil {
+			t.Error("the organisation's single sign-on put back a person who left")
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM join_declined WHERE user_id = ? AND tenant_id = ?`, vera, f.tenB); n != 1 {
+			t.Errorf("join_declined went: %d", n)
+		}
+	})
+}

@@ -25,8 +25,10 @@ import (
 //   - the account has no identity linked at this provider already (another
 //     identity of the same address is not the same person);
 //   - the person is in the organisation already, or the organisation takes people
-//     by its single sign-on (registration open): the membership is made now, with
-//     the way in "sso" and the role member, and the organisation's quota.people.
+//     by its single sign-on (registration open) and the person did not leave it
+//     (join_declined, store.ErrJoinDeclined: only their own act puts them back):
+//     the membership is made now, with the way in "sso" and the role member, and
+//     the organisation's quota.people.
 //
 // What it makes is a link marked scoped (store.MarkLinkScoped) and, when they
 // were not in, the membership. The session a sign-in through a scoped link
@@ -91,7 +93,7 @@ func (s *Service) autoLink(ctx context.Context, rt *providerRT, c claimed, email
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		added = false
 		if !has {
-			ok, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: tenant, User: u.ID, Role: "member", Via: store.ViaSSO, Now: s.now(), PeopleCap: peopleCap})
+			ok, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: tenant, User: u.ID, Role: "member", Via: store.ViaSSO, Now: s.now(), PeopleCap: peopleCap, Automatic: true})
 			if errors.Is(err, store.ErrPeopleLimit) {
 				return ssoErr(codePeopleLimit)
 			} else if err != nil {
@@ -105,6 +107,10 @@ func (s *Service) autoLink(ctx context.Context, rt *providerRT, c claimed, email
 		return store.MarkLinkScoped(ctx, q, link.ID)
 	})
 	switch {
+	case errors.Is(err, store.ErrJoinDeclined):
+		// They left the organisation: their own account's way in, then asking to
+		// join, is how they come back.
+		return nil, nil, nil
 	case errors.Is(err, store.ErrLinkSubjectTaken):
 		return nil, nil, ssoErr("identity_in_use")
 	case errors.Is(err, store.ErrLinkProviderTaken):

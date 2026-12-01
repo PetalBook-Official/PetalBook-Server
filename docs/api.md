@@ -12787,8 +12787,10 @@ changes the account.
   one at its next) and when an address is verified, an account that holds a
   verified address on the domain is put in, unless it is a site administrator, is
   disabled, or **left or was taken out** of that organisation (`join_declined`,
-  made when a membership ends, cleared when the person joins by any way):
-  asking above is the way back, and joins at once. Nothing is read from the
+  made when a membership ends, cleared only when the person joins by their own
+  act: accepting an invitation, asking): asking above is the way back, and joins
+  at once. No automatic way in (this join, an organisation's single sign-on
+  below) crosses it; the check is in the transaction that makes the membership. Nothing is read from the
   database while no domain joins anybody (the in-memory map), and a failure is
   logged, never refused to the sign-in.
 - **`POST /api/tenants`** `{"name", "slug"}` (signed in; `features.orgCreation`,
@@ -12836,6 +12838,9 @@ changes the account.
   key), has no identity linked at that provider, and is in the organisation or the
   organisation's registration is open (otherwise the answer is the one a new
   identity would get: `invite_required`, `registration_closed`, `people_limit`).
+  A person who left the organisation or was taken out of it (`join_declined`) is
+  never made a member again this way: the sign-in is refused as `email_in_use`,
+  and they come back only by accepting an invitation or asking to join.
   What is made: the membership (way in `sso`, role `member`) and a link marked
   **scoped**. A session started through a scoped link is **for that
   organisation only**: `403 session_scoped` for any other organisation, for the

@@ -154,7 +154,7 @@ func (s *Service) RequestJoinAs(ctx context.Context, u store.User, tenant, ip st
 	out := &JoinOutcome{}
 	out.Tenant, _ = s.st.TenantRefOf(tenant)
 	if c.mode == store.JoinModeAuto {
-		if _, err := s.joinAccountNow(ctx, u, c, ip); err != nil {
+		if _, err := s.joinAccountNow(ctx, u, c, false, ip); err != nil {
 			return nil, err
 		}
 		out.Joined = true
@@ -201,16 +201,20 @@ func (s *Service) WithdrawJoinAs(ctx context.Context, u store.User, id, ip strin
 // joinAccountNow puts an account in the organisation a candidate address joins
 // (the domain's automatic join: auto): the role is the organisation's
 // domains.joinRole, the way in "domain". The person is told, and the audit row
-// is join_auto. added is false when they were in already.
-func (s *Service) joinAccountNow(ctx context.Context, u store.User, c joinCandidate, ip string) (bool, error) {
+// is join_auto. added is false when they were in already. automatic is a join
+// at sign-in, not the person's asking: it never puts back a person who left
+// (store.ErrJoinDeclined, added false).
+func (s *Service) joinAccountNow(ctx context.Context, u store.User, c joinCandidate, automatic bool, ip string) (bool, error) {
 	cap, err := s.PeopleCap(ctx, c.tenant)
 	if err != nil {
 		return false, err
 	}
 	role := s.joinRole(ctx, c.tenant)
-	added, err := store.AddMembership(ctx, s.st.Q(), store.NewMembership{Tenant: c.tenant, User: u.ID, Role: role, Via: store.ViaDomain, Now: s.now(), PeopleCap: cap})
+	added, err := store.AddMembership(ctx, s.st.Q(), store.NewMembership{Tenant: c.tenant, User: u.ID, Role: role, Via: store.ViaDomain, Now: s.now(), PeopleCap: cap, Automatic: automatic})
 	if errors.Is(err, store.ErrPeopleLimit) {
 		return false, errPeopleLimit()
+	} else if errors.Is(err, store.ErrJoinDeclined) {
+		return false, nil // they left it since the read of join_declined
 	} else if err != nil || !added {
 		return false, err
 	}
@@ -260,7 +264,7 @@ func (s *Service) joinByDomain(ctx context.Context, userID, ip string) {
 		if declined[c.tenant] {
 			continue
 		}
-		if _, err := s.joinAccountNow(ctx, *u, c, ip); err != nil {
+		if _, err := s.joinAccountNow(ctx, *u, c, true, ip); err != nil {
 			s.log.Info("a domain did not join a person", "user", userID, "tenant", c.tenant, "error", err)
 		}
 	}

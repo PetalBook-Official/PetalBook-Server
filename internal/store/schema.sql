@@ -1295,9 +1295,10 @@ CREATE INDEX join_requests_expires ON join_requests(expires) WHERE state = 'pend
 CREATE INDEX join_requests_domain ON join_requests(tenant_id, domain) WHERE state = 'pending';
 
 -- A person who left an organization, or was taken out of it, is not put back in
--- by its domain's automatic join at their next sign-in (3.7): one row says so,
--- until they join it again by any way (AddMembership deletes it). Asking to
--- join (POST /api/join-requests) is how they come back.
+-- by an automatic way in (its domain's automatic join, its single sign-on) at
+-- their next sign-in (3.7): one row says so, until they join it again by their
+-- own act (AddMembership without Automatic deletes it). Asking to join
+-- (POST /api/join-requests) or accepting an invitation is how they come back.
 CREATE TABLE join_declined (
   user_id   TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   tenant_id TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
