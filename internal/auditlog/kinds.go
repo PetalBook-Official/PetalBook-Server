@@ -18,6 +18,9 @@ var registered = []Kind{
 	{Name: "emergency_set", Category: Security},
 	{Name: "emergency_cleared", Category: Security},
 	{Name: "emergency_signin", Category: Security},
+	// Its only ready emergency account stopped being ready; emergency access ended its own limit.
+	{Name: "emergency_unready", Category: Security},
+	{Name: "emergency_action", Category: Security},
 	{Name: "rate_limited", Category: Security, Visibility: Site},
 	{Name: "lockout", Category: Security, Visibility: Site},
 	{Name: "passkey_clone", Category: Security},

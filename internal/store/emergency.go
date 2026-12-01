@@ -88,6 +88,39 @@ func SSOOnlyUncovered(ctx context.Context, q Q, plan, tenant string, limit int) 
 	return out, n, rows.Err()
 }
 
+// LastReadyEmergencyOf lists the organisations, by slug, of which the person is
+// the only ready emergency account (an active administrator, enabled, with a
+// password and a passkey that presents) while their signin.ssoOnly is stored on
+// by any layer: those left without a usable one if the person stops being ready.
+// One query over the person's memberships.
+func LastReadyEmergencyOf(ctx context.Context, q Q, user string) ([]UncoveredTenant, error) {
+	rows, err := q.Query(ctx, `SELECT t.id, t.slug, t.name FROM tenant_members m JOIN tenants t ON t.id = m.tenant_id
+		JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.disabled = 0
+		WHERE m.user_id = ? AND m.emergency = 1 AND m.role = 'admin' AND m.state = 'active'
+		AND EXISTS (SELECT 1 FROM passwords p WHERE p.user_id = u.id)
+		AND EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id = u.id AND k.unpresented = 0)
+		AND EXISTS (SELECT 1 FROM layered_settings l WHERE l.key = ? AND l.value = 'true'
+			AND (l.layer_id = t.id AND l.layer IN (?, ?) OR l.layer = ? AND l.layer_id = t.plan_id))
+		AND NOT EXISTS (SELECT 1 FROM tenant_members o JOIN users ou ON ou.id = o.user_id AND ou.deleted_at IS NULL AND ou.disabled = 0
+			WHERE o.tenant_id = t.id AND o.user_id <> m.user_id AND o.emergency = 1 AND o.role = 'admin' AND o.state = 'active'
+			AND EXISTS (SELECT 1 FROM passwords p WHERE p.user_id = ou.id)
+			AND EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id = ou.id AND k.unpresented = 0))
+		ORDER BY t.slug`, user, ssoOnlyKey, LayeredTenant, LayeredSite, LayeredPlan)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UncoveredTenant{}
+	for rows.Next() {
+		var u UncoveredTenant
+		if err := rows.Scan(&u.ID, &u.Slug, &u.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 // otherEmergency counts the tenant's emergency accounts other than except that
 // can be used: an active administrator whose account is live and enabled.
 func otherEmergency(ctx context.Context, q Q, tenant, except string) (int, error) {

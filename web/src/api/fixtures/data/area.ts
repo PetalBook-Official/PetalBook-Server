@@ -34,6 +34,8 @@ export interface AccountData {
   tokens: ApiToken[]
   // null: the server has no authorization server, and the grants answer 404.
   grants: Grant[] | null
+  // The organizations of which the person is the only ready emergency account (GET /api/account's lastEmergency).
+  lastEmergency?: { id: string; slug: string; name: string }[]
 }
 
 export interface DailyData {

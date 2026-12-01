@@ -37,6 +37,8 @@ export const notifyZhCN = {
     domain_lapsed: '邮箱域名',
     join_requested: '加入申请',
     emergency_signin: '应急进入',
+    emergency_unready: '应急账号不可用',
+    emergency_action: '应急进入后的改动',
     join_approved: '已加入',
   },
   unreadMark: '未读',
@@ -115,6 +117,20 @@ export const notifyZhCN = {
       title: (name: string) => `${name} 用应急账号进入了组织`,
       body: (until: string) =>
         `绕过了单点登录：这次进入只能使用组织的管理功能，到 ${until} 为止。如果这没有经过同意，请检查组织的成员和设置。`,
+    },
+    emergencyUnready: {
+      title: (name: string) => `${name} 不再是可用的应急账号`,
+      body: '对方原本是唯一能用的应急账号，而这个组织要求单点登录：身份提供方出问题时，没有人能进来。请指定另一个应急账号，或者请对方重新添加通行密钥。',
+    },
+    emergencyAction: {
+      title: (name: string) => `${name} 在应急进入时改了登录方式`,
+      body: (what: string) =>
+        `${what}。要求单点登录时，应急进入只有一小时、只能使用管理功能；这个改动让这个限制不再起作用。如果这没有经过同意，请检查登录设置。`,
+      what: {
+        sso_only_off: '关闭了「只许单点登录」',
+        provider_disabled: '停用了一个登录方式',
+        provider_deleted: '删除了一个登录方式',
+      } as Record<string, string>,
     },
     joinRequested: {
       title: (name: string) => `${name} 申请加入`,

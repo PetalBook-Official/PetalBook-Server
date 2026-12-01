@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -261,11 +262,24 @@ func (s *Service) EmergencyFinish(ctx context.Context, p *Principal, ceremony, i
 
 // noticeEmergency writes the audit row of an emergency entry and an in-app
 // notification to each of the organisation's other enabled administrators, in
-// one transaction, then mails them. A message that cannot be sent (mail is off,
-// an address is missing or not verified) is skipped: the row and the
-// notification are the record.
+// one transaction, then mails them (tellAdmins).
 func (s *Service) noticeEmergency(ctx context.Context, p *Principal, tenant, ip string, until time.Time, acceptLang string) error {
-	now := s.now()
+	u := p.User
+	return s.tellAdmins(ctx, tenant, u.ID, notify.EmergencySignin, notify.Entry{Actor: u.ID, User: u.ID, Username: u.Username, IP: ip,
+		Detail:  map[string]any{"tenant": tenant, "user": u.ID, "method": "passkey", "until": until.UTC().Format(time.RFC3339)},
+		Ref:     u.ID,
+		Payload: map[string]any{"username": u.Username, "name": u.Name, "until": until.UTC().Format(time.RFC3339)}},
+		mail.KindEmergencySignin, mail.Vars{Name: u.Name, Username: u.Username, Hours: int(EmergencyTTL.Hours())}, acceptLang)
+}
+
+// tellAdmins writes the audit row of ev and an in-app notification to each of
+// the organisation's enabled administrators but except, in one transaction
+// (the detail gets "notified", how many), then mails each of them the kind
+// (security mail: the site's sender, never held back). A message that cannot be
+// sent (mail is off, an address is missing or not verified) is skipped: the row
+// and the notification are the record.
+func (s *Service) tellAdmins(ctx context.Context, tenant, except string, ev notify.Event, e notify.Entry, kind string, v mail.Vars, acceptLang string) error {
+	e.Tenant, e.Now = tenant, s.now()
 	var to []string
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		admins, _, err := store.TenantAdmins(ctx, q, store.InTenant(tenant), 200)
@@ -274,30 +288,108 @@ func (s *Service) noticeEmergency(ctx context.Context, p *Principal, tenant, ip 
 		}
 		to = to[:0]
 		for _, a := range admins {
-			if !a.Disabled && a.ID != p.User.ID {
+			if !a.Disabled && a.ID != except {
 				to = append(to, a.ID)
 			}
 		}
-		return notify.WithAudit(ctx, q, notify.EmergencySignin, notify.Entry{Tenant: tenant, Actor: p.User.ID, User: p.User.ID, Username: p.User.Username, IP: ip, Now: now,
-			Detail:  map[string]any{"tenant": tenant, "user": p.User.ID, "method": "passkey", "until": until.UTC().Format(time.RFC3339), "notified": len(to)},
-			To:      to,
-			Ref:     p.User.ID,
-			Payload: map[string]any{"username": p.User.Username, "name": p.User.Name, "until": until.UTC().Format(time.RFC3339)}})
+		e.To = to
+		if e.Detail == nil {
+			e.Detail = map[string]any{}
+		}
+		e.Detail["notified"] = len(to)
+		return notify.WithAudit(ctx, q, ev, e)
 	})
 	if err != nil {
 		return err
 	}
 	ref, _ := s.st.TenantRefOf(tenant)
+	v.Org = ref.Name
 	lang := mail.PickLang("", acceptLang)
 	for _, id := range to {
 		u, err := store.GetUser(ctx, s.st.Q(), store.AllTenants(), id)
 		if err != nil || u.Email == "" || !u.EmailVerified || !s.mailable(ctx, u.Email) {
 			continue
 		}
-		v := mail.Vars{Name: p.User.Name, Username: p.User.Username, Org: ref.Name, Hours: int(EmergencyTTL.Hours())}
-		if err := s.sendMail(tenant, mail.KindEmergencySignin, lang, u.Email, v); err != nil {
-			s.log.Warn("could not queue the notice of an emergency entry", "tenant", tenant, "error", err)
+		if err := s.sendMail(tenant, kind, lang, u.Email, v); err != nil {
+			s.log.Warn("could not queue a notice to an organisation's administrators", "tenant", tenant, "kind", kind, "error", err)
 		}
 	}
 	return nil
+}
+
+// SSOOnlyOn says whether the organisation's signin.ssoOnly is on (in effect by
+// any layer), from the settings' cache.
+func (s *Service) SSOOnlyOn(ctx context.Context, tenant string) bool {
+	return s.tenantSSOOnlyOn(ctx, tenant)
+}
+
+// LastEmergencyOf lists the organisations of which the person is the only
+// ready emergency account while their ssoOnly is in effect: those a passkey
+// deleted or the account disabled would leave without one. The person is one
+// of their administrators and sees their members' readiness already, so
+// telling them says nothing new.
+func (s *Service) LastEmergencyOf(ctx context.Context, user string) ([]store.UncoveredTenant, error) {
+	l, err := store.LastReadyEmergencyOf(ctx, s.st.Q(), user)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(l, func(t store.UncoveredTenant) bool { return !s.tenantSSOOnlyOn(ctx, t.ID) }), nil
+}
+
+// emergencyLost is called after a change to the person's account that may end
+// their readiness (a passkey deleted, the account disabled), with what
+// LastEmergencyOf answered before it: once the person is no longer ready, each
+// of those organisations' other administrators is told (tellAdmins). The
+// change is made already and never refused for this; a failure is logged.
+func (s *Service) emergencyLost(ctx context.Context, actor, user, ip string, before []store.UncoveredTenant) {
+	if len(before) == 0 {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	if ok, err := store.EmergencyReady(ctx, s.st.Q(), user); err != nil || ok {
+		if err != nil {
+			s.log.Warn("could not tell whether an emergency account is still ready", "user", user, "error", err)
+		}
+		return
+	}
+	u, err := store.GetUserAny(ctx, s.st.Q(), user)
+	if err != nil {
+		s.log.Warn("could not read an emergency account that stopped being ready", "user", user, "error", err)
+		return
+	}
+	for _, t := range before {
+		err := s.tellAdmins(ctx, t.ID, user, notify.EmergencyUnready, notify.Entry{Actor: actor, User: user, Username: u.Username, IP: ip,
+			Detail:  map[string]any{"tenant": t.ID, "user": user},
+			Ref:     user,
+			Payload: map[string]any{"username": u.Username, "name": u.Name}},
+			mail.KindEmergencyUnready, mail.Vars{Name: u.Name, Username: u.Username}, "")
+		if err != nil {
+			s.log.Warn("could not tell an organisation that its emergency account is not ready", "tenant", t.ID, "error", err)
+		}
+	}
+}
+
+// The acts under an emergency proof that end its limit in practice
+// (NoticeEmergencyAction).
+const (
+	EmergencySSOOnlyOff       = "sso_only_off"
+	EmergencyProviderDisabled = "provider_disabled"
+	EmergencyProviderDeleted  = "provider_deleted"
+)
+
+// NoticeEmergencyAction tells the organisation's other administrators, once,
+// that the person of p, holding it by an emergency proof, did what ends the
+// proof's limit in practice: turned its ssoOnly off, or disabled or deleted a
+// sign-in provider (without one ssoOnly holds nobody out). The act is made
+// already; a failure is logged.
+func (s *Service) NoticeEmergencyAction(ctx context.Context, p *Principal, tenant, action, ip, acceptLang string) {
+	u := p.User
+	err := s.tellAdmins(context.WithoutCancel(ctx), tenant, u.ID, notify.EmergencyAction, notify.Entry{Actor: u.ID, User: u.ID, Username: u.Username, IP: ip,
+		Detail:  map[string]any{"tenant": tenant, "user": u.ID, "action": action},
+		Ref:     u.ID,
+		Payload: map[string]any{"username": u.Username, "name": u.Name, "action": action}},
+		mail.KindEmergencyAction, mail.Vars{Name: u.Name, Username: u.Username, What: action}, acceptLang)
+	if err != nil {
+		s.log.Warn("could not tell an organisation of an act under emergency access", "tenant", tenant, "action", action, "error", err)
+	}
 }

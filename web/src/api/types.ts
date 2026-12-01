@@ -1314,6 +1314,8 @@ export interface Passkey {
   created: string
   lastUsed?: string | null
   synced: boolean
+  // Not added without presenting another: it counts for an emergency account. Absent from older answers.
+  presents?: boolean
 }
 export interface AccountInfo {
   user: User
@@ -1327,6 +1329,9 @@ export interface AccountInfo {
   // passkey. canUnlink: at least two of them work now.
   methods: AccountMethod[]
   canUnlink: boolean
+  // The organizations of which the person is the only ready emergency account while they require single sign-on:
+  // deleting the last passkey that presents leaves them without a usable one (the person is their administrator).
+  lastEmergency?: { id: string; slug: string; name: string }[]
 }
 
 // One address of an account (docs/api.md, "More than one email address"). markedByAdmin: verified by a tenant
@@ -3100,6 +3105,8 @@ export const NOTIFY_KINDS = [
   'join_requested',
   'join_approved',
   'emergency_signin',
+  'emergency_unready',
+  'emergency_action',
 ] as const
 export type NotifyKind = (typeof NOTIFY_KINDS)[number]
 

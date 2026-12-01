@@ -128,6 +128,8 @@ export const signinEn: SigninMessages = {
     remove: 'Delete',
     removeTitle: 'Delete this passkey?',
     removeHelp: (name: string) => `You will no longer be able to sign in with “${name}”.`,
+    lastEmergency: (orgs: string) =>
+      `You are the only emergency account of ${orgs} that can be used. Without a passkey it can no longer be used, and if single sign-on fails nobody can get in; its other administrators will be told.`,
     removeConfirm: 'Delete',
     added: 'Passkey added',
     removed: 'Passkey deleted',

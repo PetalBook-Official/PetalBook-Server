@@ -5778,6 +5778,8 @@ kinds (a registry in the server's code, `store.NotifyKinds`):
 | `domain_lapsed` | an email domain the person's organisation had verified lapsed: the daily recheck did not find its DNS record for 7 days (see "Email domains and the SSO entry"); to each of the tenant's administrators, with the `domain_lapsed` audit row; `ref` is the domain's key | `{"domain", "missingSince"}` (`domain` as people read it) |
 | `join_requested` | someone with an address on a verified domain asked to join the person's organisation (see "Joining an organisation"); to each of the tenant's enabled administrators, with the `join_requested` audit row; `ref` is the request | `{"username", "name", "domain"}` |
 | `emergency_signin` | one of the organisation's emergency accounts entered it by its password and a passkey, in place of its single sign-on (see "Emergency accounts"); to each of the organisation's other enabled administrators | `username`, `name`, `until` |
+| `emergency_unready` | the organisation's only ready emergency account, while it requires single sign-on, can no longer be used (its last passkey that presents deleted, or the account disabled or deleted); to each of its other enabled administrators | `username`, `name` |
+| `emergency_action` | someone in the organisation by an emergency proof turned `signin.ssoOnly` off or disabled or deleted a sign-in provider; to each of its other enabled administrators | `username`, `name`, `action` |
 | `join_approved` | the person's request to join was approved, which made this account; with the `join_approved` audit row; `ref` is the request | `{"tenant", "by"}` (names) |
 | `viewed_as` | reserved: an administrator viewed the app as the person; made only once the owner decides the person is told (see "Viewing as a person"); it would be written with the `view_as_started` row | `{"by", "reason", "until"}` |
 
@@ -12768,6 +12770,23 @@ held to its SSO; the way back in when the SSO fails is an emergency account.
   get an `emergency_signin` notification and a mail. The mail is security mail: it
   goes by the site's sender, whatever sender the organisation has, so that nothing
   can hold the alert back.
+- **An emergency account losing readiness** is never refused (the account is the
+  person's). When the only ready emergency account of an organisation whose
+  `ssoOnly` is in effect deletes its last passkey that presents (a password cannot
+  be deleted), or a site administrator deletes that passkey, disables the account
+  or deletes it, the organisation's other enabled administrators get an
+  `emergency_unready` notification and security mail by the same path as the
+  entry notice, with an `emergency_unready` audit row. `GET /api/account` answers
+  `lastEmergency: [{id, slug, name}]`, the organisations of which the person is
+  that only ready account (they are its administrator and see its members'
+  readiness already), and each passkey's `presents`; the security page warns in
+  the delete's confirmation when the passkey is the last that presents.
+- **Acts under an emergency proof that end its limit**: turning `signin.ssoOnly`
+  off, and disabling or deleting a sign-in provider of the organisation, each
+  tell the other administrators once (`emergency_action` notification, payload
+  `action` `sso_only_off`, `provider_disabled` or `provider_deleted`; security
+  mail; an `emergency_action` audit row), by the same path. The same acts by
+  anyone else tell nobody.
 - Site administrators are not held to an organisation's SSO and need none.
 
 ### Joining, leaving, and creating organisations
@@ -13090,6 +13109,8 @@ How the storage behaves:
 | `tenant_created` | as 3.6, plus `by: "member"` for a signed-in person | `tenant`, `user` |
 | `emergency_set`, `emergency_cleared` | an emergency account designated or released | `tenant`, `user` |
 | `emergency_signin` | an emergency account used (the organisation's other administrators are notified) | `tenant`, `user`, `method`, `until`, `notified` |
+| `emergency_unready` | the organisation's only ready emergency account stopped being ready (its other administrators are notified) | `tenant`, `user`, `notified` |
+| `emergency_action` | an act under an emergency proof that ends its limit (the other administrators are notified) | `tenant`, `user`, `action`, `notified` |
 | `tenant_verified` | a session verified itself for an organisation without signing out | `tenant`, `method` (`sso`, `passkey`), `provider` |
 
 ### Who sees and who acts (as built in 3.7 part 4)

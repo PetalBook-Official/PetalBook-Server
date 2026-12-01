@@ -155,3 +155,117 @@ func TestTheConsoleWarnsOfSSOOnlyWithoutAReadyEmergencyAccount(t *testing.T) {
 		}
 	})
 }
+
+// notices counts the notifications of the kind each person has in the tenant.
+func (f *emFx) notices(t *testing.T, kind string) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for name, id := range f.ids {
+		var n int
+		if err := f.a.st.Q().QueryRow(context.Background(), `SELECT COUNT(*) FROM notifications WHERE kind = ? AND user_id = ? AND tenant_id = ?`, kind, id, f.tenB).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		out[name] = n
+	}
+	return out
+}
+
+// The only ready emergency account of an organisation whose ssoOnly is on is told
+// before it deletes its last passkey (its account data names the organisation, and
+// which passkeys present); the delete is not refused, and the organisation's other
+// administrators are told, in the app and by mail. With a second ready one nothing
+// is said.
+func TestTheLastReadyEmergencyAccountLosingItsPasskeyIsToldAndTold(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newEmFx(t, a)
+		srv := fakeMail(t)
+		enableMail(t, f.root, srv)
+		if _, err := store.SetPrimaryEmail(context.Background(), a.st.Q(), f.ids["adm-b2"], "adm-b2@acme.example", true, "", store.PrimaryOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		a.auth.Forget(f.ids["adm-b2"])
+		f.emergency(t, f.admB, "adm-b", true).want(t, 200, "")
+		f.emergency(t, f.admB, "adm-b2", true).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		em := f.signIn(t, "adm-b")
+		acct := em.do("GET", "/api/account", nil, tenantHeader, store.DefaultTenantID).want(t, 200, "")
+		if l, _ := acct.body["lastEmergency"].([]any); l == nil || len(l) != 0 {
+			t.Fatalf("two ready: %s", acct.raw)
+		}
+		f.emergency(t, f.root, "adm-b2", false).want(t, 200, "")
+		acct = em.do("GET", "/api/account", nil, tenantHeader, store.DefaultTenantID).want(t, 200, "")
+		l, _ := acct.body["lastEmergency"].([]any)
+		if len(l) != 1 || l[0].(map[string]any)["name"] != "Acme" {
+			t.Fatalf("the only one: %s", acct.raw)
+		}
+		pks := acct.body["passkeys"].([]any)
+		if len(pks) != 1 || pks[0].(map[string]any)["presents"] != true {
+			t.Fatalf("the passkeys: %s", acct.raw)
+		}
+		em.do("DELETE", "/api/account/passkeys/"+pks[0].(map[string]any)["id"].(string), nil, tenantHeader, store.DefaultTenantID).want(t, 204, "")
+		got := f.notices(t, "emergency_unready")
+		if got["adm-b2"] != 1 || got["adm-b3"] != 1 || got["adm-b"] != 0 {
+			t.Fatalf("the notifications: %v", got)
+		}
+		if m := lastTo(t, srv, "adm-b2@acme.example"); !strings.Contains(m.Text, "adm-b") || !strings.Contains(m.Subject, "Acme") {
+			t.Fatalf("the mail: %s %s", m.Subject, m.Text)
+		}
+		a.auth.FlushAudit(context.Background())
+		if r := f.root.do("GET", "/api/admin/audit?kind=emergency_unready", nil, scopeHeader, "tenant:"+f.tenB).want(t, 200, ""); strings.Count(r.raw, `"kind":"emergency_unready"`) != 1 {
+			t.Fatalf("the audit: %s", r.raw)
+		}
+	})
+}
+
+// A site administrator disabling the only ready emergency account tells the
+// organisation's other administrators the same way; disabling it again tells
+// nobody twice.
+func TestDisablingTheLastReadyEmergencyAccountIsTold(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newEmFx(t, a)
+		f.emergency(t, f.admB, "adm-b", true).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		f.root.do("PATCH", "/api/users/"+f.ids["adm-b"], map[string]any{"disabled": true}).want(t, 200, "")
+		f.root.do("PATCH", "/api/users/"+f.ids["adm-b"], map[string]any{"disabled": true}).want(t, 200, "")
+		if got := f.notices(t, "emergency_unready"); got["adm-b2"] != 1 || got["adm-b3"] != 1 || got["adm-b"] != 0 {
+			t.Fatalf("the notifications: %v", got)
+		}
+	})
+}
+
+// Under an emergency proof, turning ssoOnly off, disabling the organisation's
+// sign-in provider and deleting it each end the hour's limit in practice: each
+// tells the other administrators once. The same done by the site's
+// administrator tells nobody.
+func TestAnEmergencyProofEndingItsLimitIsTold(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newEmFx(t, a)
+		f.emergency(t, f.admB, "adm-b", true).want(t, 200, "")
+		put := "/api/admin/tenants/" + f.tenB + "/settings/signin.ssoOnly"
+		f.root.do("PUT", put, map[string]any{"value": true}).want(t, 200, "")
+		em := f.signIn(t, "adm-b")
+		f.enter(t, em, f.keys["adm-b"], f.tenB).want(t, 204, "")
+		want := func(n int) {
+			t.Helper()
+			if got := f.notices(t, "emergency_action"); got["adm-b2"] != n || got["adm-b3"] != n || got["adm-b"] != 0 {
+				t.Fatalf("want %d each: %v", n, got)
+			}
+		}
+		want(0)
+		em.do("PUT", put, map[string]any{"value": false}).want(t, 200, "")
+		want(1)
+		f.root.do("PUT", put, map[string]any{"value": true}).want(t, 200, "")
+		prov := "/api/admin/tenants/" + f.tenB + "/providers/" + f.own
+		em.do("PATCH", prov, map[string]any{"enabled": false}).want(t, 200, "")
+		want(2)
+		f.root.do("PATCH", prov, map[string]any{"enabled": true}).want(t, 200, "")
+		f.root.do("PATCH", prov, map[string]any{"enabled": false}).want(t, 200, "")
+		f.root.do("PATCH", prov, map[string]any{"enabled": true}).want(t, 200, "")
+		want(2)
+		em.do("DELETE", prov+"?force=1", nil).want(t, 204, "")
+		want(3)
+	})
+}

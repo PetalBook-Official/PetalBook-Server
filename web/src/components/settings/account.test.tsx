@@ -114,6 +114,34 @@ describe('the passkeys of the account', () => {
     expect(calls('DELETE', '/api/account/passkeys/')).toHaveLength(1)
   })
 
+  it('warns before the last passkey of the only ready emergency account of an organization goes', async () => {
+    await open('/settings/security', {
+      data: (d) => {
+        d.area.account.lastEmergency = [{ id: 'T1', slug: 'acme', name: 'Acme' }]
+      },
+    })
+    stubCreate()
+    await click(buttonWith(ts.passkeys.add))
+    await settle(() => rows().length === 1, 'the passkey')
+    await click(byLabel(t.fmt.labelled(ts.passkeys.remove, 'Passkey')))
+    await settle(() => document.querySelector('[role="alertdialog"]') !== null, 'the question')
+    const warning = document.querySelector('[role="alertdialog"] [data-slot="last-emergency"]')
+    expect(warning?.textContent).toBe(ts.passkeys.lastEmergency('Acme'))
+    // It is not refused: the account is theirs.
+    await click(buttonWith(ts.passkeys.removeConfirm, document.querySelector('[role="alertdialog"]')!))
+    await settle(() => rows().length === 0, 'deleted')
+  })
+
+  it('says nothing of emergency access when no organization depends on the person', async () => {
+    await open()
+    stubCreate()
+    await click(buttonWith(ts.passkeys.add))
+    await settle(() => rows().length === 1, 'the passkey')
+    await click(byLabel(t.fmt.labelled(ts.passkeys.remove, 'Passkey')))
+    await settle(() => document.querySelector('[role="alertdialog"]') !== null, 'the question')
+    expect(document.querySelector('[data-slot="last-emergency"]')).toBeNull()
+  })
+
   it('a sign-in older than ten minutes is asked to be done again, coming back to this page', async () => {
     await open('/settings/security')
     // The server wants a sign-in from the last ten minutes; the page is told so.

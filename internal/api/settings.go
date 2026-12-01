@@ -366,10 +366,16 @@ func (s *server) adminPutTenantSetting(c *call) {
 	if ch.Site && !s.capabilityGate(c, key, t.ID, ch, tok) {
 		return
 	}
+	// Turning ssoOnly off under an emergency proof ends the proof's limit: the other administrators are told. Both
+	// are asked before the write, which opens the gate.
+	emOff := key == settings.SigninSSOOnly && !s.single && s.auth != nil && s.emergencyHolds(c, t.ID) && s.auth.SSOOnlyOn(ctx, t.ID)
 	res, err := s.settings.SetTenantResult(ctx, t.ID, key, ch)
 	if err != nil {
 		s.failSetting(c, err)
 		return
+	}
+	if emOff && !s.auth.SSOOnlyOn(ctx, t.ID) {
+		s.auth.NoticeEmergencyAction(ctx, c.p, t.ID, auth.EmergencySSOOnlyOff, s.auth.ClientAddr(c.r), c.r.Header.Get("Accept-Language"))
 	}
 	s.closedRegistration(ctx, key)
 	s.quotaSettingChanged(ctx, key, store.InTenant(t.ID))

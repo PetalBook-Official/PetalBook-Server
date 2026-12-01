@@ -132,7 +132,7 @@ func (s *server) tenantCreateProvider(c *call) {
 
 // tenantPatchProvider is PATCH …/providers/{id}: auth's body, as for the site's.
 func (s *server) tenantPatchProvider(c *call) {
-	_, id, ok := s.tenantProvider(c)
+	t, id, ok := s.tenantProvider(c)
 	if !ok {
 		return
 	}
@@ -140,9 +140,14 @@ func (s *server) tenantPatchProvider(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	// Asked before the change, which may open the gate: disabling a provider under an emergency proof is told.
+	em, was := s.emergencyHolds(c, t), s.auth.ProviderEnabled(id)
 	if _, err := s.auth.UpdateProvider(c.r.Context(), c.user().ID, s.auth.ClientAddr(c.r), id, req); err != nil {
 		s.fail(c.w, err)
 		return
+	}
+	if em && was && !s.auth.ProviderEnabled(id) {
+		s.auth.NoticeEmergencyAction(c.r.Context(), c.p, t, auth.EmergencyProviderDisabled, s.auth.ClientAddr(c.r), c.r.Header.Get("Accept-Language"))
 	}
 	s.writeTenantProvider(c, http.StatusOK, id)
 }
@@ -150,7 +155,7 @@ func (s *server) tenantPatchProvider(c *call) {
 // tenantDeleteProvider is DELETE …/providers/{id}[?force=1]: as the site's
 // sign-in provider (409 provider_in_use while it is somebody's only way in).
 func (s *server) tenantDeleteProvider(c *call) {
-	_, id, ok := s.tenantProvider(c)
+	t, id, ok := s.tenantProvider(c)
 	if !ok {
 		return
 	}
@@ -165,9 +170,13 @@ func (s *server) tenantDeleteProvider(c *call) {
 			return
 		}
 	}
+	em := s.emergencyHolds(c, t)
 	if err := s.auth.DeleteProvider(c.r.Context(), c.user().ID, s.auth.ClientAddr(c.r), id, force); err != nil {
 		s.fail(c.w, err)
 		return
+	}
+	if em {
+		s.auth.NoticeEmergencyAction(c.r.Context(), c.p, t, auth.EmergencyProviderDeleted, s.auth.ClientAddr(c.r), c.r.Header.Get("Accept-Language"))
 	}
 	c.w.WriteHeader(http.StatusNoContent)
 }

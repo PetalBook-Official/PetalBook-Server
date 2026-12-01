@@ -364,8 +364,8 @@ var mailKinds = map[string]mailClass{
 	// was changed. Held to the allowance as before.
 	// The notice that an emergency account entered an organisation: security mail, never held back by
 	// the organisation's own sender or its allowance, whatever it has set.
-	mail.KindEmergencySignin: {true, true},
-	mail.KindEmailChanged:    {true, false}, mail.KindEmailAdded: {true, false}, mail.KindEmailRemoved: {true, false}, mail.KindEmailPrimary: {true, false},
+	mail.KindEmergencySignin: {true, true}, mail.KindEmergencyUnready: {true, true}, mail.KindEmergencyAction: {true, true},
+	mail.KindEmailChanged: {true, false}, mail.KindEmailAdded: {true, false}, mail.KindEmailRemoved: {true, false}, mail.KindEmailPrimary: {true, false},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.
 	mail.KindInvite: {}, mail.KindTest: {},

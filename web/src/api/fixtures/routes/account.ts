@@ -115,6 +115,7 @@ export const accountRoutes: Route[] = [
             name: 'passkey',
             created: user.created,
             synced: false,
+            presents: true,
           }))
       // The one list of sign-in methods, as the server's: the password, the links that sign in, the passkeys.
       const sign = linksOf(c).filter((l) => l.signin)
@@ -148,6 +149,7 @@ export const accountRoutes: Route[] = [
         passkeys,
         methods,
         canUnlink: count >= 2,
+        lastEmergency: a.lastEmergency ?? [],
         groups: c.data.admin.groups
           .filter((g) => g.members.includes(u.id))
           .map((g) => ({ id: g.id, name: g.name, source: g.source })),

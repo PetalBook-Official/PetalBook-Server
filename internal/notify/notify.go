@@ -39,6 +39,12 @@ var (
 	// EmergencySignin: an emergency account entered an organisation that
 	// requires single sign-on (3.7); its other administrators are told.
 	EmergencySignin = Event{store.NotifyEmergencySignin, "emergency_signin"}
+	// EmergencyUnready: the only ready emergency account of an organisation that
+	// requires single sign-on stopped being ready; its other administrators are told.
+	EmergencyUnready = Event{store.NotifyEmergencyUnready, "emergency_unready"}
+	// EmergencyAction: under an emergency proof, single sign-on was turned off or a
+	// sign-in provider disabled or deleted; the other administrators are told.
+	EmergencyAction = Event{store.NotifyEmergencyAction, "emergency_action"}
 )
 
 // The events that are an audit row only (no one is told).
@@ -71,7 +77,8 @@ type Entry struct {
 
 // orgEvents are the events told to an organisation's administrators about the
 // organisation itself: their rows are the organisation's (Entry.Tenant).
-var orgEvents = map[string]bool{store.NotifyDomainLapsed: true, store.NotifyJoinRequested: true, store.NotifyEmergencySignin: true}
+var orgEvents = map[string]bool{store.NotifyDomainLapsed: true, store.NotifyJoinRequested: true, store.NotifyEmergencySignin: true,
+	store.NotifyEmergencyUnready: true, store.NotifyEmergencyAction: true}
 
 // WithAudit writes the audit row of ev and a notification to each of e.To. It
 // runs in one transaction: q's when it is one, else a new one. A person who is

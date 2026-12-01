@@ -14,5 +14,7 @@
   "domain_lapsed",
   "join_requested",
   "join_approved",
-  "emergency_signin"
+  "emergency_signin",
+  "emergency_unready",
+  "emergency_action"
 ]
