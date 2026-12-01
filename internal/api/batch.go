@@ -247,7 +247,9 @@ func (s *server) addMembersBatch(c *call) {
 		tenant = t[c.sp.Info.ID]
 	}
 	s.audit(c, auth.AuditEvent{Kind: "members_batch", Actor: c.user().ID, Tenant: tenant,
-		Detail: batchDetail(map[string]any{"space": c.sp.Info.ID, "name": c.sp.Info.Name, "dryRun": req.DryRun}, out)})
+		// (The space by its id alone, as every administration row names one: such rows are read whole by an emergency
+		// proof, which is shown nothing of a space.)
+		Detail: batchDetail(map[string]any{"space": c.sp.Info.ID, "dryRun": req.DryRun}, out)})
 	writeBatch(c, req.DryRun, out, nil)
 }
 
