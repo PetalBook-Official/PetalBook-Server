@@ -83,6 +83,13 @@ export function describeNotification(n: NotificationItem): Described {
         body: p2.domainLapsed.body(str(p.missingSince) ? absoluteTime(str(p.missingSince)) : ''),
         to: adminPath('settings', 'signin'),
       }
+    // One of the organisation's emergency accounts entered it by its password and a passkey (3.7): to its other administrators.
+    case 'emergency_signin':
+      return {
+        title: p2.emergencySignin.title(str(p.name, str(p.username))),
+        body: p2.emergencySignin.body(str(p.until) ? absoluteTime(str(p.until)) : ''),
+        to: adminPath('audit'),
+      }
     // Someone with an address on a verified domain asked to join the organisation (3.6 d5): to its administrators.
     case 'join_requested':
       return {

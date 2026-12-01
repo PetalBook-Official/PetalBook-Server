@@ -8,6 +8,7 @@ import { OnboardingHost } from '@/components/onboarding/OnboardingHost'
 import { BrowserNotifier } from '@/components/notifications/BrowserNotifier'
 import { AppSidebar } from './AppSidebar'
 import { QuickCaptureProvider } from './QuickCapture'
+import { useTenant } from './TenantProvider'
 import { OfflineBanner, OfflineSync } from './OfflineSync'
 import { viewAsId } from '@/lib/viewAs'
 
@@ -22,6 +23,8 @@ function CloseMobileOnNavigate() {
 export function AppShell() {
   // The administration has a sidebar of its own, in place of the app's.
   const inAdmin = useLocation().pathname.startsWith('/admin')
+  // An emergency proof opens the administration only: nothing that reads spaces, notifications or copies is started.
+  const emergency = useTenant().emergency !== null
   return (
     <SidebarProvider>
       <QuickCaptureProvider>
@@ -30,7 +33,7 @@ export function AppShell() {
             <CloseMobileOnNavigate />
             {/* None of these in a view as a person: the copies on the device, the notices and the tour are the
                 administrator's own, or the person's (lib/viewAs). */}
-            {viewAsId() === null && (
+            {viewAsId() === null && !emergency && (
               <>
                 <OfflineSync />
                 <BrowserNotifier />

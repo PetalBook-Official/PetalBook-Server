@@ -508,6 +508,13 @@ export const zhCN = {
     failed: '无法切换组织',
     locked: '需要验证',
   },
+  // The bar of a session that holds an organization's emergency proof.
+  emergency: {
+    region: '应急进入',
+    notice: (org: string, until: string) => `正在应急进入 ${org}，到 ${until} 为止。`,
+    more: '只开放它的管理功能。',
+    leave: '退出应急进入',
+  },
   // The verification an organization asks of a session before it is entered.
   tenantVerify: {
     ssoTitle: (org: string) => `${org} 要求用公司账号登录`,
@@ -526,6 +533,10 @@ export const zhCN = {
     openSecurity: '打开安全设置',
     passkeyUnsupported: '这个浏览器不支持通行密钥。',
     failed: '验证没有完成，请再试一次。',
+    emergencyTitle: '应急进入',
+    emergencyHelp:
+      '单点登录用不了的时候使用。你已经用密码登录了，再用通行密钥确认。它只持续一小时，只能使用这个组织的管理功能（不能看它的空间和页面），并且会通知这个组织的其他管理员。',
+    useEmergency: '应急进入',
     errors: {
       different_account: '你在登录服务那边用的账号不是你在这里的账号。请用你自己的账号。',
       not_allowed: '这种登录方式不能用于这个组织。',

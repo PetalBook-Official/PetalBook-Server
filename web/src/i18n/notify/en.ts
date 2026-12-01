@@ -36,6 +36,7 @@ export const notifyEn: NotifyMessages = {
     link_reauth: 'Linked accounts',
     domain_lapsed: 'Email domains',
     join_requested: 'Requests to join',
+    emergency_signin: 'Emergency access',
     join_approved: 'Joined',
   },
   unreadMark: 'Unread',
@@ -109,6 +110,11 @@ export const notifyEn: NotifyMessages = {
         since
           ? `Its DNS record has been missing since ${since}, so the claim lapsed. Publish the record again with a new code and check it.`
           : 'Its DNS record went missing for 7 days, so the claim lapsed. Publish the record again with a new code and check it.',
+    },
+    emergencySignin: {
+      title: (name: string) => `${name} entered with an emergency account`,
+      body: (until: string) =>
+        `Single sign-on was bypassed: the entry reaches the organization's administration only, until ${until}. Review its members and settings if this was not agreed.`,
     },
     joinRequested: {
       title: (name: string) => `${name} asks to join`,

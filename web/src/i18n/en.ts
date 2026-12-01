@@ -525,6 +525,13 @@ export const en: Messages = {
     failed: 'Could not switch organization',
     locked: 'Verification needed',
   },
+  // The bar of a session that holds an organization's emergency proof.
+  emergency: {
+    region: 'Emergency access',
+    notice: (org, until) => `Emergency access to ${org} until ${until}.`,
+    more: 'Only its administration is open.',
+    leave: 'Leave emergency access',
+  },
   // The verification an organization asks of a session before it is entered.
   tenantVerify: {
     ssoTitle: (org) => `${org} requires signing in with your company account`,
@@ -543,6 +550,10 @@ export const en: Messages = {
     openSecurity: 'Open security settings',
     passkeyUnsupported: 'This browser cannot use passkeys.',
     failed: 'The verification did not go through. Try again.',
+    emergencyTitle: 'Emergency access',
+    emergencyHelp:
+      'For when single sign-on does not work. You are signed in with your password; confirm with a passkey. It lasts one hour, opens only this organization’s administration (not its spaces or pages), and its other administrators are told.',
+    useEmergency: 'Use emergency access',
     errors: {
       different_account: 'The account you used at the provider is not yours here. Use your own account there.',
       not_allowed: 'That sign-in cannot be used for this organization.',

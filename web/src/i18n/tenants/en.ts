@@ -410,7 +410,6 @@ export const tenantsEn: TenantsMessages = {
       'signin.mode': 'Sign-in page mode',
       'domains.joinRole': 'Role of people who join by email domain',
       'signin.ssoOnly': 'Single sign-on only',
-      'signin.ssoOnlyAdmins': 'Administrators use single sign-on too',
       'signin.passkeyRoles': 'Roles that must use a passkey',
       'signin.lockout.enabled': 'Lock accounts after failures',
       'signin.lockout.minutes': 'Minutes a lockout lasts',
@@ -484,8 +483,6 @@ export const tenantsEn: TenantsMessages = {
         "Days a session of this organisation's people may last in all, however often it is used. Shorter than the site's unless the site allows more; it applies to sessions that exist already.",
       'captcha.contexts':
         "Where a captcha is asked of this organisation's people: signing in, password reset and registration, when the form is opened for this organisation (?tenant=). A form opened without one has the site's settings, and a form the site asks stays asked.",
-      'signin.ssoOnlyAdmins':
-        "Off by default. Only matters while single sign-on only is on. Off: the organisation's administrators keep their password, as a way in if the identity provider fails. On: administrators sign in through single sign-on like everyone else, and no administrator needs a password. Site administrators always keep theirs.",
       'audit.signins':
         'On by default. Off: signing in writes no row for this organization. The core categories (security, administration, data, system) cannot be switched off.',
       'audit.reads':

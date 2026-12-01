@@ -20,6 +20,8 @@ afterEach(async () => {
 
 let tenant = ''
 let person = ''
+let other = ''
+let readyId = ''
 async function open() {
   m = await mount(
     <SidebarProvider>
@@ -36,16 +38,20 @@ async function open() {
           tenancyOn(d)
           tenant = addTenant(d, 'acme', 'Acme').id
           person = addPerson(d, 'bob').id
-          d.admin.members[tenant] = [
-            {
-              userId: person,
-              role: 'member',
-              via: 'invite',
-              state: 'active',
-              emergency: false,
-              joined: '2026-01-01T00:00:00Z',
-            },
-          ]
+          // An administrator with a passkey (ready), and one without (not ready).
+          const ready = addPerson(d, 'rita', { passkeys: 1 })
+          const bare = addPerson(d, 'sam', { passkeys: 0 })
+          other = bare.id
+          const at = (userId: string, role: 'admin' | 'member') => ({
+            userId,
+            role,
+            via: 'invite',
+            state: 'active' as const,
+            emergency: false,
+            joined: '2026-01-01T00:00:00Z',
+          })
+          d.admin.members[tenant] = [at(person, 'member'), at(ready.id, 'admin'), at(bare.id, 'admin')]
+          readyId = ready.id
         },
       },
       entries: () => [`/admin/t/${tenant}/users`],
@@ -71,5 +77,59 @@ describe('the members of an organization', () => {
       'the state written',
     )
     await settle(() => row()?.textContent?.includes(tc.members.stateSuspended) === true, 'shown suspended')
+  })
+
+  it('designates an emergency account with the confirmation, and shows who is ready', async () => {
+    await open()
+    await settle(() => row() !== null, 'the member')
+    // None yet: the page says so, and what it is for.
+    expect(document.querySelector('[data-slot="emergency-accounts"]')?.textContent).toContain(tc.members.emergencyNone)
+    // A person with no passkey cannot be made one: the menu says why and does not offer it.
+    const menuOf = async (id: string) => {
+      await click(
+        document.querySelector(`[data-member="${id}"]`)!.querySelector(`button[aria-label*="${tc.members.more}"]`),
+      )
+      await settle(() => items().length > 0, 'the menu')
+    }
+    await menuOf(other)
+    const unready = items().find((i) => i.textContent?.includes(tc.members.makeEmergency))!
+    expect(unready.getAttribute('aria-disabled')).toBe('true')
+    expect(unready.textContent).toContain(tc.members.notReadyHint)
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await settle(() => items().length === 0, 'the menu closing')
+    // A person with both: the plan is asked first (the confirmation), then the change is made with its token.
+    await menuOf(readyId)
+    await click(items().find((i) => i.textContent?.includes(tc.members.makeEmergency)))
+    await settle(
+      () =>
+        document
+          .querySelector('[data-slot="emergency-dialog"]')
+          ?.textContent?.includes(tc.members.emergencyDialog.count(0)) === true,
+      'the plan',
+    )
+    expect(m!.requests.some((r) => r.method === 'POST' && r.url === '/api/admin/confirm')).toBe(true)
+    await click(
+      [...document.querySelectorAll('button')].find((b) => b.textContent === tc.members.emergencyDialog.confirmMake),
+    )
+    await settle(
+      () =>
+        m!.requests.some(
+          (r) => r.method === 'PUT' && r.url === `/api/admin/tenants/${tenant}/members/${readyId}/emergency`,
+        ),
+      'the change written',
+    )
+    const put = m!.requests.find((r) => r.method === 'PUT' && r.url.endsWith('/emergency'))!
+    expect(JSON.parse(put.body ?? '{}')).toMatchObject({ emergency: true })
+    expect(JSON.parse(put.body ?? '{}').confirm).toMatch(/^c_/)
+    await settle(
+      () =>
+        document
+          .querySelector('[data-slot="emergency-accounts"]')
+          ?.textContent?.includes(tc.members.emergencyCount(1)) === true,
+      'counted',
+    )
+    expect(document.querySelector('[data-slot="emergency-accounts"]')?.textContent).not.toContain(
+      tc.members.emergencyNone,
+    )
   })
 })

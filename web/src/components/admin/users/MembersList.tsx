@@ -1,6 +1,17 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { Ban, CircleCheck, Ellipsis, Search, UserMinus, UserPlus } from 'lucide-react'
+import {
+  Ban,
+  CircleCheck,
+  Ellipsis,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
+  TriangleAlert,
+  UserMinus,
+  UserPlus,
+} from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { adminApi, useOrgMembersPage } from '@/api/admin'
@@ -22,7 +33,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { absoluteTime } from '@/lib/time'
-import { can } from '@/lib/access'
+import { can, isAdminAccount } from '@/lib/access'
 import { useCursorPages } from '@/lib/useCursorPages'
 import { useDebounced } from '@/lib/useDebounced'
 import { useTablePrefs } from '@/lib/tablePrefs'
@@ -32,6 +43,7 @@ import { tc } from '@/i18n/console'
 import { AdminPageActions } from '../AdminPageHeader'
 import { useAdminPaths } from '../TenantScope'
 import { Avatar } from './Avatar'
+import { EmergencyDialog } from './EmergencyDialog'
 
 // An organization's members (3.7). An organization manages memberships only: the role, the suspension and the removal
 // of a person's place in it. The account itself (its name, address, password, sign-in methods, tokens) is the person's,
@@ -50,6 +62,8 @@ export function MembersList({ tenant }: { tenant: string }) {
   // What the person holds in this organization: who may only read is not offered the writes.
   const canManage = can(me, 'tenant.users.manage')
   const canInvite = can(me, 'tenant.invites.manage')
+  // Designating an emergency account changes how the organization is entered: its settings' key.
+  const canSettings = can(me, 'tenant.settings.write')
   const { path: adminPath } = useAdminPaths()
   const qc = useQueryClient()
   const inScope = useInScope()
@@ -59,6 +73,7 @@ export function MembersList({ tenant }: { tenant: string }) {
   const [role, setRole] = useState<'' | Role>('')
   const [state, setState] = useState<'' | MemberState>('')
   const [removing, setRemoving] = useState<OrgMember | null>(null)
+  const [designating, setDesignating] = useState<{ member: OrgMember; on: boolean } | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
 
@@ -73,6 +88,9 @@ export function MembersList({ tenant }: { tenant: string }) {
   const list = useOrgMembersPage(tenant, { ...params, cursor: pages.cursor || undefined })
   const rows = list.data?.members ?? []
   const next = list.data?.next ?? ''
+  // The emergency accounts are counted among the organization's administrators, not among the rows of this page.
+  const admins = useOrgMembersPage(tenant, { role: 'admin', sort: 'name', limit: 200 })
+  const emergencyRows = (admins.data?.members ?? []).filter((m) => m.emergency)
 
   const reload = () => {
     void qc.invalidateQueries({ queryKey: keys.users })
@@ -161,6 +179,12 @@ export function MembersList({ tenant }: { tenant: string }) {
               <span className="text-muted-foreground">{tm.stateActive}</span>
             )}
             {m.emergency && <Badge variant="outline">{tm.emergency}</Badge>}
+            {m.emergency && !m.ready && (
+              // Its owner may lose a password or a passkey (the account is theirs): the flag stays, and it says so.
+              <Badge variant="destructive" title={tm.notReadyHint}>
+                {tm.notReady}
+              </Badge>
+            )}
             {m.disabled && <Badge variant="outline">{tm.accountDisabled}</Badge>}
           </span>
         ),
@@ -236,6 +260,39 @@ export function MembersList({ tenant }: { tenant: string }) {
         )}
       </div>
       <FormMessage>{error}</FormMessage>
+      <section
+        aria-labelledby="emergency-accounts"
+        data-slot="emergency-accounts"
+        className="min-w-0 space-y-2 rounded-lg border p-3"
+      >
+        <h2 id="emergency-accounts" className="flex flex-wrap items-center gap-2 text-sm font-medium">
+          <ShieldAlert className="size-4 shrink-0" aria-hidden="true" />
+          {tm.emergencyTitle}
+          <Badge variant="outline">{tm.emergencyCount(emergencyRows.length)}</Badge>
+        </h2>
+        <p className="text-sm text-muted-foreground">{tm.emergencyHelp}</p>
+        {emergencyRows.length === 0 && admins.isSuccess && (
+          <p role="status" className="flex items-start gap-2 text-sm text-amber-700 dark:text-amber-400">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {tm.emergencyNone}
+          </p>
+        )}
+        {emergencyRows.length > 0 && (
+          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            {emergencyRows.map((m) => (
+              <li key={m.userId} className="flex min-w-0 items-center gap-1.5">
+                {m.ready ? (
+                  <ShieldCheck className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                ) : (
+                  <ShieldOff className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+                )}
+                <span className="truncate">{m.name}</span>
+                {!m.ready && <span className="text-xs text-destructive">{tm.notReady}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
       <DataTable
         prefs={prefs}
         columns={columns}
@@ -256,7 +313,7 @@ export function MembersList({ tenant }: { tenant: string }) {
           onNext: () => pages.next(next),
         }}
         actions={(m) =>
-          canManage ? (
+          canManage || canSettings ? (
             <DropdownMenu>
               <DropdownMenuTrigger
                 aria-label={t.fmt.labelled(tm.more, m.name)}
@@ -265,35 +322,66 @@ export function MembersList({ tenant }: { tenant: string }) {
                 <Ellipsis className="size-4" aria-hidden="true" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-44">
-                {m.state === 'suspended' ? (
-                  <DropdownMenuItem
-                    className="min-h-10"
-                    disabled={busy === m.userId}
-                    onClick={() => void change(m, { state: 'active' }, tm.resumed(m.name))}
-                  >
-                    <CircleCheck />
-                    {tm.resume}
-                  </DropdownMenuItem>
-                ) : (
-                  <DropdownMenuItem
-                    className="min-h-10"
-                    disabled={busy === m.userId}
-                    onClick={() => void change(m, { state: 'suspended' }, tm.suspended(m.name))}
-                  >
-                    <Ban />
-                    {tm.suspend}
-                  </DropdownMenuItem>
+                {canSettings && isAdminAccount(m) && m.state === 'active' && (
+                  <>
+                    <DropdownMenuItem
+                      className="min-h-10"
+                      disabled={!m.emergency && !m.ready}
+                      onClick={() => setDesignating({ member: m, on: !m.emergency })}
+                    >
+                      {m.emergency ? <ShieldOff /> : <ShieldAlert />}
+                      <span className="min-w-0">
+                        {m.emergency ? tm.releaseEmergency : tm.makeEmergency}
+                        {!m.emergency && !m.ready && (
+                          <span className="block text-xs text-muted-foreground">{tm.notReadyHint}</span>
+                        )}
+                      </span>
+                    </DropdownMenuItem>
+                    {canManage && <DropdownMenuSeparator />}
+                  </>
                 )}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem className="min-h-10 text-destructive" onClick={() => setRemoving(m)}>
-                  <UserMinus />
-                  {tm.remove}
-                </DropdownMenuItem>
+                {canManage &&
+                  (m.state === 'suspended' ? (
+                    <DropdownMenuItem
+                      className="min-h-10"
+                      disabled={busy === m.userId}
+                      onClick={() => void change(m, { state: 'active' }, tm.resumed(m.name))}
+                    >
+                      <CircleCheck />
+                      {tm.resume}
+                    </DropdownMenuItem>
+                  ) : (
+                    <DropdownMenuItem
+                      className="min-h-10"
+                      disabled={busy === m.userId}
+                      onClick={() => void change(m, { state: 'suspended' }, tm.suspended(m.name))}
+                    >
+                      <Ban />
+                      {tm.suspend}
+                    </DropdownMenuItem>
+                  ))}
+                {canManage && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem className="min-h-10 text-destructive" onClick={() => setRemoving(m)}>
+                      <UserMinus />
+                      {tm.remove}
+                    </DropdownMenuItem>
+                  </>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           ) : undefined
         }
       />
+      {designating && (
+        <EmergencyDialog
+          tenant={tenant}
+          member={designating.member}
+          on={designating.on}
+          onClose={() => setDesignating(null)}
+        />
+      )}
       {removing && (
         <TakeOutDialog
           tenant={tenant}

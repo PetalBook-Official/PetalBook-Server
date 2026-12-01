@@ -60,7 +60,7 @@ export const orgsZhCN = {
   heirNone: '没有找到。',
   blockers: {
     last_admin: '组织至少要保留一位管理员：先让另一个人成为管理员。',
-    last_local_admin: '这个组织要求单点登录：至少要留一位能用密码登录的管理员。',
+    last_emergency_account: '这个组织要求单点登录：至少要留一个应急账号。',
   } as Record<string, string>,
   confirmLeave: '离开',
   confirmRemove: '移出',

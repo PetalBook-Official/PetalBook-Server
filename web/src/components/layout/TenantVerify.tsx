@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { KeyRound, Lock } from 'lucide-react'
+import { KeyRound, Lock, ShieldAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -51,6 +51,8 @@ interface Steps {
   noPasskey: boolean
   sso: (() => void) | null
   passkey: (() => void) | null
+  // Emergency entry, for an emergency account of the organization (a separate request from the verification).
+  emergency: (() => void) | null
 }
 
 // The ways this session can verify itself for the place. `ret` is where the single sign-on comes back to;
@@ -103,7 +105,33 @@ function useSteps(place: Place, ret: string, verified: () => void | Promise<void
         })()
       }
     : null
-  return { busy, error, noPasskey, sso, passkey }
+  // The emergency way in: password already given in this session, and a passkey for this request only. It is its own
+  // call: presenting a passkey for the verification never becomes it.
+  const emergency = v?.emergency
+    ? () => {
+        if (!passkeysSupported()) {
+          setError(t.tenantVerify.passkeyUnsupported)
+          return
+        }
+        setBusy(true)
+        setError(null)
+        setNoPasskey(false)
+        void (async () => {
+          try {
+            const { ceremony, options } = await api.emergencyBegin(place.id)
+            const credential = await getCredential(options as Record<string, unknown>)
+            await api.emergencyFinish(ceremony, credential)
+            await verified()
+          } catch (e) {
+            if (e instanceof ApiError) setError(e.message)
+            else if (passkeyFailure(e) !== 'cancelled') setError(t.tenantVerify.failed)
+          } finally {
+            setBusy(false)
+          }
+        })()
+      }
+    : null
+  return { busy, error, noPasskey, sso, passkey, emergency }
 }
 
 // The buttons that take a step: the single sign-on first (the way on, on the right), a passkey beside it.
@@ -129,6 +157,33 @@ function Ways({ place, steps }: { place: Place; steps: Steps }) {
         </Button>
       )}
     </>
+  )
+}
+
+// Emergency access, apart from the verification: what it is and what it costs, then the button.
+function Emergency({ steps }: { steps: Steps }) {
+  if (!steps.emergency) return null
+  return (
+    <section
+      aria-labelledby="emergency-access"
+      data-slot="emergency-access"
+      className="flex min-w-0 flex-col gap-2 rounded-lg border border-dashed p-3"
+    >
+      <h2 id="emergency-access" className="flex items-center gap-2 text-sm font-medium">
+        <ShieldAlert className="size-4 shrink-0" aria-hidden />
+        {t.tenantVerify.emergencyTitle}
+      </h2>
+      <p className="text-sm text-muted-foreground">{t.tenantVerify.emergencyHelp}</p>
+      <Button
+        type="button"
+        variant="outline"
+        className="h-11 sm:h-10 sm:self-start"
+        disabled={steps.busy}
+        onClick={steps.emergency}
+      >
+        {t.tenantVerify.useEmergency}
+      </Button>
+    </section>
   )
 }
 
@@ -173,6 +228,7 @@ export function VerifyDialog({
           <DialogDescription>{helpOf(place)}</DialogDescription>
         </DialogHeader>
         <Notes steps={steps} toSecurity={toSecurity} />
+        <Emergency steps={steps} />
         <DialogFooter className="sm:flex-wrap">
           <Button type="button" variant="outline" className="h-11 sm:mr-auto sm:h-10" onClick={onClose}>
             {t.tenantVerify.cancel}
@@ -214,6 +270,7 @@ export function VerifyGate({
           </Button>
           <Ways place={place} steps={steps} />
         </div>
+        <Emergency steps={steps} />
         {children}
       </div>
     </main>

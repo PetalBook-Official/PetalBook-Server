@@ -1027,7 +1027,14 @@ export type ErrorCode =
   | 'captcha_site_key_required'
   | 'captcha_secret_required'
   | 'local_login_refused'
-  | 'last_local_admin'
+  | 'last_emergency_account'
+  | 'emergency_required'
+  | 'emergency_not_ready'
+  | 'emergency_limit'
+  | 'emergency_scope'
+  | 'not_emergency_account'
+  | 'emergency_not_needed'
+  | 'emergency_password_required'
   | 'passkey_required'
   | 'passkey_failed'
   | 'recent_login_required'
@@ -1541,7 +1548,7 @@ export interface InviteCheck {
 
 // What taking a person out of an organization would do (GET /api/account/tenants/{tenant}/leave, and
 // GET /api/admin/tenants/{tenant}/members/{id}/removal): their spaces of it that are recycled, handed on or left,
-// what ends with it, what stops it (blockers: last_admin, last_local_admin) and the spaces that need an heir.
+// what ends with it, what stops it (blockers: last_admin, last_emergency_account) and the spaces that need an heir.
 export interface MembershipRemovalPlan {
   tenant: TenantRef
   user: { id: string; username: string }
@@ -2793,7 +2800,7 @@ export interface UserDeletionPlan {
   }
   groups: number
   needsHeir: PlanSpace[]
-  blockers: { reason: 'self' | 'last_admin' | 'last_local_admin' | string; message?: string }[]
+  blockers: { reason: 'self' | 'last_admin' | 'last_emergency_account' | string; message?: string }[]
   bytes: number
   recycleDays: number
 }
@@ -2813,7 +2820,7 @@ export type ConfirmAction =
 export interface ConfirmRequest {
   // change_capabilities is not a bulk action: switching a feature off that is in use, `key` the feature, `tenant` a
   // site rule's tenant (none: the site's value); its token goes with the setting's change.
-  action: ConfirmAction | 'change_capabilities' | 'domain_join_off'
+  action: ConfirmAction | 'change_capabilities' | 'domain_join_off' | 'set_emergency'
   spaces?: string[]
   users?: string[]
   items?: string[]
@@ -2823,6 +2830,21 @@ export interface ConfirmRequest {
   tenant?: string
   // domain_join_off: the domain whose waiting requests to join are cancelled (with tenant).
   domain?: string
+  // set_emergency: what the person named in `users` would be (with tenant).
+  emergency?: boolean
+}
+// The line of set_emergency's plan: the person, whether they are an emergency account now and what they would be, and
+// what the account and the organisation have.
+export interface EmergencyPlanLine {
+  tenant: string
+  user: string
+  username: string
+  name: string
+  emergency: boolean
+  current: boolean
+  ready: boolean
+  count: number
+  ssoOnly: boolean
 }
 // One line of change_capabilities' plan: a tenant that uses the feature, and how much of it.
 // One tenant of the preview: its claims of features.domains, or its own sign-in providers of features.ownSso.
@@ -2848,6 +2870,7 @@ export type ConfirmPlanLine = (
   | { user: { id: string; username: string }; action: string }
   | { item: string; kind: RecycleKind; name: string; bytes: number; action: string; deletedAt: string }
   | CapabilityPlanLine
+  | EmergencyPlanLine
 ) &
   Record<string, unknown>
 export interface ConfirmResult {
@@ -2958,12 +2981,22 @@ export interface UserTenant {
 // this session (none: the organization is disabled, or only a new sign-in will do), and, for its single sign-on,
 // where it starts and the provider's name.
 export type TenantGateCode =
-  'tenant_sso_required' | 'passkey_required' | 'session_expired_for_tenant' | 'tenant_disabled'
+  | 'tenant_sso_required'
+  | 'passkey_required'
+  | 'session_expired_for_tenant'
+  | 'tenant_disabled'
+  // The session holds the organisation's emergency proof: its administration is open, the rest is not.
+  | 'emergency_scope'
 export interface TenantVerify {
   code: TenantGateCode
   methods: ('sso' | 'passkey')[]
   start?: string
   provider?: string
+  // The person is an emergency account of the organisation and may ask for emergency entry (a session signed in with
+  // their password).
+  emergency?: boolean
+  // With emergency_scope: when the emergency proof ends (it does not slide).
+  until?: string
 }
 export interface UsersPage {
   users: User[]
@@ -2983,6 +3016,8 @@ export interface OrgMember {
   // A suspended membership keeps the row and shuts the person out of the organization; their account is untouched.
   state: MemberState
   emergency: boolean
+  // An active administrator with a password and a passkey: one who can be an emergency account.
+  ready: boolean
   joined: string
   // The account is disabled (the site's act; the organization sees it and cannot change it).
   disabled: boolean
@@ -3048,6 +3083,7 @@ export const NOTIFY_KINDS = [
   'domain_lapsed',
   'join_requested',
   'join_approved',
+  'emergency_signin',
 ] as const
 export type NotifyKind = (typeof NOTIFY_KINDS)[number]
 

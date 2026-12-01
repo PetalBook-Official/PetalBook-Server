@@ -814,6 +814,12 @@ export const api = {
     request<PasskeyCeremony>('/session/verify/passkey/begin', { method: 'POST', body: { tenant } }),
   verifyPasskeyFinish: (ceremony: string, credential: unknown) =>
     request<void>(`/session/verify/passkey/finish?ceremony=${enc(ceremony)}`, { method: 'POST', body: credential }),
+  // Emergency entry to an organisation that requires its single sign-on (docs/api.md, "Emergency accounts"): its own
+  // request, which no ordinary verification becomes.
+  emergencyBegin: (tenant: string) =>
+    request<PasskeyCeremony>('/session/emergency/begin', { method: 'POST', body: { tenant } }),
+  emergencyFinish: (ceremony: string, credential: unknown) =>
+    request<void>(`/session/emergency/finish?ceremony=${enc(ceremony)}`, { method: 'POST', body: credential }),
   setup: async (input: {
     token: string
     username: string

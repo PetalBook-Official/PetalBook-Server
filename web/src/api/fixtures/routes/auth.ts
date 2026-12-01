@@ -192,6 +192,38 @@ export const authRoutes: Route[] = [
       return undefined
     },
   ],
+  // Emergency entry to an organization that requires its single sign-on: its own request. What it gives is the proof
+  // that opens the organization's administration for an hour (the gate answers emergency_scope for the rest).
+  [
+    'POST',
+    '/api/session/emergency/begin',
+    (c) => {
+      const id = currentTenantOf(c.data, c.data.auth.signedIn ?? '', String(c.body.tenant))
+      if (!c.data.auth.gates?.[id]?.emergency)
+        throw new Refusal(403, 'not_emergency_account', "You are not one of this organization's emergency accounts.")
+      c.data.auth.emergencyFor = id
+      return {
+        ceremony: 'ceremony-emergency',
+        options: { challenge: 'Y2hhbGxlbmdl', rpId: 'localhost', timeout: 300000, userVerification: 'required' },
+      }
+    },
+  ],
+  [
+    'POST',
+    '/api/session/emergency/finish',
+    (c) => {
+      const id = c.data.auth.emergencyFor
+      c.data.auth.emergencyFor = undefined
+      if (!id || !c.data.auth.gates?.[id])
+        throw new Refusal(401, 'passkey_failed', 'The passkey did not check out; try again.')
+      c.data.auth.gates[id] = {
+        code: 'emergency_scope',
+        methods: [],
+        until: new Date(c.now() + 3_600_000).toISOString(),
+      }
+      return undefined
+    },
+  ],
   [
     'GET',
     '/api/captcha',

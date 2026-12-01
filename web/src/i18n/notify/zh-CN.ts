@@ -36,6 +36,7 @@ export const notifyZhCN = {
     link_reauth: '关联账号',
     domain_lapsed: '邮箱域名',
     join_requested: '加入申请',
+    emergency_signin: '应急进入',
     join_approved: '已加入',
   },
   unreadMark: '未读',
@@ -109,6 +110,11 @@ export const notifyZhCN = {
         since
           ? `从 ${since} 起就找不到它的 DNS 记录，认领已失效。请生成新的验证码，重新发布记录并检查。`
           : '连续 7 天找不到它的 DNS 记录，认领已失效。请生成新的验证码，重新发布记录并检查。',
+    },
+    emergencySignin: {
+      title: (name: string) => `${name} 用应急账号进入了组织`,
+      body: (until: string) =>
+        `绕过了单点登录：这次进入只能使用组织的管理功能，到 ${until} 为止。如果这没有经过同意，请检查组织的成员和设置。`,
     },
     joinRequested: {
       title: (name: string) => `${name} 申请加入`,

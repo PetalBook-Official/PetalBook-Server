@@ -10,6 +10,8 @@ export const ADMIN_UNRECORDED: Record<string, string> = {
   'GET /api/admin/tenants/{}/members 200':
     'no contract case lists an organisation members page yet (the Go API tests do)',
   'PATCH /api/admin/tenants/{}/members/{} 200': 'no contract case changes a membership yet (the Go API tests do)',
+  'PUT /api/admin/tenants/{}/members/{}/emergency 200':
+    'no contract case designates an emergency account yet (the Go API tests do)',
   'GET /api/users/{}/passkeys 200': 'the suite has no person with a passkey',
   'POST /api/users/{}/password-reset 200': 'needs mail',
   'GET /api/admin/tenants/{}/overview 200': 'no contract case reads a tenant overview yet',
@@ -296,6 +298,20 @@ export function adminProbes(fx: FixtureServer): Call[] {
     ['POST', `${U}/password-reset`, {}],
     ['GET', `${T}/members`],
     ['GET', `${T}/members/01FXDAVE01/removal`],
+    [
+      'PUT',
+      `${T}/members/01FXDAVE01/emergency`,
+      () => {
+        // A ready administrator, and the confirmation of what is done to them.
+        const m = d.admin.members['01TNTWO001']!.find((x) => x.userId === '01FXDAVE01')!
+        m.role = 'admin'
+        m.state = 'active'
+        d.auth.users.find((u) => u.id === '01FXDAVE01')!.passkeys = 1
+        const ask = { action: 'set_emergency', tenant: '01TNTWO001', users: ['01FXDAVE01'], emergency: true }
+        const plan = fx.handle('POST', '/api/admin/confirm', JSON.stringify(ask))
+        return { emergency: true, confirm: (plan.body as { confirm: string }).confirm }
+      },
+    ],
     ['GET', '/api/account/joinable'],
     ['POST', '/api/join-requests', { tenant: 'gamma' }],
     ['POST', '/api/join-requests', { tenant: 'beta' }],

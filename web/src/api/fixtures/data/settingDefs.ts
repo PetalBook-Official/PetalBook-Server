@@ -278,12 +278,6 @@ const DEFS: SiteSetting[] = [
     site: { value: false, lower: { mode: 'tighten' } },
   },
   {
-    key: 'signin.ssoOnlyAdmins',
-    kind: 'boolean',
-    layers: ['site', 'tenant'],
-    site: { value: false, lower: { mode: 'tighten' } },
-  },
-  {
     key: 'signin.passkeyRoles',
     kind: 'list',
     layers: ['site', 'tenant'],
@@ -486,7 +480,6 @@ export const TENANT_KEYS: string[] = [
   'domains.joinRole',
   'signin.social',
   'signin.ssoOnly',
-  'signin.ssoOnlyAdmins',
   'signin.mode',
   'signin.passkeyRoles',
   'sessions.idleDays',

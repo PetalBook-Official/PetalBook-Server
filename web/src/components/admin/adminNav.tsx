@@ -184,6 +184,20 @@ export const NAV: readonly NavSection[] = [
   },
 ]
 
+// What an emergency proof opens (docs/api.md, "Emergency accounts"): the organisation's members and invitations, its
+// settings and its sign-in (providers and domains), and its audit log. Everything else of the console reads spaces,
+// people, storage or content, which the proof does not reach; the server refuses it, and it is not offered.
+const EMERGENCY_TABS: Record<string, readonly string[]> = {
+  users: ['all', 'invites'],
+  settings: ['settings', 'signin'],
+  audit: ['audit'],
+}
+export function emergencyNav(sections: NavSection[]): NavSection[] {
+  return sections
+    .filter((s) => s.key in EMERGENCY_TABS)
+    .map((s) => ({ ...s, tabs: s.tabs.filter((t) => EMERGENCY_TABS[s.key]!.includes(t.key)) }))
+}
+
 // What this administrator may open. `org`: the console is an organisation's (not the site's, nor the default tenant's,
 // which is no organisation).
 export function navFor(site: boolean, org = !site): NavSection[] {

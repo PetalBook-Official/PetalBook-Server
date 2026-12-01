@@ -390,7 +390,6 @@ export const tenantsZhCN = {
       'signin.mode': '登录页的方式',
       'domains.joinRole': '按邮箱域名加入的人的角色',
       'signin.ssoOnly': '只许单点登录',
-      'signin.ssoOnlyAdmins': '管理员也必须使用单点登录',
       'signin.passkeyRoles': '必须使用 passkey 的角色',
       'signin.lockout.enabled': '失败后锁定账号',
       'signin.lockout.minutes': '一次锁定持续的分钟数',
@@ -458,8 +457,6 @@ export const tenantsZhCN = {
         '这个组织的人的会话最多持续多少天，不管用得多勤。比全站短；除非全站允许更长。对已有的会话也生效。',
       'captcha.contexts':
         '对这个组织的人，在哪些表单要验证码：登录、重置密码和注册（为这个组织打开表单时，即 ?tenant=）。不带组织打开的表单用全站的设置；全站要的验证码一直要。',
-      'signin.ssoOnlyAdmins':
-        '默认关。只在“只许单点登录”开着时有用。关：组织的管理员保留密码，身份提供方出故障时还能进来。开：管理员和其他人一样通过单点登录，不再需要任何有密码的管理员。站点管理员始终保留自己的密码。',
       'audit.signins': '默认开。关掉后，这个组织的登录不再写记录。核心类别（安全、管理、数据、系统）不能关。',
       'audit.reads': '默认关。开启后，成员打开页面或文件会写一条记录，同一个人同一个页面一小时内最多一条。',
       'audit.downloads': '默认关。开启后，下载附件或文件会写一条记录。导出属于核心类别，一直会记录。',

@@ -95,7 +95,7 @@ export function TenantSwitcher() {
               <Mark place={p} />
               <span className="min-w-0 flex-1 truncate">{p.name}</span>
               {p.home && <span className="text-xs text-muted-foreground">{t.tenantSwitcher.homeNote}</span>}
-              {p.verify && <Locked />}
+              {p.verify && p.verify.code !== 'emergency_scope' && <Locked />}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
@@ -143,7 +143,7 @@ export function PlaceList({
               <Mark place={p} />
               <span className="min-w-0 flex-1 truncate">{p.name}</span>
               {p.home && <span className="shrink-0 text-xs text-muted-foreground">{t.tenantSwitcher.homeNote}</span>}
-              {p.verify && <Locked />}
+              {p.verify && p.verify.code !== 'emergency_scope' && <Locked />}
               {p.id === current && <Check className="size-4 shrink-0" aria-label={t.tenantSwitcher.current} />}
             </button>
           </li>

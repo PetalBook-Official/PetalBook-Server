@@ -182,6 +182,12 @@ export const adminApi = {
       method: 'PATCH',
       body: input,
     }),
+  // Designating (or releasing) an emergency account needs the confirmation of POST /api/admin/confirm (set_emergency).
+  setOrgMemberEmergency: (tenant: string, id: string, input: { emergency: boolean; confirm: string }) =>
+    request<{ member: OrgMember }>(`/admin/tenants/${enc(tenant)}/members/${enc(id)}/emergency`, {
+      method: 'PUT',
+      body: input,
+    }),
   removeOrgMember: (tenant: string, id: string) =>
     request<void>(`/admin/tenants/${enc(tenant)}/members/${enc(id)}`, { method: 'DELETE' }),
   // One person, as the list shows them.
