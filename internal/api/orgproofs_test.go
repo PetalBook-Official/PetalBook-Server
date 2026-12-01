@@ -1017,3 +1017,34 @@ func TestAnAdministratorsWayIntoASpaceAsksTheProofBeforeOpeningIt(t *testing.T) 
 		}
 	})
 }
+
+// A proof made through a provider that is disabled afterwards counts for
+// nothing: the provider no longer speaks for the organisation.
+func TestAProofThroughADisabledProviderCountsForNothing(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.identity(t, f.own, "duo", "sub-alice")
+		f.tset(f.admB, f.tenB, "signin.passkeyRoles", []string{"member"}).want(t, 200, "")
+		// Signed in through B's own single sign-on: B does not ask for a passkey.
+		viaB := a.newClient("")
+		if loc := idp.signIn2(t, viaB, "acme-sso", "alice", nil); loc != "/" {
+			t.Fatal(loc)
+		}
+		in(viaB, f.tenB).want(t, 200, "")
+		// Verified for B through it in a password session.
+		duo := f.signIn(t, "duo")
+		if loc := f.verifySSO(t, duo, "acme-sso", "alice", f.tenB); loc != "/" {
+			t.Fatal(loc)
+		}
+		in(duo, f.tenB).want(t, 200, "")
+		f.admB.do("PATCH", providersPath(f.tenB)+"/"+f.own, map[string]any{"enabled": false}).want(t, 200, "")
+		for _, c := range []*client{viaB, duo} {
+			if signedInAs(t, c) != "duo" {
+				t.Fatal("disabling the provider ended the session")
+			}
+			in(c, f.tenB).want(t, 403, "passkey_required")
+		}
+	})
+}

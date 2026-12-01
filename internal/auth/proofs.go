@@ -67,14 +67,15 @@ func (g Gate) Open() bool { return g.Code == "" }
 
 // provesTenant says whether a sign-in through the provider with the id is a
 // single sign-on of the tenant: one of the tenant's own providers, or a site
-// SSO provider offered to it. A social provider never is, nor another
-// organisation's. From memory.
+// SSO provider offered to it, while it is enabled (a provider switched off
+// speaks for nobody, whatever it proved before). A social provider never is,
+// nor another organisation's. From memory.
 func (s *Service) provesTenant(ctx context.Context, providerID, tenant string) bool {
 	if providerID == "" {
 		return false
 	}
 	rt := s.provs.getID(providerID)
-	if rt == nil {
+	if rt == nil || !rt.row.Enabled {
 		return false
 	}
 	if rt.row.Owner == store.ProviderSite {
@@ -121,7 +122,7 @@ func (s *Service) signInServes(ctx context.Context, home store.Proof, tenant str
 		return s.provesTenant(ctx, home.ProviderID, tenant)
 	case store.ProofSocial:
 		rt := s.provs.getID(home.ProviderID)
-		return rt != nil && rt.row.Owner == store.ProviderSite && rt.row.Class == ClassSocial && s.socialAllowed(ctx, tenant, rt.row.Slug)
+		return rt != nil && rt.row.Enabled && rt.row.Owner == store.ProviderSite && rt.row.Class == ClassSocial && s.socialAllowed(ctx, tenant, rt.row.Slug)
 	}
 	return false // a session with no proof of its sign-in
 }

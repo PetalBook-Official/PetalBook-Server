@@ -12538,8 +12538,10 @@ The account's own session follows the personal home, which is the site's layer.
   - **`signin.ssoOnly`** (there is no `signin.enforceSSO`): without a single
     sign-on of the organisation in this session, `403 tenant_sso_required` with
     `start`, the provider's start address. A single sign-on of the organisation
-    is one of its own providers, or a site SSO offered to it; a social sign-in
-    never is, nor another organisation's provider. Its administrators are
+    is one of its own providers, or a site SSO offered to it, while that
+    provider is enabled (a proof made through a provider disabled later counts
+    for nothing); a social sign-in never is, nor another organisation's
+    provider. Its administrators are
     exempt unless `signin.ssoOnlyAdmins` holds them (until emergency accounts
     replace both). While the organisation has no single sign-on that can sign
     in, nothing is refused (as at the site).
