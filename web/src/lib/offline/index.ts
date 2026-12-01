@@ -5,7 +5,7 @@
 import { setOfflineHooks } from '@/api/client'
 import type { Page } from '@/api/types'
 import { clearAccount, existingStore } from './manager'
-import { currentOwner } from './owner'
+import { currentOwner, ownerIn } from './owner'
 import { readOffline } from './reader'
 import { isOffline, noteNetworkFailure } from './status'
 import { DEFAULT_CAP_BYTES } from './sync'
@@ -14,7 +14,7 @@ import { pageBytes } from './store'
 
 export { DEFAULT_CAP_BYTES } from './sync'
 export { clearAccount, clearOwner, configure, dropCopy, existingStore, hasCopy, keepOnlyIn, storeFor } from './manager'
-export { currentOwner, ownerFor, ownerOf, setOfflineAllowed } from './owner'
+export { currentOwner, ownerFor, ownerIn, ownerOf, setOfflineAllowed, tenantOfOwner } from './owner'
 export {
   onOfflineOff,
   onSynced,
@@ -39,9 +39,9 @@ export {
 // Registers what the API client needs to answer reads from the device and to delete the copies on sign-out.
 export function installOffline() {
   setOfflineHooks({
-    // What the tab is reading is the current organisation's: no other's copy answers, and none answers where the
-    // organisation keeps no copies here.
-    read: (path) => readOffline(currentOwner(), path),
+    // A read is answered from the copy of the organisation it was made for (not the one the tab is in when it fails):
+    // no other's copy answers, and none answers where the organisation keeps no copies here.
+    read: (path, tenant) => readOffline(ownerIn(tenant), path),
     signedOut: clearAccount,
     answered: noteNetworkFailure,
   })

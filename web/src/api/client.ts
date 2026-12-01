@@ -8,7 +8,7 @@ import { noteNetworkOk } from '@/lib/offline/status'
 import { forgetLastAccount } from '@/lib/lastAccount'
 import { scopeHeaderFor, scopeOfRequest } from '@/lib/adminScope'
 import { viewAsHeaders, viewAsId } from '@/lib/viewAs'
-import { tenantHeader } from '@/lib/currentTenant'
+import { tenantHeaderFor, tenantOfRequest } from '@/lib/currentTenant'
 
 import { ENDED_REASONS } from './types'
 import type {
@@ -154,6 +154,9 @@ export class ApiError extends Error {
   readonly draft?: PageDraft | null
   // Present on 429: seconds the server asks us to wait.
   readonly retryAfter?: number
+  // The organisation the request that failed was made for (lib/currentTenant), null for none: what a refusal says is
+  // about that organisation only. Set by request().
+  madeFor?: string | null
   // The stable reason a daily-text refusal carries next to `error`, with what it is about; absent otherwise.
   readonly reason?: ReasonCode
   // The parsed answer, when it had a body: some refusals carry more than a code (the daily trial's `result`).
@@ -219,9 +222,10 @@ export function errorParams(code: string, body: unknown, retryAfter: number | un
 // person signs out, it is told whose copy to delete.
 
 export interface OfflineHooks {
-  // Answers a GET (`path` is without the /api prefix) from the device, for the organisation the tab is in; undefined
-  // when it does not. May throw an ApiError (a page that was not kept).
-  read?: (path: string) => Promise<unknown>
+  // Answers a GET (`path` is without the /api prefix) from the device, from the copy of the organisation the request
+  // was made for (`tenant`, null: none named); undefined when it does not. May throw an ApiError (a page that was not
+  // kept).
+  read?: (path: string, tenant: string | null) => Promise<unknown>
   // Called after a sign-out with the id of the person who signed out, to delete their copies.
   signedOut?: (user: string) => Promise<void>
   // Called when a request was answered from the device, not by the server.
@@ -389,9 +393,22 @@ const isTimeout = (e: unknown) =>
 const timedOut = (e: unknown, signal: AbortSignal | undefined) =>
   isTimeout(e) || (signal?.aborted === true && isTimeout(signal.reason))
 
-export async function request<T>(
+export async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  // The organisation the request is made for, decided now, before the first await (lib/currentTenant): its header, the
+  // copy that answers it offline, and what its refusal is about.
+  const tenant = tenantOfRequest(opts.signal)
+  try {
+    return await send<T>(path, opts, tenant)
+  } catch (e) {
+    if (e instanceof ApiError) e.madeFor = tenant
+    throw e
+  }
+}
+
+async function send<T>(
   path: string,
-  { method = 'GET', body, keepalive, signal, blob }: RequestOptions = {},
+  { method = 'GET', body, keepalive, signal, blob }: RequestOptions,
+  tenant: string | null,
 ): Promise<T> {
   // The scope is the caller's, decided now, before the first await (lib/adminScope).
   const scope = scopeOfRequest(signal)
@@ -423,8 +440,8 @@ export async function request<T>(
         // The console in a tenant's scope names it on every administration call (the one place that does), and a tab
         // that views the app as a person names its view on every call (lib/viewAs).
         ...scopeHeaderFor(path, scope),
-        // The organisation this tab acts in (lib/currentTenant), on every call.
-        ...tenantHeader(),
+        // The organisation the request was made for (lib/currentTenant), on every call.
+        ...tenantHeaderFor(tenant),
         ...viewAsHeaders(),
         ...(payload === undefined ? {} : { 'Content-Type': blob ? 'application/octet-stream' : 'application/json' }),
       },
@@ -436,7 +453,7 @@ export async function request<T>(
     // A read that cannot reach the server may be answered by the copy on this device.
     // Never in a view as a person: the copy on this device is the administrator's own.
     if (method === 'GET' && offlineHooks.read && viewAsId() === null) {
-      const local = await offlineHooks.read(path).catch((err) => {
+      const local = await offlineHooks.read(path, tenant).catch((err) => {
         if (err instanceof ApiError) throw err
         return undefined
       })

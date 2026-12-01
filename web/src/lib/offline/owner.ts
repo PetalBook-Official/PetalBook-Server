@@ -34,16 +34,21 @@ export const offlineAllowedIn = (tenant: string | null): boolean =>
 
 // The owner of what this tab reads and stores now; null when the organisation it is in keeps no copies here.
 export function currentOwner(): string | null {
+  return ownerIn(currentTenantId())
+}
+
+// The owner of the copies of tenant (the organisation a request was made for); null when it keeps no copies here.
+export function ownerIn(tenant: string | null): string | null {
   const user = currentUserId()
   if (!user) return null
-  const tenant = currentTenantId()
   return offlineAllowedIn(tenant) ? ownerOf(user, tenant) : null
 }
 
-// The same for a component, given the signed-in person's id: undefined when nobody is signed in or the organisation
-// keeps no copies. The component renders again when the organisation changes, which is when this changes.
-export function ownerFor(user: string | undefined): string | undefined {
+// The same for a component, given the signed-in person's id and the organisation of the query client it is under
+// (lib/tenantClient; the tab's when it has none): undefined when nobody is signed in or the organisation keeps no
+// copies. The component renders again when the organisation changes, which is when this changes.
+export function ownerFor(user: string | undefined, tenant?: string | null): string | undefined {
   if (!user) return undefined
-  const tenant = currentTenantId()
-  return offlineAllowedIn(tenant) ? ownerOf(user, tenant) : undefined
+  const where = tenant === undefined ? currentTenantId() : tenant
+  return offlineAllowedIn(where) ? ownerOf(user, where) : undefined
 }

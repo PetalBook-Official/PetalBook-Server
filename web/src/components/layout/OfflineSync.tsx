@@ -6,15 +6,18 @@ import { t } from '@/i18n'
 import { clearOwner, onOfflineOff, onSynced, ownerFor, startPolling } from '@/lib/offline'
 import { featuresKey, useFeature, useFeatures } from '@/lib/features'
 import { useOffline } from '@/lib/offline/status'
+import { tenantOfClient } from '@/lib/tenantClient'
 
 // Keeps the copies of the spaces of the organisation the tab is in up to date while the app is open
 // (src/lib/offline/poller.ts): the heads of all of them once a minute while the page is visible, and at once when it comes back or the network does.
 // Renders nothing; what a sync changed is read again by the lists on screen.
 export function OfflineSync() {
-  // The copies are the person's in the organisation the tab is in: another organisation's are neither synced nor shown
-  // here, and a session that stores nothing (one for a single organisation, an emergency proof) has no owner.
-  const owner = ownerFor(useSession().data?.user?.id)
+  // The copies are the person's in the organisation of the query client this is under (the one the tab is in, and the
+  // one whose setting `allowed` below is): another organisation's are neither synced nor shown here, and a session that
+  // stores nothing (one for a single organisation, an emergency proof) has no owner. The poll's requests carry the
+  // owner's organisation, whatever the tab is in when they are sent (lib/offline/poller).
   const qc = useQueryClient()
+  const owner = ownerFor(useSession().data?.user?.id, tenantOfClient(qc))
   // When the administrators turn offline copies off for the tenant, nothing is synced or polled and this account's
   // copies are deleted (at the start, or when the setting is read again, or when a sync is refused).
   const features = useFeatures()
