@@ -625,10 +625,76 @@ func ChangeMembership(ctx context.Context, q Q, tenant, user string, ch Membersh
 // RemoveMembershipKeeping is RemoveMembership, refusing with ErrLastAdmin
 // (when keepAdmin) to take the tenant's last active administrator out.
 func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keepAdmin bool) error {
+	_, err := RemoveMembershipFull(ctx, q, tenant, user, keepAdmin, time.Now())
+	return err
+}
+
+// Removed is what taking a person out of a tenant ended besides their
+// places: the tokens (revoked) and the OAuth grants (deleted) bound to the
+// tenant, by id, for the caller to tell the caches that hold them.
+type Removed struct {
+	Tokens, Grants []string
+}
+
+// soleOwnedSQL selects, for the person ? (twice) and the tenant ?, the ids of
+// the tenant's shared spaces the person owns and nobody else does: owners are
+// counted through groups (a person of a group that owns the space is an owner
+// of it), and another owner is a live, enabled person other than them. It
+// starts from the person's own rows (their spaces and their groups), so it
+// costs what they hold, not the size of the tenant.
+const soleOwnedSQL = `SELECT c.space_id FROM (
+		SELECT m.space_id FROM space_members m WHERE m.user_id = ? AND m.role = 'owner'
+		UNION
+		SELECT g.space_id FROM group_members gm JOIN space_groups g ON g.group_id = gm.group_id AND g.role = 'owner' WHERE gm.user_id = ?
+	) c JOIN spaces s ON s.id = c.space_id AND s.tenant_id = ? AND s.personal_of IS NULL
+	WHERE NOT EXISTS (SELECT 1 FROM space_members o JOIN users ou ON ou.id = o.user_id AND ou.deleted_at IS NULL AND ou.disabled = 0
+			WHERE o.space_id = c.space_id AND o.role = 'owner' AND o.user_id <> ?)
+	AND NOT EXISTS (SELECT 1 FROM space_groups sg JOIN group_members og ON og.group_id = sg.group_id JOIN users gu ON gu.id = og.user_id AND gu.deleted_at IS NULL AND gu.disabled = 0
+			WHERE sg.space_id = c.space_id AND sg.role = 'owner' AND og.user_id <> ?)
+	ORDER BY c.space_id`
+
+// SoleOwnedSpaces lists the shared spaces of the tenant that the person owns
+// alone (see soleOwnedSQL).
+func SoleOwnedSpaces(ctx context.Context, q Q, tenant, user string) ([]string, error) {
+	return strCol(ctx, q, soleOwnedSQL, user, user, tenant, user, user)
+}
+
+// RemoveMembershipFull is RemoveMembershipKeeping that says what it ended
+// (Removed). In one transaction it takes, in this order: the lock of every
+// space the person owns alone (LockSpace, in id order, before any usage row:
+// the order the space paths take), the personal home's usage row, the tenant's
+// when keepAdmin. The sole-owner check is made under those locks, so a
+// concurrent change of a space's owners (which holds the same lock) cannot slip
+// through: a space that turns out to be theirs alone and was not locked yet
+// refuses the removal as well (ErrHeirRequired: asked again, it is locked).
+func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdmin bool, now time.Time) (Removed, error) {
+	var out Removed
 	if tenant == DefaultTenantID {
-		return ErrDefaultTenantMembership
+		return out, ErrDefaultTenantMembership
 	}
-	return atomically(ctx, q, func(q Q) error {
+	err := atomically(ctx, q, func(q Q) error {
+		out = Removed{}
+		locked := map[string]bool{}
+		// The spaces they own, alone or with others, are locked first (in id
+		// order): another owner leaving or being made at the same time holds the
+		// same lock, so the check below sees what it did and it sees ours.
+		shared, err := strCol(ctx, q, `SELECT c.space_id FROM (
+				SELECT m.space_id FROM space_members m WHERE m.user_id = ? AND m.role = 'owner'
+				UNION
+				SELECT g.space_id FROM group_members gm JOIN space_groups g ON g.group_id = gm.group_id AND g.role = 'owner' WHERE gm.user_id = ?
+			) c JOIN spaces s ON s.id = c.space_id AND s.tenant_id = ? AND s.personal_of IS NULL ORDER BY c.space_id`, user, user, tenant)
+		if err != nil {
+			return err
+		}
+		for _, id := range shared {
+			if locked[id] {
+				continue
+			}
+			if err := LockSpace(ctx, q, id); err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			locked[id] = true
+		}
 		if err := lockHomeFor(ctx, q, user); err != nil {
 			return err
 		}
@@ -646,10 +712,7 @@ func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keep
 				return err
 			}
 		}
-		sole, err := strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
-			WHERE m.user_id = ? AND m.role = 'owner' AND s.tenant_id = ? AND s.personal_of IS NULL
-			AND NOT EXISTS (SELECT 1 FROM space_members o WHERE o.space_id = m.space_id AND o.role = 'owner' AND o.user_id <> m.user_id)
-			AND NOT EXISTS (SELECT 1 FROM space_groups g WHERE g.space_id = m.space_id AND g.role = 'owner') ORDER BY m.space_id`, user, tenant)
+		sole, err := SoleOwnedSpaces(ctx, q, tenant, user)
 		if err != nil {
 			return err
 		}
@@ -691,6 +754,32 @@ func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keep
 		if err := dropProofs(ctx, q, user, tenant); err != nil {
 			return err
 		}
+		// Their tokens and OAuth grants bound to the tenant end with it, with the
+		// spaces the person's other credentials still name there.
+		if out.Tokens, err = strCol(ctx, q, `SELECT id FROM api_tokens WHERE user_id = ? AND tenant_id = ? AND revoked = 0`, user, tenant); err != nil {
+			return err
+		}
+		if out.Grants, err = strCol(ctx, q, `SELECT id FROM oauth_grants WHERE user_id = ? AND tenant_id = ?`, user, tenant); err != nil {
+			return err
+		}
+		if len(out.Tokens) > 0 {
+			if _, err := q.Exec(ctx, `UPDATE api_tokens SET revoked = ? WHERE user_id = ? AND tenant_id = ? AND revoked = 0`, ms(now), user, tenant); err != nil {
+				return err
+			}
+		}
+		if len(out.Grants) > 0 {
+			if _, err := q.Exec(ctx, `DELETE FROM oauth_grants WHERE user_id = ? AND tenant_id = ?`, user, tenant); err != nil {
+				return err
+			}
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM api_token_spaces WHERE token_id IN (SELECT id FROM api_tokens WHERE user_id = ?)
+			AND EXISTS (SELECT 1 FROM spaces s WHERE s.id = api_token_spaces.space_id AND s.tenant_id = ?)`, user, tenant); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM oauth_grant_spaces WHERE grant_id IN (SELECT id FROM oauth_grants WHERE user_id = ?)
+			AND EXISTS (SELECT 1 FROM spaces s WHERE s.id = oauth_grant_spaces.space_id AND s.tenant_id = ?)`, user, tenant); err != nil {
+			return err
+		}
 		// Their custom roles of the tenant: held in it, by a role of it, or in
 		// one of its spaces.
 		_, err = q.Exec(ctx, `DELETE FROM role_grants WHERE subject_kind = 'user' AND subject_id = ? AND (tenant_id = ?
@@ -698,6 +787,7 @@ func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keep
 				OR space_id <> '' AND space_id IN (SELECT id FROM spaces WHERE tenant_id = ?)))`, user, tenant, tenant, tenant)
 		return err
 	})
+	return out, err
 }
 
 // MembershipMismatches lists the memberships whose name key differs from their

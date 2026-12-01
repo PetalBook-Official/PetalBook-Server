@@ -239,6 +239,8 @@ var routeTable = []route{
 	{"DELETE", "/api/account/tokens/{id}", signedIn.always(), true, false, false, (*server).revokeMyToken},
 	{"GET", "/api/account/grants", signedIn.always(), true, false, false, (*server).listMyGrants},
 	{"DELETE", "/api/account/grants/{id}", signedIn.always(), true, false, false, (*server).revokeMyGrant},
+	{"GET", "/api/account/tenants/{tenant}/leave", signedIn.always(), true, false, false, (*server).leavePlan},
+	{"DELETE", "/api/account/tenants/{tenant}", signedIn.always(), true, false, false, (*server).leaveTenant},
 	// The grant is bound to an organisation the person chooses; the handlers refuse with feature_off when MCP is off in every one they could choose.
 	{"GET", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentInfo},
 	{"POST", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentDecide},
@@ -264,6 +266,7 @@ var routeTable = []route{
 	{"GET", "/api/admin/tenants/{tenant}/members", needs(authz.TenantUsersRead).always(), true, false, false, (*server).adminListMembers},
 	{"PATCH", "/api/admin/tenants/{tenant}/members/{id}", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminPatchMember},
 	{"DELETE", "/api/admin/tenants/{tenant}/members/{id}", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminRemoveMember},
+	{"GET", "/api/admin/tenants/{tenant}/members/{id}/removal", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminRemovalPlan},
 	{"GET", "/api/invites", needs(authz.TenantInvitesManage).always(), true, false, false, (*server).listInvites},
 	{"DELETE", "/api/invites/{id}", needs(authz.TenantInvitesManage).always(), true, false, false, (*server).deleteInvite},
 

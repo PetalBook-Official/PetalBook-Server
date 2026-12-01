@@ -25,7 +25,10 @@ import (
 // the sign-in and the start of a single sign-on are among them, and
 // GET /api/meta lists no space of an organisation that is closed.)
 var proofFree = map[string]bool{
-	"PUT /api/session/tenant":                 true,
+	"PUT /api/session/tenant": true,
+	// Leaving an organisation needs none of its proofs: nobody is kept in by what they cannot verify.
+	"GET /api/account/tenants/{tenant}/leave": true,
+	"DELETE /api/account/tenants/{tenant}":    true,
 	"GET /api/account":                        true,
 	"GET /api/account/passkeys":               true,
 	"POST /api/account/passkeys/begin":        true,

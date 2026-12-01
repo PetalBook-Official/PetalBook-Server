@@ -826,6 +826,7 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 		delete(plain.headers, tenantHeader) // no header: their only organisation is where they act
 		free := map[string]bool{
 			"PUT /api/session/tenant": true, "GET /api/account": true,
+			"GET /api/account/tenants/{tenant}/leave": true, "DELETE /api/account/tenants/{tenant}": true,
 			"GET /api/account/passkeys": true, "POST /api/account/passkeys/begin": true, "POST /api/account/passkeys/finish": true,
 			"PATCH /api/account/passkeys/{id}": true, "DELETE /api/account/passkeys/{id}": true,
 			"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,

@@ -88,13 +88,39 @@ type UserPlan struct {
 // a space; heir is the fallback of the contract's order (named, the earliest
 // direct editor, heir). The person must be in the scope and not deleted.
 func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, transfers map[string]string) (*UserPlan, error) {
+	return planUser(ctx, q, sc, userID, heir, transfers, "")
+}
+
+// PlanMembershipRemoval is PlanUserDeletion for taking a person out of one
+// organisation (3.7: leaving it, or being removed): the same plan, over the
+// spaces, groups, tokens and grants of that tenant only, and with owners
+// counted through groups (SoleOwnedSpaces). The person's own personal space
+// and what they hold elsewhere are not in it. The person must be in the tenant
+// (any state).
+func PlanMembershipRemoval(ctx context.Context, q Q, tenant, userID, heir string, transfers map[string]string) (*UserPlan, error) {
+	if tenant == "" || tenant == DefaultTenantID {
+		return nil, ErrDefaultTenantMembership
+	}
+	if _, err := GetMembership(ctx, q, tenant, userID); err != nil {
+		return nil, err
+	}
+	return planUser(ctx, q, InTenant(tenant), userID, heir, transfers, tenant)
+}
+
+// planUser is the plan of PlanUserDeletion (tenant "") and
+// PlanMembershipRemoval.
+func planUser(ctx context.Context, q Q, sc Scope, userID, heir string, transfers map[string]string, tenant string) (*UserPlan, error) {
 	_, err := GetUser(ctx, q, sc, userID)
 	if err != nil {
 		return nil, err
 	}
 	p := &UserPlan{}
+	only, onlyArgs := ``, []any{userID}
+	if tenant != "" {
+		only, onlyArgs = ` AND s.tenant_id = ? AND s.personal_of IS NULL`, []any{userID, tenant}
+	}
 	rows, err := q.Query(ctx, `SELECT s.id, s.name, m.role, COALESCE(s.personal_of, ''), COALESCE(s.size_bytes, 0) + s.index_bytes, s.tenant_id
-		FROM space_members m JOIN spaces s ON s.id = m.space_id WHERE m.user_id = ? ORDER BY s.created, s.id`, userID)
+		FROM space_members m JOIN spaces s ON s.id = m.space_id WHERE m.user_id = ?`+only+` ORDER BY s.created, s.id`, onlyArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +138,32 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	// Of an organisation's spaces, the ones they own alone (counted through
+	// groups): a space only a group of theirs owns is theirs to hand on as
+	// well, though they are not a direct member of it.
+	soleSet, groupOnly := map[string]bool{}, map[string]bool{}
+	if tenant != "" {
+		ids, err := SoleOwnedSpaces(ctx, q, tenant, userID)
+		if err != nil {
+			return nil, err
+		}
+		have := map[string]bool{}
+		for _, s := range mine {
+			have[s.ID] = true
+		}
+		for _, id := range ids {
+			soleSet[id] = true
+			if have[id] {
+				continue
+			}
+			s := PlanSpace{ID: id, Role: "owner", tenant: tenant}
+			if err := q.QueryRow(ctx, `SELECT name, COALESCE(size_bytes, 0) + index_bytes FROM spaces WHERE id = ?`, id).Scan(&s.Name, &s.Bytes); err != nil {
+				return nil, err
+			}
+			mine = append(mine, s)
+			groupOnly[id] = true
+		}
 	}
 	// The spaces' other people, in one query each.
 	inMine := `space_id IN (SELECT space_id FROM space_members WHERE user_id = ?)`
@@ -209,8 +261,8 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 		switch {
 		case s.Personal:
 			p.Recycle = append(p.Recycle, s)
-		case s.Role == "owner" && otherOwners[s.ID] == 0:
-			if others[s.ID] == 0 && groups[s.ID] == 0 {
+		case s.Role == "owner" && (tenant == "" && otherOwners[s.ID] == 0 || tenant != "" && soleSet[s.ID]):
+			if others[s.ID] == 0 && groups[s.ID] == 0 && !groupOnly[s.ID] {
 				p.Recycle = append(p.Recycle, s) // rule 2: nobody else is in it
 				continue
 			}
@@ -235,6 +287,23 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 		default:
 			p.Leave = append(p.Leave, s)
 		}
+	}
+	if tenant != "" {
+		// What the person holds in the organisation alone; their account, sign-ins
+		// and connections are not touched.
+		for _, c := range []struct {
+			to    *int
+			query string
+		}{
+			{&p.Groups, `SELECT COUNT(*) FROM group_members gm JOIN groups g ON g.id = gm.group_id WHERE gm.user_id = ? AND g.tenant_id = ?`},
+			{&p.Tokens, `SELECT COUNT(*) FROM api_tokens WHERE user_id = ? AND tenant_id = ? AND revoked = 0`},
+			{&p.Grants, `SELECT COUNT(*) FROM oauth_grants WHERE user_id = ? AND tenant_id = ?`},
+		} {
+			if err := q.QueryRow(ctx, c.query, userID, tenant).Scan(c.to); err != nil {
+				return nil, err
+			}
+		}
+		return p, nil
 	}
 	counts := []struct {
 		to    *int

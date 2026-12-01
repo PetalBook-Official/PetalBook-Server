@@ -216,13 +216,19 @@ func (s *server) adminPatchMember(c *call) {
 	}{s.toOrgMember(c, store.MemberRow{Membership: got, Username: acct.Username, Name: acct.Name, Email: acct.Email, Disabled: acct.Disabled})})
 }
 
-// adminRemoveMember is DELETE /api/admin/tenants/{tenant}/members/{id}: the
-// person leaves the organisation (auth.Service.RemoveMember: their places in
-// its spaces and groups and their custom roles of it go; their account and
-// what is theirs elsewhere stay). 409 heir_required when they are the only
-// owner of one of its spaces, 409 last_admin for its last administrator.
+// adminRemoveMember is DELETE /api/admin/tenants/{tenant}/members/{id} with
+// {"heir", "transfers", "reason"} (all optional): the person is taken out of the
+// organisation (removeFromTenant: spaces handed on or recycled, their places,
+// groups, custom roles, tokens, grants and proofs there end; their account and
+// what is theirs elsewhere stay). 409 heir_required with the spaces that need
+// one, 409 last_admin for its last administrator. An administrator cannot
+// remove themself this way; they leave from their account.
 func (s *server) adminRemoveMember(c *call) {
 	t, ok := s.memberTenant(c, authz.TenantUsersManage)
+	if !ok {
+		return
+	}
+	req, ok := s.readRemovalBody(c)
 	if !ok {
 		return
 	}
@@ -236,26 +242,13 @@ func (s *server) adminRemoveMember(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	if store.IsAdminRole(mem.Role) && mem.State == store.MemberActive {
-		if id == c.user().ID && !c.siteWide(authz.TenantUsersManage) {
-			writeError(c.w, http.StatusConflict, "conflict", "You cannot remove yourself from the organization this way; leave it from your account.")
-			return
-		}
-		acct, err := store.GetUser(ctx, s.opt.Store.Q(), store.AllTenants(), id)
-		if err != nil {
-			s.fail(c.w, err)
-			return
-		}
-		if last, err := s.auth.LastLocalAdminIn(ctx, s.opt.Store.Q(), t, *acct, true); err != nil {
-			s.fail(c.w, err)
-			return
-		} else if last {
-			s.fail(c.w, auth.ErrLastLocalAdmin())
-			return
-		}
+	if id == c.user().ID && !c.siteWide(authz.TenantUsersManage) && store.IsAdminRole(mem.Role) && mem.State == store.MemberActive {
+		writeError(c.w, http.StatusConflict, "conflict", "You cannot remove yourself from the organization this way; leave it from your account.")
+		return
 	}
 	acct, _ := store.GetUser(ctx, s.opt.Store.Q(), store.AllTenants(), id)
-	if err := s.auth.RemoveMember(ctx, t, id, !c.siteWide(authz.TenantUsersManage)); err != nil {
+	res, err := s.removeFromTenant(ctx, removeMemberIn{Tenant: t, User: id, Actor: c.user(), Heir: req.Heir, Transfers: req.Transfers, Reason: req.Reason, KeepAdmin: !c.siteWide(authz.TenantUsersManage)})
+	if err != nil {
 		s.failMember(c, err)
 		return
 	}
@@ -264,7 +257,7 @@ func (s *server) adminRemoveMember(c *call) {
 		name = acct.Username
 	}
 	s.audit(c, auth.AuditEvent{Kind: "member_removed", Actor: c.user().ID, User: id, Username: name, Tenant: t,
-		Detail: map[string]any{"role": mem.Role, "state": mem.State}})
+		Detail: map[string]any{"role": mem.Role, "state": mem.State, "transfers": transfersDetail(res.Transfers), "recycled": orEmpty(res.Recycled), "reason": req.Reason}})
 	c.w.WriteHeader(http.StatusNoContent)
 }
 

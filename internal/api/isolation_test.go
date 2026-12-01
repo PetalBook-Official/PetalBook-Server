@@ -439,6 +439,12 @@ var isolationRoutes = map[string]isoEntry{
 	"DELETE /api/admin/tenants/{tenant}/members/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string {
 		return map[string]string{"tenant": f.tenB, "id": f.userB}
 	}},
+	"GET /api/admin/tenants/{tenant}/members/{id}/removal": {kind: isoParam, ids: func(f *tenFx) map[string]string {
+		return map[string]string{"tenant": f.tenB, "id": f.userB}
+	}},
+	// 3.7 PR 8: leaving is the caller's own membership, named by tenant: an organisation they are not in is one that does not exist.
+	"GET /api/account/tenants/{tenant}/leave": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB} }},
+	"DELETE /api/account/tenants/{tenant}":    {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB} }},
 	"GET /api/admin/tenants/{tenant}/mail": {kind: isoParam},
 	"PUT /api/admin/tenants/{tenant}/mail": {kind: isoParam, body: func(f *tenFx, id string) any {
 		return map[string]any{"host": "smtp.example.com", "from": "evil@example.com"}
