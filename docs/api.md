@@ -12795,6 +12795,12 @@ held to its SSO; the way back in when the SSO fails is an emergency account.
   its single sign-on to remove them). For a member who only takes part in spaces
   the plan answers `"spacesWithheld": true` with no space named (`leave` empty), and
   the removal goes through.
+- **The audit log under an emergency proof** (the list and the download) lists
+  every row, but the rows about content (the categories `data`, `reads`,
+  `downloads` and `api`: a space deleted, purged or viewed, a page read, a
+  download, an API call) come with `detail: null` (an empty cell in the
+  download): their details name spaces, pages and files. The security and
+  administration rows are whole.
 - Every entry writes `emergency_signin` to the organisation's audit (and the
   person who entered is not told); the organisation's other enabled administrators
   get an `emergency_signin` notification and a mail. The mail is security mail: it

@@ -177,6 +177,24 @@ func (s *server) addressRedactor(c *call) func(kind, user, tenant string, detail
 	}
 }
 
+// contentCategories are the categories whose rows are about the content of spaces: their details name spaces,
+// pages and files.
+var contentCategories = map[string]bool{string(auditlog.Data): true, string(auditlog.Reads): true, string(auditlog.Downloads): true, string(auditlog.API): true}
+
+// contentRedactor returns the function that leaves the detail out of a row about content when the request reads
+// the log by an emergency proof, which reaches the organisation's administration and nothing of its spaces
+// (emergencyRoutes): the row is listed, with its kind, time and actor, and without what it names. The security
+// and administration rows are whole.
+func contentRedactor(c *call) func(category string, detail json.RawMessage) json.RawMessage {
+	emergency := c.emergencyIn != ""
+	return func(category string, detail json.RawMessage) json.RawMessage {
+		if emergency && contentCategories[category] {
+			return nil
+		}
+		return detail
+	}
+}
+
 func (s *server) adminAudit(c *call) {
 	q := c.r.URL.Query()
 	limit := 50
@@ -215,10 +233,10 @@ func (s *server) adminAudit(c *call) {
 		}
 		return v
 	}
-	redact, redactAddr := s.pathRedactor(c), s.addressRedactor(c)
+	redact, redactAddr, content := s.pathRedactor(c), s.addressRedactor(c), contentRedactor(c)
 	items := make([]item, len(rows))
 	for i, r := range rows {
-		items[i] = item{r.ID, rfc3339(r.At), r.Kind, r.Category, nullable(r.Capacity), nullable(r.Actor), nullable(r.User), r.Username, r.IP, redactAddr(r.Kind, r.User, r.Tenant, redact(r.Kind, r.Detail))}
+		items[i] = item{r.ID, rfc3339(r.At), r.Kind, r.Category, nullable(r.Capacity), nullable(r.Actor), nullable(r.User), r.Username, r.IP, redactAddr(r.Kind, r.User, r.Tenant, redact(r.Kind, content(r.Category, r.Detail)))}
 	}
 	var nx any
 	if next != "" {
@@ -309,12 +327,12 @@ func (s *server) adminAuditDownload(c *call) {
 		_ = w.Write([]string{"id", "time", "category", "kind", "capacity", "tenant", "actor", "user", "username", "ip", "detail"})
 	}
 	flusher, _ := c.w.(http.Flusher)
-	redact, redactAddr := s.pathRedactor(c), s.addressRedactor(c)
+	redact, redactAddr, content := s.pathRedactor(c), s.addressRedactor(c), contentRedactor(c)
 	rows := 0
 	n, more, err := s.auth.StreamAudit(c.r.Context(), sc, f, int(auditDownloadMax.Load()), func(e auth.AuditEntry) error {
 		start()
 		if err := w.Write([]string{csvCell(e.ID), rfc3339(e.At), csvCell(e.Category), csvCell(e.Kind), csvCell(e.Capacity), csvCell(e.Tenant),
-			csvCell(e.Actor), csvCell(e.User), csvCell(e.Username), csvCell(e.IP), csvCell(string(redactAddr(e.Kind, e.User, e.Tenant, redact(e.Kind, e.Detail))))}); err != nil {
+			csvCell(e.Actor), csvCell(e.User), csvCell(e.Username), csvCell(e.IP), csvCell(string(redactAddr(e.Kind, e.User, e.Tenant, redact(e.Kind, content(e.Category, e.Detail)))))}); err != nil {
 			return err
 		}
 		if rows++; rows%store.AuditStreamPage == 0 {
