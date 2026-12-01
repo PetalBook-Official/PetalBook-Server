@@ -362,19 +362,53 @@ func (s *Service) VerifyPasskeyBegin(ctx context.Context, p *Principal, tenant s
 	if !verifiable(p, tenant) || tenant != "" && s.st.TenantDisabled(tenant) {
 		return "", nil, errNoSuchOrg()
 	}
-	n, err := store.CountPasskeysForRP(ctx, s.st.Q(), p.User.ID, s.pk.rpID)
+	rows, err := store.ListPasskeys(ctx, s.st.Q(), p.User.ID)
 	if err != nil {
 		return "", nil, err
 	}
+	n, presentable := 0, map[string]bool{}
+	for _, r := range rows {
+		if r.RPID != s.pk.rpID {
+			continue
+		}
+		n++
+		if s.presentable(p, &r) {
+			presentable[r.CredentialID] = true
+		}
+	}
 	if n == 0 {
 		return "", nil, coded(http.StatusConflict, "no_passkey", "You have no passkey yet: add one in your account's security settings.")
+	}
+	if len(presentable) == 0 {
+		return "", nil, errNotPresentable()
 	}
 	as, id, err := s.pk.svc.BeginLogin(ctx, []byte(p.User.ID))
 	if err != nil {
 		return "", nil, err
 	}
+	// Only the passkeys this session may present are offered (the answer is
+	// checked again at the finish).
+	allowed := as.Response.AllowedCredentials[:0]
+	for _, c := range as.Response.AllowedCredentials {
+		if presentable[credID(c.CredentialID)] {
+			allowed = append(allowed, c)
+		}
+	}
+	as.Response.AllowedCredentials = allowed
 	s.pk.verifies.put(id, []byte(p.SessionID+"\x00"+tenant))
 	return id, as, nil
+}
+
+// presentable says whether the passkey can be presented to the session of p:
+// not one added beside another by a session that presented none (decision 4:
+// a stolen password could add its own), unless a passkey was presented in
+// this session already.
+func (s *Service) presentable(p *Principal, row *store.PasskeyRow) bool {
+	return !row.Unpresented || p.Proofs[store.DefaultTenantID].Passkey != 0
+}
+
+func errNotPresentable() *Error {
+	return coded(http.StatusConflict, "passkey_not_presentable", "A passkey added without presenting the one you had does not verify this session: present a passkey you had before.")
 }
 
 // VerifyPasskeyFinish ends it: r is the request whose body is the credential.
@@ -403,6 +437,19 @@ func (s *Service) VerifyPasskeyFinish(ctx context.Context, p *Principal, ceremon
 	}
 	if string(res.UserHandle) != p.User.ID {
 		return errPasskeyFailed()
+	}
+	row, err := store.PasskeyByCredential(ctx, s.st.Q(), credID(res.Credential.ID))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errPasskeyFailed()
+		}
+		return err
+	}
+	if row.UserID != p.User.ID {
+		return errPasskeyFailed()
+	}
+	if !s.presentable(p, row) {
+		return errNotPresentable()
 	}
 	if err := s.passkeyPresented(ctx, p, tenant); err != nil {
 		return err

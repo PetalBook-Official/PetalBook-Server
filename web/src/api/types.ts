@@ -1054,6 +1054,7 @@ export type ErrorCode =
   | 'tenant_sso_required'
   | 'session_expired_for_tenant'
   | 'no_passkey'
+  | 'passkey_not_presentable'
   | 'confirm_required'
   | 'provider_in_use'
   | 'group_not_found'

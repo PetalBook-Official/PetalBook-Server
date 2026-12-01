@@ -12607,7 +12607,12 @@ The account's own session follows the personal home, which is the site's layer.
     `POST /api/session/verify/passkey/finish?ceremony=` answers `204`: a
     passkey was presented in the session, and the tenant has its proof by it.
     The ceremony is answered by the session that began it (`401 passkey_failed`
-    otherwise). A passkey does not meet `ssoOnly`.
+    otherwise). A passkey does not meet `ssoOnly`. A passkey added while the
+    account had one, by a session in which none was presented, presents
+    nothing to a session in which none was presented: the ceremony does not
+    offer it and its answer is refused (`409 passkey_not_presentable`, also
+    from the begin when it is the only kind the person has). Otherwise a stolen
+    password could add its own passkey and present it.
   - A person with neither signs in again: a new sign-in is a new proof.
   Each verification writes `tenant_verified` to the organisation's audit
   (`tenant`, `method`, `provider`).
@@ -12934,6 +12939,7 @@ suspension is lifted.
 | `session_expired_for_tenant` | 401 | the organisation's proof outlived its `sessions.*` cap; with `tenant`. The session itself is not ended |
 | `tenant_disabled` | 403 | acting in a disabled organisation as its member; with `tenant` |
 | `no_passkey` | 409 | `POST /api/session/verify/passkey/begin` for a person who has no passkey |
+| `passkey_not_presentable` | 409 | `POST /api/session/verify/passkey/begin` or `finish` with a passkey added beside another by a session that presented none, in a session that presented none |
 | `feature_off` | 403 | a token or grant bound to an organisation whose `features.tokens` or `features.mcp` is off (the code is `feature_off`; there is no `capability_off`) |
 | `heir_required`, `domain_managed`, `rate_limited` | as 3.5, 3.6 | |
 

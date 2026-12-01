@@ -40,6 +40,8 @@ type ctxKey int
 const (
 	ctxPasskeyName ctxKey = iota + 1
 	ctxClientIP
+	// ctxPasskeyPresented: the session registering a passkey had presented one.
+	ctxPasskeyPresented
 )
 
 // passkeyState is the passkey service and what goes with it.
@@ -181,14 +183,19 @@ func (d *dbCreds) Save(ctx context.Context, sc passkey.StoredCredential) error {
 		return err
 	}
 	userID := string(sc.UserHandle)
+	presented, _ := ctx.Value(ctxPasskeyPresented).(bool)
 	return d.s.st.Tx(ctx, func(q store.Q) error {
-		if n, err := store.CountPasskeys(ctx, q, userID); err != nil {
+		n, err := store.CountPasskeys(ctx, q, userID)
+		if err != nil {
 			return err
 		} else if n >= maxPasskeys {
 			return errPasskeyLimit
 		}
+		// Decision 4: a passkey added beside another by a session that presented
+		// none is not the person's word that it is theirs (a stolen password
+		// could add it); the first is.
 		return store.InsertPasskey(ctx, q, store.PasskeyRow{ID: d.s.newID(), UserID: userID, CredentialID: credID(sc.Credential.ID), Credential: string(raw),
-			Name: name, RPID: d.s.pk.rpID, Synced: sc.Credential.Flags.BackupState, Created: d.s.now().UTC()})
+			Name: name, RPID: d.s.pk.rpID, Synced: sc.Credential.Flags.BackupState, Created: d.s.now().UTC(), Unpresented: n > 0 && !presented})
 	})
 }
 
@@ -488,6 +495,7 @@ func (s *Service) PasskeyRegisterFinish(ctx context.Context, p *Principal, cerem
 	}
 	nameBytes, _ := s.pk.names.take(ceremony)
 	ctx = context.WithValue(ctx, ctxPasskeyName, string(nameBytes))
+	ctx = context.WithValue(ctx, ctxPasskeyPresented, p.Proofs[store.DefaultTenantID].Passkey != 0)
 	cred, err := s.pk.svc.FinishRegistration(ctx, []byte(p.User.ID), ceremony, r)
 	switch {
 	case err == nil:

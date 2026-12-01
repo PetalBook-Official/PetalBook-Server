@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/base64"
 	"net/url"
 	"strings"
 	"testing"
@@ -525,6 +526,63 @@ func TestAnOrganisationsPasskeyRolesGateItByTheRoleThere(t *testing.T) {
 		in(pk, f.tenB).want(t, 200, "")
 		// Nobody is verified for an organisation they are not in.
 		again.do("POST", "/api/session/verify/passkey/begin", map[string]any{"tenant": fakeID}, tenantHeader, store.DefaultTenantID).want(t, 404, "not_found")
+	})
+}
+
+// Decision 4: a passkey added by a session in which none was presented, while
+// the account had one already, is not a passkey presented: a stolen password
+// could add its own. It presents nothing to that session or any other (it is
+// not offered by the ceremony, and the answer of one is refused), until the
+// session has presented a passkey the account had.
+func TestAPasskeyAddedWithoutPresentingOneVerifiesNothing(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.tset(f.admB, f.tenB, "signin.passkeyRoles", []string{"member"}).want(t, 200, "")
+		first := newVKey(f.duoID)
+		f.signIn(t, "duo").register(t, first, "first").want(t, 201, "")
+		stolen := f.signIn(t, "duo")
+		added := newVKey(f.duoID)
+		stolen.register(t, added, "added").want(t, 201, "")
+		in(stolen, f.tenB).want(t, 403, "passkey_required")
+		// Not offered: the ceremony lists the passkey the account had only.
+		begin := func(c *client, tenant string) result {
+			t.Helper()
+			return c.do("POST", "/api/session/verify/passkey/begin", map[string]any{"tenant": tenant}, tenantHeader, store.DefaultTenantID).want(t, 200, "")
+		}
+		b := begin(stolen, f.tenB)
+		if raw := optionsJSON(t, b); strings.Contains(raw, base64.RawURLEncoding.EncodeToString(added.cred.ID)) ||
+			!strings.Contains(raw, base64.RawURLEncoding.EncodeToString(first.cred.ID)) {
+			t.Fatalf("the ceremony offers: %s", raw)
+		}
+		// And refused when answered all the same, for the organisation or for the session alone.
+		answer := func(c *client, v *vkey, b result) result {
+			t.Helper()
+			opts, err := virtualwebauthn.ParseAssertionOptions(optionsJSON(t, b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c.do("POST", "/api/session/verify/passkey/finish?ceremony="+url.QueryEscape(b.body["ceremony"].(string)),
+				virtualwebauthn.CreateAssertionResponse(v.rp, v.auth, v.cred, *opts), tenantHeader, store.DefaultTenantID)
+		}
+		answer(stolen, added, b).want(t, 409, "passkey_not_presentable")
+		answer(stolen, added, begin(stolen, "")).want(t, 409, "passkey_not_presentable")
+		in(stolen, f.tenB).want(t, 403, "passkey_required")
+		// Nor in a password session signed in after it was added.
+		later := f.signIn(t, "duo")
+		answer(later, added, begin(later, f.tenB)).want(t, 409, "passkey_not_presentable")
+		in(later, f.tenB).want(t, 403, "passkey_required")
+		// The passkey the account had opens it; one added after that is presented as any other.
+		stolen.present(t, first, f.tenB).want(t, 204, "")
+		in(stolen, f.tenB).want(t, 200, "")
+		third := newVKey(f.duoID)
+		stolen.register(t, third, "third").want(t, 201, "")
+		fresh := f.signIn(t, "duo")
+		fresh.present(t, third, f.tenB).want(t, 204, "")
+		in(fresh, f.tenB).want(t, 200, "")
+		// A session in which a passkey was presented may present the added one too.
+		fresh.present(t, added, f.tenB).want(t, 204, "")
 	})
 }
 

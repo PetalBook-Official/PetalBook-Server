@@ -648,7 +648,11 @@ CREATE TABLE passkeys (
   rp_id         TEXT COLLATE "C" NOT NULL DEFAULT '',
   synced        BIGINT NOT NULL DEFAULT 0,
   created       BIGINT NOT NULL,
-  last_used     BIGINT NOT NULL DEFAULT 0
+  last_used     BIGINT NOT NULL DEFAULT 0,
+  -- 1: added while the account had a passkey, by a session in which none was
+  -- presented. Such a passkey presents nothing to a session that has not
+  -- presented another (3.7, decision 4).
+  unpresented   BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX passkeys_user ON passkeys(user_id);
 

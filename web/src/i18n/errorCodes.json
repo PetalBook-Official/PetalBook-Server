@@ -98,6 +98,7 @@
   "owns_spaces",
   "partial_unsupported",
   "passkey_failed",
+  "passkey_not_presentable",
   "passkey_required",
   "passkey_requirement_unsatisfiable",
   "passkey_unavailable",
