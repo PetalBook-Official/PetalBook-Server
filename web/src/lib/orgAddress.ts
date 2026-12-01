@@ -21,6 +21,9 @@ import {
 } from 'react-router'
 
 const PREFIX = /^\/o\/([^/]+)(\/.*)?$/
+// The pages outside the app, which belong to no organization (sign-in, registration, invitations, the server's own
+// authorization pages): their addresses never carry one.
+const OUTSIDE = /^\/(login|setup|invite|register|forgot|reset-password|verify-email|oauth|as)(\/|$)/
 
 // The organization's slug and the path inside the app, from an address's path: `/o/acme/s/x` is `acme` and `/s/x`.
 export function parseAddress(pathname: string): { slug: string | null; path: string } {
@@ -70,7 +73,7 @@ export function writeAddressOrg(slug: string | null): void {
 const withOrg = <T extends To>(to: T): T => {
   if (writing === null) return to
   const path: Partial<Path> = typeof to === 'string' ? parsePath(to) : to
-  if (!path.pathname?.startsWith('/')) return to
+  if (!path.pathname?.startsWith('/') || OUTSIDE.test(path.pathname)) return to
   const pathname = addressFor(writing, path.pathname)
   if (typeof to === 'string') return `${pathname}${path.search ?? ''}${path.hash ?? ''}` as T
   return { ...(to as Partial<Path>), pathname } as T
