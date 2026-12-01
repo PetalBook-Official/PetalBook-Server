@@ -47,8 +47,12 @@ export default function AdminRoute() {
   // of scopes says which); their own tenant is their console already, and any other is an address that leads there.
   if (scope !== null && !siteUser) {
     if (scopes.isPending) return <PageFallback />
-    const listed = scope !== ownTenantOf(user)?.id && scopes.data?.some((s) => s.kind === 'tenant' && s.id === scope)
-    if (!listed) return <Navigate to={['/admin', ...rest].join('/')} replace />
+    // Their own tenant is their console without a scope only while they administer it: someone who holds a role
+    // there and administers it only through the list of scopes stays in the scope (the other way, to "/admin", would
+    // send them straight back here: a loop that never settles).
+    const own = scope === ownTenantOf(user)?.id
+    const listed = scopes.data?.some((s) => s.kind === 'tenant' && s.id === scope)
+    if (!listed || (own && administers(user))) return <Navigate to={['/admin', ...rest].join('/')} replace />
   }
   // Someone who administers nothing in their own tenant, only others (a role there), lands in the first of them.
   if (scope === null && !administers(user)) {

@@ -6,7 +6,7 @@ import type { FixtureData } from '@/api/fixtures/data/model'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { tt } from '@/i18n/tenants'
 import { click, installDomShims, locationText, mount, settle, type FxMounted } from '@/testing/harness'
-import { addTenant, asTenantAdmin, tenancyOn } from '@/testing/adminScene'
+import { addPerson, addTenant, asTenantAdmin, tenancyOn } from '@/testing/adminScene'
 import { AdminGate } from './AdminGate'
 import { UserMenu } from '@/components/layout/UserMenu'
 import { t } from '@/i18n'
@@ -48,6 +48,8 @@ async function open(path: (id: Record<string, string>) => string, scene: (d: Fix
         ids.acme = addTenant(d, 'acme', 'Acme').id
         ids.beta = addTenant(d, 'beta', 'Beta Labs').id
         scene(d)
+        // Acme has someone to list besides the person at the console.
+        if (!member && d.auth.users.length < 2) addPerson(d, 'ines')
         // An organization's people are its memberships (3.7); the person at the console is not one of them (their reach is the scope list).
         d.admin.members[ids.acme] = d.auth.users.slice(member ? 0 : 1, 2).map((u) => ({
           userId: u.id,
@@ -299,6 +301,27 @@ describe("the console's scope selector", () => {
       expect(rowMenus().length).toBeGreaterThan(0)
     })
 
+    it('settles in the scope when the person is also one of its people: no redirect between the two addresses', async () => {
+      // A member of Acme (their current organization) who administers Acme by the list of scopes: "/admin" leads
+      // to "/admin/t/acme" and the scope's own address must not lead back (it did, without end).
+      await open(
+        () => '/admin',
+        (d) => {
+          memberOf(d)
+          d.admin.scopeTenants.push(ids.acme)
+        },
+      )
+      await settle(() => locationText() === `/admin/t/${ids.acme}/users`, 'in the scope')
+      await settle(() => document.querySelectorAll('[data-member]').length > 0, "Acme's people")
+      // Nothing keeps going once it has settled: a bounded number of requests in all, and none more after a pause.
+      const count = () => m!.requests.length
+      const at = count()
+      await new Promise((r) => setTimeout(r, 400))
+      expect(count()).toBe(at)
+      expect(at).toBeLessThan(60)
+      expect(locationText()).toBe(`/admin/t/${ids.acme}/users`)
+    })
+
     it('offers a narrow role in B no write control, whatever their own tenant gives', async () => {
       await open(
         () => '/admin',
@@ -308,6 +331,7 @@ describe("the console's scope selector", () => {
           d.admin.scopeTenants.push(ids.acme)
           d.admin.scopeKeys[ids.acme] = ['tenant.settings.read', 'tenant.users.read']
         },
+        false, // their own tenant is the default one: they hold a role in Acme, they are not one of its people
       )
       await settle(() => locationText() === '/admin/users', 'in their own console')
       await settle(() => inviteButton() !== undefined, "their own tenant's invite")
@@ -318,6 +342,7 @@ describe("the console's scope selector", () => {
           d.admin.scopeTenants.push(ids.acme)
           d.admin.scopeKeys[ids.acme] = ['tenant.settings.read', 'tenant.users.read']
         },
+        false, // their own tenant is the default one: they hold a role in Acme, they are not one of its people
       )
       await settle(() => document.querySelectorAll('[data-member]').length > 0, "Acme's people")
       expect(inviteButton()).toBeUndefined()
