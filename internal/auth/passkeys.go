@@ -599,8 +599,8 @@ func (s *Service) DeletePasskey(ctx context.Context, actor *Principal, userID, i
 			return errf(Conflict, "This is the only way you can sign in; set a password first.")
 		}
 	}
-	// The organisations this person is the only ready emergency account of: told if the passkey was their last.
-	before, err := s.LastEmergencyOf(ctx, userID)
+	// The organisations this person is a ready emergency account of: asked again after the delete (emergencyLost).
+	before, err := s.readyEmergencyOf(ctx, userID)
 	if err != nil {
 		return err
 	}

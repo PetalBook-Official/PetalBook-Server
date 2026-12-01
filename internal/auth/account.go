@@ -436,11 +436,12 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	if patch.PasskeyRequired != nil && *patch.PasskeyRequired && !s.passkeysOn(st) {
 		return nil, coded(400, "passkey_unavailable", "Passkeys cannot be used here: they need a --public-url that is https, and passkeys switched on.")
 	}
-	// Disabling the only ready emergency account of an organisation tells its other administrators (emergencyLost).
+	// Disabling a ready emergency account of an organisation that leaves it none tells its other administrators
+	// (emergencyLost asks again after the change).
 	var lastEmergency []store.UncoveredTenant
 	if patch.Disabled != nil && *patch.Disabled {
 		var err error
-		if lastEmergency, err = s.LastEmergencyOf(ctx, targetID); err != nil {
+		if lastEmergency, err = s.readyEmergencyOf(ctx, targetID); err != nil {
 			return nil, err
 		}
 	}

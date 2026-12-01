@@ -12815,7 +12815,12 @@ held to its SSO; the way back in when the SSO fails is an emergency account.
   be deleted), or a site administrator deletes that passkey, disables the account
   or deletes it, the organisation's other enabled administrators get an
   `emergency_unready` notification and security mail by the same path as the
-  entry notice, with an `emergency_unready` audit row. `GET /api/account` answers
+  entry notice, with an `emergency_unready` audit row. Whether another emergency
+  account is still ready is asked after the change, so two that stop being ready
+  at the same time are told too. The mail goes once an hour at most for an
+  account and an organisation (an account that adds a passkey and deletes it
+  again does not mail each time); the notification and the audit row are written
+  each time. `GET /api/account` answers
   `lastEmergency: [{id, slug, name}]`, the organisations of which the person is
   that only ready account (they are its administrator and see its members'
   readiness already), and each passkey's `presents`; the security page warns in

@@ -47,7 +47,7 @@ var scopeAllowlist = map[string]string{
 	"ActiveMember":               "whether one person is in one tenant, both by id, given: the tenant is the question",
 	"CountEnabledPasswordAdmins": "the same rule for password sign-in: the server's own",
 	"EmergencyReady":             "one person by id, given: whether they can be an emergency account of a tenant (a password and a passkey); the tenant decides who asks",
-	"LastReadyEmergencyOf":       "one person by id, given: the organisations of which they are the only ready emergency account; asked for that person's own account or its site administrator",
+	"ReadyEmergencyCount":        "one tenant by id, given: how many of its emergency accounts are ready, after a change to one of them",
 	"SSOOnlyUncovered":           "a plan's or one tenant's organisations by id, given: for a site administrator's change of rules or the organisation's own console; reads users for readiness only",
 	"CountPasskeyRequired":       "a count for the security page, which is the server's own",
 	"DeleteOldInvites":           "background job: expired invites of every tenant",
