@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1105,5 +1106,50 @@ func TestTheAccountListsTheGroupsOfAnOrganisationOnlyWithItsProof(t *testing.T) 
 		if got := names(); got != "Crew of C,Secret crew of B" {
 			t.Fatalf("the groups with B's proof: %s", got)
 		}
+	})
+}
+
+// A verification checks the membership and then writes the proof: a suspension
+// that commits in between (here, while the verification reads the
+// organisation's domains, after its check of the membership) leaves no proof
+// behind, so the person reinstated later verifies again.
+func TestAVerificationOvertakenByASuspensionLeavesNoProof(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	var armed atomic.Pointer[func()]
+	opts := providersOpts()
+	opts.mod = func(cfg *auth.Config) {
+		domainsOf := cfg.OrgDomains
+		cfg.OrgDomains = func(ctx context.Context, tenant string) []string {
+			if armed.Load() != nil && calledFrom(".ssoVerify") {
+				if fn := armed.Swap(nil); fn != nil {
+					(*fn)()
+				}
+			}
+			return domainsOf(ctx, tenant)
+		}
+	}
+	eachAccounts(t, opts, func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		u, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: "dana", Name: "Dana", Email: "dana@acme.example", EmailVerified: true, Role: "member", Password: pw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.join(t, f.tenB, u.ID, "member")
+		f.ssoOnly(t, f.admB, f.tenB, true)
+		dana := f.signIn(t, "dana")
+		in(dana, f.tenB).want(t, 403, "tenant_sso_required")
+		suspend := func() {
+			if err := store.SetMembershipState(context.Background(), a.st.Q(), f.tenB, u.ID, store.MemberSuspended); err != nil {
+				t.Error(err)
+			}
+		}
+		armed.Store(&suspend)
+		f.verifySSO(t, dana, "acme-sso", "dana", f.tenB)
+		if armed.Load() != nil {
+			t.Fatal("the verification did not read the domains")
+		}
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+u.ID, map[string]any{"state": "active"}).want(t, 200, "")
+		in(dana, f.tenB).want(t, 403, "tenant_sso_required")
 	})
 }

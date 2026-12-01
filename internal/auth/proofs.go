@@ -337,7 +337,14 @@ func (s *Service) idleProofs(ctx context.Context, st *secState, id string, u *st
 // changeProofs changes what one session proved and forgets its cached copy, so
 // that the next request reads what was written.
 func (s *Service) changeProofs(ctx context.Context, id string, change func(map[string]store.Proof)) error {
-	_, err := store.ChangeSessionProofs(ctx, s.st.Q(), id, change)
+	return s.changeProofsAsMember(ctx, id, "", change)
+}
+
+// changeProofsAsMember is changeProofs for a proof of a tenant: written only
+// while the person is an active member of it (store.ChangeMemberProofs,
+// store.ErrNotMember otherwise).
+func (s *Service) changeProofsAsMember(ctx context.Context, id, tenant string, change func(map[string]store.Proof)) error {
+	_, err := store.ChangeMemberProofs(ctx, s.st.Q(), id, tenant, change)
 	s.cmu.Lock()
 	s.gen++
 	delete(s.sessions, id)
@@ -361,7 +368,7 @@ func (s *Service) passkeyPresented(ctx context.Context, p *Principal, tenant str
 			sso = own
 		}
 	}
-	return s.changeProofs(ctx, p.SessionID, func(m map[string]store.Proof) {
+	err := s.changeProofsAsMember(ctx, p.SessionID, tenant, func(m map[string]store.Proof) {
 		h := m[store.DefaultTenantID]
 		h.Passkey = at
 		m[store.DefaultTenantID] = h
@@ -373,6 +380,10 @@ func (s *Service) passkeyPresented(ctx context.Context, p *Principal, tenant str
 		}
 		m[tenant] = store.Proof{Method: store.ProofPasskey, At: at, Seen: at, Passkey: at, After: m[tenant].After}
 	})
+	if errors.Is(err, store.ErrNotMember) {
+		return errNoSuchOrg()
+	}
+	return err
 }
 
 // verifiable is the organisation a person may ask their session to be
@@ -570,11 +581,14 @@ func (s *Service) ssoVerify(ctx context.Context, rt *providerRT, e *pendingEntry
 		}
 	}
 	at := s.now().UnixMilli()
-	if err := s.changeProofs(ctx, p.SessionID, func(m map[string]store.Proof) {
+	if err := s.changeProofsAsMember(ctx, p.SessionID, tenant, func(m map[string]store.Proof) {
 		m[tenant] = store.Proof{Method: store.ProofSSO, Provider: rt.row.Slug, ProviderID: rt.row.ID, At: at, Seen: at, After: m[tenant].After}
 	}); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return ssoErr("expired")
+		}
+		if errors.Is(err, store.ErrNotMember) {
+			return notAllowed(&u)
 		}
 		return err
 	}

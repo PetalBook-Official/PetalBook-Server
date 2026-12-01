@@ -286,15 +286,34 @@ func TrimSessions(ctx context.Context, q Q, userID string, n int) error {
 // one another and nothing is written from a copy that may be old. It returns
 // what was written. ErrNotFound when there is no such session.
 func ChangeSessionProofs(ctx context.Context, q Q, id string, change func(map[string]Proof)) (map[string]Proof, error) {
+	return ChangeMemberProofs(ctx, q, id, "", change)
+}
+
+// ChangeMemberProofs is ChangeSessionProofs for a change that proves the
+// session to a tenant: it is written only while the session's person is an
+// active member of the tenant, read after the session's row is locked
+// (ErrNotMember otherwise, and nothing is written). A removal or a suspension
+// drops the tenant's proofs under the same lock (dropProofs), so whichever
+// commits second sees the other: no proof outlives the membership it was made
+// for. tenant "" or the personal home asks nothing of a membership.
+func ChangeMemberProofs(ctx context.Context, q Q, id, tenant string, change func(map[string]Proof)) (map[string]Proof, error) {
 	var out map[string]Proof
 	err := atomically(ctx, q, func(q Q) error {
-		var raw string
-		err := q.QueryRow(ctx, `SELECT proofs FROM sessions WHERE id = ?`+forUpdate(q), id).Scan(&raw)
+		var raw, user string
+		err := q.QueryRow(ctx, `SELECT proofs, user_id FROM sessions WHERE id = ?`+forUpdate(q), id).Scan(&raw, &user)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if tenant != "" && tenant != DefaultTenantID {
+			var n int
+			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND state = 'active'`, tenant, user).Scan(&n); err != nil {
+				return err
+			} else if n == 0 {
+				return ErrNotMember
+			}
 		}
 		out = decodeProofs(raw)
 		change(out)
