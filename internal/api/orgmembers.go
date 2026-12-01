@@ -243,7 +243,7 @@ func (s *server) adminRemoveMember(c *call) {
 		return
 	}
 	acct, _ := store.GetUser(ctx, s.opt.Store.Q(), store.AllTenants(), id)
-	res, err := s.removeFromTenant(ctx, removeMemberIn{Tenant: t, User: id, Actor: c.user(), Heir: req.Heir, Transfers: req.Transfers, Reason: req.Reason, KeepAdmin: !c.siteWide(authz.TenantUsersManage)})
+	res, err := s.removeFromTenant(ctx, removeMemberIn{Tenant: t, User: id, Actor: c.user(), Heir: req.Heir, Transfers: req.Transfers, Reason: req.Reason, KeepAdmin: !c.siteWide(authz.TenantUsersManage), Emergency: s.emergencyHolds(c, t)})
 	if err != nil {
 		s.failMember(c, err)
 		return
@@ -260,6 +260,8 @@ func (s *server) adminRemoveMember(c *call) {
 // failMember answers the errors of the membership writes.
 func (s *server) failMember(c *call, err error) {
 	switch {
+	case errors.Is(err, errEmergencySpaces):
+		emergencySpacesRefused(c)
 	case errors.Is(err, store.ErrLastAdmin):
 		writeError(c.w, http.StatusConflict, "last_admin", "An organization keeps at least one administrator.")
 	case errors.Is(err, store.ErrLastEmergency):

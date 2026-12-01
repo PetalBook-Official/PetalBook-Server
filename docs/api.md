@@ -12735,6 +12735,13 @@ held to its SSO; the way back in when the SSO fails is an emergency account.
   not (a passkey, a social or another single sign-on): emergency access exists for
   them, after a sign-in with the password (the web says so in one line). A passkey presented later for the organisation does not replace a
   live emergency proof.
+- **Removing a member under an emergency proof** reads nothing of spaces: the
+  plan (`GET …/members/{id}/removal`) and the removal of a member whose removal
+  would hand on or recycle spaces, or needs an heir, answer `403 emergency_scope`
+  (the message says only that they own spaces of the organisation; sign in through
+  its single sign-on to remove them). For a member who only takes part in spaces
+  the plan answers `"spacesWithheld": true` with no space named (`leave` empty), and
+  the removal goes through.
 - Every entry writes `emergency_signin` to the organisation's audit (and the
   person who entered is not told); the organisation's other enabled administrators
   get an `emergency_signin` notification and a mail. The mail is security mail: it

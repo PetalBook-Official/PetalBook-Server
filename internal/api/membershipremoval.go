@@ -54,6 +54,23 @@ type membershipRemovalResp struct {
 	// in (the plan of leaving only; false otherwise). Its link stays after they
 	// leave, but no longer signs them in: they set a password or a passkey first.
 	OnlyWayIn bool `json:"onlyWayIn"`
+	// SpacesWithheld: asked under an emergency proof, which reads nothing of spaces: the spaces the person only takes
+	// part in (which they leave) are not listed. A removal that hands on or recycles spaces is refused to it.
+	SpacesWithheld bool `json:"spacesWithheld,omitempty"`
+}
+
+// errEmergencySpaces: a removal that hands on or recycles spaces, asked under an emergency proof (403 emergency_scope).
+var errEmergencySpaces = errors.New("api: an emergency proof does not reach spaces")
+
+// emergencySpacesRefused answers errEmergencySpaces. It says nothing of the spaces but that there are some.
+func emergencySpacesRefused(c *call) {
+	writeError(c.w, http.StatusForbidden, "emergency_scope",
+		"This member owns spaces of the organization, which removing them would hand on or recycle: emergency access reaches no space. Sign in through the organization's single sign-on to remove them.")
+}
+
+// ownsSpaces says whether the plan hands on or recycles a space, or needs an heir for one.
+func ownsSpaces(p *store.UserPlan) bool {
+	return len(p.Transfer) > 0 || len(p.Recycle) > 0 || len(p.NeedsHeir) > 0
 }
 
 // heirSpaceResp is a space that needs an heir, with the one suggested (the
@@ -116,6 +133,17 @@ func (s *server) removalPlanOf(c *call, tenant, user, heir string, keepAdmin boo
 		s.fail(c.w, err)
 		return out, false
 	}
+	// An emergency proof reads nothing of spaces: a removal that hands on or recycles some is refused to it, and the
+	// spaces the person only leaves are not named.
+	withheld := s.emergencyHolds(c, tenant)
+	if withheld && ownsSpaces(plan) {
+		emergencySpacesRefused(c)
+		return out, false
+	}
+	if withheld {
+		plan.Leave = nil
+	}
+	out.SpacesWithheld = withheld
 	if ref := s.toTenantRef(tenant); ref != nil {
 		out.Tenant = *ref
 	}
@@ -176,6 +204,9 @@ type removeMemberIn struct {
 	Reason       string
 	// KeepAdmin refuses taking the last active administrator out.
 	KeepAdmin bool
+	// Emergency: asked under an emergency proof, which refuses a removal that hands on or recycles spaces
+	// (errEmergencySpaces).
+	Emergency bool
 }
 
 // removedMember is what taking them out did.
@@ -211,6 +242,9 @@ func (s *server) removeFromTenant(ctx context.Context, in removeMemberIn) (*remo
 	plan, err := store.PlanMembershipRemoval(ctx, q, in.Tenant, in.User, in.Heir, in.Transfers)
 	if err != nil {
 		return nil, err
+	}
+	if in.Emergency && ownsSpaces(plan) {
+		return nil, errEmergencySpaces
 	}
 	if len(plan.NeedsHeir) > 0 {
 		return nil, &heirRequiredError{Spaces: plan.NeedsHeir, Unnamed: true}

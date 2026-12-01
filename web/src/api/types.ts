@@ -1570,6 +1570,9 @@ export interface MembershipRemovalPlan {
   // The plan of leaving: the organization's own sign-in is the only way the person signs in. Its link stays after they
   // leave but no longer signs them in, so they set a password or a passkey first. False otherwise.
   onlyWayIn: boolean
+  // Asked under an emergency proof, which reads nothing of spaces: the spaces the person only leaves are not named
+  // (a removal that hands on or recycles spaces is refused to it, 403 emergency_scope).
+  spacesWithheld?: boolean
 }
 // The body of the DELETE: an heir for a space by its id, or one for all of them.
 export interface MembershipRemovalBody {
