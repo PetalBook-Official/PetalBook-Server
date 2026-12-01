@@ -12569,8 +12569,9 @@ The account's own session follows the personal home, which is the site's layer.
     opened, as before.
   - A suspended membership is not asked anything: the tenant is not the
     person's (`404 not_found`), and their sign-in and their other places are
-    untouched. Removing a membership drops that tenant's proof from every
-    session of the person, in the same transaction.
+    untouched. Suspending or removing a membership drops that tenant's proof
+    from every session of the person, in the same transaction: once
+    reinstated, a session verifies again.
   - Site administrators are never refused by an organisation's rule, in the
     site's scope or in the organisation's.
 - **What needs no proof.** `GET /api/session` (each entry of `tenants` has
