@@ -409,6 +409,17 @@ func (s *Service) issueSession(ctx context.Context, userID string, held bool, me
 // issueSessionBy is issueSession for a sign-in whose method does not say
 // whether a passkey was presented (one held for a new password).
 func (s *Service) issueSessionBy(ctx context.Context, userID string, held bool, method string, passkey bool) (string, error) {
+	return s.issueSessionFor(ctx, userID, held, method, passkey, "")
+}
+
+// issueScopedSession starts a session that is for one organisation only (a
+// single sign-on by the domain rule: see Proof.Only): it opens in that
+// organisation.
+func (s *Service) issueScopedSession(ctx context.Context, userID, method, tenant string) (string, error) {
+	return s.issueSessionFor(ctx, userID, false, method, false, tenant)
+}
+
+func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool, method string, passkey bool, only string) (string, error) {
 	token := randomToken()
 	now := s.now().UTC()
 	ua, _ := ctx.Value(userAgentKey{}).(string)
@@ -419,9 +430,10 @@ func (s *Service) issueSessionBy(ctx context.Context, userID string, held bool, 
 	// The sign-in is the proof of the personal home, and what every
 	// organisation's gate reads (GateOf).
 	proof := s.signInProof(method, passkey, now)
+	proof.Only = only
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.InsertSession(ctx, q, store.Session{ID: hashToken(token), UserID: userID, Created: now, LastUsed: now, Held: held, UserAgent: ua, Method: method,
-			Client: client, Proofs: map[string]store.Proof{store.DefaultTenantID: proof}}); err != nil {
+			Client: client, CurrentTenant: only, Proofs: map[string]store.Proof{store.DefaultTenantID: proof}}); err != nil {
 			return err
 		}
 		return store.TrimSessions(ctx, q, userID, maxSessionsPerUser)

@@ -607,6 +607,13 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "passkey_required", "Register a passkey to continue.")
 			return
 		}
+		// A session made by an organisation's single sign-on by the domain rule is for that organisation only
+		// (3.7): it does not reach the account itself. What acts in a tenant is judged by the gate below.
+		if c.p != nil && auth.ScopedTo(c.p) != "" && !scopedRouteAllowed(rt) {
+			e := auth.Gate{Code: auth.GateScoped}.Error()
+			writeError(w, e.Status, e.Code, e.Msg)
+			return
+		}
 		c.self = c.p
 		if viewing && (c.p != nil || rt.access.kind != kindPublic) && !s.enterViewAs(c) {
 			return

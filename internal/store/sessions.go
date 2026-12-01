@@ -49,6 +49,12 @@ type Proof struct {
 	Seen       int64  `json:"seen"`
 	Passkey    int64  `json:"passkey,omitempty"`
 	After      int64  `json:"after,omitempty"`
+	// Only, on the personal home's proof, is the one organisation the session
+	// is for: it came from that organization's own single sign-on by the
+	// domain rule (a scoped link), so it proves the person to that
+	// organization and to nothing else: not their personal home, not another
+	// organization (auth.GateOf, the routes' scope check).
+	Only string `json:"only,omitempty"`
 }
 
 // The methods of a proof.

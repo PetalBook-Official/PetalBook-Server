@@ -959,6 +959,12 @@ CREATE TABLE linked_accounts (
   version         BIGINT NOT NULL DEFAULT 1,
   is_admin        BIGINT NOT NULL DEFAULT 0,
   label           TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- 1: an organization's own single sign-on made this link by its domain rule
+  -- (the identity's address is verified, on the organization's verified domain,
+  -- and a verified address of the account: 3.7), not the person. A sign-in
+  -- through it gives a session for that organization only, until the person,
+  -- signed in as themself, links the identity.
+  scoped          BIGINT NOT NULL DEFAULT 0,
   created         BIGINT NOT NULL,
   last_used       BIGINT NOT NULL DEFAULT 0,
   updated         BIGINT NOT NULL,

@@ -841,6 +841,9 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			if rt.Public {
 				continue
 			}
+			if key == "DELETE /api/account/tenants/{tenant}" {
+				continue // it is open without the proof and does what it says: the person leaves B (leave_test.go)
+			}
 			entry := isolationRoutes[key]
 			entry.ids = nil // B's own ids, not the ones an entry makes for its own check
 			path, body := f.build(rt, entry, true)

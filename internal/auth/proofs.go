@@ -35,7 +35,20 @@ const (
 	GatePasskey  = "passkey_required"
 	GateExpired  = "session_expired_for_tenant"
 	GateDisabled = "tenant_disabled"
+	// GateScoped: the session is for one organisation only (see ScopedTo).
+	GateScoped = "session_scoped"
 )
+
+// ScopedTo is the one organisation a session is for ("" when it is for the
+// account: any other sign-in). Only a session made by that organisation's own
+// single sign-on through a link its domain rule made is scoped; a scoped
+// session is never made for a site administrator.
+func ScopedTo(p *Principal) string {
+	if p == nil || p.Grant != nil {
+		return ""
+	}
+	return p.Proofs[store.DefaultTenantID].Only
+}
 
 // The ways a gate is lifted in the same session.
 const (
@@ -138,6 +151,12 @@ func (s *Service) signInServes(ctx context.Context, home store.Proof, tenant str
 // it) and of a tenant where the person has no active membership: there the
 // membership checks answer, and nothing is told of the tenant.
 func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate {
+	// A session made by an organisation's single sign-on by the domain rule is
+	// for that organisation only: everything else, the personal home included,
+	// needs the account's own way in (a new sign-in).
+	if only := ScopedTo(p); only != "" && tenant != only {
+		return Gate{Code: GateScoped, Tenant: tenant}
+	}
 	if p == nil || p.Grant != nil || tenant == "" || tenant == store.DefaultTenantID || p.User.IsSiteAdmin() {
 		return Gate{}
 	}
@@ -265,6 +284,8 @@ func (g Gate) Error() *Error {
 		return coded(403, "tenant_sso_required", "This organization asks you to sign in with its single sign-on to continue. Your personal space is not affected.")
 	case GatePasskey:
 		return coded(403, "passkey_required", "This organization asks for a passkey to continue. Your personal space is not affected.")
+	case GateScoped:
+		return coded(403, "session_scoped", "This sign-in is for one organization only. Sign in with your own password, passkey or sign-in to use the rest of your account.")
 	case GateExpired:
 		return coded(401, "session_expired_for_tenant", "Your verification for this organization has ended; verify again to continue. You are still signed in.")
 	default:

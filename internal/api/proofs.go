@@ -39,6 +39,28 @@ var proofFree = map[string]bool{
 	"POST /api/session/verify/passkey/finish": true,
 }
 
+// scopedRouteAllowed says whether a session that is for one organisation only
+// (auth.ScopedTo) may use a route at all: not the account itself (its sign-ins,
+// passkeys, password, addresses, sessions, tokens, leaving, the consent of an
+// OAuth client), not a write to a person's account by their id, and not the
+// start of a sign-in that links an identity. What acts in an organisation is
+// the gate's (auth.GateOf: only that organisation). The account's own page is
+// read-only to it ("GET /api/account").
+func scopedRouteAllowed(rt route) bool {
+	p := rt.pattern
+	switch {
+	case p == "/api/account":
+		return rt.method == http.MethodGet
+	case strings.HasPrefix(p, "/api/account/"), strings.HasPrefix(p, "/api/oauth/"):
+		return false
+	case strings.HasPrefix(p, "/api/users/") && rt.method != http.MethodGet:
+		return false
+	case strings.HasPrefix(p, "/api/auth/") && p != "/api/auth/providers":
+		return rt.access.kind == kindPublic && rt.method == http.MethodGet && strings.HasSuffix(p, "/callback")
+	}
+	return true
+}
+
 // verifyResp is what an organisation asks of a session that has not proved
 // itself to it: the code a request into it answers with, the ways to lift it
 // in this session ("sso", "passkey"; none for a disabled organisation), and,
