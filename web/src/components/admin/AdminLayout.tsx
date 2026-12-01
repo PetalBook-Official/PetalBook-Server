@@ -69,7 +69,7 @@ export function AdminLayout({
 
   return (
     <div
-      className="flex min-h-dvh w-full min-w-0 flex-col bg-background [--banner-h:0px] data-[banner]:[--banner-h:calc(3rem+env(safe-area-inset-top,0px))]"
+      className="flex min-h-dvh w-full min-w-0 flex-col bg-background [--banner-h:0px] data-[banner]:[--banner-h:calc(3rem+max(env(safe-area-inset-top,0px),var(--viewas-h)))]"
       data-slot="admin-layout"
       data-banner={banner ? '' : undefined}
     >
