@@ -26,6 +26,9 @@ const PREFIX = /^\/o\/([^/]+)(\/.*)?$/
 const OUTSIDE = /^\/(login|setup|invite|register|forgot|reset-password|verify-email|oauth|as)(\/|$)/
 
 // The organization's slug and the path inside the app, from an address's path: `/o/acme/s/x` is `acme` and `/s/x`.
+// The path inside is always one of this site: `/o/x//host` is `/host` (the slashes at its start are folded into one),
+// and one that starts with a backslash (`/o/x/\\host`, which the browser reads as `//host`) is `/`. A path starting
+// with `//` would be another site's address, which the history refuses to write (the tab would be left blank).
 export function parseAddress(pathname: string): { slug: string | null; path: string } {
   const m = PREFIX.exec(pathname)
   if (!m) return { slug: null, path: pathname }
@@ -35,7 +38,20 @@ export function parseAddress(pathname: string): { slug: string | null; path: str
   } catch {
     slug = m[1]
   }
-  return { slug, path: m[2] ?? '/' }
+  return { slug, path: insidePath(m[2]) }
+}
+
+// The path after `/o/{slug}`, made one of this site.
+function insidePath(rest: string | undefined): string {
+  if (!rest) return '/'
+  const path = rest.replace(/^\/{2,}/, '/')
+  return path.startsWith('/\\') ? '/' : path
+}
+
+// Whether an address's path names an organization and has, inside it, a path of another site (`/o/x//host`).
+export function hasForeignInside(pathname: string): boolean {
+  const rest = PREFIX.exec(pathname)?.[2]
+  return rest !== undefined && (rest.startsWith('//') || rest.startsWith('/\\'))
 }
 
 // The address of a path inside the app, in an organization (the personal home: the path itself).

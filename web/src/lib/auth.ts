@@ -1,12 +1,16 @@
 // Small helpers for the sign-in pages.
 
+import { hasForeignInside } from './orgAddress'
+
 // Where to go after signing in: only a plain path inside the app. A full URL, a
 // protocol-relative `//host`, a backslash, a control character, or one of the
-// sign-in pages themselves (which would loop) all become `/`.
+// sign-in pages themselves (which would loop) all become `/`; so does an organization's address whose path inside is
+// another site's (`/o/x//host`).
 export function safeReturn(raw: string | null | undefined): string {
   if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return '/'
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(raw)) return '/'
+  if (hasForeignInside(raw.split(/[?#]/)[0])) return '/'
   if (/^\/(login|setup|invite|register|forgot|reset-password|verify-email)([/?#]|$)/.test(raw)) return '/'
   return raw
 }

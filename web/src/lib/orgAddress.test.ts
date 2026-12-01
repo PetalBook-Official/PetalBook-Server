@@ -16,6 +16,15 @@ describe('the organization in an address', () => {
     expect(addressFor('acme', '//evil.example')).toBe('//evil.example')
   })
 
+  it('never leaves a path inside that another site could be read from (`//host`, `/\\host`)', () => {
+    expect(parseAddress('/o/x//evil.com')).toEqual({ slug: 'x', path: '/evil.com' })
+    expect(parseAddress('/o/x///evil.com/a')).toEqual({ slug: 'x', path: '/evil.com/a' })
+    expect(parseAddress('/o/x/\\evil.com')).toEqual({ slug: 'x', path: '/' })
+    expect(parseAddress('/o/x//\\evil.com')).toEqual({ slug: 'x', path: '/' })
+    for (const p of ['/o/x//evil.com', '/o/x/\\evil.com', '/o/x/%2F%2Fevil.com'])
+      expect(parseAddress(p).path.startsWith('//'), p).toBe(false)
+  })
+
   it('is written by the history for the organization the tab is in, and never on the pages outside the app', () => {
     const h = createOrgHistory()
     writeAddressOrg('acme')
