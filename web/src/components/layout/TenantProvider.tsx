@@ -1,4 +1,14 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  Fragment,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -6,11 +16,15 @@ import { api, onTenantGate } from '@/api/client'
 import { keys, useSession } from '@/api/hooks'
 import type { TenantVerify } from '@/api/types'
 import { adoptCurrentTenantId, HOME_TENANT } from '@/lib/currentTenant'
+import { keepOnlyIn, setOfflineAllowed } from '@/lib/offline'
+import { addressFor, addressSettled, addressSlug, parseAddress, settleAddress, writeAddressOrg } from '@/lib/orgAddress'
 import { mainClientOf, tenantClient } from '@/lib/tenantClient'
 import { viewAsId } from '@/lib/viewAs'
 import { t } from '@/i18n'
+import { PageFallback } from '@/components/common'
 import { EmergencyBanner } from './EmergencyBanner'
 import { VerifyDialog, VerifyGate } from './TenantVerify'
+import { spaceOfPath, useOtherTenantOfSpace } from './useSpaceTenant'
 
 // The organisation the tab acts in, and the places the person may switch to (docs/api.md, "The current organisation").
 // Under it every query reads through the QueryClient of the current organisation (lib/tenantClient), so what one
@@ -36,6 +50,12 @@ interface TenantState {
   places: Place[]
   switching: boolean
   switchTo: (id: string) => void
+  // The address names an organization that is not one of the person's: the app shows its ordinary not-found page, and
+  // nothing that says whether such an organization exists.
+  notFound: boolean
+  // Moves the tab to an organization of the person's without a choice in the switcher (a link to a space of another
+  // organization of theirs). Its verification step, if it asks one, is shown first, as for any entry.
+  adopt: (id: string) => void
 }
 
 const TenantContext = createContext<TenantState | null>(null)
@@ -50,6 +70,8 @@ export function useTenant(): TenantState {
       places: [],
       switching: false,
       switchTo: () => undefined,
+      notFound: false,
+      adopt: () => undefined,
     }
   )
 }
@@ -60,9 +82,24 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   // No organisation in a view as a person: what the administrator sees is the person's, in the view's own terms.
   if (!user || viewAsId() !== null) {
     adoptCurrentTenantId(null)
+    writeAddressOrg(null)
+    setOfflineAllowed(undefined)
     return children
   }
   return <Provider>{children}</Provider>
+}
+
+// An address of an organization that the router was given whole (the sign-in page sends the person back to one): the
+// organization is taken off it and the app goes on at the path inside, with the organization written back on.
+export function StripOrgAddress() {
+  const { pathname, search, hash } = useLocation()
+  const navigate = useNavigate()
+  useEffect(() => {
+    const { slug, path } = parseAddress(pathname)
+    writeAddressOrg(slug)
+    navigate(slug === null ? '/' : { pathname: path, search, hash }, { replace: true })
+  }, [pathname, search, hash, navigate])
+  return null
 }
 
 // Where an emergency proof reaches: the administration is the only place of the app that reads nothing it does not
@@ -73,12 +110,17 @@ function OnlyAdministration({ children }: { children: ReactNode }) {
   return children
 }
 
+// The organization the address names is the tab's (`/o/{slug}/…`: lib/orgAddress); a space's own address leaves the
+// tab where it is for the space to decide (SpaceGate); any other address is the personal home's, except the first one
+// of the tab, which has no organization to say and takes the one the server remembers (a plain link, a bookmark).
 function Provider({ children }: { children: ReactNode }) {
   const here = useQueryClient()
   const main = mainClientOf(here)
   const navigate = useNavigate()
+  const location = useLocation()
   const user = useSession().data!.user!
-  const [chosen, setChosen] = useState<string | null>(null)
+  // The organization the tab was in, when the address does not say.
+  const [kept, setKept] = useState<string | null>(null)
   const [switching, setSwitching] = useState(false)
 
   const places = useMemo<Place[]>(() => {
@@ -95,31 +137,95 @@ function Provider({ children }: { children: ReactNode }) {
     return [{ id: HOME_TENANT, slug: '', name: t.tenantSwitcher.home, home: true }, ...orgs]
   }, [user.tenants])
 
-  // The tab's own choice while it is still one of the person's places, else the one the server says (their last
-  // choice, or the organisation they administer). Set before the children render: their requests carry it.
   const known = (id: string | null | undefined) => id != null && places.some((p) => p.id === id)
-  const current = known(chosen) ? chosen! : known(user.current) ? user.current! : HOME_TENANT
+  // Where the tab was, while it is still one of the person's places, else the one the server says (their last choice,
+  // or the organisation they administer).
+  const fallback = known(kept) ? kept! : known(user.current) ? user.current! : HOME_TENANT
+  const slug = addressSlug()
+  const named = slug === null ? undefined : places.find((p) => !p.home && p.slug === slug)
+  const notFound = slug !== null && !named
+  const onSpace = location.pathname === '/s' || location.pathname.startsWith('/s/')
+  const current = named ? named.id : slug !== null || onSpace || !addressSettled() ? fallback : HOME_TENANT
+  // Set before the children render: their requests carry it, and their addresses.
   adoptCurrentTenantId(current)
+  const herePlace = places.find((p) => p.id === current)
+  const wanted = herePlace && !herePlace.home ? herePlace.slug : null
+  writeAddressOrg(wanted)
   const client = useMemo(() => tenantClient(main, user.id, current), [main, user.id, current])
 
-  // Entering a place: its cache, its header, and the server told for plain links.
+  // The organization asks for a verification, and the address is a space's: the space may be one of another
+  // organization of the person's, and its pages (SpaceGate, which asks otherwise) are not shown until the step is
+  // taken, so it is asked here, before the step is.
+  // The same when the address names the organization: the space's place is entered instead, with its own address
+  // (adopt, below).
+  const lookup = useOtherTenantOfSpace(
+    onSpace ? spaceOfPath(location.pathname) : '',
+    herePlace?.verify !== undefined,
+    current,
+    places,
+  )
+  if (slug === null && lookup.tenant && kept !== lookup.tenant) setKept(lookup.tenant)
+
+  // The tab's organization is kept for the addresses that do not say (a space's), and the session says what the person
+  // holds where they now act: once for each change, whether it came from the switcher, a link or back and forward.
+  if (kept !== current) setKept(current)
+  const before = useRef<{ tenant: string; client: typeof client } | null>(null)
+  // The tab has an address of its own from here on: one that names no organization is the personal home's.
+  useEffect(() => {
+    settleAddress(true)
+    return () => settleAddress(false)
+  }, [])
+  useEffect(() => {
+    const prev = before.current
+    before.current = { tenant: current, client }
+    if (prev && prev.tenant !== current) {
+      // What the old organization was still reading is not wanted: it would carry the new header.
+      void prev.client.cancelQueries()
+      void main.invalidateQueries({ queryKey: keys.session })
+    }
+  }, [current, client, main])
+
+  // The address shows the organization the tab is in: one that does not (a plain link, or a space's, opened in an
+  // organization) is written again with it, in place, so that reload and back and forward keep it.
+  // A space's address that names none is left to the space (SpaceGate writes it once it knows where the space is; for
+  // an organization that asks for a verification it is known when the lookup above has ended).
+  const spaceSettled = herePlace?.verify !== undefined && !lookup.pending && !lookup.tenant
+  useEffect(() => {
+    if (notFound || slug === wanted || (slug === null && onSpace && !spaceSettled)) return
+    navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true })
+  }, [notFound, slug, wanted, onSpace, spaceSettled, navigate, location.pathname, location.search, location.hash])
+
+  // The copies on this device are kept per organization: of the personal home and those that ask nothing more of
+  // this session. The others go (an organization left, one that asks for a verification, a closed one); a session for
+  // one organization only keeps none.
+  const scoped = Boolean(user.scoped)
+  const allowedTenants = useMemo(
+    () => (scoped ? new Set<string>() : new Set(places.filter((p) => !p.verify).map((p) => p.id))),
+    [places, scoped],
+  )
+  setOfflineAllowed(allowedTenants)
+  useEffect(() => {
+    if (!scoped) void keepOnlyIn(user.id, allowedTenants).catch(() => undefined)
+  }, [user.id, scoped, allowedTenants])
+
+  // Entering a place: the address of its own, and the server told for plain links.
   const enter = useCallback(
     (id: string) => {
+      const place = places.find((p) => p.id === id)
+      if (!place) return
       setSwitching(true)
-      // What the old organisation was still reading is not wanted: it would carry the new header.
-      void client.cancelQueries()
       adoptCurrentTenantId(id)
-      setChosen(id)
+      writeAddressOrg(place.home ? null : place.slug)
+      setKept(id)
       navigate('/')
-      // The session says what the person holds where they now act; and the server remembers the choice for plain
-      // links (a request without the header). A refusal means the person is no longer there: the session says so.
-      void main.invalidateQueries({ queryKey: keys.session })
+      // The server remembers the choice for plain links (a request without the header). A refusal means the person is
+      // no longer there: the session says so.
       api
         .setSessionTenant(id)
         .catch(() => toast.error(t.tenantSwitcher.failed))
         .finally(() => setSwitching(false))
     },
-    [client, main, navigate],
+    [places, navigate],
   )
 
   // The organisation whose verification step is open as a dialog: the person chose it in the switcher, and it asks
@@ -141,7 +247,6 @@ function Provider({ children }: { children: ReactNode }) {
   useEffect(() => onTenantGate(() => void main.invalidateQueries({ queryKey: keys.session })), [main])
 
   // A verification that came back failed says why (the server's redirect carries the code), once.
-  const location = useLocation()
   useEffect(() => {
     const query = new URLSearchParams(location.search)
     const code = query.get('verify_error')
@@ -159,16 +264,14 @@ function Provider({ children }: { children: ReactNode }) {
   const toSecurity = useCallback(() => {
     setAsking(null)
     if (current !== HOME_TENANT) {
-      void client.cancelQueries()
       adoptCurrentTenantId(HOME_TENANT)
-      setChosen(HOME_TENANT)
-      void main.invalidateQueries({ queryKey: keys.session })
+      writeAddressOrg(null)
+      setKept(HOME_TENANT)
       void api.setSessionTenant(HOME_TENANT).catch(() => undefined)
     }
     navigate('/settings/security')
-  }, [current, client, main, navigate])
+  }, [current, navigate])
 
-  const herePlace = places.find((p) => p.id === current)
   const asked = asking === null ? undefined : places.find((p) => p.id === asking)
 
   // The tab is in an organization it holds by its emergency proof: its administration, and the bar that says so.
@@ -177,30 +280,65 @@ function Provider({ children }: { children: ReactNode }) {
     () => (herePlace && holding ? { tenant: herePlace.id, until: holding.until ?? '' } : null),
     [herePlace, holding],
   )
+  // A link that leads to a place of the person's (a space of it): the tab goes there, as for a choice made in the
+  // switcher but for the address, which is the link's own. When that address names another organization (a link kept
+  // from before the space moved, or one to a space of the personal home under `/o/{slug}/`), the organization it names
+  // would put the tab straight back: the address is written again, in place, for the place the space is in (the plain
+  // path for the home). The path inside is the same, so the router's location does not change: only the address does,
+  // before anything renders again, with no entry added to the history.
+  const adopt = useCallback(
+    (id: string) => {
+      const place = places.find((p) => p.id === id)
+      if (id === current || !place) return
+      if (addressSlug() !== null) {
+        const to = place.home ? null : place.slug
+        writeAddressOrg(to)
+        const { path } = parseAddress(window.location.pathname)
+        window.history.replaceState(
+          window.history.state,
+          '',
+          addressFor(to, path) + window.location.search + window.location.hash,
+        )
+      }
+      adoptCurrentTenantId(id)
+      setKept(id)
+    },
+    [current, places],
+  )
+  // The address is the browser's, written outside React (adopt writes it, then moves the tab): an effect's work.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (slug !== null && lookup.tenant) adopt(lookup.tenant)
+  }, [slug, lookup.tenant, adopt])
   const state = useMemo(
-    () => ({ emergency, current, places, switching, switchTo }),
-    [emergency, current, places, switching, switchTo],
+    () => ({ emergency, current, places, switching, switchTo, notFound, adopt }),
+    [emergency, current, places, switching, switchTo, notFound, adopt],
   )
   return (
     <TenantContext.Provider value={state}>
       <QueryClientProvider client={client}>
-        {herePlace && emergency && (
-          <EmergencyBanner org={herePlace.name} until={emergency.until} onLeave={() => enter(HOME_TENANT)} />
-        )}
-        {herePlace?.verify && !emergency ? (
-          // The organisation the tab is in asks: the step stands in place of its pages.
-          <VerifyGate
-            key={herePlace.id}
-            place={herePlace}
-            onVerified={() => main.invalidateQueries({ queryKey: keys.session })}
-            onHome={() => enter(HOME_TENANT)}
-            toSecurity={toSecurity}
-          />
-        ) : emergency ? (
-          <OnlyAdministration>{children}</OnlyAdministration>
-        ) : (
-          children
-        )}
+        {/* One tree for each organization: a query that lived under another organization's client would keep it. */}
+        <Fragment key={current}>
+          {herePlace && emergency && (
+            <EmergencyBanner org={herePlace.name} until={emergency.until} onLeave={() => enter(HOME_TENANT)} />
+          )}
+          {herePlace?.verify && !emergency && (lookup.pending || lookup.tenant) ? (
+            <PageFallback />
+          ) : herePlace?.verify && !emergency ? (
+            // The organisation the tab is in asks: the step stands in place of its pages.
+            <VerifyGate
+              key={herePlace.id}
+              place={herePlace}
+              onVerified={() => main.invalidateQueries({ queryKey: keys.session })}
+              onHome={() => enter(HOME_TENANT)}
+              toSecurity={toSecurity}
+            />
+          ) : emergency ? (
+            <OnlyAdministration>{children}</OnlyAdministration>
+          ) : (
+            children
+          )}
+        </Fragment>
         {asked?.verify && asked.id !== current && (
           <VerifyDialog
             key={asked.id}

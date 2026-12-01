@@ -46,4 +46,6 @@ export const offlineZhCN = {
   loadFailed: '读不出这台设备上的离线数据',
   offByAdmin: '管理员关闭了离线副本。这台设备上不保存任何内容，这个账号原来在这里的副本也会被删除。',
   unsupported: '这个浏览器不能在本机保存数据。',
+  keptNowhere:
+    '这次登录不在这台设备上保存离线副本：它只用于一个组织，或在这里的权限受到限制。用你自己的账号完整登录后才能保存副本。',
 } as const

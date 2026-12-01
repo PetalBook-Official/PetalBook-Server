@@ -113,6 +113,7 @@ function probes(fx: FixtureServer): Call[] {
     ['POST', '/api/spaces/default/pages/batch', { op: 'move', ids: [other.id], folder: '工作' }],
     // folders, tags, appearance
     ['GET', '/api/spaces/default/tree'],
+    ['GET', '/api/spaces/default/tenant'],
     ['POST', '/api/spaces/default/folders', { path: '新文件夹' }],
     ['POST', '/api/spaces/default/folders/move', { from: '新文件夹', to: '改名文件夹' }],
     ['PUT', '/api/spaces/default/folders/type', { folder: '工作', type: 'task' }],

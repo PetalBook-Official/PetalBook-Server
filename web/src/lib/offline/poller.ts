@@ -4,9 +4,11 @@
 
 import { api, ApiError } from '@/api/client'
 import { spacesOf } from './registry'
-import { clearAccount, existingStore } from './manager'
+import { clearOwner, existingStore } from './manager'
 import { classify, syncSpace, type SyncOptions, type SyncResult } from './sync'
 import { noteNetworkFailure, noteNetworkOk } from './status'
+import { tenantOfOwner } from './owner'
+import { runInTenant } from '@/lib/currentTenant'
 
 export const POLL_MS = 60_000
 const HEADS_AT_ONCE = 100
@@ -45,8 +47,11 @@ export const onOfflineOff = (l: (user: string) => void) => {
   offListeners.add(l)
   return () => void offListeners.delete(l)
 }
-async function refused(user: string) {
-  await clearAccount(user).catch(() => undefined)
+// Only an answer to a request made for the organisation whose copies these are says so: one made for another (the tab
+// moved while it was on its way) says nothing of them.
+async function refused(user: string, madeFor: string | null | undefined) {
+  if (madeFor !== undefined && madeFor !== tenantOfOwner(user)) return
+  await clearOwner(user).catch(() => undefined)
   offListeners.forEach((l) => l(user))
 }
 
@@ -92,7 +97,7 @@ export async function syncNow(user: string, space: string, opts: SyncOptions = {
       if (result.outcome === 'ok') noteNetworkOk()
       else if (result.outcome === 'offline') noteNetworkFailure()
       listeners.forEach((l) => l({ space, result }))
-      if (result.outcome === 'off') await refused(user)
+      if (result.outcome === 'off') await refused(user, result.madeFor)
       // Asked again meanwhile: only after a sync that got through (a failing one is left to the next poll).
       if (result.outcome === 'ok' && again.has(space) && !opts.signal?.aborted) continue
       return result
@@ -109,9 +114,16 @@ export async function pollOnce(user: string, signal?: AbortSignal, now: () => nu
   if (!spaces.length) return
   const heads: Record<string, string> = {}
   const missing: string[] = []
+  // The heads are asked for the organisation the copies are of, whatever the tab is in by then (lib/currentTenant).
+  const tenant = tenantOfOwner(user)
+  const ask = (batch: string[]) => {
+    if (tenant === null) return api.syncHeads(batch, signal)
+    const s = signal ?? new AbortController().signal
+    return runInTenant(tenant, () => api.syncHeads(batch, s), s)
+  }
   try {
     for (let i = 0; i < spaces.length; i += HEADS_AT_ONCE) {
-      const r = await api.syncHeads(spaces.slice(i, i + HEADS_AT_ONCE), signal)
+      const r = await ask(spaces.slice(i, i + HEADS_AT_ONCE))
       Object.assign(heads, r.heads)
       missing.push(...(r.missing ?? []))
     }
@@ -120,7 +132,7 @@ export async function pollOnce(user: string, signal?: AbortSignal, now: () => nu
     if (c === 'offline') noteNetworkFailure()
     else if (c === 'off') {
       noteNetworkOk()
-      await refused(user)
+      await refused(user, e instanceof ApiError ? e.madeFor : undefined)
     }
     return
   }

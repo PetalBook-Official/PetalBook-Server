@@ -33,6 +33,10 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 //   MOCK_ORGS=1      mail, tenants, registration and creating one's own organization are on; the administrator
 //                    also administers two tenants of their own (the console's scope selector); the second one
 //                    asks for a verification (a lock in the switcher, and the verification step)
+//   MOCK_MANY_ORGS=1 with MOCK_ORGS: the administrator is in eight more organizations (ten, with the personal home eleven
+//                    places: the switcher has a search box past eight), one of them with a long name. The log prints
+//                    links to a space of Acme, Northwind (which asks for a verification) and the home: opened while the
+//                    tab is in another organization, each moves the tab to its organization
 //   MOCK_EMERGENCY=1 with MOCK_ORGS: the administrator is an emergency account of Acme and of Northwind (whose single
 //                    sign-on is asked for: the verification step offers "Emergency access", which opens its administration
 //                    for an hour, under a bar that says so); the second administrator of Acme has no passkey (not ready)
@@ -81,6 +85,9 @@ const SSO_DOMAINS: NonNullable<FixtureOptions['ssoDomains']> = {
     enforced: false,
   },
 }
+
+// The spaces whose plain links the log prints (MOCK_MANY_ORGS), by organization.
+const deepLinks: Record<string, string> = {}
 
 const REMOTE_STATES = ['ok', 'offline', 'rewritten', 'error'] as const
 
@@ -180,10 +187,22 @@ function seedAccounts(d: FixtureData) {
       },
     ]
     if (d.auth.invite) d.auth.invite.tenant = { id: '01TNGAMMA', slug: 'gamma', name: 'Gamma Labs' }
-    for (const [slug, name] of [
+    const orgs: [string, string][] = [
       ['acme', 'Acme'],
       ['northwind', 'Northwind Traders International Holdings (Europe, Middle East and Africa)'],
-    ]) {
+    ]
+    if (process.env.MOCK_MANY_ORGS === '1')
+      orgs.push(
+        ['harbor', 'Harbor Lights'],
+        ['juniper', 'Juniper Studio'],
+        ['kestrel', 'Kestrel Robotics'],
+        ['lantern', 'Lantern Press'],
+        ['meridian', 'Meridian Health Collaborative of Greater Metropolitan Areas'],
+        ['nimbus', 'Nimbus Cloud'],
+        ['orchid', '兰花实验室'],
+        ['pioneer', 'Pioneer School'],
+      )
+    for (const [slug, name] of orgs) {
       const id = `01TN${slug.toUpperCase().padEnd(6, 'X').slice(0, 6)}`
       d.admin.tenants.push({ ...d.admin.tenants[0], id, slug, name, default: false, origin: 'admin' })
       d.admin.scopeTenants.push(id)
@@ -201,8 +220,28 @@ function seedAccounts(d: FixtureData) {
       }))
       // Each organization has a space of its own: the switcher changes what the lists show (the personal home has
       // the administrator's own spaces, and nothing of an organization's).
-      const own = sharedSpace(d, 'owner', slug === 'acme' ? 'Acme 手册' : 'Northwind 公告')
+      const own = sharedSpace(
+        d,
+        'owner',
+        slug === 'acme' ? 'Acme 手册' : slug === 'northwind' ? 'Northwind 公告' : `${name} 笔记`,
+      )
       own.tenant = id
+      if (slug === 'acme' || slug === 'northwind') deepLinks[slug] = own.info.id
+      // Two people asked to join Acme by an address on its domain: the members page says they wait.
+      if (slug === 'acme')
+        d.admin.joinRequests[id] = ['bo.li', 'carla.ng'].map((username, i) => ({
+          id: `01JRWAIT0${i + 1}`,
+          username,
+          name: username,
+          email: `${username}@acme.example`,
+          domain: 'acme.example',
+          state: 'pending' as const,
+          created: '2026-11-30T08:00:00Z',
+          expires: '2026-12-30T08:00:00Z',
+          decidedAt: null,
+          decidedBy: null,
+          user: null,
+        }))
       // The second one requires its single sign-on: the switcher shows a lock, and choosing it the verification step.
       if (slug === 'northwind')
         d.auth.gates = {
@@ -270,6 +309,10 @@ export function mockApi(): Plugin {
             `[mock] sign in as ${MOCK_ADMIN.username} / ${MOCK_ADMIN.password}; invite link: ${origin}/invite#${INVITE_TOKEN}`,
           )
           if (process.env.MOCK_OAUTH === '1') console.log(`[mock] consent page: ${origin}/oauth/consent?req=dev`)
+          if (process.env.MOCK_ORGS === '1')
+            console.log(
+              `[mock] a plain link to a space of another organization: ${origin}/s/${deepLinks.acme} (Acme), ${origin}/s/${deepLinks.northwind} (Northwind, which asks for a verification); an address of one: ${origin}/o/acme/, one that is not theirs: ${origin}/o/nowhere/`,
+            )
         }
       })
       vite.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next) => {

@@ -234,6 +234,22 @@ func mayAct(p *auth.Principal, tenant string) bool {
 	return tenant == store.DefaultTenantID || p.Access.Active(tenant)
 }
 
+// getSpaceTenant answers GET /api/spaces/{space}/tenant: the organisation a space is in, so that a link to a space
+// of another organisation of the same person opens it there. It is a space route: a person who cannot read the
+// space is told "No such space" exactly as for one that does not exist, and the person must also be an active
+// member of the space's organisation, so the answer is something they already know. A closed organisation answers
+// its verification step before this runs, as for any space route.
+func (s *server) getSpaceTenant(c *call) {
+	t := c.sp.Info.TenantID
+	if !s.single && !mayAct(c.p, t) {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
+		return
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Tenant string `json:"tenant"`
+	}{t})
+}
+
 // putSessionTenant answers PUT /api/session/tenant: the session's current
 // organisation, which the switcher sets and which plain links fall back to.
 func (s *server) putSessionTenant(c *call) {

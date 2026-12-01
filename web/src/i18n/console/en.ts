@@ -221,6 +221,9 @@ export const consoleEn: ConsoleMessages = {
     notReadyHint: 'Needs a password and a passkey',
     emergencyTitle: 'Emergency accounts',
     emergencyCount: (n: number) => `${n} of 2`,
+    waiting: (n: number, more: boolean) =>
+      `${more ? `${n}+` : n} ${n === 1 && !more ? 'person has' : 'people have'} asked to join and ${n === 1 && !more ? 'is' : 'are'} waiting for a decision.`,
+    waitingReview: 'Review requests',
     emergencyHelp:
       'One or two administrators who get into this organization with a password and a passkey when single sign-on does not work. The entry lasts one hour and opens administration only; every use is recorded and the other administrators are told.',
     emergencyNone:

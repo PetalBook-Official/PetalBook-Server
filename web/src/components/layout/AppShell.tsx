@@ -8,6 +8,7 @@ import { OnboardingHost } from '@/components/onboarding/OnboardingHost'
 import { BrowserNotifier } from '@/components/notifications/BrowserNotifier'
 import { AppSidebar } from './AppSidebar'
 import { QuickCaptureProvider } from './QuickCapture'
+import { NotFoundPage } from '@/pages/NotFoundPage'
 import { useTenant } from './TenantProvider'
 import { OfflineBanner, OfflineSync } from './OfflineSync'
 import { viewAsId } from '@/lib/viewAs'
@@ -24,7 +25,8 @@ export function AppShell() {
   // The administration has a sidebar of its own, in place of the app's.
   const inAdmin = useLocation().pathname.startsWith('/admin')
   // An emergency proof opens the administration only: nothing that reads spaces, notifications or copies is started.
-  const emergency = useTenant().emergency !== null
+  const { emergency: proof, notFound } = useTenant()
+  const emergency = proof !== null
   return (
     <SidebarProvider>
       <QuickCaptureProvider>
@@ -44,7 +46,8 @@ export function AppShell() {
             <SidebarInset className="min-w-0">
               <OfflineBanner />
               <ErrorBoundary>
-                <Outlet />
+                {/* An address of an organization that is not the person's: the ordinary page, and nothing else. */}
+                {notFound ? <NotFoundPage /> : <Outlet />}
               </ErrorBoundary>
             </SidebarInset>
           </FileOpsProvider>

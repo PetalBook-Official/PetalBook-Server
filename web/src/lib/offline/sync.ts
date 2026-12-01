@@ -7,6 +7,8 @@ import { isRemoved, type CatalogEntry, type Page } from '@/api/types'
 import { wantedText } from './scope'
 import { OfflineStore, pageBytes } from './store'
 import { totalBytes } from './registry'
+import { tenantOfOwner } from './owner'
+import { bindTenant } from '@/lib/currentTenant'
 
 // What this device keeps of text, over every account (docs/design/milestones/phase-4.md, 4.1).
 export const DEFAULT_CAP_BYTES = 200 * 1024 * 1024
@@ -24,6 +26,8 @@ export interface SyncResult {
   // The catalogue or the text changed: lists on screen are out of date.
   changed: boolean
   message?: string
+  // The organisation the request that failed was made for (lib/currentTenant), when the server answered it.
+  madeFor?: string | null
 }
 export interface SyncOptions {
   signal?: AbortSignal
@@ -60,6 +64,9 @@ const isExpired = (e: unknown) => e instanceof ApiError && e.status === 410 && e
 export async function syncSpace(store: OfflineStore, opts: SyncOptions = {}): Promise<SyncResult> {
   if (store.closed) return CLEARED
   const { signal, done } = either(opts.signal, store.signal)
+  // Its requests are made for the organisation the copy is of, whatever the tab is in meanwhile (lib/currentTenant).
+  const tenant = tenantOfOwner(store.user)
+  if (tenant !== null) bindTenant(signal, tenant)
   let r: SyncResult
   try {
     r = await store.busy(() => syncOnce(store, { ...opts, signal }))
@@ -92,9 +99,13 @@ async function syncOnce(store: OfflineStore, opts: SyncOptions): Promise<SyncRes
       if (store.closed) return CLEARED
       return { outcome: 'error', changed, message: classify(w).message }
     }
-    return { outcome: c.outcome, changed, message: c.message }
+    return { outcome: c.outcome, changed, message: c.message, ...madeForOf(e) }
   }
 }
+
+// The organisation the request that failed was made for, when the failure is an answer of the server's.
+const madeForOf = (e: unknown): { madeFor?: string | null } =>
+  e instanceof ApiError && e.madeFor !== undefined ? { madeFor: e.madeFor } : {}
 
 // A signal that aborts when either does (AbortSignal.any is not in every browser the app supports), and what lets
 // go of the two (the copy's lives as long as the copy).

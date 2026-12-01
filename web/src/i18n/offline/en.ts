@@ -52,4 +52,6 @@ export const offlineEn: OfflineMessages = {
   offByAdmin:
     'Offline copies are turned off by your administrators. Nothing is kept on this device, and any copy this account had here is deleted.',
   unsupported: 'This browser cannot keep data on this device.',
+  keptNowhere:
+    'This session keeps no offline copies on this device: it is for one organization only, or its access here is limited. Sign in as yourself to keep copies.',
 }

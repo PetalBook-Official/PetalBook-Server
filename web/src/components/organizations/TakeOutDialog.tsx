@@ -145,7 +145,7 @@ export function TakeOutDialog({
                 {needs.length > 0 && (
                   <section className="grid gap-3" data-slot="plan-heir">
                     <p role="alert" className="text-destructive">
-                      {torg.needsHeir}
+                      {torg.needsHeir(user === null, needs.length)}
                     </p>
                     {needs.map((n) => (
                       <HeirPicker

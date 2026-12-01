@@ -22,7 +22,41 @@ export function adoptCurrentTenantId(id: string | null): void {
   current = id
 }
 
-// The header a request carries now, if the tab has a current organisation.
-export function tenantHeader(): Record<string, string> {
-  return current ? { [TENANT_HEADER]: current } : {}
+// A request carries the organisation it was made for, not the one the tab is in when it is sent or answered: what an
+// organisation's query client runs (lib/tenantClient), and what the copies of one organisation sync (lib/offline), keeps
+// its organisation however the tab moves meanwhile. As for the console's scope (lib/adminScope): a function run for an
+// organisation (runInTenant) makes its requests before its first await for it, and every request made later with the
+// abort signal it was given (bindTenant). Anything else (a component's own call) is made for the tab's organisation.
+const bySignal = new WeakMap<AbortSignal, string>()
+let running: string | null = null
+
+// Notes that requests made with signal are made for tenant.
+export function bindTenant(signal: AbortSignal, tenant: string): void {
+  bySignal.set(signal, tenant)
+}
+
+// The organisation requests made with signal were bound to, if any.
+export const tenantOfSignal = (signal: AbortSignal): string | undefined => bySignal.get(signal)
+
+// Calls fn for tenant: every request it makes at once, and every one made later with `signal`, is made for it.
+export function runInTenant<T>(tenant: string, fn: () => T, signal?: AbortSignal): T {
+  if (signal) bySignal.set(signal, tenant)
+  const prev = running
+  running = tenant
+  try {
+    return fn()
+  } finally {
+    running = prev
+  }
+}
+
+// The organisation a request is made for, decided when it is made: its signal's, that of the function making it, or
+// the tab's (null: none).
+export function tenantOfRequest(signal?: AbortSignal | null): string | null {
+  return (signal ? bySignal.get(signal) : undefined) ?? running ?? current
+}
+
+// The header of a request made for tenant (none for null).
+export function tenantHeaderFor(tenant: string | null): Record<string, string> {
+  return tenant ? { [TENANT_HEADER]: tenant } : {}
 }

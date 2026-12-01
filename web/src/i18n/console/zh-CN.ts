@@ -218,6 +218,8 @@ export const consoleZhCN = {
     notReadyHint: '需要密码和通行密钥',
     emergencyTitle: '应急账号',
     emergencyCount: (n: number) => `${n} / 2`,
+    waiting: (n: number, more: boolean) => `有 ${more ? `${n} 位以上` : `${n} 位`}申请加入的人在等你决定。`,
+    waitingReview: '去处理申请',
     emergencyHelp:
       '一到两位管理员，在单点登录用不了时，用密码加通行密钥进入这个组织。进入后只持续一小时、只能使用管理功能，每次使用都会记录，并通知其他管理员。',
     emergencyNone: '还没有应急账号。要让这个组织只许单点登录，至少要先指定一个。',

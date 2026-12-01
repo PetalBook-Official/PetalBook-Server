@@ -116,6 +116,10 @@ describe('sign-in return paths', () => {
       '/login?return=%2F',
       '/setup',
       '/invite#x',
+      // An organization's address whose path inside is another site's.
+      '/o/x//evil.example',
+      '/o/x///evil.example/a',
+      '/o/x//',
     ])
       expect(safeReturn(bad as string | null), String(bad)).toBe('/')
   })

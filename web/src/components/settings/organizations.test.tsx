@@ -119,7 +119,7 @@ describe('the organizations section', () => {
     await settle(() => document.querySelector('[data-slot="heir-picker"]') !== null, 'the heir picker')
     const confirm = confirmButton()!
     expect((confirm as HTMLButtonElement).disabled).toBe(true)
-    expect(document.body.textContent).toContain(torg.needsHeir)
+    expect(document.body.textContent).toContain(torg.needsHeir(true, 1))
   })
 
   it('offers the suggested heir chosen, and hands the space only to whom the person confirms', async () => {

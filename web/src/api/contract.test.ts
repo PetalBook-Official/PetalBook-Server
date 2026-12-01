@@ -521,7 +521,7 @@ function suite(target: Target) {
           name: `名 ${name}`,
           password,
         })
-        expect(r.status).toBe(201)
+        expect(r.status, JSON.stringify(r.json)).toBe(201)
         created.users.push(r.json.user.id)
         return { browser: b, user: r.json.user as User, password }
       }
@@ -1247,6 +1247,17 @@ function suite(target: Target) {
           expect(mixed.status).toBe(400)
           const { spaces } = (await call(m.browser, 'GET', '/api/spaces')).json as { spaces: SpaceInfo[] }
           expect(spaces.find((s) => s.id === made.json.id)).toMatchObject({ name: 'Good', inbox: 'Keep' })
+        })
+
+        it('a space says its organisation to its members, and is a space that does not exist to anyone else', async () => {
+          const m = await newMember(uniq('tn1'))
+          const sp = await call(m.browser, 'POST', '/api/spaces', { name: 'Where' })
+          const own = await call(m.browser, 'GET', `/api/spaces/${sp.json.id}/tenant`)
+          expect([own.status, typeof own.json.tenant]).toEqual([200, 'string'])
+          const other = await newMember(uniq('tn2'))
+          const unseen = await call(other.browser, 'GET', `/api/spaces/${sp.json.id}/tenant`)
+          const none = await call(other.browser, 'GET', '/api/spaces/0000000ZZZ/tenant')
+          expect([unseen.status, unseen.json]).toEqual([404, none.json])
         })
 
         it('the inbox is only a name: no folder until a page is made in it, and changing it moves nothing', async () => {

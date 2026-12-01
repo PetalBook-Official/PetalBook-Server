@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { adminApi, useOrgMembersPage } from '@/api/admin'
+import { adminApi, useJoinRequests, useOrgMembersPage } from '@/api/admin'
 import { ApiError } from '@/api/client'
 import { keys, useSession } from '@/api/hooks'
 import type { MemberState, OrgMember, OrgMembersParams, Role } from '@/api/types'
@@ -91,6 +91,11 @@ export function MembersList({ tenant }: { tenant: string }) {
   // The emergency accounts are counted among the organization's administrators, not among the rows of this page.
   const admins = useOrgMembersPage(tenant, { role: 'admin', sort: 'name', limit: 200 })
   const emergencyRows = (admins.data?.members ?? []).filter((m) => m.emergency)
+  // People who asked to join by an address on the organization's domain wait for a decision, which is made on the
+  // sign-in page; the members page says that some wait. (An administrator without the key is refused: nothing shown.)
+  const waiting = useJoinRequests(canSettings ? tenant : '', false)
+  const waitingCount = waiting.data?.pages.flatMap((p) => p.items).length ?? 0
+  const waitingMore = (waiting.data?.pages.at(-1)?.next ?? null) !== null
 
   const reload = () => {
     void qc.invalidateQueries({ queryKey: keys.users })
@@ -260,6 +265,20 @@ export function MembersList({ tenant }: { tenant: string }) {
         )}
       </div>
       <FormMessage>{error}</FormMessage>
+      {waitingCount > 0 && (
+        <p
+          data-slot="members-waiting"
+          className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-muted/40 p-3 text-sm"
+        >
+          <span className="min-w-0">{tm.waiting(waitingCount, waitingMore)}</span>
+          <Link
+            to={adminPath('settings', 'signin')}
+            className="inline-flex min-h-11 shrink-0 items-center underline underline-offset-4 sm:min-h-0"
+          >
+            {tm.waitingReview}
+          </Link>
+        </p>
+      )}
       <section
         aria-labelledby="emergency-accounts"
         data-slot="emergency-accounts"
