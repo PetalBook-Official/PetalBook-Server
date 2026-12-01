@@ -133,7 +133,45 @@ export const authRoutes: Route[] = [
       return { sso: at < 0 ? null : (c.data.auth.ssoDomains[email.slice(at + 1).toLowerCase()] ?? null) }
     },
   ],
-  ['POST', '/api/auth/:kind/:slug/start', (c) => ({ url: `/api/auth/${c.params.kind}/${c.params.slug}/callback` })],
+  [
+    'POST',
+    '/api/auth/:kind/:slug/start',
+    (c) => {
+      // Verifying the session for an organization: the fixture has no identity provider to go to, so the round trip
+      // is over when it starts (the organization asks nothing any more) and the browser goes straight back.
+      if (c.body.intent === 'verify') {
+        const id = currentTenantOf(c.data, c.data.auth.signedIn ?? '', String(c.body.tenant))
+        if (!c.data.auth.gates?.[id]?.methods.includes('sso'))
+          throw new Refusal(404, 'not_found', 'Single sign-on is not configured.')
+        delete c.data.auth.gates[id]
+        return { url: typeof c.body.return === 'string' && c.body.return.startsWith('/') ? c.body.return : '/' }
+      }
+      return { url: `/api/auth/${c.params.kind}/${c.params.slug}/callback` }
+    },
+  ],
+  // Presenting a passkey to the session, for an organization that asks for one.
+  [
+    'POST',
+    '/api/session/verify/passkey/begin',
+    (c) => {
+      if (c.body.tenant) currentTenantOf(c.data, c.data.auth.signedIn ?? '', String(c.body.tenant))
+      c.data.auth.verifying = c.body.tenant ? String(c.body.tenant) : ''
+      return {
+        ceremony: 'ceremony-verify',
+        options: { challenge: 'Y2hhbGxlbmdl', rpId: 'localhost', timeout: 300000, userVerification: 'required' },
+      }
+    },
+  ],
+  [
+    'POST',
+    '/api/session/verify/passkey/finish',
+    (c) => {
+      const id = c.data.auth.verifying
+      if (id && c.data.auth.gates?.[id]?.methods.includes('passkey')) delete c.data.auth.gates[id]
+      c.data.auth.verifying = undefined
+      return undefined
+    },
+  ],
   [
     'GET',
     '/api/captcha',
@@ -302,7 +340,8 @@ export const authRoutes: Route[] = [
       version: 'fixture',
       maxUpload: 10 << 20,
       maxImport: 100 << 20,
-      spaces: c.data.spaces.map((s) => s.info),
+      // Nothing of an organization the session has not proved itself to.
+      spaces: c.data.spaces.filter((s) => !c.data.auth.gates?.[s.tenant ?? HOME_ID]).map((s) => s.info),
     }),
   ],
   [

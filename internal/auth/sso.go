@@ -537,14 +537,16 @@ func oneParam(q url.Values, k string) (string, bool) {
 }
 
 func failURL(intent, code string) string {
+	if intent == "verify" {
+		// Back in the app, which shows the organisation's verification step
+		// again with the reason (its own parameter: ?sso_error= is the sign-in
+		// page's and the settings').
+		return "/?verify_error=" + code
+	}
 	base := "/login"
 	switch intent {
 	case "link":
 		base = "/settings"
-	case "verify":
-		// Back in the app, which shows the organisation's verification step
-		// again with the reason.
-		base = "/"
 	case "test":
 		base = "/admin/security/providers"
 	}

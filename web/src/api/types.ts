@@ -1051,6 +1051,9 @@ export type ErrorCode =
   | 'join_decided'
   | 'join_limit'
   | 'tenant_disabled'
+  | 'tenant_sso_required'
+  | 'session_expired_for_tenant'
+  | 'no_passkey'
   | 'confirm_required'
   | 'provider_in_use'
   | 'group_not_found'
@@ -2863,6 +2866,20 @@ export interface UserTenant {
   name: string
   role: Role
   state: 'active' | 'suspended'
+  // What the organization asks of this session before it is entered (docs/api.md, "Security rules per
+  // organisation"); absent when the session may act there.
+  verify?: TenantVerify
+}
+// The code a request into the organization answers with until the session has proved itself, the ways to do that in
+// this session (none: the organization is disabled, or only a new sign-in will do), and, for its single sign-on,
+// where it starts and the provider's name.
+export type TenantGateCode =
+  'tenant_sso_required' | 'passkey_required' | 'session_expired_for_tenant' | 'tenant_disabled'
+export interface TenantVerify {
+  code: TenantGateCode
+  methods: ('sso' | 'passkey')[]
+  start?: string
+  provider?: string
 }
 export interface UsersPage {
   users: User[]

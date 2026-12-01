@@ -256,19 +256,19 @@ func (s *Service) gate(ctx context.Context, st *secState, code, tenant string, p
 	return g
 }
 
-// Error is the refusal of a closed gate.
+// Error is the refusal of a closed gate. (The codes are written out: the list
+// of error codes the web app has a text for is read from the source.)
 func (g Gate) Error() *Error {
 	switch g.Code {
 	case GateSSO:
-		return coded(http.StatusForbidden, g.Code, "This organization asks you to sign in with its single sign-on to continue. Your personal space is not affected.")
+		return coded(403, "tenant_sso_required", "This organization asks you to sign in with its single sign-on to continue. Your personal space is not affected.")
 	case GatePasskey:
-		return coded(http.StatusForbidden, g.Code, "This organization asks for a passkey to continue. Your personal space is not affected.")
+		return coded(403, "passkey_required", "This organization asks for a passkey to continue. Your personal space is not affected.")
 	case GateExpired:
-		return coded(http.StatusUnauthorized, g.Code, "Your verification for this organization has ended; verify again to continue. You are still signed in.")
-	case GateDisabled:
-		return coded(http.StatusForbidden, g.Code, "This organization is disabled.")
+		return coded(401, "session_expired_for_tenant", "Your verification for this organization has ended; verify again to continue. You are still signed in.")
+	default:
+		return coded(403, "tenant_disabled", "This organization is disabled.")
 	}
-	return nil
 }
 
 // idleProofs marks, on a session that sat idle for gap, every organisation

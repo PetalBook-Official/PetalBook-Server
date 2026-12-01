@@ -187,6 +187,8 @@ type call struct {
 	self *auth.Principal
 	// started is the cookie value of the session this request began (a sign-in).
 	started string
+	// entered is the tenant of the request's space once its gate was asked and found open.
+	entered string
 }
 
 func (c *call) user() store.User { return c.p.User }
@@ -603,7 +605,6 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			return
 		}
 		c.self = c.p
-		entered := "" // the tenant of the space, once its gate was asked
 		if viewing && (c.p != nil || rt.access.kind != kindPublic) && !s.enterViewAs(c) {
 			return
 		}
@@ -652,7 +653,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				if !s.enter(c, t) {
 					return
 				}
-				entered = t
+				c.entered = t
 			}
 		}
 		if !s.featureGate(c, rt) {
@@ -664,10 +665,6 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 			defer c.sp.Release()
-			// A space reached otherwise than as its member (an administrator's way in) is its tenant's too.
-			if !s.single && c.sp.Info.TenantID != entered && !s.enter(c, c.sp.Info.TenantID) {
-				return
-			}
 			if !s.single && c.p != nil && c.scope.tenant != c.sp.Info.TenantID {
 				c.scope.tenant = c.sp.Info.TenantID
 				if !s.featureGate(c, rt) {
@@ -779,6 +776,13 @@ func (s *server) openSpace(c *call, rt route) bool {
 		return false
 	}
 	c.sp = h
+	// A space reached otherwise than as its member (an administrator's way in) is its tenant's too: the
+	// organisation's proof comes before anything is said of the space.
+	if !s.single && h.Info.TenantID != c.entered && !s.enter(c, h.Info.TenantID) {
+		h.Release()
+		c.sp = nil
+		return false
+	}
 	if h.Info.ViaAdmin && rt.access.memberOnly {
 		h.Release()
 		c.sp = nil

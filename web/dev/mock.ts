@@ -31,7 +31,8 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 //   MOCK_OAUTH=1     the server has an authorization server: a consent page to look at, and a connected app
 //   MOCK_EMAILS=1    mail is on, an account may have several addresses, and the administrator has two
 //   MOCK_ORGS=1      mail, tenants, registration and creating one's own organization are on; the administrator
-//                    also administers two tenants of their own (the console's scope selector)
+//                    also administers two tenants of their own (the console's scope selector); the second one
+//                    asks for a verification (a lock in the switcher, and the verification step)
 //   MOCK_TENANT_ADMIN=1  the administrator is a tenant administrator, not a site administrator
 //   MOCK_NARROW_ROLE=1   with MOCK_MEMBER_ADMIN: the role in Acme only reads
 //   MOCK_MEMBER_ADMIN=1  with MOCK_ORGS: a plain member who administers only Acme (the console opens in its scope)
@@ -176,6 +177,16 @@ function seedAccounts(d: FixtureData) {
       // the administrator's own spaces, and nothing of an organization's).
       const own = sharedSpace(d, 'owner', slug === 'acme' ? 'Acme 手册' : 'Northwind 公告')
       own.tenant = id
+      // The second one requires its single sign-on: the switcher shows a lock, and choosing it the verification step.
+      if (slug === 'northwind')
+        d.auth.gates = {
+          [id]: {
+            code: 'tenant_sso_required',
+            methods: ['sso', 'passkey'],
+            start: '/api/auth/oidc/northwind-sso/start',
+            provider: 'Northwind ID',
+          },
+        }
     }
   }
   if (process.env.MOCK_JOIN === '1') {

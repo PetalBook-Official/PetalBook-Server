@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Building2, Check, ChevronsUpDown, House } from 'lucide-react'
+import { Building2, Check, ChevronsUpDown, House, Lock } from 'lucide-react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import {
   DropdownMenu,
@@ -19,10 +19,18 @@ const SEARCH_FROM = 8
 const Mark = ({ place }: { place: Place }) =>
   place.home ? <House className="size-4 shrink-0" /> : <Building2 className="size-4 shrink-0" />
 
+// An organization that asks more of the session than it has proved (its single sign-on, a passkey): a lock, and
+// "Verification needed". Choosing it opens the verification step (TenantProvider), not the organization.
+const Locked = () => (
+  <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground" data-slot="place-lock">
+    <Lock className="size-3.5" aria-hidden />
+    {t.tenantSwitcher.locked}
+  </span>
+)
+
 // The organization the app acts in, at the top of the sidebar: the personal home and the organizations the person is
 // in. Hidden while there is only one place. On a phone it opens as a full-height sheet with 44px rows (and a search
-// box past SEARCH_FROM places); elsewhere as a menu. The full switcher (an organization's address, the
-// verification an organization needs) is the web part's last PR; this is the working core of it.
+// box past SEARCH_FROM places); elsewhere as a menu. An organization's own address is the web part's last PR.
 export function TenantSwitcher() {
   const { current, places, switching, switchTo } = useTenant()
   const mobile = useIsMobile()
@@ -80,13 +88,14 @@ export function TenantSwitcher() {
       <DropdownMenuTrigger aria-label={label} disabled={switching} className={trigger} data-slot="tenant-switcher">
         {face}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-56">
+      <DropdownMenuContent align="start" className="max-w-[min(24rem,calc(100vw-1rem))] min-w-56">
         <DropdownMenuRadioGroup value={current} onValueChange={(v) => switchTo(String(v))}>
           {places.map((p) => (
             <DropdownMenuRadioItem key={p.id} value={p.id}>
               <Mark place={p} />
-              <span className="truncate">{p.name}</span>
+              <span className="min-w-0 flex-1 truncate">{p.name}</span>
               {p.home && <span className="text-xs text-muted-foreground">{t.tenantSwitcher.homeNote}</span>}
+              {p.verify && <Locked />}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
@@ -134,6 +143,7 @@ export function PlaceList({
               <Mark place={p} />
               <span className="min-w-0 flex-1 truncate">{p.name}</span>
               {p.home && <span className="shrink-0 text-xs text-muted-foreground">{t.tenantSwitcher.homeNote}</span>}
+              {p.verify && <Locked />}
               {p.id === current && <Check className="size-4 shrink-0" aria-label={t.tenantSwitcher.current} />}
             </button>
           </li>

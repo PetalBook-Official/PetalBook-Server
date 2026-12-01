@@ -290,6 +290,16 @@ function markSignedOut(reason: EndedReason | undefined) {
 // `passkey_required`. The app learns of it once, from whichever request hit it, and
 // shows the passkey page (a hold that began after the session was read).
 
+// A request refused because the organization it acts in asks more of the session than it has proved (the answer
+// names the organization): the session is fine, and the app shows that organization's verification step.
+type GateListener = (tenant: string) => void
+const gateListeners = new Set<GateListener>()
+export function onTenantGate(fn: GateListener): () => void {
+  gateListeners.add(fn)
+  return () => void gateListeners.delete(fn)
+}
+const GATE_CODES = ['tenant_sso_required', 'passkey_required', 'session_expired_for_tenant', 'tenant_disabled']
+
 type HoldListener = (hold: 'passkey' | 'password') => void
 const holdListeners = new Set<HoldListener>()
 export function onHold(fn: HoldListener): () => void {
@@ -467,14 +477,18 @@ export async function request<T>(
       header?: unknown
       field?: unknown
       reason?: unknown
+      tenant?: unknown
     }
+    // An organization's gate, not the session's end nor a hold: its answer names the organization.
+    const gated = typeof err.tenant === 'string' && err.tenant !== '' && GATE_CODES.includes(err.error ?? '')
     if (err.error === 'forbidden' && !USER_LEVEL_403.test(barePath)) {
       const message = forbiddenMessage(globalThis.location?.origin ?? '')
       forbiddenListeners.forEach((fn) => fn(message))
       throw new ApiError(res.status, 'forbidden', message)
     }
-    if (res.status === 401 && !isSignIn) markSignedOut(endedReasonOf(err.reason))
-    if (res.status === 403 && err.error === 'passkey_required' && !isSignIn)
+    if (gated) gateListeners.forEach((fn) => fn(err.tenant as string))
+    if (res.status === 401 && !isSignIn && !gated) markSignedOut(endedReasonOf(err.reason))
+    if (res.status === 403 && err.error === 'passkey_required' && !isSignIn && !gated)
       holdListeners.forEach((fn) => fn('passkey'))
     if (res.status === 403 && err.error === 'password_change_required' && !isSignIn)
       holdListeners.forEach((fn) => fn('password'))
@@ -788,6 +802,18 @@ export const api = {
   // The session's current organisation, which a request that names none falls back to (the switcher sets it).
   setSessionTenant: (tenant: string) =>
     request<{ current: string }>('/session/tenant', { method: 'PUT', body: { tenant } }),
+  // Verifying this session for an organization without signing out (docs/api.md, "Security rules per
+  // organisation"). `start` is the single sign-on's own address, as the session gave it: the answer is where the
+  // browser goes, and it comes back to `ret` with the same session.
+  verifyStart: (start: string, tenant: string, ret: string) =>
+    request<{ url: string }>(start.replace(/^\/api/, ''), {
+      method: 'POST',
+      body: { intent: 'verify', tenant, return: ret },
+    }),
+  verifyPasskeyBegin: (tenant: string) =>
+    request<PasskeyCeremony>('/session/verify/passkey/begin', { method: 'POST', body: { tenant } }),
+  verifyPasskeyFinish: (ceremony: string, credential: unknown) =>
+    request<void>(`/session/verify/passkey/finish?ceremony=${enc(ceremony)}`, { method: 'POST', body: credential }),
   setup: async (input: {
     token: string
     username: string

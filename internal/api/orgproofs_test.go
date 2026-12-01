@@ -549,12 +549,12 @@ func TestVerifyingWithAnotherAccountsIdentityIsRefused(t *testing.T) {
 			}
 			in(duo, f.tenB).want(t, 403, "tenant_sso_required")
 		}
-		if loc := f.verifySSO(t, duo, "acme-sso", "alice", f.tenB); loc != "/?sso_error=different_account" {
+		if loc := f.verifySSO(t, duo, "acme-sso", "alice", f.tenB); loc != "/?verify_error=different_account" {
 			t.Fatal(loc)
 		}
 		closed("another person's identity")
 		// An identity nobody has, whose address is not this account's.
-		if loc := f.verifySSO(t, duo, "acme-sso", "dana", f.tenB); loc != "/?sso_error=different_account" {
+		if loc := f.verifySSO(t, duo, "acme-sso", "dana", f.tenB); loc != "/?verify_error=different_account" {
 			t.Fatal(loc)
 		}
 		closed("an address the account does not hold")
@@ -563,7 +563,7 @@ func TestVerifyingWithAnotherAccountsIdentityIsRefused(t *testing.T) {
 		if _, err := store.AddEmail(ctx, a.st.Q(), f.duoID, "dana@acme.example", false, "", false, a.clock.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if loc := f.verifySSO(t, duo, "acme-sso", "dana", f.tenB); loc != "/?sso_error=different_account" {
+		if loc := f.verifySSO(t, duo, "acme-sso", "dana", f.tenB); loc != "/?verify_error=different_account" {
 			t.Fatal(loc)
 		}
 		closed("an unverified address")
@@ -583,7 +583,7 @@ func TestVerifyingWithAnotherAccountsIdentityIsRefused(t *testing.T) {
 		if _, err := store.AddEmail(ctx, a.st.Q(), f.duoID, "erin@elsewhere.example", true, "", false, a.clock.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if loc := f.verifySSO(t, erin, "acme-sso", "erin", f.tenB); loc != "/?sso_error=different_account" {
+		if loc := f.verifySSO(t, erin, "acme-sso", "erin", f.tenB); loc != "/?verify_error=different_account" {
 			t.Fatal(loc)
 		}
 		in(erin, f.tenB).want(t, 403, "tenant_sso_required")
@@ -828,6 +828,42 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 					t.Errorf("%s at home names %q of B: %s", p, id, r.raw)
 				}
 			}
+		}
+	})
+}
+
+// An organisation a request names in its body is entered by its proof like
+// the one the request acts in: an administrator of two organisations does not
+// reach the one that asks for more from the context of the other.
+func TestATenantNamedInTheBodyIsEnteredByItsProof(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		for _, tenant := range []string{f.tenB, f.tenC} {
+			f.root.do("PATCH", "/api/admin/tenants/"+tenant+"/members/"+f.duoID, map[string]any{"role": "admin"}).want(t, 200, "")
+		}
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.passkeyRoles", map[string]any{"value": []string{"admin"}}).want(t, 200, "")
+		duo := f.signIn(t, "duo")
+		duo.headers[tenantHeader] = f.tenC
+		duo.do("GET", "/api/admin/tenants/"+f.tenC+"/members", nil).want(t, 200, "")
+		for _, c := range []struct {
+			path string
+			body map[string]any
+		}{
+			{"/api/invites", map[string]any{"role": "member", "tenant": f.tenB}},
+			{"/api/admin/users", map[string]any{"username": "newbie", "tenant": f.tenB}},
+			{"/api/admin/members/batch", map[string]any{"tenant": f.tenB, "dryRun": true, "rows": []any{map[string]any{"user": "x@acme.example"}}}},
+			{"/api/admin/confirm", map[string]any{"action": "domain_join_off", "tenant": f.tenB, "domain": "acme.example"}},
+			{"/api/account/tokens", map[string]any{"name": "t", "access": "read", "tenant": f.tenB, "spaces": []string{f.spaceB}}},
+		} {
+			if r := duo.do("POST", c.path, c.body); r.code != 403 || r.body["error"] != "passkey_required" || r.body["tenant"] != f.tenB {
+				t.Errorf("%s naming B from C: %d %s", c.path, r.code, r.raw)
+			}
+		}
+		// The same in C, which asks nothing, is not refused for a proof.
+		if r := duo.do("POST", "/api/invites", map[string]any{"role": "member", "tenant": f.tenC}); r.code != 201 {
+			t.Fatalf("an invite into C: %d %s", r.code, r.raw)
 		}
 	})
 }

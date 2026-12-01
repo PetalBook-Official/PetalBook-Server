@@ -685,6 +685,10 @@ func (s *server) adminCreateUser(c *call) {
 	if req.Tenant == "" {
 		req.Tenant = c.tenant()
 	}
+	// The organisation the body names is entered like the one the request acts in: by its proof.
+	if !s.enter(c, req.Tenant) {
+		return
+	}
 	res, err := s.auth.AdminCreateUser(c.r.Context(), c.user(), c.p.Access, auth.AdminCreateParams{Tenant: req.Tenant, Username: req.Username, Name: req.Name,
 		Email: req.Email, Role: req.Role, SiteAdmin: req.SiteAdmin, Lang: langOf(c, req.Lang)})
 	if err != nil {
@@ -745,6 +749,10 @@ func (s *server) createInvite(c *call) {
 	}
 	if req.Tenant == "" {
 		req.Tenant = c.tenant()
+	}
+	// The organisation the body names is entered like the one the request acts in: by its proof.
+	if !s.enter(c, req.Tenant) {
+		return
 	}
 	inv, err := s.auth.CreateInvite(c.r.Context(), c.user(), c.p.Access, req.Tenant, req.Role, req.Days, req.SiteAdmin)
 	if err != nil {

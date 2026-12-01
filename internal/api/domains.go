@@ -408,6 +408,10 @@ func (s *server) joinOffPlan(c *call, req confirmRequest) (confirmPlan, bool) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such domain.")
 		return confirmPlan{}, false
 	}
+	// The organisation the plan names is entered like the one the request acts in: by its proof.
+	if !s.enter(c, req.Tenant) {
+		return confirmPlan{}, false
+	}
 	key, ok := domains.Key(req.Domain)
 	if !ok {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such domain.")
