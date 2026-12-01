@@ -89,7 +89,9 @@ func TestTheLastAdministratorCannotLeave(t *testing.T) {
 			t.Fatalf("the plan says %s", plan.raw)
 		}
 		f.admB.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.userB, map[string]any{"role": "admin"}).want(t, 200, "")
-		f.admB.do("DELETE", "/api/account/tenants/"+f.tenB, nil).want(t, 204, "")
+		// Their space with mem-b in it is handed on only to an heir they name.
+		f.admB.do("DELETE", "/api/account/tenants/"+f.tenB, nil).want(t, 409, "heir_required")
+		f.admB.do("DELETE", "/api/account/tenants/"+f.tenB, map[string]any{"heir": f.userB}).want(t, 204, "")
 	})
 }
 
@@ -201,5 +203,37 @@ func TestAnAdministratorRemovesAMemberWithThePlan(t *testing.T) {
 		// An administrator of A cannot do it to B's.
 		f.admA.do("GET", url+"/removal", nil).want(t, 404, "not_found")
 		f.admA.do("DELETE", url, nil).want(t, 404, "not_found")
+	})
+}
+
+// Nothing is handed on without the person leaving (or the administrator
+// removing them) choosing: a sole owner whose space has an editor is still 409
+// heir_required with no heir named; the plan suggests the earliest active
+// editor, and a suspended member is never taken as the heir.
+func TestLeavingHandsNothingOnUnchosen(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		admB := mustUserID(t, a, "adm-b")
+		sp := f.memB.do("POST", "/api/spaces", map[string]any{"name": "Shared"}).want(t, 201, "").body["id"].(string)
+		f.memB.do("POST", "/api/spaces/"+sp+"/members", map[string]any{"username": "dual", "role": "editor"}).want(t, 201, "")
+		f.memB.do("POST", "/api/spaces/"+sp+"/members", map[string]any{"username": "adm-b", "role": "editor"}).want(t, 201, "")
+		f.admB.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.userDual, map[string]any{"state": "suspended"}).want(t, 200, "")
+
+		f.memB.do("DELETE", "/api/account/tenants/"+f.tenB, nil).want(t, 409, "heir_required")
+		plan := f.memB.do("GET", "/api/account/tenants/"+f.tenB+"/leave", nil).want(t, 200, "")
+		l := plan.body["needsHeir"].([]any)
+		if len(l) != 1 || len(plan.body["transfer"].([]any)) != 0 {
+			t.Fatalf("%s", plan.raw)
+		}
+		if s, _ := l[0].(map[string]any)["suggested"].(map[string]any); s == nil || s["id"] != admB || s["username"] != "adm-b" {
+			t.Fatalf("the suggestion: %s", plan.raw)
+		}
+		// The suspended editor, named, is refused; the one chosen takes it.
+		f.memB.do("DELETE", "/api/account/tenants/"+f.tenB, map[string]any{"transfers": map[string]string{sp: f.userDual}}).want(t, 409, "heir_required")
+		f.memB.do("DELETE", "/api/account/tenants/"+f.tenB, map[string]any{"transfers": map[string]string{sp: admB}}).want(t, 204, "")
+		if countRows(t, a, `SELECT COUNT(*) FROM space_members WHERE space_id = ? AND user_id = ? AND role = 'owner'`, sp, admB) != 1 {
+			t.Fatal("the heir does not own it")
+		}
 	})
 }

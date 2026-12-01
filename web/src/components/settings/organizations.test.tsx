@@ -5,7 +5,7 @@ import { sharedSpace, type FixtureData } from '@/api/fixtures/data/model'
 import { t } from '@/i18n'
 import { torg } from '@/i18n/orgs'
 import { click, installDomShims, mount, settle, type, type FxMounted } from '@/testing/harness'
-import { addTenant } from '@/testing/adminScene'
+import { addPerson, addTenant } from '@/testing/adminScene'
 import SettingsRoute from './SettingsRoute'
 
 // The organizations section of the settings: those the person is in, leaving one, joining those their addresses let them
@@ -120,6 +120,39 @@ describe('the organizations section', () => {
     const confirm = confirmButton()!
     expect((confirm as HTMLButtonElement).disabled).toBe(true)
     expect(document.body.textContent).toContain(torg.needsHeir)
+  })
+
+  it('offers the suggested heir chosen, and hands the space only to whom the person confirms', async () => {
+    let space = ''
+    let erin = ''
+    await open((d) => {
+      scene(d)
+      const org = d.admin.tenants.find((x) => x.slug === 'acme')!
+      const e = addPerson(d, 'erin')
+      erin = e.id
+      d.admin.members[org.id].push({
+        userId: e.id,
+        role: 'member',
+        via: 'invite',
+        state: 'active',
+        emergency: false,
+        joined: at,
+      })
+      const s = sharedSpace(d, 'owner', 'Acme 手册')
+      s.tenant = org.id
+      space = s.info.id
+      d.area.members[space] = [
+        { userId: d.auth.users[0].id, role: 'owner' },
+        { userId: e.id, role: 'editor' },
+      ]
+    })
+    await click(button(torg.leave)!)
+    await settle(() => document.querySelector('[data-slot="heir-picker"]') !== null, 'the heir picker')
+    const select = document.querySelector<HTMLSelectElement>('[data-slot="heir-picker"] select')!
+    expect(select.value).toBe(erin)
+    expect((confirmButton() as HTMLButtonElement).disabled).toBe(false)
+    await click(confirmButton()!)
+    await settle(() => !text().includes('Acme'), 'left')
   })
 
   it('the last administrator is told why they cannot leave', async () => {

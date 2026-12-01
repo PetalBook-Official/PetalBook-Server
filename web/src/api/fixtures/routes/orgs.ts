@@ -18,7 +18,8 @@ const me = (c: Ctx) => {
 const tenantOf = (c: Ctx, name: string) => c.data.admin.tenants.find((t) => t.id === name || t.slug === name)
 
 // What taking the person out of the tenant would do, from the spaces of it the fixture holds: the ones they own with
-// others in them need an heir (when none is named), the ones nobody else is in are recycled, the rest are left.
+// others in them need an heir (when none is named), with the space's first editor who is an active member suggested;
+// the ones nobody else is in are recycled, the rest are left.
 function planOf(c: Ctx, tenant: string, user: string): MembershipRemovalPlan {
   const t = find(c.data.admin.tenants, (x) => x.id === tenant, 'the organization')
   const rows = c.data.admin.members[tenant] ?? []
@@ -40,7 +41,16 @@ function planOf(c: Ctx, tenant: string, user: string): MembershipRemovalPlan {
     const space = { id: s.info.id, name: s.info.name }
     if (s.info.role !== 'owner') plan.leave.push({ space, role: s.info.role })
     else if (rows.length <= 1) plan.recycle.push({ space, bytes: 0 })
-    else plan.needsHeir.push(space)
+    else {
+      const editor = (c.data.area.members[s.info.id] ?? []).find(
+        (x) =>
+          x.role === 'editor' &&
+          x.userId !== user &&
+          rows.some((r) => r.userId === x.userId && r.state === 'active' && r.role !== 'viewer'),
+      )
+      const who = editor && c.data.auth.users.find((u) => u.id === editor.userId)
+      plan.needsHeir.push({ ...space, suggested: who ? { id: who.id, username: who.username } : null })
+    }
   }
   const m = rows.find((x) => x.userId === user)
   if (

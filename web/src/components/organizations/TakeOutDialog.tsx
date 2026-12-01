@@ -48,13 +48,16 @@ export function TakeOutDialog({
   const p = plan.data
   const needs = p?.needsHeir ?? []
   const blocked = (p?.blockers.length ?? 0) > 0
-  const ready = !!p && !blocked && needs.every((n) => heirs[n.id])
+  // Who takes each space over: the one picked, else the one the plan suggests, shown chosen; the server hands nothing
+  // on that is not sent here.
+  const heirOf = (n: (typeof needs)[number]) => heirs[n.id] ?? n.suggested?.id ?? ''
+  const ready = !!p && !blocked && needs.every((n) => heirOf(n))
 
   const confirm = () => {
     if (!ready || act.isPending) return
     setError('')
     act.mutate(
-      { transfers: heirs },
+      { transfers: Object.fromEntries(needs.map((n) => [n.id, heirOf(n)])) },
       {
         onSuccess: () => {
           toast.success(user ? torg.takenOut(name) : torg.left(tenantName))
@@ -144,7 +147,8 @@ export function TakeOutDialog({
                         key={n.id}
                         space={n}
                         exclude={user ?? ''}
-                        value={heirs[n.id] ?? ''}
+                        suggested={n.suggested}
+                        value={heirOf(n)}
                         onChange={(v) => setHeirs((h) => ({ ...h, [n.id]: v }))}
                       />
                     ))}
@@ -180,18 +184,23 @@ export function TakeOutDialog({
 function HeirPicker({
   space,
   exclude,
+  suggested,
   value,
   onChange,
 }: {
   space: { id: string; name: string }
   // The person going: they cannot be their own heir.
   exclude: string
+  // The plan's suggestion (the earliest editor who may take it over), chosen until another is.
+  suggested: { id: string; username: string } | null
   value: string
   onChange: (id: string) => void
 }) {
   const [term, setTerm] = useState('')
-  // Who was chosen stays in the list when a new search no longer finds them.
-  const [chosen, setChosen] = useState<PersonRef | null>(null)
+  // Who was chosen stays in the list when a new search no longer finds them; the suggestion is the first chosen.
+  const [chosen, setChosen] = useState<PersonRef | null>(
+    suggested ? { id: suggested.id, username: suggested.username, name: suggested.username } : null,
+  )
   const found = usePeopleSearch(useDebounced(term.trim(), 250), true, { space: space.id })
   const matches = (found.data?.people ?? []).filter((x) => x.id !== exclude)
   const people = chosen && !matches.some((x) => x.id === chosen.id) ? [chosen, ...matches] : matches
@@ -219,7 +228,7 @@ function HeirPicker({
         <option value="">{torg.heirChoose}</option>
         {people.map((x) => (
           <option key={x.id} value={x.id}>
-            {x.name} ({x.username})
+            {x.name === x.username ? x.username : `${x.name} (${x.username})`}
           </option>
         ))}
       </NativeSelect>

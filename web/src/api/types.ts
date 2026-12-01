@@ -1546,7 +1546,9 @@ export interface MembershipRemovalPlan {
   }[]
   leave: { space: { id: string; name: string }; role: string }[]
   revoke: { tokens: number; grants: number; groups: number }
-  needsHeir: { id: string; name: string }[]
+  // The spaces only they own that others are in, with nobody named to take them: suggested is the earliest editor who
+  // may take one over (null for none), offered first and handed the space only when the person choosing confirms it.
+  needsHeir: { id: string; name: string; suggested: { id: string; username: string } | null }[]
   blockers: { reason: string; message?: string }[]
   bytes: number
   recycleDays: number

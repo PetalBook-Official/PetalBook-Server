@@ -46,10 +46,17 @@ type membershipRemovalResp struct {
 		Grants int `json:"grants"`
 		Groups int `json:"groups"`
 	} `json:"revoke"`
-	NeedsHeir   []planSpaceResp  `json:"needsHeir"`
+	NeedsHeir   []heirSpaceResp  `json:"needsHeir"`
 	Blockers    []map[string]any `json:"blockers"`
 	Bytes       int64            `json:"bytes"`
 	RecycleDays int              `json:"recycleDays"`
+}
+
+// heirSpaceResp is a space that needs an heir, with the one suggested (the
+// earliest editor who may inherit it), whom the person choosing may take.
+type heirSpaceResp struct {
+	planSpaceResp
+	Suggested *recycleUserRef `json:"suggested"`
 }
 
 // removalBlockers says why the person cannot be taken out now: the last
@@ -144,9 +151,13 @@ func (s *server) removalPlanOf(c *call, tenant, user, heir string, keepAdmin boo
 			Role  string        `json:"role"`
 		}{planSpaceOf(l), l.Role})
 	}
-	out.NeedsHeir = []planSpaceResp{}
+	out.NeedsHeir = []heirSpaceResp{}
 	for _, n := range plan.NeedsHeir {
-		out.NeedsHeir = append(out.NeedsHeir, planSpaceOf(n))
+		h := heirSpaceResp{planSpaceResp: planSpaceOf(n)}
+		if n.Suggested != "" {
+			h.Suggested = &recycleUserRef{n.Suggested, n.SuggestedName}
+		}
+		out.NeedsHeir = append(out.NeedsHeir, h)
 	}
 	out.Revoke.Tokens, out.Revoke.Grants, out.Revoke.Groups = plan.Tokens, plan.Grants, plan.Groups
 	return out, true
@@ -198,7 +209,7 @@ func (s *server) removeFromTenant(ctx context.Context, in removeMemberIn) (*remo
 		return nil, err
 	}
 	if len(plan.NeedsHeir) > 0 {
-		return nil, &heirRequiredError{Spaces: plan.NeedsHeir}
+		return nil, &heirRequiredError{Spaces: plan.NeedsHeir, Unnamed: true}
 	}
 	sc := store.InTenant(in.Tenant)
 	out := &removedMember{}
@@ -295,7 +306,8 @@ func (s *server) leavePlan(c *call) {
 // leaveTenant is DELETE /api/account/tenants/{tenant} with {"heir",
 // "transfers"} (all optional): the person leaves the organisation. 409
 // last_admin for its last administrator, 409 heir_required with the spaces
-// they own alone that others are in and no heir was named for.
+// they own alone that others are in and no heir who may inherit them was named
+// for (an editor is suggested by the plan, never taken unnamed).
 func (s *server) leaveTenant(c *call) {
 	t, ok := s.accountTenant(c)
 	if !ok {

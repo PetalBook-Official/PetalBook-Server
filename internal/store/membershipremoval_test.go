@@ -161,3 +161,58 @@ func TestTakingAPersonOutEndsTheirCredentialsOfThatOrganisationOnly(t *testing.T
 		}
 	})
 }
+
+// Who takes over a space a person owns alone: in taking them out of an
+// organisation, only someone chosen (named for the space, or the heir for all
+// of them); the earliest editor who may inherit it is only suggested. A
+// suspended member is never an heir, named or as the editor of a deletion.
+func TestAnHeirIsChosenAndNeverASuspendedMember(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		threeTenants(t, st)
+		q := st.Q()
+		now := time.Now()
+		for _, id := range []string{"Ue1", "Ue2"} {
+			if err := storetest.InsertUserIn(ctx, q, store.User{ID: id, Username: "u" + id, Name: id, Role: "member", Created: now}, tenB); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.AddMember(ctx, q, "Sb", "Ub", "owner", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddMember(ctx, q, "Sb", "Ue1", "editor", now.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddMember(ctx, q, "Sb", "Ue2", "editor", now.Add(2*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetMembershipState(ctx, q, tenB, "Ue1", store.MemberSuspended); err != nil {
+			t.Fatal(err)
+		}
+		// Taken out of B with no heir named: nothing is handed on, the space
+		// needs one, and the active editor is the one suggested.
+		p, err := store.PlanMembershipRemoval(ctx, q, tenB, "Ub", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Transfer) != 0 || len(p.NeedsHeir) != 1 || p.NeedsHeir[0].ID != "Sb" || p.NeedsHeir[0].Suggested != "Ue2" || p.NeedsHeir[0].SuggestedName != "uUe2" {
+			t.Fatalf("no heir named: %+v", p)
+		}
+		// The suspended editor, named, is no heir.
+		if p, err = store.PlanMembershipRemoval(ctx, q, tenB, "Ub", "", map[string]string{"Sb": "Ue1"}); err != nil || len(p.Transfer) != 0 || len(p.NeedsHeir) != 1 {
+			t.Fatalf("a suspended heir named: %+v %v", p, err)
+		}
+		if p, err = store.PlanMembershipRemoval(ctx, q, tenB, "Ub", "Ue1", nil); err != nil || len(p.Transfer) != 0 || len(p.NeedsHeir) != 1 {
+			t.Fatalf("a suspended heir for all: %+v %v", p, err)
+		}
+		// Named, the active one takes it.
+		if p, err = store.PlanMembershipRemoval(ctx, q, tenB, "Ub", "", map[string]string{"Sb": "Ue2"}); err != nil || len(p.Transfer) != 1 || p.Transfer[0].To != "Ue2" || p.Transfer[0].Why != "named" {
+			t.Fatalf("named: %+v %v", p, err)
+		}
+		// Deleting the person (3.5) hands it to the earliest editor who may
+		// inherit it, which the suspended one is not.
+		if p, err = store.PlanUserDeletion(ctx, q, store.AllTenants(), "Ub", "", nil); err != nil || len(p.Transfer) != 1 || p.Transfer[0].To != "Ue2" || p.Transfer[0].Why != "editor" {
+			t.Fatalf("deletion: %+v %v", p, err)
+		}
+	})
+}

@@ -51,6 +51,11 @@ type PlanSpace struct {
 	Personal bool
 	Role     string
 	Bytes    int64
+	// Suggested is, for a space of NeedsHeir in taking a person out of an
+	// organisation, its earliest direct editor who may inherit it (an active
+	// member, not a viewer there, enabled): what the person choosing is offered
+	// first, never handed the space without being chosen. "" for none.
+	Suggested, SuggestedName string
 	// tenant is the space's tenant: an heir is a member of it.
 	tenant string
 }
@@ -86,7 +91,10 @@ type UserPlan struct {
 // PlanUserDeletion works out what deleting the person would do, in a constant
 // number of queries however many spaces they have. transfers names an heir for
 // a space; heir is the fallback of the contract's order (named, the earliest
-// direct editor, heir). The person must be in the scope and not deleted.
+// direct editor who may inherit it, heir). Nobody who may not inherit a space
+// (not an active member of its organisation, a viewer there, disabled or
+// deleted) is its heir, named or not. The person must be in the scope and not
+// deleted.
 func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, transfers map[string]string) (*UserPlan, error) {
 	return planUser(ctx, q, sc, userID, heir, transfers, "")
 }
@@ -94,9 +102,12 @@ func PlanUserDeletion(ctx context.Context, q Q, sc Scope, userID, heir string, t
 // PlanMembershipRemoval is PlanUserDeletion for taking a person out of one
 // organisation (3.7: leaving it, or being removed): the same plan, over the
 // spaces, groups, tokens and grants of that tenant only, and with owners
-// counted through groups (SoleOwnedSpaces). The person's own personal space
-// and what they hold elsewhere are not in it. The person must be in the tenant
-// (any state).
+// counted through groups (SoleOwnedSpaces), and with no heir that the person
+// choosing did not name: a space they own alone that others are in is handed
+// to the heir named for it or for all, else it needs one (NeedsHeir, with the
+// earliest editor who may inherit it as PlanSpace.Suggested). The person's own
+// personal space and what they hold elsewhere are not in it. The person must be
+// in the tenant (any state).
 func PlanMembershipRemoval(ctx context.Context, q Q, tenant, userID, heir string, transfers map[string]string) (*UserPlan, error) {
 	if tenant == "" || tenant == DefaultTenantID {
 		return nil, ErrDefaultTenantMembership
@@ -196,8 +207,10 @@ func planUser(ctx context.Context, q Q, sc Scope, userID, heir string, transfers
 	if err != nil {
 		return nil, err
 	}
-	// The earliest direct editor of each space who could be an heir.
-	firstEditor := map[string]string{}
+	// The direct editors of each space, earliest first: the first who may
+	// inherit it (check, below) is the deletion's heir, or the suggestion of
+	// taking a person out of an organisation.
+	editors := map[string][]string{}
 	er, err := q.Query(ctx, `SELECT m.space_id, m.user_id FROM space_members m JOIN users u ON u.id = m.user_id JOIN spaces sp ON sp.id = m.space_id
 		WHERE m.role = 'editor' AND m.user_id <> ? AND NOT EXISTS (SELECT 1 FROM tenant_members tv WHERE tv.tenant_id = sp.tenant_id AND tv.user_id = u.id AND tv.role = 'viewer') AND u.disabled = 0 AND u.deleted_at IS NULL AND m.`+inMine+` ORDER BY m.created, m.user_id`, userID, userID)
 	if err != nil {
@@ -209,9 +222,7 @@ func planUser(ctx context.Context, q Q, sc Scope, userID, heir string, transfers
 			er.Close()
 			return nil, err
 		}
-		if _, ok := firstEditor[sid]; !ok {
-			firstEditor[sid] = uid
-		}
+		editors[sid] = append(editors[sid], uid)
 	}
 	er.Close()
 	if err := er.Err(); err != nil {
@@ -266,19 +277,33 @@ func planUser(ctx context.Context, q Q, sc Scope, userID, heir string, transfers
 				p.Recycle = append(p.Recycle, s) // rule 2: nobody else is in it
 				continue
 			}
-			to, why := "", ""
-			if _, ok := check(transfers[s.ID], s.tenant); ok {
-				to, why = transfers[s.ID], "named"
-			} else if e := firstEditor[s.ID]; e != "" {
-				to, why = e, "editor"
-			} else if _, ok := check(heir, s.tenant); ok {
-				to, why = heir, "heir"
+			// Only who may inherit it, whatever the order: named for the space,
+			// then (deleting a person only) the earliest editor, then the heir
+			// for all of them. Taking a person out of an organisation hands
+			// nothing on that the person choosing did not name: the earliest
+			// editor is suggested.
+			var editor, editorName string
+			for _, e := range editors[s.ID] {
+				if n, ok := check(e, s.tenant); ok {
+					editor, editorName = e, n
+					break
+				}
+			}
+			to, name, why := "", "", ""
+			if n, ok := check(transfers[s.ID], s.tenant); ok {
+				to, name, why = transfers[s.ID], n, "named"
+			} else if tenant == "" && editor != "" {
+				to, name, why = editor, editorName, "editor"
+			} else if n, ok := check(heir, s.tenant); ok {
+				to, name, why = heir, n, "heir"
 			}
 			if to == "" {
+				if tenant != "" {
+					s.Suggested, s.SuggestedName = editor, editorName
+				}
 				p.NeedsHeir = append(p.NeedsHeir, s)
 				continue
 			}
-			name, _ := check(to, s.tenant)
 			t := PlanTransfer{Space: s, To: to, ToUsername: name, Why: why}
 			if cred[s.ID] {
 				t.Credential = "user"

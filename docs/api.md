@@ -12709,7 +12709,7 @@ writes `member_added`, and drops the person's permission cache.
   (the plan) and `DELETE …/members/{user}` (`{"heir", "transfers", "reason"}`):
   3.5's rules for deleting a person, applied only to the tenant's spaces:
   spaces the person alone owns with no other member go to the tenant's recycle
-  bin, those with members are transferred, the rest are left. Also dropped: their
+  bin, those with members are transferred to the heir named, the rest are left. Also dropped: their
   group memberships and role grants in the tenant, their tokens and grants bound
   to it, the tenant's proofs of their sessions, links whose provider belongs to
   the tenant, and pending invites. Spaces of the tenant synced through the
@@ -12810,10 +12810,18 @@ changes the account.
   (3.5's plan for deleting a person, over the organisation's spaces only):
   `recycle` (spaces nobody else is in: to the organisation's recycle bin),
   `transfer` (spaces they own alone that others are in: to `transfers[space]`,
-  else the earliest direct editor, else `heir`), `leave`, `revoke` (their tokens
-  and OAuth grants bound to the tenant, and their group memberships there:
-  counts), `needsHeir` (spaces with no one to take them: `409 heir_required` with
-  `spaces`), `blockers` (`last_admin`, `last_local_admin`) and `recycleDays`.
+  else `heir`; nothing is handed to anyone the person leaving or the
+  administrator removing did not name), `leave`, `revoke` (their tokens and
+  OAuth grants bound to the tenant, and their group memberships there: counts),
+  `needsHeir` (spaces with no one named to take them, each `{"id", "name",
+  "suggested"}` where `suggested` is `{"id", "username"}` of the earliest direct
+  editor who may take it over, or `null`: the dialog offers it chosen, and the
+  DELETE takes it only when it is sent in `transfers`; without one the DELETE is
+  `409 heir_required` with `spaces`, even when the space has an editor),
+  `blockers` (`last_admin`, `last_local_admin`) and `recycleDays`. An heir,
+  named or suggested, is an active member of the organisation who is not a
+  viewer there and whose account is enabled: a suspended member or a person
+  outside it named as the heir is no heir (`409 heir_required`).
   Owners are counted through groups: a space a group owns, with another enabled
   person in the group, has another owner, and a space only a group of the
   person's owns is theirs to hand on. Then, in one transaction that takes the
@@ -13041,7 +13049,7 @@ the organisation's spaces and groups, custom roles, tokens and grants bound to i
 and proofs end, their caches are dropped, and the account, their personal space
 and their other memberships are untouched. Writes `member_removed`. `204`.
 `409 heir_required` (with `spaces`) when a space they own alone has others in it
-and no one to take it, `409 last_admin` and `409 conflict` as above. The personal home cannot be left: it has no membership.
+and no heir who may take it was named for it, `409 last_admin` and `409 conflict` as above. The personal home cannot be left: it has no membership.
 
 A person's session of a suspended member keeps working for their account; the
 organisation's spaces, groups and settings are out of reach until the
