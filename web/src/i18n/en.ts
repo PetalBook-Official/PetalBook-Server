@@ -528,7 +528,9 @@ export const en: Messages = {
   // The bar of a session that holds an organization's emergency proof.
   emergency: {
     region: 'Emergency access',
-    notice: (org, until) => `Emergency access to ${org} until ${until}.`,
+    // The end comes first: a long name is cut off at the bar's edge, and the time must not be.
+    notice: (org, until) => `Emergency access until ${until}, to ${org}.`,
+    short: (time) => `Emergency access until ${time}`,
     more: 'Only its administration is open.',
     leave: 'Leave emergency access',
   },

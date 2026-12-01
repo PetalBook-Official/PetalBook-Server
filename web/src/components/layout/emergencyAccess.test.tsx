@@ -175,6 +175,10 @@ describe('emergency access', () => {
     const bar = document.querySelector('[data-slot="emergency-banner"]')!
     expect(bar.textContent).toContain('Globex')
     expect(bar.textContent).toContain(t.emergency.more)
+    // On a phone the bar has no room for the sentence: the hour it ends at is said on its own, and the way out is a
+    // button with a name.
+    expect(bar.querySelector('[data-slot="emergency-until"]')?.textContent).toMatch(/\d{1,2}:\d{2}/)
+    expect(bar.querySelector('button')?.getAttribute('aria-label')).toBe(t.emergency.leave)
     // The tab is in the administration, and nothing of the organization's content was asked.
     await settle(() => window.location.pathname === '/o/globex/admin', 'the administration, in its address')
     expect(text()).not.toContain('Globex 公告')

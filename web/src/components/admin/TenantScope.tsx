@@ -122,7 +122,7 @@ export function ScopeBanner({ tenantId, name }: { tenantId: string; name: string
       role="region"
       aria-label={tt.scope.bannerLabel}
       data-slot="scope-banner"
-      className="sticky top-0 z-40 flex h-(--banner-h) shrink-0 items-center gap-2 border-b border-brand/30 bg-brand/10 pt-[env(safe-area-inset-top)] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] text-sm"
+      className="sticky top-0 z-40 flex h-(--banner-h) shrink-0 items-center gap-2 border-b border-brand/30 bg-[color-mix(in_oklab,var(--brand)_10%,var(--background))] pt-[max(env(safe-area-inset-top),var(--viewas-h))] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] text-sm"
     >
       <UserCog className="size-4 shrink-0 text-brand" aria-hidden="true" />
       <p className="min-w-0 flex-1 truncate">{name ? tt.scope.managing(name) : tt.scope.managingLoading}</p>
