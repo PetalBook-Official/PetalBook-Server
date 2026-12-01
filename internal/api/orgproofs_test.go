@@ -867,3 +867,36 @@ func TestATenantNamedInTheBodyIsEnteredByItsProof(t *testing.T) {
 		}
 	})
 }
+
+// An OAuth grant bound to an organisation is authorised by that organisation's
+// proof in the session that approves it, and the consent page lists nothing of
+// an organisation the session has not proved itself to.
+func TestAGrantIsAuthorisedByTheOrganisationsProofAtConsent(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{oauth: true, httpc: anyTLSClient()}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		_, inB, home := f.dualSpaces(t)
+		// B asks a passkey of its members; the dual person signed in with a password.
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.passkeyRoles", map[string]any{"value": []string{"member"}}).want(t, 200, "")
+		cid := registerClient(t, a, "Notes helper")
+		_, ch := pkcePair("a")
+		req := startConsent(t, f.dual, params(cid, ch))
+		info := f.dual.do("GET", "/api/oauth/consent?req="+req, nil, tenantHeader, store.DefaultTenantID).want(t, 200, "")
+		if strings.Contains(info.raw, inB) || strings.Contains(info.raw, "Dual B") || !strings.Contains(info.raw, home) {
+			t.Fatalf("the consent page lists a space of B without B's proof: %s", info.raw)
+		}
+		dec := func(tenant string, spaces ...string) result {
+			return f.dual.do("POST", "/api/oauth/consent", map[string]any{"req": req, "approve": true, "spaces": spaces, "access": "read", "tenant": tenant},
+				tenantHeader, store.DefaultTenantID)
+		}
+		if r := dec(f.tenB, inB).want(t, 403, "passkey_required"); r.body["tenant"] != f.tenB {
+			t.Fatal(r.raw)
+		}
+		var n int
+		if err := a.st.Q().QueryRow(context.Background(), `SELECT COUNT(*) FROM oauth_grants WHERE user_id = ? AND client_id = ?`, f.userDual, cid).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("a grant was made: %d %v", n, err)
+		}
+		// The personal home asks nothing.
+		dec(store.DefaultTenantID, home).want(t, 200, "")
+	})
+}
