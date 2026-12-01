@@ -511,9 +511,9 @@ export const zhCN = {
   // The bar of a session that holds an organization's emergency proof.
   emergency: {
     region: '应急进入',
-    notice: (org: string, until: string) => `应急进入到 ${until} 为止：${org}。`,
+    notice: (org: string, until: string) => `${until} 前可应急进入 ${org}。`,
     // A phone's bar: the hour it ends at alone.
-    short: (time: string) => `应急进入，至 ${time}`,
+    short: (time: string) => `应急进入至 ${time}`,
     more: '只开放它的管理功能。',
     leave: '退出应急进入',
   },
