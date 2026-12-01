@@ -435,6 +435,10 @@
           "site": false
         },
         {
+          "name": "emergency_action",
+          "site": false
+        },
+        {
           "name": "emergency_cleared",
           "site": false
         },
@@ -444,6 +448,10 @@
         },
         {
           "name": "emergency_signin",
+          "site": false
+        },
+        {
+          "name": "emergency_unready",
           "site": false
         },
         {
