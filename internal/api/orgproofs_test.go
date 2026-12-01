@@ -654,8 +654,8 @@ func TestVerifyingWithAnotherAccountsIdentityIsRefused(t *testing.T) {
 }
 
 // A disabled organisation shuts its own context, never the account; a
-// suspended membership reaches nothing of the organisation and changes nothing
-// else; a membership that ends takes its proof with it at once.
+// suspended membership reaches nothing of the organisation, changes nothing
+// else and takes its proof with it, as a membership that ends does.
 func TestDisabledSuspendedAndRemoved(t *testing.T) {
 	t.Parallel()
 	idp := proofIDP(t)
@@ -713,7 +713,12 @@ func TestDisabledSuspendedAndRemoved(t *testing.T) {
 			t.Fatalf("a suspended membership is listed, with nothing to verify: %v", e)
 		}
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.duoID, map[string]any{"state": "active"}).want(t, 200, "")
-		in(duo, f.tenB).want(t, 200, "") // the proof made before stands
+		// The suspension took the proof made before: reinstated, the session verifies again.
+		in(duo, f.tenB).want(t, 403, "tenant_sso_required")
+		if loc := f.verifySSO(t, duo, "acme-sso", "alice", f.tenB); loc != "/" {
+			t.Fatal(loc)
+		}
+		in(duo, f.tenB).want(t, 200, "")
 
 		// Removed with a live proof, and made a member again: the proof went with the membership.
 		f.root.do("DELETE", "/api/admin/tenants/"+f.tenB+"/members/"+f.duoID, nil).want(t, 204, "")

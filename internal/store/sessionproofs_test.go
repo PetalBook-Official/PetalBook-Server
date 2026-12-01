@@ -71,8 +71,9 @@ func TestExpiredSessionsGoByTheHomesCutoffs(t *testing.T) {
 }
 
 // A session's proofs change one at a time, each change reading what is stored
-// (never a copy that may be old), and removing a membership drops the proofs
-// of that organisation from every session of the person, in its transaction.
+// (never a copy that may be old), and removing or suspending a membership
+// drops the proofs of that organisation from every session of the person, in
+// its transaction.
 func TestProofsChangeInPlaceAndGoWithTheMembership(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -126,6 +127,19 @@ func TestProofsChangeInPlaceAndGoWithTheMembership(t *testing.T) {
 		}
 		if _, has := s2.Proofs[org]; has || s2.Proofs[store.DefaultTenantID].Passkey != 7 {
 			t.Fatalf("s2: %v", s2.Proofs)
+		}
+		// Suspending a membership drops its proofs too: reinstated, it starts with none.
+		if err := store.SetMembershipState(ctx, st.Q(), org2, "own", store.MemberSuspended); err != nil {
+			t.Fatal(err)
+		}
+		if s1, _, _ = store.LookupSession(ctx, st.Q(), "s1"); len(s1.Proofs) != 1 || s1.Proofs[store.DefaultTenantID] != home {
+			t.Fatalf("s1 after the suspension: %v", s1.Proofs)
+		}
+		if err := store.SetMembershipState(ctx, st.Q(), org2, "own", store.MemberActive); err != nil {
+			t.Fatal(err)
+		}
+		if s1, _, _ = store.LookupSession(ctx, st.Q(), "s1"); len(s1.Proofs) != 1 {
+			t.Fatalf("s1 after the reinstatement: %v", s1.Proofs)
 		}
 	})
 }
