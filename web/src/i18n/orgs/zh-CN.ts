@@ -53,7 +53,10 @@ export const orgsZhCN = {
     `${tokens} 个令牌、${grants} 个授权和 ${groups} 个组的成员身份会结束。`,
   onlyWayIn: (org: string) =>
     `你现在只能用 ${org} 的单点登录登录。离开后它不再让你登录：请先在设置的“安全”里设一个密码或通行密钥。`,
-  needsHeir: '这些空间只有他们一个拥有者，别人还在里面，必须先指定接手的人',
+  needsHeir: (leaving: boolean, n: number) =>
+    leaving
+      ? `有 ${n} 个空间只有你一个拥有者，而且还有别人在里面。离开之前，请为${n === 1 ? '它' : '每一个'}选一位接手的人：`
+      : `有 ${n} 个空间只有他一个拥有者，而且还有别人在里面。移出之前，请为${n === 1 ? '它' : '每一个'}选一位接手的人：`,
   heirFor: (space: string) => `${space} 的接手人`,
   heirSearch: '按姓名或用户名搜索',
   heirChoose: '选择一个人',

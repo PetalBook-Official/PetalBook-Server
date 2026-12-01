@@ -55,7 +55,11 @@ export const orgsEn: OrgsMessages = {
     `${tokens} tokens, ${grants} grants and ${groups} group memberships end.`,
   onlyWayIn: (org: string) =>
     `${org}'s single sign-on is the only way you sign in. Once you leave it no longer signs you in: set a password or a passkey in Settings, Security first.`,
-  needsHeir: 'Only they own these spaces, and others are in them: name who takes each over first',
+  // The spaces nobody else owns, with other people in them: each needs a new owner, chosen before the person goes.
+  needsHeir: (leaving: boolean, n: number) =>
+    leaving
+      ? `You are the only owner of ${n === 1 ? 'a space' : `${n} spaces`} that other people are in. Choose who takes ${n === 1 ? 'it' : 'each'} over before you leave:`
+      : `They are the only owner of ${n === 1 ? 'a space' : `${n} spaces`} that other people are in. Choose who takes ${n === 1 ? 'it' : 'each'} over before you remove them:`,
   heirFor: (space: string) => `Who takes over ${space}`,
   heirSearch: 'Search by name or username',
   heirChoose: 'Choose a person',
