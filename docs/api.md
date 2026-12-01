@@ -12582,8 +12582,9 @@ The account's own session follows the personal home, which is the site's layer.
   no space), `PUT /api/session/tenant`, `GET /api/account`, the account's
   passkey routes, the verification below, signing out, and the public routes.
   Everything else that needs a session is gated. Lists that cross organisations
-  leave a closed one out: `GET /api/sync/heads` (its spaces are `missing`), the
-  consent page's spaces, and the notifications (a notification about a space is
+  leave a closed one out: `GET /api/sync/heads` (its spaces are `missing`, as
+  is a space whose organisation cannot be read), the `groups` of
+  `GET /api/account`, the consent page's spaces, and the notifications (a notification about a space is
   stored under the space's tenant, and one told to an organisation's
   administrators under that organisation, so each is listed there alone; the
   problems of spaces are those of the current organisation).

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"petalbook.app/server/internal/authz"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -385,6 +386,8 @@ func (s *server) getAccount(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// The groups of an organisation the session has not proved itself to say nothing of it here (3.7).
+	groups = slices.DeleteFunc(groups, func(g store.GroupRef) bool { return s.closed(c, g.Tenant) })
 	emails, err := s.auth.Emails(c.r.Context(), c.user())
 	if err != nil {
 		s.fail(c.w, err)

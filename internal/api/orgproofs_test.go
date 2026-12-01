@@ -1069,3 +1069,36 @@ func TestAPasskeyDoesNotReplaceTheOrganisationsSingleSignOn(t *testing.T) {
 		in(duo, f.tenB).want(t, 200, "")
 	})
 }
+
+// The account's own page names the groups of an organisation only to a
+// session that may act in it.
+func TestTheAccountListsTheGroupsOfAnOrganisationOnlyWithItsProof(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.identity(t, f.own, "duo", "sub-alice")
+		f.admB.groupAdd(t, f.admB.mkGroup(t, "Secret crew of B", "local"), f.duoID).want(t, 200, "")
+		f.admC.groupAdd(t, f.admC.mkGroup(t, "Crew of C", "local"), f.duoID).want(t, 200, "")
+		f.ssoOnly(t, f.admB, f.tenB, true)
+		duo := f.signIn(t, "duo")
+		names := func() string {
+			t.Helper()
+			r := duo.do("GET", "/api/account", nil, tenantHeader, store.DefaultTenantID).want(t, 200, "")
+			var out []string
+			for _, g := range r.body["groups"].([]any) {
+				out = append(out, g.(map[string]any)["name"].(string))
+			}
+			return strings.Join(out, ",")
+		}
+		if got := names(); got != "Crew of C" {
+			t.Fatalf("the groups without B's proof: %s", got)
+		}
+		if loc := f.verifySSO(t, duo, "acme-sso", "alice", f.tenB); loc != "/" {
+			t.Fatal(loc)
+		}
+		if got := names(); got != "Crew of C,Secret crew of B" {
+			t.Fatalf("the groups with B's proof: %s", got)
+		}
+	})
+}
