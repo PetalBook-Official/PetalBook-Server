@@ -221,6 +221,7 @@ var routeTable = []route{
 	{"POST", "/api/invites/check", public.always(), true, false, false, (*server).checkInvite},
 	{"POST", "/api/invites/accept", public.always(), true, false, false, (*server).acceptInvite},
 
+	{"PUT", "/api/session/tenant", signedIn.always(), true, false, false, (*server).putSessionTenant},
 	{"GET", "/api/account", signedIn.always(), true, false, false, (*server).getAccount},
 	{"PATCH", "/api/account", signedIn.always(), true, false, false, (*server).patchAccount},
 	{"POST", "/api/account/password", signedIn.always(), true, false, false, (*server).changePassword},
@@ -230,8 +231,9 @@ var routeTable = []route{
 	{"DELETE", "/api/account/tokens/{id}", signedIn.always(), true, false, false, (*server).revokeMyToken},
 	{"GET", "/api/account/grants", signedIn.always(), true, false, false, (*server).listMyGrants},
 	{"DELETE", "/api/account/grants/{id}", signedIn.always(), true, false, false, (*server).revokeMyGrant},
-	{"GET", "/api/oauth/consent", signedIn.on(settings.FeatureMCP), true, false, false, (*server).oauthConsentInfo},
-	{"POST", "/api/oauth/consent", signedIn.on(settings.FeatureMCP), true, false, false, (*server).oauthConsentDecide},
+	// The grant is bound to an organisation the person chooses; the handlers refuse with feature_off when MCP is off in every one they could choose.
+	{"GET", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentInfo},
+	{"POST", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentDecide},
 
 	{"GET", "/api/groups", signedIn.always(), true, false, false, (*server).findGroups},
 	{"GET", "/api/people", signedIn.always(), true, false, false, (*server).findPeople},
@@ -617,9 +619,16 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 		}
-		// The route's feature comes before the space is opened: an evicted
-		// space is not restored for a request that is refused anyway, and the
-		// answer is the same for every space.
+		// The route's feature comes before the space is opened: an evicted space is not restored for a request that
+		// is refused anyway, and the answer is the same for every space. A route that names a space acts on the
+		// space's tenant, whatever organisation the caller says they are in: for a space the caller is a member of
+		// that is its tenant (their cached list: no query); for any other the request's own, so nothing is told
+		// about a space they cannot see, and the space's tenant is asked again once it is open.
+		if rt.access.kind == kindSpace && !s.single && c.p != nil {
+			if t, ok := s.spaces.TenantOfMember(c.r.Context(), c.p.User.ID, c.r.PathValue("space")); ok {
+				c.scope.tenant = t
+			}
+		}
 		if !s.featureGate(c, rt) {
 			return
 		}
@@ -629,6 +638,12 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 			defer c.sp.Release()
+			if !s.single && c.p != nil && c.scope.tenant != c.sp.Info.TenantID {
+				c.scope.tenant = c.sp.Info.TenantID
+				if !s.featureGate(c, rt) {
+					return
+				}
+			}
 			s.withFileLimit(c)
 		}
 		rt.h(s, c)
@@ -696,6 +711,13 @@ func (s *server) openSpace(c *call, rt route) bool {
 		}
 		if err != nil {
 			s.fail(w, err)
+			return false
+		}
+		if !g.InTenant(h.Info.TenantID) {
+			// A space of another tenant is out of reach whatever the token names, and whatever the
+			// owner is there: as for a space that does not exist.
+			h.Release()
+			writeError(w, http.StatusNotFound, "not_found", "No such space.")
 			return false
 		}
 		h.Info.Perms &= g.Perms()

@@ -14,6 +14,7 @@ import type {
   Passkey,
 } from '../../types.ts'
 import { rfc3339, newId, Refusal, reply, type Ctx, type Route } from '../kit.ts'
+import { actingTenant, currentTenantOf } from '../places.ts'
 import { current, view } from './auth.ts'
 
 // The person as the account's answers say them: without the permissions the session carries.
@@ -326,6 +327,9 @@ export const accountRoutes: Route[] = [
           id: sid,
           name: c.data.spaces.find((s) => s.info.id === sid)?.info.name ?? '',
         })),
+        tenant: c.body.tenant
+          ? currentTenantOf(c.data, c.data.auth.signedIn ?? '', String(c.body.tenant))
+          : actingTenant(c),
         created: rfc3339(now),
         expires: days === 0 ? null : rfc3339(now + days * 86_400_000),
         lastUsed: null,

@@ -154,7 +154,8 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request, sdk http.Handl
 		s.fail(w, err)
 		return
 	} else if !on {
-		writeError(w, http.StatusNotFound, "not_found", "No such endpoint.")
+		// The credential is bound to an organisation that switched MCP off.
+		s.refuseMCPOff(w)
 		return
 	}
 	if !s.meterRequest(w, boundTenant(p), true) {
@@ -225,7 +226,7 @@ func (t *mcpTools) canWriteAnywhere(ctx context.Context, p *auth.Principal) bool
 		return true
 	}
 	for _, in := range l {
-		if g.Names(in.ID) && !in.Disabled && in.Perms.Has(perm.Write) {
+		if g.Names(in.ID) && g.InTenant(in.TenantID) && !in.Disabled && in.Perms.Has(perm.Write) {
 			return true
 		}
 	}
@@ -333,6 +334,11 @@ func (c *mcpCall) open(id string, write bool) (*spaces.Handle, error) {
 	h, err := c.s.spaces.OpenMember(c.ctx, c.p.User, id)
 	if err != nil {
 		return nil, err
+	}
+	if !g.InTenant(h.Info.TenantID) {
+		// A space of another tenant is out of reach whatever the credential names.
+		h.Release()
+		return nil, spaces.ErrNotFound
 	}
 	h.Info.Perms &= g.Perms()
 	if !h.Info.Perms.Has(need) {

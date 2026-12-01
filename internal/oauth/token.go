@@ -50,28 +50,28 @@ func (s *Service) token(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// ownerUsable says the person a grant acts for may still use the server, and
-// MCP with it, and gives the tenant they are in (the one a new grant is bound to).
-func (s *Service) ownerUsable(ctx context.Context, userID string) (tenant string, ok bool, err error) {
+// ownerUsable says the person a grant acts for may still use the server in the
+// tenant the grant is bound to, and MCP with it: they are in that tenant (its
+// personal home, or an active membership), it is not disabled and it has MCP on.
+func (s *Service) ownerUsable(ctx context.Context, userID, tenant string) (ok bool, err error) {
 	u, err := s.cfg.Users.CachedUser(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) {
-		return "", false, nil
+		return false, nil
 	}
 	if err != nil {
-		return "", false, err
-	}
-	// A new grant is bound to the tenant the person acts in: their primary one
-	// until the session names its current organisation (3.7, PR 5).
-	tenant, err = s.cfg.Store.PrimaryTenant(ctx, userID)
-	if err != nil {
-		return "", false, err
+		return false, err
 	}
 	if u.Disabled || s.cfg.Store.TenantDisabled(tenant) {
-		return tenant, false, nil
+		return false, nil
 	}
-	// Nor a person whose tenant has MCP off.
-	ok, err = s.OnFor(ctx, tenant)
-	return tenant, ok, err
+	// Everyone acts in their own personal home; an organisation needs an active membership.
+	if tenant != store.DefaultTenantID {
+		if in, err := store.ActiveMember(ctx, s.cfg.Store.Q(), tenant, userID); err != nil || !in {
+			return false, err
+		}
+	}
+	// Nor a tenant that has MCP off.
+	return s.OnFor(ctx, tenant)
 }
 
 func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +111,8 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_target", "resource does not match the authorization request")
 		return
 	}
-	tenant, ok, err := s.ownerUsable(r.Context(), c.userID)
+	tenant := c.tenant
+	ok, err := s.ownerUsable(r.Context(), c.userID, tenant)
 	if err != nil {
 		s.fail(w, "reading the owner", err)
 		return
@@ -245,7 +246,7 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		end("idle")
 		return
 	}
-	_, usable, err := s.ownerUsable(ctx, g.UserID)
+	usable, err := s.ownerUsable(ctx, g.UserID, g.TenantID)
 	if err != nil {
 		s.fail(w, "reading the owner", err)
 		return

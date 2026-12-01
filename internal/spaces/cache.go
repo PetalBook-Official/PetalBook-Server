@@ -285,3 +285,26 @@ func sortedInfos(l []Info) {
 		return a.ID < b.ID
 	})
 }
+
+// TenantOfMember is the tenant of a space the person is a member of, from their cached list (no query once it is
+// warm); ok is false for a space they are not a member of, or in single-user mode, so nothing is told about a
+// space they cannot see.
+func (m *Manager) TenantOfMember(ctx context.Context, userID, spaceID string) (string, bool) {
+	if m.single != nil {
+		return "", false
+	}
+	cells, err := m.cellsOf(ctx, userID)
+	if err != nil {
+		return "", false
+	}
+	for _, cl := range cells {
+		if cl.id == spaceID {
+			mt, err := m.metaFor(ctx, spaceID)
+			if err != nil {
+				return "", false
+			}
+			return mt.tenant, true
+		}
+	}
+	return "", false
+}

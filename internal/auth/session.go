@@ -120,7 +120,8 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	if err := s.st.NoteActive(ctx, u.ID, now); err != nil {
 		s.log.Warn("could not record a person's last use", "error", err)
 	}
-	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy}, nil
+	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy,
+		CurrentTenant: snap.currentTenant}, nil
 }
 
 // UpdateSessionState sets the context a session is in and its proofs (3.7),
@@ -128,6 +129,18 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 // what was written.
 func (s *Service) UpdateSessionState(ctx context.Context, id, currentTenant string, proofs map[string]store.Proof) error {
 	err := store.UpdateSessionState(ctx, s.st.Q(), id, currentTenant, proofs)
+	s.cmu.Lock()
+	s.gen++
+	delete(s.sessions, id)
+	s.cmu.Unlock()
+	return err
+}
+
+// SetCurrentTenant sets the organisation a session is in (3.7), leaving its
+// proofs, and forgets the cached copy of the session so that the next request
+// reads it. The caller has checked that the person is in the tenant.
+func (s *Service) SetCurrentTenant(ctx context.Context, id, tenant string) error {
+	err := store.SetSessionTenant(ctx, s.st.Q(), id, tenant)
 	s.cmu.Lock()
 	s.gen++
 	delete(s.sessions, id)

@@ -215,7 +215,9 @@ func TestFileLimitIsPerTenant(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		setFileLimit(t, f.root, f.tenB, 500).want(t, 200, "")
-		sa, sb := f.memA.personalSpace(), f.memB.personalSpace()
+		// A space is judged by its own tenant's limit (a personal space is the home's, whoever owns it).
+		sa := f.memA.do("POST", "/api/spaces", map[string]any{"name": "SA"}).want(t, 201, "").body["id"].(string)
+		sb := f.memB.do("POST", "/api/spaces", map[string]any{"name": "SB"}).want(t, 201, "").body["id"].(string)
 		for who, c := range map[string]*client{"A": f.memA, "B": f.memB} {
 			sid := sa
 			if who == "B" {

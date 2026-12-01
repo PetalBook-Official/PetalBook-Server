@@ -427,7 +427,8 @@ func (a *acc) addUser(username, password, role string) *client {
 // personalSpace returns the id of the client's personal space.
 func (c *client) personalSpace() string {
 	c.a.t.Helper()
-	r := c.do("GET", "/api/spaces", nil).want(c.a.t, 200, "")
+	// The personal space is the personal home's (3.7): the list of the current organisation has none.
+	r := c.do("GET", "/api/spaces", nil, "X-PetalBook-Tenant", store.DefaultTenantID).want(c.a.t, 200, "")
 	l := r.body["spaces"].([]any)
 	first := l[0].(map[string]any)
 	if first["personal"] != true {

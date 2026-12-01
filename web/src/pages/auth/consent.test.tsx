@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route, Routes } from 'react-router'
-import { sharedSpace } from '@/api/fixtures/data/model'
+import { sharedSpace, type FixtureData } from '@/api/fixtures/data/model'
 import { MOCK_ADMIN } from '@/api/fixtures/data/people'
 import type { FixtureServer } from '@/api/fixtures/server'
-import type { ConsentInfo } from '@/api/types'
+import type { ConsentRec } from '@/api/fixtures/data/model'
 import { click, installDomShims, mount, settle, type, type FxMounted } from '@/testing/harness'
+import { addTenant } from '@/testing/adminScene'
 import { oa } from '@/i18n/oauth'
 import ConsentPage from './ConsentPage'
 
@@ -48,7 +49,7 @@ function startAuthorization(fx: FixtureServer, start: Start = {}): string {
   const req = `req-${fx.data.counter++}`
   const redirect = new URL(start.redirectUri ?? 'http://localhost:7777/callback')
   const client = new URL(start.clientId ?? 'http://localhost:7777/')
-  const info: ConsentInfo = {
+  const info: ConsentRec = {
     client: { name: start.clientName ?? 'Notes helper', id: client.href, host: client.host },
     redirectHost: redirect.host,
     punycode: redirect.host.includes('xn--'),
@@ -202,5 +203,66 @@ describe('the consent page', () => {
       expect(code.className).toMatch(/break-all/)
     expect(document.querySelector('[data-slot="consent-client"] dd.font-medium')!.className).toMatch(/break-words/)
     for (const b of [button(oa.consent.allow)!, button(oa.consent.deny)!]) expect(b.className).toMatch(/max-sm:w-full/)
+  })
+
+  describe('with organizations', () => {
+    // The person is in Acme and Globex, each with a space; the personal home has their own.
+    const twoOrganisations = (d: FixtureData) => {
+      for (const [slug, name, space] of [
+        ['acme', 'Acme', 'Acme 手册'],
+        ['globex', 'Globex', 'Globex 公告'],
+      ] as const) {
+        const org = addTenant(d, slug, name)
+        d.admin.members[org.id] = [
+          {
+            userId: d.auth.users[0].id,
+            role: 'admin',
+            via: 'created',
+            state: 'active',
+            emergency: false,
+            joined: '2026-11-01T09:00:00Z',
+          },
+        ]
+        sharedSpace(d, 'owner', space).tenant = org.id
+      }
+    }
+    const openIn = async () => {
+      m = await mount(routes, {
+        entries: (server) => [`/oauth/consent?req=${startAuthorization(server)}`],
+        signIn: true,
+        fixtures: { mode: 'accounts', data: twoOrganisations },
+      })
+    }
+    const tenantSelect = () => document.querySelector<HTMLSelectElement>('#consent-tenant')
+    const names = () => [...document.querySelectorAll('fieldset li')].map((li) => li.textContent)
+
+    it('asks which one the grant is bound to, and offers only its spaces', async () => {
+      await openIn()
+      await settle(() => tenantSelect() !== null, 'the choice')
+      // Where the person acts to start with (the first organization), and the places they may choose.
+      const globex = m!.fx.data.admin.tenants.find((x) => x.slug === 'globex')!
+      expect([...tenantSelect()!.options].map((o) => o.textContent)).toEqual([oa.consent.tenantHome, 'Acme', 'Globex'])
+      expect(names()).toEqual(['Acme 手册'])
+      await type(tenantSelect()!, globex.id)
+      expect(names()).toEqual(['Globex 公告'])
+      // Nothing is ticked to start with in an organization (there is no personal space there); a space is asked for.
+      await click(button(oa.consent.allow))
+      expect(text()).toContain(oa.consent.spaceRequired)
+      await click(boxes()[0])
+      answers(ALLOWED)
+      await click(button(oa.consent.allow))
+      await settle(() => leave.mock.calls.length === 1, 'the way out')
+      const sent = decisions()[0]
+      expect(sent).toMatchObject({ approve: true, tenant: globex.id })
+      expect(sent.spaces).toEqual([m!.fx.data.spaces.find((x) => x.info.name === 'Globex 公告')!.info.id])
+    })
+
+    it('the personal home has the personal spaces, ticked to start with', async () => {
+      await openIn()
+      await settle(() => tenantSelect() !== null, 'the choice')
+      await type(tenantSelect()!, '0000000000')
+      expect(boxes().some((b) => b.checked)).toBe(true)
+      expect(names().join()).not.toContain('Acme')
+    })
   })
 })

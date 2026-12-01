@@ -15,6 +15,7 @@ import (
 
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/secret"
+	"petalbook.app/server/internal/store"
 )
 
 const (
@@ -717,9 +718,9 @@ func TestMachineAccessSwitchTurnsOAuthOff(t *testing.T) {
 		tm.owner.do("GET", "/api/oauth/consent?req=x", nil).want(t, 403, "feature_off")
 		tm.owner.do("POST", "/api/oauth/consent", map[string]any{"req": "x"}).want(t, 403, "feature_off")
 		// /mcp is gone for every credential; API tokens on /api are a switch of their own.
-		b.tool("folders_list", map[string]any{"space": tm.sid}).http(t, 404, "not_found")
+		b.tool("folders_list", map[string]any{"space": tm.sid}).http(t, 403, "feature_off")
 		_, secret := mkToken(t, tm.owner, "write", nil, tm.sid)
-		a.bearer(secret, "").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 404, "not_found")
+		a.bearer(secret, "").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 403, "feature_off")
 		a.bearer(secret, "").do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 200, "")
 		// The grants are kept, and listed, and can be revoked while it is off.
 		l := tm.owner.do("GET", "/api/account/grants", nil).want(t, 200, "").body["grants"].([]any)
@@ -1120,9 +1121,20 @@ func TestOAuthFollowsTheTenantsMCP(t *testing.T) {
 		// The site's on, tenant B's off: B's people are refused, A's are not.
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/features.mcp", map[string]any{"value": false}).want(t, 200, "")
 		_, ch := pkcePair("b")
-		if r := f.memB.do("GET", "/oauth/authorize?"+params(gB.cid, ch).query(), nil); r.code != 403 {
-			t.Fatalf("an authorization for a tenant without MCP: %d %s", r.code, r.raw)
+		// The person may bind a grant to their personal home, where MCP is on, so the consent page comes; B is
+		// there marked off, and a grant bound to B is refused.
+		req := startConsent(t, f.memB, params(gB.cid, ch))
+		info := f.memB.do("GET", "/api/oauth/consent?req="+req, nil).want(t, 200, "").body
+		for _, x := range info["tenants"].([]any) {
+			if m := x.(map[string]any); m["enabled"] != (m["id"] != f.tenB) {
+				t.Errorf("the consent page offers %v with MCP %v", m["id"], m["enabled"])
+			}
 		}
+		if info["tenant"] != store.DefaultTenantID {
+			t.Errorf("the grant is bound to the current organisation unless it has MCP off: %v", info["tenant"])
+		}
+		decide2 := f.memB.do("POST", "/api/oauth/consent", map[string]any{"req": req, "approve": true, "spaces": []string{f.spaceB}, "access": "read", "tenant": f.tenB})
+		decide2.want(t, 403, "feature_off")
 		refreshWith(t, a, gB.cid, gB.refresh).want(t, 400, "invalid_grant")
 		r := refreshWith(t, a, gA.cid, gA.refresh).want(t, 200, "")
 		gA.refresh = r.body["refresh_token"].(string)

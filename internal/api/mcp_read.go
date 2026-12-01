@@ -166,7 +166,7 @@ func (t *mcpTools) spacesList(c *mcpCall, _ noArgs) (any, error) {
 	}
 	out := []spaceOut{}
 	for _, in := range l {
-		if g.Names(in.ID) && !in.Disabled {
+		if g.Names(in.ID) && g.InTenant(in.TenantID) && !in.Disabled {
 			out = append(out, spaceOut{in.ID, in.Name, (in.Perms & g.Perms()).Names(), in.Inbox})
 		}
 	}

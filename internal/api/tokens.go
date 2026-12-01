@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/sentence"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"
@@ -122,6 +124,10 @@ func (s *server) failToken(w http.ResponseWriter, e *tokens.Error) {
 		secs := int((e.RetryAfter + time.Second - 1) / time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
 	}
+	if e.Feature != "" {
+		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: sentence.End(e.Msg), Feature: e.Feature})
+		return
+	}
 	writeError(w, e.Status, e.Code, e.Msg)
 }
 
@@ -135,6 +141,10 @@ func (s *server) visibleSpaces(c *call) ([]spaces.Info, error) {
 	if c.viewAs != nil {
 		l, _ = s.viewAsSpaces(c, l)
 		return l, nil
+	}
+	// The current organisation's spaces: the personal home's are the personal ones.
+	if !s.single {
+		l = slices.DeleteFunc(l, func(in spaces.Info) bool { return in.TenantID != c.tenant() })
 	}
 	g := c.p.Grant
 	if g == nil {
@@ -158,16 +168,18 @@ type tokenSpaceResp struct {
 }
 
 type tokenResp struct {
-	ID       string           `json:"id"`
-	Name     string           `json:"name"`
-	Prefix   string           `json:"prefix"`
-	Access   string           `json:"access"`
-	Spaces   []tokenSpaceResp `json:"spaces"`
-	Created  string           `json:"created"`
-	Expires  *string          `json:"expires"`
-	LastUsed *string          `json:"lastUsed"`
-	Revoked  *string          `json:"revoked"`
-	State    string           `json:"state"`
+	ID     string           `json:"id"`
+	Name   string           `json:"name"`
+	Prefix string           `json:"prefix"`
+	Access string           `json:"access"`
+	Spaces []tokenSpaceResp `json:"spaces"`
+	// Tenant is the id of the tenant it is bound to.
+	Tenant   string  `json:"tenant"`
+	Created  string  `json:"created"`
+	Expires  *string `json:"expires"`
+	LastUsed *string `json:"lastUsed"`
+	Revoked  *string `json:"revoked"`
+	State    string  `json:"state"`
 }
 
 type adminTokenResp struct {
@@ -199,7 +211,7 @@ func toToken(t store.APIToken, now time.Time) tokenResp {
 	for i, x := range t.Spaces {
 		sp[i] = tokenSpaceResp{x.ID, x.Name}
 	}
-	return tokenResp{ID: t.ID, Name: t.Name, Prefix: t.Prefix, Access: t.Access, Spaces: sp, Created: rfc3339(t.Created),
+	return tokenResp{ID: t.ID, Name: t.Name, Prefix: t.Prefix, Access: t.Access, Spaces: sp, Tenant: t.TenantID, Created: rfc3339(t.Created),
 		Expires: timeOrNil(t.Expires), LastUsed: timeOrNil(t.LastUsed), Revoked: timeOrNil(t.Revoked), State: state}
 }
 
@@ -227,6 +239,8 @@ func (s *server) createToken(c *call) {
 		Access        string   `json:"access"`
 		Spaces        []string `json:"spaces"`
 		ExpiresInDays *int     `json:"expiresInDays"`
+		// Tenant is the organisation (id or slug) or the personal home the token is bound to; absent, the current one.
+		Tenant string `json:"tenant"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
@@ -244,7 +258,23 @@ func (s *server) createToken(c *call) {
 		writeError(c.w, http.StatusForbidden, "forbidden", viewerCredentialsMsg)
 		return
 	}
-	// Every space must be one the caller belongs to now.
+	// The token is bound to one tenant: the one asked for, which must be the personal home or one the caller is
+	// an active member of (else as for one that does not exist), or the current one.
+	tenant := c.tenant()
+	if asked := strings.TrimSpace(req.Tenant); asked != "" {
+		id, ok := s.resolveTenant(asked)
+		if !ok || !mayAct(c.p, id) {
+			tenantNotFound(c)
+			return
+		}
+		if id != tenant {
+			if !s.gateTokensFor(c, id) {
+				return
+			}
+			tenant = id
+		}
+	}
+	// Every space must be one the caller belongs to now, in that tenant.
 	l, err := s.spaces.List(c.r.Context(), c.user().ID)
 	if err != nil {
 		s.fail(c.w, err)
@@ -252,7 +282,7 @@ func (s *server) createToken(c *call) {
 	}
 	member := make(map[string]bool, len(l))
 	for _, in := range l {
-		member[in.ID] = true
+		member[in.ID] = in.TenantID == tenant
 	}
 	// The shape of the request is judged first, so a bad one is 400 whoever
 	// the spaces are.
@@ -274,7 +304,7 @@ func (s *server) createToken(c *call) {
 			return
 		}
 	}
-	t, secret, err := s.tokens.Create(c.r.Context(), tokens.CreateParams{UserID: c.user().ID, TenantID: c.tenant(), Name: req.Name, Access: req.Access,
+	t, secret, err := s.tokens.Create(c.r.Context(), tokens.CreateParams{UserID: c.user().ID, TenantID: tenant, Name: req.Name, Access: req.Access,
 		Spaces: req.Spaces, ExpiresIn: time.Duration(days) * 24 * time.Hour})
 	if err != nil {
 		s.failTokenRequest(c.w, err)

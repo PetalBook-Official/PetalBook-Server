@@ -17,6 +17,7 @@ import type {
 } from '../../types.ts'
 import type { DraftRec, SpaceData, StoredPage } from '../data/model.ts'
 import { add, find, hash, newId, paged, Refusal, remove, reply, rfc3339, type Ctx, type Route } from '../kit.ts'
+import { actingTenant, HOME_ID, inOrganisations, tenantOfSpace } from '../places.ts'
 import { matches, sortValue } from './query.ts'
 
 export const spaceOf = (c: Ctx): SpaceData =>
@@ -281,7 +282,21 @@ const favoriteList = (s: SpaceData) => ({ items: s.favorites.map((f) => favorite
 
 export const fileRoutes: Route[] = [
   // The spaces the person is in (an administrator reaches the others through the administration).
-  ['GET', '/api/spaces', (c) => ({ spaces: c.data.spaces.map((s) => s.info).filter((i) => i.role !== '') })],
+  [
+    'GET',
+    '/api/spaces',
+    (c) => {
+      // Of the organization the request acts in, for a person who is in some; the personal home's spaces otherwise.
+      const cut = inOrganisations(c.data, c.data.auth.signedIn)
+      const here = actingTenant(c)
+      return {
+        spaces: c.data.spaces
+          .filter((s) => !cut || tenantOfSpace(s) === here)
+          .map((s) => s.info)
+          .filter((i) => i.role !== ''),
+      }
+    },
+  ],
   [
     'POST',
     '/api/spaces',
@@ -296,6 +311,17 @@ export const fileRoutes: Route[] = [
         checks: [],
       }
       s.info = newSpace(c, c.body.name)
+      // In the organization the request acts in. A person of organizations has only their personal space at home.
+      const here = actingTenant(c)
+      if (inOrganisations(c.data, c.data.auth.signedIn)) {
+        if (here === HOME_ID)
+          throw new Refusal(
+            403,
+            'forbidden',
+            'Your personal home holds your personal space. Make a space in one of your organizations: switch to it first.',
+          )
+        s.tenant = here
+      }
       c.data.spaces.push(s)
       // At the organisation's storage target: the repository is the organisation's, named from the space.
       if ((c.body as { storage?: { mode?: string } }).storage?.mode === 'tenant') {

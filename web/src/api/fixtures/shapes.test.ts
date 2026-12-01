@@ -92,6 +92,7 @@ function probes(fx: FixtureServer): Call[] {
     ['GET', '/api/account/links'],
     ['GET', '/api/spaces'],
     ['POST', '/api/spaces', { name: '另一个空间' }],
+    ['PUT', '/api/session/tenant', { tenant: '0000000000' }],
     ['PATCH', '/api/spaces/default', { name: '我的笔记' }],
     // pages
     ['GET', '/api/spaces/default/pages'],

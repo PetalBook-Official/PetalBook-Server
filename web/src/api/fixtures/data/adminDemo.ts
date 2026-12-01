@@ -80,6 +80,7 @@ export function seedAdminDemo(d: FixtureData) {
     prefix: 'pb_demo',
     access: 'read',
     spaces: [],
+    tenant: '0000000000',
     created: at,
     expires: null,
     lastUsed: at,

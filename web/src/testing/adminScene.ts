@@ -193,6 +193,7 @@ export function addToken(d: FixtureData, owner: UserRec, name: string, extra: Pa
     prefix: 'pb_abc',
     access: 'read',
     spaces: [],
+    tenant: '0000000000',
     created: '2026-11-20T08:00:00Z',
     expires: null,
     lastUsed: null,

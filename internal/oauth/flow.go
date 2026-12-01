@@ -35,9 +35,11 @@ type authCode struct {
 	challenge   string
 	resource    string
 	userID      string
-	access      string
-	spaces      []string
-	expires     time.Time
+	// tenant is the tenant the grant will be bound to: the person's choice at consent.
+	tenant  string
+	access  string
+	spaces  []string
+	expires time.Time
 }
 
 type usedCode struct {
@@ -271,8 +273,11 @@ func (s *Service) Consent(userID, req string) (*ConsentInfo, error) {
 type Decision struct {
 	Req     string
 	Approve bool
-	Spaces  []string // ids; the caller has checked the person is a member of each
+	Spaces  []string // ids; the caller has checked the person is a member of each, in Tenant
 	Access  string   // "read" or "write"
+	// Tenant is the tenant the grant is bound to; the caller has checked the person is in it and
+	// that it has MCP on.
+	Tenant string
 }
 
 // Decide ends a pending request and returns where to send the browser: the
@@ -318,7 +323,7 @@ func (s *Service) Decide(userID string, d Decision) (string, error) {
 	now := s.now()
 	s.mu.Lock()
 	s.codes[codeKey(raw)] = &authCode{client: p.client, redirectURI: p.redirectURI, challenge: p.challenge, resource: p.resource,
-		userID: userID, access: access, spaces: spaces, expires: now.Add(codeTTL)}
+		userID: userID, tenant: d.Tenant, access: access, spaces: spaces, expires: now.Add(codeTTL)}
 	s.mu.Unlock()
 	s.log.Info("oauth authorization approved", "user", userID, "client", p.client.ID, "access", access)
 	return s.callback(p.redirectURI, p.state, url.Values{"code": {raw}}), nil

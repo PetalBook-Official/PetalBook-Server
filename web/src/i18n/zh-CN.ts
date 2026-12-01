@@ -496,6 +496,17 @@ export const zhCN = {
     disabledAdminLink: '去管理后台',
     disabledBack: '回到我的空间',
   },
+  // The switcher of the organization the app acts in (the top of the sidebar).
+  tenantSwitcher: {
+    label: '切换组织',
+    title: '切换组织',
+    home: '个人',
+    homeNote: '你自己的空间',
+    search: '搜索组织',
+    noMatch: '没有匹配的组织',
+    current: '当前',
+    failed: '无法切换组织',
+  },
   view: { label: '显示方式', list: '列表', cards: '卡片', table: '表格', board: '看板', read: '连读' },
   // The saved views of a folder or a tag: the tabs above the listing.
   views: {

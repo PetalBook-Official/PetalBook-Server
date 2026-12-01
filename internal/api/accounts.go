@@ -173,7 +173,7 @@ func (s *server) getSession(c *call) {
 		} `json:"token"`
 	}{Mode: "single"}
 	if c.p != nil {
-		su := s.newSessionUser(c.user(), c.p.Access, permissionsOf(c))
+		su := s.newSessionUser(c.user(), c.p.Access, c.tenant(), permissionsOf(c))
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
 		if g := c.p.Grant; g != nil {
@@ -842,6 +842,12 @@ func (s *server) createSpace(c *call) {
 		} `json:"remote"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if c.homeIsFull() {
+		// The personal home admits to its shared spaces only people of no organisation: a person of organisations
+		// has their personal space there, and makes shared ones in an organisation (switch to it first).
+		writeError(c.w, http.StatusForbidden, "forbidden", "Your personal home holds your personal space. Make a space in one of your organizations: switch to it first.")
 		return
 	}
 	var in spaces.Info

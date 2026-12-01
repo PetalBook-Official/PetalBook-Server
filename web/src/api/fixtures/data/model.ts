@@ -49,6 +49,8 @@ export interface DraftRec {
 
 export interface SpaceData {
   info: SpaceInfo
+  // The tenant the space is in; absent: the personal home (the default tenant).
+  tenant?: string
   pages: StoredPage[]
   folders: string[]
   types: PageType[]
@@ -122,8 +124,15 @@ export interface AuthData {
   captcha: { provider?: CaptchaProvider; siteKey?: string; id?: string; image?: string } | null
   // Verified domains routed to a single sign-on (3.6 d4), by domain (lower case): what POST /api/auth/discover answers.
   ssoDomains: Record<string, DiscoveredSSO>
-  // OAuth authorization requests waiting for the person's consent, by `req`.
-  consents: Record<string, ConsentInfo>
+  // OAuth authorization requests waiting for the person's consent, by `req`. The places a grant may be bound to and the
+  // tenant of each space are the person's (data/places), not part of the request.
+  consents: Record<string, ConsentRec>
+  // The organization the session last chose (PUT /api/session/tenant); absent: none.
+  currentTenant?: string
+}
+
+export type ConsentRec = Omit<ConsentInfo, 'tenants' | 'tenant' | 'spaces'> & {
+  spaces: Omit<ConsentInfo['spaces'][number], 'tenant'>[]
 }
 
 // The site's feature switches, as GET /api/settings says them.

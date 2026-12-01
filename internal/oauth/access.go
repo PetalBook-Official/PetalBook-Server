@@ -12,6 +12,7 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"
 )
@@ -90,7 +91,9 @@ func (s *Service) Authenticate(ctx context.Context, raw, ip string) (*auth.Princ
 	if on, err := s.OnFor(ctx, e.tenant); err != nil {
 		return nil, err
 	} else if !on {
-		return nil, refuse(http.StatusNotFound, "not_found", "No such endpoint.")
+		e := refuse(http.StatusForbidden, "feature_off", "The MCP feature is turned off for this organization.")
+		e.Feature = settings.FeatureMCP
+		return nil, e
 	}
 	g := e.grant
 	if e.write && !v.write { // a refresh asked for less than the grant

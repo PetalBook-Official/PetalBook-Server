@@ -18,14 +18,24 @@ type sessionUser struct {
 	// Tenants are the organisations the person is in (3.7): their memberships, a suspended one with its state. The
 	// account itself has none of its own: its home, "tenant", is always the default tenant.
 	Tenants []userTenantResp `json:"tenants"`
-	// Current is the tenant a request acts in when it names none, and the one Permissions are held in: the organisation
-	// they administer when exactly one, else the first they are in, else the personal home (3.7 PR 5 lets the session
-	// choose).
+	// Current is the tenant the request acts in, and the one Permissions are held in: the one it names
+	// (X-PetalBook-Tenant), else the session's last choice (PUT /api/session/tenant), else the organisation they
+	// administer when exactly one, else the first they are in, else the personal home. A token's is its own.
 	Current string `json:"current"`
 	// ReadOnly: the account's role caps it to reading the spaces of its
 	// organisation (a viewer); a client offers it no write token or grant.
 	// Absent otherwise.
 	ReadOnly bool `json:"readOnly,omitempty"`
+}
+
+// inOrganisations reports whether the person has a membership of an organisation (of any state).
+func inOrganisations(access authz.Subject) bool {
+	for id := range access.Members {
+		if id != store.DefaultTenantID {
+			return true
+		}
+	}
+	return false
 }
 
 // userTenantResp is one membership as the session shows it.
@@ -39,7 +49,7 @@ type userTenantResp struct {
 
 // newSessionUser is the session's user: the account, the keys they hold where they act and their memberships. A
 // viewer where they act (their role in the organisation, or at home) is read only.
-func (s *server) newSessionUser(u store.User, access authz.Subject, perms []string) sessionUser {
+func (s *server) newSessionUser(u store.User, access authz.Subject, current string, perms []string) sessionUser {
 	tenants := []userTenantResp{}
 	for id, m := range access.Members {
 		if id == store.DefaultTenantID {
@@ -53,10 +63,10 @@ func (s *server) newSessionUser(u store.User, access authz.Subject, perms []stri
 		return strings.Compare(strings.ToLower(a.Name)+a.ID, strings.ToLower(b.Name)+b.ID)
 	})
 	role := u.Role
-	if here := homeScope(u, access); here != store.DefaultTenantID {
-		role = access.Members[here].Role
+	if current != store.DefaultTenantID {
+		role = access.Members[current].Role
 	}
-	return sessionUser{userResp: s.toUser(u), Permissions: perms, Tenants: tenants, Current: homeScope(u, access),
+	return sessionUser{userResp: s.toUser(u), Permissions: perms, Tenants: tenants, Current: current,
 		ReadOnly: role == authz.RoleViewer || !u.SpaceCeiling().Has(perm.Write)}
 }
 
@@ -91,5 +101,6 @@ func (s *server) signedIn(c *call, u store.User, held bool, by string) (sessionU
 		s.fail(c.w, err)
 		return sessionUser{}, nil, false
 	}
-	return s.newSessionUser(u, access, access.In(homeScope(u, access)).Names()), holdName(held, by), true
+	here := homeScope(u, access)
+	return s.newSessionUser(u, access, here, access.In(here).Names()), holdName(held, by), true
 }

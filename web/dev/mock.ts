@@ -172,6 +172,10 @@ function seedAccounts(d: FixtureData) {
         emergency: false,
         joined: `2026-11-0${i + 1}T09:00:00Z`,
       }))
+      // Each organization has a space of its own: the switcher changes what the lists show (the personal home has
+      // the administrator's own spaces, and nothing of an organization's).
+      const own = sharedSpace(d, 'owner', slug === 'acme' ? 'Acme 手册' : 'Northwind 公告')
+      own.tenant = id
     }
   }
   if (process.env.MOCK_JOIN === '1') {

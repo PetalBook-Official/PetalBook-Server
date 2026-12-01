@@ -455,11 +455,11 @@ func TestMCPFollowsTheSwitchesAndTheAccount(t *testing.T) {
 		g := a.bearer(grant(t, a, e.tm.owner, "write", e.sid).access, "")
 		e.w.tool("spaces_list", nil).ok(t)
 		g.tool("spaces_list", nil).ok(t)
-		// The switch of MCP (features.mcp): /mcp is not there for either kind of
-		// credential. It is the tenant's, so it is known once the caller is.
+		// The switch of MCP (features.mcp): /mcp is refused to either kind of credential, with feature_off. It is
+		// the bound tenant's, so it is known once the caller is.
 		admin.switchFeature("features.mcp", false).want(t, 200, "")
 		for _, c := range []*client{e.w, g} {
-			c.tool("spaces_list", nil).http(t, 404, "not_found")
+			c.tool("spaces_list", nil).http(t, 403, "feature_off")
 		}
 		a.newClient("").tool("spaces_list", nil).http(t, 401, "unauthenticated")
 		e.w.do("GET", spacePath(e.sid)+"/tree", nil).want(t, 200, "") // the API is still there
@@ -467,7 +467,7 @@ func TestMCPFollowsTheSwitchesAndTheAccount(t *testing.T) {
 		e.w.tool("spaces_list", nil).ok(t)
 		// The switch of tokens: API tokens are refused, a grant is not.
 		admin.switchFeature("features.tokens", false).want(t, 200, "")
-		e.w.tool("spaces_list", nil).http(t, 403, "tokens_off")
+		e.w.tool("spaces_list", nil).http(t, 403, "feature_off")
 		g.tool("spaces_list", nil).ok(t)
 		admin.switchFeature("features.tokens", true).want(t, 200, "")
 		// A token revoked, an account disabled.

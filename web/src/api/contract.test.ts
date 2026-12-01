@@ -391,6 +391,27 @@ function suite(target: Target) {
       }
     })
 
+    it.skipIf(!accounts)(
+      "the current organization: the personal home is always the caller's, one that is not theirs is 404, and the session says which",
+      async () => {
+        const home = '0000000000'
+        const set = await call(admin, 'PUT', '/api/session/tenant', { tenant: home })
+        expect(set.status).toBe(200)
+        expect(set.json).toEqual({ current: home })
+        expect((await call(admin, 'PUT', '/api/session/tenant', { tenant: '0000000ZZZ' })).status).toBe(404)
+        expect((await call(admin, 'PUT', '/api/session/tenant', {})).status).toBe(400)
+        const s = await call(admin, 'GET', '/api/session')
+        expect(s.json.user.current).toBe(home)
+        expect(Array.isArray(s.json.user.tenants)).toBe(true)
+        // A request that names a tenant the caller is not in is refused as one that does not exist.
+        const named = await call(admin, 'GET', '/api/spaces', undefined, {
+          ...JSON_HEADERS,
+          'X-PetalBook-Tenant': '0000000ZZZ',
+        })
+        expect(named.status).toBe(404)
+      },
+    )
+
     it("every space carries the caller's role and permissions, and whether it is disabled; meta and the list say the same", async () => {
       const m = await api.meta()
       const { spaces } = await api.spaces()

@@ -109,3 +109,15 @@ func (s *server) featureOn(ctx context.Context, tenant, feature string) (bool, e
 	}
 	return s.settings.Feature(ctx, tenant, feature)
 }
+
+// gateTokensFor is the check of features.tokens for a tenant a request names in its body (a token is bound to the
+// tenant it is made for, which need not be the current one); it reports false after answering.
+func (s *server) gateTokensFor(c *call, tenant string) bool {
+	return s.gateOne(c, tenant, settings.FeatureTokens)
+}
+
+// refuseMCPOff answers a request that needs MCP where it is off: a credential bound to a tenant that switched it
+// off, or a grant asked for in one.
+func (s *server) refuseMCPOff(w http.ResponseWriter) {
+	s.refuse(w, featureOffError(settings.FeatureMCP, ""))
+}

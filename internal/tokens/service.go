@@ -39,6 +39,8 @@ type Error struct {
 	Code       string
 	Msg        string
 	RetryAfter time.Duration // Status 429 only
+	// Feature is the setting a feature_off refusal is about (features.tokens or features.mcp).
+	Feature string
 }
 
 func (e *Error) Error() string { return e.Msg }
@@ -175,7 +177,9 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 	if on, err := s.TokensOn(ctx, e.tenant); err != nil {
 		return nil, err
 	} else if !on {
-		return nil, refuse(http.StatusForbidden, "tokens_off", "An administrator has switched API tokens off.")
+		e := refuse(http.StatusForbidden, "feature_off", "The API tokens feature is turned off for this organization.")
+		e.Feature = settings.FeatureTokens
+		return nil, e
 	}
 	s.touch(ctx, e.key, now)
 	if s.st != nil {

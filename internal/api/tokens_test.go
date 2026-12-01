@@ -650,7 +650,7 @@ func TestAccessSwitchesAndTheTokenList(t *testing.T) {
 		if admin.siteValue("features.tokens") != false || admin.siteValue("features.mcp") != true {
 			t.Fatal("only tokens are off")
 		}
-		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 403, "tokens_off")
+		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 403, "feature_off")
 		// The switch is the tenant's, known once the token's owner is: rubbish is rubbish.
 		a.bearer("rubbish", "").do("GET", "/api/spaces", nil).want(t, 401, "token_invalid")
 		tm.owner.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 200, "")

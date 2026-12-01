@@ -190,7 +190,6 @@ export const apiErrorsEn: ApiErrorTexts = {
   token_revoked: 'This authorisation was revoked.',
   token_owner_disabled: 'The account this authorisation belongs to is disabled.',
   token_scope: 'The scope of this token does not include this.',
-  tokens_off: 'An administrator has switched API tokens off.',
 
   // Connections and repositories.
   provider_not_configured: 'The server has not set this platform up.',
