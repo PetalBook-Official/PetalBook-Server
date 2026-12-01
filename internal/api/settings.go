@@ -439,7 +439,13 @@ type warningResp struct {
 func (s *server) mySettings(c *call) {
 	ctx := c.r.Context()
 	if sp := c.r.URL.Query().Get("space"); sp != "" {
-		h, err := s.spaces.Open(ctx, c.user(), sp)
+		// The space's organisation is asked (its proof, a scoped session's and an emergency proof's limits)
+		// before the space is opened or restored, as on the space's own routes (openSpace).
+		admit := func(tenant string) bool { return s.single || tenant == c.entered || s.enter(c, tenant) }
+		h, err := s.spaces.OpenAs(ctx, c.user(), c.p.Access, sp, admit)
+		if errors.Is(err, spaces.ErrRefused) {
+			return // answered by the gate
+		}
 		if err != nil {
 			s.fail(c.w, err)
 			return

@@ -7425,7 +7425,10 @@ setting_locked`. A server-wide setting is `404 not_found` here.
 
 Any signed-in user; `space` optional (needs `read`). What the caller may know of
 the settings in their context, made from their tenant's cached settings (no
-query):
+query). A `space` is judged by its organisation's gate before it is opened (as
+on the space's own routes): a session without that organisation's proof is
+answered as there (`403 tenant_sso_required`, …), and the space is not opened
+or restored.
 
 - `features`: every feature (`features.*`, `mail.ownSender`, see "Features") as
   the caller's tenant has it, `true` or `false`. A client shows or hides what
