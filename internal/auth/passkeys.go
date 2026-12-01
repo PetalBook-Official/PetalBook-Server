@@ -185,7 +185,8 @@ func (d *dbCreds) Save(ctx context.Context, sc passkey.StoredCredential) error {
 	userID := string(sc.UserHandle)
 	presented, _ := ctx.Value(ctxPasskeyPresented).(bool)
 	return d.s.st.Tx(ctx, func(q store.Q) error {
-		n, err := store.CountPasskeys(ctx, q, userID)
+		// The count and the insert are one decision: the account's row is held until the end.
+		n, err := store.LockedPasskeyCount(ctx, q, userID)
 		if err != nil {
 			return err
 		} else if n >= maxPasskeys {

@@ -61,6 +61,7 @@ var scopeAllowlist = map[string]string{
 	"LockSpace":               "locks the row of a space already found in scope, by id",
 	"LockGroup":               "locks the row of a group already found in scope, by id",
 	"LockFavorites":           "locks the row of a person already found in scope, by id",
+	"LockedPasskeyCount":      "locks the row of the account registering a passkey (its own ceremony), by id",
 	"NextSpaceToMeasure":      "background job: the queue of the measurement, of every tenant",
 	"SpaceOwner":              "a space already opened by the caller",
 	"ListMembers":             "members of a space already opened by the caller",
