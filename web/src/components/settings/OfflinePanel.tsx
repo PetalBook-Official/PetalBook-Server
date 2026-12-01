@@ -13,6 +13,7 @@ import {
   RECENT_KEPT,
   configure,
   dropCopy,
+  ownerFor,
   syncNow,
   type OfflineConfig,
   type OfflineMode,
@@ -30,7 +31,8 @@ const MODES: OfflineMode[] = ['catalog', 'text']
 
 export default function OfflinePanel({ space }: { space: string }) {
   const session = useSession().data
-  const user = session?.user?.id
+  // This organisation's copies of the person: another's are not shown here.
+  const user = ownerFor(session?.user?.id)
   const { info, syncing, reload, failed } = useCopy(user, space)
   const tree = useTree()
   const tags = useTags()
@@ -44,6 +46,15 @@ export default function OfflinePanel({ space }: { space: string }) {
       <SettingsSection title={ol.title} description={ol.help}>
         <p className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground" data-slot="offline-off">
           {ol.offByAdmin}
+        </p>
+      </SettingsSection>
+    )
+  // A session that stores nothing (for one organization only, or an emergency proof): no controls, only the reason.
+  if (session?.user && !user)
+    return (
+      <SettingsSection title={ol.title} description={ol.help}>
+        <p className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground" data-slot="offline-none">
+          {ol.keptNowhere}
         </p>
       </SettingsSection>
     )

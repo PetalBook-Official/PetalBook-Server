@@ -2,6 +2,8 @@
 // device-wide cap can be checked, and the copies of one account found and cleared, without opening every database.
 // The databases are the truth: a registry that is lost is rebuilt as stores are opened.
 
+import { isOwnerOf } from './owner'
+
 export const DB_PREFIX = 'petalbook-offline'
 export const REGISTRY_KEY = 'petalbook.offline'
 
@@ -48,6 +50,8 @@ export function dropEntry(user: string, space: string) {
 }
 export const spacesOf = (user: string): string[] => Object.keys(read()[user] ?? {})
 export const usersOf = (): string[] => Object.keys(read())
+// Every owner (a person, or a person in an organisation: see owner.ts) of copies on this device that is the person's.
+export const ownersOf = (user: string): string[] => Object.keys(read()).filter((o) => isOwnerOf(o, user))
 export const entryOf = (user: string, space: string): RegistryEntry | undefined => read()[user]?.[space]
 
 // The text kept on this device, over every account.

@@ -2,7 +2,8 @@
 // deleting it, deleting everything an account has on this device.
 
 import { deleteDb } from './idb'
-import { DB_PREFIX, dbName, dropEntry, entryOf, spacesOf } from './registry'
+import { isOwnerOf, tenantOfOwner } from './owner'
+import { DB_PREFIX, dbName, dropEntry, entryOf, ownersOf, spacesOf } from './registry'
 import { DEFAULT_CONFIG, OfflineStore, type OfflineConfig } from './store'
 
 const open = new Map<string, Promise<OfflineStore>>()
@@ -72,27 +73,50 @@ export async function dropCopy(user: string, space: string) {
   dropEntry(user, space)
 }
 
-// Signing out (or offline copies turned off): everything this account keeps on the device goes, the databases that
-// the registry does not know of included (it lives in localStorage, which can be cleared apart from IndexedDB).
-export async function clearAccount(user: string) {
-  const names = new Set(spacesOf(user).map((s) => dbName(user, s)))
+// Signing out: everything this person keeps on the device goes, in every organisation (see clearOwner).
+export const clearAccount = (user: string) => clearOwners(user, () => true)
+
+// Offline copies turned off, an organisation left or asking for a verification: the copies of one owner (a person in
+// one organisation) go, and no one else's.
+export const clearOwner = (owner: string) => clearOwners(owner, (o) => o === owner)
+
+// The person is in these organisations and holds the proof each asks (and the personal home, which asks none): the
+// copies of any other go, those of an organisation left, one that asks for a verification or is closed, and the ones
+// made before copies were kept per organisation.
+export const keepOnlyIn = (user: string, tenants: ReadonlySet<string>) =>
+  clearOwners(user, (o) => {
+    const t = tenantOfOwner(o)
+    return t === null || !tenants.has(t)
+  })
+
+// The databases that the registry does not know of go too (it lives in localStorage, which can be cleared apart from
+// IndexedDB): those of the person whose name starts as the owner's does, kept when `match` says the owner is not wanted.
+async function clearOwners(person: string, match: (owner: string) => boolean) {
+  const user = person.split('~')[0]
+  const owners = new Set(ownersOf(user).filter(match))
+  const names = new Set([...owners].flatMap((o) => spacesOf(o).map((s) => dbName(o, s))))
   if (typeof indexedDB.databases === 'function') {
     try {
-      for (const d of await indexedDB.databases())
-        if (d.name?.startsWith(`${DB_PREFIX}:${encodeURIComponent(user)}:`)) names.add(d.name)
+      for (const d of await indexedDB.databases()) {
+        const name = d.name ?? ''
+        if (!name.startsWith(`${DB_PREFIX}:`)) continue
+        const owner = decodeURIComponent(name.split(':')[1] ?? '')
+        if (isOwnerOf(owner, user) && match(owner)) names.add(name)
+      }
     } catch {
       // A browser that cannot list databases: the registry's are deleted.
     }
   }
   for (const [k, p] of [...open]) {
-    if (k.startsWith(`${user}\u0000`)) {
+    const owner = k.split('\u0000')[0]
+    if (isOwnerOf(owner, user) && match(owner)) {
       open.delete(k)
       // A sync under way is stopped and waited out before its database is deleted.
       await p.then((s) => s.closeAndWait()).catch(() => undefined)
     }
   }
   for (const n of names) await deleteDb(n).catch(() => undefined)
-  for (const s of spacesOf(user)) dropEntry(user, s)
+  for (const o of owners) for (const s of spacesOf(o)) dropEntry(o, s)
 }
 
 // For tests: forget the open stores (their databases are closed by the caller).

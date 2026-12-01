@@ -4,7 +4,7 @@
 
 import { api, ApiError } from '@/api/client'
 import { spacesOf } from './registry'
-import { clearAccount, existingStore } from './manager'
+import { clearOwner, existingStore } from './manager'
 import { classify, syncSpace, type SyncOptions, type SyncResult } from './sync'
 import { noteNetworkFailure, noteNetworkOk } from './status'
 
@@ -46,7 +46,7 @@ export const onOfflineOff = (l: (user: string) => void) => {
   return () => void offListeners.delete(l)
 }
 async function refused(user: string) {
-  await clearAccount(user).catch(() => undefined)
+  await clearOwner(user).catch(() => undefined)
   offListeners.forEach((l) => l(user))
 }
 

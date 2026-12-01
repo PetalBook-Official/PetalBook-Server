@@ -2,9 +2,10 @@
 // IndexedDB per account and space, brought up to date by asking the server what changed, and read from when the
 // server cannot be reached. Reading and searching work offline; writing does not (4.2).
 
-import { currentUserId, setOfflineHooks } from '@/api/client'
+import { setOfflineHooks } from '@/api/client'
 import type { Page } from '@/api/types'
 import { clearAccount, existingStore } from './manager'
+import { currentOwner } from './owner'
 import { readOffline } from './reader'
 import { isOffline, noteNetworkFailure } from './status'
 import { DEFAULT_CAP_BYTES } from './sync'
@@ -12,7 +13,8 @@ import { totalBytes } from './registry'
 import { pageBytes } from './store'
 
 export { DEFAULT_CAP_BYTES } from './sync'
-export { clearAccount, configure, dropCopy, existingStore, hasCopy, storeFor } from './manager'
+export { clearAccount, clearOwner, configure, dropCopy, existingStore, hasCopy, keepOnlyIn, storeFor } from './manager'
+export { currentOwner, ownerFor, ownerOf, setOfflineAllowed } from './owner'
 export {
   onOfflineOff,
   onSynced,
@@ -36,16 +38,22 @@ export {
 
 // Registers what the API client needs to answer reads from the device and to delete the copies on sign-out.
 export function installOffline() {
-  setOfflineHooks({ read: readOffline, signedOut: clearAccount, answered: noteNetworkFailure })
+  setOfflineHooks({
+    // What the tab is reading is the current organisation's: no other's copy answers, and none answers where the
+    // organisation keeps no copies here.
+    read: (path) => readOffline(currentOwner(), path),
+    signedOut: clearAccount,
+    answered: noteNetworkFailure,
+  })
 }
 installOffline()
 
 // A page the person opened: it counts among the last opened, and its text is kept at once when the space keeps
 // the recent ones and there is room. Nothing happens for a space that has no copy.
 export async function noteOpened(space: string, page: Page, now: () => number = Date.now) {
-  const user = currentUserId()
-  if (!user) return
-  const store = await existingStore(user, space)
+  const owner = currentOwner()
+  if (!owner) return
+  const store = await existingStore(owner, space)
   if (!store) return
   // Work on the copy that clearing it waits out; a copy cleared meanwhile ends it with CopyClosedError.
   await store.busy(async () => {
