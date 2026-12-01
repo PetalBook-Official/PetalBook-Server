@@ -20,6 +20,7 @@ import type {
   SettingsNotice,
   SpaceInfo,
   TemplateDefaults,
+  TenantVerify,
 } from '../../types.ts'
 import { createAdminData, type AdminData } from './admin.ts'
 import { createArea, type AreaData } from './area.ts'
@@ -129,6 +130,12 @@ export interface AuthData {
   consents: Record<string, ConsentRec>
   // The organization the session last chose (PUT /api/session/tenant); absent: none.
   currentTenant?: string
+  // What an organization asks of the session before it is entered, by tenant id (docs/api.md, "Security rules per
+  // organisation"): the session says it of the membership, every request into the organization answers its code,
+  // and a verification (its single sign-on, a passkey) lifts it. Absent: nothing is asked.
+  gates?: Record<string, TenantVerify>
+  // The organization a passkey ceremony was begun for (POST /api/session/verify/passkey/begin).
+  verifying?: string
 }
 
 export type ConsentRec = Omit<ConsentInfo, 'tenants' | 'tenant' | 'spaces'> & {

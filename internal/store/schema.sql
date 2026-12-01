@@ -193,13 +193,14 @@ CREATE TABLE sessions (
   -- "passkey", "sso:<provider slug>", "invite", "registration", "reset").
   user_agent TEXT COLLATE "C" NOT NULL DEFAULT '',
   method     TEXT COLLATE "C" NOT NULL DEFAULT '',
-  -- Reserved for 3.7 (several organizations per account). current_tenant is the
-  -- context the session is in ('' is the person's own). proofs is JSON: a map
-  -- from tenant id to {method, provider, at, seen}, the verification each
-  -- organization holds in this session (method sso|domain|password|passkey|
-  -- social; at and seen are epoch milliseconds; a proof lives while its
-  -- organization's site-set sliding lifetime does). client picks that lifetime
-  -- (web|app).
+  -- Several organizations per account (3.7). current_tenant is the organization
+  -- the session last chose ('' is none). proofs is JSON: a map from tenant id
+  -- to {method, provider, pid, at, seen, passkey, after}. The default tenant's entry
+  -- is the sign-in (method password|passkey|sso|social, the provider's slug and
+  -- id, passkey: when one was last presented); an organization's entry is a
+  -- verification made for it afterwards (sso|passkey), or expired once its
+  -- idle time passed (after: when; only what was proved later counts for it).
+  -- Times are epoch milliseconds. client is web|app.
   current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   client         TEXT COLLATE "C" NOT NULL DEFAULT 'web'
@@ -647,7 +648,11 @@ CREATE TABLE passkeys (
   rp_id         TEXT COLLATE "C" NOT NULL DEFAULT '',
   synced        BIGINT NOT NULL DEFAULT 0,
   created       BIGINT NOT NULL,
-  last_used     BIGINT NOT NULL DEFAULT 0
+  last_used     BIGINT NOT NULL DEFAULT 0,
+  -- 1: added while the account had a passkey, by a session in which none was
+  -- presented. Such a passkey presents nothing to a session that has not
+  -- presented another (3.7, decision 4).
+  unpresented   BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX passkeys_user ON passkeys(user_id);
 

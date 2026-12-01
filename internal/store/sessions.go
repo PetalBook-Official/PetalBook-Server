@@ -20,23 +20,45 @@ type Session struct {
 	// UserAgent and Method are what the administrator's list of a person's
 	// sessions shows (see the schema); empty when not known.
 	UserAgent, Method string
-	// Reserved for 3.7 (see the schema): the client ("web" or "app", "" is
-	// "web"), the context the session is in ("" is the person's own) and the
-	// proof each organization holds, by tenant id.
+	// 3.7 (see the schema): the client ("web" or "app", "" is "web"), the
+	// organisation the session last chose ("" is none) and its proofs by tenant
+	// id: the personal home's is the sign-in itself, an organisation's a
+	// verification made for it afterwards.
 	Client        string
 	CurrentTenant string
 	Proofs        map[string]Proof
 }
 
-// Proof is how a person verified themselves to one organization in a session.
-// Method is sso, domain, password, passkey or social; At and Seen are epoch
-// milliseconds (when it was made, and when it was last used).
+// Proof is how a session proved itself to one tenant. The personal home's
+// (DefaultTenantID) is the sign-in: its Method is password, passkey, sso or
+// social, with the provider of the last two, and Passkey is when a passkey was
+// last presented in the session (0: never). An organisation's is a
+// verification made for it after the sign-in: sso (with the provider), passkey,
+// or expired, which is no proof at all (the organisation's idle time passed).
+// At is when it was made, in epoch milliseconds; Seen is kept equal to it.
+// After, on an organisation's, is when it last went idle: only what was proved
+// after that counts for it, the sign-in included, and a verification made
+// later keeps the mark.
 type Proof struct {
-	Method   string `json:"method"`
-	Provider string `json:"provider,omitempty"`
-	At       int64  `json:"at"`
-	Seen     int64  `json:"seen"`
+	Method string `json:"method"`
+	// Provider is the provider's slug, as people read it; ProviderID its id,
+	// which is what is checked.
+	Provider   string `json:"provider,omitempty"`
+	ProviderID string `json:"pid,omitempty"`
+	At         int64  `json:"at"`
+	Seen       int64  `json:"seen"`
+	Passkey    int64  `json:"passkey,omitempty"`
+	After      int64  `json:"after,omitempty"`
 }
+
+// The methods of a proof.
+const (
+	ProofPassword = "password"
+	ProofPasskey  = "passkey"
+	ProofSSO      = "sso"
+	ProofSocial   = "social"
+	ProofExpired  = "expired"
+)
 
 func encodeProofs(p map[string]Proof) string {
 	if len(p) == 0 {
@@ -55,6 +77,15 @@ func decodeProofs(s string) map[string]Proof {
 		p = map[string]Proof{}
 	}
 	return p
+}
+
+// forUpdate locks the rows a SELECT reads until the transaction ends, where
+// the database has row locks (SQLite has one writer).
+func forUpdate(q Q) string {
+	if isPostgres(q) {
+		return " FOR UPDATE"
+	}
+	return ""
 }
 
 // MaxUserAgent is the longest user agent a session keeps (bytes).
@@ -244,77 +275,90 @@ func TrimSessions(ctx context.Context, q Q, userID string, n int) error {
 	return err
 }
 
-// EndTenantSessions ends every session of the people with a membership (suspended too)
-// of a tenant, recording reason for each (disabling the tenant: the interim
-// rule of 3.7 until PR 6, where a disabled organisation shuts only its own
-// context).
-func EndTenantSessions(ctx context.Context, q Q, tenantID, reason string, at time.Time) error {
-	if _, err := q.Exec(ctx, `INSERT INTO session_ends(id, user_id, reason, ended)
-		SELECT s.id, s.user_id, ?, ? FROM sessions s WHERE s.user_id IN (`+activeMembersSQL+`)
-		ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, ended = excluded.ended`, reason, ms(at), tenantID); err != nil {
+// ChangeSessionProofs changes the proofs of one session: change is given what
+// is stored, in the transaction of the write, so that two changes never lose
+// one another and nothing is written from a copy that may be old. It returns
+// what was written. ErrNotFound when there is no such session.
+func ChangeSessionProofs(ctx context.Context, q Q, id string, change func(map[string]Proof)) (map[string]Proof, error) {
+	var out map[string]Proof
+	err := atomically(ctx, q, func(q Q) error {
+		var raw string
+		err := q.QueryRow(ctx, `SELECT proofs FROM sessions WHERE id = ?`+forUpdate(q), id).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		out = decodeProofs(raw)
+		change(out)
+		_, err = q.Exec(ctx, `UPDATE sessions SET proofs = ? WHERE id = ?`, encodeProofs(out), id)
+		return err
+	})
+	return out, err
+}
+
+// dropProofs removes the proofs one tenant holds in every session of a person
+// (their membership of it ended): a membership made again starts with none.
+// A person has a few sessions at most (TrimSessions).
+func dropProofs(ctx context.Context, q Q, userID, tenant string) error {
+	rows, err := q.Query(ctx, `SELECT id, proofs FROM sessions WHERE user_id = ?`+forUpdate(q), userID)
+	if err != nil {
 		return err
 	}
-	_, err := q.Exec(ctx, `DELETE FROM sessions WHERE user_id IN (`+activeMembersSQL+`)`, tenantID)
-	return err
+	type row struct{ id, proofs string }
+	var with []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.proofs); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, has := decodeProofs(r.proofs)[tenant]; has {
+			with = append(with, r)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range with {
+		p := decodeProofs(r.proofs)
+		delete(p, tenant)
+		if _, err := q.Exec(ctx, `UPDATE sessions SET proofs = ? WHERE id = ?`, encodeProofs(p), r.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
-
-// DeleteTenantSessionEnds is DeleteUserSessionEnds for every enabled person with
-// an active membership of a tenant (one who is disabled on their own stays so).
-func DeleteTenantSessionEnds(ctx context.Context, q Q, tenantID, reason string) error {
-	_, err := q.Exec(ctx, `DELETE FROM session_ends WHERE reason = ? AND user_id IN (`+activeMembersSQL+`)
-		AND user_id IN (SELECT id FROM users WHERE disabled = 0 AND deleted_at IS NULL)`, reason, tenantID)
-	return err
-}
-
-// activeMembersSQL selects the people with a membership (suspended too: the gates of heldTo count it) of the tenant
-// its one argument names.
-const activeMembersSQL = `SELECT user_id FROM tenant_members WHERE tenant_id = ?`
 
 // DeleteExpiredSessions removes sessions idle since idleBefore or older than
 // createdBefore (recording each as ended at `at` for want of use), and reports
-// how many. The cutoffs are the site's, except for the people of the tenants in
-// own, whose sessions end at that tenant's cutoff when they have an active
-// membership there (the shortest of their organisations' lifetimes: the interim
-// rule of 3.7 until PR 6), and for those of no organisation when the personal
-// home has its own (home). Site administrators follow the site's.
-func DeleteExpiredSessions(ctx context.Context, q Q, idleBefore, createdBefore, at time.Time, home *SessionCutoff, own []SessionCutoff) (int64, error) {
+// how many. A session lives by its account's own lifetimes, which are the
+// personal home's: the site's cutoffs, or home's when the personal home has its
+// own, which everyone but a site administrator then goes by. An organisation's
+// lifetimes cap its proof in a session (3.7), never the session, so no
+// membership is looked at here.
+func DeleteExpiredSessions(ctx context.Context, q Q, idleBefore, createdBefore, at time.Time, home *SessionCutoff) (int64, error) {
 	var total int64
 	type cut struct {
 		col string
 		at  time.Time
 	}
-	member := func(tenant string) (string, []any) {
-		return ` AND user_id IN (` + activeMembersSQL + `) AND user_id IN (SELECT id FROM users WHERE site_admin = 0)`, []any{tenant}
-	}
-	inOrg := `user_id IN (SELECT user_id FROM tenant_members WHERE tenant_id <> ?)`
-	var restSQL string
-	var restArgs []any
-	for _, o := range own {
-		extra, args := member(o.Tenant)
-		for _, c := range []cut{{"last_used", o.IdleBefore}, {"created", o.CreatedBefore}} {
-			n, err := deleteExpired(ctx, q, c.col, c.at, at, extra, args...)
-			total += n
-			if err != nil {
-				return total, err
-			}
-		}
-		restSQL += ` AND NOT (` + `user_id IN (` + activeMembersSQL + `) AND user_id IN (SELECT id FROM users WHERE site_admin = 0))`
-		restArgs = append(restArgs, o.Tenant)
-	}
+	const people = `user_id IN (SELECT id FROM users WHERE site_admin = 0)`
+	rest := ""
 	if home != nil {
-		extra := ` AND NOT ` + inOrg + ` AND user_id IN (SELECT id FROM users WHERE site_admin = 0)`
 		for _, c := range []cut{{"last_used", home.IdleBefore}, {"created", home.CreatedBefore}} {
-			n, err := deleteExpired(ctx, q, c.col, c.at, at, extra, DefaultTenantID)
+			n, err := deleteExpired(ctx, q, c.col, c.at, at, ` AND `+people)
 			total += n
 			if err != nil {
 				return total, err
 			}
 		}
-		restSQL += ` AND NOT (NOT ` + inOrg + ` AND user_id IN (SELECT id FROM users WHERE site_admin = 0))`
-		restArgs = append(restArgs, DefaultTenantID)
+		rest = ` AND NOT ` + people
 	}
 	for _, c := range []cut{{"last_used", idleBefore}, {"created", createdBefore}} {
-		n, err := deleteExpired(ctx, q, c.col, c.at, at, restSQL, restArgs...)
+		n, err := deleteExpired(ctx, q, c.col, c.at, at, rest)
 		total += n
 		if err != nil {
 			return total, err
@@ -324,9 +368,8 @@ func DeleteExpiredSessions(ctx context.Context, q Q, idleBefore, createdBefore, 
 }
 
 // SessionCutoff is when the sessions expire of those whose lifetimes differ
-// from the site's: the people of Tenant (unused for the personal home's).
+// from the site's: the personal home's people.
 type SessionCutoff struct {
-	Tenant                    string
 	IdleBefore, CreatedBefore time.Time
 }
 

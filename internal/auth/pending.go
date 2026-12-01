@@ -32,7 +32,9 @@ type pendingEntry struct {
 	samlID string
 	intent string
 	token  string // setup or invite token, held in memory only
-	userID string // link: the user who asked
+	userID string // link, verify: the user who asked
+	// verify: the session that asked (its id) and the organisation it asked for.
+	sessionID, tenant string
 	// linkBinding is the hash of the host-only cookie a SAML link set in the
 	// browser that started it (see samlLinkCookie).
 	linkBinding string

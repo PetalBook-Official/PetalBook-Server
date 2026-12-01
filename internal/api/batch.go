@@ -284,6 +284,10 @@ func (s *server) adminAddMembersBatch(c *call) {
 	if tenant == "" {
 		tenant = c.tenant()
 	}
+	// The organisation the body names is entered like the one the request acts in: by its proof.
+	if !s.enter(c, tenant) {
+		return
+	}
 	keys := make([]string, len(req.Rows))
 	var groupNames []string
 	for i, r := range req.Rows {

@@ -412,6 +412,23 @@ describe('being signed out', () => {
     expect(isSignedOut()).toBe(false)
   })
 
+  it('a passkey refused at verifying for an organisation is an answer to that step, not a lost session', async () => {
+    let told = 0
+    const off = onSignedOut(() => told++)
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: 'passkey_failed', message: 'The passkey was not accepted.' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    const begin = await accountApi.verifyPasskeyBegin('T000000001').catch((x) => x)
+    const finish = await accountApi.verifyPasskeyFinish('c1', {}).catch((x) => x)
+    off()
+    expect(begin).toMatchObject({ status: 401, code: 'passkey_failed' })
+    expect(finish).toMatchObject({ status: 401, code: 'passkey_failed' })
+    expect(told).toBe(0)
+    expect(isSignedOut()).toBe(false)
+  })
+
   it('signing in re-opens the door, and a session that shows a user does too', async () => {
     await api.tags().catch(() => undefined)
     expect(isSignedOut()).toBe(true)

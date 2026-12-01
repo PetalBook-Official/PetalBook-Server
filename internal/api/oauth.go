@@ -211,9 +211,18 @@ func (s *server) oauthConsentInfo(c *call) {
 		return
 	}
 	sp := make([]consentSpace, 0, len(l))
+	shut := map[string]bool{} // by tenant: the session has not proved itself to it
 	for _, in := range l {
 		if in.Disabled {
 			continue
+		}
+		no, asked := shut[in.TenantID]
+		if !asked {
+			no = s.closed(c, in.TenantID)
+			shut[in.TenantID] = no
+		}
+		if no {
+			continue // nothing of an organisation is listed without its proof
 		}
 		sp = append(sp, consentSpace{in.ID, in.Name, in.Perms.Names(), in.Personal, in.TenantID})
 	}
@@ -276,6 +285,10 @@ func (s *server) oauthConsentDecide(c *call) {
 			return
 		}
 		tenant = id
+	}
+	// A grant bound to an organisation is authorised by the organisation's proof in the session that approves it.
+	if req.Approve && !s.enter(c, tenant) {
+		return
 	}
 	if req.Approve {
 		// A tenant with MCP off binds no grant.

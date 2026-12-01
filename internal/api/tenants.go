@@ -356,13 +356,8 @@ func (s *server) adminPatchTenant(c *call) {
 		changed["tenant"], changed["slug"] = t.ID, t.Slug
 		s.audit(c, auth.AuditEvent{Kind: "tenant_changed", Actor: c.user().ID, Tenant: t.ID, Detail: changed})
 	}
-	// Whenever it is asked for, changed or not: a repeat finishes what a failure left undone.
-	if _, ok := req["disabled"]; ok && s.auth != nil {
-		if err := s.auth.TenantAccessChanged(c.r.Context(), t.ID, t.Disabled); err != nil {
-			s.fail(c.w, err)
-			return
-		}
-	}
+	// A disabled organisation shuts its own context for its members (auth.GateOf reads the cached state at each
+	// request) and what acts in it; nobody's session ends, and nobody's account is touched.
 	u, err := s.usageOf(c.r.Context(), t.ID)
 	if err == nil {
 		var r tenantResp

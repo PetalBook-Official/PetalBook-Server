@@ -64,6 +64,10 @@ type Entry struct {
 	Now     time.Time
 }
 
+// orgEvents are the events told to an organisation's administrators about the
+// organisation itself: their rows are the organisation's (Entry.Tenant).
+var orgEvents = map[string]bool{store.NotifyDomainLapsed: true, store.NotifyJoinRequested: true}
+
 // WithAudit writes the audit row of ev and a notification to each of e.To. It
 // runs in one transaction: q's when it is one, else a new one. A person who is
 // gone gets nothing (store.NotifyUser).
@@ -83,7 +87,14 @@ func WithAudit(ctx context.Context, q store.Q, ev Event, e Entry) error {
 			return err
 		}
 		for _, to := range e.To {
-			if err := store.NotifyUser(ctx, q, to, ev.Kind, e.Ref, e.Payload, e.Now); err != nil {
+			var err error
+			if orgEvents[ev.Kind] {
+				// Said to an organisation's administrators about it: listed in that organisation.
+				err = store.NotifyUserIn(ctx, q, e.Tenant, to, ev.Kind, e.Ref, e.Payload, e.Now)
+			} else {
+				err = store.NotifyUser(ctx, q, to, ev.Kind, e.Ref, e.Payload, e.Now)
+			}
+			if err != nil {
 				return err
 			}
 		}

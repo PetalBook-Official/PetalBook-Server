@@ -178,6 +178,11 @@ export const apiErrorsEn: ApiErrorTexts = {
   email_not_ascii: 'Email addresses with characters outside ASCII are not accepted on this server.',
   terms_required: 'Accept the terms first.',
   passkey_required: 'This account has to sign in with a passkey first.',
+  tenant_sso_required: 'This organization asks you to sign in with its single sign-on first.',
+  session_expired_for_tenant: 'Your verification for this organization has ended. Verify again to continue.',
+  no_passkey: 'You have no passkey yet. Add one in your security settings first.',
+  passkey_not_presentable:
+    'A passkey added without presenting the one you had does not verify this session. Use a passkey you had before.',
   password_change_required: 'Choose a new password of your own first.',
   passkey_failed: 'The passkey check did not pass.',
   passkey_unavailable: 'This account has no passkey it can use, so one cannot be required.',

@@ -499,7 +499,7 @@ func (s *Service) heldAddress(ctx context.Context, email string) (decoy bool, ex
 	} else if err != nil {
 		return false, nil, err
 	}
-	if s.disabledFor(ctx, u) {
+	if u.Disabled {
 		return true, nil, nil
 	}
 	u.Email = row.Email
@@ -772,7 +772,7 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 		return err
 	}
 	u, err := store.GetUser(ctx, s.st.Q(), store.AllTenants(), t.UserID)
-	if errors.Is(err, store.ErrNotFound) || err == nil && (s.disabledFor(ctx, u) || !s.mailable(ctx, t.Email) || !ctEqual(t.Hash, hash)) {
+	if errors.Is(err, store.ErrNotFound) || err == nil && (u.Disabled || !s.mailable(ctx, t.Email) || !ctEqual(t.Hash, hash)) {
 		return errBadLink()
 	} else if err != nil {
 		return err
@@ -862,7 +862,7 @@ func (s *Service) Forgot(ctx context.Context, p ForgotParams) error {
 			u, row, err := s.userBySignInEmail(ctx, login)
 			switch {
 			case err == nil:
-				if !s.disabledFor(ctx, u) && s.rowMailable(ctx, *row) {
+				if !u.Disabled && s.rowMailable(ctx, *row) {
 					u.Email = row.Email
 					accounts = append(accounts, *u)
 				}
@@ -873,7 +873,7 @@ func (s *Service) Forgot(ctx context.Context, p ForgotParams) error {
 	} else if un, err := NormalizeUsername(login); err == nil {
 		switch u, err := store.GetUserByUsername(ctx, s.st.Q(), un); {
 		case err == nil:
-			if !s.disabledFor(ctx, u) {
+			if !u.Disabled {
 				if ok, err := s.resetAddressOK(ctx, *u); err != nil {
 					return err
 				} else if ok {
@@ -1029,7 +1029,7 @@ func (s *Service) findReset(ctx context.Context, token string) (*store.EmailToke
 	// The link is for the address it was sent to: once the account no longer
 	// signs in by that address (it was changed or removed, or it is not the
 	// primary and the switch is off) it is no good, however that came about.
-	if s.disabledFor(ctx, u) {
+	if u.Disabled {
 		return nil, nil, errBadLink()
 	}
 	if t.Email != u.Email {
@@ -1155,7 +1155,7 @@ func (s *Service) AdminPasswordReset(ctx context.Context, actor store.User, acce
 	if err != nil {
 		return err
 	}
-	if !ok || s.disabledFor(ctx, u) {
+	if !ok || u.Disabled {
 		return errf(Conflict, "This account has no password it could sign in with.")
 	}
 	if wait, ok := s.mailSlot(u.Email, ""); !ok {

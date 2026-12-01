@@ -88,8 +88,10 @@ func TestAPlanThatRequiresSSOIsCheckedPerTenant(t *testing.T) {
 		f.root.do("PATCH", "/api/admin/plans/strict", map[string]any{"rules": on}).want(t, 400, "sso_provider_required")
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenC+"/plan", map[string]any{"plan": nil}).want(t, 200, "")
 		f.root.do("PATCH", "/api/admin/plans/strict", map[string]any{"rules": on}).want(t, 200, "")
-		// In effect for B: its member is refused a password.
-		a.newClient("203.0.113.80").do("POST", "/api/login", map[string]any{"identifier": "bm", "password": pw}).want(t, 403, "local_login_refused")
+		// In effect for B: its member signs in, and B asks for its single sign-on.
+		bm := a.newClient("203.0.113.80")
+		bm.do("POST", "/api/login", map[string]any{"identifier": "bm", "password": pw}).want(t, 200, "")
+		in(bm, f.tenB).want(t, 403, "tenant_sso_required")
 		// Giving C the plan now is refused as well.
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenC+"/plan", map[string]any{"plan": "strict"}).want(t, 400, "sso_provider_required")
 	})
@@ -125,8 +127,10 @@ func TestTheLastPasswordAdministratorOfAnSSOOnlyTenantStays(t *testing.T) {
 	})
 }
 
-// The tenant's ssoOnly, for passkeys and resets: a member's passkey and reset
-// link are refused, an administrator's passkey gets through.
+// The tenant's ssoOnly, for passkeys and resets: they are the account's own
+// (a member signs in with a passkey and resets a password as the site allows),
+// and neither enters the organisation; an administrator's passkey does, while
+// ssoOnlyAdmins is off.
 func TestATenantsSSOOnlyRefusesMembersPasskeysAndResets(t *testing.T) {
 	t.Parallel()
 	idp := ssoIDP(t)
@@ -147,17 +151,26 @@ func TestATenantsSSOOnlyRefusesMembersPasskeysAndResets(t *testing.T) {
 		tok := srv.Wait(1)[0].Token(t)
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
 		mk.cred.Counter++
-		a.newClient("").signInWithPasskey(t, mk, "", "").want(t, 403, "local_login_refused")
+		member := a.newClient("")
+		member.signInWithPasskey(t, mk, "", "").want(t, 200, "")
+		in(member, store.DefaultTenantID).want(t, 200, "")
+		in(member, f.tenB).want(t, 403, "tenant_sso_required")
 		ak.cred.Counter++
-		a.newClient("").signInWithPasskey(t, ak, "", "").want(t, 200, "")
-		a.newClient("").do("POST", "/api/password/reset", map[string]any{"token": tok, "password": "a brand new password"}).want(t, 404, "not_found")
+		admin := a.newClient("")
+		admin.signInWithPasskey(t, ak, "", "").want(t, 200, "")
+		in(admin, f.tenB).want(t, 200, "")
+		a.newClient("").do("POST", "/api/password/reset", map[string]any{"token": tok, "password": "a brand new password"}).want(t, 204, "")
+		again := a.newClient("203.0.113.71")
+		again.do("POST", "/api/login", map[string]any{"identifier": "bm", "password": "a brand new password"}).want(t, 200, "")
+		in(again, f.tenB).want(t, 403, "tenant_sso_required")
 	})
 }
 
-// signin.ssoOnlyAdmins: with it on, the tenant's administrators are held to
-// its single sign-on like its members (password and password invite refused),
-// the last-password-administrator guard does not apply, and a site
-// administrator keeps the password. Off (the default), nothing changes.
+// signin.ssoOnlyAdmins: with it on, the tenant's administrators enter it
+// through its single sign-on like its members (their password still signs
+// them in to their own account; a password invite into it is refused), the
+// last-password-administrator guard does not apply, and a site administrator
+// is never asked. Off (the default), nothing changes.
 func TestSSOOnlyAdminsHoldsAdministratorsToSSOToo(t *testing.T) {
 	t.Parallel()
 	idp := ssoIDP(t)
@@ -167,19 +180,24 @@ func TestSSOOnlyAdminsHoldsAdministratorsToSSOToo(t *testing.T) {
 		put := func(key string, v bool) result {
 			return f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/"+key, map[string]any{"value": v})
 		}
-		login := func(ip, user string) result {
-			return a.newClient(ip).do("POST", "/api/login", map[string]any{"identifier": user, "password": pw})
+		login := func(ip, user string) *client {
+			c := a.newClient(ip)
+			c.do("POST", "/api/login", map[string]any{"identifier": user, "password": pw}).want(t, 200, "")
+			return c
 		}
 		put("signin.ssoOnly", true).want(t, 200, "")
 		// Off by default: the administrator keeps the password, and is the last one.
-		login("203.0.113.70", "adm-b").want(t, 200, "")
+		in(login("203.0.113.70", "adm-b"), f.tenB).want(t, 200, "")
 		admB := mustUserID(t, a, "adm-b")
 		f.root.do("PATCH", "/api/users/"+admB, map[string]any{"role": "member"}).want(t, 409, "last_local_admin")
-		// On: the administrator is refused like a member, and the guard is gone.
-		put("signin.ssoOnlyAdmins", true).want(t, 200, "")
-		login("203.0.113.71", "adm-b").want(t, 403, "local_login_refused")
-		login("203.0.113.72", "root").want(t, 200, "")
 		inv := f.admB.do("POST", "/api/invites", map[string]any{"role": "admin"}).want(t, 201, "")
+		// On: the administrator is asked like a member, and the guard is gone.
+		put("signin.ssoOnlyAdmins", true).want(t, 200, "")
+		adm := login("203.0.113.71", "adm-b")
+		in(adm, f.tenB).want(t, 403, "tenant_sso_required")
+		adm.do("GET", "/api/admin/tenants/"+f.tenB+"/members", nil).want(t, 403, "tenant_sso_required")
+		in(adm, store.DefaultTenantID).want(t, 200, "")
+		login("203.0.113.72", "root").do("GET", "/api/admin/tenants/"+f.tenB+"/members", nil).want(t, 200, "")
 		a.newClient("").do("POST", "/api/invites/accept", map[string]any{"token": inv.body["token"], "username": "adm-b9", "name": "adm-b9", "password": pw}).want(t, 403, "local_login_refused")
 		f.root.do("PATCH", "/api/users/"+admB, map[string]any{"role": "member"}).want(t, 200, "")
 	})

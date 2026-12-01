@@ -242,7 +242,9 @@ func TestUsernamesAreUniqueOnTheWholeServerAndGroupNamesPerTenant(t *testing.T) 
 	})
 }
 
-func TestADisabledTenantSignsNobodyIn(t *testing.T) {
+// A disabled tenant shuts its own context: its people still sign in and keep
+// their sessions (3.7), and nothing acts in it.
+func TestADisabledTenantShutsItsOwnContext(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{oauth: true}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
@@ -251,13 +253,11 @@ func TestADisabledTenantSignsNobodyIn(t *testing.T) {
 		tokB.headers["Authorization"] = "Bearer " + f.secretB
 		tokB.do("GET", "/api/spaces", nil).want(t, 200, "")
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": true}).want(t, 200, "")
-		// Their next request ends their session; signing in is refused as a wrong password is.
-		f.memB.do("GET", "/api/spaces", nil).want(t, 401, "unauthenticated")
-		bad := a.newClient("").do("POST", "/api/login", map[string]any{"identifier": "mem-b", "password": "wrong password"})
-		good := a.newClient("").do("POST", "/api/login", map[string]any{"identifier": "mem-b", "password": pw})
-		if bad.code != good.code || bad.body["error"] != good.body["error"] || bad.body["message"] != good.body["message"] {
-			t.Fatalf("a disabled tenant must look like a wrong password: %s / %s", bad.raw, good.raw)
-		}
+		// The organisation answers tenant_disabled; the session and the sign-in are the account's, and work.
+		f.memB.do("GET", "/api/spaces", nil).want(t, 403, "tenant_disabled")
+		f.memB.do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "tenant_disabled")
+		f.memB.do("GET", "/api/spaces", nil, tenantHeader, store.DefaultTenantID).want(t, 200, "")
+		a.newClient("").do("POST", "/api/login", map[string]any{"identifier": "mem-b", "password": pw}).want(t, 200, "")
 		tokB.do("GET", "/api/spaces", nil).want(t, 401, "token_owner_disabled")
 		// Its spaces cannot be opened, by an administrator of the server either; the rows are there.
 		f.root.do("GET", "/api/spaces/"+f.spaceB+"/pages", nil).want(t, 403, "space_disabled")
@@ -275,8 +275,8 @@ func TestADisabledTenantSignsNobodyIn(t *testing.T) {
 	})
 }
 
-// Offline sync (4.1) in a disabled tenant: its people and their tokens are
-// refused as on every other route, its spaces cannot be read through the sync
+// Offline sync (4.1) in a disabled tenant: its people (tenant_disabled) and
+// their tokens are refused as on every other route, its spaces cannot be read through the sync
 // routes by anyone, and heads does not show them.
 func TestADisabledTenantSyncsNothing(t *testing.T) {
 	t.Parallel()
@@ -293,7 +293,7 @@ func TestADisabledTenantSyncsNothing(t *testing.T) {
 
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": true}).want(t, 200, "")
 		for _, p := range routes {
-			f.memB.do("GET", p, nil).want(t, 401, "unauthenticated")
+			f.memB.do("GET", p, nil).want(t, 403, "tenant_disabled")
 			tokB.do("GET", p, nil).want(t, 401, "token_owner_disabled")
 		}
 		// Nobody else reads its spaces: an administrator of the server is refused

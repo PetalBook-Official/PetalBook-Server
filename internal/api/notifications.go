@@ -41,7 +41,7 @@ type derived struct {
 }
 
 func (s *server) derivedItems(c *call) (derived, error) {
-	probs, more, err := s.spaces.SpaceProblems(c.r.Context(), c.user().ID)
+	probs, more, err := s.spaces.SpaceProblems(c.r.Context(), c.user().ID, s.problemsIn(c))
 	if err != nil {
 		return derived{}, err
 	}
@@ -61,11 +61,21 @@ func (s *server) derivedItems(c *call) (derived, error) {
 	return derived{out, more}, nil
 }
 
+// problemsIn is the tenant whose spaces' problems a request is shown: the one it acts in (as the lists of spaces
+// are), so the name of a space of one organisation is never listed in another, nor without its proof. "" in
+// single-user mode, which has no tenants.
+func (s *server) problemsIn(c *call) string {
+	if s.single {
+		return ""
+	}
+	return c.tenant()
+}
+
 // derivedUnread is how many of the derived items the caller has not read, for
 // the badge asked for every minute: no items are built, and the marks are only
 // read when some space has problems.
 func (s *server) derivedUnread(c *call) (int, error) {
-	probs, _, err := s.spaces.SpaceProblems(c.r.Context(), c.user().ID)
+	probs, _, err := s.spaces.SpaceProblems(c.r.Context(), c.user().ID, s.problemsIn(c))
 	if err != nil || len(probs) == 0 {
 		return 0, err
 	}

@@ -549,6 +549,10 @@
         {
           "name": "tenant_provider_deleted",
           "site": false
+        },
+        {
+          "name": "tenant_verified",
+          "site": false
         }
       ]
     },

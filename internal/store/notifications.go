@@ -189,11 +189,38 @@ func InsertNotification(ctx context.Context, q Q, n Notification) (string, error
 	return n.ID, err
 }
 
-// NotifyUser adds a row for a person in their personal home, the default tenant
-// (the producers know who, not which tenant). A person who is gone or deleted
-// gets nothing and no error. payload is marshalled as JSON.
+// spaceNotifications are the kinds whose ref is a space: what they say is the
+// space's (its name, who acted in it), so the row is the space's tenant's.
+var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true}
+
+// NotifyUser adds a row for a person. A row about a space (spaceNotifications)
+// is written under the space's tenant, so it is listed where the space is and
+// nowhere else: not in another organisation, and not for a session that has
+// not proved itself to that one (3.7). Every other row is the person's own,
+// under their personal home, and listed wherever they are (the producers know
+// who, not which tenant). A person who is gone or deleted gets nothing and no
+// error. payload is marshalled as JSON.
 func NotifyUser(ctx context.Context, q Q, userID, kind, ref string, payload any, now time.Time) error {
 	tenant := DefaultTenantID
+	if spaceNotifications[kind] {
+		// A space that is gone leaves the row with the person.
+		err := q.QueryRow(ctx, `SELECT tenant_id FROM spaces WHERE id = ?`, ref).Scan(&tenant)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if tenant == "" {
+			tenant = DefaultTenantID
+		}
+	}
+	return NotifyUserIn(ctx, q, tenant, userID, kind, ref, payload, now)
+}
+
+// NotifyUserIn is NotifyUser with the tenant the row is listed in given: an
+// organisation's, for what is said to its administrators about it.
+func NotifyUserIn(ctx context.Context, q Q, tenant, userID, kind, ref string, payload any, now time.Time) error {
+	if tenant == "" {
+		tenant = DefaultTenantID
+	}
 	var one int
 	err := q.QueryRow(ctx, `SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL`, userID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {

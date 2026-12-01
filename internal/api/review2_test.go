@@ -12,7 +12,9 @@ import (
 )
 
 // signin.ssoOnlyAdmins is read as ssoOnly is: the tenant's own layer, or the
-// site's rule for it. The site's own layer alone holds no tenant's administrators.
+// site's rule for it. The site's own layer alone holds no tenant's
+// administrators. It is asked when the organisation is entered, never at the
+// sign-in (3.7): the rule holds a session made before it.
 func TestTheSitesOwnSSOOnlyAdminsValueHoldsNoTenantsAdministrators(t *testing.T) {
 	t.Parallel()
 	idp := ssoIDP(t)
@@ -21,16 +23,21 @@ func TestTheSitesOwnSSOOnlyAdminsValueHoldsNoTenantsAdministrators(t *testing.T)
 		f.orgProvider(t, f.admB, f.tenB, "acme-sso", nil)
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
 		f.root.putSetting("signin.ssoOnlyAdmins", true).want(t, 200, "")
-		a.newClient("203.0.113.80").do("POST", "/api/login", map[string]any{"identifier": "adm-b", "password": pw}).want(t, 200, "")
+		adm := a.newClient("203.0.113.80")
+		adm.do("POST", "/api/login", map[string]any{"identifier": "adm-b", "password": pw}).want(t, 200, "")
+		in(adm, f.tenB).want(t, 200, "")
 		// The site's rule for the one tenant does hold it.
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnlyAdmins", map[string]any{"siteRule": map[string]any{"value": true}}).want(t, 200, "")
-		a.newClient("203.0.113.81").do("POST", "/api/login", map[string]any{"identifier": "adm-b", "password": pw}).want(t, 403, "local_login_refused")
+		in(adm, f.tenB).want(t, 403, "tenant_sso_required")
+		a.newClient("203.0.113.81").do("POST", "/api/login", map[string]any{"identifier": "adm-b", "password": pw}).want(t, 200, "")
 	})
 }
 
 // With ssoOnlyAdmins on, a tenant administrator's passkey, reset link and the
-// site's social sign-in are refused as a member's are; a site administrator of
-// the tenant keeps the password.
+// site's social sign-in are still their own account's (the organisation does
+// not decide how they sign in), and none of them enters the organisation:
+// only its single sign-on does. A site administrator of the tenant is never
+// asked.
 func TestSSOOnlyAdminsRefusesPasskeyResetAndSocialToATenantAdministrator(t *testing.T) {
 	t.Parallel()
 	idp := ssoIDP(t)
@@ -48,6 +55,7 @@ func TestSSOOnlyAdminsRefusesPasskeyResetAndSocialToATenantAdministrator(t *test
 		if _, err := a.st.Q().Exec(context.Background(), `UPDATE users SET site_admin = 1 WHERE username = 'adm-b2'`); err != nil {
 			t.Fatal(err)
 		}
+		a.auth.Forget(mustUserID(t, a, "adm-b2")) // written under the service: its cache is stale
 		ak := newVKey(mustUserID(t, a, "adm-b"))
 		f.admB.register(t, ak, "k").want(t, 201, "")
 		if _, err := store.SetPrimaryEmail(context.Background(), a.st.Q(), mustUserID(t, a, "adm-b"), "adm-b@acme.example", true, "", store.PrimaryOpts{}); err != nil {
@@ -61,14 +69,27 @@ func TestSSOOnlyAdminsRefusesPasskeyResetAndSocialToATenantAdministrator(t *test
 		}
 		put("signin.ssoOnly")
 		put("signin.ssoOnlyAdmins")
+		closed := func(c *client) {
+			t.Helper()
+			in(c, store.DefaultTenantID).want(t, 200, "")
+			in(c, f.tenB).want(t, 403, "tenant_sso_required")
+		}
 		ak.cred.Counter++
-		a.newClient("").signInWithPasskey(t, ak, "", "").want(t, 403, "local_login_refused")
-		a.newClient("").do("POST", "/api/password/reset", map[string]any{"token": tok, "password": "a brand new password"}).want(t, 404, "not_found")
-		if loc := idp.signIn2(t, a.newClient(""), "soc", "alice", nil); loc != "/login?sso_error=sso_required" {
+		pk := a.newClient("")
+		pk.signInWithPasskey(t, ak, "", "").want(t, 200, "")
+		closed(pk)
+		soc := a.newClient("")
+		if loc := idp.signIn2(t, soc, "soc", "alice", nil); loc != "/" {
 			t.Fatal(loc)
 		}
-		a.newClient("203.0.113.83").do("POST", "/api/login", map[string]any{"identifier": "adm-b", "password": pw}).want(t, 403, "local_login_refused")
-		a.newClient("203.0.113.84").do("POST", "/api/login", map[string]any{"identifier": "adm-b2", "password": pw}).want(t, 200, "")
+		closed(soc)
+		a.newClient("").do("POST", "/api/password/reset", map[string]any{"token": tok, "password": "a brand new password"}).want(t, 204, "")
+		pass := a.newClient("203.0.113.83")
+		pass.do("POST", "/api/login", map[string]any{"identifier": "adm-b", "password": "a brand new password"}).want(t, 200, "")
+		closed(pass)
+		site := a.newClient("203.0.113.84")
+		site.do("POST", "/api/login", map[string]any{"identifier": "adm-b2", "password": pw}).want(t, 200, "")
+		in(site, f.tenB).want(t, 200, "")
 	})
 }
 

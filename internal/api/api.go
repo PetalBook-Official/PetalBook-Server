@@ -711,6 +711,12 @@ type errorBody struct {
 	Permission string `json:"permission,omitempty"`
 	// Feature is the tenant feature that is off (feature_off).
 	Feature string `json:"feature,omitempty"`
+	// Tenant, Start and Verify: the organisation a session has not proved itself to (tenant_sso_required,
+	// passkey_required, session_expired_for_tenant, tenant_disabled), where its single sign-on starts, and
+	// what it asks for.
+	Tenant string      `json:"tenant,omitempty"`
+	Start  string      `json:"start,omitempty"`
+	Verify *verifyResp `json:"verify,omitempty"`
 	// What some refusals are about (docs/api.md, "Daily text refusals"): a
 	// request header, a field of an interface.
 	Header string `json:"header,omitempty"`

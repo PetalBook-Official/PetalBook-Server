@@ -45,18 +45,27 @@ type userTenantResp struct {
 	Name  string `json:"name"`
 	Role  string `json:"role"`
 	State string `json:"state"`
+	// Verify is what the organisation asks of this session before it is entered (3.7): absent when the session
+	// may act there, and for a suspended membership (which reaches nothing).
+	Verify *verifyResp `json:"verify,omitempty"`
 }
 
 // newSessionUser is the session's user: the account, the keys they hold where they act and their memberships. A
 // viewer where they act (their role in the organisation, or at home) is read only.
-func (s *server) newSessionUser(u store.User, access authz.Subject, current string, perms []string) sessionUser {
+//
+// gate says what each organisation asks of the session (nil: nothing is said, as for a token).
+func (s *server) newSessionUser(u store.User, access authz.Subject, current string, perms []string, gate func(tenant string) auth.Gate) sessionUser {
 	tenants := []userTenantResp{}
 	for id, m := range access.Members {
 		if id == store.DefaultTenantID {
 			continue
 		}
 		if ref := s.toTenantRef(id); ref != nil {
-			tenants = append(tenants, userTenantResp{ref.ID, ref.Slug, ref.Name, m.Role, m.State})
+			e := userTenantResp{ID: ref.ID, Slug: ref.Slug, Name: ref.Name, Role: m.Role, State: m.State}
+			if gate != nil {
+				e.Verify = toVerify(gate(id))
+			}
+			tenants = append(tenants, e)
 		}
 	}
 	slices.SortFunc(tenants, func(a, b userTenantResp) int {
@@ -102,5 +111,12 @@ func (s *server) signedIn(c *call, u store.User, held bool, by string) (sessionU
 		return sessionUser{}, nil, false
 	}
 	here := homeScope(u, access)
-	return s.newSessionUser(u, access, here, access.In(here).Names()), holdName(held, by), true
+	// What each organisation asks of the session just started, as GET /api/session will say it.
+	var gate func(string) auth.Gate
+	if c.started != "" {
+		if p, err := s.auth.Started(c.r.Context(), c.started); err == nil {
+			gate = func(tenant string) auth.Gate { return s.auth.GateOf(c.r.Context(), p, tenant) }
+		}
+	}
+	return s.newSessionUser(u, access, here, access.In(here).Names(), gate), holdName(held, by), true
 }

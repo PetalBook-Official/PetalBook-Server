@@ -470,7 +470,10 @@ and last use) and the insert of the new session.
 
 The administrators can require a passkey of chosen people
 (`PATCH /api/users/{id}` with `passkeyRequired`) or of a role
-(`passkeys.requireRoles` in the security settings). For such a person:
+(`passkeys.requireRoles` in the security settings). The role is the person's in
+their personal home, by the site's setting: an organisation's own
+`signin.passkeyRoles` holds nobody's sign-in, it is asked when the organisation
+is entered (3.7, "Security rules per organisation"). For such a person:
 
 - With a passkey registered, password sign-in answers
   `403 passkey_required` after the password was checked (a wrong password gets
@@ -12461,8 +12464,8 @@ membership is listed with `state: "suspended"` and reaches nothing.
 `GET /api/session` gains `current` (the tenant id the request acts in: the header's,
 else the session's, else the default; a token's own is the tenant it is bound
 to), `home` and `tenants` (the switcher's list: id, slug, name, role and state,
-and, from PR 6, whether the organisation needs a verification the session
-lacks), answered from the cache. `permissions` are those held in `current`.
+and `verify`, what the organisation asks of this session before it is entered:
+see "Security rules per organisation"), answered from the cache. `permissions` are those held in `current`.
 
 ### Tokens, OAuth and MCP
 
@@ -12484,9 +12487,14 @@ lacks), answered from the cache. `permissions` are those held in `current`.
   (OAuth grants and MCP), they answer `403 feature_off` with `feature`. The
   authorization server itself is not there (`404`) only while MCP is off
   everywhere (the site's own value).
-- A token bound to an organisation whose rules need a proof (`ssoOnly`) is
-  authorised once through that organisation's SSO; the later expiry of a
-  session's proof does not affect an authorised token.
+- A token or a grant bound to an organisation is authorised by that
+  organisation's proof in the session that makes it: `POST /api/account/tokens`
+  and an approving `POST /api/oauth/consent` answer the gate's refusal
+  (`403 tenant_sso_required`, `403 passkey_required`,
+  `401 session_expired_for_tenant`, `403 tenant_disabled`) for the tenant they
+  bind to, wherever they are asked from. Afterwards it stands on its own: the
+  later expiry of a session's proof, or a rule turned on later, does not affect
+  it; its owner being suspended or removed, or the tenant disabled, does.
 
 ### Security rules per organisation
 
@@ -12495,29 +12503,136 @@ An organisation's `signin.ssoOnly`, `signin.passkeyRoles` and
 organisation** (a request whose current tenant, or whose space's tenant, is it).
 The account's own session follows the personal home, which is the site's layer.
 
-- The session keeps, per tenant, how and when it proved itself there:
-  `proofs: {"<tenant>": {"method": "sso", "provider": "acme-entra", "at": "…"}}`.
-  Signing in fills the proof of the personal home and of every tenant whose rules
-  the method meets; signing in through an organisation's SSO later adds that
-  tenant's proof to the same session. Methods are `sso`, `domain`, `password`,
-  `passkey`, `social` and `emergency`.
-- **`signin.ssoOnly`** (the key 3.6 built; there is no `signin.enforceSSO`): a
-  request into an organisation whose rule the session does not meet answers
-  `403 tenant_sso_required` with the provider's `start`. The page offers the
-  step, and the rest of the session keeps working. A social sign-in never fills
-  an SSO organisation's proof.
-- `signin.passkeyRoles` is judged by the person's role **in that tenant**:
-  `403 passkey_required`.
-- **`sessions.*` of an organisation** (`sessions.idleDays`, `sessions.maxDays`) cap
-  only the lifetime of **that organisation's proof**, and tighten the site's
-  values only. When a proof's lifetime passes the answer is
-  `401 session_expired_for_tenant`. They never shorten the account's session.
-- A disabled tenant (3.3) blocks only that organisation's context for its
-  members, never the account.
-- Site administrators are never refused by an organisation's rule.
+- **Signing in follows the site.** How a person signs in to their own account
+  (password, passkey, which providers, a hold for a passkey, the session's
+  lifetime and its cookie) is decided by the personal home's layer, which is
+  the site's, and by nothing of any organisation they belong to: a member of
+  organisations that each require their own single sign-on signs in as anyone
+  does, and enters each by its own. A provider may sign a person in when it may
+  speak for the account at all: a tenant's own provider for its members (never
+  a site administrator or a holder of a site key), a site SSO offered to a list
+  for a person whose home or one of whose organisations is on it, a site social
+  provider when the site's `signin.social` allows it.
+- **Proofs.** The session keeps what it proved, in `sessions.proofs`:
+  `{"0000000000": {"method": "password", "at": …, "passkey": …},
+  "<tenant>": {"method": "sso", "provider": "acme-entra", "pid": "…", "at": …}}`.
+  The personal home's entry is the sign-in itself (`method` is `password`,
+  `passkey`, `sso` or `social`, with the provider; `passkey` is when a passkey
+  was last presented in the session). An organisation's entry is a
+  verification made for it afterwards (`sso` or `passkey`), or `expired` once
+  its idle time passed (`after`: only what was proved later counts for it).
+  `domain` and `emergency` are reserved. Nothing else is stored: what the
+  sign-in itself gives an organisation is read from the home's entry against
+  the organisation's rules **as they are at the request**, so a rule turned on
+  later holds the sessions made before it, and an organisation joined later
+  needs no new sign-in.
+- **The gate.** Every request of a session that acts in an organisation is
+  asked: its current tenant, the tenant of its space, the tenant its path
+  names (`/api/admin/tenants/{tenant}/…`), the tenant its body names (an
+  invitation, a new account, a batch of members, a confirmation plan) and the
+  tenant a new token or OAuth grant is bound to. It is asked before the route's
+  key, its feature or its body, so nothing of the organisation is told without
+  the proof, and it reads the session cache, the settings' cache and the
+  providers in memory: no query. The refusals carry `tenant` (the id) and
+  `verify` (`{"code", "methods": ["sso", "passkey"], "start", "provider"}`):
+  - **`signin.ssoOnly`** (there is no `signin.enforceSSO`): without a single
+    sign-on of the organisation in this session, `403 tenant_sso_required` with
+    `start`, the provider's start address. A single sign-on of the organisation
+    is one of its own providers, or a site SSO offered to it, while that
+    provider is enabled (a proof made through a provider disabled later counts
+    for nothing); a social sign-in never is, nor another organisation's
+    provider. Its administrators are
+    exempt unless `signin.ssoOnlyAdmins` holds them (until emergency accounts
+    replace both). While the organisation has no single sign-on that can sign
+    in, nothing is refused (as at the site).
+  - **A sign-in the organisation does not take**, with `ssoOnly` off: a social
+    provider its `signin.social` does not allow, a site SSO not offered to it,
+    or another organisation's own provider (those who control that provider do
+    not speak for this organisation). `403 tenant_sso_required` when it has a
+    single sign-on to offer, else `403 passkey_required`; a passkey presented
+    for it is taken either way.
+  - **`signin.passkeyRoles`**, by the person's role **in that tenant**:
+    `403 passkey_required` unless a passkey was presented in this session (a
+    passkey sign-in, the verification below, or the registration of the
+    person's first passkey, as lifts a hold), or the session came through an
+    identity provider the organisation takes (the provider decides how, as at
+    the site). The answer carries `tenant`: the same code without it is the
+    hold of a session, which is the account's own.
+  - **`sessions.maxDays` and `sessions.idleDays`** of the organisation cap the
+    lifetime of **its proof**, and tighten the site's values only: a proof
+    older than `maxDays`, or a session that sat unused longer than `idleDays`
+    (measured on the session's own use; recorded once, when it is next used),
+    answers `401 session_expired_for_tenant`. It is not the end of the session:
+    the answer has `tenant`, no `reason`, and the cookie stays. They never
+    shorten the account's session, nor its cookie.
+  - **A disabled tenant** answers `403 tenant_disabled` to its members, with no
+    way to lift it. Nobody's session ends and nobody's sign-in is refused; its
+    tokens and grants stop (`401 token_owner_disabled`) and its spaces cannot be
+    opened, as before.
+  - A suspended membership is not asked anything: the tenant is not the
+    person's (`404 not_found`), and their sign-in and their other places are
+    untouched. Suspending or removing a membership drops that tenant's proof
+    from every session of the person, in the same transaction: once
+    reinstated, a session verifies again.
+  - Site administrators are never refused by an organisation's rule, in the
+    site's scope or in the organisation's.
+- **What needs no proof.** `GET /api/session` (each entry of `tenants` has
+  `verify` when the organisation asks something of this session; absent
+  otherwise, and for a suspended membership), `GET /api/meta` (which then lists
+  no space), `PUT /api/session/tenant`, `GET /api/account`, the account's
+  passkey routes, the verification below, signing out, and the public routes.
+  Everything else that needs a session is gated. Lists that cross organisations
+  leave a closed one out: `GET /api/sync/heads` (its spaces are `missing`, as
+  is a space whose organisation cannot be read), the `groups` of
+  `GET /api/account`, the consent page's spaces, and the notifications (a notification about a space is
+  stored under the space's tenant, and one told to an organisation's
+  administrators under that organisation, so each is listed there alone; the
+  problems of spaces are those of the current organisation).
+- **Verifying without signing out.** In the session the person has:
+  - *The organisation's single sign-on*: `POST /api/auth/{kind}/{slug}/start`
+    with `{"intent": "verify", "tenant": id-or-slug, "return": path}` answers
+    `{"url"}`; the callback gives **the same session** that tenant's proof and
+    redirects to `return`. The provider must be a single sign-on of that tenant
+    and the person an active member of it and not a site administrator;
+    anything else answers `404 not_found` as a provider that is not there, and
+    `401` without a session. The identity must be this account's: by its link
+    at the provider (a sign-in link), or, for an identity linked to nobody, by
+    the owner's rule (the provider's address is verified, on a verified domain
+    of the organisation, and a verified address of this account). Another
+    account's identity is refused, never switched to: the redirect is
+    `/?verify_error=different_account` (other codes: `not_allowed`,
+    `not_for_signin`, `expired`, `idp_error`, `provider_unavailable`). No link
+    is made, nothing of the account changes, and the proof is that
+    organisation's alone.
+  - *A passkey*: `POST /api/session/verify/passkey/begin` with
+    `{"tenant": id-or-slug}` (optional) answers `{"ceremony", "options"}` for
+    the person's own passkeys (`409 no_passkey` when they have none,
+    `404 not_found` for a tenant that is not theirs or is disabled), and
+    `POST /api/session/verify/passkey/finish?ceremony=` answers `204`: a
+    passkey was presented in the session, and the tenant has its proof by it
+    (a single sign-on of the tenant the session holds and that still counts is
+    kept: it is the stronger proof, and a passkey does not meet `ssoOnly`).
+    The ceremony is answered by the session that began it (`401 passkey_failed`
+    otherwise). A passkey does not meet `ssoOnly`. A passkey added while the
+    account had one, by a session in which none was presented, presents
+    nothing to a session in which none was presented: the ceremony does not
+    offer it and its answer is refused (`409 passkey_not_presentable`, also
+    from the begin when it is the only kind the person has). Otherwise a stolen
+    password could add its own passkey and present it.
+  - A person with neither signs in again: a new sign-in is a new proof.
+  Each verification writes `tenant_verified` to the organisation's audit
+  (`tenant`, `method`, `provider`).
 - The account's own sign-in rules stay where 3.6 put them: per-address limits,
   lockout and captcha on the site (the stricter of the site's and the named
-  tenant's captcha).
+  tenant's captcha). An invitation into an organisation that requires its
+  single sign-on is still not accepted with a password
+  (`403 local_login_refused`): that is how the membership is made, not how the
+  person signs in afterwards.
+- **Mail and the daily text** follow the same rule: account and security mail
+  (verification, reset, changed address) is the site's, whatever organisations
+  the person is in; an organisation's mail (welcome, join approved or denied)
+  goes by its own sender; the daily text is the space's tenant's, so the
+  current organisation's on its home page and the site's in the personal home.
 
 ### Emergency accounts
 
@@ -12680,7 +12795,10 @@ default on API tokens and OAuth grants; `tenant_id` in the key of `usage`; a
 unique `(tenant_id, user_id)` on pending `join_requests`; `roles.ceiling`
 (reserved for custom roles: `''`, `read` or `write`). `users.role` and
 `users.role_source` move to the membership (a person of the default tenant has a row there only for a role other than the one they have without it: a viewer, or an administrator who is not a site administrator). `current_tenant`, `proofs` and
-`client` on sessions already exist (3.6).
+`client` on sessions already exist (3.6); `proofs` is a map from tenant id to
+`{method, provider, pid, at, seen, passkey, after}` (see "Security rules per
+organisation"). The sweep of expired sessions goes by the site's lifetimes (the
+personal home's for everyone but site administrators), never an organisation's.
 
 How the storage behaves:
 
@@ -12715,6 +12833,7 @@ How the storage behaves:
 | `tenant_created` | as 3.6, plus `by: "member"` for a signed-in person | `tenant`, `user` |
 | `emergency_set`, `emergency_cleared` | an emergency account designated or released | `tenant`, `user` |
 | `emergency_signin` | an emergency account used (the organisation's other administrators are notified) | `tenant`, `user` |
+| `tenant_verified` | a session verified itself for an organisation without signing out | `tenant`, `method` (`sso`, `passkey`), `provider` |
 
 ### Who sees and who acts (as built in 3.7 part 4)
 
@@ -12821,8 +12940,12 @@ suspension is lifted.
 | `emergency_not_ready` | 409 | designating a person who is not an active administrator with a password and a passkey |
 | `emergency_limit` | 409 | a third emergency account |
 | `tenant_limit` | 409 | a signed-in person over `tenant.selfService.perPerson` |
-| `tenant_sso_required` | 403 | acting in an organisation whose `signin.ssoOnly` is on without that organisation's proof; with `start`. (`sso_required` is the 409 of registration and stays) |
-| `session_expired_for_tenant` | 401 | the organisation's proof outlived its `sessions.*` cap |
+| `tenant_sso_required` | 403 | acting in an organisation whose `signin.ssoOnly` is on without that organisation's single sign-on in the session, or after a sign-in it does not take; with `tenant`, `start` and `verify`. (`sso_required` is the 409 of registration and stays) |
+| `passkey_required` | 403 | with `tenant`: the organisation's `signin.passkeyRoles` covers the person's role there and no passkey was presented in the session (without `tenant` it is the session's hold) |
+| `session_expired_for_tenant` | 401 | the organisation's proof outlived its `sessions.*` cap; with `tenant`. The session itself is not ended |
+| `tenant_disabled` | 403 | acting in a disabled organisation as its member; with `tenant` |
+| `no_passkey` | 409 | `POST /api/session/verify/passkey/begin` for a person who has no passkey |
+| `passkey_not_presentable` | 409 | `POST /api/session/verify/passkey/begin` or `finish` with a passkey added beside another by a session that presented none, in a session that presented none |
 | `feature_off` | 403 | a token or grant bound to an organisation whose `features.tokens` or `features.mcp` is off (the code is `feature_off`; there is no `capability_off`) |
 | `heir_required`, `domain_managed`, `rate_limited` | as 3.5, 3.6 | |
 

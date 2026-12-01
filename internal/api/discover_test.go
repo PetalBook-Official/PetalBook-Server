@@ -4,6 +4,8 @@ import (
 	"net/url"
 	"testing"
 	"time"
+
+	"petalbook.app/server/internal/store"
 )
 
 // Finding the SSO by an address, identifier-first sign-in, and an
@@ -156,10 +158,11 @@ func TestDiscoverRoutesToTheTenantsOwnOrAnOfferedSiteSSO(t *testing.T) {
 	})
 }
 
-// An organisation's own ssoOnly: B's people sign in through its SSO only
-// (enforced in discover), its administrators keep the password, a site
-// administrator is never refused, and C is not touched. The site's social
-// sign-in is refused to B's people too, and left off B's page.
+// An organisation's own ssoOnly: B is entered through its SSO only (enforced
+// in discover; its people still sign in to their own accounts as the site
+// lets them, 3.7), its administrators enter with a password, a site
+// administrator is never asked, and C is not touched. The site's social
+// sign-in does not enter B either, and is left off B's page.
 func TestATenantsSSOOnlyIsItsOwn(t *testing.T) {
 	t.Parallel()
 	idp := ssoIDP(t)
@@ -190,20 +193,26 @@ func TestATenantsSSOOnlyIsItsOwn(t *testing.T) {
 		if d := discovered(t, discover(anon, "x@beta.example")); d == nil || d["enforced"] != false {
 			t.Fatal(d)
 		}
-		login := func(ip, user string) result {
-			return a.newClient(ip).do("POST", "/api/login", map[string]any{"identifier": user, "password": pw})
+		login := func(ip, user string) *client {
+			c := a.newClient(ip)
+			c.do("POST", "/api/login", map[string]any{"identifier": user, "password": pw}).want(t, 200, "")
+			return c
 		}
-		login("203.0.113.60", "bm").want(t, 403, "local_login_refused")
-		login("203.0.113.61", "adm-b").want(t, 200, "") // the back door
-		login("203.0.113.62", "cm").want(t, 200, "")    // another organisation
-		login("203.0.113.63", "root").want(t, 200, "")  // the site's administrator
+		bmc := login("203.0.113.60", "bm")
+		in(bmc, store.DefaultTenantID).want(t, 200, "")
+		in(bmc, f.tenB).want(t, 403, "tenant_sso_required")
+		in(login("203.0.113.61", "adm-b"), f.tenB).want(t, 200, "")                                            // the back door
+		in(login("203.0.113.62", "cm"), f.tenC).want(t, 200, "")                                               // another organisation
+		login("203.0.113.63", "root").do("GET", "/api/admin/tenants/"+f.tenB+"/members", nil).want(t, 200, "") // the site's administrator
 		// A member's invite is not accepted with a password either.
 		inv := f.admB.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
 		a.newClient("").do("POST", "/api/invites/accept", map[string]any{"token": inv.body["token"], "username": "bm3", "name": "bm3", "password": pw}).want(t, 403, "local_login_refused")
-		// The site's social sign-in: refused to B's people, not to C's.
-		if loc := idp.signIn2(t, a.newClient(""), "soc", "alice", nil); loc != "/login?sso_error=sso_required" {
+		// The site's social sign-in signs B's people in, and does not enter B; C takes it.
+		soc := a.newClient("")
+		if loc := idp.signIn2(t, soc, "soc", "alice", nil); loc != "/" || signedInAs(t, soc) != "bm" {
 			t.Fatal(loc)
 		}
+		in(soc, f.tenB).want(t, 403, "tenant_sso_required")
 		if c := a.newClient(""); idp.signIn2(t, c, "soc", "carol", nil) != "/" || signedInAs(t, c) != "cm" {
 			t.Fatal("C's member was refused")
 		}
@@ -220,12 +229,12 @@ func TestATenantsSSOOnlyIsItsOwn(t *testing.T) {
 		}
 		// B's own SSO signs B's member in.
 		f.link(t, own, "bm2", "sub-alice")
-		if c := a.newClient(""); idp.signIn2(t, c, "acme-sso", "alice", nil) != "/" || signedInAs(t, c) != "bm2" {
+		if c := a.newClient(""); idp.signIn2(t, c, "acme-sso", "alice", nil) != "/" || signedInAs(t, c) != "bm2" || in(c, f.tenB).code != 200 {
 			t.Fatal("B's own SSO was refused")
 		}
 		// While the site's is off, B may turn its own off again.
 		setSSOOnly(f.admB, f.tenB, false).want(t, 200, "")
-		login("203.0.113.64", "bm").want(t, 200, "")
+		in(bmc, f.tenB).want(t, 200, "")
 		// Under the site's ssoOnly a tenant cannot turn it off.
 		f.root.putSetting("signin.ssoOnly", true).want(t, 200, "")
 		setSSOOnly(f.admC, f.tenC, false).want(t, 409, "setting_restricted")

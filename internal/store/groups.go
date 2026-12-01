@@ -159,7 +159,11 @@ func ListGroups(ctx context.Context, q Q, d Dialect, sc Scope, f GroupFilter) (o
 }
 
 // GroupRef is a group as everyone may see it.
-type GroupRef struct{ ID, Name, Source string }
+type GroupRef struct {
+	ID, Name, Source string
+	// Tenant is the group's tenant; UserGroups and UserGroupsIn fill it.
+	Tenant string
+}
 
 // SearchGroups finds groups whose name contains q, by name: for choosing one.
 func SearchGroups(ctx context.Context, q Q, d Dialect, sc Scope, query string, limit int) ([]GroupRef, error) {
@@ -189,7 +193,7 @@ func UserGroups(ctx context.Context, q Q, userID string) ([]GroupRef, error) {
 // UserGroupsIn is UserGroups for the groups of the scope's tenants.
 func UserGroupsIn(ctx context.Context, q Q, sc Scope, userID string) ([]GroupRef, error) {
 	cond, cargs := sc.cond("g.tenant_id")
-	rows, err := q.Query(ctx, `SELECT g.id, g.name, g.source FROM groups g
+	rows, err := q.Query(ctx, `SELECT g.id, g.name, g.source, g.tenant_id FROM groups g
 		WHERE g.id IN (SELECT group_id FROM group_members WHERE user_id = ?) AND `+cond, append([]any{userID}, cargs...)...)
 	if err != nil {
 		return nil, err
@@ -198,7 +202,7 @@ func UserGroupsIn(ctx context.Context, q Q, sc Scope, userID string) ([]GroupRef
 	out := []GroupRef{}
 	for rows.Next() {
 		var g GroupRef
-		if err := rows.Scan(&g.ID, &g.Name, &g.Source); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Source, &g.Tenant); err != nil {
 			return nil, err
 		}
 		out = append(out, g)

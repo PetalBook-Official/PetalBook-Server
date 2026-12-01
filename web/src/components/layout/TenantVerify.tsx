@@ -1,0 +1,221 @@
+import { useState, type ReactNode } from 'react'
+import { KeyRound, Lock } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { api, ApiError } from '@/api/client'
+import { getCredential, passkeyFailure, passkeysSupported } from '@/lib/webauthn'
+import { t } from '@/i18n'
+import type { Place } from './TenantProvider'
+
+// The verification an organization asks of a session before it is entered (docs/api.md, "Security rules per
+// organisation"): its single sign-on, or a passkey, taken in the session the person already has. Their personal
+// home and their other organizations go on as they were, and the step says so. It is shown two ways: as a dialog
+// when the person chooses a locked organization in the switcher (VerifyDialog), and in place of the pages when the
+// organization they are in asks (VerifyGate).
+
+// Leaving the app for the provider: a navigation, which a test replaces.
+export const leave = { to: (url: string) => window.location.assign(url) }
+
+const titleOf = (place: Place): string => {
+  switch (place.verify?.code) {
+    case 'passkey_required':
+      return t.tenantVerify.passkeyTitle(place.name)
+    case 'session_expired_for_tenant':
+      return t.tenantVerify.expiredTitle(place.name)
+    case 'tenant_disabled':
+      return t.tenantVerify.disabledTitle(place.name)
+    default:
+      return t.tenantVerify.ssoTitle(place.name)
+  }
+}
+
+// What the step says under its title: that nothing else is affected, or, when no step can be taken here, what is.
+const helpOf = (place: Place): string => {
+  const v = place.verify
+  if (v?.code === 'tenant_disabled') return t.tenantVerify.disabledHelp
+  if (!v || v.methods.length === 0) return t.tenantVerify.signInAgain
+  return t.tenantVerify.unaffected
+}
+
+interface Steps {
+  busy: boolean
+  error: string | null
+  // The person has no passkey to present: the step offers the way to their security settings.
+  noPasskey: boolean
+  sso: (() => void) | null
+  passkey: (() => void) | null
+}
+
+// The ways this session can verify itself for the place. `ret` is where the single sign-on comes back to;
+// `verified` runs once a passkey was taken.
+function useSteps(place: Place, ret: string, verified: () => void | Promise<void>): Steps {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [noPasskey, setNoPasskey] = useState(false)
+  const v = place.verify
+  const said = (e: unknown) => (e instanceof ApiError ? e.message : t.tenantVerify.failed)
+  const sso =
+    v?.methods.includes('sso') && v.start
+      ? () => {
+          setBusy(true)
+          setError(null)
+          // The server is told where the session is going, so that the way back (a plain page load) lands there.
+          api
+            .setSessionTenant(place.id)
+            .catch(() => undefined)
+            .then(() => api.verifyStart(v.start!, place.id, ret))
+            .then(({ url }) => leave.to(url))
+            .catch((e: unknown) => {
+              setError(said(e))
+              setBusy(false)
+            })
+        }
+      : null
+  const passkey = v?.methods.includes('passkey')
+    ? () => {
+        if (!passkeysSupported()) {
+          setError(t.tenantVerify.passkeyUnsupported)
+          return
+        }
+        setBusy(true)
+        setError(null)
+        setNoPasskey(false)
+        void (async () => {
+          try {
+            const { ceremony, options } = await api.verifyPasskeyBegin(place.id)
+            const credential = await getCredential(options as Record<string, unknown>)
+            await api.verifyPasskeyFinish(ceremony, credential)
+            await verified()
+          } catch (e) {
+            if (e instanceof ApiError && e.code === 'no_passkey') setNoPasskey(true)
+            else if (e instanceof ApiError) setError(e.message)
+            else if (passkeyFailure(e) !== 'cancelled') setError(t.tenantVerify.failed)
+          } finally {
+            setBusy(false)
+          }
+        })()
+      }
+    : null
+  return { busy, error, noPasskey, sso, passkey }
+}
+
+// The buttons that take a step: the single sign-on first (the way on, on the right), a passkey beside it.
+function Ways({ place, steps }: { place: Place; steps: Steps }) {
+  const provider = place.verify?.provider
+  return (
+    <>
+      {steps.passkey && (
+        <Button
+          type="button"
+          variant={steps.sso ? 'outline' : 'default'}
+          className="h-11 sm:h-10"
+          disabled={steps.busy}
+          onClick={steps.passkey}
+        >
+          <KeyRound className="size-4" />
+          {t.tenantVerify.usePasskey}
+        </Button>
+      )}
+      {steps.sso && (
+        <Button type="button" className="h-11 sm:h-10" disabled={steps.busy} onClick={steps.sso}>
+          {provider ? t.tenantVerify.continueWith(provider) : t.tenantVerify.continueSSO}
+        </Button>
+      )}
+    </>
+  )
+}
+
+function Notes({ steps, toSecurity }: { steps: Steps; toSecurity: () => void }) {
+  return (
+    <>
+      {steps.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {steps.error}
+        </p>
+      )}
+      {steps.noPasskey && (
+        <p role="alert" className="text-sm">
+          {t.tenantVerify.noPasskey}{' '}
+          <button type="button" className="underline underline-offset-2" onClick={toSecurity}>
+            {t.tenantVerify.openSecurity}
+          </button>
+        </p>
+      )}
+    </>
+  )
+}
+
+// The step as a dialog, over the organization the person is still in: Cancel on the left, the way on on the right.
+export function VerifyDialog({
+  place,
+  onClose,
+  onVerified,
+  toSecurity,
+}: {
+  place: Place
+  onClose: () => void
+  onVerified: () => void | Promise<void>
+  toSecurity: () => void
+}) {
+  const steps = useSteps(place, '/', onVerified)
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent showCloseButton={false} className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="break-words">{titleOf(place)}</DialogTitle>
+          <DialogDescription>{helpOf(place)}</DialogDescription>
+        </DialogHeader>
+        <Notes steps={steps} toSecurity={toSecurity} />
+        <DialogFooter className="sm:flex-wrap">
+          <Button type="button" variant="outline" className="h-11 sm:mr-auto sm:h-10" onClick={onClose}>
+            {t.tenantVerify.cancel}
+          </Button>
+          <Ways place={place} steps={steps} />
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// The step in place of the pages: the organization the tab is in asks, and nothing of it is shown until it is taken.
+// The way out is the personal home, which asks nothing.
+export function VerifyGate({
+  place,
+  onVerified,
+  onHome,
+  toSecurity,
+  children,
+}: {
+  place: Place
+  onVerified: () => void | Promise<void>
+  onHome: () => void
+  toSecurity: () => void
+  children?: ReactNode
+}) {
+  const here = typeof window === 'undefined' ? '/' : window.location.pathname + window.location.search
+  const steps = useSteps(place, here.startsWith('/') ? here : '/', onVerified)
+  return (
+    <main className="flex min-h-dvh w-full items-center justify-center px-4 py-10" data-slot="tenant-verify">
+      <div className="flex w-full max-w-md min-w-0 flex-col gap-4 rounded-xl border bg-card p-6">
+        <Lock className="size-6 text-muted-foreground" aria-hidden />
+        <h1 className="text-lg font-semibold break-words">{titleOf(place)}</h1>
+        <p className="text-sm text-muted-foreground">{helpOf(place)}</p>
+        <Notes steps={steps} toSecurity={toSecurity} />
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
+          <Button type="button" variant="outline" className="h-11 sm:mr-auto sm:h-10" onClick={onHome}>
+            {t.tenantVerify.goHome}
+          </Button>
+          <Ways place={place} steps={steps} />
+        </div>
+        {children}
+      </div>
+    </main>
+  )
+}

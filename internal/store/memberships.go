@@ -438,7 +438,8 @@ func SetMembershipRole(ctx context.Context, q Q, tenant, user, role, source stri
 	return oneRow(res, err)
 }
 
-// SetMembershipState suspends a membership or lifts the suspension.
+// SetMembershipState suspends a membership or lifts the suspension. A
+// suspension drops what the person's sessions proved to the tenant.
 func SetMembershipState(ctx context.Context, q Q, tenant, user, state string) error {
 	if state != MemberActive && state != MemberSuspended {
 		return fmt.Errorf("%w: no state %q", ErrInvalidMembership, state)
@@ -469,6 +470,13 @@ func SetMembershipState(ctx context.Context, q Q, tenant, user, state string) er
 		res, err := q.Exec(ctx, `UPDATE tenant_members SET state = ? WHERE tenant_id = ? AND user_id = ?`, state, tenant, user)
 		if err := oneRow(res, err); err != nil {
 			return err
+		}
+		// What their sessions proved to the tenant goes with a suspension, as
+		// with a removal: once reinstated, a session verifies again.
+		if state == MemberSuspended {
+			if err := dropProofs(ctx, q, user, tenant); err != nil {
+				return err
+			}
 		}
 		live, conn, dorm, err := liveFlags(ctx, q, user)
 		if err != nil || !live {
@@ -676,6 +684,11 @@ func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keep
 			return err
 		}
 		if _, err = q.Exec(ctx, `DELETE FROM group_members WHERE user_id = ? AND group_id IN (SELECT id FROM groups WHERE tenant_id = ?)`, user, tenant); err != nil {
+			return err
+		}
+		// What their sessions proved to the tenant: a membership made again
+		// starts with no proof.
+		if err := dropProofs(ctx, q, user, tenant); err != nil {
 			return err
 		}
 		// Their custom roles of the tenant: held in it, by a role of it, or in

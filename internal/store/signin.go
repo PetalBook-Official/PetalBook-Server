@@ -277,21 +277,24 @@ func PutRecord(ctx context.Context, q Q, key, value string, now time.Time) (int6
 type PasskeyRow struct {
 	ID, UserID, CredentialID, Credential, Name, RPID string
 	Synced                                           bool
-	Created, LastUsed                                time.Time
+	// Unpresented: added while the account had a passkey, by a session in
+	// which none was presented (3.7, decision 4).
+	Unpresented       bool
+	Created, LastUsed time.Time
 }
 
-const passkeyCols = `id, user_id, credential_id, credential, name, rp_id, synced, created, last_used`
+const passkeyCols = `id, user_id, credential_id, credential, name, rp_id, synced, created, last_used, unpresented`
 
 func scanPasskey(sc interface{ Scan(...any) error }) (*PasskeyRow, error) {
 	var p PasskeyRow
-	var synced, cr, lu int64
-	if err := sc.Scan(&p.ID, &p.UserID, &p.CredentialID, &p.Credential, &p.Name, &p.RPID, &synced, &cr, &lu); err != nil {
+	var synced, cr, lu, unp int64
+	if err := sc.Scan(&p.ID, &p.UserID, &p.CredentialID, &p.Credential, &p.Name, &p.RPID, &synced, &cr, &lu, &unp); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	p.Synced, p.Created = synced != 0, fromMS(cr)
+	p.Synced, p.Created, p.Unpresented = synced != 0, fromMS(cr), unp != 0
 	if lu != 0 {
 		p.LastUsed = fromMS(lu)
 	}
@@ -300,8 +303,8 @@ func scanPasskey(sc interface{ Scan(...any) error }) (*PasskeyRow, error) {
 
 // InsertPasskey adds a passkey; a credential id registered before is a unique violation.
 func InsertPasskey(ctx context.Context, q Q, p PasskeyRow) error {
-	_, err := q.Exec(ctx, `INSERT INTO passkeys(`+passkeyCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.UserID, p.CredentialID, p.Credential, p.Name, p.RPID, b2i(p.Synced), ms(p.Created), zeroMS(p.LastUsed))
+	_, err := q.Exec(ctx, `INSERT INTO passkeys(`+passkeyCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.UserID, p.CredentialID, p.Credential, p.Name, p.RPID, b2i(p.Synced), ms(p.Created), zeroMS(p.LastUsed), b2i(p.Unpresented))
 	return err
 }
 

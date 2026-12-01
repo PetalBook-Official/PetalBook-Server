@@ -243,7 +243,7 @@ func (s *Service) SAMLMetadata(slug string) ([]byte, error) {
 
 // BeginParams is a request to start a sign-in.
 type BeginParams struct {
-	Intent string // login (default), setup, invite or link
+	Intent string // login (default), setup, invite, link or verify
 	Token  string
 	Return string
 	// User is the signed-in user, for link.
@@ -253,6 +253,12 @@ type BeginParams struct {
 	// provider gets it as `login_hint`, a SAML provider whose NameID is the
 	// address as the request's Subject; GitHub has no such parameter.
 	LoginHint string
+	// For the intent verify (3.7): a signed-in person proves themselves to an
+	// organisation through its single sign-on, without signing out. Session is
+	// the id of the session that asks, Tenant the organisation, Member whether
+	// the person has an active membership of it (the caller's cached subject).
+	Session, Tenant string
+	Member          bool
 }
 
 // plausibleHint says whether a login hint is sent at all: one line of at most
@@ -394,6 +400,15 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 		if p.User == nil {
 			return nil, errf(Unauthenticated, "Sign in to test a provider.")
 		}
+	case "verify":
+		// Answered as a provider that is not there for anyone it is not for:
+		// nothing is told of an organisation or of its providers.
+		if p.User == nil || p.Session == "" {
+			return nil, errf(Unauthenticated, "Sign in to continue.")
+		}
+		if p.Tenant == "" || p.Tenant == store.DefaultTenantID || p.User.IsSiteAdmin() || !p.Member || s.st.TenantDisabled(p.Tenant) || !s.provesTenant(ctx, rt.row.ID, p.Tenant) {
+			return nil, errf(NotFound, "Single sign-on is not configured.")
+		}
 	case "link":
 		if p.User == nil {
 			return nil, errf(Unauthenticated, "Sign in to link an account.")
@@ -408,7 +423,7 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 			return nil, err
 		}
 	default:
-		return nil, errf(Invalid, "Intent is login, setup, invite, link or test.")
+		return nil, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
 	}
 	if len(p.Token) > 256 {
 		return nil, errf(Invalid, "The token is too long.")
@@ -419,6 +434,9 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 	e := pendingEntry{kind: kind, slug: rt.row.Slug, intent: p.Intent, token: p.Token, ret: SafeReturn(p.Return)}
 	if p.User != nil {
 		e.userID = p.User.ID
+	}
+	if p.Intent == "verify" {
+		e.sessionID, e.tenant = p.Session, p.Tenant
 	}
 	unavailable := func(err error) error {
 		s.log.Error("sign-in provider unavailable", "provider", rt.row.Slug, "kind", kind, "reason", providerReason(err))
@@ -485,7 +503,7 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 		}
 		e.samlID = req.ID
 		out := &BeginResult{URL: req.RedirectURL, Cookie: s.samlCookie(rt.row.Slug, binding, int(pendingTTL/time.Second))}
-		if e.intent == "link" || e.intent == "test" {
+		if e.intent == "link" || e.intent == "test" || e.intent == "verify" {
 			tie := randomToken()
 			e.linkBinding = hashToken(tie)
 			out.Binding = s.samlLinkCookie(rt.row.Slug, tie, int(pendingTTL/time.Second))
@@ -519,6 +537,12 @@ func oneParam(q url.Values, k string) (string, bool) {
 }
 
 func failURL(intent, code string) string {
+	if intent == "verify" {
+		// Back in the app, which shows the organisation's verification step
+		// again with the reason (its own parameter: ?sso_error= is the sign-in
+		// page's and the settings').
+		return "/?verify_error=" + code
+	}
 	base := "/login"
 	switch intent {
 	case "link":
@@ -754,7 +778,7 @@ func (s *Service) SAMLComplete(ctx context.Context, slug string, r *http.Request
 			return s.ssoFail(KindSAML, slug, "", "expired", ip, clear...)
 		}
 		// A link or a test is answered only in the browser that started it.
-		if (e.intent == "link" || e.intent == "test") && (e.linkBinding == "" || linkTie == "" || !ctEqual(hashToken(linkTie), e.linkBinding)) {
+		if (e.intent == "link" || e.intent == "test" || e.intent == "verify") && (e.linkBinding == "" || linkTie == "" || !ctEqual(hashToken(linkTie), e.linkBinding)) {
 			return s.ssoFail(KindSAML, slug, e.intent, "expired", ip, clear...)
 		}
 		ids = []string{e.samlID}
@@ -1003,6 +1027,8 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		created = true
 	case "link":
 		err = s.ssoLink(ctx, rt, c, e.userID, sessionToken, ip)
+	case "verify":
+		err = s.ssoVerify(ctx, rt, e, c, sessionToken, ip)
 	case "test":
 		// Nothing is made, linked or signed in: what the provider said is kept
 		// for the administrator who asked, to read once.
@@ -1031,6 +1057,8 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 	case "link":
 		s.syncGroups(ctx, rt, e.userID, "", ip, c.groups)
 		return out // the session stays as it is
+	case "verify":
+		return out // the same session, with the organisation's proof
 	case "login", "invite":
 		s.syncGroups(ctx, rt, user.ID, user.Username, ip, c.groups)
 		if err := s.syncAdminRole(ctx, rt, user, ip, c.groups); err != nil {
@@ -1084,7 +1112,7 @@ func (s *Service) ssoLogin(ctx context.Context, rt *providerRT, c claimed, ip st
 		if err != nil {
 			return nil, false, nil, err
 		}
-		if s.disabledFor(ctx, u) {
+		if u.Disabled {
 			return nil, false, nil, ssoErr("disabled")
 		}
 		// The link row is not trusted to keep to the provider's tenant: the
@@ -1224,7 +1252,7 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	var err error
 	if rt.row.Kind == KindSAML {
 		u, e := store.GetUser(ctx, s.st.Q(), store.AllTenants(), userID)
-		if e != nil || s.disabledFor(ctx, u) {
+		if e != nil || u.Disabled {
 			return ssoErr("expired")
 		}
 		access, e := s.SubjectOf(ctx, *u)

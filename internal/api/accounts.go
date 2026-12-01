@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"petalbook.app/server/internal/authz"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -173,7 +174,7 @@ func (s *server) getSession(c *call) {
 		} `json:"token"`
 	}{Mode: "single"}
 	if c.p != nil {
-		su := s.newSessionUser(c.user(), c.p.Access, c.tenant(), permissionsOf(c))
+		su := s.newSessionUser(c.user(), c.p.Access, c.tenant(), permissionsOf(c), func(tenant string) auth.Gate { return s.gateOf(c, tenant) })
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
 		if g := c.p.Grant; g != nil {
@@ -205,6 +206,7 @@ func (s *server) getSession(c *call) {
 
 // startSession sends the cookie of a new session.
 func (s *server) startSession(c *call, token string) {
+	c.started = token
 	http.SetCookie(c.w, s.auth.SessionCookie(c.r.Context(), token))
 }
 
@@ -384,6 +386,8 @@ func (s *server) getAccount(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// The groups of an organisation the session has not proved itself to say nothing of it here (3.7).
+	groups = slices.DeleteFunc(groups, func(g store.GroupRef) bool { return s.closed(c, g.Tenant) })
 	emails, err := s.auth.Emails(c.r.Context(), c.user())
 	if err != nil {
 		s.fail(c.w, err)
@@ -684,6 +688,10 @@ func (s *server) adminCreateUser(c *call) {
 	if req.Tenant == "" {
 		req.Tenant = c.tenant()
 	}
+	// The organisation the body names is entered like the one the request acts in: by its proof.
+	if !s.enter(c, req.Tenant) {
+		return
+	}
 	res, err := s.auth.AdminCreateUser(c.r.Context(), c.user(), c.p.Access, auth.AdminCreateParams{Tenant: req.Tenant, Username: req.Username, Name: req.Name,
 		Email: req.Email, Role: req.Role, SiteAdmin: req.SiteAdmin, Lang: langOf(c, req.Lang)})
 	if err != nil {
@@ -744,6 +752,10 @@ func (s *server) createInvite(c *call) {
 	}
 	if req.Tenant == "" {
 		req.Tenant = c.tenant()
+	}
+	// The organisation the body names is entered like the one the request acts in: by its proof.
+	if !s.enter(c, req.Tenant) {
+		return
 	}
 	inv, err := s.auth.CreateInvite(c.r.Context(), c.user(), c.p.Access, req.Tenant, req.Role, req.Days, req.SiteAdmin)
 	if err != nil {

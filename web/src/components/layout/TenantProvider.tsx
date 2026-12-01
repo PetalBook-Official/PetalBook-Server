@@ -1,13 +1,15 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
-import { useNavigate } from 'react-router'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { api } from '@/api/client'
+import { api, onTenantGate } from '@/api/client'
 import { keys, useSession } from '@/api/hooks'
+import type { TenantVerify } from '@/api/types'
 import { adoptCurrentTenantId, HOME_TENANT } from '@/lib/currentTenant'
 import { mainClientOf, tenantClient } from '@/lib/tenantClient'
 import { viewAsId } from '@/lib/viewAs'
 import { t } from '@/i18n'
+import { VerifyDialog, VerifyGate } from './TenantVerify'
 
 // The organisation the tab acts in, and the places the person may switch to (docs/api.md, "The current organisation").
 // Under it every query reads through the QueryClient of the current organisation (lib/tenantClient), so what one
@@ -20,6 +22,8 @@ export interface Place {
   slug: string
   name: string
   home: boolean
+  // What the organisation asks of this session before it is entered (a lock in the switcher); absent when nothing.
+  verify?: TenantVerify
 }
 
 interface TenantState {
@@ -60,7 +64,13 @@ function Provider({ children }: { children: ReactNode }) {
   const places = useMemo<Place[]>(() => {
     const orgs = (user.tenants ?? [])
       .filter((o) => o.state === 'active')
-      .map((o) => ({ id: o.id, slug: o.slug, name: o.name, home: false }))
+      .map((o): Place => ({
+        id: o.id,
+        slug: o.slug,
+        name: o.name,
+        home: false,
+        ...(o.verify ? { verify: o.verify } : {}),
+      }))
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
     return [{ id: HOME_TENANT, slug: '', name: t.tenantSwitcher.home, home: true }, ...orgs]
   }, [user.tenants])
@@ -72,9 +82,9 @@ function Provider({ children }: { children: ReactNode }) {
   adoptCurrentTenantId(current)
   const client = useMemo(() => tenantClient(main, user.id, current), [main, user.id, current])
 
-  const switchTo = useCallback(
+  // Entering a place: its cache, its header, and the server told for plain links.
+  const enter = useCallback(
     (id: string) => {
-      if (id === current || switching || !places.some((p) => p.id === id)) return
       setSwitching(true)
       // What the old organisation was still reading is not wanted: it would carry the new header.
       void client.cancelQueries()
@@ -89,13 +99,88 @@ function Provider({ children }: { children: ReactNode }) {
         .catch(() => toast.error(t.tenantSwitcher.failed))
         .finally(() => setSwitching(false))
     },
-    [current, switching, places, client, main, navigate],
+    [client, main, navigate],
   )
+
+  // The organisation whose verification step is open as a dialog: the person chose it in the switcher, and it asks
+  // more of the session than it has proved. Nothing of it is read until the step is taken.
+  const [asking, setAsking] = useState<string | null>(null)
+  const switchTo = useCallback(
+    (id: string) => {
+      const place = places.find((p) => p.id === id)
+      if (id === current || switching || !place) return
+      if (place.verify) setAsking(id)
+      else enter(id)
+    },
+    [current, switching, places, enter],
+  )
+
+  // A request the organisation refused for want of its proof (it names itself in the answer): the session is read
+  // again, and says which organisation asks what. The step is then shown, not an error.
+  useEffect(() => onTenantGate(() => void main.invalidateQueries({ queryKey: keys.session })), [main])
+
+  // A verification that came back failed says why (the server's redirect carries the code), once.
+  const location = useLocation()
+  useEffect(() => {
+    const query = new URLSearchParams(location.search)
+    const code = query.get('verify_error')
+    if (code === null) return
+    toast.error((t.tenantVerify.errors as Record<string, string | undefined>)[code] ?? t.tenantVerify.failed, {
+      id: 'verify-error',
+      duration: 10_000,
+    })
+    query.delete('verify_error')
+    const rest = query.toString()
+    navigate({ pathname: location.pathname, search: rest ? `?${rest}` : '' }, { replace: true })
+  }, [location.pathname, location.search, navigate])
+
+  // The security settings are the account's: they are opened from the personal home, which asks nothing.
+  const toSecurity = useCallback(() => {
+    setAsking(null)
+    if (current !== HOME_TENANT) {
+      void client.cancelQueries()
+      adoptCurrentTenantId(HOME_TENANT)
+      setChosen(HOME_TENANT)
+      void main.invalidateQueries({ queryKey: keys.session })
+      void api.setSessionTenant(HOME_TENANT).catch(() => undefined)
+    }
+    navigate('/settings/security')
+  }, [current, client, main, navigate])
+
+  const herePlace = places.find((p) => p.id === current)
+  const asked = asking === null ? undefined : places.find((p) => p.id === asking)
 
   const state = useMemo(() => ({ current, places, switching, switchTo }), [current, places, switching, switchTo])
   return (
     <TenantContext.Provider value={state}>
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        {herePlace?.verify ? (
+          // The organisation the tab is in asks: the step stands in place of its pages.
+          <VerifyGate
+            key={herePlace.id}
+            place={herePlace}
+            onVerified={() => main.invalidateQueries({ queryKey: keys.session })}
+            onHome={() => enter(HOME_TENANT)}
+            toSecurity={toSecurity}
+          />
+        ) : (
+          children
+        )}
+        {asked?.verify && asked.id !== current && (
+          <VerifyDialog
+            key={asked.id}
+            place={asked}
+            onClose={() => setAsking(null)}
+            onVerified={async () => {
+              // The session says the organisation is open now; then it is entered.
+              await main.invalidateQueries({ queryKey: keys.session })
+              setAsking(null)
+              enter(asked.id)
+            }}
+            toSecurity={toSecurity}
+          />
+        )}
+      </QueryClientProvider>
     </TenantContext.Provider>
   )
 }

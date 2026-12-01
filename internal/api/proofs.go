@@ -1,0 +1,127 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+
+	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/store"
+)
+
+// An organisation's sign-in rules gate entering it (3.7, docs/api.md "Security
+// rules per organisation"): auth.GateOf says whether the request's session
+// proved itself to a tenant, from memory, and this file is where the API asks
+// it. handle asks for every route that needs a session, of the tenant the
+// request acts in, the tenant its path names and the tenant of its space; a
+// handler that binds something to a tenant the request names in its body (a
+// token, an OAuth grant) asks with enter, and one that lists across tenants
+// leaves out what closed tells it to.
+
+// proofFree are the routes a session uses whatever organisation the request
+// names and whatever that organisation asks of it: what the app needs to show
+// the verification step and to take it (the account, its passkeys, the
+// session's choice of organisation, the verification itself). Everything else
+// that needs a session is gated. (Public routes are not gated: the session,
+// the sign-in and the start of a single sign-on are among them, and
+// GET /api/meta lists no space of an organisation that is closed.)
+var proofFree = map[string]bool{
+	"PUT /api/session/tenant":                 true,
+	"GET /api/account":                        true,
+	"GET /api/account/passkeys":               true,
+	"POST /api/account/passkeys/begin":        true,
+	"POST /api/account/passkeys/finish":       true,
+	"PATCH /api/account/passkeys/{id}":        true,
+	"DELETE /api/account/passkeys/{id}":       true,
+	"POST /api/session/verify/passkey/begin":  true,
+	"POST /api/session/verify/passkey/finish": true,
+}
+
+// verifyResp is what an organisation asks of a session that has not proved
+// itself to it: the code a request into it answers with, the ways to lift it
+// in this session ("sso", "passkey"; none for a disabled organisation), and,
+// for its single sign-on, where it starts and the provider's name.
+type verifyResp struct {
+	Code     string   `json:"code"`
+	Methods  []string `json:"methods"`
+	Start    string   `json:"start,omitempty"`
+	Provider string   `json:"provider,omitempty"`
+}
+
+func toVerify(g auth.Gate) *verifyResp {
+	if g.Open() {
+		return nil
+	}
+	m := g.Methods
+	if m == nil {
+		m = []string{}
+	}
+	return &verifyResp{Code: g.Code, Methods: m, Start: g.Start, Provider: g.Provider}
+}
+
+// gateOf is the gate of a tenant for the request's own session.
+func (s *server) gateOf(c *call, tenant string) auth.Gate {
+	if s.single || s.auth == nil || c.self == nil {
+		return auth.Gate{}
+	}
+	return s.auth.GateOf(c.r.Context(), c.self, tenant)
+}
+
+// closed reports that the request's session may not act in the tenant now.
+func (s *server) closed(c *call, tenant string) bool { return !s.gateOf(c, tenant).Open() }
+
+// enter reports whether the request's session may act in the tenant; it
+// answers the refusal otherwise: 403 tenant_sso_required with start, 403
+// passkey_required, 401 session_expired_for_tenant or 403 tenant_disabled,
+// each with the tenant and what lifts it.
+func (s *server) enter(c *call, tenant string) bool {
+	g := s.gateOf(c, tenant)
+	if g.Open() {
+		return true
+	}
+	e := g.Error()
+	writeJSON(c.w, e.Status, errorBody{Error: e.Code, Message: e.Msg, Tenant: g.Tenant, Start: g.Start, Verify: toVerify(g)})
+	return false
+}
+
+// verifyPasskeyBegin answers POST /api/session/verify/passkey/begin: the
+// signed-in person presents one of their passkeys to this session, for the
+// organisation they name (tenant, an id or a slug; none: the passkey is only
+// recorded as presented).
+func (s *server) verifyPasskeyBegin(c *call) {
+	var req struct {
+		Tenant string `json:"tenant"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
+		return
+	}
+	tenant := ""
+	if name := strings.TrimSpace(req.Tenant); name != "" {
+		id, ok := s.resolveTenant(name)
+		if !ok || id == store.DefaultTenantID || !mayAct(c.p, id) {
+			tenantNotFound(c)
+			return
+		}
+		tenant = id
+	}
+	id, as, err := s.auth.VerifyPasskeyBegin(c.r.Context(), c.p, tenant)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Ceremony string `json:"ceremony"`
+		Options  any    `json:"options"`
+	}{id, as.Response})
+}
+
+// verifyPasskeyFinish answers POST /api/session/verify/passkey/finish?ceremony=:
+// 204, and the session has presented a passkey (and the organisation's proof
+// by it).
+func (s *server) verifyPasskeyFinish(c *call) {
+	c.r.Body = http.MaxBytesReader(c.w, c.r.Body, authBodyLimit)
+	if err := s.auth.VerifyPasskeyFinish(c.r.Context(), c.p, c.r.URL.Query().Get("ceremony"), s.auth.ClientAddr(c.r), c.r); err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	c.w.WriteHeader(http.StatusNoContent)
+}

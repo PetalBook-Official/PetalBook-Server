@@ -217,6 +217,13 @@ func (s *server) syncHeads(c *call) {
 				ok = reach[id] && g.Names(id) && (h.Perms & g.Perms()).Has(perm.Read)
 			} else {
 				ok = h.Perms.Has(perm.Read)
+				// A space of an organisation the session has not proved itself to is as one that is not there, and
+				// so is one whose organisation cannot be read now: the gate is never passed by not being asked.
+				if ok && !s.single {
+					if t, in := s.spaces.TenantOfMember(c.r.Context(), c.user().ID, id); !in || t != c.tenant() && s.closed(c, t) {
+						ok = false
+					}
+				}
 			}
 		}
 		if !ok || h.Disabled {
