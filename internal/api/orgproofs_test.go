@@ -827,7 +827,7 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 		free := map[string]bool{
 			"PUT /api/session/tenant": true, "GET /api/account": true,
 			"GET /api/account/tenants/{tenant}/leave": true, "DELETE /api/account/tenants/{tenant}": true,
-			"POST /api/account/invites/accept": true, "GET /api/account/joinable": true, "POST /api/join-requests": true, "DELETE /api/account/join-requests/{id}": true,
+			"POST /api/account/invites/accept": true, "GET /api/account/joinable": true, "POST /api/join-requests": true, "POST /api/tenants": true, "DELETE /api/account/join-requests/{id}": true,
 			"GET /api/account/passkeys": true, "POST /api/account/passkeys/begin": true, "POST /api/account/passkeys/finish": true,
 			"PATCH /api/account/passkeys/{id}": true, "DELETE /api/account/passkeys/{id}": true,
 			"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,

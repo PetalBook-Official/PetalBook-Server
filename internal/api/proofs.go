@@ -31,6 +31,7 @@ var proofFree = map[string]bool{
 	"POST /api/account/invites/accept":        true,
 	"GET /api/account/joinable":               true,
 	"POST /api/join-requests":                 true,
+	"POST /api/tenants":                       true,
 	"DELETE /api/account/join-requests/{id}":  true,
 	"DELETE /api/account/tenants/{tenant}":    true,
 	"GET /api/account":                        true,

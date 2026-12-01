@@ -80,6 +80,7 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/account/invites/accept":                     {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/account/joinable":                            {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/join-requests":                              {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/tenants":                                    {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/account/join-requests/{id}":               {"ok", "ok", "ok", "403 token_scope"},
 	"PATCH /api/admin/tenants/{tenant}/members/{id}":       {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"DELETE /api/admin/tenants/{tenant}/members/{id}":      {"ok", "ok", "403 forbidden", "403 token_scope"},

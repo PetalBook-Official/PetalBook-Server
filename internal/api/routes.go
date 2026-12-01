@@ -242,6 +242,7 @@ var routeTable = []route{
 	{"POST", "/api/account/invites/accept", signedIn.always(), true, false, false, (*server).acceptInviteAsAccount},
 	{"GET", "/api/account/joinable", signedIn.always(), true, false, false, (*server).joinable},
 	{"POST", "/api/join-requests", signedIn.always(), true, false, false, (*server).requestJoin},
+	{"POST", "/api/tenants", signedIn.always(), true, false, false, (*server).createOrganisation},
 	{"DELETE", "/api/account/join-requests/{id}", signedIn.always(), true, false, false, (*server).withdrawJoin},
 	{"GET", "/api/account/tenants/{tenant}/leave", signedIn.always(), true, false, false, (*server).leavePlan},
 	{"DELETE", "/api/account/tenants/{tenant}", signedIn.always(), true, false, false, (*server).leaveTenant},

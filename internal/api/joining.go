@@ -72,9 +72,38 @@ func (s *server) joinable(c *call) {
 	for i, j := range list {
 		out[i] = item{tenantRefResp{j.Tenant.ID, j.Tenant.Slug, j.Tenant.Name}, j.Domain, j.Join, accountJoinOf(j.Request)}
 	}
+	can, err := s.auth.OrgCreationFor(c.r.Context(), c.user())
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Organizations []item `json:"organizations"`
-	}{out})
+		// CanCreate: the site lets people make organizations and this person is under their cap.
+		CanCreate bool `json:"canCreate"`
+	}{out, can})
+}
+
+// createOrganisation is POST /api/tenants {"name", "slug"}: the signed-in person
+// makes an organization and is its administrator (features.orgCreation). 201
+// with the organization; the refusals are CreateOrganisation's.
+func (s *server) createOrganisation(c *call) {
+	var req struct {
+		Name string `json:"name"`
+		Slug string `json:"slug"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	t, err := s.auth.CreateOrganisation(c.r.Context(), c.user(), auth.OrgParams{Name: req.Name, Slug: req.Slug}, s.auth.ClientAddr(c.r))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusCreated, struct {
+		Tenant tenantRefResp `json:"tenant"`
+		Role   string        `json:"role"`
+	}{tenantRefResp{t.ID, t.Slug, t.Name}, "admin"})
 }
 
 // requestJoin is POST /api/join-requests {"tenant": id or slug}: the signed-in
