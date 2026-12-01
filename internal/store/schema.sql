@@ -959,6 +959,12 @@ CREATE TABLE linked_accounts (
   version         BIGINT NOT NULL DEFAULT 1,
   is_admin        BIGINT NOT NULL DEFAULT 0,
   label           TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- 1: an organization's own single sign-on made this link by its domain rule
+  -- (the identity's address is verified, on the organization's verified domain,
+  -- and a verified address of the account: 3.7), not the person. A sign-in
+  -- through it gives a session for that organization only, until the person,
+  -- signed in as themself, links the identity.
+  scoped          BIGINT NOT NULL DEFAULT 0,
   created         BIGINT NOT NULL,
   last_used       BIGINT NOT NULL DEFAULT 0,
   updated         BIGINT NOT NULL,
@@ -1276,7 +1282,7 @@ CREATE TABLE join_requests (
 );
 -- A pending request holds its username, and one person (address) has one
 -- pending request per tenant.
-CREATE UNIQUE INDEX join_requests_username ON join_requests(username) WHERE state = 'pending';
+CREATE UNIQUE INDEX join_requests_username ON join_requests(username) WHERE state = 'pending' AND user_id = '';
 CREATE UNIQUE INDEX join_requests_person ON join_requests(tenant_id, email_key) WHERE state = 'pending';
 -- And an account (3.7: one that asks to join) has one per tenant.
 CREATE UNIQUE INDEX join_requests_account ON join_requests(tenant_id, user_id) WHERE state = 'pending' AND user_id <> '';
@@ -1287,6 +1293,18 @@ CREATE INDEX join_requests_all ON join_requests(tenant_id, created, id);
 CREATE INDEX join_requests_expires ON join_requests(expires) WHERE state = 'pending';
 -- Cancelling a domain's pending requests when it goes.
 CREATE INDEX join_requests_domain ON join_requests(tenant_id, domain) WHERE state = 'pending';
+
+-- A person who left an organization, or was taken out of it, is not put back in
+-- by an automatic way in (its domain's automatic join, its single sign-on) at
+-- their next sign-in (3.7): one row says so, until they join it again by their
+-- own act (AddMembership without Automatic deletes it). Asking to join
+-- (POST /api/join-requests) or accepting an invitation is how they come back.
+CREATE TABLE join_declined (
+  user_id   TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tenant_id TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  at        BIGINT NOT NULL,
+  PRIMARY KEY (user_id, tenant_id)
+);
 
 -- Background work, one row per job whatever its kind (internal/jobs): a bulk
 -- action over many spaces, people or items now; exports, recycle actions,

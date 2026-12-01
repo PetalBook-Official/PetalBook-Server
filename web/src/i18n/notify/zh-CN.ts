@@ -117,6 +117,7 @@ export const notifyZhCN = {
     joinApproved: {
       title: (tenant: string) => `欢迎加入 ${tenant}`,
       body: (by: string) => (by ? `${by} 批准了你的加入申请。` : '你的加入申请已获批准。'),
+      byDomain: (domain: string) => `你已验证的 ${domain} 邮箱地址让你加入了它。`,
     },
     viewedAs: {
       title: (by: string) => (by ? `${by} 以你的身份查看了应用` : '管理员以你的身份查看了应用'),

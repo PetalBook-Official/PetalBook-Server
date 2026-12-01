@@ -118,6 +118,7 @@ export const notifyEn: NotifyMessages = {
     joinApproved: {
       title: (tenant: string) => `Welcome to ${tenant}`,
       body: (by: string) => (by ? `${by} approved your request to join.` : 'Your request to join was approved.'),
+      byDomain: (domain: string) => `Your verified address on ${domain} joined you to it.`,
     },
     viewedAs: {
       title: (by: string) => (by ? `${by} viewed the app as you` : 'An administrator viewed the app as you'),

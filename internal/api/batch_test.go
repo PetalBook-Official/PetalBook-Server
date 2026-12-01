@@ -164,7 +164,8 @@ func TestTenantMembersBatchInvitesNewAddressesWithoutMail(t *testing.T) {
 			{"user": "ghost", "role": "member"},
 			{"user": "x@example.test", "role": "member", "groups": []string{"No such group"}},
 		}
-		want := "added,already_member,invited,duplicate,other_tenant,invalid,invalid"
+		// A person of another organisation is told no differently from nobody (3.7).
+		want := "added,already_member,invited,duplicate,invalid,invalid,invalid"
 		r := f.admA.do("POST", "/api/admin/members/batch", map[string]any{"dryRun": true, "rows": rs}).want(t, 200, "")
 		if got := statuses(r); got != want {
 			t.Fatal(got, r.raw)

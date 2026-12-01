@@ -311,6 +311,14 @@ func (s *server) adminAddMembersBatch(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// A person who is not in the organisation is told no differently from nobody (3.7): an address is
+	// invited, and the invitation is theirs to accept signed in; a username is nobody's. An
+	// administrator learns nothing of which accounts exist.
+	for i := range res {
+		if res[i].Status == spaces.BatchOtherTenant {
+			res[i].Status = spaces.BatchNotFound
+		}
+	}
 	groups, err := store.LocalGroupsByName(ctx, s.opt.Store.Q(), store.InTenant(tenant), groupNames)
 	if err != nil {
 		s.fail(c.w, err)

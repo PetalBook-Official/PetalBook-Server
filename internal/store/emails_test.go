@@ -54,7 +54,7 @@ func TestEmailsHeldIsEmailOwnerInChunks(t *testing.T) {
 			keys = append(keys, "free"+strconv.Itoa(i)+"@example.test")
 		}
 		c := &countQ{Q: q}
-		got, err := store.EmailsHeld(ctx, c, keys)
+		got, err := store.EmailsHeld(ctx, c, keys, false)
 		if err != nil {
 			t.Fatal(err)
 		}

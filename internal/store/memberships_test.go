@@ -500,3 +500,48 @@ func TestAdministratorsChangingEachOtherAtOnceLeaveOne(t *testing.T) {
 		}
 	})
 }
+
+// A person who left an organisation is put back only by their own act (an
+// invitation they accept, a request they made): the automatic ways in (a
+// domain's automatic join, an organisation's single sign-on) are refused while
+// join_declined says they left, and leave the row as it is.
+func TestAutomaticWaysInNeverPutBackAPersonWhoLeft(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		ids := orgWithPeople(t, st, tenB, 2)
+		if _, err := add(st, tenB, ids[1], "admin", store.ViaCreated, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := add(st, tenB, ids[0], "member", store.ViaInvite, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.RemoveMembershipFull(ctx, st.Q(), tenB, ids[0], true, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		for _, via := range []string{store.ViaSSO, store.ViaDomain} {
+			var ok bool
+			err := st.Tx(ctx, func(q store.Q) error {
+				var err error
+				ok, err = store.AddMembership(ctx, q, store.NewMembership{Tenant: tenB, User: ids[0], Role: "member", Via: via, Now: time.Now(), Automatic: true})
+				return err
+			})
+			if !errors.Is(err, store.ErrJoinDeclined) || ok {
+				t.Fatalf("%s: %v %v", via, ok, err)
+			}
+			if n := count(t, st, `SELECT COUNT(*) FROM join_declined WHERE user_id = ? AND tenant_id = ?`, ids[0], tenB); n != 1 {
+				t.Fatalf("%s: the row went (%d)", via, n)
+			}
+			if _, err := store.GetMembership(ctx, st.Q(), tenB, ids[0]); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("%s: a membership: %v", via, err)
+			}
+		}
+		// Their own act is how they come back (asking, even where the domain joins
+		// at once), and it ends the row.
+		if ok, err := add(st, tenB, ids[0], "member", store.ViaDomain, nil); err != nil || !ok {
+			t.Fatalf("request: %v %v", ok, err)
+		}
+		if n := count(t, st, `SELECT COUNT(*) FROM join_declined WHERE user_id = ?`, ids[0]); n != 0 {
+			t.Fatalf("the row stays: %d", n)
+		}
+	})
+}

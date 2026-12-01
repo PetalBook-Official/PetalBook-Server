@@ -23,9 +23,17 @@ import (
 
 // heirRequiredError is the refusal of deleting a person who owns shared spaces
 // alone when no heir can be chosen.
-type heirRequiredError struct{ Spaces []store.PlanSpace }
+type heirRequiredError struct {
+	Spaces []store.PlanSpace
+	// Unnamed: taking a person out of an organisation, where an heir is only
+	// ever the one named.
+	Unnamed bool
+}
 
 func (e *heirRequiredError) Error() string {
+	if e.Unnamed {
+		return "the person owns shared spaces alone and no heir was named for them"
+	}
 	return "the person owns shared spaces alone and nobody can be chosen to inherit them"
 }
 

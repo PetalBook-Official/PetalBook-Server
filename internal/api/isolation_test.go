@@ -439,7 +439,19 @@ var isolationRoutes = map[string]isoEntry{
 	"DELETE /api/admin/tenants/{tenant}/members/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string {
 		return map[string]string{"tenant": f.tenB, "id": f.userB}
 	}},
-	"GET /api/admin/tenants/{tenant}/mail": {kind: isoParam},
+	"GET /api/admin/tenants/{tenant}/members/{id}/removal": {kind: isoParam, ids: func(f *tenFx) map[string]string {
+		return map[string]string{"tenant": f.tenB, "id": f.userB}
+	}},
+	// 3.7 PR 8: leaving is the caller's own membership, named by tenant: an organisation they are not in is one that does not exist.
+	"GET /api/account/tenants/{tenant}/leave": {kind: isoExempt, reason: "the caller's own membership, named by tenant: a person who is in B (the dual member) sees their own plan for it, anyone else is told it does not exist (leave_test.go)"},
+	"DELETE /api/account/tenants/{tenant}":    {kind: isoExempt, reason: "the caller's own membership, named by tenant: a person who is in B leaves it, anyone else is told it does not exist (leave_test.go)"},
+	// 3.7 PR 8: joining as an account.
+	"POST /api/account/invites/accept":       {kind: isoExempt, reason: "the secret token of an invite is the capability, in any tenant"},
+	"GET /api/account/joinable":              {kind: isoExempt, reason: "the caller's own verified addresses and the organisations their domains join"},
+	"POST /api/join-requests":                {kind: isoExempt, reason: "names a tenant the caller asks to join by a verified address of theirs: the same answer for one that does not exist"},
+	"POST /api/tenants":                      {kind: isoExempt, reason: "the caller makes an organization of their own: no id of another is named"},
+	"DELETE /api/account/join-requests/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.joinB} }},
+	"GET /api/admin/tenants/{tenant}/mail":   {kind: isoParam},
 	"PUT /api/admin/tenants/{tenant}/mail": {kind: isoParam, body: func(f *tenFx, id string) any {
 		return map[string]any{"host": "smtp.example.com", "from": "evil@example.com"}
 	}},

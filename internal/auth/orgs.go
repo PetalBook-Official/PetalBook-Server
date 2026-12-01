@@ -15,9 +15,10 @@ import (
 
 // OrgRules is what the site's settings say of organisations people create.
 type OrgRules struct {
-	// Open: the switch is on, tenants may exist (features.tenancy) and mail is
-	// enabled, which a registration needs.
-	Open bool
+	// Enabled: the switch is on and tenants may exist (features.tenancy). Open
+	// is that and mail enabled, which a registration needs; a signed-in person
+	// makes one without mail (CreateOrganisation).
+	Enabled, Open bool
 	// PerPerson is how many one person may have made; PerHour the cap for the
 	// whole server in an hour (0: none); PlanSlug the plan a new one starts with.
 	PerPerson int
@@ -54,7 +55,8 @@ func (s *Service) OrgCreation(ctx context.Context) OrgRules {
 		}
 		return 0
 	}
-	r := OrgRules{Open: on(settings.FeatureOrgCreation) && on(settings.FeatureTenancy) && s.MailEnabled(),
+	enabled := on(settings.FeatureOrgCreation) && on(settings.FeatureTenancy)
+	r := OrgRules{Enabled: enabled, Open: enabled && s.MailEnabled(),
 		PerPerson: num(settings.OrgCreationPerPerson), PerHour: num(settings.OrgCreationPerHour)}
 	if e, err := st.Get(ctx, "", settings.OrgCreationPlan); err == nil {
 		r.PlanSlug, _ = e.Value.(string)

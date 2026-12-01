@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Navigate, useNavigate } from 'react-router'
+import { Link, Navigate, useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '@/api/client'
 import { applySignIn, useAuthProviders, useSession } from '@/api/hooks'
+import { useAcceptInviteAsAccount } from '@/api/organizations'
 import type { InviteCheck, PublicProvider } from '@/api/types'
 import { AuthLayout, OrDivider } from '@/components/auth/AuthLayout'
 import { CaptchaField, useCaptcha } from '@/components/auth/Captcha'
@@ -15,6 +16,7 @@ import { absoluteTime } from '@/lib/time'
 import { t } from '@/i18n'
 import { ts } from '@/i18n/signin'
 import { tu } from '@/i18n/usage'
+import { torg } from '@/i18n/orgs'
 
 // The invite token comes from the address (`/invite#<token>`) or is pasted. It
 // is checked with the server before the person is asked for anything.
@@ -41,11 +43,17 @@ type Check =
   | { state: 'error'; message: string }
 
 function InviteForm() {
+  const me = useSession().data?.user
+  // A person who is signed in may accept it as themself (an invitation makes a membership of an account that exists);
+  // the form that makes a new account stays behind "use another account".
+  const [other, setOther] = useState(false)
   const providers = useAuthProviders()
   const list = providers.data?.sso ? providers.data.providers : []
   const captcha = useCaptcha('invite')
   // The server refused a password because only single sign-on may create accounts.
   const [ssoOnly, setSsoOnly] = useState(false)
+  // An account already has the address the invitation was sent to: it is accepted by signing in to that account.
+  const [signInFirst, setSignInFirst] = useState(false)
   const qc = useQueryClient()
   const navigate = useNavigate()
   const [fromLink] = useState(() => fragmentToken('invite'))
@@ -136,6 +144,7 @@ function InviteForm() {
         setError(sent ? ts.captcha.failed : ts.captcha.required)
         void captcha.refresh()
       } else if (err instanceof ApiError && err.code === 'local_login_refused') setSsoOnly(true)
+      else if (err instanceof ApiError && err.code === 'sign_in_required') setSignInFirst(true)
       else if (err instanceof ApiError && err.code === 'rate_limited')
         setError(ts.login.rateLimited(t.auth.wait(err.retryAfter ?? 60)))
       else if (err instanceof ApiError && err.code === 'exists') setFieldError({ username: t.invite.taken })
@@ -244,8 +253,22 @@ function InviteForm() {
           )}
         </div>
       )}
+      {signInFirst && <FormMessage>{torg.accept.signInFirst}</FormMessage>}
+      {signInFirst && !me && (
+        <Button type="button" render={<Link to="/login" />}>
+          {torg.accept.signIn}
+        </Button>
+      )}
+      {me && check.invite.tenant && !other && (
+        <AcceptAsAccount
+          token={token}
+          org={check.invite.tenant.name}
+          username={me.username}
+          onOther={() => setOther(true)}
+        />
+      )}
       {ssoOnly && <FormMessage>{ts.inviteSso.ssoOnly}</FormMessage>}
-      {!ssoOnly && (
+      {!ssoOnly && !signInFirst && !(me && check.invite.tenant && !other) && (
         <form className="grid gap-4" onSubmit={(e) => void submit(e)} noValidate>
           <Field
             label={t.auth.username}
@@ -290,12 +313,61 @@ function InviteForm() {
           </Button>
         </form>
       )}
-      {list.length > 0 && (
+      {list.length > 0 && !signInFirst && !(me && check.invite.tenant && !other) && (
         <>
           {!ssoOnly && <OrDivider />}
           <ProviderActions providers={list} label={ts.inviteSso.withProvider} onPick={(p) => void sso(p)} />
         </>
       )}
     </AuthLayout>
+  )
+}
+
+// The invitation, accepted by the person who is signed in: their account joins the organization with the invitation's
+// role, and nothing of the account changes.
+function AcceptAsAccount({
+  token,
+  org,
+  username,
+  onOther,
+}: {
+  token: string
+  org: string
+  username: string
+  onOther: () => void
+}) {
+  const accept = useAcceptInviteAsAccount()
+  const [error, setError] = useState('')
+  if (accept.isSuccess)
+    return (
+      <div className="grid gap-3" data-slot="invite-accepted">
+        <p role="status" className="text-sm">
+          {torg.accept.done(org)}
+        </p>
+        <Button type="button" render={<Link to="/" />}>
+          {torg.accept.open}
+        </Button>
+      </div>
+    )
+  return (
+    <div className="grid gap-3" data-slot="invite-accept-account">
+      <h2 className="text-base font-medium break-words">{torg.accept.heading(org)}</h2>
+      <p className="text-sm text-muted-foreground">{torg.accept.asYou(username)}</p>
+      <FormMessage>{error}</FormMessage>
+      <Button
+        type="button"
+        className="min-h-10"
+        disabled={accept.isPending}
+        onClick={() => {
+          setError('')
+          accept.mutate(token, { onError: (e) => setError(e instanceof ApiError ? e.message : t.auth.failed) })
+        }}
+      >
+        {accept.isPending ? torg.accept.joining : torg.accept.button(org)}
+      </Button>
+      <Button type="button" variant="ghost" className="min-h-10" onClick={onOther}>
+        {torg.accept.other}
+      </Button>
+    </div>
   )
 }

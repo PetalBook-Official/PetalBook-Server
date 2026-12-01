@@ -864,7 +864,7 @@ A site administrator can also purge by hand, see `POST /api/admin/audit/purge`.
 | `rate_limited` | a key first went over the per-minute limit or a failure cap in a window (once per key and window, not per request) | `limit` (`per_minute`, `ip`, `username`, `pair`) |
 | `lockout` | a key was locked | `scope`, `minutes` |
 | `passkey_clone` | a passkey's counter went backwards | `passkey` (id) |
-| `identity_linked`, `identity_unlinked` | an identity was attached or removed | `provider`, `by` (`user`, `email`, `admin`) |
+| `identity_linked`, `identity_unlinked` | an identity was attached or removed | `provider`, `by` (`user`, `email`, `admin`, `org` for a link removed when the person left its organisation; `sso_domain` for a link the organisation's single sign-on made by its domain rule, with `tenant`) |
 | `sessions_ended` | a site administrator ended a person's session or all of them | `by` (`admin`), `count` |
 | `passkey_added`, `passkey_removed` | a passkey was registered or deleted | `passkey`, `by` (`user`, `admin`) |
 | `secret_changed` | a secret of the site or of a tenant was set or cleared (see "Secrets") | `name`, `scope` (`site`, `tenant`), `change` (`set`, `cleared`); never the value. The captcha's secret and the mail password also write it, through their own forms, as `setting_changed` with `key` `captcha.secret` and `to` `"changed"`, and `mail_changed` |
@@ -879,7 +879,7 @@ A site administrator can also purge by hand, see `POST /api/admin/audit/purge`.
 | `domain_checked`, `domain_verified` | a check by hand ("Check now") asked DNS; it verified the claim | `domain`, `result`, `via`, `seen`, `claimed` (another tenant holds it); `domain`, `via` |
 | `domain_missing`, `domain_lapsed` | the daily recheck first did not find a verified domain's record; 7 days later still not, and the claim lapsed (with a notification) | `domain`, `check`; `domain`, `missingSince`, `check` |
 | `domain_assigned`, `domain_unassigned` | a site administrator moved a verified domain to the tenant, or away from it (each tenant's row names only the domain) | `domain` |
-| `join_auto` | an address of a domain whose join is `auto` confirmed its registration: the account is in the tenant (3.6 d5) | `username`, `email`, `domain` |
+| `join_auto` | an address of a domain whose join is `auto` confirmed its registration: the account is in the tenant (3.6 d5); or an account that exists was put in by it at sign-in, when it verified such an address, or when it asked (3.7) | `username`, `email`, `domain`; `role` (3.7) |
 | `join_requested` | a confirmed registration became a request to join (with a notification to the tenant's administrators) | `request`, `username`, `email`, `domain` |
 | `join_approved`, `join_denied` | an administrator approved (the account is made; with a notification to it) or denied a request | `request`, `username`, `email`, `domain`; `role` (approved) |
 | `join_withdrawn` | the person withdrew their request from the waiting page | `request`, `username`, `email`, `domain` |
@@ -1345,7 +1345,8 @@ neither used nor expired.
 (the last three are what the invite fills in: see `POST /api/admin/tenants`; an
 ordinary invite has them empty), or `404 not_found` for a token that is
 unknown, used or expired (a failure of the address). `captcha` as for the
-`invite` context.
+`invite` context. The answer also has `tenant` (`{"id", "slug", "name"}`, or
+`null` for the personal home): the organisation the invitation is for.
 
 ### `POST /api/invites/accept` (public)
 
@@ -1354,7 +1355,10 @@ unknown, used or expired (a failure of the address). `captcha` as for the
 ```
 
 `201` with `{"user": {…}}` and a session cookie; the user gets a personal
-space. A `username` or `name` left empty (or out) takes what the invite fills
+space. `409 sign_in_required` when the invite was sent to an address a live
+account holds verified: it is for that person, who signs in to the account and
+accepts it there (`POST /api/account/invites/accept`, "Joining as an account"
+below); it is told to the holder of the link only. A `username` or `name` left empty (or out) takes what the invite fills
 in; the invite's `email`, if it has one, becomes the account's (not verified).
 `404 not_found` for a bad token, `409 exists` when the username is
 taken (the invite stays usable). While `ssoOnly` is in effect, an invite for
@@ -1575,9 +1579,9 @@ result per row, in order: `{"row" (from 1), "user" (as sent), "role", "status",
 | `ok` | space or group batch: the person is (would be) added |
 | `already_member` | already in the space or group (tenant batch: an account that exists, with no group to add) |
 | `not_found` | nobody has this username or address; in a space or group batch also an account of another tenant or a disabled one (as the single add tells them, so that a batch cannot ask the site which accounts exist) |
-| `other_tenant` | tenant batch: the account is in another tenant; nothing of it is shown |
+| `other_tenant` | no longer answered (3.7): a person who is not in the organisation is told no differently from nobody, so an address is invited and a username is `invalid` |
 | `disabled` | tenant batch: a disabled account of the tenant; it is not invited (it still holds its address) |
-| `email_taken` | tenant batch: another account holds the address (a deleted one not yet purged, too); it is not invited |
+| `email_taken` | tenant batch: a deleted account not yet purged holds the address; it is not invited (an address a live account holds is invited like any other: 3.7) |
 | `already_invited` | tenant batch: the address has an open, unexpired invite of the tenant; no new one is made or mailed |
 | `invalid` | an empty or malformed `user`, an unknown `role`, an unknown group name, a username in a tenant batch for someone with no account |
 | `duplicate` | the same person (or address) as an earlier row |
@@ -12009,6 +12013,10 @@ Needs `tenant.permissions.read`. The registry, in its order:
 `user.permissions` (site keys included; `[]` for a request with an API token,
 which no route outside spaces takes). `user.readOnly` is `true` for an account
 held to reading (a viewer, see "The viewer role") and absent for the others.
+`user.scoped` is the id of the one organisation a session made by its single
+sign-on by the domain rule is for (see "SSO onto an existing account"), absent
+for every other session; such a session lists that organisation alone and no
+address.
 
 #### Acting scope: `PetalBook-Scope: tenant:{id}`
 
@@ -12705,7 +12713,7 @@ writes `member_added`, and drops the person's permission cache.
   (the plan) and `DELETE …/members/{user}` (`{"heir", "transfers", "reason"}`):
   3.5's rules for deleting a person, applied only to the tenant's spaces:
   spaces the person alone owns with no other member go to the tenant's recycle
-  bin, those with members are transferred, the rest are left. Also dropped: their
+  bin, those with members are transferred to the heir named, the rest are left. Also dropped: their
   group memberships and role grants in the tenant, their tokens and grants bound
   to it, the tenant's proofs of their sessions, links whose provider belongs to
   the tenant, and pending invites. Spaces of the tenant synced through the
@@ -12733,6 +12741,153 @@ writes `member_added`, and drops the person's permission cache.
   follows that organisation's mode.
 - A personal account may have no memberships. An organisation never loses its
   last active administrator, except by a site administrator.
+
+### Joining and leaving, as built (3.7 part 8)
+
+All of these are the signed-in person's own and need no organisation's proof
+(`proofFree`: nobody is kept in, or out, by what they cannot verify). None
+changes the account.
+
+- **`POST /api/account/invites/accept`** `{"token"}`: the signed-in person
+  accepts an invitation and is put in its organisation with the invitation's role
+  (and its groups): `201 {"tenant": {id, slug, name}, "role"}`. The invitation is
+  used up in the transaction that makes the membership (`quota.people` is checked
+  in it: `409 people_limit` leaves it good). An invitation sent to an address
+  (batch invitations, a new organisation's first administrator) is accepted only
+  by the account that holds that address verified (`403 invite_other_address`
+  otherwise, the invitation left good); one with no address, by whoever holds
+  it. `403 invite_new_account` for one that makes an account, `409
+  already_member`, `404 not_found` for a token that is not good (counted as a
+  failure of the address, as for a new account), and the organisation's own
+  refusals (`409` disabled, `403 registration_closed`). Inviting an address that
+  has an account is no longer `409 email_taken` (that stays for an account in the
+  recycle bin): the answer is the same whether or not an account holds it, and
+  the batch no longer says `other_tenant`.
+- **`GET /api/account/joinable`**: `{"organizations": [{"tenant", "domain",
+  "join": "auto"|"request"|"sso", "request": {id, state, created, expires} | null}],
+  "canCreate"}`: the organisations whose verified domains match a verified
+  address of the person (one a tenant administrator alone marked does not count),
+  that they are not in (any state), that are not disabled and whose registration is
+  not closed. `sso` is a domain routed to the organisation's own single sign-on
+  while its registration is open: the person joins by signing in through it.
+  `canCreate`: `features.orgCreation` is on and the person is under
+  `orgCreation.perPerson`.
+- **`POST /api/join-requests`** `{"tenant": id-or-slug}`: for `auto` the person
+  is in at once, `201 {"joined": true, "tenant"}` (role `domains.joinRole`, way in
+  `domain`, a `join_approved` notification with the `domain`); for `request`,
+  `202 {"request": {…}, "tenant"}`, a pending `join_requests` row with the
+  account's `user_id` (one per account and tenant: `409 join_pending`; 3 a day per
+  address and 1,000 waiting per tenant as 3.6), whose administrators are told as
+  for a sign-up's. `403 join_not_allowed`, `409 already_member`,
+  `403 registration_closed`. Approving (`POST …/join-requests/{id}/approve`)
+  adds the membership with the role named (or `domains.joinRole`) in the
+  transaction of the approval and tells the person; `409 join_address_changed`
+  when the address is no longer theirs and verified, `409 join_person_gone`. The
+  request's `username`, `name` and `email` are the account's name and the address
+  on the domain; the list shows nothing else of it.
+- **`DELETE /api/account/join-requests/{id}`**: the person withdraws their own
+  pending request (`204`; `404` for one that is not theirs, `409 join_decided`).
+- **Domain auto-join** (`auto`): at each sign-in (every session started, a held
+  one at its next) and when an address is verified, an account that holds a
+  verified address on the domain is put in, unless it is a site administrator, is
+  disabled, or **left or was taken out** of that organisation (`join_declined`,
+  made when a membership ends, cleared only when the person joins by their own
+  act: accepting an invitation, asking): asking above is the way back, and joins
+  at once. No automatic way in (this join, an organisation's single sign-on
+  below) crosses it; the check is in the transaction that makes the membership. Nothing is read from the
+  database while no domain joins anybody (the in-memory map), and a failure is
+  logged, never refused to the sign-in.
+- **`POST /api/tenants`** `{"name", "slug"}` (signed in; `features.orgCreation`,
+  `orgCreation.perPerson` counted by account, `orgCreation.perHour` for the
+  server, `orgCreation.plan`; these are the 3.6 registration's settings, called
+  `tenant.selfService` in the 3.7 text above): `201 {"tenant", "role": "admin"}`,
+  the tenant of origin `self` and `createdBy` the person, who is its
+  administrator by `AddMembership` (way in `created`). `403 feature_off`,
+  `409 tenant_limit` (their cap, or the server's 1,000), `429 rate_limited`
+  (`perHour`), `409 domain_managed` (`restrictOrgs`, checked on each verified
+  address of the person, naming the organisation to join), `409 slug_taken`,
+  `409 slug_reserved`, `400 invalid`. Audited as `tenant_created` and `member_added`.
+- **Leaving**: `GET /api/account/tenants/{tenant}/leave` (the plan; `?heir=`) and
+  `DELETE /api/account/tenants/{tenant}` with `{"heir", "transfers": {space: person}}`;
+  **removing**: `GET /api/admin/tenants/{tenant}/members/{id}/removal` and
+  `DELETE …/members/{id}` with the same body and `reason`. One routine
+  (3.5's plan for deleting a person, over the organisation's spaces only):
+  `recycle` (spaces nobody else is in: to the organisation's recycle bin),
+  `transfer` (spaces they own alone that others are in: to `transfers[space]`,
+  else `heir`; nothing is handed to anyone the person leaving or the
+  administrator removing did not name), `leave`, `revoke` (their tokens and
+  OAuth grants bound to the tenant, and their group memberships there: counts),
+  `needsHeir` (spaces with no one named to take them, each `{"id", "name",
+  "suggested"}` where `suggested` is `{"id", "username"}` of the earliest direct
+  editor who may take it over, or `null`: the dialog offers it chosen, and the
+  DELETE takes it only when it is sent in `transfers`; without one the DELETE is
+  `409 heir_required` with `spaces`, even when the space has an editor),
+  `blockers` (`last_admin`, `last_local_admin`), `recycleDays`, and `onlyWayIn`
+  (the plan of leaving: `true` when the organisation's own sign-in is the only
+  way the person signs in; its link stays after they leave but no longer signs
+  them in, so the dialog tells them to set a password or a passkey first;
+  `false` otherwise and in an administrator's plan). An heir,
+  named or suggested, is an active member of the organisation who is not a
+  viewer there and whose account is enabled: a suspended member or a person
+  outside it named as the heir is no heir (`409 heir_required`).
+  Owners are counted through groups: a space a group owns, with another enabled
+  person in the group, has another owner, and a space only a group of the
+  person's owns is theirs to hand on. Then, in one transaction that takes the
+  locks of every space they own (`LockSpace`, in id order, before any usage row)
+  and checks again (`409 heir_required` if a space changed hands meanwhile, `409
+  last_admin` kept): their places in the tenant's spaces and groups, custom roles,
+  tokens (revoked) and grants (deleted) bound to the tenant, the tenant's proofs
+  of their sessions, and the space rows their tokens and grants name there end.
+  After it: remotes that synced with the person's own connection show
+  `connection_missing`, and their linked sign-ins at the organisation's own
+  providers are removed (one that is the only way to sign in stays, inert: only
+  an organisation's members use its provider). Audited as `member_left` or
+  `member_removed` (`transfers`, `recycled`). Leaving is open to a suspended
+  member, answers `404` for an organisation the person is not in, and an
+  administrator removes themself by leaving, not by this route.
+- **SSO onto an existing account.** An organisation's own single sign-on
+  (OpenID Connect; never SAML, which has no verified-address claim, a site
+  provider or a social one) signs in to an existing personal account with no
+  earlier link only when the provider marks the address `email_verified`, it is
+  on a verified domain of the organisation, it is a verified address of the
+  account, the account is enabled and not a site administrator (nor holds a site
+  key), has no identity linked at that provider, and is in the organisation or the
+  organisation's registration is open (otherwise the answer is the one a new
+  identity would get: `invite_required`, `registration_closed`, `people_limit`).
+  A person who left the organisation or was taken out of it (`join_declined`) is
+  never made a member again this way: the sign-in is refused as `email_in_use`,
+  and they come back only by accepting an invitation or asking to join.
+  What is made: the membership (way in `sso`, role `member`) and a link marked
+  **scoped**. A session started through a scoped link is **for that
+  organisation only**: `403 session_scoped` for any other organisation and for the
+  personal home (the gate), and for every route that is not on an **allow-list**:
+  the routes of a space (each entered by its space's organisation, which must be
+  that one), the organisation's administration (a route whose key is a tenant
+  key, acting in that organisation; never a write to `/api/users/{id}`), and
+  `GET /api/meta`, `GET /api/session`, `POST /api/login`, `POST /api/logout`,
+  `PUT /api/session/tenant` (to that organisation only), `GET /api/spaces`,
+  `GET /api/sync/heads`, `GET /api/groups`, `GET /api/people`,
+  `GET /api/settings`, `GET /api/notifications`, `GET /api/notifications/unread`,
+  `POST /api/notifications/read`, the sign-in starts and callbacks
+  (`/api/auth/…`: providers, discover, `{kind}/{slug}/start`, the callbacks,
+  the ACS and metadata, the passkey sign-in), `GET /api/captcha` and the
+  verification of the session (`POST /api/session/verify/passkey/…`). A start
+  from such a session takes the intents `login` and `verify` only: `link`,
+  `setup` and `invite` answer `session_scoped`, since a link made from it would
+  sign in to the whole account afterwards. Everything
+  else answers `session_scoped`, a route added later included: the account's page
+  (`GET /api/account`), addresses, passkeys, linked sign-ins, password, tokens,
+  grants, usage, preferences (`/api/prefs`), connections, leaving, joining another
+  organisation (`POST /api/join-requests`, `POST /api/account/invites/accept`),
+  making one (`POST /api/tenants`) and `/api/oauth/…`. A public route that reads
+  no session acts for nobody and is not refused. The session acts in that
+  organisation when the request names none, and `GET /api/session` says
+  `user.scoped` (its id), lists that organisation alone in `user.tenants`, and
+  shows no address (`email` empty); the app shows a bar with the way to sign in
+  to the whole account (`/login?local=1`). The person makes the link their own by linking the
+  identity themself signed in as the account (`intent: "link"`); sessions through
+  it are whole after that. Audited as `member_added` and `identity_linked`
+  (`by: "sso_domain"`).
 
 ### Usage, quotas and audit
 
@@ -12917,13 +13072,14 @@ organisation with no active administrator (counted in the transaction of the wri
 viewer, `409 last_local_admin` as 3.6, `404 not_found` for a person who is not a
 member.
 
-`DELETE /api/admin/tenants/{tenant}/members/{id}` removes the membership
-(`auth.Service.RemoveMember`: their places in the organisation's spaces and
-groups and their custom roles of it go, and their caches are dropped; the
-account, their personal space and their other memberships are untouched) and
-writes `member_removed`. `204`. `409 heir_required` when they are the only owner
-of a space of the organisation (hand it on first), `409 last_admin` and
-`409 conflict` as above. The personal home cannot be left: it has no membership.
+`DELETE /api/admin/tenants/{tenant}/members/{id}` removes the membership,
+with the plan of "Joining and leaving, as built" above (`GET …/removal` says what
+it would do; the body names an heir, `transfers` and a `reason`): their places in
+the organisation's spaces and groups, custom roles, tokens and grants bound to it
+and proofs end, their caches are dropped, and the account, their personal space
+and their other memberships are untouched. Writes `member_removed`. `204`.
+`409 heir_required` (with `spaces`) when a space they own alone has others in it
+and no heir who may take it was named for it, `409 last_admin` and `409 conflict` as above. The personal home cannot be left: it has no membership.
 
 A person's session of a suspended member keeps working for their account; the
 organisation's spaces, groups and settings are out of reach until the
@@ -12948,6 +13104,14 @@ suspension is lifted.
 | `passkey_not_presentable` | 409 | `POST /api/session/verify/passkey/begin` or `finish` with a passkey added beside another by a session that presented none, in a session that presented none |
 | `feature_off` | 403 | a token or grant bound to an organisation whose `features.tokens` or `features.mcp` is off (the code is `feature_off`; there is no `capability_off`) |
 | `heir_required`, `domain_managed`, `rate_limited` | as 3.5, 3.6 | |
+| `already_member` | 409 | accepting an invitation, or asking to join, for an organisation the person is in (any state: a suspended member is not let round the suspension) |
+| `invite_other_address` | 403 | accepting an invitation sent to an address this account does not hold verified |
+| `invite_new_account` | 403 | accepting, as an account, an invitation that makes an account (a site administrator's, or one into the personal home) |
+| `sign_in_required` | 409 | `POST /api/invites/accept` for an invitation sent to an address a live account holds verified |
+| `join_not_allowed` | 403 | asking to join an organisation no verified address of the person's lets them join (the same answer whether the organisation exists) |
+| `join_address_changed`, `join_person_gone` | 409 | approving a request whose address is no longer a verified address of its account, or whose account is gone or disabled |
+| `session_scoped` | 403 | a session made by an organisation's single sign-on by the domain rule, for anything but that organisation |
+| `tenant_limit` (also) | 409 | `POST /api/tenants` over `orgCreation.perPerson` (counted by account) or the server's 1,000 |
 
 ## Connections to GitLab and Gitea
 

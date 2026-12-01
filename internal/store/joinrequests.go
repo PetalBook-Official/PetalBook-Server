@@ -108,7 +108,7 @@ func InsertJoinRequest(ctx context.Context, q Q, r JoinRequest, now time.Time) e
 			if strings.Contains(on, "username") {
 				return ErrJoinUsername
 			}
-			if strings.Contains(on, "email_key") || strings.Contains(on, "person") {
+			if strings.Contains(on, "email_key") || strings.Contains(on, "person") || strings.Contains(on, "user_id") || strings.Contains(on, "account") {
 				return ErrJoinPending
 			}
 		}

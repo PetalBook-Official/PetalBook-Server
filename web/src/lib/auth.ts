@@ -17,6 +17,17 @@ export function loginUrl(path: string): string {
   return back === '/' ? '/login' : `/login?return=${encodeURIComponent(back)}`
 }
 
+// The sign-in page a sign-out chose for itself (a session for one organization only goes to `/login?local=1`, which
+// does not send the person back through that organization's single sign-on); null for loginUrl. The next sign-in
+// forgets it.
+let signedOutTo: string | null = null
+export function signOutTo(to: string | null) {
+  signedOutTo = to
+}
+export function signedOutUrl(path: string): string {
+  return signedOutTo ?? loginUrl(path)
+}
+
 // One-time tokens (the setup token, an invite) travel in the address fragment,
 // `/setup#<token>`, so they are never sent to a server, a proxy or an access
 // log. They are read once, taken out of the address bar at once, and kept in

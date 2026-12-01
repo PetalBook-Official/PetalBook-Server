@@ -44,6 +44,18 @@ export const ADMIN_UNRECORDED: Record<string, string> = {
   'DELETE /api/admin/tenants/{}/providers/{} 204': 'needs a provider',
 
   'PUT /api/admin/daily/providers/hitokoto 200': 'no contract case changes a provider yet',
+
+  // Joining and leaving organizations as an account that exists (3.7 part 8): the contract server has one account
+  // and no organization, no verified domain and no mail; the Go API tests make them.
+  'GET /api/account/joinable 200': 'needs a domain verified by DNS (the Go API tests make one)',
+  'POST /api/join-requests 201': 'needs a domain verified by DNS (the Go API tests make one)',
+  'POST /api/join-requests 202': 'needs a domain verified by DNS (the Go API tests make one)',
+  'DELETE /api/account/join-requests/{} 204': 'needs a request to join, which needs a verified domain',
+  'POST /api/account/invites/accept 201': 'needs an organization with an invitation (the Go API tests make one)',
+  'POST /api/tenants 201': 'needs mail and tenancy, which the contract server has not',
+  'GET /api/account/tenants/{}/leave 200': 'needs an organization the person is in (the Go API tests make one)',
+  'DELETE /api/account/tenants/{} 204': 'needs an organization the person is in (the Go API tests make one)',
+  'GET /api/admin/tenants/{}/members/{}/removal 200': 'no contract case reads the plan of removing a member yet',
 }
 
 type Call = [method: string, path: string, body?: unknown | (() => unknown)]
@@ -241,6 +253,26 @@ export function adminProbes(fx: FixtureServer): Call[] {
       emergency: false,
       joined: '2026-01-01T00:00:00Z',
     },
+    // The signed-in person is in it too, by its domain: the account's own routes of leaving it.
+    {
+      userId: d.auth.users[0].id,
+      role: 'member',
+      via: 'domain',
+      state: 'active',
+      emergency: false,
+      joined: '2026-01-02T00:00:00Z',
+    },
+  ]
+  // What the person may join, one of which they asked to already; the invitation, once it names an organization.
+  d.auth.joinable = [
+    { tenant: { id: '01TNGAMMA', slug: 'gamma', name: 'Gamma' }, domain: 'gamma.example', join: 'auto', request: null },
+    { tenant: { id: '01TNBETAX', slug: 'beta', name: 'Beta' }, domain: 'beta.example', join: 'request', request: null },
+    {
+      tenant: { id: '01TNEPSIL', slug: 'epsilon', name: 'Epsilon' },
+      domain: 'epsilon.example',
+      join: 'request',
+      request: { id: 'JR1', state: 'pending', created: at, expires: '2026-12-20T08:00:00Z' },
+    },
   ]
   const G = '/api/admin/groups/01GPONE001'
   return [
@@ -261,6 +293,29 @@ export function adminProbes(fx: FixtureServer): Call[] {
     ['POST', `${U}/password`, { password: 'a-long-password' }],
     ['POST', `${U}/password-reset`, {}],
     ['GET', `${T}/members`],
+    ['GET', `${T}/members/01FXDAVE01/removal`],
+    ['GET', '/api/account/joinable'],
+    ['POST', '/api/join-requests', { tenant: 'gamma' }],
+    ['POST', '/api/join-requests', { tenant: 'beta' }],
+    ['DELETE', '/api/account/join-requests/JR1'],
+    [
+      'POST',
+      '/api/account/invites/accept',
+      () => {
+        d.auth.invite = { token: 'inv', role: 'member', tenant: { id: '01TNZETA01', slug: 'zeta', name: 'Zeta' } }
+        return { token: 'inv' }
+      },
+    ],
+    [
+      'POST',
+      '/api/tenants',
+      () => {
+        d.auth.orgCreation = true
+        return { name: 'Mine', slug: 'mine' }
+      },
+    ],
+    ['GET', '/api/account/tenants/01TNTWO001/leave'],
+    ['DELETE', '/api/account/tenants/01TNTWO001', {}],
     ['PATCH', `${T}/members/01FXDAVE01`, { state: 'suspended' }],
     ['DELETE', `${T}/members/01FXDAVE01`],
     ['GET', '/api/invites'],

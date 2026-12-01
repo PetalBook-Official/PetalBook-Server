@@ -26,6 +26,23 @@ type sessionUser struct {
 	// organisation (a viewer); a client offers it no write token or grant.
 	// Absent otherwise.
 	ReadOnly bool `json:"readOnly,omitempty"`
+	// Scoped is the one organisation a session made by its single sign-on by the domain rule is for (3.7): the
+	// session lists it alone and shows no address of the account. Absent for a session of the account's own way in.
+	Scoped string `json:"scoped,omitempty"`
+}
+
+// scopedTo narrows the session's user to the one organisation a scoped session is for: nothing of the account
+// beyond it (its other memberships, its address).
+func (u *sessionUser) scopedTo(only string) {
+	u.Scoped = only
+	u.Email, u.EmailVerified = "", false
+	keep := u.Tenants[:0]
+	for _, t := range u.Tenants {
+		if t.ID == only {
+			keep = append(keep, t)
+		}
+	}
+	u.Tenants = keep
 }
 
 // inOrganisations reports whether the person has a membership of an organisation (of any state).

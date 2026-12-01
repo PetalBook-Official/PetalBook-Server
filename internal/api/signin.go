@@ -203,6 +203,7 @@ func (s *server) ssoStartJSON(c *call, kind, slug string) {
 		return
 	}
 	bp := auth.BeginParams{Intent: req.Intent, Token: req.Token, Return: req.Return}
+	bp.Scoped = c.self != nil && auth.ScopedTo(c.self) != ""
 	if c.p != nil {
 		u := c.user()
 		bp.User = &u

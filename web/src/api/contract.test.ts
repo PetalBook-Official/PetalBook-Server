@@ -1077,7 +1077,14 @@ function suite(target: Target) {
           const anon = browser()
           const ok = await call(anon, 'POST', '/api/invites/check', { token: inv.token })
           expect(ok.status).toBe(200)
-          expect(ok.json).toEqual({ role: 'member', expires: inv.expires, username: '', name: '', email: '' })
+          expect(ok.json).toEqual({
+            role: 'member',
+            expires: inv.expires,
+            username: '',
+            name: '',
+            email: '',
+            tenant: null,
+          })
           const bad = await call(anon, 'POST', '/api/invites/check', { token: 'not-a-token' })
           expect([bad.status, bad.json.error]).toEqual([404, 'not_found'])
         })

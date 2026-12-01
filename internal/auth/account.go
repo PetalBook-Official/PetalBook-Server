@@ -723,15 +723,20 @@ type InviteFill struct {
 // CleanInviteFill checks and trims what an invite fills in, as CreateInvite
 // does; a caller that must refuse bad values before it changes anything (the
 // tenant made with its first administrator) calls it first. The address
-// follows the site's rule on addresses outside ASCII, and one another account
-// holds is 409 email_taken (the invite would make an account it cannot have).
+// follows the site's rule on addresses outside ASCII. An address an account
+// holds is no refusal (3.7): the invite is for that person, who accepts it
+// signed in and so gets a membership (AcceptInviteAs), and the answer is the
+// same whether an account holds the address or not. One held by an account in
+// the recycle bin is still 409 email_taken: nobody could accept that invite.
 func (s *Service) CleanInviteFill(ctx context.Context, f InviteFill) (InviteFill, error) {
 	out, err := s.cleanInviteFillFor(ctx, f)
 	if err != nil || out.Email == "" {
 		return out, err
 	}
-	if _, err := store.EmailOwner(ctx, s.st.Q(), out.Email); err == nil {
-		return out, errEmailTaken()
+	if row, err := store.EmailOwner(ctx, s.st.Q(), out.Email); err == nil {
+		if row.UserDeleted {
+			return out, errEmailTaken()
+		}
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return out, err
 	}

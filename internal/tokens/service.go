@@ -464,3 +464,20 @@ func (s *Service) featureOn(ctx context.Context, tenant, key string) (bool, erro
 	on, _ := e.Value.(bool)
 	return on, nil
 }
+
+// Ended tells this process that tokens were revoked in the database by a
+// statement of the store's (a membership that ended revokes the person's tokens
+// bound to the organisation): the cached entries stop at once, as Revoke's do.
+func (s *Service) Ended(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	s.mu.Lock()
+	s.gen++
+	for _, id := range ids {
+		if e := s.byID[id]; e != nil {
+			e.revoked = true
+		}
+	}
+	s.mu.Unlock()
+}

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 
 	"petalbook.app/server/internal/store"
 )
@@ -33,11 +34,75 @@ func (s *Service) SetMemberRole(ctx context.Context, tenant, user, role string) 
 // places there go with it, and ErrHeirRequired when they are the only owner of
 // a space) and drops what is remembered of them.
 func (s *Service) RemoveMember(ctx context.Context, tenant, user string, keepAdmin bool) error {
-	if err := store.RemoveMembershipKeeping(ctx, s.st.Q(), tenant, user, keepAdmin); err != nil {
-		return err
+	_, err := s.RemoveMemberFull(ctx, tenant, user, keepAdmin)
+	return err
+}
+
+// RemoveMemberFull is RemoveMember that says which tokens and OAuth grants
+// bound to the tenant ended with the membership (store.Removed), for the caller
+// to tell the services that cache them.
+func (s *Service) RemoveMemberFull(ctx context.Context, tenant, user string, keepAdmin bool) (store.Removed, error) {
+	out, err := store.RemoveMembershipFull(ctx, s.st.Q(), tenant, user, keepAdmin, s.now())
+	if err != nil {
+		return out, err
 	}
 	s.membershipDropped(user)
-	return nil
+	// What the person connected themself no longer serves the organisation's
+	// spaces: their remotes show it at once.
+	if lost, err := store.LoseUserRemotesIn(ctx, s.st.Q(), tenant, user, s.now()); err != nil {
+		s.log.Warn("could not mark the remotes of a person who left an organisation", "tenant", tenant, "user", user, "error", err)
+	} else if len(lost) > 0 && s.cfg.Spaces != nil {
+		s.cfg.Spaces.AccessLost(lost)
+	}
+	s.dropOrgLinks(ctx, tenant, user)
+	return out, nil
+}
+
+// OnlyWayInIs says whether the person signs in now only through links of the
+// tenant's own providers: once they leave it those links stay but sign no one
+// in (dropOrgLinks), so they need a password or a passkey first. It reads the
+// person's password, passkeys and links (no transaction).
+func (s *Service) OnlyWayInIs(ctx context.Context, user, tenant string) (bool, error) {
+	ways, err := s.loadWays(ctx, s.st.Q(), user)
+	if err != nil {
+		return false, err
+	}
+	links, err := store.ListLinks(ctx, s.st.Q(), user)
+	if err != nil {
+		return false, err
+	}
+	left, org := ways.total(), false
+	for _, l := range links {
+		if rt := s.provs.getID(l.ProviderID); rt != nil && rt.row.Owner == tenant && ways.links[l.ID] {
+			left, org = left-1, true
+		}
+	}
+	return org && left == 0, nil
+}
+
+// dropOrgLinks removes the person's linked sign-ins of the organisation's own
+// providers once they are out of it: nothing of the organisation stays in
+// their account. A link that is the only way they can sign in stays (it is
+// inert: the provider speaks for no one who is not its organisation's member,
+// mayUse) and they set a password or a passkey; the account is theirs.
+func (s *Service) dropOrgLinks(ctx context.Context, tenant, user string) {
+	links, err := store.ListLinks(ctx, s.st.Q(), user)
+	if err != nil {
+		s.log.Warn("could not list the links of a person who left an organisation", "tenant", tenant, "user", user, "error", err)
+		return
+	}
+	for _, l := range links {
+		rt := s.provs.getID(l.ProviderID)
+		if rt == nil || rt.row.Owner != tenant {
+			continue
+		}
+		if err := s.unlinkAccount(ctx, user, l.ID, user, "org", ""); err != nil {
+			var ae *Error
+			if !errors.As(err, &ae) || ae.Code != "last_method" {
+				s.log.Warn("could not remove an organisation's link of a person who left it", "tenant", tenant, "user", user, "error", err)
+			}
+		}
+	}
 }
 
 // ChangeMember changes a person's role and/or state in a tenant in one

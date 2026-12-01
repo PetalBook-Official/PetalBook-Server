@@ -173,7 +173,9 @@ describe('the groups of a space: without the members permission', () => {
   it('a personal space has no groups', async () => {
     m = await mount(routes, { signIn: true, fixtures: { mode: 'accounts' }, entries: ['/settings/members'] })
     await settle(() => panelText().includes(t.members.personalNote), 'the personal space')
-    expect(panelText()).not.toContain(tgs.title)
+    // (the navigation names the section of organizations, which holds the same character)
+    expect(dialog().querySelector('[data-slot="space-groups"]')).toBeNull()
+    expect([...dialog().querySelectorAll('h3')].map((h) => h.textContent)).not.toContain(tgs.title)
   })
 })
 

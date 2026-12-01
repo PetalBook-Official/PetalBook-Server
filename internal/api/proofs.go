@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/store"
 )
 
@@ -25,7 +26,15 @@ import (
 // the sign-in and the start of a single sign-on are among them, and
 // GET /api/meta lists no space of an organisation that is closed.)
 var proofFree = map[string]bool{
-	"PUT /api/session/tenant":                 true,
+	"PUT /api/session/tenant": true,
+	// Leaving an organisation needs none of its proofs: nobody is kept in by what they cannot verify.
+	"GET /api/account/tenants/{tenant}/leave": true,
+	"POST /api/account/invites/accept":        true,
+	"GET /api/account/joinable":               true,
+	"POST /api/join-requests":                 true,
+	"POST /api/tenants":                       true,
+	"DELETE /api/account/join-requests/{id}":  true,
+	"DELETE /api/account/tenants/{tenant}":    true,
 	"GET /api/account":                        true,
 	"GET /api/account/passkeys":               true,
 	"POST /api/account/passkeys/begin":        true,
@@ -34,6 +43,52 @@ var proofFree = map[string]bool{
 	"DELETE /api/account/passkeys/{id}":       true,
 	"POST /api/session/verify/passkey/begin":  true,
 	"POST /api/session/verify/passkey/finish": true,
+}
+
+// scopedRoutes are the routes outside a space and outside an organisation's
+// administration that a session for one organisation only (auth.ScopedTo) may
+// use: what entering and working in that organisation needs (its spaces, its
+// people and groups, its settings, the person's notifications there, choosing
+// it as the current one), reading the session (which then lists that
+// organisation alone), signing out, and starting a sign-in or a verification
+// (the person signs in properly by these). Nothing of the account (its page,
+// addresses, passkeys, sign-ins, tokens, grants, preferences, connections,
+// usage), no other organisation and no personal home: the person's own way in
+// opens those, and whoever controls the organisation's identity provider
+// reaches none of them.
+var scopedRoutes = map[string]bool{
+	"GET /api/meta": true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
+	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/sync/heads": true,
+	"GET /api/groups": true, "GET /api/people": true, "GET /api/settings": true,
+	"GET /api/notifications": true, "GET /api/notifications/unread": true, "POST /api/notifications/read": true,
+	"GET /api/auth/providers": true, "POST /api/auth/discover": true, "GET /api/captcha": true,
+	"GET /api/auth/{kind}/{slug}/start": true, "POST /api/auth/{kind}/{slug}/start": true,
+	"GET /api/auth/oidc/{slug}/callback": true, "POST /api/auth/oidc/{slug}/callback": true,
+	"GET /api/auth/github/{slug}/callback": true, "GET /api/auth/oauth2/{slug}/callback": true,
+	"POST /api/auth/saml/{slug}/acs": true, "GET /api/auth/saml/{slug}/metadata": true,
+	"POST /api/auth/passkey/begin": true, "POST /api/auth/passkey/finish": true,
+	"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,
+}
+
+// scopedRouteAllowed says whether a session that is for one organisation only
+// (auth.ScopedTo) may use a route at all. It is an allow-list: scopedRoutes,
+// the routes of a space (each entered by its space's organisation, which the
+// gate lets be that one only), and an organisation's administration (a tenant
+// key, acting in the organisation the gate lets in; never a write to an
+// account by its id). A route added later is refused until it is let in here.
+// What acts in an organisation is then the gate's (auth.GateOf).
+func scopedRouteAllowed(rt route) bool {
+	switch {
+	case scopedRoutes[rt.method+" "+rt.pattern], rt.access.kind == kindSpace:
+		return true
+	case rt.access.kind != kindKey:
+		return false
+	case strings.HasPrefix(rt.pattern, "/api/users/") && rt.method != http.MethodGet:
+		return false
+	}
+	// A route that a site key also admits is still the organisation's (a scoped
+	// session never holds one).
+	return rt.access.key.Scope() == authz.ScopeTenant
 }
 
 // verifyResp is what an organisation asks of a session that has not proved

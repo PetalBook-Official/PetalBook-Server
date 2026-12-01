@@ -75,6 +75,7 @@ describe('the settings dialog, accounts mode, administrator', () => {
       t.settingsUi.sections.tokens,
       t.settingsUi.sections.connections,
       t.settingsUi.sections.usage,
+      t.settingsUi.sections.organizations,
       t.settingsUi.sections.general,
       t.settingsUi.sections.types,
       t.settingsUi.sections.templates,
@@ -122,7 +123,7 @@ describe('the settings dialog, accounts mode, administrator', () => {
   it('the navigation has an icon for each entry', async () => {
     await open('/settings/profile')
     const items = [...dialog()!.querySelectorAll('nav a')]
-    expect(items).toHaveLength(14)
+    expect(items).toHaveLength(15)
     for (const a of items) expect(a.querySelector('[data-slot="section-icon"]'), a.textContent ?? '').not.toBeNull()
   })
 

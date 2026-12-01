@@ -239,6 +239,13 @@ var routeTable = []route{
 	{"DELETE", "/api/account/tokens/{id}", signedIn.always(), true, false, false, (*server).revokeMyToken},
 	{"GET", "/api/account/grants", signedIn.always(), true, false, false, (*server).listMyGrants},
 	{"DELETE", "/api/account/grants/{id}", signedIn.always(), true, false, false, (*server).revokeMyGrant},
+	{"POST", "/api/account/invites/accept", signedIn.always(), true, false, false, (*server).acceptInviteAsAccount},
+	{"GET", "/api/account/joinable", signedIn.always(), true, false, false, (*server).joinable},
+	{"POST", "/api/join-requests", signedIn.always(), true, false, false, (*server).requestJoin},
+	{"POST", "/api/tenants", signedIn.always(), true, false, false, (*server).createOrganisation},
+	{"DELETE", "/api/account/join-requests/{id}", signedIn.always(), true, false, false, (*server).withdrawJoin},
+	{"GET", "/api/account/tenants/{tenant}/leave", signedIn.always(), true, false, false, (*server).leavePlan},
+	{"DELETE", "/api/account/tenants/{tenant}", signedIn.always(), true, false, false, (*server).leaveTenant},
 	// The grant is bound to an organisation the person chooses; the handlers refuse with feature_off when MCP is off in every one they could choose.
 	{"GET", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentInfo},
 	{"POST", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentDecide},
@@ -264,6 +271,7 @@ var routeTable = []route{
 	{"GET", "/api/admin/tenants/{tenant}/members", needs(authz.TenantUsersRead).always(), true, false, false, (*server).adminListMembers},
 	{"PATCH", "/api/admin/tenants/{tenant}/members/{id}", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminPatchMember},
 	{"DELETE", "/api/admin/tenants/{tenant}/members/{id}", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminRemoveMember},
+	{"GET", "/api/admin/tenants/{tenant}/members/{id}/removal", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminRemovalPlan},
 	{"GET", "/api/invites", needs(authz.TenantInvitesManage).always(), true, false, false, (*server).listInvites},
 	{"DELETE", "/api/invites/{id}", needs(authz.TenantInvitesManage).always(), true, false, false, (*server).deleteInvite},
 
@@ -491,6 +499,8 @@ type RouteInfo struct {
 	// ProofFree: a session uses it whatever the organisation the request names asks of it (proofFree). A public
 	// route is not gated either.
 	ProofFree bool
+	// Session: the route reads the request's session (every route but a public one that does not look for it).
+	Session bool
 }
 
 // Routes lists every endpoint with its access.
@@ -499,7 +509,8 @@ func Routes() []RouteInfo {
 	for i, r := range routeTable {
 		a := r.access
 		out[i] = RouteInfo{Method: r.method, Pattern: r.pattern, Feature: a.feature, AlsoFeature: a.also, AlwaysOn: a.alwaysOn, Public: a.kind == kindPublic, Space: a.kind == kindSpace, Perm: a.need, OrSelf: a.orSelf,
-			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern]}
+			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern],
+			Session: a.kind != kindPublic || r.optionalUser}
 		if a.kind == kindKey {
 			out[i].Key = a.key.Name()
 			for _, k := range a.orKeys {
@@ -602,6 +613,13 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 			writeError(w, http.StatusForbidden, "passkey_required", "Register a passkey to continue.")
+			return
+		}
+		// A session made by an organisation's single sign-on by the domain rule is for that organisation only
+		// (3.7): it does not reach the account itself. What acts in a tenant is judged by the gate below.
+		if c.p != nil && auth.ScopedTo(c.p) != "" && !scopedRouteAllowed(rt) {
+			e := auth.Gate{Code: auth.GateScoped}.Error()
+			writeError(w, e.Status, e.Code, e.Msg)
 			return
 		}
 		c.self = c.p

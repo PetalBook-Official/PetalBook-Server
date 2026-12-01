@@ -72,9 +72,18 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/session/verify/passkey/begin":  {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/session/verify/passkey/finish": {"ok", "ok", "ok", "403 token_scope"},
 	// An organisation's memberships (3.7): its administrators manage them, a site administrator in the site's scope too.
-	"GET /api/admin/tenants/{tenant}/members":         {"ok", "ok", "403 forbidden", "403 token_scope"},
-	"PATCH /api/admin/tenants/{tenant}/members/{id}":  {"ok", "ok", "403 forbidden", "403 token_scope"},
-	"DELETE /api/admin/tenants/{tenant}/members/{id}": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/tenants/{tenant}/members": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	// Taking a person out of an organisation, and joining one as an account (3.7 PR 8).
+	"GET /api/admin/tenants/{tenant}/members/{id}/removal": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/account/tenants/{tenant}/leave":              {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/tenants/{tenant}":                 {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/account/invites/accept":                     {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/account/joinable":                            {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/join-requests":                              {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/tenants":                                    {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/join-requests/{id}":               {"ok", "ok", "ok", "403 token_scope"},
+	"PATCH /api/admin/tenants/{tenant}/members/{id}":       {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/tenants/{tenant}/members/{id}":      {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// The usage export (3.6 limits): a tenant's administrators export their tenant's rows (the handler answers 404 for another).
 	"GET /api/admin/tenants/{tenant}/usage/export": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// Social sign-in templates and Apple's form_post (3.6 d1).

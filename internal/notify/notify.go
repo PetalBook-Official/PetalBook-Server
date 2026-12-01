@@ -34,6 +34,8 @@ var (
 	JoinRequested = Event{store.NotifyJoinRequested, "join_requested"}
 	// JoinApproved: an administrator approved a request; the account it made is told.
 	JoinApproved = Event{store.NotifyJoinApproved, "join_approved"}
+	// JoinedByDomain: a domain's automatic join put an account that exists in the tenant (3.7); the person is told.
+	JoinedByDomain = Event{store.NotifyJoinApproved, "join_auto"}
 )
 
 // The events that are an audit row only (no one is told).

@@ -154,6 +154,29 @@ function seedAccounts(d: FixtureData) {
     d.auth.registerMode = 'open'
     d.auth.orgCreation = true
     for (const key of ['features.tenancy', 'features.orgCreation']) d.features[key] = true
+    // What the administrator's verified address lets them join (Settings, Organizations): at once, by a request, and
+    // through a single sign-on; and an invitation to Gamma that a signed-in person accepts as themself.
+    d.auth.joinable = [
+      {
+        tenant: { id: '01TNGAMMA', slug: 'gamma', name: 'Gamma Labs' },
+        domain: 'gamma.example',
+        join: 'auto',
+        request: null,
+      },
+      {
+        tenant: { id: '01TNBETAX', slug: 'beta', name: 'Beta Corp' },
+        domain: 'beta.example',
+        join: 'request',
+        request: null,
+      },
+      {
+        tenant: { id: '01TNDELTA', slug: 'delta', name: 'Delta' },
+        domain: 'delta.example',
+        join: 'sso',
+        request: null,
+      },
+    ]
+    if (d.auth.invite) d.auth.invite.tenant = { id: '01TNGAMMA', slug: 'gamma', name: 'Gamma Labs' }
     for (const [slug, name] of [
       ['acme', 'Acme'],
       ['northwind', 'Northwind Traders International Holdings (Europe, Middle East and Africa)'],

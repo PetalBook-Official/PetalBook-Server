@@ -73,6 +73,10 @@ var (
 	ErrBusyItem = errors.New("the item is in use")
 	// ErrPeopleLimit: a person restored would take the tenant over its quota.people.
 	ErrPeopleLimit = errors.New("the tenant is at the number of people it may have")
+	// ErrJoinDeclined: an automatic way in (a domain's automatic join, an
+	// organisation's single sign-on) meets a person who left the tenant
+	// (join_declined); only their own act puts them back.
+	ErrJoinDeclined = errors.New("the person left the tenant and is not put back by an automatic way in")
 	// ErrNeedsPerson: a personal space is restored with its person.
 	ErrNeedsPerson = errors.New("a personal space is restored with its person")
 )

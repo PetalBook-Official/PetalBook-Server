@@ -25,6 +25,7 @@ import { syncRoutes } from './routes/sync.ts'
 import { checkRoutes } from './routes/check.ts'
 import { viewRoutes } from './routes/views.ts'
 import { areaRoutes } from './routes/area.ts'
+import { orgRoutes } from './routes/orgs.ts'
 
 export interface Sent {
   method: string
@@ -79,6 +80,7 @@ export function createFixtureServer(options: FixtureOptions = {}): FixtureServer
     ...syncRoutes,
     ...checkRoutes,
     ...areaRoutes,
+    ...orgRoutes,
     ...adminRoutes,
   ]
 

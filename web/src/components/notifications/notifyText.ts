@@ -92,7 +92,11 @@ export function describeNotification(n: NotificationItem): Described {
       }
     // The person's request to join was approved, which made this account.
     case 'join_approved':
-      return { title: p2.joinApproved.title(str(p.tenant)), body: p2.joinApproved.body(str(p.by)), to: '' }
+      return {
+        title: p2.joinApproved.title(str(p.tenant)),
+        body: p.domain ? p2.joinApproved.byDomain(str(p.domain)) : p2.joinApproved.body(str(p.by)),
+        to: '',
+      }
     // An administrator viewed the app as the person (made only once the owner decides the person is told).
     case 'viewed_as':
       return { title: p2.viewedAs.title(str(p.by)), body: p2.viewedAs.body(str(p.reason)), to: '' }

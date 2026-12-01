@@ -645,6 +645,7 @@ export const en: Messages = {
       tokens: 'API tokens',
       connections: 'Connected accounts',
       usage: 'Usage',
+      organizations: 'Organizations',
       general: 'General',
       types: 'Types',
       templates: 'Templates',

@@ -267,3 +267,24 @@ func (s *Service) Revoke(ctx context.Context, gid, why string) (bool, error) {
 	}
 	return found, nil
 }
+
+// Ended tells this process that grants were deleted by a statement of the
+// store's (a membership that ended deletes the person's grants bound to the
+// organisation): their access tokens stop at once, as after Revoke.
+func (s *Service) Ended(gids []string, why string) {
+	if len(gids) == 0 {
+		return
+	}
+	now := s.now()
+	s.gmu.Lock()
+	s.gen++
+	for _, gid := range gids {
+		delete(s.grants, gid)
+		s.markGoneLocked(gid, now)
+	}
+	s.gmu.Unlock()
+	for _, gid := range gids {
+		s.dropReplay(gid)
+		s.log.Info("oauth grant ended", "grant", gid, "why", why)
+	}
+}

@@ -9,17 +9,28 @@ import { add, newId, Refusal, reply, rfc3339, type Ctx, type Route } from '../ki
 
 export const view = ({ password: _p, passkeys: _k, ...user }: UserRec): SessionUser => (void _p, void _k, user)
 // The person as a session and a sign-in say them: with the memberships and the organization a request acts in.
-const sessionView = (d: FixtureData, u: UserRec, header?: string | null): SessionUser => ({
-  ...view(u),
-  tenants: membershipsOf(d, u.id),
-  current: currentTenantOf(d, u.id, header),
-})
+const sessionView = (d: FixtureData, u: UserRec, header?: string | null): SessionUser =>
+  d.auth.scoped
+    ? {
+        ...view(u),
+        email: '',
+        emailVerified: false,
+        tenants: membershipsOf(d, u.id).filter((m) => m.id === d.auth.scoped),
+        current: d.auth.scoped,
+        scoped: d.auth.scoped,
+      }
+    : {
+        ...view(u),
+        tenants: membershipsOf(d, u.id),
+        current: currentTenantOf(d, u.id, header),
+      }
 export const current = (a: AuthData) => a.users.find((u) => u.id === a.signedIn)
 
 // What every sign-in answers: the person with their permissions, and the hold on the session.
 function signIn(d: FixtureData, u: UserRec): SignInAnswer {
   const a = d.auth
   a.signedIn = u.id
+  a.scoped = undefined
   a.ended = undefined
   a.currentTenant = undefined
   return { user: sessionView(d, u), hold: a.hold }
@@ -75,6 +86,7 @@ export const authRoutes: Route[] = [
     '/api/logout',
     (c) => {
       c.data.auth.signedIn = null
+      c.data.auth.scoped = undefined
     },
   ],
   [
@@ -93,7 +105,15 @@ export const authRoutes: Route[] = [
     (c) => {
       const inv = c.data.auth.invite
       if (!inv || inv.token !== c.body.token) throw new Refusal(404, 'not_found', 'the invite is not valid')
-      return { role: inv.role, expires: '2099-01-01T00:00:00Z', username: '', name: '', email: '', ...inv.fill }
+      return {
+        role: inv.role,
+        expires: '2099-01-01T00:00:00Z',
+        username: '',
+        name: '',
+        email: '',
+        tenant: inv.tenant ?? null,
+        ...inv.fill,
+      }
     },
   ],
   [

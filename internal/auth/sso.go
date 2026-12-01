@@ -259,6 +259,9 @@ type BeginParams struct {
 	// the person has an active membership of it (the caller's cached subject).
 	Session, Tenant string
 	Member          bool
+	// Scoped says the session that asks is for one organisation only
+	// (ScopedTo): it starts a sign-in or a verification and nothing else.
+	Scoped bool
 }
 
 // plausibleHint says whether a login hint is sent at all: one line of at most
@@ -383,6 +386,14 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 	if rt == nil || rt.row.Kind != kind {
 		return nil, errf(NotFound, "Single sign-on is not configured.")
 	}
+	// A session for one organisation only links nothing to the account and
+	// begins nothing else in its name: a link made from it would sign in to the
+	// whole account afterwards. Refused where the attempt would start, so no
+	// attempt of such a session exists for a callback to finish (a SAML answer
+	// comes without the session's cookie, and could not ask again).
+	if p.Scoped && p.Intent != "" && p.Intent != "login" && p.Intent != "verify" {
+		return nil, Gate{Code: GateScoped}.Error()
+	}
 	// A provider that is off answers only the test an administrator runs on
 	// it; so does a tenant's whose tenant lost features.ownSso or its domains.
 	if p.Intent != "test" && !s.signInOn(ctx, rt) {
@@ -416,8 +427,14 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 		// A link that only connects repositories (the GitHub row's) may be made
 		// to sign in too, with the same account.
 		if l, err := store.FindUserLink(ctx, s.st.Q(), rt.row.ID, p.User.ID); err == nil {
+			// (One an organisation's rule made, scoped, is linked again by the
+			// person to make it theirs: ssoLink.)
 			if l.SignIn {
-				return nil, errAlreadyLinked
+				if scoped, err := store.LinkScoped(ctx, s.st.Q(), l.ID); err != nil {
+					return nil, err
+				} else if !scoped {
+					return nil, errAlreadyLinked
+				}
 			}
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return nil, err
@@ -1077,7 +1094,25 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 			}
 		}
 	}
-	tok, err := s.issueSession(ctx, user.ID, false, "sso:"+slug)
+	// A link an organisation's own single sign-on made by its domain rule is not the person's
+	// own: its sessions are for that organisation only (ssoautolink.go).
+	only := ""
+	if link != nil && rt.row.Owner != store.ProviderSite {
+		scoped, err := store.LinkScoped(ctx, s.st.Q(), link.ID)
+		if err != nil {
+			s.log.Error("could not read a link", "error", err)
+			return s.ssoFail(kind, slug, e.intent, "internal", ip, clear...)
+		}
+		if scoped {
+			only = rt.row.Owner
+		}
+	}
+	var tok string
+	if only != "" {
+		tok, err = s.issueScopedSession(ctx, user.ID, "sso:"+slug, only)
+	} else {
+		tok, err = s.issueSession(ctx, user.ID, false, "sso:"+slug)
+	}
 	if err != nil {
 		s.log.Error("could not start a session", "error", err)
 		return s.ssoFail(kind, slug, e.intent, "internal", ip, clear...)
@@ -1143,6 +1178,14 @@ func (s *Service) ssoLogin(ctx context.Context, rt *providerRT, c claimed, ip st
 				return nil, false, nil, err
 			} else if ok {
 				return u, false, nil, nil
+			}
+			// An organisation's own single sign-on signs in to an existing personal
+			// account by its domain rule (ssoautolink.go): a link made scoped, a
+			// session for that organisation only.
+			if u, l, err := s.autoLink(ctx, rt, c, e, row, ip); err != nil {
+				return nil, false, nil, err
+			} else if u != nil {
+				return u, false, l, nil
 			}
 			if row.Holds() {
 				return nil, false, nil, ssoErr("email_in_use")
@@ -1263,6 +1306,11 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	} else if p, err = s.Authenticate(ctx, sessionToken); err != nil || p.User.ID != userID {
 		return ssoErr("expired")
 	}
+	// A session that is for one organisation only (ssoautolink.go) does not link
+	// anything to the account.
+	if ScopedTo(p) != "" {
+		return ssoErr("expired")
+	}
 	// Only who may sign in through the provider links it: a tenant's own
 	// provider, its tenant's people and never a site administrator.
 	if err := s.mayUse(ctx, rt, p.User); err != nil {
@@ -1273,7 +1321,9 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 			return ssoErr("identity_in_use")
 		}
 		if ident.SignIn {
-			return nil
+			// A link the organisation's rule made becomes the person's own: they
+			// proved the account is theirs by linking the identity from it.
+			return store.ClearLinkScoped(ctx, s.st.Q(), ident.ID, userID)
 		}
 		// The person's own account, connected for repositories: it signs them in
 		// now too, on the same link (no second link at the provider).
