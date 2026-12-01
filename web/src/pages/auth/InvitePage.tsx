@@ -313,7 +313,7 @@ function InviteForm() {
           </Button>
         </form>
       )}
-      {list.length > 0 && (
+      {list.length > 0 && !signInFirst && !(me && check.invite.tenant && !other) && (
         <>
           {!ssoOnly && <OrDivider />}
           <ProviderActions providers={list} label={ts.inviteSso.withProvider} onPick={(p) => void sso(p)} />

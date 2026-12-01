@@ -5652,6 +5652,16 @@
   "expires": "string",
   "name": "string",
   "role": "string",
+  "tenant": {
+   "$or": [
+    "null",
+    {
+     "id": "string",
+     "name": "string",
+     "slug": "string"
+    }
+   ]
+  },
   "username": "string"
  },
  "POST /api/invites/check 404": {
