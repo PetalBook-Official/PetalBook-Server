@@ -105,6 +105,9 @@ type verifyResp struct {
 	Provider string   `json:"provider,omitempty"`
 	// Emergency: the person is an emergency account of the organisation and may ask for emergency entry.
 	Emergency bool `json:"emergency,omitempty"`
+	// EmergencyPassword: the person is an emergency account of the organisation, but emergency entry starts from a
+	// session signed in with their password, and this one was not.
+	EmergencyPassword bool `json:"emergencyPassword,omitempty"`
 	// Until is when the emergency proof the session holds ends (code emergency_scope).
 	Until string `json:"until,omitempty"`
 }
@@ -117,7 +120,7 @@ func toVerify(g auth.Gate) *verifyResp {
 	if m == nil {
 		m = []string{}
 	}
-	v := &verifyResp{Code: g.Code, Methods: m, Start: g.Start, Provider: g.Provider, Emergency: g.Emergency}
+	v := &verifyResp{Code: g.Code, Methods: m, Start: g.Start, Provider: g.Provider, Emergency: g.Emergency, EmergencyPassword: g.EmergencyPassword}
 	if !g.Until.IsZero() {
 		v.Until = rfc3339(g.Until)
 	}

@@ -91,7 +91,14 @@ func (s *Service) SetEmergency(ctx context.Context, tenant, user string, on bool
 // the session's own sign-in was a password. (Whether the account is ready is
 // asked when it is begun, from the database.)
 func (s *Service) emergencyOffered(st *secState, m authz.Member, home store.Proof) bool {
-	return m.Emergency && m.State == authz.MemberActive && store.IsAdminRole(m.Role) && s.passkeysOn(st) && home.Method == store.ProofPassword
+	return s.emergencyAccount(st, m) && home.Method == store.ProofPassword
+}
+
+// emergencyAccount says whether the member is an emergency account that can
+// ask for emergency entry here, whatever the session was signed in with: an
+// active administrator who is one, while passkeys work.
+func (s *Service) emergencyAccount(st *secState, m authz.Member) bool {
+	return m.Emergency && m.State == authz.MemberActive && store.IsAdminRole(m.Role) && s.passkeysOn(st)
 }
 
 // emergencyEntry checks that the session of p may ask for emergency entry to the

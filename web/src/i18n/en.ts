@@ -554,6 +554,8 @@ export const en: Messages = {
     emergencyHelp:
       'For when single sign-on does not work. You are signed in with your password; confirm with a passkey. It lasts one hour, opens only this organization’s administration (not its spaces or pages), and its other administrators are told.',
     useEmergency: 'Use emergency access',
+    emergencyPassword:
+      'You are one of this organization’s emergency accounts. Emergency access starts from a sign-in with your password: sign out and sign in again with it.',
     errors: {
       different_account: 'The account you used at the provider is not yours here. Use your own account there.',
       not_allowed: 'That sign-in cannot be used for this organization.',

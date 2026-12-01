@@ -2995,6 +2995,9 @@ export interface TenantVerify {
   // The person is an emergency account of the organisation and may ask for emergency entry (a session signed in with
   // their password).
   emergency?: boolean
+  // The person is an emergency account of the organisation, but this session was not signed in with their password
+  // (a passkey, a social or another single sign-on): emergency entry needs a sign-in with it. Never with emergency.
+  emergencyPassword?: boolean
   // With emergency_scope: when the emergency proof ends (it does not slide).
   until?: string
 }

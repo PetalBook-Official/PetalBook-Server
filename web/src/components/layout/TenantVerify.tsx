@@ -161,7 +161,14 @@ function Ways({ place, steps }: { place: Place; steps: Steps }) {
 }
 
 // Emergency access, apart from the verification: what it is and what it costs, then the button.
-function Emergency({ steps }: { steps: Steps }) {
+function Emergency({ place, steps }: { place: Place; steps: Steps }) {
+  // An emergency account whose session was not signed in with the password: one line that says what to do.
+  if (!steps.emergency && place.verify?.emergencyPassword)
+    return (
+      <p className="text-sm text-muted-foreground" data-slot="emergency-password">
+        {t.tenantVerify.emergencyPassword}
+      </p>
+    )
   if (!steps.emergency) return null
   return (
     <section
@@ -228,7 +235,7 @@ export function VerifyDialog({
           <DialogDescription>{helpOf(place)}</DialogDescription>
         </DialogHeader>
         <Notes steps={steps} toSecurity={toSecurity} />
-        <Emergency steps={steps} />
+        <Emergency place={place} steps={steps} />
         <DialogFooter className="sm:flex-wrap">
           <Button type="button" variant="outline" className="h-11 sm:mr-auto sm:h-10" onClick={onClose}>
             {t.tenantVerify.cancel}
@@ -270,7 +277,7 @@ export function VerifyGate({
           </Button>
           <Ways place={place} steps={steps} />
         </div>
-        <Emergency steps={steps} />
+        <Emergency place={place} steps={steps} />
         {children}
       </div>
     </main>

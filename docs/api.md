@@ -12731,7 +12731,9 @@ held to its SSO; the way back in when the SSO fails is an emergency account.
   it. The session's `tenants[].verify` is `{"code": "emergency_scope", "until"}`
   while it lasts; before it, a gate of `tenant_sso_required` carries
   `"emergency": true` for an emergency account whose session was signed in with
-  its password. A passkey presented later for the organisation does not replace a
+  its password, and `"emergencyPassword": true` instead for one whose session was
+  not (a passkey, a social or another single sign-on): emergency access exists for
+  them, after a sign-in with the password (the web says so in one line). A passkey presented later for the organisation does not replace a
   live emergency proof.
 - Every entry writes `emergency_signin` to the organisation's audit (and the
   person who entered is not told); the organisation's other enabled administrators

@@ -83,7 +83,12 @@ type Gate struct {
 	// in this session, and the organisation's ssoOnly holds. Until is when the
 	// emergency proof of a GateEmergency ends.
 	Emergency bool
-	Until     time.Time
+	// EmergencyPassword says that the person is an emergency account of the
+	// organisation whose ssoOnly holds, but this session was not signed in with
+	// the password (a passkey, a social or another single sign-on): emergency
+	// entry needs a sign-in with it. Never with Emergency.
+	EmergencyPassword bool
+	Until             time.Time
 }
 
 // Open reports whether the session may act in the organisation.
@@ -206,6 +211,7 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 	case ssoOnly:
 		g := s.gate(ctx, st, GateSSO, tenant, false)
 		g.Emergency = s.emergencyOffered(st, m, home)
+		g.EmergencyPassword = !g.Emergency && s.emergencyAccount(st, m)
 		return g
 	case s.verifierOf(ctx, tenant) != nil:
 		// The sign-in is not one this organisation takes (another's provider, a

@@ -74,8 +74,15 @@ const scene = (d: FixtureData) => {
   }
 }
 
-async function boot(): Promise<FixtureServer> {
-  const fx = createFixtureServer({ now: () => Date.now(), mode: 'accounts', data: (d) => void scene(d) })
+async function boot(more?: (d: FixtureData) => void): Promise<FixtureServer> {
+  const fx = createFixtureServer({
+    now: () => Date.now(),
+    mode: 'accounts',
+    data: (d) => {
+      scene(d)
+      more?.(d)
+    },
+  })
   globalThis.fetch = fixtureFetch(fx)
   const login = await globalThis.fetch('/api/login', {
     method: 'POST',
@@ -124,6 +131,22 @@ async function chooseGlobex() {
 }
 
 describe('emergency access', () => {
+  it('tells an emergency account signed in without its password to sign in again with it', async () => {
+    await boot((d) => {
+      for (const g of Object.values(d.auth.gates ?? {})) {
+        delete g.emergency
+        g.emergencyPassword = true
+      }
+    })
+    await chooseGlobex()
+    const note = document.querySelector('[data-slot="emergency-password"]')
+    expect(note).not.toBeNull()
+    expect(note!.textContent).toBe(t.tenantVerify.emergencyPassword)
+    // Nothing to press: the entry needs a sign-in with the password.
+    expect(document.querySelector('[data-slot="emergency-access"]')).toBeNull()
+    expect(button(t.tenantVerify.useEmergency)).toBeNull()
+  })
+
   it('is offered apart from the verification, and says what it is', async () => {
     await boot()
     await chooseGlobex()
