@@ -212,9 +212,15 @@ func TestTheLastEmergencyAccountStaysWhateverLayerHoldsSSOOnly(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	for name, row := range map[string]func(st *store.Store, tenant string) store.LayeredRow{
-		"site rule":  func(*store.Store, string) store.LayeredRow { return store.LayeredRow{Layer: store.LayeredSite, LayerID: tenB, Source: store.SourceManual} },
-		"dated rule": func(*store.Store, string) store.LayeredRow { return store.LayeredRow{Layer: store.LayeredSite, LayerID: tenB, Source: store.SourceManual, Starts: now.Add(-time.Hour), Ends: now.Add(time.Hour)} },
-		"billing":    func(*store.Store, string) store.LayeredRow { return store.LayeredRow{Layer: store.LayeredSite, LayerID: tenB, Source: store.SourceBilling} },
+		"site rule": func(*store.Store, string) store.LayeredRow {
+			return store.LayeredRow{Layer: store.LayeredSite, LayerID: tenB, Source: store.SourceManual}
+		},
+		"dated rule": func(*store.Store, string) store.LayeredRow {
+			return store.LayeredRow{Layer: store.LayeredSite, LayerID: tenB, Source: store.SourceManual, Starts: now.Add(-time.Hour), Ends: now.Add(time.Hour)}
+		},
+		"billing": func(*store.Store, string) store.LayeredRow {
+			return store.LayeredRow{Layer: store.LayeredSite, LayerID: tenB, Source: store.SourceBilling}
+		},
 		"plan": func(st *store.Store, tenant string) store.LayeredRow {
 			if err := store.InsertPlan(ctx, st.Q(), store.Plan{ID: "P1", Slug: "strict", Name: "Strict"}); err != nil {
 				t.Fatal(err)
