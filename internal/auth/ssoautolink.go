@@ -40,6 +40,9 @@ import (
 // an address another account holds (email_in_use), or, when the only thing missing
 // is a place in the organisation, the answer a new identity would get there
 // (invite_required, registration_closed, people_limit).
+// errAddressLeft: the address left the account between its read and the link.
+var errAddressLeft = errors.New("the address is no longer the account's verified one")
+
 func (s *Service) autoLink(ctx context.Context, rt *providerRT, c claimed, email string, row *store.EmailRow, ip string) (*store.User, *store.Link, error) {
 	tenant := rt.row.Owner
 	if tenant == store.ProviderSite || rt.row.Kind == KindSAML || !c.emailVerified || !c.src.verified || !matchesByAddress(c.src) ||
@@ -92,6 +95,13 @@ func (s *Service) autoLink(ctx context.Context, rt *providerRT, c claimed, email
 	added := false
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		added = false
+		// The address was the account's verified one when it was read; it must
+		// still be, under its row's lock, where the link is made.
+		if holds, err := store.HoldsAddress(ctx, q, u.ID, email); err != nil {
+			return err
+		} else if !holds {
+			return errAddressLeft
+		}
 		if !has {
 			ok, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: tenant, User: u.ID, Role: "member", Via: store.ViaSSO, Now: s.now(), PeopleCap: peopleCap, Automatic: true})
 			if errors.Is(err, store.ErrPeopleLimit) {
@@ -107,6 +117,8 @@ func (s *Service) autoLink(ctx context.Context, rt *providerRT, c claimed, email
 		return store.MarkLinkScoped(ctx, q, link.ID)
 	})
 	switch {
+	case errors.Is(err, errAddressLeft):
+		return nil, nil, nil
 	case errors.Is(err, store.ErrJoinDeclined):
 		// They left the organisation: their own account's way in, then asking to
 		// join, is how they come back.

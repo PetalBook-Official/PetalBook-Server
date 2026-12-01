@@ -2,6 +2,9 @@ package api_test
 
 import (
 	"context"
+	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"petalbook.app/server/internal/auth"
@@ -313,4 +316,60 @@ func TestSSOAutoLinkNeverPutsBackAPersonWhoLeft(t *testing.T) {
 			t.Errorf("join_declined went: %d", n)
 		}
 	})
+}
+
+// The address is the account's verified one when the link is made, not only when
+// it was read: an address the account loses between the read and the link (here,
+// taken off the account when the rule reads the organisation's domains, which
+// comes after the read of the address) makes no link and no membership.
+func TestSSOAutoLinkChecksTheAddressAgainWhereItLinks(t *testing.T) {
+	t.Parallel()
+	idp := autoLinkIDP(t)
+	var armed atomic.Pointer[func()]
+	opts := providersOpts()
+	opts.mod = func(cfg *auth.Config) {
+		domainsOf := cfg.OrgDomains
+		cfg.OrgDomains = func(ctx context.Context, tenant string) []string {
+			if armed.Load() != nil && calledFrom(".autoLink") {
+				if fn := armed.Swap(nil); fn != nil {
+					(*fn)()
+				}
+			}
+			return domainsOf(ctx, tenant)
+		}
+	}
+	eachAccounts(t, opts, func(t *testing.T, a *acc) {
+		f := newAutoLinkFx(t, a, idp)
+		vera := f.personal(t, "vera", "vera@acme.example", true, false)
+		lose := func() {
+			if _, err := a.st.Q().Exec(context.Background(), `DELETE FROM user_emails WHERE user_id = ?`, vera); err != nil {
+				t.Error(err)
+			}
+		}
+		armed.Store(&lose)
+		c := a.newClient("")
+		loc := idp.signIn2(t, c, "acme-sso", "vera", nil)
+		if armed.Load() != nil {
+			t.Fatal("the rule did not read the domains")
+		}
+		if as := signedInAs(t, c); as == "vera" {
+			t.Errorf("signed in to the account by an address it no longer has (%q)", loc)
+		}
+		f.untouched(t, vera)
+	})
+}
+
+// calledFrom says whether a function whose name ends with suffix is on the stack.
+func calledFrom(suffix string) bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		f, more := frames.Next()
+		if strings.HasSuffix(f.Function, suffix) {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }

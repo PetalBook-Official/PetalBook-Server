@@ -300,6 +300,26 @@ func EmailOwner(ctx context.Context, q Q, email string) (*EmailRow, error) {
 	return scanEmailRow(q.QueryRow(ctx, `SELECT `+emailRowCols+` FROM user_emails e JOIN users u ON u.id = e.user_id WHERE e.email_key = ? AND e.email_key <> ''`, key))
 }
 
+// HoldsAddress says whether the account holds the address verified, by the
+// rule of EmailRow.Holds, and, in a transaction, locks the address's row until
+// it ends (PostgreSQL; SQLite has one writer): a write that decides on it (the
+// SSO rule's link) is not overtaken by the address leaving the account.
+func HoldsAddress(ctx context.Context, q Q, userID, email string) (bool, error) {
+	key, ok := EmailKey(email)
+	if !ok {
+		return false, nil
+	}
+	var verified int64
+	var by string
+	err := q.QueryRow(ctx, `SELECT verified, verified_by FROM user_emails WHERE email_key = ? AND email_key <> '' AND user_id = ?`+forUpdate(q), key, userID).Scan(&verified, &by)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return EmailRow{Verified: verified != 0, VerifiedBy: by}.Holds(), nil
+}
+
 // EmailsHeld says which of the keys (EmailKey form) an account holds, under
 // the rule of EmailOwner (verified or not, primary or not, a deleted account
 // too, or only a deleted one, deletedOnly): one statement per 200 keys on the unique index of the key.
