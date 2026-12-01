@@ -326,3 +326,71 @@ func TestTheOrganisationsLeftWithoutAnEmergencyAccountAreCounted(t *testing.T) {
 		}
 	})
 }
+
+// On PostgreSQL, the release of one of the last two emergency accounts that has
+// checked and written but not committed holds the other's release at the
+// tenant's lock, which then sees it and refuses: without the lock the second
+// reads the first account as still designated and both go. Each pair of ways is
+// forced into that order (the first held open until the second had its chance).
+func TestAReleaseHeldOpenMakesTheOtherWaitAtTheTenantLock(t *testing.T) {
+	t.Parallel()
+	demote := "member"
+	release := func(q store.Q, id string) error { return store.SetEmergency(ctx, q, tenB, id, false) }
+	demoting := func(q store.Q, id string) error {
+		return store.ChangeMembership(ctx, q, tenB, id, store.MembershipChange{Role: &demote})
+	}
+	for name, pair := range map[string][2]func(store.Q, string) error{
+		"release, release": {release, release},
+		"demote, release":  {demoting, release},
+		"release, demote":  {release, demoting},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			storetest.Each(t, func(t *testing.T, st *store.Store) {
+				if st.Dialect() != store.Postgres {
+					t.Skip("SQLite has one writer: its transactions take turns anyway")
+				}
+				ids := admins(t, st, tenB, 2)
+				for _, id := range ids {
+					ready(t, st, id, false)
+					if err := store.SetEmergency(ctx, st.Q(), tenB, id, true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ssoOnlyStored(t, st, tenB)
+				held, open := make(chan struct{}), make(chan struct{})
+				first := make(chan error, 1)
+				go func() {
+					first <- st.Tx(ctx, func(q store.Q) error {
+						if err := pair[0](q, ids[0]); err != nil {
+							close(held)
+							return err
+						}
+						close(held)
+						<-open
+						return nil
+					})
+				}()
+				<-held
+				second := make(chan error, 1)
+				go func() { second <- pair[1](st.Q(), ids[1]) }()
+				select {
+				case err := <-second:
+					close(open)
+					t.Fatalf("the second did not wait for the first (%v): %v", <-first, err)
+				case <-time.After(300 * time.Millisecond):
+				}
+				close(open)
+				if err := <-first; err != nil {
+					t.Fatalf("the first: %v", err)
+				}
+				if err := <-second; !errors.Is(err, store.ErrLastEmergency) {
+					t.Fatalf("the second: %v", err)
+				}
+				if n, err := store.EmergencyCount(ctx, st.Q(), tenB); err != nil || n != 1 {
+					t.Fatalf("%d emergency accounts left: %v", n, err)
+				}
+			})
+		})
+	}
+}
