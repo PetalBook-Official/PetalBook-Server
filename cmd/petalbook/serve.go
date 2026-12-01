@@ -466,7 +466,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	// people use: it is the issuer of its tokens.
 	var oauthSvc *oauth.Service
 	if cfg.accounts && cfg.publicURL != "" {
-		if oauthSvc, err = oauth.New(ctx, oauth.Config{Store: st, Secrets: mgr.Secrets(), Users: svc, Machine: tokenSvc, Issuer: cfg.publicURL,
+		if oauthSvc, err = oauth.New(ctx, oauth.Config{Store: st, Secrets: mgr.Secrets(), Users: svc, Gates: svc, Machine: tokenSvc, Issuer: cfg.publicURL,
 			ClientIP: svc.ClientAddr, Logger: log}); err != nil {
 			return fmt.Errorf("the authorization server: %w", err)
 		}

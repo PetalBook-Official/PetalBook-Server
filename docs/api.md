@@ -42,8 +42,8 @@ The web app talks to the server only through this API.
   `Retry-After`) and `space_full` (507).
   Requests with an API token or an OAuth access token have codes of their
   own: `token_invalid`, `token_expired`, `token_revoked`,
-  `token_owner_disabled` (401), `token_scope` and `feature_off` (403); see
-  "API tokens".
+  `token_owner_disabled` (401), `token_scope`, `feature_off` and
+  `tenant_sso_required` (403); see "API tokens".
 - **Cross-site requests.** These rules keep other web sites from using a
   browser to change pages, and in loopback-only mode from reading them. They
   apply to every request. With `--insecure-no-auth` a site that controls a DNS
@@ -5920,10 +5920,14 @@ them. This keeps a token request free of the passkey check (no query per
 request) and leaves running scripts and MCP clients alone when an
 administrator raises the sign-in requirements.
 
-The same holds for a lockout and for `ssoOnly`: both govern signing in, not
-credentials already made. A locked-out account, or a non-administrator under
-`ssoOnly`, keeps its tokens and grants; revoke them as above. Only a disabled
-owner is refused at once (`token_owner_disabled`, `invalid_grant`).
+The same holds for a lockout and for the site's `ssoOnly`: both govern
+signing in, not credentials already made. A locked-out account, or a
+non-administrator under the site's `ssoOnly`, keeps its tokens and grants;
+revoke them as above. Only a disabled owner is refused at once
+(`token_owner_disabled`, `invalid_grant`). An organisation's own `ssoOnly` is
+different (3.7): it governs entering that organisation, and a token or a grant
+is a way of entering it; see "Tokens and grants under an organisation's single
+sign-on" below.
 
 `GET /oauth/authorize` with a held session goes on to the consent page as
 usual; the web app shows the passkey page there instead, and the consent page
@@ -6020,13 +6024,56 @@ The owner and their memberships come from the caches sessions use. When the
 token was last used is written at most once an hour. A request with a token
 that is in memory costs no query.
 
+### Tokens and grants under an organisation's single sign-on
+
+A token or an OAuth grant bound to an organisation (3.7) records how the session
+that made it had proved itself to that organisation at that moment: the method
+(`sso`, `passkey`, `password`, `social`, or none), and for `sso` the id of the
+provider, with the time. For a grant it is the proof of the session that gave the
+consent; a refresh keeps it. The personal home asks nothing, so a token or a
+grant bound to it records none, and neither does the one `petalbook token create`
+makes in single-user mode.
+
+While the organisation has `signin.ssoOnly` in effect, a token or a grant bound
+to it is accepted only if it was made by a session that held **the
+organisation's single sign-on** (its own provider, or a site SSO offered to it,
+enabled now: a provider switched off afterwards proves nothing). The rule is the
+session gate's, with the same exemption: while `signin.ssoOnlyAdmins` is off, the
+organisation's administrators are not held by `ssoOnly`, and nor are their
+tokens; and while the organisation has no single sign-on that can sign in,
+nothing is refused. It is judged at every request, from memory (no query), so
+turning `ssoOnly` on takes effect at once and turning it off lets the same tokens
+work again. A token or a grant refused is kept, not revoked.
+
+- An API token (REST, `/api/sync/…` and `/mcp`): `403 tenant_sso_required` with
+  `tenant` (the id) and `start` (where the organisation's single sign-on begins):
+  *This token was made without the single sign-on of its organization, which now
+  asks for it. Sign in through the organization's single sign-on and make the token
+  again.*
+- An OAuth access token on `/mcp`: `401 tenant_sso_required` with
+  `WWW-Authenticate: Bearer error="invalid_token"`, so that an MCP client goes on
+  to refresh. A refresh, and the exchange of a code approved before the rule was
+  turned on, answer `400 invalid_grant` (*the organization asks for its single
+  sign-on: sign in through it, then authorize again*), so that the client sends the
+  person back to the consent page, which a session with the organisation's single
+  sign-on completes.
+- A disabled organisation closes what is bound to it as before
+  (`401 token_owner_disabled`, `invalid_grant`).
+- `needsRemake` is `true` in the listing of tokens and grants (`GET
+  /api/account/tokens`, `…/grants` and the administrators' lists) for a token or a
+  grant that is refused for this reason now: the person makes a new one after
+  verifying through the organisation's single sign-on.
+- Not covered: `signin.passkeyRoles` and the organisation's `sessions.*` lifetimes
+  are not asked of a token or a grant (it is bounded by its own expiry; a grant
+  ends after 90 days without a refresh).
+
 ### Token
 
 ```json
 {"id": "01JD3M9T2B", "name": "Desktop notes", "prefix": "pbk_3fK9a2Lq", "access": "write",
  "spaces": [{"id": "01JD3K8Q7Z", "name": "My notes"}],
  "created": "2026-11-23T08:30:00Z", "expires": "2027-02-21T08:30:00Z", "lastUsed": null,
- "revoked": null, "state": "active"}
+ "revoked": null, "state": "active", "needsRemake": false}
 ```
 
 - `name`: 1–80 characters, for the owner to recognise it; need not be unique.
@@ -6039,6 +6086,8 @@ that is in memory costs no query.
   is right within an hour; `null` if never.
 - `revoked`: when it was revoked, or `null`.
 - `state`: `active`, `expired` or `revoked`.
+- `needsRemake`: the organisation it is bound to asks for its single sign-on and
+  the token was not made with it (see above); `false` otherwise.
 
 Revoked and expired tokens stay listed for 90 days, then are removed.
 
@@ -6327,7 +6376,7 @@ again when the account does.
 A grant is one approval of one client by one person. They are listed and
 revoked like tokens:
 
-- `GET /api/account/grants`: `{"grants": [{"id", "client": {"name", "id"}, "access", "spaces": [{"id", "name"}], "created", "lastUsed"}]}`,
+- `GET /api/account/grants`: `{"grants": [{"id", "client": {"name", "id"}, "access", "spaces": [{"id", "name"}], "created", "lastUsed", "needsRemake"}]}`,
   newest first. `lastUsed` is the last refresh (the creation until the first
   one); `name` of a space is `""` as for tokens.
 - `DELETE /api/account/grants/{id}`: `204`; the client's access and refresh
@@ -12500,9 +12549,12 @@ see "Security rules per organisation"), answered from the cache. `permissions` a
   and an approving `POST /api/oauth/consent` answer the gate's refusal
   (`403 tenant_sso_required`, `403 passkey_required`,
   `401 session_expired_for_tenant`, `403 tenant_disabled`) for the tenant they
-  bind to, wherever they are asked from. Afterwards it stands on its own: the
-  later expiry of a session's proof, or a rule turned on later, does not affect
-  it; its owner being suspended or removed, or the tenant disabled, does.
+  bind to, wherever they are asked from, and record that session's proof. Afterwards
+  it stands on its own: the later expiry of a session's proof, or a passkey rule
+  turned on later, does not affect it; its owner being suspended or removed, or the
+  tenant disabled, does, and so does `signin.ssoOnly` turned on later when the
+  proof recorded is not the organisation's single sign-on (see "API tokens", "Tokens
+  and grants under an organisation's single sign-on").
 
 ### Security rules per organisation
 
@@ -13100,6 +13152,7 @@ suspension is lifted.
 | `passkey_required` | 403 | with `tenant`: the organisation's `signin.passkeyRoles` covers the person's role there and no passkey was presented in the session (without `tenant` it is the session's hold) |
 | `session_expired_for_tenant` | 401 | the organisation's proof outlived its `sessions.*` cap; with `tenant`. The session itself is not ended |
 | `tenant_disabled` | 403 | acting in a disabled organisation as its member; with `tenant` |
+| `tenant_sso_required` | 403 (401 for an OAuth access token) | also: an API token or an OAuth grant bound to an organisation whose `signin.ssoOnly` is on, made without that organisation's single sign-on; with `tenant` and `start` |
 | `no_passkey` | 409 | `POST /api/session/verify/passkey/begin` for a person who has no passkey |
 | `passkey_not_presentable` | 409 | `POST /api/session/verify/passkey/begin` or `finish` with a passkey added beside another by a session that presented none, in a session that presented none |
 | `feature_off` | 403 | a token or grant bound to an organisation whose `features.tokens` or `features.mcp` is off (the code is `feature_off`; there is no `capability_off`) |

@@ -147,9 +147,9 @@ func (s *Service) signInServes(ctx context.Context, home store.Proof, tenant str
 //
 // It has nothing to say (an open gate) of the personal home, of a site
 // administrator (never refused by an organisation's rule), of a credential (a
-// token or a grant was authorised when it was made, by the session that made
-// it) and of a tenant where the person has no active membership: there the
-// membership checks answer, and nothing is told of the tenant.
+// token or a grant stands on its own: GrantGate judges it by the proof of the
+// session that made it) and of a tenant where the person has no active
+// membership: there the membership checks answer, and nothing is told of the tenant.
 func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate {
 	// A session made by an organisation's single sign-on by the domain rule is
 	// for that organisation only: everything else, the personal home included,
@@ -168,26 +168,11 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 		return Gate{Code: GateDisabled, Tenant: tenant}
 	}
 	st := s.sec(ctx)
-	home := p.Proofs[store.DefaultTenantID]
-	own, has := p.Proofs[tenant]
-	// Once the organisation's idle time passed in this session, nothing proved
-	// before that counts for it: the sign-in is then as good as none.
-	if has && home.At <= own.After {
-		home = store.Proof{}
-	}
-	// The newest single sign-on of the organisation the session holds.
-	var sso *store.Proof
-	if has && own.Method == store.ProofSSO && s.provesTenant(ctx, own.ProviderID, tenant) {
-		sso = &own
-	}
-	if home.Method == store.ProofSSO && (sso == nil || home.At > sso.At) && s.provesTenant(ctx, home.ProviderID, tenant) {
-		sso = &home
-	}
+	home, own, has, sso := s.tenantProofs(ctx, p, tenant)
 	// signin.ssoOnly: only the organisation's single sign-on enters it, for
 	// everyone it holds (its administrators only with ssoOnlyAdmins). While it
 	// has no single sign-on that can sign in, nothing is refused: as at the site.
-	ssoOnly := s.tenantSSOOnlyOn(ctx, tenant) && (!store.IsAdminRole(m.Role) || s.tenantSSOOnlyAdmins(ctx, tenant)) &&
-		(sso != nil || s.tenantHasSSO(ctx, tenant))
+	ssoOnly := s.ssoOnlyHolds(ctx, tenant, m.Role, sso != nil)
 	base := sso
 	if !ssoOnly {
 		if has && own.Method == store.ProofPasskey && (base == nil || own.At > base.At) {
@@ -222,6 +207,106 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 		return s.gate(ctx, st, GateExpired, tenant, !ssoOnly)
 	}
 	return Gate{}
+}
+
+// tenantProofs is what a session proved that counts for an organisation now:
+// the sign-in (home) and the verification made for it (own, when has), each
+// as they stand once the organisation's idle time passed (nothing proved
+// before that counts), and the newest single sign-on of the organisation among
+// them (nil when there is none, or its provider no longer proves it). From
+// memory.
+func (s *Service) tenantProofs(ctx context.Context, p *Principal, tenant string) (home, own store.Proof, has bool, sso *store.Proof) {
+	home = p.Proofs[store.DefaultTenantID]
+	own, has = p.Proofs[tenant]
+	// Once the organisation's idle time passed in this session, nothing proved
+	// before that counts for it: the sign-in is then as good as none.
+	if has && home.At <= own.After {
+		home = store.Proof{}
+	}
+	if has && own.Method == store.ProofSSO && s.provesTenant(ctx, own.ProviderID, tenant) {
+		sso = &own
+	}
+	if home.Method == store.ProofSSO && (sso == nil || home.At > sso.At) && s.provesTenant(ctx, home.ProviderID, tenant) {
+		sso = &home
+	}
+	return home, own, has, sso
+}
+
+// ssoOnlyHolds says whether signin.ssoOnly of the organisation holds for a
+// member of the role, whoever asks (a session at the gate, a token or a grant
+// at the request): it is on, the role is not exempt (the administrators are
+// while ssoOnlyAdmins is off), and either the asker proved the organisation's
+// single sign-on or the organisation has one that can sign in (while it has
+// none nothing is refused: as at the site). This is the one place that says
+// so.
+func (s *Service) ssoOnlyHolds(ctx context.Context, tenant, role string, ssoProved bool) bool {
+	return s.tenantSSOOnlyOn(ctx, tenant) && (!store.IsAdminRole(role) || s.tenantSSOOnlyAdmins(ctx, tenant)) &&
+		(ssoProved || s.tenantHasSSO(ctx, tenant))
+}
+
+// ProofFor is how the session of p stands to an organisation, as a credential
+// made now records it (store.APIToken.Proof): the organisation's single
+// sign-on when the session holds one that still proves it, else the method of
+// the sign-in or verification that serves it (password, passkey, social); the
+// zero value for none, and for the personal home, which no rule gates. It is
+// what the session proved, not whether the gate lets it in (the caller asked
+// the gate). From memory.
+func (s *Service) ProofFor(ctx context.Context, p *Principal, tenant string) store.Proof {
+	if p == nil || tenant == "" || tenant == store.DefaultTenantID {
+		return store.Proof{}
+	}
+	home, own, has, sso := s.tenantProofs(ctx, p, tenant)
+	base := sso
+	if base == nil {
+		if has && own.Method == store.ProofPasskey {
+			base = &own
+		}
+		if (base == nil || home.At > base.At) && s.signInServes(ctx, home, tenant) {
+			base = &home
+		}
+	}
+	if base == nil {
+		return store.Proof{}
+	}
+	return store.Proof{Method: base.Method, Provider: base.Provider, ProviderID: base.ProviderID, At: base.At}
+}
+
+// GrantGate says whether a token or an OAuth grant bound to an organisation,
+// made by a session that had proved what proof records, may act in it now. It
+// is GateOf for what stands on its own: asked at every request of a
+// credential, from memory (the owner and their memberships are the user
+// cache's, the rules the settings' cache's, the providers in memory).
+//
+//   - the personal home, a site administrator and a person who is no longer an
+//     active member (the credential ends with the membership) are not gated;
+//   - a disabled organisation is closed (GateDisabled);
+//   - under signin.ssoOnly the credential must have been made by a session
+//     holding the organisation's single sign-on, through a provider that still
+//     proves it (GateSSO), except where the role is exempt (ssoOnlyHolds).
+//
+// signin.passkeyRoles and sessions.maxDays are not asked of a credential.
+func (s *Service) GrantGate(ctx context.Context, userID, tenant string, proof store.Proof) (Gate, error) {
+	if tenant == "" || tenant == store.DefaultTenantID {
+		return Gate{}, nil
+	}
+	u, access, err := s.cachedEntry(ctx, userID)
+	if err != nil {
+		return Gate{}, err
+	}
+	if u.IsSiteAdmin() {
+		return Gate{}, nil
+	}
+	m, ok := access.Members[tenant]
+	if !ok || m.State != authz.MemberActive {
+		return Gate{}, nil
+	}
+	if s.st.TenantDisabled(tenant) {
+		return Gate{Code: GateDisabled, Tenant: tenant}, nil
+	}
+	if sso := proof.Method == store.ProofSSO && s.provesTenant(ctx, proof.ProviderID, tenant); !sso && s.ssoOnlyHolds(ctx, tenant, m.Role, false) {
+		return s.gate(ctx, s.sec(ctx), GateSSO, tenant, false), nil
+	}
+	return Gate{}, nil
 }
 
 // Started is the principal of a session that was just started, for the answer

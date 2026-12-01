@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"petalbook.app/server/internal/store"
 )
 
 // pendingAuth is an authorization request that passed every check and waits for
@@ -36,7 +38,9 @@ type authCode struct {
 	resource    string
 	userID      string
 	// tenant is the tenant the grant will be bound to: the person's choice at consent.
-	tenant  string
+	tenant string
+	// proof is how the session that gave the consent had proved itself to the tenant.
+	proof   store.Proof
 	access  string
 	spaces  []string
 	expires time.Time
@@ -278,6 +282,8 @@ type Decision struct {
 	// Tenant is the tenant the grant is bound to; the caller has checked the person is in it and
 	// that it has MCP on.
 	Tenant string
+	// Proof is how the approving session had proved itself to Tenant (auth.Service.ProofFor); the grant records it.
+	Proof store.Proof
 }
 
 // Decide ends a pending request and returns where to send the browser: the
@@ -323,7 +329,7 @@ func (s *Service) Decide(userID string, d Decision) (string, error) {
 	now := s.now()
 	s.mu.Lock()
 	s.codes[codeKey(raw)] = &authCode{client: p.client, redirectURI: p.redirectURI, challenge: p.challenge, resource: p.resource,
-		userID: userID, tenant: d.Tenant, access: access, spaces: spaces, expires: now.Add(codeTTL)}
+		userID: userID, tenant: d.Tenant, proof: d.Proof, access: access, spaces: spaces, expires: now.Add(codeTTL)}
 	s.mu.Unlock()
 	s.log.Info("oauth authorization approved", "user", userID, "client", p.client.ID, "access", access)
 	return s.callback(p.redirectURI, p.state, url.Values{"code": {raw}}), nil

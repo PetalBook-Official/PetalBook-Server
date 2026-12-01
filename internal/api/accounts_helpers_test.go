@@ -292,7 +292,7 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	tok := api.NewTokens(tokens.Config{Store: st, Now: clk.Now, Logger: log}, svc)
 	var oa *oauth.Service
 	if o.oauth {
-		oa, err = oauth.New(ctx, oauth.Config{Store: st, Secrets: mgr.Secrets(), Users: svc, Machine: tok, Issuer: o.public, ClientIP: svc.ClientAddr,
+		oa, err = oauth.New(ctx, oauth.Config{Store: st, Secrets: mgr.Secrets(), Users: svc, Gates: svc, Machine: tok, Issuer: o.public, ClientIP: svc.ClientAddr,
 			Logger: log, Now: clk.Now, CIMDClient: o.cimd})
 		if err != nil {
 			t.Fatal(err)

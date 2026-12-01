@@ -121,6 +121,15 @@ func (s *server) gateOf(c *call, tenant string) auth.Gate {
 	return s.auth.GateOf(c.r.Context(), c.self, tenant)
 }
 
+// proofFor is how the request's own session stands to a tenant, for the token or the grant it makes there
+// (auth.Service.ProofFor); none in single-user mode.
+func (s *server) proofFor(c *call, tenant string) store.Proof {
+	if s.single || s.auth == nil || c.self == nil {
+		return store.Proof{}
+	}
+	return s.auth.ProofFor(c.r.Context(), c.self, tenant)
+}
+
 // closed reports that the request's session may not act in the tenant now.
 func (s *server) closed(c *call, tenant string) bool { return !s.gateOf(c, tenant).Open() }
 

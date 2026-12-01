@@ -17,6 +17,10 @@ type APIToken struct {
 	UserID string
 	// TenantID is the tenant the token is bound to (3.7): the one it acts in.
 	TenantID string
+	// Proof is how the session that made the token had proved itself to the
+	// tenant (Method, ProviderID and At only; the zero value for none, for the
+	// personal home and for the command line).
+	Proof    Proof
 	Name     string
 	Prefix   string
 	Hash     string
@@ -59,8 +63,8 @@ func InsertAPIToken(ctx context.Context, q Q, t APIToken) error {
 	if t.TenantID == "" {
 		return errors.New("store: a token is bound to a tenant")
 	}
-	if _, err := q.Exec(ctx, `INSERT INTO api_tokens(id, user_id, tenant_id, name, prefix, hash, access, created, expires, last_used, revoked)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`, t.ID, t.UserID, t.TenantID, t.Name, t.Prefix, t.Hash, t.Access, ms(t.Created), zeroMS(t.Expires)); err != nil {
+	if _, err := q.Exec(ctx, `INSERT INTO api_tokens(id, user_id, tenant_id, proof_method, proof_provider, proof_at, name, prefix, hash, access, created, expires, last_used, revoked)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`, t.ID, t.UserID, t.TenantID, t.Proof.Method, t.Proof.ProviderID, t.Proof.At, t.Name, t.Prefix, t.Hash, t.Access, ms(t.Created), zeroMS(t.Expires)); err != nil {
 		return err
 	}
 	for _, s := range t.Spaces {
@@ -82,7 +86,7 @@ func CountLiveAPITokens(ctx context.Context, q Q, userID string, now time.Time) 
 // ids of its spaces, in one query on the unique index. ErrNotFound when there
 // is none.
 func GetAPITokenByHash(ctx context.Context, q Q, hash string) (*APIToken, error) {
-	rows, err := q.Query(ctx, `SELECT t.id, t.user_id, t.tenant_id, t.name, t.prefix, t.hash, t.access, t.created, t.expires, t.last_used, t.revoked, ts.space_id
+	rows, err := q.Query(ctx, `SELECT t.id, t.user_id, t.tenant_id, t.proof_method, t.proof_provider, t.proof_at, t.name, t.prefix, t.hash, t.access, t.created, t.expires, t.last_used, t.revoked, ts.space_id
 		FROM api_tokens t LEFT JOIN api_token_spaces ts ON ts.token_id = t.id WHERE t.hash = ?`, hash)
 	if err != nil {
 		return nil, err
@@ -93,7 +97,7 @@ func GetAPITokenByHash(ctx context.Context, q Q, hash string) (*APIToken, error)
 		var cur APIToken
 		var created, expires, used, revoked int64
 		var space sql.NullString
-		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Name, &cur.Prefix, &cur.Hash, &cur.Access, &created, &expires, &used, &revoked, &space); err != nil {
+		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.Name, &cur.Prefix, &cur.Hash, &cur.Access, &created, &expires, &used, &revoked, &space); err != nil {
 			return nil, err
 		}
 		if t == nil {
@@ -151,7 +155,7 @@ func ListAPITokens(ctx context.Context, q Q, sc Scope, f TokenFilter) ([]TokenRo
 		where = append(where, "(created < ? OR (created = ? AND id < ?))")
 		args = append(args, ms(f.AfterCreated), ms(f.AfterCreated), f.AfterID)
 	}
-	inner := `SELECT id, user_id, name, prefix, access, created, expires, last_used, revoked FROM api_tokens`
+	inner := `SELECT id, user_id, tenant_id, proof_method, proof_provider, proof_at, name, prefix, access, created, expires, last_used, revoked FROM api_tokens`
 	if len(where) > 0 {
 		inner += ` WHERE ` + strings.Join(where, " AND ")
 	}
@@ -160,7 +164,7 @@ func ListAPITokens(ctx context.Context, q Q, sc Scope, f TokenFilter) ([]TokenRo
 		limit = 50
 	}
 	inner += ` ORDER BY created DESC, id DESC LIMIT ` + strconv.Itoa(limit)
-	rows, err := q.Query(ctx, `SELECT t.id, t.user_id, u.username, u.name, t.name, t.prefix, t.access, t.created, t.expires, t.last_used, t.revoked,
+	rows, err := q.Query(ctx, `SELECT t.id, t.user_id, t.tenant_id, t.proof_method, t.proof_provider, t.proof_at, u.username, u.name, t.name, t.prefix, t.access, t.created, t.expires, t.last_used, t.revoked,
 		ts.space_id, CASE WHEN m.user_id IS NULL THEN '' ELSE COALESCE(sp.name, '') END
 		FROM (`+inner+`) t JOIN users u ON u.id = t.user_id
 		LEFT JOIN api_token_spaces ts ON ts.token_id = t.id
@@ -176,7 +180,7 @@ func ListAPITokens(ctx context.Context, q Q, sc Scope, f TokenFilter) ([]TokenRo
 		var cur TokenRow
 		var created, expires, used, revoked int64
 		var space, spaceName sql.NullString
-		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.Username, &cur.OwnerName, &cur.Name, &cur.Prefix, &cur.Access, &created, &expires, &used, &revoked, &space, &spaceName); err != nil {
+		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.Username, &cur.OwnerName, &cur.Name, &cur.Prefix, &cur.Access, &created, &expires, &used, &revoked, &space, &spaceName); err != nil {
 			return nil, err
 		}
 		if n := len(out); n == 0 || out[n-1].ID != cur.ID {

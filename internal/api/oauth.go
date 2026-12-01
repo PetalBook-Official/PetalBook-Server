@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -132,7 +133,14 @@ func (s *server) oauthPrincipal(r *http.Request, raw string) (*auth.Principal, e
 	if s.auth != nil {
 		ip = s.auth.ClientAddr(r)
 	}
-	return s.oauth.Authenticate(r.Context(), raw, ip)
+	p, err := s.oauth.Authenticate(r.Context(), raw, ip)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.gateGrant(r.Context(), p); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // --- consent -------------------------------------------------------------------
@@ -300,7 +308,7 @@ func (s *server) oauthConsentDecide(c *call) {
 			return
 		}
 	}
-	d := oauth.Decision{Req: req.Req, Approve: req.Approve, Spaces: req.Spaces, Access: req.Access, Tenant: tenant}
+	d := oauth.Decision{Req: req.Req, Approve: req.Approve, Spaces: req.Spaces, Access: req.Access, Tenant: tenant, Proof: s.proofFor(c, tenant)}
 	if req.Approve && req.Access == "write" && !u.SpaceCeiling().Has(perm.Write) {
 		writeError(c.w, http.StatusForbidden, "forbidden", viewerCredentialsMsg)
 		return
@@ -357,6 +365,9 @@ type grantResp struct {
 	Spaces   []tokenSpaceResp `json:"spaces"`
 	Created  string           `json:"created"`
 	LastUsed *string          `json:"lastUsed"`
+	// NeedsRemake: as for a token, the grant is refused until the person authorises again after signing in
+	// through the organisation's single sign-on.
+	NeedsRemake bool `json:"needsRemake"`
 }
 
 type adminGrantResp struct {
@@ -368,12 +379,13 @@ type adminGrantResp struct {
 	} `json:"owner"`
 }
 
-func toGrant(g store.OAuthGrant) grantResp {
+func (s *server) toGrant(ctx context.Context, g store.OAuthGrant) grantResp {
 	sp := make([]tokenSpaceResp, len(g.Spaces))
 	for i, x := range g.Spaces {
 		sp[i] = tokenSpaceResp{x.ID, x.Name}
 	}
-	return grantResp{ID: g.ID, Client: grantClient{g.ClientName, g.ClientID}, Access: g.Access, Spaces: sp, Created: rfc3339(g.Created), LastUsed: timeOrNil(g.LastUsed)}
+	return grantResp{ID: g.ID, Client: grantClient{g.ClientName, g.ClientID}, Access: g.Access, Spaces: sp, Created: rfc3339(g.Created), LastUsed: timeOrNil(g.LastUsed),
+		NeedsRemake: s.needsRemake(ctx, g.UserID, g.TenantID, g.Proof)}
 }
 
 // liveGrants drops the grants that went idle past their expiry while the sweep
@@ -401,7 +413,7 @@ func (s *server) listMyGrants(c *call) {
 	rows = s.liveGrants(rows)
 	out := make([]grantResp, len(rows))
 	for i, r := range rows {
-		out[i] = toGrant(r.OAuthGrant)
+		out[i] = s.toGrant(c.r.Context(), r.OAuthGrant)
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Grants []grantResp `json:"grants"`
@@ -490,7 +502,7 @@ func (s *server) adminListGrants(c *call) {
 	rows = s.liveGrants(rows)
 	items := make([]adminGrantResp, len(rows))
 	for i, r := range rows {
-		items[i].grantResp = toGrant(r.OAuthGrant)
+		items[i].grantResp = s.toGrant(c.r.Context(), r.OAuthGrant)
 		items[i].Owner.ID, items[i].Owner.Username, items[i].Owner.Name = r.UserID, r.Username, r.OwnerName
 	}
 	writeJSON(c.w, http.StatusOK, struct {

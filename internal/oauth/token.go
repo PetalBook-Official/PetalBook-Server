@@ -74,6 +74,20 @@ func (s *Service) ownerUsable(ctx context.Context, userID, tenant string) (ok bo
 	return s.OnFor(ctx, tenant)
 }
 
+// proofRefusal is what a client is told when the organisation a grant is bound to asks for its
+// single sign-on and the grant was not made with it: the person authorises again from a session that has it.
+const proofRefusal = "the organization asks for its single sign-on: sign in through it, then authorize again"
+
+// proofRefused says the organisation the grant is bound to refuses what the session that gave the consent
+// had proved (auth.Service.GrantGate): its single sign-on is required and the grant has none.
+func (s *Service) proofRefused(ctx context.Context, userID, tenant string, proof store.Proof) (bool, error) {
+	if s.cfg.Gates == nil {
+		return false, nil
+	}
+	g, err := s.cfg.Gates.GrantGate(ctx, userID, tenant, proof)
+	return err == nil && !g.Open(), err
+}
+
 func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
 	now := s.now()
@@ -121,6 +135,13 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the account is no longer allowed to use this server")
 		return
 	}
+	if refused, err := s.proofRefused(r.Context(), c.userID, tenant, c.proof); err != nil {
+		s.fail(w, "reading the organization's rules", err)
+		return
+	} else if refused {
+		oauthError(w, http.StatusBadRequest, "invalid_grant", proofRefusal)
+		return
+	}
 	gid, err := randomToken(12)
 	if err != nil {
 		s.fail(w, "grant id", err)
@@ -132,7 +153,7 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refresh := RefreshPrefix + gid + "." + sec
-	g := store.OAuthGrant{ID: gid, UserID: c.userID, TenantID: tenant, ClientID: c.client.ID, ClientName: c.client.Name, Access: c.access, Resource: c.resource,
+	g := store.OAuthGrant{ID: gid, UserID: c.userID, TenantID: tenant, Proof: c.proof, ClientID: c.client.ID, ClientName: c.client.Name, Access: c.access, Resource: c.resource,
 		Created: now, LastUsed: now, RefreshHash: hashToken(sec)}
 	for _, id := range c.spaces {
 		g.Spaces = append(g.Spaces, store.TokenSpace{ID: id})
@@ -254,6 +275,14 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 	if !usable {
 		// Refused, and the grant is kept: it works again if the account does.
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the account is no longer allowed to use this server")
+		return
+	}
+	if refused, err := s.proofRefused(ctx, g.UserID, g.TenantID, g.Proof); err != nil {
+		s.fail(w, "reading the organization's rules", err)
+		return
+	} else if refused {
+		// Refused, and the grant is kept: it works again if the organisation's rule is lifted.
+		oauthError(w, http.StatusBadRequest, "invalid_grant", proofRefusal)
 		return
 	}
 	// Refusals that leave the grant as it is.
