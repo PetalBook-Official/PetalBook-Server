@@ -6047,7 +6047,10 @@ that is in memory costs no query.
 A token or an OAuth grant bound to an organisation (3.7) records how the session
 that made it had proved itself to that organisation at that moment: the method
 (`sso`, `passkey`, `password`, `social`, or none), and for `sso` the id of the
-provider, with the time. For a grant it is the proof of the session that gave the
+provider, with the time. A single sign-on older than the organisation's
+`sessions.maxDays` no longer counts for the session (it was let in again by
+something later, a passkey) and is not recorded: the method of what let it in is.
+For a grant it is the proof of the session that gave the
 consent; a refresh keeps it. The personal home asks nothing, so a token or a
 grant bound to it records none, and neither does the one `petalbook token create`
 makes in single-user mode.
