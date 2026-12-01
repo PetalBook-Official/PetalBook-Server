@@ -1359,3 +1359,9 @@ html[data-view-as] {
     --viewas-h: calc(2.75rem + env(safe-area-inset-top, 0px));
     --app-top: var(--viewas-h);
 }
+
+/* A session for one organization only: its bar (organizations/ScopedBanner.tsx) takes the same room as the one above. */
+html[data-scoped] {
+    --viewas-h: calc(2.75rem + env(safe-area-inset-top, 0px));
+    --app-top: var(--viewas-h);
+}

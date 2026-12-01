@@ -1160,6 +1160,9 @@ export interface SessionUser extends User {
   permissions?: PermissionKey[]
   // The account's role caps it to reading the spaces of its organisation (a viewer); absent otherwise.
   readOnly?: boolean
+  // The one organization a session made by its single sign-on by the domain rule is for: the session lists it alone,
+  // shows no address, and is refused (session_scoped) everything of the account beyond it. Absent otherwise.
+  scoped?: string
 }
 
 // What every JSON sign-in answers: GET /api/session's `user` (with the keys the person holds) and `hold`.
@@ -1552,6 +1555,9 @@ export interface MembershipRemovalPlan {
   blockers: { reason: string; message?: string }[]
   bytes: number
   recycleDays: number
+  // The plan of leaving: the organization's own sign-in is the only way the person signs in. Its link stays after they
+  // leave but no longer signs them in, so they set a password or a passkey first. False otherwise.
+  onlyWayIn: boolean
 }
 // The body of the DELETE: an heir for a space by its id, or one for all of them.
 export interface MembershipRemovalBody {

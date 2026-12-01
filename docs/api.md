@@ -12013,6 +12013,10 @@ Needs `tenant.permissions.read`. The registry, in its order:
 `user.permissions` (site keys included; `[]` for a request with an API token,
 which no route outside spaces takes). `user.readOnly` is `true` for an account
 held to reading (a viewer, see "The viewer role") and absent for the others.
+`user.scoped` is the id of the one organisation a session made by its single
+sign-on by the domain rule is for (see "SSO onto an existing account"), absent
+for every other session; such a session lists that organisation alone and no
+address.
 
 #### Acting scope: `PetalBook-Scope: tenant:{id}`
 
@@ -12818,7 +12822,11 @@ changes the account.
   editor who may take it over, or `null`: the dialog offers it chosen, and the
   DELETE takes it only when it is sent in `transfers`; without one the DELETE is
   `409 heir_required` with `spaces`, even when the space has an editor),
-  `blockers` (`last_admin`, `last_local_admin`) and `recycleDays`. An heir,
+  `blockers` (`last_admin`, `last_local_admin`), `recycleDays`, and `onlyWayIn`
+  (the plan of leaving: `true` when the organisation's own sign-in is the only
+  way the person signs in; its link stays after they leave but no longer signs
+  them in, so the dialog tells them to set a password or a passkey first;
+  `false` otherwise and in an administrator's plan). An heir,
   named or suggested, is an active member of the organisation who is not a
   viewer there and whose account is enabled: a suspended member or a person
   outside it named as the heir is no heir (`409 heir_required`).
@@ -12851,10 +12859,29 @@ changes the account.
   and they come back only by accepting an invitation or asking to join.
   What is made: the membership (way in `sso`, role `member`) and a link marked
   **scoped**. A session started through a scoped link is **for that
-  organisation only**: `403 session_scoped` for any other organisation, for the
-  personal home, and for the account itself (every `/api/account/…` route but
-  `GET /api/account`, `/api/oauth/…`, writes to `/api/users/{id}`, the sign-in
-  starts that link an identity). The person makes the link their own by linking the
+  organisation only**: `403 session_scoped` for any other organisation and for the
+  personal home (the gate), and for every route that is not on an **allow-list**:
+  the routes of a space (each entered by its space's organisation, which must be
+  that one), the organisation's administration (a route whose key is a tenant
+  key, acting in that organisation; never a write to `/api/users/{id}`), and
+  `GET /api/meta`, `GET /api/session`, `POST /api/login`, `POST /api/logout`,
+  `PUT /api/session/tenant` (to that organisation only), `GET /api/spaces`,
+  `GET /api/sync/heads`, `GET /api/groups`, `GET /api/people`,
+  `GET /api/settings`, `GET /api/notifications`, `GET /api/notifications/unread`,
+  `POST /api/notifications/read`, the sign-in starts and callbacks
+  (`/api/auth/…`: providers, discover, `{kind}/{slug}/start`, the callbacks,
+  the ACS and metadata, the passkey sign-in), `GET /api/captcha` and the
+  verification of the session (`POST /api/session/verify/passkey/…`). Everything
+  else answers `session_scoped`, a route added later included: the account's page
+  (`GET /api/account`), addresses, passkeys, linked sign-ins, password, tokens,
+  grants, usage, preferences (`/api/prefs`), connections, leaving, joining another
+  organisation (`POST /api/join-requests`, `POST /api/account/invites/accept`),
+  making one (`POST /api/tenants`) and `/api/oauth/…`. A public route that reads
+  no session acts for nobody and is not refused. The session acts in that
+  organisation when the request names none, and `GET /api/session` says
+  `user.scoped` (its id), lists that organisation alone in `user.tenants`, and
+  shows no address (`email` empty); the app shows a bar with the way to sign in
+  to the whole account (`/login?local=1`). The person makes the link their own by linking the
   identity themself signed in as the account (`intent: "link"`); sessions through
   it are whole after that. Audited as `member_added` and `identity_linked`
   (`by: "sso_domain"`).

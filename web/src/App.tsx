@@ -15,13 +15,14 @@ import { ErrorState, PageFallback } from '@/components/common'
 import { FolderList, RecentList, SearchList, TagList } from '@/pages/Lists'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { RememberAccount } from '@/components/auth/RememberAccount'
-import { loginUrl } from '@/lib/auth'
+import { signedOutUrl } from '@/lib/auth'
 import { refreshFeaturesOnRefusal } from '@/lib/features'
 import { activeTenantClient } from '@/lib/tenantClient'
 import { TenantProvider } from '@/components/layout/TenantProvider'
 import { installSyncedPrefs } from '@/lib/syncedPrefs'
 import { t } from '@/i18n'
 import { ViewAsBanner, ViewAsEnded } from '@/components/viewas/Banner'
+import { ScopedBanner } from '@/components/organizations/ScopedBanner'
 import { viewAsId } from '@/lib/viewAs'
 
 // The editor drags in Tiptap, ProseMirror and the Markdown pipeline; the list
@@ -144,14 +145,17 @@ function AuthGate() {
   const s = session.data
   if (s.mode === 'accounts') {
     if (s.setup) return <Navigate to="/setup" replace />
-    if (!s.user) return <Navigate to={loginUrl(pathname + search)} replace />
+    if (!s.user) return <Navigate to={signedOutUrl(pathname + search)} replace />
     // A person who must have a passkey and has none: nothing but the page to set one up.
     if (s.hold === 'passkey') return later(<HeldPage />)
     // A person who signed in with a temporary password: nothing but the page to choose their own.
     if (s.hold === 'password') return later(<PasswordChangePage />)
   }
+  // A session for one organization only says so above everything (its refusals elsewhere are not errors to show).
+  const scoped = s.user?.scoped ? (s.user.tenants?.find((x) => x.id === s.user?.scoped)?.name ?? '') : ''
   return (
     <PrefsGate key={s.user?.id ?? 'local'} userId={s.user?.id ?? 'local'}>
+      {s.user?.scoped && <ScopedBanner org={scoped} />}
       {/* What the tab reads is the current organization's (its own cache; every request names it). */}
       <TenantProvider>
         <Outlet />

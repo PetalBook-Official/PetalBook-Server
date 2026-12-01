@@ -137,6 +137,11 @@ export function TakeOutDialog({
                   </section>
                 )}
                 <p>{torg.revoke(p.revoke.tokens, p.revoke.grants, p.revoke.groups)}</p>
+                {!user && p.onlyWayIn && (
+                  <p role="alert" className="break-words text-destructive" data-slot="only-way-in">
+                    {torg.onlyWayIn(tenantName)}
+                  </p>
+                )}
                 {needs.length > 0 && (
                   <section className="grid gap-3" data-slot="plan-heir">
                     <p role="alert" className="text-destructive">

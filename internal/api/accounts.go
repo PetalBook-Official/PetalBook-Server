@@ -175,6 +175,9 @@ func (s *server) getSession(c *call) {
 	}{Mode: "single"}
 	if c.p != nil {
 		su := s.newSessionUser(c.user(), c.p.Access, c.tenant(), permissionsOf(c), func(tenant string) auth.Gate { return s.gateOf(c, tenant) })
+		if only := auth.ScopedTo(c.p); only != "" {
+			su.scopedTo(only)
+		}
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
 		if g := c.p.Grant; g != nil {

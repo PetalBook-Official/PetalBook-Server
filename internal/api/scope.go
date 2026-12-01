@@ -207,6 +207,11 @@ func (s *server) currentTenant(c *call) (string, bool) {
 		}
 		return id, true
 	}
+	// A session for one organisation only acts in it unless the request names
+	// another (which its gate refuses).
+	if only := auth.ScopedTo(c.p); only != "" {
+		return only, true
+	}
 	if t := c.p.CurrentTenant; t != "" && mayAct(c.p, t) && s.knownTenant(t) {
 		return t, true
 	}
@@ -248,6 +253,11 @@ func (s *server) putSessionTenant(c *call) {
 		tenantNotFound(c)
 		return
 	}
+	if only := auth.ScopedTo(c.p); only != "" && id != only {
+		e := auth.Gate{Code: auth.GateScoped}.Error()
+		writeError(c.w, e.Status, e.Code, e.Msg)
+		return
+	}
 	if err := s.auth.SetCurrentTenant(c.r.Context(), c.p.SessionID, id); err != nil {
 		s.fail(c.w, err)
 		return
@@ -260,6 +270,9 @@ func (s *server) putSessionTenant(c *call) {
 // defaultScope is the tenant a request acts in when it names none: see
 // enterScope.
 func (s *server) defaultScope(p *auth.Principal) string {
+	if only := auth.ScopedTo(p); only != "" {
+		return only // a session for one organisation only acts in nothing else
+	}
 	return homeScope(p.User, p.Access)
 }
 

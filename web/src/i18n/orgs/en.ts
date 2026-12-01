@@ -1,6 +1,12 @@
 import type { OrgsMessages } from '../orgsTypes.ts'
 
 export const orgsEn: OrgsMessages = {
+  scoped: {
+    region: 'A sign-in for one organization only',
+    notice: (org: string) => `This sign-in is for ${org} only.`,
+    more: 'To use the rest of your account, sign in with your own password or passkey.',
+    signInFully: 'Sign in fully',
+  },
   title: 'Organizations',
   intro:
     'Your account is yours. Joining or leaving an organization changes your place in it, and nothing about your account.',
@@ -47,6 +53,8 @@ export const orgsEn: OrgsMessages = {
   leaves: 'Spaces left',
   revoke: (tokens: number, grants: number, groups: number) =>
     `${tokens} tokens, ${grants} grants and ${groups} group memberships end.`,
+  onlyWayIn: (org: string) =>
+    `${org}'s single sign-on is the only way you sign in. Once you leave it no longer signs you in: set a password or a passkey in Settings, Security first.`,
   needsHeir: 'Only they own these spaces, and others are in them: name who takes each over first',
   heirFor: (space: string) => `Who takes over ${space}`,
   heirSearch: 'Search by name or username',

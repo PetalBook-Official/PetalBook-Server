@@ -99,6 +99,8 @@ export interface AuthData {
   // Who is signed in (a user id), or nobody.
   signedIn: string | null
   hold: 'passkey' | 'password' | null
+  // The organization the session is for alone (a sign-in through its single sign-on by the domain rule).
+  scoped?: string
   ended?: EndedReason
   providers: ProviderRec[]
   loginMode: 'dual' | 'sso_first' | 'sso_redirect' | 'local_only'

@@ -50,6 +50,10 @@ type membershipRemovalResp struct {
 	Blockers    []map[string]any `json:"blockers"`
 	Bytes       int64            `json:"bytes"`
 	RecycleDays int              `json:"recycleDays"`
+	// OnlyWayIn: the organisation's own sign-in is the only way the person signs
+	// in (the plan of leaving only; false otherwise). Its link stays after they
+	// leave, but no longer signs them in: they set a password or a passkey first.
+	OnlyWayIn bool `json:"onlyWayIn"`
 }
 
 // heirSpaceResp is a space that needs an heir, with the one suggested (the
@@ -290,7 +294,8 @@ func (s *server) accountTenant(c *call) (string, bool) {
 }
 
 // leavePlan is GET /api/account/tenants/{tenant}/leave?heir=: what leaving the
-// organisation would do, for the person who asks.
+// organisation would do, for the person who asks, and whether its sign-in is
+// their only way in (onlyWayIn).
 func (s *server) leavePlan(c *call) {
 	t, ok := s.accountTenant(c)
 	if !ok {
@@ -300,6 +305,12 @@ func (s *server) leavePlan(c *call) {
 	if !ok {
 		return
 	}
+	only, err := s.auth.OnlyWayInIs(c.r.Context(), c.user().ID, t)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	out.OnlyWayIn = only
 	writeJSON(c.w, http.StatusOK, out)
 }
 

@@ -1,4 +1,11 @@
 export const orgsZhCN = {
+  // A session for one organization only (its single sign-on signed in to the account by the address's domain).
+  scoped: {
+    region: '只用于一个组织的登录',
+    notice: (org: string) => `这次登录只用于 ${org}。`,
+    more: '要用账号的其余部分，请用你自己的密码或通行密钥登录。',
+    signInFully: '用自己的方式登录',
+  },
   // The settings section: the organizations a person is in, may join and may make.
   title: '组织',
   intro: '你的账号属于你自己。加入或离开一个组织，只改变你在它里面的位置，不改变你的账号。',
@@ -44,6 +51,8 @@ export const orgsZhCN = {
   leaves: '会离开的空间',
   revoke: (tokens: number, grants: number, groups: number) =>
     `${tokens} 个令牌、${grants} 个授权和 ${groups} 个组的成员身份会结束。`,
+  onlyWayIn: (org: string) =>
+    `你现在只能用 ${org} 的单点登录登录。离开后它不再让你登录：请先在设置的“安全”里设一个密码或通行密钥。`,
   needsHeir: '这些空间只有他们一个拥有者，别人还在里面，必须先指定接手的人',
   heirFor: (space: string) => `${space} 的接手人`,
   heirSearch: '按姓名或用户名搜索',

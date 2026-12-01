@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/auth/testidp"
 	"petalbook.app/server/internal/store"
@@ -240,10 +241,11 @@ func TestSSOAutoLinkSignsInForTheOrganisationOnly(t *testing.T) {
 		}
 		// In Acme: its spaces and pages.
 		c.do("GET", "/api/spaces", nil).want(t, 200, "")
-		// Not the account, not the home, not another organisation.
-		c.do("GET", "/api/account", nil).want(t, 200, "")
-		for _, req := range [][2]string{{"POST", "/api/account/password"}, {"POST", "/api/account/tokens"}, {"PATCH", "/api/account"}, {"POST", "/api/account/passkeys/begin"},
-			{"DELETE", "/api/account/tenants/" + f.tenB}, {"PATCH", "/api/users/" + vera}, {"POST", "/api/oauth/consent"}} {
+		// Not the account, not the home, not another organisation: no organisation made under the
+		// account, no request to join another, no preference of the person's.
+		for _, req := range [][2]string{{"GET", "/api/account"}, {"POST", "/api/account/password"}, {"POST", "/api/account/tokens"}, {"PATCH", "/api/account"}, {"POST", "/api/account/passkeys/begin"},
+			{"DELETE", "/api/account/tenants/" + f.tenB}, {"PATCH", "/api/users/" + vera}, {"POST", "/api/oauth/consent"},
+			{"POST", "/api/tenants"}, {"POST", "/api/join-requests"}, {"PATCH", "/api/prefs"}, {"GET", "/api/prefs"}} {
 			c.do(req[0], req[1], map[string]any{}).want(t, 403, "session_scoped")
 		}
 		c.headers[tenantHeader] = store.DefaultTenantID
@@ -372,4 +374,173 @@ func calledFrom(suffix string) bool {
 			return false
 		}
 	}
+}
+
+// scopedAllowed are the routes outside a space and outside an organisation's
+// administration that a session for one organisation only (made by its single
+// sign-on by the domain rule) may use: what entering and working in that
+// organisation needs, signing out, reading the session, and starting a sign-in
+// or a verification. Every other one answers 403 session_scoped, a new one too.
+var scopedAllowed = map[string]bool{
+	"GET /api/meta": true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
+	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/sync/heads": true,
+	"GET /api/groups": true, "GET /api/people": true, "GET /api/settings": true,
+	"GET /api/notifications": true, "GET /api/notifications/unread": true, "POST /api/notifications/read": true,
+	"GET /api/auth/providers": true, "POST /api/auth/discover": true, "GET /api/captcha": true,
+	"GET /api/auth/{kind}/{slug}/start": true, "POST /api/auth/{kind}/{slug}/start": true,
+	"GET /api/auth/oidc/{slug}/callback": true, "POST /api/auth/oidc/{slug}/callback": true,
+	"GET /api/auth/github/{slug}/callback": true, "GET /api/auth/oauth2/{slug}/callback": true,
+	"POST /api/auth/saml/{slug}/acs": true, "GET /api/auth/saml/{slug}/metadata": true,
+	"POST /api/auth/passkey/begin": true, "POST /api/auth/passkey/finish": true,
+	"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,
+}
+
+// scopedMayUse is whether a scoped session may use the route: the space routes
+// (each is entered by its space's organisation, which must be that one), an
+// organisation's administration (a tenant key, through the same gate; never a
+// write to an account by its id), and scopedAllowed.
+func scopedMayUse(rt api.RouteInfo) bool {
+	key := rt.Method + " " + rt.Pattern
+	switch {
+	case scopedAllowed[key], rt.Space:
+		return true
+	case strings.HasPrefix(rt.Pattern, "/api/users/") && rt.Method != "GET":
+		return false
+	}
+	return rt.Key != "" && !rt.SiteAdmin && strings.HasPrefix(rt.Key, "tenant.")
+}
+
+// A session made by an organisation's single sign-on by the domain rule reaches
+// that organisation and nothing of the person beyond it: every route outside
+// the allowed ones is 403 session_scoped (an allow-list: a route added later is
+// refused until it is let in), the session lists that organisation alone and
+// says it is scoped, and the account's own page is refused.
+func TestAScopedSessionIsRefusedOnEveryRouteButItsOrganisations(t *testing.T) {
+	t.Parallel()
+	idp := autoLinkIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newAutoLinkFx(t, a, idp)
+		vera := f.personal(t, "vera", "vera@acme.example", true, false)
+		// Vera is in Beta too: the Acme session tells nothing of it.
+		if _, err := store.AddMembership(context.Background(), a.st.Q(), store.NewMembership{Tenant: f.tenC, User: vera, Role: "admin", Via: store.ViaAdmin, Now: a.clock.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		a.auth.Forget(vera)
+		home := ""
+		for _, sp := range f.signInAs(t, "vera").do("GET", "/api/spaces", nil, tenantHeader, store.DefaultTenantID).want(t, 200, "").body["spaces"].([]any) {
+			if m := sp.(map[string]any); m["personal"] == true {
+				home = m["id"].(string)
+			}
+		}
+		if home == "" {
+			t.Fatal("no personal space")
+		}
+		c := a.newClient("")
+		if loc := idp.signIn2(t, c, "acme-sso", "vera", nil); loc != "/" || signedInAs(t, c) != "vera" {
+			t.Fatalf("%q %q", loc, signedInAs(t, c))
+		}
+		// What lists spaces lists none of the home's.
+		for _, p := range []string{"/api/meta", "/api/spaces"} {
+			if r := c.do("GET", p, nil).want(t, 200, ""); strings.Contains(r.raw, home) {
+				t.Errorf("%s names the home's space: %s", p, r.raw)
+			}
+		}
+		if r := c.do("GET", "/api/sync/heads?space="+home, nil).want(t, 200, ""); len(r.body["heads"].(map[string]any)) != 0 {
+			t.Errorf("a head of the home's space: %s", r.raw)
+		}
+
+		// The session: Acme alone, said to be scoped, and no address of the account.
+		s := c.do("GET", "/api/session", nil).want(t, 200, "")
+		u := s.user()
+		if u["scoped"] != f.tenB || u["current"] != f.tenB || u["email"] != "" {
+			t.Errorf("the session: %s", s.raw)
+		}
+		if l := u["tenants"].([]any); len(l) != 1 || l[0].(map[string]any)["id"] != f.tenB {
+			t.Errorf("the session lists %v", l)
+		}
+		if strings.Contains(s.raw, f.tenC) || strings.Contains(s.raw, "Beta") {
+			t.Errorf("the session names Beta: %s", s.raw)
+		}
+		// Not another organisation as the current one, nor the home.
+		c.do("PUT", "/api/session/tenant", map[string]any{"tenant": f.tenC}).want(t, 403, "session_scoped")
+		c.do("PUT", "/api/session/tenant", map[string]any{"tenant": store.DefaultTenantID}).want(t, 403, "session_scoped")
+		c.do("PUT", "/api/session/tenant", map[string]any{"tenant": f.tenB}).want(t, 200, "")
+		// A whole session of the same person does not say it is scoped.
+		if u := f.signInAs(t, "vera").do("GET", "/api/session", nil).want(t, 200, "").user(); u["scoped"] != nil {
+			t.Errorf("a whole session says scoped: %v", u["scoped"])
+		}
+
+		allowed, refused := 0, 0
+		for _, rt := range api.Routes() {
+			key := rt.Method + " " + rt.Pattern
+			if key == "POST /api/logout" {
+				continue // checked last: it ends the session
+			}
+			if !rt.Session {
+				continue // it reads no session: it acts for nobody
+			}
+			// The organisation's own routes name Acme (another is its gate's to refuse).
+			path := strings.ReplaceAll(rt.Pattern, "{tenant}", f.tenB)
+			path = strings.ReplaceAll(path, "{path...}", "x.md")
+			for strings.Contains(path, "{") {
+				i := strings.Index(path, "{")
+				j := strings.Index(path[i:], "}")
+				path = path[:i] + fakeID + path[i+j+1:]
+			}
+			var body any
+			if rt.Method != "GET" {
+				body = map[string]any{}
+			}
+			var extra []string
+			if rt.Upload {
+				extra = []string{"Content-Type", "application/octet-stream"}
+			}
+			r := c.do(rt.Method, path, body, extra...)
+			if scopedMayUse(rt) {
+				allowed++
+				if shape(r) == "403 session_scoped" {
+					t.Errorf("%s: refused, and it is one the organisation's work needs", key)
+				}
+				continue
+			}
+			refused++
+			if shape(r) != "403 session_scoped" {
+				t.Errorf("%s: want 403 session_scoped, got %d %s", key, r.code, r.raw)
+			}
+		}
+		if allowed < 150 || refused < 50 {
+			t.Fatalf("%d allowed and %d refused", allowed, refused)
+		}
+		if signedInAs(t, c) != "vera" {
+			t.Fatal("the walk ended the session")
+		}
+		c.do("POST", "/api/logout", map[string]any{}).want(t, 204, "")
+	})
+}
+
+// The plan of leaving says when the organisation's single sign-on is the only
+// way the person signs in: after leaving, its link stays but no longer signs
+// them in, so they set a password or a passkey first.
+func TestTheLeavePlanSaysWhenTheOrganisationsSignInIsTheOnlyWayIn(t *testing.T) {
+	t.Parallel()
+	idp := autoLinkIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newAutoLinkFx(t, a, idp)
+		// Made by Acme's single sign-on (its registration is open): no password, no passkey.
+		c := a.newClient("")
+		if loc := idp.signIn2(t, c, "acme-sso", "newbie", nil); loc != "/" || signedInAs(t, c) == "" {
+			t.Fatalf("%q %q", loc, signedInAs(t, c))
+		}
+		if p := c.do("GET", "/api/account/tenants/"+f.tenB+"/leave", nil).want(t, 200, ""); p.body["onlyWayIn"] != true {
+			t.Fatalf("the plan: %s", p.raw)
+		}
+		// A person with a password signs in after leaving as before.
+		f.personal(t, "pat", "pat@elsewhere.example", true, false)
+		pat := f.signInAs(t, "pat")
+		tok := f.admB.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "").body["token"].(string)
+		pat.do("POST", "/api/account/invites/accept", map[string]any{"token": tok}).want(t, 201, "")
+		if p := pat.do("GET", "/api/account/tenants/"+f.tenB+"/leave", nil).want(t, 200, ""); p.body["onlyWayIn"] != false {
+			t.Fatalf("the plan of a person with a password: %s", p.raw)
+		}
+	})
 }

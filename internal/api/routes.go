@@ -499,6 +499,8 @@ type RouteInfo struct {
 	// ProofFree: a session uses it whatever the organisation the request names asks of it (proofFree). A public
 	// route is not gated either.
 	ProofFree bool
+	// Session: the route reads the request's session (every route but a public one that does not look for it).
+	Session bool
 }
 
 // Routes lists every endpoint with its access.
@@ -507,7 +509,8 @@ func Routes() []RouteInfo {
 	for i, r := range routeTable {
 		a := r.access
 		out[i] = RouteInfo{Method: r.method, Pattern: r.pattern, Feature: a.feature, AlsoFeature: a.also, AlwaysOn: a.alwaysOn, Public: a.kind == kindPublic, Space: a.kind == kindSpace, Perm: a.need, OrSelf: a.orSelf,
-			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern]}
+			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern],
+			Session: a.kind != kindPublic || r.optionalUser}
 		if a.kind == kindKey {
 			out[i].Key = a.key.Name()
 			for _, k := range a.orKeys {

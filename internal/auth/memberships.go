@@ -58,6 +58,28 @@ func (s *Service) RemoveMemberFull(ctx context.Context, tenant, user string, kee
 	return out, nil
 }
 
+// OnlyWayInIs says whether the person signs in now only through links of the
+// tenant's own providers: once they leave it those links stay but sign no one
+// in (dropOrgLinks), so they need a password or a passkey first. It reads the
+// person's password, passkeys and links (no transaction).
+func (s *Service) OnlyWayInIs(ctx context.Context, user, tenant string) (bool, error) {
+	ways, err := s.loadWays(ctx, s.st.Q(), user)
+	if err != nil {
+		return false, err
+	}
+	links, err := store.ListLinks(ctx, s.st.Q(), user)
+	if err != nil {
+		return false, err
+	}
+	left, org := ways.total(), false
+	for _, l := range links {
+		if rt := s.provs.getID(l.ProviderID); rt != nil && rt.row.Owner == tenant && ways.links[l.ID] {
+			left, org = left-1, true
+		}
+	}
+	return org && left == 0, nil
+}
+
 // dropOrgLinks removes the person's linked sign-ins of the organisation's own
 // providers once they are out of it: nothing of the organisation stays in
 // their account. A link that is the only way they can sign in stays (it is

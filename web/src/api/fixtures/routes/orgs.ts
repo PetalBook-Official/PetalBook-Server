@@ -36,6 +36,8 @@ function planOf(c: Ctx, tenant: string, user: string): MembershipRemovalPlan {
     blockers: [],
     bytes: 0,
     recycleDays: 30,
+    // The fixture's stand-in: a person leaving who has neither a password nor a passkey.
+    onlyWayIn: user === c.data.auth.signedIn && !target.password && !target.passkeys,
   }
   for (const s of mine) {
     const space = { id: s.info.id, name: s.info.name }

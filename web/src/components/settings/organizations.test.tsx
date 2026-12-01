@@ -155,6 +155,24 @@ describe('the organizations section', () => {
     await settle(() => !text().includes('Acme'), 'left')
   })
 
+  it("tells a person whose only way in is the organization's sign-in to set a password or passkey first", async () => {
+    await open((d) => {
+      scene(d)
+      d.auth.users[0].password = ''
+      d.auth.users[0].passkeys = 0
+    })
+    await click(button(torg.leave)!)
+    await settle(() => document.querySelector('[data-slot="take-out-plan"]') !== null, 'the plan')
+    expect(document.querySelector('[data-slot="only-way-in"]')?.textContent).toContain(torg.onlyWayIn('Acme'))
+  })
+
+  it('says nothing of it to a person with a password', async () => {
+    await open()
+    await click(button(torg.leave)!)
+    await settle(() => document.querySelector('[data-slot="take-out-plan"]') !== null, 'the plan')
+    expect(document.querySelector('[data-slot="only-way-in"]')).toBeNull()
+  })
+
   it('the last administrator is told why they cannot leave', async () => {
     await open((d) => {
       scene(d)

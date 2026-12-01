@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/store"
 )
 
@@ -44,26 +45,50 @@ var proofFree = map[string]bool{
 	"POST /api/session/verify/passkey/finish": true,
 }
 
+// scopedRoutes are the routes outside a space and outside an organisation's
+// administration that a session for one organisation only (auth.ScopedTo) may
+// use: what entering and working in that organisation needs (its spaces, its
+// people and groups, its settings, the person's notifications there, choosing
+// it as the current one), reading the session (which then lists that
+// organisation alone), signing out, and starting a sign-in or a verification
+// (the person signs in properly by these). Nothing of the account (its page,
+// addresses, passkeys, sign-ins, tokens, grants, preferences, connections,
+// usage), no other organisation and no personal home: the person's own way in
+// opens those, and whoever controls the organisation's identity provider
+// reaches none of them.
+var scopedRoutes = map[string]bool{
+	"GET /api/meta": true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
+	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/sync/heads": true,
+	"GET /api/groups": true, "GET /api/people": true, "GET /api/settings": true,
+	"GET /api/notifications": true, "GET /api/notifications/unread": true, "POST /api/notifications/read": true,
+	"GET /api/auth/providers": true, "POST /api/auth/discover": true, "GET /api/captcha": true,
+	"GET /api/auth/{kind}/{slug}/start": true, "POST /api/auth/{kind}/{slug}/start": true,
+	"GET /api/auth/oidc/{slug}/callback": true, "POST /api/auth/oidc/{slug}/callback": true,
+	"GET /api/auth/github/{slug}/callback": true, "GET /api/auth/oauth2/{slug}/callback": true,
+	"POST /api/auth/saml/{slug}/acs": true, "GET /api/auth/saml/{slug}/metadata": true,
+	"POST /api/auth/passkey/begin": true, "POST /api/auth/passkey/finish": true,
+	"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,
+}
+
 // scopedRouteAllowed says whether a session that is for one organisation only
-// (auth.ScopedTo) may use a route at all: not the account itself (its sign-ins,
-// passkeys, password, addresses, sessions, tokens, leaving, the consent of an
-// OAuth client), not a write to a person's account by their id, and not the
-// start of a sign-in that links an identity. What acts in an organisation is
-// the gate's (auth.GateOf: only that organisation). The account's own page is
-// read-only to it ("GET /api/account").
+// (auth.ScopedTo) may use a route at all. It is an allow-list: scopedRoutes,
+// the routes of a space (each entered by its space's organisation, which the
+// gate lets be that one only), and an organisation's administration (a tenant
+// key, acting in the organisation the gate lets in; never a write to an
+// account by its id). A route added later is refused until it is let in here.
+// What acts in an organisation is then the gate's (auth.GateOf).
 func scopedRouteAllowed(rt route) bool {
-	p := rt.pattern
 	switch {
-	case p == "/api/account":
-		return rt.method == http.MethodGet
-	case strings.HasPrefix(p, "/api/account/"), strings.HasPrefix(p, "/api/oauth/"):
+	case scopedRoutes[rt.method+" "+rt.pattern], rt.access.kind == kindSpace:
+		return true
+	case rt.access.kind != kindKey:
 		return false
-	case strings.HasPrefix(p, "/api/users/") && rt.method != http.MethodGet:
+	case strings.HasPrefix(rt.pattern, "/api/users/") && rt.method != http.MethodGet:
 		return false
-	case strings.HasPrefix(p, "/api/auth/") && p != "/api/auth/providers":
-		return rt.access.kind == kindPublic && rt.method == http.MethodGet && strings.HasSuffix(p, "/callback")
 	}
-	return true
+	// A route that a site key also admits is still the organisation's (a scoped
+	// session never holds one).
+	return rt.access.key.Scope() == authz.ScopeTenant
 }
 
 // verifyResp is what an organisation asks of a session that has not proved

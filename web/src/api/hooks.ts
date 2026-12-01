@@ -22,6 +22,7 @@ import { spaceUrls } from '@/lib/urls'
 import { api, ApiError, spaceApi } from './client'
 import { noteOpened } from '@/lib/offline'
 import { clearPendingMethod } from '@/lib/lastAccount'
+import { signOutTo } from '@/lib/auth'
 import { parseTagColor } from '../lib/tagColors.ts'
 import { can, permissionsOf, type SpacePermissions } from '../lib/permissions.ts'
 import { can as holds } from '../lib/access.ts'
@@ -431,6 +432,7 @@ export function applySession(qc: QueryClient, user: User | null) {
 // how it happened.
 export function applySignIn(qc: QueryClient, answer: SignInAnswer) {
   clearPendingMethod()
+  signOutTo(null)
   const main = mainClientOf(qc)
   const prev = main.getQueryData<SessionInfo>(keys.session)
   startOverEverywhere(qc)
