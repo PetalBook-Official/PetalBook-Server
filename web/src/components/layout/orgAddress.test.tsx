@@ -22,8 +22,11 @@ let host: HTMLElement | undefined
 let root: Root | undefined
 const realFetch = globalThis.fetch
 
+// The next requests asking where a space is that fail (the server answers 500).
+let lookupFails = 0
 beforeEach(() => {
   localStorage.clear()
+  lookupFails = 0
 })
 afterEach(async () => {
   if (root) await act(async () => root!.unmount())
@@ -76,7 +79,15 @@ async function boot(
   plain = false,
 ): Promise<FixtureServer> {
   const fx = createFixtureServer({ now: () => Date.now(), mode: 'accounts', data: (d) => void scene(gate, plain)(d) })
-  globalThis.fetch = fixtureFetch(fx)
+  const served = fixtureFetch(fx)
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+    if (lookupFails > 0 && /^\/api\/spaces\/[^/]+\/tenant$/.test(url)) {
+      lookupFails--
+      return new Response(JSON.stringify({ error: 'internal', message: 'boom' }), { status: 500 })
+    }
+    return served(input, init)
+  }) as typeof fetch
   const login = await globalThis.fetch('/api/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -270,5 +281,72 @@ describe('a link to a space', () => {
     const fx = await boot((f) => `/s/${spaceOf(f, 'Acme 手册')}`)
     await settle(() => text().includes('Acme 手册'), 'the space')
     expect(fx.requests.some((r) => r.url.endsWith('/tenant'))).toBe(false)
+  })
+})
+
+describe('a space address that names another place of theirs than the one the space is in', () => {
+  // The address is written again for the place the space is in, in place: no entry is added to the history.
+  it('of an organization: the address is written with the organization the space is in', async () => {
+    const at = (f: FixtureServer) => `/o/acme/s/${spaceOf(f, 'Globex 公告')}`
+    const fx = await boot(at, undefined, true)
+    const entries = window.history.length
+    const id = spaceOf(fx, 'Globex 公告')
+    await settle(() => path() === `/o/globex/s/${id}`, "the address names the space's organization")
+    await settle(() => text().includes('Globex 公告'), "Globex's space")
+    expect(switcher()!.textContent).toContain('Globex')
+    expect(window.history.length).toBe(entries)
+    expect(fx.requests.filter((r) => r.url.endsWith('/tenant'))).toHaveLength(1)
+  })
+
+  it('of the personal home: the address is the plain one', async () => {
+    const fx = await boot((f) => `/o/acme/s/${f.data.spaces[0].info.id}`, undefined, true)
+    const entries = window.history.length
+    const home = fx.data.spaces[0].info
+    await settle(() => path() === `/s/${home.id}`, 'the plain address')
+    await settle(inTab(t.tenantSwitcher.home), 'the home')
+    await settle(() => text().includes(home.name), 'the personal space')
+    expect(window.history.length).toBe(entries)
+  })
+
+  it('that is plain, for a space of an organization, while the tab is at home', async () => {
+    const fx = await boot('/o/acme/', undefined, true)
+    await settle(() => text().includes('Acme 手册'), 'Acme')
+    await openPlaces()
+    await click(items().findLast((e) => e.textContent?.includes(t.tenantSwitcher.home)))
+    await settle(() => switcher()!.textContent!.includes(t.tenantSwitcher.home), 'the home')
+    const id = spaceOf(fx, 'Globex 公告')
+    await act(async () => {
+      window.history.pushState({}, '', `/s/${id}`)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    const entries = window.history.length
+    await settle(() => path() === `/o/globex/s/${id}`, 'the address names the organization')
+    await settle(() => text().includes('Globex 公告'), "Globex's space")
+    expect(window.history.length).toBe(entries)
+  })
+
+  it('of an organization that asks for a verification, for a space of another: the space, and no step', async () => {
+    const fx = await boot((f) => `/o/globex/s/${spaceOf(f, 'Acme 手册')}`, SSO, true)
+    const id = spaceOf(fx, 'Acme 手册')
+    await settle(() => path() === `/o/acme/s/${id}`, "the address names the space's organization")
+    await settle(() => text().includes('Acme 手册'), "Acme's space")
+    expect(text()).not.toContain(t.tenantVerify.ssoTitle('Globex'))
+  })
+
+  it('of a space the person cannot reach anywhere: not found', async () => {
+    await boot((f) => `/o/acme/s/${spaceOf(f, 'Hidden 档案')}`, undefined, true)
+    await settle(() => text().includes(t.editor.spaceMissing), 'not found')
+    expect(text()).not.toContain('Hidden 档案')
+  })
+
+  it('when asking where the space is fails: an error with a way to ask again, which then opens it', async () => {
+    lookupFails = 1
+    const fx = await boot((f) => `/o/acme/s/${spaceOf(f, 'Globex 公告')}`, undefined, true)
+    const retry = () => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === t.list.retry)
+    await settle(() => retry() !== undefined, 'the error, with a retry')
+    expect(text()).not.toContain(t.editor.spaceMissing)
+    await click(retry())
+    const id = spaceOf(fx, 'Globex 公告')
+    await settle(() => path() === `/o/globex/s/${id}` && text().includes('Globex 公告'), "Globex's space")
   })
 })

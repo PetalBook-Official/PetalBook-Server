@@ -23,8 +23,9 @@ export function SpaceGate() {
   const { spaces: all, resolving } = useActiveSpace()
   const current = all.find((s) => s.id === space)
   const { pathname } = useLocation()
-  // A space the current organization's list does not have may be one of another organization of the person's: the
-  // tab goes there (its verification step first, when it asks for one). Only then is it not found.
+  // A space the current organization's list does not have may be one of another organization of the person's, or of
+  // the personal home: the tab goes there (its verification step first, when it asks for one), and an address that
+  // named another organization is written again for the place the space is in. Only then is it not found.
   const inList = spaces.data?.spaces.some((s) => s.id === space)
   const listed = inList ?? true
   const { adopt, current: tab, places } = useTenant()
@@ -44,6 +45,9 @@ export function SpaceGate() {
     if (current && !current.disabled) rememberSpace(space)
   }, [current, space])
   // Where it is, before anything of it (an administrator's own way to a space, a view, is asked after).
+  // Every way out ends in the space, its organization's verification step, not found, or an error with a retry: the
+  // move to the other place (adopt) is made at once, and a question about where the space is that failed says so.
+  if (other.failed) return <ErrorState message={other.failed.message} onRetry={other.retry} />
   if (spaces.isPending || other.pending || other.tenant || resolving) return <PageFallback />
   if (spaces.isError && !spaces.data)
     return <ErrorState message={spaces.error.message} onRetry={() => void spaces.refetch()} />

@@ -17,7 +17,14 @@ import { keys, useSession } from '@/api/hooks'
 import type { TenantVerify } from '@/api/types'
 import { adoptCurrentTenantId, HOME_TENANT } from '@/lib/currentTenant'
 import { keepOnlyIn, setOfflineAllowed } from '@/lib/offline'
-import { addressSettled, addressSlug, parseAddress, settleAddress, writeAddressOrg } from '@/lib/orgAddress'
+import {
+  addressFor,
+  addressSettled,
+  addressSlug,
+  parseAddress,
+  settleAddress,
+  writeAddressOrg,
+} from '@/lib/orgAddress'
 import { mainClientOf, tenantClient } from '@/lib/tenantClient'
 import { viewAsId } from '@/lib/viewAs'
 import { t } from '@/i18n'
@@ -156,13 +163,15 @@ function Provider({ children }: { children: ReactNode }) {
   // The organization asks for a verification, and the address is a space's: the space may be one of another
   // organization of the person's, and its pages (SpaceGate, which asks otherwise) are not shown until the step is
   // taken, so it is asked here, before the step is.
+  // The same when the address names the organization: the space's place is entered instead, with its own address
+  // (adopt, below).
   const lookup = useOtherTenantOfSpace(
     onSpace ? spaceOfPath(location.pathname) : '',
-    slug === null && herePlace?.verify !== undefined,
+    herePlace?.verify !== undefined,
     current,
     places,
   )
-  if (lookup.tenant && kept !== lookup.tenant) setKept(lookup.tenant)
+  if (slug === null && lookup.tenant && kept !== lookup.tenant) setKept(lookup.tenant)
 
   // The tab's organization is kept for the addresses that do not say (a space's), and the session says what the person
   // holds where they now act: once for each change, whether it came from the switcher, a link or back and forward.
@@ -278,17 +287,34 @@ function Provider({ children }: { children: ReactNode }) {
     () => (herePlace && holding ? { tenant: herePlace.id, until: holding.until ?? '' } : null),
     [herePlace, holding],
   )
-  // A link that leads to an organization of the person's (a space of it): the tab goes there, as for a choice made in
-  // the switcher but for the address, which is the link's own.
+  // A link that leads to a place of the person's (a space of it): the tab goes there, as for a choice made in the
+  // switcher but for the address, which is the link's own. When that address names another organization (a link kept
+  // from before the space moved, or one to a space of the personal home under `/o/{slug}/`), the organization it names
+  // would put the tab straight back: the address is written again, in place, for the place the space is in (the plain
+  // path for the home). The path inside is the same, so the router's location does not change: only the address does,
+  // before anything renders again, with no entry added to the history.
   const adopt = useCallback(
     (id: string) => {
-      if (id !== current && places.some((p) => p.id === id)) {
-        adoptCurrentTenantId(id)
-        setKept(id)
+      const place = places.find((p) => p.id === id)
+      if (id === current || !place) return
+      if (addressSlug() !== null) {
+        const to = place.home ? null : place.slug
+        writeAddressOrg(to)
+        const { path } = parseAddress(window.location.pathname)
+        window.history.replaceState(
+          window.history.state,
+          '',
+          addressFor(to, path) + window.location.search + window.location.hash,
+        )
       }
+      adoptCurrentTenantId(id)
+      setKept(id)
     },
     [current, places],
   )
+  useEffect(() => {
+    if (slug !== null && lookup.tenant) adopt(lookup.tenant)
+  }, [slug, lookup.tenant, adopt])
   const state = useMemo(
     () => ({ emergency, current, places, switching, switchTo, notFound, adopt }),
     [emergency, current, places, switching, switchTo, notFound, adopt],
