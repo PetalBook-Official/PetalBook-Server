@@ -7,6 +7,8 @@
 // and the server answers with the person's last choice (PUT /api/session/tenant). The one who decides the value is
 // TenantProvider, which sets it before it renders what makes the requests.
 
+import { runInScope, scopeOfRequest } from './adminScope'
+
 export const TENANT_HEADER = 'X-PetalBook-Tenant'
 // The personal home's id: the server's default tenant.
 export const HOME_TENANT = '0000000000'
@@ -54,6 +56,18 @@ export function runInTenant<T>(tenant: string, fn: () => T, signal?: AbortSignal
 // the tab's (null: none).
 export function tenantOfRequest(signal?: AbortSignal | null): string | null {
   return (signal ? bySignal.get(signal) : undefined) ?? running ?? current
+}
+
+// A function made for an organisation that goes on sending after an await (a write of several steps) calls this at its
+// start, before its first await, and runs each later step with what it gives: the step's requests are made for the
+// organisation, and in the console's scope, that the function was made for, wherever the tab moved meanwhile.
+export function keepMadeFor(): <T>(step: () => T) => T {
+  const tenant = tenantOfRequest()
+  const scope = scopeOfRequest()
+  return (step) => {
+    const inTenant = () => (tenant ? runInTenant(tenant, step) : step())
+    return scope ? runInScope(scope, inTenant) : inTenant()
+  }
 }
 
 // The header of a request made for tenant (none for null).

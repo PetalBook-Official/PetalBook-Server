@@ -13,7 +13,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { openView } from '@/lib/adminView'
-import { adoptCurrentTenantId } from '@/lib/currentTenant'
+import { adoptCurrentTenantId, keepMadeFor } from '@/lib/currentTenant'
 import { forgetTenantClients, mainClientOf } from '@/lib/tenantClient'
 import { browserNotifyOn } from '@/lib/browserNotify'
 import { waitForSaves } from '@/editor/saveController'
@@ -1444,12 +1444,13 @@ async function readViewsAfter(
   space: string,
   scope: ViewScope,
   answer: ViewList | null,
+  madeFor: <T>(step: () => T) => T,
 ): Promise<unknown> {
   const key = keys.views(space, scope)
   await qc.cancelQueries({ queryKey: key })
   const count = qc.getQueryState(key)?.dataUpdateCount ?? 0
   try {
-    qc.setQueryData(key, await spaceApi(space).views(scope, AbortSignal.timeout(viewsTiming.timeoutMs)))
+    qc.setQueryData(key, await madeFor(() => spaceApi(space).views(scope, AbortSignal.timeout(viewsTiming.timeoutMs))))
     return null
   } catch (e) {
     if (answer && (qc.getQueryState(key)?.dataUpdateCount ?? 0) === count) qc.setQueryData(key, answer)
@@ -1496,18 +1497,19 @@ export function useSaveViews(scope: ViewScope) {
   return useMutation({
     mutationKey: viewsWriteKey(space, scope),
     mutationFn: async (input: PutViewsInput): Promise<ViewsWritten> => {
+      const madeFor = keepMadeFor()
       await qc.cancelQueries({ queryKey: keys.views(space, scope) })
       let list: ViewList
       try {
-        list = await spaceApi(space).putViews(scope, input, AbortSignal.timeout(viewsTiming.timeoutMs))
+        list = await madeFor(() => spaceApi(space).putViews(scope, input, AbortSignal.timeout(viewsTiming.timeoutMs)))
       } catch (e) {
         // No answer from the server at all (no connection, or out of time): whether it wrote is not known.
         const unknown = !(e instanceof ApiError) || e.status === 0
-        const readFailed = await readViewsAfter(qc, space, scope, null)
+        const readFailed = await readViewsAfter(qc, space, scope, null, madeFor)
         if (readFailed !== null || unknown) readViewsLater(qc, space, scope)
         throw e
       }
-      const readFailed = await readViewsAfter(qc, space, scope, list)
+      const readFailed = await readViewsAfter(qc, space, scope, list, madeFor)
       if (readFailed !== null) readViewsLater(qc, space, scope)
       return { list, readFailed }
     },
