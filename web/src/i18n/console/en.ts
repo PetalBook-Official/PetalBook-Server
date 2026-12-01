@@ -23,6 +23,10 @@ export const consoleEn: ConsoleMessages = {
     audit: 'Audit log',
     status: 'Server status',
   },
+  emergencyWarning: {
+    title: 'This organization requires single sign-on and has no ready emergency account',
+    body: 'If the identity provider fails, no administrator can get in. On the Members page, make an administrator who has a password and a passkey an emergency account.',
+  },
   version: {
     label: (v) => `Version ${v}`,
     title: 'This server’s version',
@@ -221,6 +225,8 @@ export const consoleEn: ConsoleMessages = {
       'One or two administrators who get into this organization with a password and a passkey when single sign-on does not work. The entry lasts one hour and opens administration only; every use is recorded and the other administrators are told.',
     emergencyNone:
       'No emergency account yet. Name one before this organization requires single sign-on: it is the way back in if the identity provider fails.',
+    emergencyRequired:
+      'This organization requires single sign-on and has no ready emergency account: if the identity provider fails, nobody can get in to manage it. Name one now.',
     makeEmergency: 'Make emergency account…',
     releaseEmergency: 'Release emergency account…',
     emergencyDialog: {

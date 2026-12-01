@@ -5,6 +5,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { tc } from '@/i18n/console'
 import { click, installDomShims, mount, settle, type FxMounted } from '@/testing/harness'
 import { addPerson, addTenant, tenancyOn } from '@/testing/adminScene'
+import type { FixtureData } from '@/api/fixtures/data/model'
 import { AdminGate } from '../AdminGate'
 
 // An organization's members page: the role and the state of a membership, its removal, and no control of the account.
@@ -22,7 +23,7 @@ let tenant = ''
 let person = ''
 let other = ''
 let readyId = ''
-async function open() {
+async function open(more?: (d: FixtureData) => void) {
   m = await mount(
     <SidebarProvider>
       <Routes>
@@ -52,6 +53,7 @@ async function open() {
           })
           d.admin.members[tenant] = [at(person, 'member'), at(ready.id, 'admin'), at(bare.id, 'admin')]
           readyId = ready.id
+          more?.(d)
         },
       },
       entries: () => [`/admin/t/${tenant}/users`],
@@ -131,5 +133,26 @@ describe('the members of an organization', () => {
     expect(document.querySelector('[data-slot="emergency-accounts"]')?.textContent).not.toContain(
       tc.members.emergencyNone,
     )
+  })
+
+  it('warns, on the whole console, while single sign-on is required and no emergency account is ready', async () => {
+    await open((d) => {
+      d.admin.tenantRules[tenant] = { 'signin.ssoOnly': { value: true, lower: null, inEffect: true } }
+    })
+    await settle(() => row() !== null, 'the member')
+    await settle(() => document.querySelector('[data-slot="emergency-warning"]') !== null, 'the warning')
+    const warning = document.querySelector('[data-slot="emergency-warning"]')!
+    expect(warning.getAttribute('role')).toBe('alert')
+    expect(warning.textContent).toContain(tc.emergencyWarning.title)
+    // The members page says it where the emergency accounts are.
+    expect(document.querySelector('[data-slot="emergency-accounts"] [role="alert"]')?.textContent).toContain(
+      tc.members.emergencyRequired,
+    )
+  })
+
+  it('does not warn while single sign-on is not required', async () => {
+    await open()
+    await settle(() => row() !== null, 'the member')
+    expect(document.querySelector('[data-slot="emergency-warning"]')).toBeNull()
   })
 })

@@ -271,7 +271,13 @@ export function MembersList({ tenant }: { tenant: string }) {
           <Badge variant="outline">{tm.emergencyCount(emergencyRows.length)}</Badge>
         </h2>
         <p className="text-sm text-muted-foreground">{tm.emergencyHelp}</p>
-        {emergencyRows.length === 0 && admins.isSuccess && (
+        {admins.data?.emergencyWarning && (
+          <p role="alert" className="flex items-start gap-2 text-sm font-medium text-destructive">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {tm.emergencyRequired}
+          </p>
+        )}
+        {emergencyRows.length === 0 && admins.isSuccess && !admins.data?.emergencyWarning && (
           <p role="status" className="flex items-start gap-2 text-sm text-amber-700 dark:text-amber-400">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             {tm.emergencyNone}

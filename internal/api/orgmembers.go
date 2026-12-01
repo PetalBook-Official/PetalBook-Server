@@ -94,10 +94,17 @@ func (s *server) adminListMembers(c *call) {
 	if next != nil {
 		nextCur = store.MemberCursorString(f.Sort, *next)
 	}
+	warn, err := s.emergencyWarning(c, t)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Members []orgMember `json:"members"`
 		Next    string      `json:"next"`
-	}{out, nextCur})
+		// EmergencyWarning: the organisation requires single sign-on and has no ready emergency account.
+		EmergencyWarning bool `json:"emergencyWarning"`
+	}{out, nextCur, warn})
 }
 
 func (s *server) toOrgMember(c *call, r store.MemberRow) orgMember {

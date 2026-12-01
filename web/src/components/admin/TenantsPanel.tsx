@@ -465,10 +465,13 @@ export function TenantPlanBlock({ tenant }: { tenant: Tenant }) {
         onSuccess: (r) => {
           setAsking(false)
           const head = r.plan ? tp.changed(r.plan.name) : tp.changedNone
-          setMessage({
-            tone: 'info',
-            text: r.cleared.length ? `${head}. ${tp.cleared(joinList(r.cleared.map((c) => nameOf(c.key))))}` : head,
-          })
+          const text = r.cleared.length ? `${head}. ${tp.cleared(joinList(r.cleared.map((c) => nameOf(c.key))))}` : head
+          const unc = r.ssoOnlyUncovered
+          setMessage(
+            unc && unc.count > 0
+              ? { tone: 'error', text: `${text}. ${tt.plans.uncovered(tenant.name, 1)}` }
+              : { tone: 'info', text },
+          )
         },
         onError: (e) => {
           setAsking(false)

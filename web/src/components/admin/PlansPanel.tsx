@@ -258,14 +258,19 @@ function PlanDetail({ plan, onBack }: { plan: Plan; onBack: () => void }) {
       {
         onSuccess: (r) => {
           done()
-          setMessage({
-            tone: 'info',
-            text: r.affected.length
-              ? tp.savedAffected(r.affected.length)
-              : rule
-                ? tp.ruleSaved(key)
-                : tp.ruleRemoved(key),
-          })
+          const unc = r.ssoOnlyUncovered
+          setMessage(
+            unc && unc.count > 0
+              ? { tone: 'error', text: tp.uncovered(unc.tenants.map((x) => x.name).join(', '), unc.count) }
+              : {
+                  tone: 'info',
+                  text: r.affected.length
+                    ? tp.savedAffected(r.affected.length)
+                    : rule
+                      ? tp.ruleSaved(key)
+                      : tp.ruleRemoved(key),
+                },
+          )
         },
         onError: (err) =>
           needsCapabilityConfirm(err)

@@ -295,10 +295,18 @@ func (s *server) adminPatchPlan(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// A rule that turns signin.ssoOnly on is not refused for the tenants without an emergency account: the answer
+	// names them (their administrators are warned in their console).
+	unc, err := s.settings.UncoveredBy(ctx, p.ID, "", settings.TurnsSSOOnlyOn(req.Rules))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		planResp
-		Affected []string `json:"affected"`
-	}{r, affected})
+		Affected         []string           `json:"affected"`
+		SSOOnlyUncovered settings.Uncovered `json:"ssoOnlyUncovered"`
+	}{r, affected, unc})
 }
 
 func nilIfMissing(m map[string]settings.Rule, k string) any {
@@ -398,5 +406,23 @@ func (s *server) adminPutTenantPlan(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	writeJSON(c.w, http.StatusOK, map[string]any{"plan": ref, "cleared": cleared})
+	// A plan whose rules turn signin.ssoOnly on is given even to a tenant without an emergency account: the answer
+	// says so.
+	turns := false
+	if id != "" {
+		rules, err := s.settings.PlanRules(ctx, id)
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		if r, ok := rules[settings.SigninSSOOnly]; ok {
+			turns = settings.TurnsSSOOnlyOn(map[string]*settings.Rule{settings.SigninSSOOnly: &r})
+		}
+	}
+	unc, err := s.settings.UncoveredBy(ctx, "", t.ID, turns)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusOK, map[string]any{"plan": ref, "cleared": cleared, "ssoOnlyUncovered": unc})
 }

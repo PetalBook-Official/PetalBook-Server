@@ -85,6 +85,18 @@ func (s *Service) SetEmergency(ctx context.Context, tenant, user string, on bool
 	return nil
 }
 
+// EmergencyWarning says whether the organisation's console warns its
+// administrators: its signin.ssoOnly is in effect (the settings' cache) and it
+// has no ready emergency account (one query, made only then). Asked by the
+// console's reads, never at the gate.
+func (s *Service) EmergencyWarning(ctx context.Context, tenant string) (bool, error) {
+	if tenant == "" || tenant == store.DefaultTenantID || !s.tenantSSOOnlyOn(ctx, tenant) {
+		return false, nil
+	}
+	_, n, err := store.SSOOnlyUncovered(ctx, s.st.Q(), "", tenant, 1)
+	return n > 0, err
+}
+
 // emergencyOffered says whether a session may be offered emergency entry to an
 // organisation whose ssoOnly holds it out: the person is an active
 // administrator who is one of its emergency accounts, passkeys work here, and

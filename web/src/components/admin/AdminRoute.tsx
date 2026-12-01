@@ -1,4 +1,5 @@
 import { Navigate, useLocation } from 'react-router'
+import { TriangleAlert } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { useTenant } from '@/api/admin'
 import { useSession } from '@/api/hooks'
@@ -140,12 +141,31 @@ function Console({ scope, segments, siteUser }: { scope: string | null; segments
               active={tab?.key}
             />
           )}
+          {org && scope !== null && tenant.data?.emergencyWarning && <EmergencyWarning />}
           <div className="min-w-0 animate-in duration-150 fade-in-0" key={`${section.key}/${tab?.key}`}>
             {tab?.render()}
           </div>
         </AdminPageHeader>
       )}
     </AdminLayout>
+  )
+}
+
+// The organization requires single sign-on and has no ready emergency account: said on every page of its console, as
+// nobody could get in to manage it if the identity provider failed.
+function EmergencyWarning() {
+  return (
+    <div
+      role="alert"
+      data-slot="emergency-warning"
+      className="mb-3 flex min-w-0 items-start gap-2 rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm"
+    >
+      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
+      <div className="min-w-0 space-y-1">
+        <p className="font-medium break-words text-destructive">{tc.emergencyWarning.title}</p>
+        <p className="break-words text-muted-foreground">{tc.emergencyWarning.body}</p>
+      </div>
+    </div>
   )
 }
 

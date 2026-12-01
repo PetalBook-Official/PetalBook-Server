@@ -101,6 +101,11 @@ export const tenantsEn: TenantsMessages = {
       n === 1
         ? 'Saved. 1 tenant has this plan and sees it at its next read.'
         : `Saved. ${n} tenants have this plan and see it at their next read.`,
+    // A change that turns single sign-on only on leaves organisations with no ready emergency account: not refused, said.
+    uncovered: (names: string, n: number) =>
+      n === 1
+        ? `${names} now requires single sign-on and has no ready emergency account: its administrators are warned in their console.`
+        : `${n} organizations now require single sign-on and have no ready emergency account (${names}${n > 20 ? ', …' : ''}): their administrators are warned in their console.`,
     rulesTitle: 'Rules of this plan',
     rulesHelp:
       'Each rule is the lowest source for the tenants on this plan. A limit the tenant also sets must be written as "Restrict" (a maximum) or "Lock".',

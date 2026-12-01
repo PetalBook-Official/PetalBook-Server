@@ -44,6 +44,50 @@ func SSOOnlyStored(ctx context.Context, q Q, tenant string) (bool, error) {
 	return n > 0, err
 }
 
+// UncoveredTenant is an organisation whose ssoOnly is stored with no ready
+// emergency account (SSOOnlyUncovered).
+type UncoveredTenant struct {
+	ID   string `json:"id"`
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+// SSOOnlyUncovered lists, by slug and at most limit of them, the organisations
+// of the plan (plan) or the one organisation (tenant) whose signin.ssoOnly is
+// stored on by any layer (as SSOOnlyStored reads it) and that have no ready
+// emergency account (an active administrator, enabled, with a password and a
+// passkey that presents), and how many there are in all. It is what a site
+// administrator's change of a plan, a plan given to a tenant or billing's rules
+// warn of: those changes are not refused. One query.
+func SSOOnlyUncovered(ctx context.Context, q Q, plan, tenant string, limit int) ([]UncoveredTenant, int, error) {
+	scope, arg := `t.plan_id = ?`, plan
+	if plan == "" {
+		scope, arg = `t.id = ?`, tenant
+	}
+	rows, err := q.Query(ctx, `SELECT t.id, t.slug, t.name, COUNT(*) OVER () FROM tenants t
+		WHERE `+scope+` AND t.id <> ?
+		AND EXISTS (SELECT 1 FROM layered_settings l WHERE l.key = ? AND l.value = 'true'
+			AND (l.layer_id = t.id AND l.layer IN (?, ?) OR l.layer = ? AND l.layer_id = t.plan_id))
+		AND NOT EXISTS (SELECT 1 FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.disabled = 0
+			WHERE m.tenant_id = t.id AND m.emergency = 1 AND m.role = 'admin' AND m.state = 'active'
+			AND EXISTS (SELECT 1 FROM passwords p WHERE p.user_id = u.id)
+			AND EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id = u.id AND k.unpresented = 0))
+		ORDER BY t.slug LIMIT ?`, arg, DefaultTenantID, ssoOnlyKey, LayeredTenant, LayeredSite, LayeredPlan, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out, n := []UncoveredTenant{}, 0
+	for rows.Next() {
+		var u UncoveredTenant
+		if err := rows.Scan(&u.ID, &u.Slug, &u.Name, &n); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, u)
+	}
+	return out, n, rows.Err()
+}
+
 // otherEmergency counts the tenant's emergency accounts other than except that
 // can be used: an active administrator whose account is live and enabled.
 func otherEmergency(ctx context.Context, q Q, tenant, except string) (int, error) {

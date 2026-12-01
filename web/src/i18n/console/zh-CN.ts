@@ -21,6 +21,11 @@ export const consoleZhCN = {
     audit: '审计日志',
     status: '服务器状态',
   },
+  // An organization that requires single sign-on with no ready emergency account: shown on every page of its console.
+  emergencyWarning: {
+    title: '这个组织要求单点登录，却没有可用的应急账号',
+    body: '如果身份提供方出问题，管理员将无法进入。请在「成员」里指定一位有密码和通行密钥的管理员作为应急账号。',
+  },
   version: {
     label: (v: string) => `版本 ${v}`,
     title: '这台服务器的版本',
@@ -216,6 +221,8 @@ export const consoleZhCN = {
     emergencyHelp:
       '一到两位管理员，在单点登录用不了时，用密码加通行密钥进入这个组织。进入后只持续一小时、只能使用管理功能，每次使用都会记录，并通知其他管理员。',
     emergencyNone: '还没有应急账号。要让这个组织只许单点登录，至少要先指定一个。',
+    emergencyRequired:
+      '这个组织要求单点登录，却没有可用的应急账号：身份提供方出问题时，没有人能进来管理。请现在指定一个。',
     makeEmergency: '设为应急账号…',
     releaseEmergency: '取消应急账号…',
     emergencyDialog: {

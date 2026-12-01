@@ -93,6 +93,10 @@ export const tenantsZhCN = {
     saving: '保存中…',
     saved: '已保存',
     savedAffected: (n: number) => `已保存。${n} 个租户在用这个套餐，下次读取时生效。`,
+    uncovered: (names: string, n: number) =>
+      n === 1
+        ? `${names} 现在要求单点登录，却没有可用的应急账号：它的管理员会在控制台看到警告。`
+        : `${n} 个组织现在要求单点登录，却没有可用的应急账号（${names}${n > 20 ? '，…' : ''}）：它们的管理员会在控制台看到警告。`,
     rulesTitle: '这个套餐的规则',
     rulesHelp: '每条规则都是用这个套餐的租户的最低来源。租户自己也能设置的限额，必须写成「限制到」某个上限或锁定。',
     noRules: '这个套餐还没有规则。',

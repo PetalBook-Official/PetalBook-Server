@@ -69,7 +69,7 @@ func TestAPlanThatSwitchesDomainsOffNeedsTheConfirmation(t *testing.T) {
 		f.root.do("PATCH", "/api/admin/plans/team", map[string]any{"rules": map[string]any{"features.domains": nil}}).want(t, 200, "")
 
 		// Billing (the internal writer) is refused the same way.
-		err := settings.Of(a.st).SetBilling(t.Context(), f.tenB, "billing", map[string]*settings.Rule{"features.domains": {Value: false}})
+		_, err := settings.Of(a.st).SetBilling(t.Context(), f.tenB, "billing", map[string]*settings.Rule{"features.domains": {Value: false}})
 		if se, ok := err.(*settings.Error); !ok || se.Code != "confirm_required" {
 			t.Fatalf("billing: %v", err)
 		}
@@ -77,7 +77,7 @@ func TestAPlanThatSwitchesDomainsOffNeedsTheConfirmation(t *testing.T) {
 			t.Fatal(v)
 		}
 		// A tenant that uses nothing of it is billed directly.
-		if err := settings.Of(a.st).SetBilling(t.Context(), f.tenC, "billing", map[string]*settings.Rule{"features.domains": {Value: false}}); err != nil {
+		if _, err := settings.Of(a.st).SetBilling(t.Context(), f.tenC, "billing", map[string]*settings.Rule{"features.domains": {Value: false}}); err != nil {
 			t.Fatal(err)
 		}
 	})

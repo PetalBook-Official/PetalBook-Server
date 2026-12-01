@@ -9727,13 +9727,25 @@ internal billing module's unit; the site's administrators define them.
   (`400 setting_rule_needs_max`); a manual rule may still be a default. In `PATCH`, a key with `null` leaves the plan.
   `409 plan_in_use` (with `tenants`) when a tenant has a plan being deleted,
   `409 plan_limit` at 100 plans, `409 exists` for a slug in use. `PATCH`
-  answers `affected`, the tenants that have the plan.
+  answers `affected`, the tenants that have the plan, and `ssoOnlyUncovered`
+  (below).
 - `PUT /api/admin/tenants/{tenant}/plan` `{"plan": "slug"|null}` gives a tenant a
   plan. It clears **every** manual rule of the tenant, undated adjustments and
   dated grants alike (a grant that should outlive the change is set again
   after it), the rule of `features.tenantAudit` included (a site administrator
-  sets it again after the change). Billing's rules stay. The answer is `{"plan", "cleared": [...]}`,
+  sets it again after the change). Billing's rules stay. The answer is `{"plan", "cleared": [...], "ssoOnlyUncovered"}`,
   each rule with its `key`.
+- **`ssoOnlyUncovered`** `{"tenants": [{id, slug, name}], "count"}`: a change that
+  turns `signin.ssoOnly` on (a plan's rule, a plan given to a tenant, and
+  billing's rules through `settings.BillingWriter`, whose `SetBilling` returns it)
+  is **not refused** for want of an emergency account, as an organisation's own
+  change is (`409 emergency_required`): it is the site's, over possibly many
+  organisations. Its answer names the organisations it leaves with `ssoOnly`
+  stored on by any layer and no ready emergency account (an active, enabled
+  administrator with a password and a passkey that presents): at most 20 by slug,
+  and `count` of all, from one query; `{"tenants": [], "count": 0}` without a
+  query when the change does not turn it on. Their administrators are warned in
+  their console (`emergencyWarning` on the members list).
 - Plans are held in memory as one snapshot with its own generation; a plan
   change recomputes the tenants lazily at their next read.
 
@@ -12703,6 +12715,15 @@ held to its SSO; the way back in when the SSO fails is an emergency account.
   who later loses the password or the last passkey keeps the flag (the account is
   theirs and is not blocked); the row says `ready: false` and the account cannot be
   used for emergency entry until it is ready again.
+- **The console's warning.** `GET /api/admin/tenants/{tenant}` (the one
+  tenant, not the list) and the members list answer `"emergencyWarning": true`
+  while the organisation's `ssoOnly` is in effect and it has no ready emergency
+  account (one designated, active, enabled, with a password and a passkey that
+  presents): a site administrator's plan or billing rule turned it on (they are
+  not refused, see `ssoOnlyUncovered` under "Plans"), or the only one lost its
+  readiness. It costs a cached read, and one query only while `ssoOnly` is in
+  effect; the gate never asks it. The web shows it on every page of the
+  organisation's console and on the members page.
 - Turning `signin.ssoOnly` on needs at least one emergency administrator
   (`409 emergency_required`). Taking away the last one of a tenant whose
   `ssoOnly` is stored on (releasing, demoting, suspending, removing, leaving, an

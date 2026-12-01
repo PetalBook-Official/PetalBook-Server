@@ -2434,6 +2434,8 @@ export interface Tenant extends TenantRef {
   usage: TenantUsage
   created: string
   updated: string
+  // Only on GET /api/admin/tenants/{tenant}: it requires single sign-on (in effect) and has no ready emergency account.
+  emergencyWarning?: boolean
 }
 export type TenantOrigin = 'default' | 'admin' | 'self'
 // GET /api/admin/tenants/{tenant}/overview: a tenant's page in one call.
@@ -2502,6 +2504,12 @@ export interface PlanWrite {
   description?: string
   // A key with null leaves the plan.
   rules?: Record<string, PlanRule | null>
+}
+// The organisations a change of the site's rules left with single sign-on only and no ready emergency account (a plan's
+// rules, a plan given to a tenant): at most 20 of them by slug, and how many in all. The change is not refused.
+export interface SSOOnlyUncovered {
+  tenants: { id: string; slug: string; name: string }[]
+  count: number
 }
 // What a change of plan cleared: the manual rules the tenant had.
 export interface ClearedRule {
@@ -3032,6 +3040,8 @@ export interface OrgMember {
 export interface OrgMembersPage {
   members: OrgMember[]
   next: string
+  // The organization requires single sign-on (in effect) and has no ready emergency account.
+  emergencyWarning?: boolean
 }
 export interface OrgMembersParams {
   q?: string

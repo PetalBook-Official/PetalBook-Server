@@ -657,6 +657,12 @@ function applyBulk(c: Ctx, plan: { action: string; spaces: string[]; users: stri
 }
 
 // An organization's memberships as the members list shows them: the name and address of the account and nothing else.
+// The console's warning: the tenant requires single sign-on and no emergency account of it is ready.
+function emergencyWarning(c: Ctx, tenant: string): boolean {
+  if (A(c).tenantRules[tenant]?.['signin.ssoOnly']?.value !== true) return false
+  return !membersOf(c, tenant).some((m) => m.emergency && memberView(c, m).ready)
+}
+
 function memberView(c: Ctx, m: OrgMemberRec) {
   const u = find(c.data.auth.users, (x) => x.id === m.userId, 'the person')
   return {
@@ -693,7 +699,7 @@ export const adminRoutes: Route[] = [
         .filter((m) => !q.get('state') || m.state === q.get('state'))
       rows.sort((a, b) => a.name.localeCompare(b.name))
       const p = page(c, rows)
-      return { members: p.items, next: p.next }
+      return { members: p.items, next: p.next, emergencyWarning: emergencyWarning(c, c.params.tenant) }
     },
   ],
   [
@@ -1348,11 +1354,13 @@ export const adminRoutes: Route[] = [
   [
     'GET',
     '/api/admin/tenants/:id',
-    (c) =>
-      tenantView(
+    (c) => ({
+      ...tenantView(
         c,
         find(A(c).tenants, (t) => t.id === c.params.id, 'the tenant'),
       ),
+      emergencyWarning: emergencyWarning(c, c.params.id),
+    }),
   ],
   [
     'GET',
@@ -1403,7 +1411,7 @@ export const adminRoutes: Route[] = [
       const plan = c.body.plan ? find(A(c).plans, (p) => p.slug === c.body.plan, 'the plan') : null
       planRefusal(c, plan?.rules as Record<string, unknown> | undefined, [t.id])
       t.plan = plan ? { slug: plan.slug, name: plan.name } : null
-      return { plan: t.plan, cleared: [] }
+      return { plan: t.plan, cleared: [], ssoOnlyUncovered: { tenants: [], count: 0 } }
     },
   ],
   [
@@ -1707,6 +1715,7 @@ export const adminRoutes: Route[] = [
         affected: A(c)
           .tenants.filter((t) => t.plan?.slug === p.slug)
           .map((t) => t.id),
+        ssoOnlyUncovered: { tenants: [], count: 0 },
       }
     },
   ],

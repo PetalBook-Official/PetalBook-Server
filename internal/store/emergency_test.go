@@ -258,3 +258,71 @@ func TestTheLastEmergencyAccountStaysWhateverLayerHoldsSSOOnly(t *testing.T) {
 		})
 	}
 }
+
+// The organisations a change of a plan (or of one tenant's rules) leaves with
+// ssoOnly stored and no ready emergency account: one query, a capped list by
+// slug and the count of all. An emergency account that is not ready does not
+// cover its organisation.
+func TestTheOrganisationsLeftWithoutAnEmergencyAccountAreCounted(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Now()
+		if err := store.InsertPlan(ctx, st.Q(), store.Plan{ID: "P1", Slug: "strict", Name: "Strict"}); err != nil {
+			t.Fatal(err)
+		}
+		org := func(id string, plan bool) {
+			if err := st.CreateTenant(ctx, store.Tenant{ID: id, Slug: "org-" + id, Name: "Org " + id, Created: now, Updated: now}); err != nil {
+				t.Fatal(err)
+			}
+			if plan {
+				if err := store.SetTenantPlan(ctx, st.Q(), id, "P1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		org("T1", true)
+		org("T2", true)
+		org("T3", true)
+		org("T4", true)
+		org("T5", false)
+		// T1 has a ready emergency account; T2 has one whose passkey was added without presenting one.
+		for i, ten := range []string{"T1", "T2"} {
+			id := orgWithPeople2(t, st, "E"+ten, ten, "admin")
+			ready(t, st, id, false)
+			if err := store.SetEmergency(ctx, st.Q(), ten, id, true); err != nil {
+				t.Fatal(err)
+			}
+			if i == 1 {
+				if _, err := st.Q().Exec(ctx, `UPDATE passkeys SET unpresented = 1 WHERE user_id = ?`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: store.LayeredPlan, LayerID: "P1", Key: "signin.ssoOnly", Source: store.SourcePlan, Value: "true", Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		got, n, err := store.SSOOnlyUncovered(ctx, st.Q(), "P1", "", 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != 3 || len(got) != 2 || got[0].ID != "T2" || got[1].ID != "T3" || got[0].Slug != "org-T2" || got[0].Name != "Org T2" {
+			t.Fatalf("by the plan: %d %+v", n, got)
+		}
+		if got, n, err := store.SSOOnlyUncovered(ctx, st.Q(), "", "T1", 20); err != nil || n != 0 || len(got) != 0 {
+			t.Fatalf("T1 is covered: %d %+v %v", n, got, err)
+		}
+		if got, n, err := store.SSOOnlyUncovered(ctx, st.Q(), "", "T4", 20); err != nil || n != 1 || len(got) != 1 || got[0].ID != "T4" {
+			t.Fatalf("T4 is not: %d %+v %v", n, got, err)
+		}
+		// T5 has no plan; billing's rule turns it on.
+		if got, n, err := store.SSOOnlyUncovered(ctx, st.Q(), "", "T5", 20); err != nil || n != 0 || len(got) != 0 {
+			t.Fatalf("T5 without a rule: %d %+v %v", n, got, err)
+		}
+		if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: store.LayeredSite, LayerID: "T5", Key: "signin.ssoOnly", Source: store.SourceBilling, Value: "true", Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		if got, n, err := store.SSOOnlyUncovered(ctx, st.Q(), "", "T5", 20); err != nil || n != 1 || len(got) != 1 {
+			t.Fatalf("T5 by billing: %d %+v %v", n, got, err)
+		}
+	})
+}

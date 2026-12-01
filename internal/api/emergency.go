@@ -79,6 +79,14 @@ func (s *server) emergencyHolds(c *call, tenant string) bool {
 	return tenant != "" && s.gateOf(c, tenant).Code == auth.GateEmergency
 }
 
+// emergencyWarning is auth.Service.EmergencyWarning; none in single-user mode.
+func (s *server) emergencyWarning(c *call, tenant string) (bool, error) {
+	if s.single || s.auth == nil {
+		return false, nil
+	}
+	return s.auth.EmergencyWarning(c.r.Context(), tenant)
+}
+
 // emergencyBegin answers POST /api/session/emergency/begin {"tenant"}: the
 // signed-in person, an emergency account of the organisation whose password
 // signed this session in, starts presenting a passkey for emergency entry.
