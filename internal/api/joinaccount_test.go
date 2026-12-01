@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"petalbook.app/server/internal/auth"
@@ -81,6 +82,52 @@ func TestAnInviteToAnAddressWithAnAccountMakesAMembershipWhenTheyAccept(t *testi
 		personalSignIn.do("POST", "/api/login", good("ann")).want(t, 200, "")
 		if rows := f.admB.audit(t, "member_added"); len(rows) != 2 {
 			t.Fatalf("%d member_added rows: %v", len(rows), rows)
+		}
+	})
+}
+
+// The same person accepting several invitations to one organisation at once is
+// put in once: the others are 409 already_member, leave their invitation good,
+// and write no second member_added.
+func TestInvitesAcceptedAtOnceAddThePersonOnce(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		personalAccount(t, a, "ann", "ann@example.test", true)
+		const n = 8
+		toks := make([]string, n)
+		clients := make([]*client, n)
+		for i := range toks {
+			toks[i] = f.admB.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "").body["token"].(string)
+			clients[i] = a.newClient("")
+			clients[i].do("POST", "/api/login", good("ann")).want(t, 200, "")
+		}
+		usedBefore := rowCount(t, a, `SELECT COUNT(*) FROM invites WHERE used <> 0 AND tenant_id = ?`, f.tenB)
+		addedBefore := len(f.admB.audit(t, "member_added"))
+		codes := make([]int, n)
+		var wg sync.WaitGroup
+		for i := range toks {
+			wg.Go(func() { codes[i] = clients[i].do("POST", "/api/account/invites/accept", map[string]any{"token": toks[i]}).code })
+		}
+		wg.Wait()
+		ok := 0
+		for _, c := range codes {
+			switch c {
+			case 201:
+				ok++
+			case 409:
+			default:
+				t.Errorf("answered %d", c)
+			}
+		}
+		if ok != 1 {
+			t.Errorf("%d accepted: %v", ok, codes)
+		}
+		if used := rowCount(t, a, `SELECT COUNT(*) FROM invites WHERE used <> 0 AND tenant_id = ?`, f.tenB) - usedBefore; used != 1 {
+			t.Errorf("%d invitations used up", used)
+		}
+		if rows := len(f.admB.audit(t, "member_added")) - addedBefore; rows != 1 {
+			t.Errorf("%d member_added rows", rows)
 		}
 	})
 }

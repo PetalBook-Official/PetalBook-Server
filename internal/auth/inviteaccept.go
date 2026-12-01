@@ -61,7 +61,7 @@ func (s *Service) AcceptInviteAs(ctx context.Context, u store.User, token, ip st
 		}
 	}
 	if _, err := store.GetMembership(ctx, s.st.Q(), inv.TenantID, u.ID); err == nil {
-		return nil, coded(409, "already_member", "You are in this organization already.")
+		return nil, errAlreadyMember()
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
@@ -69,16 +69,21 @@ func (s *Service) AcceptInviteAs(ctx context.Context, u store.User, token, ip st
 	if err != nil {
 		return nil, err
 	}
+	// The membership first: an accept that runs at the same time and put the
+	// person in already (added false) rolls this one back, so the invitation
+	// stays good and nothing is audited twice.
 	err = s.st.Tx(ctx, func(q store.Q) error {
+		if added, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: inv.TenantID, User: u.ID, Role: inv.Role, Via: store.ViaInvite, Now: s.now(), PeopleCap: peopleCap}); errors.Is(err, store.ErrPeopleLimit) {
+			return errPeopleLimit()
+		} else if err != nil {
+			return err
+		} else if !added {
+			return errAlreadyMember()
+		}
 		if used, err := store.UseInvite(ctx, q, inv.ID, u.ID, s.now()); err != nil {
 			return err
 		} else if !used {
 			return errf(NotFound, "That invite is not valid.")
-		}
-		if _, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: inv.TenantID, User: u.ID, Role: inv.Role, Via: store.ViaInvite, Now: s.now(), PeopleCap: peopleCap}); errors.Is(err, store.ErrPeopleLimit) {
-			return errPeopleLimit()
-		} else if err != nil {
-			return err
 		}
 		return s.joinInvitedGroups(ctx, q, u, inv.Groups)
 	})
@@ -89,4 +94,8 @@ func (s *Service) AcceptInviteAs(ctx context.Context, u store.User, token, ip st
 	s.Audit(AuditEvent{Kind: "member_added", Tenant: inv.TenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip,
 		Detail: map[string]any{"via": store.ViaInvite, "role": inv.Role, "invite": inv.ID}})
 	return &AcceptedInvite{Tenant: inv.TenantID, Role: inv.Role}, nil
+}
+
+func errAlreadyMember() error {
+	return coded(409, "already_member", "You are in this organization already.")
 }
