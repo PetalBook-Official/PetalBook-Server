@@ -9,6 +9,7 @@ export type SectionId =
   | 'tokens'
   | 'connections'
   | 'usage'
+  | 'organizations'
   | 'general'
   | 'types'
   | 'templates'
@@ -32,6 +33,7 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: 'tokens', group: 'account' },
   { id: 'connections', group: 'account' },
   { id: 'usage', group: 'account' },
+  { id: 'organizations', group: 'account' },
   { id: 'general', group: 'space' },
   { id: 'types', group: 'space' },
   { id: 'templates', group: 'space' },
@@ -76,6 +78,7 @@ export function visibleSections(v: Visibility): SectionDef[] {
       case 'security':
       case 'connections':
       case 'usage':
+      case 'organizations':
         return v.mode === 'accounts' && v.signedIn
       case 'preferences':
         return true

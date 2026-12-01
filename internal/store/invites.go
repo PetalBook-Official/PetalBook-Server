@@ -29,6 +29,13 @@ type Invite struct {
 	Groups []string
 }
 
+// ForNewAccountOnly says that accepting the invite can only make an account: it
+// makes a site administrator, or is for the personal home, which has no
+// memberships. An account that exists cannot accept it (3.7).
+func (i Invite) ForNewAccountOnly() bool {
+	return i.SiteAdmin || i.TenantID == "" || i.TenantID == DefaultTenantID
+}
+
 func InsertInvite(ctx context.Context, q Q, i Invite) error {
 	if i.TenantID == "" {
 		i.TenantID = DefaultTenantID

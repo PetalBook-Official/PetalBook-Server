@@ -8,16 +8,7 @@ import { ApiError } from '@/api/client'
 import { keys, useSession } from '@/api/hooks'
 import type { MemberState, OrgMember, OrgMembersParams, Role } from '@/api/types'
 import { FormMessage } from '@/components/auth/Field'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { TakeOutDialog } from '@/components/organizations/TakeOutDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -101,21 +92,6 @@ export function MembersList({ tenant }: { tenant: string }) {
       reload()
     }
   }
-  const remove = async (m: OrgMember) => {
-    setBusy(m.userId)
-    setError('')
-    try {
-      await inScope(() => adminApi.removeOrgMember(tenant, m.userId))
-      toast.success(tm.removed(m.name))
-    } catch (e) {
-      setError(explain(e))
-    } finally {
-      setBusy(null)
-      setRemoving(null)
-      reload()
-    }
-  }
-
   const columns = useMemo<Column<OrgMember>[]>(
     () => [
       {
@@ -318,27 +294,16 @@ export function MembersList({ tenant }: { tenant: string }) {
           ) : undefined
         }
       />
-      <AlertDialog open={removing !== null} onOpenChange={(open) => !open && setRemoving(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="break-words">{removing ? tm.removeTitle(removing.name) : ''}</AlertDialogTitle>
-            <AlertDialogDescription>{tm.removeHelp}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{tm.cancel}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={busy !== null}
-              onClick={(e) => {
-                e.preventDefault()
-                if (removing) void remove(removing)
-              }}
-            >
-              {busy !== null ? tm.removing : tm.removeConfirm}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {removing && (
+        <TakeOutDialog
+          tenant={tenant}
+          tenantName=""
+          user={removing.userId}
+          name={removing.name}
+          onClose={() => setRemoving(null)}
+          onDone={reload}
+        />
+      )}
     </div>
   )
 }

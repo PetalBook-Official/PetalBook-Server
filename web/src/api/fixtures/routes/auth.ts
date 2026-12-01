@@ -93,7 +93,15 @@ export const authRoutes: Route[] = [
     (c) => {
       const inv = c.data.auth.invite
       if (!inv || inv.token !== c.body.token) throw new Refusal(404, 'not_found', 'the invite is not valid')
-      return { role: inv.role, expires: '2099-01-01T00:00:00Z', username: '', name: '', email: '', ...inv.fill }
+      return {
+        role: inv.role,
+        expires: '2099-01-01T00:00:00Z',
+        username: '',
+        name: '',
+        email: '',
+        tenant: inv.tenant ?? null,
+        ...inv.fill,
+      }
     },
   ],
   [

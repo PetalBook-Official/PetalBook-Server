@@ -27,6 +27,7 @@ describe('which sections are shown', () => {
       'tokens',
       'connections',
       'usage',
+      'organizations',
       'general',
       'types',
       'templates',
@@ -44,6 +45,7 @@ describe('which sections are shown', () => {
       'tokens',
       'connections',
       'usage',
+      'organizations',
       'general',
       'types',
       'templates',
@@ -60,6 +62,7 @@ describe('which sections are shown', () => {
       'tokens',
       'connections',
       'usage',
+      'organizations',
       'general',
       'sync',
     ])
@@ -78,6 +81,7 @@ describe('which sections are shown', () => {
       'tokens',
       'connections',
       'usage',
+      'organizations',
       'general',
       'members',
       'sync',
@@ -95,6 +99,7 @@ describe('which sections are shown', () => {
       'tokens',
       'connections',
       'usage',
+      'organizations',
     ])
     expect(ids({ ...single, hasSpace: false })).toEqual(['preferences'])
   })

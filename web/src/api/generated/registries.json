@@ -647,7 +647,15 @@
           "site": false
         },
         {
+          "name": "member_added",
+          "site": false
+        },
+        {
           "name": "member_changed",
+          "site": false
+        },
+        {
+          "name": "member_left",
           "site": false
         },
         {

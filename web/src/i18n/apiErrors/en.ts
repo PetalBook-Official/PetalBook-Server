@@ -130,6 +130,17 @@ export const apiErrorsEn: ApiErrorTexts = {
     'You have asked to join this organization already. Wait for its answer, or withdraw that request first.',
   join_decided: 'This request is no longer waiting: it was decided, withdrawn or cancelled, or it expired.',
   join_limit: 'This organization has too many requests to join waiting. Try again later.',
+  already_member: 'You are in this organization already.',
+  invite_new_account: 'This invitation makes a new account, so an account that exists cannot accept it.',
+  invite_other_address:
+    'This invitation was sent to another address. Sign in as the account that has that address, or verify the address on this one first.',
+  sign_in_required: 'An account already has the address this invitation was sent to. Sign in to it to accept.',
+  join_not_allowed: 'Your verified addresses do not let you join this organization this way.',
+  join_address_changed:
+    'The address this request was made with is no longer a verified address of that account. Deny the request.',
+  join_person_gone: 'The person who asked has no account that can join now. Deny the request.',
+  session_scoped:
+    'This sign-in is for one organization only. Sign in with your own password, passkey or sign-in to use the rest of your account.',
   tenant_disabled: 'This organization is disabled: nobody joins it now.',
   already_linked: 'You already have an account linked at this provider. Unlink it first to link another.',
   last_method: 'This is the last way to sign in. Set a password or link another sign-in method first.',

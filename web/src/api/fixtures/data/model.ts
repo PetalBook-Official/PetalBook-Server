@@ -2,6 +2,7 @@
 // decides anything; the routes read and write these arrays.
 
 import type {
+  JoinableOrg,
   JoinStatus,
   RegistrationMode,
   CaptchaProvider,
@@ -108,6 +109,8 @@ export interface AuthData {
   registerMode: RegistrationMode
   forgot: boolean
   orgCreation: boolean
+  // The organizations the person may join by a verified address of theirs (3.7), with how and their pending request.
+  joinable: JoinableOrg[]
   // Some verified domain joins people to its organisation at sign-up (3.6 d5), by mode: an address there
   // registers in it even while `register` is false.
   joinDomains: Record<string, { mode: 'auto' | 'request'; tenant: { slug: string; name: string } }>
@@ -118,6 +121,8 @@ export interface AuthData {
   // The invite that exists from the start.
   invite: {
     token: string
+    // The organization the invitation is for: a person who is signed in accepts it as themself.
+    tenant?: { id: string; slug: string; name: string }
     role: 'member' | 'viewer' | 'admin'
     fill?: { username: string; name: string; email: string }
   } | null
@@ -299,6 +304,7 @@ export function createData(options: FixtureOptions = {}): FixtureData {
       registerMode: 'invite',
       forgot: false,
       orgCreation: false,
+      joinable: [],
       joinDomains: {},
       joinWaiting: {},
       invite: options.invite ?? null,

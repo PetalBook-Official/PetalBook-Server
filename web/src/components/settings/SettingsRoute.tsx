@@ -14,6 +14,7 @@ import { GeneralPanel } from './GeneralPanel'
 import { ConnectionsPanel } from './ConnectionsPanel'
 import { ImportPanel } from './ImportPanel'
 import { PreferencesPanel } from './PreferencesPanel'
+import { OrganizationsPanel } from './OrganizationsPanel'
 import { ProfilePanel } from './ProfilePanel'
 import { SecurityPanel } from './SecurityPanel'
 import { ProblemDot } from './ProblemDot'
@@ -106,6 +107,9 @@ export default function SettingsRoute() {
             <TokensPanel />
           </Suspense>
         )
+        break
+      case 'organizations':
+        body = <OrganizationsPanel />
         break
       case 'connections':
         body = <ConnectionsPanel />

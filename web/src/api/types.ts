@@ -1050,6 +1050,16 @@ export type ErrorCode =
   | 'join_pending'
   | 'join_decided'
   | 'join_limit'
+  // An account that exists joining an organization (3.7).
+  | 'already_member'
+  | 'last_admin'
+  | 'invite_new_account'
+  | 'invite_other_address'
+  | 'sign_in_required'
+  | 'join_not_allowed'
+  | 'join_address_changed'
+  | 'join_person_gone'
+  | 'session_scoped'
   | 'tenant_disabled'
   | 'tenant_sso_required'
   | 'session_expired_for_tenant'
@@ -1515,6 +1525,66 @@ export interface InviteCheck {
   username?: string
   name?: string
   email?: string
+  // The organization the invitation is for (null: none, the personal home).
+  tenant?: TenantRef | null
+}
+
+// --- joining and leaving organizations as an account that exists (3.7, docs/api.md "Joining, leaving, and creating organisations") ---
+
+// What taking a person out of an organization would do (GET /api/account/tenants/{tenant}/leave, and
+// GET /api/admin/tenants/{tenant}/members/{id}/removal): their spaces of it that are recycled, handed on or left,
+// what ends with it, what stops it (blockers: last_admin, last_local_admin) and the spaces that need an heir.
+export interface MembershipRemovalPlan {
+  tenant: TenantRef
+  user: { id: string; username: string }
+  recycle: { space: { id: string; name: string }; bytes: number }[]
+  transfer: {
+    space: { id: string; name: string }
+    to: { id: string; username: string }
+    why: string
+    credential: string
+  }[]
+  leave: { space: { id: string; name: string }; role: string }[]
+  revoke: { tokens: number; grants: number; groups: number }
+  needsHeir: { id: string; name: string }[]
+  blockers: { reason: string; message?: string }[]
+  bytes: number
+  recycleDays: number
+}
+// The body of the DELETE: an heir for a space by its id, or one for all of them.
+export interface MembershipRemovalBody {
+  heir?: string
+  transfers?: Record<string, string>
+  reason?: string
+}
+// A person's request to join an organization by a verified address of theirs.
+export interface AccountJoinRequest {
+  id: string
+  state: 'pending' | 'approved' | 'denied' | 'withdrawn' | 'expired' | 'cancelled'
+  created: string
+  expires: string
+}
+// An organization the person may join, and how: auto (at once), request (an administrator decides), sso (by signing in
+// through its own single sign-on).
+export interface JoinableOrg {
+  tenant: TenantRef
+  domain: string
+  join: 'auto' | 'request' | 'sso'
+  request: AccountJoinRequest | null
+}
+export interface JoinableList {
+  organizations: JoinableOrg[]
+  // The site lets people make organizations and this person is under their cap.
+  canCreate: boolean
+}
+export type JoinAnswer = { joined: true; tenant: TenantRef } | { request: AccountJoinRequest; tenant: TenantRef }
+export interface InviteAccepted {
+  tenant: TenantRef | null
+  role: Role
+}
+export interface OrganizationMade {
+  tenant: TenantRef
+  role: Role
 }
 
 export type OidcIntent = 'login' | 'setup' | 'invite'

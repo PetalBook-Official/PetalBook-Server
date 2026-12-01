@@ -398,7 +398,7 @@ func (s *Service) AcceptInvite(ctx context.Context, token, username, name, passw
 	// An invitation sent to an address an account holds verified is for that
 	// person: they sign in to it and accept there (AcceptInviteAs), and it is not
 	// made into a second account. Said to the holder of the link only.
-	if inv.Email != "" && !inv.SiteAdmin {
+	if inv.Email != "" && !inv.ForNewAccountOnly() {
 		if row, err := store.EmailOwner(ctx, s.st.Q(), inv.Email); err == nil && !row.UserDeleted && row.Holds() {
 			return nil, coded(409, "sign_in_required", "An account already has this address: sign in to it to accept this invitation.")
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {

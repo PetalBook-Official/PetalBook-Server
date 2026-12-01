@@ -43,7 +43,7 @@ func (s *Service) AcceptInviteAs(ctx context.Context, u store.User, token, ip st
 		return nil, err
 	}
 	s.refundIP(ip)
-	if inv.SiteAdmin || inv.TenantID == store.DefaultTenantID || inv.TenantID == "" {
+	if inv.ForNewAccountOnly() {
 		return nil, coded(403, "invite_new_account", "This invitation makes a new account; it cannot be accepted by an account that exists.")
 	}
 	if s.st.TenantDisabled(inv.TenantID) {
