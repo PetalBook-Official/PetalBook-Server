@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"
@@ -75,6 +76,9 @@ type Config struct {
 	Users tokens.Users
 	// Machine says whether MCP, and with it the authorization server, is on.
 	Machine *tokens.Service
+	// Gates judges a grant's recorded proof against its tenant's sign-in rules
+	// (auth.Service); nil in single-user mode, where nothing is gated.
+	Gates Gates
 	// Issuer is the public origin of the server; tokens are bound to
 	// Issuer+ResourcePath.
 	Issuer string
@@ -86,6 +90,13 @@ type Config struct {
 	// CIMDClient fetches client metadata documents; nil is a client that
 	// refuses private addresses. Tests replace it.
 	CIMDClient *http.Client
+}
+
+// Gates is what the authorization server asks of the sign-in rules of an
+// organisation: whether a grant made by a session with that proof may act in
+// it now (auth.Service.GrantGate).
+type Gates interface {
+	GrantGate(ctx context.Context, userID, tenant string, proof store.Proof) (auth.Gate, error)
 }
 
 // Service is safe for concurrent use.

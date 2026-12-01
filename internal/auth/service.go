@@ -273,13 +273,23 @@ type Grant struct {
 	Spaces []string
 	// Tenant is the tenant the credential is bound to: what it acts in.
 	Tenant string
-	set    map[string]struct{}
+	// Proof is how the session that made the credential had proved itself to
+	// Tenant (see store.APIToken.Proof): what GrantGate judges at a request.
+	Proof store.Proof
+	set   map[string]struct{}
 }
 
 // BoundTo sets the tenant the grant acts in, on a grant just made (before it
 // is shared), and returns it.
 func (g *Grant) BoundTo(tenant string) *Grant {
 	g.Tenant = tenant
+	return g
+}
+
+// Proved sets how the session that made the grant had proved itself to its
+// tenant, on a grant just made (before it is shared), and returns it.
+func (g *Grant) Proved(p store.Proof) *Grant {
+	g.Proof = p
 	return g
 }
 

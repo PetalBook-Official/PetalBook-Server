@@ -13,6 +13,7 @@ import (
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/sentence"
 	"petalbook.app/server/internal/spaces"
@@ -108,6 +109,9 @@ func (s *server) tokenPrincipal(r *http.Request, secret string) (*auth.Principal
 	if err != nil {
 		return nil, err
 	}
+	if err := s.gateGrant(r.Context(), p); err != nil {
+		return nil, err
+	}
 	if s.single {
 		// The built-in user as the server has it, not a copy read at another time.
 		p.User = s.local
@@ -126,6 +130,10 @@ func (s *server) failToken(w http.ResponseWriter, e *tokens.Error) {
 	}
 	if e.Feature != "" {
 		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: sentence.End(e.Msg), Feature: e.Feature})
+		return
+	}
+	if e.Tenant != "" {
+		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: sentence.End(e.Msg), Tenant: e.Tenant, Start: e.Start})
 		return
 	}
 	writeError(w, e.Status, e.Code, e.Msg)
@@ -178,12 +186,15 @@ type tokenResp struct {
 	Access string           `json:"access"`
 	Spaces []tokenSpaceResp `json:"spaces"`
 	// Tenant is the id of the tenant it is bound to.
-	Tenant   string  `json:"tenant"`
-	Created  string  `json:"created"`
-	Expires  *string `json:"expires"`
-	LastUsed *string `json:"lastUsed"`
-	Revoked  *string `json:"revoked"`
-	State    string  `json:"state"`
+	Tenant string `json:"tenant"`
+	// NeedsRemake: the organisation it is bound to asks for its single sign-on and the token was not made with
+	// it; it is refused until a new one is made after signing in through it.
+	NeedsRemake bool    `json:"needsRemake"`
+	Created     string  `json:"created"`
+	Expires     *string `json:"expires"`
+	LastUsed    *string `json:"lastUsed"`
+	Revoked     *string `json:"revoked"`
+	State       string  `json:"state"`
 }
 
 type adminTokenResp struct {
@@ -203,7 +214,7 @@ func timeOrNil(t time.Time) *string {
 	return &v
 }
 
-func toToken(t store.APIToken, now time.Time) tokenResp {
+func (s *server) toToken(ctx context.Context, t store.APIToken, now time.Time) tokenResp {
 	state := "active"
 	switch {
 	case !t.Revoked.IsZero():
@@ -216,7 +227,42 @@ func toToken(t store.APIToken, now time.Time) tokenResp {
 		sp[i] = tokenSpaceResp{x.ID, x.Name}
 	}
 	return tokenResp{ID: t.ID, Name: t.Name, Prefix: t.Prefix, Access: t.Access, Spaces: sp, Tenant: t.TenantID, Created: rfc3339(t.Created),
-		Expires: timeOrNil(t.Expires), LastUsed: timeOrNil(t.LastUsed), Revoked: timeOrNil(t.Revoked), State: state}
+		Expires: timeOrNil(t.Expires), LastUsed: timeOrNil(t.LastUsed), Revoked: timeOrNil(t.Revoked), State: state,
+		NeedsRemake: state == "active" && s.needsRemake(ctx, t.UserID, t.TenantID, t.Proof)}
+}
+
+// gateGrant refuses a token or an OAuth grant that the organisation it is bound to no longer lets act (3.7,
+// auth.Service.GrantGate): from memory, nothing is read from the database. A token is answered 403, as a
+// session is; a grant of the authorization server 401 invalid_token, so that a client goes on to refresh and,
+// refused there, to authorise again.
+func (s *server) gateGrant(ctx context.Context, p *auth.Principal) error {
+	if s.single || s.auth == nil || p == nil || p.Grant == nil {
+		return nil
+	}
+	g, err := s.auth.GrantGate(ctx, p.User.ID, p.Grant.Tenant, p.Grant.Proof)
+	if err != nil || g.Open() {
+		return err
+	}
+	e := g.Error()
+	out := &tokens.Error{Status: e.Status, Code: e.Code, Msg: e.Msg, Tenant: g.Tenant, Start: g.Start}
+	if g.Code == auth.GateSSO {
+		if p.Grant.Kind == oauth.GrantKind {
+			out.Status, out.Msg = http.StatusUnauthorized, "This authorization was made without the single sign-on of its organization, which now asks for it. Sign in through it and authorize again."
+		} else {
+			out.Msg = "This token was made without the single sign-on of its organization, which now asks for it. Sign in through the organization's single sign-on and make the token again."
+		}
+	}
+	return out
+}
+
+// needsRemake says whether a token or a grant is refused by the organisation's single sign-on rule now (a
+// listing shows it). From memory, and only for what is bound to an organisation.
+func (s *server) needsRemake(ctx context.Context, userID, tenant string, proof store.Proof) bool {
+	if s.single || s.auth == nil || tenant == "" || tenant == store.DefaultTenantID {
+		return false
+	}
+	g, err := s.auth.GrantGate(ctx, userID, tenant, proof)
+	return err == nil && g.Code == auth.GateSSO
 }
 
 // --- a person's own tokens ---------------------------------------------------
@@ -230,7 +276,7 @@ func (s *server) listMyTokens(c *call) {
 	now := s.tokens.Now()
 	out := make([]tokenResp, len(rows))
 	for i, r := range rows {
-		out[i] = toToken(r.APIToken, now)
+		out[i] = s.toToken(c.r.Context(), r.APIToken, now)
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Tokens []tokenResp `json:"tokens"`
@@ -316,7 +362,7 @@ func (s *server) createToken(c *call) {
 		}
 	}
 	t, secret, err := s.tokens.Create(c.r.Context(), tokens.CreateParams{UserID: c.user().ID, TenantID: tenant, Name: req.Name, Access: req.Access,
-		Spaces: req.Spaces, ExpiresIn: time.Duration(days) * 24 * time.Hour})
+		Spaces: req.Spaces, Proof: s.proofFor(c, tenant), ExpiresIn: time.Duration(days) * 24 * time.Hour})
 	if err != nil {
 		s.failTokenRequest(c.w, err)
 		return
@@ -338,7 +384,7 @@ func (s *server) createToken(c *call) {
 	writeJSON(c.w, http.StatusCreated, struct {
 		Token  tokenResp `json:"token"`
 		Secret string    `json:"secret"`
-	}{toToken(t, s.tokens.Now()), secret})
+	}{s.toToken(c.r.Context(), t, s.tokens.Now()), secret})
 }
 
 // viewerCredentialsMsg is why a viewer's token or grant cannot write.
@@ -479,7 +525,7 @@ func (s *server) adminListTokens(c *call) {
 	now := s.tokens.Now()
 	items := make([]adminTokenResp, len(rows))
 	for i, r := range rows {
-		items[i].tokenResp = toToken(r.APIToken, now)
+		items[i].tokenResp = s.toToken(c.r.Context(), r.APIToken, now)
 		items[i].Owner.ID, items[i].Owner.Username, items[i].Owner.Name = r.UserID, r.Username, r.OwnerName
 	}
 	writeJSON(c.w, http.StatusOK, struct {

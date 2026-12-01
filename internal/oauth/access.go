@@ -97,7 +97,7 @@ func (s *Service) Authenticate(ctx context.Context, raw, ip string) (*auth.Princ
 	}
 	g := e.grant
 	if e.write && !v.write { // a refresh asked for less than the grant
-		g = auth.NewGrant(GrantKind, e.id, e.name, false, e.spaces).BoundTo(e.tenant)
+		g = auth.NewGrant(GrantKind, e.id, e.name, false, e.spaces).BoundTo(e.tenant).Proved(e.grant.Proof)
 	}
 	if s.st != nil {
 		if err := s.st.NoteActive(ctx, u.ID, now); err != nil {
@@ -207,7 +207,7 @@ func (s *Service) lookupGrant(ctx context.Context, gid string, now time.Time) (*
 		ids[i] = sp.ID
 	}
 	e := &grantEntry{id: g.ID, userID: g.UserID, tenant: g.TenantID, name: g.ClientName, write: g.Access == scopeWrite, spaces: ids, lastUsed: g.LastUsed, loaded: now,
-		grant: auth.NewGrant(GrantKind, g.ID, g.ClientName, g.Access == scopeWrite, ids).BoundTo(g.TenantID)}
+		grant: auth.NewGrant(GrantKind, g.ID, g.ClientName, g.Access == scopeWrite, ids).BoundTo(g.TenantID).Proved(g.Proof)}
 	s.gmu.Lock()
 	if s.gen == gen { // nothing was revoked while we read
 		if len(s.grants) >= maxCached {

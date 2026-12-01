@@ -320,6 +320,7 @@ export const accountRoutes: Route[] = [
       const days = c.body.expiresInDays === undefined ? 90 : c.body.expiresInDays
       const token: ApiToken = {
         id,
+        needsRemake: false,
         name: String(c.body.name ?? '').trim(),
         prefix: secret.slice(0, 12),
         access: c.body.access ?? 'read',

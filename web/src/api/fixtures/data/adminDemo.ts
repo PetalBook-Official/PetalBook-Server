@@ -76,6 +76,7 @@ export function seedAdminDemo(d: FixtureData) {
   }
   d.admin.tokens.push({
     id: '01TKDEMO01',
+    needsRemake: false,
     name: '同步脚本',
     prefix: 'pb_demo',
     access: 'read',

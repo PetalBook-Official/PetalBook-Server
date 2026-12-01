@@ -131,6 +131,7 @@ export function approveApp(d: Scene, name: string, access: 'read' | 'write' = 'w
   const space = d.spaces[0].info
   grants.push({
     id: `grant${grants.length + 1}`,
+    needsRemake: false,
     client: { name, id: `pbc_mock${grants.length + 1}` },
     access,
     spaces: [{ id: space.id, name: space.name }],
@@ -145,6 +146,7 @@ export function addToken(d: Scene, name: string) {
   const space = d.spaces[0].info
   tokens.push({
     id: `token${tokens.length + 1}`,
+    needsRemake: false,
     name,
     prefix: `pbk_${name}`.padEnd(12, 'x').slice(0, 12),
     access: 'read',

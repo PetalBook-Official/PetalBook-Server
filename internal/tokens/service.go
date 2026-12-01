@@ -41,6 +41,9 @@ type Error struct {
 	RetryAfter time.Duration // Status 429 only
 	// Feature is the setting a feature_off refusal is about (features.tokens or features.mcp).
 	Feature string
+	// Tenant and Start say, for a refusal of the organisation's sign-in rule (tenant_sso_required), which
+	// organisation and where its single sign-on starts.
+	Tenant, Start string
 }
 
 func (e *Error) Error() string { return e.Msg }
@@ -233,7 +236,7 @@ func (s *Service) lookup(ctx context.Context, key [32]byte, now time.Time) (*ent
 	for i, sp := range row.Spaces {
 		ids[i] = sp.ID
 	}
-	e := &entry{key: key, id: row.ID, userID: row.UserID, tenant: row.TenantID, grant: auth.NewGrant("token", row.ID, row.Name, row.Access == Write, ids).BoundTo(row.TenantID),
+	e := &entry{key: key, id: row.ID, userID: row.UserID, tenant: row.TenantID, grant: auth.NewGrant("token", row.ID, row.Name, row.Access == Write, ids).BoundTo(row.TenantID).Proved(row.Proof),
 		expires: row.Expires, revoked: !row.Revoked.IsZero(), loaded: now, persisted: row.LastUsed}
 	s.mu.Lock()
 	if s.gen == gen { // nothing was revoked while we read
@@ -289,9 +292,13 @@ type CreateParams struct {
 	// TenantID is the tenant the token is bound to: the one it acts in (empty
 	// only for the single user's own).
 	TenantID string
-	Name     string
-	Access   string   // "" is read
-	Spaces   []string // ids
+	// Proof is how the session that makes the token has proved itself to the
+	// tenant (auth.Service.ProofFor); the zero value for none (the personal
+	// home, the command line).
+	Proof  store.Proof
+	Name   string
+	Access string   // "" is read
+	Spaces []string // ids
 	// ExpiresIn is how long the token lasts; 0 is forever.
 	ExpiresIn time.Duration
 }
@@ -356,7 +363,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (store.APIToken, s
 		p.TenantID = store.DefaultTenantID
 	}
 	now := s.now().UTC().Truncate(time.Millisecond)
-	t := store.APIToken{ID: page.NewID(now), UserID: p.UserID, TenantID: p.TenantID, Name: name, Prefix: ShownPrefix(secret), Hash: HashSecret(secret),
+	t := store.APIToken{ID: page.NewID(now), UserID: p.UserID, TenantID: p.TenantID, Proof: p.Proof, Name: name, Prefix: ShownPrefix(secret), Hash: HashSecret(secret),
 		Access: access, Created: now, Spaces: spaces}
 	if p.ExpiresIn > 0 {
 		t.Expires = now.Add(p.ExpiresIn)

@@ -44,6 +44,9 @@ export const tokensZhCN = {
   lastUsed: (when: string) => `最后使用 ${when}`,
   neverUsed: '还没用过',
   gone: '（空间已不在，或你已不在其中）',
+  needsRemake: '需要重新创建',
+  needsRemakeHelp:
+    '它所属的组织现在要求使用它的单点登录，而它创建时没有用，所以被拒绝。请先通过组织的单点登录验证，再重新创建一个。',
   revoke: '吊销',
   revokeLabel: (name: string) => `吊销令牌“${name}”`,
   revokeTitle: '吊销这个令牌？',

@@ -563,11 +563,17 @@ CREATE TABLE folder_moves (
 -- API tokens (2.6). Only the SHA-256 of the secret is kept, with its first
 -- characters. tenant_id is the tenant the token is bound to (3.7): the one it
 -- acts in, whatever other tenants its owner is in; the same on oauth_grants. A token's spaces are not foreign keys: a deleted space stays
--- listed and does nothing.
+-- listed and does nothing. proof_method, proof_provider and proof_at record how the session that made the token (or gave the consent to the
+-- grant) had proved itself to the bound tenant at that moment: the method ('sso', 'passkey', 'password', 'social'; '' for none, for the personal
+-- home and for the command line), the id of the provider for 'sso' and when. The tenant's sign-in rules are judged against it at every request
+-- (auth.Service.GrantGate), so a token made before a rule turned on is refused by it.
 CREATE TABLE api_tokens (
   id        TEXT COLLATE "C" PRIMARY KEY,
   user_id   TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   tenant_id TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  proof_method   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  proof_provider TEXT COLLATE "C" NOT NULL DEFAULT '',
+  proof_at       BIGINT NOT NULL DEFAULT 0,
   name      TEXT COLLATE "C" NOT NULL,
   prefix    TEXT COLLATE "C" NOT NULL,
   hash      TEXT COLLATE "C" NOT NULL,
@@ -611,6 +617,9 @@ CREATE TABLE oauth_grants (
   id           TEXT COLLATE "C" PRIMARY KEY,
   user_id      TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   tenant_id    TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  proof_method   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  proof_provider TEXT COLLATE "C" NOT NULL DEFAULT '',
+  proof_at       BIGINT NOT NULL DEFAULT 0,
   client_id    TEXT COLLATE "C" NOT NULL,
   client_name  TEXT COLLATE "C" NOT NULL,
   access       TEXT COLLATE "C" NOT NULL,

@@ -789,6 +789,7 @@
     "id": "string",
     "lastUsed": "null",
     "name": "string",
+    "needsRemake": "boolean",
     "prefix": "string",
     "revoked": "null|string",
     "spaces": [
@@ -2529,6 +2530,7 @@
     "id": "string",
     "lastUsed": "null",
     "name": "string",
+    "needsRemake": "boolean",
     "owner": {
      "id": "string",
      "name": "string",
@@ -4929,6 +4931,7 @@
    "id": "string",
    "lastUsed": "null",
    "name": "string",
+   "needsRemake": "boolean",
    "prefix": "string",
    "revoked": "null",
    "spaces": [

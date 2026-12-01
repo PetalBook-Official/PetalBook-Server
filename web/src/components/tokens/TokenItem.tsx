@@ -25,7 +25,9 @@ export function TokenItem({ token, owner, action }: { token: ApiToken; owner?: s
             {tk.states[token.state]}
           </Badge>
           <Badge variant="outline">{tk.accessNames[token.access]}</Badge>
+          {token.needsRemake && <Badge variant="destructive">{tk.needsRemake}</Badge>}
         </div>
+        {token.needsRemake && <p className="min-w-0 text-xs break-words text-muted-foreground">{tk.needsRemakeHelp}</p>}
         <code className="min-w-0 text-xs break-all text-muted-foreground" aria-label={tk.prefix}>
           {token.prefix}…
         </code>

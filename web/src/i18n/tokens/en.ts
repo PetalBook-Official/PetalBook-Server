@@ -46,6 +46,9 @@ export const tokensEn: TokensMessages = {
   lastUsed: (when: string) => `Last used ${when}`,
   neverUsed: 'Not used yet',
   gone: '(the space is gone, or you have left it)',
+  needsRemake: 'Needs to be made again',
+  needsRemakeHelp:
+    'Its organisation now asks for its single sign-on, and this was made without it, so it is refused. Verify through the organisation’s single sign-on, then make a new one.',
   revoke: 'Revoke',
   revokeLabel: (name: string) => `Revoke the token "${name}"`,
   revokeTitle: 'Revoke this token?',
