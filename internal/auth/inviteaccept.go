@@ -69,21 +69,23 @@ func (s *Service) AcceptInviteAs(ctx context.Context, u store.User, token, ip st
 	if err != nil {
 		return nil, err
 	}
-	// The membership first: an accept that runs at the same time and put the
-	// person in already (added false) rolls this one back, so the invitation
-	// stays good and nothing is audited twice.
+	// The invitation's row first, then the membership (the order signing up with
+	// an invitation takes them in, so the two never wait on each other). An
+	// accept that runs at the same time and put the person in already (added
+	// false) rolls this one back with its use of the invitation, so the
+	// invitation stays good and nothing is audited twice.
 	err = s.st.Tx(ctx, func(q store.Q) error {
+		if used, err := store.UseInvite(ctx, q, inv.ID, u.ID, s.now()); err != nil {
+			return err
+		} else if !used {
+			return errf(NotFound, "That invite is not valid.")
+		}
 		if added, err := store.AddMembership(ctx, q, store.NewMembership{Tenant: inv.TenantID, User: u.ID, Role: inv.Role, Via: store.ViaInvite, Now: s.now(), PeopleCap: peopleCap}); errors.Is(err, store.ErrPeopleLimit) {
 			return errPeopleLimit()
 		} else if err != nil {
 			return err
 		} else if !added {
 			return errAlreadyMember()
-		}
-		if used, err := store.UseInvite(ctx, q, inv.ID, u.ID, s.now()); err != nil {
-			return err
-		} else if !used {
-			return errf(NotFound, "That invite is not valid.")
 		}
 		return s.joinInvitedGroups(ctx, q, u, inv.Groups)
 	})

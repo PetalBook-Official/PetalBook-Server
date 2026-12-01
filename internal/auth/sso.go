@@ -259,6 +259,9 @@ type BeginParams struct {
 	// the person has an active membership of it (the caller's cached subject).
 	Session, Tenant string
 	Member          bool
+	// Scoped says the session that asks is for one organisation only
+	// (ScopedTo): it starts a sign-in or a verification and nothing else.
+	Scoped bool
 }
 
 // plausibleHint says whether a login hint is sent at all: one line of at most
@@ -382,6 +385,14 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 	rt := s.provs.get(slug)
 	if rt == nil || rt.row.Kind != kind {
 		return nil, errf(NotFound, "Single sign-on is not configured.")
+	}
+	// A session for one organisation only links nothing to the account and
+	// begins nothing else in its name: a link made from it would sign in to the
+	// whole account afterwards. Refused where the attempt would start, so no
+	// attempt of such a session exists for a callback to finish (a SAML answer
+	// comes without the session's cookie, and could not ask again).
+	if p.Scoped && p.Intent != "" && p.Intent != "login" && p.Intent != "verify" {
+		return nil, Gate{Code: GateScoped}.Error()
 	}
 	// A provider that is off answers only the test an administrator runs on
 	// it; so does a tenant's whose tenant lost features.ownSso or its domains.

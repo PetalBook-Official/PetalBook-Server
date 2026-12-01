@@ -248,6 +248,12 @@ func TestSSOAutoLinkSignsInForTheOrganisationOnly(t *testing.T) {
 			{"POST", "/api/tenants"}, {"POST", "/api/join-requests"}, {"PATCH", "/api/prefs"}, {"GET", "/api/prefs"}} {
 			c.do(req[0], req[1], map[string]any{}).want(t, 403, "session_scoped")
 		}
+		// Nor does it link the account to a provider, or start anything but a sign-in or a verification:
+		// a link made from it would sign in to the whole account afterwards.
+		for _, intent := range []string{"link", "setup", "invite"} {
+			c.do("POST", "/api/auth/oidc/acme-sso/start", map[string]any{"intent": intent}).want(t, 403, "session_scoped")
+		}
+		c.do("POST", "/api/auth/oidc/acme-sso/start", map[string]any{"intent": "login"}).want(t, 200, "")
 		c.headers[tenantHeader] = store.DefaultTenantID
 		c.do("GET", "/api/spaces", nil).want(t, 403, "session_scoped")
 		c.do("GET", "/api/spaces/"+homeSpace+"/pages", nil).want(t, 403, "session_scoped")

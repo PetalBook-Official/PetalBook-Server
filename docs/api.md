@@ -12871,7 +12871,10 @@ changes the account.
   `POST /api/notifications/read`, the sign-in starts and callbacks
   (`/api/auth/…`: providers, discover, `{kind}/{slug}/start`, the callbacks,
   the ACS and metadata, the passkey sign-in), `GET /api/captcha` and the
-  verification of the session (`POST /api/session/verify/passkey/…`). Everything
+  verification of the session (`POST /api/session/verify/passkey/…`). A start
+  from such a session takes the intents `login` and `verify` only: `link`,
+  `setup` and `invite` answer `session_scoped`, since a link made from it would
+  sign in to the whole account afterwards. Everything
   else answers `session_scoped`, a route added later included: the account's page
   (`GET /api/account`), addresses, passkeys, linked sign-ins, password, tokens,
   grants, usage, preferences (`/api/prefs`), connections, leaving, joining another

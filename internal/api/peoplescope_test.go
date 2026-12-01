@@ -1,6 +1,8 @@
 package api_test
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -184,6 +186,18 @@ func TestTheDualPersonIsOnlyAMemberToEachOrganisationsAdministrator(t *testing.T
 			return c.do("GET", "/api/admin/tenants/"+f.tenA+"/members"+q, nil).want(t, 200, "").raw
 		}
 		// A's administrator sees their membership in A: role there, and nothing of B or of the personal home.
+		ownA := []string{f.tenA, f.userA, f.userDual, f.spaceA, f.groupA, f.inviteA}
+		for _, c := range []*client{f.admA, f.memA} {
+			var me struct {
+				User struct {
+					ID string `json:"id"`
+				} `json:"user"`
+			}
+			if err := json.Unmarshal([]byte(c.do("GET", "/api/session", nil).want(t, 200, "").raw), &me); err != nil || me.User.ID == "" {
+				t.Fatalf("session: %v", err)
+			}
+			ownA = append(ownA, me.User.ID)
+		}
 		for _, raw := range []string{
 			in(f.admA, ""),
 			f.admA.do("GET", "/api/users", nil).want(t, 200, "").raw,
@@ -191,8 +205,10 @@ func TestTheDualPersonIsOnlyAMemberToEachOrganisationsAdministrator(t *testing.T
 			f.admA.do("GET", "/api/users/"+f.userDual+"/memberships", nil).want(t, 200, "").raw,
 			f.admA.do("GET", "/api/admin/spaces?owner="+f.userDual, nil).want(t, 200, "").raw,
 		} {
+			// (Ids of different kinds may be the same string, the fixture's clock being frozen: one of B's that
+			// is also the id of one of A's own people or things says nothing of B.)
 			for _, id := range append(f.bIDs(), personal) {
-				if id != "" && strings.Contains(raw, id) {
+				if id != "" && !slices.Contains(ownA, id) && strings.Contains(raw, id) {
 					t.Errorf("A's administrator reads %q: %s", id, raw)
 				}
 			}
