@@ -1048,3 +1048,24 @@ func TestAProofThroughADisabledProviderCountsForNothing(t *testing.T) {
 		}
 	})
 }
+
+// Presenting a passkey for an organisation never takes away the single
+// sign-on the session proved to it: the stronger proof stays.
+func TestAPasskeyDoesNotReplaceTheOrganisationsSingleSignOn(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.identity(t, f.own, "duo", "sub-alice")
+		f.ssoOnly(t, f.admB, f.tenB, true)
+		duo := f.signIn(t, "duo")
+		v := newVKey(f.duoID)
+		duo.register(t, v, "key").want(t, 201, "")
+		if loc := f.verifySSO(t, duo, "acme-sso", "alice", f.tenB); loc != "/" {
+			t.Fatal(loc)
+		}
+		in(duo, f.tenB).want(t, 200, "")
+		duo.present(t, v, f.tenB).want(t, 204, "")
+		in(duo, f.tenB).want(t, 200, "")
+	})
+}

@@ -326,16 +326,31 @@ func (s *Service) changeProofs(ctx context.Context, id string, change func(map[s
 
 // passkeyPresented records that a passkey was presented in the session now,
 // and, for an organisation the person asked to be verified for, that
-// organisation's proof by it.
+// organisation's proof by it, unless the session holds a single sign-on of
+// the organisation that still counts: the stronger proof is kept (a passkey
+// does not meet ssoOnly).
 func (s *Service) passkeyPresented(ctx context.Context, p *Principal, tenant string) error {
-	at := s.now().UnixMilli()
+	now := s.now()
+	at := now.UnixMilli()
+	// Judged before the write (the settings are never read in its transaction),
+	// and kept only if the stored proof is still this one.
+	var sso store.Proof
+	if own, ok := p.Proofs[tenant]; ok && tenant != "" && own.Method == store.ProofSSO && own.At > own.After && s.provesTenant(ctx, own.ProviderID, tenant) {
+		if _, max := s.lifetimesOf(ctx, s.sec(ctx), tenant); now.Sub(time.UnixMilli(own.At)) <= max {
+			sso = own
+		}
+	}
 	return s.changeProofs(ctx, p.SessionID, func(m map[string]store.Proof) {
 		h := m[store.DefaultTenantID]
 		h.Passkey = at
 		m[store.DefaultTenantID] = h
-		if tenant != "" {
-			m[tenant] = store.Proof{Method: store.ProofPasskey, At: at, Seen: at, Passkey: at, After: m[tenant].After}
+		if tenant == "" {
+			return
 		}
+		if cur := m[tenant]; sso.Method != "" && cur.Method == store.ProofSSO && cur.At == sso.At && cur.ProviderID == sso.ProviderID {
+			return
+		}
+		m[tenant] = store.Proof{Method: store.ProofPasskey, At: at, Seen: at, Passkey: at, After: m[tenant].After}
 	})
 }
 

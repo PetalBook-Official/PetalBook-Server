@@ -12608,7 +12608,9 @@ The account's own session follows the personal home, which is the site's layer.
     the person's own passkeys (`409 no_passkey` when they have none,
     `404 not_found` for a tenant that is not theirs or is disabled), and
     `POST /api/session/verify/passkey/finish?ceremony=` answers `204`: a
-    passkey was presented in the session, and the tenant has its proof by it.
+    passkey was presented in the session, and the tenant has its proof by it
+    (a single sign-on of the tenant the session holds and that still counts is
+    kept: it is the stronger proof, and a passkey does not meet `ssoOnly`).
     The ceremony is answered by the session that began it (`401 passkey_failed`
     otherwise). A passkey does not meet `ssoOnly`. A passkey added while the
     account had one, by a session in which none was presented, presents
