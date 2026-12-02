@@ -11,6 +11,7 @@ import { AdminGate } from './AdminGate'
 import { UserMenu } from '@/components/layout/UserMenu'
 import { t } from '@/i18n'
 import { tc } from '@/i18n/console'
+import { tr } from '@/i18n/roles'
 import { MEMBER_PERMISSIONS } from '@/api/fixtures/data/people'
 
 // The console's scope selector: the site and every tenant the person administers, chosen from the header. A choice is
@@ -346,7 +347,10 @@ describe("the console's scope selector", () => {
       )
       await settle(() => document.querySelectorAll('[data-member]').length > 0, "Acme's people")
       expect(inviteButton()).toBeUndefined()
-      expect(rowMenus().length).toBe(0)
+      // Reading a person's roles is theirs (it needs the key to read people); every other action of the row is a write.
+      await click(rowMenus()[0])
+      await settle(() => document.querySelectorAll('[role="menuitem"]').length > 0, 'the menu')
+      expect([...document.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent)).toEqual([tr.subject.manage])
       expect(checks().length).toBe(0)
     })
 

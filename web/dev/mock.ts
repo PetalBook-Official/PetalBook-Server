@@ -237,7 +237,62 @@ function seedAccounts(d: FixtureData) {
         slug === 'acme' ? 'Acme 手册' : slug === 'northwind' ? 'Northwind 公告' : `${name} 笔记`,
       )
       own.tenant = id
+      // A member of Acme's space holds its custom space role (the members page names it).
+      if (slug === 'acme')
+        d.area.members[own.info.id] = [
+          { userId: d.auth.users[0]!.id, role: 'owner' },
+          { userId: d.auth.users[2]!.id, role: '01JRACME03' },
+        ]
       if (slug === 'acme' || slug === 'northwind') deepLinks[slug] = own.info.id
+      // Acme has custom roles (the Roles page): two of its own and two of its spaces, one held by a member of its space.
+      if (slug === 'acme') {
+        d.features['features.customRoles'] = true
+        const at = '2026-11-20T08:00:00Z'
+        const make = (
+          r: { name: string; scope: 'tenant' | 'space'; description: string; keys: string[]; people?: string[] },
+          n: number,
+        ) => ({
+          id: `01JRACME0${n}`,
+          scope: r.scope,
+          name: r.name,
+          description: r.description,
+          keys: r.keys,
+          created: at,
+          updated: at,
+          holders: (r.people ?? []).map((userId) => ({ kind: 'user' as const, id: userId, since: at })),
+        })
+        d.admin.roles[id] = [
+          make(
+            {
+              name: '审计员 Auditors',
+              scope: 'tenant',
+              description: '读取审计日志和成员',
+              keys: ['tenant.audit.read', 'tenant.users.read'],
+              people: [d.auth.users[1]!.id],
+            },
+            1,
+          ),
+          make(
+            {
+              name: 'People and groups coordinator with a rather long name to see it cut',
+              scope: 'tenant',
+              description: '',
+              keys: ['tenant.users.manage', 'tenant.groups.manage', 'tenant.invites.manage'],
+            },
+            2,
+          ),
+          make(
+            {
+              name: '版主 Moderator',
+              scope: 'space',
+              description: '编辑并管理成员，不改空间设置',
+              keys: ['space.read', 'space.write', 'space.members.manage'],
+            },
+            3,
+          ),
+          make({ name: 'Commenter', scope: 'space', description: '', keys: ['space.read'] }, 4),
+        ]
+      }
       // Two people asked to join Acme by an address on its domain: the members page says they wait.
       if (slug === 'acme')
         d.admin.joinRequests[id] = ['bo.li', 'carla.ng'].map((username, i) => ({

@@ -206,5 +206,14 @@ export const rolesEn: RolesMessages = {
       "See, set, check and remove the organisation's storage target: the GitHub organisation its spaces' repositories are made in",
     'tenant.daily.manage': "See, switch on, write, try and remove the organisation's own daily text interfaces",
     'tenant.captcha.manage': "See, set, try and remove the organisation's own captcha provider and its keys",
+    // Only the built-in administrator holds these four; the built-in role's list shows them.
+    'tenant.roles.manage':
+      "Make, change, delete and give the organisation's roles and the roles of its spaces; held by the built-in administrator only",
+    'tenant.signin.manage':
+      "Add, change, test and remove the organisation's own single sign-on providers, and route its verified domains to them; held by the built-in administrator only",
+    'tenant.mail.manage':
+      "See, change and remove the organisation's own mail server, and send a test message through it; held by the built-in administrator only",
+    'tenant.domains.manage':
+      "Claim the organisation's email domains, verify them by DNS, keep others from making organisations on them, and remove them; held by the built-in administrator only",
   },
 }

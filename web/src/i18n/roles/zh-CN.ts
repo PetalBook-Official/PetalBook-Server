@@ -192,5 +192,11 @@ export const rolesZhCN = {
     'tenant.storage.manage': '查看、设置、检查和移除组织的存储目标（空间的仓库所在的 GitHub 组织）',
     'tenant.daily.manage': '查看、开启、编写、试用和移除组织自己的每日文案接口',
     'tenant.captcha.manage': '查看、设置、试用和移除组织自己的验证码服务及其密钥',
+    // Only the built-in administrator holds these four; the built-in role's list shows them.
+    'tenant.roles.manage': '新建、修改、删除和授予组织的角色，以及组织空间的角色；只有内置的管理员拥有',
+    'tenant.signin.manage':
+      '添加、修改、测试和移除组织自己的单点登录提供方，并把已验证的域名指向它们；只有内置的管理员拥有',
+    'tenant.mail.manage': '查看、修改和移除组织自己的发信服务器，并通过它发测试邮件；只有内置的管理员拥有',
+    'tenant.domains.manage': '认领组织的邮箱域名、用 DNS 验证、阻止别人用它们创建组织、移除域名；只有内置的管理员拥有',
   },
 }
