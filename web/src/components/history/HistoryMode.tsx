@@ -27,6 +27,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { ErrorState, Spinner } from '@/components/common'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { useMainBelow } from '@/hooks/use-main-width'
 import { absoluteTime, clockTime, shortDate } from '@/lib/time'
 import { t } from '@/i18n'
 import { errorText } from '@/lib/storageErrors'
@@ -37,6 +38,8 @@ import { VersionList, describeVersion } from './VersionList'
 
 type Mode = 'previous' | 'current' | 'pick'
 const CURRENT = 'current'
+// The width of the main column from which the list of versions sits beside the page (`@3xl`, 48rem).
+const LIST_BESIDE = 768
 
 export interface HistoryModeProps {
   space: string
@@ -83,7 +86,11 @@ export default function HistoryMode({
   onRestore,
   readOnly = false,
 }: HistoryModeProps) {
-  const isMobile = useIsMobile()
+  // The list goes beside the page while the main column has room for it (48rem), and behind a button that opens it
+  // in a sheet while it has not: one condition decides both, so exactly one of them is there at any width.
+  const phone = useIsMobile()
+  const narrow = useMainBelow(LIST_BESIDE)
+  const isMobile = phone || narrow
   const history = useHistory(space, pageId, true)
   const items = useMemo(() => history.data?.pages.flatMap((p) => p.items) ?? [], [history.data])
   const [current] = useState<VersionContent>(getCurrent)
@@ -445,7 +452,7 @@ export default function HistoryMode({
       {!isMobile && (
         <aside
           aria-label={t.history.list}
-          className="sticky top-(--topbar-h) hidden h-[calc(100svh-var(--topbar-h))] w-72 shrink-0 self-start overflow-y-auto border-l @3xl:block @5xl:w-80"
+          className="sticky top-(--topbar-h) h-[calc(100svh-var(--topbar-h))] w-72 shrink-0 self-start overflow-y-auto border-l @5xl:w-80"
         >
           {status === 'ok' ? (
             versionList(true)
