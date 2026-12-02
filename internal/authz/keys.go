@@ -56,12 +56,22 @@ var (
 	TenantPermissionsRead = Register("tenant.permissions.read", ScopeTenant, "", "List the permission keys")
 	TenantGitHubManage    = Register("tenant.github.manage", ScopeTenant, "", "Install the site's GitHub App on the organisation's GitHub account, and see, change or disconnect the organisation's installations")
 	TenantStorageManage   = Register("tenant.storage.manage", ScopeTenant, "", "See, set, check and remove the organisation's storage target: the GitHub organisation its spaces' repositories are made in")
-	TenantDomainsManage   = Register("tenant.domains.manage", ScopeTenant, "features.domains", "Claim the organisation's email domains, verify them by DNS, keep others from making organisations on them, and remove them")
-	TenantSigninManage    = Register("tenant.signin.manage", ScopeTenant, "features.ownSso", "Add, change, test and remove the organisation's own single sign-on providers (OpenID Connect and SAML), and route its verified domains to them")
+	TenantDomainsManage   = BuiltInOnly(Register("tenant.domains.manage", ScopeTenant, "features.domains", "Claim the organisation's email domains, verify them by DNS, keep others from making organisations on them, and remove them; held by the built-in administrator only"))
+	TenantSigninManage    = BuiltInOnly(Register("tenant.signin.manage", ScopeTenant, "features.ownSso", "Add, change, test and remove the organisation's own single sign-on providers (OpenID Connect and SAML), and route its verified domains to them; held by the built-in administrator only"))
 
-	TenantMailManage    = Register("tenant.mail.manage", ScopeTenant, "mail.ownSender", "See, change and remove the organisation's own mail sender (SMTP), and send a test message through it")
+	TenantMailManage    = BuiltInOnly(Register("tenant.mail.manage", ScopeTenant, "mail.ownSender", "See, change and remove the organisation's own mail sender (SMTP), and send a test message through it; held by the built-in administrator only"))
 	TenantDailyManage   = Register("tenant.daily.manage", ScopeTenant, "features.ownDaily", "See, switch on, write, try and remove the organisation's own daily text interfaces (the built-in ones and its own, with their keys)")
 	TenantCaptchaManage = Register("tenant.captcha.manage", ScopeTenant, "features.ownCaptcha", "See, set, try and remove the organisation's own captcha provider (Turnstile, reCAPTCHA, hCaptcha or the built-in image) and its keys")
+	// Making, changing, deleting and giving the organisation's custom roles. Built-in only: no custom role may hold
+	// it, so nobody widens the role they hold (docs/design/custom-roles.md, 2.2).
+	TenantRolesManage = BuiltInOnly(Register("tenant.roles.manage", ScopeTenant, "features.customRoles", "Make, change, delete and give the organisation's custom roles and the custom roles of its spaces; held by the built-in administrator only"))
+
+	// Built-in only among the tenant's: tenant.roles.manage (nobody widens the
+	// role they hold), and the three that decide who signs in and as whom:
+	// tenant.signin.manage (a provider answers for an identity, and maps
+	// groups to roles), tenant.mail.manage (the sender carries the links and
+	// codes) and tenant.domains.manage (whose addresses are the
+	// organisation's own).
 
 	// A space's: the four permissions of internal/perm, under their key names.
 	// The API keeps their short names (read, write, members, manage).
@@ -84,4 +94,35 @@ func SpaceKey(p perm.Perm) Key {
 		return SpaceManage
 	}
 	panic("authz: no key for space permission " + p.String())
+}
+
+// SpacePerms is the set of space permissions the key names give: the four keys of a space, by name. A name that
+// is not one of them (a tenant key, one that does not exist) gives nothing. It is how a space role's stored keys
+// become the byte the access cache holds.
+func SpacePerms(names []string) perm.Set {
+	var s perm.Set
+	for _, n := range names {
+		switch n {
+		case "space.read":
+			s |= perm.Of(perm.Read)
+		case "space.write":
+			s |= perm.Of(perm.Write)
+		case "space.members.manage":
+			s |= perm.Of(perm.Members)
+		case "space.manage":
+			s |= perm.Of(perm.Manage)
+		}
+	}
+	return s
+}
+
+// SpaceKeyNames lists the keys of a set of space permissions, in the order of the permissions.
+func SpaceKeyNames(s perm.Set) []string {
+	out := []string{}
+	for _, p := range []perm.Perm{perm.Read, perm.Write, perm.Members, perm.Manage} {
+		if s.Has(p) {
+			out = append(out, SpaceKey(p).Name())
+		}
+	}
+	return out
 }

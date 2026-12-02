@@ -182,7 +182,10 @@ describe('the Groups page', () => {
 
   it('lists the spaces a group is in, and deleting one that is in use needs a second, forced, answer', async () => {
     await openPage(
-      (d) => addGroup(d, 'Eng', 'local', { spaceRefs: [{ id: '01FSHARE1', name: 'Team', role: 'editor' }] }),
+      (d) =>
+        addGroup(d, 'Eng', 'local', {
+          spaceRefs: [{ id: '01FSHARE1', name: 'Team', role: 'editor', permissions: ['read', 'write'] }],
+        }),
       // The server refuses to delete a group that is in a space, unless forced.
       (fx) =>
         fx.fail('DELETE', '/api/admin/groups/:id', 409, { code: 'group_in_use', spaces: 1, mappings: 0 }, { times: 1 }),

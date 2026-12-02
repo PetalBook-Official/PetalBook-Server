@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
 
@@ -47,9 +48,28 @@ func (s *server) heldAccount(c *call, key authz.Key, missing ...string) bool {
 		return false
 	}
 	if c.canAdministerAccount(id, key) {
+		// An act that changes the account is not for someone who holds less than the person does in some
+		// organisation of theirs (docs/design/custom-roles.md, 2.4): reading and viewing are not such acts.
+		if key != authz.TenantUsersRead && key != authz.TenantUsersViewAs && s.refuseOutranked(c, id) {
+			return false
+		}
 		return true
 	}
 	s.accountNotHeld(c)
+	return false
+}
+
+// refuseOutranked answers 403 forbidden, reason outranked, and returns true, when the caller does not hold every
+// key the person holds in each organisation they are in (store.CoverAccount: nothing is read while no custom
+// role exists).
+func (s *server) refuseOutranked(c *call, userID string) bool {
+	if c.p == nil {
+		return false
+	}
+	if err := store.CoverAccount(c.r.Context(), s.opt.Store.Q(), c.p.Access, userID); err != nil {
+		s.fail(c.w, err)
+		return true
+	}
 	return false
 }
 
@@ -179,9 +199,11 @@ func (s *server) userMemberships(c *call) {
 		return
 	}
 	type spaceItem struct {
-		ID       string `json:"id"`
-		Name     string `json:"name"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		// Role is what is stored (a built-in role's name or the id of a space role); RoleName the space role's name.
 		Role     string `json:"role"`
+		RoleName string `json:"roleName,omitempty"`
 		Personal bool   `json:"personal"`
 	}
 	type groupItem struct {
@@ -198,7 +220,11 @@ func (s *server) userMemberships(c *call) {
 			continue
 		}
 		if len(out.Spaces) < maxMemberships {
-			out.Spaces = append(out.Spaces, spaceItem{sp.ID, sp.Name, sp.Role, sp.Personal})
+			it := spaceItem{ID: sp.ID, Name: sp.Name, Role: sp.Role, Personal: sp.Personal}
+			if !perm.ValidRole(sp.Role) {
+				it.RoleName = s.roleLabel(ctx, sp.Role)
+			}
+			out.Spaces = append(out.Spaces, it)
 		}
 	}
 	for _, g := range groups {

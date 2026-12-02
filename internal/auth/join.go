@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/ratelimit"
@@ -371,12 +372,16 @@ func (s *Service) pendingJoin(ctx context.Context, tenant, id string) (store.Joi
 // with a social sign-in makes the account with that identity and no password.
 // The tenant requiring its single sign-on makes no password account:
 // 409 sso_required.
-func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, tenant, id, role, ip string) (store.JoinRequest, *store.User, error) {
+func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, access authz.Subject, tenant, id, role, ip string) (store.JoinRequest, *store.User, error) {
 	if role == "" {
 		role = s.joinRole(ctx, tenant)
 	}
 	if !slices.Contains(store.JoinRoles, role) {
 		return store.JoinRequest{}, nil, errf(Invalid, "Role is one of: %s.", strings.Join(store.JoinRoles, ", "))
+	}
+	// Nobody lets a person in with more than they hold.
+	if !access.CoversRole(tenant, role) {
+		return store.JoinRequest{}, nil, errOutranked()
 	}
 	r, err := s.pendingJoin(ctx, tenant, id)
 	if err != nil {

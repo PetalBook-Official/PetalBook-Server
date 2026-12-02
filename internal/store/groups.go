@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"petalbook.app/server/internal/perm"
 )
 
 // Groups (milestone 3.2). Every list here is one query a page, cut in an inner
@@ -255,23 +257,35 @@ func DemoteOwnerGroups(ctx context.Context, q Q, spaceID string) error {
 
 // GroupRoleIDs lists the custom roles a group holds outside spaces, in order.
 func GroupRoleIDs(ctx context.Context, q Q, groupID string) ([]string, error) {
-	return strCol(ctx, q, `SELECT DISTINCT role_id FROM role_grants WHERE subject_kind = 'group' AND subject_id = ? AND space_id = '' ORDER BY role_id`, groupID)
+	return strCol(ctx, q, `SELECT DISTINCT role_id FROM role_grants WHERE subject_kind = 'group' AND subject_id = ? ORDER BY role_id`, groupID)
 }
 
-// GroupSpaceRoles is the role a group holds in each of its spaces, by space id.
-func GroupSpaceRoles(ctx context.Context, q Q, groupID string) (map[string]string, error) {
-	rows, err := q.Query(ctx, `SELECT space_id, role FROM space_groups WHERE group_id = ?`, groupID)
+// GroupSpacePerms is what a group's role holds in each of its spaces, by space id (a custom role as its
+// organisation's role of that id holds it, nothing for an id that is none).
+func GroupSpacePerms(ctx context.Context, q Q, groupID string) (map[string]perm.Set, error) {
+	custom := customRolesKnown(q)
+	cols, join := "", ""
+	if custom {
+		cols = ", r.keys"
+		join = ` JOIN spaces s ON s.id = sg.space_id LEFT JOIN roles r ON r.id = sg.role AND r.scope = 'space' AND r.tenant_id = s.tenant_id`
+	}
+	rows, err := q.Query(ctx, `SELECT sg.space_id, sg.role`+cols+` FROM space_groups sg`+join+` WHERE sg.group_id = ?`, groupID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]string{}
+	out := map[string]perm.Set{}
 	for rows.Next() {
 		var s, r string
-		if err := rows.Scan(&s, &r); err != nil {
+		var keys sql.NullString
+		dest := []any{&s, &r}
+		if custom {
+			dest = append(dest, &keys)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		out[s] = r
+		out[s], _ = spaceRolePerms(r, keys)
 	}
 	return out, rows.Err()
 }
@@ -624,6 +638,12 @@ type SpaceGroup struct {
 	GroupID, Name, Source, Role string
 	People                      int
 	Yours                       bool
+	// Perms is what Role gives in the space: filled by the spaces package, which knows the organisation's roles
+	// (the stored role may be the id of a space role).
+	Perms perm.Set
+	// RoleName is the name of Role when it is a space role of the organisation, "" otherwise (also filled by the
+	// spaces package).
+	RoleName string
 }
 
 // ListSpaceGroups lists the groups of a space by name; yours is whether userID is in each.
@@ -879,25 +899,58 @@ type UserAccess struct {
 	// server stands in every tenant they were made a member of a space of (a
 	// takeover makes one without a membership).
 	Member    bool
-	Role      string // the direct role, "" when none
+	Role      string // the direct role (a built-in name or the id of a space role), "" when none
 	Direct    bool
-	GroupRole string // one role of a group of theirs; the caller unions them
+	GroupRole string // one role of a group of theirs (as Role); the caller unions them
 	ViaGroup  bool
+	// Perms is what the row's role holds, before any ceiling: a built-in role's set, or a custom role's as the
+	// join read it, nothing for an id that is no space role of the space's organisation. Custom says the role
+	// is a custom one that was found there; whether the feature custom roles is on for the organisation is not
+	// asked here (this runs inside transactions too): the access cache asks it (Store.RolesOn).
+	Perms  perm.Set
+	Custom bool
+	// RoleName is the name of the custom role the join found ("" for a built-in role or an id with no role).
+	RoleName string
 }
 
 // ListUserAccess reads, in one query, every space a person can reach: their
 // direct memberships and, grouped by space and role, those of their groups.
 // It is the cache fill of a person; groups are never expanded anywhere else.
+// While no custom role exists the query is the one without roles; otherwise it
+// left-joins the space roles of the space's own organisation (a role id of
+// another organisation matches nothing).
 func ListUserAccess(ctx context.Context, q Q, userID string) ([]UserAccess, error) {
+	return userAccess(ctx, q, userID, "")
+}
+
+// userAccess is ListUserAccess for one space when spaceID is not "".
+func userAccess(ctx context.Context, q Q, userID, spaceID string) ([]UserAccess, error) {
+	custom := customRolesKnown(q)
+	cols, join := "", ""
+	if custom {
+		cols = ", r.keys, r.name"
+		join = ` LEFT JOIN roles r ON r.id = u.role AND r.scope = 'space' AND r.tenant_id = s.tenant_id`
+	}
+	own, via := "", ""
+	args := []any{userID, userID} // the site flag, the direct memberships
+	if spaceID != "" {
+		own, via = " AND space_id = ?", " AND sg.space_id = ?"
+		args = append(args, spaceID)
+	}
+	args = append(args, userID) // the groups
+	if spaceID != "" {
+		args = append(args, spaceID)
+	}
+	args = append(args, userID) // the membership of the space's tenant
 	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.personal_of, s.inbox, s.tenant_id, u.role, u.direct, COALESCE(m.role, ''), COALESCE(m.state, ''),
-			COALESCE((SELECT CASE WHEN `+siteAdminSQL("x")+` THEN 1 ELSE 0 END FROM users x WHERE x.id = ? AND x.deleted_at IS NULL), 0)
-		FROM (SELECT space_id, role, 1 AS direct FROM space_members WHERE user_id = ?
+			COALESCE((SELECT CASE WHEN `+siteAdminSQL("x")+` THEN 1 ELSE 0 END FROM users x WHERE x.id = ? AND x.deleted_at IS NULL), 0)`+cols+`
+		FROM (SELECT space_id, role, 1 AS direct FROM space_members WHERE user_id = ?`+own+`
 			UNION ALL
 			SELECT sg.space_id, sg.role, 0 AS direct FROM space_groups sg
-			WHERE sg.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?)
+			WHERE sg.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?)`+via+`
 			GROUP BY sg.space_id, sg.role) u
 		JOIN spaces s ON s.id = u.space_id
-		LEFT JOIN tenant_members m ON m.tenant_id = s.tenant_id AND m.user_id = ?`, userID, userID, userID, userID)
+		LEFT JOIN tenant_members m ON m.tenant_id = s.tenant_id AND m.user_id = ?`+join, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -905,10 +958,14 @@ func ListUserAccess(ctx context.Context, q Q, userID string) ([]UserAccess, erro
 	var out []UserAccess
 	for rows.Next() {
 		var a UserAccess
-		var personal sql.NullString
+		var personal, keys, roleName sql.NullString
 		var direct, site int64
 		var role, state string
-		if err := rows.Scan(&a.SpaceID, &a.Name, &personal, &a.Inbox, &a.TenantID, &role, &direct, &a.UserRole, &state, &site); err != nil {
+		dest := []any{&a.SpaceID, &a.Name, &personal, &a.Inbox, &a.TenantID, &role, &direct, &a.UserRole, &state, &site}
+		if custom {
+			dest = append(dest, &keys, &roleName)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		a.Member = state == MemberActive || a.TenantID == DefaultTenantID || site != 0
@@ -917,6 +974,10 @@ func ListUserAccess(ctx context.Context, q Q, userID string) ([]UserAccess, erro
 			a.Direct, a.Role = true, role
 		} else {
 			a.ViaGroup, a.GroupRole = true, role
+		}
+		a.Perms, a.Custom = spaceRolePerms(role, keys)
+		if a.Custom {
+			a.RoleName = roleName.String
 		}
 		out = append(out, a)
 	}

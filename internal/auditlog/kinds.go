@@ -123,6 +123,13 @@ var registered = []Kind{
 	{Name: "group_member_removed", Category: Admin},
 	{Name: "group_members_batch", Category: Admin, AddressFields: []string{"results[].user"}},
 	{Name: "group_self_added", Category: Admin},
+	// An organisation's custom roles (docs/design/custom-roles.md, 2.6): made, changed (keys added and removed),
+	// deleted, given to a person or a group, taken back.
+	{Name: "role_created", Category: Admin},
+	{Name: "role_changed", Category: Admin},
+	{Name: "role_deleted", Category: Admin},
+	{Name: "role_granted", Category: Admin},
+	{Name: "role_revoked", Category: Admin},
 	{Name: "groups_synced", Category: Admin},
 	{Name: "role_from_idp", Category: Admin},
 	{Name: "groups_claim_missing", Category: Admin},

@@ -708,10 +708,11 @@ export function useUsersPage(params: UsersParams) {
 }
 
 // One page of an organization's memberships, as the server cuts it for this search, filter, sort and page size.
-export function useOrgMembersPage(tenant: string, params: OrgMembersParams) {
+export function useOrgMembersPage(tenant: string, params: OrgMembersParams, enabled = true) {
   return useQuery({
     queryKey: [...keys.users, 'members', tenant, JSON.stringify(params)],
     queryFn: ({ signal }) => adminApi.orgMembers(tenant, params, signal),
+    enabled,
     staleTime: 10_000,
     placeholderData: (prev) => prev,
   })

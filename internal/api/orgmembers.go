@@ -157,6 +157,16 @@ func (s *server) adminPatchMember(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// Nobody gives a role that holds more than they do, or changes a person who holds more: asked first, so that
+	// nothing else is told to someone who may not (the change asks again in its transaction).
+	if req.Role != nil && !c.p.Access.CoversRole(t, *req.Role) {
+		s.fail(c.w, store.ErrOutranked)
+		return
+	}
+	if err := store.CoverMember(ctx, s.opt.Store.Q(), c.p.Access, t, id); err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	newRole, newState := mem.Role, mem.State
 	if req.Role != nil {
 		newRole = *req.Role
@@ -191,7 +201,10 @@ func (s *server) adminPatchMember(c *call) {
 		}
 	}
 	changed := map[string]any{}
-	ch := store.MembershipChange{KeepAdmin: !c.siteWide(authz.TenantUsersManage)}
+	// By: the change is refused in its transaction when it gives a role that holds more than the caller does, or
+	// when the person holds more than they do (docs/design/custom-roles.md, 2.4).
+	by := c.p.Access
+	ch := store.MembershipChange{KeepAdmin: !c.siteWide(authz.TenantUsersManage), By: &by}
 	// Saying an administrator is one makes it theirs: an identity provider that gave the role no longer takes it back.
 	if newRole != mem.Role || req.Role != nil && mem.RoleSource != "" && store.IsAdminRole(newRole) {
 		ch.Role = &newRole
@@ -255,7 +268,7 @@ func (s *server) adminRemoveMember(c *call) {
 		return
 	}
 	acct, _ := store.GetUser(ctx, s.opt.Store.Q(), store.AllTenants(), id)
-	res, err := s.removeFromTenant(ctx, removeMemberIn{Tenant: t, User: id, Actor: c.user(), Heir: req.Heir, Transfers: req.Transfers, Reason: req.Reason, KeepAdmin: !c.siteWide(authz.TenantUsersManage), Emergency: s.emergencyHolds(c, t)})
+	res, err := s.removeFromTenant(ctx, removeMemberIn{Tenant: t, User: id, Actor: c.user(), Heir: req.Heir, Transfers: req.Transfers, Reason: req.Reason, KeepAdmin: !c.siteWide(authz.TenantUsersManage), Emergency: s.emergencyHolds(c, t), By: &c.p.Access})
 	if err != nil {
 		s.failMember(c, err)
 		return

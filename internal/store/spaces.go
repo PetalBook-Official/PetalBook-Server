@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"petalbook.app/server/internal/perm"
 )
 
 // SpaceInfo is a space as one member sees it.
@@ -209,6 +211,11 @@ type Member struct {
 	Name     string
 	Role     string
 	Created  time.Time
+	// Perms is what Role gives in the space: filled by the spaces package, which knows the organisation's roles
+	// (the stored role may be the id of a space role).
+	Perms perm.Set
+	// RoleName is the name of Role when it is a space role of the organisation, "" otherwise (filled with Perms).
+	RoleName string
 }
 
 // ListMembers returns the members of a space, owners first, then by name. One

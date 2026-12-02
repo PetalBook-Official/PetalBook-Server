@@ -235,7 +235,7 @@ func (s *server) addMembersBatch(c *call) {
 			}
 			// Told they were added, as with a single add; a failure is only logged.
 			err := store.NotifyUser(c.r.Context(), s.opt.Store.Q(), r.UserID, store.NotifyInvite, c.sp.Info.ID,
-				map[string]string{"space": c.sp.Info.Name, "role": r.Role, "by": c.user().Name}, now)
+				map[string]string{"space": c.sp.Info.Name, "role": s.roleLabel(c.r.Context(), r.Role), "by": c.user().Name}, now)
 			if err != nil {
 				s.log.Warn("could not write a notification", "error", err)
 			}
@@ -264,7 +264,7 @@ func (s *server) adminAddGroupMembersBatch(c *call) {
 		keys[i] = r.User
 	}
 	id := c.r.PathValue("group")
-	res, tenant, err := s.spaces.AddGroupPeopleBatch(c.r.Context(), c.reach(), id, c.user().ID, keys, req.DryRun)
+	res, tenant, err := s.spaces.AddGroupPeopleBatch(c.r.Context(), c.reach(), id, c.user().ID, keys, req.DryRun, c.p.Access)
 	if err != nil {
 		s.failAdminGroup(c.w, err)
 		return
@@ -419,13 +419,17 @@ func (s *server) adminAddMembersBatch(c *call) {
 		}
 	}
 	if !req.DryRun {
+		caller := c.p.Access
 		for g, all := range addTo {
 			for start := 0; start < len(all); start += spaces.MaxAddPeople {
 				ids := all[start:min(start+spaces.MaxAddPeople, len(all))]
-				if _, _, _, _, err := s.spaces.AddGroupPeople(ctx, store.InTenant(tenant), g, ids, spaces.GroupJoin{By: c.user().ID}); err != nil {
+				if _, _, _, _, err := s.spaces.AddGroupPeople(ctx, store.InTenant(tenant), g, ids, spaces.GroupJoin{By: c.user().ID, Caller: &caller}); err != nil {
 					for i := range out {
 						if out[i].Status == "added" && slices.Contains(ids, out[i].UserID) {
 							out[i].Status, out[i].Detail = "failed", err.Error()
+							if errors.Is(err, store.ErrOutranked) {
+								out[i].Status, out[i].Detail = spaces.BatchForbidden, "This group holds roles that you do not hold: you cannot put people into it."
+							}
 						}
 					}
 				}

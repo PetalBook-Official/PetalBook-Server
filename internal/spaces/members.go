@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
@@ -26,11 +27,63 @@ func (m *Manager) needMembers(h *Handle) error {
 	return nil
 }
 
+// checkRole is the shape of a role the request names: a built-in role's name or the id of a space role (whether
+// the organisation has it is asked in the change's transaction, checkRoles).
 func checkRole(role string) error {
-	if !perm.ValidRole(role) {
-		return fmt.Errorf("%w: a role is one of %s", ErrInvalid, strings.Join(perm.RoleNames(), ", "))
+	if !perm.ValidRole(role) && !page.ValidID(role) {
+		return fmt.Errorf("%w: a role is one of %s, or the id of a role of the organization's spaces", ErrInvalid, strings.Join(perm.RoleNames(), ", "))
 	}
 	return nil
+}
+
+// checkRoles is asked in the transaction of a change of who holds which role in the space, after the space is
+// locked: given are the roles the change gives (each must be a built-in role or a space role of the space's
+// organisation: ErrInvalid), and taken the ones it takes away or replaces. Whoever acts as a member of the
+// space must hold, in the space, every permission of all of them (store.ErrOutranked: a moderator does not make,
+// change or end an owner); an administrator who acts through tenant.spaces.manage is not bound by it. With no
+// custom role anywhere the caller holds every permission of every role that exists (only an owner manages
+// members), so nothing is read.
+func (m *Manager) checkRoles(ctx context.Context, q store.Q, h *Handle, actorID string, given, taken []string) error {
+	// (Whether a role made by another process exists is looked at again where the session cache loads a person;
+	// not here: this runs inside a transaction, and the look is a read of its own.)
+	st := m.opt.Store
+	if !st.CustomRoles() {
+		for _, r := range given {
+			if !perm.ValidRole(r) {
+				return fmt.Errorf("%w: no such role", ErrInvalid)
+			}
+		}
+		return nil
+	}
+	manages := false
+	for _, r := range given {
+		ps, err := store.SpaceRolePerms(ctx, q, h.Info.ID, r)
+		if errors.Is(err, store.ErrInvalidRole) {
+			return fmt.Errorf("%w: no such role in this space", ErrInvalid)
+		} else if err != nil {
+			return err
+		}
+		manages = manages || ps.Has(perm.Manage)
+	}
+	if h.Info.ViaAdmin {
+		// Not bound by what they hold in the space (they hold nothing in it), but never making, changing or
+		// ending someone who manages the space itself: a role that holds space.manage is a takeover's to give or
+		// take, as the owner role is (viaAdminOwnership names that one). A helper given every permission would
+		// make them the owner, with no takeover written down and no owner told. A role taken that no longer
+		// exists holds nothing.
+		for _, r := range taken {
+			ps, err := store.SpaceRolePerms(ctx, q, h.Info.ID, r)
+			if err != nil && !errors.Is(err, store.ErrInvalidRole) {
+				return err
+			}
+			manages = manages || ps.Has(perm.Manage)
+		}
+		if manages {
+			return ErrTakeover
+		}
+		return nil
+	}
+	return store.CoverSpaceRoles(ctx, q, h.Info.ID, actorID, append(slices.Clone(given), taken...)...)
 }
 
 // Members lists the direct members of the open space, owners first.
@@ -39,6 +92,49 @@ func (m *Manager) Members(ctx context.Context, h *Handle) ([]store.Member, error
 		return nil, ErrNotFound
 	}
 	return store.ListMembers(ctx, m.opt.Store.Q(), h.Info.ID)
+}
+
+// RoleChoice is a role that may be chosen for a member or a group of a space.
+type RoleChoice struct {
+	// ID is what is sent as the role: a built-in role's name or the id of a space role.
+	ID, Name, Description string
+	BuiltIn               bool
+	Perms                 perm.Set
+	// Assignable: the caller may give it here (they hold every permission it gives; an administrator who is not a
+	// member never gives the owner role or a role that manages the space).
+	Assignable bool
+}
+
+// SpaceRoles lists what may be chosen in the open space: the three built-in roles, then the space roles of its
+// organisation (none for a personal space, and none while the organisation does not have the feature custom
+// roles, which then give nothing).
+func (m *Manager) SpaceRoles(ctx context.Context, h *Handle) ([]RoleChoice, error) {
+	if err := m.needMembers(h); err != nil {
+		return nil, err
+	}
+	var out []RoleChoice
+	assignable := func(ps perm.Set, owner bool) bool {
+		if h.Info.ViaAdmin {
+			return !owner && !ps.Has(perm.Manage)
+		}
+		return ps&^h.Info.Perms == 0
+	}
+	for _, n := range perm.RoleNames() {
+		ps, _ := perm.ForRole(n)
+		out = append(out, RoleChoice{ID: n, Name: n, BuiltIn: true, Perms: ps, Assignable: assignable(ps, n == perm.Owner)})
+	}
+	st := m.opt.Store
+	if h.Info.Personal || !st.CustomRoles() || !st.RolesOn(ctx, h.Info.TenantID) {
+		return out, nil
+	}
+	rs, err := store.ListSpaceRoles(ctx, st.Q(), h.Info.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rs {
+		out = append(out, RoleChoice{ID: r.ID, Name: r.Name, Description: r.Description, Perms: r.Perms, Assignable: assignable(r.Perms, false)})
+	}
+	return out, nil
 }
 
 // viaAdminOwnership refuses, to an administrator who is not a member, a
@@ -84,6 +180,9 @@ func (m *Manager) AddMember(ctx context.Context, h *Handle, actorID, username, r
 		if err := store.LockSpace(ctx, q, h.Info.ID); err != nil {
 			return err
 		}
+		if err := m.checkRoles(ctx, q, h, actorID, []string{role}, nil); err != nil {
+			return err
+		}
 		if before, err = store.SpaceCountedFor(ctx, q, h.Info.ID); err != nil {
 			return err
 		}
@@ -106,7 +205,9 @@ func (m *Manager) AddMember(ctx context.Context, h *Handle, actorID, username, r
 	}
 	m.MembershipChanged(u.ID)
 	m.usageMoved(ctx, before, after)
-	return &store.Member{UserID: u.ID, Username: u.Username, Name: u.Name, Role: role, Created: now}, nil
+	mem := &store.Member{UserID: u.ID, Username: u.Username, Name: u.Name, Role: role, Created: now}
+	m.fillRole(ctx, h.Info.TenantID, mem)
+	return mem, nil
 }
 
 // SetMemberRole changes a member's role. The last owner cannot be demoted.
@@ -139,6 +240,9 @@ func (m *Manager) SetMemberRole(ctx context.Context, h *Handle, actorID, userID,
 			return err
 		}
 		if cur != role {
+			if err := m.checkRoles(ctx, q, h, actorID, []string{role}, []string{cur}); err != nil {
+				return err
+			}
 			if err := m.keepOneOwner(ctx, q, h.Info.ID, userID, cur); err != nil {
 				return err
 			}
@@ -157,7 +261,22 @@ func (m *Manager) SetMemberRole(ctx context.Context, h *Handle, actorID, userID,
 	}
 	m.MembershipChanged(userID)
 	m.usageMoved(ctx, before, after)
+	m.fillRole(ctx, h.Info.TenantID, out)
 	return out, nil
+}
+
+// fillRole sets what a member's stored role gives in a space of the organisation, and its name when it is a space
+// role (see PermsOfRole); a failure to read the organisation's roles gives none.
+func (m *Manager) fillRole(ctx context.Context, tenant string, mem *store.Member) {
+	if ps, ok := perm.ForRole(mem.Role); ok {
+		mem.Perms = ps
+		return
+	}
+	sets, err := m.RoleSets(ctx, tenant)
+	if err != nil {
+		return
+	}
+	mem.Perms, mem.RoleName = sets[mem.Role].Perms, sets[mem.Role].Name
 }
 
 // RemoveMember removes a member, or lets a member leave (userID is the caller's
@@ -206,6 +325,12 @@ func (m *Manager) RemoveMember(ctx context.Context, actor store.User, h *Handle,
 		}
 		if err := viaAdminOwnership(h, false, cur); err != nil {
 			return err
+		}
+		// Leaving needs no more than being a member; taking someone else's role away is for who holds it.
+		if userID != actor.ID {
+			if err := m.checkRoles(ctx, q, h, actor.ID, nil, []string{cur}); err != nil {
+				return err
+			}
 		}
 		if err := m.keepOneOwner(ctx, q, h.Info.ID, userID, cur); err != nil {
 			return err

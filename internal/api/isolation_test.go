@@ -44,6 +44,8 @@ type tenFx struct {
 	// domainB is a domain B claimed; providerB a sign-in provider of B's own;
 	// joinB a request to join B by a domain (3.6 d5).
 	domainB, providerB, joinB string
+	// roleB is a custom role of B's own.
+	roleB string
 
 	// syncedB is a synced group of B that a provider of B maps (addMappedB).
 	syncedB string
@@ -161,6 +163,11 @@ func newTenFx(t *testing.T, a *acc) *tenFx {
 	if err := store.InsertJoinRequest(ctx, a.st.Q(), store.JoinRequest{ID: f.joinB, TenantID: f.tenB, Username: "joiner-b", Name: "Joiner",
 		Email: "joiner@acme-b.example", EmailKey: "joiner@acme-b.example", Domain: "acme-b.example", PasswordHash: "x", Lang: "en", TokenHash: "joinb-token-hash",
 		Created: now, Expires: now.Add(24 * time.Hour)}, now); err != nil {
+		t.Fatal(err)
+	}
+	// A custom role of B's own (docs/design/custom-roles.md).
+	f.roleB = "ROLEB00001"
+	if err := a.st.InsertRole(ctx, a.st.Q(), store.Role{ID: f.roleB, TenantID: f.tenB, Scope: store.RoleScopeTenant, Name: "auditors-b", Keys: []string{"tenant.audit.read"}, Created: now, Updated: now}); err != nil {
 		t.Fatal(err)
 	}
 	a.auth.FlushAudit(ctx)
@@ -452,6 +459,21 @@ var isolationRoutes = map[string]isoEntry{
 	}, body: func(f *tenFx, id string) any { return map[string]any{"emergency": true} }},
 	"GET /api/admin/tenants/{tenant}/members/{id}/removal": {kind: isoParam, ids: func(f *tenFx) map[string]string {
 		return map[string]string{"tenant": f.tenB, "id": f.userB}
+	}},
+	// An organisation's custom roles: B's role in B, and a made-up one; the {tenant} of the path is B's.
+	"GET /api/admin/tenants/{tenant}/roles": {kind: isoParam},
+	"POST /api/admin/tenants/{tenant}/roles": {kind: isoParam, body: func(f *tenFx, id string) any {
+		return map[string]any{"name": "intruders", "keys": []string{"tenant.audit.read"}}
+	}},
+	"GET /api/admin/tenants/{tenant}/roles/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB, "id": f.roleB} }},
+	"PATCH /api/admin/tenants/{tenant}/roles/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB, "id": f.roleB} },
+		body: func(f *tenFx, id string) any { return map[string]any{"name": "renamed"} }},
+	"DELETE /api/admin/tenants/{tenant}/roles/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB, "id": f.roleB} }},
+	"PUT /api/admin/tenants/{tenant}/roles/{id}/holders/{kind}/{subject}": {kind: isoParam, ids: func(f *tenFx) map[string]string {
+		return map[string]string{"tenant": f.tenB, "id": f.roleB, "kind": "user", "subject": f.userB}
+	}},
+	"DELETE /api/admin/tenants/{tenant}/roles/{id}/holders/{kind}/{subject}": {kind: isoParam, ids: func(f *tenFx) map[string]string {
+		return map[string]string{"tenant": f.tenB, "id": f.roleB, "kind": "user", "subject": f.userB}
 	}},
 	// 3.7 PR 8: leaving is the caller's own membership, named by tenant: an organisation they are not in is one that does not exist.
 	"GET /api/account/tenants/{tenant}/leave": {kind: isoExempt, reason: "the caller's own membership, named by tenant: a person who is in B (the dual member) sees their own plan for it, anyone else is told it does not exist (leave_test.go)"},

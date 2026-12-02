@@ -48,6 +48,7 @@ export type PermissionKey =
   | 'tenant.mail.manage'
   | 'tenant.daily.manage'
   | 'tenant.captcha.manage'
+  | 'tenant.roles.manage'
   | 'space.read'
   | 'space.write'
   | 'space.members.manage'

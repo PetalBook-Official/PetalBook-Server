@@ -19,6 +19,7 @@ import { RowMenu } from '@/components/people/RowMenu'
 import { Field, FormMessage } from '@/components/auth/Field'
 import { ErrorState, PageFallback, Spinner } from '@/components/common'
 import { AdminPageActions } from './AdminPageHeader'
+import { GroupRoles } from './roles/SubjectRoles'
 import { SettingsSection } from '@/components/settings/SettingsParts'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -34,6 +35,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { useDebounced } from '@/lib/useDebounced'
+import { spaceRoleName } from '@/lib/roleNames'
 import { t } from '@/i18n'
 import { tg } from '@/i18n/groups'
 import { tp } from '@/i18n/people'
@@ -293,6 +295,7 @@ function GroupDialog({ group, onClose }: { group: Group; onClose: () => void }) 
         </DialogHeader>
         <Details group={group} />
         <People group={group} />
+        <GroupRoles id={group.id} name={group.name} />
         <GroupSpaces group={group} />
         <DialogFooter className="sm:justify-between">
           <Button type="button" variant="outline" className="text-destructive" onClick={() => setAsking(true)}>
@@ -519,7 +522,7 @@ function GroupSpaces({ group }: { group: Group }) {
           {items.map((s) => (
             <li key={s.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
               <span className="min-w-0 truncate">{s.name}</span>
-              <Badge variant="outline">{t.roles[s.role]}</Badge>
+              <Badge variant="outline">{spaceRoleName(s.role, s.permissions, undefined, s.roleName)}</Badge>
             </li>
           ))}
         </ul>

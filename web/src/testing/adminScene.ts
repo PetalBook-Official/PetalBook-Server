@@ -3,7 +3,7 @@
 // they decide nothing.
 
 import { emptySpace, type FixtureData, type SpaceData } from '@/api/fixtures/data/model'
-import { DEFAULT_TENANT, makeProvider, type GroupRec, type PersonRec } from '@/api/fixtures/data/admin'
+import { DEFAULT_TENANT, makeProvider, type GroupRec, type PersonRec, type RoleRec } from '@/api/fixtures/data/admin'
 import { DEMO_MEMBER, type UserRec } from '@/api/fixtures/data/people'
 import type {
   SpaceInfo,
@@ -265,4 +265,37 @@ export function addPage(space: SpaceData, title: string, body = 'x\n', meta: Rec
     updated: Date.now(),
   })
   return id
+}
+
+// A custom role of an organization (3.7), as its administrators' POST makes one. `holders` are the people (user ids) and
+// the groups (group ids) that hold an organization role; who holds a space role is set in the space's members.
+export function addRole(
+  d: FixtureData,
+  tenant: string,
+  role: {
+    name: string
+    scope?: 'tenant' | 'space'
+    description?: string
+    keys?: string[]
+    people?: string[]
+    groups?: string[]
+  },
+): RoleRec {
+  const at = '2026-11-20T08:00:00Z'
+  const list = (d.admin.roles[tenant] ??= [])
+  const r: RoleRec = {
+    id: `01JR${(list.length + 1).toString().padStart(6, '0')}`,
+    scope: role.scope ?? 'tenant',
+    name: role.name,
+    description: role.description ?? '',
+    keys: role.keys ?? (role.scope === 'space' ? ['space.read'] : []),
+    created: at,
+    updated: at,
+    holders: [
+      ...(role.people ?? []).map((id) => ({ kind: 'user' as const, id, since: at })),
+      ...(role.groups ?? []).map((id) => ({ kind: 'group' as const, id, since: at })),
+    ],
+  }
+  list.push(r)
+  return r
 }

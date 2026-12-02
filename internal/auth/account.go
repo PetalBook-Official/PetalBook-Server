@@ -464,6 +464,16 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 		if u.IsSiteAdmin() && !admins {
 			return errf(Forbidden, "Only a site administrator may change a site administrator.")
 		}
+		// Nobody changes a person who holds more than they do in some organisation, or gives a role that holds
+		// more than they do (docs/design/custom-roles.md, 2.4); read here, in the transaction of the change.
+		if err := store.CoverAccount(ctx, q, access, u.ID); errors.Is(err, store.ErrOutranked) {
+			return errOutranked()
+		} else if err != nil {
+			return err
+		}
+		if patch.Role != nil && !access.CoversRole(store.DefaultTenantID, *patch.Role) {
+			return errOutranked()
+		}
 		if patch.MakeSiteAdmin != nil && !admins {
 			return errf(Forbidden, "Only a site administrator may make or end a site administrator.")
 		}
@@ -817,6 +827,10 @@ func (s *Service) CreateInvite(ctx context.Context, actor store.User, access aut
 	// a site administrator, for who manages them.
 	if !access.Can(authz.TenantInvitesManage, tenantID) {
 		return nil, errf(NotFound, "No such tenant.")
+	}
+	// Nobody invites someone to more than they hold (the role's keys: an administrator's are every key).
+	if !access.CoversRole(tenantID, role) {
+		return nil, errOutranked()
 	}
 	admins := access.Can(authz.SiteAdminsManage, "")
 	if t, err := store.GetTenant(ctx, s.st.Q(), tenantID); errors.Is(err, store.ErrNotFound) {

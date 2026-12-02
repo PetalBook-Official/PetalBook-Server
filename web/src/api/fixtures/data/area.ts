@@ -15,7 +15,7 @@ import type {
   NotificationItem,
   Passkey,
   Provider,
-  SpaceRole,
+  RoleRef,
   AdminForge,
   AssetsRemote,
   Remote,
@@ -87,8 +87,8 @@ export interface AreaData {
   prefs: Record<string, unknown>
   // The people of a space and the groups in it, by space id. A space with no entry has the signed-in person alone, in
   // the role the space's info says.
-  members: Record<string, { userId: string; role: SpaceRole }[]>
-  spaceGroups: Record<string, { groupId: string; role: SpaceRole }[]>
+  members: Record<string, { userId: string; role: RoleRef }[]>
+  spaceGroups: Record<string, { groupId: string; role: RoleRef }[]>
 }
 
 export function createArea(): AreaData {

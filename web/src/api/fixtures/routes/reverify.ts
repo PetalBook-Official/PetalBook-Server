@@ -60,6 +60,12 @@ const HIGH_RISK: [string, RegExp, Ask][] = [
   ['DELETE', new RegExp(`^${T}/(providers|domains)/[^/]+$`), always],
   ['POST', new RegExp(`^${T}/providers$`), always],
   ['PATCH', new RegExp(`^${T}/providers/[^/]+$`), always],
+  // Making, changing, deleting and giving an organisation's custom role.
+  ['POST', new RegExp(`^${T}/roles$`), always],
+  ['PATCH', new RegExp(`^${T}/roles/[^/]+$`), always],
+  ['DELETE', new RegExp(`^${T}/roles/[^/]+$`), always],
+  ['PUT', new RegExp(`^${T}/roles/[^/]+/holders/[^/]+/[^/]+$`), always],
+  ['DELETE', new RegExp(`^${T}/roles/[^/]+/holders/[^/]+/[^/]+$`), always],
   // What makes a way in for someone else: the site's mail, its providers and its security rules.
   ['PUT', /^\/api\/admin\/(mail|security)$/, always],
   ['POST', /^\/api\/admin\/providers$/, always],

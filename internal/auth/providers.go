@@ -32,6 +32,7 @@ import (
 	crewjamsaml "github.com/crewjam/saml"
 	xrv "github.com/mattermost/xml-roundtrip-validator"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/secrets"
@@ -666,6 +667,9 @@ type ProviderInput struct {
 	Order              *int        `json:"order"`
 	MergeVerifiedEmail *bool       `json:"mergeVerifiedEmail"`
 	Tenant             *string     `json:"tenant"`
+	// Caller is the subject of the administrator making the request, when the request is an organisation's own (not
+	// a field of the body): what it maps people to is held to what they hold (docs/design/custom-roles.md, 2.4).
+	Caller *authz.Subject `json:"-"`
 	// Tenants is to whom a site SSO provider is offered: "all" or a list of
 	// tenant ids (3.6 d3).
 	Tenants *TenantsInput `json:"tenants"`
@@ -1435,7 +1439,7 @@ func (s *Service) applyInput(ctx context.Context, cur *providerRT, in ProviderIn
 		if kind == KindOAuth2 {
 			return nil, providerInvalid("A plain OAuth 2.0 provider has no groups: the userinfo answer is not read for them.")
 		}
-		if err := s.applyGroups(ctx, b, in.Groups); err != nil {
+		if err := s.applyGroups(ctx, b, in.Groups, in.Caller); err != nil {
 			return nil, err
 		}
 	}

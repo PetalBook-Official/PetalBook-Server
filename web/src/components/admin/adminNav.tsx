@@ -1,6 +1,7 @@
 import { lazy, Suspense, type ComponentType, type ReactNode } from 'react'
 import {
   Activity,
+  BadgeCheck,
   Building2,
   Database,
   FileText,
@@ -49,6 +50,7 @@ const PlansPanel = lazyNamed(() => import('./PlansPanel'), 'PlansPanel')
 const AuditSection = lazyNamed(() => import('./AuditSection'), 'AuditSection')
 const OrgDomains = lazyNamed(() => import('./OrgDomains'), 'OrgDomains')
 const SiteDomains = lazyNamed(() => import('./SiteDomains'), 'SiteDomains')
+const RolesPanel = lazyNamed(() => import('./roles/RolesPanel'), 'RolesPanel')
 
 export interface NavTab {
   key: string
@@ -64,6 +66,8 @@ export interface NavSection {
   label: string
   Icon: typeof Users
   siteOnly?: boolean
+  // Only in an organisation's console (the console shows it only where roles are on and the person may read them).
+  orgOnly?: boolean
   tabs: NavTab[]
 }
 
@@ -88,6 +92,13 @@ export const NAV: readonly NavSection[] = [
     label: tc.sections.groups,
     Icon: UsersRound,
     tabs: [{ key: 'groups', label: tc.sections.groups, render: () => <GroupsPanel /> }],
+  },
+  {
+    key: 'roles',
+    label: tc.sections.roles,
+    Icon: BadgeCheck,
+    orgOnly: true,
+    tabs: [{ key: 'roles', label: tc.sections.roles, render: () => later(<RolesPanel />) }],
   },
   {
     key: 'spaces',
@@ -201,7 +212,7 @@ export function emergencyNav(sections: NavSection[]): NavSection[] {
 // What this administrator may open. `org`: the console is an organisation's (not the site's, nor the default tenant's,
 // which is no organisation).
 export function navFor(site: boolean, org = !site): NavSection[] {
-  return NAV.filter((s) => site || !s.siteOnly).map((s) => ({
+  return NAV.filter((s) => (site || !s.siteOnly) && (org || !s.orgOnly)).map((s) => ({
     ...s,
     tabs: s.tabs.filter((t) => (site || !t.siteOnly) && (org || !t.orgOnly)),
   }))

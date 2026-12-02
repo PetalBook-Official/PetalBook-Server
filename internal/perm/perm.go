@@ -95,6 +95,10 @@ func ForRole(role string) (Set, bool) {
 	return 0, false
 }
 
+// IsOwner reports whether a stored role is the owner role itself: a custom role that holds the same permissions
+// is not (a space keeps an owner, and the Git author of its commits is one, by this name).
+func IsOwner(role string) bool { return role == Owner }
+
 // ValidRole reports whether role is a role that can be given.
 func ValidRole(role string) bool {
 	_, ok := ForRole(role)

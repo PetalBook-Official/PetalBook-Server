@@ -15,6 +15,7 @@ import { AdminPageHeader } from './AdminPageHeader'
 import { AdminTabs } from './AdminTabs'
 import { emergencyNav, navFor, type NavSection } from './adminNav'
 import { useConsoleFeature } from './useConsoleFeature'
+import { useRolesAccess } from './roles/useRolesAccess'
 import { useConsoleScopes } from './ScopeSelector'
 
 // The tenant made with the server: its people are no organisation's (their spaces are their own).
@@ -93,8 +94,10 @@ function Console({ scope, segments, siteUser }: { scope: string | null; segments
   const auditOff = useConsoleFeature('features.tenantAudit') === false && !site
   // A session that holds the organization by its emergency proof is offered its administration only.
   const holding = usePlace().emergency !== null
+  // The roles page is the organisation's, while roles are on and the person may read them.
+  const roles = useRolesAccess()
   const sections = (holding ? emergencyNav : (s: NavSection[]) => s)(
-    navFor(site, org).filter((s) => s.key !== 'audit' || !auditOff),
+    navFor(site, org).filter((s) => (s.key !== 'audit' || !auditOff) && (s.key !== 'roles' || roles.available)),
   )
   const person = first === 'user' && second !== undefined
   // A tenant's own page: `/admin/tenants/<id>/<tab>`; the section's own pages are tenants, plans and domains.
@@ -111,6 +114,8 @@ function Console({ scope, segments, siteUser }: { scope: string | null; segments
   if (scope !== null && tenant.isError && tenant.error instanceof ApiError && tenant.error.status === 404)
     return <NotFoundPage />
   if (scope !== null && tenant.isPending) return <PageFallback />
+  // A link to the roles page waits until it is known whether roles are on, rather than being sent away at once.
+  if (!section && first === 'roles' && roles.pending) return <PageFallback />
   if (!section) return <Navigate to={path('users')} replace />
   // A person's page is their account's, which only the site's administrators act on: an organization's console lists
   // its members and has no page of a person (3.7).

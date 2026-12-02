@@ -141,7 +141,7 @@ func TestEffectivePermissionIsTheUnionOfDirectAndGroupRoles(t *testing.T) {
 		if err != nil || len(l) != 1 || l[0].Role != perm.Owner {
 			t.Fatalf("%+v %v", l, err)
 		}
-		if _, err := f.m.RemoveSpaceGroup(ctx, h, eng); err != nil {
+		if _, err := f.m.RemoveSpaceGroup(ctx, h, "boss", eng); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := f.info("ann", "S1"); ok {
@@ -273,7 +273,7 @@ func TestSpaceGroupRefusals(t *testing.T) {
 		if _, _, err := f.m.SetSpaceGroupRole(ctx, h, "boss", "0000000000", perm.Viewer); !errors.Is(err, ErrGroupNotMember) {
 			t.Fatalf("patch: %v", err)
 		}
-		if _, err := f.m.RemoveSpaceGroup(ctx, h, "0000000000"); !errors.Is(err, ErrGroupNotMember) {
+		if _, err := f.m.RemoveSpaceGroup(ctx, h, "boss", "0000000000"); !errors.Is(err, ErrGroupNotMember) {
 			t.Fatalf("delete: %v", err)
 		}
 	})
@@ -607,7 +607,7 @@ func TestConcurrentChangesAndReads(t *testing.T) {
 				if _, err := f.m.AddSpaceGroup(ctx, h, "boss", g2, perm.Editor); err != nil {
 					t.Fatal(err)
 				}
-			} else if _, err := f.m.RemoveSpaceGroup(ctx, h, g2); err != nil {
+			} else if _, err := f.m.RemoveSpaceGroup(ctx, h, "boss", g2); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.m.RemoveGroupPerson(ctx, store.AllTenants(), g1, users[i%(people/2)]); err != nil {
@@ -833,7 +833,7 @@ func TestRevokingRacesAnAddToTheGroup(t *testing.T) {
 	}
 	revokes := []revoke{
 		{"remove from space", func(f *gfix, h *Handle, g string) error {
-			_, err := f.m.RemoveSpaceGroup(ctx, h, g)
+			_, err := f.m.RemoveSpaceGroup(ctx, h, "boss", g)
 			return err
 		}},
 		{"downgrade", func(f *gfix, h *Handle, g string) error {

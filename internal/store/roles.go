@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
 )
 
-// Custom roles (3.6, reserved: no endpoint makes them yet). A role is a named
+// Custom roles (docs/design/custom-roles.md). A role is a named
 // list of permission keys (internal/authz) of one scope; a grant gives it to a
 // person or a group, across the site, in a tenant, or in a space. The built-in
 // roles are code and are not stored.
@@ -41,6 +44,62 @@ const (
 // role of the site in a tenant or of a tenant in none; a tenant's role held
 // in another tenant.
 var ErrInvalidRole = errors.New("invalid role")
+
+// The limits of custom roles (docs/design/custom-roles.md, 2.1 and 2.3).
+const (
+	// MaxRoleNameLen and MaxRoleDescriptionLen are in characters.
+	MaxRoleNameLen        = 64
+	MaxRoleDescriptionLen = 200
+	// MaxRolesPerLevel is how many roles of one level (organisation or space) an organisation has.
+	MaxRolesPerLevel = 50
+	// MaxDirectRoles is how many roles a person holds directly in one organisation.
+	MaxDirectRoles = 20
+)
+
+var (
+	// ErrRoleExists: the name is taken in the organisation, whatever its case.
+	ErrRoleExists = errors.New("store: a role of that name exists")
+	// ErrRoleLimit: the organisation has the most roles of the level it may, or the person the most roles they may hold.
+	ErrRoleLimit = errors.New("store: role limit")
+	// ErrOutranked refuses an act that would give more than the caller holds in the organisation, or that changes
+	// someone who holds more than the caller does (docs/design/custom-roles.md, 2.4).
+	ErrOutranked = errors.New("store: outranked")
+)
+
+// reservedRoleNames are the names of the built-in roles of accounts and of spaces: a custom role is never called one.
+var reservedRoleNames = []string{"admin", "member", "viewer", "owner", "editor"}
+
+// CleanRoleName trims a role's name and checks it: 1 to 64 characters, none of them a control character, and not
+// the name of a built-in role (whatever its case). ErrInvalidRole otherwise.
+func CleanRoleName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if n := utf8.RuneCountInString(name); n < 1 || n > MaxRoleNameLen {
+		return "", fmt.Errorf("%w: a name is 1 to %d characters", ErrInvalidRole, MaxRoleNameLen)
+	}
+	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return "", fmt.Errorf("%w: a name holds no control character", ErrInvalidRole)
+	}
+	folded := FoldName(name)
+	for _, r := range reservedRoleNames {
+		if folded == r {
+			return "", fmt.Errorf("%w: %s is the name of a built-in role", ErrInvalidRole, r)
+		}
+	}
+	return name, nil
+}
+
+// CleanRoleDescription trims a role's description: at most 200 characters, none of them a control character
+// other than a line break.
+func CleanRoleDescription(d string) (string, error) {
+	d = strings.TrimSpace(d)
+	if utf8.RuneCountInString(d) > MaxRoleDescriptionLen {
+		return "", fmt.Errorf("%w: a description is at most %d characters", ErrInvalidRole, MaxRoleDescriptionLen)
+	}
+	if strings.IndexFunc(d, func(r rune) bool { return unicode.IsControl(r) && r != '\n' }) >= 0 {
+		return "", fmt.Errorf("%w: a description holds no control character", ErrInvalidRole)
+	}
+	return d, nil
+}
 
 // roleKeys checks a role's keys for its scope: a site role holds site and
 // tenant keys, a tenant role tenant keys, a space role space keys; none holds a
@@ -75,6 +134,9 @@ func roleKeys(scope, tenantID string, names []string) ([]string, error) {
 		}
 		out = append(out, k.Name())
 	}
+	if scope == RoleScopeSpace && !slices.Contains(out, authz.SpaceRead.Name()) {
+		return nil, fmt.Errorf("%w: a space role holds %s", ErrInvalidRole, authz.SpaceRead.Name())
+	}
 	return out, nil
 }
 
@@ -101,18 +163,6 @@ func IsAdminRole(role string) bool { return role == "admin" }
 func MakesAdmin(role string, siteAdmin *bool) (admin, ofSite bool) {
 	ofSite = siteAdmin != nil && *siteAdmin
 	return IsAdminRole(role) || ofSite, ofSite
-}
-
-// CappedRole is the space role (owner, editor or viewer) a person of the
-// account role userRole holds in a space of their organisation, given the role
-// they were given: the given role's permissions under the account's ceiling,
-// named as the built-in space role that holds exactly them ("" for none).
-func CappedRole(userRole, role string) string {
-	ps, ok := perm.ForRole(role)
-	if !ok {
-		return role
-	}
-	return perm.RoleFor(ps & authz.SpaceCeiling(userRole))
 }
 
 // IsViewer reports whether the account's role is the viewer's: a fact about the
@@ -146,6 +196,8 @@ type Role struct {
 	TenantID string
 	Scope    string
 	Name     string
+	// Description is what the role is for (at most 200 characters).
+	Description string
 	// Keys are the names of its permission keys, as stored.
 	Keys []string
 	// Ceiling is the most of a space's permissions a holder has: "" for none
@@ -159,10 +211,9 @@ type RoleGrant struct {
 	RoleID      string
 	SubjectKind string // GrantToUser or GrantToGroup
 	SubjectID   string
-	// TenantID is where the role is held, "" across the site; SpaceID, when
-	// set, a space (the space level's, reserved).
-	TenantID, SpaceID string
-	Created           time.Time
+	// TenantID is where the role is held, "" across the site.
+	TenantID string
+	Created  time.Time
 }
 
 // HeldRole is one role a person holds, directly or through a group, as the
@@ -172,7 +223,6 @@ type HeldRole struct {
 	Keys  []string
 	// TenantID is where it is held: the grant's tenant, or else the role's.
 	TenantID string
-	SpaceID  string
 }
 
 // CustomRoles reports whether any custom role may exist: one atomic load. It
@@ -193,6 +243,46 @@ func (s *Store) loadCustomRoles(ctx context.Context) error {
 	return nil
 }
 
+// customRolesRecheck is how long a process that knows of no role waits before it looks at the table again: a role
+// written by another process on the same database is seen within it.
+const customRolesRecheck = 30 * time.Second
+
+// RefreshCustomRoles looks at the roles table again while no role is known, at most once in customRolesRecheck, so
+// that a role made by another process is taken in. The session cache calls it when it loads a person. One atomic
+// load once a role is known.
+func (s *Store) RefreshCustomRoles(ctx context.Context, now time.Time) {
+	if s.customRoles.Load() {
+		return
+	}
+	last := s.customRolesRead.Load()
+	if now.UnixMilli()-last < customRolesRecheck.Milliseconds() || !s.customRolesRead.CompareAndSwap(last, now.UnixMilli()) {
+		return
+	}
+	if err := s.loadCustomRoles(ctx); err != nil {
+		slog.Warn("could not look for custom roles", "error", err)
+	}
+}
+
+// SetRoleGate says how the store asks whether a tenant has the feature custom roles
+// (settings.FeatureCustomRoles): a person's subject is built without the roles of a tenant that has not, so that
+// they give nothing there while it is off and are back when it is on. The gate reads the settings' cache; it is
+// never called inside a transaction (the settings are never read in one), so the checks of a transaction see a
+// person's roles whatever the feature says.
+func (s *Store) SetRoleGate(f func(ctx context.Context, tenant string) bool) {
+	if f == nil {
+		s.roleGate.Store(nil)
+		return
+	}
+	s.roleGate.Store(&f)
+}
+
+func (s *Store) rolesOn(ctx context.Context, tenant string) bool {
+	if f := s.roleGate.Load(); f != nil && tenant != "" {
+		return (*f)(ctx, tenant)
+	}
+	return true
+}
+
 func keysJSON(keys []string) (string, error) {
 	if keys == nil {
 		keys = []string{}
@@ -201,11 +291,20 @@ func keysJSON(keys []string) (string, error) {
 	return string(b), err
 }
 
-// InsertRole adds a role; a name taken in its tenant is a unique violation.
-// CustomRoles is true from before the row is written, so no reader of a
-// grant ever misses it (in a transaction that rolls back, it stays true
-// until the next start, which costs only the look for grants).
+// InsertRole adds a role. Its name is cleaned (CleanRoleName) and unique in its tenant without regard to case
+// (ErrRoleExists); a tenant has at most MaxRolesPerLevel roles of a scope (ErrRoleLimit, counted under the
+// tenant's lock in the same transaction as the insert). CustomRoles is true from before the row is written, so no
+// reader of a grant ever misses it (in a transaction that rolls back, it stays true until the next start, which
+// costs only the look for grants).
 func (s *Store) InsertRole(ctx context.Context, q Q, r Role) error {
+	name, err := CleanRoleName(r.Name)
+	if err != nil {
+		return err
+	}
+	desc, err := CleanRoleDescription(r.Description)
+	if err != nil {
+		return err
+	}
 	names, err := roleKeys(r.Scope, r.TenantID, r.Keys)
 	if err != nil {
 		return err
@@ -215,17 +314,56 @@ func (s *Store) InsertRole(ctx context.Context, q Q, r Role) error {
 		return err
 	}
 	s.customRoles.Store(true)
-	_, err = q.Exec(ctx, `INSERT INTO roles(id, tenant_id, scope, name, keys, ceiling, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.TenantID, r.Scope, r.Name, keys, r.Ceiling, ms(r.Created), ms(r.Updated))
-	return err
+	return atomically(ctx, q, func(q Q) error {
+		if r.TenantID != "" {
+			if err := lockTenantRow(ctx, q, r.TenantID); err != nil {
+				return err
+			}
+			if r.Scope != RoleScopeSite {
+				var n int
+				if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM roles WHERE tenant_id = ? AND scope = ?`, r.TenantID, r.Scope).Scan(&n); err != nil {
+					return err
+				}
+				if n >= MaxRolesPerLevel {
+					return ErrRoleLimit
+				}
+			}
+		}
+		if taken, err := roleNameTaken(ctx, q, r.TenantID, name, ""); err != nil {
+			return err
+		} else if taken {
+			return ErrRoleExists
+		}
+		_, err := q.Exec(ctx, `INSERT INTO roles(id, tenant_id, scope, name, name_key, description, keys, ceiling, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, r.TenantID, r.Scope, name, FoldName(name), desc, keys, r.Ceiling, ms(r.Created), ms(r.Updated))
+		return err
+	})
 }
 
-// UpdateRole changes a role's name and keys, which are checked as InsertRole does.
-func UpdateRole(ctx context.Context, q Q, id, name string, keys []string, now time.Time) error {
+// roleNameTaken says whether a role of the tenant other than except has the name, whatever its case.
+func roleNameTaken(ctx context.Context, q Q, tenant, name, except string) (bool, error) {
+	var one int
+	err := q.QueryRow(ctx, `SELECT 1 FROM roles WHERE tenant_id = ? AND name_key = ? AND id <> ?`, tenant, FoldName(name), except).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// UpdateRole changes a role's name, description and keys, which are checked as InsertRole does.
+func UpdateRole(ctx context.Context, q Q, id, name, description string, keys []string, now time.Time) error {
 	var scope, tenant string
 	if err := q.QueryRow(ctx, `SELECT scope, tenant_id FROM roles WHERE id = ?`, id).Scan(&scope, &tenant); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
+		return err
+	}
+	name, err := CleanRoleName(name)
+	if err != nil {
+		return err
+	}
+	description, err = CleanRoleDescription(description)
+	if err != nil {
 		return err
 	}
 	names, err := roleKeys(scope, tenant, keys)
@@ -236,7 +374,12 @@ func UpdateRole(ctx context.Context, q Q, id, name string, keys []string, now ti
 	if err != nil {
 		return err
 	}
-	res, err := q.Exec(ctx, `UPDATE roles SET name = ?, keys = ?, updated = ? WHERE id = ?`, name, k, ms(now), id)
+	if taken, err := roleNameTaken(ctx, q, tenant, name, id); err != nil {
+		return err
+	} else if taken {
+		return ErrRoleExists
+	}
+	res, err := q.Exec(ctx, `UPDATE roles SET name = ?, name_key = ?, description = ?, keys = ?, updated = ? WHERE id = ?`, name, FoldName(name), description, k, ms(now), id)
 	return oneRow(res, err)
 }
 
@@ -246,13 +389,13 @@ func DeleteRole(ctx context.Context, q Q, id string) error {
 	return oneRow(res, err)
 }
 
-const roleCols = `id, tenant_id, scope, name, keys, ceiling, created, updated`
+const roleCols = `id, tenant_id, scope, name, description, keys, ceiling, created, updated`
 
 func scanRole(sc interface{ Scan(...any) error }) (*Role, error) {
 	var r Role
 	var keys string
 	var cr, up int64
-	if err := sc.Scan(&r.ID, &r.TenantID, &r.Scope, &r.Name, &keys, &r.Ceiling, &cr, &up); err != nil {
+	if err := sc.Scan(&r.ID, &r.TenantID, &r.Scope, &r.Name, &r.Description, &keys, &r.Ceiling, &cr, &up); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -272,7 +415,16 @@ func GetRole(ctx context.Context, q Q, id string) (*Role, error) {
 
 // ListRoles lists the roles of a tenant ("" for the site's) by name.
 func ListRoles(ctx context.Context, q Q, tenantID string) ([]Role, error) {
-	rows, err := q.Query(ctx, `SELECT `+roleCols+` FROM roles WHERE tenant_id = ? ORDER BY name, id`, tenantID)
+	return ListRolesOf(ctx, q, tenantID, "")
+}
+
+// ListRolesOf lists the roles of a tenant ("" for the site's) of one scope ("" for all), by folded name.
+func ListRolesOf(ctx context.Context, q Q, tenantID, scope string) ([]Role, error) {
+	query, args := `SELECT `+roleCols+` FROM roles WHERE tenant_id = ?`, []any{tenantID}
+	if scope != "" {
+		query, args = query+` AND scope = ?`, append(args, scope)
+	}
+	rows, err := q.Query(ctx, query+` ORDER BY name_key, id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -288,14 +440,181 @@ func ListRoles(ctx context.Context, q Q, tenantID string) ([]Role, error) {
 	return out, rows.Err()
 }
 
+// SubjectRole is an organisation role a person or a group holds, for the page of that person or group.
+type SubjectRole struct {
+	Role
+	// Direct says the subject holds it themselves (a grant to them); a person may also hold it through groups.
+	Direct bool
+	// ViaGroups are the groups of a person that hold it (never set for a group).
+	ViaGroups []RoleGroup
+}
+
+// RoleGroup is a group named beside a role it gives.
+type RoleGroup struct{ ID, Name string }
+
+// RolesHeldBy lists the organisation roles (not the roles of spaces) of the tenant that a person or a group holds,
+// by name, in two queries that read role_grants by its index on the subject: those given to the subject, and, for a
+// person, those given to the groups of the tenant they are in. A subject that is not of the tenant holds none of its
+// roles (a grant, and a place in a group, need a membership), so it is answered with an empty list.
+func RolesHeldBy(ctx context.Context, q Q, tenant, kind, subject string) ([]SubjectRole, error) {
+	const cols = `r.id, r.tenant_id, r.scope, r.name, r.description, r.keys, r.ceiling, r.created, r.updated`
+	out := []SubjectRole{}
+	at := map[string]int{}
+	rows, err := q.Query(ctx, `SELECT `+cols+` FROM role_grants g JOIN roles r ON r.id = g.role_id
+		WHERE g.subject_kind = ? AND g.subject_id = ? AND r.tenant_id = ? AND r.scope = 'tenant' ORDER BY r.name_key, r.id`, kind, subject, tenant)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		r, err := scanRole(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		at[r.ID] = len(out)
+		out = append(out, SubjectRole{Role: *r, Direct: true})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if kind != GrantToUser {
+		return out, nil
+	}
+	rows, err = q.Query(ctx, `SELECT `+cols+`, gr.id, gr.name FROM (SELECT DISTINCT group_id FROM group_members WHERE user_id = ?) gm
+		JOIN groups gr ON gr.id = gm.group_id AND gr.tenant_id = ?
+		JOIN role_grants g ON g.subject_kind = 'group' AND g.subject_id = gm.group_id
+		JOIN roles r ON r.id = g.role_id AND r.tenant_id = gr.tenant_id AND r.scope = 'tenant'
+		ORDER BY gr.name_key, gr.id`, subject, tenant)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r Role
+		var keys string
+		var cr, up int64
+		var g RoleGroup
+		if err := rows.Scan(&r.ID, &r.TenantID, &r.Scope, &r.Name, &r.Description, &keys, &r.Ceiling, &cr, &up, &g.ID, &g.Name); err != nil {
+			return nil, err
+		}
+		i, seen := at[r.ID]
+		if !seen {
+			if err := json.Unmarshal([]byte(keys), &r.Keys); err != nil {
+				return nil, err
+			}
+			r.Created, r.Updated = fromMS(cr), fromMS(up)
+			i = len(out)
+			at[r.ID] = i
+			out = append(out, SubjectRole{Role: r})
+		}
+		out[i].ViaGroups = append(out[i].ViaGroups, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Roles held only through groups come after the direct ones' order by name: sort them together.
+	slices.SortStableFunc(out, func(a, b SubjectRole) int {
+		if c := strings.Compare(FoldName(a.Name), FoldName(b.Name)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
+// RoleHolderCounts is, for each role of the tenant that is held outside a space, how many people and how many groups hold it
+// directly: one grouped query.
+func RoleHolderCounts(ctx context.Context, q Q, tenantID string) (people, groups map[string]int, err error) {
+	rows, err := q.Query(ctx, `SELECT g.role_id, g.subject_kind, COUNT(*) FROM role_grants g JOIN roles r ON r.id = g.role_id
+		WHERE r.tenant_id = ? GROUP BY g.role_id, g.subject_kind`, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	people, groups = map[string]int{}, map[string]int{}
+	for rows.Next() {
+		var id, kind string
+		var n int
+		if err := rows.Scan(&id, &kind, &n); err != nil {
+			return nil, nil, err
+		}
+		if kind == GrantToGroup {
+			groups[id] = n
+		} else {
+			people[id] = n
+		}
+	}
+	return people, groups, rows.Err()
+}
+
+// RoleHolder is a person or a group that holds a role.
+type RoleHolder struct {
+	Kind, ID, Name string
+	// Username is a person's; "" for a group.
+	Username string
+	Since    time.Time
+}
+
+// RoleHolders lists who holds a role directly outside a space: people (live accounts) and groups, by name, at
+// most limit of each kind.
+func RoleHolders(ctx context.Context, q Q, roleID string, limit int) (people, groups []RoleHolder, err error) {
+	rows, err := q.Query(ctx, `SELECT u.id, u.username, u.name, g.created FROM role_grants g JOIN users u ON u.id = g.subject_id AND u.deleted_at IS NULL
+		WHERE g.role_id = ? AND g.subject_kind = 'user' ORDER BY u.name_key, u.id LIMIT ?`, roleID, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	for rows.Next() {
+		h := RoleHolder{Kind: GrantToUser}
+		var cr int64
+		if err := rows.Scan(&h.ID, &h.Username, &h.Name, &cr); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		h.Since = fromMS(cr)
+		people = append(people, h)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	rows, err = q.Query(ctx, `SELECT gr.id, gr.name, g.created FROM role_grants g JOIN groups gr ON gr.id = g.subject_id
+		WHERE g.role_id = ? AND g.subject_kind = 'group' ORDER BY gr.name_key, gr.id LIMIT ?`, roleID, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		h := RoleHolder{Kind: GrantToGroup}
+		var cr int64
+		if err := rows.Scan(&h.ID, &h.Name, &cr); err != nil {
+			return nil, nil, err
+		}
+		h.Since = fromMS(cr)
+		groups = append(groups, h)
+	}
+	return people, groups, rows.Err()
+}
+
+// RoleReach is the people whose keys a role gives: those who hold it directly and the members of the groups that
+// hold it. It is who the session cache drops when the role changes.
+func RoleReach(ctx context.Context, q Q, roleID string) ([]string, error) {
+	return strCol(ctx, q, `SELECT subject_id FROM role_grants WHERE role_id = ? AND subject_kind = 'user'
+		UNION
+		SELECT gm.user_id FROM role_grants g JOIN group_members gm ON gm.group_id = g.subject_id WHERE g.role_id = ? AND g.subject_kind = 'group'`, roleID, roleID)
+}
+
 // InsertRoleGrant gives a role; the same grant twice is a unique violation. A
 // tenant's role is held in that tenant only (ErrInvalidRole for another).
 func InsertRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
-	var tenant string
-	if err := q.QueryRow(ctx, `SELECT tenant_id FROM roles WHERE id = ?`, g.RoleID).Scan(&tenant); errors.Is(err, sql.ErrNoRows) {
+	var tenant, scope string
+	if err := q.QueryRow(ctx, `SELECT tenant_id, scope FROM roles WHERE id = ?`, g.RoleID).Scan(&tenant, &scope); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return err
+	}
+	if scope == RoleScopeSpace {
+		return fmt.Errorf("%w: a space role is held through the members of a space", ErrInvalidRole)
 	}
 	if tenant != "" && g.TenantID != "" && g.TenantID != tenant {
 		return fmt.Errorf("%w: a role of a tenant is held in that tenant only", ErrInvalidRole)
@@ -307,12 +626,6 @@ func InsertRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
 	if held == "" {
 		held = tenant
 	}
-	if held == "" && g.SpaceID != "" {
-		// A grant in a space is held in the space's tenant.
-		if err := q.QueryRow(ctx, `SELECT tenant_id FROM spaces WHERE id = ?`, g.SpaceID).Scan(&held); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-	}
 	// On PostgreSQL the membership row is share-locked while the grant is
 	// written, so a membership removed at the same time waits and then deletes
 	// the grant too (RemoveMembership deletes after its own delete).
@@ -321,9 +634,18 @@ func InsertRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
 		lock = ` FOR SHARE OF m`
 	}
 	if g.SubjectKind == GrantToUser && held != "" && held != DefaultTenantID {
-		res, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, space_id, created)
-			SELECT ?, ?, m.user_id, ?, ?, ? FROM tenant_members m WHERE m.tenant_id = ? AND m.user_id = ?`+lock,
-			g.RoleID, g.SubjectKind, g.TenantID, g.SpaceID, ms(g.Created), held, g.SubjectID)
+		var n int
+		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM role_grants g JOIN roles r ON r.id = g.role_id
+			WHERE g.subject_kind = 'user' AND g.subject_id = ?
+			AND CASE WHEN g.tenant_id <> '' THEN g.tenant_id ELSE r.tenant_id END = ?`, g.SubjectID, held).Scan(&n); err != nil {
+			return err
+		}
+		if n >= MaxDirectRoles {
+			return ErrRoleLimit
+		}
+		res, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, created)
+			SELECT ?, ?, m.user_id, ?, ? FROM tenant_members m WHERE m.tenant_id = ? AND m.user_id = ?`+lock,
+			g.RoleID, g.SubjectKind, g.TenantID, ms(g.Created), held, g.SubjectID)
 		if err != nil {
 			return err
 		}
@@ -332,15 +654,15 @@ func InsertRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
 		}
 		return nil
 	}
-	_, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, space_id, created) VALUES (?, ?, ?, ?, ?, ?)`,
-		g.RoleID, g.SubjectKind, g.SubjectID, g.TenantID, g.SpaceID, ms(g.Created))
+	_, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, created) VALUES (?, ?, ?, ?, ?)`,
+		g.RoleID, g.SubjectKind, g.SubjectID, g.TenantID, ms(g.Created))
 	return err
 }
 
 // DeleteRoleGrant takes a grant back.
 func DeleteRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
-	res, err := q.Exec(ctx, `DELETE FROM role_grants WHERE role_id = ? AND subject_kind = ? AND subject_id = ? AND tenant_id = ? AND space_id = ?`,
-		g.RoleID, g.SubjectKind, g.SubjectID, g.TenantID, g.SpaceID)
+	res, err := q.Exec(ctx, `DELETE FROM role_grants WHERE role_id = ? AND subject_kind = ? AND subject_id = ? AND tenant_id = ?`,
+		g.RoleID, g.SubjectKind, g.SubjectID, g.TenantID)
 	return oneRow(res, err)
 }
 
@@ -348,7 +670,7 @@ func DeleteRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
 // are in. Each half reads role_grants by its index on the subject. A grant of
 // a tenant's role in another tenant (which InsertRoleGrant refuses) is not read.
 func HeldRoles(ctx context.Context, q Q, userID string) ([]HeldRole, error) {
-	const cols = `r.scope, r.keys, CASE WHEN g.tenant_id <> '' THEN g.tenant_id ELSE r.tenant_id END, g.space_id`
+	const cols = `r.scope, r.keys, CASE WHEN g.tenant_id <> '' THEN g.tenant_id ELSE r.tenant_id END`
 	const own = ` AND (g.tenant_id = '' OR r.tenant_id = '' OR g.tenant_id = r.tenant_id)`
 	rows, err := q.Query(ctx, `SELECT `+cols+` FROM role_grants g JOIN roles r ON r.id = g.role_id
 		WHERE g.subject_kind = 'user' AND g.subject_id = ?`+own+`
@@ -363,7 +685,7 @@ func HeldRoles(ctx context.Context, q Q, userID string) ([]HeldRole, error) {
 	for rows.Next() {
 		var h HeldRole
 		var keys string
-		if err := rows.Scan(&h.Scope, &keys, &h.TenantID, &h.SpaceID); err != nil {
+		if err := rows.Scan(&h.Scope, &keys, &h.TenantID); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(keys), &h.Keys); err != nil {
@@ -402,10 +724,20 @@ func GroupsHoldingSiteRoles(ctx context.Context, q Q, ids []string) (map[string]
 // organisation it is in (one indexed read of its memberships) and the custom
 // roles given to it or to its groups. The grants are read only while some
 // custom role exists (CustomRoles, one atomic load), so a server without any
-// pays nothing. It is the one place a person's subject is built: the session
-// cache's, the acting tenant's and the account functions' alike.
+// pays nothing. A tenant's roles are left out while the tenant does not have
+// the feature custom roles (SetRoleGate). It is the one place a person's
+// subject is built: the session cache's, the acting tenant's and the account
+// functions' alike. It is not called inside a transaction (it asks the gate,
+// which reads the settings).
 func (s *Store) SubjectOf(ctx context.Context, u User) (authz.Subject, error) {
-	ms, err := ListMemberships(ctx, s.Q(), u.ID)
+	return s.subjectOf(ctx, s.Q(), u, true)
+}
+
+// subjectOf is SubjectOf on q. gated says whether the feature custom roles of
+// the tenants is asked: a caller inside a transaction passes false (the
+// settings are never read there) and so sees every stored role.
+func (s *Store) subjectOf(ctx context.Context, q Q, u User, gated bool) (authz.Subject, error) {
+	ms, err := ListMemberships(ctx, q, u.ID)
 	if err != nil {
 		return authz.Subject{}, err
 	}
@@ -413,15 +745,12 @@ func (s *Store) SubjectOf(ctx context.Context, u User) (authz.Subject, error) {
 	if !s.CustomRoles() {
 		return sub, nil
 	}
-	held, err := HeldRoles(ctx, s.Q(), u.ID)
+	held, err := HeldRoles(ctx, q, u.ID)
 	if err != nil {
 		return authz.Subject{}, err
 	}
 	gs := make([]authz.Grant, 0, len(held))
 	for _, h := range held {
-		if h.SpaceID != "" {
-			continue // the space level's (reserved)
-		}
 		var sc authz.Scope
 		switch h.Scope {
 		case RoleScopeSite:
@@ -430,6 +759,9 @@ func (s *Store) SubjectOf(ctx context.Context, u User) (authz.Subject, error) {
 			sc = authz.ScopeTenant
 		default:
 			continue
+		}
+		if gated && h.TenantID != "" && !s.rolesOn(ctx, h.TenantID) {
+			continue // the feature is off there: the role stays stored and gives nothing
 		}
 		keys, unknown := authz.SetOf(h.Keys)
 		if len(unknown) > 0 {

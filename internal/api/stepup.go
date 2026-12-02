@@ -58,6 +58,12 @@ var highRiskRoutes = map[string]bool{
 	"PUT /api/admin/security":                          true,
 	"POST /api/admin/tenants/{tenant}/providers":       true,
 	"PATCH /api/admin/tenants/{tenant}/providers/{id}": true,
+	// An organisation's custom roles: making, changing, deleting and giving one changes what people may do.
+	"POST /api/admin/tenants/{tenant}/roles":                                 true,
+	"PATCH /api/admin/tenants/{tenant}/roles/{id}":                           true,
+	"DELETE /api/admin/tenants/{tenant}/roles/{id}":                          true,
+	"PUT /api/admin/tenants/{tenant}/roles/{id}/holders/{kind}/{subject}":    true,
+	"DELETE /api/admin/tenants/{tenant}/roles/{id}/holders/{kind}/{subject}": true,
 }
 
 // highRiskInHandler are the routes whose handler calls requireFresh itself, after its own checks: it asks only
@@ -119,11 +125,16 @@ func bulkHighRisk(action string) bool {
 // orgHighRisk are the routes of highRiskRoutes of an organisation: they ask for a fresh
 // session or a fresh single sign-on of the organisation (auth.FreshIn).
 var orgHighRisk = map[string]bool{
-	"PUT /api/admin/tenants/{tenant}/members/{id}/emergency": true,
-	"DELETE /api/admin/tenants/{tenant}/providers/{id}":      true,
-	"DELETE /api/admin/tenants/{tenant}/domains/{domain}":    true,
-	"POST /api/admin/tenants/{tenant}/providers":             true,
-	"PATCH /api/admin/tenants/{tenant}/providers/{id}":       true,
+	"PUT /api/admin/tenants/{tenant}/members/{id}/emergency":                 true,
+	"DELETE /api/admin/tenants/{tenant}/providers/{id}":                      true,
+	"DELETE /api/admin/tenants/{tenant}/domains/{domain}":                    true,
+	"POST /api/admin/tenants/{tenant}/providers":                             true,
+	"PATCH /api/admin/tenants/{tenant}/providers/{id}":                       true,
+	"POST /api/admin/tenants/{tenant}/roles":                                 true,
+	"PATCH /api/admin/tenants/{tenant}/roles/{id}":                           true,
+	"DELETE /api/admin/tenants/{tenant}/roles/{id}":                          true,
+	"PUT /api/admin/tenants/{tenant}/roles/{id}/holders/{kind}/{subject}":    true,
+	"DELETE /api/admin/tenants/{tenant}/roles/{id}/holders/{kind}/{subject}": true,
 }
 
 // signInRule says whether a setting is a rule of signing in or of who may join: changing one is high-risk, at the

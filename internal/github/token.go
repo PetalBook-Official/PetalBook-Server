@@ -106,17 +106,12 @@ func (s *Service) gitToken(ctx context.Context, r *store.Remote, checkMember boo
 // canManage says whether a person may still manage a space: directly or
 // through a group (the union of the roles counts), and not disabled.
 func (s *Service) canManage(ctx context.Context, spaceID, userID string) (bool, error) {
-	roles, disabled, err := store.MemberStanding(ctx, s.opt.Store.Q(), spaceID, userID)
+	ps, disabled, err := store.MemberStanding(ctx, s.opt.Store.Q(), spaceID, userID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
-	}
-	var ps perm.Set
-	for _, role := range roles {
-		rp, _ := perm.ForRole(role)
-		ps |= rp
 	}
 	return !disabled && ps.Has(perm.Manage), nil
 }

@@ -63,6 +63,8 @@ type spaceResp struct {
 	Name string `json:"name"`
 	// Role is the caller's role as a member; "" for an administrator who is not one.
 	Role string `json:"role"`
+	// RoleName is the name of Role when it is the id of a space role (absent for a built-in role).
+	RoleName string `json:"roleName,omitempty"`
 	// Permissions is what the caller may do in the space; clients show and hide
 	// controls by these, never by the role's name.
 	Permissions []string `json:"permissions"`
@@ -73,8 +75,9 @@ type spaceResp struct {
 	Disabled bool `json:"disabled"`
 	// DirectRole is the caller's own role, "" when they reach the space only
 	// through groups; ViaGroups is whether a group of theirs is a member.
-	DirectRole string `json:"directRole"`
-	ViaGroups  bool   `json:"viaGroups"`
+	DirectRole     string `json:"directRole"`
+	DirectRoleName string `json:"directRoleName,omitempty"`
+	ViaGroups      bool   `json:"viaGroups"`
 	// Storage is what the space's copy on the server is and what the storage
 	// policy asks of it (see "Server storage"); absent in single-user mode.
 	Storage *spaceStorageResp `json:"storage,omitempty"`
@@ -105,7 +108,7 @@ func toSpaces(in []spaces.Info) []spaceResp {
 	out := make([]spaceResp, len(in))
 	for i, s := range in {
 		out[i] = spaceResp{ID: s.ID, Name: s.Name, Role: s.Role, Permissions: s.Perms.Names(), Personal: s.Personal, Sync: s.Sync, Inbox: s.Inbox, Disabled: s.Disabled,
-			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups}
+			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {

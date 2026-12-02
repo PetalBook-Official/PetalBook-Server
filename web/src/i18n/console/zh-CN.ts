@@ -11,6 +11,7 @@ export const consoleZhCN = {
   sections: {
     users: '用户',
     groups: '组',
+    roles: '角色',
     spaces: '空间',
     storage: '存储与同步',
     security: '登录与安全',
@@ -41,6 +42,7 @@ export const consoleZhCN = {
     'users/invites': '生成邀请链接，查看还没用掉的邀请。',
     'users/deleted': '已删除的人，在清除之前可以恢复。',
     'groups/groups': '把人归到组里，再按组授权空间。',
+    'roles/roles': '给人和组在内置角色之外再加一层权限，并为空间定义角色。',
     'spaces/all': '所有空间、它们的状态和归属。',
     'spaces/deleted': '已删除的空间，在清除之前可以恢复。',
     'storage/manage': '各空间占用的位置、置顶与导出。',
@@ -279,6 +281,7 @@ export const consoleZhCN = {
     more: '更多操作',
     tabs: {
       profile: '资料',
+      roles: '角色',
       security: '安全与登录',
       sessions: '会话',
       spaces: '空间与组',

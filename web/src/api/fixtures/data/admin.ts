@@ -44,6 +44,19 @@ import { SETTING_DEFS } from './settingDefs.ts'
 
 export const DEFAULT_TENANT = '0000000000'
 
+// An organisation's custom role (routes/roles.ts): who holds an organisation role is kept here; who holds a space role
+// is in the spaces' own members and groups (data/area.ts), which name it by this id.
+export interface RoleRec {
+  id: string
+  scope: 'tenant' | 'space'
+  name: string
+  description: string
+  keys: string[]
+  created: string
+  updated: string
+  holders: { kind: 'user' | 'group'; id: string; since: string }[]
+}
+
 export interface GroupRec extends Group {
   // The people in it (user ids) and the spaces it is a member of.
   members: string[]
@@ -85,6 +98,8 @@ export interface AdminData {
   // A tenant's own value and rule per setting key: tenant id, then key.
   tenantRules: Record<string, Record<string, NonNullable<TenantSetting['tenant']>>>
   plans: Plan[]
+  // Each organization's custom roles (3.7 custom roles), by tenant id.
+  roles: Record<string, RoleRec[]>
   groups: GroupRec[]
   secrets: { site: Record<string, SecretMeta>; tenants: Record<string, Record<string, SecretMeta>> }
   // Each tenant's claimed email domains (3.6 d2), by tenant id.
@@ -202,6 +217,7 @@ export function createAdminData(now: number, admin: { id: string; username: stri
     tenantCaptcha: {},
     storageTarget: {},
     tenantDaily: {},
+    roles: {},
     captcha: { siteKey: '', hasSecret: false },
     security: { passkeysAvailable: true, notices: [] },
     providers: [],

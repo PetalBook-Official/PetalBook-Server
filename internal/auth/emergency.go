@@ -105,11 +105,14 @@ func EmergencyErr(err error) error {
 // accounts or takes that back, with the store's checks (the tenant's lock, the
 // limit of two, a password and a passkey, the last one while ssoOnly is on), and
 // drops what is remembered of the person once it is written.
-func (s *Service) SetEmergency(ctx context.Context, tenant, user string, on bool) error {
+func (s *Service) SetEmergency(ctx context.Context, tenant, user string, on bool, by ...authz.Subject) error {
 	if tenant == store.DefaultTenantID {
 		return store.ErrDefaultTenantMembership
 	}
-	if err := store.SetEmergency(ctx, s.st.Q(), tenant, user, on); err != nil {
+	if err := store.SetEmergency(ctx, s.st.Q(), tenant, user, on, by...); err != nil {
+		if errors.Is(err, store.ErrOutranked) {
+			return err
+		}
 		if errors.Is(err, store.ErrInvalidMembership) {
 			err = store.ErrEmergencyNotReady // not an active administrator
 		}

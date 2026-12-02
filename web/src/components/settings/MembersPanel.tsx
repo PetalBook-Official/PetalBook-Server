@@ -11,7 +11,7 @@ import {
   useSession,
   useSetMemberRole,
 } from '@/api/hooks'
-import type { Member, SpaceInfo, SpaceRole } from '@/api/types'
+import type { Member, RoleRef, SpaceInfo } from '@/api/types'
 import { peopleApi, usePickRunner } from '@/api/people'
 import { FormMessage } from '@/components/auth/Field'
 import { ErrorState, PageFallback } from '@/components/common'
@@ -26,19 +26,19 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { NativeSelect } from '@/components/ui/native-select'
 import { AddPeopleDialog } from '@/components/people/AddPeopleDialog'
+import type { RoleOption } from '@/components/people/csvImport'
 import { RowMenu } from '@/components/people/RowMenu'
 import { can } from '@/lib/permissions'
 import { t } from '@/i18n'
 import { tp } from '@/i18n/people'
 import { tg } from '@/i18n/groups'
 import { useQueryClient } from '@tanstack/react-query'
+import { spaceRoleName } from '@/lib/roleNames'
+import { tr } from '@/i18n/roles'
+import { SpaceRoleSelect, startRole, useSpaceRoleChoices } from './SpaceRolePicker'
 import { EffectiveMembers, GroupMembers } from './MemberGroups'
 import { SettingsNote, SettingsSection } from './SettingsParts'
-
-// The built-in roles, from the one with the most to the one with the least.
-const ROLES: readonly SpaceRole[] = ['owner', 'editor', 'viewer']
 
 // What a refusal means, in plain words.
 export function memberError(e: unknown): string {
@@ -56,6 +56,11 @@ export function memberError(e: unknown): string {
       return e.message
     case 'space_disabled':
       return t.spaces.disabledTitle
+    // A role the caller may not give in this space, or a member who holds more than they do.
+    case 'forbidden':
+      return (e.body as { reason?: unknown } | undefined)?.reason === 'outranked' ? tr.space.outranked : e.message
+    case 'takeover_required':
+      return tr.space.takeover
     default:
       return e.message || t.members.failed
   }
@@ -91,7 +96,7 @@ export function MembersPanel({ space }: { space: string }) {
         !manage && <SettingsNote>{t.members.noManage}</SettingsNote>
       )}
       {!current.personal && <GroupMembers space={current} groups={members.data.groups} manage={manage} />}
-      {!current.personal && <EffectiveMembers space={space} />}
+      {!current.personal && <EffectiveMembers space={space} manage={manage} />}
     </div>
   )
 }
@@ -149,15 +154,16 @@ function DisabledSpace({ space }: { space: SpaceInfo }) {
 
 function MemberList({ space, members, manage }: { space: SpaceInfo; members: Member[]; manage: boolean }) {
   const qc = useQueryClient()
+  const picker = useSpaceRoleChoices(space.id, manage && !space.personal)
   const setRole = useSetMemberRole(space.id)
   const remove = useRemoveMember(space.id)
   const [error, setError] = useState('')
   const [asking, setAsking] = useState<Member | null>(null)
   // An owner giving up their own ownership is asked first: they cannot take it back.
-  const [demoting, setDemoting] = useState<{ member: Member; role: SpaceRole } | null>(null)
+  const [demoting, setDemoting] = useState<{ member: Member; role: RoleRef } | null>(null)
   const [adding, setAdding] = useState(false)
 
-  const change = async (m: Member, role: SpaceRole, confirmed = false) => {
+  const change = async (m: Member, role: RoleRef, confirmed = false) => {
     if (role === m.role) return
     if (m.you && m.role === 'owner' && !confirmed) return setDemoting({ member: m, role })
     setError('')
@@ -204,30 +210,33 @@ function MemberList({ space, members, manage }: { space: SpaceInfo; members: Mem
                   <span className="text-xs text-muted-foreground">
                     {tg.space.viaGroups}
                     {m.effectiveRole && m.effectiveRole !== m.role
-                      ? ` · ${tg.space.effective(t.roles[m.effectiveRole])}`
+                      ? ` · ${tg.space.effective(spaceRoleName(m.effectiveRole, m.effectivePermissions, picker.names, m.effectiveRoleName))}`
                       : ''}
                   </span>
                 )}
               </div>
               <div className="truncate text-xs text-muted-foreground">{m.username}</div>
             </div>
-            <div className="w-32">
+            <div className="w-40 max-w-full min-w-0">
               {manage ? (
-                <NativeSelect
-                  className="h-8"
-                  aria-label={t.fmt.labelled(m.name, t.members.role)}
+                <SpaceRoleSelect
                   value={m.role}
+                  roleName={m.roleName}
+                  permissions={m.permissions}
+                  choices={picker.choices}
+                  names={picker.names}
+                  custom={picker.custom}
+                  label={t.fmt.labelled(m.name, t.members.role)}
                   disabled={setRole.isPending}
-                  onChange={(e) => void change(m, e.target.value as SpaceRole)}
-                >
-                  {ROLES.map((r) => (
-                    <option key={r} value={r}>
-                      {t.roles[r]}
-                    </option>
-                  ))}
-                </NativeSelect>
+                  onChange={(r) => void change(m, r)}
+                />
               ) : (
-                <span className="text-sm">{t.roles[m.role]}</span>
+                <span
+                  className="block truncate text-sm"
+                  title={spaceRoleName(m.role, m.permissions, picker.names, m.roleName)}
+                >
+                  {spaceRoleName(m.role, m.permissions, picker.names, m.roleName)}
+                </span>
               )}
             </div>
             <RowMenu
@@ -248,7 +257,12 @@ function MemberList({ space, members, manage }: { space: SpaceInfo; members: Mem
           <AlertDialogHeader>
             <AlertDialogTitle>{t.members.demoteTitle}</AlertDialogTitle>
             <AlertDialogDescription>
-              {demoting ? t.members.demoteHelp(space.name, t.roles[demoting.role]) : ''}
+              {demoting
+                ? t.members.demoteHelp(
+                    space.name,
+                    spaceRoleName(demoting.role, [], picker.names, demoting.member.roleName),
+                  )
+                : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -283,7 +297,13 @@ function MemberList({ space, members, manage }: { space: SpaceInfo; members: Mem
         </AlertDialogContent>
       </AlertDialog>
       {manage && !space.personal && (
-        <AddMemberDialog space={space.id} members={members} open={adding} onOpenChange={setAdding} />
+        <AddMemberDialog
+          space={space.id}
+          members={members}
+          options={picker.options}
+          open={adding}
+          onOpenChange={setAdding}
+        />
       )}
     </SettingsSection>
   )
@@ -292,11 +312,13 @@ function MemberList({ space, members, manage }: { space: SpaceInfo; members: Mem
 function AddMemberDialog({
   space,
   members,
+  options,
   open,
   onOpenChange,
 }: {
   space: string
   members: Member[]
+  options: RoleOption[]
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -310,8 +332,8 @@ function AddMemberDialog({
       title={t.members.addTitle}
       description={tp.addHelp}
       kind="people"
-      roles={ROLES.map((r) => ({ value: r, label: t.roles[r] }))}
-      defaultRole="editor"
+      roles={options}
+      defaultRole={startRole(options, 'editor')}
       excluded={new Set(members.map((m) => m.userId))}
       scope={{ space }}
       pick={pick}

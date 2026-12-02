@@ -27,6 +27,7 @@ import { viewRoutes } from './routes/views.ts'
 import { areaRoutes } from './routes/area.ts'
 import { orgRoutes } from './routes/orgs.ts'
 import { afterHighRisk, reverifyRoutes, stepUpRefusal } from './routes/reverify.ts'
+import { roleRoutes } from './routes/roles.ts'
 
 export interface Sent {
   method: string
@@ -83,6 +84,7 @@ export function createFixtureServer(options: FixtureOptions = {}): FixtureServer
     ...checkRoutes,
     ...areaRoutes,
     ...orgRoutes,
+    ...roleRoutes,
     ...adminRoutes,
   ]
 

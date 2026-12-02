@@ -5,12 +5,19 @@
 export type Permission = 'read' | 'write' | 'members' | 'manage'
 // The caller's role in a space. Empty for an administrator who is not a member.
 export type SpaceRole = 'owner' | 'editor' | 'viewer'
+// What a member or a group of a space holds, as the server stores and names it: a built-in role's name (SpaceRole), or the
+// id of a space role of the space's organisation ("" where the permissions are held by no role exactly). The permissions
+// say what it gives, whatever the name; the name of a custom one is read from the role list (GET /api/spaces/{space}/roles).
+export type RoleRef = string
 
 export interface SpaceInfo {
   id: string
   name: string
-  // For showing ("Owner", "Viewer"); never for deciding what is allowed.
-  role: SpaceRole | ''
+  // For showing ("Owner", "Viewer"); never for deciding what is allowed. The id of a space role of the organisation
+  // when a custom role holds exactly the permissions.
+  role: RoleRef
+  // The name of that space role; absent for a built-in role.
+  roleName?: string
   // What the caller may do here.
   permissions: Permission[]
   // True while an administrator has switched the space off: it stays in the
@@ -29,7 +36,8 @@ export interface SpaceInfo {
   // From 3.2 `role` and `permissions` are the effective ones (the person's own
   // role and their groups' together). The person's own role, "" when they reach
   // the space only through groups, and whether a group of theirs is a member.
-  directRole?: SpaceRole | ''
+  directRole?: RoleRef
+  directRoleName?: string
   viaGroups?: boolean
   // What the space's copy on the server is and what the storage policy asks of
   // it (docs/api.md, "Server storage"). Absent in single-user mode.
@@ -936,6 +944,11 @@ export type ErrorCode =
   | 'tenant_limit'
   | 'tenant_not_empty'
   | 'plan_in_use'
+  | 'invalid_role'
+  | 'role_exists'
+  | 'role_in_use'
+  | 'role_limit'
+  | 'takeover_required'
   | 'plan_limit'
   | 'default_tenant'
   | 'setting_locked'
@@ -1655,13 +1668,21 @@ export interface Member {
   userId: string
   username: string
   name: string
-  role: SpaceRole
+  // What is stored: a built-in role's name or the id of a space role of the organisation.
+  role: RoleRef
+  // The name of that space role; absent for a built-in role.
+  roleName?: string
+  // What the role gives in the space.
+  permissions: Permission[]
   // True for the caller.
   you: boolean
   // A group of theirs is a member of the space too; the role the person's own
-  // role and those groups give together.
+  // role and those groups give together, and what they give ("" when no role
+  // holds exactly that).
   viaGroups?: boolean
-  effectiveRole?: SpaceRole
+  effectiveRole?: RoleRef
+  effectiveRoleName?: string
+  effectivePermissions?: Permission[]
 }
 
 // --- groups (docs/api.md, "Groups") --------------------------------------------------
@@ -1701,7 +1722,9 @@ export interface GroupPersonList {
 export interface GroupSpaceRef {
   id: string
   name: string
-  role: SpaceRole
+  role: RoleRef
+  roleName?: string
+  permissions: Permission[]
 }
 export interface GroupSpaceList {
   items: GroupSpaceRef[]
@@ -1712,7 +1735,9 @@ export interface GroupMember {
   groupId: string
   name: string
   source: GroupSource
-  role: SpaceRole
+  role: RoleRef
+  roleName?: string
+  permissions: Permission[]
   people: number
   // The caller is in the group.
   yours: boolean
@@ -1721,13 +1746,104 @@ export interface MembersResponse {
   members: Member[]
   groups: GroupMember[]
 }
+
+// --- custom roles (docs/api.md, "Custom roles of an organisation" and "Space roles") ----------------------------------
+
+// The level of a role: the organisation's own keys (`tenant.*`), or the permissions of its spaces.
+export type RoleLevel = 'tenant' | 'space'
+export interface CustomRole {
+  id: string
+  scope: RoleLevel
+  name: string
+  description: string
+  // Permission keys: `tenant.*` of an organisation role, the `space.*` ones of a space role.
+  keys: string[]
+  // A space role says its permissions beside its keys.
+  permissions?: Permission[]
+  // How many people and groups hold it (a space role: members and groups of spaces), and in how many spaces.
+  people: number
+  groups: number
+  spaces?: number
+  created: string
+  updated: string
+}
+export interface BuiltInOrgRole {
+  name: Role
+  keys: string[]
+}
+export interface BuiltInSpaceRole {
+  name: SpaceRole
+  keys: string[]
+  permissions: Permission[]
+}
+export interface RoleLimits {
+  roles: number
+  perPerson: number
+  name: number
+  description: number
+}
+export interface RoleList {
+  roles: CustomRole[]
+  builtIn: BuiltInOrgRole[]
+  spaceBuiltIn: BuiltInSpaceRole[]
+  limits: RoleLimits
+}
+// An organisation role a person or a group holds (GET …/roles?heldBy=): `direct` says the subject holds it themselves,
+// `viaGroups` the groups of a person that give it too.
+export interface HeldRole {
+  id: string
+  scope: 'tenant'
+  name: string
+  description: string
+  keys: string[]
+  created: string
+  updated: string
+  direct: boolean
+  viaGroups: { id: string; name: string }[]
+}
+export interface HeldRoleList {
+  roles: HeldRole[]
+}
+export interface RoleHolder {
+  kind: 'user' | 'group'
+  id: string
+  name: string
+  username?: string
+  // A space role is held in a space: one row for each.
+  space?: string
+  spaceName?: string
+  since: string
+}
+export interface RoleDetail {
+  role: CustomRole
+  holders: { people: RoleHolder[]; groups: RoleHolder[] }
+}
+export interface RoleInput {
+  scope?: RoleLevel
+  name?: string
+  description?: string
+  keys?: string[]
+}
+// What may be chosen as a role in a space (GET /api/spaces/{space}/roles): the built-in roles first, then the
+// organisation's space roles; `assignable` says the caller holds every permission of it.
+export interface SpaceRoleChoice {
+  id: string
+  name: string
+  description: string
+  builtIn: boolean
+  permissions: Permission[]
+  assignable: boolean
+}
 export interface EffectiveMember {
   userId: string
   username: string
   name: string
-  role: SpaceRole | ''
-  directRole: SpaceRole | ''
-  groups: { groupId: string; name: string; role: SpaceRole }[]
+  role: RoleRef
+  roleName?: string
+  permissions: Permission[]
+  directRole: RoleRef
+  directRoleName?: string
+  groups: { groupId: string; name: string; role: RoleRef; roleName?: string }[]
   you: boolean
 }
 export interface EffectiveMemberList {
@@ -2694,6 +2810,7 @@ export type FeatureKey =
   | 'features.ownConnections'
   | 'features.ownDaily'
   | 'features.githubConnect'
+  | 'features.customRoles'
   | 'mail.ownSender'
   | 'accounts.multipleEmails'
   | 'features.orgCreation'

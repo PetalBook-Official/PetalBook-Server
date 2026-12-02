@@ -223,6 +223,7 @@ func (s *Service) cachedEntry(ctx context.Context, id string) (*store.User, auth
 	}
 	gen := s.gen
 	s.cmu.Unlock()
+	s.st.RefreshCustomRoles(ctx, now)                              // a role made by another process on the same database
 	u, err := store.GetUser(ctx, s.st.Q(), store.AllTenants(), id) // by session or token: the account decides the tenant
 	if err != nil {
 		return nil, authz.Subject{}, err
@@ -287,13 +288,51 @@ func (s *Service) membershipChanged(userIDs ...string) {
 	}
 }
 
-// RolesChanged follows a change of custom roles or their grants: every cached
-// person is read again, with what they hold now.
+// RolesChanged follows a change of custom roles or their grants that reaches people it does not name: every cached
+// person is read again, with what they hold now. A change that names the people it reaches (a person's grants, a
+// role's holders) calls RolesChangedFor.
 func (s *Service) RolesChanged() {
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
 	s.gen++
 	clear(s.users)
+}
+
+// RolesChangedFor follows a change of roles or grants that reached these people only: their cached subjects, and
+// their sessions' copies of it, are dropped and read again at their next request; everyone else keeps theirs.
+func (s *Service) RolesChangedFor(userIDs ...string) {
+	if len(userIDs) == 0 {
+		return
+	}
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	s.gen++
+	for _, id := range userIDs {
+		delete(s.users, id)
+	}
+}
+
+// settingsChanged is told when the cached settings of a tenant ("" for all) are dropped: whether the tenant has the
+// feature custom roles may have changed, and with it what its people hold, so the cached subjects of its members
+// are read again. Without any custom role nothing depends on it.
+func (s *Service) settingsChanged(tenant string) {
+	if !s.st.CustomRoles() {
+		return
+	}
+	// The same for what a custom role of a space gives (the access cache of the spaces).
+	s.cfg.Spaces.RolesGateChanged(tenant)
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	s.gen++
+	if tenant == "" {
+		clear(s.users)
+		return
+	}
+	for id, c := range s.users {
+		if _, ok := c.access.Members[tenant]; ok {
+			delete(s.users, id)
+		}
+	}
 }
 
 // ended is the refusal of a cookie whose session is gone, with why when it is known.

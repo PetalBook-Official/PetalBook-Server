@@ -97,6 +97,10 @@ const (
 	// site's GitHub App on their own GitHub account and sync with it: a site
 	// switch, turned off for one tenant by a rule.
 	FeatureGitHubConnect = "features.githubConnect"
+	// FeatureCustomRoles is whether an organisation makes its own roles
+	// (tenant.roles.manage). Off, the roles it made stay stored and give
+	// nothing; on again, they give what they gave.
+	FeatureCustomRoles = "features.customRoles"
 
 	// StorageMode is where a tenant's new spaces may sync: on the server's
 	// storage, on a target of the person's own, or on a target of the tenant's.
@@ -403,6 +407,7 @@ func baseDefinitions() []*Def {
 		{Key: FeatureOwnConnections, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeatureOwnDaily, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeatureGitHubConnect, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
+		{Key: FeatureCustomRoles, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 
 		// Where new spaces may sync; restrict is the modes allowed.
 		{Key: StorageMode, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "server", Choices: []string{"server", "own", "tenant"}, Lower: Lower{Mode: Allow}},

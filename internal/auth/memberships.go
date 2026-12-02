@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/store"
 )
 
@@ -41,8 +42,11 @@ func (s *Service) RemoveMember(ctx context.Context, tenant, user string, keepAdm
 // RemoveMemberFull is RemoveMember that says which tokens and OAuth grants
 // bound to the tenant ended with the membership (store.Removed), for the caller
 // to tell the services that cache them.
-func (s *Service) RemoveMemberFull(ctx context.Context, tenant, user string, keepAdmin bool) (store.Removed, error) {
-	out, err := store.RemoveMembershipFull(ctx, s.st.Q(), tenant, user, keepAdmin, s.now())
+//
+// by is the caller, when the removal is theirs to make: the removal is refused (store.ErrOutranked, in the
+// transaction that removes) unless they hold every key the person holds in the tenant.
+func (s *Service) RemoveMemberFull(ctx context.Context, tenant, user string, keepAdmin bool, by ...authz.Subject) (store.Removed, error) {
+	out, err := store.RemoveMembershipFull(ctx, s.st.Q(), tenant, user, keepAdmin, s.now(), by...)
 	if err != nil {
 		return out, err
 	}

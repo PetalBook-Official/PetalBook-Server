@@ -165,10 +165,12 @@ func TestRemovingTheSoleOwnerOrTheLastAdministratorIsRefused(t *testing.T) {
 		// An administrator does not demote or remove themself.
 		f.admB.do("PATCH", base+admB, map[string]any{"role": "member"}).want(t, 409, "conflict")
 		f.admB.do("DELETE", base+admB, nil).want(t, 409, "conflict")
-		// The last administrator is kept against another who holds the key by a role of their own.
+		// Another who holds the key by a role of their own does not change an administrator.
 		grantRole(t, a, "RM", store.RoleScopeTenant, f.tenB, store.GrantToUser, f.userB, "tenant.settings.read", "tenant.users.read", "tenant.users.manage")
-		f.memB.do("PATCH", base+admB, map[string]any{"role": "member"}).want(t, 409, "last_admin")
-		f.memB.do("PATCH", base+admB, map[string]any{"state": "suspended"}).want(t, 409, "last_admin")
+		// A person who holds the key by a role alone holds less than an administrator does, so is outranked by one
+		// (docs/design/custom-roles.md, 2.4): that refusal comes before the last administrator is counted.
+		f.memB.do("PATCH", base+admB, map[string]any{"role": "member"}).want(t, 403, "forbidden")
+		f.memB.do("PATCH", base+admB, map[string]any{"state": "suspended"}).want(t, 403, "forbidden")
 		// With a second administrator, one may be demoted.
 		f.admB.do("PATCH", base+f.userB, map[string]any{"role": "admin"}).want(t, 200, "")
 		f.memB.do("PATCH", base+admB, map[string]any{"role": "member"}).want(t, 200, "")

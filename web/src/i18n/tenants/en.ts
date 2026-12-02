@@ -386,6 +386,7 @@ export const tenantsEn: TenantsMessages = {
       'features.ownConnections': "The tenant's own providers",
       'features.ownDaily': "The tenant's own daily text interfaces and lines",
       'features.githubConnect': 'Installing the GitHub App on their own GitHub accounts',
+      'features.customRoles': "The organisation's own roles",
       'storage.mode': 'Where new spaces may sync',
       'storage.partial.unsupported': 'Remotes that cannot sync partially',
       'mail.useSite': "Borrow the site's mail sender when there is none of its own",
