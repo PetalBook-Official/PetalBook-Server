@@ -21,7 +21,7 @@ var enginePackages = []string{
 	"internal/space", "internal/gitstore", "internal/index", "internal/page",
 	"internal/links",
 	// Leaf helpers the engine uses; they carry no server concept either.
-	"internal/langtag", "internal/sentence", "internal/icons",
+	"internal/langtag", "internal/sentence", "internal/icons", "internal/yamlfile",
 }
 
 // forbiddenExternal are import paths the engine may not reach: the server side

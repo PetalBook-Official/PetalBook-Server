@@ -357,7 +357,7 @@ folders:
 	// The other shapes, on the mapping itself.
 	for _, c := range []struct{ name, src, want string }{
 		{"a value written under its key", "m: &m\n  deep:\n    a: 1\ne:\n  # head\n  <<: *m # line\n  # foot\n",
-			"# head\ndeep: # line\n    a: 1\n# foot\n"},
+			"# head\ndeep: # line\n  a: 1\n# foot\n"},
 		{"nothing written in its place", "m: &m {a: 1}\ne:\n  a: 2\n  # head\n  <<: *m # line\n  b: 3\n",
 			"a: 2\n# head\n# line\nb: 3\n"},
 		{"nothing written, nothing after", "m: &m {a: 1}\ne:\n  a: 2\n  # head\n  <<: *m # line\n",

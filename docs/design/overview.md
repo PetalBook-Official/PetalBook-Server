@@ -132,7 +132,8 @@ runs `go list -deps -json` on the engine set and fails, naming the import
 chain, if any engine package reaches a package outside the set:
 
 - **Engine packages:** `space`, `gitstore`, `index`, `page`, `links`, plus the
-  leaf helpers they use, `langtag`, `sentence` and `icons`.
+  leaf helpers they use, `langtag`, `sentence`, `icons` and `yamlfile` (how
+  the YAML of page headers and settings files is read and written).
 - **Server-only packages:** every other package under `internal/` (`api`,
   `spaces`, `store`, `settings`, `auth`, `perm`, `mail`, `quota`, `tokens`,
   `oauth`, `connections`, and so on). A new package is server-only until it is
