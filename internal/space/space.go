@@ -18,12 +18,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"go.yaml.in/yaml/v3"
-
 	"petalbook.app/server/internal/gitstore"
 	"petalbook.app/server/internal/index"
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/sentence"
+	"petalbook.app/server/internal/yamlfile"
 )
 
 // Defaults for the committer: a commit after a few quiet seconds, or ten
@@ -703,7 +702,7 @@ func readSpaceName(root, name string) string {
 	var cfg struct {
 		Name string `yaml:"name"`
 	}
-	_ = yaml.Unmarshal(data, &cfg)
+	_ = yamlfile.ParseInto(data, &cfg)
 	if cfg.Name == "" {
 		return DefaultName
 	}
@@ -730,7 +729,7 @@ func ensureSpaceConfig(root, name string, id *Identity) (string, bool, error) {
 				doc["tenant"] = id.TenantID
 			}
 		}
-		out, err := yaml.Marshal(doc)
+		out, err := yamlfile.EncodeValue(doc)
 		if err != nil {
 			return "", false, err
 		}
@@ -746,7 +745,7 @@ func ensureSpaceConfig(root, name string, id *Identity) (string, bool, error) {
 		Name string `yaml:"name"`
 	}
 	// A space.yml we cannot read is the user's to fix; do not refuse to start.
-	_ = yaml.Unmarshal(data, &cfg)
+	_ = yamlfile.ParseInto(data, &cfg)
 	if cfg.Name == "" {
 		cfg.Name = DefaultName
 	}

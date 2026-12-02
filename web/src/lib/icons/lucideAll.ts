@@ -1,6 +1,6 @@
 // The whole Lucide set and its tags, as one chunk of its own: nothing imports this module statically, so it is
 // fetched (from this server, never from the web) only when an icon outside the core set has to be drawn or the picker
-// opens. The tags are Lucide's own (lucide-static 1.78 `tags.json`, kept as iconTags.json).
+// opens. The tags are Lucide's own (lucide-static's `tags.json` at the version of lucide-react, built by scripts/lucide-tags.mjs into iconTags.json).
 import { icons } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import tags from './iconTags.json'

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // --- helpers ---------------------------------------------------------------------
@@ -73,7 +73,7 @@ func aliasBomb(indent, key string, depth int) string {
 func meaningOf(t *testing.T, text string) map[string]any {
 	t.Helper()
 	var m map[string]any
-	if err := yaml.Unmarshal([]byte(text), &m); err != nil {
+	if err := yaml.Load([]byte(text), &m); err != nil {
 		t.Fatalf("the file does not read: %v\n%s", err, text)
 	}
 	return m
@@ -91,7 +91,7 @@ func section(t *testing.T, text, name string) map[string]any {
 func written(t *testing.T, text, name string) map[string]any {
 	t.Helper()
 	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+	if err := yaml.Load([]byte(text), &doc); err != nil {
 		t.Fatalf("the file does not read: %v\n%s", err, text)
 	}
 	var value func(n *yaml.Node) any

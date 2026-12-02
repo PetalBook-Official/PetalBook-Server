@@ -12,9 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"petalbook.app/server/internal/icons"
+	"petalbook.app/server/internal/yamlfile"
 )
 
 // bomText is the UTF-8 byte order mark some editors put at the start of a file.
@@ -108,20 +109,23 @@ func isFenceLine(line string, closing bool) bool {
 }
 
 func parseHeader(text string) (*yaml.Node, *Problem) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
-		return nil, &Problem{"bad_yaml", "the header is not valid YAML: " + strings.TrimPrefix(err.Error(), "yaml: ")}
+	doc, err := yamlfile.Parse([]byte(text))
+	if err != nil {
+		return nil, badYAML(err)
 	}
-	if doc.Kind == 0 || (doc.Kind == yaml.DocumentNode && len(doc.Content) == 0) {
+	if doc == nil || (doc.Kind == yaml.DocumentNode && len(doc.Content) == 0) {
 		// Empty or comments only.
 		return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}, nil
 	}
-	root := &doc
+	root := doc
 	if root.Kind == yaml.DocumentNode {
 		root = root.Content[0]
 	}
 	if root.Kind == yaml.AliasNode {
 		root = root.Alias
+	}
+	if !withinValues(doc) {
+		return nil, &Problem{"bad_yaml", fmt.Sprintf("the header cannot be read: its aliases (*name) stand for more than %d values, or for what they are inside of", maxHeaderValues)}
 	}
 	if root.Kind == yaml.ScalarNode && root.ShortTag() == "!!null" {
 		return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}, nil
@@ -130,6 +134,66 @@ func parseHeader(text string) (*yaml.Node, *Problem) {
 		return nil, &Problem{"header_not_mapping", "the header is not a set of key: value fields"}
 	}
 	return root, nil
+}
+
+// maxHeaderValues is the most values a header may stand for with its aliases
+// followed. The readers of a header (Meta, InexactKeys) follow every alias, so
+// a header of a few lines whose aliases refer to aliases (`b: [*a, *a, ...]`,
+// `c: [*b, *b, ...]`) would otherwise cost what it stands for, billions of
+// values; no header a person writes comes near the limit.
+const maxHeaderValues = 100_000
+
+// withinValues reports whether what a header stands for, its aliases followed,
+// is at most maxHeaderValues values, and no alias is inside its own anchor
+// (which would stand for itself without end). What an anchor stands for is
+// counted once however many aliases refer to it, so this costs what is
+// written.
+func withinValues(doc *yaml.Node) bool {
+	size := map[*yaml.Node]int{}
+	open := map[*yaml.Node]bool{}
+	bad := false
+	var count func(n *yaml.Node) int
+	count = func(n *yaml.Node) int {
+		if bad {
+			return 0
+		}
+		if n.Kind == yaml.AliasNode {
+			c, ok := size[n.Alias]
+			if n.Alias == nil || !ok || open[n.Alias] {
+				bad = true
+				return 0
+			}
+			return c
+		}
+		if n.Anchor != "" {
+			open[n] = true
+		}
+		total := 1
+		for _, c := range n.Content {
+			if total += count(c); total > maxHeaderValues {
+				bad = true
+				return 0
+			}
+		}
+		if n.Anchor != "" {
+			open[n], size[n] = false, total
+		}
+		return total
+	}
+	count(doc)
+	return !bad
+}
+
+// badYAML is the problem of a header that is not YAML. The line it names is
+// counted from the first line after the opening fence; it is where the reader
+// went wrong, or, for something left open (a `[` never closed, say), where
+// that starts (see yamlfile.Problem).
+func badYAML(err error) *Problem {
+	line, msg := yamlfile.Problem(err)
+	if line > 0 {
+		msg = "line " + strconv.Itoa(line) + ": " + msg
+	}
+	return &Problem{"bad_yaml", "the header is not valid YAML: " + msg}
 }
 
 // HasHeader reports whether the file has a usable header.
@@ -163,9 +227,10 @@ func (d *Doc) Meta() Meta {
 // JSON, a browser, and the encoder) would change the file. A scalar is exact
 // when it is text with the !!str tag (a calendar date written as one counts
 // too: it is written back the same), a bool written true or false, or a number
-// whose text is the one the encoder writes and, for an integer, is within
-// 2^53. Everything else is not: other spellings of a number (0x10, 1.0, +5,
-// 1e3, .5), integers past int64 or 2^53, other tags, other bools. One inexact
+// whose text is the one the encoder writes (`1.0` for a whole float, see
+// yamlfile.Float) and, for an integer, is within 2^53. Everything else is
+// not: other spellings of a number (0x10, `!!float 1`, +5, 1e3, .5, -0),
+// integers past int64 or 2^53, other tags, other bools. One inexact
 // element makes a list's key inexact. It is nil when there is none.
 func (d *Doc) InexactKeys() map[string]bool {
 	if d.root == nil {
@@ -214,7 +279,7 @@ func exactValue(n *yaml.Node, depth int) bool {
 const maxExactInt = 1 << 53
 
 func exactScalar(n *yaml.Node) bool {
-	switch n.ShortTag() {
+	switch yamlfile.ShortTag(n) {
 	case "!!null", "!!str":
 		return true
 	case "!!timestamp":
@@ -223,16 +288,16 @@ func exactScalar(n *yaml.Node) bool {
 		return n.Value == "true" || n.Value == "false"
 	case "!!int":
 		var i int64
-		if n.Decode(&i) != nil || strconv.FormatInt(i, 10) != n.Value {
+		if n.Load(&i) != nil || strconv.FormatInt(i, 10) != n.Value {
 			return false
 		}
 		return i >= -maxExactInt && i <= maxExactInt
 	case "!!float":
 		var f float64
-		if n.Decode(&f) != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		if n.Load(&f) != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return false
 		}
-		return strconv.FormatFloat(f, 'g', -1, 64) == n.Value
+		return yamlfile.FloatText(f) == n.Value
 	}
 	return false
 }
@@ -291,13 +356,22 @@ func (d *Doc) SetMeta(m Meta) error {
 	}
 	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	for _, f := range m {
-		if kv, ok := old[f.Key]; ok && valuesEqual(nodeValue(f.Key, kv[1], 0), f.Value) {
+		kv, ok := old[f.Key]
+		if ok && valuesEqual(nodeValue(f.Key, kv[1], 0), f.Value) {
 			root.Content = append(root.Content, kv[0], kv[1])
 			continue
 		}
-		root.Content = append(root.Content,
-			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: f.Key},
-			valueNode(f.Key, f.Value))
+		// A new key is written so that it reads as its text to any reader
+		// (`"yes":`); a key already in the file stays as it is written there
+		// (`yes:`), and so do the keys of a map in it that the new value has
+		// too: the writer quotes only the keys it makes.
+		n := valueNode(f.Key, f.Value)
+		if !ok || kv[0].Anchor != "" {
+			root.Content = append(root.Content, yamlfile.Text(f.Key), n)
+			continue
+		}
+		keepKeys(kv[1], n, 0)
+		root.Content = append(root.Content, kv[0], n)
 	}
 	text, err := encodeHeader(root)
 	if err != nil {
@@ -311,6 +385,32 @@ func (d *Doc) SetMeta(m Meta) error {
 	return nil
 }
 
+// keepKeys puts the key nodes of the map was in the place of the map n's, for
+// the keys both have, down through the maps both have under a key. A key of
+// was that carries an anchor is not taken: an alias of it would stand for
+// something else, or be written twice.
+func keepKeys(was, n *yaml.Node, depth int) {
+	for was != nil && was.Kind == yaml.AliasNode {
+		was = was.Alias
+	}
+	if was == nil || was.Kind != yaml.MappingNode || n.Kind != yaml.MappingNode || depth > 32 {
+		return
+	}
+	keys := make(map[string][2]*yaml.Node, len(was.Content)/2)
+	for i := 0; i+1 < len(was.Content); i += 2 {
+		k := was.Content[i]
+		if _, dup := keys[k.Value]; !dup && k.Kind == yaml.ScalarNode {
+			keys[k.Value] = [2]*yaml.Node{k, was.Content[i+1]}
+		}
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if kv, ok := keys[n.Content[i].Value]; ok && kv[0].Anchor == "" {
+			n.Content[i] = kv[0]
+			keepKeys(kv[1], n.Content[i+1], depth+1)
+		}
+	}
+}
+
 // encodeHeader is a variable so a test can make encoding fail.
 var encodeHeader = encodeMapping
 
@@ -318,16 +418,11 @@ func encodeMapping(root *yaml.Node) (string, error) {
 	if len(root.Content) == 0 {
 		return "", nil
 	}
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}); err != nil {
+	b, err := yamlfile.Encode(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}})
+	if err != nil {
 		return "", err
 	}
-	if err := enc.Close(); err != nil {
-		return "", err
-	}
-	out := buf.String()
+	out := string(b)
 	if !strings.HasSuffix(out, "\n") {
 		out += "\n"
 	}
@@ -384,7 +479,7 @@ func nodeValue(key string, n *yaml.Node, depth int) any {
 		}
 		return out
 	case yaml.ScalarNode:
-		tag := n.ShortTag()
+		tag := yamlfile.ShortTag(n)
 		if tag == "!!null" {
 			return nil
 		}
@@ -394,21 +489,21 @@ func nodeValue(key string, n *yaml.Node, depth int) any {
 		switch tag {
 		case "!!int":
 			var i int64
-			if n.Decode(&i) == nil {
+			if n.Load(&i) == nil {
 				return i
 			}
 			var f float64
-			if n.Decode(&f) == nil {
+			if n.Load(&f) == nil {
 				return f
 			}
 		case "!!float":
 			var f float64
-			if n.Decode(&f) == nil {
+			if n.Load(&f) == nil {
 				return f
 			}
 		case "!!bool":
 			var b bool
-			if n.Decode(&b) == nil {
+			if n.Load(&b) == nil {
 				return b
 			}
 		}
@@ -448,7 +543,7 @@ func valueNode(key string, v any) *yaml.Node {
 		if isCalendarDate(x) && (key == "created" || (key != "" && !textKeys[key] && key != "tags")) {
 			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!timestamp", Value: x}
 		}
-		n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: x}
+		n := yamlfile.Text(x)
 		if dateLike.MatchString(x) {
 			// Quoted, so that no reader takes it for a date it is not.
 			n.Style = yaml.DoubleQuotedStyle
@@ -459,7 +554,7 @@ func valueNode(key string, v any) *yaml.Node {
 	case int64:
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.FormatInt(x, 10)}
 	case float64:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: strconv.FormatFloat(x, 'g', -1, 64)}
+		return yamlfile.Float(x)
 	case []any:
 		n := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
 		allScalar, width := true, 0
@@ -481,11 +576,11 @@ func valueNode(key string, v any) *yaml.Node {
 	case Meta:
 		n := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		for _, f := range x {
-			n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: f.Key}, valueNode("", f.Value))
+			n.Content = append(n.Content, yamlfile.Text(f.Key), valueNode("", f.Value))
 		}
 		return n
 	}
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: fmt.Sprint(v)}
+	return yamlfile.Text(fmt.Sprint(v))
 }
 
 // ID returns the page id from the header, or "".

@@ -7,7 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
+
+	"petalbook.app/server/internal/yamlfile"
 )
 
 // A settings file that cannot be used is mostly not wrong all over: thirty
@@ -113,11 +115,14 @@ func salvagePieces(f settingsFile, data []byte) (pieces []piece, lost []string) 
 
 // decodeAll reads every document of data; an error when it is not YAML.
 func decodeAll(data []byte) ([]*yaml.Node, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec, err := yaml.NewLoader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
 	var out []*yaml.Node
 	for {
 		var d yaml.Node
-		err := dec.Decode(&d)
+		err := dec.Load(&d)
 		if errors.Is(err, io.EOF) {
 			return out, nil
 		}
@@ -398,19 +403,7 @@ func standalone(f settingsFile, key string, entry bool, val *yaml.Node) bool {
 
 // renderSettings writes a settings document as its writer does.
 func renderSettings(f settingsFile, doc *yaml.Node) ([]byte, error) {
-	if f.rel == tagsFile {
-		return yaml.Marshal(doc)
-	}
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(doc); err != nil {
-		return nil, err
-	}
-	if err := enc.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return yamlfile.Encode(doc)
 }
 
 // mergePieces puts the pieces onto base (nil: no settings), each in the place

@@ -45,6 +45,7 @@ anvil
 aperture
 app-window
 app-window-mac
+app-window-plus
 apple
 archive
 archive-arrow-down
@@ -1779,6 +1780,7 @@ square-pi
 square-pilcrow
 square-play
 square-plus
+square-plus-corner
 square-power
 square-radical
 square-round-corner

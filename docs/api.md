@@ -5873,7 +5873,7 @@ Kinds:
 |---|---|---|
 | `no_id` | a page file without an `id` | |
 | `duplicate_id` | two or more files share an `id` | `{"paths": […]}` |
-| `bad_header` | the header is not valid YAML | `{"line": n}` |
+| `bad_header` | the header is not valid YAML, or its aliases stand for too much (more than 100,000 values) | `{"line": n}`: the line of the file to fix; for something left open (a `[` or a quote never closed), the line where it starts; absent when not known |
 | `type_mismatch` | type fields that do not fit the type's schema | `{"fields": […]}` |
 | `not_in_type` | header fields that are not in the page's type | `{"fields": […]}` |
 | `broken_link` | a link to a page that does not exist: its id is no page's, or, written with a path only, no page is at the path | `{"target": "…", "line": n}`: the path the link names, from the space root, and the line of the file it is on; at most 20 a page |

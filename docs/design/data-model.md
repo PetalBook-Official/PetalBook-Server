@@ -46,6 +46,25 @@ status: 定稿
 - **Type fields**: things like `series` and `status` are defined by the page
   type's schema.
 - **Body**: GFM Markdown.
+- **How the header is written**: a save rewrites only the fields it changes
+  (the others keep their text and comments). What the server writes is the same
+  for page headers, `space.yml`, `tags.yml` and `prefs.yml`
+  (`internal/yamlfile`): two spaces of indentation, a list under a key
+  indented under it (`  - item`), no line ever wrapped (a long title or a list
+  written on one line stays on its line), double quotes where text needs them
+  to stay text, and text a YAML 1.1 reader would take for something else
+  (`yes`, `off`, `y`, `1:20`, `=`) quoted as well. Keys the server makes
+  follow the same rule as values: a field, folder, tag, view key or preference
+  named `yes`, `null`, `0x10` or `2026-12-02` is written `"yes":` and so on,
+  so other tools read it as that name. A key already in a file keeps how it is
+  written there, also when its value changes (the server quotes only keys it
+  makes). A number keeps its type with no tag:
+  a float is written so that it reads as a float (`1.0`, `-0.0`, `0.1`,
+  `1e+21`, `.inf`, `.nan`), an integer as its digits (`1`, exact past 2^53),
+  so a field's 1.0 is still a float after a save and a reload. A plain `-0` in
+  a file is the integer 0, as YAML 1.2's core schema reads it. Reading a file
+  the server wrote and writing it again gives the same bytes. Blank lines
+  between keys are not kept.
 - **Updated time** is not written into the file. The index derives it from the
   Git commit time.
 - **File name** is taken from the title, with characters the file system does

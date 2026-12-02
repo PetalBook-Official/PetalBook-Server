@@ -105,6 +105,27 @@ main 受保护：所有改动都通过拉取请求进入，唯一必需的检查
 required check is `ci`, which gathers all the jobs above (a skipped job is not
 a failure).
 
+## 依赖升级 / Dependency upgrades
+
+只用发布满 7 天的版本：Go 模块、npm 包和 GitHub Actions 都一样。刚发布的版本
+可能被撤回或带着未发现的问题，等一周再用。检查某个版本的发布时间：
+`go list -m -json <模块>@<版本>`（字段 `Time`），`npm view <包> time --json`，
+GitHub Actions 看发布页或 `gh release view <标签> --repo <所有者/仓库>`。
+Dependabot 的 `cooldown` 已设为 7 天（安全更新不受冷却影响）；`web/.npmrc` 的
+`min-release-age=7` 让 `npm install` 和 `npm update` 跳过不满 7 天的版本
+（`npm ci` 照锁文件安装，不受影响）。Go 没有这样的设置，手动升级时自己查：
+`go get` 之前先看 `Time`。
+Use only versions that have been published for at least seven days, for Go
+modules, npm packages and GitHub Actions alike: a fresh release can still be
+pulled or carry a problem nobody has found. To check a version's age, use
+`go list -m -json <module>@<version>` (the `Time` field), `npm view <package>
+time --json`, and for an Action the release page or `gh release view <tag>
+--repo <owner/repo>`. Dependabot's `cooldown` is set to seven days (security
+updates are not delayed by it), and `min-release-age=7` in `web/.npmrc` makes
+`npm install` and `npm update` skip a version younger than that (`npm ci`
+installs the lock as written and is not affected). Go has no such setting, so
+check the `Time` before a `go get`.
+
 ## 版本 / Versioning
 
 语义化版本，标签形如 `vX.Y.Z`，预发布 `vX.Y.Z-rc.N`。目前是 0.x：

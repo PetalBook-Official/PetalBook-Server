@@ -13,10 +13,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"petalbook.app/server/internal/index"
 	"petalbook.app/server/internal/page"
+	"petalbook.app/server/internal/yamlfile"
 )
 
 // A view is a saved way of looking at the pages of a folder or of a tag: a
@@ -280,22 +281,22 @@ func (w *nodeWalk) value(n *yaml.Node, depth int) any {
 	}
 	switch n.Kind {
 	case yaml.ScalarNode:
-		switch n.Tag {
+		switch yamlfile.ShortTag(n) {
 		case "!!null":
 			return nil
 		case "!!bool":
 			var b bool
-			if n.Decode(&b) == nil {
+			if n.Load(&b) == nil {
 				return b
 			}
 		case "!!int":
 			var i int64
-			if n.Decode(&i) == nil {
+			if n.Load(&i) == nil {
 				return i
 			}
 		case "!!float":
 			var f float64
-			if n.Decode(&f) == nil {
+			if n.Load(&f) == nil {
 				return f
 			}
 		}
@@ -336,7 +337,7 @@ func valueNode(v any) *yaml.Node {
 	case int64:
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.FormatInt(x, 10)}
 	case float64:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: strconv.FormatFloat(x, 'g', -1, 64)}
+		return yamlfile.Float(x)
 	case []any:
 		n := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
 		for _, e := range x {

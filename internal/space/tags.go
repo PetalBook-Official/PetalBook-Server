@@ -1,13 +1,13 @@
 package space
 
 import (
-	"bytes"
 	"errors"
-	"io"
 	"strings"
 	"unicode/utf8"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
+
+	"petalbook.app/server/internal/yamlfile"
 )
 
 // tagsFile holds what a space says about its tags (their colours). It is a
@@ -101,22 +101,17 @@ func parseYAMLDoc(data []byte, bad error) (*yaml.Node, error) {
 
 // parseYAMLWritten is parseYAMLDoc before the limits are looked at.
 func parseYAMLWritten(data []byte, bad error) (*yaml.Node, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	var doc yaml.Node
-	switch err := dec.Decode(&doc); {
-	case errors.Is(err, io.EOF):
+	// One document only: a second would not be written back, and what is in
+	// it is someone's.
+	doc, err := yamlfile.Parse(data)
+	switch {
+	case err != nil:
+		return nil, bad
+	case doc == nil:
 		if c := commentLines(data); c != "" {
 			return emptyDoc(c), nil
 		}
 		return nil, nil
-	case err != nil:
-		return nil, bad
-	}
-	// One document only: a second would not be written back, and what is in
-	// it is someone's.
-	var more yaml.Node
-	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
-		return nil, bad
 	}
 	if doc.Kind == 0 || len(doc.Content) == 0 {
 		return nil, nil
@@ -130,11 +125,11 @@ func parseYAMLWritten(data []byte, bad error) (*yaml.Node, error) {
 	if doc.Kind != yaml.DocumentNode || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, bad
 	}
-	return &doc, nil
+	return doc, nil
 }
 
 func textNode(v string) *yaml.Node {
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v}
+	return yamlfile.Text(v)
 }
 
 // TagColors returns the colour of every tag that has one. Colours the server
@@ -231,7 +226,7 @@ func (s *Space) editTagsFile(tx *txn, edit func(root *yaml.Node) (changed bool, 
 		if len(root.Content) == 0 && doc.HeadComment == "" && doc.FootComment == "" && root.HeadComment == "" && root.FootComment == "" {
 			return nil, nil
 		}
-		return yaml.Marshal(doc)
+		return renderSettings(tagsSettings, doc)
 	})
 	if err != nil || !changed {
 		return err

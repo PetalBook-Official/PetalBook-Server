@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
+
+	"petalbook.app/server/internal/yamlfile"
 )
 
 // --- edits of very many entries ----------------------------------------------
@@ -173,7 +175,7 @@ func TestEditsOfManyEntriesTakeOnePassOverTheFile(t *testing.T) {
 	}
 	b.WriteString("}")
 	var m yaml.Node
-	if err := yaml.Unmarshal([]byte(b.String()), &m); err != nil {
+	if err := yaml.Load([]byte(b.String()), &m); err != nil {
 		t.Fatal(err)
 	}
 	timed(t, "removing a key written many times", func() { removeKey(m.Content[0], "type") })
@@ -355,7 +357,7 @@ folders:
 	// The other shapes, on the mapping itself.
 	for _, c := range []struct{ name, src, want string }{
 		{"a value written under its key", "m: &m\n  deep:\n    a: 1\ne:\n  # head\n  <<: *m # line\n  # foot\n",
-			"# head\ndeep: # line\n    a: 1\n# foot\n"},
+			"# head\ndeep: # line\n  a: 1\n# foot\n"},
 		{"nothing written in its place", "m: &m {a: 1}\ne:\n  a: 2\n  # head\n  <<: *m # line\n  b: 3\n",
 			"a: 2\n# head\n# line\nb: 3\n"},
 		{"nothing written, nothing after", "m: &m {a: 1}\ne:\n  a: 2\n  # head\n  <<: *m # line\n",
@@ -364,14 +366,14 @@ folders:
 			"# one\na: 1\nb: 2\n# two\n# second\nc: 3\n"},
 	} {
 		var doc yaml.Node
-		if err := yaml.Unmarshal([]byte(c.src), &doc); err != nil {
+		if err := yaml.Load([]byte(c.src), &doc); err != nil {
 			t.Fatal(err)
 		}
 		e, _ := mapValue(doc.Content[0], "e")
 		before := map[string]any{}
 		eachPair(e, func(k string, v *yaml.Node, _ int) { before[k] = v.Value })
 		flattenMerges(e)
-		out, err := yaml.Marshal(e)
+		out, err := yamlfile.Encode(e)
 		if err != nil {
 			t.Fatal(err)
 		}
