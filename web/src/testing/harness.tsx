@@ -19,6 +19,7 @@ import { MOCK_ADMIN } from '@/api/fixtures/data/people'
 import type { FixtureOptions } from '@/api/fixtures/data/model'
 import { fixtureFetch } from '@/api/fixtures/fetch'
 import { createFixtureServer, type FixtureServer } from '@/api/fixtures/server'
+import { ReverifyHost } from '@/components/auth/ReverifyDialog'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/providers/theme'
 
@@ -154,6 +155,7 @@ export async function mount(ui: ReactNode, options: MountOptions): Promise<Mount
                 <LocationProbe />
               </MemoryRouter>
             )}
+            <ReverifyHost />
             <Toaster />
           </TooltipProvider>
         </ThemeProvider>

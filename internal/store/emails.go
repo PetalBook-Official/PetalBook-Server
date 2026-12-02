@@ -197,9 +197,9 @@ func InsertUser(ctx context.Context, q Q, u User) error {
 }
 
 // UpdateProfile sets the name, and the primary address and whether it is
-// verified (SetPrimaryEmail when either changed: who vouched for it is kept
-// while the address stays, and cleared with a new one).
-func UpdateProfile(ctx context.Context, q Q, id, name, email string, verified bool) error {
+// verified (SetPrimaryEmail when either changed, at now: who vouched for it is
+// kept while the address stays, and cleared with a new one).
+func UpdateProfile(ctx context.Context, q Q, id, name, email string, verified bool, now time.Time) error {
 	return atomically(ctx, q, func(q Q) error {
 		res, err := q.Exec(ctx, `UPDATE users SET name = ?, name_key = ? WHERE id = ?`, name, FoldName(name), id)
 		if err := oneRow(res, err); err != nil {
@@ -219,7 +219,7 @@ func UpdateProfile(ctx context.Context, q Q, id, name, email string, verified bo
 		if cur != email {
 			by = ""
 		}
-		_, err = SetPrimaryEmail(ctx, q, id, email, verified, by, PrimaryOpts{})
+		_, err = SetPrimaryEmail(ctx, q, id, email, verified, by, PrimaryOpts{Now: now})
 		return err
 	})
 }

@@ -867,6 +867,7 @@ A site administrator can also purge by hand, see `POST /api/admin/audit/purge`.
 | `identity_linked`, `identity_unlinked` | an identity was attached or removed | `provider`, `by` (`user`, `email`, `admin`, `org` for a link removed when the person left its organisation; `sso_domain` for a link the organisation's single sign-on made by its domain rule, with `tenant`) |
 | `sessions_ended` | a site administrator ended a person's session or all of them | `by` (`admin`), `count` |
 | `passkey_added`, `passkey_removed` | a passkey was registered or deleted | `passkey`, `by` (`user`, `admin`) |
+| `reverified` | a signed-in person verified themselves again before a high-risk action | `method` (`password`, `passkey`, `email`) |
 | `secret_changed` | a secret of the site or of a tenant was set or cleared (see "Secrets") | `name`, `scope` (`site`, `tenant`), `change` (`set`, `cleared`); never the value. The captcha's secret and the mail password also write it, through their own forms, as `setting_changed` with `key` `captcha.secret` and `to` `"changed"`, and `mail_changed` |
 | `provider_created`, `provider_changed`, `provider_deleted` | a sign-in provider changed | `slug`, `kind`, the changed fields (secrets as `"changed"`) |
 | `tenant_provider_created`, `tenant_provider_changed`, `tenant_provider_deleted` | a tenant's own sign-in provider changed (3.6 d3; its tenant's rows) | as `provider_*` |
@@ -902,7 +903,8 @@ The codes of this section, besides those of "Conventions":
 | `local_login_refused` | 403 | `ssoOnly` is in effect and a non-administrator signed in with a password or a passkey, or accepted an invite with a password |
 | `passkey_required` | 403 | the password was right but this person must use a passkey; or the session is held until a passkey is registered |
 | `passkey_failed` | 401 (sign-in), 400 (registration) | the ceremony is unknown or expired, or the credential did not verify |
-| `recent_login_required` | 403 | registering a passkey needs a sign-in in the last 10 minutes |
+| `reverify_required` | 403 | the action is high-risk and the session is not fresh; `methods` says how to verify again (see "Re-verification for high-risk actions") |
+| `reverify_failed` | 403 | a password, code or passkey given to verify again did not verify |
 | `too_many_passkeys` | 409 | the account has 20 passkeys |
 | `unauthenticated` | 401 | wrong username or password, or a disabled account |
 
@@ -1023,10 +1025,9 @@ grant afterwards (best effort). Linking again afterwards works. `DELETE /api/acc
 
 #### `POST /api/account/passkeys/begin`
 
-`{"name": "MacBook"}` (1 to 64 characters; default "Passkey"). Needs a session
-signed in within the last 10 minutes, by any method: otherwise
-`403 recent_login_required`, and the page sends the person through sign-in again
-with `return` back to this page. `409 too_many_passkeys` at 20. `200` with
+`{"name": "MacBook"}` (1 to 64 characters; default "Passkey"). Needs a fresh
+session: otherwise `403 reverify_required` (see "Re-verification for
+high-risk actions"). `409 too_many_passkeys` at 20. `200` with
 `{"ceremony": "…", "options": {…}}`: the `PublicKeyCredentialCreationOptions` for
 `navigator.credentials.create`, which already excludes the user's passkeys.
 
@@ -1046,6 +1047,139 @@ The body is the credential the browser returned. `201` with
 `204`. `409 conflict` when it would leave the user with no way to sign in.
 Deleting the last passkey of someone who must have one is allowed: their next
 sign-in is held until they register another.
+
+### Re-verification for high-risk actions
+
+Some actions on an account can lock the person out or hand it to someone else.
+They ask a signed-in person to verify themselves again, by **any one** of the
+ways they have: a passkey they already hold, their password, or a code mailed
+to a verified address. Any one is enough for every action (the last passkey
+and the primary address included). There is no stricter tier.
+
+**The rule.** A session is *fresh* for ten minutes (`windowSeconds`, 600) from
+whichever is later: the sign-in that made it (a password, a passkey, a single
+sign-on or a social sign-in, an invitation or a registration), or its last
+re-verification. Using the session does not extend it. The fact is the
+session's own (it is stored with the session's proofs, as the account's, not
+an organisation's), it is not shared with another session of the same person,
+and it ends with the session. A passkey that was added in a session that
+presented none, beside another, does not verify (as in "When a passkey is
+required": it must be one the person had before). A session held for a new
+password or a first passkey is fresh: it can do only that. Tokens and OAuth
+access tokens cannot verify and reach none of these routes. A session for one
+organisation only (a sign-in through its single sign-on by a domain rule)
+reaches neither the account nor these routes (`403 session_scoped`).
+
+**The answer.** A high-risk request from a session that is not fresh changes
+nothing and is answered `403 reverify_required`:
+
+```json
+{"error": "reverify_required", "message": "…", "methods": ["passkey", "password", "email"]}
+```
+
+`methods` lists what this person has, the passkey first: `passkey` (a passkey
+this host can use that the session may present), `password` (the account has
+one), `email` (mail is on and the account has a verified address), and
+`signin`, with `signin: [{"slug", "name", "start"}]`, for someone with no
+other way or whose way in is a linked provider: they sign in again through
+the provider (`start` is its sign-in address; a new session made by a
+sign-in is fresh), so nobody is shut out of their own account. The client
+repeats the request after one of the routes below succeeds.
+
+**The actions that ask** (`reverify_required`):
+
+- set or change the password (`POST /api/account/password`);
+- add a passkey (`POST /api/account/passkeys/begin` and `/finish`) or delete one (`DELETE /api/account/passkeys/{id}`);
+- add an address, make one the primary, remove one (`POST /api/account/emails`, `POST /api/account/emails/primary`, `DELETE /api/account/emails/{email}`), and change the primary address through `PATCH /api/account` (`email` other than the current);
+- link a sign-in provider (`POST /api/account/links/{provider}/start` with `purpose: "signin"`) or unlink one (`DELETE /api/account/links/{id}` of a sign-in; disconnecting repositories does not ask);
+- create an API token (`POST /api/account/tokens`);
+- approve an OAuth grant (`POST /api/oauth/consent` with `approve: true`; refusing does not ask, and a request that is gone is `404` as before);
+- an organisation's protected acts, in the organisation's session of an administrator: designating or releasing an emergency account (`PUT /api/admin/tenants/{tenant}/members/{id}/emergency`), changing a rule of signing in or of who may join (`PUT /api/admin/tenants/{tenant}/settings/{key}` for any `signin.*` or `registration.*` key, `signin.ssoOnly` either way), making, changing or deleting a sign-in provider (`POST /api/admin/tenants/{tenant}/providers`, `PATCH` and `DELETE /api/admin/tenants/{tenant}/providers/{id}`) or a verified domain (`DELETE /api/admin/tenants/{tenant}/domains/{domain}`). The confirmation step (`409 confirm_required`) stays: the session is asked first, and then the plan. For these a single sign-on of that organisation made in the session within ten minutes counts too;
+- a site administrator acting on a person's account (another's, or their own through these routes), once found allowed: setting a temporary password (`POST /api/users/{id}/password`), mailing a reset link (`POST /api/users/{id}/password-reset`), deleting a passkey (`DELETE /api/users/{id}/passkeys/{passkey}`), deleting the account (`DELETE /api/users/{id}`), ending the person's sessions or one of them (`DELETE /api/users/{id}/sessions`, `DELETE /api/users/{id}/sessions/{session}`), removing a linked sign-in (`DELETE /api/users/{id}/links/{link}`), and any `PATCH /api/users/{id}` that changes how the person signs in or where their mail goes: `username`, `role`, `email`, `emailVerified` (and `emailMode: "mark"`), `passkeyRequired`, `disabled` (either way), `siteAdmin`. A patch of only `name`, `quota` or `remoteExempt` does not ask. The administrator of an organisation does not act on accounts and is answered `403 account_not_held` as before;
+- what makes a way in for someone else at the site, asked of the session itself (no organisation's single sign-on stands in): the sender of mail (`PUT /api/admin/mail`: every code and reset link goes through it), a sign-in provider of the site (`POST /api/admin/providers`, `PUT`, `PATCH` and `DELETE /api/admin/providers/{id}`, `POST /api/admin/providers/{id}/manifest` and `/manifest/retry`: whoever answers for a provider signs in as the people linked to it), the sign-in settings (`PUT /api/admin/security`, and `PUT /api/admin/settings/{key}` for any `signin.*` or `registration.*` key), and making a site administrator (`siteAdmin: true` in `POST /api/invites` or `POST /api/admin/users`);
+- a bulk action whose single action is one of these (`POST /api/admin/bulk` of `delete_users`, `disable_users`, `enable_users`, `change_capabilities`): the token is kept for the retry. Each confirmed action is pinned to its single route in the source (`bulkTwins`), so the two ask alike;
+- making a way in for someone, in the organisation the request names (where a single sign-on of it within ten minutes counts too, as for its protected acts), once found allowed there: making an account (`POST /api/admin/users`: its link sets the password and proves the address), an invitation that makes an administrator of the organisation or of the site (`POST /api/invites` with `role: "admin"` or `siteAdmin: true`; `POST /api/admin/members/batch` when a row, not a dry run, invites someone as `admin`), and making a member an active administrator (`PATCH /api/admin/tenants/{tenant}/members/{id}` to `role: "admin"`, or back to `active` while `admin`). Inviting or setting a member or a viewer does not ask.
+
+Leaving an organisation is not one: nobody is kept in by it. (The server has
+no route for ending one's own other sessions or deleting one's own account;
+changing the password ends the other sessions, and its one notice says so.)
+The list is pinned in the source (`Routes()` lists it as `StepUp`), so a route
+joins it on purpose.
+
+#### `GET /api/session/reverify`
+
+`{"fresh": true, "until": "…", "method": "password", "windowSeconds": 600,
+"methods": ["passkey", "password", "email"], "addresses": ["a@example.org"],
+"signin": []}`. `method` is how it became fresh (`signin` for the sign-in
+itself, else `password`, `passkey` or `email`); `until` is absent when the
+session was never fresh; `addresses` are the verified addresses a code can be
+mailed to, the primary first. The web asks before an action that it knows is
+high-risk.
+
+#### `POST /api/session/reverify/password`
+
+`{"password": "…"}`. `200` with the answer of the `GET`. A wrong password is
+`403 reverify_failed` and counts like a wrong password at sign-in: the same
+failure caps and lock-out (`429 rate_limited` with `Retry-After`), shared with
+the sign-in. `409 no_password` for an account that has none.
+
+#### `POST /api/session/reverify/passkey/begin`, `…/finish?ceremony={id}`
+
+As presenting a passkey to one's session ("When a passkey is required"), for
+this purpose only: `begin` is `{"ceremony", "options"}` (`409 no_passkey`,
+`409 passkey_not_presentable`), `finish` takes the credential and answers as
+the password does. The ceremony is the session's own. Like a passkey sign-in,
+it is never stopped by the lock of the account's password sign-in (which
+anyone can set off by typing wrong passwords), and a wrong passkey
+(`403 reverify_failed`) does not count towards it.
+
+#### `POST /api/session/reverify/email/begin`, `…/finish`
+
+`begin` takes `{"address": "…"}` (optional; the primary when it is left out)
+and mails a six-digit code, by the site's sender, to an address the account
+holds verified, never to another or to an unverified one (`404 not_found`;
+`409 no_verified_email` when the account has none; `409 mail_not_configured`).
+It answers `202 {"sent": true, "address": "…", "expires": "…"}`. The code
+works for ten minutes and for five tries, one live code per session (a new one
+replaces it), at most five mails an hour to an account (`429 rate_limited`;
+a code the mail queue could not take, `503 unavailable`, is not one of them),
+and is kept only as a keyed hash in memory. The addresses a session may use
+(`addresses` in the `GET`) are those the account held verified by the end of
+that session's last fresh window: an address added later, even once its own
+link proved it, is not a target for that session (a session that is not fresh
+cannot add one: adding an address, changing the primary one, and every
+administrator's change of an address ask; the link that proves an address asks
+nothing, as it proves the mailbox). `finish` takes `{"code": "…"}` and
+answers as the password does; a wrong one is `403 reverify_failed`, counted by
+the code's own five tries and the caps below, never towards the sign-in's
+failures or lock, and the lock of the password sign-in does not stop it.
+
+Every attempt, by any method, is also held to a cap per session and per
+account over ten minutes. Each success is audited as `reverified` with the
+`method`; a failure as `login_failed` with `method: "reverify"`.
+
+**More than one process.** As with the sessions' other proofs, the server
+drops the cached session only in the process that verified it. One instance
+serves requests; a second process on the same database (a standby, the
+command line) sees the re-verification once it reads the session again (its
+cache trusts a copy for at most five minutes): until then it answers
+`reverify_required` and the person verifies again. The mailed code and the
+passkey ceremony live in the memory of the process that began them (finished
+at another, `403 reverify_failed`), and the counts and caps are per process,
+as the sign-in's are ("Rate limit, failure caps and lockout"). A session is
+never taken as fresher than it is; at worst it is asked once more.
+
+#### Notices
+
+After each of these actions a note without a link is mailed to the account's
+primary address (when it is verified and mail is on), by the site's sender,
+and never fails the action: *the password was changed* (and the other sessions
+ended: one note for both), *a passkey was added*, *a passkey was removed*, *a
+sign-in provider was linked*, *unlinked*, *an API token was created*, *an
+application was given access*. A change of address is told as before (the old
+address, or the old and the new primary when an address is made primary, once
+each). They are held to the address's allowance of three an hour, like the
+other notes.
 
 ## Users and invites
 
@@ -8955,7 +9089,11 @@ the token: that is the second confirmation.
 item and for `purge` of any. `409 confirm_stale` when what the plan was made
 from changed (a member added, a space measured again is not a change: the hash
 covers ids, owners, members, heirs and states); `404 not_found` for an unknown,
-used or expired token. `202` with a job:
+used or expired token. An action whose single action asks for a fresh session
+(`delete_users`, `disable_users`, `enable_users`, as `DELETE /api/users/{id}`
+and `PATCH /api/users/{id}` do) asks here too: `403 reverify_required` before
+the token is spent, so the same token works once the session is fresh again.
+`202` with a job:
 
 ```json
 {"job": {"id": "01JDJB…", "kind": "bulk", "subject": "", "action": "delete_spaces", "state": "running",

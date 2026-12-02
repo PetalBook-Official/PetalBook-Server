@@ -46,13 +46,19 @@ const (
 	// sign-on off or removed a sign-in provider (Vars.What).
 	KindEmergencyUnready = "emergency_unready"
 	KindEmergencyAction  = "emergency_action"
+	// KindReverifyCode carries the six-digit code that lets a signed-in person
+	// verify themselves again before a high-risk action (Vars.Code, Vars.Hours is
+	// minutes of validity); KindAccountNotice tells the primary address that one
+	// such action was done (Vars.What).
+	KindReverifyCode  = "reverify_code"
+	KindAccountNotice = "account_notice"
 )
 
 // Kinds is every kind of message, for the code that classifies them.
 var Kinds = []string{KindVerify, KindEmailClaim, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -65,8 +71,21 @@ type Vars struct {
 	Links    []Link // reset: one per account sharing the address
 	Provider string // "sign in with {provider}"
 	Hours    int
-	What     string // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off
+	What     string // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off; account_notice: see the notices below
+	Code     string // reverify_code: the six digits
+	Minutes  int    // reverify_code: how long it works
 }
+
+// The Vars.What of KindAccountNotice, one per high-risk action of an account.
+const (
+	NoticePasswordChanged = "password_changed"
+	NoticePasskeyAdded    = "passkey_added"
+	NoticePasskeyRemoved  = "passkey_removed"
+	NoticeSignInLinked    = "signin_linked"
+	NoticeSignInUnlinked  = "signin_unlinked"
+	NoticeTokenCreated    = "token_created"
+	NoticeGrantApproved   = "grant_approved"
+)
 
 // Link is a link and the account it is for.
 type Link struct{ Username, URL string }
@@ -184,6 +203,19 @@ func en(kind string, v Vars) body {
 	case KindEmergencyAction:
 		what := map[string]string{"sso_only_off": "turned single sign-on only off", "provider_disabled": "disabled a sign-in provider", "provider_deleted": "deleted a sign-in provider", "sign_in_off": "made a change that left single sign-on unable to sign anyone in"}[v.What]
 		return body{subject: "Emergency access changed how " + v.Org + " is entered", paras: []string{fmt.Sprintf("%s (%s), in %s on %s with an emergency account, %s. Emergency access reaches administration only and for one hour while single sign-on is required; this change ends that limit. If this was not agreed, review the organization's sign-in settings and members.", v.Name, v.Username, v.Org, v.Site, what)}}
+	case KindReverifyCode:
+		return body{subject: "Your verification code: " + v.Code, paras: []string{fmt.Sprintf("Your code to verify yourself again on %s is %s. It works for %d minutes. Do not give it to anyone: it is only for the page you asked it on.", v.Site, v.Code, v.Minutes)}, foot: "If you did not ask for this, you can ignore this message; nothing was changed. If it keeps coming, change your password."}
+	case KindAccountNotice:
+		what := map[string]string{
+			NoticePasswordChanged: "The password of your account was changed, and your other sessions were ended.",
+			NoticePasskeyAdded:    "A passkey was added to your account.",
+			NoticePasskeyRemoved:  "A passkey was removed from your account.",
+			NoticeSignInLinked:    "A sign-in provider was linked to your account.",
+			NoticeSignInUnlinked:  "A sign-in provider was unlinked from your account.",
+			NoticeTokenCreated:    "An API token was created for your account.",
+			NoticeGrantApproved:   "An application was given access to your account.",
+		}[v.What]
+		return body{subject: "A security change was made to your account", paras: []string{fmt.Sprintf("%s This happened on %s. If this was not you, change your password and tell an administrator.", what, v.Site)}}
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
@@ -239,6 +271,19 @@ func zh(kind string, v Vars) body {
 	case KindEmergencyAction:
 		what := map[string]string{"sso_only_off": "关闭了「只许单点登录」", "provider_disabled": "停用了一个登录方式", "provider_deleted": "删除了一个登录方式", "sign_in_off": "做了一项改动，使单点登录无法再登录任何人"}[v.What]
 		return body{subject: "紧急进入改变了 " + v.Org + " 的进入方式", paras: []string{fmt.Sprintf("%s（%s）用紧急账号进入 %s（%s）后，%s。要求单点登录时，紧急进入只能使用管理功能、只有一小时；这个改动让这个限制不再起作用。如果这没有经过同意，请检查组织的登录设置和成员。", v.Name, v.Username, v.Org, v.Site, what)}}
+	case KindReverifyCode:
+		return body{subject: "你的验证码：" + v.Code, paras: []string{fmt.Sprintf("你在 %s 上再次验证身份的验证码是 %s，%d 分钟内有效。请不要告诉任何人：它只用于你自己发起的页面。", v.Site, v.Code, v.Minutes)}, foot: "如果不是你本人请求的，可以忽略这封邮件，没有任何改动。如果总是收到，请修改密码。"}
+	case KindAccountNotice:
+		what := map[string]string{
+			NoticePasswordChanged: "你账号的密码已被修改，其他登录会话已结束。",
+			NoticePasskeyAdded:    "你的账号添加了一个通行密钥。",
+			NoticePasskeyRemoved:  "你的账号删除了一个通行密钥。",
+			NoticeSignInLinked:    "你的账号关联了一个登录方式。",
+			NoticeSignInUnlinked:  "你的账号解除了一个登录方式。",
+			NoticeTokenCreated:    "你的账号创建了一个 API 令牌。",
+			NoticeGrantApproved:   "一个应用获得了访问你账号的授权。",
+		}[v.What]
+		return body{subject: "你的账号有安全相关的改动", paras: []string{fmt.Sprintf("%s 这发生在 %s。如果不是你本人，请修改密码并告诉管理员。", what, v.Site)}}
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:

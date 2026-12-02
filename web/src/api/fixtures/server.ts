@@ -26,6 +26,7 @@ import { checkRoutes } from './routes/check.ts'
 import { viewRoutes } from './routes/views.ts'
 import { areaRoutes } from './routes/area.ts'
 import { orgRoutes } from './routes/orgs.ts'
+import { afterHighRisk, reverifyRoutes, stepUpRefusal } from './routes/reverify.ts'
 
 export interface Sent {
   method: string
@@ -74,6 +75,7 @@ export function createFixtureServer(options: FixtureOptions = {}): FixtureServer
   const overrides: Override[] = []
   const routes: Route[] = [
     ...authRoutes,
+    ...reverifyRoutes,
     ...fileRoutes,
     ...draftRoutes,
     ...viewRoutes,
@@ -125,6 +127,9 @@ export function createFixtureServer(options: FixtureOptions = {}): FixtureServer
           return fail(400, 'invalid', 'not JSON')
         }
       }
+      // A high-risk action asks a stale session to verify again first (routes/reverify.ts).
+      const stale = stepUpRefusal(data, method, path, json)
+      if (stale) return fail(stale.status, stale.code, stale.message, stale.extra)
       try {
         const out = handler({
           fx,
@@ -138,8 +143,9 @@ export function createFixtureServer(options: FixtureOptions = {}): FixtureServer
           headers,
           now,
         })
-        if (isReply(out)) return out
-        return out === undefined ? { status: 204 } : { status: 200, body: out }
+        const answer: Reply = isReply(out) ? out : out === undefined ? { status: 204 } : { status: 200, body: out }
+        afterHighRisk(data, method, path, json, answer.status)
+        return answer
       } catch (e) {
         if (e instanceof Refusal) return fail(e.status, e.code, e.message, e.extra)
         throw e

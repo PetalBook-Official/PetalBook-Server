@@ -6,6 +6,11 @@ import (
 	"petalbook.app/server/internal/settings"
 )
 
+// OnEmergencyLost sets what runs, in the call that judges whether an emergency account that stopped being ready
+// left its organisations without one, before it looks: tests hold two such calls until both are there, so that
+// each sees the other's change.
+func OnEmergencyLost(s *Service, f func(user string)) { s.emergencyLostHook.Store(&f) }
+
 // HashOps reports how many password hashes the service has started. Tests use
 // it to check that a sign-in for an unknown user costs what any other does.
 func HashOps(s *Service) int64 { return s.hasher.ops.Load() }
@@ -23,3 +28,13 @@ func CaptchaHeld(s *Service) int { return s.capStore.Len() }
 // SettingsComputes counts the times the layered settings are read from the
 // database (not from their cache) from now on.
 func SettingsComputes(s *Service) *atomic.Int64 { return settings.ComputeCounter(s.settings.Load()) }
+
+// FailMail makes the messages of the kinds f refuses fail as the queue would refuse them (f returns
+// mail.ErrQueueFull, say), before they are queued; nil ends it.
+func FailMail(s *Service, f func(kind string) error) {
+	if f == nil {
+		s.mailFault.Store(nil)
+		return
+	}
+	s.mailFault.Store(&f)
+}

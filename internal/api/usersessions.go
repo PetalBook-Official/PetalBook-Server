@@ -53,6 +53,12 @@ func (s *server) heldAccount(c *call, key authz.Key, missing ...string) bool {
 	return false
 }
 
+// heldAccountFresh is heldAccount for an act that asks the administrator to be fresh (stepup.go): asked once
+// the act is found allowed, so that nobody else is told anything.
+func (s *server) heldAccountFresh(c *call, key authz.Key, missing ...string) bool {
+	return s.heldAccount(c, key, missing...) && s.requireFresh(c)
+}
+
 // accountsOnly is heldAccount for an act on accounts that names no one (the
 // people's tokens and grants).
 func (s *server) accountsOnly(c *call, key authz.Key) bool {
@@ -98,7 +104,7 @@ func (s *server) userSessions(c *call) {
 }
 
 func (s *server) endUserSession(c *call) {
-	if !s.heldAccount(c, authz.TenantUsersManage) {
+	if !s.heldAccountFresh(c, authz.TenantUsersManage) {
 		return
 	}
 	if err := s.auth.EndUserSession(c.r.Context(), c.p, c.r.PathValue("id"), c.r.PathValue("session"), s.auth.ClientAddr(c.r)); err != nil {
@@ -109,7 +115,7 @@ func (s *server) endUserSession(c *call) {
 }
 
 func (s *server) endUserSessions(c *call) {
-	if !s.heldAccount(c, authz.TenantUsersManage) {
+	if !s.heldAccountFresh(c, authz.TenantUsersManage) {
 		return
 	}
 	n, err := s.auth.EndUserSessions(c.r.Context(), c.p, c.r.PathValue("id"), s.auth.ClientAddr(c.r))
@@ -137,7 +143,7 @@ func (s *server) userLinks(c *call) {
 }
 
 func (s *server) disconnectUserLink(c *call) {
-	if !s.heldAccount(c, authz.TenantUsersManage) {
+	if !s.heldAccountFresh(c, authz.TenantUsersManage) {
 		return
 	}
 	if err := s.auth.DisconnectLink(c.r.Context(), c.p, c.r.PathValue("id"), c.r.PathValue("link"), s.auth.ClientAddr(c.r)); err != nil {

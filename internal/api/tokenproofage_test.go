@@ -33,10 +33,12 @@ func TestATokenDoesNotRecordASingleSignOnOlderThanTheOrganisationsLifetime(t *te
 		c.present(t, key, f.tenB).want(t, 204, "")
 		in(c, f.tenB).want(t, 200, "")
 
+		c.reverify(t)
 		id, secret := f.token(t, c, f.tenB, f.spaceB)
 		if m, _, _ := proofRow(t, a, "api_tokens", id); m != "passkey" {
 			t.Fatalf("the token records %q", m)
 		}
+		f.root.reverify(t)
 		f.ssoOnly(t, f.root, f.tenB, true)
 		in(c, f.tenB).want(t, 401, "session_expired_for_tenant")
 		a.bearer(secret, "").do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "tenant_sso_required")

@@ -1,10 +1,9 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Pencil, Plus, Save, Trash2 } from 'lucide-react'
-import { useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { api, ApiError } from '@/api/client'
-import { applySession, keys, useAuthProviders } from '@/api/hooks'
+import { api, ApiError, ensureFresh } from '@/api/client'
+import { keys, useAuthProviders } from '@/api/hooks'
 import type { AccountInfo, Passkey } from '@/api/types'
 import { Field, FormMessage } from '@/components/auth/Field'
 import {
@@ -30,15 +29,7 @@ import { SettingsSection } from './SettingsParts'
 // the page a held session is left with, where adding the first one lifts the hold. The account's security page
 // shows the passkeys in its one list of sign-in methods and uses the pieces below: `AddPasskey` and
 // `usePasskeyActions`.
-export function PasskeysSection({
-  account,
-  returnTo = '/settings/security',
-  onAdded,
-}: {
-  account: AccountInfo
-  returnTo?: string
-  onAdded?: () => void
-}) {
+export function PasskeysSection({ account, onAdded }: { account: AccountInfo; onAdded?: () => void }) {
   const list = account.passkeys ?? []
   const actions = usePasskeyActions(account)
   return (
@@ -90,7 +81,7 @@ export function PasskeysSection({
           ))}
         </ul>
       )}
-      <AddPasskey account={account} returnTo={returnTo} onAdded={onAdded} message={actions.error} />
+      <AddPasskey account={account} onAdded={onAdded} message={actions.error} />
       {actions.dialogs}
     </SettingsSection>
   )
@@ -184,27 +175,23 @@ export function usePasskeyActions(account: AccountInfo): {
   }
 }
 
-// The name field and the button that make a new passkey, with what can go wrong: a recent sign-in is needed, the
+// The name field and the button that make a new passkey, with what can go wrong: the
 // limit, the browser's refusal. `message` is another refusal the caller has (shown beside these).
 export function AddPasskey({
   account,
-  returnTo = '/settings/security',
   onAdded,
   message = '',
 }: {
   account: AccountInfo
-  returnTo?: string
   onAdded?: () => void
   message?: string
 }) {
   const qc = useQueryClient()
-  const navigate = useNavigate()
   const providers = useAuthProviders()
   const setList = useSetPasskeys()
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [needLogin, setNeedLogin] = useState(false)
   const unavailable = providers.data !== undefined && !providers.data.passkey
 
   const add = async (e: FormEvent) => {
@@ -212,8 +199,9 @@ export function AddPasskey({
     if (busy) return
     setBusy(true)
     setError('')
-    setNeedLogin(false)
     try {
+      // A passkey prompt wants the click that starts it: the person verifies again before it, not after.
+      if (!(await ensureFresh())) return setBusy(false)
       const { ceremony, options } = await api.passkeyRegisterBegin(name.trim() || ts.passkeys.defaultName)
       const credential = await createCredential(options)
       const { passkeys } = await api.passkeyRegisterFinish(ceremony, credential)
@@ -226,7 +214,7 @@ export function AddPasskey({
       onAdded?.()
     } catch (err) {
       if (err instanceof ApiError) {
-        if (err.code === 'recent_login_required') setNeedLogin(true)
+        if (err.code === 'reverify_required') setError(err.message)
         else if (err.code === 'too_many_passkeys') setError(ts.passkeys.tooMany)
         else if (err.code === 'exists') setError(ts.passkeys.exists)
         else setError(err.message)
@@ -242,17 +230,6 @@ export function AddPasskey({
       }
     }
     setBusy(false)
-  }
-
-  // Registering needs a sign-in from the last ten minutes: end this session and sign in again, coming back here.
-  const signInAgain = async () => {
-    try {
-      await api.logout()
-    } catch (e) {
-      return setError(e instanceof ApiError ? e.message : t.auth.failed)
-    }
-    applySession(qc, null)
-    navigate(`/login?return=${encodeURIComponent(returnTo)}`, { replace: true })
   }
 
   return (
@@ -279,14 +256,6 @@ export function AddPasskey({
         </form>
       )}
       <FormMessage>{error || message}</FormMessage>
-      {needLogin && (
-        <div className="grid gap-2 rounded-md border bg-muted/40 p-3" role="alert">
-          <p className="text-sm">{ts.passkeys.recentLogin}</p>
-          <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => void signInAgain()}>
-            {ts.passkeys.recentLoginAction}
-          </Button>
-        </div>
-      )}
     </>
   )
 }

@@ -109,6 +109,7 @@ func TestTheAccountListsItsSignInMethodsWithLastUsed(t *testing.T) {
 			}
 		}
 		// The identity may go now that two other ways remain; the list follows.
+		c.reverify(t)
 		c.do("DELETE", "/api/account/links/"+ms[1]["id"].(string), nil).want(t, 204, "")
 		if ms, can = methodsOf(t, c); len(ms) != 2 || !can {
 			t.Fatalf("%v %v", ms, can)

@@ -270,9 +270,9 @@ func TestPasskeyManagement(t *testing.T) {
 				t.Fatal(users.raw)
 			}
 		}
-		// Registering needs a sign-in from the last ten minutes.
+		// Registering needs a fresh session: a sign-in from the last ten minutes, or a re-verification.
 		a.clock.Advance(11 * time.Minute)
-		tang.do("POST", "/api/account/passkeys/begin", map[string]any{}).want(t, 403, "recent_login_required")
+		tang.do("POST", "/api/account/passkeys/begin", map[string]any{}).want(t, 403, "reverify_required")
 		tang.do("POST", "/api/login", good("tang")).want(t, 200, "")
 		tang.do("POST", "/api/account/passkeys/begin", map[string]any{}).want(t, 200, "")
 		// Garbage does not register.

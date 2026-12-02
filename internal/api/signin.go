@@ -10,6 +10,7 @@ import (
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/mail"
 )
 
 const samlACSPattern = "/api/auth/saml/{slug}/acs"
@@ -432,6 +433,7 @@ func (s *server) accountPasskeyFinish(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.auth.NoteAccount(c.r.Context(), c.user(), mail.NoticePasskeyAdded, langOf(c, ""))
 	writeJSON(c.w, http.StatusCreated, struct {
 		Passkeys []passkeyResp `json:"passkeys"`
 	}{toPasskeys(l)})
@@ -457,6 +459,7 @@ func (s *server) deleteAccountPasskey(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.auth.NoteAccount(c.r.Context(), c.user(), mail.NoticePasskeyRemoved, langOf(c, ""))
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
@@ -475,7 +478,7 @@ func (s *server) listUserPasskeys(c *call) {
 }
 
 func (s *server) deleteUserPasskey(c *call) {
-	if !s.heldAccount(c, authz.TenantUsersManage) {
+	if !s.heldAccountFresh(c, authz.TenantUsersManage) {
 		return
 	}
 	if err := s.auth.DeletePasskey(c.r.Context(), c.p, c.r.PathValue("id"), c.r.PathValue("passkey"), s.auth.ClientAddr(c.r)); err != nil {

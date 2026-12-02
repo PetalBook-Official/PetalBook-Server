@@ -68,6 +68,7 @@ func TestSpacesSyncingWithAPersonsTokensLoseAccessWhenTheTokensGo(t *testing.T) 
 				if by == "the person" {
 					dee.do("DELETE", "/api/account/links/"+id+"/repos", nil).want(t, 204, "")
 				} else {
+					admin.reverify(t)
 					admin.do("DELETE", "/api/users/"+userID("dee")+"/links/"+id, nil).want(t, 204, "")
 				}
 				// In grace from the moment of the loss.

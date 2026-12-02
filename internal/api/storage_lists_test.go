@@ -370,6 +370,7 @@ func TestLastActiveAndFirstWriteAreRecorded(t *testing.T) {
 			t.Fatalf("first write moved or last use did not: %v", it)
 		}
 		// A token is use too.
+		tang.reverify(t)
 		r := tang.do("POST", "/api/account/tokens", map[string]any{"name": "t", "access": "read", "spaces": []string{sp}}).want(t, 201, "")
 		tok := a.newClient("")
 		tok.headers["Authorization"] = "Bearer " + r.body["secret"].(string)

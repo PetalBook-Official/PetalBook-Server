@@ -94,6 +94,15 @@ const DefaultJoinRole = "member"
 // ask this; what a caller may do is asked of their keys (internal/authz).
 func IsAdminRole(role string) bool { return role == "admin" }
 
+// MakesAdmin says what a request to make an account or an invitation would make
+// of the person, from the role and the site-administrator flag it asks for: an
+// administrator at all, and one of the site. It is about the account to be
+// made, not about the caller.
+func MakesAdmin(role string, siteAdmin *bool) (admin, ofSite bool) {
+	ofSite = siteAdmin != nil && *siteAdmin
+	return IsAdminRole(role) || ofSite, ofSite
+}
+
 // CappedRole is the space role (owner, editor or viewer) a person of the
 // account role userRole holds in a space of their organisation, given the role
 // they were given: the given role's permissions under the account's ceiling,

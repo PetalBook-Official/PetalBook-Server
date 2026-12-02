@@ -39,6 +39,39 @@ const emergencyTriesPerHour = 10
 
 const intentEmergency = "emergency"
 
+// unreadyMoment is how long two emergency accounts of one organisation that stop being ready count as one moment:
+// each change judges, after it is made, whether the other is still ready, and when both are made before either
+// looks, both see that none is.
+const unreadyMoment = 5 * time.Second
+
+type unreadyMark struct {
+	user string
+	at   time.Time
+}
+
+// toldJustNow says whether the administrators of the organisation were told, within unreadyMoment, that another
+// account had stopped being its ready emergency account: one notice says what both did. The same account again
+// is a notice of its own (the hour's mail cap judges that). It records the account when it answers false.
+func (s *Service) toldJustNow(tenant, user string) bool {
+	now := s.now()
+	s.unreadyMu.Lock()
+	defer s.unreadyMu.Unlock()
+	if m, ok := s.unreadyLast[tenant]; ok && m.user != user && now.Sub(m.at) < unreadyMoment {
+		return true
+	}
+	if s.unreadyLast == nil || len(s.unreadyLast) > 1000 {
+		next := map[string]unreadyMark{}
+		for k, m := range s.unreadyLast {
+			if now.Sub(m.at) < unreadyMoment {
+				next[k] = m
+			}
+		}
+		s.unreadyLast = next
+	}
+	s.unreadyLast[tenant] = unreadyMark{user, now}
+	return false
+}
+
 // splitCeremony reads what a verification ceremony was bound to: the session,
 // the organisation ("" for none) and the intent ("" for an ordinary
 // verification).
@@ -245,6 +278,8 @@ func (s *Service) EmergencyFinish(ctx context.Context, p *Principal, ceremony, i
 	err = s.changeProofsAsMember(ctx, p.SessionID, tenant, func(m map[string]store.Proof) {
 		h := m[store.DefaultTenantID]
 		h.Passkey = at
+		// The entry is a passkey presented in a password session: it verified the person as well (the step-up).
+		h.Reverified, h.ReverifiedBy = at, ReverifyPasskey
 		m[store.DefaultTenantID] = h
 		m[tenant] = store.Proof{Method: store.ProofEmergency, At: at, Seen: at, Passkey: at, After: m[tenant].After}
 	})
@@ -363,6 +398,9 @@ func (s *Service) emergencyLost(ctx context.Context, actor, user, ip string, bef
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
+	if h := s.emergencyLostHook.Load(); h != nil {
+		(*h)(user)
+	}
 	if ok, err := store.EmergencyReady(ctx, s.st.Q(), user); err != nil || ok {
 		if err != nil {
 			s.log.Warn("could not tell whether an emergency account is still ready", "user", user, "error", err)
@@ -379,6 +417,10 @@ func (s *Service) emergencyLost(ctx context.Context, actor, user, ip string, bef
 			s.log.Warn("could not count an organisation's ready emergency accounts", "tenant", t.ID, "error", err)
 			continue
 		} else if n > 0 {
+			continue
+		}
+		// Two accounts that stopped being ready at the same moment are one notice, not one each.
+		if s.toldJustNow(t.ID, user) {
 			continue
 		}
 		kind := mail.KindEmergencyUnready

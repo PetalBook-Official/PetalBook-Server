@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
@@ -335,6 +336,13 @@ func (s *server) oauthConsentDecide(c *call) {
 			}
 		}
 	}
+	// Giving an application access is asked of a fresh session (a refusal needs none).
+	// A request that is gone is 404 whatever else is wrong, so it is looked for first.
+	if req.Approve {
+		if _, err := s.oauth.Consent(u.ID, req.Req); err == nil && !s.requireFresh(c) {
+			return
+		}
+	}
 	dest, err := s.oauth.Decide(u.ID, d)
 	var inv *oauth.Invalid
 	switch {
@@ -345,6 +353,9 @@ func (s *server) oauthConsentDecide(c *call) {
 	case err != nil:
 		s.fail(c.w, err)
 	default:
+		if req.Approve {
+			s.auth.NoteAccount(c.r.Context(), u, mail.NoticeGrantApproved, langOf(c, ""))
+		}
 		writeJSON(c.w, http.StatusOK, struct {
 			Redirect string `json:"redirect"`
 		}{dest})

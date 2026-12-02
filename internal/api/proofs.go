@@ -43,6 +43,13 @@ var proofFree = map[string]bool{
 	"DELETE /api/account/passkeys/{id}":       true,
 	"POST /api/session/verify/passkey/begin":  true,
 	"POST /api/session/verify/passkey/finish": true,
+	// The person verifies themselves again, whatever organisation they are in.
+	"GET /api/session/reverify":                 true,
+	"POST /api/session/reverify/password":       true,
+	"POST /api/session/reverify/passkey/begin":  true,
+	"POST /api/session/reverify/passkey/finish": true,
+	"POST /api/session/reverify/email/begin":    true,
+	"POST /api/session/reverify/email/finish":   true,
 	// Asked from an organisation that closes the way in: the person has no proof of it yet.
 	"POST /api/session/emergency/begin":  true,
 	"POST /api/session/emergency/finish": true,

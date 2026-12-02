@@ -200,6 +200,9 @@ CREATE TABLE sessions (
   -- id, passkey: when one was last presented); an organization's entry is a
   -- verification made for it afterwards (sso|passkey), or expired once its
   -- idle time passed (after: when; only what was proved later counts for it).
+  -- The default tenant's entry also holds when the person last verified themselves
+  -- again in this session (rv, epoch ms) and how (rvby: password|passkey|email):
+  -- the step-up of high-risk actions, which counts for ten minutes and never slides.
   -- Times are epoch milliseconds. client is web|app.
   current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',

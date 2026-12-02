@@ -433,7 +433,7 @@ func (s *server) revokeUserAccess(ctx context.Context, id string) error {
 }
 
 func (s *server) adminDeleteUser(c *call) {
-	if !s.heldAccount(c, authz.TenantUsersDelete, "user_not_found") {
+	if !s.heldAccountFresh(c, authz.TenantUsersDelete, "user_not_found") {
 		return
 	}
 	var req struct {

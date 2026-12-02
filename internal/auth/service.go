@@ -201,7 +201,18 @@ type Service struct {
 	regCaps        *ratelimit.Window // registrations per tenant
 	joinCaps       *ratelimit.Window // requests to join by domain, per address and day
 	emergencyCaps  *ratelimit.Window // emergency entries begun, per account and hour
-	settings       atomic.Pointer[settings.Service]
+	reverifyCaps   *ratelimit.Window // re-verification attempts, per account and per session
+	reverifyMail   *ratelimit.Window // codes mailed for it, per account and hour
+	reverifyMailMu sync.Mutex        // held over checking reverifyMail, queueing the code and spending it
+	reverifyCodes  *reverifyCodes
+	// unreadyLast is the account an organisation's administrators were last told had stopped being its ready
+	// emergency account, and when (emergency.go: toldJustNow); emergencyLostHook is for tests.
+	unreadyMu         sync.Mutex
+	unreadyLast       map[string]unreadyMark
+	emergencyLostHook atomic.Pointer[func(user string)]
+	// mailFault, set by tests (FailMail), refuses a message of a kind as the queue would.
+	mailFault atomic.Pointer[func(kind string) error]
+	settings  atomic.Pointer[settings.Service]
 	// meter counts the tenants' daily usage: the mail of a tenant is counted
 	// there and held to rate.mailPerDay (mailDayLimit).
 	meter atomic.Pointer[usage.Meter]

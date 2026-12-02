@@ -15,6 +15,7 @@ import (
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/connections"
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -434,6 +435,10 @@ func (s *server) patchAccount(c *call) {
 		return
 	}
 	old := c.user()
+	// Changing the address people sign in with and notices go to asks for a fresh session.
+	if req.Email != nil && !strings.EqualFold(strings.TrimSpace(*req.Email), old.Email) && !s.requireFresh(c) {
+		return
+	}
 	u, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
@@ -460,6 +465,8 @@ func (s *server) changePassword(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// The other sessions ended with it: one notice says both.
+	s.auth.NoteAccount(c.r.Context(), c.user(), mail.NoticePasswordChanged, langOf(c, ""))
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
@@ -613,6 +620,7 @@ func (s *server) patchUser(c *call) {
 	if !s.heldAccount(c, authz.TenantUsersManage) {
 		return
 	}
+
 	var req struct {
 		Name            *string `json:"name"`
 		Username        *string `json:"username"`
@@ -631,6 +639,15 @@ func (s *server) patchUser(c *call) {
 		RemoteExempt *bool           `json:"remoteExempt"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	// Whatever changes how the person signs in, or where their mail (a reset, a code) goes, is asked of the
+	// administrator again, on another account or their own: the username, the role, the address or its
+	// verification, the passkey rule, the state, the site administration. A name, a quota or the storage
+	// exemption is not.
+	signIn := req.Username != nil || req.Role != nil || req.Disabled != nil || req.PasskeyRequired != nil ||
+		req.Email != nil || req.EmailVerified != nil || req.SiteAdmin != nil
+	if signIn && !s.requireFresh(c) {
 		return
 	}
 	// A refused quota changes nothing, so it is checked before the rest is applied.
@@ -707,6 +724,12 @@ func (s *server) adminCreateUser(c *call) {
 	if !s.enter(c, req.Tenant) {
 		return
 	}
+	// The account's link sets its password and proves its address: asked once the caller may make one there.
+	// (A site administrator is the site's to make: an organisation's single sign-on does not stand in.)
+	_, ofSite := store.MakesAdmin(req.Role, req.SiteAdmin)
+	if c.p.Access.Can(authz.TenantUsersManage, req.Tenant) && !s.requireFreshFor(c, req.Tenant, ofSite) {
+		return
+	}
 	res, err := s.auth.AdminCreateUser(c.r.Context(), c.user(), c.p.Access, auth.AdminCreateParams{Tenant: req.Tenant, Username: req.Username, Name: req.Name,
 		Email: req.Email, Role: req.Role, SiteAdmin: req.SiteAdmin, Lang: langOf(c, req.Lang)})
 	if err != nil {
@@ -733,7 +756,7 @@ func (s *server) adminCreateUser(c *call) {
 // setTemporaryPassword gives a person a password the administrator typed:
 // they must replace it at their next sign-in, and their sessions end.
 func (s *server) setTemporaryPassword(c *call) {
-	if !s.heldAccount(c, authz.TenantUsersManage) {
+	if !s.heldAccountFresh(c, authz.TenantUsersManage) {
 		return
 	}
 	var req struct {
@@ -770,6 +793,11 @@ func (s *server) createInvite(c *call) {
 	}
 	// The organisation the body names is entered like the one the request acts in: by its proof.
 	if !s.enter(c, req.Tenant) {
+		return
+	}
+	// An invitation that makes an administrator is asked once the caller may invite there.
+	makesAdmin, ofSite := store.MakesAdmin(req.Role, req.SiteAdmin)
+	if makesAdmin && c.p.Access.Can(authz.TenantInvitesManage, req.Tenant) && !s.requireFreshFor(c, req.Tenant, ofSite) {
 		return
 	}
 	inv, err := s.auth.CreateInvite(c.r.Context(), c.user(), c.p.Access, req.Tenant, req.Role, req.Days, req.SiteAdmin)

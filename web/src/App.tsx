@@ -15,6 +15,7 @@ import { ErrorState, PageFallback } from '@/components/common'
 import { FolderList, RecentList, SearchList, TagList } from '@/pages/Lists'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { RememberAccount } from '@/components/auth/RememberAccount'
+import { ReverifyHost } from '@/components/auth/ReverifyDialog'
 import { signedOutUrl } from '@/lib/auth'
 import { browserAddress, createOrgRouter } from '@/lib/orgAddress'
 import { refreshFeaturesOnRefusal } from '@/lib/features'
@@ -301,6 +302,7 @@ export default function App() {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <RememberAccount />
+          <ReverifyHost />
           {viewEnded ? <ViewAsEnded /> : <RouterProvider router={router} />}
           <Toaster position="bottom-right" />
         </TooltipProvider>

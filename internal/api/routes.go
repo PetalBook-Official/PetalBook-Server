@@ -513,6 +513,8 @@ type RouteInfo struct {
 	Emergency bool
 	// Session: the route reads the request's session (every route but a public one that does not look for it).
 	Session bool
+	// StepUp: the route asks for a fresh session (stepup.go): "always", or the condition the handler asks it under.
+	StepUp string
 }
 
 // Routes lists every endpoint with its access.
@@ -523,6 +525,11 @@ func Routes() []RouteInfo {
 		out[i] = RouteInfo{Method: r.method, Pattern: r.pattern, Feature: a.feature, AlsoFeature: a.also, AlwaysOn: a.alwaysOn, Public: a.kind == kindPublic, Space: a.kind == kindSpace, Perm: a.need, OrSelf: a.orSelf,
 			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern], Emergency: emergencyRoutes[r.method+" "+r.pattern],
 			Session: a.kind != kindPublic || r.optionalUser}
+		if highRiskRoutes[r.method+" "+r.pattern] {
+			out[i].StepUp = "always"
+		} else if when, ok := highRiskInHandler[r.method+" "+r.pattern]; ok {
+			out[i].StepUp = when
+		}
 		if a.kind == kindKey {
 			out[i].Key = a.key.Name()
 			for _, k := range a.orKeys {
@@ -702,6 +709,10 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				}
 			}
 			s.withFileLimit(c)
+		}
+		// A high-risk route asks the session to be fresh (stepup.go), after it was found allowed to use the route.
+		if !s.highRiskGate(c, rt) {
+			return
 		}
 		rt.h(s, c)
 		s.emergencyEnded(c)

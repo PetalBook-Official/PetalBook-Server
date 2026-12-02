@@ -94,7 +94,7 @@ func TestAnAddressBelongsToOneAccountOnTheServer(t *testing.T) {
 		if err := store.SetEmail(ctx, q, "B", "ANN@example.com", true, ""); !errors.Is(err, store.ErrEmailTaken) {
 			t.Fatalf("setting a taken address in another tenant: %v", err)
 		}
-		if err := store.UpdateProfile(ctx, q, "B", "B", "ann@EXAMPLE.com", false); !errors.Is(err, store.ErrEmailTaken) {
+		if err := store.UpdateProfile(ctx, q, "B", "B", "ann@EXAMPLE.com", false, time.Now()); !errors.Is(err, store.ErrEmailTaken) {
 			t.Fatalf("a profile with a taken address: %v", err)
 		}
 		// Its own address under another spelling is still its own.

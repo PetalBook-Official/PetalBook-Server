@@ -443,6 +443,13 @@ func (c *client) personalSpace() string {
 
 const pw = "correct horse battery"
 
+// reverify makes the client's session fresh again by the password pw, as a person does when an action asks
+// them to verify after ten quiet minutes (the step-up).
+func (c *client) reverify(t *testing.T) {
+	t.Helper()
+	c.do("POST", "/api/session/reverify/password", map[string]any{"password": pw}).want(t, 200, "")
+}
+
 func listDir(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)

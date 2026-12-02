@@ -11,6 +11,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/store"
 )
 
@@ -689,6 +690,9 @@ func (s *server) accountLinkStart(c *call) {
 	}
 	switch purpose {
 	case "signin":
+		if !s.requireFresh(c) {
+			return
+		}
 		u := c.user()
 		res, err := s.auth.LinkBegin(c.r.Context(), id, &u, req.Return, s.auth.ClientAddr(c.r))
 		if err != nil {
@@ -794,6 +798,10 @@ func (s *server) unlinkAccount(c *call) {
 		return
 	}
 	ctx := c.r.Context()
+	// Unlinking a way to sign in asks for a fresh session; disconnecting repositories does not.
+	if l.SignIn && !s.requireFresh(c) {
+		return
+	}
 	if !l.SignIn {
 		if l.Repos {
 			if err := s.disconnectRepos(c, l); err != nil {
@@ -821,6 +829,7 @@ func (s *server) unlinkAccount(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.auth.NoteAccount(ctx, c.user(), mail.NoticeSignInUnlinked, langOf(c, ""))
 	if held != nil {
 		if p, ok := s.registry().Get(l.ProviderID); ok {
 			if r, ok := p.(connections.Revoker); ok {

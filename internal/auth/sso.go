@@ -22,6 +22,7 @@ import (
 	crewjamsaml "github.com/crewjam/saml"
 	"golang.org/x/oauth2"
 
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -1331,6 +1332,7 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 			return err
 		}
 		s.Audit(AuditEvent{Kind: "identity_linked", User: userID, Username: p.User.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
+		s.NoteAccount(ctx, p.User, mail.NoticeSignInLinked, "")
 		return nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -1351,6 +1353,7 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	}
 	if err == nil {
 		s.Audit(AuditEvent{Kind: "identity_linked", User: userID, Username: p.User.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
+		s.NoteAccount(ctx, p.User, mail.NoticeSignInLinked, "")
 	}
 	return err
 }

@@ -343,7 +343,7 @@ func TestAccountColumnsAndMembershipStayTogether(t *testing.T) {
 		if m, _ := store.GetMembership(ctx, st.Q(), tenB, "Ux"); m.Role != "member" || m.RoleSource != "idp:P:admin" {
 			t.Fatalf("%+v", m)
 		}
-		if err := store.UpdateProfile(ctx, st.Q(), "Ux", "Zed Quinn", "", false); err != nil {
+		if err := store.UpdateProfile(ctx, st.Q(), "Ux", "Zed Quinn", "", false, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if m, _ := store.GetMembership(ctx, st.Q(), tenB, "Ux"); m.NameKey != store.FoldName("Zed Quinn") {

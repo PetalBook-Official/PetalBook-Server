@@ -55,6 +55,12 @@ type Proof struct {
 	// organization and to nothing else: not their personal home, not another
 	// organization (auth.GateOf, the routes' scope check).
 	Only string `json:"only,omitempty"`
+	// Reverified, on the personal home's proof, is when the person last verified
+	// themselves again in this session (epoch milliseconds, 0 for never) and
+	// ReverifiedBy how: password, passkey or email. It is the account's own, not an
+	// organisation's; it never slides and ends with the session (auth.Fresh).
+	Reverified   int64  `json:"rv,omitempty"`
+	ReverifiedBy string `json:"rvby,omitempty"`
 }
 
 // The methods of a proof.

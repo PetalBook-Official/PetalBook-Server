@@ -10,7 +10,9 @@ import { githubInstallations, githubPendingClaims, githubProvider } from '../src
 import { sharedSpace, type FixtureData, type FixtureOptions } from '../src/api/fixtures/data/model.ts'
 import { INVITE_TOKEN, MEMBER_PERMISSIONS, MOCK_ADMIN, SETUP_TOKEN } from '../src/api/fixtures/data/people.ts'
 import { addGroup, addPerson } from '../src/api/fixtures/data/scenes.ts'
+import { reverifyData } from '../src/api/fixtures/routes/reverify.ts'
 import { createFixtureServer } from '../src/api/fixtures/server.ts'
+import type { ReverifyMethod } from '../src/api/types.ts'
 
 // The body as bytes: an uploaded file must reach the server unchanged. JSON requests read the same bytes as text.
 function readBody(req: IncomingMessage): Promise<Buffer> {
@@ -44,6 +46,11 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 //   MOCK_NARROW_ROLE=1   with MOCK_MEMBER_ADMIN: the role in Acme only reads
 //   MOCK_MEMBER_ADMIN=1  with MOCK_ORGS: a plain member who administers only Acme (the console opens in its scope)
 //   MOCK_SSO_DOMAINS=1   two email domains routed to single sign-on: the sign-in page asks for the address first
+//   MOCK_REVERIFY=passkey,password,email  the session is not fresh: each high-risk action (the password, a passkey, an
+//                    address, a token, a linked sign-in, approving an app, an organisation's provider or domain) asks to
+//                    verify again with those ways, and asks again after each one. `signin` alone is the way for someone
+//                    whose way in is a provider. In the dialog: the code mailed is 123456, the password "wrong" is wrong
+//                    and "slow" is a cool-down
 //   MOCK_JOIN=1      Acme's registration mode is invite, and acme.example joins people to Acme at sign-up (3.6 d5); the waiting page
 //                    of a request is /register/waiting#demo-join
 function optionsFromEnv(): FixtureOptions {
@@ -262,6 +269,22 @@ function seedAccounts(d: FixtureData) {
         }
       }
     }
+  }
+  if (process.env.MOCK_REVERIFY) {
+    const methods = process.env.MOCK_REVERIFY.split(',').filter((m): m is ReverifyMethod =>
+      ['passkey', 'password', 'email', 'signin'].includes(m),
+    )
+    if (methods.length === 0) throw new Error('MOCK_REVERIFY is a list of passkey, password, email and signin')
+    d.auth.forgot = true
+    d.features['accounts.multipleEmails'] = true
+    Object.assign(d.auth.users[0], { email: 'admin@example.test', emailVerified: true })
+    d.auth.reverify = reverifyData({
+      methods,
+      again: true,
+      signin: methods.includes('signin')
+        ? [{ slug: 'company', name: '示例单点登录', start: '/api/auth/oidc/company/start' }]
+        : [],
+    })
   }
   if (process.env.MOCK_JOIN === '1') {
     d.auth.forgot = true

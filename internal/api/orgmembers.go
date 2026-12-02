@@ -164,6 +164,11 @@ func (s *server) adminPatchMember(c *call) {
 	if req.State != nil {
 		newState = *req.State
 	}
+	// Becoming an active administrator (made one, or one suspended taken back) is asked of the caller again.
+	wasAdmin := store.IsAdminRole(mem.Role) && mem.State == store.MemberActive
+	if store.IsAdminRole(newRole) && newState == store.MemberActive && !wasAdmin && !s.requireFreshIn(c, t) {
+		return
+	}
 	// Losing an administrator: by demoting or suspending, the last one stays.
 	losesAdmin := store.IsAdminRole(mem.Role) && mem.State == store.MemberActive && (!store.IsAdminRole(newRole) || newState != store.MemberActive)
 	if losesAdmin {

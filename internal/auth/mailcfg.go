@@ -365,6 +365,10 @@ var mailKinds = map[string]mailClass{
 	// The notice that an emergency account entered an organisation: security mail, never held back by
 	// the organisation's own sender or its allowance, whatever it has set.
 	mail.KindEmergencySignin: {true, true}, mail.KindEmergencyUnready: {true, true}, mail.KindEmergencyAction: {true, true},
+	// The code that verifies a signed-in person again, and the notice that a high-risk action was done: the
+	// code is never held back (it is the person's own request); the notice is held to the allowance, as the
+	// address notices are.
+	mail.KindReverifyCode: {true, true}, mail.KindAccountNotice: {true, false},
 	mail.KindEmailChanged: {true, false}, mail.KindEmailAdded: {true, false}, mail.KindEmailRemoved: {true, false}, mail.KindEmailPrimary: {true, false},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.
@@ -488,7 +492,14 @@ func (s *Service) sendMail(tenant, kind, lang, to string, v mail.Vars) error {
 	v.Site = s.siteName()
 	m := mail.Render(kind, lang, v)
 	m.To = to
-	switch err := s.enqueueAs(tenant, tenant, kind, m); {
+	var err error
+	if f := s.mailFault.Load(); f != nil {
+		err = (*f)(kind)
+	}
+	if err == nil {
+		err = s.enqueueAs(tenant, tenant, kind, m)
+	}
+	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, mail.ErrQueueFull), errors.Is(err, mail.ErrSenderFull):

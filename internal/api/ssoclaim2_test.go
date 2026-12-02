@@ -73,6 +73,7 @@ func TestAnotherTenantsSSONeverClaimsButIsNotLockedOut(t *testing.T) {
 		f.admB.do("DELETE", domainsPath(f.tenB)+"/acme.example", nil).want(t, 204, "")
 		a.clock.Advance(time.Hour)
 		f.verify(t, f.admC, f.tenC, "acme.example")
+		f.admC.reverify(t)
 		f.orgProvider(t, f.admC, f.tenC, "beta-sso", map[string]any{"_open": true})
 		c := a.newClient("")
 		loc := idp.signIn2(t, c, "beta-sso", "alice", nil)

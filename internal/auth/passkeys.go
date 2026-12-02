@@ -26,7 +26,6 @@ import (
 
 const (
 	maxPasskeys        = 20
-	recentLoginWindow  = 10 * time.Minute
 	passkeyFakeKeyName = "passkey_fake_key"
 )
 
@@ -471,9 +470,6 @@ func (s *Service) PasskeyRegisterBegin(ctx context.Context, p *Principal, name s
 	n, err := cleanPasskeyName(name)
 	if err != nil {
 		return "", nil, err
-	}
-	if s.now().Sub(p.SessionCreated) > recentLoginWindow {
-		return "", nil, coded(403, "recent_login_required", "Sign in again to add a passkey: it needs a sign-in from the last 10 minutes.")
 	}
 	count, err := store.CountPasskeys(ctx, s.st.Q(), p.User.ID)
 	if err != nil {
