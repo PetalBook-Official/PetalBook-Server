@@ -294,8 +294,9 @@ function TestOutcome() {
           <DialogDescription>{result ? tp.testHelp : message}</DialogDescription>
         </DialogHeader>
         {result && (
+          // Names beside values from the width the dialog has on any screen but a phone's (it is 32rem at most).
           <dl
-            className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 text-sm @xl:grid-cols-[auto_1fr]"
+            className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 text-sm @md:grid-cols-[auto_1fr]"
             data-slot="test-result"
           >
             {rows.map(([k, v]) => (
