@@ -616,13 +616,22 @@ func (s *Service) ReverifyEmailBegin(ctx context.Context, p *Principal, address,
 	if _, err := s.beginTry(ctx, p, ip, tryAsk); err != nil {
 		return "", time.Time{}, err
 	}
-	if wait, ok := s.reverifyMail.TakeAll(ratelimit.Cost{Key: "u:" + p.User.ID, Limit: reverifyMailsPerHour}); !ok {
+	// The hour's allowance is spent only by a message handed to the queue: it is
+	// checked, the message queued, and then spent, under one lock (nothing else
+	// spends it), so a refused message (503) costs nothing and no two pass at once.
+	cost := ratelimit.Cost{Key: "u:" + p.User.ID, Limit: reverifyMailsPerHour}
+	code := newCode()
+	s.reverifyMailMu.Lock()
+	if wait, ok := s.reverifyMail.Allows(cost); !ok {
+		s.reverifyMailMu.Unlock()
 		return "", time.Time{}, retryAfter(wait)
 	}
-	code := newCode()
 	if err := s.sendMail(store.DefaultTenantID, mail.KindReverifyCode, mail.PickLang(lang, ""), to, mail.Vars{Name: p.User.Name, Username: p.User.Username, Email: to, Code: code, Minutes: int(reverifyCodeTTL / time.Minute)}); err != nil {
+		s.reverifyMailMu.Unlock()
 		return "", time.Time{}, err
 	}
+	s.reverifyMail.TakeAll(cost)
+	s.reverifyMailMu.Unlock()
 	s.reverifyCodes.put(p.SessionID, code, to)
 	return to, s.now().Add(reverifyCodeTTL), nil
 }

@@ -94,8 +94,10 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
   at start and never stored) per session, constant-time compared. In memory
   like the other short ceremonies (confirmation tokens, passkey ceremonies): a
   restart forgets it and the person asks again. Five tries; ten minutes; one
-  live code per session; five mails an hour per account; the address's own
-  allowance of the other notes is not spent by it.
+  live code per session; five mails an hour per account, spent only when the
+  queue took the message (checked, queued and spent under one lock, so a `503`
+  costs nothing and two requests cannot pass the fifth together); the
+  address's own allowance of the other notes is not spent by it.
 - **Failures.** The password goes through the same failure caps and lock-out
   as the password sign-in (and shares its counts, so a stolen session cannot
   guess the password without locking the account's sign-in too). A passkey and

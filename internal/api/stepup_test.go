@@ -10,7 +10,9 @@ import (
 	"github.com/descope/virtualwebauthn"
 
 	"petalbook.app/server/internal/api"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/auth/testidp"
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/mail/mailtest"
 	"petalbook.app/server/internal/settings"
 )
@@ -698,7 +700,16 @@ func TestASignInLockDoesNotStopTheOwnerVerifyingByPasskeyOrCode(t *testing.T) {
 			t.Helper()
 			base := len(srv.Messages())
 			tang.do("POST", "/api/session/reverify/email/begin", map[string]any{}).want(t, 202, "")
-			return codeOf(t, srv.Wait(base + 1)[base])
+			// The notices of what was done before may come in between: the code is the message with one.
+			for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				for _, m := range srv.Messages()[base:] {
+					if c := sixDigits.FindString(m.Subject); c != "" {
+						return c
+					}
+				}
+			}
+			t.Fatal("no code was mailed")
+			return ""
 		}
 		code := nextCode()
 		bad := "000000"
@@ -722,5 +733,33 @@ func TestASignInLockDoesNotStopTheOwnerVerifyingByPasskeyOrCode(t *testing.T) {
 		code = nextCode()
 		tang.do("POST", "/api/session/reverify/email/finish", map[string]any{"code": code}).want(t, 200, "")
 		tang.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "a brand new password"}).want(t, 204, "")
+	})
+}
+
+// A code that could not be mailed (the queue refused it: 503) is not one of the account's five an hour.
+func TestACodeThatCouldNotBeMailedIsNotCounted(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		tang := a.addUser("tang", pw, "member")
+		verified(t, srv, tang, "tang@example.test")
+		auth.FailMail(a.auth, func(kind string) error {
+			if kind == mail.KindReverifyCode {
+				return mail.ErrQueueFull
+			}
+			return nil
+		})
+		for range 5 {
+			tang.do("POST", "/api/session/reverify/email/begin", map[string]any{}).want(t, 503, "unavailable")
+			a.clock.Advance(time.Minute)
+		}
+		auth.FailMail(a.auth, nil)
+		for range 5 {
+			tang.do("POST", "/api/session/reverify/email/begin", map[string]any{}).want(t, 202, "")
+			a.clock.Advance(time.Minute)
+		}
+		tang.do("POST", "/api/session/reverify/email/begin", map[string]any{}).want(t, 429, "rate_limited")
 	})
 }

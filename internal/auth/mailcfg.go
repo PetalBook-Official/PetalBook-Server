@@ -492,7 +492,14 @@ func (s *Service) sendMail(tenant, kind, lang, to string, v mail.Vars) error {
 	v.Site = s.siteName()
 	m := mail.Render(kind, lang, v)
 	m.To = to
-	switch err := s.enqueueAs(tenant, tenant, kind, m); {
+	var err error
+	if f := s.mailFault.Load(); f != nil {
+		err = (*f)(kind)
+	}
+	if err == nil {
+		err = s.enqueueAs(tenant, tenant, kind, m)
+	}
+	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, mail.ErrQueueFull), errors.Is(err, mail.ErrSenderFull):

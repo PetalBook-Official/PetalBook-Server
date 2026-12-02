@@ -1140,7 +1140,8 @@ holds verified, never to another or to an unverified one (`404 not_found`;
 `409 no_verified_email` when the account has none; `409 mail_not_configured`).
 It answers `202 {"sent": true, "address": "…", "expires": "…"}`. The code
 works for ten minutes and for five tries, one live code per session (a new one
-replaces it), at most five mails an hour to an account (`429 rate_limited`),
+replaces it), at most five mails an hour to an account (`429 rate_limited`;
+a code the mail queue could not take, `503 unavailable`, is not one of them),
 and is kept only as a keyed hash in memory. The addresses a session may use
 (`addresses` in the `GET`) are those the account held verified by the end of
 that session's last fresh window: an address added later, even once its own
