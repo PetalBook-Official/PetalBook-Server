@@ -443,6 +443,44 @@ describe('the roles of a person and of a group', () => {
   })
 })
 
+describe("a person's page in the person's own organisation", () => {
+  it('has a Roles tab with their roles, while roles are on', async () => {
+    m = await mount(
+      <SidebarProvider>
+        <Routes>
+          <Route path="/admin/*" element={<AdminGate />} />
+        </Routes>
+      </SidebarProvider>,
+      {
+        signIn: true,
+        fixtures: {
+          mode: 'accounts',
+          empty: true,
+          data: (d) => {
+            tenancyOn(d)
+            ids.tenant = addTenant(d, 'acme', 'Acme').id
+            const bob = addPerson(d, 'bob')
+            ids.bob = bob.id
+            // The administrator's own organisation is Acme: its administrator, with none of the site's keys.
+            asTenantAdmin(d)
+            d.auth.users[0].tenant = { id: ids.tenant, slug: 'acme', name: 'Acme' }
+            d.features['features.customRoles'] = true
+            ids.auditors = addRole(d, ids.tenant, {
+              name: 'Auditors',
+              keys: ['tenant.audit.read'],
+              people: [bob.id],
+            }).id
+          },
+        },
+        entries: () => [`/admin/user/${ids.bob}/roles`],
+      },
+    )
+    await settle(() => document.querySelector('[data-slot="subject-roles"] [data-role]') !== null, "bob's roles")
+    expect(document.querySelector('[data-slot="subject-roles"]')!.textContent).toContain('Auditors')
+    expect(m!.requests.some((r) => r.url === `/api/admin/tenants/${ids.tenant}/roles`)).toBe(true)
+  })
+})
+
 describe('the step-up of the writes', () => {
   it('asks to verify again before a role is made, and goes on with it after', async () => {
     await open('roles', (d) => void (d.auth.reverify = reverifyData({ methods: ['password'] })))
