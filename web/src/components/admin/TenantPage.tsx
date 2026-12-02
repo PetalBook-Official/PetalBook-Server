@@ -159,7 +159,7 @@ function Overview({ o }: { o: TenantOverview }) {
   const more = o.adminCount - o.admins.length
   const measured = !!u.measuredAt
   return (
-    <div className="grid min-w-0 gap-4 lg:grid-cols-2" data-slot="tenant-overview">
+    <div className="grid min-w-0 gap-4 @4xl:grid-cols-2" data-slot="tenant-overview">
       <Card title={to.identity}>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
           <dt className="text-muted-foreground">{to.slug}</dt>
@@ -176,7 +176,7 @@ function Overview({ o }: { o: TenantOverview }) {
         </dl>
       </Card>
       <Card title={to.counts}>
-        <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <dl className="grid grid-cols-2 gap-2 @xl:grid-cols-3">
           {/* People, spaces and pages are the stored counts of the last measurement: before the first one they are
               not zeros but unknown. Administrators and groups are read live. */}
           <Stat label={to.people} value={measured ? formatUsed('people', u.people) : <NotYet />} />

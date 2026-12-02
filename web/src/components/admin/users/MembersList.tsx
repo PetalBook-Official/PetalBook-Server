@@ -134,7 +134,7 @@ export function MembersList({ tenant }: { tenant: string }) {
               <div className="truncate text-xs text-muted-foreground">{m.username}</div>
               {m.state === 'suspended' && (
                 // The state column is among the first to go on a phone: the one thing that matters is not lost.
-                <Badge variant="secondary" className="mt-0.5 sm:hidden">
+                <Badge variant="secondary" className="mt-0.5 @xl:hidden">
                   {tm.stateSuspended}
                 </Badge>
               )}
@@ -215,7 +215,7 @@ export function MembersList({ tenant }: { tenant: string }) {
         {tm.note}
       </p>
       <div className="flex flex-wrap items-center gap-2" role="search">
-        <div className="relative w-full max-w-[15rem] min-w-0 max-sm:max-w-none">
+        <div className="relative w-full max-w-[15rem] min-w-0 @max-xl:max-w-none">
           <Search
             aria-hidden="true"
             className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
@@ -230,7 +230,7 @@ export function MembersList({ tenant }: { tenant: string }) {
             autoComplete="off"
           />
         </div>
-        <div className="w-36 max-sm:w-[calc(50%-0.25rem)]">
+        <div className="w-36 @max-xl:w-[calc(50%-0.25rem)]">
           <NativeSelect
             className="h-10"
             aria-label={tm.role}
@@ -243,7 +243,7 @@ export function MembersList({ tenant }: { tenant: string }) {
             <option value="admin">{tm.roleAdmin}</option>
           </NativeSelect>
         </div>
-        <div className="w-36 max-sm:w-[calc(50%-0.25rem)]">
+        <div className="w-36 @max-xl:w-[calc(50%-0.25rem)]">
           <NativeSelect
             className="h-10"
             aria-label={tm.state}

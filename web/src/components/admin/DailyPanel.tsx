@@ -437,7 +437,7 @@ function DefaultSection({ data }: { data: AdminDaily }) {
               return (
                 <div
                   key={l || 'rest'}
-                  className="grid min-w-0 grid-cols-1 items-start gap-1.5 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)]"
+                  className="grid min-w-0 grid-cols-1 items-start gap-1.5 @xl:grid-cols-[minmax(0,12rem)_minmax(0,1fr)]"
                   data-lang={l}
                 >
                   <Label htmlFor={`daily-default-api-${l || 'rest'}`} className="break-words">
@@ -1022,7 +1022,7 @@ function ApiEditor({
         })
       }}
     >
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
         {field('id', d.fieldId, true, d.fieldIdHelp, { readOnly: existing })}
         {field('name', d.fieldName, true)}
       </div>
@@ -1056,7 +1056,7 @@ function ApiEditor({
               placeholder="zh-Hans"
               value={r.tag}
               onChange={(e) => setMapRow(i, { tag: e.target.value })}
-              className="w-full min-w-0 sm:w-40"
+              className="w-full min-w-0 @xl:w-40"
               autoComplete="off"
             />
             <span aria-hidden="true">→</span>
@@ -1065,7 +1065,7 @@ function ApiEditor({
               placeholder="zh"
               value={r.code}
               onChange={(e) => setMapRow(i, { code: e.target.value })}
-              className="w-full min-w-0 sm:w-40"
+              className="w-full min-w-0 @xl:w-40"
               autoComplete="off"
             />
             <Button
@@ -1111,7 +1111,7 @@ function ApiEditor({
               value={h.name}
               readOnly={h.set}
               onChange={(e) => setHeader(i, { name: e.target.value })}
-              className="w-full min-w-0 sm:w-44"
+              className="w-full min-w-0 @xl:w-44"
               autoComplete="off"
             />
             {h.set && !h.changing && !urlChanged ? (
@@ -1129,7 +1129,7 @@ function ApiEditor({
                 placeholder={h.set && !urlChanged ? d.headerKeep : d.headerValue}
                 value={h.value}
                 onChange={(e) => setHeader(i, { value: e.target.value })}
-                className="w-full min-w-0 sm:w-60"
+                className="w-full min-w-0 @xl:w-60"
                 autoComplete="off"
               />
             )}
@@ -1160,14 +1160,14 @@ function ApiEditor({
         </div>
       </fieldset>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 @xl:grid-cols-3">
         {field('text', d.fieldText, true, d.fieldTextHelp)}
         {field('source', d.fieldSource, false)}
         {field('author', d.fieldAuthor, false)}
       </div>
       {field('link', d.fieldLink, false, `${d.fieldLinkHelp} ${d.fieldLinkNoHeaders}`)}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 @xl:grid-cols-3">
         <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="api-refresh">{d.fieldRefresh}</Label>
           <NativeSelect

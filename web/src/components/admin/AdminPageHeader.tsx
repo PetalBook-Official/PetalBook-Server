@@ -31,7 +31,7 @@ export function AdminPageHeader({
       <div className="min-w-0 space-y-5">
         <header
           data-slot="admin-page-header"
-          className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+          className="flex min-w-0 flex-col gap-3 @xl:flex-row @xl:items-start @xl:justify-between"
         >
           <div className="flex min-w-0 items-center gap-3">
             {leading}

@@ -212,7 +212,7 @@ function PersonRow({ person: p, onEdit }: { person: PersonUsage; onEdit: () => v
         </div>
         <div className="truncate text-xs text-muted-foreground">{p.user.username}</div>
       </div>
-      <dl className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-3" data-slot="person-numbers">
+      <dl className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-0.5 text-xs @xl:grid-cols-3" data-slot="person-numbers">
         {(['spaces', 'bytes', 'pages'] as const).map((k) => {
           const part = share(p[k], p.limits[k])
           return (

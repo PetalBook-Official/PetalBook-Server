@@ -140,7 +140,7 @@ function ClaimForm({ tenant }: { tenant: string }) {
   return (
     <form onSubmit={submit} className="grid min-w-0 gap-1.5" data-slot="domain-claim">
       <Label htmlFor={id}>{td.add.label}</Label>
-      <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+      <div className="flex min-w-0 flex-col gap-2 @xl:flex-row">
         <Input
           id={id}
           value={domain}
@@ -150,7 +150,7 @@ function ClaimForm({ tenant }: { tenant: string }) {
           autoCapitalize="none"
           spellCheck={false}
           inputMode="url"
-          className="min-w-0 text-base sm:max-w-sm sm:text-sm"
+          className="min-w-0 text-base @xl:max-w-sm sm:text-sm"
           aria-invalid={error ? true : undefined}
         />
         <Button type="submit" className="h-10 sm:h-9" disabled={change.isPending || domain.trim() === ''}>
@@ -441,7 +441,7 @@ function DomainCard({
           <NativeSelect
             id={routeId}
             aria-label={td.route.label(d.display)}
-            className="w-full sm:max-w-xs"
+            className="w-full @xl:max-w-xs"
             value={d.provider ?? ''}
             disabled={busy}
             onChange={(e) => route(e.target.value === '' ? null : e.target.value)}
@@ -483,7 +483,7 @@ function DomainCard({
           <NativeSelect
             id={joinId}
             aria-label={td.join.label(d.display)}
-            className="w-full sm:max-w-xs"
+            className="w-full @xl:max-w-xs"
             value={d.join}
             disabled={busy}
             onChange={(e) => join(e.target.value as DomainJoinMode)}
@@ -498,7 +498,7 @@ function DomainCard({
         </div>
       )}
       <FormMessage tone={message?.tone}>{message?.text}</FormMessage>
-      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap">
+      <div className="flex min-w-0 flex-col gap-2 @xl:flex-row @xl:flex-wrap">
         <Button
           type="button"
           size="sm"
@@ -520,7 +520,7 @@ function DomainCard({
           type="button"
           variant="outline"
           size="sm"
-          className="h-10 sm:ml-auto sm:h-8"
+          className="h-10 @xl:ml-auto sm:h-8"
           disabled={busy}
           aria-label={td.remove.label(d.display)}
           onClick={() => setRemoving(true)}

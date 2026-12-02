@@ -166,7 +166,7 @@ function ServerForm({ tenant, mail }: { tenant: string; mail: TenantMailSettings
             <span className="block text-xs text-muted-foreground">{to.enabledHelp}</span>
           </span>
         </label>
-        <div className="grid gap-4 sm:grid-cols-[1fr_8rem]">
+        <div className="grid gap-4 @xl:grid-cols-[1fr_8rem]">
           <Field
             label={to.host}
             value={host}
@@ -201,7 +201,7 @@ function ServerForm({ tenant, mail }: { tenant: string; mail: TenantMailSettings
           </NativeSelect>
           <p className="text-xs text-muted-foreground">{to.securityHelp}</p>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 @xl:grid-cols-2">
           <Field
             label={to.username}
             value={username}
@@ -236,7 +236,7 @@ function ServerForm({ tenant, mail }: { tenant: string; mail: TenantMailSettings
             {to.passwordClear}
           </label>
         )}
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 @xl:grid-cols-2">
           <Field
             label={to.from}
             type="email"

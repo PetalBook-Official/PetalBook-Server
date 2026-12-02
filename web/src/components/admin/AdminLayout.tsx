@@ -127,7 +127,9 @@ export function AdminLayout({
             <p className="min-w-0 flex-1 truncate text-sm font-medium">{current?.label ?? tc.title}</p>
           </header>
           <ScopeSelector variant="bar" active={active} />
-          <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 py-5 md:px-8 md:py-7">{children}</main>
+          <main className="@container/admin mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 py-5 md:px-8 md:py-7">
+            {children}
+          </main>
         </div>
         <Sheet open={open} onOpenChange={setOpen}>
           <SheetContent

@@ -348,7 +348,7 @@ export function TenantEditor({ tenant, onGone }: { tenant: Tenant; onGone: () =>
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <FormMessage tone={message?.tone}>{message?.text}</FormMessage>
-      <form onSubmit={save} className="grid gap-3 sm:grid-cols-2">
+      <form onSubmit={save} className="grid gap-3 @xl:grid-cols-2">
         <Field label={tl.nameLabel} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
         <Field
           label={tl.slugLabel}
@@ -359,7 +359,7 @@ export function TenantEditor({ tenant, onGone }: { tenant: Tenant; onGone: () =>
           spellCheck={false}
           onChange={(e) => setSlug(e.target.value.toLowerCase())}
         />
-        <div className="sm:col-span-2">
+        <div className="@xl:col-span-2">
           <Button type="submit" size="sm" disabled={update.isPending || !name.trim()}>
             <Save aria-hidden="true" />
             {update.isPending ? tl.saving : tl.save}
@@ -421,7 +421,7 @@ export function TenantUsageBlock({ tenant }: { tenant: Tenant }) {
           <h4 className="text-sm font-medium">{tu.tenant.usageTitle}</h4>
           <p className="text-xs text-muted-foreground">{tu.tenant.usageHelp}</p>
         </div>
-        <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4" data-slot="tenant-numbers">
+        <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-1 text-sm @xl:grid-cols-4" data-slot="tenant-numbers">
           {(['people', 'spaces', 'bytes', 'pages'] as const).map((k) => (
             <div key={k} className={`min-w-0 ${u.over.includes(k) ? 'text-destructive' : ''}`} data-quota={k}>
               <dt className="text-xs text-muted-foreground">{tu.quotas[k]}</dt>
@@ -495,7 +495,7 @@ export function TenantPlanBlock({ tenant }: { tenant: Tenant }) {
       <FormMessage tone={message?.tone}>{message?.text}</FormMessage>
       {capability.dialog}
       <div className="flex flex-wrap items-end gap-3">
-        <div className="grid min-w-0 flex-1 basis-48 gap-1.5 sm:max-w-xs">
+        <div className="grid min-w-0 flex-1 basis-48 gap-1.5 @xl:max-w-xs">
           <Label htmlFor={`plan-${tenant.id}`}>{tp.label}</Label>
           <NativeSelect
             id={`plan-${tenant.id}`}

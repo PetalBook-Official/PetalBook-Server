@@ -295,7 +295,7 @@ function TestOutcome() {
         </DialogHeader>
         {result && (
           <dl
-            className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-[auto_1fr]"
+            className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 text-sm @xl:grid-cols-[auto_1fr]"
             data-slot="test-result"
           >
             {rows.map(([k, v]) => (
@@ -999,7 +999,7 @@ function GroupsFields({ f, set }: { f: F; set: (p: Partial<F>) => void }) {
               placeholder={tgp.findGroup}
               autoComplete="off"
               spellCheck={false}
-              className="sm:max-w-xs"
+              className="@xl:max-w-xs"
             />
             <p className="text-xs text-muted-foreground" aria-live="polite">
               {synced.isSuccess && q !== '' && choices.length === 0
@@ -1013,7 +1013,7 @@ function GroupsFields({ f, set }: { f: F; set: (p: Partial<F>) => void }) {
         {g.map.map((e, i) => (
           <div
             key={i}
-            className="grid min-w-0 gap-2 rounded-md border p-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
+            className="grid min-w-0 gap-2 rounded-md border p-2 @xl:grid-cols-[1fr_1fr_auto] @xl:items-end"
             data-row={i}
           >
             <div className="grid gap-1">
@@ -1582,7 +1582,7 @@ function TemplatePicker({ onPick, onCustom }: { onPick: (t: ProviderTemplate) =>
   const regions = [...new Set(rest.map((x) => x.region))]
   return (
     <div className="grid min-w-0 gap-4" data-slot="template-picker">
-      <ul className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">{list.filter((x) => x.common).map(tile)}</ul>
+      <ul className="grid min-w-0 grid-cols-1 gap-2 @xl:grid-cols-2">{list.filter((x) => x.common).map(tile)}</ul>
       {rest.length > 0 && (
         <div className="grid min-w-0 gap-2">
           <div>
@@ -1595,7 +1595,7 @@ function TemplatePicker({ onPick, onCustom }: { onPick: (t: ProviderTemplate) =>
             regions.map((r) => (
               <section key={r} className="grid min-w-0 gap-2" data-region={r}>
                 <h4 className="text-xs font-medium text-muted-foreground">{tp.regions[r] ?? r}</h4>
-                <ul className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+                <ul className="grid min-w-0 grid-cols-1 gap-2 @xl:grid-cols-2">
                   {rest.filter((x) => x.region === r).map(tile)}
                 </ul>
               </section>

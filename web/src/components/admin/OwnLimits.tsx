@@ -74,7 +74,7 @@ export function OwnLimits({ userId, own, onSaved }: { userId: string; own: OwnQu
         <p className="text-xs break-words text-muted-foreground">{tu.own.help}</p>
       </div>
       <FormMessage tone={message?.tone}>{message?.text}</FormMessage>
-      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid min-w-0 grid-cols-1 gap-3 @xl:grid-cols-3">
         <Field
           label={tu.own.spaces}
           value={spaces}

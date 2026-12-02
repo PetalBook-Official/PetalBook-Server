@@ -81,7 +81,7 @@ export function SecretsSection({ tenant, name }: { tenant?: string; name?: strin
               key={s.name}
               data-slot="secret"
               data-name={s.name}
-              className="grid min-w-0 gap-3 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+              className="grid min-w-0 gap-3 px-4 py-3 @xl:grid-cols-[minmax(0,1fr)_auto] @xl:items-center"
             >
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -100,12 +100,12 @@ export function SecretsSection({ tenant, name }: { tenant?: string; name?: strin
                 )}
               </div>
               {!managed && (
-                <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                <div className="flex min-w-0 flex-col gap-2 @xl:flex-row">
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="max-sm:w-full"
+                    className="@max-xl:w-full"
                     aria-label={ts.replaceFor(nameOf(s.name))}
                     disabled={gated}
                     onClick={() => setReplacing(s)}
@@ -118,7 +118,7 @@ export function SecretsSection({ tenant, name }: { tenant?: string; name?: strin
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="max-sm:w-full"
+                      className="@max-xl:w-full"
                       aria-label={ts.clearFor(nameOf(s.name))}
                       onClick={() => setClearing(s)}
                     >

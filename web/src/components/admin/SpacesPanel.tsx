@@ -287,7 +287,7 @@ export function SpacesPanel() {
           aria-label={ts.spaces.filter}
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          wrapperClassName="w-48 max-sm:w-full"
+          wrapperClassName="w-48 @max-xl:w-full"
           className="h-10"
         >
           <option value="">{ts.spaces.filterAll}</option>
@@ -302,7 +302,7 @@ export function SpacesPanel() {
           aria-label={tg.spaces.remote}
           value={remote}
           onChange={(e) => setRemote(e.target.value)}
-          wrapperClassName="w-48 max-sm:w-full"
+          wrapperClassName="w-48 @max-xl:w-full"
           className="h-10"
         >
           {(['', 'none', 'ok', 'offline', 'error'] as const).map((k) => (
@@ -315,7 +315,7 @@ export function SpacesPanel() {
           aria-label={tg.spaces.idle}
           value={idle}
           onChange={(e) => setIdle(e.target.value)}
-          wrapperClassName="w-48 max-sm:w-full"
+          wrapperClassName="w-48 @max-xl:w-full"
           className="h-10"
         >
           {(['', '30', '90', '180'] as const).map((k) => (

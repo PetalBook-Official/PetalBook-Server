@@ -40,7 +40,7 @@ export function PersonProfile({
   return (
     <div className="grid min-w-0 gap-8" data-slot="person-profile">
       <SettingsSection title={tc.person.profile.account} id="person-account">
-        <dl className="grid gap-3 rounded-lg border p-3 text-sm sm:grid-cols-[8rem_1fr]" data-slot="person-values">
+        <dl className="grid gap-3 rounded-lg border p-3 text-sm @xl:grid-cols-[8rem_1fr]" data-slot="person-values">
           <dt className="text-muted-foreground">{tp.profile.name}</dt>
           <dd className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="break-words">{u.name}</span>

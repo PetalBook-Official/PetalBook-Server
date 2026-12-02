@@ -177,7 +177,7 @@ export function PeopleSection() {
             autoComplete="off"
           />
         </div>
-        <div className="w-56 max-sm:w-full">
+        <div className="w-56 @max-xl:w-full">
           <NativeSelect
             className="h-10"
             aria-label={tg.people.filter}

@@ -195,7 +195,7 @@ export function TenantRulesBlock({ tenant }: { tenant: Tenant }) {
       </div>
       {notice && <FormMessage tone="info">{notice}</FormMessage>}
       {/* On a phone the table has room for the key and little else: each setting is a row of its own there. */}
-      <ul className="divide-y rounded-lg border sm:hidden" data-slot="tenant-rules-list">
+      <ul className="divide-y rounded-lg border @xl:hidden" data-slot="tenant-rules-list">
         {sheet.isPending && <li className="px-3 py-3 text-sm text-muted-foreground">…</li>}
         {sheet.isError && <li className="px-3 py-3 text-sm text-destructive">{tx.loadFailed}</li>}
         {rows.map((s) => {
@@ -219,7 +219,7 @@ export function TenantRulesBlock({ tenant }: { tenant: Tenant }) {
           )
         })}
       </ul>
-      <div className="max-sm:hidden">
+      <div className="@max-xl:hidden">
         <DataTable
           prefs={prefs}
           columns={columns}

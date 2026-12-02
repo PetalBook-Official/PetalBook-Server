@@ -88,7 +88,7 @@ function MailForm({ mail }: { mail: MailSettings }) {
             <span className="block text-xs text-muted-foreground">{tm.admin.enabledHelp}</span>
           </span>
         </label>
-        <div className="grid gap-4 sm:grid-cols-[1fr_8rem]">
+        <div className="grid gap-4 @xl:grid-cols-[1fr_8rem]">
           <Field
             label={tm.admin.host}
             value={host}
@@ -122,7 +122,7 @@ function MailForm({ mail }: { mail: MailSettings }) {
           </NativeSelect>
           <p className="text-xs text-muted-foreground">{tm.admin.securityHelp}</p>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 @xl:grid-cols-2">
           <Field
             label={tm.admin.username}
             value={username}
@@ -157,7 +157,7 @@ function MailForm({ mail }: { mail: MailSettings }) {
             {tm.admin.passwordClear}
           </label>
         )}
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 @xl:grid-cols-2">
           <Field
             label={tm.admin.from}
             type="email"

@@ -96,7 +96,7 @@ function Notices({ settings }: { settings: SecuritySettings }) {
 }
 
 // A row's control on a narrow screen fills the row.
-const field = 'w-full min-w-0 sm:w-56'
+const field = 'w-full min-w-0 @xl:w-56'
 
 function SettingsForm({
   settings,
@@ -160,7 +160,7 @@ function SettingsForm({
     <Input
       id={id}
       aria-label={label}
-      className="w-full min-w-0 sm:w-32"
+      className="w-full min-w-0 @xl:w-32"
       type="number"
       inputMode="numeric"
       value={value}
@@ -356,7 +356,7 @@ function SettingsForm({
               return (
                 <li
                   key={c}
-                  className="grid grid-cols-1 gap-3 px-3 py-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center"
+                  className="grid grid-cols-1 gap-3 px-3 py-3 @xl:grid-cols-[minmax(0,1fr)_auto_auto] @xl:items-center"
                   data-context={c}
                 >
                   <label className="flex items-center gap-2 text-sm font-medium">
@@ -368,7 +368,7 @@ function SettingsForm({
                     {tsec.captcha.context[c]}
                   </label>
                   <NativeSelect
-                    className="w-full sm:w-44"
+                    className="w-full @xl:w-44"
                     aria-label={`${tsec.captcha.context[c]}: ${tsec.captcha.when}`}
                     value={x.when}
                     disabled={!x.on}
@@ -379,7 +379,7 @@ function SettingsForm({
                   </NativeSelect>
                   {x.when === 'after_failures' ? (
                     <Input
-                      className="w-full sm:w-24"
+                      className="w-full @xl:w-24"
                       type="number"
                       inputMode="numeric"
                       aria-label={`${tsec.captcha.context[c]}: ${tsec.captcha.failures}`}
@@ -388,7 +388,7 @@ function SettingsForm({
                       onChange={(e) => setContext(c, { failures: e.target.value })}
                     />
                   ) : (
-                    <span className="hidden sm:block sm:w-24" />
+                    <span className="hidden @xl:block @xl:w-24" />
                   )}
                 </li>
               )

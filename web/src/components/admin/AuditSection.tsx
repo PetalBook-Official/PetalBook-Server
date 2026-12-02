@@ -267,7 +267,7 @@ function Fields({ filters, set }: { filters: AuditFilters; set: (p: Partial<Audi
     set({ user: String(data.get('user') ?? '').trim(), actor: String(data.get('actor') ?? '').trim() })
   }
   const field = (label: string, id: string, control: ReactNode) => (
-    <div className="grid min-w-0 gap-1.5 sm:w-44">
+    <div className="grid min-w-0 gap-1.5 @xl:w-44">
       <Label htmlFor={id}>{label}</Label>
       {control}
     </div>

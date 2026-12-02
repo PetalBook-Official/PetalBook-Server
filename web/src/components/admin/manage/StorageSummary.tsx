@@ -28,7 +28,7 @@ export function StorageSummary() {
         <ErrorState message={tg.summary.loadFailed} onRetry={() => void q.refetch()} />
       ) : (
         <>
-          <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" data-slot="storage-summary">
+          <dl className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3" data-slot="storage-summary">
             <Card
               slot="spaces"
               label={tg.summary.spaces}

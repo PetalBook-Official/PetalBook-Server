@@ -135,7 +135,7 @@ function AllTokens() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="max-sm:w-full"
+                      className="@max-xl:w-full"
                       aria-label={tk.revokeLabel(token.name)}
                       onClick={() => setRevoking(token)}
                     >
@@ -249,7 +249,7 @@ function AllGrants() {
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="max-sm:w-full"
+                    className="@max-xl:w-full"
                     aria-label={oa.yours.revokeLabel(g.client.name)}
                     onClick={() => setRevoking(g)}
                   >
