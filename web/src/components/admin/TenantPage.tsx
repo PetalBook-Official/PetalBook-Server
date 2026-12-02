@@ -159,7 +159,7 @@ function Overview({ o }: { o: TenantOverview }) {
   const more = o.adminCount - o.admins.length
   const measured = !!u.measuredAt
   return (
-    <div className="grid min-w-0 gap-4 @4xl:grid-cols-2" data-slot="tenant-overview">
+    <div className="grid min-w-0 gap-4 @min-[44rem]:grid-cols-2" data-slot="tenant-overview">
       <Card title={to.identity}>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
           <dt className="text-muted-foreground">{to.slug}</dt>

@@ -716,7 +716,7 @@ function Listing({ source }: { source: ListSource }) {
             !filesPhone &&
             folders.length > 0 &&
             (mode === 'cards' ? (
-              <ul className="mb-4 grid grid-cols-1 gap-3 @min-[480px]/main:grid-cols-2 @3xl/main:grid-cols-3 @5xl/main:grid-cols-4">
+              <ul className="mb-4 grid grid-cols-1 gap-3 @md/main:grid-cols-2 @min-[46rem]/main:grid-cols-3 @min-[62rem]/main:grid-cols-4">
                 {folders.map((f) => (
                   <FolderCard key={f.path} folder={f} urls={urls} state={stateOf(folderItem(f))} />
                 ))}
@@ -860,7 +860,7 @@ function Listing({ source }: { source: ListSource }) {
             <>
               {mode === 'cards' ? (
                 // Columns flow top to bottom, so short and long pieces pack together.
-                <ul className="columns-1 gap-3 @xl/main:columns-2 @4xl/main:columns-3 @6xl/main:columns-4">
+                <ul className="columns-1 gap-3 @xl/main:columns-2 @min-[62rem]/main:columns-3 @min-[78rem]/main:columns-4">
                   {items.map((p) => (
                     <PageCard key={p.id} page={p} urls={urls} state={stateOf(pageItem(p))} />
                   ))}

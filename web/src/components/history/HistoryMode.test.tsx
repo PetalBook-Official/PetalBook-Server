@@ -34,7 +34,7 @@ const shownOpener = () =>
   [...document.querySelectorAll('button')].some((b) => b.textContent?.startsWith(t.history.openList(0).split('(')[0]))
 
 describe('the version list and its opener', () => {
-  for (const width of [360, 512, 600, 767, 768, 984, 1200]) {
+  for (const width of [360, 512, 600, 735, 736, 768, 1009, 1200]) {
     it(`exactly one of them is there with a main column ${width}px wide`, async () => {
       m = await mount(
         <MainWidthProvider el={column(width)}>
@@ -51,7 +51,7 @@ describe('the version list and its opener', () => {
       )
       const list = shownList()
       const opener = shownOpener()
-      expect([list, opener]).toEqual(width < 768 ? [false, true] : [true, false])
+      expect([list, opener]).toEqual(width < 736 ? [false, true] : [true, false])
     })
   }
 })

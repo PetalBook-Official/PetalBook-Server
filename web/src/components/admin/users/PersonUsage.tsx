@@ -28,7 +28,7 @@ export function PersonUsage({ u }: { u: User }) {
   return (
     <div className="grid min-w-0 gap-8" data-slot="person-usage">
       <SettingsSection title={tc.person.usage.title} id="person-usage-numbers" description={tc.person.usage.help}>
-        <dl className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
+        <dl className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @min-[44rem]:grid-cols-3">
           {numbers.map(([k, v]) => (
             <div key={k} className="rounded-lg border px-3 py-2.5">
               <dt className="text-xs text-muted-foreground">{k}</dt>
