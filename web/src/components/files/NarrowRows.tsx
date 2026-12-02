@@ -271,13 +271,15 @@ function NarrowRowView({
     e.preventDefault()
     void navigate(to)
   }
+  // content-visibility: a row off the screen is not laid out or painted until it nears it (find in page still finds
+  // it); its height is taken as the last one it had, 72px before it was ever drawn.
   return (
     <li
       {...{ [ENTRY_ATTR]: rowKey(row) }}
       data-slot="narrow-row"
       data-kind={m.kind}
       {...(row.kind === 'folder' ? drop.props : {})}
-      className={`group/entry relative flex min-h-14 items-stretch transition-colors ${over ? 'bg-primary/15 ring-2 ring-primary/40 ring-inset' : selected ? 'bg-primary/10' : ''} ${drag.dragging ? 'opacity-50' : ''}`}
+      className={`group/entry relative flex min-h-14 items-stretch transition-colors [contain-intrinsic-size:auto_4.5rem] [content-visibility:auto] ${over ? 'bg-primary/15 ring-2 ring-primary/40 ring-inset' : selected ? 'bg-primary/10' : ''} ${drag.dragging ? 'opacity-50' : ''}`}
     >
       <a
         href={to}
