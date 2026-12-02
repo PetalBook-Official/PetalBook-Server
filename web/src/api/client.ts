@@ -65,6 +65,9 @@ import type {
   ErrorCode,
   Passkey,
   PasskeyCeremony,
+  ReverifyMethod,
+  ReverifyOffer,
+  ReverifyState,
   ProviderIntent,
   ProviderKind,
   ReasonCode,
@@ -393,12 +396,64 @@ const isTimeout = (e: unknown) =>
 const timedOut = (e: unknown, signal: AbortSignal | undefined) =>
   isTimeout(e) || (signal?.aborted === true && isTimeout(signal.reason))
 
+// --- verifying again before a high-risk action ---------------------------------------------------------------------
+//
+// A high-risk request from a session that is not fresh is answered 403 `reverify_required` with the ways the person
+// can verify (docs/api.md, "Re-verification for high-risk actions"). One host (the dialog) is registered by the app:
+// the request waits for the person to verify and is then made again, once, so the page that asked goes on as if
+// nothing happened and keeps what was typed. When nobody is registered, or the person gives up, the refusal is the
+// request's own answer.
+type ReverifyHost = (offer: ReverifyOffer) => Promise<boolean>
+let reverifyHost: ReverifyHost | null = null
+export function setReverifyHost(host: ReverifyHost | null): () => void {
+  reverifyHost = host
+  return () => {
+    if (reverifyHost === host) reverifyHost = null
+  }
+}
+const METHODS: readonly ReverifyMethod[] = ['passkey', 'password', 'email', 'signin']
+export function reverifyOfferOf(body: unknown): ReverifyOffer {
+  const b = (body ?? {}) as { methods?: unknown; signin?: unknown }
+  const methods = Array.isArray(b.methods) ? METHODS.filter((m) => (b.methods as unknown[]).includes(m)) : []
+  const signin = Array.isArray(b.signin)
+    ? (b.signin as unknown[]).filter(
+        (p): p is { slug: string; name: string; start: string } =>
+          typeof p === 'object' &&
+          p !== null &&
+          typeof (p as { start?: unknown }).start === 'string' &&
+          typeof (p as { name?: unknown }).name === 'string',
+      )
+    : []
+  return { methods, signin: signin.map((p) => ({ slug: String(p.slug ?? ''), name: p.name, start: p.start })) }
+}
+
+// Asks before an action the page knows is high-risk, where a refusal after a click would cost the browser's
+// permission to start a passkey prompt: true once the session is fresh (or the question cannot be asked), false when
+// the person gives up.
+export async function ensureFresh(): Promise<boolean> {
+  if (!reverifyHost) return true
+  let state: ReverifyState
+  try {
+    state = await api.reverifyState()
+  } catch {
+    return true
+  }
+  if (state.fresh) return true
+  return reverifyHost({ methods: state.methods, signin: state.signin })
+}
+
 export async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   // The organisation the request is made for, decided now, before the first await (lib/currentTenant): its header, the
   // copy that answers it offline, and what its refusal is about.
   const tenant = tenantOfRequest(opts.signal)
   try {
-    return await send<T>(path, opts, tenant)
+    try {
+      return await send<T>(path, opts, tenant)
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.code !== 'reverify_required' || !reverifyHost || opts.signal?.aborted) throw e
+      if (!(await reverifyHost(reverifyOfferOf(e.body)))) throw e
+      return await send<T>(path, opts, tenant)
+    }
   } catch (e) {
     if (e instanceof ApiError) e.madeFor = tenant
     throw e
@@ -917,6 +972,23 @@ export const api = {
       body: { purpose: 'signin', ...(ret ? { return: ret } : {}) },
     }),
   removeLink: (id: string) => request<void>(`/account/links/${enc(id)}`, { method: 'DELETE' }),
+  // Verifying the session again (docs/api.md, "Re-verification for high-risk actions"): the state, then each way.
+  reverifyState: () => request<ReverifyState>('/session/reverify'),
+  reverifyPassword: (password: string) =>
+    request<ReverifyState>('/session/reverify/password', { method: 'POST', body: { password } }),
+  reverifyPasskeyBegin: () => request<PasskeyCeremony>('/session/reverify/passkey/begin', { method: 'POST', body: {} }),
+  reverifyPasskeyFinish: (ceremony: string, credential: unknown) =>
+    request<ReverifyState>(`/session/reverify/passkey/finish?ceremony=${enc(ceremony)}`, {
+      method: 'POST',
+      body: credential,
+    }),
+  reverifyEmailBegin: (address?: string) =>
+    request<{ sent: boolean; address: string; expires: string }>('/session/reverify/email/begin', {
+      method: 'POST',
+      body: address ? { address } : {},
+    }),
+  reverifyEmailFinish: (code: string) =>
+    request<ReverifyState>('/session/reverify/email/finish', { method: 'POST', body: { code } }),
   // Registering a passkey: a ceremony, the browser's credential, then the list as it is.
   passkeyRegisterBegin: (name: string) =>
     request<PasskeyCeremony>('/account/passkeys/begin', { method: 'POST', body: { name } }),

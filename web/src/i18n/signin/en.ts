@@ -137,8 +137,6 @@ export const signinEn: SigninMessages = {
     cancelled: 'Creating the passkey was not completed. You can try again.',
     failed: 'The passkey was not added.',
     unsupported: 'This browser or this address cannot use passkeys.',
-    recentLogin: 'Adding a passkey needs a recent sign-in. Sign in again and you will come back here.',
-    recentLoginAction: 'Sign in again',
     tooMany: 'You can have at most 20 passkeys. Delete one you do not use.',
     exists: 'This passkey is already added.',
     onlyWay: 'This is your only way to sign in. Set a password or link another sign-in method first, then delete it.',

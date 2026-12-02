@@ -129,8 +129,6 @@ export const signinZhCN = {
     cancelled: '没有完成 passkey 的创建。可以再试一次。',
     failed: 'passkey 没有添加成功。',
     unsupported: '这个浏览器或这个地址不能使用 passkey。',
-    recentLogin: '添加 passkey 需要刚刚登录过。请重新登录，之后会回到这里。',
-    recentLoginAction: '重新登录',
     tooMany: '最多只能有 20 个 passkey，请先删除不用的。',
     exists: '这个 passkey 已经添加过了。',
     onlyWay: '这是你唯一的登录方式。先设置密码，或关联另一个登录方式，再删除它。',

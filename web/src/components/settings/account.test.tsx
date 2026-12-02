@@ -7,6 +7,8 @@ import { absoluteTime } from '@/lib/time'
 import { t } from '@/i18n'
 import { apiErrorText } from '@/i18n/apiErrors'
 import { ts } from '@/i18n/signin'
+import { tr } from '@/i18n/reverify'
+import { reverifyData } from '@/api/fixtures/routes/reverify'
 import { keys } from '@/api/hooks'
 import type { AccountInfo, AccountMethod } from '@/api/types'
 import { byLabel, click, installDomShims, locationText, mount, settle, type, type FxMounted } from '@/testing/harness'
@@ -142,17 +144,24 @@ describe('the passkeys of the account', () => {
     expect(document.querySelector('[data-slot="last-emergency"]')).toBeNull()
   })
 
-  it('a sign-in older than ten minutes is asked to be done again, coming back to this page', async () => {
-    await open('/settings/security')
-    // The server wants a sign-in from the last ten minutes; the page is told so.
-    m!.fx.fail('POST', '/api/account/passkeys/begin', 403, { code: 'recent_login_required' })
+  it('a session that is not fresh verifies again in the dialog, and the passkey goes on without a reload', async () => {
+    await open('/settings/security', { data: (d) => void (d.auth.reverify = reverifyData({ methods: ['password'] })) })
     stubCreate()
+    await type(dialog()!.querySelector<HTMLInputElement>('input[maxlength="64"]')!, 'Laptop')
     await click(buttonWith(ts.passkeys.add))
-    await settle(() => panelText().includes(ts.passkeys.recentLogin), 'the explanation')
+    await settle(() => document.querySelector('[data-testid="reverify-dialog"]') !== null, 'the dialog')
+    // What was typed in the form is still there behind the dialog.
+    expect(dialog()!.querySelector<HTMLInputElement>('input[maxlength="64"]')!.value).toBe('Laptop')
     expect(rows()).toHaveLength(0)
-    await click(buttonWith(ts.passkeys.recentLoginAction))
-    await settle(() => locationText() === '/login?return=%2Fsettings%2Fsecurity', 'the sign-in page')
-    expect(calls('POST', '/api/logout')).toHaveLength(1)
+    await type(
+      document.querySelector<HTMLInputElement>('[data-testid="reverify-dialog"] input[type="password"]')!,
+      'pw',
+    )
+    await click(buttonWith(tr.passwordSubmit, document.querySelector('[data-testid="reverify-dialog"]')!))
+    await settle(() => rows().length === 1, 'the passkey, added once the person verified')
+    expect(calls('POST', '/api/session/reverify/password')).toHaveLength(1)
+    // The refused request was made again by itself, with the same name.
+    expect(calls('POST', '/api/account/passkeys/begin').map((r) => JSON.parse(r.body!))).toEqual([{ name: 'Laptop' }])
   })
 
   it('says so when the server refuses one more (20 is the most there)', async () => {

@@ -27,6 +27,7 @@ import { createAdminData, type AdminData } from './admin.ts'
 import { createArea, type AreaData } from './area.ts'
 import { DEMO_EMPTY_FOLDERS, DEMO_NAME, DEMO_PAGES, DEMO_TAG_COLORS } from './demo.ts'
 import { DEMO_SINGLE_USER, DEMO_ADMIN, SETUP_TOKEN, type UserRec } from './people.ts'
+import type { ReverifyRec } from '../routes/reverify.ts'
 
 export interface StoredPage {
   id: string
@@ -145,6 +146,8 @@ export interface AuthData {
   verifying?: string
   // The organization an emergency entry was begun for (POST /api/session/emergency/begin).
   emergencyFor?: string
+  // The step-up of high-risk actions (routes/reverify.ts). Absent: the session is always fresh.
+  reverify?: ReverifyRec
 }
 
 export type ConsentRec = Omit<ConsentInfo, 'tenants' | 'tenant' | 'spaces'> & {
@@ -184,7 +187,7 @@ export interface FixtureData {
   // Counters for ids and versions, so a run is repeatable.
   counter: number
   // What a route appended: mail a person would be sent, and the like.
-  sent: { mail: { to: string; kind: string; token?: string }[] }
+  sent: { mail: { to: string; kind: string; token?: string; code?: string }[] }
 }
 
 export interface FixtureOptions {

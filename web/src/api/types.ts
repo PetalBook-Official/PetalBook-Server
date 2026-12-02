@@ -1037,7 +1037,10 @@ export type ErrorCode =
   | 'emergency_password_required'
   | 'passkey_required'
   | 'passkey_failed'
-  | 'recent_login_required'
+  | 'reverify_required'
+  | 'reverify_failed'
+  | 'no_password'
+  | 'no_verified_email'
   | 'too_many_passkeys'
   | 'passkey_unavailable'
   | 'last_method'
@@ -1508,6 +1511,32 @@ export type CaptchaAnswer = { id: string; answer: string } | { token: string }
 export interface PasskeyCeremony {
   ceremony: string
   options: Record<string, unknown>
+}
+
+// The ways a signed-in person can verify themselves again before a high-risk action (docs/api.md, "Re-verification
+// for high-risk actions"): a passkey, the password, a code mailed to a verified address, or signing in again through
+// a linked provider.
+export type ReverifyMethod = 'passkey' | 'password' | 'email' | 'signin'
+export interface ReverifySignIn {
+  slug: string
+  name: string
+  // The provider's sign-in address (an /api path).
+  start: string
+}
+// GET /api/session/reverify, and what each way answers with once it worked.
+export interface ReverifyState {
+  fresh: boolean
+  until?: string
+  method?: string
+  windowSeconds: number
+  methods: ReverifyMethod[]
+  addresses: string[]
+  signin: ReverifySignIn[]
+}
+// What a refused high-risk request carries: what to verify with.
+export interface ReverifyOffer {
+  methods: ReverifyMethod[]
+  signin: ReverifySignIn[]
 }
 
 export interface Invite {

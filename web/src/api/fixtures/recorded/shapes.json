@@ -2860,6 +2860,21 @@
    }
   }
  },
+ "GET /api/session/reverify 200": {
+  "addresses": [],
+  "fresh": "boolean",
+  "method": "string",
+  "methods": [
+   "string"
+  ],
+  "signin": [],
+  "until": "string",
+  "windowSeconds": "number"
+ },
+ "GET /api/session/reverify 401": {
+  "error": "string",
+  "message": "string"
+ },
  "GET /api/settings 200": {
   "features": {
    "accounts.multipleEmails": "boolean",
@@ -5756,6 +5771,21 @@
   "message": "string"
  },
  "POST /api/register/request 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/session/reverify/password 200": {
+  "addresses": [],
+  "fresh": "boolean",
+  "method": "string",
+  "methods": [
+   "string"
+  ],
+  "signin": [],
+  "until": "string",
+  "windowSeconds": "number"
+ },
+ "POST /api/session/reverify/password 403": {
   "error": "string",
   "message": "string"
  },

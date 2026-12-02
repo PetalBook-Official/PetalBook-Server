@@ -674,6 +674,20 @@ function suite(target: Target) {
           }
         })
 
+        it('verifying again: a fresh sign-in is fresh, the password verifies, a wrong one is 403 reverify_failed, a credential cannot', async () => {
+          const m = await newMember(uniq('rv'))
+          const state = await call(m.browser, 'GET', '/api/session/reverify')
+          expect(state.status).toBe(200)
+          expect([state.json.fresh, state.json.method, state.json.windowSeconds]).toEqual([true, 'signin', 600])
+          expect(state.json.methods).toContain('password')
+          const wrong = await call(m.browser, 'POST', '/api/session/reverify/password', { password: 'not-the-one' })
+          expect([wrong.status, wrong.json.error]).toEqual([403, 'reverify_failed'])
+          const ok = await call(m.browser, 'POST', '/api/session/reverify/password', { password: m.password })
+          expect(ok.status).toBe(200)
+          expect([ok.json.fresh, ok.json.method]).toEqual([true, 'password'])
+          expect((await call(browser(), 'GET', '/api/session/reverify')).status).toBe(401)
+        })
+
         it('changing the password: wrong current is 403 forbidden, a short new one 400, the right one 204 and ends the other sessions', async () => {
           const m = await newMember(uniq('pw'))
           const other = browser()
