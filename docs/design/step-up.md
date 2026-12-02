@@ -45,6 +45,11 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
   fresh could give its own account an address it holds, marked verified, and
   verify itself with a code mailed there, or put its address on another person
   and reset their password.
+- (Review.) A bulk action asks exactly when its single twin does: each
+  confirmed action names its route (`bulkTwins`), and `POST /api/admin/bulk`
+  asks for the twin's freshness before it spends the token, so a stale
+  administrator refused on disabling one account is refused on disabling it
+  in bulk, and the token is still good once they verified.
 - Notices are mailed to the primary address after each action, never failing
   it.
 - An organisation never acts on a person's account, and a person's own action

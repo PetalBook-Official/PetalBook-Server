@@ -99,6 +99,18 @@ func (c *confirmStore) take(tok, user, action, ids, hash string, now time.Time) 
 	return confirmOK
 }
 
+// peek is the entry of a live token of the user, not spent (the bulk action asks for a fresh session before it
+// spends one, so a refusal keeps it for the retry).
+func (c *confirmStore) peek(tok, user string, now time.Time) (confirmEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.m[tok]
+	if e == nil || !e.expires.After(now) || e.user != user {
+		return confirmEntry{}, false
+	}
+	return *e, true
+}
+
 // takeAny spends a token of the user, whatever it is for, and returns what it was
 // asked for (the bulk action runs that). It is spent whether or not the plan
 // still holds.

@@ -70,6 +70,35 @@ var highRiskInHandler = map[string]string{
 	"POST /api/invites":                              "the invitation makes an administrator, of the organisation or of the site",
 	"POST /api/admin/members/batch":                  "a row invites an administrator",
 	"PATCH /api/admin/tenants/{tenant}/members/{id}": "the member becomes an active administrator",
+	"POST /api/admin/bulk":                           "the confirmed action's single twin asks (bulkTwins)",
+}
+
+// bulkTwins is the single route each confirmed action is, done for one item: POST /api/admin/bulk asks for a fresh
+// session for an action exactly when its twin asks (bulkHighRisk), so a bulk action cannot do what its twin would
+// refuse. TestEveryConfirmedActionHasASingleTwin holds that every confirmed action has one, and that it is a route.
+var bulkTwins = map[string]string{
+	"delete_spaces":       "DELETE /api/admin/spaces/{space}",
+	"disable_spaces":      "POST /api/admin/spaces/{space}/disable",
+	"enable_spaces":       "POST /api/admin/spaces/{space}/enable",
+	"evict":               "POST /api/admin/spaces/{space}/evict",
+	"pin":                 "PUT /api/admin/spaces/{space}/storage",
+	"unpin":               "PUT /api/admin/spaces/{space}/storage",
+	"purge":               "DELETE /api/admin/recycle/{item}",
+	"restore":             "POST /api/admin/recycle/{item}/restore",
+	"export":              "POST /api/admin/exports",
+	"delete_users":        "DELETE /api/users/{id}",
+	"disable_users":       "PATCH /api/users/{id}", // with disabled: a change of the state asks either way
+	"enable_users":        "PATCH /api/users/{id}",
+	"change_capabilities": "PUT /api/admin/settings/{key}",
+	"domain_join_off":     "PATCH /api/admin/tenants/{tenant}/domains/{domain}",
+	"set_emergency":       "PUT /api/admin/tenants/{tenant}/members/{id}/emergency",
+}
+
+// bulkHighRisk says whether a confirmed action asks for a fresh session: whether its single twin does.
+func bulkHighRisk(action string) bool {
+	twin := bulkTwins[action]
+	_, inHandler := highRiskInHandler[twin]
+	return highRiskRoutes[twin] || inHandler
 }
 
 // orgHighRisk are the routes of highRiskRoutes of an organisation: they ask for a fresh

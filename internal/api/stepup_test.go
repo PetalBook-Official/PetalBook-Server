@@ -50,6 +50,7 @@ var highRisk = map[string]string{
 	"POST /api/invites":                                      "the invitation makes an administrator, of the organisation or of the site",
 	"POST /api/admin/members/batch":                          "a row invites an administrator",
 	"PATCH /api/admin/tenants/{tenant}/members/{id}":         "the member becomes an active administrator",
+	"POST /api/admin/bulk":                                   "the confirmed action's single twin asks (bulkTwins)",
 }
 
 func TestHighRiskRoutesArePinned(t *testing.T) {
@@ -638,6 +639,40 @@ func TestAnEmailCodeIsNotStoredAnywhereInTheClear(t *testing.T) {
 			if n := rowCount(t, a, q, "%"+code+"%"); n != 0 {
 				t.Fatalf("the code is in the database: %s", q)
 			}
+		}
+	})
+}
+
+// A bulk action asks as its single twin does: a stale administrator refused on disabling one account is refused on
+// disabling it through a confirmation and a bulk job too, and the confirmation is kept for when they verified.
+func TestABulkActionAsksAsItsSingleTwinDoes(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		tang := a.addUser("tang", pw, "member")
+		id := mustUserID(t, a, "tang")
+		space := tang.do("POST", "/api/spaces", map[string]any{"name": "One"}).want(t, 201, "").body["id"].(string)
+		stale(a)
+		wantReverify(t, root.do("PATCH", "/api/users/"+id, map[string]any{"disabled": true}))
+		toks := map[string]string{}
+		for _, action := range []string{"disable_users", "enable_users", "delete_users"} {
+			toks[action] = root.do("POST", "/api/admin/confirm", map[string]any{"action": action, "users": []string{id}}).want(t, 200, "").body["confirm"].(string)
+			wantReverify(t, root.do("POST", "/api/admin/bulk", map[string]any{"confirm": toks[action]}))
+		}
+		if u := root.do("GET", "/api/users/"+id, nil).want(t, 200, "").user(); u["disabled"] != false {
+			t.Fatalf("disabled by a stale bulk action: %v", u)
+		}
+		// What its twin does not ask, the bulk action does not either.
+		tok := root.do("POST", "/api/admin/confirm", map[string]any{"action": "disable_spaces", "spaces": []string{space}}).want(t, 200, "").body["confirm"].(string)
+		waitJob(t, root, root.do("POST", "/api/admin/bulk", map[string]any{"confirm": tok}).want(t, 202, "").body["job"].(map[string]any)["id"].(string))
+		// Once verified, the same confirmation goes on: the refusal did not spend it.
+		root.reverify(t)
+		j := waitJob(t, root, root.do("POST", "/api/admin/bulk", map[string]any{"confirm": toks["disable_users"]}).want(t, 202, "").body["job"].(map[string]any)["id"].(string))
+		if j["state"] != "done" {
+			t.Fatalf("%v", j)
+		}
+		if u := root.do("GET", "/api/users/"+id, nil).want(t, 200, "").user(); u["disabled"] != true {
+			t.Fatalf("not disabled: %v", u)
 		}
 	})
 }

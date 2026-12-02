@@ -150,6 +150,18 @@ func (s *server) adminBulk(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "A bulk action needs the token of a confirmation: ask POST /api/admin/confirm first.")
 		return
 	}
+	// An action whose single twin asks for a fresh session asks here too, before the confirmation is spent.
+	if pe, ok := s.confirms.peek(req.Confirm, c.user().ID, s.now()); ok && bulkHighRisk(pe.req.Action) {
+		fresh := false
+		if orgHighRisk[bulkTwins[pe.req.Action]] {
+			fresh = s.requireFreshIn(c, pe.req.Tenant)
+		} else {
+			fresh = s.requireFresh(c)
+		}
+		if !fresh {
+			return
+		}
+	}
 	e, ok := s.confirms.takeAny(req.Confirm, c.user().ID, s.now())
 	if !ok {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such confirmation: it was used, has expired, or is not yours.")
