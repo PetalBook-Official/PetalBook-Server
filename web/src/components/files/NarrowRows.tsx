@@ -109,18 +109,24 @@ function MetaLine({ m }: { m: NarrowRowModel }) {
         </span>
       )}
       {m.chips.length > 0 && (
-        <span
-          data-slot="row-chips"
-          className="relative flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-hidden"
-        >
-          {m.chips.slice(0, k).map((c, i) => (
-            <Chip key={`${c.kind}:${c.text}`} chip={c} cap={i === 0 ? fit.cap : undefined} />
-          ))}
-          {rest > 0 && (
-            <span data-slot="row-more" className="shrink-0 text-xs text-muted-foreground tabular-nums">
-              +{rest}
-            </span>
-          )}
+        <span data-slot="row-chips" className="relative flex min-w-0 flex-1 flex-nowrap items-center overflow-hidden">
+          {/* What is seen: the chips that fit and "+n". A screen reader hears the whole list instead (below). */}
+          <span aria-hidden="true" data-slot="row-chips-shown" className="flex min-w-0 items-center gap-1">
+            {m.chips.slice(0, k).map((c, i) => (
+              <Chip key={`${c.kind}:${c.text}`} chip={c} cap={i === 0 ? fit.cap : undefined} />
+            ))}
+            {rest > 0 && (
+              <span data-slot="row-more" className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                +{rest}
+              </span>
+            )}
+          </span>
+          <span data-slot="row-chips-text" className="sr-only">
+            {t.list.rowChips(
+              t.fmt.list(m.chips.filter((c) => c.kind === 'tag').map((c) => c.text)),
+              t.fmt.list(m.chips.filter((c) => c.kind === 'source').map((c) => c.text)),
+            )}
+          </span>
           {/* The copies that are measured: every chip at its natural width, and the widest "+n" there can be. */}
           <span
             ref={probe}

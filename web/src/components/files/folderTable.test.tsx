@@ -268,7 +268,9 @@ describe('on a phone', () => {
       // Three chips of 40 in 100: one, a gap and "+2" (40 + 4 + 20); two would need 108.
       await settle(() => bravo.querySelector('[data-slot="row-more"]')?.textContent === '+2', 'the "+2"')
       const box = bravo.querySelector('[data-slot="row-chips"]')!
-      const shown = [...box.children].filter((c) => !c.matches('[data-slot="row-more"], [data-slot="chip-measure"]'))
+      const shown = [...box.querySelector('[data-slot="row-chips-shown"]')!.children].filter(
+        (c) => !c.matches('[data-slot="row-more"]'),
+      )
       expect(shown.map((c) => c.textContent)).toEqual(['x'])
       expect(shown[0].className).toMatch(/\bshrink-0\b/)
       // The copies that are measured are out of the flow and never seen.
@@ -303,6 +305,30 @@ describe('on a phone', () => {
       expect(mark.nextElementSibling!.getAttribute('aria-label')).toContain(t.manage.more)
       expect(mark.getAttribute('aria-label')).toBe(t.fav.add)
     } finally {
+      restore()
+    }
+  })
+
+  it('gives a screen reader every tag and source of a row, not the "+n" of the ones that do not fit', async () => {
+    const restore = phone()
+    const unmeasure = widths()
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelector('[data-slot="row-more"]') !== null, 'the "+n"')
+      const bravo = [...document.querySelectorAll('[data-slot="phone-rows"] > li')].find((r) =>
+        r.textContent?.includes('Bravo'),
+      )!
+      // What is read out: the text of the row's link outside anything hidden from assistive technology.
+      const walker = document.createTreeWalker(bravo.querySelector('a')!, NodeFilter.SHOW_TEXT)
+      let spoken = ''
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (!n.parentElement!.closest('[aria-hidden="true"]')) spoken += n.textContent + ' '
+      }
+      expect(spoken).toContain(t.list.rowChips('x', t.fmt.list(['书', '电影'])))
+      expect(spoken).not.toContain('+2')
+      expect(bravo.querySelector('[data-slot="row-more"]')!.closest('[aria-hidden="true"]')).not.toBeNull()
+    } finally {
+      unmeasure()
       restore()
     }
   })
