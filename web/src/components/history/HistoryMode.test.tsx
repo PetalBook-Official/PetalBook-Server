@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { MainWidthProvider } from '@/hooks/use-main-width'
-import { sharedSpace } from '@/api/fixtures/data/model'
 import { t } from '@/i18n'
 import { installDomShims, mount, type FxMounted } from '@/testing/harness'
 import HistoryMode from './HistoryMode'
@@ -39,7 +38,7 @@ describe('the version list and its opener', () => {
       m = await mount(
         <MainWidthProvider el={column(width)}>
           <HistoryMode
-            space={sharedSpace}
+            space="default"
             pageId="p-none"
             getCurrent={() => ({ meta: {}, body: '' })}
             saveState="saved"

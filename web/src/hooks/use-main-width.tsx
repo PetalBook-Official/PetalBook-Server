@@ -8,7 +8,10 @@ export class MainWidth {
   private el: HTMLElement | null = null
   // A width read by `attach` that the subscribers have not been told of (one that did not render again with it).
   private unsent = false
-  constructor(public width = Infinity) {}
+  width: number
+  constructor(width = Infinity) {
+    this.width = width
+  }
   subscribe = (fn: () => void) => {
     this.listeners.add(fn)
     return () => void this.listeners.delete(fn)
