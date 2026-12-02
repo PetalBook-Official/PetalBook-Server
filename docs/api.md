@@ -1157,6 +1157,17 @@ Every attempt, by any method, is also held to a cap per session and per
 account over ten minutes. Each success is audited as `reverified` with the
 `method`; a failure as `login_failed` with `method: "reverify"`.
 
+**More than one process.** As with the sessions' other proofs, the server
+drops the cached session only in the process that verified it. One instance
+serves requests; a second process on the same database (a standby, the
+command line) sees the re-verification once it reads the session again (its
+cache trusts a copy for at most five minutes): until then it answers
+`reverify_required` and the person verifies again. The mailed code and the
+passkey ceremony live in the memory of the process that began them (finished
+at another, `403 reverify_failed`), and the counts and caps are per process,
+as the sign-in's are ("Rate limit, failure caps and lockout"). A session is
+never taken as fresher than it is; at worst it is asked once more.
+
 #### Notices
 
 After each of these actions a note without a link is mailed to the account's

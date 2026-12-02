@@ -130,6 +130,20 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
   seconds). The same account again is a notice of its own, judged by the hour's
   mail cap as before.
 
+- **More than one process.** The fact is written to the session's row, and the
+  session is dropped from the cache of the process that wrote it, only. The
+  server is one instance serving requests (the standby of phase 5 serves none
+  while the primary does), as elsewhere; what a second process on the same
+  database would see is only ever *less* fresh, never more: its cached copy of
+  the session (trusted for at most `CacheTTL`, five minutes) holds the proofs as
+  they were, so it asks again (`reverify_required`) until it reads the row
+  anew, and a window that has ended is judged by the clock on each request,
+  in every process. A mailed code and a passkey ceremony are in the memory of
+  the process that began them: finished at another, they do not verify
+  (`reverify_failed`) and the person asks again. Nothing is let through that
+  the rule refuses; a person may be asked once more. The counts (the caps, the
+  lock, the mail allowance) are per process, as the sign-in's are.
+
 ## The web
 
 One dialog, `ReverifyDialog`, used by every high-risk action: when the server
