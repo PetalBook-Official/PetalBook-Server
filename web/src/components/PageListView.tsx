@@ -75,6 +75,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { useMainBelow } from '@/hooks/use-main-width'
 import { FilterBar } from '@/components/files/FilterBar'
 import { FolderTable, PhoneRows } from '@/components/files/FolderTable'
+import { NarrowList } from '@/components/files/NarrowRows'
 import { folderTypeName } from '@/lib/pageTypes'
 import {
   DEFAULT_STATE,
@@ -865,6 +866,13 @@ function Listing({ source }: { source: ListSource }) {
                     <PageCard key={p.id} page={p} urls={urls} state={stateOf(pageItem(p))} />
                   ))}
                 </ul>
+              ) : mobile ? (
+                // A phone, or a column too narrow for the wide rows: the rows every list of pages has on a narrow screen.
+                <NarrowList
+                  rows={items.map((page): TableRow => ({ kind: 'page', page }))}
+                  spansFolders={source.kind !== 'folder'}
+                  stateOf={(r) => stateOf(pageItem((r as Extract<TableRow, { kind: 'page' }>).page))}
+                />
               ) : (
                 <ul className="divide-y divide-border/60">
                   {items.map((p, i) => (

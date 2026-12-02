@@ -2,7 +2,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { Route, Routes } from 'react-router'
 import type { FixtureServer } from '@/api/fixtures/server'
-import { FolderList } from '@/pages/Lists'
+import { FolderList, RecentList, TagList } from '@/pages/Lists'
 import { FileOpsProvider } from '@/components/files/FileOps'
 import { QuickCaptureProvider } from '@/components/layout/QuickCapture'
 import { SidebarProvider } from '@/components/ui/sidebar'
@@ -33,6 +33,22 @@ const shell = (
           element={
             <FileOpsProvider>
               <FolderList />
+            </FileOpsProvider>
+          }
+        />
+        <Route
+          path="/s/:space/recent"
+          element={
+            <FileOpsProvider>
+              <RecentList />
+            </FileOpsProvider>
+          }
+        />
+        <Route
+          path="/s/:space/t/*"
+          element={
+            <FileOpsProvider>
+              <TagList />
             </FileOpsProvider>
           }
         />
@@ -202,6 +218,59 @@ describe('on a phone', () => {
     return () => void (window.matchMedia = real)
   }
 
+  it('is the same row in Recent and in a tag, and names the folder there, but not inside a folder', async () => {
+    const restore = phone()
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/recent']) })
+      await settle(() => document.querySelectorAll('[data-slot="phone-rows"] > li').length >= 3, 'the rows')
+      const bravo = [...document.querySelectorAll('[data-slot="phone-rows"] > li')].find((r) =>
+        r.textContent?.includes('Bravo'),
+      )!
+      expect(bravo.querySelector('[data-slot="row-folder"]')!.textContent).toBe('Notes')
+      expect(bravo.querySelector('time')).not.toBeNull()
+      expect(bravo.querySelectorAll('button')).toHaveLength(1)
+      expect(bravo.className).not.toMatch(/rounded|border/)
+      await m.unmount()
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/t/x']) })
+      await settle(() => document.querySelectorAll('[data-slot="phone-rows"] > li').length === 1, 'the tag list')
+      expect(document.querySelector('[data-slot="row-folder"]')!.textContent).toBe('Notes')
+      await m.unmount()
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelectorAll('[data-slot="phone-rows"] > li').length === 4, 'the folder')
+      expect(document.querySelector('[data-slot="row-folder"]')).toBeNull()
+    } finally {
+      restore()
+    }
+  })
+
+  it('shows a star before the menu button on the row of a favourite, and only there', async () => {
+    const restore = phone()
+    try {
+      m = await mount(shell, {
+        fixtures: true,
+        entries: (server) => {
+          seed(server)
+          return ['/s/default/f/Notes']
+        },
+      })
+      await settle(() => document.querySelector('[data-slot="phone-rows"]') !== null, 'the rows')
+      expect(document.querySelector('[data-slot="favourite-mark"]')).toBeNull()
+      const bravo = [...document.querySelectorAll('[data-slot="phone-rows"] > li')].find((r) =>
+        r.textContent?.includes('Bravo'),
+      )!
+      const id = bravo.getAttribute('data-file-key')!.slice(2)
+      m.fx.on()('POST', '/favorites', { kind: 'page', target: id })
+      await m.qc.invalidateQueries()
+      await settle(() => document.querySelectorAll('[data-slot="favourite-mark"]').length === 1, 'the star')
+      const mark = document.querySelector('[data-slot="favourite-mark"]')!
+      expect(bravo.contains(mark)).toBe(true)
+      expect(mark.nextElementSibling!.getAttribute('aria-label')).toContain(t.manage.more)
+      expect(mark.getAttribute('aria-label')).toBe(t.fav.add)
+    } finally {
+      restore()
+    }
+  })
+
   it('is rows of a title with a small line of time, tags and sources, and sort and filter behind one button', async () => {
     const restore = phone()
     try {
@@ -219,8 +288,13 @@ describe('on a phone', () => {
       expect(chip.className).toMatch(/\btruncate\b/)
       expect(chip.className).toMatch(/\bmax-w-full\b/)
       expect(chip.getAttribute('title')).toBe('电影')
-      // The star is there, quiet, and the one button says what it holds.
-      expect(bravo.querySelector('[data-slot="row-star"]')!.className).toMatch(/pointer-coarse:opacity-40/)
+      // A row has one button of its own, the "…" menu at 44px: no star on a page that is not a favourite.
+      expect(bravo.querySelectorAll('button')).toHaveLength(1)
+      expect(bravo.querySelector('button')!.className).toMatch(/\bsize-11\b/)
+      expect(bravo.querySelector('[data-slot="row-star"], [data-slot="favourite-mark"]')).toBeNull()
+      // The rows are separated by hairlines, not drawn as cards.
+      expect(document.querySelector('[data-slot="phone-rows"]')!.className).toMatch(/divide-y/)
+      expect(bravo.className).not.toMatch(/rounded|border/)
       const button = document.querySelector('[data-slot="filter-button"]')!
       expect(button.textContent).toContain(t.ftable.sortAndFilter)
       await click(button)

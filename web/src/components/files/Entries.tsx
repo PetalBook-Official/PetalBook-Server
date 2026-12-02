@@ -36,7 +36,7 @@ export interface EntryState {
 }
 
 // Shift, ⌘ and Ctrl change what a click on an entry means; a plain click opens it.
-function useEntryClick(state: EntryState) {
+export function useEntryClick(state: EntryState) {
   const { write } = useSpacePermissions()
   return (e: MouseEvent) => {
     // Selecting is for moving and deleting: without `write` the click just opens.
