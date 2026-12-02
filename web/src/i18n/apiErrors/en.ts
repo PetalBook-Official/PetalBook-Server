@@ -149,6 +149,9 @@ export const apiErrorsEn: ApiErrorTexts = {
   account_not_held:
     "Only a site administrator acts on a person's account. An organisation manages memberships: role, suspension, removal.",
   last_admin: 'An organisation keeps at least one administrator.',
+  invalid_role: 'That is not a role this organisation may make: check the name, the description and the permissions.',
+  role_exists: 'A role with that name already exists in this organisation.',
+  role_limit: 'That is as many roles as an organisation, or a person, may have.',
   local_admin_required: 'An administrator who can sign in with a password has to exist first.',
   last_emergency_account: 'This organisation requires single sign-on: keep at least one emergency account.',
   emergency_required:
