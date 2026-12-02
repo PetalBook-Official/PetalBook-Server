@@ -41,7 +41,11 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 //                    tab is in another organization, each moves the tab to its organization
 //   MOCK_EMERGENCY=1 with MOCK_ORGS: the administrator is an emergency account of Acme and of Northwind (whose single
 //                    sign-on is asked for: the verification step offers "Emergency access", which opens its administration
-//                    for an hour, under a bar that says so); the second administrator of Acme has no passkey (not ready)
+//                    for an hour, under a bar that says so); the first administrator of each is ready (has a passkey), the
+//                    second administrator of Acme has no passkey (not ready)
+//   MOCK_SCOPED=1    with MOCK_ORGS: the session is for Acme alone, as after a sign-in through its single sign-on (the
+//                    scoped-session bar on top, and the rest of the account answering session_scoped); the page opens
+//                    signed in, and "Sign in with your password" in the bar ends it for the full sign-in
 //   MOCK_TENANT_ADMIN=1  the administrator is a tenant administrator, not a site administrator
 //   MOCK_NARROW_ROLE=1   with MOCK_MEMBER_ADMIN: the role in Acme only reads
 //   MOCK_MEMBER_ADMIN=1  with MOCK_ORGS: a plain member who administers only Acme (the console opens in its scope)
@@ -53,7 +57,7 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 //                    and "slow" is a cool-down
 //   MOCK_JOIN=1      Acme's registration mode is invite, and acme.example joins people to Acme at sign-up (3.6 d5); the waiting page
 //                    of a request is /register/waiting#demo-join
-function optionsFromEnv(): FixtureOptions {
+export function optionsFromEnv(): FixtureOptions {
   const mode = process.env.MOCK_MODE ?? 'single'
   if (mode === 'single') return {}
   if (mode !== 'accounts' && mode !== 'setup')
@@ -262,6 +266,8 @@ function seedAccounts(d: FixtureData) {
         }
       if (process.env.MOCK_EMERGENCY === '1') {
         d.admin.members[id]![0]!.emergency = true
+        // The emergency administrator is ready (an administrator with a passkey): that is what the switch is for.
+        d.auth.users[0]!.passkeys = 1
         // A second administrator, who has no passkey: designating them is refused (not ready).
         if (slug === 'acme') {
           d.admin.members[id]![1]!.role = 'admin'
@@ -269,6 +275,14 @@ function seedAccounts(d: FixtureData) {
         }
       }
     }
+  }
+  if (process.env.MOCK_SCOPED === '1') {
+    if (process.env.MOCK_ORGS !== '1') throw new Error('MOCK_SCOPED needs MOCK_ORGS=1')
+    const acme = d.admin.tenants.find((tn) => tn.slug === 'acme')
+    if (!acme) throw new Error('MOCK_SCOPED: no Acme to scope the session to')
+    // Signed in already, through Acme's single sign-on: the session is for Acme alone until the person signs in fully.
+    d.auth.signedIn = d.auth.users[0]!.id
+    d.auth.scoped = acme.id
   }
   if (process.env.MOCK_REVERIFY) {
     const methods = process.env.MOCK_REVERIFY.split(',').filter((m): m is ReverifyMethod =>
