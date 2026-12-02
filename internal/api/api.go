@@ -873,6 +873,14 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 	var rst *spaces.RestoringError
 	var rf *spaces.RestoreFailed
 	switch {
+	case errors.Is(err, store.ErrOutranked):
+		writeJSON(w, http.StatusForbidden, errorBody{Error: "forbidden", Message: "You do not hold everything that would be given, or everything that person holds, in this organization.", Reason: "outranked"})
+	case errors.Is(err, store.ErrRoleLimit):
+		writeError(w, http.StatusConflict, "role_limit", "That is as many roles as an organization, or a person, may have.")
+	case errors.Is(err, store.ErrRoleExists):
+		writeError(w, http.StatusConflict, "role_exists", "A role of that name exists in this organization.")
+	case errors.Is(err, store.ErrInvalidRole):
+		writeError(w, http.StatusBadRequest, "invalid_role", strings.TrimPrefix(err.Error(), store.ErrInvalidRole.Error()+": "))
 	case errors.As(err, &hre):
 		s.failHeir(w, hre)
 	case errors.Is(err, spaces.ErrExportsFull):
@@ -1120,7 +1128,7 @@ func (s *server) failAuth(w http.ResponseWriter, e *auth.Error) {
 		if e.Status == http.StatusTooManyRequests {
 			w.Header().Set("Retry-After", strconv.Itoa(max(int((e.RetryAfter+time.Second-1)/time.Second), 1)))
 		}
-		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: e.Msg, Accounts: e.Accounts, Organization: e.Organization, SSO: e.SSO, Via: e.Via, Owned: e.Spaces})
+		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: e.Msg, Accounts: e.Accounts, Organization: e.Organization, SSO: e.SSO, Via: e.Via, Owned: e.Spaces, Reason: e.Reason})
 	case auth.Invalid:
 		writeError(w, http.StatusBadRequest, "invalid", e.Msg)
 	case auth.Unauthenticated:

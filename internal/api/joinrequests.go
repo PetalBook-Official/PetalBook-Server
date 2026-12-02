@@ -139,7 +139,7 @@ func (s *server) adminApproveJoinRequest(c *call) {
 	if !s.readJSON(c.w, c.r, &req, true) {
 		return
 	}
-	r, _, err := s.auth.ApproveJoinRequest(c.r.Context(), c.user(), t, c.r.PathValue("id"), req.Role, s.auth.ClientAddr(c.r))
+	r, _, err := s.auth.ApproveJoinRequest(c.r.Context(), c.user(), c.p.Access, t, c.r.PathValue("id"), req.Role, s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
 		return

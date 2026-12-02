@@ -223,7 +223,10 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 	// signin.passkeyRoles by the role here. A sign-in through an identity
 	// provider the organisation takes is not held (the provider decides how,
 	// as at the site); otherwise a passkey was presented in this session.
-	if s.passkeysOn(st) && s.passkeyRoleHeld(ctx, st, tenant, m.Role) &&
+	// A person who holds any key of the organisation beyond a member's, through custom roles, is held to the rule
+	// of its administrators when that names admin (docs/design/custom-roles.md, 2.5): worked out from the subject
+	// the session cache holds, no query.
+	if s.passkeysOn(st) && (s.passkeyRoleHeld(ctx, st, tenant, m.Role) || p.Access.BeyondMember(tenant) && s.passkeyRoleHeld(ctx, st, tenant, "admin")) &&
 		home.Passkey == 0 && base.Method != store.ProofSSO && base.Method != store.ProofSocial && base.Method != store.ProofPasskey {
 		return s.gate(ctx, st, GatePasskey, tenant, true)
 	}

@@ -121,6 +121,7 @@ func (s *server) tenantCreateProvider(c *call) {
 		return
 	}
 	req.Owner = &t
+	req.Caller = &c.p.Access
 	v, err := s.auth.CreateProvider(c.r.Context(), c.user().ID, s.auth.ClientAddr(c.r), req)
 	if err != nil {
 		s.fail(c.w, err)
@@ -140,6 +141,7 @@ func (s *server) tenantPatchProvider(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	req.Caller = &c.p.Access
 	// Asked before the change, which may open the gate: disabling a provider under an emergency proof is told.
 	em, was := s.emergencyHolds(c, t), s.auth.ProviderEnabled(id)
 	if _, err := s.auth.UpdateProvider(c.r.Context(), c.user().ID, s.auth.ClientAddr(c.r), id, req); err != nil {

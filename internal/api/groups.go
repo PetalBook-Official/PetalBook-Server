@@ -275,7 +275,7 @@ func (s *server) adminDeleteGroup(c *call) {
 			return
 		}
 	}
-	g, err := s.spaces.DeleteGroup(ctx, sc, id, force, mappings)
+	g, err := s.spaces.DeleteGroup(ctx, sc, id, force, mappings, c.p.Access)
 	if err != nil {
 		s.failAdminGroup(c.w, err)
 		return
@@ -332,7 +332,8 @@ func (s *server) adminAddGroupMembers(c *call) {
 		return
 	}
 	id := c.r.PathValue("group")
-	join := spaces.GroupJoin{By: c.user().ID}
+	caller := c.p.Access
+	join := spaces.GroupJoin{By: c.user().ID, Caller: &caller}
 	reason := ""
 	if req.Reason != nil {
 		reason = strings.TrimSpace(*req.Reason)
@@ -376,7 +377,7 @@ func (s *server) adminAddGroupMembers(c *call) {
 
 func (s *server) adminRemoveGroupMember(c *call) {
 	id, user := c.r.PathValue("group"), c.r.PathValue("user")
-	if err := s.spaces.RemoveGroupPerson(c.r.Context(), c.reach(), id, user); err != nil {
+	if err := s.spaces.RemoveGroupPerson(c.r.Context(), c.reach(), id, user, c.p.Access); err != nil {
 		s.failAdminGroup(c.w, err)
 		return
 	}

@@ -379,6 +379,13 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	s.initLimits(cfg.Now)
 	s.vault = secrets.Of(cfg.Store, s.rawBox())
 	s.settings.Store(settings.Of(cfg.Store))
+	// A tenant's custom roles give nothing while it does not have the feature (the subject builder asks this, outside
+	// any transaction), and the cached subjects are read again when the settings change.
+	cfg.Store.SetRoleGate(func(ctx context.Context, tenant string) bool {
+		set := s.settings.Load()
+		return set == nil || set.On(ctx, tenant, settings.FeatureCustomRoles)
+	})
+	s.settings.Load().OnInvalidate(s.settingsChanged)
 	s.bindSettings()
 	mo := cfg.Mail
 	if mo.Now == nil {

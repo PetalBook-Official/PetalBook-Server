@@ -30,6 +30,7 @@ var scopeAllowlist = map[string]string{
 	// --- memberships (3.7): the caller names the tenant, and the row is that pair's ---
 	"AddMembership":          "the tenant is named by the caller (an invite, a domain, an administrator), who has found it in its own scope; the person is checked to exist",
 	"ListTenantMemberRows":   "the caller names the tenant whose people it lists, within its own scope",
+	"RoleHolders":            "the holders of a role the caller has already found in its own tenant, by id",
 	"InsertRoleGrant":        "a grant names its role, whose tenant and the person's membership the statement checks",
 	"RemoveMembershipFull":   "the pair is named by the caller, within its own scope",
 	"LoseUserRemotesIn":      "the tenant and the person are named by the caller, who has just taken the person out of it",

@@ -103,6 +103,10 @@ type Service struct {
 	lastCheck atomic.Int64 // Unix ms of the last read
 	seenRev   atomic.Int64
 
+	// Who is told when cached values are dropped (see OnInvalidate).
+	lmu       sync.Mutex
+	listeners []func(tenant string)
+
 	// The timer of the windows' starts and ends (see Watch).
 	tmu       sync.Mutex
 	watching  bool
@@ -270,13 +274,32 @@ func (s *Service) SetClock(now func() time.Time) {
 
 // Invalidate drops every cached effective value; the code that changes a bound
 // site value (or anything the settings read) calls it after the change.
-func (s *Service) Invalidate() { s.siteGen.Add(1) }
+func (s *Service) Invalidate() { s.siteGen.Add(1); s.told("") }
 
 // InvalidateTenant drops the cached effective values of one tenant; the
 // others keep theirs.
 func (s *Service) InvalidateTenant(tenant string) {
 	if v, ok := s.slots.Load(tenant); ok {
 		v.(*slot).gen.Add(1)
+	}
+	s.told(tenant)
+}
+
+// OnInvalidate registers f to be told whenever cached values are dropped: the tenant's, or "" for every
+// tenant's. What a person holds depends on a feature (a tenant's custom roles), and the session cache keeps it:
+// it is told to read it again. f runs on the caller's goroutine, holding no lock of the settings, and is quick.
+func (s *Service) OnInvalidate(f func(tenant string)) {
+	s.lmu.Lock()
+	s.listeners = append(s.listeners, f)
+	s.lmu.Unlock()
+}
+
+func (s *Service) told(tenant string) {
+	s.lmu.Lock()
+	l := s.listeners
+	s.lmu.Unlock()
+	for _, f := range l {
+		f(tenant)
 	}
 }
 
@@ -471,6 +494,7 @@ func (s *Service) checkRev(ctx context.Context, now time.Time) {
 		}
 		s.planGen.Add(1)
 		s.siteGen.Add(1)
+		s.told("")
 	}
 }
 

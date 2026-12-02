@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"petalbook.app/server/internal/authz"
 	"strings"
 
 	"petalbook.app/server/internal/store"
@@ -250,7 +251,7 @@ func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string
 // reaches when it gives more, which the single add asks a reason for.
 // Another tenant's person and a disabled one are "not_found" (hideOutside).
 // It returns the group's tenant for the audit row.
-func (m *Manager) AddGroupPeopleBatch(ctx context.Context, sc store.Scope, id, actorID string, keys []string, dry bool) ([]BatchResult, string, error) {
+func (m *Manager) AddGroupPeopleBatch(ctx context.Context, sc store.Scope, id, actorID string, keys []string, dry bool, caller ...authz.Subject) ([]BatchResult, string, error) {
 	if err := m.needAccounts(); err != nil {
 		return nil, "", err
 	}
@@ -298,7 +299,7 @@ func (m *Manager) AddGroupPeopleBatch(ctx context.Context, sc store.Scope, id, a
 					added = append(added, u)
 				}
 			}
-		} else if _, _, added, _, err = m.AddGroupPeople(ctx, sc, id, chunk, GroupJoin{By: actorID}); err != nil {
+		} else if _, _, added, _, err = m.AddGroupPeople(ctx, sc, id, chunk, GroupJoin{By: actorID, Caller: callerOf(caller)}); err != nil {
 			return nil, "", err
 		}
 		for _, u := range added {
@@ -311,4 +312,12 @@ func (m *Manager) AddGroupPeopleBatch(ctx context.Context, sc store.Scope, id, a
 		}
 	}
 	return out, g.TenantID, nil
+}
+
+// callerOf is the optional subject of an act as a pointer.
+func callerOf(l []authz.Subject) *authz.Subject {
+	if len(l) == 0 {
+		return nil
+	}
+	return &l[0]
 }

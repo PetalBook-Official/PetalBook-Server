@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"petalbook.app/server/internal/authz"
 )
 
 // Emergency accounts (3.7, docs/api.md "Emergency accounts"). A tenant names
@@ -290,7 +291,7 @@ func EmergencyCount(ctx context.Context, q Q, tenant string) (int, error) {
 // and a tenant has two at most (ErrEmergencyLimit); taking the last one back
 // while the tenant's signin.ssoOnly is stored is ErrLastEmergency. All of it
 // is counted in the transaction after the tenant's lock.
-func SetEmergency(ctx context.Context, q Q, tenant, user string, on bool) error {
+func SetEmergency(ctx context.Context, q Q, tenant, user string, on bool, by ...authz.Subject) error {
 	return atomically(ctx, q, func(q Q) error {
 		if err := lockTenantRow(ctx, q, tenant); err != nil {
 			return err
@@ -298,6 +299,12 @@ func SetEmergency(ctx context.Context, q Q, tenant, user string, on bool) error 
 		m, err := GetMembership(ctx, q, tenant, user)
 		if err != nil {
 			return err
+		}
+		// An emergency account is an administrator's: not set or cleared by someone who holds less (2.4).
+		if len(by) > 0 {
+			if err := CoverMember(ctx, q, by[0], tenant, user); err != nil {
+				return err
+			}
 		}
 		if m.Emergency == on {
 			return nil

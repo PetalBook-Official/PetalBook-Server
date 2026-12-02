@@ -446,6 +446,10 @@ func (s *server) revokeToken(c *call, owner string) {
 // administrator and the caller is not one: a tenant administrator may not end
 // what a site administrator holds (as with changing the account itself).
 func (s *server) refuseSiteAdminOwner(c *call, userID string) bool {
+	// Nor what a person holds who holds more than the caller (docs/design/custom-roles.md, 2.4).
+	if s.refuseOutranked(c, userID) {
+		return true
+	}
 	if c.can(authz.SiteAdminsManage) {
 		return false
 	}

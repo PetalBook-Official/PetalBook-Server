@@ -94,6 +94,12 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 			errs[i] = err
 			continue
 		}
+		// Nobody invites someone to more than they hold (docs/design/custom-roles.md, 2.4); the groups are
+		// asked in the transaction below, where their roles are read.
+		if !access.CoversRole(tenantID, role) {
+			errs[i] = errOutranked()
+			continue
+		}
 		// The rules of CleanInviteFill; its look for an account holding the
 		// address is made for all rows at once below.
 		f, err := s.cleanInviteFillFor(ctx, InviteFill{Name: sp.Name, Email: sp.Email})
@@ -151,6 +157,18 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 		chunk := made[start:min(start+200, len(made))]
 		err := s.st.Tx(ctx, func(q store.Q) error {
 			for _, i := range chunk {
+				// An invitation into groups that hold custom roles gives those roles when it is accepted: the
+				// caller must hold them (2.4), read here, in the transaction that makes the invitation.
+				if len(invs[i].Groups) > 0 {
+					keys, err := store.GroupRoleKeys(ctx, q, invs[i].Groups...)
+					if err != nil {
+						return err
+					}
+					if !access.Covers(tenantID, keys) {
+						errs[i], out[i] = errOutranked(), InviteOutcome{}
+						continue
+					}
+				}
 				if err := store.InsertInvite(ctx, q, invs[i]); err != nil {
 					return err
 				}
@@ -166,6 +184,9 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 		s.noSender(tenantID)
 	}
 	for _, i := range made {
+		if errs[i] != nil {
+			continue // refused in the transaction (a group whose roles the caller does not hold)
+		}
 		out[i].Mail = MailNone
 		if sender == "" {
 			continue

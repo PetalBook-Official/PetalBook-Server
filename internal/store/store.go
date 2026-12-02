@@ -50,6 +50,10 @@ type Store struct {
 	tenantState atomic.Pointer[tenantState]
 	// customRoles is whether any custom role may exist (see CustomRoles).
 	customRoles atomic.Bool
+	// customRolesRead is when the roles table was last looked at while no role was known (unix ms), and
+	// roleGate says whether a tenant has the feature custom roles (see SetRoleGate).
+	customRolesRead atomic.Int64
+	roleGate        atomic.Pointer[func(ctx context.Context, tenant string) bool]
 	// localeWarning is what is wrong with a PostgreSQL database's locale ("" when
 	// nothing is; see LocaleWarning).
 	localeWarning string

@@ -323,6 +323,13 @@
       "builtInOnly": false
     },
     {
+      "name": "tenant.roles.manage",
+      "scope": "tenant",
+      "feature": "features.customRoles",
+      "description": "Make, change, delete and give the organisation's custom roles and the custom roles of its spaces; held by the built-in administrator only",
+      "builtInOnly": true
+    },
+    {
       "name": "space.read",
       "scope": "space",
       "feature": "",
@@ -711,7 +718,27 @@
           "site": false
         },
         {
+          "name": "role_changed",
+          "site": false
+        },
+        {
+          "name": "role_created",
+          "site": false
+        },
+        {
+          "name": "role_deleted",
+          "site": false
+        },
+        {
           "name": "role_from_idp",
+          "site": false
+        },
+        {
+          "name": "role_granted",
+          "site": false
+        },
+        {
+          "name": "role_revoked",
           "site": false
         },
         {
@@ -999,6 +1026,7 @@
     "features.ownConnections",
     "features.ownDaily",
     "features.githubConnect",
+    "features.customRoles",
     "storage.mode",
     "storage.target.createsPerHour",
     "storage.pinnedBytes",

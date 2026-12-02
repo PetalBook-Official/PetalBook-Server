@@ -206,6 +206,9 @@ func TestASuspendedMemberIsRefusedEveryTenantRouteOfThatTenant(t *testing.T) {
 		f := newTenFx(t, a)
 		var keys []string
 		for _, rt := range api.Routes() {
+			if k, ok := authz.Lookup(rt.Key); ok && !k.Grantable() {
+				continue // held by the built-in administrator only: no custom role may list it
+			}
 			if rt.Admin && strings.Contains(rt.Pattern, "{tenant}") && !rt.SiteAdmin && !slices.Contains(keys, rt.Key) {
 				keys = append(keys, rt.Key)
 			}

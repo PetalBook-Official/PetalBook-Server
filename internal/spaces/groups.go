@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
@@ -225,8 +226,9 @@ func (m *Manager) UpdateGroup(ctx context.Context, sc store.Scope, id string, na
 // DeleteGroup deletes a group. mappings is how many provider entries map to it
 // (the providers' settings are not the database's): without force a group that
 // is in spaces or mapped is refused. The group's people lose what it gave them
-// at their very next request; nothing else is deleted.
-func (m *Manager) DeleteGroup(ctx context.Context, sc store.Scope, id string, force bool, mappings int) (*store.Group, error) {
+// at their very next request; nothing else is deleted. by is the caller, when the act is theirs: they must hold every
+// key of the custom roles the group holds (store.ErrOutranked).
+func (m *Manager) DeleteGroup(ctx context.Context, sc store.Scope, id string, force bool, mappings int, by ...authz.Subject) (*store.Group, error) {
 	if err := m.needAccounts(); err != nil {
 		return nil, err
 	}
@@ -243,6 +245,12 @@ func (m *Manager) DeleteGroup(ctx context.Context, sc store.Scope, id string, fo
 		}
 		if !force && (g.Spaces > 0 || mappings > 0) {
 			return &GroupInUseError{Spaces: g.Spaces, Mappings: mappings}
+		}
+		// Deleting a group takes the custom roles it holds from its people: not for someone who does not hold them (2.4).
+		if len(by) > 0 {
+			if err := store.CoverGroup(ctx, q, by[0], g.TenantID, id); err != nil {
+				return err
+			}
 		}
 		if people, err = store.GroupUserIDs(ctx, q, id); err != nil {
 			return err
@@ -284,6 +292,10 @@ type GroupJoin struct {
 	// what the group reaches: the caller has asked for a reason and checked
 	// the takeover key (tenant.spaces.takeover).
 	Explicit bool
+	// Caller is the subject of the person adding, when the act is theirs to make: they must hold every key of the
+	// custom roles the group holds, or nobody is added (store.ErrOutranked, docs/design/custom-roles.md, 2.4).
+	// Nil for a sync.
+	Caller *authz.Subject
 }
 
 // AddGroupPeople adds people to a local group, all or nothing. It returns how
@@ -350,6 +362,13 @@ func (m *Manager) AddGroupPeople(ctx context.Context, sc store.Scope, id string,
 		already = len(want) - len(fresh)
 		if len(fresh) == 0 {
 			return nil
+		}
+		// What the group gives is read here, in the transaction that adds: after the group's lock, so a role
+		// given to it meanwhile is seen.
+		if join.Caller != nil {
+			if err := store.CoverGroup(ctx, q, *join.Caller, g.TenantID, id); err != nil {
+				return err
+			}
 		}
 		for _, u := range fresh {
 			if groupsOf[u]+1 > MaxUserGroups {
@@ -428,7 +447,10 @@ func gainedByJoining(ctx context.Context, q store.Q, groupID, userID string) ([]
 }
 
 // RemoveGroupPerson removes a person from a local group.
-func (m *Manager) RemoveGroupPerson(ctx context.Context, sc store.Scope, id, userID string) error {
+//
+// by is the caller, when the act is theirs: refused (store.ErrOutranked) unless they hold every key of the custom
+// roles the group holds, which the person loses.
+func (m *Manager) RemoveGroupPerson(ctx context.Context, sc store.Scope, id, userID string, by ...authz.Subject) error {
 	if err := m.needAccounts(); err != nil {
 		return err
 	}
@@ -442,6 +464,11 @@ func (m *Manager) RemoveGroupPerson(ctx context.Context, sc store.Scope, id, use
 		}
 		if g.Source != store.GroupLocal {
 			return ErrGroupSynced
+		}
+		if len(by) > 0 {
+			if err := store.CoverGroup(ctx, q, by[0], g.TenantID, id); err != nil {
+				return err
+			}
 		}
 		return store.RemoveLocalMember(ctx, q, id, userID)
 	})

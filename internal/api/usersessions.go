@@ -47,9 +47,28 @@ func (s *server) heldAccount(c *call, key authz.Key, missing ...string) bool {
 		return false
 	}
 	if c.canAdministerAccount(id, key) {
+		// An act that changes the account is not for someone who holds less than the person does in some
+		// organisation of theirs (docs/design/custom-roles.md, 2.4): reading and viewing are not such acts.
+		if key != authz.TenantUsersRead && key != authz.TenantUsersViewAs && s.refuseOutranked(c, id) {
+			return false
+		}
 		return true
 	}
 	s.accountNotHeld(c)
+	return false
+}
+
+// refuseOutranked answers 403 forbidden, reason outranked, and returns true, when the caller does not hold every
+// key the person holds in each organisation they are in (store.CoverAccount: nothing is read while no custom
+// role exists).
+func (s *server) refuseOutranked(c *call, userID string) bool {
+	if c.p == nil {
+		return false
+	}
+	if err := store.CoverAccount(c.r.Context(), s.opt.Store.Q(), c.p.Access, userID); err != nil {
+		s.fail(c.w, err)
+		return true
+	}
 	return false
 }
 

@@ -741,23 +741,25 @@ CREATE TABLE space_groups (
 );
 CREATE INDEX space_groups_group ON space_groups(group_id);
 
--- Custom roles (3.6, reserved: nothing makes them yet but the store's own
--- functions). The built-in roles are code (internal/authz), not rows. scope is
--- 'site', 'tenant' or 'space'; tenant_id is '' for a role of the site. keys is
--- a JSON list of key names; a renamed key keeps its old name as an alias, so a
--- stored list stays good. A tenant's roles go with it (DeleteTenant).
+-- Custom roles (docs/design/custom-roles.md). The built-in roles are code
+-- (internal/authz), not rows. scope is 'site', 'tenant' or 'space'; tenant_id
+-- is '' for a role of the site. keys is a JSON list of key names. name_key is
+-- the name folded (FoldName), unique in its tenant without regard to case. A
+-- tenant's roles go with it (DeleteTenant).
 CREATE TABLE roles (
-  id        TEXT COLLATE "C" PRIMARY KEY,
-  tenant_id TEXT COLLATE "C" NOT NULL DEFAULT '',
-  scope     TEXT COLLATE "C" NOT NULL CHECK (scope IN ('site', 'tenant', 'space')),
-  name      TEXT COLLATE "C" NOT NULL,
-  keys      TEXT COLLATE "C" NOT NULL DEFAULT '[]',
+  id          TEXT COLLATE "C" PRIMARY KEY,
+  tenant_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  scope       TEXT COLLATE "C" NOT NULL CHECK (scope IN ('site', 'tenant', 'space')),
+  name        TEXT COLLATE "C" NOT NULL,
+  name_key    TEXT COLLATE "C" NOT NULL,
+  description TEXT COLLATE "C" NOT NULL DEFAULT '',
+  keys        TEXT COLLATE "C" NOT NULL DEFAULT '[]',
   -- ceiling (3.7, reserved) is the most a holder has of a space's permissions:
   -- '' for none set, or 'read' or 'write'.
-  ceiling   TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (ceiling IN ('', 'read', 'write')),
-  created   BIGINT NOT NULL,
-  updated   BIGINT NOT NULL,
-  UNIQUE (tenant_id, name)
+  ceiling     TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (ceiling IN ('', 'read', 'write')),
+  created     BIGINT NOT NULL,
+  updated     BIGINT NOT NULL,
+  UNIQUE (tenant_id, name_key)
 );
 
 -- A role held by a person or a group: across the site (tenant_id ''), in one

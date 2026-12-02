@@ -59,6 +59,15 @@ func coded(status int, code, format string, a ...any) *Error {
 	return &Error{Kind: Coded, Status: status, Code: code, Msg: fmt.Sprintf(format, a...)}
 }
 
+// errOutranked is the refusal of an act that would give more than the caller holds in the organisation, or that
+// changes someone who holds more than the caller does (docs/design/custom-roles.md, 2.4): 403 forbidden, reason
+// outranked.
+func errOutranked() *Error {
+	e := coded(403, "forbidden", "You do not hold everything that would be given, or everything that person holds, in this organization.")
+	e.Reason = "outranked"
+	return e
+}
+
 // errAlreadyLinked: the person has an account linked at the provider already
 // (one per provider; to switch to another, unlink the first).
 var errAlreadyLinked = coded(409, "already_linked", "You already have an account linked at this provider; unlink it first to link another.")

@@ -69,6 +69,10 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor store.User, access 
 	if !access.Can(authz.TenantUsersManage, tenantID) {
 		return nil, errf(NotFound, "No such tenant.")
 	}
+	// Nobody makes someone with more than they hold (an administrator holds every key of the organisation).
+	if !access.CoversRole(tenantID, p.Role) {
+		return nil, errOutranked()
+	}
 	if t, err := store.GetTenant(ctx, s.st.Q(), tenantID); errors.Is(err, store.ErrNotFound) {
 		return nil, errf(NotFound, "No such tenant.")
 	} else if err != nil {

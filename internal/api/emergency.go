@@ -280,7 +280,7 @@ func (s *server) adminSetEmergency(c *call) {
 		return
 	}
 	if mem.Emergency != *req.Emergency {
-		if err := s.auth.SetEmergency(ctx, t, id, *req.Emergency); err != nil {
+		if err := s.auth.SetEmergency(ctx, t, id, *req.Emergency, c.p.Access); err != nil {
 			s.failMember(c, err)
 			return
 		}

@@ -62,6 +62,9 @@ var (
 	TenantMailManage    = Register("tenant.mail.manage", ScopeTenant, "mail.ownSender", "See, change and remove the organisation's own mail sender (SMTP), and send a test message through it")
 	TenantDailyManage   = Register("tenant.daily.manage", ScopeTenant, "features.ownDaily", "See, switch on, write, try and remove the organisation's own daily text interfaces (the built-in ones and its own, with their keys)")
 	TenantCaptchaManage = Register("tenant.captcha.manage", ScopeTenant, "features.ownCaptcha", "See, set, try and remove the organisation's own captcha provider (Turnstile, reCAPTCHA, hCaptcha or the built-in image) and its keys")
+	// Making, changing, deleting and giving the organisation's custom roles. Built-in only: no custom role may hold
+	// it, so nobody widens the role they hold (docs/design/custom-roles.md, 2.2).
+	TenantRolesManage = BuiltInOnly(Register("tenant.roles.manage", ScopeTenant, "features.customRoles", "Make, change, delete and give the organisation's custom roles and the custom roles of its spaces; held by the built-in administrator only"))
 
 	// A space's: the four permissions of internal/perm, under their key names.
 	// The API keeps their short names (read, write, members, manage).

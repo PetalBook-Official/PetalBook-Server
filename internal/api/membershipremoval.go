@@ -207,6 +207,9 @@ type removeMemberIn struct {
 	// Emergency: asked under an emergency proof, which refuses a removal that hands on or recycles spaces
 	// (errEmergencySpaces).
 	Emergency bool
+	// By is the administrator who removes them (nil when the person leaves): refused, with store.ErrOutranked, unless
+	// they hold every key the person holds in the organisation (docs/design/custom-roles.md, 2.4).
+	By *authz.Subject
 }
 
 // removedMember is what taking them out did.
@@ -228,6 +231,12 @@ func (s *server) removeFromTenant(ctx context.Context, in removeMemberIn) (*remo
 	acct, err := store.GetUser(ctx, q, store.AllTenants(), in.User)
 	if err != nil {
 		return nil, err
+	}
+	// Before the spaces are handed on or recycled: the removal itself asks again in its transaction.
+	if in.By != nil {
+		if err := store.CoverMember(ctx, q, *in.By, in.Tenant, in.User); err != nil {
+			return nil, err
+		}
 	}
 	blockers, err := s.removalBlockers(ctx, in.Tenant, m, in.KeepAdmin)
 	if err != nil {
@@ -269,7 +278,11 @@ func (s *server) removeFromTenant(ctx context.Context, in removeMemberIn) (*remo
 			return nil, err
 		}
 	}
-	res, err := s.auth.RemoveMemberFull(ctx, in.Tenant, in.User, in.KeepAdmin)
+	var by []authz.Subject
+	if in.By != nil {
+		by = []authz.Subject{*in.By}
+	}
+	res, err := s.auth.RemoveMemberFull(ctx, in.Tenant, in.User, in.KeepAdmin, by...)
 	if err != nil {
 		var hr *heirRequiredError
 		if errors.Is(err, store.ErrHeirRequired) && !errors.As(err, &hr) {

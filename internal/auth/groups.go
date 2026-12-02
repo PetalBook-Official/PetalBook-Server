@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"petalbook.app/server/internal/authz"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -97,7 +98,10 @@ func badControl(s string) bool {
 }
 
 // applyGroups checks the groups part of a provider request and puts it in b.
-func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput) error {
+//
+// caller, when there is one, must hold what the mapping would give: every key of the administrator's role for the
+// administrators it names (adminGroups), and every key of the custom roles a mapped group holds (docs/design/custom-roles.md, 2.4).
+func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput, caller *authz.Subject) error {
 	kind := b.row.Kind
 	var g GroupsCfg
 	if b.cfg.Groups != nil {
@@ -174,6 +178,22 @@ func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput) er
 				return coded(409, "group_not_synced", "Only a synced group can be mapped; %s is local.", e.GroupID)
 			}
 		}
+		if caller != nil && b.row.Owner != store.ProviderSite {
+			// The groups newly mapped: the roles they hold would reach whoever the provider puts in them.
+			var added []string
+			for _, e := range list {
+				if !slices.ContainsFunc(g.Map, func(o GroupMapEntry) bool { return o.GroupID == e.GroupID }) {
+					added = append(added, e.GroupID)
+				}
+			}
+			keys, err := store.GroupRoleKeys(ctx, s.st.Q(), added...)
+			if err != nil {
+				return err
+			}
+			if !caller.Covers(b.row.Owner, keys) {
+				return errOutranked()
+			}
+		}
 		if !slices.Equal(list, g.Map) {
 			mark("map")
 		}
@@ -212,6 +232,10 @@ func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput) er
 		}
 		if !slices.Equal(l, g.AdminGroups) {
 			if len(l) > 0 {
+				// Naming administrators makes administrators: only who holds every key of the organisation does.
+				if caller != nil && b.row.Owner != store.ProviderSite && !caller.CoversRole(b.row.Owner, "admin") {
+					return errOutranked()
+				}
 				// Only an organisation's own provider names administrators,
 				// and only while the organisation has the feature: the site's
 				// providers never make one, and a tenant is held to what the

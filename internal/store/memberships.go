@@ -566,6 +566,12 @@ type MembershipChange struct {
 	// with no active administrator, counted in the same transaction as the
 	// write under the tenant's lock.
 	KeepAdmin bool
+	// By is the caller, when the change is theirs to make: it is ErrOutranked
+	// unless they hold every key the person holds in the tenant, and, for a
+	// role, every key of the role being given (docs/design/custom-roles.md,
+	// 2.4). Checked in the same transaction, after the tenant's lock. Nil for a
+	// change nobody asked for.
+	By *authz.Subject
 }
 
 // ChangeMembership makes a MembershipChange atomically.
@@ -585,6 +591,14 @@ func ChangeMembership(ctx context.Context, q Q, tenant, user string, ch Membersh
 		m, err := GetMembership(ctx, q, tenant, user)
 		if err != nil {
 			return err
+		}
+		if ch.By != nil {
+			if ch.Role != nil && !ch.By.CoversRole(tenant, *ch.Role) {
+				return ErrOutranked
+			}
+			if err := CoverMember(ctx, q, *ch.By, tenant, user); err != nil {
+				return err
+			}
 		}
 		newRole, newState := m.Role, m.State
 		if ch.Role != nil {
@@ -662,7 +676,7 @@ func SoleOwnedSpaces(ctx context.Context, q Q, tenant, user string) ([]string, e
 // concurrent change of a space's owners (which holds the same lock) cannot slip
 // through: a space that turns out to be theirs alone and was not locked yet
 // refuses the removal as well (ErrHeirRequired: asked again, it is locked).
-func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdmin bool, now time.Time) (Removed, error) {
+func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdmin bool, now time.Time, by ...authz.Subject) (Removed, error) {
 	var out Removed
 	if tenant == DefaultTenantID {
 		return out, ErrDefaultTenantMembership
@@ -701,6 +715,12 @@ func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdm
 		m, err := GetMembership(ctx, q, tenant, user)
 		if err != nil {
 			return err
+		}
+		// An administrator who is outranked by the person does not remove them (2.4).
+		if len(by) > 0 {
+			if err := CoverMember(ctx, q, by[0], tenant, user); err != nil {
+				return err
+			}
 		}
 		if err := keepEmergency(ctx, q, tenant, m); err != nil {
 			return err

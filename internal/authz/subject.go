@@ -162,6 +162,38 @@ func (s Subject) TenantCovers(tenant string) bool {
 	return s.Tenant[tenant].Intersect(tenantAdminSet) == s.TenantKeys(tenant)
 }
 
+// Covers reports whether the subject holds every key of keys in tenant (a site key counts in every tenant). It is the
+// one rule of "nobody gives more than they hold" (docs/design/custom-roles.md, 2.4): an act that leaves someone with
+// more keys in an organisation, or that changes someone who holds more than the caller does, asks it. It is two
+// ANDs on memory the session cache already holds.
+func (s Subject) Covers(tenant string, keys Set) bool {
+	return keys.Intersect(s.In(tenant)) == keys
+}
+
+// CoversRole reports whether the subject covers the keys of an account role (admin, member or viewer, as a membership
+// names it) in tenant. A name that is no role holds nothing, so is covered.
+func (s Subject) CoversRole(tenant, role string) bool {
+	return s.Covers(tenant, AccountRoleKeys(role))
+}
+
+// AccountRoleKeys are the tenant keys a membership's built-in role holds: the administrator's is every tenant key.
+func AccountRoleKeys(role string) Set {
+	if role == "admin" {
+		role = RoleTenantAdmin
+	}
+	set, _ := RoleSet(role)
+	return set
+}
+
+// BeyondMember reports whether the subject holds, in tenant, any key that the member role does not: the people the
+// organisation holds to the rules it sets for its administrators (docs/design/custom-roles.md, 2.5). It is computed
+// from the subject as the session cache holds it.
+func (s Subject) BeyondMember(tenant string) bool {
+	buildRoles()
+	held := s.Tenant[tenant]
+	return !Set{held[0] &^ memberSet[0], held[1] &^ memberSet[1]}.Empty()
+}
+
 // Grant is a custom role a person holds, directly or through a group, as the
 // subject is built from it: the role's scope and keys, and where it is held
 // (Tenant "" is across the site).

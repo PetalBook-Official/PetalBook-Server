@@ -40,7 +40,7 @@ func TestCustomRolesAndTheirGrants(t *testing.T) {
 		}
 		dup := ten
 		dup.ID = "R3"
-		if err := st.InsertRole(ctx, q, dup); !store.IsUnique(err) {
+		if err := st.InsertRole(ctx, q, dup); !errors.Is(err, store.ErrRoleExists) {
 			t.Fatalf("a role's name is unique in its tenant: %v", err)
 		}
 		bad := site
@@ -48,7 +48,7 @@ func TestCustomRolesAndTheirGrants(t *testing.T) {
 		if err := st.InsertRole(ctx, q, bad); err == nil {
 			t.Fatal("a role of no scope was stored")
 		}
-		if err := store.UpdateRole(ctx, q, "R2", "audit", []string{"tenant.audit.read", "tenant.usage.read"}, now); err != nil {
+		if err := store.UpdateRole(ctx, q, "R2", "audit", "", []string{"tenant.audit.read", "tenant.usage.read"}, now); err != nil {
 			t.Fatal(err)
 		}
 		if r, err := store.GetRole(ctx, q, "R2"); err != nil || !slices.Equal(r.Keys, []string{"tenant.audit.read", "tenant.usage.read"}) {
@@ -145,7 +145,7 @@ func TestARoleHoldsOnlyKeysOfItsScope(t *testing.T) {
 		if r, _ := store.GetRole(ctx, q, "A"); !slices.Equal(r.Keys, []string{"tenant.audit.read"}) {
 			t.Fatalf("the keys stored: %v", r.Keys)
 		}
-		if err := store.UpdateRole(ctx, q, "A", "A", []string{"site.status.read"}, now); !errors.Is(err, store.ErrInvalidRole) {
+		if err := store.UpdateRole(ctx, q, "A", "A", "", []string{"site.status.read"}, now); !errors.Is(err, store.ErrInvalidRole) {
 			t.Fatal(err)
 		}
 		// Held in another tenant: refused, and ignored if it is there anyway.
