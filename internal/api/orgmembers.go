@@ -157,6 +157,16 @@ func (s *server) adminPatchMember(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// Nobody gives a role that holds more than they do, or changes a person who holds more: asked first, so that
+	// nothing else is told to someone who may not (the change asks again in its transaction).
+	if req.Role != nil && !c.p.Access.CoversRole(t, *req.Role) {
+		s.fail(c.w, store.ErrOutranked)
+		return
+	}
+	if err := store.CoverMember(ctx, s.opt.Store.Q(), c.p.Access, t, id); err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	newRole, newState := mem.Role, mem.State
 	if req.Role != nil {
 		newRole = *req.Role

@@ -2880,6 +2880,7 @@
    "accounts.multipleEmails": "boolean",
    "features.adminView": "boolean",
    "features.auditDownload": "boolean",
+   "features.customRoles": "boolean",
    "features.domains": "boolean",
    "features.githubConnect": "boolean",
    "features.idpAdmins": "boolean",

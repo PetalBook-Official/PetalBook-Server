@@ -157,9 +157,14 @@ func (s *Store) CreateRole(ctx context.Context, by authz.Subject, r Role) error 
 	if r.Scope != RoleScopeTenant || r.TenantID == "" {
 		return ErrInvalidRole
 	}
+	// The keys are checked as a role's before they are asked of the caller: a key that does not exist, or that no
+	// role may hold, is not "more than they hold".
+	if _, err := roleKeys(r.Scope, r.TenantID, r.Keys); err != nil {
+		return err
+	}
 	return s.Tx(ctx, func(q Q) error {
-		set, unknown := authz.SetOf(r.Keys)
-		if len(unknown) == 0 && !by.Covers(r.TenantID, set) {
+		set, _ := authz.SetOf(r.Keys)
+		if !by.Covers(r.TenantID, set) {
 			return ErrOutranked
 		}
 		return s.InsertRole(ctx, q, r)
@@ -198,13 +203,13 @@ func (s *Store) ChangeRole(ctx context.Context, by authz.Subject, tenant, id str
 		if setKeys {
 			k = keys
 		}
-		want, unknown := authz.SetOf(k)
-		if len(unknown) == 0 {
-			had := roleKeySet(before)
-			added := authz.Set{want[0] &^ had[0], want[1] &^ had[1]}
-			if !by.Covers(tenant, added) {
-				return ErrOutranked
-			}
+		if _, err := roleKeys(RoleScopeTenant, tenant, k); err != nil {
+			return err
+		}
+		want, _ := authz.SetOf(k)
+		had := roleKeySet(before)
+		if added := (authz.Set{want[0] &^ had[0], want[1] &^ had[1]}); !by.Covers(tenant, added) {
+			return ErrOutranked
 		}
 		if err := UpdateRole(ctx, q, id, n, d, k, now); err != nil {
 			return err

@@ -365,6 +365,7 @@ export const tenantsZhCN = {
       'features.ownConnections': '租户自己的代码托管连接',
       'features.ownDaily': '租户自己的每日一句接口与语句',
       'features.githubConnect': '把 GitHub App 装到自己的 GitHub 账号上',
+      'features.customRoles': '组织自己的角色',
       'storage.mode': '新空间可以在哪里同步',
       'storage.partial.unsupported': '不支持部分同步的远端',
       'mail.useSite': '没有自己的发信设置时借用全站的发信',

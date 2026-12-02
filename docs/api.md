@@ -1094,7 +1094,7 @@ repeats the request after one of the routes below succeeds.
 - link a sign-in provider (`POST /api/account/links/{provider}/start` with `purpose: "signin"`) or unlink one (`DELETE /api/account/links/{id}` of a sign-in; disconnecting repositories does not ask);
 - create an API token (`POST /api/account/tokens`);
 - approve an OAuth grant (`POST /api/oauth/consent` with `approve: true`; refusing does not ask, and a request that is gone is `404` as before);
-- an organisation's protected acts, in the organisation's session of an administrator: designating or releasing an emergency account (`PUT /api/admin/tenants/{tenant}/members/{id}/emergency`), changing a rule of signing in or of who may join (`PUT /api/admin/tenants/{tenant}/settings/{key}` for any `signin.*` or `registration.*` key, `signin.ssoOnly` either way), making, changing or deleting a sign-in provider (`POST /api/admin/tenants/{tenant}/providers`, `PATCH` and `DELETE /api/admin/tenants/{tenant}/providers/{id}`) or a verified domain (`DELETE /api/admin/tenants/{tenant}/domains/{domain}`). The confirmation step (`409 confirm_required`) stays: the session is asked first, and then the plan. For these a single sign-on of that organisation made in the session within ten minutes counts too;
+- an organisation's protected acts, in the organisation's session of an administrator: designating or releasing an emergency account (`PUT /api/admin/tenants/{tenant}/members/{id}/emergency`), changing a rule of signing in or of who may join (`PUT /api/admin/tenants/{tenant}/settings/{key}` for any `signin.*` or `registration.*` key, `signin.ssoOnly` either way), making, changing or deleting a sign-in provider (`POST /api/admin/tenants/{tenant}/providers`, `PATCH` and `DELETE /api/admin/tenants/{tenant}/providers/{id}`) or a verified domain (`DELETE /api/admin/tenants/{tenant}/domains/{domain}`), and making, changing, deleting or giving an organisation's custom role (`POST /api/admin/tenants/{tenant}/roles`, `PATCH` and `DELETE …/roles/{id}`, `PUT` and `DELETE …/roles/{id}/holders/{kind}/{subject}`). The confirmation step (`409 confirm_required`) stays: the session is asked first, and then the plan. For these a single sign-on of that organisation made in the session within ten minutes counts too;
 - a site administrator acting on a person's account (another's, or their own through these routes), once found allowed: setting a temporary password (`POST /api/users/{id}/password`), mailing a reset link (`POST /api/users/{id}/password-reset`), deleting a passkey (`DELETE /api/users/{id}/passkeys/{passkey}`), deleting the account (`DELETE /api/users/{id}`), ending the person's sessions or one of them (`DELETE /api/users/{id}/sessions`, `DELETE /api/users/{id}/sessions/{session}`), removing a linked sign-in (`DELETE /api/users/{id}/links/{link}`), and any `PATCH /api/users/{id}` that changes how the person signs in or where their mail goes: `username`, `role`, `email`, `emailVerified` (and `emailMode: "mark"`), `passkeyRequired`, `disabled` (either way), `siteAdmin`. A patch of only `name`, `quota` or `remoteExempt` does not ask. The administrator of an organisation does not act on accounts and is answered `403 account_not_held` as before;
 - what makes a way in for someone else at the site, asked of the session itself (no organisation's single sign-on stands in): the sender of mail (`PUT /api/admin/mail`: every code and reset link goes through it), a sign-in provider of the site (`POST /api/admin/providers`, `PUT`, `PATCH` and `DELETE /api/admin/providers/{id}`, `POST /api/admin/providers/{id}/manifest` and `/manifest/retry`: whoever answers for a provider signs in as the people linked to it), the sign-in settings (`PUT /api/admin/security`, and `PUT /api/admin/settings/{key}` for any `signin.*` or `registration.*` key), and making a site administrator (`siteAdmin: true` in `POST /api/invites` or `POST /api/admin/users`);
 - a bulk action whose single action is one of these (`POST /api/admin/bulk` of `delete_users`, `disable_users`, `enable_users`, `change_capabilities`): the token is kept for the retry. Each confirmed action is pinned to its single route in the source (`bulkTwins`), so the two ask alike;
@@ -9812,7 +9812,7 @@ the **site layer's rule for that tenant** in the layered settings (owner,
   may not have: `features.ownSso`, `features.domains`,
   `features.idpAdmins` (default off),
   `features.adminView`, `features.auditDownload`, `features.tenantAudit`,
-  `features.ownCaptcha`, `features.ownConnections`, `features.ownDaily`, `mail.ownSender` (default
+  `features.ownCaptcha`, `features.ownConnections`, `features.ownDaily`, `features.customRoles`, `mail.ownSender` (default
   **off**), and the setting that already existed, `features.offline`. A feature is on unless a rule says otherwise. "This
   organisation does not have feature X" is X's value `false`, locked, for that
   tenant.
@@ -10242,7 +10242,7 @@ tenant is set, see "Rules for a tenant"; "S!" is the server's alone):
 | Keys | Kind | Layers |
 |---|---|---|
 | `features.tokens`, `features.mcp`, `features.offline` | boolean | S, T |
-| `features.ownSso`, `.domains`, `.idpAdmins`, `.adminView`, `.auditDownload`, `.tenantAudit`, `.ownCaptcha`, `.ownConnections`, `.ownDaily`, `.githubConnect`; `mail.ownSender` | boolean (features) | S + rule |
+| `features.ownSso`, `.domains`, `.idpAdmins`, `.adminView`, `.auditDownload`, `.tenantAudit`, `.ownCaptcha`, `.ownConnections`, `.ownDaily`, `.githubConnect`, `.customRoles`; `mail.ownSender` | boolean (features) | S + rule |
 | `features.passkeys`, `features.tenancy` | boolean | S! |
 | `signin.social` | list: provider slugs, or `["*"]` (default) | S, T (3.6 d3) |
 | `domains.joinRole` | choice: `member` or `viewer` (the account roles that are not administrator's) | S, T (3.6 d5) |
@@ -13410,7 +13410,7 @@ suspension is lifted.
 | `emergency_limit` | 409 | a third emergency account |
 | `tenant_limit` | 409 | a signed-in person over `tenant.selfService.perPerson` |
 | `tenant_sso_required` | 403 | acting in an organisation whose `signin.ssoOnly` is on without that organisation's single sign-on in the session, or after a sign-in it does not take; with `tenant`, `start` and `verify`. (`sso_required` is the 409 of registration and stays) |
-| `passkey_required` | 403 | with `tenant`: the organisation's `signin.passkeyRoles` covers the person's role there and no passkey was presented in the session (without `tenant` it is the session's hold) |
+| `passkey_required` | 403 | with `tenant`: the organisation's `signin.passkeyRoles` covers the person's role there (or names `admin` and the person holds a key of the organisation beyond a member's through a custom role) and no passkey was presented in the session (without `tenant` it is the session's hold) |
 | `session_expired_for_tenant` | 401 | the organisation's proof outlived its `sessions.*` cap; with `tenant`. The session itself is not ended |
 | `tenant_disabled` | 403 | acting in a disabled organisation as its member; with `tenant` |
 | `tenant_sso_required` | 403 (401 for an OAuth access token) | also: an API token or an OAuth grant bound to an organisation whose `signin.ssoOnly` is on, made without that organisation's single sign-on; with `tenant` and `start` |
@@ -13426,6 +13426,110 @@ suspension is lifted.
 | `join_address_changed`, `join_person_gone` | 409 | approving a request whose address is no longer a verified address of its account, or whose account is gone or disabled |
 | `session_scoped` | 403 | a session made by an organisation's single sign-on by the domain rule, for anything but that organisation |
 | `tenant_limit` (also) | 409 | `POST /api/tenants` over `orgCreation.perPerson` (counted by account) or the server's 1,000 |
+| `forbidden` with `reason: "outranked"` | 403 | an act that would give more than the caller holds in the organisation, or that changes someone who holds more than the caller does (see "Custom roles of an organisation") |
+| `invalid_role` | 400 | a custom role's name, description, key or scope the rules refuse |
+| `role_exists`, `role_limit` | 409 | the name of a role is taken in the organisation (whatever its case); 50 roles of a level in an organisation, or 20 roles held directly by a person |
+
+### Custom roles of an organisation
+
+An organisation makes its own roles on top of the built-in `admin`, `member` and
+`viewer` (design: `docs/design/custom-roles.md`). A role is a named set of the
+organisation's keys (`tenant.*`), given to members or to groups; it only **adds**
+to what the built-in role holds and never takes away. This part is the
+organisation's own level (`scope: "tenant"`); the roles of its spaces are the next
+part and are answered `400 invalid_role` for now. The personal home has no roles
+(`404 not_found`). The capability is `features.customRoles` (a site setting with
+rules for one tenant, on by default): off, the routes answer `403 feature_off` and
+the roles stay stored but give nothing; on again, they give what they gave (the
+cached subjects are read again when the settings change, and at the latest after
+the session cache's time to live for a window of dates).
+
+Under `/api/admin/tenants/{tenant}`:
+
+| Route | Key |
+|---|---|
+| `GET /roles?level=tenant` | `tenant.users.read` |
+| `POST /roles` | `tenant.roles.manage` |
+| `GET /roles/{id}` | `tenant.users.read` |
+| `PATCH /roles/{id}` | `tenant.roles.manage` |
+| `DELETE /roles/{id}` | `tenant.roles.manage` |
+| `PUT /roles/{id}/holders/{kind}/{subject}` | `tenant.roles.manage` |
+| `DELETE /roles/{id}/holders/{kind}/{subject}` | `tenant.roles.manage` |
+
+`tenant.roles.manage` is **built-in only**: only the organisation's administrators
+(and a site administrator) hold it; a custom role cannot list it (`400
+invalid_role`), so nobody widens the role they hold. A caller needs a fresh
+session for the five that change something (`403 reverify_required`,
+`orgHighRisk`: a fresh single sign-on of the organisation counts), and none of the
+routes is reachable under an emergency proof (`403 emergency_scope`). The filter of
+the list is `level` (the query `scope` is the request's acting scope everywhere).
+
+A role:
+
+```json
+{"id": "01JD3K7A2M", "scope": "tenant", "name": "Auditors", "description": "Reads the audit log",
+ "keys": ["tenant.audit.read", "tenant.users.read"], "people": 3, "groups": 1,
+ "created": "2026-12-02T08:00:00Z", "updated": "2026-12-02T08:00:00Z"}
+```
+
+- `GET …/roles` answers `{"roles": [Role], "builtIn": [{"name": "admin", "keys": […]}, member, viewer],
+  "limits": {"roles": 50, "perPerson": 20, "name": 64, "description": 200}}`: the roles by name
+  (case folded), then the built-in roles with the keys each holds, read only.
+- `GET …/roles/{id}` answers `{"role": Role, "holders": {"people": [{"kind": "user", "id",
+  "name", "username", "since"}], "groups": [{"kind": "group", "id", "name", "since"}]}}`, at
+  most 200 of each (the counts in the role are exact).
+- `POST …/roles` takes `{"scope": "tenant", "name", "description", "keys"}` (`scope` may be left
+  out; `description` and `keys` too: an empty list is a role being prepared) and answers `201`
+  with `{"role": Role}` and a `Location`. The name is trimmed, 1 to 64 characters, without a control
+  character, never `admin`, `member`, `viewer`, `owner` or `editor` (whatever the case), and unique
+  in the organisation without regard to case. The description is at most 200 characters. The keys
+  are keys that exist, of the organisation's scope and not built-in only.
+- `PATCH …/roles/{id}` takes any of `{"name", "description", "keys"}` and answers `{"role": Role}`.
+  Narrowed keys apply to every holder at their next request.
+- `DELETE …/roles/{id}` answers `204`: the role and its grants go in one transaction.
+- `PUT …/roles/{id}/holders/{kind}/{subject}` gives the role to a member of the organisation
+  (`kind` `user`, any membership state: a suspended one holds nothing until it is active again) or
+  to one of its groups (`group`). `204`; giving it again changes nothing and writes nothing.
+  `404 not_found` for a person who is not a member, a group of another organisation, a role of
+  another organisation.
+- `DELETE …/roles/{id}/holders/{kind}/{subject}` takes it back: `204`, `404 not_found` when it was
+  not held.
+
+**Nobody gives more than they hold.** One rule, `authz.Subject.Covers(tenant, keys)`, is asked
+inside the transaction of every act that leaves someone with more keys in the organisation, or
+changes someone who holds more than the caller. Refused with `403 forbidden` and `reason:
+"outranked"`, nothing written:
+
+| Act | The caller must hold |
+|---|---|
+| making a role; changing a role's keys; giving, taking back or deleting a role; giving a role to a group | the role's keys (for a change, the keys being added) |
+| a membership's built-in role (`PATCH …/members/{id}`, an invitation, a batch of invitations, an account made by hand, the approval of a request to join, an identity provider's `groups.adminGroups`) | the keys of that role (an administrator's are every tenant key; a member's `tenant.spaces.create`) |
+| putting a person into a group, taking one out, deleting the group, an invitation that names the group, a provider mapping a synced group | the keys of the custom roles the group holds |
+| changing a person's membership (role, state), removing them, designating them an emergency account | every key the person holds in the organisation (built-in role, custom roles directly and by groups) |
+| acting on a person's account: sessions, sign-in methods, tokens, the account itself (site keys only, as before) | every key the person holds in each organisation they are in |
+
+A caller who holds only some of what an administrator holds therefore never makes, invites,
+demotes, suspends, removes or ends the sessions of an administrator. A person who holds any
+organisation key beyond a member's through a custom role is held to the rules the organisation sets
+for its administrators: `signin.passkeyRoles` naming `admin` asks them for a passkey too (worked
+out from the cached subject, no query). The rules about an account as the one acted on (an
+automatic link by address, the last administrator, `local_admin_required`) stay with the built-in
+role.
+
+**Cache.** A change of a person's grants drops that person's cached subject; a change of a role's
+keys, a deletion, or a grant to a group drops the people it reaches (the holders and the members
+of the groups that hold it), not everyone. API tokens and OAuth grants act with the person's current
+keys.
+
+**Audit** (category `admin`, with the organisation as `tenant`): `role_created` (`role`, `name`,
+`scope`, `keys`), `role_changed` (`role`, `name`, `renamed: {from, to}`, `description: true`, `added`
+and `removed` keys), `role_deleted` (`role`, `name`, `keys`, `people`, `groups`), `role_granted` and
+`role_revoked` (`role`, `name`, `subject: {kind, id}`, and `user` for a person).
+
+Errors: `400 invalid_role` (a name, a key or a scope the rules refuse), `403 feature_off`, `403
+forbidden` (`reason: "outranked"`, or the key), `403 reverify_required`, `404 not_found`, `409
+role_exists` (the name is taken, whatever its case), `409 role_limit` (an organisation has at most
+50 roles of a level; a person holds at most 20 directly in one organisation).
 
 ## Connections to GitLab and Gitea
 

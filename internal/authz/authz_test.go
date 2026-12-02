@@ -274,3 +274,78 @@ func TestGrantsAndNarrowingNeverMakeAStandingUp(t *testing.T) {
 		t.Fatalf("no membership, no standing: %+v", n.Members)
 	}
 }
+
+// Covers is the one rule of "nobody gives more than they hold": every key asked for is held in the tenant, a site
+// key in every tenant.
+func TestSubjectCovers(t *testing.T) {
+	t.Parallel()
+	manager := authz.Subject{Tenant: map[string]authz.Set{"A": authz.Of(authz.TenantUsersManage, authz.TenantAuditRead)}}
+	if !manager.Covers("A", authz.Of(authz.TenantAuditRead)) || !manager.Covers("A", authz.Set{}) {
+		t.Fatal("a caller does not cover what they hold, or nothing")
+	}
+	if manager.Covers("A", authz.Of(authz.TenantAuditRead, authz.TenantUsersDelete)) {
+		t.Fatal("a caller covers a key they lack")
+	}
+	if manager.Covers("B", authz.Of(authz.TenantAuditRead)) {
+		t.Fatal("a key held in one tenant covers another")
+	}
+	site := authz.Subject{Site: authz.Of(authz.TenantAuditRead)}
+	if !site.Covers("B", authz.Of(authz.TenantAuditRead)) {
+		t.Fatal("a key held across the site is not held in a tenant")
+	}
+	// The built-in roles: an administrator covers everyone's, a member does not cover an administrator's.
+	admin := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "admin", State: authz.MemberActive}})
+	member := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "member", State: authz.MemberActive}})
+	for _, r := range []string{"admin", "member", "viewer"} {
+		if !admin.CoversRole("A", r) {
+			t.Errorf("an administrator does not cover %s", r)
+		}
+	}
+	if member.CoversRole("A", "admin") || !member.CoversRole("A", "member") || !member.CoversRole("A", "viewer") {
+		t.Fatal("a member covers the wrong roles")
+	}
+	if !member.CoversRole("A", "robot") {
+		t.Fatal("a name that is no role holds nothing")
+	}
+}
+
+// BeyondMember says whether the subject holds a key of the tenant that the member role does not.
+func TestSubjectBeyondMember(t *testing.T) {
+	t.Parallel()
+	member := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "member", State: authz.MemberActive}})
+	if member.BeyondMember("A") {
+		t.Fatal("a plain member holds beyond a member")
+	}
+	viewer := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "viewer", State: authz.MemberActive}})
+	if viewer.BeyondMember("A") {
+		t.Fatal("a viewer holds beyond a member")
+	}
+	with := member.WithGrants([]authz.Grant{{Scope: authz.ScopeTenant, Tenant: "A", Keys: authz.Of(authz.TenantAuditRead)}})
+	if !with.BeyondMember("A") || with.BeyondMember("B") {
+		t.Fatal("a member with a role holds beyond a member in its tenant only")
+	}
+	admin := authz.SubjectOf(false, []authz.Membership{{Tenant: "A", Role: "admin", State: authz.MemberActive}})
+	if !admin.BeyondMember("A") {
+		t.Fatal("an administrator holds beyond a member")
+	}
+}
+
+// tenant.roles.manage is built-in only: the administrator holds it, no custom role may.
+func TestRolesManageIsBuiltInOnly(t *testing.T) {
+	t.Parallel()
+	if authz.TenantRolesManage.Grantable() || authz.GrantableKeys().Has(authz.TenantRolesManage) {
+		t.Fatal("a custom role may hold tenant.roles.manage")
+	}
+	admin, _ := authz.RoleSet(authz.RoleTenantAdmin)
+	if !admin.Has(authz.TenantRolesManage) {
+		t.Fatal("the administrator does not hold tenant.roles.manage")
+	}
+	if authz.TenantRolesManage.Feature() != "features.customRoles" {
+		t.Fatalf("its capability is %q", authz.TenantRolesManage.Feature())
+	}
+	got := authz.Subject{Tenant: map[string]authz.Set{"A": {}}, Members: map[string]authz.Member{"A": {Role: "member", State: authz.MemberActive}}}.
+		WithGrants([]authz.Grant{{Scope: authz.ScopeTenant, Tenant: "A", Keys: authz.Of(authz.TenantRolesManage)}})
+	if got.Can(authz.TenantRolesManage, "A") {
+		t.Fatal("the subject builder lets a role hold tenant.roles.manage")
+	}
+}

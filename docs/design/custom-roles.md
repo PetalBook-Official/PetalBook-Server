@@ -257,3 +257,56 @@ One pull request for the milestone, reviewed part by part on the branch:
    anything (the subject builder drops them) and come back when it is on.
 7. Reading a person's grants inside a store transaction that also reads
    settings (never).
+
+## As built
+
+### Step 1: organisation roles on the server
+
+Only where the build differs from the text above.
+
+- **`?level=` is the filter of the list, not `?scope=`.** `scope` is the request's acting scope on
+  every route (`PetalBook-Scope`, or `?scope=tenant:<id>`): a list asked with `?scope=space` is a
+  `400` of that rule. The body of `POST /roles` keeps `scope`. The list answers the built-in roles
+  and the limits beside the roles, and a role carries `keys` (the organisation's level; the
+  spaces' level will carry `permissions`).
+- **Reads ask `tenant.users.read` alone.** `needsAny` takes keys of one feature, and the two keys
+  differ in it; whoever holds `tenant.roles.manage` (built-in only) holds `tenant.users.read` too.
+  The two reads declare `features.customRoles` on the route, so they answer `403 feature_off` as the
+  writes do.
+- **20 roles held directly are counted in one organisation**, not across a person's organisations:
+  an administrator cannot see the others, and the other's roles are not theirs to count.
+- **The rule is asked on more paths than the table lists**, by the same function and in the same
+  transaction (or, for an invitation, where it is written): making a role (all its keys), taking a
+  role back and deleting it (its keys: taking keys away from someone is not for who does not hold
+  them), taking a person out of a group that holds roles and deleting such a group, an invitation
+  that names such a group (read in the transaction that inserts the invitations), a provider's
+  `groups.adminGroups` (an administrator's keys) and a newly mapped synced group that holds roles,
+  and designating an emergency account. The account paths of 2.4's last paragraph (sessions, sign-in
+  methods, tokens, the account) ask it at the route (`heldAccount`, `refuseSiteAdminOwner`) and, for
+  `UpdateUser` (which also serves the bulk actions and the deletion's first step), in the
+  transaction; they need a site key already, and a caller who holds only part of an organisation's
+  keys with a site key is a site role, which no endpoint makes and whose scope does not see accounts
+  that belong to an organisation, so these checks stand behind the scope.
+- **"Member" is a role with a key.** Inviting, approving or setting `member` asks for
+  `tenant.spaces.create`, as the table says: a viewer who manages people through a custom role
+  makes viewers only.
+- **A refusal before anything is told.** `PATCH …/members/{id}` asks the rule before its other
+  answers (`owns_spaces`, `last_admin`), so nothing of a person the caller outranks is told; the
+  transaction asks it again.
+- **Nothing is read while no custom role exists.** The downward checks read the person's keys only
+  while `Store.CustomRoles()` is true: without a role, whoever reaches the act holds every key of
+  the organisation. The flag is looked at again from the database at most every 30 seconds while it
+  is false (`Store.RefreshCustomRoles`, called where the session cache loads a person), so a role
+  made by a second process on the same database is seen; the cached subjects of that process catch
+  up within the cache's time to live.
+- **The capability is asked in the subject builder only**, through a gate the store is given
+  (`Store.SetRoleGate`); a transaction reads the stored roles whatever the gate says (it never reads
+  the settings). When a setting of a tenant changes (`settings.Service.OnInvalidate`), the cached
+  subjects of that tenant's members are dropped (all of them for the site layer), while some role
+  exists. A rule with dates that starts or ends is told the same way by the server that watches the
+  boundaries; another process sees it within the cache's time to live.
+- **Cache drops are targeted**: `auth.Service.RolesChangedFor(ids…)` with the people a change
+  reaches (`store.RoleReach`: holders and the members of the groups that hold it, read in the
+  transaction of the change). `RolesChanged()` (everyone) is left for tests.
+- **Schema.** `roles.name_key` (the name folded, as a group's) carries the case-insensitive
+  uniqueness; `roles.description` is new.

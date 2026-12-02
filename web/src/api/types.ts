@@ -2694,6 +2694,7 @@ export type FeatureKey =
   | 'features.ownConnections'
   | 'features.ownDaily'
   | 'features.githubConnect'
+  | 'features.customRoles'
   | 'mail.ownSender'
   | 'accounts.multipleEmails'
   | 'features.orgCreation'

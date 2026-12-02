@@ -60,7 +60,7 @@ type builtInRoleResp struct {
 // roleTenant is the {tenant} of a role route: one the caller holds the key in, else not found.
 func (s *server) roleTenant(c *call, key authz.Key) (string, bool) { return s.memberTenant(c, key) }
 
-// roleScopeOf checks a scope the request names: the organisation's own level now, the spaces' later.
+// roleScopeOf checks the level (a role's scope) the request names: the organisation's own now, the spaces' later.
 func roleScopeOf(c *call, scope string) bool {
 	if scope == "" || scope == store.RoleScopeTenant {
 		return true
@@ -69,11 +69,12 @@ func roleScopeOf(c *call, scope string) bool {
 	return false
 }
 
-// adminListRoles is GET /api/admin/tenants/{tenant}/roles[?scope=tenant]: the organisation's roles by name, with how
-// many hold each, and the built-in roles with the keys they hold, which are not editable.
+// adminListRoles is GET /api/admin/tenants/{tenant}/roles[?level=tenant]: the organisation's roles by name, with how
+// many hold each, and the built-in roles with the keys they hold, which are not editable. (The level is not
+// called scope, which is the request's acting scope everywhere.)
 func (s *server) adminListRoles(c *call) {
 	t, ok := s.roleTenant(c, authz.TenantUsersRead)
-	if !ok || !roleScopeOf(c, c.r.URL.Query().Get("scope")) {
+	if !ok || !roleScopeOf(c, c.r.URL.Query().Get("level")) {
 		return
 	}
 	ctx := c.r.Context()
