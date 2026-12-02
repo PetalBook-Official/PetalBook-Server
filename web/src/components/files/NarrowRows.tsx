@@ -13,7 +13,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { FileText, Folder as FolderIcon, Star } from 'lucide-react'
-import { useFavorite, useSpacePermissions, useUrls } from '@/api/hooks'
+import { useCanFavorite, useFavorite, useSpacePermissions, useUrls } from '@/api/hooks'
 import { PageIcon } from '@/components/icons/PageIcon'
 import { TagChip } from '@/components/TagChip'
 import { useFolderStyle, usePageStyle } from '@/lib/icons/useStyles'
@@ -141,11 +141,17 @@ function MetaLine({ m }: { m: NarrowRowModel }) {
   )
 }
 
-// A favourite's mark: the state, not a button (the menu toggles it).
+// A favourite's mark: the state, not a button (the menu toggles it). Only for someone who can have favourites: not in a
+// view as someone, nor in a space they are not a member of, where the list is never asked for.
 function FavouriteMark({ row }: { row: TableRow }) {
+  const allowed = useCanFavorite()
   const on =
     useFavorite(
-      row.kind === 'page' ? { kind: 'page', target: row.page.id } : { kind: 'folder', target: row.folder.path },
+      !allowed
+        ? null
+        : row.kind === 'page'
+          ? { kind: 'page', target: row.page.id }
+          : { kind: 'folder', target: row.folder.path },
     ) !== undefined
   if (!on) return null
   return (

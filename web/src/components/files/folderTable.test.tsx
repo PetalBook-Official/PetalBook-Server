@@ -11,6 +11,7 @@ import { tc } from '@/i18n/console'
 import { click, installDomShims, mount, settle, type FxMounted } from '@/testing/harness'
 import { browserPrefs, prefsStore, setPrefsStore, type PrefsStore } from '@/lib/prefsStore'
 import { readPrefs } from '@/lib/tablePrefs'
+import { forgetViewAs, startViewAs } from '@/lib/viewAs'
 
 // The folder as a table: subfolders first or mixed in, a column for each thing a page has, sort by a header, the filters
 // above it as chips, a star that fades in, a phone's rows, and where the person's choices are kept.
@@ -302,6 +303,23 @@ describe('on a phone', () => {
       expect(mark.nextElementSibling!.getAttribute('aria-label')).toContain(t.manage.more)
       expect(mark.getAttribute('aria-label')).toBe(t.fav.add)
     } finally {
+      restore()
+    }
+  })
+
+  it('asks for no favourites in a view as someone, whose favourites they are not', async () => {
+    const restore = phone()
+    sessionStorage.setItem('petalbook.viewAs', 'va_row')
+    startViewAs()
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelectorAll('[data-slot="phone-rows"] > li').length === 4, 'the rows')
+      await new Promise((r) => setTimeout(r, 100))
+      expect(m.requests.some((r) => r.url.includes('/favorites'))).toBe(false)
+      expect(document.querySelector('[data-slot="favourite-mark"]')).toBeNull()
+    } finally {
+      forgetViewAs()
+      sessionStorage.clear()
       restore()
     }
   })
