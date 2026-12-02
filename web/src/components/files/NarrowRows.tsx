@@ -19,6 +19,7 @@ import { TagChip } from '@/components/TagChip'
 import { useFolderStyle, usePageStyle } from '@/lib/icons/useStyles'
 import { fitChips, narrowRow, type ChipFit, type NarrowChip, type NarrowRowModel } from '@/lib/narrowRow'
 import { rowKey, type TableRow } from '@/lib/folderTable'
+import { observeSize } from '@/lib/sizeObserver'
 import { absoluteTime, relativeTime } from '@/lib/time'
 import { t } from '@/i18n'
 import { useDropTarget } from './useDropTarget'
@@ -78,14 +79,15 @@ function MetaLine({ m }: { m: NarrowRowModel }) {
     }
     measure()
     let live = true
+    // Not every engine has document.fonts (jsdom has not).
     void document.fonts?.ready.then(() => live && measure())
-    if (typeof ResizeObserver === 'undefined') return () => void (live = false)
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    ro.observe(copies)
+    // One observer for every row of every list (lib/sizeObserver): a list of hundreds of rows makes one, not hundreds.
+    const stopLine = observeSize(el, measure)
+    const stopCopies = observeSize(copies, measure)
     return () => {
       live = false
-      ro.disconnect()
+      stopLine()
+      stopCopies()
     }
   }, [key])
   const k = Math.min(fit.shown, m.chips.length)

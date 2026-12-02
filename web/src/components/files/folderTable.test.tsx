@@ -333,6 +333,27 @@ describe('on a phone', () => {
     }
   })
 
+  it('watches the sizes of all its rows with one observer', async () => {
+    const restore = phone()
+    // The observers that watch elements of the rows (other parts of the page have observers of their own). The one
+    // shared observer may have been made by an earlier test, so its calls are what is counted, not the constructor.
+    const watching = new Map<object, number>()
+    const proto = window.ResizeObserver.prototype
+    const real = proto.observe
+    proto.observe = function (this: ResizeObserver, el: Element) {
+      if (el.closest('[data-slot="phone-rows"]')) watching.set(this, (watching.get(this) ?? 0) + 1)
+    }
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelectorAll('[data-slot="row-chips"]').length >= 2, 'rows with chips')
+      expect(watching.size).toBe(1)
+      expect([...watching.values()][0]).toBeGreaterThanOrEqual(3)
+    } finally {
+      proto.observe = real
+      restore()
+    }
+  })
+
   it('asks for no favourites in a view as someone, whose favourites they are not', async () => {
     const restore = phone()
     sessionStorage.setItem('petalbook.viewAs', 'va_row')
