@@ -86,12 +86,12 @@ import { ErrorState, PageFallback } from '@/components/common'
 import { setEditableQuietly } from '@/components/editor/editable'
 import { Breadcrumbs } from '@/components/files/Breadcrumbs'
 import { StarButton, useToggleFavorite } from '@/components/favorites/StarButton'
-import { TopBar } from '@/components/layout/TopBar'
+import { TopBar, useBarFold } from '@/components/layout/TopBar'
+import { FOLD, hideFrom, showFrom } from '@/components/layout/topBarFold'
 import {
   topBarButton,
   topBarGroup,
   topBarGroupItem,
-  topBarRoom,
   topBarStatus,
   topBarTextButton,
 } from '@/components/layout/topBarStyles'
@@ -178,7 +178,7 @@ function ModeSwitch({ mode, wide, onChange }: { mode: EditMode; wide: boolean; o
     <>
       {/* Like the list's view switch: one button per mode where the top bar is wide enough, one button that opens the
           same choices where it is narrow. */}
-      <div role="group" aria-label={t.modes.label} className={`hidden ${topBarGroup} @[30rem]/topbar:flex`}>
+      <div role="group" aria-label={t.modes.label} className={`flex ${topBarGroup} ${hideFrom[FOLD.switches]}`}>
         {modes.map(([m, label, Icon]) => (
           <button
             key={m}
@@ -197,7 +197,7 @@ function ModeSwitch({ mode, wide, onChange }: { mode: EditMode; wide: boolean; o
         <DropdownMenuTrigger
           aria-label={t.modes.label}
           title={t.modes.label}
-          className={`${topBarButton} @[30rem]/topbar:hidden`}
+          className={`${topBarButton} hidden ${showFrom[FOLD.switches]}`}
         >
           <Current className="size-4" />
         </DropdownMenuTrigger>
@@ -226,6 +226,70 @@ function FavoriteItem({ page }: { page: string }) {
       <Star className={on ? 'fill-amber-400 text-amber-500' : ''} />
       {on ? t.fav.removePage : t.fav.addPage}
     </DropdownMenuItem>
+  )
+}
+
+// The "…" menu of the top bar: what the bar has folded away (see topBarFold) is in it, besides what is always there.
+function EditorMore({
+  page,
+  readOnly,
+  canSave,
+  backlinksOpen,
+  onHistory,
+  onBacklinks,
+  onSave,
+  onMove,
+  onDelete,
+}: {
+  page: string
+  readOnly: boolean
+  canSave: boolean
+  backlinksOpen: boolean
+  onHistory: () => void
+  onBacklinks: () => void
+  onSave: () => void
+  onMove: () => void
+  onDelete: () => void
+}) {
+  const fold = useBarFold()
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger aria-label={t.editor.more} title={t.editor.more} className={topBarButton}>
+        <MoreHorizontal />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-40">
+        <DropdownMenuItem onClick={onHistory}>
+          <History />
+          {t.history.open}
+        </DropdownMenuItem>
+        {fold >= FOLD.extras && <FavoriteItem page={page} />}
+        {fold >= FOLD.extras && (
+          <DropdownMenuItem onClick={onBacklinks}>
+            <Link2 />
+            {backlinksOpen ? t.pageLinks.backlinksClose : t.pageLinks.backlinksOpen}
+          </DropdownMenuItem>
+        )}
+        {fold >= FOLD.secondary && !readOnly && (
+          <DropdownMenuItem disabled={!canSave} onClick={onSave}>
+            <Save />
+            {t.editor.saveVersion}
+          </DropdownMenuItem>
+        )}
+        {!readOnly && (
+          <>
+            <DropdownMenuItem onClick={onMove}>
+              <FolderInput />
+              {t.editor.move}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onClick={onDelete}>
+              <Trash2 />
+              {t.editor.delete}
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
@@ -1082,11 +1146,6 @@ function EditorSession({
     snapshot.state === 'dirty' ||
     snapshot.state === 'drafted' ||
     (snapshot.state === 'error' && !isUnauthenticated(snapshot.error))
-  // History and "Save version" fold into the More menu while the top bar is narrow.
-  const moreRef = useRef<HTMLButtonElement>(null)
-  // How much room the bar has, read when the menu opens (see topBarRoom): what does not fit in the bar is in the menu.
-  const [barRoom, setBarRoom] = useState(Infinity)
-
   return (
     <>
       <TopBar
@@ -1095,7 +1154,7 @@ function EditorSession({
             {/* Status, not buttons: plain text on the same 40 px line, and only the icon where the bar is narrow. */}
             <div
               onPointerEnter={(e) => (e.currentTarget.title = e.currentTarget.textContent ?? '')}
-              className={`${topBarStatus} min-w-0 @max-[48rem]/topbar:gap-0 @max-[48rem]/topbar:[&>*]:gap-0 @max-[48rem]/topbar:[&>*]:text-[0px] @max-[48rem]/topbar:[&>button]:min-h-10 @max-[48rem]/topbar:[&>button]:min-w-10 @max-[48rem]/topbar:[&>button]:justify-center`}
+              className={`${topBarStatus} min-w-0 fold-1:gap-0 fold-1:[&>*]:gap-0 fold-1:[&>*]:text-[0px] fold-1:[&>button]:min-h-10 fold-1:[&>button]:min-w-10 fold-1:[&>button]:justify-center`}
             >
               {readOnly ? (
                 <span
@@ -1117,7 +1176,7 @@ function EditorSession({
             <StarButton
               target={{ kind: 'page', target: page.id }}
               labels={{ add: t.fav.addPage, remove: t.fav.removePage }}
-              className={`${topBarButton} @max-[26rem]/topbar:hidden`}
+              className={`${topBarButton} ${hideFrom[FOLD.extras]}`}
             />
             {!historyOpen && <ModeSwitch mode={mode} wide={wide} onChange={changeMode} />}
             {!historyOpen && (
@@ -1127,7 +1186,7 @@ function EditorSession({
                 onClick={toggleBacklinks}
                 title={backlinksOpen ? t.pageLinks.backlinksClose : t.pageLinks.backlinksOpen}
                 aria-label={backlinksOpen ? t.pageLinks.backlinksClose : t.pageLinks.backlinksOpen}
-                className={`${topBarButton} @max-[26rem]/topbar:hidden`}
+                className={`${topBarButton} ${hideFrom[FOLD.extras]}`}
               >
                 <Link2 />
               </Button>
@@ -1140,10 +1199,10 @@ function EditorSession({
                 onFocus={() => void loadHistory()}
                 title={t.history.openHint}
                 aria-label={t.history.open}
-                className={`${topBarTextButton} @max-[40rem]/topbar:hidden`}
+                className={`${topBarTextButton} ${hideFrom[FOLD.secondary]}`}
               >
                 <History />
-                <span className="hidden @[48rem]/topbar:inline">{t.history.open}</span>
+                <span className={hideFrom[FOLD.words]}>{t.history.open}</span>
               </Button>
             )}
             {!historyOpen && !readOnly && (
@@ -1153,55 +1212,24 @@ function EditorSession({
                 onClick={() => void controller.commit()}
                 title={t.editor.saveVersionHint}
                 aria-label={t.editor.saveVersion}
-                className={`${topBarTextButton} @max-[40rem]/topbar:hidden`}
+                className={`${topBarTextButton} ${hideFrom[FOLD.secondary]}`}
               >
                 <Save />
-                <span className="hidden @[48rem]/topbar:inline">{t.editor.saveVersion}</span>
+                <span className={hideFrom[FOLD.words]}>{t.editor.saveVersion}</span>
               </Button>
             )}
             {!historyOpen && (
-              <DropdownMenu onOpenChange={(open) => open && setBarRoom(topBarRoom(moreRef.current))}>
-                <DropdownMenuTrigger
-                  ref={moreRef}
-                  aria-label={t.editor.more}
-                  title={t.editor.more}
-                  className={topBarButton}
-                >
-                  <MoreHorizontal />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-40">
-                  <DropdownMenuItem onClick={() => setHistoryOpen(true)}>
-                    <History />
-                    {t.history.open}
-                  </DropdownMenuItem>
-                  {barRoom < 26 && <FavoriteItem page={page.id} />}
-                  {barRoom < 26 && (
-                    <DropdownMenuItem onClick={toggleBacklinks}>
-                      <Link2 />
-                      {backlinksOpen ? t.pageLinks.backlinksClose : t.pageLinks.backlinksOpen}
-                    </DropdownMenuItem>
-                  )}
-                  {barRoom < 40 && !readOnly && (
-                    <DropdownMenuItem disabled={!canSave} onClick={() => void controller.commit()}>
-                      <Save />
-                      {t.editor.saveVersion}
-                    </DropdownMenuItem>
-                  )}
-                  {!readOnly && (
-                    <>
-                      <DropdownMenuItem onClick={() => setMoveOpen(true)}>
-                        <FolderInput />
-                        {t.editor.move}
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem variant="destructive" onClick={() => setDeleteOpen(true)}>
-                        <Trash2 />
-                        {t.editor.delete}
-                      </DropdownMenuItem>
-                    </>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <EditorMore
+                page={page.id}
+                readOnly={readOnly}
+                canSave={canSave}
+                backlinksOpen={backlinksOpen}
+                onHistory={() => setHistoryOpen(true)}
+                onBacklinks={toggleBacklinks}
+                onSave={() => void controller.commit()}
+                onMove={() => setMoveOpen(true)}
+                onDelete={() => setDeleteOpen(true)}
+              />
             )}
           </>
         }

@@ -1,5 +1,6 @@
 import { FolderInput, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { FOLD, hideFrom } from '@/components/layout/topBarFold'
 import { t } from '@/i18n'
 
 // Shown while anything is selected: how many, and what can be done to all of
@@ -24,7 +25,7 @@ export function SelectionBar({
       </span>
       <Button variant="ghost" size="sm" onClick={onMove}>
         <FolderInput />
-        <span className="max-sm:hidden">{t.manage.move}</span>
+        <span className={hideFrom[FOLD.words]}>{t.manage.move}</span>
       </Button>
       <Button
         variant="ghost"
@@ -33,7 +34,7 @@ export function SelectionBar({
         className="text-destructive hover:bg-destructive/10 hover:text-destructive"
       >
         <Trash2 />
-        <span className="max-sm:hidden">{t.manage.delete}</span>
+        <span className={hideFrom[FOLD.words]}>{t.manage.delete}</span>
       </Button>
       <Button
         variant="ghost"

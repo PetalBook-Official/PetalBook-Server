@@ -4,6 +4,7 @@ import { ChevronRight, MoreHorizontal } from 'lucide-react'
 import { useUrls } from '@/api/hooks'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { useMainBelow } from '@/hooks/use-main-width'
 import { collapseCrumbs, crumbsOf, type Crumb } from '@/lib/folders'
 import { t } from '@/i18n'
 import { useFileOps } from './FileOps'
@@ -13,7 +14,10 @@ import { useDropTarget } from './useDropTarget'
 // A long trail folds its middle into "…"; on a phone only the last two stay.
 export function Breadcrumbs({ folder, currentLast = true }: { folder: string; currentLast?: boolean }) {
   const ops = useFileOps()
-  const mobile = useIsMobile()
+  // A phone, or a page too narrow beside the sidebar.
+  const phone = useIsMobile()
+  const narrow = useMainBelow(640)
+  const mobile = phone || narrow
   const spaceName = ops?.spaceName ?? t.nav.rootFolder
   const all = crumbsOf(folder, spaceName)
   const { start, hidden, end } = mobile ? collapseCrumbs(all, 0, 2, 1) : collapseCrumbs(all, 1, 2)
@@ -85,11 +89,12 @@ function CrumbLink({ crumb, current }: { crumb: Crumb; current: boolean }) {
   const ops = useFileOps()
   const drop = useDropTarget(crumb.path, ops?.index, (items, target) => void ops?.moveTo(items, target))
   return (
-    <li className={`min-w-0 ${current ? 'shrink-0' : 'shrink'}`} {...drop.props}>
+    // The names give way first, the last one last: it shrinks a hundredth as fast, so it stays readable.
+    <li className={`min-w-0 ${current ? 'shrink-[0.01]' : 'shrink-[8]'}`} {...drop.props}>
       <Link
         to={urls.folder(crumb.path)}
         aria-current={current ? 'page' : undefined}
-        className={`block max-w-40 truncate rounded-md px-1.5 py-0.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 sm:max-w-56 ${drop.over ? 'bg-primary/15 text-primary ring-2 ring-primary/40' : 'hover:bg-muted'} ${current ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+        className={`block max-w-40 truncate rounded-md px-1.5 py-0.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 @xl/main:max-w-56 ${drop.over ? 'bg-primary/15 text-primary ring-2 ring-primary/40' : 'hover:bg-muted'} ${current ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
       >
         {crumb.name}
       </Link>
