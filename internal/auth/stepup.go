@@ -217,21 +217,40 @@ func errNotSession() *Error {
 }
 
 // reverifyTry is one attempt to verify again, counted before anything is
-// looked at: the address's requests this minute, the address's failures
-// (reserved, and given back when it succeeds), the lock of the account (the
-// same lock a wrong password at sign-in meets), and the caps per session and
-// per account.
+// looked at: the address's requests this minute and the caps per session and
+// per account, for every kind. The password alone is also held to what holds a
+// password sign-in: the address's failures (reserved, and given back when it
+// succeeds) and the lock of the account, with whose counts its failures go, so
+// a stolen session cannot guess the password without locking the sign-in. A
+// passkey or a mailed code is never stopped by that lock (anyone can set it off
+// by typing wrong passwords at the sign-in, and a passkey sign-in is not
+// stopped by it either), and its failures do not count towards it: a code has
+// its own tries, and the caps per session and account, which no one without
+// the session reaches.
 type reverifyTry struct {
 	s        *Service
 	st       *secState
 	p        *Principal
 	ip       string
+	kind     tryKind
 	ukey     string
 	pkey     string
 	reserved bool
 }
 
-func (s *Service) beginTry(ctx context.Context, p *Principal, ip string, locked bool) (*reverifyTry, error) {
+// tryKind is what an attempt to verify again is held to (reverifyTry).
+type tryKind int
+
+const (
+	// tryAsk starts a ceremony or mails a code: only the caps.
+	tryAsk tryKind = iota
+	// tryPassword is the password: the caps, and the sign-in's failures and lock.
+	tryPassword
+	// trySecret is a passkey or a mailed code answered: the caps, and its failures are its own.
+	trySecret
+)
+
+func (s *Service) beginTry(ctx context.Context, p *Principal, ip string, kind tryKind) (*reverifyTry, error) {
 	if p == nil || p.Grant != nil || p.SessionID == "" {
 		return nil, errNotSession()
 	}
@@ -242,9 +261,9 @@ func (s *Service) beginTry(ctx context.Context, p *Principal, ip string, locked 
 		return nil, retryAfter(wait)
 	}
 	st := s.sec(ctx)
-	t := &reverifyTry{s: s, st: st, p: p, ip: ip, ukey: userKey(p.User.Username)}
+	t := &reverifyTry{s: s, st: st, p: p, ip: ip, kind: kind, ukey: userKey(p.User.Username)}
 	t.pkey = pairKey(ip, t.ukey)
-	if !locked {
+	if kind != tryPassword {
 		return t, nil
 	}
 	if err := s.gateIP(st, ip); err != nil {
@@ -278,24 +297,38 @@ func (t *reverifyTry) release() {
 	}
 }
 
-// fail counts a wrong answer like a wrong password at sign-in and answers.
+func errReverifyFailed() error {
+	return coded(http.StatusForbidden, "reverify_failed", "That did not verify you; try again.")
+}
+
+// fail answers a wrong answer: a wrong password is counted like a wrong
+// password at sign-in; a wrong passkey or code is audited, and counted only by
+// its own caps.
 func (t *reverifyTry) fail(reason string) error {
+	if t.kind != tryPassword {
+		t.s.Audit(AuditEvent{Kind: "login_failed", User: t.p.User.ID, Username: t.p.User.Username, IP: t.ip, Detail: map[string]any{"method": "reverify", "reverify": true, "reason": reason}})
+		return errReverifyFailed()
+	}
 	if !t.reserved {
 		return errUnauth()
 	}
 	err := t.s.wrongPassword(t.st, LoginParams{Identifier: t.p.User.Username, IP: t.ip, Reverify: true}, t.ukey, t.pkey, reason, &t.reserved)
 	var ae *Error
 	if errors.As(err, &ae) && ae.Kind == Unauthenticated {
-		return coded(http.StatusForbidden, "reverify_failed", "That did not verify you; try again.")
+		return errReverifyFailed()
 	}
 	return err
 }
 
-// ok forgives what stood against the account, as a good sign-in does.
+// ok ends a try that verified. The right password forgives what stood against
+// the account, as a good password sign-in does; a passkey or a code leaves the
+// sign-in's counts as they are, as a passkey sign-in does.
 func (t *reverifyTry) ok() {
-	t.s.failUser.Reset(t.ukey)
-	t.s.failTyped.Reset(t.ukey)
-	t.s.failPair.Reset(t.pkey)
+	if t.kind == tryPassword {
+		t.s.failUser.Reset(t.ukey)
+		t.s.failTyped.Reset(t.ukey)
+		t.s.failPair.Reset(t.pkey)
+	}
 	t.release()
 }
 
@@ -325,7 +358,7 @@ func (s *Service) markReverified(ctx context.Context, p *Principal, method, ip s
 // ReverifyPassword verifies the session by the person's password. A wrong one
 // is counted and locks like a wrong password at sign-in.
 func (s *Service) ReverifyPassword(ctx context.Context, p *Principal, password, ip string) error {
-	t, err := s.beginTry(ctx, p, ip, true)
+	t, err := s.beginTry(ctx, p, ip, tryPassword)
 	if err != nil {
 		return err
 	}
@@ -365,7 +398,7 @@ func (s *Service) ReverifyPasskeyBegin(ctx context.Context, p *Principal, ip str
 	if !s.passkeysOn(s.sec(ctx)) {
 		return "", nil, errNoPasskeys()
 	}
-	if _, err := s.beginTry(ctx, p, ip, false); err != nil {
+	if _, err := s.beginTry(ctx, p, ip, tryAsk); err != nil {
 		return "", nil, err
 	}
 	rows, err := store.ListPasskeys(ctx, s.st.Q(), p.User.ID)
@@ -409,7 +442,7 @@ func (s *Service) ReverifyPasskeyFinish(ctx context.Context, p *Principal, cerem
 	if !s.passkeysOn(s.sec(ctx)) {
 		return errNoPasskeys()
 	}
-	t, err := s.beginTry(ctx, p, ip, true)
+	t, err := s.beginTry(ctx, p, ip, trySecret)
 	if err != nil {
 		return err
 	}
@@ -580,7 +613,7 @@ func (s *Service) ReverifyEmailBegin(ctx context.Context, p *Principal, address,
 	} else {
 		return "", time.Time{}, coded(http.StatusConflict, "no_verified_email", "This account has no verified email address to send a code to.")
 	}
-	if _, err := s.beginTry(ctx, p, ip, false); err != nil {
+	if _, err := s.beginTry(ctx, p, ip, tryAsk); err != nil {
 		return "", time.Time{}, err
 	}
 	if wait, ok := s.reverifyMail.TakeAll(ratelimit.Cost{Key: "u:" + p.User.ID, Limit: reverifyMailsPerHour}); !ok {
@@ -597,7 +630,7 @@ func (s *Service) ReverifyEmailBegin(ctx context.Context, p *Principal, address,
 // ReverifyEmailFinish verifies the session by the code. A wrong code is counted
 // like a wrong password at sign-in; the fifth wrong one ends the code.
 func (s *Service) ReverifyEmailFinish(ctx context.Context, p *Principal, code, ip string) error {
-	t, err := s.beginTry(ctx, p, ip, true)
+	t, err := s.beginTry(ctx, p, ip, trySecret)
 	if err != nil {
 		return err
 	}

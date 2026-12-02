@@ -676,3 +676,51 @@ func TestABulkActionAsksAsItsSingleTwinDoes(t *testing.T) {
 		}
 	})
 }
+
+// Anyone can lock an account's password sign-in by typing wrong passwords; that lock holds the password way to
+// verify again (it shares the sign-in's counts), never the passkey or the mailed code, so the owner is not shut out of
+// their own account's actions. Wrong codes are the code's own: they do not lock the sign-in either.
+func TestASignInLockDoesNotStopTheOwnerVerifyingByPasskeyOrCode(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		root.putSetting("signin.lockout.enabled", true).want(t, 200, "")
+		root.putSetting("signin.lockout.minutes", 60).want(t, 200, "")
+		root.putSetting("signin.lockout.scope", "account").want(t, 200, "")
+		root.putSetting("signin.maxFailures", 3).want(t, 200, "")
+		tang := a.addUser("tang", pw, "member")
+		key := newVKey(mustUserID(t, a, "tang"))
+		tang.register(t, key, "key").want(t, 201, "")
+		verified(t, srv, tang, "tang@example.test")
+		nextCode := func() string {
+			t.Helper()
+			base := len(srv.Messages())
+			tang.do("POST", "/api/session/reverify/email/begin", map[string]any{}).want(t, 202, "")
+			return codeOf(t, srv.Wait(base + 1)[base])
+		}
+		code := nextCode()
+		bad := "000000"
+		if code == bad {
+			bad = "000001"
+		}
+		for range 4 {
+			tang.do("POST", "/api/session/reverify/email/finish", map[string]any{"code": bad}).want(t, 403, "reverify_failed")
+		}
+		a.newClient("203.0.113.8").do("POST", "/api/login", good("tang")).want(t, 200, "")
+
+		for range 3 {
+			a.newClient("203.0.113.9").do("POST", "/api/login", map[string]any{"identifier": "tang", "password": "not the password"})
+		}
+		a.newClient("203.0.113.8").do("POST", "/api/login", good("tang")).want(t, 429, "rate_limited")
+		stale(a)
+		tang.do("POST", "/api/session/reverify/password", map[string]any{"password": pw}).want(t, 429, "rate_limited")
+		tang.reverifyWith(t, key).want(t, 200, "")
+		tang.do("POST", "/api/account/tokens", tokBody(tang, "t")).want(t, 201, "")
+		stale(a)
+		code = nextCode()
+		tang.do("POST", "/api/session/reverify/email/finish", map[string]any{"code": code}).want(t, 200, "")
+		tang.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "a brand new password"}).want(t, 204, "")
+	})
+}

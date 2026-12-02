@@ -96,11 +96,17 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
   restart forgets it and the person asks again. Five tries; ten minutes; one
   live code per session; five mails an hour per account; the address's own
   allowance of the other notes is not spent by it.
-- **Failures** count like a sign-in's: the password and the code go through the
-  same failure caps and lock-out as the password sign-in (and share its counts,
-  so a stolen session cannot guess the password without locking the account's
-  sign-in too), a wrong passkey spends the address's cap. Attempts are also
-  capped per session and per account.
+- **Failures.** The password goes through the same failure caps and lock-out
+  as the password sign-in (and shares its counts, so a stolen session cannot
+  guess the password without locking the account's sign-in too). A passkey and
+  a mailed code do not: anyone can lock an account's password sign-in by typing
+  wrong passwords at `/api/login`, and that must not shut the signed-in owner
+  out of every way to verify (a passkey sign-in is not stopped by it either).
+  A wrong passkey is only refused; a wrong code spends the code's own five
+  tries. Every attempt, by any method, is also capped per session and per
+  account, which no one without the session reaches. A good passkey or code
+  leaves the sign-in's counts alone (a good password forgives them, as at
+  sign-in).
 - **Someone whose only way in is a provider** (no password, no passkey, no
   verified address) verifies by signing in again through it (`signin` in the
   methods, with the provider's start address): a fresh sign-in is fresh. Where

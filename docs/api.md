@@ -1127,7 +1127,10 @@ the sign-in. `409 no_password` for an account that has none.
 As presenting a passkey to one's session ("When a passkey is required"), for
 this purpose only: `begin` is `{"ceremony", "options"}` (`409 no_passkey`,
 `409 passkey_not_presentable`), `finish` takes the credential and answers as
-the password does. The ceremony is the session's own.
+the password does. The ceremony is the session's own. Like a passkey sign-in,
+it is never stopped by the lock of the account's password sign-in (which
+anyone can set off by typing wrong passwords), and a wrong passkey
+(`403 reverify_failed`) does not count towards it.
 
 #### `POST /api/session/reverify/email/begin`, `…/finish`
 
@@ -1145,8 +1148,9 @@ link proved it, is not a target for that session (a session that is not fresh
 cannot add one: adding an address, changing the primary one, and every
 administrator's change of an address ask; the link that proves an address asks
 nothing, as it proves the mailbox). `finish` takes `{"code": "…"}` and
-answers as the password does; a wrong one is `403 reverify_failed`, counted
-like a wrong password.
+answers as the password does; a wrong one is `403 reverify_failed`, counted by
+the code's own five tries and the caps below, never towards the sign-in's
+failures or lock, and the lock of the password sign-in does not stop it.
 
 Every attempt, by any method, is also held to a cap per session and per
 account over ten minutes. Each success is audited as `reverified` with the
