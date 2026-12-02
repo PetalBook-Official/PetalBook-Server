@@ -277,7 +277,7 @@ function AddPeopleInner({
                 <Label htmlFor="add-people-role">{tp.role}</Label>
                 <NativeSelect id="add-people-role" value={role} onChange={(e) => setRole(e.target.value)}>
                   {roles.map((r) => (
-                    <option key={r.value} value={r.value}>
+                    <option key={r.value} value={r.value} disabled={r.disabled} title={r.title}>
                       {r.label}
                     </option>
                   ))}

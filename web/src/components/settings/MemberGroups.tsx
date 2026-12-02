@@ -3,7 +3,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/api/client'
 import { useAddGroup, useEffectiveMembers, useRemoveGroup, useSetGroupRole } from '@/api/hooks'
-import type { GroupMember, SpaceInfo, SpaceRole } from '@/api/types'
+import type { GroupMember, RoleRef, SpaceInfo } from '@/api/types'
 import { FormMessage } from '@/components/auth/Field'
 import { ErrorState, PageFallback } from '@/components/common'
 import {
@@ -19,7 +19,6 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { NativeSelect } from '@/components/ui/native-select'
 import { AddPeopleDialog } from '@/components/people/AddPeopleDialog'
 import { RowMenu } from '@/components/people/RowMenu'
 import { useDebounced } from '@/lib/useDebounced'
@@ -27,9 +26,12 @@ import { t } from '@/i18n'
 import { tp } from '@/i18n/people'
 import { tg } from '@/i18n/groups'
 import { SettingsSection } from './SettingsParts'
+import { spaceRoleName } from '@/lib/roleNames'
+import { tr } from '@/i18n/roles'
+import { SpaceRoleSelect, startRole, useSpaceRoleChoices } from './SpaceRolePicker'
+import type { RoleOption } from '@/components/people/csvImport'
 
 const tgs = tg.space
-const ROLES: readonly SpaceRole[] = ['owner', 'editor', 'viewer']
 
 // What a refusal of a group call means, in plain words.
 export function groupMemberError(e: unknown): string {
@@ -46,6 +48,11 @@ export function groupMemberError(e: unknown): string {
       return tgs.errors.personalSpace
     case 'no_permission':
       return t.members.noManage
+    // A role the caller may not give in this space, or a group that holds more than they do.
+    case 'forbidden':
+      return (e.body as { reason?: unknown } | undefined)?.reason === 'outranked' ? tr.space.outranked : e.message
+    case 'takeover_required':
+      return tr.space.takeover
     default:
       return e.message || t.members.failed
   }
@@ -54,13 +61,14 @@ export function groupMemberError(e: unknown): string {
 // The groups that are members of a space, with their roles; whoever may change members
 // also changes them here and adds more (shared spaces only).
 export function GroupMembers({ space, groups, manage }: { space: SpaceInfo; groups: GroupMember[]; manage: boolean }) {
+  const picker = useSpaceRoleChoices(space.id, manage && !space.personal)
   const setRole = useSetGroupRole(space.id)
   const remove = useRemoveGroup(space.id)
   const [error, setError] = useState('')
   const [asking, setAsking] = useState<GroupMember | null>(null)
   const [adding, setAdding] = useState(false)
 
-  const change = async (g: GroupMember, role: SpaceRole) => {
+  const change = async (g: GroupMember, role: RoleRef) => {
     if (role === g.role) return
     setError('')
     try {
@@ -112,23 +120,22 @@ export function GroupMembers({ space, groups, manage }: { space: SpaceInfo; grou
                 </div>
                 <div className="text-xs text-muted-foreground">{tgs.people(g.people)}</div>
               </div>
-              <div className="w-32">
+              <div className="w-40 max-w-full min-w-0">
                 {manage ? (
-                  <NativeSelect
-                    className="h-8"
-                    aria-label={t.fmt.labelled(g.name, tgs.role)}
+                  <SpaceRoleSelect
                     value={g.role}
+                    permissions={g.permissions}
+                    choices={picker.choices}
+                    names={picker.names}
+                    custom={picker.custom}
+                    label={t.fmt.labelled(g.name, tgs.role)}
                     disabled={setRole.isPending}
-                    onChange={(e) => void change(g, e.target.value as SpaceRole)}
-                  >
-                    {ROLES.map((r) => (
-                      <option key={r} value={r}>
-                        {t.roles[r]}
-                      </option>
-                    ))}
-                  </NativeSelect>
+                    onChange={(r) => void change(g, r)}
+                  />
                 ) : (
-                  <span className="text-sm">{t.roles[g.role]}</span>
+                  <span className="block truncate text-sm" title={spaceRoleName(g.role, g.permissions, picker.names)}>
+                    {spaceRoleName(g.role, g.permissions, picker.names)}
+                  </span>
                 )}
               </div>
               {manage && (
@@ -142,7 +149,13 @@ export function GroupMembers({ space, groups, manage }: { space: SpaceInfo; grou
         </ul>
       )}
       {manage && !space.personal && (
-        <AddGroupDialog space={space.id} taken={groups.map((g) => g.groupId)} open={adding} onOpenChange={setAdding} />
+        <AddGroupDialog
+          space={space.id}
+          taken={groups.map((g) => g.groupId)}
+          options={picker.options}
+          open={adding}
+          onOpenChange={setAdding}
+        />
       )}
       <AlertDialog open={asking !== null} onOpenChange={(o) => !o && setAsking(null)}>
         <AlertDialogContent>
@@ -166,11 +179,13 @@ export function GroupMembers({ space, groups, manage }: { space: SpaceInfo; grou
 function AddGroupDialog({
   space,
   taken,
+  options,
   open,
   onOpenChange,
 }: {
   space: string
   taken: string[]
+  options: RoleOption[]
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -182,13 +197,13 @@ function AddGroupDialog({
       title={tgs.addTitle}
       description={tp.addGroupsHelp}
       kind="groups"
-      roles={ROLES.map((r) => ({ value: r, label: t.roles[r] }))}
-      defaultRole="viewer"
+      roles={options}
+      defaultRole={startRole(options, 'viewer')}
       excluded={new Set(taken)}
       pick={async (picks, role) => {
         for (const g of picks) {
           try {
-            await add.mutateAsync({ groupId: g.id, role: role as SpaceRole })
+            await add.mutateAsync({ groupId: g.id, role })
           } catch (e) {
             throw new Error(`${g.label}: ${groupMemberError(e)}`, { cause: e })
           }
@@ -199,7 +214,8 @@ function AddGroupDialog({
 }
 
 // Everyone who can reach the space and how, a page at a time: loaded when asked for.
-export function EffectiveMembers({ space }: { space: string }) {
+export function EffectiveMembers({ space, manage }: { space: string; manage: boolean }) {
+  const { names } = useSpaceRoleChoices(space, manage)
   const [shown, setShown] = useState(false)
   const [text, setText] = useState('')
   const q = useDebounced(text.trim(), 300)
@@ -249,15 +265,16 @@ export function EffectiveMembers({ space }: { space: string }) {
                   </div>
                   <div className="min-w-0 text-xs text-muted-foreground">
                     <div>
-                      {tgs.direct}: {m.directRole ? t.roles[m.directRole] : tgs.noDirect}
+                      {tgs.direct}: {m.directRole ? spaceRoleName(m.directRole, [], names) : tgs.noDirect}
                     </div>
                     {m.groups.length > 0 && (
                       <div className="break-words">
-                        {tgs.viaLabel}: {m.groups.map((g) => `${g.name} (${t.roles[g.role]})`).join(', ')}
+                        {tgs.viaLabel}:{' '}
+                        {m.groups.map((g) => `${g.name} (${spaceRoleName(g.role, [], names)})`).join(', ')}
                       </div>
                     )}
                   </div>
-                  <Badge variant="secondary">{m.role ? t.roles[m.role] : ''}</Badge>
+                  <Badge variant="secondary">{spaceRoleName(m.role, m.permissions, names)}</Badge>
                 </li>
               ))}
             </ul>

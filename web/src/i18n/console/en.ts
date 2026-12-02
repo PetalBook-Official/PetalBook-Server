@@ -13,6 +13,7 @@ export const consoleEn: ConsoleMessages = {
   sections: {
     users: 'Users',
     groups: 'Groups',
+    roles: 'Roles',
     spaces: 'Spaces',
     storage: 'Storage & sync',
     security: 'Sign-in & security',
@@ -42,6 +43,7 @@ export const consoleEn: ConsoleMessages = {
     'users/invites': 'Create invite links and see the ones not yet used.',
     'users/deleted': 'Deleted people can be restored until they are purged.',
     'groups/groups': 'Put people in groups, then grant spaces by group.',
+    'roles/roles': 'Give people and groups more than the built-in roles, and define roles for spaces.',
     'spaces/all': 'Every space, its state and who it belongs to.',
     'spaces/deleted': 'Deleted spaces can be restored until they are purged.',
     'storage/manage': 'Where each space is kept, pinned or exported.',
@@ -285,6 +287,7 @@ export const consoleEn: ConsoleMessages = {
     more: 'More actions',
     tabs: {
       profile: 'Profile',
+      roles: 'Roles',
       security: 'Security & sign-in',
       sessions: 'Sessions',
       spaces: 'Spaces & groups',

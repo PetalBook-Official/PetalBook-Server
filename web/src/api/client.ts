@@ -98,7 +98,8 @@ import type {
   SavePageInput,
   SessionInfo,
   SpaceInfo,
-  SpaceRole,
+  RoleRef,
+  SpaceRoleChoice,
   Appearance,
   FolderStyle,
   IconColor,
@@ -323,7 +324,8 @@ const SIGN_IN_PATHS =
 // origin. Page and space endpoints have no such 403: a space of someone else
 // is a 404.
 // The remote endpoints answer 403 for a host the administrator did not allow.
-// The administration and the members of a space answer the same way.
+// The administration answers the same way. (403 `forbidden` with `reason: "outranked"`, a role the caller may not give
+// in a space, is told apart by its reason wherever it comes from: it is never the refused origin.)
 // A member whose role lacks the permission a route needs gets 403 `no_permission`
 // from any space endpoint: its own code, so it is never taken for a refused origin
 // and no path has to be listed for it. What is listed here answers `forbidden` for
@@ -553,7 +555,7 @@ async function send<T>(
     }
     // An organization's gate, not the session's end nor a hold: its answer names the organization.
     const gated = typeof err.tenant === 'string' && err.tenant !== '' && GATE_CODES.includes(err.error ?? '')
-    if (err.error === 'forbidden' && !USER_LEVEL_403.test(barePath)) {
+    if (err.error === 'forbidden' && err.reason !== 'outranked' && !USER_LEVEL_403.test(barePath)) {
       const message = forbiddenMessage(globalThis.location?.origin ?? '')
       forbiddenListeners.forEach((fn) => fn(message))
       throw new ApiError(res.status, 'forbidden', message)
@@ -844,14 +846,16 @@ export function spaceApi(space: string) {
       return request<EffectiveMemberList>(base(`/members/effective${qs ? `?${qs}` : ''}`), { signal })
     },
     // Groups as members of the space (shared spaces only).
-    addGroup: (groupId: string, role: SpaceRole) =>
+    addGroup: (groupId: string, role: RoleRef) =>
       request<GroupMember>(base('/groups'), { method: 'POST', body: { groupId, role } }),
-    setGroupRole: (groupId: string, role: SpaceRole) =>
+    setGroupRole: (groupId: string, role: RoleRef) =>
       request<GroupMember>(base(`/groups/${enc(groupId)}`), { method: 'PATCH', body: { role } }),
     removeGroup: (groupId: string) => request<void>(base(`/groups/${enc(groupId)}`), { method: 'DELETE' }),
-    addMember: (username: string, role: SpaceRole) =>
+    addMember: (username: string, role: RoleRef) =>
       request<Member>(base('/members'), { method: 'POST', body: { username, role } }),
-    setMemberRole: (user: string, role: SpaceRole) =>
+    // What may be chosen as a role here: the built-in roles, then the organisation's space roles (needs `members`).
+    roles: (signal?: AbortSignal) => request<{ roles: SpaceRoleChoice[] }>(base('/roles'), { signal }),
+    setMemberRole: (user: string, role: RoleRef) =>
       request<Member>(base(`/members/${enc(user)}`), { method: 'PATCH', body: { role } }),
     // Removing yourself is leaving the space.
     removeMember: (user: string) => request<void>(base(`/members/${enc(user)}`), { method: 'DELETE' }),

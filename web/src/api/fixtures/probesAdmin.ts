@@ -7,6 +7,12 @@ import { newDomain } from './routes/admin.ts'
 
 // What the contract suite does not record, and why.
 export const ADMIN_UNRECORDED: Record<string, string> = {
+  // Custom roles (3.7): no contract case makes a role yet (the Go API tests do).
+  'GET /api/admin/tenants/{}/roles 200': 'no contract case lists roles yet (the Go API tests do)',
+  'POST /api/admin/tenants/{}/roles 201': 'no contract case makes a role yet (the Go API tests do)',
+  'GET /api/admin/tenants/{}/roles/{} 200': 'no contract case reads a role yet (the Go API tests do)',
+  'PATCH /api/admin/tenants/{}/roles/{} 200': 'no contract case changes a role yet (the Go API tests do)',
+  'GET /api/spaces/default/roles 200': 'the contract server has no organization, so no space role to offer',
   'GET /api/admin/tenants/{}/members 200':
     'no contract case lists an organisation members page yet (the Go API tests do)',
   'PATCH /api/admin/tenants/{}/members/{} 200': 'no contract case changes a membership yet (the Go API tests do)',
@@ -279,6 +285,40 @@ export function adminProbes(fx: FixtureServer): Call[] {
     },
   ]
   const G = '/api/admin/groups/01GPONE001'
+  // Two custom roles of that organization, one of each level, and a space of it that offers its roles.
+  d.admin.roles['01TNTWO001'] = [
+    {
+      id: '01JRPROBE1',
+      scope: 'tenant',
+      name: 'Auditors',
+      description: 'Reads the audit log',
+      keys: ['tenant.audit.read', 'tenant.users.read'],
+      created: at,
+      updated: at,
+      holders: [{ kind: 'user', id: '01FXDAVE01', since: at }],
+    },
+    {
+      id: '01JRPROBE2',
+      scope: 'space',
+      name: 'Moderator',
+      description: '',
+      keys: ['space.read', 'space.write', 'space.members.manage'],
+      created: at,
+      updated: at,
+      holders: [],
+    },
+    {
+      id: '01JRPROBE3',
+      scope: 'space',
+      name: 'Reader plus',
+      description: '',
+      keys: ['space.read'],
+      created: at,
+      updated: at,
+      holders: [],
+    },
+  ]
+  const R = `${T}/roles`
   return [
     // the check page
     ['GET', '/api/spaces/default/checks'],
@@ -312,6 +352,18 @@ export function adminProbes(fx: FixtureServer): Call[] {
         return { emergency: true, confirm: (plan.body as { confirm: string }).confirm }
       },
     ],
+    // custom roles and who holds them
+    ['GET', R],
+    ['GET', `${R}?level=space`],
+    ['POST', R, { scope: 'tenant', name: 'Helpers', description: '', keys: ['tenant.groups.read'] }],
+    ['POST', R, { scope: 'space', name: 'Writers', keys: ['space.read', 'space.write'] }],
+    ['GET', `${R}/01JRPROBE1`],
+    ['GET', `${R}/01JRPROBE2`],
+    ['PATCH', `${R}/01JRPROBE1`, { description: 'Reads the log', keys: ['tenant.audit.read'] }],
+    ['PUT', `${R}/01JRPROBE1/holders/group/01GPONE001`],
+    ['DELETE', `${R}/01JRPROBE1/holders/group/01GPONE001`],
+    ['DELETE', `${R}/01JRPROBE3`],
+    ['GET', '/api/spaces/default/roles'],
     ['GET', '/api/account/joinable'],
     ['POST', '/api/join-requests', { tenant: 'gamma' }],
     ['POST', '/api/join-requests', { tenant: 'beta' }],

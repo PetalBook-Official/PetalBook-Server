@@ -58,7 +58,7 @@ import type {
   SessionInfo,
   SignInAnswer,
   SpaceInfo,
-  SpaceRole,
+  RoleRef,
   SyncState,
   IconColor,
   TagColor,
@@ -162,6 +162,7 @@ export const keys = {
   remote: (space: string) => ['space', space, 'remote'] as const,
   assetsRemote: (space: string) => ['space', space, 'remote', 'assets'] as const,
   members: (space: string) => ['space', space, 'members'] as const,
+  spaceRoles: (space: string) => ['space', space, 'roles'] as const,
   effectiveMembers: (space: string, q: string) => ['space', space, 'members', 'effective', q] as const,
   groupSearch: (q: string) => ['groups', 'search', q] as const,
   // The home page: the day's text (by day, "another" and language), where it comes from, and a person's favourites.
@@ -1045,6 +1046,17 @@ export function useMembers(space: string, enabled = true) {
   })
 }
 
+// What may be chosen as a role in the space: the built-in roles, then the organisation's space roles, each with whether
+// the caller may give it. Only whoever manages the members may ask.
+export function useSpaceRoles(space: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.spaceRoles(space),
+    queryFn: ({ signal }) => spaceApi(space).roles(signal),
+    enabled: enabled && space !== '',
+    staleTime: 10_000,
+  })
+}
+
 // A change of members changes the list of members, and what the space list
 // says of the caller (their own role and permissions, or the space itself when
 // they leave).
@@ -1083,15 +1095,14 @@ export function useGroupSearch(q: string, enabled = true) {
 export function useAddGroup(space: string) {
   const changed = useMembersChanged(space)
   return useMutation({
-    mutationFn: ({ groupId, role }: { groupId: string; role: SpaceRole }) => spaceApi(space).addGroup(groupId, role),
+    mutationFn: ({ groupId, role }: { groupId: string; role: RoleRef }) => spaceApi(space).addGroup(groupId, role),
     onSuccess: changed,
   })
 }
 export function useSetGroupRole(space: string) {
   const changed = useMembersChanged(space)
   return useMutation({
-    mutationFn: ({ groupId, role }: { groupId: string; role: SpaceRole }) =>
-      spaceApi(space).setGroupRole(groupId, role),
+    mutationFn: ({ groupId, role }: { groupId: string; role: RoleRef }) => spaceApi(space).setGroupRole(groupId, role),
     onSuccess: changed,
   })
 }
@@ -1103,15 +1114,14 @@ export function useRemoveGroup(space: string) {
 export function useAddMember(space: string) {
   const changed = useMembersChanged(space)
   return useMutation({
-    mutationFn: ({ username, role }: { username: string; role: SpaceRole }) =>
-      spaceApi(space).addMember(username, role),
+    mutationFn: ({ username, role }: { username: string; role: RoleRef }) => spaceApi(space).addMember(username, role),
     onSuccess: changed,
   })
 }
 export function useSetMemberRole(space: string) {
   const changed = useMembersChanged(space)
   return useMutation({
-    mutationFn: ({ user, role }: { user: string; role: SpaceRole }) => spaceApi(space).setMemberRole(user, role),
+    mutationFn: ({ user, role }: { user: string; role: RoleRef }) => spaceApi(space).setMemberRole(user, role),
     onSuccess: changed,
   })
 }

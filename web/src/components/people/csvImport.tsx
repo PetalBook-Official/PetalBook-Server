@@ -14,6 +14,9 @@ import { tp } from '@/i18n/people'
 export interface RoleOption {
   value: string
   label: string
+  // A role the caller may not give (it holds permissions they lack): listed, not chosen.
+  disabled?: boolean
+  title?: string
 }
 
 // The statuses of rows that a request would act on.
@@ -219,7 +222,7 @@ export function CsvBody({
               <Label htmlFor="csv-default-role">{tp.csv.defaultRole}</Label>
               <NativeSelect id="csv-default-role" value={csv.role} onChange={(e) => csv.setRole(e.target.value)}>
                 {roles.map((r) => (
-                  <option key={r.value} value={r.value}>
+                  <option key={r.value} value={r.value} disabled={r.disabled} title={r.title}>
                     {r.label}
                   </option>
                 ))}

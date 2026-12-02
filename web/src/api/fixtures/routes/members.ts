@@ -1,7 +1,15 @@
 // Who is in a space, and the groups in it; the search for people and groups to add; adding in a batch. No rule about who
 // may change what or about the last owner: a test that needs a refusal says so with `fx.fail`.
 
-import type { EffectiveMember, GroupMember, Member, MembersResponse, Permission, SpaceRole } from '../../types.ts'
+import type {
+  EffectiveMember,
+  GroupMember,
+  Member,
+  MembersResponse,
+  Permission,
+  RoleRef,
+  SpaceRole,
+} from '../../types.ts'
 import type { BatchRowOut } from '../../peopleTypes.ts'
 import { current } from './auth.ts'
 import type { AreaData } from '../data/area.ts'
@@ -9,15 +17,28 @@ import type { FixtureData, SpaceData } from '../data/model.ts'
 import type { UserRec } from '../data/people.ts'
 import { Refusal, remove, type Ctx, type Route } from '../kit.ts'
 import { spaceOf } from './files.ts'
+import { permissionsOfKeys } from './roles.ts'
 
-const ORDER: Record<SpaceRole, number> = { owner: 0, editor: 1, viewer: 2 }
-const PERMISSIONS: Record<SpaceRole, Permission[]> = {
+const BUILT_IN_PERMISSIONS: Record<SpaceRole, Permission[]> = {
   owner: ['read', 'write', 'members', 'manage'],
   editor: ['read', 'write'],
   viewer: ['read'],
 }
-const strongest = (a: SpaceRole | '', b: SpaceRole | ''): SpaceRole | '' =>
-  a === '' ? b : b === '' ? a : ORDER[a] <= ORDER[b] ? a : b
+// What a role gives: a built-in one's set, or the permissions of a space role of any organisation (an id that matches
+// no role gives nothing, as on the server).
+function permissionsOf(d: FixtureData, role: RoleRef): Permission[] {
+  if (role in BUILT_IN_PERMISSIONS) return BUILT_IN_PERMISSIONS[role as SpaceRole]
+  for (const list of Object.values(d.admin.roles)) {
+    const r = list.find((x) => x.id === role && x.scope === 'space')
+    if (r) return permissionsOfKeys(r.keys)
+  }
+  return []
+}
+// The more it gives, the stronger it is (the union a real server works out is not needed by what the pages show).
+const strength = (d: FixtureData, role: RoleRef) => permissionsOf(d, role).length
+const strongest = (d: FixtureData, a: RoleRef, b: RoleRef): RoleRef =>
+  a === '' ? b : b === '' ? a : strength(d, a) >= strength(d, b) ? a : b
+const rank = (d: FixtureData, role: RoleRef) => 5 - strength(d, role)
 
 const meOf = (d: FixtureData) => current(d.auth)
 const userOf = (d: FixtureData, id: string) => d.auth.users.find((u) => u.id === id)
@@ -30,11 +51,11 @@ function direct(d: FixtureData, s: SpaceData): AreaData['members'][string] {
 const groupsIn = (d: FixtureData, s: SpaceData) => (d.area.spaceGroups[s.info.id] ??= [])
 
 // The role the person has through the groups of the space.
-function viaGroups(d: FixtureData, s: SpaceData, userId: string): SpaceRole | '' {
-  let role: SpaceRole | '' = ''
+function viaGroups(d: FixtureData, s: SpaceData, userId: string): RoleRef {
+  let role: RoleRef = ''
   for (const g of groupsIn(d, s)) {
     const group = d.admin.groups.find((x) => x.id === g.groupId)
-    if (group?.members.includes(userId)) role = strongest(role, g.role)
+    if (group?.members.includes(userId)) role = strongest(d, role, g.role)
   }
   return role
 }
@@ -44,38 +65,38 @@ function syncInfo(d: FixtureData, s: SpaceData) {
   const me = meOf(d)
   const mine = direct(d, s).find((m) => m.userId === me?.id)
   const via = me ? viaGroups(d, s, me.id) : ''
-  const role = strongest(mine?.role ?? '', via) as SpaceRole
+  const role = strongest(d, mine?.role ?? '', via)
   Object.assign(s.info, {
     directRole: mine?.role ?? '',
     viaGroups: via !== '',
     role,
-    permissions: role ? PERMISSIONS[role] : [],
+    permissions: permissionsOf(d, role),
   })
 }
 
-function memberOf(d: FixtureData, s: SpaceData, row: { userId: string; role: SpaceRole }, full = true): Member {
+function memberOf(d: FixtureData, s: SpaceData, row: { userId: string; role: RoleRef }, full = true): Member {
   const u = userOf(d, row.userId)
   const via = viaGroups(d, s, row.userId)
-  const effective = strongest(row.role, via)
+  const effective = strongest(d, row.role, via)
   return {
     userId: row.userId,
     username: u?.username ?? '',
     name: u?.name ?? '',
     role: row.role,
-    permissions: PERMISSIONS[row.role],
+    permissions: permissionsOf(d, row.role),
     you: row.userId === meOf(d)?.id,
     // Only the list says how the groups add to the role.
     ...(full
       ? {
           viaGroups: via !== '',
-          effectiveRole: effective as SpaceRole,
-          effectivePermissions: effective ? PERMISSIONS[effective] : [],
+          effectiveRole: effective,
+          effectivePermissions: permissionsOf(d, effective),
         }
       : {}),
   }
 }
 
-function groupMember(d: FixtureData, g: { groupId: string; role: SpaceRole }): GroupMember {
+function groupMember(d: FixtureData, g: { groupId: string; role: RoleRef }): GroupMember {
   const group = d.admin.groups.find((x) => x.id === g.groupId)
   const me = meOf(d)
   return {
@@ -83,7 +104,7 @@ function groupMember(d: FixtureData, g: { groupId: string; role: SpaceRole }): G
     name: group?.name ?? '',
     source: group?.source ?? 'local',
     role: g.role,
-    permissions: PERMISSIONS[g.role],
+    permissions: permissionsOf(d, g.role),
     people: group?.members.length ?? 0,
     yours: !!me && !!group?.members.includes(me.id),
   }
@@ -101,7 +122,7 @@ function batchRow(
   seen: Set<string>,
 ): BatchRowOut {
   const name = String(row.user ?? '').trim()
-  const role = (row.role || 'editor') as SpaceRole
+  const role = row.role || 'editor'
   const out = (status: BatchRowOut['status'], u?: UserRec): BatchRowOut => ({
     row: i + 1,
     user: name,
@@ -126,7 +147,7 @@ export const memberRoutes: Route[] = [
     '/api/spaces/:space/members',
     (c): MembersResponse => {
       const s = spaceOf(c)
-      const rows = [...direct(c.data, s)].sort((a, b) => ORDER[a.role] - ORDER[b.role])
+      const rows = [...direct(c.data, s)].sort((a, b) => rank(c.data, a.role) - rank(c.data, b.role))
       return {
         members: rows.map((r) => memberOf(c.data, s, r)),
         groups: groupsIn(c.data, s).map((g) => groupMember(c.data, g)),
@@ -140,7 +161,7 @@ export const memberRoutes: Route[] = [
       const s = spaceOf(c)
       const u = c.data.auth.users.find((x) => x.username === c.body.username)
       if (!u) throw new Refusal(404, 'not_found', 'nobody has that name')
-      const row = { userId: u.id, role: c.body.role as SpaceRole }
+      const row = { userId: u.id, role: c.body.role as RoleRef }
       direct(c.data, s).push(row)
       return memberOf(c.data, s, row, false)
     },
@@ -157,7 +178,7 @@ export const memberRoutes: Route[] = [
       for (const r of results) summary[r.status] = (summary[r.status] ?? 0) + 1
       if (!c.body.dryRun)
         for (const r of results)
-          if (r.status === 'ok') direct(c.data, s).push({ userId: r.userId!, role: (r.role || 'editor') as SpaceRole })
+          if (r.status === 'ok') direct(c.data, s).push({ userId: r.userId!, role: r.role || 'editor' })
       return { dryRun: !!c.body.dryRun, results, summary }
     },
   ],
@@ -175,13 +196,13 @@ export const memberRoutes: Route[] = [
         .filter((u): u is UserRec => !!u && matches(u, q))
         .map((u) => {
           const own = direct(c.data, s).find((m) => m.userId === u.id)?.role ?? ''
-          const role = strongest(own, viaGroups(c.data, s, u.id))
+          const role = strongest(c.data, own, viaGroups(c.data, s, u.id))
           return {
             userId: u.id,
             username: u.username,
             name: u.name,
             role,
-            permissions: role ? PERMISSIONS[role] : [],
+            permissions: permissionsOf(c.data, role),
             directRole: own,
             groups: groupsIn(c.data, s)
               .filter((g) => c.data.admin.groups.find((x) => x.id === g.groupId)?.members.includes(u.id))
@@ -227,7 +248,7 @@ export const memberRoutes: Route[] = [
     '/api/spaces/:space/groups',
     (c): GroupMember => {
       const s = spaceOf(c)
-      const row = { groupId: c.body.groupId as string, role: c.body.role as SpaceRole }
+      const row = { groupId: c.body.groupId as string, role: c.body.role as RoleRef }
       groupsIn(c.data, s).push(row)
       syncInfo(c.data, s)
       return groupMember(c.data, row)

@@ -11,6 +11,7 @@ import {
   TriangleAlert,
   UserMinus,
   UserPlus,
+  BadgeCheck,
 } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -44,6 +45,9 @@ import { AdminPageActions } from '../AdminPageHeader'
 import { useAdminPaths } from '../TenantScope'
 import { Avatar } from './Avatar'
 import { EmergencyDialog } from './EmergencyDialog'
+import { PersonRolesDialog } from '../roles/SubjectRoles'
+import { useRolesAccess } from '../roles/useRolesAccess'
+import { tr } from '@/i18n/roles'
 
 // An organization's members (3.7). An organization manages memberships only: the role, the suspension and the removal
 // of a person's place in it. The account itself (its name, address, password, sign-in methods, tokens) is the person's,
@@ -72,6 +76,9 @@ export function MembersList({ tenant }: { tenant: string }) {
   const q = useDebounced(text.trim(), 300)
   const [role, setRole] = useState<'' | Role>('')
   const [state, setState] = useState<'' | MemberState>('')
+  // Whether the organisation's custom roles are offered here (on, and the person may read them), and whose are open.
+  const rolesOn = useRolesAccess().available
+  const [rolesOf, setRolesOf] = useState<OrgMember | null>(null)
   const [removing, setRemoving] = useState<OrgMember | null>(null)
   const [designating, setDesignating] = useState<{ member: OrgMember; on: boolean } | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -343,7 +350,7 @@ export function MembersList({ tenant }: { tenant: string }) {
           onNext: () => pages.next(next),
         }}
         actions={(m) =>
-          canManage || canSettings ? (
+          canManage || canSettings || rolesOn ? (
             <DropdownMenu>
               <DropdownMenuTrigger
                 aria-label={t.fmt.labelled(tm.more, m.name)}
@@ -352,6 +359,15 @@ export function MembersList({ tenant }: { tenant: string }) {
                 <Ellipsis className="size-4" aria-hidden="true" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-44">
+                {rolesOn && (
+                  <>
+                    <DropdownMenuItem className="min-h-10" onClick={() => setRolesOf(m)}>
+                      <BadgeCheck />
+                      {tr.subject.manage}
+                    </DropdownMenuItem>
+                    {(canManage || canSettings) && <DropdownMenuSeparator />}
+                  </>
+                )}
                 {canSettings && isAdminAccount(m) && m.state === 'active' && (
                   <>
                     <DropdownMenuItem
@@ -404,6 +420,7 @@ export function MembersList({ tenant }: { tenant: string }) {
           ) : undefined
         }
       />
+      {rolesOf && <PersonRolesDialog member={rolesOf} onClose={() => setRolesOf(null)} />}
       {designating && (
         <EmergencyDialog
           tenant={tenant}

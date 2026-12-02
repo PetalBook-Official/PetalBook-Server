@@ -28,6 +28,7 @@ export type SpaceUrls = ReturnType<typeof spaceUrls>
 export const ADMIN_SECTIONS = [
   'users',
   'groups',
+  'roles',
   'spaces',
   'storage',
   'security',
