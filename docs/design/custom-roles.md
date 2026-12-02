@@ -385,3 +385,45 @@ Only where the build differs from the text above.
   list holds a custom role yet, so a list being read at that moment is not kept.
 - Known and left: a `viewer` who holds `tenant.settings.write` through a role
   can set `domains.joinRole` to `member` (it never reaches administrator).
+
+### Step 3: the web pages
+
+Only where the build differs from §5.
+
+- **Where the pages are.** Roles is a section of the organisation's console (`/admin/t/<id>/roles`, or `/admin/roles` for
+  the person's own organisation): its entry is offered only in an organisation's console, while
+  `features.customRoles` is on and the person holds `tenant.users.read` (or `tenant.roles.manage`); a link to it
+  otherwise goes to the people. Both levels are on the one page, each with the built-in roles first (read only, the
+  organisation's open to show the keys they hold), then the custom ones with how many hold them. Opening a role is the
+  editor, a dialog on a computer and a sheet from the bottom on a phone (the same component as the add dialogs); someone
+  who may only read sees it with nothing to change. Writes are for `tenant.roles.manage`.
+- **The editor.** The organisation keys are a checklist by area (people, groups, spaces, data and audit, sign-in,
+  settings), one column in a narrow container and two in a wide one (container queries on the dialog, not the
+  viewport). The keys are the registry's (`api/generated/registries.json`) without the built-in-only ones; a key behind
+  a feature the organisation lacks (read from the organisation's settings) is disabled with the feature's name, and can
+  still be unticked when the role holds it. The one-line texts are in `i18n/roles` in both languages; a test fails when a
+  key of the registry has no text in either, or no area. A space role shows its four permissions, `read` ticked and
+  disabled. A name the server refuses (`role_exists`, `invalid_role`) is told at the name, the others (`role_limit`,
+  `outranked`) in the dialog.
+- **Holders** are listed in the editor of an organisation role (people, groups), with a search of the organisation's
+  members (`GET …/members?q=`) and groups (`GET /api/admin/groups?q=`) to give it to more, and "take back".
+- **A person and a group.** An organisation's console has no page of a person (the account is theirs), so a member's
+  roles open from the "Roles" item of the row menu of the members list; the page of a person, where the console is the
+  person's own organisation's, has a Roles tab. A group's dialog has a Roles section. Both read the organisation roles
+  they hold, and add or take back with `tenant.roles.manage`.
+- **Deleting** asks with how many hold the role; a space role that members or groups of spaces hold needs the choice of
+  viewer or editor before the button works. If the server says `role_in_use` (the role was taken up since the list was
+  read) the choice appears with the counts it sent.
+- **A space's members and groups.** The role picker is one select: the built-in roles, then the organisation's space
+  roles in a second group (only when it has any), read from `GET /api/spaces/{space}/roles` by whoever manages the
+  members. A choice with `assignable: false` is listed disabled with the reason; the same options are in the add dialogs.
+  A member whose role is the id of a custom role shows its name. Someone who may not read the list has no names: the role
+  is shown as "Custom (Read · Edit)", from the `permissions` of the member. `403 forbidden` with `reason: "outranked"`
+  (the client no longer takes it for the refused-origin notice) and `takeover_required` have texts of their own.
+- **Step-up** needs nothing in the pages: the role writes answer `403 reverify_required` and the app's one dialog
+  verifies and sends the request again. The fixtures ask for it on the same routes.
+- **What the server does not give the pages.** There is no read of the roles one person or one group holds. The person's
+  and the group's sections read the organisation's roles and, for each that has a holder of that kind, its holders (at
+  most 200), so a person's roles cost one request for each role they may hold, and a role held by more than 200 people may
+  not list a holder who is the 201st. A member's `role` in a space is an id, with no name beside it, so a member who may
+  not read the role list sees what it gives instead of its name.

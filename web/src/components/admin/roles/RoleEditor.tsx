@@ -132,8 +132,8 @@ export function RoleEditor({
           </>
         }
       >
-        <div className="grid min-w-0 gap-5 py-1" data-slot="role-editor">
-          <form id={FORM} className="grid min-w-0 gap-4" onSubmit={(e) => void submit(e)} noValidate>
+        <div className="grid min-w-0 grid-cols-1 gap-5 py-1" data-slot="role-editor">
+          <form id={FORM} className="grid min-w-0 grid-cols-1 gap-4" onSubmit={(e) => void submit(e)} noValidate>
             <Field
               label={tr.editor.name}
               requiredMark
@@ -194,8 +194,8 @@ function KeyChecklist({
     feature !== '' && settings.data?.settings.find((s) => s.key === feature)?.effective === false
   const helpId = useId()
   return (
-    <div className="grid min-w-0 gap-3" data-slot="role-keys">
-      <div className="grid gap-0.5">
+    <div className="grid min-w-0 grid-cols-1 gap-3" data-slot="role-keys">
+      <div className="grid grid-cols-1 gap-0.5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
           <span className="text-sm font-medium" id={`${helpId}-label`}>
             {tr.editor.keys}
@@ -212,7 +212,7 @@ function KeyChecklist({
         </p>
       </div>
       {groups.map((g) => (
-        <fieldset key={g.area} className="grid min-w-0 gap-1" data-area={g.area} aria-describedby={helpId}>
+        <fieldset key={g.area} className="grid min-w-0 grid-cols-1 gap-1" data-area={g.area} aria-describedby={helpId}>
           <legend className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground">{g.label}</legend>
           <ul className="grid min-w-0 grid-cols-1 gap-2 @lg/dialog:grid-cols-2">
             {g.keys.map((k) => {
@@ -265,10 +265,10 @@ function SpacePermissions({
   readOnly: boolean
 }) {
   return (
-    <fieldset className="grid min-w-0 gap-1" data-slot="role-permissions">
+    <fieldset className="grid min-w-0 grid-cols-1 gap-1" data-slot="role-permissions">
       <legend className="mb-0.5 text-sm font-medium">{tr.editor.keys}</legend>
       <p className="mb-1 text-xs text-muted-foreground">{tr.editor.spaceKeysHelp}</p>
-      <ul className="grid min-w-0 divide-y rounded-lg border">
+      <ul className="grid min-w-0 grid-cols-1 divide-y rounded-lg border">
         {SPACE_KEYS.map(({ key, permission }) => {
           const always = permission === 'read'
           return (

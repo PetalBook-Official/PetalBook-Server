@@ -80,8 +80,8 @@ function Level({
       id={`${id}-heading`}
       description={org ? tr.orgHelp : tr.spaceHelp}
     >
-      <div data-slot={id} className="grid min-w-0 gap-4">
-        <div className="grid gap-2">
+      <div data-slot={id} className="grid min-w-0 grid-cols-1 gap-4">
+        <div className="grid grid-cols-1 gap-2">
           <h4 className="text-xs font-medium text-muted-foreground">{tr.builtIn}</h4>
           <ul className="divide-y rounded-lg border" data-slot={`${id}-builtin`}>
             {org
@@ -90,7 +90,7 @@ function Level({
           </ul>
           <p className="text-xs text-muted-foreground">{tr.builtInHelp}</p>
         </div>
-        <div className="grid gap-2">
+        <div className="grid grid-cols-1 gap-2">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <h4 className="text-xs font-medium text-muted-foreground">
               {tr.customHeading} <span className="tabular-nums">({roles.length})</span>
@@ -166,12 +166,12 @@ function BuiltInOrg({ role }: { role: BuiltInOrgRole }) {
       <details className="group">
         <summary className="flex min-h-11 min-w-0 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 outline-none focus-visible:bg-muted/50 [&::-webkit-details-marker]:hidden">
           <span className="min-w-0 flex-1 basis-32 truncate text-sm font-medium">{t.roles[role.name]}</span>
-          <Badge variant="outline">
+          <span className="min-w-0 text-xs text-muted-foreground">
             {role.keys.length === 0 ? tr.builtInNothing : tr.builtInHolds(role.keys.length)}
-          </Badge>
+          </span>
         </summary>
         {role.keys.length > 0 && (
-          <ul className="grid gap-1.5 border-t bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          <ul className="grid grid-cols-1 gap-1.5 border-t bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
             {role.keys.map((k) => (
               <li key={k} className="min-w-0 break-words">
                 {keyText(k)}

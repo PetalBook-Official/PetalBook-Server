@@ -63,7 +63,7 @@ export function SubjectRoles({
   }
   return (
     <div
-      className="grid min-w-0 gap-3"
+      className="grid min-w-0 grid-cols-1 gap-3"
       data-slot="subject-roles"
       data-subject={id}
       aria-label={tr.subject.openFor(name)}
@@ -108,7 +108,7 @@ export function SubjectRoles({
         (addable.length === 0 ? (
           <p className="text-xs text-muted-foreground">{tr.subject.noneLeft}</p>
         ) : (
-          <div className="grid gap-1.5">
+          <div className="grid grid-cols-1 gap-1.5">
             <Label htmlFor={selectId}>{tr.subject.add}</Label>
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <div className="min-w-40 flex-1">
@@ -168,7 +168,7 @@ export function GroupRoles({ id, name }: { id: string; name: string }) {
   const { tenant, available, canManage } = useRolesAccess()
   if (!available) return null
   return (
-    <section className="grid min-w-0 gap-3" aria-labelledby={`group-roles-${id}`}>
+    <section className="grid min-w-0 grid-cols-1 gap-3" aria-labelledby={`group-roles-${id}`}>
       <h3 id={`group-roles-${id}`} className="text-sm font-semibold">
         {tr.subject.title}
       </h3>

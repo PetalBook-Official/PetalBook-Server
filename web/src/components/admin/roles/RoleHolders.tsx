@@ -36,11 +36,11 @@ export function RoleHolders({ tenant, role, canManage }: { tenant: string; role:
   const holders = detail.data?.holders
   return (
     <section
-      className="grid min-w-0 gap-4"
+      className="grid min-w-0 grid-cols-1 gap-4"
       aria-labelledby={`role-holders-${role.id}`}
       data-slot="role-holders-section"
     >
-      <div className="grid gap-0.5">
+      <div className="grid grid-cols-1 gap-0.5">
         <h4 id={`role-holders-${role.id}`} className="text-sm font-semibold">
           {tr.holders.title}
         </h4>
@@ -115,7 +115,7 @@ function HolderList({
   onTake: (h: RoleHolder) => Promise<void>
 }) {
   return (
-    <div className="grid min-w-0 gap-2" data-holders={kind}>
+    <div className="grid min-w-0 grid-cols-1 gap-2" data-holders={kind}>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <h5 className="text-xs font-medium text-muted-foreground">
           {title} <span className="tabular-nums">({total})</span>
@@ -251,7 +251,7 @@ function HolderPicker({
         </>
       }
     >
-      <div className="grid min-w-0 gap-3 py-1" data-slot="holder-picker">
+      <div className="grid min-w-0 grid-cols-1 gap-3 py-1" data-slot="holder-picker">
         <Input
           type="search"
           autoFocus
