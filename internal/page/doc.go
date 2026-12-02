@@ -124,6 +124,9 @@ func parseHeader(text string) (*yaml.Node, *Problem) {
 	if root.Kind == yaml.AliasNode {
 		root = root.Alias
 	}
+	if !withinValues(doc) {
+		return nil, &Problem{"bad_yaml", fmt.Sprintf("the header cannot be read: its aliases (*name) stand for more than %d values, or for what they are inside of", maxHeaderValues)}
+	}
 	if root.Kind == yaml.ScalarNode && root.ShortTag() == "!!null" {
 		return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}, nil
 	}
@@ -131,6 +134,54 @@ func parseHeader(text string) (*yaml.Node, *Problem) {
 		return nil, &Problem{"header_not_mapping", "the header is not a set of key: value fields"}
 	}
 	return root, nil
+}
+
+// maxHeaderValues is the most values a header may stand for with its aliases
+// followed. The readers of a header (Meta, InexactKeys) follow every alias, so
+// a header of a few lines whose aliases refer to aliases (`b: [*a, *a, ...]`,
+// `c: [*b, *b, ...]`) would otherwise cost what it stands for, billions of
+// values; no header a person writes comes near the limit.
+const maxHeaderValues = 100_000
+
+// withinValues reports whether what a header stands for, its aliases followed,
+// is at most maxHeaderValues values, and no alias is inside its own anchor
+// (which would stand for itself without end). What an anchor stands for is
+// counted once however many aliases refer to it, so this costs what is
+// written.
+func withinValues(doc *yaml.Node) bool {
+	size := map[*yaml.Node]int{}
+	open := map[*yaml.Node]bool{}
+	bad := false
+	var count func(n *yaml.Node) int
+	count = func(n *yaml.Node) int {
+		if bad {
+			return 0
+		}
+		if n.Kind == yaml.AliasNode {
+			c, ok := size[n.Alias]
+			if n.Alias == nil || !ok || open[n.Alias] {
+				bad = true
+				return 0
+			}
+			return c
+		}
+		if n.Anchor != "" {
+			open[n] = true
+		}
+		total := 1
+		for _, c := range n.Content {
+			if total += count(c); total > maxHeaderValues {
+				bad = true
+				return 0
+			}
+		}
+		if n.Anchor != "" {
+			open[n], size[n] = false, total
+		}
+		return total
+	}
+	count(doc)
+	return !bad
 }
 
 // badYAML is the problem of a header that is not YAML. The line it names is
