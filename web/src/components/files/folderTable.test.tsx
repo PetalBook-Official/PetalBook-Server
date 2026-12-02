@@ -8,7 +8,8 @@ import { QuickCaptureProvider } from '@/components/layout/QuickCapture'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { t } from '@/i18n'
 import { tc } from '@/i18n/console'
-import { click, installDomShims, mount, settle, type FxMounted } from '@/testing/harness'
+import { act } from 'react'
+import { byLabel, click, installDomShims, mount, settle, type FxMounted } from '@/testing/harness'
 import { browserPrefs, prefsStore, setPrefsStore, type PrefsStore } from '@/lib/prefsStore'
 import { readPrefs } from '@/lib/tablePrefs'
 import { forgetViewAs, startViewAs } from '@/lib/viewAs'
@@ -350,6 +351,43 @@ describe('on a phone', () => {
       expect([...watching.values()][0]).toBeGreaterThanOrEqual(3)
     } finally {
       proto.observe = real
+      restore()
+    }
+  })
+
+  // One rule for every row of a list, wide or narrow: a ctrl/⌘-click selects (with `write`), and a new tab is the middle
+  // click's or the menu's "Open in new tab", which every row has.
+  it('selects on a ctrl-click, and opens a page or a folder in a new tab from its menu', async () => {
+    const restore = phone()
+    const opened: unknown[][] = []
+    const realOpen = window.open
+    window.open = ((...a: unknown[]) => (opened.push(a), null)) as typeof window.open
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelectorAll('[data-slot="phone-rows"] > li').length === 4, 'the rows')
+      const row = (name: string) =>
+        [...document.querySelectorAll<HTMLElement>('[data-slot="phone-rows"] > li')].find((r) =>
+          r.textContent?.includes(name),
+        )!
+      const items = () => [...document.querySelectorAll('[role="menuitem"]')]
+      for (const name of ['Bravo', 'Sub']) {
+        const href = row(name).querySelector('a')!.getAttribute('href')
+        await act(async () => byLabel(`${t.manage.more}: ${name}`)!.click())
+        await settle(() => items().length > 0, `the menu of ${name}`)
+        expect(items().map((i) => i.textContent)).toContain(t.manage.openNewTab)
+        await click(items().find((i) => i.textContent === t.manage.openNewTab))
+        expect(opened.at(-1)).toEqual([href, '_blank', 'noopener'])
+        await settle(() => items().length === 0, 'the menu closed')
+      }
+      const link = row('Charlie').querySelector('a')!
+      await act(async () => {
+        link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))
+      })
+      await settle(() => row('Charlie').querySelector('[data-slot="row-check"]') !== null, 'the selection')
+      expect(row('Charlie').querySelector('[data-slot="row-check"]')!.getAttribute('aria-checked')).toBe('true')
+      expect(opened).toHaveLength(2)
+    } finally {
+      window.open = realOpen
       restore()
     }
   })

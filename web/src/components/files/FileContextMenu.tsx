@@ -1,6 +1,7 @@
 import { cn } from 'cn'
 import { createContext, useContext, useRef, useState, type MouseEvent, type ReactNode, type TouchEvent } from 'react'
 import {
+  ExternalLink,
   FilePlus2,
   FolderInput,
   FolderPlus,
@@ -118,6 +119,12 @@ export function FileContextMenu({
                 <ContextMenuItem onClick={() => ops.open(one)}>
                   <SquareArrowOutUpRight />
                   {t.manage.open}
+                </ContextMenuItem>
+              )}
+              {one && (
+                <ContextMenuItem onClick={() => ops.openInNewTab(one)}>
+                  <ExternalLink />
+                  {t.manage.openNewTab}
                 </ContextMenuItem>
               )}
               {one && canFavorite && <FavoriteItem item={one} />}

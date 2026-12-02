@@ -61,6 +61,8 @@ export interface FileOps {
   ready: boolean
   spaceName: string
   open: (item: FileItem) => void
+  // Opens it in a new tab (the menu's "Open in new tab": a touch screen has no middle click).
+  openInNewTab: (item: FileItem) => void
   // Makes a page in the folder and opens it; when the space has templates (and the folder is not the inbox, whose
   // pages are quick notes) the person first chooses one. `meta` is what the page starts with (a tag's page, say).
   newPage: (folder: string, meta?: PageMeta) => Promise<void>
@@ -231,6 +233,8 @@ export function FileOpsProvider({ children }: { children: ReactNode }) {
     ready: !tree.isPending,
     spaceName,
     open: (item) => navigate(item.kind === 'page' ? urls.page(item.id) : urls.folder(item.path)),
+    openInNewTab: (item) =>
+      void window.open(item.kind === 'page' ? urls.page(item.id) : urls.folder(item.path), '_blank', 'noopener'),
     newPage: async (folder, meta) => {
       const inbox = spaces.find((s) => s.id === spaceId)?.inbox ?? ''
       // A page made in the inbox is a quick note: the server uses the quick note default, nothing is asked.

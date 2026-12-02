@@ -36,6 +36,9 @@ export interface EntryState {
 }
 
 // Shift, ⌘ and Ctrl change what a click on an entry means; a plain click opens it.
+// The one rule of a click on an entry, in every list, wide rows and narrow alike: with `write`, a ctrl/⌘-click picks it
+// into the selection and a shift-click picks a range; a middle click (the browser's own, on the link) or the menu's
+// "Open in new tab" opens it in a new tab. Without `write` there is no selection and every click is the browser's.
 export function useEntryClick(state: EntryState) {
   const { write } = useSpacePermissions()
   return (e: MouseEvent) => {

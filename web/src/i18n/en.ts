@@ -209,6 +209,7 @@ export const en: Messages = {
   },
   manage: {
     open: 'Open',
+    openNewTab: 'Open in new tab',
     rename: 'Rename',
     move: 'Move to…',
     setType: 'Set type…',

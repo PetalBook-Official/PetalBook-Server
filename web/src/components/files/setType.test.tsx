@@ -134,6 +134,7 @@ describe('Set type… on a folder', () => {
     await rightClick('f:Work')
     expect(menuItems()).toEqual([
       t.manage.open,
+      t.manage.openNewTab,
       t.fav.addFolder,
       t.manage.rename,
       t.icons.menu,

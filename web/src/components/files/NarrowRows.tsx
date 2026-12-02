@@ -205,6 +205,8 @@ function NarrowRow({ row, spansFolders, state }: { row: TableRow; spansFolders: 
         to={to}
         {...drag.props}
         onClick={(e) => {
+          // The click rule of every list's rows (useEntryClick): ctrl/⌘-click selects, as on a wide row; a new tab is
+          // the middle click's or the menu's "Open in new tab".
           if (selecting && !(e.shiftKey || e.metaKey || e.ctrlKey)) {
             // A tap while something is selected picks the row instead of opening it.
             e.preventDefault()

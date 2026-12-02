@@ -201,6 +201,7 @@ export const zhCN = {
   },
   manage: {
     open: '打开',
+    openNewTab: '在新标签页打开',
     rename: '重命名',
     move: '移动到…',
     setType: '设置类型…',
