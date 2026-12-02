@@ -159,7 +159,7 @@ function useViewMode(space: string, source: ListSource): [ListViewMode, (m: List
   ]
 }
 
-function ViewSwitch({
+export function ViewSwitch({
   mode,
   onChange,
   table,
@@ -223,9 +223,10 @@ function ViewSwitch({
       >
         {modes.map(([m, label, Icon]) => item(m, label, Icon))}
       </div>
+      {/* The menu itself always opens: what in it needs the list (the views, the sort) waits while the list is busy,
+          and what does not (a new folder) is there as its own button was. */}
       <DropdownMenu>
         <DropdownMenuTrigger
-          disabled={disabled}
           aria-label={modesIn ? t.view.label : t.editor.more}
           title={modesIn ? t.view.label : t.editor.more}
           className={`${topBarButton} ${hideBefore[first]}`}
@@ -236,7 +237,7 @@ function ViewSwitch({
           {modesIn && (
             <DropdownMenuRadioGroup value={mode} onValueChange={(v) => onChange(v as ListViewMode)}>
               {modes.map(([m, label, Icon]) => (
-                <DropdownMenuRadioItem key={m} value={m}>
+                <DropdownMenuRadioItem key={m} value={m} disabled={disabled}>
                   <Icon />
                   {label}
                 </DropdownMenuRadioItem>
@@ -262,7 +263,7 @@ function ViewSwitch({
                   onValueChange={(v) => sort.onChange(v === 'default' ? '' : v)}
                 >
                   {sort.choices.map(([v, label]) => (
-                    <DropdownMenuRadioItem key={v} value={v || 'default'}>
+                    <DropdownMenuRadioItem key={v} value={v || 'default'} disabled={disabled}>
                       {label}
                     </DropdownMenuRadioItem>
                   ))}
