@@ -36,6 +36,16 @@ no migration.
   regard to case, and never `admin`, `member`, `viewer`, `owner` or `editor`.
 - Keys: any `tenant.*` key that is grantable (`authz.GrantableKeys`).
   An empty list is allowed (a role being prepared).
+- Four keys are built-in only and stay the administrator's:
+  `tenant.roles.manage` (§2.2), and the three that decide who signs in and as
+  whom. `tenant.signin.manage`: a provider answers for the identities linked
+  to it (a changed issuer signs in as anyone linked), and maps the provider's
+  groups to administrators and to groups that hold roles.
+  `tenant.mail.manage`: the sender carries the links and codes.
+  `tenant.domains.manage`: the domains say whose addresses are the
+  organisation's own, who joins by them and where they sign in. The first
+  review signed in as an administrator through each path of the first; no
+  rule per field is as sure as nobody else holding the key.
 - At most 50 roles of each level per organisation (`409 role_limit`).
 - An optional description of up to 200 characters (`roles.description`, new).
 

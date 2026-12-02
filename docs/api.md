@@ -12188,9 +12188,9 @@ held by the built-in site administrator only: no custom role may hold it.
 | `tenant.permissions.read` | tenant | — | List the permission keys |
 | `tenant.github.manage` | tenant | — | Install the site's GitHub App on the organisation's GitHub account, and see, change or disconnect the organisation's installations |
 | `tenant.storage.manage` | tenant | — | See, set, check and remove the organisation's storage target: the GitHub organisation its spaces' repositories are made in |
-| `tenant.domains.manage` | tenant | `features.domains` | Claim the organisation's email domains, verify them by DNS, keep others from making organisations on them, and remove them |
-| `tenant.signin.manage` | tenant | `features.ownSso` | Add, change, test and remove the organisation's own single sign-on providers (OpenID Connect and SAML), and route its verified domains to them |
-| `tenant.mail.manage` | tenant | `mail.ownSender` | See, change and remove the organisation's own mail sender (SMTP), and send a test message through it |
+| `tenant.domains.manage` | tenant | `features.domains` | Claim the organisation's email domains, verify them by DNS, keep others from making organisations on them, and remove them; held by the built-in administrator only |
+| `tenant.signin.manage` | tenant | `features.ownSso` | Add, change, test and remove the organisation's own single sign-on providers (OpenID Connect and SAML), and route its verified domains to them; held by the built-in administrator only |
+| `tenant.mail.manage` | tenant | `mail.ownSender` | See, change and remove the organisation's own mail sender (SMTP), and send a test message through it; held by the built-in administrator only |
 | `tenant.daily.manage` | tenant | `features.ownDaily` | See, switch on, write, try and remove the organisation's own daily text interfaces (the built-in ones and its own, with their keys) |
 | `tenant.captcha.manage` | tenant | `features.ownCaptcha` | See, set, try and remove the organisation's own captcha provider (Turnstile, reCAPTCHA, hCaptcha or the built-in image) and its keys |
 | `tenant.roles.manage` | tenant | `features.customRoles` | Make, change, delete and give the organisation's custom roles and the custom roles of its spaces; held by the built-in administrator only |

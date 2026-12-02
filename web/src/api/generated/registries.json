@@ -291,22 +291,22 @@
       "name": "tenant.domains.manage",
       "scope": "tenant",
       "feature": "features.domains",
-      "description": "Claim the organisation's email domains, verify them by DNS, keep others from making organisations on them, and remove them",
-      "builtInOnly": false
+      "description": "Claim the organisation's email domains, verify them by DNS, keep others from making organisations on them, and remove them; held by the built-in administrator only",
+      "builtInOnly": true
     },
     {
       "name": "tenant.signin.manage",
       "scope": "tenant",
       "feature": "features.ownSso",
-      "description": "Add, change, test and remove the organisation's own single sign-on providers (OpenID Connect and SAML), and route its verified domains to them",
-      "builtInOnly": false
+      "description": "Add, change, test and remove the organisation's own single sign-on providers (OpenID Connect and SAML), and route its verified domains to them; held by the built-in administrator only",
+      "builtInOnly": true
     },
     {
       "name": "tenant.mail.manage",
       "scope": "tenant",
       "feature": "mail.ownSender",
-      "description": "See, change and remove the organisation's own mail sender (SMTP), and send a test message through it",
-      "builtInOnly": false
+      "description": "See, change and remove the organisation's own mail sender (SMTP), and send a test message through it; held by the built-in administrator only",
+      "builtInOnly": true
     },
     {
       "name": "tenant.daily.manage",

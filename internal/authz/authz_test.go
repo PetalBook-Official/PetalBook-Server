@@ -349,3 +349,24 @@ func TestRolesManageIsBuiltInOnly(t *testing.T) {
 		t.Fatal("the subject builder lets a role hold tenant.roles.manage")
 	}
 }
+
+// The keys that decide who signs in to an organisation, and as whom, are built-in only: its sign-in providers (who
+// answers for an identity), its mail sender (who carries the links and codes) and its domains (whose addresses are
+// its own). A custom role that held one could sign in as an administrator.
+func TestTheKeysOfSigningInAreBuiltInOnly(t *testing.T) {
+	t.Parallel()
+	admin, _ := authz.RoleSet(authz.RoleTenantAdmin)
+	for _, k := range []authz.Key{authz.TenantSigninManage, authz.TenantMailManage, authz.TenantDomainsManage} {
+		if k.Grantable() || authz.GrantableKeys().Has(k) {
+			t.Errorf("a custom role may hold %s", k)
+		}
+		if !admin.Has(k) {
+			t.Errorf("the administrator does not hold %s", k)
+		}
+		got := authz.Subject{Tenant: map[string]authz.Set{"A": {}}, Members: map[string]authz.Member{"A": {Role: "member", State: authz.MemberActive}}}.
+			WithGrants([]authz.Grant{{Scope: authz.ScopeTenant, Tenant: "A", Keys: authz.Of(k)}})
+		if got.Can(k, "A") {
+			t.Errorf("the subject builder lets a role hold %s", k)
+		}
+	}
+}

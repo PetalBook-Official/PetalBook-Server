@@ -35,7 +35,7 @@ func managerFx(t *testing.T, a *acc, more ...string) *tenFx {
 	t.Helper()
 	f := newTenFx(t, a)
 	keys := append([]string{"tenant.users.read", "tenant.users.manage", "tenant.invites.manage", "tenant.groups.read", "tenant.groups.manage",
-		"tenant.settings.read", "tenant.settings.write", "tenant.signin.manage", "tenant.bulk.run"}, more...)
+		"tenant.settings.read", "tenant.settings.write", "tenant.bulk.run"}, more...)
 	grantRole(t, a, "RMGR", store.RoleScopeTenant, f.tenB, store.GrantToUser, f.userB, keys...)
 	return f
 }
@@ -138,27 +138,34 @@ func TestAManagerOfGroupsHoldsTheRolesOfTheGroupsTheyFill(t *testing.T) {
 	})
 }
 
-// The same for what a sign-in provider of the organisation does by itself: its administrators' groups make
-// administrators, and the groups it maps hold roles.
-func TestAProviderIsMappedOnlyToWhatTheManagerHolds(t *testing.T) {
+// What a sign-in provider of the organisation does by itself (its administrators' groups make administrators, the
+// groups it maps hold roles, its issuer answers for the identities linked to it) is the administrator's alone: no
+// custom role holds the key, so a manager by role changes no provider.
+func TestNoCustomRoleChangesASignInProvider(t *testing.T) {
 	t.Parallel()
 	idp := proofIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newSSOFx(t, a, idp)
 		own := f.orgProvider(t, f.admB, f.tenB, "acme-sso", nil)
 		mgr := f.member(t, f.admB, "mgr")
-		grantRole(t, a, "RMGR", store.RoleScopeTenant, f.tenB, store.GrantToUser, mustUserID(t, a, "mgr"), "tenant.signin.manage", "tenant.settings.read", "tenant.users.read")
-		synced := f.admB.mkGroup(t, "Synced B", "synced")
-		auditors := f.admB.do("POST", rolesPath(f.tenB), map[string]any{"name": "Auditors", "keys": []string{"tenant.audit.read"}}).want(t, 201, "").body["role"].(map[string]any)["id"].(string)
-		f.admB.do("PUT", holderPath(f.tenB, auditors, "group", synced), nil).want(t, 204, "")
+		for _, k := range []string{"tenant.signin.manage", "tenant.mail.manage", "tenant.domains.manage"} {
+			f.admB.do("POST", rolesPath(f.tenB), map[string]any{"name": "R " + k, "keys": []string{k}}).want(t, 400, "invalid_role")
+		}
+		grantRole(t, a, "RMGR", store.RoleScopeTenant, f.tenB, store.GrantToUser, mustUserID(t, a, "mgr"), "tenant.settings.read", "tenant.settings.write", "tenant.users.read", "tenant.users.manage")
 		path := providersPath(f.tenB) + "/" + own
-		admins := map[string]any{"groups": map[string]any{"enabled": true, "claim": "groups", "adminGroups": []string{"ops"}}}
-		mapped := map[string]any{"groups": map[string]any{"enabled": true, "claim": "groups", "map": []any{map[string]any{"value": "staff", "groupId": synced}}}}
-		wantOutranked(t, mgr.do("PATCH", path, admins))
-		wantOutranked(t, mgr.do("PATCH", path, mapped))
-		// The administrator is not refused for it (the organisation may not have administrators by group at all).
-		notOutranked(t, f.admB.do("PATCH", path, admins))
-		f.admB.do("PATCH", path, mapped).want(t, 200, "")
+		for _, body := range []map[string]any{
+			{"groups": map[string]any{"enabled": true, "claim": "groups", "adminGroups": []string{"ops"}}},
+			{"groups": map[string]any{"claim": "dept"}},
+			{"oidc": map[string]any{"issuer": "https://other.example"}},
+		} {
+			mgr.do("PATCH", path, body).want(t, 403, "forbidden")
+		}
+		mgr.do("POST", providersPath(f.tenB), map[string]any{"type": "oidc", "slug": "mine"}).want(t, 403, "forbidden")
+		mgr.do("DELETE", path, nil).want(t, 403, "forbidden")
+		// The administrator is not refused for the same change.
+		if r := f.admB.do("PATCH", path, map[string]any{"groups": map[string]any{"enabled": true, "claim": "groups", "adminGroups": []string{"ops"}}}); r.code == 403 && r.body["code"] == "forbidden" {
+			t.Fatalf("the administrator is refused: %s", r.raw)
+		}
 	})
 }
 
