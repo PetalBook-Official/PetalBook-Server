@@ -82,3 +82,36 @@ describe('the width of the main column', () => {
     expect(committed.every((b) => b)).toBe(true)
   })
 })
+
+describe('a part of the page that does not render again when the column arrives', () => {
+  it('is still told its width', async () => {
+    const seen: boolean[] = []
+    function Probe() {
+      const below = useMainBelow(600)
+      seen.push(below)
+      return <i>{String(below)}</i>
+    }
+    // Made once: React keeps it as it is when the shell renders again with the column.
+    const probe = <Probe />
+    function Shell() {
+      const [el, setEl] = useState<HTMLElement | null>(null)
+      return (
+        <div
+          ref={(node) => {
+            if (!node) return setEl(null)
+            Object.defineProperty(node, 'clientWidth', { configurable: true, get: () => 420 })
+            setEl(node)
+          }}
+        >
+          <MainWidthProvider el={el}>{probe}</MainWidthProvider>
+        </div>
+      )
+    }
+    window.innerWidth = 1280
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    await act(async () => root!.render(<Shell />))
+    expect(host.querySelector('i')!.textContent).toBe('true')
+  })
+})

@@ -6,21 +6,27 @@ import { createContext, useContext, useLayoutEffect, useState, useSyncExternalSt
 export class MainWidth {
   private listeners = new Set<() => void>()
   private el: HTMLElement | null = null
+  // A width read by `attach` that the subscribers have not been told of (one that did not render again with it).
+  private unsent = false
   constructor(public width = Infinity) {}
   subscribe = (fn: () => void) => {
     this.listeners.add(fn)
     return () => void this.listeners.delete(fn)
   }
   set(width: number) {
-    if (width === this.width) return
+    if (width === this.width && !this.unsent) return
     this.width = width
+    this.unsent = false
     this.listeners.forEach((fn) => fn())
   }
   /** Reads a column it has not read yet, without telling anyone: for the render that is drawing the page now. */
   attach(el: HTMLElement | null) {
     if (!el || el === this.el) return
     this.el = el
-    this.width = el.clientWidth || Infinity
+    const width = el.clientWidth || Infinity
+    if (width === this.width) return
+    this.width = width
+    this.unsent = true
   }
 }
 
