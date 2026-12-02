@@ -319,6 +319,8 @@ func (s *Service) settingsChanged(tenant string) {
 	if !s.st.CustomRoles() {
 		return
 	}
+	// The same for what a custom role of a space gives (the access cache of the spaces).
+	s.cfg.Spaces.RolesGateChanged(tenant)
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
 	s.gen++

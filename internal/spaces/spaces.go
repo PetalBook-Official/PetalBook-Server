@@ -77,13 +77,15 @@ var (
 type Info struct {
 	ID   string
 	Name string
-	// Role is the built-in role whose permissions are the user's effective ones
-	// (their direct role and their groups' roles together); "" for an
-	// administrator who is not a member.
+	// Role names the user's effective permissions (their direct role and their
+	// groups' roles together): the built-in role that holds exactly them (the
+	// owner only when the owner role itself is held), else the id of a space
+	// role that holds exactly them, else ""; "" too for an administrator who
+	// is not a member. Perms is what decides, never this.
 	Role string
-	// DirectRole is the user's own role as a member, "" when they reach the
-	// space only through groups; ViaGroups is whether a group of theirs is a
-	// member of it.
+	// DirectRole is the user's own role as a member, named as Role names it,
+	// "" when they reach the space only through groups; ViaGroups is whether
+	// a group of theirs is a member of it.
 	DirectRole string
 	ViaGroups  bool
 	// Perms is what the user may do here. Everything that decides access reads
@@ -318,6 +320,11 @@ type Manager struct {
 	// before a removal cannot put the removed member back.
 	listGen uint64
 	closed  bool
+	// roleIDs numbers the custom roles that name a cell (see roleTable), and customIn is the organisations whose
+	// custom roles are in the cached lists: a change of the feature custom roles of one drops them
+	// (RolesGateChanged). Both unused while no custom role is held.
+	roleIDs  roleTable
+	customIn map[string]bool
 
 	authors authorCache // names for commits, by user id (see AuthorByID)
 
@@ -544,7 +551,7 @@ func (m *Manager) list(ctx context.Context, userID string) ([]Info, error) {
 		if err != nil {
 			return nil, err
 		}
-		l = append(l, cl.info(mt))
+		l = append(l, m.cellInfo(cl, mt))
 	}
 	sortedInfos(l)
 	return l, nil
@@ -1382,6 +1389,20 @@ func (m *Manager) MembershipChanged(userIDs ...string) {
 	if fn != nil {
 		fn(userIDs...)
 	}
+}
+
+// RolesGateChanged says the feature custom roles of a tenant ("" for any) may have changed, which decides whether
+// its custom space roles give anything: the cached lists that hold one of its roles are read again. Nothing is
+// dropped while no cached list holds a custom role of it.
+func (m *Manager) RolesGateChanged(tenant string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if tenant == "" && len(m.customIn) == 0 || tenant != "" && !m.customIn[tenant] {
+		return
+	}
+	m.listGen++
+	m.cache.dropAll()
+	clear(m.customIn)
 }
 
 // OnMembershipChanged registers fn, called with the people of every

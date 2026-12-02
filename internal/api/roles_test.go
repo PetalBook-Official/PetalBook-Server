@@ -153,10 +153,11 @@ func TestARoleIsHeldToTheRulesOfNamesKeysScopesAndLimits(t *testing.T) {
 		post(map[string]any{"name": "ok", "keys": []string{"site.status.read"}}).want(t, 400, "invalid_role")
 		post(map[string]any{"name": "ok", "keys": []string{"space.read"}}).want(t, 400, "invalid_role")
 		post(map[string]any{"name": "ok", "keys": []string{"tenant.roles.manage"}}).want(t, 400, "invalid_role")
-		// The spaces' level is the next part's.
-		post(map[string]any{"name": "ok", "scope": "space", "keys": []string{"space.read"}}).want(t, 400, "invalid_role")
+		// The spaces' level has its own keys (spaceroles_test.go); an organisation's key is none of them.
+		post(map[string]any{"name": "ok", "scope": "space", "keys": []string{"tenant.users.read"}}).want(t, 400, "invalid_role")
 		post(map[string]any{"name": "ok", "scope": "planet"}).want(t, 400, "invalid_role")
-		f.admB.do("GET", rolesPath(f.tenB)+"?level=space", nil).want(t, 400, "invalid_role")
+		f.admB.do("GET", rolesPath(f.tenB)+"?level=space", nil).want(t, 200, "")
+		f.admB.do("GET", rolesPath(f.tenB)+"?level=planet", nil).want(t, 400, "invalid_role")
 		// An empty list of keys is a role being prepared; the name is unique without regard to case.
 		first := post(map[string]any{"name": "Prepared"}).want(t, 201, "").body["role"].(map[string]any)["id"].(string)
 		post(map[string]any{"name": "prepared"}).want(t, 409, "role_exists")

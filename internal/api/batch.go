@@ -235,7 +235,7 @@ func (s *server) addMembersBatch(c *call) {
 			}
 			// Told they were added, as with a single add; a failure is only logged.
 			err := store.NotifyUser(c.r.Context(), s.opt.Store.Q(), r.UserID, store.NotifyInvite, c.sp.Info.ID,
-				map[string]string{"space": c.sp.Info.Name, "role": r.Role, "by": c.user().Name}, now)
+				map[string]string{"space": c.sp.Info.Name, "role": s.roleLabel(c.r.Context(), r.Role), "by": c.user().Name}, now)
 			if err != nil {
 				s.log.Warn("could not write a notification", "error", err)
 			}

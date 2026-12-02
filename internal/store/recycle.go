@@ -764,6 +764,11 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 			}
 		}
 	}
+	// A custom space role that was deleted while the space was in the bin comes back as viewer: an id nothing
+	// resolves would give nothing, and the person should still read what they could.
+	if err := DropDanglingSpaceRoles(ctx, q, item.SpaceID); err != nil {
+		return out, err
+	}
 	// An owner named is made an owner, in the same tenant and only if they can
 	// be one (they exist, are not deleted, are not disabled).
 	if owner != "" {

@@ -206,9 +206,29 @@ func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string
 				}
 			}
 			now := m.opt.Now()
+			// What each role of the rows is worth, asked once for each in this transaction (a role the
+			// organisation does not have is invalid, one the caller does not hold forbidden).
+			verdict := map[string]string{}
 			for _, i := range chunk {
 				if in[out[i].UserID] {
 					out[i].Status = BatchAlready
+					continue
+				}
+				v, seen := verdict[out[i].Role]
+				if !seen {
+					switch err := m.checkRoles(ctx, q, h, actorID, []string{out[i].Role}, nil); {
+					case err == nil:
+					case errors.Is(err, ErrInvalid):
+						v = BatchInvalid
+					case errors.Is(err, store.ErrOutranked):
+						v = BatchForbidden
+					default:
+						return err
+					}
+					verdict[out[i].Role] = v
+				}
+				if v != "" {
+					out[i].Status = v
 					continue
 				}
 				if dry {

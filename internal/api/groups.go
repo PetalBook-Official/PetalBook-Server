@@ -65,13 +65,16 @@ type groupMemberResp struct {
 	GroupID string `json:"groupId"`
 	Name    string `json:"name"`
 	Source  string `json:"source"`
-	Role    string `json:"role"`
-	People  int    `json:"people"`
-	Yours   bool   `json:"yours"`
+	// Role is what is stored: a built-in role's name or the id of a space role of the organisation;
+	// Permissions what it gives in the space.
+	Role        string   `json:"role"`
+	Permissions []string `json:"permissions"`
+	People      int      `json:"people"`
+	Yours       bool     `json:"yours"`
 }
 
 func toGroupMember(g store.SpaceGroup) groupMemberResp {
-	return groupMemberResp{g.GroupID, g.Name, g.Source, g.Role, g.People, g.Yours}
+	return groupMemberResp{g.GroupID, g.Name, g.Source, g.Role, g.Perms.Names(), g.People, g.Yours}
 }
 
 func toGroupMembers(l []store.SpaceGroup) []groupMemberResp {
@@ -396,13 +399,19 @@ func (s *server) adminGroupSpaces(c *call) {
 		return
 	}
 	type item struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-		Role string `json:"role"`
+		ID          string   `json:"id"`
+		Name        string   `json:"name"`
+		Role        string   `json:"role"`
+		Permissions []string `json:"permissions"`
+	}
+	sets, err := s.spaces.RoleSets(c.r.Context(), s.groupTenant(c, c.r.PathValue("group")))
+	if err != nil {
+		s.fail(c.w, err)
+		return
 	}
 	items := make([]item, len(rows))
 	for i, r := range rows {
-		items[i] = item{r.ID, r.Name, r.Role}
+		items[i] = item{r.ID, r.Name, r.Role, spaces.PermsOfRole(sets, r.Role).Names()}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Items []item `json:"items"`
@@ -451,13 +460,21 @@ func (s *server) effectiveMembers(c *call) {
 		Role    string `json:"role"`
 	}
 	type item struct {
-		UserID     string `json:"userId"`
-		Username   string `json:"username"`
-		Name       string `json:"name"`
-		Role       string `json:"role"`
-		DirectRole string `json:"directRole"`
-		Groups     []via  `json:"groups"`
-		You        bool   `json:"you"`
+		UserID   string `json:"userId"`
+		Username string `json:"username"`
+		Name     string `json:"name"`
+		// Role names what the person may do together (spaces.EffectiveRole), "" when no role holds exactly that;
+		// Permissions are those; DirectRole is their own stored role.
+		Role        string   `json:"role"`
+		Permissions []string `json:"permissions"`
+		DirectRole  string   `json:"directRole"`
+		Groups      []via    `json:"groups"`
+		You         bool     `json:"you"`
+	}
+	sets, err := s.spaces.RoleSets(c.r.Context(), c.sp.Info.TenantID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
 	}
 	items := make([]item, len(rows))
 	for i, r := range rows {
@@ -465,7 +482,8 @@ func (s *server) effectiveMembers(c *call) {
 		for j, x := range r.Groups {
 			g[j] = via{x.GroupID, x.Name, x.Role}
 		}
-		items[i] = item{r.UserID, r.Username, r.Name, spaces.EffectiveRole(r.DirectRole, r.Groups), r.DirectRole, g, r.UserID == c.user().ID}
+		role, ps := spaces.EffectiveRole(sets, r.DirectRole, r.Groups)
+		items[i] = item{r.UserID, r.Username, r.Name, role, ps.Names(), r.DirectRole, g, r.UserID == c.user().ID}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Items []item `json:"items"`
@@ -486,7 +504,7 @@ func (s *server) addSpaceGroup(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	s.auditGroup(c, s.groupTenant(c, g.GroupID), "space_group_added", "", map[string]any{"space": c.sp.Info.ID, "group": g.GroupID, "role": g.Role})
+	s.auditGroup(c, s.groupTenant(c, g.GroupID), "space_group_added", "", map[string]any{"space": c.sp.Info.ID, "group": g.GroupID, "role": g.Role, "roleName": s.roleLabel(c.r.Context(), g.Role)})
 	writeJSON(c.w, http.StatusCreated, toGroupMember(*g))
 }
 
@@ -503,18 +521,18 @@ func (s *server) patchSpaceGroup(c *call) {
 		return
 	}
 	if old != g.Role {
-		s.auditGroup(c, s.groupTenant(c, g.GroupID), "space_group_changed", "", map[string]any{"space": c.sp.Info.ID, "group": g.GroupID, "role": map[string]string{"old": old, "new": g.Role}})
+		s.auditGroup(c, s.groupTenant(c, g.GroupID), "space_group_changed", "", map[string]any{"space": c.sp.Info.ID, "group": g.GroupID, "role": map[string]string{"old": old, "new": g.Role}, "roleName": map[string]string{"old": s.roleLabel(c.r.Context(), old), "new": s.roleLabel(c.r.Context(), g.Role)}})
 	}
 	writeJSON(c.w, http.StatusOK, toGroupMember(*g))
 }
 
 func (s *server) deleteSpaceGroup(c *call) {
 	id := c.r.PathValue("group")
-	old, err := s.spaces.RemoveSpaceGroup(c.r.Context(), c.sp, id)
+	old, err := s.spaces.RemoveSpaceGroup(c.r.Context(), c.sp, c.user().ID, id)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	s.auditGroup(c, s.groupTenant(c, id), "space_group_removed", "", map[string]any{"space": c.sp.Info.ID, "group": id, "role": old})
+	s.auditGroup(c, s.groupTenant(c, id), "space_group_removed", "", map[string]any{"space": c.sp.Info.ID, "group": id, "role": old, "roleName": s.roleLabel(c.r.Context(), old)})
 	c.w.WriteHeader(http.StatusNoContent)
 }

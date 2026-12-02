@@ -145,7 +145,7 @@ func TestRoleActsGiveNoMoreThanTheCallerHolds(t *testing.T) {
 		if _, err := st.TakeRole(ctx, weak, tenB, "R3", store.GrantToUser, ids[1]); !errors.Is(err, store.ErrOutranked) {
 			t.Fatalf("taking back a role whose keys the caller lacks: %v", err)
 		}
-		if _, err := st.RemoveRole(ctx, weak, tenB, "R3"); !errors.Is(err, store.ErrOutranked) {
+		if _, err := st.RemoveRole(ctx, weak, tenB, "R3", ""); !errors.Is(err, store.ErrOutranked) {
 			t.Fatalf("deleting a role whose keys the caller lacks: %v", err)
 		}
 		if n := count(t, st, `SELECT COUNT(*) FROM role_grants WHERE role_id = 'R3'`); n != 1 {
@@ -155,7 +155,7 @@ func TestRoleActsGiveNoMoreThanTheCallerHolds(t *testing.T) {
 		if _, err := st.GiveRole(ctx, everything(), store.DefaultTenantID, "R3", store.GrantToUser, ids[1], time.Now()); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a role of another organisation: %v", err)
 		}
-		rm, err := st.RemoveRole(ctx, everything(), tenB, "R3")
+		rm, err := st.RemoveRole(ctx, everything(), tenB, "R3", "")
 		if err != nil || rm.People != 1 || len(rm.Reach) != 1 || rm.Reach[0] != ids[1] {
 			t.Fatalf("%+v %v", rm, err)
 		}

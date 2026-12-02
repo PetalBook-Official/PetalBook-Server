@@ -457,6 +457,7 @@ var routeTable = []route{
 
 	{"GET", "/api/spaces/{space}/members", inSpace(perm.Read).always(), true, false, false, (*server).listMembers},
 	{"GET", "/api/spaces/{space}/members/effective", inSpace(perm.Read).always(), true, false, false, (*server).effectiveMembers},
+	{"GET", "/api/spaces/{space}/roles", inSpace(perm.Members).always(), true, false, false, (*server).listSpaceRoles},
 	{"POST", "/api/spaces/{space}/groups", inSpace(perm.Members).always(), true, false, false, (*server).addSpaceGroup},
 	{"PATCH", "/api/spaces/{space}/groups/{group}", inSpace(perm.Members).always(), true, false, false, (*server).patchSpaceGroup},
 	{"DELETE", "/api/spaces/{space}/groups/{group}", inSpace(perm.Members).always(), true, false, false, (*server).deleteSpaceGroup},

@@ -95,3 +95,34 @@ func SpaceKey(p perm.Perm) Key {
 	}
 	panic("authz: no key for space permission " + p.String())
 }
+
+// SpacePerms is the set of space permissions the key names give: the four keys of a space, by name. A name that
+// is not one of them (a tenant key, one that does not exist) gives nothing. It is how a space role's stored keys
+// become the byte the access cache holds.
+func SpacePerms(names []string) perm.Set {
+	var s perm.Set
+	for _, n := range names {
+		switch n {
+		case "space.read":
+			s |= perm.Of(perm.Read)
+		case "space.write":
+			s |= perm.Of(perm.Write)
+		case "space.members.manage":
+			s |= perm.Of(perm.Members)
+		case "space.manage":
+			s |= perm.Of(perm.Manage)
+		}
+	}
+	return s
+}
+
+// SpaceKeyNames lists the keys of a set of space permissions, in the order of the permissions.
+func SpaceKeyNames(s perm.Set) []string {
+	out := []string{}
+	for _, p := range []perm.Perm{perm.Read, perm.Write, perm.Members, perm.Manage} {
+		if s.Has(p) {
+			out = append(out, SpaceKey(p).Name())
+		}
+	}
+	return out
+}

@@ -412,14 +412,9 @@ func (p *Provider) GitToken(ctx context.Context, r *store.Remote, staging bool) 
 	name := p.name()
 	if !staging {
 		// Manage may come directly or through a group: the union counts.
-		roles, disabled, err := store.MemberStanding(ctx, p.m.opt.Store.Q(), r.SpaceID, r.CredUserID)
+		ps, disabled, err := store.MemberStanding(ctx, p.m.opt.Store.Q(), r.SpaceID, r.CredUserID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return "", p.offlineErr(err)
-		}
-		var ps perm.Set
-		for _, role := range roles {
-			rp, _ := perm.ForRole(role)
-			ps |= rp
 		}
 		if errors.Is(err, store.ErrNotFound) || disabled || !ps.Has(perm.Manage) {
 			return "", credErr(connections.CodeConnectionMissing, "the "+name+" connection this space syncs with belongs to someone who can no longer manage it; connect another", nil)

@@ -802,11 +802,10 @@ func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdm
 			AND EXISTS (SELECT 1 FROM spaces s WHERE s.id = oauth_grant_spaces.space_id AND s.tenant_id = ?)`, user, tenant); err != nil {
 			return err
 		}
-		// Their custom roles of the tenant: held in it, by a role of it, or in
-		// one of its spaces.
+		// Their custom roles of the tenant: held in it, or by a role of it. (A space role is held through the
+		// space_members row, deleted above.)
 		_, err = q.Exec(ctx, `DELETE FROM role_grants WHERE subject_kind = 'user' AND subject_id = ? AND (tenant_id = ?
-			OR tenant_id = '' AND (role_id IN (SELECT id FROM roles WHERE tenant_id = ?)
-				OR space_id <> '' AND space_id IN (SELECT id FROM spaces WHERE tenant_id = ?)))`, user, tenant, tenant, tenant)
+			OR tenant_id = '' AND role_id IN (SELECT id FROM roles WHERE tenant_id = ?))`, user, tenant, tenant)
 		return err
 	})
 	return out, err

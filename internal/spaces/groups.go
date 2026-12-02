@@ -420,7 +420,7 @@ func (g GroupGain) Empty() bool { return len(g.Spaces) == 0 && len(g.Roles) == 0
 // gainedByJoining lists the spaces in which joining the group gives the
 // person a permission they do not hold there now, in order.
 func gainedByJoining(ctx context.Context, q store.Q, groupID, userID string) ([]string, error) {
-	roles, err := store.GroupSpaceRoles(ctx, q, groupID)
+	roles, err := store.GroupSpacePerms(ctx, q, groupID)
 	if err != nil || len(roles) == 0 {
 		return nil, err
 	}
@@ -430,15 +430,11 @@ func gainedByJoining(ctx context.Context, q store.Q, groupID, userID string) ([]
 	}
 	held := map[string]perm.Set{}
 	for _, a := range have {
-		for _, r := range []string{a.Role, a.GroupRole} {
-			if s, ok := perm.ForRole(r); ok {
-				held[a.SpaceID] |= s
-			}
-		}
+		held[a.SpaceID] |= a.Perms
 	}
 	var out []string
-	for sp, r := range roles {
-		if s, _ := perm.ForRole(r); s&^held[sp] != 0 {
+	for sp, s := range roles {
+		if s&^held[sp] != 0 {
 			out = append(out, sp)
 		}
 	}
@@ -507,8 +503,64 @@ func (m *Manager) GroupsOf(ctx context.Context, userID string) ([]store.GroupRef
 type MemberView struct {
 	store.Member
 	// ViaGroups: a group of theirs is a member of the space too.
-	ViaGroups     bool
-	EffectiveRole string
+	ViaGroups bool
+	// EffectivePerms is what their own role (Member.Perms) and their groups' roles give together, and
+	// EffectiveRole names that (EffectiveRole).
+	EffectivePerms perm.Set
+	EffectiveRole  string
+}
+
+// RoleSets is what each space role of the organisation holds, by id, for naming what a stored role gives (see
+// PermsOfRole): nil while no custom role exists, and while the organisation does not have the feature custom roles
+// (its roles then give nothing).
+func (m *Manager) RoleSets(ctx context.Context, tenant string) (map[string]perm.Set, error) {
+	st := m.opt.Store
+	if !st.CustomRoles() || !st.RolesOn(ctx, tenant) {
+		return nil, nil
+	}
+	return store.SpaceRoleSets(ctx, st.Q(), tenant)
+}
+
+// PermsOfRole is what a stored role of a space holds: a built-in role's set, a space role's as sets has it, and
+// nothing for an id it does not know.
+func PermsOfRole(sets map[string]perm.Set, role string) perm.Set {
+	if ps, ok := perm.ForRole(role); ok {
+		return ps
+	}
+	return sets[role]
+}
+
+// EffectiveRole is what a direct role ("" for none) and the roles of groups give together, and the role that
+// names it: the built-in role with exactly those permissions (the owner role only when one of them is itself the
+// owner role: a custom role that holds the same permissions is no owner), else the id of a space role with exactly
+// those permissions, else "".
+func EffectiveRole(sets map[string]perm.Set, direct string, groups []store.SpaceGroup) (string, perm.Set) {
+	roles := make([]string, 0, len(groups)+1)
+	roles = append(roles, direct)
+	for _, g := range groups {
+		roles = append(roles, g.Role)
+	}
+	return NameRoles(sets, roles)
+}
+
+// NameRoles is EffectiveRole for the roles of the union.
+func NameRoles(sets map[string]perm.Set, roles []string) (string, perm.Set) {
+	var ps perm.Set
+	owner := false
+	for _, r := range roles {
+		ps |= PermsOfRole(sets, r)
+		owner = owner || perm.IsOwner(r)
+	}
+	if n := perm.RoleFor(ps); n != "" && (n != perm.Owner || owner) {
+		return n, ps
+	}
+	var best string
+	for _, r := range roles {
+		if _, builtIn := perm.ForRole(r); !builtIn && r != "" && sets[r] == ps && (best == "" || r < best) {
+			best = r
+		}
+	}
+	return best, ps
 }
 
 // MembersView lists the direct members (owners first) and the groups of the
@@ -532,14 +584,18 @@ func (m *Manager) MembersView(ctx context.Context, h *Handle, userID string) ([]
 			return nil, nil, err
 		}
 	}
+	sets, err := m.RoleSets(ctx, h.Info.TenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range groups {
+		groups[i].Perms = PermsOfRole(sets, groups[i].Role)
+	}
 	out := make([]MemberView, len(l))
 	for i, mem := range l {
-		ps, _ := perm.ForRole(mem.Role)
-		for _, r := range via[mem.UserID] {
-			gp, _ := perm.ForRole(r)
-			ps |= gp
-		}
-		out[i] = MemberView{Member: mem, ViaGroups: len(via[mem.UserID]) > 0, EffectiveRole: perm.RoleFor(ps)}
+		name, ps := NameRoles(sets, append([]string{mem.Role}, via[mem.UserID]...))
+		mem.Perms = PermsOfRole(sets, mem.Role)
+		out[i] = MemberView{Member: mem, ViaGroups: len(via[mem.UserID]) > 0, EffectivePerms: ps, EffectiveRole: name}
 	}
 	return out, groups, nil
 }
@@ -550,17 +606,6 @@ func (m *Manager) EffectiveMembers(ctx context.Context, h *Handle, query, cursor
 		return nil, "", ErrNotFound
 	}
 	return store.ListEffective(ctx, m.opt.Store.Q(), m.opt.Store.Dialect(), h.Info.ID, query, cursor, limit)
-}
-
-// EffectiveRole is the role whose permissions are the union of a direct role
-// ("" for none) and the roles of groups.
-func EffectiveRole(direct string, groups []store.SpaceGroup) string {
-	ps, _ := perm.ForRole(direct)
-	for _, g := range groups {
-		gp, _ := perm.ForRole(g.Role)
-		ps |= gp
-	}
-	return perm.RoleFor(ps)
 }
 
 // AddSpaceGroup makes a group a member of the open (shared) space.
@@ -590,6 +635,9 @@ func (m *Manager) AddSpaceGroup(ctx context.Context, h *Handle, userID, groupID,
 		if err := store.LockGroup(ctx, q, groupID); err != nil {
 			return err
 		}
+		if err := m.checkRoles(ctx, q, h, userID, []string{role}, nil); err != nil {
+			return err
+		}
 		if err := store.AddSpaceGroup(ctx, q, h.Info.ID, groupID, role, m.opt.Now()); err != nil {
 			return err
 		}
@@ -608,7 +656,21 @@ func (m *Manager) AddSpaceGroup(ctx context.Context, h *Handle, userID, groupID,
 		return nil, err
 	}
 	m.MembershipChanged(people...)
-	return store.GetSpaceGroup(ctx, m.opt.Store.Q(), h.Info.ID, groupID, userID)
+	return m.spaceGroup(ctx, h, userID, groupID)
+}
+
+// spaceGroup reads one group of the open space with what its role gives.
+func (m *Manager) spaceGroup(ctx context.Context, h *Handle, userID, groupID string) (*store.SpaceGroup, error) {
+	g, err := store.GetSpaceGroup(ctx, m.opt.Store.Q(), h.Info.ID, groupID, userID)
+	if err != nil {
+		return nil, err
+	}
+	sets, err := m.RoleSets(ctx, h.Info.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	g.Perms = PermsOfRole(sets, g.Role)
+	return g, nil
 }
 
 // SetSpaceGroupRole changes a group's role in the open space. It returns the
@@ -642,6 +704,9 @@ func (m *Manager) SetSpaceGroupRole(ctx context.Context, h *Handle, userID, grou
 			return err
 		}
 		if old != role {
+			if err := m.checkRoles(ctx, q, h, userID, []string{role}, []string{old}); err != nil {
+				return err
+			}
 			return store.SetSpaceGroupRole(ctx, q, h.Info.ID, groupID, role)
 		}
 		return nil
@@ -655,12 +720,12 @@ func (m *Manager) SetSpaceGroupRole(ctx context.Context, h *Handle, userID, grou
 	if old != role {
 		m.MembershipChanged(people...)
 	}
-	g, err := store.GetSpaceGroup(ctx, m.opt.Store.Q(), h.Info.ID, groupID, userID)
+	g, err := m.spaceGroup(ctx, h, userID, groupID)
 	return g, old, err
 }
 
 // RemoveSpaceGroup takes a group out of the open space. It returns the role it had.
-func (m *Manager) RemoveSpaceGroup(ctx context.Context, h *Handle, groupID string) (string, error) {
+func (m *Manager) RemoveSpaceGroup(ctx context.Context, h *Handle, userID, groupID string) (string, error) {
 	if err := m.needMembers(h); err != nil {
 		return "", err
 	}
@@ -683,6 +748,9 @@ func (m *Manager) RemoveSpaceGroup(ctx context.Context, h *Handle, groupID strin
 		}
 		m.at("group-people-read")
 		if err := viaAdminOwnership(h, false, old); err != nil {
+			return err
+		}
+		if err := m.checkRoles(ctx, q, h, userID, nil, []string{old}); err != nil {
 			return err
 		}
 		return store.RemoveSpaceGroup(ctx, q, h.Info.ID, groupID)

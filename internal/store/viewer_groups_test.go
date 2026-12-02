@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -32,13 +33,13 @@ func TestARawRoleReadIsCappedForAViewerThroughAnOwnerGroup(t *testing.T) {
 		if _, err := st.Q().Exec(ctx, `INSERT INTO group_members(group_id, user_id, provider, value, created) VALUES ('GOWN000000', 'U-vic', 'p', 'v', 1)`); err != nil {
 			t.Fatal(err)
 		}
-		roles, _, err := store.MemberStanding(ctx, st.Q(), "S1", "U-vic")
-		if err != nil || !slices.Equal(roles, []string{"viewer"}) {
-			t.Fatalf("%v %v", roles, err)
+		ps, _, err := store.MemberStanding(ctx, st.Q(), "S1", "U-vic")
+		if err != nil || ps != perm.Of(perm.Read) {
+			t.Fatalf("%v %v", ps, err)
 		}
-		roles, _, err = store.MemberStanding(ctx, st.Q(), "S1", "U-mel")
-		if err != nil || !slices.Equal(roles, []string{"owner"}) {
-			t.Fatalf("%v %v", roles, err)
+		ps, _, err = store.MemberStanding(ctx, st.Q(), "S1", "U-mel")
+		if err != nil || ps != perm.All {
+			t.Fatalf("%v %v", ps, err)
 		}
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -60,8 +61,8 @@ func TestGitHubInstallationsAndSpaces(t *testing.T) {
 		if err := store.AddMember(ctx, q, "S3", "A", "owner", now); err != nil {
 			t.Fatal(err)
 		}
-		if roles, disabled, err := store.MemberStanding(ctx, q, "S3", "A"); err != nil || len(roles) != 1 || roles[0] != "owner" || disabled {
-			t.Fatalf("%q %v %v", roles, disabled, err)
+		if ps, disabled, err := store.MemberStanding(ctx, q, "S3", "A"); err != nil || ps != perm.All || disabled {
+			t.Fatalf("%v %v %v", ps, disabled, err)
 		}
 		store.SetDisabled(ctx, q, "A", true)
 		if _, disabled, _ := store.MemberStanding(ctx, q, "S3", "A"); !disabled {
@@ -82,11 +83,11 @@ func TestGitHubInstallationsAndSpaces(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if roles, _, err := store.MemberStanding(ctx, q, "S1", "A"); err != nil || len(roles) != 1 || roles[0] != "editor" {
-			t.Fatalf("%q %v", roles, err)
+		if ps, _, err := store.MemberStanding(ctx, q, "S1", "A"); err != nil || ps != perm.Of(perm.Read, perm.Write) {
+			t.Fatalf("%v %v", ps, err)
 		}
-		if roles, _, err := store.MemberStanding(ctx, q, "S3", "A"); err != nil || len(roles) != 2 || roles[0] != "owner" || roles[1] != "editor" {
-			t.Fatalf("%q %v", roles, err)
+		if ps, _, err := store.MemberStanding(ctx, q, "S3", "A"); err != nil || ps != perm.All {
+			t.Fatalf("%v %v", ps, err)
 		}
 		if err := store.RemoveLocalMember(ctx, q, "GMAINT0000", "A"); err != nil {
 			t.Fatal(err)

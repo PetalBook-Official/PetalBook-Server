@@ -8,6 +8,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/perm"
 )
 
 // Credential type of a remote that syncs through a provider's connection (the
@@ -486,46 +489,67 @@ var standingInSpaceSQL = `(EXISTS (SELECT 1 FROM spaces ss WHERE ss.id = ? AND (
 		OR EXISTS (SELECT 1 FROM tenant_members sm WHERE sm.tenant_id = ss.tenant_id AND sm.user_id = u.id AND sm.state = 'active')))
 	OR ` + siteAdminSQL("u") + `)`
 
-// MemberStanding is every role through which a user reaches a space (their
-// direct role, if any, then the roles of their groups that are members of it)
-// and whether they are disabled; ErrNotFound when they reach it by neither
-// (or are not a user). Their permission is the union of the roles. The roles
-// are those the person holds: a viewer's (authz.SpaceCeiling) are capped to
-// the viewer role in the spaces of their organisation, as everywhere a role is
-// read outside the session's space list, so that a remote credential never
-// outlives the permission to manage.
-func MemberStanding(ctx context.Context, q Q, spaceID, userID string) (roles []string, disabled bool, err error) {
+// MemberStanding is what a user may do in a space, when they reach it, and
+// whether they are disabled; ErrNotFound when they reach it by neither a
+// membership nor a group (or are not a user). Their permissions are the union
+// of their own role and the roles of their groups that are members of it. A
+// viewer's (authz.SpaceCeiling) are capped to read in the spaces of their
+// organisation, as everywhere a role is read outside the session's space
+// list, so that a remote credential never outlives the permission to manage.
+// A custom role gives what its organisation's role of that id holds, and
+// nothing while the organisation does not have the feature custom roles.
+func MemberStanding(ctx context.Context, q Q, spaceID, userID string) (perms perm.Set, disabled bool, err error) {
+	custom := customRolesKnown(q)
+	cols, join := "", ""
+	args := []any{spaceID, spaceID, spaceID, userID, spaceID, userID}
+	if custom {
+		cols = ", r.keys, rs.tenant_id"
+		join = ` LEFT JOIN spaces rs ON rs.id = ? LEFT JOIN roles r ON r.id = x.role AND r.scope = 'space' AND r.tenant_id = rs.tenant_id`
+		args = append(args, spaceID)
+	}
+	args = append(args, userID, spaceID)
 	rows, err := q.Query(ctx, `SELECT x.role, u.disabled, COALESCE((SELECT m.role FROM tenant_members m JOIN spaces s ON s.tenant_id = m.tenant_id WHERE s.id = ? AND m.user_id = u.id), ''),
-			COALESCE((SELECT personal_of FROM spaces WHERE id = ?), '') FROM users u JOIN (
+			COALESCE((SELECT personal_of FROM spaces WHERE id = ?), '')`+cols+` FROM users u JOIN (
 			SELECT role, 0 AS ord FROM space_members WHERE space_id = ? AND user_id = ?
 			UNION ALL
 			SELECT sg.role, 1 AS ord FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id
 				WHERE sg.space_id = ? AND gm.user_id = ?
-		) x ON 1 = 1
-		WHERE u.id = ? AND `+standingInSpaceSQL+` ORDER BY x.ord, x.role`, spaceID, spaceID, spaceID, userID, spaceID, userID, userID, spaceID)
+		) x ON 1 = 1`+join+`
+		WHERE u.id = ? AND `+standingInSpaceSQL+` ORDER BY x.ord, x.role`, args...)
 	if err != nil {
-		return nil, false, err
+		return 0, false, err
 	}
 	defer rows.Close()
+	found := false
 	for rows.Next() {
 		var role, userRole, personalOf string
+		var keys, tenant sql.NullString
 		var d int64
-		if err := rows.Scan(&role, &d, &userRole, &personalOf); err != nil {
-			return nil, false, err
+		dest := []any{&role, &d, &userRole, &personalOf}
+		if custom {
+			dest = append(dest, &keys, &tenant)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return 0, false, err
+		}
+		ps, isCustom := spaceRolePerms(role, keys)
+		if isCustom && !rolesGate(ctx, q, tenant.String) {
+			ps = 0
 		}
 		if personalOf != userID {
-			role = CappedRole(userRole, role)
+			ps &= authz.SpaceCeiling(userRole)
 		}
-		roles = append(roles, role)
+		perms |= ps
 		disabled = d != 0
+		found = true
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		return 0, false, err
 	}
-	if len(roles) == 0 {
-		return nil, false, ErrNotFound
+	if !found {
+		return 0, false, ErrNotFound
 	}
-	return roles, disabled, nil
+	return perms, disabled, nil
 }
 
 // --- the GitHub App's record ----------------------------------------------------------

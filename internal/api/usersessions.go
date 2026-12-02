@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
 
@@ -198,9 +199,11 @@ func (s *server) userMemberships(c *call) {
 		return
 	}
 	type spaceItem struct {
-		ID       string `json:"id"`
-		Name     string `json:"name"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		// Role is what is stored (a built-in role's name or the id of a space role); RoleName the space role's name.
 		Role     string `json:"role"`
+		RoleName string `json:"roleName,omitempty"`
 		Personal bool   `json:"personal"`
 	}
 	type groupItem struct {
@@ -217,7 +220,11 @@ func (s *server) userMemberships(c *call) {
 			continue
 		}
 		if len(out.Spaces) < maxMemberships {
-			out.Spaces = append(out.Spaces, spaceItem{sp.ID, sp.Name, sp.Role, sp.Personal})
+			it := spaceItem{ID: sp.ID, Name: sp.Name, Role: sp.Role, Personal: sp.Personal}
+			if !perm.ValidRole(sp.Role) {
+				it.RoleName = s.roleLabel(ctx, sp.Role)
+			}
+			out.Spaces = append(out.Spaces, it)
 		}
 	}
 	for _, g := range groups {

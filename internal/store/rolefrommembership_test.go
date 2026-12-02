@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -223,10 +224,10 @@ func TestTheViewerCeilingIsThatOfEachMembership(t *testing.T) {
 			t.Errorf("C: %+v", r)
 		}
 		// Standing in a space reads the membership of the space's tenant, too.
-		for s, want := range map[string]string{"Sb": "editor", "Sc": "viewer"} {
-			roles, _, err := store.MemberStanding(ctx, q, s, "Ub")
-			if err != nil || len(roles) != 1 || roles[0] != want {
-				t.Errorf("%s: %v %v, want %s", s, roles, err, want)
+		for s, want := range map[string]perm.Set{"Sb": perm.Of(perm.Read, perm.Write), "Sc": perm.Of(perm.Read)} {
+			ps, _, err := store.MemberStanding(ctx, q, s, "Ub")
+			if err != nil || ps != want {
+				t.Errorf("%s: %v %v, want %v", s, ps, err, want)
 			}
 		}
 		// A viewer of C owns nothing of C, and an administrator of B may own in B.

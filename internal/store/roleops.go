@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/perm"
 )
 
 // The acts on an organisation's custom roles and the checks of "nobody gives
@@ -56,7 +58,7 @@ func memberKeysOf(ctx context.Context, q Q, tenant string, m Membership) (authz.
 	}
 	tenantKeys := authz.OfScope(authz.ScopeTenant).Intersect(authz.GrantableKeys())
 	for _, h := range held {
-		if h.SpaceID != "" || h.Scope == RoleScopeSpace || h.TenantID != tenant {
+		if h.Scope == RoleScopeSpace || h.TenantID != tenant {
 			continue
 		}
 		set, _ := authz.SetOf(h.Keys)
@@ -123,7 +125,7 @@ func GroupRoleKeys(ctx context.Context, q Q, groupIDs ...string) (authz.Set, err
 	tenantKeys := authz.OfScope(authz.ScopeTenant).Intersect(authz.GrantableKeys())
 	for _, id := range groupIDs {
 		keys, err := strCol(ctx, q, `SELECT r.keys FROM role_grants g JOIN roles r ON r.id = g.role_id
-			WHERE g.subject_kind = 'group' AND g.subject_id = ? AND g.space_id = '' AND r.scope <> 'space'`, id)
+			WHERE g.subject_kind = 'group' AND g.subject_id = ? AND r.scope <> 'space'`, id)
 		if err != nil {
 			return out, err
 		}
@@ -151,10 +153,21 @@ func CoverGroup(ctx context.Context, q Q, by authz.Subject, tenant, group string
 	return nil
 }
 
-// CreateRole makes a tenant's custom role: it is a role of the tenant's own level (the organisation's), with keys
-// the caller holds. The tenant is locked and the name and the limit are checked in the same transaction.
+// ErrRoleInUse: a space role is held by members or groups of spaces and no role to put in its place was named.
+var ErrRoleInUse = errors.New("store: role in use")
+
+// RoleInUseError says how a space role is held (it wraps ErrRoleInUse).
+type RoleInUseError struct{ Use SpaceRoleUse }
+
+func (e *RoleInUseError) Error() string { return ErrRoleInUse.Error() }
+func (e *RoleInUseError) Unwrap() error { return ErrRoleInUse }
+
+// CreateRole makes a tenant's custom role: a role of the organisation's own level, with keys the caller holds, or
+// a role of its spaces (a subset of the space's four keys that includes space.read, which nobody holds in the
+// organisation: the roles are given in a space, by those who manage its members). The tenant is locked and the
+// name and the limit are checked in the same transaction. The personal home has no roles.
 func (s *Store) CreateRole(ctx context.Context, by authz.Subject, r Role) error {
-	if r.Scope != RoleScopeTenant || r.TenantID == "" {
+	if r.Scope != RoleScopeTenant && r.Scope != RoleScopeSpace || r.TenantID == "" || r.TenantID == DefaultTenantID {
 		return ErrInvalidRole
 	}
 	// The keys are checked as a role's before they are asked of the caller: a key that does not exist, or that no
@@ -163,9 +176,11 @@ func (s *Store) CreateRole(ctx context.Context, by authz.Subject, r Role) error 
 		return err
 	}
 	return s.Tx(ctx, func(q Q) error {
-		set, _ := authz.SetOf(r.Keys)
-		if !by.Covers(r.TenantID, set) {
-			return ErrOutranked
+		if r.Scope == RoleScopeTenant {
+			set, _ := authz.SetOf(r.Keys)
+			if !by.Covers(r.TenantID, set) {
+				return ErrOutranked
+			}
 		}
 		return s.InsertRole(ctx, q, r)
 	})
@@ -190,7 +205,7 @@ func (s *Store) ChangeRole(ctx context.Context, by authz.Subject, tenant, id str
 		if err != nil {
 			return err
 		}
-		if before.TenantID != tenant || before.Scope != RoleScopeTenant {
+		if before.TenantID != tenant || before.Scope != RoleScopeTenant && before.Scope != RoleScopeSpace {
 			return ErrNotFound
 		}
 		n, d, k := before.Name, before.Description, before.Keys
@@ -203,13 +218,15 @@ func (s *Store) ChangeRole(ctx context.Context, by authz.Subject, tenant, id str
 		if setKeys {
 			k = keys
 		}
-		if _, err := roleKeys(RoleScopeTenant, tenant, k); err != nil {
+		if _, err := roleKeys(before.Scope, tenant, k); err != nil {
 			return err
 		}
-		want, _ := authz.SetOf(k)
-		had := roleKeySet(before)
-		if added := (authz.Set{want[0] &^ had[0], want[1] &^ had[1]}); !by.Covers(tenant, added) {
-			return ErrOutranked
+		if before.Scope == RoleScopeTenant {
+			want, _ := authz.SetOf(k)
+			had := roleKeySet(before)
+			if added := (authz.Set{want[0] &^ had[0], want[1] &^ had[1]}); !by.Covers(tenant, added) {
+				return ErrOutranked
+			}
 		}
 		if err := UpdateRole(ctx, q, id, n, d, k, now); err != nil {
 			return err
@@ -220,7 +237,13 @@ func (s *Store) ChangeRole(ctx context.Context, by authz.Subject, tenant, id str
 		}
 		out.Before, out.After = before, after
 		if setKeys {
-			if out.Reach, err = RoleReach(ctx, q, id); err != nil {
+			if before.Scope == RoleScopeSpace {
+				// Held through the members of spaces: the people their lists are dropped for.
+				out.Reach, err = SpaceRoleReach(ctx, q, id)
+			} else {
+				out.Reach, err = RoleReach(ctx, q, id)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -230,27 +253,58 @@ func (s *Store) ChangeRole(ctx context.Context, by authz.Subject, tenant, id str
 }
 
 // RoleRemoval is what deleting a role ended: the role, how many people and groups held it, and the people it reached.
+// For a space role People and Groups are the members and groups of spaces that held it, and Spaces in how many
+// spaces; Replaced says they were rewritten to the role named.
 type RoleRemoval struct {
 	Role           *Role
 	People, Groups int
+	Spaces         int
 	Reach          []string
 }
 
 // RemoveRole deletes a tenant's role and, with it, its grants. The caller must hold every key it gave: taking keys
-// from people is not for someone who does not hold them.
-func (s *Store) RemoveRole(ctx context.Context, by authz.Subject, tenant, id string) (RoleRemoval, error) {
+// from people is not for someone who does not hold them. A space role that members or groups of spaces hold is
+// deleted only with replaceWith, the built-in role (viewer or editor) they are given in its place, in the same
+// transaction; without it the deletion is a *RoleInUseError with the counts. The role's row is locked before
+// anything is read, so a member being given it at that moment (SpaceRolePerms) waits and finds it gone.
+func (s *Store) RemoveRole(ctx context.Context, by authz.Subject, tenant, id, replaceWith string) (RoleRemoval, error) {
 	var out RoleRemoval
 	err := s.Tx(ctx, func(q Q) error {
 		out = RoleRemoval{}
 		if err := lockTenantRow(ctx, q, tenant); err != nil {
 			return err
 		}
+		if err := lockRow(ctx, q, "roles", id); err != nil {
+			return err
+		}
 		r, err := GetRole(ctx, q, id)
 		if err != nil {
 			return err
 		}
-		if r.TenantID != tenant || r.Scope != RoleScopeTenant {
+		if r.TenantID != tenant || r.Scope != RoleScopeTenant && r.Scope != RoleScopeSpace {
 			return ErrNotFound
+		}
+		if r.Scope == RoleScopeSpace {
+			use, err := SpaceRoleUseOf(ctx, q, id)
+			if err != nil {
+				return err
+			}
+			out.Role, out.People, out.Groups, out.Spaces = r, use.Members, use.Groups, use.Spaces
+			if use.Held() {
+				if replaceWith == "" {
+					return &RoleInUseError{Use: use}
+				}
+				if replaceWith != perm.Viewer && replaceWith != perm.Editor {
+					return fmt.Errorf("%w: replaceWith is viewer or editor", ErrInvalidRole)
+				}
+				if out.Reach, err = SpaceRoleReach(ctx, q, id); err != nil {
+					return err
+				}
+				if err := ReplaceSpaceRole(ctx, q, id, replaceWith); err != nil {
+					return err
+				}
+			}
+			return DeleteRole(ctx, q, id)
 		}
 		if !by.Covers(tenant, roleKeySet(r)) {
 			return ErrOutranked
@@ -305,8 +359,11 @@ func (s *Store) roleOfTenant(ctx context.Context, q Q, by authz.Subject, tenant,
 	if err != nil {
 		return nil, err
 	}
-	if r.TenantID != tenant || r.Scope != RoleScopeTenant {
+	if r.TenantID != tenant || r.Scope != RoleScopeTenant && r.Scope != RoleScopeSpace {
 		return nil, ErrNotFound
+	}
+	if r.Scope == RoleScopeSpace {
+		return nil, fmt.Errorf("%w: a space role is held through the members of a space", ErrInvalidRole)
 	}
 	if !by.Covers(tenant, roleKeySet(r)) {
 		return nil, ErrOutranked
@@ -333,7 +390,7 @@ func (s *Store) GiveRole(ctx context.Context, by authz.Subject, tenant, roleID, 
 			return err
 		}
 		var one int
-		switch err := q.QueryRow(ctx, `SELECT 1 FROM role_grants WHERE role_id = ? AND subject_kind = ? AND subject_id = ? AND tenant_id = '' AND space_id = ''`, roleID, kind, subject).Scan(&one); {
+		switch err := q.QueryRow(ctx, `SELECT 1 FROM role_grants WHERE role_id = ? AND subject_kind = ? AND subject_id = ? AND tenant_id = ''`, roleID, kind, subject).Scan(&one); {
 		case err == nil:
 			return nil
 		case !errors.Is(err, sql.ErrNoRows):

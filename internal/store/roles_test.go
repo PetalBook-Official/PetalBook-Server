@@ -153,7 +153,7 @@ func TestARoleHoldsOnlyKeysOfItsScope(t *testing.T) {
 		if err := store.InsertRoleGrant(ctx, q, g); !errors.Is(err, store.ErrInvalidRole) {
 			t.Fatal(err)
 		}
-		if _, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, space_id, created) VALUES ('A', 'user', 'U1', ?, '', 0)`, tn); err != nil {
+		if _, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, created) VALUES ('A', 'user', 'U1', ?, 0)`, tn); err != nil {
 			t.Fatal(err)
 		}
 		if held, _ := store.HeldRoles(ctx, q, "U1"); len(held) != 0 {

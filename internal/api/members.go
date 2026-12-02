@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
 
@@ -10,22 +12,39 @@ type memberResp struct {
 	UserID   string `json:"userId"`
 	Username string `json:"username"`
 	Name     string `json:"name"`
-	Role     string `json:"role"`
-	You      bool   `json:"you"`
+	// Role is what is stored: a built-in role's name or the id of a space role of the organisation; Permissions
+	// what it gives in the space.
+	Role        string   `json:"role"`
+	Permissions []string `json:"permissions"`
+	You         bool     `json:"you"`
 }
 
 // memberListResp is a member in the list of members, which also says how the
 // groups add to them: ViaGroups is whether a group of theirs is a member of
 // the space too, EffectiveRole the role their own and those groups' roles give
-// together.
+// together ("" when no role holds exactly that) and EffectivePermissions what
+// they give.
 type memberListResp struct {
 	memberResp
-	ViaGroups     bool   `json:"viaGroups"`
-	EffectiveRole string `json:"effectiveRole"`
+	ViaGroups            bool     `json:"viaGroups"`
+	EffectiveRole        string   `json:"effectiveRole"`
+	EffectivePermissions []string `json:"effectivePermissions"`
+}
+
+// roleLabel is what a notification or an audit row says of a stored space role: a built-in role's name, a space
+// role's name (the stored id is of no use to a reader), or the stored text when the role is gone.
+func (s *server) roleLabel(ctx context.Context, role string) string {
+	if perm.ValidRole(role) {
+		return role
+	}
+	if r, err := store.GetRole(ctx, s.opt.Store.Q(), role); err == nil {
+		return r.Name
+	}
+	return role
 }
 
 func toMember(m store.Member, you string) memberResp {
-	return memberResp{m.UserID, m.Username, m.Name, m.Role, m.UserID == you}
+	return memberResp{m.UserID, m.Username, m.Name, m.Role, m.Perms.Names(), m.UserID == you}
 }
 
 func (s *server) listMembers(c *call) {
@@ -36,12 +55,38 @@ func (s *server) listMembers(c *call) {
 	}
 	out := make([]memberListResp, len(l))
 	for i, m := range l {
-		out[i] = memberListResp{toMember(m.Member, c.user().ID), m.ViaGroups, m.EffectiveRole}
+		out[i] = memberListResp{toMember(m.Member, c.user().ID), m.ViaGroups, m.EffectiveRole, m.EffectivePerms.Names()}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Members []memberListResp  `json:"members"`
 		Groups  []groupMemberResp `json:"groups"`
 	}{out, toGroupMembers(groups)})
+}
+
+// listSpaceRoles is GET /api/spaces/{space}/roles: what may be chosen as a member's or a group's role here, the
+// built-in roles first and then the organisation's space roles, each with its permissions and whether the caller
+// may give it.
+func (s *server) listSpaceRoles(c *call) {
+	l, err := s.spaces.SpaceRoles(c.r.Context(), c.sp)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	type item struct {
+		ID          string   `json:"id"`
+		Name        string   `json:"name"`
+		Description string   `json:"description"`
+		BuiltIn     bool     `json:"builtIn"`
+		Permissions []string `json:"permissions"`
+		Assignable  bool     `json:"assignable"`
+	}
+	out := make([]item, len(l))
+	for i, r := range l {
+		out[i] = item{r.ID, r.Name, r.Description, r.BuiltIn, r.Perms.Names(), r.Assignable}
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Roles []item `json:"roles"`
+	}{out})
 }
 
 func (s *server) addMember(c *call) {
@@ -62,7 +107,7 @@ func (s *server) addMember(c *call) {
 	// themselves, and a failure is only logged: the member is added.
 	if m.UserID != c.user().ID {
 		err := store.NotifyUser(c.r.Context(), s.opt.Store.Q(), m.UserID, store.NotifyInvite, c.sp.Info.ID,
-			map[string]string{"space": c.sp.Info.Name, "role": m.Role, "by": c.user().Name}, s.now())
+			map[string]string{"space": c.sp.Info.Name, "role": s.roleLabel(c.r.Context(), m.Role), "by": c.user().Name}, s.now())
 		if err != nil {
 			s.log.Warn("could not write a notification", "error", err)
 		}

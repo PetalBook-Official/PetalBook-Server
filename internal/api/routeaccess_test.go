@@ -68,6 +68,9 @@ func init() {
 var routeAccessAdded = map[string][4]string{
 	// The session's current organisation (3.7 PR 5): a person's own, never a token's.
 	"PUT /api/session/tenant": {"ok", "ok", "ok", "403 token_scope"},
+	// The roles a space offers its members (space roles): who manages the space's members (the members permission),
+	// never a token's.
+	"GET /api/spaces/{space}/roles": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	// The organisation a space is in (3.7 PR 10): a space route that needs the read permission, as the tree does.
 	"GET /api/spaces/{space}/tenant": {"403 no_permission", "403 no_permission", "ok", "ok"},
 	// Presenting a passkey to one's own session, for an organisation (3.7 PR 6): a person's own, never a token's.

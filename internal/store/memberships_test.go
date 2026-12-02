@@ -376,34 +376,24 @@ func TestPurgeBlanksTheNameCopiedIntoMemberships(t *testing.T) {
 	})
 }
 
-// A grant in a space is held in the space's tenant: it needs a membership
-// there, and leaving takes it along.
-func TestSpaceGrantsNeedAndFollowTheMembership(t *testing.T) {
+// A space role is held through the members of a space, never through a grant.
+func TestSpaceRoleIsNotGranted(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		ids := orgWithPeople(t, st, tenB, 2)
+		ids := orgWithPeople(t, st, tenB, 1)
 		now := time.Now()
-		if err := store.InsertSpace(ctx, st.Q(), tenB, "SP1", "Space", "", "", now); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.InsertRole(ctx, st.Q(), store.Role{ID: "RS", Scope: store.RoleScopeSpace, Name: "rs", Created: now, Updated: now}); err != nil {
-			t.Fatal(err)
-		}
-		g := store.RoleGrant{RoleID: "RS", SubjectKind: store.GrantToUser, SubjectID: ids[0], SpaceID: "SP1", Created: now}
-		if err := store.InsertRoleGrant(ctx, st.Q(), g); !errors.Is(err, store.ErrNotMember) {
-			t.Fatalf("a stranger in the space: %v", err)
-		}
 		if _, err := add(st, tenB, ids[0], "member", "invite", nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertRoleGrant(ctx, st.Q(), g); err != nil {
+		if err := st.InsertRole(ctx, st.Q(), store.Role{ID: "RS", TenantID: tenB, Scope: store.RoleScopeSpace, Name: "rs", Keys: []string{"space.read"}, Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.RemoveMembership(ctx, st.Q(), tenB, ids[0]); err != nil {
-			t.Fatal(err)
+		g := store.RoleGrant{RoleID: "RS", SubjectKind: store.GrantToUser, SubjectID: ids[0], TenantID: tenB, Created: now}
+		if err := store.InsertRoleGrant(ctx, st.Q(), g); !errors.Is(err, store.ErrInvalidRole) {
+			t.Fatalf("a grant of a space role: %v", err)
 		}
 		if n := count(t, st, `SELECT COUNT(*) FROM role_grants WHERE subject_id = ?`, ids[0]); n != 0 {
-			t.Fatalf("%d space grants outlived the membership", n)
+			t.Fatalf("%d grants of a space role", n)
 		}
 	})
 }

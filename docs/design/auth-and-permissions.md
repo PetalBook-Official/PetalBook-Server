@@ -223,7 +223,8 @@ What the conventions above became in code:
 - **Custom roles are stored, with no endpoint yet.** `roles` (id, tenant_id
   `''` for the site's, scope, name, keys as a JSON list of key names, created,
   updated) and `role_grants` (role_id, subject_kind `user`|`group`,
-  subject_id, tenant_id, space_id; indexed on the subject). The session cache
+  subject_id, tenant_id; indexed on the subject; a space role is held through
+  `space_members.role` and `space_groups.role`, not through a grant). The session cache
   builds a subject from the built-in role and, only while
   `Store.CustomRoles()` says some role exists (one atomic load, read at start,
   set when a role is inserted), from the person's grants and their groups'

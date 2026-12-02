@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -133,6 +134,9 @@ func roleKeys(scope, tenantID string, names []string) ([]string, error) {
 		}
 		out = append(out, k.Name())
 	}
+	if scope == RoleScopeSpace && !slices.Contains(out, authz.SpaceRead.Name()) {
+		return nil, fmt.Errorf("%w: a space role holds %s", ErrInvalidRole, authz.SpaceRead.Name())
+	}
 	return out, nil
 }
 
@@ -159,18 +163,6 @@ func IsAdminRole(role string) bool { return role == "admin" }
 func MakesAdmin(role string, siteAdmin *bool) (admin, ofSite bool) {
 	ofSite = siteAdmin != nil && *siteAdmin
 	return IsAdminRole(role) || ofSite, ofSite
-}
-
-// CappedRole is the space role (owner, editor or viewer) a person of the
-// account role userRole holds in a space of their organisation, given the role
-// they were given: the given role's permissions under the account's ceiling,
-// named as the built-in space role that holds exactly them ("" for none).
-func CappedRole(userRole, role string) string {
-	ps, ok := perm.ForRole(role)
-	if !ok {
-		return role
-	}
-	return perm.RoleFor(ps & authz.SpaceCeiling(userRole))
 }
 
 // IsViewer reports whether the account's role is the viewer's: a fact about the
@@ -219,10 +211,9 @@ type RoleGrant struct {
 	RoleID      string
 	SubjectKind string // GrantToUser or GrantToGroup
 	SubjectID   string
-	// TenantID is where the role is held, "" across the site; SpaceID, when
-	// set, a space (the space level's, reserved).
-	TenantID, SpaceID string
-	Created           time.Time
+	// TenantID is where the role is held, "" across the site.
+	TenantID string
+	Created  time.Time
 }
 
 // HeldRole is one role a person holds, directly or through a group, as the
@@ -232,7 +223,6 @@ type HeldRole struct {
 	Keys  []string
 	// TenantID is where it is held: the grant's tenant, or else the role's.
 	TenantID string
-	SpaceID  string
 }
 
 // CustomRoles reports whether any custom role may exist: one atomic load. It
@@ -454,7 +444,7 @@ func ListRolesOf(ctx context.Context, q Q, tenantID, scope string) ([]Role, erro
 // directly: one grouped query.
 func RoleHolderCounts(ctx context.Context, q Q, tenantID string) (people, groups map[string]int, err error) {
 	rows, err := q.Query(ctx, `SELECT g.role_id, g.subject_kind, COUNT(*) FROM role_grants g JOIN roles r ON r.id = g.role_id
-		WHERE r.tenant_id = ? AND g.space_id = '' GROUP BY g.role_id, g.subject_kind`, tenantID)
+		WHERE r.tenant_id = ? GROUP BY g.role_id, g.subject_kind`, tenantID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -487,7 +477,7 @@ type RoleHolder struct {
 // most limit of each kind.
 func RoleHolders(ctx context.Context, q Q, roleID string, limit int) (people, groups []RoleHolder, err error) {
 	rows, err := q.Query(ctx, `SELECT u.id, u.username, u.name, g.created FROM role_grants g JOIN users u ON u.id = g.subject_id AND u.deleted_at IS NULL
-		WHERE g.role_id = ? AND g.subject_kind = 'user' AND g.space_id = '' ORDER BY u.name_key, u.id LIMIT ?`, roleID, limit)
+		WHERE g.role_id = ? AND g.subject_kind = 'user' ORDER BY u.name_key, u.id LIMIT ?`, roleID, limit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -506,7 +496,7 @@ func RoleHolders(ctx context.Context, q Q, roleID string, limit int) (people, gr
 		return nil, nil, err
 	}
 	rows, err = q.Query(ctx, `SELECT gr.id, gr.name, g.created FROM role_grants g JOIN groups gr ON gr.id = g.subject_id
-		WHERE g.role_id = ? AND g.subject_kind = 'group' AND g.space_id = '' ORDER BY gr.name_key, gr.id LIMIT ?`, roleID, limit)
+		WHERE g.role_id = ? AND g.subject_kind = 'group' ORDER BY gr.name_key, gr.id LIMIT ?`, roleID, limit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -534,11 +524,14 @@ func RoleReach(ctx context.Context, q Q, roleID string) ([]string, error) {
 // InsertRoleGrant gives a role; the same grant twice is a unique violation. A
 // tenant's role is held in that tenant only (ErrInvalidRole for another).
 func InsertRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
-	var tenant string
-	if err := q.QueryRow(ctx, `SELECT tenant_id FROM roles WHERE id = ?`, g.RoleID).Scan(&tenant); errors.Is(err, sql.ErrNoRows) {
+	var tenant, scope string
+	if err := q.QueryRow(ctx, `SELECT tenant_id, scope FROM roles WHERE id = ?`, g.RoleID).Scan(&tenant, &scope); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return err
+	}
+	if scope == RoleScopeSpace {
+		return fmt.Errorf("%w: a space role is held through the members of a space", ErrInvalidRole)
 	}
 	if tenant != "" && g.TenantID != "" && g.TenantID != tenant {
 		return fmt.Errorf("%w: a role of a tenant is held in that tenant only", ErrInvalidRole)
@@ -550,12 +543,6 @@ func InsertRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
 	if held == "" {
 		held = tenant
 	}
-	if held == "" && g.SpaceID != "" {
-		// A grant in a space is held in the space's tenant.
-		if err := q.QueryRow(ctx, `SELECT tenant_id FROM spaces WHERE id = ?`, g.SpaceID).Scan(&held); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-	}
 	// On PostgreSQL the membership row is share-locked while the grant is
 	// written, so a membership removed at the same time waits and then deletes
 	// the grant too (RemoveMembership deletes after its own delete).
@@ -566,16 +553,16 @@ func InsertRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
 	if g.SubjectKind == GrantToUser && held != "" && held != DefaultTenantID {
 		var n int
 		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM role_grants g JOIN roles r ON r.id = g.role_id
-			WHERE g.subject_kind = 'user' AND g.subject_id = ? AND g.space_id = ''
+			WHERE g.subject_kind = 'user' AND g.subject_id = ?
 			AND CASE WHEN g.tenant_id <> '' THEN g.tenant_id ELSE r.tenant_id END = ?`, g.SubjectID, held).Scan(&n); err != nil {
 			return err
 		}
 		if n >= MaxDirectRoles {
 			return ErrRoleLimit
 		}
-		res, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, space_id, created)
-			SELECT ?, ?, m.user_id, ?, ?, ? FROM tenant_members m WHERE m.tenant_id = ? AND m.user_id = ?`+lock,
-			g.RoleID, g.SubjectKind, g.TenantID, g.SpaceID, ms(g.Created), held, g.SubjectID)
+		res, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, created)
+			SELECT ?, ?, m.user_id, ?, ? FROM tenant_members m WHERE m.tenant_id = ? AND m.user_id = ?`+lock,
+			g.RoleID, g.SubjectKind, g.TenantID, ms(g.Created), held, g.SubjectID)
 		if err != nil {
 			return err
 		}
@@ -584,15 +571,15 @@ func InsertRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
 		}
 		return nil
 	}
-	_, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, space_id, created) VALUES (?, ?, ?, ?, ?, ?)`,
-		g.RoleID, g.SubjectKind, g.SubjectID, g.TenantID, g.SpaceID, ms(g.Created))
+	_, err := q.Exec(ctx, `INSERT INTO role_grants(role_id, subject_kind, subject_id, tenant_id, created) VALUES (?, ?, ?, ?, ?)`,
+		g.RoleID, g.SubjectKind, g.SubjectID, g.TenantID, ms(g.Created))
 	return err
 }
 
 // DeleteRoleGrant takes a grant back.
 func DeleteRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
-	res, err := q.Exec(ctx, `DELETE FROM role_grants WHERE role_id = ? AND subject_kind = ? AND subject_id = ? AND tenant_id = ? AND space_id = ?`,
-		g.RoleID, g.SubjectKind, g.SubjectID, g.TenantID, g.SpaceID)
+	res, err := q.Exec(ctx, `DELETE FROM role_grants WHERE role_id = ? AND subject_kind = ? AND subject_id = ? AND tenant_id = ?`,
+		g.RoleID, g.SubjectKind, g.SubjectID, g.TenantID)
 	return oneRow(res, err)
 }
 
@@ -600,7 +587,7 @@ func DeleteRoleGrant(ctx context.Context, q Q, g RoleGrant) error {
 // are in. Each half reads role_grants by its index on the subject. A grant of
 // a tenant's role in another tenant (which InsertRoleGrant refuses) is not read.
 func HeldRoles(ctx context.Context, q Q, userID string) ([]HeldRole, error) {
-	const cols = `r.scope, r.keys, CASE WHEN g.tenant_id <> '' THEN g.tenant_id ELSE r.tenant_id END, g.space_id`
+	const cols = `r.scope, r.keys, CASE WHEN g.tenant_id <> '' THEN g.tenant_id ELSE r.tenant_id END`
 	const own = ` AND (g.tenant_id = '' OR r.tenant_id = '' OR g.tenant_id = r.tenant_id)`
 	rows, err := q.Query(ctx, `SELECT `+cols+` FROM role_grants g JOIN roles r ON r.id = g.role_id
 		WHERE g.subject_kind = 'user' AND g.subject_id = ?`+own+`
@@ -615,7 +602,7 @@ func HeldRoles(ctx context.Context, q Q, userID string) ([]HeldRole, error) {
 	for rows.Next() {
 		var h HeldRole
 		var keys string
-		if err := rows.Scan(&h.Scope, &keys, &h.TenantID, &h.SpaceID); err != nil {
+		if err := rows.Scan(&h.Scope, &keys, &h.TenantID); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(keys), &h.Keys); err != nil {
@@ -681,9 +668,6 @@ func (s *Store) subjectOf(ctx context.Context, q Q, u User, gated bool) (authz.S
 	}
 	gs := make([]authz.Grant, 0, len(held))
 	for _, h := range held {
-		if h.SpaceID != "" {
-			continue // the space level's (reserved)
-		}
 		var sc authz.Scope
 		switch h.Scope {
 		case RoleScopeSite:

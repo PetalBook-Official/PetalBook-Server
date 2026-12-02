@@ -9,13 +9,14 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/page"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
 // An organisation's custom roles (docs/design/custom-roles.md, 4; the contract is "Custom roles" in docs/api.md).
-// Roles of the organisation's own level are made here; the roles of its spaces are the next part, and answer
-// 400 invalid_role until then. The rules of who may give what live in authz.Subject.Covers and run inside the
+// Roles of the organisation's own level and of its spaces are made here; the second are held through a space's
+// members (internal/spaces), not through the holders routes, which answer them 400 invalid_role. The rules of who may give what live in authz.Subject.Covers and run inside the
 // store's transactions (store.GiveRole and the others): these handlers read the request, answer, audit and tell the
 // session cache whom the change reached.
 
@@ -40,16 +41,31 @@ type roleResp struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Keys        []string `json:"keys"`
-	// People and Groups are how many hold it directly.
+	// Permissions are the short names of a space role's keys (read, write, members, manage); absent for an
+	// organisation's role.
+	Permissions []string `json:"permissions,omitempty"`
+	// People and Groups are how many hold it directly (an organisation's role), or how many members and groups of
+	// spaces hold it (a space role, which also says in how many Spaces).
 	People  int    `json:"people"`
 	Groups  int    `json:"groups"`
+	Spaces  int    `json:"spaces,omitempty"`
 	Created string `json:"created"`
 	Updated string `json:"updated"`
 }
 
 func toRole(r store.Role, people, groups int) roleResp {
-	return roleResp{ID: r.ID, Scope: r.Scope, Name: r.Name, Description: r.Description, Keys: orEmpty(r.Keys), People: people, Groups: groups,
+	out := roleResp{ID: r.ID, Scope: r.Scope, Name: r.Name, Description: r.Description, Keys: orEmpty(r.Keys), People: people, Groups: groups,
 		Created: rfc3339(r.Created), Updated: rfc3339(r.Updated)}
+	if r.Scope == store.RoleScopeSpace {
+		out.Permissions = authz.SpacePerms(r.Keys).Names()
+	}
+	return out
+}
+
+func toSpaceRole(r store.Role, u store.SpaceRoleUse) roleResp {
+	out := toRole(r, u.Members, u.Groups)
+	out.Spaces = u.Spaces
+	return out
 }
 
 type builtInRoleResp struct {
@@ -57,50 +73,82 @@ type builtInRoleResp struct {
 	Keys []string `json:"keys"`
 }
 
+// spaceBuiltInResp is a built-in role of spaces with what it gives.
+type spaceBuiltInResp struct {
+	Name        string   `json:"name"`
+	Keys        []string `json:"keys"`
+	Permissions []string `json:"permissions"`
+}
+
 // roleTenant is the {tenant} of a role route: one the caller holds the key in, else not found.
 func (s *server) roleTenant(c *call, key authz.Key) (string, bool) { return s.memberTenant(c, key) }
 
-// roleScopeOf checks the level (a role's scope) the request names: the organisation's own now, the spaces' later.
-func roleScopeOf(c *call, scope string) bool {
-	if scope == "" || scope == store.RoleScopeTenant {
-		return true
+// roleScopeOf checks the level (a role's scope) the request names: the organisation's own or its spaces', and "" for
+// the list, which then has both.
+func roleScopeOf(c *call, scope string) (string, bool) {
+	switch scope {
+	case "", store.RoleScopeTenant, store.RoleScopeSpace:
+		return scope, true
 	}
-	writeError(c.w, http.StatusBadRequest, "invalid_role", "Scope is tenant: the roles of an organization's spaces are not made yet.")
-	return false
+	writeError(c.w, http.StatusBadRequest, "invalid_role", "Scope is tenant or space.")
+	return "", false
 }
 
-// adminListRoles is GET /api/admin/tenants/{tenant}/roles[?level=tenant]: the organisation's roles by name, with how
-// many hold each, and the built-in roles with the keys they hold, which are not editable. (The level is not
-// called scope, which is the request's acting scope everywhere.)
+// adminListRoles is GET /api/admin/tenants/{tenant}/roles[?level=tenant|space]: the organisation's roles by name (of
+// both levels without level), with how many hold each, and the built-in roles of both levels with what they hold,
+// which are not editable. (The level is not called scope, which is the request's acting scope everywhere.)
 func (s *server) adminListRoles(c *call) {
 	t, ok := s.roleTenant(c, authz.TenantUsersRead)
-	if !ok || !roleScopeOf(c, c.r.URL.Query().Get("level")) {
+	if !ok {
+		return
+	}
+	level, ok := roleScopeOf(c, c.r.URL.Query().Get("level"))
+	if !ok {
 		return
 	}
 	ctx := c.r.Context()
-	rows, err := store.ListRolesOf(ctx, s.opt.Store.Q(), t, store.RoleScopeTenant)
+	rows, err := store.ListRolesOf(ctx, s.opt.Store.Q(), t, level)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	people, groups, err := store.RoleHolderCounts(ctx, s.opt.Store.Q(), t)
-	if err != nil {
-		s.fail(c.w, err)
-		return
+	var people, groups map[string]int
+	var uses map[string]store.SpaceRoleUse
+	if level != store.RoleScopeSpace {
+		if people, groups, err = store.RoleHolderCounts(ctx, s.opt.Store.Q(), t); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
+	if level != store.RoleScopeTenant {
+		if uses, err = store.SpaceRoleUses(ctx, s.opt.Store.Q(), t); err != nil {
+			s.fail(c.w, err)
+			return
+		}
 	}
 	out := make([]roleResp, len(rows))
 	for i, r := range rows {
-		out[i] = toRole(r, people[r.ID], groups[r.ID])
+		if r.Scope == store.RoleScopeSpace {
+			out[i] = toSpaceRole(r, uses[r.ID])
+		} else {
+			out[i] = toRole(r, people[r.ID], groups[r.ID])
+		}
 	}
 	builtIn := make([]builtInRoleResp, 0, 3)
 	for _, n := range []string{"admin", "member", "viewer"} {
 		builtIn = append(builtIn, builtInRoleResp{n, authz.AccountRoleKeys(n).Names()})
 	}
+	spaceBuiltIn := make([]spaceBuiltInResp, 0, 3)
+	for _, n := range perm.RoleNames() {
+		ps, _ := perm.ForRole(n)
+		spaceBuiltIn = append(spaceBuiltIn, spaceBuiltInResp{n, authz.SpaceKeyNames(ps), ps.Names()})
+	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Roles   []roleResp        `json:"roles"`
-		BuiltIn []builtInRoleResp `json:"builtIn"`
-		Limits  roleLimitsResp    `json:"limits"`
-	}{out, builtIn, roleLimitsResp{store.MaxRolesPerLevel, store.MaxDirectRoles, store.MaxRoleNameLen, store.MaxRoleDescriptionLen}})
+		Roles        []roleResp         `json:"roles"`
+		BuiltIn      []builtInRoleResp  `json:"builtIn"`
+		SpaceBuiltIn []spaceBuiltInResp `json:"spaceBuiltIn"`
+		Limits       roleLimitsResp     `json:"limits"`
+	}{out, builtIn, spaceBuiltIn, roleLimitsResp{store.MaxRolesPerLevel, store.MaxDirectRoles, store.MaxRoleNameLen, store.MaxRoleDescriptionLen}})
 }
 
 type roleLimitsResp struct {
@@ -115,22 +163,33 @@ type roleHolderResp struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Username string `json:"username,omitempty"`
-	Since    string `json:"since"`
+	// Space and SpaceName are where a space role is held (one row for each space).
+	Space     string `json:"space,omitempty"`
+	SpaceName string `json:"spaceName,omitempty"`
+	Since     string `json:"since"`
+}
+
+func toSpaceHolders(l []store.SpaceRoleHolder) []roleHolderResp {
+	out := make([]roleHolderResp, len(l))
+	for i, h := range l {
+		out[i] = roleHolderResp{h.Kind, h.ID, h.Name, h.Username, h.SpaceID, h.SpaceName, rfc3339(h.Since)}
+	}
+	return out
 }
 
 func toHolders(l []store.RoleHolder) []roleHolderResp {
 	out := make([]roleHolderResp, len(l))
 	for i, h := range l {
-		out[i] = roleHolderResp{h.Kind, h.ID, h.Name, h.Username, rfc3339(h.Since)}
+		out[i] = roleHolderResp{Kind: h.Kind, ID: h.ID, Name: h.Name, Username: h.Username, Since: rfc3339(h.Since)}
 	}
 	return out
 }
 
 // loadRole is the role of {id} in the tenant, or a 404 (a role of another organisation is answered as missing, as
-// is one of a level this part does not make).
+// is one of the site).
 func (s *server) loadRole(c *call, tenant string) (*store.Role, bool) {
 	r, err := store.GetRole(c.r.Context(), s.opt.Store.Q(), c.r.PathValue("id"))
-	if err == nil && (r.TenantID != tenant || r.Scope != store.RoleScopeTenant) {
+	if err == nil && (r.TenantID != tenant || r.Scope != store.RoleScopeTenant && r.Scope != store.RoleScopeSpace) {
 		err = store.ErrNotFound
 	}
 	if errors.Is(err, store.ErrNotFound) {
@@ -154,6 +213,25 @@ func (s *server) adminGetRole(c *call) {
 		return
 	}
 	ctx := c.r.Context()
+	type holders struct {
+		People []roleHolderResp `json:"people"`
+		Groups []roleHolderResp `json:"groups"`
+	}
+	if r.Scope == store.RoleScopeSpace {
+		people, groups, err := store.SpaceRoleHolders(ctx, s.opt.Store.Q(), r.ID, roleHoldersShown)
+		if err == nil {
+			var use store.SpaceRoleUse
+			if use, err = store.SpaceRoleUseOf(ctx, s.opt.Store.Q(), r.ID); err == nil {
+				writeJSON(c.w, http.StatusOK, struct {
+					Role    roleResp `json:"role"`
+					Holders holders  `json:"holders"`
+				}{toSpaceRole(*r, use), holders{toSpaceHolders(people), toSpaceHolders(groups)}})
+				return
+			}
+		}
+		s.fail(c.w, err)
+		return
+	}
 	people, groups, err := store.RoleHolders(ctx, s.opt.Store.Q(), r.ID, roleHoldersShown)
 	if err != nil {
 		s.fail(c.w, err)
@@ -166,17 +244,12 @@ func (s *server) adminGetRole(c *call) {
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Role    roleResp `json:"role"`
-		Holders struct {
-			People []roleHolderResp `json:"people"`
-			Groups []roleHolderResp `json:"groups"`
-		} `json:"holders"`
-	}{Role: toRole(*r, np[r.ID], ng[r.ID]), Holders: struct {
-		People []roleHolderResp `json:"people"`
-		Groups []roleHolderResp `json:"groups"`
-	}{toHolders(people), toHolders(groups)}})
+		Holders holders  `json:"holders"`
+	}{toRole(*r, np[r.ID], ng[r.ID]), holders{toHolders(people), toHolders(groups)}})
 }
 
-// adminCreateRole is POST …/roles {"scope", "name", "description", "keys"}: 201 with the role. 400 invalid_role for a
+// adminCreateRole is POST …/roles {"scope", "name", "description", "keys"}: 201 with the role (scope tenant, the
+// default, or space, whose keys are some of the four space keys including space.read). 400 invalid_role for a
 // name, a key or a scope the rules refuse, 409 role_exists, 409 role_limit, 403 forbidden (outranked) for keys the
 // caller does not hold.
 func (s *server) adminCreateRole(c *call) {
@@ -190,11 +263,18 @@ func (s *server) adminCreateRole(c *call) {
 		Description string   `json:"description"`
 		Keys        []string `json:"keys"`
 	}
-	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) || !roleScopeOf(c, req.Scope) {
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	scope, ok := roleScopeOf(c, req.Scope)
+	if !ok {
+		return
+	}
+	if scope == "" {
+		scope = store.RoleScopeTenant
+	}
 	now := s.now()
-	r := store.Role{ID: page.NewID(now), TenantID: t, Scope: store.RoleScopeTenant, Name: req.Name, Description: req.Description, Keys: req.Keys, Created: now, Updated: now}
+	r := store.Role{ID: page.NewID(now), TenantID: t, Scope: scope, Name: req.Name, Description: req.Description, Keys: req.Keys, Created: now, Updated: now}
 	// The caller's cleaned name and description are what is stored and audited.
 	var err error
 	if r.Name, err = store.CleanRoleName(req.Name); err == nil {
@@ -268,7 +348,11 @@ func (s *server) adminPatchRole(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	s.auth.RolesChangedFor(ch.Reach...)
+	if ch.After.Scope == store.RoleScopeSpace {
+		s.spaces.MembershipChanged(ch.Reach...) // the access lists of the people it reaches
+	} else {
+		s.auth.RolesChangedFor(ch.Reach...)
+	}
 	detail := map[string]any{"role": ch.After.ID, "name": ch.After.Name, "scope": ch.After.Scope}
 	if ch.Before.Name != ch.After.Name {
 		detail["renamed"] = map[string]string{"from": ch.Before.Name, "to": ch.After.Name}
@@ -282,6 +366,17 @@ func (s *server) adminPatchRole(c *call) {
 	}
 	if len(detail) > 3 {
 		s.audit(c, auth.AuditEvent{Kind: "role_changed", Actor: c.user().ID, Tenant: t, Detail: detail})
+	}
+	if ch.After.Scope == store.RoleScopeSpace {
+		use, err := store.SpaceRoleUseOf(c.r.Context(), s.opt.Store.Q(), ch.After.ID)
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		writeJSON(c.w, http.StatusOK, struct {
+			Role roleResp `json:"role"`
+		}{toSpaceRole(*ch.After, use)})
+		return
 	}
 	people, groups, err := store.RoleHolderCounts(c.r.Context(), s.opt.Store.Q(), t)
 	if err != nil {
@@ -309,8 +404,10 @@ func keyDiff(before, after []string) (added, removed []string) {
 	return added, removed
 }
 
-// adminDeleteRole is DELETE …/roles/{id}: the role and its grants go in one transaction, and the people it reached
-// are read again at their next request. 204.
+// adminDeleteRole is DELETE …/roles/{id}[?replaceWith=viewer|editor]: the role and its grants go in one transaction,
+// and the people it reached are read again at their next request. A space role that members or groups of spaces
+// hold is deleted with replaceWith, which they are given in its place in the same transaction; without it the
+// answer is 409 role_in_use with the counts (members, groups, spaces). 204.
 func (s *server) adminDeleteRole(c *call) {
 	t, ok := s.roleTenant(c, authz.TenantRolesManage)
 	if !ok {
@@ -319,17 +416,37 @@ func (s *server) adminDeleteRole(c *call) {
 	if _, ok := s.loadRole(c, t); !ok {
 		return
 	}
-	rm, err := s.opt.Store.RemoveRole(c.r.Context(), c.p.Access, t, c.r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
+	with := c.r.URL.Query().Get("replaceWith")
+	rm, err := s.opt.Store.RemoveRole(c.r.Context(), c.p.Access, t, c.r.PathValue("id"), with)
+	var inUse *store.RoleInUseError
+	switch {
+	case errors.As(err, &inUse):
+		writeJSON(c.w, http.StatusConflict, struct {
+			errorBody
+			Members int `json:"members"`
+			Groups  int `json:"groups"`
+			Spaces  int `json:"spaces"`
+		}{errorBody{Error: "role_in_use", Message: "Members or groups of spaces hold this role: name replaceWith (viewer or editor) to give them in its place."},
+			inUse.Use.Members, inUse.Use.Groups, inUse.Use.Spaces})
+		return
+	case errors.Is(err, store.ErrNotFound):
 		writeError(c.w, http.StatusNotFound, "not_found", "No such role.")
 		return
-	} else if err != nil {
+	case err != nil:
 		s.fail(c.w, err)
 		return
 	}
-	s.auth.RolesChangedFor(rm.Reach...)
-	s.audit(c, auth.AuditEvent{Kind: "role_deleted", Actor: c.user().ID, Tenant: t,
-		Detail: map[string]any{"role": rm.Role.ID, "name": rm.Role.Name, "scope": rm.Role.Scope, "keys": orEmpty(rm.Role.Keys), "people": rm.People, "groups": rm.Groups}})
+	detail := map[string]any{"role": rm.Role.ID, "name": rm.Role.Name, "scope": rm.Role.Scope, "keys": orEmpty(rm.Role.Keys), "people": rm.People, "groups": rm.Groups}
+	if rm.Role.Scope == store.RoleScopeSpace {
+		detail["spaces"] = rm.Spaces
+		if len(rm.Reach) > 0 {
+			detail["replacedWith"] = with
+		}
+		s.spaces.MembershipChanged(rm.Reach...)
+	} else {
+		s.auth.RolesChangedFor(rm.Reach...)
+	}
+	s.audit(c, auth.AuditEvent{Kind: "role_deleted", Actor: c.user().ID, Tenant: t, Detail: detail})
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
@@ -345,6 +462,17 @@ func holderOf(c *call) (kind, subject string, ok bool) {
 		return "", "", false
 	}
 	return kind, c.r.PathValue("subject"), true
+}
+
+// tenantLevelRole is false, with the answer written, for a role of the spaces' level: it is held through a space's
+// members and not through the holders routes (400 invalid_role). A role that does not exist is left to the act.
+func (s *server) tenantLevelRole(c *call, tenant string) bool {
+	r, err := store.GetRole(c.r.Context(), s.opt.Store.Q(), c.r.PathValue("id"))
+	if err == nil && r.TenantID == tenant && r.Scope == store.RoleScopeSpace {
+		writeError(c.w, http.StatusBadRequest, "invalid_role", "A space role is held through the members of a space, not through grants.")
+		return false
+	}
+	return true
 }
 
 // failRole answers the refusals of giving or taking a role.
@@ -369,7 +497,7 @@ func (s *server) adminGiveRole(c *call) {
 		return
 	}
 	kind, subject, ok := holderOf(c)
-	if !ok {
+	if !ok || !s.tenantLevelRole(c, t) {
 		return
 	}
 	g, err := s.opt.Store.GiveRole(c.r.Context(), c.p.Access, t, c.r.PathValue("id"), kind, subject, s.now())
@@ -394,7 +522,7 @@ func (s *server) adminTakeRole(c *call) {
 		return
 	}
 	kind, subject, ok := holderOf(c)
-	if !ok {
+	if !ok || !s.tenantLevelRole(c, t) {
 		return
 	}
 	g, err := s.opt.Store.TakeRole(c.r.Context(), c.p.Access, t, c.r.PathValue("id"), kind, subject)

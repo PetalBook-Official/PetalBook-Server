@@ -4,8 +4,10 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"math"
 	"sort"
 	"strings"
+	"sync"
 
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
@@ -37,14 +39,68 @@ const maxSpaceMeta = 200_000
 const (
 	cellDirect uint8 = 1 << iota
 	cellGroup
+	// cellOwner: the owner role itself (not a custom role that holds the same permissions) is one of the roles the
+	// union is made of, and the union is all of them; cellDirectOwner: the person's own role is the owner role
+	// and holds all of them. Only these name an owner (docs/design/custom-roles.md, 3.4).
+	cellOwner
+	cellDirectOwner
 )
 
-// spaceCell is what one person can do in one space.
+// spaceCell is what one person can do in one space. It is 24 bytes: the two ids of custom roles that name the
+// union and the direct set (the API says a custom role's id when one holds exactly what the person does) are
+// small numbers into the manager's table (roleTable), 0 for none.
 type spaceCell struct {
 	id     string
 	perms  perm.Set // the union
 	direct perm.Set // the direct role's permissions
 	flags  uint8
+	name   uint16 // the custom role whose set is the union, when no built-in role's is
+	dname  uint16 // the custom role whose set is the direct one, when no built-in role's is
+}
+
+// roleTable gives the ids of the custom roles that name a cell a number of 16 bits (a cell stays 24 bytes). It
+// only grows, by the roles that name some person's access exactly; at its limit a role is simply not named.
+type roleTable struct {
+	mu  sync.RWMutex
+	ids []string // ids[0] is ""
+	idx map[string]uint16
+}
+
+func (t *roleTable) intern(id string) uint16 {
+	t.mu.RLock()
+	n, ok := t.idx[id]
+	t.mu.RUnlock()
+	if ok {
+		return n
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if n, ok := t.idx[id]; ok {
+		return n
+	}
+	if len(t.ids) == 0 {
+		t.ids = []string{""}
+		t.idx = map[string]uint16{}
+	}
+	if len(t.ids) >= math.MaxUint16 {
+		return 0
+	}
+	n = uint16(len(t.ids))
+	t.ids = append(t.ids, id)
+	t.idx[id] = n
+	return n
+}
+
+func (t *roleTable) id(n uint16) string {
+	if n == 0 {
+		return ""
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if int(n) < len(t.ids) {
+		return t.ids[n]
+	}
+	return ""
 }
 
 type spaceMeta struct {
@@ -91,6 +147,13 @@ func (c *accessCache) drop(user string) {
 	}
 }
 
+// dropAll forgets every person's list (the names of the spaces are kept).
+func (c *accessCache) dropAll() {
+	clear(c.users)
+	c.lru.Init()
+	c.entries = 0
+}
+
 func (c *accessCache) put(user string, cells []spaceCell) {
 	c.drop(user)
 	if len(cells) > c.max {
@@ -125,8 +188,19 @@ func findCell(cells []spaceCell, id string) (spaceCell, bool) {
 	return spaceCell{}, false
 }
 
-func (cl spaceCell) info(mt *spaceMeta) Info {
-	return Info{ID: mt.id, Name: mt.name, Role: perm.RoleFor(cl.perms), Perms: cl.perms, DirectRole: perm.RoleFor(cl.direct), ViaGroups: cl.flags&cellGroup != 0,
+// roleName names a set of permissions as the API says a person's role: the built-in role with exactly that set
+// (the owner only when the owner role itself is held), else the id of a custom role that holds exactly that set,
+// else "" (the permissions say it all).
+func (m *Manager) roleName(ps perm.Set, owner bool, custom uint16) string {
+	if n := perm.RoleFor(ps); n != "" && (n != perm.Owner || owner) {
+		return n
+	}
+	return m.roleIDs.id(custom)
+}
+
+func (m *Manager) cellInfo(cl spaceCell, mt *spaceMeta) Info {
+	return Info{ID: mt.id, Name: mt.name, Role: m.roleName(cl.perms, cl.flags&cellOwner != 0, cl.name), Perms: cl.perms,
+		DirectRole: m.roleName(cl.direct, cl.flags&cellDirectOwner != 0, cl.dname), ViaGroups: cl.flags&cellGroup != 0,
 		Personal: mt.personal, Inbox: mt.inbox, TenantID: mt.tenant}
 }
 
@@ -145,11 +219,28 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 	if err != nil {
 		return nil, err
 	}
+	// Whether the organisation of each custom role held has the feature custom roles: asked before the lock is
+	// taken (the settings may be read from the database), once for each organisation.
+	var gates map[string]bool
+	for _, r := range rows {
+		if !r.Custom {
+			continue
+		}
+		if gates == nil {
+			gates = map[string]bool{}
+		}
+		if _, ok := gates[r.TenantID]; !ok {
+			gates[r.TenantID] = m.opt.Store.RolesOn(ctx, r.TenantID)
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur := m.listGen == gen
 	byID := map[string]int{}
 	cells := make([]spaceCell, 0, len(rows))
+	// The custom roles that could name a cell, by its index in cells (rare: none while no role is held).
+	var cands map[int][]string
+	var candSets map[string]perm.Set
 	for _, r := range rows {
 		// A space of an organisation the person is not (or no longer) in: a
 		// suspended membership shuts them out of it, and one that was removed
@@ -179,24 +270,72 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 		if r.PersonalOf != userID {
 			ceiling = authz.SpaceCeiling(r.UserRole)
 		}
-		// A role this build does not know holds nothing: the person sees the
-		// space in their list and is refused everywhere in it.
+		// A role that is nothing (an id no role of the organisation has) holds nothing: the person sees the
+		// space in their list and is refused everywhere in it. A custom role holds nothing either while the
+		// organisation does not have the feature.
+		ps := r.Perms
+		if r.Custom {
+			// The list depends on the feature of the organisation, on or off, until it is read again.
+			if m.customIn == nil {
+				m.customIn = map[string]bool{}
+			}
+			m.customIn[r.TenantID] = true
+			if !gates[r.TenantID] {
+				ps = 0
+			}
+		}
+		ps &= ceiling
+		role := r.GroupRole
 		if r.Direct {
-			ps, _ := perm.ForRole(r.Role)
-			ps &= ceiling
-			c.perms |= ps
+			role = r.Role
+		}
+		c.perms |= ps
+		if r.Direct {
 			c.direct, c.flags = ps, c.flags|cellDirect
+			if perm.IsOwner(role) && ps == perm.All {
+				c.flags |= cellDirectOwner
+			}
+			if r.Custom && ps != 0 {
+				c.dname = m.roleIDs.intern(role)
+			}
 		} else {
-			ps, _ := perm.ForRole(r.GroupRole)
-			ps &= ceiling
-			c.perms |= ps
 			c.flags |= cellGroup
+		}
+		if perm.IsOwner(role) && ps == perm.All {
+			c.flags |= cellOwner
+		}
+		if r.Custom && ps != 0 {
+			if cands == nil {
+				cands, candSets = map[int][]string{}, map[string]perm.Set{}
+			}
+			cands[i] = append(cands[i], role)
+			candSets[role] = ps
 		}
 		if cur {
 			// Names read now are as current as the list (no change happened meanwhile).
 			if mt := m.cache.meta[r.SpaceID]; mt == nil {
 				m.cache.putMeta(spaceMeta{id: r.SpaceID, name: r.Name, inbox: r.Inbox, tenant: r.TenantID, personal: r.Personal})
 			}
+		}
+	}
+	// The custom role whose set is the person's whole access names it, when no built-in role's set is; the
+	// owner flags only stand while the permissions they stand for are all there.
+	for i := range cells {
+		c := &cells[i]
+		if c.perms != perm.All {
+			c.flags &^= cellOwner
+		}
+		if c.direct != perm.All {
+			c.flags &^= cellDirectOwner
+		}
+		for _, id := range cands[i] {
+			if candSets[id] == c.perms {
+				c.name = m.roleIDs.intern(id)
+				break
+			}
+		}
+		if c.dname != 0 && perm.RoleFor(c.direct) != "" && (c.direct != perm.All || c.flags&cellDirectOwner != 0) {
+			c.dname = 0 // a built-in role names it
 		}
 	}
 	sort.Slice(cells, func(i, j int) bool { return cells[i].id < cells[j].id })
@@ -255,7 +394,7 @@ func (m *Manager) infoOf(ctx context.Context, userID, spaceID string) (Info, boo
 	if err != nil {
 		return Info{}, false, err
 	}
-	return cl.info(mt), true, nil
+	return m.cellInfo(cl, mt), true, nil
 }
 
 // permsOf is infoOf without the names: what a person may do in a space.

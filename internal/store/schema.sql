@@ -339,6 +339,9 @@ CREATE TABLE space_members (
   PRIMARY KEY (space_id, user_id)
 );
 CREATE INDEX space_members_user ON space_members(user_id);
+-- Who holds a space role (docs/design/custom-roles.md, 3): only the rows whose role is the id of one, so a server
+-- with no custom role pays nothing for it. The reads of a role's holders say the same predicate.
+CREATE INDEX space_members_role ON space_members(role) WHERE role NOT IN ('owner', 'editor', 'viewer');
 
 -- Every stored draft has an opaque version, so two devices of one person
 -- cannot silently replace each other's draft.
@@ -740,6 +743,7 @@ CREATE TABLE space_groups (
   PRIMARY KEY (space_id, group_id)
 );
 CREATE INDEX space_groups_group ON space_groups(group_id);
+CREATE INDEX space_groups_role ON space_groups(role) WHERE role NOT IN ('owner', 'editor', 'viewer');
 
 -- Custom roles (docs/design/custom-roles.md). The built-in roles are code
 -- (internal/authz), not rows. scope is 'site', 'tenant' or 'space'; tenant_id
@@ -762,9 +766,9 @@ CREATE TABLE roles (
   UNIQUE (tenant_id, name_key)
 );
 
--- A role held by a person or a group: across the site (tenant_id ''), in one
--- tenant, or in one space (space_id; the space level's, reserved). The
--- subject is not a foreign key (it is either table's): a group's grants go
+-- A role held by a person or a group: across the site (tenant_id '') or in one
+-- tenant. A space role is held through the space's members (space_members.role
+-- and space_groups.role hold its id), not through a grant. The subject is not a foreign key (it is either table's): a group's grants go
 -- with the group (DeleteGroup), a person's stay with their tombstone. The
 -- session cache reads a person's grants by the index on the subject, and only
 -- while some role exists (Store.CustomRoles).
@@ -773,9 +777,8 @@ CREATE TABLE role_grants (
   subject_kind TEXT COLLATE "C" NOT NULL CHECK (subject_kind IN ('user', 'group')),
   subject_id   TEXT COLLATE "C" NOT NULL,
   tenant_id    TEXT COLLATE "C" NOT NULL DEFAULT '',
-  space_id     TEXT COLLATE "C" NOT NULL DEFAULT '',
   created      BIGINT NOT NULL,
-  PRIMARY KEY (role_id, subject_kind, subject_id, tenant_id, space_id)
+  PRIMARY KEY (role_id, subject_kind, subject_id, tenant_id)
 );
 CREATE INDEX role_grants_subject ON role_grants(subject_kind, subject_id);
 
