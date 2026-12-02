@@ -193,6 +193,7 @@ export const en: Messages = {
     createFailed: 'Could not create the page',
     untitledHint: 'Untitled',
     blankPage: 'Blank page',
+    rowChips: (tags, sources) => [tags && `Tags: ${tags}`, sources && `Sources: ${sources}`].filter(Boolean).join('; '),
     taskDone: 'done: ',
     taskTodo: 'to do: ',
   },
@@ -208,6 +209,7 @@ export const en: Messages = {
   },
   manage: {
     open: 'Open',
+    openNewTab: 'Open in new tab',
     rename: 'Rename',
     move: 'Move to…',
     setType: 'Set type…',

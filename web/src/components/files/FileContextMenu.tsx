@@ -1,5 +1,7 @@
+import { cn } from 'cn'
 import { createContext, useContext, useRef, useState, type MouseEvent, type ReactNode, type TouchEvent } from 'react'
 import {
+  ExternalLink,
   FilePlus2,
   FolderInput,
   FolderPlus,
@@ -119,6 +121,12 @@ export function FileContextMenu({
                   {t.manage.open}
                 </ContextMenuItem>
               )}
+              {one && (
+                <ContextMenuItem onClick={() => ops.openInNewTab(one)}>
+                  <ExternalLink />
+                  {t.manage.openNewTab}
+                </ContextMenuItem>
+              )}
               {one && canFavorite && <FavoriteItem item={one} />}
               {write && one?.kind === 'folder' && (
                 <ContextMenuItem onClick={() => ops.rename(one.path)}>
@@ -198,6 +206,9 @@ function FavoriteItem({ item }: { item: FileItem }) {
   )
 }
 
+/** Whether the entries here have the menu (and so the "…" button): a list sizes its rows' room by it. */
+export const useHasEntryMenu = () => useContext(Open) !== null
+
 // The button at the end of an entry that opens the same menu, for touch.
 export function MoreButton({ label, className = '' }: { label: string; className?: string }) {
   const open = useContext(Open)
@@ -213,7 +224,10 @@ export function MoreButton({ label, className = '' }: { label: string; className
         e.stopPropagation()
         open(e.currentTarget)
       }}
-      className={`flex size-7 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity outline-none group-focus-within/entry:opacity-100 group-hover/entry:opacity-100 pointer-coarse:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 ${className}`}
+      className={cn(
+        'flex size-7 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity outline-none group-focus-within/entry:opacity-100 group-hover/entry:opacity-100 pointer-coarse:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50',
+        className,
+      )}
     >
       <MoreHorizontal className="size-4" />
     </button>

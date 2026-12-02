@@ -30,24 +30,71 @@ export const reverifyData = (over: Partial<ReverifyRec> = {}): ReverifyRec => ({
   ...over,
 })
 
-// The routes the real server asks for a fresh session (the pinned list of the Go tests), by method and path.
-const HIGH_RISK: [string, RegExp, (body: any) => boolean][] = [
-  ['POST', /^\/api\/account\/password$/, () => true],
-  ['POST', /^\/api\/account\/passkeys\/(begin|finish)$/, () => true],
-  ['DELETE', /^\/api\/account\/passkeys\/[^/]+$/, () => true],
-  ['POST', /^\/api\/account\/emails(\/primary)?$/, () => true],
-  ['DELETE', /^\/api\/account\/emails\/[^/]+$/, () => true],
-  ['POST', /^\/api\/account\/tokens$/, () => true],
+// The routes the real server asks for a fresh session, by method and path (internal/api/stepup.go: `highRiskRoutes`, which
+// always ask, and `highRiskInHandler`, which ask for some requests: the condition is the body's, or the data's).
+type Ask = (body: any, d: FixtureData) => boolean
+const always: Ask = () => true
+const T = '/api/admin/tenants/[^/]+'
+// A rule of signing in or of who may join: a looser one is a way in, a tighter one can shut people out.
+const rule = (key: string) => key.startsWith('signin.') || key.startsWith('registration.')
+// What changes how a person signs in, or where their mail goes (a name, a quota or the storage exemption does not).
+const SIGN_IN_FIELDS = ['username', 'role', 'disabled', 'passkeyRequired', 'email', 'emailVerified', 'siteAdmin']
+// The actions of a confirmed bulk request whose single twin asks (`bulkTwins` and `bulkHighRisk`).
+const BULK_ASKS = ['delete_users', 'disable_users', 'enable_users', 'change_capabilities', 'set_emergency']
+const makesAdmin = (b: any) => b?.role === 'admin' || b?.siteAdmin === true
+
+const HIGH_RISK: [string, RegExp, Ask][] = [
+  // A person's own account.
+  ['POST', /^\/api\/account\/password$/, always],
+  ['POST', /^\/api\/account\/passkeys\/(begin|finish)$/, always],
+  ['DELETE', /^\/api\/account\/passkeys\/[^/]+$/, always],
+  ['POST', /^\/api\/account\/emails(\/primary)?$/, always],
+  ['DELETE', /^\/api\/account\/emails\/[^/]+$/, always],
+  ['POST', /^\/api\/account\/tokens$/, always],
   ['PATCH', /^\/api\/account$/, (b) => typeof b?.email === 'string'],
   ['POST', /^\/api\/account\/links\/[^/]+\/start$/, (b) => b?.purpose === 'signin' || b?.purpose === undefined],
-  ['DELETE', /^\/api\/account\/links\/[^/]+$/, () => true],
+  ['DELETE', /^\/api\/account\/links\/[^/]+$/, always],
   ['POST', /^\/api\/oauth\/consent$/, (b) => b?.approve === true],
-  ['PUT', /^\/api\/admin\/tenants\/[^/]+\/members\/[^/]+\/emergency$/, () => true],
-  ['DELETE', /^\/api\/admin\/tenants\/[^/]+\/(providers|domains)\/[^/]+$/, () => true],
+  // An organisation's emergency accounts, its providers and its verified domains.
+  ['PUT', new RegExp(`^${T}/members/[^/]+/emergency$`), always],
+  ['DELETE', new RegExp(`^${T}/(providers|domains)/[^/]+$`), always],
+  ['POST', new RegExp(`^${T}/providers$`), always],
+  ['PATCH', new RegExp(`^${T}/providers/[^/]+$`), always],
+  // What makes a way in for someone else: the site's mail, its providers and its security rules.
+  ['PUT', /^\/api\/admin\/(mail|security)$/, always],
+  ['POST', /^\/api\/admin\/providers$/, always],
+  ['PUT', /^\/api\/admin\/providers\/[^/]+$/, always],
+  ['PATCH', /^\/api\/admin\/providers\/[^/]+$/, always],
+  ['DELETE', /^\/api\/admin\/providers\/[^/]+$/, always],
+  ['POST', /^\/api\/admin\/providers\/[^/]+\/manifest(\/retry)?$/, always],
+  // An administrator acting on another person's account.
+  ['POST', /^\/api\/users\/[^/]+\/(password|password-reset)$/, always],
+  ['DELETE', /^\/api\/users\/[^/]+\/passkeys\/[^/]+$/, always],
+  ['DELETE', /^\/api\/users\/[^/]+$/, always],
+  ['PATCH', /^\/api\/users\/[^/]+$/, (b) => SIGN_IN_FIELDS.some((k) => b?.[k] !== undefined)],
+  ['DELETE', /^\/api\/users\/[^/]+\/sessions(\/[^/]+)?$/, always],
+  ['DELETE', /^\/api\/users\/[^/]+\/links\/[^/]+$/, always],
+  // Making an account, or an administrator, makes a way in.
+  ['POST', /^\/api\/admin\/users$/, always],
+  ['POST', /^\/api\/invites$/, makesAdmin],
+  [
+    'POST',
+    /^\/api\/admin\/members\/batch$/,
+    (b) => !b?.dryRun && (b?.rows ?? []).some((r: any) => r?.role === 'admin'),
+  ],
+  ['PATCH', new RegExp(`^${T}/members/[^/]+$`), (b) => b?.role === 'admin' && b?.state !== 'suspended'],
+  ['POST', /^\/api\/admin\/bulk$/, (b, d) => BULK_ASKS.includes(d.admin.confirms[b?.confirm]?.action)],
 ]
+// A setting is high-risk by its key (a rule of signing in or of who may join), at the site and in an organisation.
+const SETTING = new RegExp(`^(?:/api/admin|${T})/settings/([^/]+)$`)
 
-export const isHighRisk = (method: string, path: string, body: unknown): boolean =>
-  HIGH_RISK.some(([m, re, when]) => m === method && re.test(path) && when(body))
+export const isHighRisk = (method: string, path: string, body: unknown, d?: FixtureData): boolean => {
+  if (method === 'PUT') {
+    const key = SETTING.exec(path)?.[1]
+    if (key !== undefined) return rule(decodeURIComponent(key))
+  }
+  return HIGH_RISK.some(([m, re, when]) => m === method && re.test(path) && when(body, d as FixtureData))
+}
 
 const stateOf = (r: ReverifyRec): ReverifyState => ({
   fresh: !r.stale,
@@ -61,7 +108,7 @@ const stateOf = (r: ReverifyRec): ReverifyState => ({
 // The refusal a high-risk request gets while the session is stale, or null.
 export function stepUpRefusal(d: FixtureData, method: string, path: string, body: unknown): Refusal | null {
   const r = d.auth.reverify
-  if (!r || !r.stale || !d.auth.signedIn || !isHighRisk(method, path, body)) return null
+  if (!r || !r.stale || !d.auth.signedIn || !isHighRisk(method, path, body, d)) return null
   return new Refusal(403, 'reverify_required', 'Verify yourself again to do this.', {
     methods: r.methods,
     signin: r.signin,
@@ -71,7 +118,7 @@ export function stepUpRefusal(d: FixtureData, method: string, path: string, body
 // After a high-risk request that went through: stale again, when the data says so.
 export function afterHighRisk(d: FixtureData, method: string, path: string, body: unknown, status: number): void {
   const r = d.auth.reverify
-  if (r?.again && status < 300 && isHighRisk(method, path, body)) r.stale = true
+  if (r?.again && status < 300 && isHighRisk(method, path, body, d)) r.stale = true
 }
 
 const need = (a: AuthData): ReverifyRec => {

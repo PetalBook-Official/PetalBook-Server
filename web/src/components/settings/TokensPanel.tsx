@@ -115,7 +115,7 @@ function TokensBlock({ off = false }: { off?: boolean }) {
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="max-sm:w-full"
+                      className="@max-xl:w-full"
                       aria-label={tk.revokeLabel(token.name)}
                       onClick={() => setRevoking(token)}
                     >
@@ -202,7 +202,7 @@ function MakeForm({ onCancel, onMade }: { onCancel: () => void; onMade: (c: Crea
 
   return (
     <form
-      className="grid w-full min-w-0 grid-cols-1 gap-4 rounded-lg border p-3 sm:p-4"
+      className="grid w-full min-w-0 grid-cols-1 gap-4 rounded-lg border p-3 @xl:p-4"
       onSubmit={(e) => void submit(e)}
       noValidate
       aria-label={tk.createTitle}
@@ -283,11 +283,11 @@ function MakeForm({ onCancel, onMade }: { onCancel: () => void; onMade: (c: Crea
       </div>
       <FormMessage focusRef={messageRef}>{error}</FormMessage>
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" disabled={busy} className="max-sm:w-full">
+        <Button type="submit" disabled={busy} className="@max-xl:w-full">
           <Plus aria-hidden="true" />
           {busy ? tk.creating : tk.submit}
         </Button>
-        <Button type="button" variant="ghost" onClick={onCancel} className="max-sm:w-full">
+        <Button type="button" variant="ghost" onClick={onCancel} className="@max-xl:w-full">
           {tk.cancel}
         </Button>
       </div>

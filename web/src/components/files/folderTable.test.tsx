@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route, Routes } from 'react-router'
 import type { FixtureServer } from '@/api/fixtures/server'
-import { FolderList } from '@/pages/Lists'
+import { FolderList, RecentList, TagList } from '@/pages/Lists'
 import { FileOpsProvider } from '@/components/files/FileOps'
 import { QuickCaptureProvider } from '@/components/layout/QuickCapture'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { t } from '@/i18n'
 import { tc } from '@/i18n/console'
-import { click, installDomShims, mount, settle, type FxMounted } from '@/testing/harness'
+import { act } from 'react'
+import { byLabel, click, installDomShims, mount, settle, type FxMounted } from '@/testing/harness'
 import { browserPrefs, prefsStore, setPrefsStore, type PrefsStore } from '@/lib/prefsStore'
 import { readPrefs } from '@/lib/tablePrefs'
+import { forgetViewAs, startViewAs } from '@/lib/viewAs'
+import { setTextMeasure } from '@/lib/textWidth'
 
 // The folder as a table: subfolders first or mixed in, a column for each thing a page has, sort by a header, the filters
 // above it as chips, a star that fades in, a phone's rows, and where the person's choices are kept.
@@ -33,6 +36,22 @@ const shell = (
           element={
             <FileOpsProvider>
               <FolderList />
+            </FileOpsProvider>
+          }
+        />
+        <Route
+          path="/s/:space/recent"
+          element={
+            <FileOpsProvider>
+              <RecentList />
+            </FileOpsProvider>
+          }
+        />
+        <Route
+          path="/s/:space/t/*"
+          element={
+            <FileOpsProvider>
+              <TagList />
             </FileOpsProvider>
           }
         />
@@ -202,6 +221,278 @@ describe('on a phone', () => {
     return () => void (window.matchMedia = real)
   }
 
+  it('is the same row in Recent and in a tag, and names the folder there, but not inside a folder', async () => {
+    const restore = phone()
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/recent']) })
+      await settle(() => document.querySelectorAll('[data-slot="phone-rows"] > li').length >= 3, 'the rows')
+      const bravo = [...document.querySelectorAll('[data-slot="phone-rows"] > li')].find((r) =>
+        r.textContent?.includes('Bravo'),
+      )!
+      expect(bravo.querySelector('[data-slot="row-folder"]')!.textContent).toBe('Notes')
+      expect(bravo.querySelector('time')).not.toBeNull()
+      expect(bravo.querySelectorAll('button')).toHaveLength(1)
+      expect(bravo.className).not.toMatch(/rounded|border/)
+      await m.unmount()
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/t/x']) })
+      await settle(() => document.querySelectorAll('[data-slot="phone-rows"] > li').length === 1, 'the tag list')
+      expect(document.querySelector('[data-slot="row-folder"]')!.textContent).toBe('Notes')
+      await m.unmount()
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelectorAll('[data-slot="phone-rows"] > li').length === 4, 'the folder')
+      expect(document.querySelector('[data-slot="row-folder"]')).toBeNull()
+    } finally {
+      restore()
+    }
+  })
+
+  // Widths as a browser would give them, read from the list's one probe row: every character of a text 6px (what a
+  // canvas measures), a tag or a source 34px more than its text, "+0" 20px and each more digit 7, a star 24, and the
+  // meta line `line` px beside it (jsdom has no CSS: the gaps are 0). What is read inside the rows is noted: nothing
+  // should be.
+  const widths = (initial = 66) => {
+    let line = initial
+    const real = Element.prototype.getBoundingClientRect
+    const read: string[] = []
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this.closest('[data-slot="phone-rows"]')) read.push(this.outerHTML.slice(0, 80))
+      const i = this.parentElement?.matches('[data-probe="chips"]')
+        ? [...this.parentElement.children].indexOf(this)
+        : -1
+      const w = this.matches('[data-probe="meta"]')
+        ? line
+        : this.matches('[data-probe="star"]')
+          ? 24
+          : this.matches('[data-probe="folder"]')
+            ? 28
+            : i === 0 || i === 2
+              ? 46
+              : i === 1
+                ? 44
+                : i === 3
+                  ? 20
+                  : i === 4
+                    ? 27
+                    : 0
+      return { width: w, height: 16, top: 0, left: 0, right: w, bottom: 16, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    }
+    setTextMeasure((text) => [...text].length * 6)
+    return Object.assign(
+      () => {
+        Element.prototype.getBoundingClientRect = real
+        setTextMeasure(undefined)
+      },
+      { read, setLine: (n: number) => void (line = n) },
+    )
+  }
+  const rowOf = (name: string) =>
+    [...document.querySelectorAll<HTMLElement>('[data-slot="phone-rows"] > li')].find((r) =>
+      r.textContent?.includes(name),
+    )!
+  const shownChips = (row: Element) =>
+    [...row.querySelector('[data-slot="row-chips-shown"]')!.children].filter(
+      (c) => !c.matches('[data-slot="row-more"]'),
+    )
+
+  it('shows the chips that fit at their natural widths and counts the rest in "+n"', async () => {
+    const restore = phone()
+    const unmeasure = widths()
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelector('[data-slot="phone-rows"]') !== null, 'the rows')
+      const bravo = rowOf('Bravo')
+      // Chips of 40 (x), 40 (书) and 46 (电影) in 66: one and "+2" (40 + 20); two would need 100.
+      await settle(() => bravo.querySelector('[data-slot="row-more"]')?.textContent === '+2', 'the "+2"')
+      const shown = shownChips(bravo)
+      expect(shown.map((c) => c.textContent)).toEqual(['x'])
+      expect(shown[0].className).toMatch(/\bshrink-0\b/)
+      // No copies are drawn to be measured, and no row's layout was read: only the list's probe.
+      expect(document.querySelector('[data-slot="chip-measure"]')).toBeNull()
+      expect(unmeasure.read).toEqual([])
+    } finally {
+      unmeasure()
+      restore()
+    }
+  })
+
+  it('shows only "+n" when there is no room for even a capped chip, and nothing for a row without chips', async () => {
+    const restore = phone()
+    // A meta line of 30: after "+3" (20) there are 10 left, less than a capped chip's 34 + "M…".
+    const unmeasure = widths(30)
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelector('[data-slot="row-more"]') !== null, 'the "+n"')
+      const bravo = rowOf('Bravo')
+      expect(bravo.querySelector('[data-slot="row-more"]')!.textContent).toBe('+3')
+      expect(shownChips(bravo)).toEqual([])
+      expect(bravo.querySelector('[data-slot="row-chips-text"]')!.textContent).toBe(
+        t.list.rowChips('x', t.fmt.list(['书', '电影'])),
+      )
+      // A folder has no chips: no "+n", no pill.
+      expect(rowOf('Sub').querySelector('[data-slot="row-chips"]')).toBeNull()
+    } finally {
+      unmeasure()
+      restore()
+    }
+  })
+
+  it('draws a row again only when what it shows changes, not when the width moves no "+n"', async () => {
+    const restore = phone()
+    const unmeasure = widths(66)
+    const observers: { cb: ResizeObserverCallback; els: Element[] }[] = []
+    const RealRO = window.ResizeObserver
+    window.ResizeObserver = class {
+      rec: { cb: ResizeObserverCallback; els: Element[] }
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, els: [] }
+        observers.push(this.rec)
+      }
+      observe(el: Element) {
+        this.rec.els.push(el)
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    let width = 300
+    const realWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!
+    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => width })
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => rowOf('Bravo')?.querySelector('[data-slot="row-more"]')?.textContent === '+2', 'the "+2"')
+      const list = observers.find((o) => o.els.some((e) => e.matches('[data-slot="narrow-list"]')))!
+      // One observer, on the list: no row is observed.
+      expect(list.els).toHaveLength(1)
+      expect(observers.flatMap((o) => o.els).filter((e) => e.closest('[data-slot="phone-rows"]'))).toEqual([])
+      const resize = async (line: number) => {
+        unmeasure.setLine(line)
+        width += 10
+        await act(async () => list.cb([], {} as ResizeObserver))
+      }
+      // A meta line says what its chips are each time it is drawn: the count is how many were drawn.
+      const drawn = vi.spyOn(t.list, 'rowChips')
+      // 66 → 70: Bravo still shows one chip and "+2"; nothing is drawn.
+      await resize(70)
+      expect(drawn).toHaveBeenCalledTimes(0)
+      // 70 → 100: Bravo shows two and "+1"; its meta line alone is drawn again (Alpha's one source and Charlie's one tag
+      // fit at any of these widths).
+      await resize(100)
+      expect(rowOf('Bravo').querySelector('[data-slot="row-more"]')!.textContent).toBe('+1')
+      expect(drawn).toHaveBeenCalledTimes(1)
+      drawn.mockRestore()
+    } finally {
+      Object.defineProperty(Element.prototype, 'clientWidth', realWidth)
+      window.ResizeObserver = RealRO
+      unmeasure()
+      restore()
+    }
+  })
+
+  it('shows a star before the menu button on the row of a favourite, and only there', async () => {
+    const restore = phone()
+    try {
+      m = await mount(shell, {
+        fixtures: true,
+        entries: (server) => {
+          seed(server)
+          return ['/s/default/f/Notes']
+        },
+      })
+      await settle(() => document.querySelector('[data-slot="phone-rows"]') !== null, 'the rows')
+      expect(document.querySelector('[data-slot="favourite-mark"]')).toBeNull()
+      const bravo = [...document.querySelectorAll('[data-slot="phone-rows"] > li')].find((r) =>
+        r.textContent?.includes('Bravo'),
+      )!
+      const id = bravo.getAttribute('data-file-key')!.slice(2)
+      m.fx.on()('POST', '/favorites', { kind: 'page', target: id })
+      await m.qc.invalidateQueries()
+      await settle(() => document.querySelectorAll('[data-slot="favourite-mark"]').length === 1, 'the star')
+      const mark = document.querySelector('[data-slot="favourite-mark"]')!
+      expect(bravo.contains(mark)).toBe(true)
+      expect(mark.nextElementSibling!.getAttribute('aria-label')).toContain(t.manage.more)
+      expect(mark.getAttribute('aria-label')).toBe(t.fav.add)
+    } finally {
+      restore()
+    }
+  })
+
+  it('gives a screen reader every tag and source of a row, not the "+n" of the ones that do not fit', async () => {
+    const restore = phone()
+    const unmeasure = widths()
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelector('[data-slot="row-more"]') !== null, 'the "+n"')
+      const bravo = [...document.querySelectorAll('[data-slot="phone-rows"] > li')].find((r) =>
+        r.textContent?.includes('Bravo'),
+      )!
+      // What is read out: the text of the row's link outside anything hidden from assistive technology.
+      const walker = document.createTreeWalker(bravo.querySelector('a')!, NodeFilter.SHOW_TEXT)
+      let spoken = ''
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (!n.parentElement!.closest('[aria-hidden="true"]')) spoken += n.textContent + ' '
+      }
+      expect(spoken).toContain(t.list.rowChips('x', t.fmt.list(['书', '电影'])))
+      expect(spoken).not.toContain('+2')
+      expect(bravo.querySelector('[data-slot="row-more"]')!.closest('[aria-hidden="true"]')).not.toBeNull()
+    } finally {
+      unmeasure()
+      restore()
+    }
+  })
+
+  // One rule for every row of a list, wide or narrow: a ctrl/⌘-click selects (with `write`), and a new tab is the middle
+  // click's or the menu's "Open in new tab", which every row has.
+  it('selects on a ctrl-click, and opens a page or a folder in a new tab from its menu', async () => {
+    const restore = phone()
+    const opened: unknown[][] = []
+    const realOpen = window.open
+    window.open = ((...a: unknown[]) => (opened.push(a), null)) as typeof window.open
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelectorAll('[data-slot="phone-rows"] > li').length === 4, 'the rows')
+      const row = (name: string) =>
+        [...document.querySelectorAll<HTMLElement>('[data-slot="phone-rows"] > li')].find((r) =>
+          r.textContent?.includes(name),
+        )!
+      const items = () => [...document.querySelectorAll('[role="menuitem"]')]
+      for (const name of ['Bravo', 'Sub']) {
+        const href = row(name).querySelector('a')!.getAttribute('href')
+        await act(async () => byLabel(`${t.manage.more}: ${name}`)!.click())
+        await settle(() => items().length > 0, `the menu of ${name}`)
+        expect(items().map((i) => i.textContent)).toContain(t.manage.openNewTab)
+        await click(items().find((i) => i.textContent === t.manage.openNewTab))
+        expect(opened.at(-1)).toEqual([href, '_blank', 'noopener'])
+        await settle(() => items().length === 0, 'the menu closed')
+      }
+      const link = row('Charlie').querySelector('a')!
+      await act(async () => {
+        link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))
+      })
+      await settle(() => row('Charlie').querySelector('[data-slot="row-check"]') !== null, 'the selection')
+      expect(row('Charlie').querySelector('[data-slot="row-check"]')!.getAttribute('aria-checked')).toBe('true')
+      expect(opened).toHaveLength(2)
+    } finally {
+      window.open = realOpen
+      restore()
+    }
+  })
+
+  it('asks for no favourites in a view as someone, whose favourites they are not', async () => {
+    const restore = phone()
+    sessionStorage.setItem('petalbook.viewAs', 'va_row')
+    startViewAs()
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelectorAll('[data-slot="phone-rows"] > li').length === 4, 'the rows')
+      await new Promise((r) => setTimeout(r, 100))
+      expect(m.requests.some((r) => r.url.includes('/favorites'))).toBe(false)
+      expect(document.querySelector('[data-slot="favourite-mark"]')).toBeNull()
+    } finally {
+      forgetViewAs()
+      sessionStorage.clear()
+      restore()
+    }
+  })
+
   it('is rows of a title with a small line of time, tags and sources, and sort and filter behind one button', async () => {
     const restore = phone()
     try {
@@ -219,8 +510,13 @@ describe('on a phone', () => {
       expect(chip.className).toMatch(/\btruncate\b/)
       expect(chip.className).toMatch(/\bmax-w-full\b/)
       expect(chip.getAttribute('title')).toBe('电影')
-      // The star is there, quiet, and the one button says what it holds.
-      expect(bravo.querySelector('[data-slot="row-star"]')!.className).toMatch(/pointer-coarse:opacity-40/)
+      // A row has one button of its own, the "…" menu at 44px: no star on a page that is not a favourite.
+      expect(bravo.querySelectorAll('button')).toHaveLength(1)
+      expect(bravo.querySelector('button')!.className).toMatch(/\bsize-11\b/)
+      expect(bravo.querySelector('[data-slot="row-star"], [data-slot="favourite-mark"]')).toBeNull()
+      // The rows are separated by hairlines, not drawn as cards.
+      expect(document.querySelector('[data-slot="phone-rows"]')!.className).toMatch(/divide-y/)
+      expect(bravo.className).not.toMatch(/rounded|border/)
       const button = document.querySelector('[data-slot="filter-button"]')!
       expect(button.textContent).toContain(t.ftable.sortAndFilter)
       await click(button)

@@ -182,6 +182,10 @@ export const zhCN = {
     createFailed: '新建失败',
     untitledHint: '无标题',
     blankPage: '空白页面',
+    // A narrow row's tags and sources, as a screen reader reads them (the row shows those that fit, and "+n"). Each is a
+    // list already joined (fmt.list), '' when there is none.
+    rowChips: (tags: string, sources: string) =>
+      [tags && `标签：${tags}`, sources && `来源：${sources}`].filter(Boolean).join('；'),
     taskDone: '已完成：',
     taskTodo: '未完成：',
   },
@@ -197,6 +201,7 @@ export const zhCN = {
   },
   manage: {
     open: '打开',
+    openNewTab: '在新标签页打开',
     rename: '重命名',
     move: '移动到…',
     setType: '设置类型…',

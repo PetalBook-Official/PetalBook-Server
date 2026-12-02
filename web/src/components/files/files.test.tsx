@@ -130,6 +130,7 @@ describe('the folder listing', () => {
     await settle(() => menuItems().length > 0, 'folder menu')
     expect(menuItems()).toEqual([
       t.manage.open,
+      t.manage.openNewTab,
       t.fav.addFolder,
       t.manage.rename,
       t.icons.menu,
@@ -154,6 +155,7 @@ describe('the folder listing', () => {
     // A page is not renamed here (that is its title, in the editor).
     expect(menuItems()).toEqual([
       t.manage.open,
+      t.manage.openNewTab,
       t.fav.addFolder,
       t.icons.menu,
       t.manage.select,
@@ -328,6 +330,7 @@ describe('the sidebar tree', () => {
     await settle(() => menuItems().length > 0, 'tree menu')
     expect(menuItems()).toEqual([
       t.manage.open,
+      t.manage.openNewTab,
       t.fav.addFolder,
       t.manage.rename,
       t.icons.menu,

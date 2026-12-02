@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { Outlet, useLocation, useNavigate, useParams } from 'react-router'
 import { rememberSpace, useActiveSpace, useSpaces } from '@/api/hooks'
 import { ErrorState, PageFallback } from '@/components/common'
+import { TagColorsScope } from '@/components/TagChip'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { inOpenView } from '@/lib/adminView'
 import { addressSlug } from '@/lib/orgAddress'
@@ -64,7 +65,10 @@ export function SpaceGate() {
       {inOpenView(current) && <AdminViewBanner key={`view:${space}`} space={current} />}
       <StorageNoticeBanner key={`storage:${space}`} />
       <SettingsNoticeBanner key={`notice:${space}`} />
-      <Outlet key={space} />
+      {/* The tags' colours once for every chip of the space's pages (a list of hundreds of them among them). */}
+      <TagColorsScope key={`tags:${space}`}>
+        <Outlet key={space} />
+      </TagColorsScope>
     </>
   )
 }
