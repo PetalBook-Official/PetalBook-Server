@@ -505,3 +505,91 @@ func TestAccessSaysACustomRolesName(t *testing.T) {
 		}
 	})
 }
+
+// A space role that members or groups of spaces hold is not given space.manage by an edit: an administrator who may
+// not give that role to a helper (the takeover rule) could otherwise give the helper a role without it and add it
+// after. Taking it away, other keys, a rename, a role nobody holds and roles of the organisation are all as before.
+func TestAHeldSpaceRoleIsNotGivenTheManagementOfASpace(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		ids := orgWithPeople(t, st, tenB, 2)
+		for _, id := range ids {
+			if _, err := add(st, tenB, id, "member", "invite", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		now := time.Now()
+		q := st.Q()
+		if err := store.InsertSpace(ctx, q, tenB, "S1", "S1", "", "", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.InsertGroup(ctx, q, store.Group{ID: "G1", TenantID: tenB, Name: "g", Source: "local", Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		spaceRole(t, st, "RW", tenB, "space.read", "space.write")  // held by a member
+		spaceRole(t, st, "RG", tenB, "space.read")                 // held by a group
+		spaceRole(t, st, "RN", tenB, "space.read")                 // held by nobody
+		spaceRole(t, st, "RM", tenB, "space.read", "space.manage") // held, already manages
+		if err := store.AddMember(ctx, q, "S1", ids[0], "RW", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddMember(ctx, q, "S1", ids[1], "RM", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddSpaceGroup(ctx, q, "S1", "G1", "RG", now); err != nil {
+			t.Fatal(err)
+		}
+		change := func(id string, keys ...string) error {
+			_, err := st.ChangeRole(ctx, everything(), tenB, id, nil, nil, keys, true, now)
+			return err
+		}
+		keysOf := func(id string) []string {
+			r, err := store.GetRole(ctx, q, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r.Keys
+		}
+		// Refused, with how it is held, and nothing changed: by a member and by a group.
+		err := change("RW", "space.read", "space.write", "space.manage")
+		var inUse *store.RoleInUseError
+		if !errors.As(err, &inUse) || !errors.Is(err, store.ErrRoleInUse) || inUse.Use != (store.SpaceRoleUse{Members: 1, Spaces: 1}) {
+			t.Fatalf("a role held by a member: %v", err)
+		}
+		if got := keysOf("RW"); !slices.Equal(got, []string{"space.read", "space.write"}) {
+			t.Fatalf("a refused change changed the role: %v", got)
+		}
+		if err := change("RG", "space.read", "space.manage"); !errors.Is(err, store.ErrRoleInUse) {
+			t.Fatalf("a role held by a group: %v", err)
+		}
+		// Allowed: other keys of a held role, a rename, and what it already had; taking the management away.
+		if err := change("RW", "space.read", "space.write", "space.members.manage"); err != nil {
+			t.Fatalf("adding another key to a held role: %v", err)
+		}
+		name := "renamed"
+		if _, err := st.ChangeRole(ctx, everything(), tenB, "RW", &name, nil, nil, false, now); err != nil {
+			t.Fatalf("renaming a held role: %v", err)
+		}
+		if err := change("RM", "space.read", "space.write", "space.manage"); err != nil {
+			t.Fatalf("a held role that managed already: %v", err)
+		}
+		if err := change("RM", "space.read"); err != nil {
+			t.Fatalf("taking the management away: %v", err)
+		}
+		// Then the role does not manage, and adding it again is refused.
+		if err := change("RM", "space.read", "space.manage"); !errors.Is(err, store.ErrRoleInUse) {
+			t.Fatalf("adding it back: %v", err)
+		}
+		// Nobody holds it: allowed.
+		if err := change("RN", "space.read", "space.manage"); err != nil {
+			t.Fatalf("a role nobody holds: %v", err)
+		}
+		// The organisation's own roles are not concerned.
+		if err := st.CreateRole(ctx, everything(), newRole("RT", tenB, "tenant role", "tenant.audit.read")); err != nil {
+			t.Fatal(err)
+		}
+		if err := change("RT", "tenant.audit.read", "tenant.users.read"); err != nil {
+			t.Fatalf("an organisation role: %v", err)
+		}
+	})
+}

@@ -293,6 +293,21 @@ describe('the role editor', () => {
     })
   })
 
+  it('tells, in its own words, that a space role in use is not given the management of a space', async () => {
+    await open()
+    await settle(() => row(ids.moderator) !== null, 'the roles')
+    await click(button(t.fmt.labelled(tr.edit, 'Moderator')))
+    await settle(() => dialogs().length > 0, 'the editor')
+    await click(keyBox('space.manage'))
+    await click(top().querySelector('button[type="submit"]'))
+    await settle(() => sent().includes(`PATCH ${base()}/${ids.moderator}`), 'the change asked for')
+    await settle(() => top().querySelector('[role="alert"]') !== null, 'the refusal')
+    expect(top().querySelector('[role="alert"]')!.textContent).toBe(tr.errors.spaceRoleInUse)
+    // The editor stays open with what was ticked.
+    expect(dialogs().length).toBe(1)
+    expect(keyBox('space.manage')!.checked).toBe(true)
+  })
+
   it('changes a role and keeps what the role holds ticked', async () => {
     await open()
     await settle(() => row(ids.auditors) !== null, 'the roles')

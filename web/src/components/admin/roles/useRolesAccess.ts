@@ -42,6 +42,9 @@ export function roleError(e: unknown): string {
       return reason === 'outranked' ? tr.errors.outranked : e.message || tr.errors.failed
     case 'takeover_required':
       return tr.errors.takeover
+    case 'role_in_use':
+      // Only a change of the keys of a role that spaces use is asked here: deleting one has its own dialog.
+      return tr.errors.spaceRoleInUse
     case 'not_found':
       return tr.errors.notFound
     case 'feature_off':

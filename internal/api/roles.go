@@ -349,7 +349,8 @@ func (s *server) adminCreateRole(c *call) {
 }
 
 // adminPatchRole is PATCH …/roles/{id} {"name", "description", "keys"}: what is sent changes. The keys being added
-// must be ones the caller holds. A change of the keys reaches every holder at their next request.
+// must be ones the caller holds. A change of the keys reaches every holder at their next request. A space role that
+// spaces use is not given space.manage (409 role_in_use).
 func (s *server) adminPatchRole(c *call) {
 	t, ok := s.roleTenant(c, authz.TenantRolesManage)
 	if !ok {
@@ -393,6 +394,11 @@ func (s *server) adminPatchRole(c *call) {
 	ch, err := s.opt.Store.ChangeRole(c.r.Context(), c.p.Access, t, c.r.PathValue("id"), req.Name, req.Description, keys, req.Keys != nil, s.now())
 	if store.IsUnique(err) {
 		err = store.ErrRoleExists
+	}
+	if errors.Is(err, store.ErrRoleInUse) {
+		// Adding space.manage to a role that spaces use would be a way round the takeover rule.
+		writeError(c.w, http.StatusConflict, "role_in_use", "Spaces already use this role, so it cannot be given the management of a space. Make a new role for that.")
+		return
 	}
 	if err != nil {
 		s.fail(c.w, err)

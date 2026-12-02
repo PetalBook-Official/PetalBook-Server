@@ -2909,6 +2909,9 @@ function suite(target: Target) {
             expect(
               (await call(owner, 'GET', R)).json.roles.find((r: { id: string }) => r.id === moderator).spaces,
             ).toBe(1)
+            // Held, it is not given the management of a space by an edit, whoever asks.
+            const door = await call(owner, 'PATCH', `${R}/${moderator}`, { keys: ['space.read', 'space.manage'] })
+            expect([door.status, door.json.error]).toEqual([409, 'role_in_use'])
             const inUse = await call(owner, 'DELETE', `${R}/${moderator}`)
             expect([inUse.status, inUse.json.error]).toEqual([409, 'role_in_use'])
             expect((await call(owner, 'DELETE', `${R}/${moderator}?replaceWith=viewer`)).status).toBe(204)

@@ -452,9 +452,18 @@ follow a change.
 
 Known and left:
 
-- An administrator can give a helper a space role without `space.manage` from
-  outside the space and then add `space.manage` to that role. Only the built-in
-  administrator edits roles, and they hold `tenant.spaces.takeover` anyway; the
-  edit is audited.
 - A fill of the access cache that read a role's old name just before a rename
   can show the old name until the next fill. Display only.
+
+### A space role in use is not given the management of a space
+
+An administrator who is not a member of a space may not give a role that holds `space.manage` there (`ErrTakeover`);
+taking the space over is the one recorded way. That left a side door: give a helper a space role without
+`space.manage`, then edit the role to add it. An edit that makes a space role gain `space.manage` (it did not hold it
+before and would after) is therefore refused while any member or group of any space holds the role: `409 role_in_use`
+with a message of its own. `ChangeRole` checks it in the transaction that updates the role, after locking the role's
+row (the same lock a deletion takes, which a member being given the role waits for), reading the role's use with the
+counts a deletion reads (indexed), and only when the edit adds the key. Removing `space.manage`, renaming, adding the
+other keys and adding `space.manage` to a role nobody holds stay allowed; the last is safe because giving the role
+afterwards meets the takeover rule with its keys as they are then. Roles of the organisation's own level are not
+concerned: they cannot hold `space.manage`.

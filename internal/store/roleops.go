@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"petalbook.app/server/internal/authz"
@@ -193,7 +194,8 @@ type RoleChange struct {
 }
 
 // ChangeRole changes the name, description and keys of a tenant's role (nil leaves one as it is). The keys being
-// added must be held by the caller. Reach is who the role gives keys to when the keys changed.
+// added must be held by the caller. A space role that members or groups of spaces hold is not given space.manage
+// (*RoleInUseError with the counts). Reach is who the role gives keys to when the keys changed.
 func (s *Store) ChangeRole(ctx context.Context, by authz.Subject, tenant, id string, name, description *string, keys []string, setKeys bool, now time.Time) (RoleChange, error) {
 	var out RoleChange
 	err := s.Tx(ctx, func(q Q) error {
@@ -226,6 +228,22 @@ func (s *Store) ChangeRole(ctx context.Context, by authz.Subject, tenant, id str
 			had := roleKeySet(before)
 			if added := (authz.Set{want[0] &^ had[0], want[1] &^ had[1]}); !by.Covers(tenant, added) {
 				return ErrOutranked
+			}
+		}
+		if before.Scope == RoleScopeSpace && setKeys && !slices.Contains(before.Keys, authz.SpaceManage.Name()) && slices.Contains(k, authz.SpaceManage.Name()) {
+			// Whoever may not give this role in a space (the takeover rule) must not be able to give it by a
+			// side door: a role that is held is not given the management of a space. The role's row is locked
+			// first, so a member being given it at the same moment (SpaceRolePerms) waits and is checked against
+			// the keys it has then.
+			if err := lockRow(ctx, q, "roles", id); err != nil {
+				return err
+			}
+			use, err := SpaceRoleUseOf(ctx, q, id)
+			if err != nil {
+				return err
+			}
+			if use.Held() {
+				return &RoleInUseError{Use: use}
 			}
 		}
 		if err := UpdateRole(ctx, q, id, n, d, k, now); err != nil {

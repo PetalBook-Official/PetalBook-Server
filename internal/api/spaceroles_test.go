@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"petalbook.app/server/internal/auth"
@@ -289,10 +290,6 @@ func TestChangingAndDeletingASpaceRoleReachesItsHolders(t *testing.T) {
 		}
 		f.memB.do("POST", spaceMembers(f), map[string]any{"username": "adm-b", "role": "viewer"}).want(t, 403, "no_permission")
 		f.admB.do("PATCH", rolesPath(f.tenB, "/", mod), map[string]any{"keys": moderatorKeys}).want(t, 200, "")
-		f.admB.do("PATCH", rolesPath(f.tenB, "/", mod), map[string]any{"keys": []string{"space.read", "space.write", "space.manage"}}).want(t, 200, "")
-		if role, perms := permsOfSpace(t, vg, f.spaceB); role != mod || !slices.Equal(perms, []string{"read", "write", "manage"}) {
-			t.Fatalf("a set no built-in role holds is named by the custom role that holds it: %q %v", role, perms)
-		}
 		// Deleting a held role: not without a role in its place, nor with one that is not offered.
 		r := f.admB.do("DELETE", rolesPath(f.tenB, "/", mod), nil).want(t, 409, "role_in_use")
 		if r.body["members"] != float64(1) || r.body["groups"] != float64(1) || r.body["spaces"] != float64(1) {
@@ -387,5 +384,43 @@ func TestSpaceRolesGiveNothingWhileTheCapabilityIsOff(t *testing.T) {
 		if _, perms := permsOfSpace(t, f.memB, f.spaceB); !slices.Equal(perms, []string{"read", "write", "members"}) {
 			t.Fatalf("on again: %v", perms)
 		}
+	})
+}
+
+// The side door of the takeover rule: an administrator who is not a member of a space may not give a role that
+// manages it, so they give a helper a role that does not and then add space.manage to the role. The edit is refused
+// while anything holds the role; a role nobody holds takes it, and the role that manages is given as before (by
+// whoever may give it).
+func TestAHeldSpaceRoleIsNotEditedIntoTheManagementOfASpace(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		// A space of a member of the organisation, where the administrator is no member, with a helper in it.
+		sp := f.memB.do("POST", "/api/spaces", map[string]any{"name": "Help desk"}).want(t, 201, "").body["id"].(string)
+		helperPath := "/api/spaces/" + sp + "/members/" + mustUserID(t, a, "dual")
+		f.memB.do("POST", "/api/spaces/"+sp+"/members", map[string]any{"username": "dual", "role": "viewer"}).want(t, 201, "")
+		helper := mkSpaceRole(t, f.admB, f.tenB, "Helper", moderatorKeys...)
+		f.admB.do("PATCH", helperPath, map[string]any{"role": helper}).want(t, 200, "")
+		// The rule itself: this administrator may not give a role that manages the space.
+		boss := mkSpaceRole(t, f.admB, f.tenB, "Boss", "space.read", "space.manage")
+		f.admB.do("PATCH", helperPath, map[string]any{"role": boss}).want(t, 403, "takeover_required")
+		// The side door is shut, with a message of its own, and nothing changes.
+		r := f.admB.do("PATCH", rolesPath(f.tenB, "/", helper), map[string]any{"keys": append(slices.Clone(moderatorKeys), "space.manage")}).want(t, 409, "role_in_use")
+		if m, _ := r.body["message"].(string); !strings.Contains(m, "cannot be given the management of a space") {
+			t.Fatalf("the message: %s", r.raw)
+		}
+		g := f.admB.do("GET", rolesPath(f.tenB, "/", helper), nil).want(t, 200, "")
+		if !slices.Equal(toStrings(g.body["role"].(map[string]any)["keys"]), moderatorKeys) {
+			t.Fatalf("a refused edit changed the role: %s", g.raw)
+		}
+		if role, perms := permsOfSpace(t, f.dualB, sp); role != helper || !slices.Equal(perms, []string{"read", "write", "members"}) {
+			t.Fatalf("the helper after the refusal: %q %v", role, perms)
+		}
+		// What stays allowed: another key, taking the management away, and a role nobody holds.
+		f.admB.do("PATCH", rolesPath(f.tenB, "/", helper), map[string]any{"name": "Helpers"}).want(t, 200, "")
+		f.admB.do("PATCH", rolesPath(f.tenB, "/", helper), map[string]any{"keys": []string{"space.read", "space.write"}}).want(t, 200, "")
+		f.admB.do("PATCH", rolesPath(f.tenB, "/", boss), map[string]any{"keys": []string{"space.read", "space.write", "space.manage"}}).want(t, 200, "")
+		f.admB.do("PATCH", rolesPath(f.tenB, "/", boss), map[string]any{"keys": []string{"space.read"}}).want(t, 200, "")
+		f.admB.do("PATCH", rolesPath(f.tenB, "/", boss), map[string]any{"keys": []string{"space.read", "space.manage"}}).want(t, 200, "")
 	})
 }
