@@ -84,7 +84,7 @@ export const ZH_ALIASES: Record<string, string> = {
   'shopping-cart': '购物车 购物 买东西',
   plane: '飞机 旅行 航班',
   car: '汽车 开车 出行',
-  'person-cycling': '自行车 骑行 运动',
+  bike: '自行车 骑行 运动',
   'train-front': '火车 高铁 地铁 出行',
   map: '地图 路线',
   'map-pin': '地点 位置 定位 标记',
