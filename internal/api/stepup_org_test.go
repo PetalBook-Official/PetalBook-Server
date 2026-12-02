@@ -1,0 +1,110 @@
+package api_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"petalbook.app/server/internal/store"
+)
+
+// The organisations' routes of the list (the confirmation step stays: a fresh session is asked first, and then
+// the confirmation), and what counts as fresh there.
+func TestAnOrganisationsProtectedRoutesAskForAFreshSession(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newEmFx(t, a)
+		emergency := "/api/admin/tenants/" + f.tenB + "/members/" + f.ids["adm-b2"] + "/emergency"
+		stale(a)
+		wantReverify(t, f.admB.do("PUT", emergency, map[string]any{"emergency": true}))
+		wantReverify(t, f.admB.do("DELETE", providersPath(f.tenB)+"/"+f.own, nil))
+		wantReverify(t, f.admB.do("DELETE", domainsPath(f.tenB)+"/acme.example", nil))
+		// What is not on the list is not asked.
+		f.admB.do("GET", providersPath(f.tenB), nil).want(t, 200, "")
+		f.admB.do("GET", domainsPath(f.tenB), nil).want(t, 200, "")
+		// A person who is not an administrator of it is refused as before, not asked.
+		f.signIn(t, "duo").do("DELETE", domainsPath(f.tenB)+"/acme.example", nil).want(t, 403, "forbidden")
+
+		// A fresh session goes on to the confirmation step.
+		f.admB.reverify(t)
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/members/"+f.ids["adm-b2"]+"/emergency", map[string]any{"emergency": true}).want(t, 409, "confirm_required")
+		f.emergency(t, f.admB, "adm-b2", true).want(t, 200, "")
+		_ = idp
+	})
+}
+
+// A single sign-on of the organisation made within ten minutes counts for the organisation's own routes, and for
+// nothing else.
+func TestTheOrganisationsSingleSignOnCountsForItsOwnRoutesOnly(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newEmFx(t, a)
+		f.identity(t, f.own, "adm-b", "sub-dana")
+		stale(a)
+		wantReverify(t, f.admB.do("DELETE", domainsPath(f.tenB)+"/acme.example", nil))
+		if loc := f.verifySSO(t, f.admB, "acme-sso", "dana", f.tenB); strings.Contains(loc, "error") {
+			t.Fatal(loc)
+		}
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/members/"+f.ids["adm-b2"]+"/emergency", map[string]any{"emergency": true}).want(t, 409, "confirm_required")
+		// It is the organisation's: the person's own account still asks.
+		wantReverify(t, f.admB.do("POST", "/api/account/tokens", tokBody(f.admB, "t")))
+		// And it is ten minutes, from the single sign-on.
+		a.clock.Advance(11 * time.Minute)
+		wantReverify(t, f.admB.do("DELETE", domainsPath(f.tenB)+"/acme.example", nil))
+	})
+}
+
+// Turning off the rule that holds everyone to single sign-on asks for a fresh session.
+func TestTurningSSOOnlyOffAsksForAFreshSession(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newEmFx(t, a)
+		f.emergency(t, f.admB, "adm-b2", true).want(t, 200, "")
+		f.ssoOnly(t, f.root, f.tenB, true)
+		path := "/api/admin/tenants/" + f.tenB + "/settings/signin.ssoOnly"
+		stale(a)
+		wantReverify(t, f.root.do("PUT", path, map[string]any{"value": false}))
+		// Turning it on is not asked again: it only closes what was open.
+		f.root.reverify(t)
+		f.root.do("PUT", path, map[string]any{"value": false}).want(t, 200, "")
+		stale(a)
+		f.root.do("PUT", path, map[string]any{"value": true}).want(t, 200, "")
+	})
+}
+
+// A session for one organisation only reaches none of the ways to verify again, and no account route.
+func TestAScopedSessionReachesNoReverifyRoute(t *testing.T) {
+	t.Parallel()
+	idp := autoLinkIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newAutoLinkFx(t, a, idp)
+		f.personal(t, "vera", "vera@acme.example", true, false)
+		c := a.newClient("")
+		if loc := idp.signIn2(t, c, "acme-sso", "vera", nil); loc != "/" || signedInAs(t, c) != "vera" {
+			t.Fatalf("%q %q", loc, signedInAs(t, c))
+		}
+		for _, r := range [][2]string{
+			{"GET", "/api/session/reverify"}, {"POST", "/api/session/reverify/password"}, {"POST", "/api/session/reverify/passkey/begin"},
+			{"POST", "/api/session/reverify/email/begin"}, {"POST", "/api/account/tokens"}, {"POST", "/api/account/passkeys/begin"},
+			{"POST", "/api/account/emails"}, {"DELETE", "/api/account/passkeys/x"}, {"POST", "/api/account/password"},
+		} {
+			c.do(r[0], r[1], map[string]any{"password": pw}).want(t, 403, "session_scoped")
+		}
+	})
+}
+
+func TestAnOrganisationAdministratorIsNotAskedAboutAnAccountTheyCannotAct(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newEmFx(t, a)
+		stale(a)
+		// The administrator of an organisation does not act on a person's account: refused, not asked to verify.
+		f.admB.do("POST", "/api/users/"+f.duoID+"/password", map[string]any{"password": "a temporary one"}).want(t, 403, "account_not_held")
+		f.admB.do("DELETE", "/api/users/"+f.duoID, map[string]any{}).want(t, 403, "account_not_held")
+		f.admB.do("DELETE", "/api/users/"+f.duoID+"/passkeys/x", nil).want(t, 403, "account_not_held")
+		// A site administrator is asked; the person whose account it is, and the organisations, never block their own.
+		wantReverify(t, f.root.do("POST", "/api/users/"+f.duoID+"/password", map[string]any{"password": "a temporary one"}))
+		_ = store.DefaultTenantID
+	})
+}

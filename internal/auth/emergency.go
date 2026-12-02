@@ -245,6 +245,8 @@ func (s *Service) EmergencyFinish(ctx context.Context, p *Principal, ceremony, i
 	err = s.changeProofsAsMember(ctx, p.SessionID, tenant, func(m map[string]store.Proof) {
 		h := m[store.DefaultTenantID]
 		h.Passkey = at
+		// The entry is a passkey presented in a password session: it verified the person as well (the step-up).
+		h.Reverified, h.ReverifiedBy = at, ReverifyPasskey
 		m[store.DefaultTenantID] = h
 		m[tenant] = store.Proof{Method: store.ProofEmergency, At: at, Seen: at, Passkey: at, After: m[tenant].After}
 	})
