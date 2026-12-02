@@ -59,7 +59,14 @@ describe('the view menu while the list is busy', () => {
               board={false}
               read={false}
               disabled
-              sort={{ value: '', onChange: () => {}, choices: [['', 'Newest'], ['title', 'Title']] }}
+              sort={{
+                value: '',
+                onChange: () => {},
+                choices: [
+                  ['', 'Newest'],
+                  ['title', 'Title'],
+                ],
+              }}
               create={{ label: t.manage.newFolder, onSelect: made }}
             />
           }
