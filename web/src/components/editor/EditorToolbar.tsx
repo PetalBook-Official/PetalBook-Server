@@ -164,7 +164,7 @@ function TableMenu({ editor, inTable, disabled }: { editor: Editor; inTable: boo
       <PopoverTrigger render={trigger}>
         <Table2 />
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-auto p-2">
+      <PopoverContent contain={false} align="start" className="w-auto p-2">
         <TableSizePicker
           onPick={({ cols, rows }) => {
             setOpen(false)
@@ -299,7 +299,7 @@ export function EditorToolbar({ editor }: { editor: Editor }) {
         >
           <Link2 />
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-auto flex-row items-center gap-0.5 p-1">
+        <PopoverContent contain={false} align="start" className="w-auto flex-row items-center gap-0.5 p-1">
           <UrlInput key={s.href} editor={editor} initial={s.href} autoFocus onDone={() => setLinkOpen(false)} />
         </PopoverContent>
       </Popover>
