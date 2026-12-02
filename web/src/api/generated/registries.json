@@ -527,6 +527,10 @@
           "site": true
         },
         {
+          "name": "reverified",
+          "site": false
+        },
+        {
           "name": "secret_changed",
           "site": false
         },

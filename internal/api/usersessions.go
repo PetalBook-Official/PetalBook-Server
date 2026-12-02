@@ -53,6 +53,12 @@ func (s *server) heldAccount(c *call, key authz.Key, missing ...string) bool {
 	return false
 }
 
+// heldAccountFresh is heldAccount for an act that asks the administrator to be fresh (stepup.go): asked once
+// the act is found allowed, so that nobody else is told anything.
+func (s *server) heldAccountFresh(c *call, key authz.Key, missing ...string) bool {
+	return s.heldAccount(c, key, missing...) && s.requireFresh(c)
+}
+
 // accountsOnly is heldAccount for an act on accounts that names no one (the
 // people's tokens and grants).
 func (s *server) accountsOnly(c *call, key authz.Key) bool {

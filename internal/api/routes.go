@@ -703,6 +703,10 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			}
 			s.withFileLimit(c)
 		}
+		// A high-risk route asks the session to be fresh (stepup.go), after it was found allowed to use the route.
+		if !s.highRiskGate(c, rt) {
+			return
+		}
 		rt.h(s, c)
 		s.emergencyEnded(c)
 	}

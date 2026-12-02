@@ -573,7 +573,9 @@ func mustSession(t *testing.T, a *acc, userID string) *http.Cookie {
 	token := "test-token-" + userID
 	sum := sha256.Sum256([]byte(token))
 	now := a.clock.Now()
-	err := store.InsertSession(context.Background(), a.st.Q(), store.Session{ID: hex.EncodeToString(sum[:]), UserID: userID, Created: now, LastUsed: now})
+	err := store.InsertSession(context.Background(), a.st.Q(), store.Session{ID: hex.EncodeToString(sum[:]), UserID: userID, Created: now, LastUsed: now,
+		// What a sign-in leaves: the proof of the personal home, which the step-up reads.
+		Proofs: map[string]store.Proof{store.DefaultTenantID: {Method: store.ProofPassword, At: now.UnixMilli(), Seen: now.UnixMilli()}}})
 	if err != nil {
 		t.Fatal(err)
 	}

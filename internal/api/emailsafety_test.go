@@ -245,6 +245,7 @@ func TestAnAddressChangeMakesResetLinksUnusable(t *testing.T) {
 		}
 		// The person changes it.
 		tok := fresh()
+		c.reverify(t)
 		c.do("PATCH", "/api/account", map[string]any{"email": "tang2@example.test"}).want(t, 200, "")
 		check("the person's change", tok)
 		// An administrator changes it, even marking the new one verified.

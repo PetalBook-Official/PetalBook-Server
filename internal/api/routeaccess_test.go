@@ -73,6 +73,13 @@ var routeAccessAdded = map[string][4]string{
 	// Presenting a passkey to one's own session, for an organisation (3.7 PR 6): a person's own, never a token's.
 	"POST /api/session/verify/passkey/begin":  {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/session/verify/passkey/finish": {"ok", "ok", "ok", "403 token_scope"},
+	// Verifying oneself again before a high-risk action (the step-up): a person's own session, never a token's.
+	"GET /api/session/reverify":                 {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/session/reverify/password":       {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/session/reverify/passkey/begin":  {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/session/reverify/passkey/finish": {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/session/reverify/email/begin":    {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/session/reverify/email/finish":   {"ok", "ok", "ok", "403 token_scope"},
 	// Emergency entry to an organisation that requires its single sign-on (3.7 PR 9): a person's own session, never a token's.
 	"POST /api/session/emergency/begin":  {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/session/emergency/finish": {"ok", "ok", "ok", "403 token_scope"},

@@ -1,0 +1,623 @@
+package auth
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/KazuhaHub/authcore/passkey"
+	"github.com/go-webauthn/webauthn/protocol"
+
+	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/ratelimit"
+	"petalbook.app/server/internal/store"
+)
+
+// Re-verification for high-risk actions (the step-up, docs/design/step-up.md).
+//
+// One rule, kept here: a session is fresh when the person signed in, or verified
+// themselves again in it, within the last StepUpWindow. The fact is the personal
+// home's proof (store.Proof.Reverified), so it lives with the session's row and
+// its cache and ends with the session; it is the account's own, not an
+// organisation's. It does not slide: using the session does not extend it.
+// Any one method makes it fresh: a passkey, the password, a code mailed to a
+// verified address, or (for someone with none of these) signing in again.
+
+// StepUpWindow is how long a sign-in or a re-verification counts.
+const StepUpWindow = 10 * time.Minute
+
+// The ways to verify again (ReverifyView.Methods).
+const (
+	ReverifyPassword = "password"
+	ReverifyPasskey  = "passkey"
+	ReverifyEmail    = "email"
+	// ReverifySignIn: sign in again through one of the person's linked providers
+	// (ReverifyView.SignIn), which makes a new session that is fresh.
+	ReverifySignIn = "signin"
+)
+
+const (
+	// reverifyCodeTTL and reverifyCodeTries: a mailed code works ten minutes and
+	// for five wrong tries.
+	reverifyCodeTTL   = 10 * time.Minute
+	reverifyCodeTries = 5
+	// reverifyMailsPerHour: codes mailed to one account in an hour.
+	reverifyMailsPerHour = 5
+	// reverifyTryWindow and the caps in it: attempts of any method, per session
+	// and per account.
+	reverifyTryWindow     = 10 * time.Minute
+	reverifyTriesPerSess  = 12
+	reverifyTriesPerAcct  = 30
+	reverifyCodeMaxLength = 6
+	intentReverify        = "reverify"
+)
+
+// FreshState is how the session of p stands to the rule: whether it is fresh,
+// until when, and by what (the sign-in's method or the re-verification's).
+type FreshState struct {
+	Fresh  bool
+	Until  time.Time
+	Method string
+}
+
+// Fresh applies the rule to the session of p. A credential (a token, a grant)
+// is never fresh: it cannot verify itself. The single-user server's built-in
+// person has no sign-in to renew and is always fresh. A session held for a new
+// password or a first passkey is fresh: it can do nothing else than that, and
+// it was just signed in.
+func (s *Service) Fresh(p *Principal) FreshState {
+	switch {
+	case p == nil || p.Grant != nil:
+		return FreshState{}
+	case p.SessionID == "":
+		return FreshState{Fresh: true}
+	case p.Held:
+		return FreshState{Fresh: true, Method: "signin"}
+	}
+	home := p.Proofs[store.DefaultTenantID]
+	at, method := home.At, "signin"
+	if home.Reverified > at {
+		at, method = home.Reverified, home.ReverifiedBy
+	}
+	if at <= 0 {
+		return FreshState{}
+	}
+	until := time.UnixMilli(at).Add(StepUpWindow)
+	return FreshState{Fresh: !s.now().After(until), Until: until, Method: method}
+}
+
+// FreshIn is Fresh for an act in an organisation: a valid single sign-on of
+// that organisation made in the session within the window counts too, as the
+// organisation's own proof that the person is there.
+func (s *Service) FreshIn(ctx context.Context, p *Principal, tenant string) bool {
+	if s.Fresh(p).Fresh {
+		return true
+	}
+	if p == nil || p.Grant != nil || tenant == "" || tenant == store.DefaultTenantID {
+		return false
+	}
+	own, ok := p.Proofs[tenant]
+	if !ok || own.Method != store.ProofSSO || own.At <= own.After || !s.provesTenant(ctx, own.ProviderID, tenant) {
+		return false
+	}
+	return !s.now().After(time.UnixMilli(own.At).Add(StepUpWindow))
+}
+
+// SignInOption is a linked provider a person can sign in again through.
+type SignInOption struct {
+	Slug  string `json:"slug"`
+	Name  string `json:"name"`
+	Start string `json:"start"`
+}
+
+// ReverifyView is what a person can verify with now: GET /api/session/reverify.
+type ReverifyView struct {
+	FreshState
+	// Methods are the ways this person has, passkey first.
+	Methods []string
+	// Addresses are the verified addresses a code can be mailed to (the account's
+	// own page shows them all), the primary first.
+	Addresses []string
+	// SignIn are the linked providers of ReverifySignIn.
+	SignIn []SignInOption
+}
+
+// ReverifyView lists the ways the person of p can verify themselves again.
+func (s *Service) ReverifyView(ctx context.Context, p *Principal) (*ReverifyView, error) {
+	v := &ReverifyView{FreshState: s.Fresh(p), Methods: []string{}, Addresses: []string{}}
+	if p == nil || p.Grant != nil || p.SessionID == "" {
+		return v, nil
+	}
+	st := s.sec(ctx)
+	if s.passkeysOn(st) {
+		rows, err := store.ListPasskeys(ctx, s.st.Q(), p.User.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if r.RPID == s.pk.rpID && s.presentable(p, &r) {
+				v.Methods = append(v.Methods, ReverifyPasskey)
+				break
+			}
+		}
+	}
+	if _, err := store.GetPasswordHash(ctx, s.st.Q(), p.User.ID); err == nil {
+		v.Methods = append(v.Methods, ReverifyPassword)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if s.MailEnabled() {
+		addrs, err := s.codeAddresses(ctx, p.User)
+		if err != nil {
+			return nil, err
+		}
+		if len(addrs) > 0 {
+			v.Methods = append(v.Methods, ReverifyEmail)
+			v.Addresses = addrs
+		}
+	}
+	links, err := store.ListLinks(ctx, s.st.Q(), p.User.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range links {
+		if rt := s.provs.getID(l.ProviderID); rt != nil && rt.row.Enabled {
+			v.SignIn = append(v.SignIn, SignInOption{Slug: rt.row.Slug, Name: rt.row.Name, Start: "/api/auth/" + rt.row.Kind + "/" + rt.row.Slug + "/start"})
+		}
+	}
+	// Someone whose only way in is a provider re-verifies by signing in through
+	// it again; and whoever has no other way listed at all can still sign in
+	// again by any way they have: the web asks them to sign out and back in. No
+	// one is shut out of their own account's actions.
+	if len(v.SignIn) > 0 || len(v.Methods) == 0 {
+		v.Methods = append(v.Methods, ReverifySignIn)
+	}
+	return v, nil
+}
+
+// codeAddresses are the addresses a code may be mailed to: the account's own
+// verified ones (not those only an administrator marked), the primary first.
+func (s *Service) codeAddresses(ctx context.Context, u store.User) ([]string, error) {
+	rows, err := store.UserEmails(ctx, s.st.Q(), u.ID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range rows {
+		if r.Holds() && s.mailable(ctx, r.Email) {
+			if r.Primary {
+				out = append([]string{r.Email}, out...)
+			} else {
+				out = append(out, r.Email)
+			}
+		}
+	}
+	return out, nil
+}
+
+func errNotSession() *Error {
+	return errf(Forbidden, "Only a signed-in session verifies itself again.")
+}
+
+// reverifyTry is one attempt to verify again, counted before anything is
+// looked at: the address's requests this minute, the address's failures
+// (reserved, and given back when it succeeds), the lock of the account (the
+// same lock a wrong password at sign-in meets), and the caps per session and
+// per account.
+type reverifyTry struct {
+	s        *Service
+	st       *secState
+	p        *Principal
+	ip       string
+	ukey     string
+	pkey     string
+	reserved bool
+}
+
+func (s *Service) beginTry(ctx context.Context, p *Principal, ip string, locked bool) (*reverifyTry, error) {
+	if p == nil || p.Grant != nil || p.SessionID == "" {
+		return nil, errNotSession()
+	}
+	if err := s.allow(ctx, ip); err != nil {
+		return nil, err
+	}
+	if wait, ok := s.reverifyCaps.TakeAll(ratelimit.Cost{Key: "s:" + p.SessionID, Limit: reverifyTriesPerSess}, ratelimit.Cost{Key: "u:" + p.User.ID, Limit: reverifyTriesPerAcct}); !ok {
+		return nil, retryAfter(wait)
+	}
+	st := s.sec(ctx)
+	t := &reverifyTry{s: s, st: st, p: p, ip: ip, ukey: userKey(p.User.Username)}
+	t.pkey = pairKey(ip, t.ukey)
+	if !locked {
+		return t, nil
+	}
+	if err := s.gateIP(st, ip); err != nil {
+		return nil, err
+	}
+	t.reserved = true
+	if st.Lockout.Enabled {
+		key, table := "", (*ratelimit.Lockout)(nil)
+		switch st.Lockout.Scope {
+		case "ip_account":
+			key, table = t.pkey, s.failPair
+		case "account":
+			key, table = t.ukey, s.failUser
+		}
+		if table != nil {
+			if wait, lockedNow := table.LockedFor(key, st.window); lockedNow {
+				t.release()
+				s.Audit(AuditEvent{Kind: "login_failed", User: p.User.ID, Username: p.User.Username, IP: ip, Detail: map[string]any{"method": "reverify", "reason": "rate_limited"}})
+				return nil, retryAfter(wait)
+			}
+		}
+	}
+	return t, nil
+}
+
+// release gives back the address's reservation of a try that was not a failure.
+func (t *reverifyTry) release() {
+	if t.reserved {
+		t.reserved = false
+		t.s.refundIP(t.ip)
+	}
+}
+
+// fail counts a wrong answer like a wrong password at sign-in and answers.
+func (t *reverifyTry) fail(reason string) error {
+	if !t.reserved {
+		return errUnauth()
+	}
+	err := t.s.wrongPassword(t.st, LoginParams{Identifier: t.p.User.Username, IP: t.ip, Reverify: true}, t.ukey, t.pkey, reason, &t.reserved)
+	var ae *Error
+	if errors.As(err, &ae) && ae.Kind == Unauthenticated {
+		return coded(http.StatusForbidden, "reverify_failed", "That did not verify you; try again.")
+	}
+	return err
+}
+
+// ok forgives what stood against the account, as a good sign-in does.
+func (t *reverifyTry) ok() {
+	t.s.failUser.Reset(t.ukey)
+	t.s.failTyped.Reset(t.ukey)
+	t.s.failPair.Reset(t.pkey)
+	t.release()
+}
+
+// markReverified records that the session verified itself now, by method, and
+// audits it. It is the one place the fact is written.
+func (s *Service) markReverified(ctx context.Context, p *Principal, method, ip string) error {
+	at := s.now().UnixMilli()
+	err := s.changeProofs(ctx, p.SessionID, func(m map[string]store.Proof) {
+		h := m[store.DefaultTenantID]
+		h.Reverified, h.ReverifiedBy = at, method
+		if method == ReverifyPasskey {
+			// A passkey presented to the session counts as presented, as any other.
+			h.Passkey = at
+		}
+		m[store.DefaultTenantID] = h
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errf(Unauthenticated, "Sign in to continue.")
+		}
+		return err
+	}
+	s.Audit(AuditEvent{Kind: "reverified", Actor: p.User.ID, User: p.User.ID, Username: p.User.Username, IP: ip, Detail: map[string]any{"method": method}})
+	return nil
+}
+
+// ReverifyPassword verifies the session by the person's password. A wrong one
+// is counted and locks like a wrong password at sign-in.
+func (s *Service) ReverifyPassword(ctx context.Context, p *Principal, password, ip string) error {
+	t, err := s.beginTry(ctx, p, ip, true)
+	if err != nil {
+		return err
+	}
+	defer t.release()
+	hash, err := store.GetPasswordHash(ctx, s.st.Q(), p.User.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		t.release()
+		return coded(http.StatusConflict, "no_password", "This account has no password; verify another way.")
+	} else if err != nil {
+		return err
+	}
+	if len(password) > MaxPasswordBytes {
+		return t.fail("bad_password")
+	}
+	good, rehash, err := s.hasher.verify(ctx, hash, password)
+	if err != nil {
+		return err
+	}
+	if !good {
+		return t.fail("bad_password")
+	}
+	t.ok()
+	if rehash {
+		if nh, err := s.hasher.hash(ctx, password); err == nil {
+			if err := store.RehashPassword(ctx, s.st.Q(), p.User.ID, nh); err != nil {
+				s.log.Warn("could not upgrade a password hash", "error", err)
+			}
+		}
+	}
+	return s.markReverified(ctx, p, ReverifyPassword, ip)
+}
+
+// ReverifyPasskeyBegin starts presenting one of the person's passkeys to verify
+// the session again. As for any presentation, a passkey added in this session
+// without presenting another does not count (presentable).
+func (s *Service) ReverifyPasskeyBegin(ctx context.Context, p *Principal, ip string) (string, *protocol.CredentialAssertion, error) {
+	if !s.passkeysOn(s.sec(ctx)) {
+		return "", nil, errNoPasskeys()
+	}
+	if _, err := s.beginTry(ctx, p, ip, false); err != nil {
+		return "", nil, err
+	}
+	rows, err := store.ListPasskeys(ctx, s.st.Q(), p.User.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	n, presentable := 0, map[string]bool{}
+	for _, r := range rows {
+		if r.RPID != s.pk.rpID {
+			continue
+		}
+		n++
+		if s.presentable(p, &r) {
+			presentable[r.CredentialID] = true
+		}
+	}
+	if n == 0 {
+		return "", nil, coded(http.StatusConflict, "no_passkey", "You have no passkey yet: add one in your account's security settings.")
+	}
+	if len(presentable) == 0 {
+		return "", nil, errNotPresentable()
+	}
+	as, id, err := s.pk.svc.BeginLogin(ctx, []byte(p.User.ID))
+	if err != nil {
+		return "", nil, err
+	}
+	allowed := as.Response.AllowedCredentials[:0]
+	for _, c := range as.Response.AllowedCredentials {
+		if presentable[credID(c.CredentialID)] {
+			allowed = append(allowed, c)
+		}
+	}
+	as.Response.AllowedCredentials = allowed
+	s.pk.verifies.put(id, []byte(p.SessionID+"\x00\x00"+intentReverify))
+	return id, as, nil
+}
+
+// ReverifyPasskeyFinish ends it: r is the request whose body is the credential.
+// The ceremony is answered only by the session that began it, for this purpose.
+func (s *Service) ReverifyPasskeyFinish(ctx context.Context, p *Principal, ceremony, ip string, r *http.Request) error {
+	if !s.passkeysOn(s.sec(ctx)) {
+		return errNoPasskeys()
+	}
+	t, err := s.beginTry(ctx, p, ip, true)
+	if err != nil {
+		return err
+	}
+	defer t.release()
+	bound, ok := s.pk.verifies.take(ceremony)
+	sid, tenant, intent := splitCeremony(bound)
+	if !ok || sid != p.SessionID || tenant != "" || intent != intentReverify {
+		return t.fail("bad_passkey")
+	}
+	ctx = context.WithValue(ctx, ctxClientIP, ip)
+	res, err := s.pk.svc.FinishLogin(ctx, []byte(p.User.ID), ceremony, r)
+	if err != nil {
+		if errors.Is(err, errClone) || errors.Is(err, passkey.ErrSessionNotFound) || errors.Is(err, passkey.ErrCredentialNotFound) || isWebAuthnError(err) {
+			return t.fail("bad_passkey")
+		}
+		return err
+	}
+	if string(res.UserHandle) != p.User.ID {
+		return t.fail("bad_passkey")
+	}
+	row, err := store.PasskeyByCredential(ctx, s.st.Q(), credID(res.Credential.ID))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return t.fail("bad_passkey")
+		}
+		return err
+	}
+	if row.UserID != p.User.ID {
+		return t.fail("bad_passkey")
+	}
+	if !s.presentable(p, row) {
+		t.release()
+		return errNotPresentable()
+	}
+	t.ok()
+	if err := s.markReverified(ctx, p, ReverifyPasskey, ip); err != nil {
+		return err
+	}
+	if err := store.PasskeyTouch(ctx, s.st.Q(), credID(res.Credential.ID), s.now()); err != nil {
+		s.log.Warn("could not record the use of a passkey", "error", err)
+	}
+	return nil
+}
+
+// --- the mailed code -----------------------------------------------------------
+
+// reverifyCodes holds the live code of each session: at most one, as a keyed
+// hash (the key is the process's own and never stored), in memory, like the
+// other short-lived ceremonies. A restart forgets them and the person asks again.
+type reverifyCodes struct {
+	mu  sync.Mutex
+	m   map[string]*reverifyCode
+	key []byte
+	now func() time.Time
+}
+
+type reverifyCode struct {
+	mac     []byte
+	addr    string
+	expires time.Time
+	tries   int
+}
+
+const maxReverifyCodes = 10_000
+
+func newReverifyCodes(now func() time.Time) *reverifyCodes {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic("auth: no randomness: " + err.Error())
+	}
+	return &reverifyCodes{m: map[string]*reverifyCode{}, key: key, now: now}
+}
+
+func (c *reverifyCodes) mac(sid, code string) []byte {
+	h := hmac.New(sha256.New, c.key)
+	h.Write([]byte(sid))
+	h.Write([]byte{0})
+	h.Write([]byte(code))
+	return h.Sum(nil)
+}
+
+// put replaces the session's code.
+func (c *reverifyCodes) put(sid, code, addr string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if len(c.m) >= maxReverifyCodes {
+		for k, v := range c.m {
+			if !v.expires.After(now) {
+				delete(c.m, k)
+			}
+		}
+		for k := range c.m {
+			if len(c.m) < maxReverifyCodes {
+				break
+			}
+			delete(c.m, k)
+		}
+	}
+	c.m[sid] = &reverifyCode{mac: c.mac(sid, code), addr: addr, expires: now.Add(reverifyCodeTTL)}
+}
+
+// check compares in constant time. A wrong code is a try; the fifth ends the code.
+func (c *reverifyCodes) check(sid, code string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.m[sid]
+	if e == nil || !e.expires.After(c.now()) {
+		delete(c.m, sid)
+		return false
+	}
+	if hmac.Equal(e.mac, c.mac(sid, code)) {
+		delete(c.m, sid)
+		return true
+	}
+	if e.tries++; e.tries >= reverifyCodeTries {
+		delete(c.m, sid)
+	}
+	return false
+}
+
+func (c *reverifyCodes) drop(sid string) {
+	c.mu.Lock()
+	delete(c.m, sid)
+	c.mu.Unlock()
+}
+
+func newCode() string {
+	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		panic("auth: no randomness: " + err.Error())
+	}
+	return fmt.Sprintf("%06d", n.Int64())
+}
+
+func errNoCodeAddress() *Error {
+	return errf(NotFound, "This account has no such verified email address.")
+}
+
+// ReverifyEmailBegin mails a code to one of the person's verified addresses: the
+// one named, else the primary. Never to an unverified one, and never more than
+// five mails an hour to an account. A new code replaces the session's earlier
+// one. It answers with the address the code went to.
+func (s *Service) ReverifyEmailBegin(ctx context.Context, p *Principal, address, lang, ip string) (string, time.Time, error) {
+	if p == nil || p.Grant != nil || p.SessionID == "" {
+		return "", time.Time{}, errNotSession()
+	}
+	if err := s.needMail(); err != nil {
+		return "", time.Time{}, err
+	}
+	addrs, err := s.codeAddresses(ctx, p.User)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	to := ""
+	if a := strings.TrimSpace(address); a != "" {
+		key, ok := store.EmailKey(a)
+		for _, c := range addrs {
+			if k, _ := store.EmailKey(c); ok && k == key {
+				to = c
+			}
+		}
+		if to == "" {
+			return "", time.Time{}, errNoCodeAddress()
+		}
+	} else if len(addrs) > 0 {
+		to = addrs[0]
+	} else {
+		return "", time.Time{}, coded(http.StatusConflict, "no_verified_email", "This account has no verified email address to send a code to.")
+	}
+	if _, err := s.beginTry(ctx, p, ip, false); err != nil {
+		return "", time.Time{}, err
+	}
+	if wait, ok := s.reverifyMail.TakeAll(ratelimit.Cost{Key: "u:" + p.User.ID, Limit: reverifyMailsPerHour}); !ok {
+		return "", time.Time{}, retryAfter(wait)
+	}
+	code := newCode()
+	if err := s.sendMail(store.DefaultTenantID, mail.KindReverifyCode, mail.PickLang(lang, ""), to, mail.Vars{Name: p.User.Name, Username: p.User.Username, Email: to, Code: code, Minutes: int(reverifyCodeTTL / time.Minute)}); err != nil {
+		return "", time.Time{}, err
+	}
+	s.reverifyCodes.put(p.SessionID, code, to)
+	return to, s.now().Add(reverifyCodeTTL), nil
+}
+
+// ReverifyEmailFinish verifies the session by the code. A wrong code is counted
+// like a wrong password at sign-in; the fifth wrong one ends the code.
+func (s *Service) ReverifyEmailFinish(ctx context.Context, p *Principal, code, ip string) error {
+	t, err := s.beginTry(ctx, p, ip, true)
+	if err != nil {
+		return err
+	}
+	defer t.release()
+	code = strings.TrimSpace(strings.ReplaceAll(code, " ", ""))
+	if len(code) != reverifyCodeMaxLength || strings.Trim(code, "0123456789") != "" {
+		return t.fail("bad_code")
+	}
+	if !s.reverifyCodes.check(p.SessionID, code) {
+		return t.fail("bad_code")
+	}
+	t.ok()
+	return s.markReverified(ctx, p, ReverifyEmail, ip)
+}
+
+// --- notices -------------------------------------------------------------------
+
+// NoteAccount tells the account's primary address that a high-risk action was
+// done (mail.Notice*), by the site's sender. It says nothing when mail is off,
+// the address is not one the person verified, or its hour's allowance is spent,
+// and never fails the action it is about.
+func (s *Service) NoteAccount(ctx context.Context, u store.User, what, lang string) {
+	if !s.MailEnabled() || u.Email == "" || !u.EmailVerified || !s.mailable(ctx, u.Email) {
+		return
+	}
+	if _, ok := s.mailSlot(u.Email, ""); !ok {
+		return
+	}
+	if err := s.sendMail(store.DefaultTenantID, mail.KindAccountNotice, mail.PickLang(lang, ""), u.Email, mail.Vars{Name: u.Name, Username: u.Username, What: what}); err != nil {
+		s.log.Warn("could not queue a message", "reason", err.Error())
+	}
+}

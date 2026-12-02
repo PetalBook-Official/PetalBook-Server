@@ -100,6 +100,7 @@ func TestUsersListPagesSortsAndFilters(t *testing.T) {
 		}
 		root.do("GET", "/api/users/"+fakeID, nil).want(t, 404, "not_found")
 		// A person who is deleted is not listed.
+		root.reverify(t)
 		root.do("DELETE", "/api/users/"+mustUserID(t, a, "u6"), map[string]any{}).want(t, 200, "")
 		if names, _ := userNames(t, root, "/api/users?q=u6"); len(names) != 0 {
 			t.Fatalf("%v", names)

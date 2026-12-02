@@ -418,6 +418,7 @@ func TestTheDomainGoingCancelsItsPendingRequests(t *testing.T) {
 		setJoin(f.admB, f.tenB, "acme.example", "request").want(t, 200, "")
 		a.clock.Advance(61 * time.Minute)
 		tok = f.request(t, anon, "bob", "bob@acme.example")
+		f.admB.reverify(t)
 		f.admB.do("DELETE", domainsPath(f.tenB)+"/acme.example", nil).want(t, 409, "confirm_required")
 		f.admB.do("DELETE", domainsPath(f.tenB)+"/acme.example?confirm="+confirm("acme.example"), nil).want(t, 204, "")
 		if s := joinStatus(anon, tok).want(t, 200, ""); s.body["state"] != "cancelled" {

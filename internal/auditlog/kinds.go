@@ -14,6 +14,8 @@ var registered = []Kind{
 	{Name: "login_failed", Category: Security},
 	// A session verified itself for an organisation without signing out (3.7).
 	{Name: "tenant_verified", Category: Security},
+	// A signed-in person verified themselves again before a high-risk action (the step-up).
+	{Name: "reverified", Category: Security},
 	// An organisation's emergency accounts (3.7): designated, released, and used to enter it.
 	{Name: "emergency_set", Category: Security},
 	{Name: "emergency_cleared", Category: Security},

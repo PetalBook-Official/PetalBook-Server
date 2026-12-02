@@ -340,6 +340,7 @@ func TestConsentRefusals(t *testing.T) {
 
 		// No session, a token: not for them.
 		a.newClient("").do("GET", "/api/oauth/consent?req=x", nil).want(t, 401, "")
+		tm.owner.reverify(t)
 		_, secret := mkToken(t, tm.owner, "write", nil, tm.sid)
 		a.bearer(secret, "").do("GET", "/api/oauth/consent?req=x", nil).want(t, 403, "token_scope")
 		a.bearer(secret, "").do("POST", "/api/oauth/consent", map[string]any{"req": "x"}).want(t, 403, "token_scope")

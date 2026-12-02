@@ -34,5 +34,8 @@ func (s *Service) initLimits(now ratelimit.Clock) {
 	s.testCaps = newHourCaps(4, now)
 	s.regCaps = newHourCaps(2000, now)
 	s.emergencyCaps = newHourCaps(maxLimitKeys, now)
+	s.reverifyCaps = ratelimit.NewWindow(maxLimitKeys, reverifyTryWindow, ratelimit.KeepLive, now)
+	s.reverifyMail = newHourCaps(maxLimitKeys, now)
+	s.reverifyCodes = newReverifyCodes(now)
 	s.joinCaps = ratelimit.NewWindow(maxLimitKeys, 24*time.Hour, ratelimit.KeepLive, now)
 }

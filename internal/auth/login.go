@@ -68,6 +68,9 @@ type LoginParams struct {
 	// person is not known before the captcha is asked. It is never worked out
 	// from the username, which would tell which tenant it is in.
 	TenantID string
+	// Reverify marks a failure of a signed-in person verifying themselves again
+	// (stepup.go): counted and locked as a wrong password is.
+	Reverify bool
 }
 
 // LoginResult is a signed-in user and the cookie value of the session.
@@ -254,7 +257,11 @@ func (s *Service) wrongPassword(st *secState, p LoginParams, ukey, pkey, reason 
 	s.failTyped.Fail(userKey(p.Identifier), st.Limits.MaxFailures, st.window, 0)
 	resU := s.failUser.Fail(ukey, st.Limits.MaxFailures, st.window, lockUser)
 	resP := s.failPair.Fail(pkey, st.Limits.MaxFailures, st.window, lockPair)
-	s.Audit(AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": reason}})
+	detail := map[string]any{"method": "password", "reason": reason}
+	if p.Reverify {
+		detail["method"], detail["reverify"] = "reverify", true
+	}
+	s.Audit(AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: detail})
 	for _, c := range []struct {
 		res   ratelimit.Result
 		limit string

@@ -368,6 +368,11 @@ func (s *server) adminPutTenantSetting(c *call) {
 	}
 	// Turning ssoOnly off under an emergency proof ends the proof's limit: the other administrators are told. Both
 	// are asked before the write, which opens the gate.
+	// Turning a rule that holds everyone to single sign-on off asks for a fresh session, or a fresh single
+	// sign-on of the organisation itself.
+	if key == settings.SigninSSOOnly && !s.single && s.auth != nil && s.auth.SSOOnlyOn(ctx, t.ID) && !s.requireFreshIn(c, t.ID) {
+		return
+	}
 	emOff := key == settings.SigninSSOOnly && !s.single && s.auth != nil && s.emergencyHolds(c, t.ID) && s.auth.SSOOnlyOn(ctx, t.ID)
 	res, err := s.settings.SetTenantResult(ctx, t.ID, key, ch)
 	if err != nil {

@@ -33,6 +33,7 @@ func TestATokenDoesNotRecordASingleSignOnOlderThanTheOrganisationsLifetime(t *te
 		c.present(t, key, f.tenB).want(t, 204, "")
 		in(c, f.tenB).want(t, 200, "")
 
+		c.reverify(t)
 		id, secret := f.token(t, c, f.tenB, f.spaceB)
 		if m, _, _ := proofRow(t, a, "api_tokens", id); m != "passkey" {
 			t.Fatalf("the token records %q", m)

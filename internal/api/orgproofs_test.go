@@ -829,6 +829,12 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			"PATCH /api/account/passkeys/{id}": true, "DELETE /api/account/passkeys/{id}": true,
 			"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,
 			"POST /api/session/emergency/begin": true, "POST /api/session/emergency/finish": true,
+			"GET /api/session/reverify":                 true,
+			"POST /api/session/reverify/password":       true,
+			"POST /api/session/reverify/passkey/begin":  true,
+			"POST /api/session/reverify/passkey/finish": true,
+			"POST /api/session/reverify/email/begin":    true,
+			"POST /api/session/reverify/email/finish":   true,
 		}
 		b := f.bIDs()
 		checked := 0

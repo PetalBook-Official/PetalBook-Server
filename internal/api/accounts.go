@@ -15,6 +15,7 @@ import (
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/connections"
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -434,6 +435,10 @@ func (s *server) patchAccount(c *call) {
 		return
 	}
 	old := c.user()
+	// Changing the address people sign in with and notices go to asks for a fresh session.
+	if req.Email != nil && !strings.EqualFold(strings.TrimSpace(*req.Email), old.Email) && !s.requireFresh(c) {
+		return
+	}
 	u, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
@@ -460,6 +465,8 @@ func (s *server) changePassword(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// The other sessions ended with it: one notice says both.
+	s.auth.NoteAccount(c.r.Context(), c.user(), mail.NoticePasswordChanged, langOf(c, ""))
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
@@ -613,6 +620,7 @@ func (s *server) patchUser(c *call) {
 	if !s.heldAccount(c, authz.TenantUsersManage) {
 		return
 	}
+
 	var req struct {
 		Name            *string `json:"name"`
 		Username        *string `json:"username"`
@@ -631,6 +639,10 @@ func (s *server) patchUser(c *call) {
 		RemoteExempt *bool           `json:"remoteExempt"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	// Disabling an account is asked of the administrator again.
+	if req.Disabled != nil && *req.Disabled && !s.requireFresh(c) {
 		return
 	}
 	// A refused quota changes nothing, so it is checked before the rest is applied.
@@ -733,7 +745,7 @@ func (s *server) adminCreateUser(c *call) {
 // setTemporaryPassword gives a person a password the administrator typed:
 // they must replace it at their next sign-in, and their sessions end.
 func (s *server) setTemporaryPassword(c *call) {
-	if !s.heldAccount(c, authz.TenantUsersManage) {
+	if !s.heldAccountFresh(c, authz.TenantUsersManage) {
 		return
 	}
 	var req struct {

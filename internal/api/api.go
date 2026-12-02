@@ -723,6 +723,10 @@ type errorBody struct {
 	Field  string `json:"field,omitempty"`
 	// Accounts is how many accounts a refused provider deletion would have left without a way in.
 	Accounts *int `json:"accounts,omitempty"`
+	// Methods and SignIn are what a person can verify again with (reverify_required): passkey, password, email,
+	// signin; and the providers of signin.
+	Methods []string            `json:"methods,omitempty"`
+	SignIn  []auth.SignInOption `json:"signin,omitempty"`
 	// Plan is what a change would stop, by tenant (confirm_required).
 	Plan []any `json:"plan,omitempty"`
 	// Organization is the organisation that manages an email domain (domain_managed).
