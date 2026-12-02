@@ -1397,10 +1397,12 @@ func (m *Manager) MembershipChanged(userIDs ...string) {
 func (m *Manager) RolesGateChanged(tenant string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// A list being read now may have read the feature as it was and not be counted in customIn yet: it is not
+	// kept (the generation moves), whatever is dropped below.
+	m.listGen++
 	if tenant == "" && len(m.customIn) == 0 || tenant != "" && !m.customIn[tenant] {
 		return
 	}
-	m.listGen++
 	m.cache.dropAll()
 	clear(m.customIn)
 }

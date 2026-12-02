@@ -222,3 +222,48 @@ func TestCachedListsFollowARoleAndItsFeature(t *testing.T) {
 		}
 	})
 }
+
+// An administrator who manages a space without being its member (tenant.spaces.manage) never makes, changes or
+// ends someone who manages the space itself: a custom role that holds space.manage is, like the owner role, a
+// takeover's to give (tenant.spaces.takeover, audited, the owners told). Otherwise they would give a helper every
+// permission, and the helper would make them the owner.
+func TestAnAdministratorOutsideTheSpaceGivesNoRoleThatManagesIt(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newRfix(t, st)
+		f.role("RAB0000000", "space.read", "space.write", "space.members.manage", "space.manage")
+		f.role("RAC0000000", "space.read", "space.manage")
+		f.role("RAD0000000", moderator...)
+		adm := &Handle{Info: Info{ID: "S1", Perms: AdminPerms, ViaAdmin: true, TenantID: roleTenant}}
+		for _, r := range []string{"RAB0000000", "RAC0000000"} {
+			if _, err := f.m.AddMember(ctx, adm, "adm", "ann", r); !errors.Is(err, ErrTakeover) {
+				t.Fatalf("an administrator outside the space gave %s: %v", r, err)
+			}
+		}
+		if _, err := f.m.AddMember(ctx, adm, "adm", "ann", "RAD0000000"); err != nil {
+			t.Fatalf("a role that does not manage the space is theirs to give: %v", err)
+		}
+		if _, err := f.m.SetMemberRole(ctx, adm, "adm", "ann", "RAB0000000"); !errors.Is(err, ErrTakeover) {
+			t.Fatalf("changed to a role that manages the space: %v", err)
+		}
+		// Who already manages the space is not theirs to change or end either.
+		if _, err := f.m.AddMember(ctx, f.boss(), "boss", "bob", "RAC0000000"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.m.SetMemberRole(ctx, adm, "adm", "bob", perm.Viewer); !errors.Is(err, ErrTakeover) {
+			t.Fatalf("a manager of the space demoted: %v", err)
+		}
+		if err := f.m.RemoveMember(ctx, store.User{ID: "adm"}, adm, "bob"); !errors.Is(err, ErrTakeover) {
+			t.Fatalf("a manager of the space removed: %v", err)
+		}
+		rs, err := f.m.SpaceRoles(ctx, adm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rs {
+			if want := !r.Perms.Has(perm.Manage); r.Assignable != want {
+				t.Errorf("role %s offered to the administrator: %v, want %v", r.ID, r.Assignable, want)
+			}
+		}
+	})
+}

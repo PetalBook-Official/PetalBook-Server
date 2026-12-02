@@ -216,3 +216,18 @@ func TestAnAccountIsChangedOnlyByWhoHoldsWhatItsPersonHoldsInEachOrganisation(t 
 		}
 	})
 }
+
+// A secret of the organisation is its service's to whoever manages that service: the password of its mail sender
+// goes with tenant.mail.manage (the administrator's alone), not with changing settings.
+func TestAManagerOfSettingsDoesNotChangeTheMailSendersPassword(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := managerFx(t, a)
+		path := "/api/admin/tenants/" + f.tenB + "/secrets/mail.password"
+		f.memB.do("PUT", path, map[string]any{"value": "other"}).want(t, 403, "forbidden")
+		f.memB.do("DELETE", path, nil).want(t, 403, "forbidden")
+		if r := f.admB.do("PUT", path, map[string]any{"value": "theirs"}); r.code == 403 && r.body["code"] == "forbidden" {
+			t.Fatalf("the administrator is refused: %s", r.raw)
+		}
+	})
+}

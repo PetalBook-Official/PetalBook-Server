@@ -7966,6 +7966,8 @@ needs `site.settings.manage`, a tenant's `tenant.settings.read` in that tenant
 
 #### `PUT /api/admin/secrets/{name}`, `PUT /api/admin/tenants/{tenant}/secrets/{name}`
 
+A tenant's secret also needs the key of the service it is for, to set or to clear: `mail.password` needs `tenant.mail.manage` and `captcha.secret` needs `tenant.captcha.manage` (`403 forbidden`, naming the key).
+
 Takes `{"value": "…"}` (not empty, at most 16 KiB) and answers the list as `GET`.
 The GitHub App's secrets answer `409 conflict`: they are changed with the
 connection (`/api/admin/providers/github`), which checks them with GitHub. The

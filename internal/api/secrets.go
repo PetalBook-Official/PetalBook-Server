@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/secrets"
 	"petalbook.app/server/internal/store"
 )
@@ -52,6 +53,9 @@ func (s *server) tenantSecretAllowed(c *call, tenant, name string) bool {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such secret.")
 		return false
 	}
+	if !s.tenantSecretHeld(c, tenant, name) {
+		return false
+	}
 	if sp.Feature == "" {
 		return true
 	}
@@ -62,6 +66,26 @@ func (s *server) tenantSecretAllowed(c *call, tenant, name string) bool {
 	}
 	if on, _ := e.Value.(bool); !on {
 		s.refuse(c.w, featureOffError(sp.Feature, ""))
+		return false
+	}
+	return true
+}
+
+// tenantSecretKeys is the key of the service each secret of a tenant is for: who changes or clears the secret
+// manages that service, besides holding the route's own key. (The mail sender's is the administrator's alone:
+// through it go the links and codes that sign people in.)
+var tenantSecretKeys = map[string]authz.Key{
+	secrets.MailPassword:  authz.TenantMailManage,
+	secrets.CaptchaSecret: authz.TenantCaptchaManage,
+}
+
+func (s *server) tenantSecretHeld(c *call, tenant, name string) bool {
+	k, ok := tenantSecretKeys[name]
+	if !ok {
+		return true
+	}
+	if !c.p.Access.Can(k, tenant) {
+		s.refuse(c.w, &accessError{status: http.StatusForbidden, code: "forbidden", key: k.Name(), msg: "Only who manages that service may change its secret."})
 		return false
 	}
 	return true
@@ -204,6 +228,9 @@ func (s *server) adminDeleteTenantSecret(c *call) {
 	// Clearing is always allowed: a tenant that lost the feature may remove what it left.
 	if _, known := secrets.SpecOf(c.r.PathValue("name")); !known {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such secret.")
+		return
+	}
+	if !s.tenantSecretHeld(c, t.ID, c.r.PathValue("name")) {
 		return
 	}
 	s.deleteSecret(c, t.ID, c.r.PathValue("name"))

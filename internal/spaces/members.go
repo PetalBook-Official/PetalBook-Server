@@ -55,14 +55,32 @@ func (m *Manager) checkRoles(ctx context.Context, q store.Q, h *Handle, actorID 
 		}
 		return nil
 	}
+	manages := false
 	for _, r := range given {
-		if _, err := store.SpaceRolePerms(ctx, q, h.Info.ID, r); errors.Is(err, store.ErrInvalidRole) {
+		ps, err := store.SpaceRolePerms(ctx, q, h.Info.ID, r)
+		if errors.Is(err, store.ErrInvalidRole) {
 			return fmt.Errorf("%w: no such role in this space", ErrInvalid)
 		} else if err != nil {
 			return err
 		}
+		manages = manages || ps.Has(perm.Manage)
 	}
 	if h.Info.ViaAdmin {
+		// Not bound by what they hold in the space (they hold nothing in it), but never making, changing or
+		// ending someone who manages the space itself: a role that holds space.manage is a takeover's to give or
+		// take, as the owner role is (viaAdminOwnership names that one). A helper given every permission would
+		// make them the owner, with no takeover written down and no owner told. A role taken that no longer
+		// exists holds nothing.
+		for _, r := range taken {
+			ps, err := store.SpaceRolePerms(ctx, q, h.Info.ID, r)
+			if err != nil && !errors.Is(err, store.ErrInvalidRole) {
+				return err
+			}
+			manages = manages || ps.Has(perm.Manage)
+		}
+		if manages {
+			return ErrTakeover
+		}
 		return nil
 	}
 	return store.CoverSpaceRoles(ctx, q, h.Info.ID, actorID, append(slices.Clone(given), taken...)...)
@@ -83,7 +101,7 @@ type RoleChoice struct {
 	BuiltIn               bool
 	Perms                 perm.Set
 	// Assignable: the caller may give it here (they hold every permission it gives; an administrator who is not a
-	// member never gives the owner role).
+	// member never gives the owner role or a role that manages the space).
 	Assignable bool
 }
 
@@ -97,7 +115,7 @@ func (m *Manager) SpaceRoles(ctx context.Context, h *Handle) ([]RoleChoice, erro
 	var out []RoleChoice
 	assignable := func(ps perm.Set, owner bool) bool {
 		if h.Info.ViaAdmin {
-			return !owner
+			return !owner && !ps.Has(perm.Manage)
 		}
 		return ps&^h.Info.Perms == 0
 	}

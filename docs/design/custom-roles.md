@@ -369,3 +369,19 @@ Only where the build differs from the text above.
   the built-in roles only while the capability is off.
 - **Texts.** A notification of being added to a space and the `roleName` of the audit rows of a group's role
   say the role's name, not its id.
+
+### After the second review
+
+- **An administrator outside the space gives no role that manages it.** Through
+  `tenant.spaces.manage` (not a member), giving, changing or taking a role that
+  holds `space.manage` is `403 takeover_required`, as the owner role already
+  was: a helper given every permission would otherwise make the administrator
+  the owner with no takeover written down. Such roles are listed
+  `assignable: false` to them.
+- **A tenant's secret goes with its service's key.** `mail.password` needs
+  `tenant.mail.manage` and `captcha.secret` `tenant.captcha.manage`, besides
+  the route's key, to set or clear.
+- A change of the capability moves the lists' generation even when no cached
+  list holds a custom role yet, so a list being read at that moment is not kept.
+- Known and left: a `viewer` who holds `tenant.settings.write` through a role
+  can set `domains.joinRole` to `member` (it never reaches administrator).
