@@ -141,15 +141,18 @@ export function RoleEditor({
       >
         <div className="grid min-w-0 grid-cols-1 gap-4 py-1" data-slot="role-editor">
           {hasTabs && (
-            <DialogTabs
-              idPrefix={tabsId}
-              value={tab}
-              onChange={setTab}
-              tabs={[
-                { id: 'role', label: tr.editor.tabRole },
-                { id: 'holders', label: tr.editor.tabHolders(holderCount) },
-              ]}
-            />
+            // The tabs stay at the top while the role's long list scrolls under them.
+            <div className="sticky top-0 z-10 -mx-1 bg-popover px-1 pb-1">
+              <DialogTabs
+                idPrefix={tabsId}
+                value={tab}
+                onChange={setTab}
+                tabs={[
+                  { id: 'role', label: tr.editor.tabRole },
+                  { id: 'holders', label: tr.editor.tabHolders(holderCount) },
+                ]}
+              />
+            </div>
           )}
           {/* Kept in place and hidden while the holders show, so what was typed is still there on coming back. */}
           <div

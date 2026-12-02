@@ -2866,7 +2866,10 @@ function suite(target: Target) {
             const theirs = await call(owner, 'GET', `${R}?heldBy=group:${crew}`)
             expect(theirs.json.roles.map((r: { id: string }) => r.id)).toEqual([auditors])
             // Somebody who is not of the organisation holds none of its roles; nor is it told which.
-            for (const who of [`user:${accepted.json.user.id.replace(/.$/, '0')}`, 'group:01ZZZZZZZZ'])
+            for (const who of [
+              `user:${accepted.json.user.id.replace(/.$/, (c: string) => (c === '0' ? '1' : '0'))}`,
+              'group:01ZZZZZZZZ',
+            ])
               expect((await call(owner, 'GET', `${R}?heldBy=${who}`)).json).toEqual({ roles: [] })
             expect((await call(owner, 'GET', `${R}?heldBy=nobody`)).status).toBe(400)
 
