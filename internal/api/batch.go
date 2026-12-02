@@ -384,6 +384,11 @@ func (s *server) adminAddMembersBatch(c *call) {
 		}
 		out[i] = o
 	}
+	// Inviting an administrator is asked as one invitation of an administrator is (POST /api/invites); the caller
+	// was found allowed to invite here above, and nothing is written before this.
+	if !req.DryRun && slices.ContainsFunc(specs, func(sp auth.InviteSpec) bool { return store.IsAdminRole(sp.Role) }) && !s.requireFreshIn(c, tenant) {
+		return
+	}
 	made, errs, err := s.auth.InviteMany(ctx, c.user(), c.p.Access, tenant, specs, req.DryRun)
 	if err != nil {
 		s.fail(c.w, err)

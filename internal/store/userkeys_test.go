@@ -73,7 +73,7 @@ func TestPeopleAreFoundByTheirKeys(t *testing.T) {
 			t.Errorf("an address that is not ASCII, in capitals: %q", got)
 		}
 		// Every write of the name or the address moves the keys.
-		if err := store.UpdateProfile(ctx, q, "A", "Zoë", "zoe@Example.com", false); err != nil {
+		if err := store.UpdateProfile(ctx, q, "A", "Zoë", "zoe@Example.com", false, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if got := search("ZOË"); got != "A" {

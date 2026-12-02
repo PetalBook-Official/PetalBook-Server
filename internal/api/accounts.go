@@ -641,8 +641,13 @@ func (s *server) patchUser(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
-	// Disabling an account is asked of the administrator again.
-	if req.Disabled != nil && *req.Disabled && !s.requireFresh(c) {
+	// Whatever changes how the person signs in, or where their mail (a reset, a code) goes, is asked of the
+	// administrator again, on another account or their own: the username, the role, the address or its
+	// verification, the passkey rule, the state, the site administration. A name, a quota or the storage
+	// exemption is not.
+	signIn := req.Username != nil || req.Role != nil || req.Disabled != nil || req.PasskeyRequired != nil ||
+		req.Email != nil || req.EmailVerified != nil || req.SiteAdmin != nil
+	if signIn && !s.requireFresh(c) {
 		return
 	}
 	// A refused quota changes nothing, so it is checked before the rest is applied.
@@ -719,6 +724,10 @@ func (s *server) adminCreateUser(c *call) {
 	if !s.enter(c, req.Tenant) {
 		return
 	}
+	// The account's link sets its password and proves its address: asked once the caller may make one there.
+	if c.p.Access.Can(authz.TenantUsersManage, req.Tenant) && !s.requireFreshIn(c, req.Tenant) {
+		return
+	}
 	res, err := s.auth.AdminCreateUser(c.r.Context(), c.user(), c.p.Access, auth.AdminCreateParams{Tenant: req.Tenant, Username: req.Username, Name: req.Name,
 		Email: req.Email, Role: req.Role, SiteAdmin: req.SiteAdmin, Lang: langOf(c, req.Lang)})
 	if err != nil {
@@ -782,6 +791,11 @@ func (s *server) createInvite(c *call) {
 	}
 	// The organisation the body names is entered like the one the request acts in: by its proof.
 	if !s.enter(c, req.Tenant) {
+		return
+	}
+	// An invitation that makes an administrator is asked once the caller may invite there.
+	makesAdmin := store.IsAdminRole(req.Role) || (req.SiteAdmin != nil && *req.SiteAdmin)
+	if makesAdmin && c.p.Access.Can(authz.TenantInvitesManage, req.Tenant) && !s.requireFreshIn(c, req.Tenant) {
 		return
 	}
 	inv, err := s.auth.CreateInvite(c.r.Context(), c.user(), c.p.Access, req.Tenant, req.Role, req.Days, req.SiteAdmin)

@@ -34,6 +34,17 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
   or a verified domain deleted ask on top of their confirmation step, and a
   single sign-on of that organisation within ten minutes counts there. Site
   administrators acting on other people's accounts are asked to be fresh.
+- (Review, same day.) Every administrator's act that changes how a person signs
+  in or where their mail goes asks, on another account or one's own: the
+  username, the role, the address and its verification, the passkey rule, the
+  state (either way), the site administration, a temporary password, a reset, a
+  passkey or a linked sign-in removed, sessions ended. So does making a way in:
+  an account made by an administrator (its link sets the password and proves
+  the address), an invitation that makes an administrator, a member made an
+  active administrator. Otherwise a stolen administrator's session that is not
+  fresh could give its own account an address it holds, marked verified, and
+  verify itself with a code mailed there, or put its address on another person
+  and reset their password.
 - Notices are mailed to the primary address after each action, never failing
   it.
 - An organisation never acts on a person's account, and a person's own action
@@ -48,8 +59,8 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
 - **Enforcement.** Central in `handle` for the routes that always ask, after the
   caller was found allowed to use the route (so nothing is told to anyone else);
   inside the handler for those that ask only for some requests (a changed
-  primary address, a sign-in link, an approved grant, a disabled account,
-  `signin.ssoOnly` while on) or only of who may act at all (a site
+  primary address, a sign-in link, an approved grant, a patch of how a person
+  signs in, an invitation of an administrator, `signin.ssoOnly` while on) or only of who may act at all (a site
   administrator on another account: an organisation's administrator is still
   answered `account_not_held`). A request for a grant that is gone is `404`
   before it is asked.
@@ -62,6 +73,18 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
   gate closes.
 - **A held session** (a temporary password, or a first passkey to register) is
   fresh: it can do only that, and was just signed in.
+- **Where freshness is asked on the way to a mailed code.** Adding an address
+  (`POST /api/account/emails`), changing the primary one (`PATCH /api/account`,
+  `POST /api/account/emails/primary`) and every administrator's change of an
+  address (`PATCH /api/users/{id}` with `email` or `emailVerified`) ask. The
+  link that proves an address (`POST /api/email/confirm`) asks nothing: it
+  proves the mailbox and needs no session. The code (`email/begin`) goes only
+  to an address the account holds verified *and* had by the end of the
+  session's last fresh window (the row's `created` against `Fresh(p).Until`, from
+  rows the route reads anyway): an address that came later is not that
+  session's to verify with, by whatever route it came. A change of the primary
+  address, or of its verification, writes the row anew with the service's
+  clock, so it counts as new.
 - **The mailed code** is six digits, kept in memory as a keyed hash (a key made
   at start and never stored) per session, constant-time compared. In memory
   like the other short ceremonies (confirmation tokens, passkey ceremonies): a
@@ -85,7 +108,8 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
   password change ends the other sessions, and one notice says both). The
   profile's address change by `PATCH /api/account` asks like making an address
   primary. A notice also goes for an approved grant, like a token. A site
-  administrator's disabling of an account asks; enabling does not. Turning
+  administrator's change of an account's state asks either way (enabling gives
+  a way in back), as every field of the patch that touches signing in does. Turning
   `signin.ssoOnly` off is asked whenever it is on and the rule is changed (the
   change may only be to a layer: the simpler reading is to ask).
 - **Two emergency accounts losing readiness at the same moment** are one notice

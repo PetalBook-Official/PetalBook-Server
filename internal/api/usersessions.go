@@ -104,7 +104,7 @@ func (s *server) userSessions(c *call) {
 }
 
 func (s *server) endUserSession(c *call) {
-	if !s.heldAccount(c, authz.TenantUsersManage) {
+	if !s.heldAccountFresh(c, authz.TenantUsersManage) {
 		return
 	}
 	if err := s.auth.EndUserSession(c.r.Context(), c.p, c.r.PathValue("id"), c.r.PathValue("session"), s.auth.ClientAddr(c.r)); err != nil {
@@ -115,7 +115,7 @@ func (s *server) endUserSession(c *call) {
 }
 
 func (s *server) endUserSessions(c *call) {
-	if !s.heldAccount(c, authz.TenantUsersManage) {
+	if !s.heldAccountFresh(c, authz.TenantUsersManage) {
 		return
 	}
 	n, err := s.auth.EndUserSessions(c.r.Context(), c.p, c.r.PathValue("id"), s.auth.ClientAddr(c.r))
@@ -143,7 +143,7 @@ func (s *server) userLinks(c *call) {
 }
 
 func (s *server) disconnectUserLink(c *call) {
-	if !s.heldAccount(c, authz.TenantUsersManage) {
+	if !s.heldAccountFresh(c, authz.TenantUsersManage) {
 		return
 	}
 	if err := s.auth.DisconnectLink(c.r.Context(), c.p, c.r.PathValue("id"), c.r.PathValue("link"), s.auth.ClientAddr(c.r)); err != nil {

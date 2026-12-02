@@ -1095,7 +1095,8 @@ repeats the request after one of the routes below succeeds.
 - create an API token (`POST /api/account/tokens`);
 - approve an OAuth grant (`POST /api/oauth/consent` with `approve: true`; refusing does not ask, and a request that is gone is `404` as before);
 - an organisation's protected acts, in the organisation's session of an administrator: designating or releasing an emergency account (`PUT /api/admin/tenants/{tenant}/members/{id}/emergency`), turning `signin.ssoOnly` off (`PUT /api/admin/tenants/{tenant}/settings/signin.ssoOnly` while it is on), deleting a provider (`DELETE /api/admin/tenants/{tenant}/providers/{id}`) or a verified domain (`DELETE /api/admin/tenants/{tenant}/domains/{domain}`). The confirmation step (`409 confirm_required`) stays: the session is asked first, and then the plan. For these a single sign-on of that organisation made in the session within ten minutes counts too;
-- a site administrator acting on another person's account, once found allowed: setting a temporary password, mailing a reset link, deleting a passkey, deleting the account, disabling it (`PATCH /api/users/{id}` with `disabled: true`). The administrator of an organisation does not act on accounts and is answered `403 account_not_held` as before.
+- a site administrator acting on a person's account (another's, or their own through these routes), once found allowed: setting a temporary password (`POST /api/users/{id}/password`), mailing a reset link (`POST /api/users/{id}/password-reset`), deleting a passkey (`DELETE /api/users/{id}/passkeys/{passkey}`), deleting the account (`DELETE /api/users/{id}`), ending the person's sessions or one of them (`DELETE /api/users/{id}/sessions`, `DELETE /api/users/{id}/sessions/{session}`), removing a linked sign-in (`DELETE /api/users/{id}/links/{link}`), and any `PATCH /api/users/{id}` that changes how the person signs in or where their mail goes: `username`, `role`, `email`, `emailVerified` (and `emailMode: "mark"`), `passkeyRequired`, `disabled` (either way), `siteAdmin`. A patch of only `name`, `quota` or `remoteExempt` does not ask. The administrator of an organisation does not act on accounts and is answered `403 account_not_held` as before;
+- making a way in for someone, in the organisation the request names (where a single sign-on of it within ten minutes counts too, as for its protected acts), once found allowed there: making an account (`POST /api/admin/users`: its link sets the password and proves the address), an invitation that makes an administrator of the organisation or of the site (`POST /api/invites` with `role: "admin"` or `siteAdmin: true`; `POST /api/admin/members/batch` when a row, not a dry run, invites someone as `admin`), and making a member an active administrator (`PATCH /api/admin/tenants/{tenant}/members/{id}` to `role: "admin"`, or back to `active` while `admin`). Inviting or setting a member or a viewer does not ask.
 
 Leaving an organisation is not one: nobody is kept in by it. (The server has
 no route for ending one's own other sessions or deleting one's own account;
@@ -1136,7 +1137,13 @@ holds verified, never to another or to an unverified one (`404 not_found`;
 It answers `202 {"sent": true, "address": "…", "expires": "…"}`. The code
 works for ten minutes and for five tries, one live code per session (a new one
 replaces it), at most five mails an hour to an account (`429 rate_limited`),
-and is kept only as a keyed hash in memory. `finish` takes `{"code": "…"}` and
+and is kept only as a keyed hash in memory. The addresses a session may use
+(`addresses` in the `GET`) are those the account held verified by the end of
+that session's last fresh window: an address added later, even once its own
+link proved it, is not a target for that session (a session that is not fresh
+cannot add one: adding an address, changing the primary one, and every
+administrator's change of an address ask; the link that proves an address asks
+nothing, as it proves the mailbox). `finish` takes `{"code": "…"}` and
 answers as the password does; a wrong one is `403 reverify_failed`, counted
 like a wrong password.
 

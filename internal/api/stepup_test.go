@@ -41,8 +41,15 @@ var highRisk = map[string]string{
 	"POST /api/users/{id}/password-reset":                    "a site administrator mails a reset link",
 	"DELETE /api/users/{id}/passkeys/{passkey}":              "a site administrator deletes a passkey",
 	"DELETE /api/users/{id}":                                 "a site administrator deletes an account",
-	"PATCH /api/users/{id}":                                  "a site administrator disables an account",
+	"PATCH /api/users/{id}":                                  "a site administrator changes how the person signs in: the username, the role, the address or its verification, the passkey rule, the state or the site administration",
 	"PUT /api/admin/tenants/{tenant}/settings/{key}":         "the key is signin.ssoOnly and it is on",
+	"DELETE /api/users/{id}/sessions":                        "a site administrator ends the person's sessions",
+	"DELETE /api/users/{id}/sessions/{session}":              "a site administrator ends a session of the person",
+	"DELETE /api/users/{id}/links/{link}":                    "a site administrator removes a linked sign-in",
+	"POST /api/admin/users":                                  "an administrator makes an account (its link sets the password and proves the address)",
+	"POST /api/invites":                                      "the invitation makes an administrator, of the organisation or of the site",
+	"POST /api/admin/members/batch":                          "a row invites an administrator",
+	"PATCH /api/admin/tenants/{tenant}/members/{id}":         "the member becomes an active administrator",
 }
 
 func TestHighRiskRoutesArePinned(t *testing.T) {
@@ -96,6 +103,7 @@ func TestAStaleSessionIsRefusedOnEveryHighRiskAccountRoute(t *testing.T) {
 		root := a.setup("root", pw)
 		tang := a.addUser("tang", pw, "member")
 		id := mustUserID(t, a, "tang")
+		rootID := mustUserID(t, a, "root")
 		type req struct {
 			method, path string
 			body         any
@@ -119,6 +127,23 @@ func TestAStaleSessionIsRefusedOnEveryHighRiskAccountRoute(t *testing.T) {
 			{"DELETE", "/api/users/" + id + "/passkeys/nope", nil},
 			{"PATCH", "/api/users/" + id, map[string]any{"disabled": true}},
 			{"DELETE", "/api/users/" + id, map[string]any{}},
+			// Whatever changes how the person signs in or is reached, on another account or one's own.
+			{"PATCH", "/api/users/" + id, map[string]any{"email": "elsewhere@example.test", "emailVerified": true}},
+			{"PATCH", "/api/users/" + rootID, map[string]any{"email": "evil@example.test", "emailVerified": true}},
+			{"PATCH", "/api/users/" + id, map[string]any{"email": "elsewhere@example.test"}},
+			{"PATCH", "/api/users/" + id, map[string]any{"emailVerified": true}},
+			{"PATCH", "/api/users/" + id, map[string]any{"siteAdmin": true}},
+			{"PATCH", "/api/users/" + id, map[string]any{"passkeyRequired": true}},
+			{"PATCH", "/api/users/" + id, map[string]any{"disabled": false}},
+			{"PATCH", "/api/users/" + id, map[string]any{"role": "admin"}},
+			{"PATCH", "/api/users/" + id, map[string]any{"username": "tang2"}},
+			{"DELETE", "/api/users/" + id + "/sessions", nil},
+			{"DELETE", "/api/users/" + id + "/sessions/nope", nil},
+			{"DELETE", "/api/users/" + id + "/links/nope", nil},
+			{"POST", "/api/admin/users", map[string]any{"username": "newcomer", "email": "newcomer@example.test"}},
+			{"POST", "/api/invites", map[string]any{"role": "admin"}},
+			{"POST", "/api/invites", map[string]any{"role": "member", "siteAdmin": true}},
+			{"POST", "/api/admin/members/batch", map[string]any{"rows": []any{map[string]any{"user": "boss@example.test", "role": "admin"}}}},
 		}
 		stale(a)
 		for _, r := range always {
@@ -132,6 +157,9 @@ func TestAStaleSessionIsRefusedOnEveryHighRiskAccountRoute(t *testing.T) {
 		tang.do("PATCH", "/api/account", map[string]any{"name": "Tang"}).want(t, 200, "")
 		tang.do("PATCH", "/api/account", map[string]any{"email": ""}).want(t, 200, "") // no address to change: not a change of it
 		root.do("PATCH", "/api/users/"+id, map[string]any{"name": "Tang T"}).want(t, 200, "")
+		root.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
+		root.do("POST", "/api/admin/members/batch", map[string]any{"rows": []any{map[string]any{"user": "helper@example.test", "role": "member"}}}).want(t, 200, "")
+		root.do("POST", "/api/admin/members/batch", map[string]any{"dryRun": true, "rows": []any{map[string]any{"user": "boss@example.test", "role": "admin"}}}).want(t, 200, "")
 		// A tenant administrator is not asked: they are refused before.
 		tang.do("POST", "/api/users/"+id+"/password", map[string]any{"password": "a temporary one"}).want(t, 403, "forbidden")
 
@@ -432,6 +460,62 @@ func TestACodeIsNeverSentToAnUnverifiedOrAnotherAddress(t *testing.T) {
 		// The primary is the default, and the named verified address works.
 		tang.do("POST", "/api/session/reverify/email/begin", map[string]any{"address": "TANG@example.test"}).want(t, 202, "")
 		srv.Wait(base + 1)
+	})
+}
+
+// A stolen session of a site administrator that is not fresh cannot give its own account an address and verify
+// itself with a code mailed there: the patch that would give and mark the address asks first.
+func TestAStaleAdministratorCannotGiveThemselvesAnAddressToVerifyWith(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		rootID := mustUserID(t, a, "root")
+		stale(a)
+		wantReverify(t, root.do("PATCH", "/api/users/"+rootID, map[string]any{"email": "evil@example.test", "emailVerified": true}))
+		wantReverify(t, root.do("PATCH", "/api/users/"+rootID, map[string]any{"email": "evil@example.test", "emailMode": "mark"}))
+		root.do("POST", "/api/session/reverify/email/begin", map[string]any{}).want(t, 409, "no_verified_email")
+		wantReverify(t, root.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "a password of the thief"}))
+		// Nor another person's: their address stays theirs, so the public reset goes nowhere else.
+		a.addUser("tang", pw, "member")
+		tangID := mustUserID(t, a, "tang")
+		stale(a)
+		wantReverify(t, root.do("PATCH", "/api/users/"+tangID, map[string]any{"email": "evil@example.test", "emailVerified": true}))
+		if u := root.do("GET", "/api/users/"+tangID, nil).want(t, 200, "").user(); u["email"] != "" {
+			t.Fatalf("the address changed: %v", u)
+		}
+	})
+}
+
+// An address that came to the account after a session stopped being fresh is no target of a code for that session,
+// even once its own link verified it: only an address the account had while the session was fresh is.
+func TestAnAddressAddedAfterTheSessionWentStaleIsNoCodeTargetForIt(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setSetting(t, settings.AccountsMultipleEmails, true)
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		tang := a.addUser("tang", pw, "member")
+		verified(t, srv, tang, "tang@example.test")
+		stale(a)
+		// Another session of the person, fresh, adds a second address, which its own link proves.
+		other := a.newClient("")
+		other.do("POST", "/api/login", good("tang")).want(t, 200, "")
+		before := len(srv.Messages())
+		other.do("POST", "/api/account/emails", map[string]any{"email": "later@example.test"}).want(t, 202, "")
+		tok := srv.Wait(before + 1)[before].Token(t)
+		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")
+		// The stale session is offered, and is mailed to, only the address it had while fresh.
+		v := tang.do("GET", "/api/session/reverify", nil).want(t, 200, "")
+		if l := v.body["addresses"].([]any); len(l) != 1 || l[0] != "tang@example.test" {
+			t.Fatal(v.raw)
+		}
+		tang.do("POST", "/api/session/reverify/email/begin", map[string]any{"address": "later@example.test"}).want(t, 404, "not_found")
+		tang.do("POST", "/api/session/reverify/email/begin", map[string]any{}).want(t, 202, "")
+		// The session that was fresh when it came may use it.
+		other.do("POST", "/api/session/reverify/email/begin", map[string]any{"address": "later@example.test"}).want(t, 202, "")
 	})
 }
 

@@ -34,6 +34,28 @@ func TestAnOrganisationsProtectedRoutesAskForAFreshSession(t *testing.T) {
 	})
 }
 
+// Making an administrator of the organisation, or an account in it, asks the organisation's administrator for a
+// fresh session (or a fresh single sign-on of it); making a member does not.
+func TestMakingAnAdministratorOrAnAccountInAnOrganisationAsks(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newEmFx(t, a)
+		member := "/api/admin/tenants/" + f.tenB + "/members/" + f.duoID
+		stale(a)
+		wantReverify(t, f.admB.do("PATCH", member, map[string]any{"role": "admin"}))
+		wantReverify(t, f.admB.do("POST", "/api/invites", map[string]any{"tenant": f.tenB, "role": "admin"}))
+		wantReverify(t, f.admB.do("POST", "/api/admin/members/batch", map[string]any{"tenant": f.tenB, "rows": []any{map[string]any{"user": "boss@acme.example", "role": "admin"}}}))
+		wantReverify(t, f.admB.do("POST", "/api/admin/users", map[string]any{"tenant": f.tenB, "username": "newcomer", "email": "newcomer@acme.example"}))
+		// What makes no administrator is not asked.
+		f.admB.do("PATCH", member, map[string]any{"role": "member"}).want(t, 200, "")
+		f.admB.do("POST", "/api/invites", map[string]any{"tenant": f.tenB, "role": "member"}).want(t, 201, "")
+		// A fresh session goes on.
+		f.admB.reverify(t)
+		f.admB.do("PATCH", member, map[string]any{"role": "admin"}).want(t, 200, "")
+		f.admB.do("POST", "/api/invites", map[string]any{"tenant": f.tenB, "role": "admin"}).want(t, 201, "")
+	})
+}
+
 // A single sign-on of the organisation made within ten minutes counts for the organisation's own routes, and for
 // nothing else.
 func TestTheOrganisationsSingleSignOnCountsForItsOwnRoutesOnly(t *testing.T) {

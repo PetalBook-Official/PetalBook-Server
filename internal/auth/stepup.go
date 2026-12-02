@@ -155,7 +155,7 @@ func (s *Service) ReverifyView(ctx context.Context, p *Principal) (*ReverifyView
 		return nil, err
 	}
 	if s.MailEnabled() {
-		addrs, err := s.codeAddresses(ctx, p.User)
+		addrs, err := s.codeAddresses(ctx, p)
 		if err != nil {
 			return nil, err
 		}
@@ -183,15 +183,24 @@ func (s *Service) ReverifyView(ctx context.Context, p *Principal) (*ReverifyView
 	return v, nil
 }
 
-// codeAddresses are the addresses a code may be mailed to: the account's own
-// verified ones (not those only an administrator marked), the primary first.
-func (s *Service) codeAddresses(ctx context.Context, u store.User) ([]string, error) {
-	rows, err := store.UserEmails(ctx, s.st.Q(), u.ID)
+// codeAddresses are the addresses a code may be mailed to for the session of
+// p: the account's own verified ones (not those only an organisation's
+// administrator marked), the primary first, that the account had by the end of
+// the session's last fresh window. An address that came after it (added by
+// any route, and verified by its own link or otherwise) is not this session's
+// to verify with: a session that is not fresh cannot add one (they ask), and
+// even an address it could get some other way would not make it fresh.
+func (s *Service) codeAddresses(ctx context.Context, p *Principal) ([]string, error) {
+	rows, err := store.UserEmails(ctx, s.st.Q(), p.User.ID)
 	if err != nil {
 		return nil, err
 	}
+	until := s.Fresh(p).Until
 	var out []string
 	for _, r := range rows {
+		if !until.IsZero() && r.Created.After(until) {
+			continue
+		}
 		if r.Holds() && s.mailable(ctx, r.Email) {
 			if r.Primary {
 				out = append([]string{r.Email}, out...)
@@ -551,7 +560,7 @@ func (s *Service) ReverifyEmailBegin(ctx context.Context, p *Principal, address,
 	if err := s.needMail(); err != nil {
 		return "", time.Time{}, err
 	}
-	addrs, err := s.codeAddresses(ctx, p.User)
+	addrs, err := s.codeAddresses(ctx, p)
 	if err != nil {
 		return "", time.Time{}, err
 	}

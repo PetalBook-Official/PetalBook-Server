@@ -165,7 +165,7 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	// Another account holding the address, verified or not, is 409
 	// email_taken: an address held unverified moves only to who proves it.
 	err = s.st.Tx(ctx, func(q store.Q) error {
-		if err := store.UpdateProfile(ctx, q, u.ID, n, e, verified); err != nil {
+		if err := store.UpdateProfile(ctx, q, u.ID, n, e, verified, s.now()); err != nil {
 			return emailErr(err)
 		}
 		if un != u.Username {
@@ -471,7 +471,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 			return errf(Forbidden, "Only a site administrator may exempt a person from the site's requirement of a remote.")
 		}
 		if patch.Name != nil && name != u.Name {
-			if err := store.UpdateProfile(ctx, q, u.ID, name, u.Email, u.EmailVerified); err != nil {
+			if err := store.UpdateProfile(ctx, q, u.ID, name, u.Email, u.EmailVerified, s.now()); err != nil {
 				return err
 			}
 			old["name"], changed["name"] = u.Name, name
@@ -651,7 +651,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 				}
 			}
 			if newEmail != u.Email || verified != u.EmailVerified || clearMark {
-				if err := store.SetEmail(ctx, q, u.ID, newEmail, verified, by); err != nil {
+				if _, err := store.SetPrimaryEmail(ctx, q, u.ID, newEmail, verified, by, store.PrimaryOpts{Now: s.now()}); err != nil {
 					return emailErr(err)
 				}
 				if newEmail != u.Email {

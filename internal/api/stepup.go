@@ -58,8 +58,18 @@ var highRiskInHandler = map[string]string{
 	"POST /api/users/{id}/password-reset":            "a site administrator mails a reset link",
 	"DELETE /api/users/{id}/passkeys/{passkey}":      "a site administrator deletes a passkey",
 	"DELETE /api/users/{id}":                         "a site administrator deletes an account",
-	"PATCH /api/users/{id}":                          "a site administrator disables an account",
+	"PATCH /api/users/{id}":                          "a site administrator changes how the person signs in: the username, the role, the address or its verification, the passkey rule, the state or the site administration",
 	"PUT /api/admin/tenants/{tenant}/settings/{key}": "the key is signin.ssoOnly and it is on",
+	"DELETE /api/users/{id}/sessions":                "a site administrator ends the person's sessions",
+	"DELETE /api/users/{id}/sessions/{session}":      "a site administrator ends a session of the person",
+	"DELETE /api/users/{id}/links/{link}":            "a site administrator removes a linked sign-in",
+	// An administrator who makes an account, or an administrator, makes a way in: the account's link sets its
+	// password and proves its address, and an administrator can do all the above. Asked in the organisation the
+	// request names, once found allowed there (a fresh single sign-on of it counts, as for orgHighRisk).
+	"POST /api/admin/users":                          "an administrator makes an account (its link sets the password and proves the address)",
+	"POST /api/invites":                              "the invitation makes an administrator, of the organisation or of the site",
+	"POST /api/admin/members/batch":                  "a row invites an administrator",
+	"PATCH /api/admin/tenants/{tenant}/members/{id}": "the member becomes an active administrator",
 }
 
 // orgHighRisk are the routes of highRiskRoutes of an organisation: they ask for a fresh
