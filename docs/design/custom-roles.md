@@ -1,0 +1,259 @@
+# Custom roles
+
+An organisation makes its own roles, at two levels:
+
+- **Organisation roles**: a named set of the organisation's permission keys
+  (`tenant.*`), given to members or groups on top of their built-in role.
+- **Space roles**: a named set of a space's permissions, chosen for a member or
+  a group of a space where `owner`, `editor` and `viewer` are chosen today.
+
+The foundations are in place since 3.6 (`internal/authz`, `roles`,
+`role_grants`, `Store.SubjectOf`, `Subject.WithGrants`,
+`auth.Service.RolesChanged`). This part adds the rules, the endpoints and the
+pages. Nothing is released yet, so the schema is edited in place and there is
+no migration.
+
+## 1. What does not change
+
+- The built-in roles stay code, not rows: site administrator, an
+  organisation's `admin`, `member` and `viewer`, and a space's `owner`,
+  `editor` and `viewer`.
+- A custom role only **adds**. It never takes a permission away, and it never
+  stands in for the built-in role: every member still has exactly one of
+  `admin`, `member`, `viewer`. `roles.ceiling` stays reserved and unread.
+- No key of an organisation reads or writes a space's content. That stays
+  with the space's permissions and the audited view.
+- Roles of the whole site (`scope = 'site'`) stay reserved: the store accepts
+  them, no endpoint makes them.
+- The personal home (the default tenant) has no custom roles of either level.
+
+## 2. Organisation roles
+
+### 2.1 The role
+
+- `roles` row with `scope = 'tenant'` and the organisation's `tenant_id`.
+- Name: 1 to 64 characters after trimming, unique in the organisation without
+  regard to case, and never `admin`, `member`, `viewer`, `owner` or `editor`.
+- Keys: any `tenant.*` key that is grantable (`authz.GrantableKeys`).
+  An empty list is allowed (a role being prepared).
+- At most 50 roles of each level per organisation (`409 role_limit`).
+- An optional description of up to 200 characters (`roles.description`, new).
+
+### 2.2 Who manages roles
+
+- A new key **`tenant.roles.manage`**, behind the capability
+  `features.customRoles` (a site setting in the allow / restrict / lock layers
+  like the other capabilities; on by default).
+- The key is **built-in only** (`authz.BuiltInOnly`): only the organisation's
+  administrators (and the site's) make, change, delete and give roles. No
+  custom role can hold it, so nobody can widen the role they hold.
+- Reading the list of roles and who holds them: `tenant.users.read` (the
+  people pages show a person's roles) or `tenant.roles.manage`.
+
+### 2.3 Who may hold one
+
+- A member of the organisation whose membership is active or suspended (a
+  suspended one holds nothing until it is active again; `verify` already
+  stops it), or a group of the organisation.
+- A grant to someone who is not a member is refused (`InsertRoleGrant`
+  already joins `tenant_members`). Removing a membership removes the
+  person's grants (3.7, built).
+- A person may hold up to 20 roles directly.
+
+### 2.4 Nobody gives more than they hold
+
+This is the rule the reviews look at first. It is one function,
+`authz.Subject.Covers(tenant, keys Set) bool`: the caller holds every key of
+`keys` in the tenant.
+
+Every action that leaves another person (or the caller) with more keys in the
+organisation goes through it, inside the same transaction as the change:
+
+| Action | What must be covered |
+|---|---|
+| Give a custom role to a person or a group | the role's keys |
+| Change a custom role's keys | the keys being added |
+| Set a membership's built-in role (`SetRole`, bulk, invitation, join approval, IdP mapping set by hand) | the built-in role's keys |
+| Add a person to a group that holds roles | the keys of the group's roles |
+| Give a role to a group | the role's keys |
+
+With `tenant.roles.manage` built-in only the first two rows hold today for
+every caller who reaches them. They are still checked, so that the rule does
+not depend on which keys happen to be built-in only.
+
+The third row is the one that matters now: a person who holds
+`tenant.users.manage` or `tenant.invites.manage` through a custom role must
+not be able to make an administrator. Making or inviting an `admin` needs
+every tenant key, which only an administrator has.
+
+The same holds downwards: a caller who does not cover a person's keys in the
+organisation cannot change that person's membership (role, state, removal),
+end their sessions, remove their sign-in methods, or revoke their tokens.
+`403 forbidden` with `reason: "outranked"`.
+
+Adding **oneself** to a group that holds roles stays `403 takeover_required`
+(built in 3.6).
+
+### 2.5 Sign-in rules for holders
+
+A person who holds any organisation key beyond what `member` holds is held to
+the rules the organisation sets for its administrators:
+
+- `passkeyRoles` naming `admin` also asks these people for a passkey.
+- The step-up rules apply to the same routes whoever calls them (they are on
+  the route, not on the role).
+
+The rules about the account as the one acted on stay with the built-in role:
+`IsAdminRole` is not widened (an SSO auto-link, the kept last administrator
+and `local_admin_required` look at `admin` only). The emergency accounts stay
+administrators.
+
+### 2.6 Effects
+
+- `auth.Service.RolesChanged` drops the cached subjects after a role's keys
+  change, a role is deleted, or a grant is made or removed. A change to one
+  person's grants drops that person only; a change to a role or a group's
+  grants drops the people it reaches (`RoleHolders`), not everyone.
+- API tokens and OAuth grants act with the person's current keys, as today.
+- Deleting a role removes its grants (the foreign key) in the same
+  transaction. The confirmation shows how many people and groups hold it.
+- Every change writes an audit row: `role_created`, `role_changed` (keys added
+  and removed), `role_deleted`, `role_granted`, `role_revoked`, each with the
+  role's id and name and the subject.
+- Making, changing, deleting and giving a role are high-risk
+  (`docs/design/step-up.md`): they are in `highRiskRoutes` and `orgHighRisk`.
+- None of the role routes is reachable under an emergency proof.
+
+## 3. Space roles
+
+### 3.1 The role
+
+- `roles` row with `scope = 'space'` and the organisation's `tenant_id`: the
+  organisation defines the roles, every space of it offers them.
+- Keys: a subset of `space.read`, `space.write`, `space.members.manage`,
+  `space.manage` that includes `space.read`.
+- The same name rules and the same limit of 50.
+- Managed with the same key, `tenant.roles.manage`.
+
+Four permissions give few useful sets today (a moderator who edits and manages
+members but not the space's settings; a member manager who cannot edit). The
+level is built now so that a finer permission (comments, deleting, exporting)
+is later one more bit and one more key, with the roles, the checks and the
+pages already there.
+
+### 3.2 How it is held
+
+- `space_members.role` and `space_groups.role` hold either a built-in name or
+  the id of a space role of the space's organisation. One role per member per
+  space, as today.
+- `role_grants.space_id` is removed: nothing holds a space role through
+  `role_grants`.
+- **Resolution** stays one read. Where a person's access to spaces is built
+  (`ListUserAccess` and the single-space read), the query left-joins
+  `roles r ON r.id = m.role AND r.scope = 'space' AND r.tenant_id = s.tenant_id`
+  and takes `r.keys`, only while `Store.CustomRoles()` is true. A server with
+  no custom role runs today's query.
+- The join's `tenant_id` equality is what keeps one organisation's role from
+  giving anything in another's space. A role id that matches no row gives
+  **nothing** (the member is listed, with no permissions).
+- The person's set is still the union of their own role and their groups',
+  under the ceiling of their built-in organisation role (`viewer` reads only).
+
+### 3.3 What the API says
+
+A member's `role` is the stored value (a built-in name or a role id), and
+`permissions` the names it gives. A person's own effective access, a union,
+is named: the built-in role with exactly that set, else the id of a custom
+role held with exactly that set, else `""` with the permissions listed.
+
+`GET /api/spaces/{space}/roles` lists what may be chosen in this space: the
+built-in three, then the organisation's space roles (id, name, description,
+permissions). It needs `space.members.manage`.
+
+### 3.4 Rules in a space
+
+- **Owner stays a name.** A space keeps at least one `owner`; a custom role
+  with all four permissions does not count as one, and is not the Git author
+  rule's owner.
+- **Nobody gives more than they hold**: a caller gives, changes to, or takes
+  away only roles whose permissions they hold in that space. So a moderator
+  (`read`, `write`, `members`) adds viewers, editors and moderators, and cannot
+  add, change or remove an owner. `403 forbidden`, `reason: "outranked"`.
+  An organisation administrator acting through `tenant.spaces.manage` is not
+  bound by it (as today, and still never the owners).
+- Takeover, transfer and `DemoteOwnerGroups` are unchanged.
+
+### 3.5 Changing and deleting
+
+- Changing a space role's permissions applies at once to every holder; the
+  people it reaches are dropped from the access cache.
+- Deleting a space role that is held needs `replaceWith` (`viewer` or
+  `editor`): the rows are rewritten in the same transaction. Without it,
+  `409 role_in_use` with the counts.
+- A space moved to another organisation, or made personal, rewrites custom
+  roles to the built-in role with the largest set they cover (`editor` when
+  the role writes, else `viewer`), in the move's transaction.
+
+## 4. API
+
+Under `/api/admin/tenants/{tenant}`:
+
+| Route | Key |
+|---|---|
+| `GET /roles` (both levels; `?scope=`) | `tenant.users.read` or `tenant.roles.manage` |
+| `POST /roles` | `tenant.roles.manage` |
+| `GET /roles/{id}` (with holders: people and groups, counts of spaces) | as the list |
+| `PATCH /roles/{id}` (name, description, keys) | `tenant.roles.manage` |
+| `DELETE /roles/{id}` (`replaceWith` for a held space role) | `tenant.roles.manage` |
+| `PUT /roles/{id}/holders/{kind}/{subject}` | `tenant.roles.manage` |
+| `DELETE /roles/{id}/holders/{kind}/{subject}` | `tenant.roles.manage` |
+
+A person's page and a group's page list their roles from the same store read.
+`GET /api/session` already carries the person's keys per organisation.
+
+Errors: `400 invalid_role` (name, key, scope), `403 feature_off`,
+`403 forbidden` (`outranked`), `403 reverify_required`, `404`,
+`409 role_exists`, `409 role_limit`, `409 role_in_use`.
+
+## 5. Web
+
+- **Organisation console → Roles**: two lists (organisation roles, space
+  roles) with holders counted; the built-in roles shown first, read only, so
+  people see what each already holds.
+- **The role editor**: name, description, and the keys as a checklist grouped
+  by area (people, groups, spaces, data, sign-in, settings), each with its
+  one-line description from the registry, in both languages. A key behind a
+  capability the organisation does not have is shown disabled with the reason.
+  Space roles show the four permissions.
+- **Holders**: add people and groups by search; remove.
+- **A person's page and a group's page**: their roles, add and remove.
+- **A space's members**: the role picker lists the built-in roles, then the
+  organisation's.
+- Every screen is checked at 375 px and 768 px: the lists are narrow rows, the
+  checklist is one column, no horizontal scroll.
+
+## 6. Order of work
+
+One pull request for the milestone, reviewed part by part on the branch:
+
+1. Organisation roles on the server: the key, the capability, the rule of §2.4
+   on every path, endpoints, audit, step-up, tests on both databases.
+2. Space roles on the server: schema, resolution, the rules of §3.4, the
+   endpoints' `scope=space` half, deletion with replacement, moves.
+3. Web: the pages of §5.
+
+## 7. Where the reviews will look
+
+1. A holder of `tenant.users.manage`, `tenant.invites.manage`,
+   `tenant.groups.manage` or `tenant.bulk.run` through a custom role reaching
+   administrator: by role change, invitation, join approval, a group that
+   holds roles, bulk actions, or by acting on an administrator's account.
+2. A role of organisation A giving anything in B (grants, groups, space
+   members after a move).
+3. A stale cache after a revoke or a narrowed role.
+4. A deleted or unknown role id on a space member giving anything.
+5. A moderator removing or demoting an owner, or leaving a space with none.
+6. The capability turned off while roles exist: the roles stop giving
+   anything (the subject builder drops them) and come back when it is on.
+7. Reading a person's grants inside a store transaction that also reads
+   settings (never).
