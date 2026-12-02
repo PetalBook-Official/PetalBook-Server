@@ -1,12 +1,18 @@
 # Monthly, grouped updates: weekly would be noise for a project this size.
 # Actions stay pinned by commit SHA; Dependabot updates the SHA and the
 # version comment together.
+#
+# Every entry waits seven days: Dependabot skips a release until it has been
+# published for `cooldown.default-days` days. Security updates are not delayed
+# by the cooldown. See CONTRIBUTING.md, "Dependency upgrades".
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     commit-message:
       prefix: deps
@@ -18,6 +24,8 @@ updates:
     directory: /web
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     commit-message:
       prefix: deps(web)
@@ -29,6 +37,8 @@ updates:
     directories: [/, /.github/actions/go]
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     commit-message:
       prefix: ci
