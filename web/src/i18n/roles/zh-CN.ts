@@ -50,6 +50,10 @@ export const rolesZhCN = {
     creating: '创建中…',
     cancel: '取消',
     close: '关闭',
+    tabRole: '角色',
+    tabHolders: (n: number) => `持有者（${n}）`,
+    deleteHelp: '删除角色后，持有它的人和组都会失去它。无法恢复。',
+    deleteRole: '删除角色',
     created: (name: string) => `已创建“${name}”`,
     saved: '已保存',
     areas: {

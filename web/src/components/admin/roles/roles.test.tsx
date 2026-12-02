@@ -100,6 +100,10 @@ const sent = () =>
 const menuItem = (label: string) =>
   [...document.querySelectorAll('[role="menuitem"]')].find((i) => i.textContent?.includes(label))
 const base = () => `/api/admin/tenants/${ids.tenant}/roles`
+const tabs = () => [...top().querySelectorAll<HTMLElement>('[role="tab"]')]
+const tab = (label: string) => tabs().find((b) => b.textContent?.trim() === label) ?? null
+const footerButtons = () =>
+  [...top().querySelectorAll('[data-slot="dialog-footer"] button')].map((b) => b.textContent?.trim())
 const keyBox = (key: string) => top().querySelector<HTMLInputElement>(`input[data-key="${key}"]`)
 
 describe('the Roles page: the lists', () => {
@@ -304,12 +308,125 @@ describe('the role editor', () => {
   })
 })
 
+describe('the tabs of the role editor', () => {
+  const openRole = async (name: string, id: () => string, more?: (d: FixtureData) => void) => {
+    await open('roles', more)
+    await settle(() => row(id()) !== null, 'the roles')
+    await click(button(t.fmt.labelled(tr.edit, name)))
+    await settle(() => dialogs().length > 0, 'the editor')
+  }
+
+  it('has tabs for an organisation role that exists, and none for a new one or a space role', async () => {
+    await openRole('Auditors', () => ids.auditors)
+    expect(tabs().map((b) => b.textContent?.trim())).toEqual([tr.editor.tabRole, tr.editor.tabHolders(1)])
+    expect(tabs()[0].getAttribute('aria-selected')).toBe('true')
+    // Each tab names its panel and the panel the tab.
+    for (const b of tabs()) {
+      const panel = document.getElementById(b.getAttribute('aria-controls')!)!
+      expect(panel.getAttribute('role')).toBe('tabpanel')
+      expect(panel.getAttribute('aria-labelledby')).toBe(b.id)
+    }
+    await click(button(tr.editor.cancel, top()))
+    await settle(() => dialogs().length === 0, 'closed')
+    await click(button(tr.createOrg))
+    await settle(() => dialogs().length > 0, 'the new role')
+    expect(tabs().length).toBe(0)
+    await click(button(tr.editor.cancel, top()))
+    await settle(() => dialogs().length === 0, 'closed')
+    await click(button(t.fmt.labelled(tr.edit, 'Moderator')))
+    await settle(() => dialogs().length > 0, 'the space role')
+    expect(tabs().length).toBe(0)
+  })
+
+  it('carries the number of holders in the label and follows a role taken back', async () => {
+    await openRole('Auditors', () => ids.auditors)
+    expect(tab(tr.editor.tabHolders(1))).not.toBeNull()
+    await click(tab(tr.editor.tabHolders(1)))
+    await settle(() => top().querySelector(`[data-holder="${ids.bob}"]`) !== null, 'the holders')
+    await click(top().querySelector(`[data-holder="${ids.bob}"] button`))
+    await settle(() => menuItem(tr.holders.remove) !== undefined, 'the menu')
+    await click(menuItem(tr.holders.remove))
+    await settle(() => tab(tr.editor.tabHolders(0)) !== null, 'the label following')
+  })
+
+  it('keeps what was typed on the first tab while the holders are looked at', async () => {
+    await openRole('Auditors', () => ids.auditors)
+    const name = () => top().querySelector<HTMLInputElement>('input[type="text"], input:not([type])')!
+    await type(name(), 'Auditors and more')
+    await click(keyBox('tenant.users.read'))
+    await click(tab(tr.editor.tabHolders(1)))
+    await settle(() => tabs()[1].getAttribute('aria-selected') === 'true', 'the holders tab')
+    expect(document.getElementById(tabs()[0].getAttribute('aria-controls')!)!.hidden).toBe(true)
+    await click(tab(tr.editor.tabRole))
+    expect(name().value).toBe('Auditors and more')
+    expect(keyBox('tenant.users.read')!.checked).toBe(false)
+  })
+
+  it('has no Delete in the footer: Cancel and Save on the role, a single Close on the holders', async () => {
+    await openRole('Auditors', () => ids.auditors)
+    expect(footerButtons()).toEqual([tr.editor.cancel, tr.editor.save])
+    await click(tab(tr.editor.tabHolders(1)))
+    await settle(() => tabs()[1].getAttribute('aria-selected') === 'true', 'the holders tab')
+    expect(footerButtons()).toEqual([tr.editor.close])
+    await click(button(tr.editor.close, top()))
+    await settle(() => dialogs().length === 0, 'closed')
+  })
+
+  it('opens on the holders from the menu of the row, for an organisation role only', async () => {
+    await open()
+    await settle(() => row(ids.auditors) !== null, 'the roles')
+    await click(button(t.fmt.labelled(tr.more, 'Moderator')))
+    await settle(() => menuItem(tr.edit) !== undefined, 'the menu of the space role')
+    expect(menuItem(tr.holders.title)).toBeUndefined()
+    expect(menuItem(tr.delete)).not.toBeUndefined()
+    await click(menuItem(tr.edit))
+    await settle(() => dialogs().length > 0, 'the editor')
+    await click(button(tr.editor.cancel, top()))
+    await settle(() => dialogs().length === 0, 'closed')
+    await click(button(t.fmt.labelled(tr.more, 'Auditors')))
+    await settle(() => menuItem(tr.holders.title) !== undefined, 'the menu')
+    await click(menuItem(tr.holders.title))
+    await settle(() => dialogs().length > 0, 'the editor')
+    expect(tabs()[1].getAttribute('aria-selected')).toBe('true')
+    await settle(() => top().querySelector('[data-slot="role-holders-section"]') !== null, 'the holders')
+  })
+
+  it('asks about deleting from the end of the role tab', async () => {
+    await openRole('Auditors', () => ids.auditors)
+    const section = top().querySelector('[data-slot="role-delete"]')!
+    expect(section.textContent).toContain(tr.editor.deleteHelp)
+    expect(top().querySelector('[data-slot="dialog-footer"]')!.contains(section)).toBe(false)
+    await click(button(tr.editor.deleteRole, section))
+    await settle(() => dialogs().length === 2, 'the question')
+    expect(top().textContent).toContain(tr.del.title('Auditors'))
+  })
+
+  it('shows a viewer who may not manage roles neither way of deleting', async () => {
+    await open('roles', (d) => {
+      asTenantAdmin(d)
+      d.admin.scopeTenants.push(ids.tenant)
+      d.admin.scopeKeys[ids.tenant] = ['tenant.settings.read', 'tenant.users.read']
+    })
+    await settle(() => row(ids.auditors) !== null, 'the roles')
+    expect(button(t.fmt.labelled(tr.more, 'Auditors'))).toBeNull()
+    await click(button(t.fmt.labelled(tr.open, 'Auditors')))
+    await settle(() => dialogs().length > 0, 'the dialog')
+    expect(button(tr.editor.deleteRole, top())).toBeNull()
+    expect(top().querySelector('[data-slot="role-delete"]')).toBeNull()
+    expect(footerButtons()).toEqual([tr.editor.close])
+    await click(tab(tr.editor.tabHolders(1)))
+    await settle(() => tabs()[1].getAttribute('aria-selected') === 'true', 'the holders tab')
+    expect(footerButtons()).toEqual([tr.editor.close])
+  })
+})
+
 describe('who holds a role', () => {
   const holders = () => top().querySelector('[data-slot="role-holders-section"]')!
   async function openAuditors() {
     await open()
     await settle(() => row(ids.auditors) !== null, 'the roles')
     await click(button(t.fmt.labelled(tr.edit, 'Auditors')))
+    await click(tab(tr.editor.tabHolders(1)))
     await settle(() => holders().querySelector('[data-holders="user"] [data-holder]') !== null, 'the holders')
   }
 

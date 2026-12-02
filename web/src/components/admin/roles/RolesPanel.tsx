@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { Pencil, Plus, Trash2, Users } from 'lucide-react'
 import { useRoleList } from '@/api/roles'
 import type { BuiltInOrgRole, BuiltInSpaceRole, CustomRole, RoleLevel, RoleList } from '@/api/types'
 import { ErrorState, PageFallback } from '@/components/common'
@@ -11,7 +11,7 @@ import { keyText } from '@/lib/roleKeys'
 import { t } from '@/i18n'
 import { tr } from '@/i18n/roles'
 import { DeleteRoleDialog } from './DeleteRoleDialog'
-import { RoleEditor, type EditorTarget } from './RoleEditor'
+import { RoleEditor, type EditorTab, type EditorTarget } from './RoleEditor'
 import { useRolesAccess } from './useRolesAccess'
 
 // The organisation's roles, at its two levels: its own (a set of its permissions, given to people and groups) and its
@@ -21,7 +21,7 @@ import { useRolesAccess } from './useRolesAccess'
 export function RolesPanel() {
   const { tenant, available, canManage } = useRolesAccess()
   const list = useRoleList(tenant, available)
-  const [target, setTarget] = useState<EditorTarget | null>(null)
+  const [opened, setOpened] = useState<{ target: EditorTarget; tab: EditorTab } | null>(null)
   const [deleting, setDeleting] = useState<CustomRole | null>(null)
 
   if (!available) return <SettingsNote>{tr.offHelp}</SettingsNote>
@@ -38,19 +38,27 @@ export function RolesPanel() {
         level="tenant"
         data={data}
         canManage={canManage}
-        onOpen={(r) => setTarget({ mode: 'edit', role: r })}
-        onCreate={() => setTarget({ mode: 'create', level: 'tenant' })}
+        onOpen={(r, tab = 'role') => setOpened({ target: { mode: 'edit', role: r }, tab })}
+        onCreate={() => setOpened({ target: { mode: 'create', level: 'tenant' }, tab: 'role' })}
         onDelete={setDeleting}
       />
       <Level
         level="space"
         data={data}
         canManage={canManage}
-        onOpen={(r) => setTarget({ mode: 'edit', role: r })}
-        onCreate={() => setTarget({ mode: 'create', level: 'space' })}
+        onOpen={(r, tab = 'role') => setOpened({ target: { mode: 'edit', role: r }, tab })}
+        onCreate={() => setOpened({ target: { mode: 'create', level: 'space' }, tab: 'role' })}
         onDelete={setDeleting}
       />
-      {target && <RoleEditor tenant={tenant} target={target} limits={data.limits} onClose={() => setTarget(null)} />}
+      {opened && (
+        <RoleEditor
+          tenant={tenant}
+          target={opened.target}
+          limits={data.limits}
+          initialTab={opened.tab}
+          onClose={() => setOpened(null)}
+        />
+      )}
       {deleting && <DeleteRoleDialog tenant={tenant} role={deleting} onClose={() => setDeleting(null)} />}
     </div>
   )
@@ -67,7 +75,7 @@ function Level({
   level: RoleLevel
   data: RoleList
   canManage: boolean
-  onOpen: (r: CustomRole) => void
+  onOpen: (r: CustomRole, tab?: EditorTab) => void
   onCreate: () => void
   onDelete: (r: CustomRole) => void
 }) {
@@ -138,6 +146,16 @@ function Level({
                       label={t.fmt.labelled(tr.more, r.name)}
                       actions={[
                         { label: tr.edit, icon: <Pencil />, onSelect: () => onOpen(r) },
+                        // The holders of an organisation role; a space role's are the members and groups of spaces.
+                        ...(org
+                          ? [
+                              {
+                                label: tr.holders.title,
+                                icon: <Users />,
+                                onSelect: () => onOpen(r, 'holders' as const),
+                              },
+                            ]
+                          : []),
                         {
                           label: tr.delete,
                           icon: <Trash2 />,

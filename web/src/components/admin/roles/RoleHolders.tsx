@@ -17,7 +17,7 @@ import { tr } from '@/i18n/roles'
 import { roleError } from './useRolesAccess'
 
 // Who holds an organisation role directly: people and groups, with a way to give it to more of them (a search of the
-// organisation's members and groups) and to take it back. (A role held through a group is the group's; everyone in the
+// organisation's members and groups) and to take it back. (It is the body of the holders tab of the role editor.) (A role held through a group is the group's; everyone in the
 // group holds it too.)
 export function RoleHolders({ tenant, role, canManage }: { tenant: string; role: CustomRole; canManage: boolean }) {
   const detail = useRoleDetail(tenant, role.id)
@@ -35,17 +35,8 @@ export function RoleHolders({ tenant, role, canManage }: { tenant: string; role:
   }
   const holders = detail.data?.holders
   return (
-    <section
-      className="grid min-w-0 grid-cols-1 gap-4"
-      aria-labelledby={`role-holders-${role.id}`}
-      data-slot="role-holders-section"
-    >
-      <div className="grid grid-cols-1 gap-0.5">
-        <h4 id={`role-holders-${role.id}`} className="text-sm font-semibold">
-          {tr.holders.title}
-        </h4>
-        <p className="text-xs text-muted-foreground">{tr.holders.help}</p>
-      </div>
+    <section className="grid min-w-0 grid-cols-1 gap-4" data-slot="role-holders-section">
+      <p className="text-xs text-muted-foreground">{tr.holders.help}</p>
       <FormMessage>{error}</FormMessage>
       {detail.isPending ? (
         <PageFallback />

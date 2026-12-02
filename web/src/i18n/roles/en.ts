@@ -56,6 +56,10 @@ export const rolesEn: RolesMessages = {
     creating: 'Creating…',
     cancel: 'Cancel',
     close: 'Close',
+    tabRole: 'Role',
+    tabHolders: (n: number) => `Holders (${n})`,
+    deleteHelp: 'Deleting the role takes it away from everyone who holds it. It cannot be undone.',
+    deleteRole: 'Delete role',
     created: (name: string) => `Made "${name}"`,
     saved: 'Saved',
     areas: {
