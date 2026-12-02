@@ -158,7 +158,8 @@ export function RuleDialog({
   }
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent sheet className="sm:max-w-lg">
+      {/* 38rem: room for 36rem inside, the width from which its rows (SettingsRow) put the name beside the control. */}
+      <DialogContent sheet className="sm:max-w-[38rem]">
         <form
           onSubmit={submit}
           className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4"
