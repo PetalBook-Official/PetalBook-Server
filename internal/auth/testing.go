@@ -6,6 +6,11 @@ import (
 	"petalbook.app/server/internal/settings"
 )
 
+// OnEmergencyLost sets what runs, in the call that judges whether an emergency account that stopped being ready
+// left its organisations without one, before it looks: tests hold two such calls until both are there, so that
+// each sees the other's change.
+func OnEmergencyLost(s *Service, f func(user string)) { s.emergencyLostHook.Store(&f) }
+
 // HashOps reports how many password hashes the service has started. Tests use
 // it to check that a sign-in for an unknown user costs what any other does.
 func HashOps(s *Service) int64 { return s.hasher.ops.Load() }
