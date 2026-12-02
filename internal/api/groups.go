@@ -68,13 +68,14 @@ type groupMemberResp struct {
 	// Role is what is stored: a built-in role's name or the id of a space role of the organisation;
 	// Permissions what it gives in the space.
 	Role        string   `json:"role"`
+	RoleName    string   `json:"roleName,omitempty"`
 	Permissions []string `json:"permissions"`
 	People      int      `json:"people"`
 	Yours       bool     `json:"yours"`
 }
 
 func toGroupMember(g store.SpaceGroup) groupMemberResp {
-	return groupMemberResp{g.GroupID, g.Name, g.Source, g.Role, g.Perms.Names(), g.People, g.Yours}
+	return groupMemberResp{g.GroupID, g.Name, g.Source, g.Role, g.RoleName, g.Perms.Names(), g.People, g.Yours}
 }
 
 func toGroupMembers(l []store.SpaceGroup) []groupMemberResp {
@@ -402,6 +403,7 @@ func (s *server) adminGroupSpaces(c *call) {
 		ID          string   `json:"id"`
 		Name        string   `json:"name"`
 		Role        string   `json:"role"`
+		RoleName    string   `json:"roleName,omitempty"`
 		Permissions []string `json:"permissions"`
 	}
 	sets, err := s.spaces.RoleSets(c.r.Context(), s.groupTenant(c, c.r.PathValue("group")))
@@ -411,7 +413,7 @@ func (s *server) adminGroupSpaces(c *call) {
 	}
 	items := make([]item, len(rows))
 	for i, r := range rows {
-		items[i] = item{r.ID, r.Name, r.Role, spaces.PermsOfRole(sets, r.Role).Names()}
+		items[i] = item{r.ID, r.Name, r.Role, spaces.RoleNameOf(sets, r.Role), spaces.PermsOfRole(sets, r.Role).Names()}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Items []item `json:"items"`
@@ -455,9 +457,10 @@ func (s *server) effectiveMembers(c *call) {
 		return
 	}
 	type via struct {
-		GroupID string `json:"groupId"`
-		Name    string `json:"name"`
-		Role    string `json:"role"`
+		GroupID  string `json:"groupId"`
+		Name     string `json:"name"`
+		Role     string `json:"role"`
+		RoleName string `json:"roleName,omitempty"`
 	}
 	type item struct {
 		UserID   string `json:"userId"`
@@ -465,11 +468,13 @@ func (s *server) effectiveMembers(c *call) {
 		Name     string `json:"name"`
 		// Role names what the person may do together (spaces.EffectiveRole), "" when no role holds exactly that;
 		// Permissions are those; DirectRole is their own stored role.
-		Role        string   `json:"role"`
-		Permissions []string `json:"permissions"`
-		DirectRole  string   `json:"directRole"`
-		Groups      []via    `json:"groups"`
-		You         bool     `json:"you"`
+		Role           string   `json:"role"`
+		RoleName       string   `json:"roleName,omitempty"`
+		Permissions    []string `json:"permissions"`
+		DirectRole     string   `json:"directRole"`
+		DirectRoleName string   `json:"directRoleName,omitempty"`
+		Groups         []via    `json:"groups"`
+		You            bool     `json:"you"`
 	}
 	sets, err := s.spaces.RoleSets(c.r.Context(), c.sp.Info.TenantID)
 	if err != nil {
@@ -480,10 +485,10 @@ func (s *server) effectiveMembers(c *call) {
 	for i, r := range rows {
 		g := make([]via, len(r.Groups))
 		for j, x := range r.Groups {
-			g[j] = via{x.GroupID, x.Name, x.Role}
+			g[j] = via{x.GroupID, x.Name, x.Role, spaces.RoleNameOf(sets, x.Role)}
 		}
 		role, ps := spaces.EffectiveRole(sets, r.DirectRole, r.Groups)
-		items[i] = item{r.UserID, r.Username, r.Name, role, ps.Names(), r.DirectRole, g, r.UserID == c.user().ID}
+		items[i] = item{r.UserID, r.Username, r.Name, role, spaces.RoleNameOf(sets, role), ps.Names(), r.DirectRole, spaces.RoleNameOf(sets, r.DirectRole), g, r.UserID == c.user().ID}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Items []item `json:"items"`

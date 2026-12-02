@@ -236,7 +236,8 @@ func (s *Store) ChangeRole(ctx context.Context, by authz.Subject, tenant, id str
 			return err
 		}
 		out.Before, out.After = before, after
-		if setKeys {
+		// A renamed space role reaches the same people as a changed one: the lists that name it are made again.
+		if setKeys || before.Scope == RoleScopeSpace && n != before.Name {
 			if before.Scope == RoleScopeSpace {
 				// Held through the members of spaces: the people their lists are dropped for.
 				out.Reach, err = SpaceRoleReach(ctx, q, id)

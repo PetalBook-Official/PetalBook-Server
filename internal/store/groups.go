@@ -641,6 +641,9 @@ type SpaceGroup struct {
 	// Perms is what Role gives in the space: filled by the spaces package, which knows the organisation's roles
 	// (the stored role may be the id of a space role).
 	Perms perm.Set
+	// RoleName is the name of Role when it is a space role of the organisation, "" otherwise (also filled by the
+	// spaces package).
+	RoleName string
 }
 
 // ListSpaceGroups lists the groups of a space by name; yours is whether userID is in each.
@@ -906,6 +909,8 @@ type UserAccess struct {
 	// asked here (this runs inside transactions too): the access cache asks it (Store.RolesOn).
 	Perms  perm.Set
 	Custom bool
+	// RoleName is the name of the custom role the join found ("" for a built-in role or an id with no role).
+	RoleName string
 }
 
 // ListUserAccess reads, in one query, every space a person can reach: their
@@ -923,7 +928,7 @@ func userAccess(ctx context.Context, q Q, userID, spaceID string) ([]UserAccess,
 	custom := customRolesKnown(q)
 	cols, join := "", ""
 	if custom {
-		cols = ", r.keys"
+		cols = ", r.keys, r.name"
 		join = ` LEFT JOIN roles r ON r.id = u.role AND r.scope = 'space' AND r.tenant_id = s.tenant_id`
 	}
 	own, via := "", ""
@@ -953,12 +958,12 @@ func userAccess(ctx context.Context, q Q, userID, spaceID string) ([]UserAccess,
 	var out []UserAccess
 	for rows.Next() {
 		var a UserAccess
-		var personal, keys sql.NullString
+		var personal, keys, roleName sql.NullString
 		var direct, site int64
 		var role, state string
 		dest := []any{&a.SpaceID, &a.Name, &personal, &a.Inbox, &a.TenantID, &role, &direct, &a.UserRole, &state, &site}
 		if custom {
-			dest = append(dest, &keys)
+			dest = append(dest, &keys, &roleName)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
@@ -971,6 +976,9 @@ func userAccess(ctx context.Context, q Q, userID, spaceID string) ([]UserAccess,
 			a.ViaGroup, a.GroupRole = true, role
 		}
 		a.Perms, a.Custom = spaceRolePerms(role, keys)
+		if a.Custom {
+			a.RoleName = roleName.String
+		}
 		out = append(out, a)
 	}
 	return out, rows.Err()

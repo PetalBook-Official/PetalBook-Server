@@ -440,6 +440,89 @@ func ListRolesOf(ctx context.Context, q Q, tenantID, scope string) ([]Role, erro
 	return out, rows.Err()
 }
 
+// SubjectRole is an organisation role a person or a group holds, for the page of that person or group.
+type SubjectRole struct {
+	Role
+	// Direct says the subject holds it themselves (a grant to them); a person may also hold it through groups.
+	Direct bool
+	// ViaGroups are the groups of a person that hold it (never set for a group).
+	ViaGroups []RoleGroup
+}
+
+// RoleGroup is a group named beside a role it gives.
+type RoleGroup struct{ ID, Name string }
+
+// RolesHeldBy lists the organisation roles (not the roles of spaces) of the tenant that a person or a group holds,
+// by name, in two queries that read role_grants by its index on the subject: those given to the subject, and, for a
+// person, those given to the groups of the tenant they are in. A subject that is not of the tenant holds none of its
+// roles (a grant, and a place in a group, need a membership), so it is answered with an empty list.
+func RolesHeldBy(ctx context.Context, q Q, tenant, kind, subject string) ([]SubjectRole, error) {
+	const cols = `r.id, r.tenant_id, r.scope, r.name, r.description, r.keys, r.ceiling, r.created, r.updated`
+	out := []SubjectRole{}
+	at := map[string]int{}
+	rows, err := q.Query(ctx, `SELECT `+cols+` FROM role_grants g JOIN roles r ON r.id = g.role_id
+		WHERE g.subject_kind = ? AND g.subject_id = ? AND r.tenant_id = ? AND r.scope = 'tenant' ORDER BY r.name_key, r.id`, kind, subject, tenant)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		r, err := scanRole(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		at[r.ID] = len(out)
+		out = append(out, SubjectRole{Role: *r, Direct: true})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if kind != GrantToUser {
+		return out, nil
+	}
+	rows, err = q.Query(ctx, `SELECT `+cols+`, gr.id, gr.name FROM group_members gm
+		JOIN groups gr ON gr.id = gm.group_id AND gr.tenant_id = ?
+		JOIN role_grants g ON g.subject_kind = 'group' AND g.subject_id = gm.group_id
+		JOIN roles r ON r.id = g.role_id AND r.tenant_id = gr.tenant_id AND r.scope = 'tenant'
+		WHERE gm.user_id = ? ORDER BY gr.name_key, gr.id`, tenant, subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r Role
+		var keys string
+		var cr, up int64
+		var g RoleGroup
+		if err := rows.Scan(&r.ID, &r.TenantID, &r.Scope, &r.Name, &r.Description, &keys, &r.Ceiling, &cr, &up, &g.ID, &g.Name); err != nil {
+			return nil, err
+		}
+		i, seen := at[r.ID]
+		if !seen {
+			if err := json.Unmarshal([]byte(keys), &r.Keys); err != nil {
+				return nil, err
+			}
+			r.Created, r.Updated = fromMS(cr), fromMS(up)
+			i = len(out)
+			at[r.ID] = i
+			out = append(out, SubjectRole{Role: r})
+		}
+		out[i].ViaGroups = append(out[i].ViaGroups, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Roles held only through groups come after the direct ones' order by name: sort them together.
+	slices.SortStableFunc(out, func(a, b SubjectRole) int {
+		if c := strings.Compare(FoldName(a.Name), FoldName(b.Name)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
 // RoleHolderCounts is, for each role of the tenant that is held outside a space, how many people and how many groups hold it
 // directly: one grouped query.
 func RoleHolderCounts(ctx context.Context, q Q, tenantID string) (people, groups map[string]int, err error) {

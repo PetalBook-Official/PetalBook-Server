@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"testing"
@@ -204,6 +205,89 @@ func TestATenantsRolesGoWithIt(t *testing.T) {
 		}
 		if n := count(t, st, `SELECT COUNT(*) FROM role_grants`); n != 0 {
 			t.Fatal(n)
+		}
+	})
+}
+
+// The organisation roles a person or a group holds are read in two statements, however many roles the organisation
+// has: those given to the subject, and those given to the groups of a person. Another organisation's subject, and
+// one that does not exist, hold none of this organisation's roles.
+func TestRolesHeldBy(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		twoTenants(t, st)
+		now := time.Now()
+		q := st.Q()
+		mk := func(id, tenant, name string) {
+			t.Helper()
+			if err := st.InsertRole(ctx, q, store.Role{ID: id, TenantID: tenant, Scope: store.RoleScopeTenant, Name: name, Keys: []string{"tenant.audit.read"}, Created: now, Updated: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		give := func(role, kind, subject, tenant string) {
+			t.Helper()
+			if err := store.InsertRoleGrant(ctx, q, store.RoleGrant{RoleID: role, SubjectKind: kind, SubjectID: subject, TenantID: tenant, Created: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mk("RB1", tenB, "Beta")
+		mk("RB2", tenB, "alpha")
+		mk("RB3", tenB, "Gamma")
+		mk("RA1", tenA, "Alpha")
+		spaceRole(t, st, "RS1", tenB, "space.read")
+		if err := store.AddLocalMembers(ctx, q, "Gb", []string{"Ub"}, now); err != nil {
+			t.Fatal(err)
+		}
+		give("RB1", store.GrantToUser, "Ub", tenB)
+		give("RB2", store.GrantToGroup, "Gb", tenB)
+		give("RB1", store.GrantToGroup, "Gb", tenB)
+		give("RA1", store.GrantToUser, "Ua", tenA)
+		names := func(l []store.SubjectRole) (out []string) {
+			for _, r := range l {
+				out = append(out, r.Name)
+			}
+			return
+		}
+		held, err := store.RolesHeldBy(ctx, q, tenB, store.GrantToUser, "Ub")
+		if err != nil || !slices.Equal(names(held), []string{"alpha", "Beta"}) {
+			t.Fatal(names(held), err)
+		}
+		// alpha comes only through the group; Beta is theirs and the group's.
+		if held[0].Direct || len(held[0].ViaGroups) != 1 || held[0].ViaGroups[0].ID != "Gb" || !held[1].Direct || len(held[1].ViaGroups) != 1 {
+			t.Fatalf("how they hold them: %+v", held)
+		}
+		g, err := store.RolesHeldBy(ctx, q, tenB, store.GrantToGroup, "Gb")
+		if err != nil || !slices.Equal(names(g), []string{"alpha", "Beta"}) || !g[0].Direct || len(g[0].ViaGroups) != 0 {
+			t.Fatal(g, err)
+		}
+		// Not this organisation's: a person and a group of A, a name nobody has, and A's subject asked in B.
+		for _, c := range []struct{ tenant, kind, id string }{
+			{tenB, store.GrantToUser, "Ua"}, {tenB, store.GrantToGroup, "Ga"}, {tenB, store.GrantToUser, "nobody"}, {tenA, store.GrantToUser, "Ub"},
+		} {
+			l, err := store.RolesHeldBy(ctx, q, c.tenant, c.kind, c.id)
+			if err != nil || len(l) != 0 {
+				t.Fatalf("%v: %v %v", c, l, err)
+			}
+		}
+		// Two statements, and not more with more roles.
+		count := func() int {
+			rq, log := st.RecordingQ()
+			if _, err := store.RolesHeldBy(ctx, rq, tenB, store.GrantToUser, "Ub"); err != nil {
+				t.Fatal(err)
+			}
+			return len(log())
+		}
+		before := count()
+		for i := 0; i < 10; i++ {
+			id := fmt.Sprintf("RX%d", i)
+			mk(id, tenB, "extra "+id)
+			give(id, store.GrantToUser, "Ub", tenB)
+		}
+		if after := count(); before != 2 || after != 2 {
+			t.Fatalf("statements: %d, then %d with more roles", before, after)
+		}
+		if l, _ := store.RolesHeldBy(ctx, q, tenB, store.GrantToUser, "Ub"); len(l) != 12 {
+			t.Fatalf("%d roles", len(l))
 		}
 	})
 }

@@ -75,9 +75,15 @@ func ListSpaceRoles(ctx context.Context, q Q, tenant string) ([]SpaceRole, error
 	return out, nil
 }
 
+// SpaceRoleDef is what the lists that name a stored space role need of it: its name and what it holds.
+type SpaceRoleDef struct {
+	Name  string
+	Perms perm.Set
+}
+
 // SpaceRoleSets is what each space role of an organisation holds, by id: for the lists that name a person's
-// effective role. Nil, with no query, while no custom role exists.
-func SpaceRoleSets(ctx context.Context, q Q, tenant string) (map[string]perm.Set, error) {
+// effective role and a stored role. Nil, with no query, while no custom role exists.
+func SpaceRoleSets(ctx context.Context, q Q, tenant string) (map[string]SpaceRoleDef, error) {
 	if !customRolesKnown(q) || tenant == "" || tenant == DefaultTenantID {
 		return nil, nil
 	}
@@ -85,9 +91,9 @@ func SpaceRoleSets(ctx context.Context, q Q, tenant string) (map[string]perm.Set
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]perm.Set, len(rows))
+	out := make(map[string]SpaceRoleDef, len(rows))
 	for _, r := range rows {
-		out[r.ID] = r.Perms
+		out[r.ID] = SpaceRoleDef{r.Name, r.Perms}
 	}
 	return out, nil
 }

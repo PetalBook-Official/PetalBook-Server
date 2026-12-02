@@ -422,8 +422,23 @@ Only where the build differs from §5.
   (the client no longer takes it for the refused-origin notice) and `takeover_required` have texts of their own.
 - **Step-up** needs nothing in the pages: the role writes answer `403 reverify_required` and the app's one dialog
   verifies and sends the request again. The fixtures ask for it on the same routes.
-- **What the server does not give the pages.** There is no read of the roles one person or one group holds. The person's
-  and the group's sections read the organisation's roles and, for each that has a holder of that kind, its holders (at
-  most 200), so a person's roles cost one request for each role they may hold, and a role held by more than 200 people may
-  not list a holder who is the 201st. A member's `role` in a space is an id, with no name beside it, so a member who may
-  not read the role list sees what it gives instead of its name.
+- **The three gaps the first web part worked around are closed on the server.**
+  - *The roles a person or a group holds* are one read, `GET …/roles?heldBy=user:{id}|group:{id}`
+    (`store.RolesHeldBy`: two statements by the index on the grant's subject, however many roles there
+    are). It lists organisation roles only, with `direct` and, for a person, `viaGroups`, so a role held
+    only through a group is shown read only ("Through Team") and cannot be taken back from the person's
+    own page. A subject of another organisation, or unknown, is an empty list. The person's and the
+    group's sections read it beside the list of all roles (for what may still be added); the request
+    for each role, and the cap of 200 holders with its notice, are gone.
+  - *A custom space role's name* comes beside its id (`roleName`, `directRoleName`, `effectiveRoleName`;
+    absent for a built-in role) in the Space, the members and groups of a space, a group's spaces and the
+    people who reach a space. It is read with what the role gives: the cache fill's join takes `r.name`
+    with `r.keys` (nothing added while no custom role exists), the lists take it from the one read of
+    the organisation's space roles that they already made (`store.SpaceRoleDef`). The access cache
+    keeps the name beside the role's number in its table, and renaming a space role reaches the same
+    people as changing its keys, so no cell keeps an old name. Everyone who sees the members list sees
+    the name; "Custom (Read · Edit)" is left only for a union of roles that no single role holds, and a
+    role that no longer exists is "Custom role".
+  - *The contract is recorded*: the suite makes an organisation, its roles of both levels, their
+    holders and a space role held in a space, so the routes are in `recorded/shapes.json` and no longer
+    listed as unrecorded.

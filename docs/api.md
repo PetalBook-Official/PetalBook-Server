@@ -1528,7 +1528,9 @@ caller's own role, `""` when they reach the space only through groups) and
 `viaGroups`; see "Effective permission" under "Groups". With roles of the
 organisation's spaces `role` and `directRole` may also be the id of a space role,
 or `""` when the permissions are held by no role exactly (see "Space roles" under
-"Members"); clients decide by `permissions`, never by the name.
+"Members"); when they are the id of a space role the Space also has `roleName` and
+`directRoleName`, the role's name (absent for a built-in role and for `""`). Clients
+decide by `permissions`, never by the name.
 `personal` marks the space made together with the account. `sync` is `local`
 (the repository exists only on the server) or the `state` of its remote (see
 "Remote repository"). `inbox` is the folder that quick notes go to: a folder
@@ -1643,6 +1645,7 @@ section is about people.
 `you` is true for the caller. `role` is what is stored: a built-in role's name, or the
 id of a **space role** of the space's organisation ("Space roles", below);
 `permissions` are what it gives in the space (`read`, `write`, `members`, `manage`).
+`roleName` is the name of that space role (absent for a built-in role).
 
 ### Space roles
 
@@ -1666,6 +1669,15 @@ gives nothing: the member is listed with no permissions.
   they hold, else the id of a space role that holds exactly those, else `""` and the
   `permissions` say it. The owner is a name: a space role with all four permissions is named by its
   own id, never `owner`.
+- **A custom role's name** comes beside its id wherever the id is said: `roleName` beside `role`,
+  `directRoleName` beside `directRole`, `effectiveRoleName` beside `effectiveRole`, each absent for
+  a built-in role (and for `""`, or an id of no role: the permissions say what it gives). The name
+  is read with the roles' permissions (the one join, or the one read of the organisation's space
+  roles, that exists only while the organisation has a custom role): a server with none runs the
+  statements it ran before. It is in the Space of `GET /api/spaces` and the single space, in every
+  Member and group of `…/members` and of `…/groups` (and in the answers that add or change them), in
+  `GET /api/admin/groups/{group}/spaces` (`roleName` beside `role`), and in `members/effective` (`roleName`,
+  `directRoleName`, and `roleName` in each of `groups`). A rename shows at once, in the cached lists too.
 - **Owner stays a name.** A space keeps at least one direct `owner` (`409 last_owner`), and the Git
   author of its commits is the first one; a custom role that holds every permission is neither.
 - **Nobody gives more than they hold.** Whoever acts as a member of the space gives, changes to or
@@ -1942,7 +1954,7 @@ unchanged: the direct members (owners first, then by name). `groups` are the
 groups that are members, by name. Neither is expanded or paged: a space has at
 most 200 groups. Each Member gains `viaGroups` (whether one of their groups is
 in the space too), `effectiveRole` (named as in "Space roles": `""` when no role holds exactly
-what they hold) and `effectivePermissions`; every Member has `permissions` (those of their own
+what they hold; `effectiveRoleName` beside it when it is a space role) and `effectivePermissions`; every Member has `permissions` (those of their own
 role).
 
 #### `GET /api/spaces/{space}/members/effective?q={text}&cursor={cursor}&limit={n}`
@@ -13521,6 +13533,7 @@ Under `/api/admin/tenants/{tenant}`:
 | Route | Key |
 |---|---|
 | `GET /roles[?level=tenant\|space]` | `tenant.users.read` |
+| `GET /roles?heldBy=user:{id}\|group:{id}` | as the list |
 | `POST /roles` | `tenant.roles.manage` |
 | `GET /roles/{id}` | `tenant.users.read` |
 | `PATCH /roles/{id}` | `tenant.roles.manage` |
@@ -13552,6 +13565,17 @@ A role:
   scope `space` carries its keys (`space.read` …) and `permissions` (`read`, `write`, `members`,
   `manage`); its `people` and `groups` are how many members and groups of spaces hold it, and
   `spaces` in how many spaces.
+- `GET …/roles?heldBy=user:{id}` (or `group:{id}`) answers `{"roles": [Held]}` instead, in one read
+  (two statements by index, whatever the number of roles): the organisation roles (never the roles of
+  spaces) the person or the group holds, by name, each as
+  `{"id", "scope", "name", "description", "keys", "created", "updated", "direct": true,
+  "viaGroups": [{"id", "name"}]}` (no counts). `direct` says the subject holds it themselves (for a
+  group always); `viaGroups` are the groups of a person that hold it too (always `[]` for a group). A
+  person may therefore be listed with `direct: false` and one group or more: a role they hold only
+  through groups, to be shown read only (to take it away is to take it from the group). A person or a
+  group that is not of this organisation, or does not exist, holds none of its roles: `200` with an
+  empty list, the same as for one with no role (no oracle). The key is the list's; `level` may not
+  be `space`, and a `heldBy` that is not `user:` or `group:` with an id is `400 invalid`.
 - `GET …/roles/{id}` answers `{"role": Role, "holders": {"people": [{"kind": "user", "id",
   "name", "username", "since"}], "groups": [{"kind": "group", "id", "name", "since"}]}}`, at
   most 200 of each (the counts in the role are exact). For a space role each holder carries the

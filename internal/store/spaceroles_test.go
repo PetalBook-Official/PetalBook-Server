@@ -476,3 +476,32 @@ func TestSpaceRoleHoldersAreReadThroughTheirIndexes(t *testing.T) {
 		}
 	})
 }
+
+// The role's name comes with its keys in the join that reads a person's spaces: present for a custom role, absent for
+// a built-in role and for an id no role of the organisation has.
+func TestAccessSaysACustomRolesName(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		twoTenants(t, st)
+		now := time.Now()
+		spaceRole(t, st, "RB", tenB, "space.read", "space.write")
+		if err := store.AddMember(ctx, st.Q(), "Sb", "Ub", "RB", now); err != nil {
+			t.Fatal(err)
+		}
+		if a := accessOf(t, st.Q(), "Ub", "Sb"); !a.Custom || a.RoleName != "role RB" {
+			t.Fatalf("a custom role: %+v", a)
+		}
+		if err := store.SetMemberRole(ctx, st.Q(), "Sb", "Ub", "editor"); err != nil {
+			t.Fatal(err)
+		}
+		if a := accessOf(t, st.Q(), "Ub", "Sb"); a.Custom || a.RoleName != "" {
+			t.Fatalf("a built-in role: %+v", a)
+		}
+		if err := store.SetMemberRole(ctx, st.Q(), "Sb", "Ub", "NOSUCHROLE"); err != nil {
+			t.Fatal(err)
+		}
+		if a := accessOf(t, st.Q(), "Ub", "Sb"); a.Custom || a.RoleName != "" || a.Perms != 0 {
+			t.Fatalf("an id with no role: %+v", a)
+		}
+	})
+}

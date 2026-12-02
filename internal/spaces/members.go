@@ -205,7 +205,9 @@ func (m *Manager) AddMember(ctx context.Context, h *Handle, actorID, username, r
 	}
 	m.MembershipChanged(u.ID)
 	m.usageMoved(ctx, before, after)
-	return &store.Member{UserID: u.ID, Username: u.Username, Name: u.Name, Role: role, Created: now, Perms: m.permsOfRole(ctx, h.Info.TenantID, role)}, nil
+	mem := &store.Member{UserID: u.ID, Username: u.Username, Name: u.Name, Role: role, Created: now}
+	m.fillRole(ctx, h.Info.TenantID, mem)
+	return mem, nil
 }
 
 // SetMemberRole changes a member's role. The last owner cannot be demoted.
@@ -259,21 +261,22 @@ func (m *Manager) SetMemberRole(ctx context.Context, h *Handle, actorID, userID,
 	}
 	m.MembershipChanged(userID)
 	m.usageMoved(ctx, before, after)
-	out.Perms = m.permsOfRole(ctx, h.Info.TenantID, out.Role)
+	m.fillRole(ctx, h.Info.TenantID, out)
 	return out, nil
 }
 
-// permsOfRole is what a stored role gives in a space of the organisation (see PermsOfRole); a failure to read the
-// organisation's roles gives none.
-func (m *Manager) permsOfRole(ctx context.Context, tenant, role string) perm.Set {
-	if ps, ok := perm.ForRole(role); ok {
-		return ps
+// fillRole sets what a member's stored role gives in a space of the organisation, and its name when it is a space
+// role (see PermsOfRole); a failure to read the organisation's roles gives none.
+func (m *Manager) fillRole(ctx context.Context, tenant string, mem *store.Member) {
+	if ps, ok := perm.ForRole(mem.Role); ok {
+		mem.Perms = ps
+		return
 	}
 	sets, err := m.RoleSets(ctx, tenant)
 	if err != nil {
-		return 0
+		return
 	}
-	return sets[role]
+	mem.Perms, mem.RoleName = sets[mem.Role].Perms, sets[mem.Role].Name
 }
 
 // RemoveMember removes a member, or lets a member leave (userID is the caller's

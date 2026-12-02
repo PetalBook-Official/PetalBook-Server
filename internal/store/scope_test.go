@@ -172,6 +172,7 @@ var scopeAllowlist = map[string]string{
 	"PutRepoLeftover":         "a reminder of the caller's own, by the id of a user already found",
 	"ListRepoLeftovers":       "the caller's own reminders, by the id of a user already found",
 	"DeleteRepoLeftover":      "the caller's own reminder, by the id of a user already found",
+	"RolesHeldBy":             "the roles of one organisation held by a subject, read by the tenant the caller was found in; the join on the roles' tenant is what keeps another organisation's subject out",
 	"MemberStanding":          "one person's roles on a space already found: memberships are same-tenant by construction",
 	"GetRemote":               "the remote of a space already opened by the caller",
 	"PutRemote":               "the remote of a space already opened, or one being made in the caller's tenant",

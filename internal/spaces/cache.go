@@ -48,7 +48,7 @@ const (
 
 // spaceCell is what one person can do in one space. It is 24 bytes: the two ids of custom roles that name the
 // union and the direct set (the API says a custom role's id when one holds exactly what the person does) are
-// small numbers into the manager's table (roleTable), 0 for none.
+// small numbers into the manager's table (roleTable), 0 for none. The table also keeps the roles' names.
 type spaceCell struct {
 	id     string
 	perms  perm.Set // the union
@@ -61,34 +61,51 @@ type spaceCell struct {
 // roleTable gives the ids of the custom roles that name a cell a number of 16 bits (a cell stays 24 bytes). It
 // only grows, by the roles that name some person's access exactly; at its limit a role is simply not named.
 type roleTable struct {
-	mu  sync.RWMutex
-	ids []string // ids[0] is ""
-	idx map[string]uint16
+	mu    sync.RWMutex
+	ids   []string // ids[0] is ""
+	names []string // the name of each, as the last read of the role saw it
+	idx   map[string]uint16
 }
 
-func (t *roleTable) intern(id string) uint16 {
+// intern numbers a role (and notes its name, which a rename changes: the people the role reaches are read again
+// then, so every cell that names it is made again with the new name).
+func (t *roleTable) intern(id, name string) uint16 {
 	t.mu.RLock()
 	n, ok := t.idx[id]
+	same := ok && t.names[n] == name
 	t.mu.RUnlock()
-	if ok {
+	if same {
 		return n
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if n, ok := t.idx[id]; ok {
+		t.names[n] = name
 		return n
 	}
 	if len(t.ids) == 0 {
-		t.ids = []string{""}
+		t.ids, t.names = []string{""}, []string{""}
 		t.idx = map[string]uint16{}
 	}
 	if len(t.ids) >= math.MaxUint16 {
 		return 0
 	}
 	n = uint16(len(t.ids))
-	t.ids = append(t.ids, id)
+	t.ids, t.names = append(t.ids, id), append(t.names, name)
 	t.idx[id] = n
 	return n
+}
+
+func (t *roleTable) name(n uint16) string {
+	if n == 0 {
+		return ""
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if int(n) < len(t.names) {
+		return t.names[n]
+	}
+	return ""
 }
 
 func (t *roleTable) id(n uint16) string {
@@ -191,17 +208,19 @@ func findCell(cells []spaceCell, id string) (spaceCell, bool) {
 // roleName names a set of permissions as the API says a person's role: the built-in role with exactly that set
 // (the owner only when the owner role itself is held), else the id of a custom role that holds exactly that set,
 // else "" (the permissions say it all).
-func (m *Manager) roleName(ps perm.Set, owner bool, custom uint16) string {
+func (m *Manager) roleName(ps perm.Set, owner bool, custom uint16) (id, name string) {
 	if n := perm.RoleFor(ps); n != "" && (n != perm.Owner || owner) {
-		return n
+		return n, ""
 	}
-	return m.roleIDs.id(custom)
+	return m.roleIDs.id(custom), m.roleIDs.name(custom)
 }
 
 func (m *Manager) cellInfo(cl spaceCell, mt *spaceMeta) Info {
-	return Info{ID: mt.id, Name: mt.name, Role: m.roleName(cl.perms, cl.flags&cellOwner != 0, cl.name), Perms: cl.perms,
-		DirectRole: m.roleName(cl.direct, cl.flags&cellDirectOwner != 0, cl.dname), ViaGroups: cl.flags&cellGroup != 0,
+	in := Info{ID: mt.id, Name: mt.name, Perms: cl.perms, ViaGroups: cl.flags&cellGroup != 0,
 		Personal: mt.personal, Inbox: mt.inbox, TenantID: mt.tenant}
+	in.Role, in.RoleName = m.roleName(cl.perms, cl.flags&cellOwner != 0, cl.name)
+	in.DirectRole, in.DirectRoleName = m.roleName(cl.direct, cl.flags&cellDirectOwner != 0, cl.dname)
+	return in
 }
 
 // cellsOf returns a person's cells, from the cache or, on a miss, from the
@@ -241,6 +260,7 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 	// The custom roles that could name a cell, by its index in cells (rare: none while no role is held).
 	var cands map[int][]string
 	var candSets map[string]perm.Set
+	var candNames map[string]string
 	for _, r := range rows {
 		// A space of an organisation the person is not (or no longer) in: a
 		// suspended membership shuts them out of it, and one that was removed
@@ -296,7 +316,7 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 				c.flags |= cellDirectOwner
 			}
 			if r.Custom && ps != 0 {
-				c.dname = m.roleIDs.intern(role)
+				c.dname = m.roleIDs.intern(role, r.RoleName)
 			}
 		} else {
 			c.flags |= cellGroup
@@ -306,10 +326,11 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 		}
 		if r.Custom && ps != 0 {
 			if cands == nil {
-				cands, candSets = map[int][]string{}, map[string]perm.Set{}
+				cands, candSets, candNames = map[int][]string{}, map[string]perm.Set{}, map[string]string{}
 			}
 			cands[i] = append(cands[i], role)
 			candSets[role] = ps
+			candNames[role] = r.RoleName
 		}
 		if cur {
 			// Names read now are as current as the list (no change happened meanwhile).
@@ -330,7 +351,7 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 		}
 		for _, id := range cands[i] {
 			if candSets[id] == c.perms {
-				c.name = m.roleIDs.intern(id)
+				c.name = m.roleIDs.intern(id, candNames[id])
 				break
 			}
 		}

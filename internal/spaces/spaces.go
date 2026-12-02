@@ -87,7 +87,10 @@ type Info struct {
 	// "" when they reach the space only through groups; ViaGroups is whether
 	// a group of theirs is a member of it.
 	DirectRole string
-	ViaGroups  bool
+	// RoleName and DirectRoleName are the names of Role and DirectRole when they are the ids of space roles (read in
+	// the same query as the roles' permissions); "" for a built-in role.
+	RoleName, DirectRoleName string
+	ViaGroups                bool
 	// Perms is what the user may do here. Everything that decides access reads
 	// this, never Role.
 	Perms perm.Set

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -106,6 +107,10 @@ func (s *server) adminListRoles(c *call) {
 	if !ok {
 		return
 	}
+	if held := c.r.URL.Query().Get("heldBy"); held != "" {
+		s.listRolesHeldBy(c, t, level, held)
+		return
+	}
 	ctx := c.r.Context()
 	rows, err := store.ListRolesOf(ctx, s.opt.Store.Q(), t, level)
 	if err != nil {
@@ -149,6 +154,51 @@ func (s *server) adminListRoles(c *call) {
 		SpaceBuiltIn []spaceBuiltInResp `json:"spaceBuiltIn"`
 		Limits       roleLimitsResp     `json:"limits"`
 	}{out, builtIn, spaceBuiltIn, roleLimitsResp{store.MaxRolesPerLevel, store.MaxDirectRoles, store.MaxRoleNameLen, store.MaxRoleDescriptionLen}})
+}
+
+// heldRoleResp is an organisation role in the answer of the list with heldBy: the role without its counts, whether
+// the subject holds it directly, and the groups of a person that give it too.
+type heldRoleResp struct {
+	ID          string         `json:"id"`
+	Scope       string         `json:"scope"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Keys        []string       `json:"keys"`
+	Created     string         `json:"created"`
+	Updated     string         `json:"updated"`
+	Direct      bool           `json:"direct"`
+	ViaGroups   []roleGroupRef `json:"viaGroups"`
+}
+
+type roleGroupRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// listRolesHeldBy is GET …/roles?heldBy=user:{id}|group:{id}: the organisation roles the person or the group holds,
+// in one read. A subject that is not of the organisation (or does not exist) has none: the same empty list.
+func (s *server) listRolesHeldBy(c *call, tenant, level, held string) {
+	kind, id, ok := strings.Cut(held, ":")
+	if !ok || id == "" || kind != store.GrantToUser && kind != store.GrantToGroup || level == store.RoleScopeSpace {
+		writeError(c.w, http.StatusBadRequest, "invalid", "heldBy is user:{id} or group:{id}, for the roles of the organisation.")
+		return
+	}
+	rows, err := store.RolesHeldBy(c.r.Context(), s.opt.Store.Q(), tenant, kind, id)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	out := make([]heldRoleResp, len(rows))
+	for i, r := range rows {
+		via := make([]roleGroupRef, len(r.ViaGroups))
+		for j, g := range r.ViaGroups {
+			via[j] = roleGroupRef{g.ID, g.Name}
+		}
+		out[i] = heldRoleResp{r.ID, r.Scope, r.Name, r.Description, orEmpty(r.Keys), rfc3339(r.Created), rfc3339(r.Updated), r.Direct, via}
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Roles []heldRoleResp `json:"roles"`
+	}{out})
 }
 
 type roleLimitsResp struct {

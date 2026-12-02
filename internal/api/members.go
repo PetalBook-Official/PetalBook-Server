@@ -14,7 +14,9 @@ type memberResp struct {
 	Name     string `json:"name"`
 	// Role is what is stored: a built-in role's name or the id of a space role of the organisation; Permissions
 	// what it gives in the space.
-	Role        string   `json:"role"`
+	Role string `json:"role"`
+	// RoleName is the name of a space role held (absent for a built-in role).
+	RoleName    string   `json:"roleName,omitempty"`
 	Permissions []string `json:"permissions"`
 	You         bool     `json:"you"`
 }
@@ -28,6 +30,7 @@ type memberListResp struct {
 	memberResp
 	ViaGroups            bool     `json:"viaGroups"`
 	EffectiveRole        string   `json:"effectiveRole"`
+	EffectiveRoleName    string   `json:"effectiveRoleName,omitempty"`
 	EffectivePermissions []string `json:"effectivePermissions"`
 }
 
@@ -63,7 +66,7 @@ func (s *server) nameRoles(ctx context.Context, detail map[string]any, roles ...
 }
 
 func toMember(m store.Member, you string) memberResp {
-	return memberResp{m.UserID, m.Username, m.Name, m.Role, m.Perms.Names(), m.UserID == you}
+	return memberResp{m.UserID, m.Username, m.Name, m.Role, m.RoleName, m.Perms.Names(), m.UserID == you}
 }
 
 func (s *server) listMembers(c *call) {
@@ -74,7 +77,7 @@ func (s *server) listMembers(c *call) {
 	}
 	out := make([]memberListResp, len(l))
 	for i, m := range l {
-		out[i] = memberListResp{toMember(m.Member, c.user().ID), m.ViaGroups, m.EffectiveRole, m.EffectivePerms.Names()}
+		out[i] = memberListResp{toMember(m.Member, c.user().ID), m.ViaGroups, m.EffectiveRole, m.EffectiveRoleName, m.EffectivePerms.Names()}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Members []memberListResp  `json:"members"`

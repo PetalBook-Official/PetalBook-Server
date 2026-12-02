@@ -508,12 +508,14 @@ type MemberView struct {
 	// EffectiveRole names that (EffectiveRole).
 	EffectivePerms perm.Set
 	EffectiveRole  string
+	// EffectiveRoleName is the name of EffectiveRole when it is a space role.
+	EffectiveRoleName string
 }
 
 // RoleSets is what each space role of the organisation holds, by id, for naming what a stored role gives (see
 // PermsOfRole): nil while no custom role exists, and while the organisation does not have the feature custom roles
 // (its roles then give nothing).
-func (m *Manager) RoleSets(ctx context.Context, tenant string) (map[string]perm.Set, error) {
+func (m *Manager) RoleSets(ctx context.Context, tenant string) (map[string]store.SpaceRoleDef, error) {
 	st := m.opt.Store
 	if !st.CustomRoles() || !st.RolesOn(ctx, tenant) {
 		return nil, nil
@@ -523,18 +525,27 @@ func (m *Manager) RoleSets(ctx context.Context, tenant string) (map[string]perm.
 
 // PermsOfRole is what a stored role of a space holds: a built-in role's set, a space role's as sets has it, and
 // nothing for an id it does not know.
-func PermsOfRole(sets map[string]perm.Set, role string) perm.Set {
+func PermsOfRole(sets map[string]store.SpaceRoleDef, role string) perm.Set {
 	if ps, ok := perm.ForRole(role); ok {
 		return ps
 	}
-	return sets[role]
+	return sets[role].Perms
+}
+
+// RoleNameOf is the name of a stored role that is a space role as sets has it; "" for a built-in role and for an id
+// that is no role of the organisation.
+func RoleNameOf(sets map[string]store.SpaceRoleDef, role string) string {
+	if perm.ValidRole(role) {
+		return ""
+	}
+	return sets[role].Name
 }
 
 // EffectiveRole is what a direct role ("" for none) and the roles of groups give together, and the role that
 // names it: the built-in role with exactly those permissions (the owner role only when one of them is itself the
 // owner role: a custom role that holds the same permissions is no owner), else the id of a space role with exactly
 // those permissions, else "".
-func EffectiveRole(sets map[string]perm.Set, direct string, groups []store.SpaceGroup) (string, perm.Set) {
+func EffectiveRole(sets map[string]store.SpaceRoleDef, direct string, groups []store.SpaceGroup) (string, perm.Set) {
 	roles := make([]string, 0, len(groups)+1)
 	roles = append(roles, direct)
 	for _, g := range groups {
@@ -544,7 +555,7 @@ func EffectiveRole(sets map[string]perm.Set, direct string, groups []store.Space
 }
 
 // NameRoles is EffectiveRole for the roles of the union.
-func NameRoles(sets map[string]perm.Set, roles []string) (string, perm.Set) {
+func NameRoles(sets map[string]store.SpaceRoleDef, roles []string) (string, perm.Set) {
 	var ps perm.Set
 	owner := false
 	for _, r := range roles {
@@ -556,7 +567,7 @@ func NameRoles(sets map[string]perm.Set, roles []string) (string, perm.Set) {
 	}
 	var best string
 	for _, r := range roles {
-		if _, builtIn := perm.ForRole(r); !builtIn && r != "" && sets[r] == ps && (best == "" || r < best) {
+		if _, builtIn := perm.ForRole(r); !builtIn && r != "" && sets[r].Perms == ps && (best == "" || r < best) {
 			best = r
 		}
 	}
@@ -590,12 +601,15 @@ func (m *Manager) MembersView(ctx context.Context, h *Handle, userID string) ([]
 	}
 	for i := range groups {
 		groups[i].Perms = PermsOfRole(sets, groups[i].Role)
+		groups[i].RoleName = RoleNameOf(sets, groups[i].Role)
 	}
 	out := make([]MemberView, len(l))
 	for i, mem := range l {
 		name, ps := NameRoles(sets, append([]string{mem.Role}, via[mem.UserID]...))
 		mem.Perms = PermsOfRole(sets, mem.Role)
-		out[i] = MemberView{Member: mem, ViaGroups: len(via[mem.UserID]) > 0, EffectivePerms: ps, EffectiveRole: name}
+		mem.RoleName = RoleNameOf(sets, mem.Role)
+		out[i] = MemberView{Member: mem, ViaGroups: len(via[mem.UserID]) > 0, EffectivePerms: ps, EffectiveRole: name,
+			EffectiveRoleName: RoleNameOf(sets, name)}
 	}
 	return out, groups, nil
 }
@@ -670,6 +684,7 @@ func (m *Manager) spaceGroup(ctx context.Context, h *Handle, userID, groupID str
 		return nil, err
 	}
 	g.Perms = PermsOfRole(sets, g.Role)
+	g.RoleName = RoleNameOf(sets, g.Role)
 	return g, nil
 }
 
