@@ -100,4 +100,28 @@ describe('TopBar', () => {
     expect(bar.dataset.fold).toBe(String(FOLD_MAX))
     expect(host!.querySelector('[data-testid=bell]')).not.toBeNull()
   })
+
+  it('measures again when the title changes size, not only the bar and its actions', async () => {
+    const watched: Element[] = []
+    const callbacks: ResizeObserverCallback[] = []
+    const real = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb)
+      }
+      observe(el: Element) {
+        watched.push(el)
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    try {
+      await mount([500, 450, 400, 350, 300], 600)
+      const title = [...host!.querySelectorAll('header > div')].find((d) => d.textContent === 'title')!
+      expect(title).toBeTruthy()
+      expect(watched).toContain(title)
+    } finally {
+      globalThis.ResizeObserver = real
+    }
+  })
 })
