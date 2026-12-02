@@ -77,7 +77,8 @@ func TestTheOrganisationsSingleSignOnCountsForItsOwnRoutesOnly(t *testing.T) {
 	})
 }
 
-// Turning off the rule that holds everyone to single sign-on asks for a fresh session.
+// Changing the rule that holds everyone to single sign-on asks for a fresh session, either way: turning it off
+// opens the organisation, and turning it on can shut its people out.
 func TestTurningSSOOnlyOffAsksForAFreshSession(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
@@ -87,10 +88,11 @@ func TestTurningSSOOnlyOffAsksForAFreshSession(t *testing.T) {
 		path := "/api/admin/tenants/" + f.tenB + "/settings/signin.ssoOnly"
 		stale(a)
 		wantReverify(t, f.root.do("PUT", path, map[string]any{"value": false}))
-		// Turning it on is not asked again: it only closes what was open.
 		f.root.reverify(t)
 		f.root.do("PUT", path, map[string]any{"value": false}).want(t, 200, "")
 		stale(a)
+		wantReverify(t, f.root.do("PUT", path, map[string]any{"value": true}))
+		f.root.reverify(t)
 		f.root.do("PUT", path, map[string]any{"value": true}).want(t, 200, "")
 	})
 }
@@ -128,5 +130,51 @@ func TestAnOrganisationAdministratorIsNotAskedAboutAnAccountTheyCannotAct(t *tes
 		// A site administrator is asked; the person whose account it is, and the organisations, never block their own.
 		wantReverify(t, f.root.do("POST", "/api/users/"+f.duoID+"/password", map[string]any{"password": "a temporary one"}))
 		_ = store.DefaultTenantID
+	})
+}
+
+// What makes a way in for someone else: the site's sender of mail (the codes and the reset links go through it), a
+// sign-in provider of the site or of an organisation (whoever answers for it signs in as its people), and the rules
+// of signing in. A stale administrator's session changes none of them.
+func TestAStaleAdministratorCannotMakeAWayIn(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newEmFx(t, a)
+		prov := "/api/admin/tenants/" + f.tenB + "/providers"
+		stale(a)
+		// The site's.
+		for _, r := range [][2]string{
+			{"PUT", "/api/admin/mail"},
+			{"POST", "/api/admin/providers"},
+			{"PUT", "/api/admin/providers/nope"},
+			{"PATCH", "/api/admin/providers/nope"},
+			{"DELETE", "/api/admin/providers/nope"},
+			{"POST", "/api/admin/providers/nope/manifest"},
+			{"PUT", "/api/admin/security"},
+			{"PUT", "/api/admin/settings/signin.ssoOnly"},
+			{"PUT", "/api/admin/settings/registration.mode"},
+		} {
+			wantReverify(t, f.root.do(r[0], r[1], map[string]any{"value": true}))
+		}
+		// An organisation's.
+		wantReverify(t, f.admB.do("POST", prov, map[string]any{"kind": "oidc", "slug": "evil"}))
+		wantReverify(t, f.admB.do("PATCH", prov+"/"+f.own, map[string]any{"issuer": "https://evil.example"}))
+		wantReverify(t, f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.social", map[string]any{"value": true}))
+		wantReverify(t, f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/registration.mode", map[string]any{"value": "open"}))
+		// A site administrator is the site's to make: an organisation's fresh single sign-on does not do.
+		f.identity(t, f.own, "adm-b", "sub-dana")
+		if loc := f.verifySSO(t, f.admB, "acme-sso", "dana", f.tenB); strings.Contains(loc, "error") {
+			t.Fatal(loc)
+		}
+		wantReverify(t, f.root.do("POST", "/api/invites", map[string]any{"role": "member", "siteAdmin": true}))
+		wantReverify(t, f.root.do("POST", "/api/admin/users", map[string]any{"username": "newroot", "email": "newroot@example.test", "siteAdmin": true}))
+		// What is not a way in is not asked.
+		f.root.do("PUT", "/api/admin/settings/features.adminView", map[string]any{"value": true})
+		f.root.do("GET", "/api/admin/mail", nil).want(t, 200, "")
+		// A fresh session goes on (the body is the handler's to judge).
+		f.root.reverify(t)
+		if r := f.root.do("PATCH", "/api/admin/providers/nope", map[string]any{}); r.code == 403 && r.body["error"] == "reverify_required" {
+			t.Fatalf("a fresh session is asked again: %s", r.raw)
+		}
 	})
 }

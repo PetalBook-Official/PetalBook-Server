@@ -725,7 +725,8 @@ func (s *server) adminCreateUser(c *call) {
 		return
 	}
 	// The account's link sets its password and proves its address: asked once the caller may make one there.
-	if c.p.Access.Can(authz.TenantUsersManage, req.Tenant) && !s.requireFreshIn(c, req.Tenant) {
+	// (A site administrator is the site's to make: an organisation's single sign-on does not stand in.)
+	if c.p.Access.Can(authz.TenantUsersManage, req.Tenant) && !s.requireFreshFor(c, req.Tenant, req.SiteAdmin != nil && *req.SiteAdmin) {
 		return
 	}
 	res, err := s.auth.AdminCreateUser(c.r.Context(), c.user(), c.p.Access, auth.AdminCreateParams{Tenant: req.Tenant, Username: req.Username, Name: req.Name,
@@ -795,7 +796,7 @@ func (s *server) createInvite(c *call) {
 	}
 	// An invitation that makes an administrator is asked once the caller may invite there.
 	makesAdmin := store.IsAdminRole(req.Role) || (req.SiteAdmin != nil && *req.SiteAdmin)
-	if makesAdmin && c.p.Access.Can(authz.TenantInvitesManage, req.Tenant) && !s.requireFreshIn(c, req.Tenant) {
+	if makesAdmin && c.p.Access.Can(authz.TenantInvitesManage, req.Tenant) && !s.requireFreshFor(c, req.Tenant, req.SiteAdmin != nil && *req.SiteAdmin) {
 		return
 	}
 	inv, err := s.auth.CreateInvite(c.r.Context(), c.user(), c.p.Access, req.Tenant, req.Role, req.Days, req.SiteAdmin)

@@ -143,6 +143,21 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
   (`reverify_failed`) and the person asks again. Nothing is let through that
   the rule refuses; a person may be asked once more. The counts (the caps, the
   lock, the mail allowance) are per process, as the sign-in's are.
+- *What makes a way in for someone else asks too.* A stale administrator's session
+  could point the site's sender of mail at its own relay (the mailed code, and
+  every reset link, would go there), or make or re-point a sign-in provider
+  (whoever answers for a provider signs in as the people linked to it, or as
+  anyone whose address it asserts on a domain it serves, which in an
+  organisation also makes a fresh single sign-on of it). So the sender, the
+  providers of the site and of an organisation (made, changed or deleted), the
+  sign-in settings and every `signin.*` or `registration.*` key ask, at the site
+  of the session itself and in an organisation of the session or its single
+  sign-on. Making a site administrator asks the session itself, whatever
+  organisation the request names. The rule of thumb for a route added later: if
+  it changes who can sign in as someone, or where their security mail goes, it
+  asks.
+- *`signin.ssoOnly` asks either way.* Turning it off opens the organisation;
+  turning it on can shut its people out.
 
 ## The web
 

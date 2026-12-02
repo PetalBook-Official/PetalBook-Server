@@ -44,6 +44,20 @@ var highRiskRoutes = map[string]bool{
 	"PUT /api/admin/tenants/{tenant}/members/{id}/emergency": true,
 	"DELETE /api/admin/tenants/{tenant}/providers/{id}":      true,
 	"DELETE /api/admin/tenants/{tenant}/domains/{domain}":    true,
+	// What makes a way in for someone else. The site's sender of mail carries every code and reset link, so
+	// whoever points it elsewhere reads them; whoever answers for a sign-in provider signs in as the people linked
+	// to it, or as anyone whose address it asserts on a domain it serves. Changing either is asked of the
+	// administrator as changing a password is asked of a person.
+	"PUT /api/admin/mail":                              true,
+	"POST /api/admin/providers":                        true,
+	"PUT /api/admin/providers/{id}":                    true,
+	"PATCH /api/admin/providers/{id}":                  true,
+	"DELETE /api/admin/providers/{id}":                 true,
+	"POST /api/admin/providers/{id}/manifest":          true,
+	"POST /api/admin/providers/{id}/manifest/retry":    true,
+	"PUT /api/admin/security":                          true,
+	"POST /api/admin/tenants/{tenant}/providers":       true,
+	"PATCH /api/admin/tenants/{tenant}/providers/{id}": true,
 }
 
 // highRiskInHandler are the routes whose handler calls requireFresh itself, after its own checks: it asks only
@@ -59,7 +73,8 @@ var highRiskInHandler = map[string]string{
 	"DELETE /api/users/{id}/passkeys/{passkey}":      "a site administrator deletes a passkey",
 	"DELETE /api/users/{id}":                         "a site administrator deletes an account",
 	"PATCH /api/users/{id}":                          "a site administrator changes how the person signs in: the username, the role, the address or its verification, the passkey rule, the state or the site administration",
-	"PUT /api/admin/tenants/{tenant}/settings/{key}": "the key is signin.ssoOnly and it is on",
+	"PUT /api/admin/tenants/{tenant}/settings/{key}": "the key is a rule of signing in or of who may join (signin.*, registration.*)",
+	"PUT /api/admin/settings/{key}":                  "the key is a rule of signing in or of who may join (signin.*, registration.*)",
 	"DELETE /api/users/{id}/sessions":                "a site administrator ends the person's sessions",
 	"DELETE /api/users/{id}/sessions/{session}":      "a site administrator ends a session of the person",
 	"DELETE /api/users/{id}/links/{link}":            "a site administrator removes a linked sign-in",
@@ -107,6 +122,14 @@ var orgHighRisk = map[string]bool{
 	"PUT /api/admin/tenants/{tenant}/members/{id}/emergency": true,
 	"DELETE /api/admin/tenants/{tenant}/providers/{id}":      true,
 	"DELETE /api/admin/tenants/{tenant}/domains/{domain}":    true,
+	"POST /api/admin/tenants/{tenant}/providers":             true,
+	"PATCH /api/admin/tenants/{tenant}/providers/{id}":       true,
+}
+
+// signInRule says whether a setting is a rule of signing in or of who may join: changing one is high-risk, at the
+// site and in an organisation (a looser rule is a way in; a tighter one can shut people out).
+func signInRule(key string) bool {
+	return strings.HasPrefix(key, "signin.") || strings.HasPrefix(key, "registration.")
 }
 
 // reverifyBody is the 403 reverify_required: what the person can verify with.
@@ -138,6 +161,15 @@ func (s *server) requireFreshIn(c *call, tenant string) bool {
 	}
 	s.reverifyRequired(c)
 	return false
+}
+
+// requireFreshFor is requireFreshIn, except for what reaches beyond the organisation (making a site
+// administrator): that asks the session itself, whatever organisation the request names.
+func (s *server) requireFreshFor(c *call, tenant string, site bool) bool {
+	if site {
+		return s.requireFresh(c)
+	}
+	return s.requireFreshIn(c, tenant)
 }
 
 // highRiskGate is asked by handle for the routes of highRiskRoutes, after the

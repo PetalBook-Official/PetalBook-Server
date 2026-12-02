@@ -256,6 +256,10 @@ func (s *server) adminPutSetting(c *call) {
 		s.failSetting(c, &settings.Error{Code: settings.CodeNotFound, Msg: "No such setting."})
 		return
 	}
+	// A rule of signing in, or of who may join, is changed by a fresh session (stepup.go).
+	if signInRule(key) && !s.requireFresh(c) {
+		return
+	}
 	if err := s.beforeOpening(ctx, key, ch, true); err != nil {
 		s.failSetting(c, err)
 		return
@@ -368,9 +372,9 @@ func (s *server) adminPutTenantSetting(c *call) {
 	}
 	// Turning ssoOnly off under an emergency proof ends the proof's limit: the other administrators are told. Both
 	// are asked before the write, which opens the gate.
-	// Turning a rule that holds everyone to single sign-on off asks for a fresh session, or a fresh single
-	// sign-on of the organisation itself.
-	if key == settings.SigninSSOOnly && !s.single && s.auth != nil && s.auth.SSOOnlyOn(ctx, t.ID) && !s.requireFreshIn(c, t.ID) {
+	// A rule of signing in, or of who may join, is changed by a fresh session, or a fresh single sign-on of the
+	// organisation itself: turning off the rule that holds everyone to single sign-on, and any other.
+	if signInRule(key) && !s.requireFreshIn(c, t.ID) {
 		return
 	}
 	emOff := key == settings.SigninSSOOnly && !s.single && s.auth != nil && s.emergencyHolds(c, t.ID) && s.auth.SSOOnlyOn(ctx, t.ID)
