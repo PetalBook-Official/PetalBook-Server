@@ -17,7 +17,7 @@ import { useFavorite, useSpacePermissions, useUrls } from '@/api/hooks'
 import { PageIcon } from '@/components/icons/PageIcon'
 import { TagChip } from '@/components/TagChip'
 import { useFolderStyle, usePageStyle } from '@/lib/icons/useStyles'
-import { chipsThatFit, narrowRow, type NarrowChip, type NarrowRowModel } from '@/lib/narrowRow'
+import { fitChips, narrowRow, type ChipFit, type NarrowChip, type NarrowRowModel } from '@/lib/narrowRow'
 import { rowKey, type TableRow } from '@/lib/folderTable'
 import { absoluteTime, relativeTime } from '@/lib/time'
 import { t } from '@/i18n'
@@ -26,71 +26,117 @@ import { ENTRY_ATTR, MoreButton } from './FileContextMenu'
 import { useFileOps } from './FileOps'
 import { folderItem, pageItem, useDragSource, useEntryClick, type EntryState } from './Entries'
 
+// The gaps of the meta line (gap-2) and between its chips (gap-1), in pixels.
+const LINE_GAP = 8
 const GAP = 4
 
-function Chip({ chip }: { chip: NarrowChip }) {
+function Chip({ chip, cap, measuring }: { chip: NarrowChip; cap?: number; measuring?: boolean }) {
+  // A chip never shrinks: it has its natural width, or, the one very long chip shown alone, the width it is capped to,
+  // cut with an ellipsis. The copies that are measured have no limit at all.
+  const width = measuring ? 'max-w-none' : 'max-w-full'
+  const style = cap !== undefined ? { maxWidth: cap } : undefined
   return chip.kind === 'tag' ? (
-    <TagChip tag={chip.text} className="shrink-0" />
+    <TagChip tag={chip.text} className={`shrink-0 ${width}`} style={style} />
   ) : (
     <span
-      data-slot="source-chip"
+      data-slot={measuring ? undefined : 'source-chip'}
       title={chip.text}
-      className="inline-block max-w-full min-w-0 shrink-0 truncate rounded-full border px-2 py-0.5 text-xs leading-tight"
+      style={style}
+      className={`inline-block min-w-0 shrink-0 truncate rounded-full border px-2 py-0.5 text-xs leading-tight ${width}`}
     >
       {chip.text}
     </span>
   )
 }
 
-// The tags and sources of a row in one line: as many as fit, and "+n" for the rest. Every chip is drawn (those that do
-// not fit are out of the flow and invisible) so that its width can be read, and what fits is worked out again whenever
-// the line changes width.
-function FitChips({ chips }: { chips: NarrowChip[] }) {
-  const box = useRef<HTMLSpanElement>(null)
-  const [shown, setShown] = useState(chips.length)
-  const key = chips.map((c) => `${c.kind}:${c.text}`).join('\n')
+// The small line under a page's title: its folder (where the list spans folders) and its tags and sources, as many as
+// fit with "+n" for the rest, on one line that never wraps or runs over.
+//
+// What fits is worked out from the chips' natural widths, read from copies of every chip drawn invisibly and out of the
+// flow (they cannot be squeezed), and from the width of the line and of the folder, neither of which depends on the
+// chips: what a measure decides never changes what it measures, so it cannot loop. It is measured in a layout effect,
+// before the row is painted, and again when the line changes width, the chips change, or the fonts finish loading.
+function MetaLine({ m }: { m: NarrowRowModel }) {
+  const line = useRef<HTMLSpanElement>(null)
+  const folder = useRef<HTMLSpanElement>(null)
+  const probe = useRef<HTMLSpanElement>(null)
+  const [fit, setFit] = useState<ChipFit>({ shown: m.chips.length })
+  const key = m.chips.map((c) => `${c.kind}:${c.text}`).join('\n')
   useLayoutEffect(() => {
-    const el = box.current
-    if (!el) return
+    const el = line.current
+    const copies = probe.current
+    if (!el || !copies) return
     const measure = () => {
-      const widths = Array.from(el.querySelectorAll<HTMLElement>('[data-chip]')).map((c) => c.offsetWidth)
-      const more = el.querySelector<HTMLElement>('[data-more-probe]')?.offsetWidth ?? 0
-      setShown(chipsThatFit(widths, el.clientWidth, GAP, more))
+      const width = (e: Element | null) => (e ? e.getBoundingClientRect().width : 0)
+      // The chips themselves (the children before the "+n"), each at its natural width.
+      const widths = Array.from(copies.children)
+        .filter((c) => !c.hasAttribute('data-more'))
+        .map(width)
+      const before = [folder.current].filter((e) => e !== null).map(width)
+      const next = fitChips(widths, width(el), before, GAP, LINE_GAP, width(copies.querySelector('[data-more]')))
+      setFit((prev) => (prev.shown === next.shown && prev.cap === next.cap ? prev : next))
     }
     measure()
-    if (typeof ResizeObserver === 'undefined') return
+    let live = true
+    void document.fonts?.ready.then(() => live && measure())
+    if (typeof ResizeObserver === 'undefined') return () => void (live = false)
     const ro = new ResizeObserver(measure)
     ro.observe(el)
-    return () => ro.disconnect()
+    ro.observe(copies)
+    return () => {
+      live = false
+      ro.disconnect()
+    }
   }, [key])
-  const k = Math.min(shown, chips.length)
-  const rest = chips.length - k
-  const out = 'pointer-events-none invisible absolute'
+  const k = Math.min(fit.shown, m.chips.length)
+  const rest = m.chips.length - k
   return (
     <span
-      ref={box}
-      data-slot="row-chips"
-      className="relative flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-hidden"
+      ref={line}
+      data-slot="row-meta"
+      className="mt-1 flex min-w-0 items-center gap-2 text-xs text-muted-foreground"
     >
-      {chips.map((c, i) => (
+      {m.note && <span className="truncate">{m.note}</span>}
+      {m.folder && (
         <span
-          key={`${c.kind}:${c.text}`}
-          data-chip
-          className={`inline-flex min-w-0 ${i < k ? '' : out}`}
-          aria-hidden={i < k ? undefined : true}
+          ref={folder}
+          data-slot="row-folder"
+          className="inline-flex max-w-[45%] min-w-0 shrink-0 items-center gap-1"
+          title={m.folder}
         >
-          <Chip chip={c} />
-        </span>
-      ))}
-      {rest > 0 && (
-        <span data-slot="row-more" className="shrink-0 text-xs text-muted-foreground tabular-nums">
-          +{rest}
+          <FolderIcon className="size-3 shrink-0" aria-hidden="true" />
+          <span className="truncate">{m.folder}</span>
         </span>
       )}
-      {/* Wide enough for the longest "+n" there can be, to leave room for it. */}
-      <span data-more-probe aria-hidden="true" className={`${out} text-xs tabular-nums`}>
-        +{chips.length}
-      </span>
+      {m.chips.length > 0 && (
+        <span
+          data-slot="row-chips"
+          className="relative flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-hidden"
+        >
+          {m.chips.slice(0, k).map((c, i) => (
+            <Chip key={`${c.kind}:${c.text}`} chip={c} cap={i === 0 ? fit.cap : undefined} />
+          ))}
+          {rest > 0 && (
+            <span data-slot="row-more" className="shrink-0 text-xs text-muted-foreground tabular-nums">
+              +{rest}
+            </span>
+          )}
+          {/* The copies that are measured: every chip at its natural width, and the widest "+n" there can be. */}
+          <span
+            ref={probe}
+            aria-hidden="true"
+            data-slot="chip-measure"
+            className="pointer-events-none invisible absolute top-0 left-0 flex w-max gap-1"
+          >
+            {m.chips.map((c) => (
+              <Chip key={`${c.kind}:${c.text}`} chip={c} measuring />
+            ))}
+            <span data-more className="text-xs tabular-nums">
+              +{m.chips.length}
+            </span>
+          </span>
+        </span>
+      )}
     </span>
   )
 }
@@ -189,22 +235,7 @@ function NarrowRow({ row, spansFolders, state }: { row: TableRow; spansFolders: 
             )}
           </span>
           {m.subtitle && <span className="block truncate text-sm text-muted-foreground">{m.subtitle}</span>}
-          {(m.folder || m.note || m.chips.length > 0) && (
-            <span className="mt-1 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-              {m.note && <span className="truncate">{m.note}</span>}
-              {m.folder && (
-                <span
-                  data-slot="row-folder"
-                  className="inline-flex max-w-[45%] min-w-0 shrink-0 items-center gap-1"
-                  title={m.folder}
-                >
-                  <FolderIcon className="size-3 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{m.folder}</span>
-                </span>
-              )}
-              {m.chips.length > 0 && <FitChips chips={m.chips} />}
-            </span>
-          )}
+          {(m.folder || m.note || m.chips.length > 0) && <MetaLine m={m} />}
         </span>
       </Link>
       <FavouriteMark row={row} />

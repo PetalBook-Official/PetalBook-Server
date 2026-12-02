@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { cn } from 'cn'
 import { useTagColors } from '@/api/hooks'
 import type { TagColor } from '@/api/types'
@@ -28,18 +28,25 @@ export function TagChip({
   color,
   count,
   className,
+  style,
   children,
 }: {
   tag: string
   color?: TagColor | null
   count?: number
   className?: string
+  // Added to the colour's own style (a width the caller holds the chip to, say).
+  style?: CSSProperties
   children?: ReactNode
 }) {
   const colors = useTagColors()
   const resolved = color === null ? undefined : (color ?? colors.get(tag))
   return (
-    <span className={tagPillClass(resolved, className)} style={tagPillStyle(resolved)} data-tag-color={resolved}>
+    <span
+      className={tagPillClass(resolved, className)}
+      style={style ? { ...tagPillStyle(resolved), ...style } : tagPillStyle(resolved)}
+      data-tag-color={resolved}
+    >
       <span className="truncate">{tag}</span>
       {count !== undefined && <span className="tabular-nums opacity-70">{count}</span>}
       {children}

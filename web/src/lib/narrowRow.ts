@@ -60,14 +60,35 @@ export function narrowRow(row: TableRow, spansFolders: boolean): NarrowRowModel 
   }
 }
 
-/** How many of the chips fit in `room` pixels when each has the width `widths[i]`, `gap` between them, and "+n" for
- *  the rest takes `more` (and a gap): at least one is always shown, never a "+n" alone. Zero room (a box that was
- *  never measured: a test, a hidden tab) shows them all. */
-export function chipsThatFit(widths: readonly number[], room: number, gap: number, more: number): number {
-  if (room <= 0 || widths.length === 0) return widths.length
-  const upto = (k: number) => widths.slice(0, k).reduce((n, w, i) => n + w + (i > 0 ? gap : 0), 0)
-  if (upto(widths.length) <= room) return widths.length
-  let k = widths.length - 1
+export interface ChipFit {
+  // How many chips are shown, from the first: the rest are counted in a "+n".
+  shown: number
+  // The width the first chip is held to when it is shown alone and is wider than the room left for it (a very long
+  // tag): it is cut with an ellipsis there. Undefined when every shown chip has its natural width.
+  cap?: number
+}
+
+/** What fits of a row's chips on its meta line. `widths` are the chips' natural widths (never a width the layout
+ *  squeezed), `line` the width of the whole line, `before` the widths of what comes first on it (the folder, a note),
+ *  each followed by `lineGap`; the chips have `gap` between them, and "+n" for the rest takes `more` (and a gap).
+ *  At least one chip is always shown, never a "+n" alone; when even that one does not fit it gets a `cap`. A line that
+ *  was never laid out (`line` 0: a test, a hidden tab) shows them all, uncapped. */
+export function fitChips(
+  widths: readonly number[],
+  line: number,
+  before: readonly number[],
+  gap: number,
+  lineGap: number,
+  more: number,
+): ChipFit {
+  const n = widths.length
+  if (line <= 0 || n === 0) return { shown: n }
+  const room = line - before.reduce((s, w) => s + w + lineGap, 0)
+  const upto = (k: number) => widths.slice(0, k).reduce((s, w, i) => s + w + (i > 0 ? gap : 0), 0)
+  if (upto(n) <= room) return { shown: n }
+  let k = Math.max(n - 1, 1)
   while (k > 1 && upto(k) + gap + more > room) k--
-  return Math.max(k, 1)
+  // k is 1 here when nothing more fits: the first chip alone, with the "+n" when there are more.
+  const left = Math.max(0, n > 1 ? room - gap - more : room)
+  return k === 1 && widths[0] > left ? { shown: 1, cap: left } : { shown: Math.max(k, 1) }
 }

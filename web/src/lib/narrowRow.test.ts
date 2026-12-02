@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PageSummary } from '@/api/types'
 import { t } from '@/i18n'
-import { chipsThatFit, narrowRow } from './narrowRow'
+import { fitChips, narrowRow } from './narrowRow'
 
 const page = (over: Partial<PageSummary> = {}): PageSummary =>
   ({
@@ -51,15 +51,32 @@ describe('narrowRow', () => {
   })
 })
 
-describe('chipsThatFit', () => {
-  it('shows all of them when they fit, and everything in a box that was never measured', () => {
-    expect(chipsThatFit([40, 40, 40], 130, 4, 20)).toBe(3)
-    expect(chipsThatFit([40, 40, 40], 0, 4, 20)).toBe(3)
-    expect(chipsThatFit([], 100, 4, 20)).toBe(0)
+describe('fitChips', () => {
+  it('shows all of them when they fit, and everything, uncapped, on a line that was never laid out', () => {
+    expect(fitChips([40, 40, 40], 128, [], 4, 8, 20)).toEqual({ shown: 3 })
+    expect(fitChips([40, 40, 40], 0, [], 4, 8, 20)).toEqual({ shown: 3 })
+    expect(fitChips([], 100, [], 4, 8, 20)).toEqual({ shown: 0 })
   })
   it('leaves room for the "+n" and always keeps one', () => {
-    expect(chipsThatFit([40, 40, 40], 110, 4, 20)).toBe(2)
-    expect(chipsThatFit([40, 40, 40], 100, 4, 20)).toBe(1)
-    expect(chipsThatFit([90, 40], 50, 4, 20)).toBe(1)
+    expect(fitChips([40, 40, 40], 110, [], 4, 8, 20)).toEqual({ shown: 2 })
+    expect(fitChips([40, 40, 40], 100, [], 4, 8, 20)).toEqual({ shown: 1 })
+  })
+  it('reserves the folder and the gap after it: the chips get only what is left of the line', () => {
+    // 200 of line, a folder of 60 and its gap of 8: 132 left, so three chips of 40 (128) fit, four do not.
+    expect(fitChips([40, 40, 40], 200, [60], 4, 8, 20)).toEqual({ shown: 3 })
+    expect(fitChips([40, 40, 40, 40], 200, [60], 4, 8, 20)).toEqual({ shown: 2 })
+    // Without a folder all four fit in 172, exactly their widths and gaps.
+    expect(fitChips([40, 40, 40, 40], 172, [], 4, 8, 20)).toEqual({ shown: 4 })
+  })
+  it('shows two of six chips and leaves room for "+4" on a phone, by their natural widths', () => {
+    // The widths a 320px phone gives: a line of 214 with a folder of 70, chips of 40–60 each.
+    expect(fitChips([52, 44, 60, 40, 48, 56], 214, [70], 4, 8, 24)).toEqual({ shown: 2 })
+  })
+  it('holds a very long first chip to the room left, with and without the "+n"', () => {
+    expect(fitChips([400], 200, [], 4, 8, 20)).toEqual({ shown: 1, cap: 200 })
+    expect(fitChips([400, 30], 200, [], 4, 8, 20)).toEqual({ shown: 1, cap: 176 })
+    expect(fitChips([400, 30], 200, [60], 4, 8, 20)).toEqual({ shown: 1, cap: 108 })
+    // A first chip that fits alone with its "+n" is not capped.
+    expect(fitChips([90, 40], 120, [], 4, 8, 20)).toEqual({ shown: 1 })
   })
 })

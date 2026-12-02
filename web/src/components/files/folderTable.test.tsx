@@ -243,6 +243,41 @@ describe('on a phone', () => {
     }
   })
 
+  // Widths as a browser would give them: the meta line 100px, each chip 40px at its natural width, "+n" 20px; anything
+  // else 0. The chips' squeezable wrappers of before measured 0 here and showed everything.
+  const widths = () => {
+    const real = Element.prototype.getBoundingClientRect
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const copy = this.parentElement?.matches('[data-slot="chip-measure"]') ?? false
+      const w = this.matches('[data-slot="row-meta"]') ? 100 : copy ? (this.hasAttribute('data-more') ? 20 : 40) : 0
+      return { width: w, height: 16, top: 0, left: 0, right: w, bottom: 16, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    }
+    return () => void (Element.prototype.getBoundingClientRect = real)
+  }
+
+  it('shows the chips that fit at their natural widths and counts the rest in "+n"', async () => {
+    const restore = phone()
+    const unmeasure = widths()
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelector('[data-slot="phone-rows"]') !== null, 'the rows')
+      const bravo = [...document.querySelectorAll('[data-slot="phone-rows"] > li')].find((r) =>
+        r.textContent?.includes('Bravo'),
+      )!
+      // Three chips of 40 in 100: one, a gap and "+2" (40 + 4 + 20); two would need 108.
+      await settle(() => bravo.querySelector('[data-slot="row-more"]')?.textContent === '+2', 'the "+2"')
+      const box = bravo.querySelector('[data-slot="row-chips"]')!
+      const shown = [...box.children].filter((c) => !c.matches('[data-slot="row-more"], [data-slot="chip-measure"]'))
+      expect(shown.map((c) => c.textContent)).toEqual(['x'])
+      expect(shown[0].className).toMatch(/\bshrink-0\b/)
+      // The copies that are measured are out of the flow and never seen.
+      expect(box.querySelector('[data-slot="chip-measure"]')!.className).toMatch(/\binvisible\b.*\babsolute\b/)
+    } finally {
+      unmeasure()
+      restore()
+    }
+  })
+
   it('shows a star before the menu button on the row of a favourite, and only there', async () => {
     const restore = phone()
     try {
