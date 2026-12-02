@@ -101,7 +101,7 @@ export default function HomePage() {
         <span className="truncate text-sm font-medium">{current.name}</span>
       </TopBar>
       <div
-        className="mx-auto grid w-full max-w-3xl grid-cols-1 flex-1 content-start gap-8 px-4 py-8 md:px-8 md:py-10"
+        className="mx-auto grid w-full max-w-3xl grid-cols-1 flex-1 content-start gap-8 px-4 py-8 @3xl:px-8 @3xl:py-10"
         data-slot="home"
       >
         <header className="grid gap-4">

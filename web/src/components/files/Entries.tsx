@@ -168,10 +168,10 @@ export function PageRow({
               {name}
             </span>
             {page.subtitle && (
-              <span className="hidden truncate text-sm text-muted-foreground sm:inline">{page.subtitle}</span>
+              <span className="hidden truncate text-sm text-muted-foreground @xl:inline">{page.subtitle}</span>
             )}
           </div>
-          {page.subtitle && <div className="truncate text-sm text-muted-foreground sm:hidden">{page.subtitle}</div>}
+          {page.subtitle && <div className="truncate text-sm text-muted-foreground @xl:hidden">{page.subtitle}</div>}
           {(page.tags?.length || showFolder) && (
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
               {showFolder && page.folder && (

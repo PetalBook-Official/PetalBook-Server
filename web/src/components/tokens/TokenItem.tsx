@@ -12,7 +12,7 @@ export function TokenItem({ token, owner, action }: { token: ApiToken; owner?: s
   const ended = token.state !== 'active'
   return (
     <li
-      className="grid w-full min-w-0 grid-cols-1 gap-2 px-3 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start sm:gap-4"
+      className="grid w-full min-w-0 grid-cols-1 gap-2 px-3 py-3 @xl:grid-cols-[minmax(0,1fr)_auto] @xl:items-start @xl:gap-4"
       data-slot="token-item"
       data-state={token.state}
     >
@@ -53,7 +53,7 @@ export function TokenItem({ token, owner, action }: { token: ApiToken; owner?: s
           ].join(' · ')}
         </p>
       </div>
-      {action && <div className="sm:justify-self-end">{action}</div>}
+      {action && <div className="@xl:justify-self-end">{action}</div>}
     </li>
   )
 }

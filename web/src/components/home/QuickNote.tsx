@@ -61,7 +61,7 @@ export function QuickNote({ space, inbox }: { space: string; inbox: string }) {
       />
       <FormMessage>{error}</FormMessage>
       <div className="flex items-center justify-between gap-2">
-        <span className="hidden text-xs text-muted-foreground sm:inline">{th.quick.hint}</span>
+        <span className="hidden text-xs text-muted-foreground @xl:inline">{th.quick.hint}</span>
         <Button type="submit" size="sm" className="ml-auto" disabled={body === null || create.isPending}>
           {create.isPending && <Spinner />}
           {create.isPending ? th.quick.saving : th.quick.save}

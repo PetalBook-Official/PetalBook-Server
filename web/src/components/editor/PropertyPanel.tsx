@@ -71,7 +71,7 @@ export default function PropertyPanel({
         <>
           {notice && <p className="mb-1.5 text-xs text-muted-foreground">{notice}</p>}
           {fields.length > 0 && (
-            <div className="grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)] items-start gap-x-3 gap-y-2 max-sm:grid-cols-1 max-sm:gap-y-1">
+            <div className="grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)] items-start gap-x-3 gap-y-2 @max-xl:grid-cols-1 @max-xl:gap-y-1">
               {fields.map((f, i) => {
                 const id = `${idBase}-${i}`
                 const label = f.title || f.key
@@ -81,7 +81,7 @@ export default function PropertyPanel({
                     <div className="group/key flex min-w-0 items-start gap-1">
                       <label
                         htmlFor={id}
-                        className="min-w-0 flex-1 truncate pt-1.5 text-xs text-muted-foreground max-sm:pt-0"
+                        className="min-w-0 flex-1 truncate pt-1.5 text-xs text-muted-foreground @max-xl:pt-0"
                         title={label}
                       >
                         {label}

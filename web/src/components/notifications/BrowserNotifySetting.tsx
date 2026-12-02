@@ -39,7 +39,7 @@ export function BrowserNotifySetting() {
   return (
     <>
       <SettingsRow title={tn.browser.heading} help={tn.browser.help} controlId="pref-browser-notify">
-        <div className="flex flex-col items-end gap-1 max-sm:items-start">
+        <div className="flex flex-col items-end gap-1 @max-xl:items-start">
           <Switch
             id="pref-browser-notify"
             checked={state === 'on'}

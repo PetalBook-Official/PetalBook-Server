@@ -162,7 +162,7 @@ export default function ImportPage() {
       <TopBar>
         <h1 className="truncate text-sm font-medium">{t.import.title}</h1>
       </TopBar>
-      <div className="mx-auto w-full max-w-[640px] flex-1 space-y-6 px-4 py-6 sm:px-5">
+      <div className="mx-auto w-full max-w-[640px] flex-1 space-y-6 px-4 py-6 @xl:px-5">
         {report ? (
           <ImportDone
             report={report.total}
