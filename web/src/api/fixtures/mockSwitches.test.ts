@@ -1,19 +1,28 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { optionsFromEnv } from '../../../dev/mock'
-import { createFixtureServer } from './server'
+import { createFixtureServer, type FixtureServer } from './server'
+import type { FixtureOptions } from './data/model'
 import { isHighRisk, reverifyData } from './routes/reverify'
 
 // The dev mock's switches (dev/mock.ts) and the routes the fixtures ask to verify again on (routes/reverify.ts).
 
+// The mock is a Node file of the dev server (it has Node's types, which the app's program has not): it is loaded by a path
+// the type checker does not follow.
+const DEV_MOCK = '../../../dev/mock.ts'
+const { optionsFromEnv } = (await import(/* @vite-ignore */ DEV_MOCK)) as { optionsFromEnv: () => FixtureOptions }
+
+// The app's program has no Node types: the environment of the test process, as the mock reads it.
+declare const process: { env: Record<string, string | undefined> }
+const env = process.env
+
 const KEYS = ['MOCK_MODE', 'MOCK_ORGS', 'MOCK_EMERGENCY', 'MOCK_SCOPED']
 afterEach(() => {
-  for (const k of KEYS) delete process.env[k]
+  for (const k of KEYS) delete env[k]
 })
-const mock = (env: Record<string, string>) => {
-  Object.assign(process.env, { MOCK_MODE: 'accounts', ...env })
+const mock = (set: Record<string, string>) => {
+  Object.assign(env, { MOCK_MODE: 'accounts', ...set })
   return createFixtureServer(optionsFromEnv())
 }
-const get = (fx: ReturnType<typeof createFixtureServer>, path: string, headers?: Record<string, string>) =>
+const get = (fx: FixtureServer, path: string, headers?: Record<string, string>) =>
   fx.handle('GET', path, undefined, new Headers(headers))
 
 describe('MOCK_SCOPED', () => {
@@ -30,7 +39,7 @@ describe('MOCK_SCOPED', () => {
   it('is not scoped without the switch, and needs the organisations', () => {
     const fx = mock({ MOCK_ORGS: '1' })
     expect((get(fx, '/api/session').body as { user?: { scoped?: string } }).user?.scoped).toBeUndefined()
-    delete process.env.MOCK_ORGS
+    delete env.MOCK_ORGS
     expect(() => mock({ MOCK_SCOPED: '1' })).toThrow(/MOCK_ORGS/)
   })
 })
@@ -39,9 +48,9 @@ describe('MOCK_EMERGENCY', () => {
   it('has the emergency administrator ready, and the second administrator of Acme not ready', () => {
     const fx = mock({ MOCK_ORGS: '1', MOCK_EMERGENCY: '1' })
     fx.handle('POST', '/api/login', JSON.stringify({ username: 'admin', password: 'petalbook-admin' }))
-    const acme = (
-      fx.handle('GET', '/api/admin/tenants').body as { items: { id: string; slug: string }[] }
-    ).items.find((t) => t.slug === 'acme')!
+    const acme = (fx.handle('GET', '/api/admin/tenants').body as { items: { id: string; slug: string }[] }).items.find(
+      (t) => t.slug === 'acme',
+    )!
     const members = (
       get(fx, `/api/admin/tenants/${acme.id}/members`).body as {
         members: { emergency: boolean; ready: boolean; role: string }[]

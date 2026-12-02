@@ -45,6 +45,7 @@ export function AdminLayout({
   sections: NavSection[]
   active: AdminSection | null
   // The bar that says the console is in a tenant's scope (ScopeBanner): above everything, and the top bar sits under it.
+  // `--banner-h` is the room above the sidebar and the page: that bar, or the one fixed above the app, or nothing.
   banner?: ReactNode
   children: ReactNode
 }) {
@@ -69,12 +70,15 @@ export function AdminLayout({
 
   return (
     <div
-      className="flex min-h-dvh w-full min-w-0 flex-col bg-background [--banner-h:0px] data-[banner]:[--banner-h:calc(3rem+max(env(safe-area-inset-top,0px),var(--viewas-h)))]"
+      className="flex min-h-dvh w-full min-w-0 flex-col bg-background [--banner-h:var(--viewas-h)] [--bar-pad:var(--viewas-h)] data-[banner]:[--banner-h:calc(3rem+max(env(safe-area-inset-top,0px),var(--viewas-h)))] data-[banner]:[--bar-pad:0px]"
       data-slot="admin-layout"
       data-banner={banner ? '' : undefined}
     >
       {banner}
-      <div className="flex min-w-0 flex-1">
+      {/* Everything below starts under the bar that is fixed above the app (emergency access, a session for one
+          organization, view as): the scope banner makes the room itself, and without one this row does. On a phone
+          the top bar below has its own padding for it. */}
+      <div className="flex min-w-0 flex-1 md:pt-(--bar-pad)">
         <aside
           aria-label={tc.nav}
           data-collapsed={collapsed || undefined}
