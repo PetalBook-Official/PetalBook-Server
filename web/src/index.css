@@ -6,6 +6,18 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* The top bar folds its controls in steps while it is too narrow for them (components/layout/TopBar): `fold-2:` is
+   "from the second step on". The bar says which step it is on in `data-fold`. */
+@custom-variant fold-1 (&:where(:is([data-fold="1"], [data-fold="2"], [data-fold="3"], [data-fold="4"]) *));
+@custom-variant fold-2 (&:where(:is([data-fold="2"], [data-fold="3"], [data-fold="4"]) *));
+@custom-variant fold-3 (&:where(:is([data-fold="3"], [data-fold="4"]) *));
+@custom-variant fold-4 (&:where([data-fold="4"] *));
+/* ...and `calm-2:` is "before the second step", for what shows only once the bar has folded that far. */
+@custom-variant calm-1 (&:where([data-fold="0"] *));
+@custom-variant calm-2 (&:where(:is([data-fold="0"], [data-fold="1"]) *));
+@custom-variant calm-3 (&:where(:is([data-fold="0"], [data-fold="1"], [data-fold="2"]) *));
+@custom-variant calm-4 (&:where(:is([data-fold="0"], [data-fold="1"], [data-fold="2"], [data-fold="3"]) *));
+
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans:

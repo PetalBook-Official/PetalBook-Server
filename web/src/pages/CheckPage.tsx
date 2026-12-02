@@ -184,7 +184,7 @@ export default function CheckPage() {
           </span>
         )}
       </TopBar>
-      <div className="mx-auto w-full max-w-[760px] min-w-0 flex-1 space-y-5 px-4 py-6 sm:px-5">{body}</div>
+      <div className="mx-auto w-full max-w-[760px] min-w-0 flex-1 space-y-5 px-4 py-6 @xl:px-5">{body}</div>
       <AlertDialog open={asking !== null} onOpenChange={(open) => !open && setAsking(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>

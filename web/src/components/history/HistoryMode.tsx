@@ -27,6 +27,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { ErrorState, Spinner } from '@/components/common'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { useMainBelow } from '@/hooks/use-main-width'
 import { absoluteTime, clockTime, shortDate } from '@/lib/time'
 import { t } from '@/i18n'
 import { errorText } from '@/lib/storageErrors'
@@ -37,6 +38,9 @@ import { VersionList, describeVersion } from './VersionList'
 
 type Mode = 'previous' | 'current' | 'pick'
 const CURRENT = 'current'
+// The width of the main column from which the list of versions sits beside the page (46rem): what the column has
+// at a 768px screen, the breakpoint it followed before, less a scroll bar.
+const LIST_BESIDE = 736
 
 export interface HistoryModeProps {
   space: string
@@ -83,7 +87,11 @@ export default function HistoryMode({
   onRestore,
   readOnly = false,
 }: HistoryModeProps) {
-  const isMobile = useIsMobile()
+  // The list goes beside the page while the main column has room for it (48rem), and behind a button that opens it
+  // in a sheet while it has not: one condition decides both, so exactly one of them is there at any width.
+  const phone = useIsMobile()
+  const narrow = useMainBelow(LIST_BESIDE)
+  const isMobile = phone || narrow
   const history = useHistory(space, pageId, true)
   const items = useMemo(() => history.data?.pages.flatMap((p) => p.items) ?? [], [history.data])
   const [current] = useState<VersionContent>(getCurrent)
@@ -247,20 +255,20 @@ export default function HistoryMode({
       <div className="min-w-0 flex-1">
         {/* Only this row stays in view: on a phone there is no room for more. */}
         <div className="sticky top-(--topbar-h) z-20 border-b bg-background/95 backdrop-blur">
-          <div className="mx-auto flex max-w-[720px] items-center gap-2 px-4 py-2 md:px-5">
+          <div className="mx-auto flex max-w-[720px] items-center gap-2 px-4 py-2 @min-[46rem]:px-5">
             <Button variant="outline" size="sm" onClick={onClose}>
               <ArrowLeft />
               {t.history.back}
             </Button>
             <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
               <History className="size-4 shrink-0 text-muted-foreground" />
-              <h1 className="truncate font-medium max-sm:sr-only">
+              <h1 className="truncate font-medium @max-xl:sr-only">
                 {selItem ? `${whenShort(selItem.time)} · ${selItem.author}` : t.history.open}
               </h1>
             </div>
             {view === 'rendered' && result && stops.length > 0 && (
               <div className="flex shrink-0 items-center gap-0.5">
-                <span className="mr-1 hidden text-xs text-muted-foreground tabular-nums sm:inline" aria-live="polite">
+                <span className="mr-1 hidden text-xs text-muted-foreground tabular-nums @xl:inline" aria-live="polite">
                   {at >= 0 ? t.history.changePosition(at + 1, stops.length) : ''}
                 </span>
                 <Button
@@ -293,7 +301,7 @@ export default function HistoryMode({
         </div>
 
         {status === 'ok' && (
-          <div className="mx-auto flex max-w-[720px] flex-wrap items-end gap-x-4 gap-y-2 px-4 pt-3 md:px-5">
+          <div className="mx-auto flex max-w-[720px] flex-wrap items-end gap-x-4 gap-y-2 px-4 pt-3 @min-[46rem]:px-5">
             <label className="grid gap-1 text-xs text-muted-foreground">
               {t.history.compareWith}
               <NativeSelect
@@ -363,7 +371,7 @@ export default function HistoryMode({
           </div>
         )}
 
-        <div className="mx-auto w-full max-w-[720px] px-4 pt-5 md:px-5">
+        <div className="mx-auto w-full max-w-[720px] px-4 pt-5 @min-[46rem]:px-5">
           <p className="mb-4 text-xs text-muted-foreground">{t.history.banner}</p>
           {status === 'loading' && (
             <p role="status" className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
@@ -445,7 +453,7 @@ export default function HistoryMode({
       {!isMobile && (
         <aside
           aria-label={t.history.list}
-          className="sticky top-(--topbar-h) hidden h-[calc(100svh-var(--topbar-h))] w-72 shrink-0 self-start overflow-y-auto border-l md:block lg:w-80"
+          className="sticky top-(--topbar-h) h-[calc(100svh-var(--topbar-h))] w-72 shrink-0 self-start overflow-y-auto border-l @min-[46rem]:w-80"
         >
           {status === 'ok' ? (
             versionList(true)

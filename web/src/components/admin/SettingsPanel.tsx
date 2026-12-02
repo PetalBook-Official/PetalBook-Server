@@ -316,14 +316,15 @@ export function RuleEditor({
 // One setting is a row of a fixed grid: the name and its words on the left; on the right the value, the rule for the
 // layers below and the save button, each in a column of its own width, so they line up from row to row. Under a wide
 // screen the right side goes below the left, and every control fills the width.
-const ROW = 'grid gap-4 px-4 py-4 transition-colors hover:bg-muted/30 xl:grid-cols-[minmax(0,1fr)_32rem] xl:gap-8'
-const CONTROLS = 'grid min-w-0 content-start items-start gap-4 sm:grid-cols-[13rem_10rem_6.5rem]'
+const ROW =
+  'grid gap-4 px-4 py-4 transition-colors hover:bg-muted/30 @min-[60rem]:grid-cols-[minmax(0,1fr)_32rem] @min-[60rem]:gap-8'
+const CONTROLS = 'grid min-w-0 content-start items-start gap-4 @xl:grid-cols-[13rem_10rem_6.5rem]'
 
 function Cell({ label, children }: { label: string; children?: ReactNode }) {
   return (
     <div className="grid min-w-0 content-start gap-1.5">
-      <span className="hidden min-h-4 text-xs text-muted-foreground sm:block">{label}</span>
-      {label && <span className="text-xs text-muted-foreground sm:hidden">{label}</span>}
+      <span className="hidden min-h-4 text-xs text-muted-foreground @xl:block">{label}</span>
+      {label && <span className="text-xs text-muted-foreground @xl:hidden">{label}</span>}
       {children}
     </div>
   )

@@ -36,7 +36,7 @@ export function JoinRole({ tenant, setting }: { tenant: string; setting: TenantS
         <Label htmlFor={id}>{tdom.joinRole.label}</Label>
         <NativeSelect
           id={id}
-          className="w-full sm:max-w-xs"
+          className="w-full @xl:max-w-xs"
           value={current}
           disabled={put.isPending}
           onChange={(e) => change(e.target.value)}

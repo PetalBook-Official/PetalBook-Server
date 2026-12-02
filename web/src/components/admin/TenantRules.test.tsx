@@ -39,7 +39,7 @@ const button = (label: string, root: ParentNode = document) =>
 const dlg = () => document.querySelector<HTMLElement>('[role="dialog"]')!
 const sheet = () => document.querySelector<HTMLElement>('[data-slot="tenant-rules"]')!
 // The table is the wide layout's, the list the phone's: the same key is in both, so look in the table's.
-const rowOf = (key: string) => sheet().querySelector<HTMLElement>(`.max-sm\\:hidden [data-key="${key}"]`)!
+const rowOf = (key: string) => sheet().querySelector<HTMLElement>(`.\\@max-xl\\:hidden [data-key="${key}"]`)!
 
 async function openSheet(scene: (d: FixtureData) => void) {
   m = await mount(routes, {

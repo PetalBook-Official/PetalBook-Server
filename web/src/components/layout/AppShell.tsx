@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { SidebarInset, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
@@ -12,6 +12,9 @@ import { NotFoundPage } from '@/pages/NotFoundPage'
 import { useTenant } from './TenantProvider'
 import { OfflineBanner, OfflineSync } from './OfflineSync'
 import { viewAsId } from '@/lib/viewAs'
+import { useWidthClass } from '@/hooks/use-width-class'
+import { MainWidthProvider } from '@/hooks/use-main-width'
+import { rememberSidebar, sidebarOpenAt } from '@/lib/sidebarMemory'
 
 // On a phone the sidebar is a drawer; it should close once a destination is picked.
 function CloseMobileOnNavigate() {
@@ -27,8 +30,24 @@ export function AppShell() {
   // An emergency proof opens the administration only: nothing that reads spaces, notifications or copies is started.
   const { emergency: proof, notFound } = useTenant()
   const emergency = proof !== null
+  // Beside the page the sidebar is open on a desktop and collapsed on a tablet, until the person chooses at that
+  // width (lib/sidebarMemory); crossing from one width class to another takes the other class's state.
+  const cls = useWidthClass()
+  const [main, setMain] = useState<HTMLElement | null>(null)
+  const [open, setOpen] = useState(() => sidebarOpenAt(cls))
+  const [seen, setSeen] = useState(cls)
+  if (seen !== cls) {
+    setSeen(cls)
+    setOpen(sidebarOpenAt(cls))
+  }
   return (
-    <SidebarProvider>
+    <SidebarProvider
+      open={open}
+      onOpenChange={(next) => {
+        rememberSidebar(cls, next)
+        setOpen(next)
+      }}
+    >
       <QuickCaptureProvider>
         <SearchDialogProvider>
           <FileOpsProvider>
@@ -43,12 +62,15 @@ export function AppShell() {
               </>
             )}
             {!inAdmin && <AppSidebar />}
-            <SidebarInset className="min-w-0">
-              <OfflineBanner />
-              <ErrorBoundary>
-                {/* An address of an organization that is not the person's: the ordinary page, and nothing else. */}
-                {notFound ? <NotFoundPage /> : <Outlet />}
-              </ErrorBoundary>
+            {/* The page is a container: what is inside it follows its own width, not the screen's. */}
+            <SidebarInset ref={setMain} className="@container/main min-w-0">
+              <MainWidthProvider el={main}>
+                <OfflineBanner />
+                <ErrorBoundary>
+                  {/* An address of an organization that is not the person's: the ordinary page, and nothing else. */}
+                  {notFound ? <NotFoundPage /> : <Outlet />}
+                </ErrorBoundary>
+              </MainWidthProvider>
             </SidebarInset>
           </FileOpsProvider>
         </SearchDialogProvider>

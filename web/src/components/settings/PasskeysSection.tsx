@@ -260,8 +260,8 @@ export function AddPasskey({
       {unavailable && (account.passkeys ?? []).length === 0 ? (
         <p className="text-sm text-muted-foreground">{ts.passkeys.unavailable}</p>
       ) : (
-        <form className="grid grid-cols-1 gap-3 sm:flex sm:items-end" onSubmit={(e) => void add(e)}>
-          <div className="min-w-0 sm:flex-1">
+        <form className="grid grid-cols-1 gap-3 @xl:flex @xl:items-end" onSubmit={(e) => void add(e)}>
+          <div className="min-w-0 @xl:flex-1">
             <Field
               label={ts.passkeys.nameLabel}
               help={ts.passkeys.nameHelp}

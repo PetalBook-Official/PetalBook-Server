@@ -1,13 +1,13 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import {
-  ArrowUpDown,
   BookOpen,
   Columns3,
   FilePlus2,
   FolderPlus,
   LayoutGrid,
   List as ListIcon,
+  MoreHorizontal,
   PenLine,
   Table2,
   Tag as TagIcon,
@@ -16,6 +16,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuRadioGroup,
@@ -40,8 +41,9 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ErrorState, Spinner } from '@/components/common'
 import { QuickCaptureFab, useQuickCapture } from '@/components/layout/QuickCapture'
-import { topBarButton, topBarGroup, topBarGroupItem, topBarRoom } from '@/components/layout/topBarStyles'
-import { TopBar } from '@/components/layout/TopBar'
+import { topBarButton, topBarGroup, topBarGroupItem } from '@/components/layout/topBarStyles'
+import { FOLD, hideBefore, hideFrom } from '@/components/layout/topBarFold'
+import { TopBar, useBarFold } from '@/components/layout/TopBar'
 import { ViewBar } from '@/components/views/ViewBar'
 import { useWorkingCopy } from '@/components/views/useWorkingCopy'
 import { Breadcrumbs } from '@/components/files/Breadcrumbs'
@@ -70,6 +72,7 @@ import {
 } from '@/lib/folderTable'
 import { prefsStore } from '@/lib/prefsStore'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { useMainBelow } from '@/hooks/use-main-width'
 import { FilterBar } from '@/components/files/FilterBar'
 import { FolderTable, PhoneRows } from '@/components/files/FolderTable'
 import { folderTypeName } from '@/lib/pageTypes'
@@ -100,6 +103,9 @@ export type ListSource =
   | { kind: 'tag'; tag: string }
   // `filters` are what the search dialog added: title only, folder, tags, date ranges.
   | { kind: 'search'; q: string; filters?: Omit<ListParams, 'cursor' | 'limit' | 'q' | 'sort'> }
+
+// Below this width of the page a folder's list is made of the rows of a phone (the room of a table is gone).
+const PHONE_ROWS = 600
 
 const SORTS: SortKey[] = ['-updated', 'updated', '-created', 'created', 'title', '-title']
 
@@ -153,7 +159,7 @@ function useViewMode(space: string, source: ListSource): [ListViewMode, (m: List
   ]
 }
 
-function ViewSwitch({
+export function ViewSwitch({
   mode,
   onChange,
   table,
@@ -161,6 +167,7 @@ function ViewSwitch({
   read,
   disabled,
   sort,
+  create,
 }: {
   mode: ListViewMode
   onChange: (m: ListViewMode) => void
@@ -168,11 +175,12 @@ function ViewSwitch({
   board: boolean
   read: boolean
   disabled?: boolean
-  // The sort choices, for the menu of a bar too narrow for the sort button (which is then hidden).
+  // The sort choices, for the menu of a bar too narrow for the sort select (which is then hidden).
   sort?: { value: string; onChange: (v: string) => void; choices: (readonly [string, string])[] }
+  // The new-folder button, which the same menu holds once the bar has no room for it.
+  create?: { label: string; onSelect: () => void }
 }) {
-  const trigger = useRef<HTMLButtonElement>(null)
-  const [room, setRoom] = useState(Infinity)
+  const fold = useBarFold()
   const item = (m: ListViewMode, label: string, Icon: typeof ListIcon) => (
     <button
       key={m}
@@ -197,40 +205,57 @@ function ViewSwitch({
     ] as const
   ).filter(([, , , on]) => on)
   const Current = modes.find(([m]) => m === mode)?.[2] ?? ListIcon
+  // What the menu holds depends on how far the bar has folded (topBarFold): first the sort, then the new folder, then
+  // the views themselves. Its button is there from the first step that has something for it.
+  const sortIn = !!sort && fold >= FOLD.sort
+  const createIn = !!create && fold >= FOLD.create
+  const modesIn = fold >= FOLD.switches
+  const first = sort ? FOLD.sort : create ? FOLD.create : FOLD.switches
   return (
     <>
-      {/* Where the top bar is wide enough, one button per view; where it is narrow (a phone, or a narrow window beside
-          the sidebar), one button that opens the same choices, so the actions never run over the title. */}
+      {/* While the bar has room, one button per view; as it folds, one button that opens the same choices (and the
+          sort and the new folder), so the actions never run over the title. */}
       <div
         role="group"
         aria-label={t.view.label}
         aria-busy={disabled || undefined}
-        className={`hidden ${topBarGroup} @[30rem]/topbar:flex`}
+        className={`flex ${topBarGroup} ${hideFrom[FOLD.switches]}`}
       >
         {modes.map(([m, label, Icon]) => item(m, label, Icon))}
       </div>
-      <DropdownMenu onOpenChange={(open) => open && setRoom(topBarRoom(trigger.current))}>
+      {/* The menu itself always opens: what in it needs the list (the views, the sort) waits while the list is busy,
+          and what does not (a new folder) is there as its own button was. */}
+      <DropdownMenu>
         <DropdownMenuTrigger
-          ref={trigger}
-          disabled={disabled}
-          aria-label={t.view.label}
-          title={t.view.label}
-          className={`${topBarButton} @[30rem]/topbar:hidden`}
+          aria-label={modesIn ? t.view.label : t.editor.more}
+          title={modesIn ? t.view.label : t.editor.more}
+          className={`${topBarButton} ${hideBefore[first]}`}
         >
-          <Current className="size-4" />
+          {modesIn ? <Current className="size-4" /> : <MoreHorizontal className="size-4" />}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-40">
-          <DropdownMenuRadioGroup value={mode} onValueChange={(v) => onChange(v as ListViewMode)}>
-            {modes.map(([m, label, Icon]) => (
-              <DropdownMenuRadioItem key={m} value={m}>
-                <Icon />
-                {label}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-          {sort && room < 26 && (
+          {modesIn && (
+            <DropdownMenuRadioGroup value={mode} onValueChange={(v) => onChange(v as ListViewMode)}>
+              {modes.map(([m, label, Icon]) => (
+                <DropdownMenuRadioItem key={m} value={m} disabled={disabled}>
+                  <Icon />
+                  {label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          )}
+          {createIn && create && (
             <>
-              <DropdownMenuSeparator />
+              {modesIn && <DropdownMenuSeparator />}
+              <DropdownMenuItem onClick={create.onSelect}>
+                <FolderPlus />
+                {create.label}
+              </DropdownMenuItem>
+            </>
+          )}
+          {sortIn && sort && (
+            <>
+              {(modesIn || createIn) && <DropdownMenuSeparator />}
               <DropdownMenuGroup>
                 <DropdownMenuLabel>{t.list.sort}</DropdownMenuLabel>
                 <DropdownMenuRadioGroup
@@ -238,7 +263,7 @@ function ViewSwitch({
                   onValueChange={(v) => sort.onChange(v === 'default' ? '' : v)}
                 >
                   {sort.choices.map(([v, label]) => (
-                    <DropdownMenuRadioItem key={v} value={v || 'default'}>
+                    <DropdownMenuRadioItem key={v} value={v || 'default'} disabled={disabled}>
                       {label}
                     </DropdownMenuRadioItem>
                   ))}
@@ -394,7 +419,10 @@ function Listing({ source }: { source: ListSource }) {
   const [rawSelection, setSelection] = useState<Selection>(emptySelection)
 
   const isSearch = source.kind === 'search'
-  const mobile = useIsMobile()
+  // A phone, or a page too narrow for a table beside the sidebar: the rows of a phone, and no sort select.
+  const phone = useIsMobile()
+  const narrow = useMainBelow(PHONE_ROWS)
+  const mobile = phone || narrow
   // What the folder's listing is filtered by besides the saved view's filters: chips above the table.
   const [tableFilters, setTableFilters] = useState<TableFilters>(noFilters)
   const [mixed, setMixedState] = useState(() => prefsStore().read('pb.files.mixed') === true)
@@ -546,15 +574,13 @@ function Listing({ source }: { source: ListSource }) {
             />
           ) : (
             <>
-              {/* On a phone the sort choice shrinks to an icon (the select is still what opens), leaving the room to the breadcrumbs. */}
-              {/* In a table the headers of the columns sort. */}
-              {/* As wide as its longest choice (a select sizes itself so when its width is auto), so no choice is cut. */}
+              {/* In a table the headers of the columns sort. As wide as its longest choice (a select sizes itself so
+                  when its width is auto), so no choice is cut; from the first fold of the bar it is in the menu. */}
               {!isTable && !filesPhone && (
-                <div className="relative max-sm:size-9 max-sm:pointer-coarse:size-10 max-sm:shrink-0 max-sm:rounded-lg max-sm:border max-sm:[&>div>svg]:hidden @max-[26rem]/topbar:hidden">
-                  <ArrowUpDown className="pointer-events-none absolute top-1/2 left-1/2 size-4 -translate-x-1/2 -translate-y-1/2 text-muted-foreground sm:hidden" />
+                <div className={`relative ${hideFrom[FOLD.sort]}`}>
                   <NativeSelect
-                    wrapperClassName="w-auto max-sm:size-full"
-                    className="h-9 pointer-coarse:h-10 w-auto text-[0.8rem] pointer-coarse:text-base! max-sm:size-full max-sm:opacity-0"
+                    wrapperClassName="w-auto"
+                    className="h-9 pointer-coarse:h-10 w-auto text-[0.8rem] pointer-coarse:text-base!"
                     aria-label={t.list.sort}
                     disabled={busy}
                     value={sortValue}
@@ -584,11 +610,16 @@ function Listing({ source }: { source: ListSource }) {
                 sort={
                   !isTable && !filesPhone ? { value: sortValue, onChange: onSort, choices: sortChoices } : undefined
                 }
+                create={
+                  write && source.kind === 'folder' && ops
+                    ? { label: t.manage.newFolder, onSelect: () => ops.newFolder(source.folder) }
+                    : undefined
+                }
               />
               {write && source.kind === 'folder' && ops && (
                 <Button
                   variant="ghost"
-                  className={`${topBarButton} max-sm:hidden`}
+                  className={`${topBarButton} ${hideFrom[FOLD.create]}`}
                   onClick={() => ops.newFolder(source.folder)}
                   title={t.manage.newFolder}
                   aria-label={t.manage.newFolder}
@@ -602,10 +633,10 @@ function Listing({ source }: { source: ListSource }) {
                   onClick={newPage}
                   disabled={creating}
                   aria-label={t.list.newPage}
-                  className="h-9 pointer-coarse:h-10 max-sm:w-9 max-sm:pointer-coarse:w-10 max-sm:px-0"
+                  className="h-9 pointer-coarse:h-10 fold-4:w-9 fold-4:px-0 fold-4:pointer-coarse:w-10"
                 >
                   {creating ? <Spinner /> : <FilePlus2 />}
-                  <span className="max-sm:hidden">{creating ? t.list.creating : t.list.newPage}</span>
+                  <span className={hideFrom[FOLD.secondary]}>{creating ? t.list.creating : t.list.newPage}</span>
                 </Button>
               )}
             </>
@@ -633,7 +664,7 @@ function Listing({ source }: { source: ListSource }) {
         afterAction={clear}
       >
         <div
-          className={`mx-auto w-full flex-1 px-2 py-4 max-md:pb-20 sm:px-4 ${mode === 'cards' ? 'max-w-7xl' : isTable || filesTable || mode === 'board' ? 'max-w-[96rem]' : 'max-w-3xl'}`}
+          className={`mx-auto w-full flex-1 px-2 py-4 max-md:pb-20 @xl/main:px-4 ${mode === 'cards' ? 'max-w-7xl' : isTable || filesTable || mode === 'board' ? 'max-w-[96rem]' : 'max-w-3xl'}`}
         >
           {/* The view tabs (or just the button for a new view) and the Sort and filter button share one row, which
               wraps when there is no room, so a phone does not spend a row on a lone "+". */}
@@ -685,7 +716,7 @@ function Listing({ source }: { source: ListSource }) {
             !filesPhone &&
             folders.length > 0 &&
             (mode === 'cards' ? (
-              <ul className="mb-4 grid grid-cols-1 gap-3 min-[480px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              <ul className="mb-4 grid grid-cols-1 gap-3 @md/main:grid-cols-2 @min-[46rem]/main:grid-cols-3 @min-[62rem]/main:grid-cols-4">
                 {folders.map((f) => (
                   <FolderCard key={f.path} folder={f} urls={urls} state={stateOf(folderItem(f))} />
                 ))}
@@ -829,7 +860,7 @@ function Listing({ source }: { source: ListSource }) {
             <>
               {mode === 'cards' ? (
                 // Columns flow top to bottom, so short and long pieces pack together.
-                <ul className="columns-1 gap-3 sm:columns-2 xl:columns-3 2xl:columns-4">
+                <ul className="columns-1 gap-3 @xl/main:columns-2 @min-[62rem]/main:columns-3 @min-[78rem]/main:columns-4">
                   {items.map((p) => (
                     <PageCard key={p.id} page={p} urls={urls} state={stateOf(pageItem(p))} />
                   ))}

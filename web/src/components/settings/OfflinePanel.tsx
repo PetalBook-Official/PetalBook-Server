@@ -263,7 +263,7 @@ function Chosen({
       {choices.length > 0 && (
         <NativeSelect
           aria-label={addLabel}
-          className="h-8 max-w-full text-sm sm:w-64"
+          className="h-8 max-w-full text-sm @xl:w-64"
           value=""
           disabled={disabled}
           onChange={(e) => {

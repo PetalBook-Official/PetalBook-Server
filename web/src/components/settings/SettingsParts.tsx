@@ -82,7 +82,7 @@ export function SettingsRow({
   const helpId = useId()
   return (
     <div
-      className="flex items-center justify-between gap-6 py-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-2.5"
+      className="flex items-center justify-between gap-6 py-3 @max-xl:flex-col @max-xl:items-stretch @max-xl:gap-2.5"
       data-slot="settings-row"
     >
       <div className="min-w-0 flex-1">
@@ -103,7 +103,7 @@ export function SettingsRow({
           </p>
         )}
       </div>
-      <div className="shrink-0 max-sm:w-full" aria-describedby={help ? helpId : undefined}>
+      <div className="shrink-0 @max-xl:w-full" aria-describedby={help ? helpId : undefined}>
         {children}
       </div>
     </div>

@@ -6,6 +6,7 @@ import { ArrowLeft, CheckCheck } from 'lucide-react'
 import { useMarkAllNotificationsRead, useNotificationList } from '@/api/hooks'
 import { ErrorState, PageFallback } from '@/components/common'
 import { TopBar } from '@/components/layout/TopBar'
+import { hideFrom } from '@/components/layout/topBarFold'
 import { Button } from '@/components/ui/button'
 import { useDocumentTitle } from '@/lib/useDocumentTitle'
 import { NOTIFY_KINDS } from '@/api/types'
@@ -50,12 +51,14 @@ export default function NotificationsPage() {
         actions={
           <Button
             variant="ghost"
-            className={topBarTextButton}
+            className={`${topBarTextButton} fold-4:w-9 fold-4:px-0 fold-4:pointer-coarse:w-10`}
+            aria-label={tn.markAll}
+            title={tn.markAll}
             disabled={unread === 0 || markAll.isPending}
             onClick={() => markAll.mutate(kind || undefined)}
           >
             <CheckCheck aria-hidden="true" />
-            {tn.markAll}
+            <span className={hideFrom[4]}>{tn.markAll}</span>
           </Button>
         }
       >

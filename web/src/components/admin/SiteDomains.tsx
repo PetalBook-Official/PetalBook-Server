@@ -43,7 +43,7 @@ export function SiteDomains() {
               key={`${d.domain}/${d.tenant?.id ?? ''}`}
               data-slot="site-domain"
               data-domain={d.domain}
-              className="grid min-w-0 gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+              className="grid min-w-0 gap-2 px-4 py-3 @xl:grid-cols-[minmax(0,1fr)_auto] @xl:items-center"
             >
               <div className="grid min-w-0 gap-1">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -63,7 +63,7 @@ export function SiteDomains() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="h-10 max-sm:w-full sm:h-8"
+                  className="h-10 @max-xl:w-full sm:h-8"
                   aria-label={ts.transferLabel(d.display)}
                   onClick={() => setMoving(d)}
                 >
@@ -79,7 +79,7 @@ export function SiteDomains() {
         <Button
           type="button"
           variant="outline"
-          className="h-10 w-full sm:h-9 sm:w-fit"
+          className="h-10 w-full sm:h-9 @xl:w-fit"
           disabled={q.isFetchingNextPage}
           onClick={() => void q.fetchNextPage()}
         >

@@ -9,16 +9,6 @@ const base =
 export const topBarFrame =
   'sticky top-0 z-30 flex h-(--topbar-h) shrink-0 items-center gap-2 border-b bg-background/85 pt-(--app-top) pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] backdrop-blur'
 
-/** The room a bar has for its controls, in rem (the unit of the `@[..rem]/topbar` queries), read from any element in
- *  it, for the menus that are drawn outside the bar and so cannot use a container query. 0 when it is not laid out. */
-export function topBarRoom(el: Element | null): number {
-  const bar = el?.closest('header')
-  if (!bar || bar.clientWidth === 0) return Infinity
-  const cs = getComputedStyle(bar)
-  const inner = bar.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
-  return inner / parseFloat(getComputedStyle(document.documentElement).fontSize)
-}
-
 /** A square icon button: 36 px, 40 px to touch. */
 export const topBarButton = `${base} size-9 pointer-coarse:size-10`
 /** A button with a label (and usually an icon): 36 px tall, 40 px to touch. */

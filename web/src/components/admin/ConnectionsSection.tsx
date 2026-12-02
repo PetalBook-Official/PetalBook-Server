@@ -235,7 +235,7 @@ function AppSettings({ app }: { app: AdminGitHub }) {
               <ExternalLink className="size-3 shrink-0" />
             </a>
           </p>
-          <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs sm:grid-cols-[auto_minmax(0,1fr)]">
+          <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs @xl:grid-cols-[auto_minmax(0,1fr)]">
             <dt className="text-muted-foreground">{tg.admin.fingerprint}</dt>
             <dd className="font-mono break-all">{app.privateKey.fingerprint}</dd>
             <dt className="text-muted-foreground">{tg.admin.permissions}</dt>
@@ -433,7 +433,7 @@ function CreateApp({ app }: { app: AdminGitHub }) {
         <h3 className="text-sm font-medium">{tg.admin.createTitle}</h3>
         <p className="text-xs text-muted-foreground">{tg.admin.createHelp}</p>
       </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
         <Field
           label={tg.admin.createOrg}
           help={tg.admin.createOrgHelp}

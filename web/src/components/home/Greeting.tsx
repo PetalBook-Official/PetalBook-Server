@@ -46,7 +46,7 @@ export function Greeting({
     return out
   })
   return (
-    <h1 className="text-2xl font-semibold tracking-tight text-balance md:text-3xl" data-slot="greeting">
+    <h1 className="text-2xl font-semibold tracking-tight text-balance @min-[46rem]:text-3xl" data-slot="greeting">
       {text}
     </h1>
   )

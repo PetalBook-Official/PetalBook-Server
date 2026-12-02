@@ -33,7 +33,7 @@ export function UsageExport({ tenant }: { tenant: string }) {
         <h4 className="text-sm font-medium">{te.title}</h4>
         <p className="text-xs text-muted-foreground">{te.help}</p>
       </div>
-      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-[repeat(3,minmax(0,12rem))_auto] sm:items-end">
+      <div className="grid min-w-0 grid-cols-1 gap-3 @xl:grid-cols-[repeat(3,minmax(0,12rem))_auto] @xl:items-end">
         <div className="grid min-w-0 gap-1">
           <Label htmlFor={`usage-from-${tenant}`}>{te.from}</Label>
           <Input
@@ -63,7 +63,7 @@ export function UsageExport({ tenant }: { tenant: string }) {
           <a
             href={adminApi.usageExportUrl(tenant, { from, to, format })}
             download
-            className={buttonVariants({ variant: 'outline', className: 'h-10 w-full sm:h-8 sm:w-fit' })}
+            className={buttonVariants({ variant: 'outline', className: 'h-10 w-full sm:h-8 @xl:w-fit' })}
             data-slot="usage-export-download"
           >
             <Download aria-hidden="true" />

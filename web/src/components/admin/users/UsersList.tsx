@@ -210,7 +210,7 @@ function AccountsList() {
   return (
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center gap-2" role="search">
-        <div className="relative w-full max-w-[15rem] min-w-0 max-sm:max-w-none">
+        <div className="relative w-full max-w-[15rem] min-w-0 @max-xl:max-w-none">
           <Search
             aria-hidden="true"
             className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
@@ -225,7 +225,7 @@ function AccountsList() {
             autoComplete="off"
           />
         </div>
-        <div className="w-36 max-sm:w-[calc(50%-0.25rem)]">
+        <div className="w-36 @max-xl:w-[calc(50%-0.25rem)]">
           <NativeSelect
             className="h-10"
             aria-label={tc.users.role}
@@ -239,7 +239,7 @@ function AccountsList() {
             {site && <option value="site">{tc.users.roleSite}</option>}
           </NativeSelect>
         </div>
-        <div className="w-36 max-sm:w-[calc(50%-0.25rem)]">
+        <div className="w-36 @max-xl:w-[calc(50%-0.25rem)]">
           <NativeSelect
             className="h-10"
             aria-label={tc.users.state}
@@ -251,7 +251,7 @@ function AccountsList() {
             <option value="disabled">{tc.users.stateDisabled}</option>
           </NativeSelect>
         </div>
-        <div className="w-44 max-sm:w-full">
+        <div className="w-44 @max-xl:w-full">
           <NativeSelect
             className="h-10"
             aria-label={tc.users.active}

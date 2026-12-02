@@ -101,7 +101,7 @@ describe('connected apps in the account settings', () => {
     expect(li.className).toMatch(/w-full/)
     expect(li.querySelector('code')!.className).toMatch(/break-all/)
     expect(li.querySelector('.font-medium')!.className).toMatch(/break-words/)
-    expect(li.querySelector('button')!.className).toMatch(/max-sm:w-full/)
+    expect(li.querySelector('button')!.className).toMatch(/@max-xl:w-full/)
     expect(li.parentElement!.className).toMatch(/min-w-0/)
   })
 })

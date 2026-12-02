@@ -53,7 +53,7 @@ function PaletteControl() {
     <div
       role="radiogroup"
       aria-label={t.prefs.palette}
-      className="grid grid-cols-3 gap-2 max-sm:grid-cols-2 sm:w-[21rem]"
+      className="grid grid-cols-3 gap-2 @max-xl:grid-cols-2 @xl:w-[21rem]"
     >
       {palettes.map((p) => {
         const [bg, fg, accent] = swatchOf(p, dark ? 'dark' : 'light')
@@ -110,7 +110,7 @@ export function PreferencesPanel() {
       <SettingsSection title={t.prefs.languageTitle}>
         <SettingsRows>
           <SettingsRow title={t.prefs.language} help={t.prefs.languageHelp} controlId="pref-language">
-            <div className="w-44 max-sm:w-full">
+            <div className="w-44 @max-xl:w-full">
               <NativeSelect
                 id="pref-language"
                 value={lang}
@@ -142,7 +142,7 @@ export function PreferencesPanel() {
             />
           </SettingsRow>
           <SettingsRow title={t.prefs.editMode} help={t.prefs.editModeHelp} controlId="pref-edit-mode">
-            <div className="w-44 max-sm:w-full">
+            <div className="w-44 @max-xl:w-full">
               <NativeSelect
                 id="pref-edit-mode"
                 value={mode}

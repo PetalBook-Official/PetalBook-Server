@@ -103,7 +103,7 @@ function RequestRow({ tenant, r }: { tenant: string; r: JoinRequest }) {
       </p>
       <FormMessage>{error}</FormMessage>
       {pending && (
-        <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+        <div className="flex min-w-0 flex-col gap-2 @xl:flex-row">
           <Button
             type="button"
             size="sm"

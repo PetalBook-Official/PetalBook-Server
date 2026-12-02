@@ -166,7 +166,7 @@ function ForgeDetails({ forge }: { forge: AdminForge }) {
             {forge.configured ? tf.admin.stateOk : tf.admin.stateDown}
           </Badge>
         </p>
-        <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs sm:grid-cols-[auto_minmax(0,1fr)]">
+        <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs @xl:grid-cols-[auto_minmax(0,1fr)]">
           <dt className="text-muted-foreground">{tf.admin.partial}</dt>
           <dd className="break-words">{partialText(forge.partialSync)}</dd>
           <dt className="text-muted-foreground">{tf.admin.versionLabel}</dt>
