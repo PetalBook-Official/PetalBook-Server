@@ -442,3 +442,19 @@ Only where the build differs from §5.
   - *The contract is recorded*: the suite makes an organisation, its roles of both levels, their
     holders and a space role held in a space, so the routes are in `recorded/shapes.json` and no longer
     listed as unrecorded.
+
+### After the last review
+
+Passed. Fixed from its notes: a group a person is in twice is listed once in
+`viaGroups`; a batch row naming a role that manages the space, asked by an
+administrator outside it, is refused alone; the holder counts in the editor
+follow a change.
+
+Known and left:
+
+- An administrator can give a helper a space role without `space.manage` from
+  outside the space and then add `space.manage` to that role. Only the built-in
+  administrator edits roles, and they hold `tenant.spaces.takeover` anyway; the
+  edit is audited.
+- A fill of the access cache that read a role's old name just before a rename
+  can show the old name until the next fill. Display only.
