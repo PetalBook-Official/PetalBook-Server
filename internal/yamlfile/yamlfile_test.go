@@ -163,8 +163,8 @@ func TestProblemPointsAtTheLineToFix(t *testing.T) {
 }
 
 func TestAmbiguous11(t *testing.T) {
-	for s, want := range map[string]bool{"yes": true, "Off": true, "y": true, "1:20": true, "-190:20:30.15": true,
-		"true": false, "yesterday": false, "12:00 noon": false, "1:2:3x": false, "": false, "玉兰": false} {
+	for s, want := range map[string]bool{"yes": true, "Off": true, "y": true, "1:20": true, "-190:20:30.15": true, "=": true,
+		"true": false, "yesterday": false, "12:00 noon": false, "1:2:3x": false, "": false, "==": false, "玉兰": false} {
 		if Ambiguous11(s) != want {
 			t.Errorf("%q: %v", s, !want)
 		}

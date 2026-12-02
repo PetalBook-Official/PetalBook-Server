@@ -39,7 +39,8 @@ func TestMCPCreate(t *testing.T) {
 				last = i
 			}
 		}
-		for _, k := range []string{"status: draft", "n: 12", "ratio: 1.5", "list: [a, 2]"} {
+		// (`n` is quoted: a YAML 1.1 reader takes it for false.)
+		for _, k := range []string{"status: draft", `"n": 12`, "ratio: 1.5", "list: [a, 2]"} {
 			if !strings.Contains(h, k) {
 				t.Fatalf("%q is not in %q", k, h)
 			}

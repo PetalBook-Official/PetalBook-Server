@@ -356,13 +356,22 @@ func (d *Doc) SetMeta(m Meta) error {
 	}
 	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	for _, f := range m {
-		if kv, ok := old[f.Key]; ok && valuesEqual(nodeValue(f.Key, kv[1], 0), f.Value) {
+		kv, ok := old[f.Key]
+		if ok && valuesEqual(nodeValue(f.Key, kv[1], 0), f.Value) {
 			root.Content = append(root.Content, kv[0], kv[1])
 			continue
 		}
-		root.Content = append(root.Content,
-			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: f.Key},
-			valueNode(f.Key, f.Value))
+		// A new key is written so that it reads as its text to any reader
+		// (`"yes":`); a key already in the file stays as it is written there
+		// (`yes:`), and so do the keys of a map in it that the new value has
+		// too: the writer quotes only the keys it makes.
+		n := valueNode(f.Key, f.Value)
+		if !ok || kv[0].Anchor != "" {
+			root.Content = append(root.Content, yamlfile.Text(f.Key), n)
+			continue
+		}
+		keepKeys(kv[1], n, 0)
+		root.Content = append(root.Content, kv[0], n)
 	}
 	text, err := encodeHeader(root)
 	if err != nil {
@@ -374,6 +383,32 @@ func (d *Doc) SetMeta(m Meta) error {
 	d.root = root
 	d.perr = nil
 	return nil
+}
+
+// keepKeys puts the key nodes of the map was in the place of the map n's, for
+// the keys both have, down through the maps both have under a key. A key of
+// was that carries an anchor is not taken: an alias of it would stand for
+// something else, or be written twice.
+func keepKeys(was, n *yaml.Node, depth int) {
+	for was != nil && was.Kind == yaml.AliasNode {
+		was = was.Alias
+	}
+	if was == nil || was.Kind != yaml.MappingNode || n.Kind != yaml.MappingNode || depth > 32 {
+		return
+	}
+	keys := make(map[string][2]*yaml.Node, len(was.Content)/2)
+	for i := 0; i+1 < len(was.Content); i += 2 {
+		k := was.Content[i]
+		if _, dup := keys[k.Value]; !dup && k.Kind == yaml.ScalarNode {
+			keys[k.Value] = [2]*yaml.Node{k, was.Content[i+1]}
+		}
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if kv, ok := keys[n.Content[i].Value]; ok && kv[0].Anchor == "" {
+			n.Content[i] = kv[0]
+			keepKeys(kv[1], n.Content[i+1], depth+1)
+		}
+	}
 }
 
 // encodeHeader is a variable so a test can make encoding fail.
@@ -541,11 +576,11 @@ func valueNode(key string, v any) *yaml.Node {
 	case Meta:
 		n := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		for _, f := range x {
-			n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: f.Key}, valueNode("", f.Value))
+			n.Content = append(n.Content, yamlfile.Text(f.Key), valueNode("", f.Value))
 		}
 		return n
 	}
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: fmt.Sprint(v)}
+	return yamlfile.Text(fmt.Sprint(v))
 }
 
 // ID returns the page id from the header, or "".

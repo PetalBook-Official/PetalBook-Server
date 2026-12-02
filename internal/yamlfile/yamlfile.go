@@ -98,7 +98,19 @@ func ValueNode(v any) (*yaml.Node, error) {
 	if err := n.Dump(floatsAsNodes(v), dumpOptions()...); err != nil {
 		return nil, err
 	}
+	quoteAmbiguous11(&n)
 	return &n, nil
+}
+
+// quoteAmbiguous11 quotes the plain text in a tree that Text would quote (the
+// YAML package quotes most of it, `=` not).
+func quoteAmbiguous11(n *yaml.Node) {
+	if n.Kind == yaml.ScalarNode && n.Style == 0 && Ambiguous11(n.Value) {
+		n.Style = yaml.DoubleQuotedStyle
+	}
+	for _, c := range n.Content {
+		quoteAmbiguous11(c)
+	}
 }
 
 // floatsAsNodes is v with each float64 in its maps and lists made a
@@ -264,11 +276,12 @@ func Problem(err error) (line int, msg string) {
 // has to be closed, or a key that has to end with a colon.
 var opensSomething = regexp.MustCompile(`^while (parsing a flow (sequence|mapping)|scanning a (quoted scalar|simple key))$`)
 
-// Text is a node for text PetalBook writes. Text that a YAML 1.1 reader would
-// take for a bool (`yes`, `off`) or a number in base 60 (`1:20`) is quoted,
-// so that the file means the same to such a reader; plain text needs no tag
-// to be text, and text that would read as something else under YAML 1.2 is
-// quoted by the writer.
+// Text is a node for text PetalBook writes, a value or a key. Text that a
+// YAML 1.1 reader would take for a bool (`yes`, `off`), a number in base 60
+// (`1:20`) or its value key (`=`) is quoted, so that the file means the same
+// to such a reader; plain text needs no tag to be text, and text that would
+// read as something else under YAML 1.2 (`null`, `~`, `0x10`, `2026-12-02`)
+// is quoted by the writer.
 func Text(v string) *yaml.Node {
 	n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v}
 	if Ambiguous11(v) {
@@ -282,7 +295,7 @@ func Text(v string) *yaml.Node {
 func Ambiguous11(s string) bool {
 	switch s {
 	case "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO",
-		"on", "On", "ON", "off", "Off", "OFF":
+		"on", "On", "ON", "off", "Off", "OFF", "=":
 		return true
 	}
 	return base60.MatchString(s)

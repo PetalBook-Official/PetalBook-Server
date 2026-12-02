@@ -53,7 +53,12 @@ status: 定稿
   indented under it (`  - item`), no line ever wrapped (a long title or a list
   written on one line stays on its line), double quotes where text needs them
   to stay text, and text a YAML 1.1 reader would take for something else
-  (`yes`, `off`, `1:20`) quoted as well. A number keeps its type with no tag:
+  (`yes`, `off`, `y`, `1:20`, `=`) quoted as well. Keys the server makes
+  follow the same rule as values: a field, folder, tag, view key or preference
+  named `yes`, `null`, `0x10` or `2026-12-02` is written `"yes":` and so on,
+  so other tools read it as that name. A key already in a file keeps how it is
+  written there, also when its value changes (the server quotes only keys it
+  makes). A number keeps its type with no tag:
   a float is written so that it reads as a float (`1.0`, `-0.0`, `0.1`,
   `1e+21`, `.inf`, `.nan`), an integer as its digits (`1`, exact past 2^53),
   so a field's 1.0 is still a float after a save and a reload. A plain `-0` in
