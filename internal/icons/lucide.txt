@@ -1,6 +1,5 @@
 aarrow-down
 aarrow-up
-accessibility
 activity
 ad
 air-vent
@@ -45,6 +44,12 @@ anvil
 aperture
 app-window
 app-window-mac
+app-window-mac-minus
+app-window-mac-plus
+app-window-mac-x
+app-window-minus
+app-window-plus
+app-window-x
 apple
 archive
 archive-arrow-down
@@ -139,6 +144,7 @@ badge-swiss-franc
 badge-turkish-lira
 badge-x
 baggage-claim
+balcony
 ball-wave
 balloon
 ban
@@ -152,7 +158,9 @@ banknote-check
 banknote-x
 barcode
 barrel
+baseball
 baseline
+basketball
 bath
 battery
 battery-charging
@@ -161,6 +169,7 @@ battery-full
 battery-low
 battery-medium
 battery-plus
+beach-ball
 beaker
 bean
 bean-off
@@ -185,7 +194,6 @@ between-horizontal-start
 between-vertical-end
 between-vertical-start
 biceps-flexed
-bike
 binary
 binoculars
 biohazard
@@ -246,11 +254,15 @@ bot-plus
 bot-x
 bottle-wine
 bow-arrow
+bowl-chopsticks
+bowling
 box
 box-dashed
 boxes
 boxes-linked
+boxing-glove
 braces
+braces-sigma
 brackets
 brain
 brain-circuit
@@ -396,6 +408,7 @@ chevron-right
 chevron-up
 chevrons-down
 chevrons-down-up
+chevrons-down-up-offset
 chevrons-from-axis-dashed-horizontal
 chevrons-from-axis-dashed-vertical
 chevrons-from-axis-horizontal
@@ -405,6 +418,7 @@ chevrons-left-right
 chevrons-left-right-ellipsis
 chevrons-right
 chevrons-right-left
+chevrons-right-left-offset
 chevrons-to-axis-dashed-horizontal
 chevrons-to-axis-dashed-vertical
 chevrons-to-axis-horizontal
@@ -478,6 +492,7 @@ circle-letter-w
 circle-letter-x
 circle-letter-y
 circle-letter-z
+circle-list
 circle-minus
 circle-off
 circle-pause
@@ -567,6 +582,8 @@ coffee
 cog
 coins
 columns-2
+columns-2-plus-left
+columns-2-plus-right
 columns-3
 columns-3-cog
 columns-4
@@ -654,6 +671,7 @@ disc
 disc-2
 disc-3
 disc-album
+display-port
 divide
 dna
 dna-off
@@ -694,6 +712,7 @@ egg-off
 eighth-note
 eighth-notes
 eject
+elevator
 ellipse
 ellipsis
 ellipsis-vertical
@@ -776,6 +795,7 @@ file-stack
 file-symlink
 file-terminal
 file-text
+file-text-sparkles
 file-type
 file-type-corner
 file-up
@@ -843,6 +863,8 @@ folder-user
 folder-users
 folder-x
 folders
+football
+football-helmet
 footprints
 forklift
 form
@@ -894,12 +916,14 @@ glasses
 globe
 globe-ban
 globe-check
+globe-clock
 globe-code
 globe-lock
 globe-off
 globe-plus
 globe-x
 goal
+golf-ball
 gpu
 graduation-cap
 grape
@@ -988,6 +1012,7 @@ house-wifi
 houses
 ice-cream-bowl
 ice-cream-cone
+ice-skate
 id-card
 id-card-lanyard
 image
@@ -996,6 +1021,7 @@ image-minus
 image-off
 image-play
 image-plus
+image-sparkles
 image-up
 image-upscale
 images
@@ -1105,8 +1131,12 @@ line-height
 line-squiggle
 line-style
 link
-link-2
-link-2-off
+link-broken
+link-horizontal
+link-horizontal-broken
+link-horizontal-off
+link-interlocked
+link-off
 list
 list-check
 list-checks
@@ -1131,6 +1161,7 @@ list-todo
 list-tree
 list-video
 list-x
+list-xcorner
 loader
 loader-circle
 loader-pinwheel
@@ -1159,6 +1190,7 @@ mail-pen
 mail-plus
 mail-question-mark
 mail-search
+mail-send
 mail-x
 mailbox
 mails
@@ -1391,7 +1423,20 @@ pencil-sparkles
 pentagon
 percent
 perfume-bottle
-person-standing
+person
+person-arms-spread
+person-cycling
+person-ellipse
+person-height
+person-running
+person-sitting
+person-swimming
+person-walking
+person-walking-cane
+person-walking-stick
+person-wheelchair
+person-wheelchair-mobility
+persons-holding-hands
 phi
 philippine-peso
 phone
@@ -1419,6 +1464,7 @@ pipette
 pizza
 plane
 plane-landing
+plane-off
 plane-takeoff
 plant-pot
 play
@@ -1477,7 +1523,8 @@ rectangle-circle
 rectangle-ellipsis
 rectangle-goggles
 rectangle-horizontal
-rectangle-landscape-play
+rectangle-horizontal-play
+rectangle-horizontal-plus
 rectangle-vertical
 recycle
 redo
@@ -1521,6 +1568,8 @@ route-arrow-right
 route-off
 router
 rows-2
+rows-2-plus-bottom
+rows-2-plus-top
 rows-3
 rows-4
 rss
@@ -1562,6 +1611,7 @@ scratch-blocks
 screen-share
 screen-share-off
 screw
+screwdriver
 scroll
 scroll-text
 search
@@ -1624,6 +1674,7 @@ shrimp-off
 shrink
 shrub
 shuffle
+shuttlecock
 sigma
 signal
 signal-high
@@ -1761,6 +1812,7 @@ square-letter-x
 square-letter-y
 square-letter-z
 square-library
+square-list
 square-menu
 square-minus
 square-mouse-pointer
@@ -1779,6 +1831,7 @@ square-pi
 square-pilcrow
 square-play
 square-plus
+square-plus-corner
 square-power
 square-radical
 square-round-corner
@@ -1794,6 +1847,15 @@ square-star
 square-stop
 square-terminal
 square-text
+square-text-align-bottom-center
+square-text-align-bottom-left
+square-text-align-bottom-right
+square-text-align-middle-center
+square-text-align-middle-left
+square-text-align-middle-right
+square-text-align-top-center
+square-text-align-top-left
+square-text-align-top-right
 square-user
 square-user-round
 square-x
@@ -1804,6 +1866,8 @@ squares-unite
 squircle
 squircle-dashed
 squirrel
+stairs-arrow-down-left
+stairs-arrow-up-right
 stamp
 star
 star-check
@@ -1812,6 +1876,7 @@ star-minus
 star-off
 star-plus
 star-x
+steering-wheel
 step-back
 step-forward
 stethoscope
@@ -1859,6 +1924,7 @@ table-columns-split
 table-of-contents
 table-properties
 table-rows-split
+table-tennis
 tablet
 tablet-smartphone
 tablets
@@ -1874,6 +1940,7 @@ tally-5
 tangent
 target
 telescope
+tennis-ball
 tent
 tent-tree
 terminal
@@ -1934,10 +2001,12 @@ traffic-cone
 trailer
 train-front
 train-front-tunnel
+train-high-speed
 train-track
 tram-front
 transgender
 trash
+trash-leaf
 trash-off
 tree-deciduous
 tree-palm
@@ -1970,8 +2039,6 @@ undo-2
 undo-dot
 ungroup
 university
-unlink
-unlink-2
 unplug
 upload
 usb
