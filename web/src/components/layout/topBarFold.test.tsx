@@ -1,7 +1,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FOLD, FOLD_MAX, hideFrom, pickFold } from './topBarFold'
+import { FOLD, FOLD_MAX, hideBefore, hideFrom, pickFold } from './topBarFold'
 import { TopBar, useBarFold } from './TopBar'
 
 vi.mock('@/components/notifications/NotificationBell', () => ({ NotificationBell: () => <i data-testid="bell" /> }))
@@ -37,7 +37,10 @@ describe('the order in which a bar gives up room', () => {
   })
 
   it('has a class for each step, named after it', () => {
-    for (const step of [1, 2, 3, 4] as const) expect(hideFrom[step]).toBe(`fold-${step}:hidden`)
+    for (const step of [1, 2, 3, 4] as const) {
+      expect(hideFrom[step]).toBe(`fold-${step}:hidden`)
+      expect(hideBefore[step]).toBe(`calm-${step}:hidden`)
+    }
   })
 })
 

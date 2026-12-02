@@ -42,7 +42,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ErrorState, Spinner } from '@/components/common'
 import { QuickCaptureFab, useQuickCapture } from '@/components/layout/QuickCapture'
 import { topBarButton, topBarGroup, topBarGroupItem } from '@/components/layout/topBarStyles'
-import { FOLD, hideFrom, showFrom } from '@/components/layout/topBarFold'
+import { FOLD, hideBefore, hideFrom } from '@/components/layout/topBarFold'
 import { TopBar, useBarFold } from '@/components/layout/TopBar'
 import { ViewBar } from '@/components/views/ViewBar'
 import { useWorkingCopy } from '@/components/views/useWorkingCopy'
@@ -228,7 +228,7 @@ function ViewSwitch({
           disabled={disabled}
           aria-label={modesIn ? t.view.label : t.editor.more}
           title={modesIn ? t.view.label : t.editor.more}
-          className={`${topBarButton} hidden ${showFrom[first]}`}
+          className={`${topBarButton} ${hideBefore[first]}`}
         >
           {modesIn ? <Current className="size-4" /> : <MoreHorizontal className="size-4" />}
         </DropdownMenuTrigger>

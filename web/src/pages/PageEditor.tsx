@@ -87,7 +87,7 @@ import { setEditableQuietly } from '@/components/editor/editable'
 import { Breadcrumbs } from '@/components/files/Breadcrumbs'
 import { StarButton, useToggleFavorite } from '@/components/favorites/StarButton'
 import { TopBar, useBarFold } from '@/components/layout/TopBar'
-import { FOLD, hideFrom, showFrom } from '@/components/layout/topBarFold'
+import { FOLD, hideBefore, hideFrom } from '@/components/layout/topBarFold'
 import {
   topBarButton,
   topBarGroup,
@@ -197,7 +197,7 @@ function ModeSwitch({ mode, wide, onChange }: { mode: EditMode; wide: boolean; o
         <DropdownMenuTrigger
           aria-label={t.modes.label}
           title={t.modes.label}
-          className={`${topBarButton} hidden ${showFrom[FOLD.switches]}`}
+          className={`${topBarButton} ${hideBefore[FOLD.switches]}`}
         >
           <Current className="size-4" />
         </DropdownMenuTrigger>

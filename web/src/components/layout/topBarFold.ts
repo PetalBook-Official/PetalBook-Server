@@ -30,10 +30,10 @@ export const hideFrom = {
   4: 'fold-4:hidden',
 } as const
 
-/** Shows from step n on, as a flex item; add `hidden` before it. */
-export const showFrom = {
-  1: 'fold-1:flex',
-  2: 'fold-2:flex',
-  3: 'fold-3:flex',
-  4: 'fold-4:flex',
+/** Hides before step n: for what shows only once the bar has folded that far (the button that opens the menu). */
+export const hideBefore = {
+  1: 'calm-1:hidden',
+  2: 'calm-2:hidden',
+  3: 'calm-3:hidden',
+  4: 'calm-4:hidden',
 } as const
