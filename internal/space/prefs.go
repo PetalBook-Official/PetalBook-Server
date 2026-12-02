@@ -1,12 +1,13 @@
 package space
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
+
+	"petalbook.app/server/internal/yamlfile"
 )
 
 // PrefsFile is where a person's own preferences are kept, in their own personal
@@ -46,7 +47,7 @@ func readPrefsFile(root string) (map[string]any, error) {
 		return map[string]any{}, nil
 	}
 	var m map[string]any
-	if err := yaml.NewDecoder(bytes.NewReader(data)).Decode(&m); err != nil || m == nil {
+	if err := yamlfile.ParseInto(data, &m); err != nil || m == nil {
 		return map[string]any{}, nil
 	}
 	out := make(map[string]any, len(m))
@@ -87,11 +88,11 @@ func encodePrefs(prefs map[string]any) ([]byte, error) {
 	if len(prefs) == 0 {
 		return nil, nil
 	}
-	doc := &yaml.Node{}
-	if err := doc.Encode(prefs); err != nil {
+	doc, err := yamlfile.ValueNode(prefs)
+	if err != nil {
 		return nil, err
 	}
-	return yaml.Marshal(&yaml.Node{Kind: yaml.DocumentNode, HeadComment: prefsHead, Content: []*yaml.Node{doc}})
+	return yamlfile.Encode(&yaml.Node{Kind: yaml.DocumentNode, HeadComment: prefsHead, Content: []*yaml.Node{doc}})
 }
 
 // PrefsSize is how large the file would be with these preferences (to be

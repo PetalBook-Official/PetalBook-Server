@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"petalbook.app/server/internal/page"
 )
@@ -45,7 +45,7 @@ func editedTemplates(t *testing.T, text string, edit func(top *yaml.Node) (bool,
 func parseForTest(t *testing.T, text string) *yaml.Node {
 	t.Helper()
 	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+	if err := yaml.Load([]byte(text), &doc); err != nil {
 		t.Fatalf("%v\n%s", err, text)
 	}
 	return &doc

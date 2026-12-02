@@ -1,7 +1,6 @@
 package space
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // spaceFile is the settings file of a space. Besides its name it says which
@@ -245,16 +244,7 @@ func planSpaceYAMLWith(h *healer, root, name string, edit func(root *yaml.Node) 
 		}
 		return true, nil
 	}, func(doc *yaml.Node) ([]byte, error) {
-		var buf bytes.Buffer
-		enc := yaml.NewEncoder(&buf)
-		enc.SetIndent(2)
-		if err := enc.Encode(doc); err != nil {
-			return nil, err
-		}
-		if err := enc.Close(); err != nil {
-			return nil, err
-		}
-		return buf.Bytes(), nil
+		return renderSettings(spaceSettings, doc)
 	})
 }
 

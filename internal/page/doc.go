@@ -12,9 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"petalbook.app/server/internal/icons"
+	"petalbook.app/server/internal/yamlfile"
 )
 
 // bomText is the UTF-8 byte order mark some editors put at the start of a file.
@@ -108,15 +109,15 @@ func isFenceLine(line string, closing bool) bool {
 }
 
 func parseHeader(text string) (*yaml.Node, *Problem) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
-		return nil, &Problem{"bad_yaml", "the header is not valid YAML: " + strings.TrimPrefix(err.Error(), "yaml: ")}
+	doc, err := yamlfile.Parse([]byte(text))
+	if err != nil {
+		return nil, badYAML(err)
 	}
-	if doc.Kind == 0 || (doc.Kind == yaml.DocumentNode && len(doc.Content) == 0) {
+	if doc == nil || (doc.Kind == yaml.DocumentNode && len(doc.Content) == 0) {
 		// Empty or comments only.
 		return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}, nil
 	}
-	root := &doc
+	root := doc
 	if root.Kind == yaml.DocumentNode {
 		root = root.Content[0]
 	}
@@ -130,6 +131,18 @@ func parseHeader(text string) (*yaml.Node, *Problem) {
 		return nil, &Problem{"header_not_mapping", "the header is not a set of key: value fields"}
 	}
 	return root, nil
+}
+
+// badYAML is the problem of a header that is not YAML. The line it names is
+// counted from the first line after the opening fence; it is where the reader
+// went wrong, or, for something left open (a `[` never closed, say), where
+// that starts (see yamlfile.Problem).
+func badYAML(err error) *Problem {
+	line, msg := yamlfile.Problem(err)
+	if line > 0 {
+		msg = "line " + strconv.Itoa(line) + ": " + msg
+	}
+	return &Problem{"bad_yaml", "the header is not valid YAML: " + msg}
 }
 
 // HasHeader reports whether the file has a usable header.
@@ -223,13 +236,13 @@ func exactScalar(n *yaml.Node) bool {
 		return n.Value == "true" || n.Value == "false"
 	case "!!int":
 		var i int64
-		if n.Decode(&i) != nil || strconv.FormatInt(i, 10) != n.Value {
+		if n.Load(&i) != nil || strconv.FormatInt(i, 10) != n.Value {
 			return false
 		}
 		return i >= -maxExactInt && i <= maxExactInt
 	case "!!float":
 		var f float64
-		if n.Decode(&f) != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		if n.Load(&f) != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return false
 		}
 		return strconv.FormatFloat(f, 'g', -1, 64) == n.Value
@@ -318,16 +331,11 @@ func encodeMapping(root *yaml.Node) (string, error) {
 	if len(root.Content) == 0 {
 		return "", nil
 	}
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}); err != nil {
+	b, err := yamlfile.Encode(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}})
+	if err != nil {
 		return "", err
 	}
-	if err := enc.Close(); err != nil {
-		return "", err
-	}
-	out := buf.String()
+	out := string(b)
 	if !strings.HasSuffix(out, "\n") {
 		out += "\n"
 	}
@@ -394,21 +402,21 @@ func nodeValue(key string, n *yaml.Node, depth int) any {
 		switch tag {
 		case "!!int":
 			var i int64
-			if n.Decode(&i) == nil {
+			if n.Load(&i) == nil {
 				return i
 			}
 			var f float64
-			if n.Decode(&f) == nil {
+			if n.Load(&f) == nil {
 				return f
 			}
 		case "!!float":
 			var f float64
-			if n.Decode(&f) == nil {
+			if n.Load(&f) == nil {
 				return f
 			}
 		case "!!bool":
 			var b bool
-			if n.Decode(&b) == nil {
+			if n.Load(&b) == nil {
 				return b
 			}
 		}
@@ -448,7 +456,7 @@ func valueNode(key string, v any) *yaml.Node {
 		if isCalendarDate(x) && (key == "created" || (key != "" && !textKeys[key] && key != "tags")) {
 			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!timestamp", Value: x}
 		}
-		n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: x}
+		n := yamlfile.Text(x)
 		if dateLike.MatchString(x) {
 			// Quoted, so that no reader takes it for a date it is not.
 			n.Style = yaml.DoubleQuotedStyle

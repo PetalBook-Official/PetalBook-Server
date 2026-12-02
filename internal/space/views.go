@@ -13,7 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"petalbook.app/server/internal/index"
 	"petalbook.app/server/internal/page"
@@ -285,17 +285,17 @@ func (w *nodeWalk) value(n *yaml.Node, depth int) any {
 			return nil
 		case "!!bool":
 			var b bool
-			if n.Decode(&b) == nil {
+			if n.Load(&b) == nil {
 				return b
 			}
 		case "!!int":
 			var i int64
-			if n.Decode(&i) == nil {
+			if n.Load(&i) == nil {
 				return i
 			}
 		case "!!float":
 			var f float64
-			if n.Decode(&f) == nil {
+			if n.Load(&f) == nil {
 				return f
 			}
 		}

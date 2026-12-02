@@ -784,7 +784,8 @@ func TestPatchProps(t *testing.T) {
 	}
 	want := string(before)
 	want = strings.Replace(want, "status: draft\n", "status: done\n", 1)
-	want = strings.Replace(want, "labels: [x]\n", "labels: [x, y]\n", 1)
+	// `y` is a bool to a YAML 1.1 reader, so it is written quoted.
+	want = strings.Replace(want, "labels: [x]\n", "labels: [x, \"y\"]\n", 1)
 	want = strings.Replace(want, "---\n正文", "points: 3\ndue: 2026-11-22\nratio: 2.5\nok: true\n---\n正文", 1)
 	if string(after) != want {
 		t.Errorf("the file:\n%s\nwant\n%s", after, want)

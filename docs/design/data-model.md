@@ -46,6 +46,15 @@ status: 定稿
 - **Type fields**: things like `series` and `status` are defined by the page
   type's schema.
 - **Body**: GFM Markdown.
+- **How the header is written**: a save rewrites only the fields it changes
+  (the others keep their text and comments). What the server writes is the same
+  for page headers, `space.yml`, `tags.yml` and `prefs.yml`
+  (`internal/yamlfile`): two spaces of indentation, a list under a key
+  indented under it (`  - item`), no line ever wrapped (a long title or a list
+  written on one line stays on its line), double quotes where text needs them
+  to stay text, and text a YAML 1.1 reader would take for something else
+  (`yes`, `off`, `1:20`) quoted as well. Reading a file the server wrote and
+  writing it again gives the same bytes. Blank lines between keys are not kept.
 - **Updated time** is not written into the file. The index derives it from the
   Git commit time.
 - **File name** is taken from the title, with characters the file system does
