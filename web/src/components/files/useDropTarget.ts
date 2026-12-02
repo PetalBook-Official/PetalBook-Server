@@ -15,8 +15,18 @@ export function useDropTarget(
   onDrop: (items: FileItem[], target: string) => void,
   onHover?: () => void,
 ) {
+  return useDropTargetAs(useSpacePermissions().write, path, index, onDrop, onHover)
+}
+
+/** The same, with `write` given by the caller: a list that reads the permissions once for all its rows. */
+export function useDropTargetAs(
+  write: boolean,
+  path: string,
+  index: FolderIndex | undefined,
+  onDrop: (items: FileItem[], target: string) => void,
+  onHover?: () => void,
+) {
   const [over, setOver] = useState(false)
-  const { write } = useSpacePermissions()
   // dragenter/dragleave fire for every child element crossed; count them.
   const depth = useRef(0)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)

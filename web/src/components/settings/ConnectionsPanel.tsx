@@ -459,7 +459,7 @@ function Leftover({ provider, item: l }: { provider: string; item: ConnectionLef
   }
   const busy = create.isPending || dismiss.isPending
   return (
-    <li className="grid grid-cols-1 gap-2 px-3 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+    <li className="grid grid-cols-1 gap-2 px-3 py-3 @xl:grid-cols-[minmax(0,1fr)_auto] @xl:items-center">
       <div className="min-w-0">
         <p className="text-sm font-medium break-all">
           {/^https?:\/\//.test(l.htmlUrl) ? (
@@ -490,7 +490,7 @@ function Leftover({ provider, item: l }: { provider: string; item: ConnectionLef
         </Button>
       </div>
       {error && (
-        <p role="alert" className="text-sm text-destructive sm:col-span-2">
+        <p role="alert" className="text-sm text-destructive @xl:col-span-2">
           {error}
         </p>
       )}

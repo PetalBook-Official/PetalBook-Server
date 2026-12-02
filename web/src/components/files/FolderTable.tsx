@@ -14,6 +14,7 @@ import { absoluteTime, relativeTime } from '@/lib/time'
 import { useDropTarget } from './useDropTarget'
 import { ExcerptText } from './ExcerptText'
 import { MoreButton } from './FileContextMenu'
+import { NarrowList } from './NarrowRows'
 import { ENTRY_ATTR } from './FileContextMenu'
 import { useFileOps } from './FileOps'
 import { useDragSource, type EntryState } from './Entries'
@@ -280,8 +281,8 @@ function PropValue({ page, k }: { page: PageSummary; k: string }) {
   return <span>{String(v)}</span>
 }
 
-// On a phone there is no room for columns: a row is the title and under it a small line with the time, the tags and the
-// sources. Sort and filter are behind one button above (see FilterBar).
+// On a phone there is no room for columns: a row is the narrow row every list of pages has (NarrowRows). Sort and filter
+// are behind one button above (see FilterBar).
 export function PhoneRows({
   rows,
   stateOf,
@@ -297,53 +298,7 @@ export function PhoneRows({
 }) {
   return (
     <>
-      <ul className="divide-y divide-border/60" data-slot="phone-rows">
-        {rows.map((r) => {
-          const meta =
-            r.kind === 'page' ? (
-              <>
-                <time dateTime={r.page.updated} title={absoluteTime(r.page.updated)}>
-                  {relativeTime(r.page.updated)}
-                </time>
-                {r.page.tags?.map((tag) => (
-                  <TagChip key={tag} tag={tag} />
-                ))}
-                {r.page.source.map((s) => (
-                  // Cut, whole on hover: a long address must not widen the row past the screen.
-                  <span
-                    key={s}
-                    data-slot="source-chip"
-                    title={s}
-                    className="inline-block max-w-full min-w-0 truncate rounded-full border px-2 py-0.5 text-xs"
-                  >
-                    {s}
-                  </span>
-                ))}
-              </>
-            ) : (
-              <>
-                <span>{t.ftable.pages(r.folder.total)}</span>
-                {r.folder.updated && (
-                  <time dateTime={r.folder.updated} title={absoluteTime(r.folder.updated)}>
-                    {relativeTime(r.folder.updated)}
-                  </time>
-                )}
-              </>
-            )
-          return (
-            <li key={rowKey(r)} {...{ [ENTRY_ATTR]: rowKey(r) }} className="group/row flex items-center gap-1 py-1.5">
-              <div className="min-w-0 flex-1">
-                <TitleCell row={r} state={stateOf(r)} mobile />
-                <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-[28px] text-xs text-muted-foreground">
-                  {meta}
-                </div>
-              </div>
-              <RowStar row={r} />
-              <MoreButton label={r.kind === 'page' ? r.page.label : r.folder.name} className="size-10" />
-            </li>
-          )
-        })}
-      </ul>
+      <NarrowList rows={rows} spansFolders={false} stateOf={stateOf} />
       {hasNext && (
         <div className="flex justify-center py-4">
           <button

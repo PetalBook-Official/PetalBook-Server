@@ -17,7 +17,7 @@ import { ArrowRight, FileText, Folder, Loader2, Search, X } from 'lucide-react'
 import { keys, useSpaceId, useUrls } from '@/api/hooks'
 import { spaceApi } from '@/api/client'
 import type { PageSummary } from '@/api/types'
-import { TagChip } from '@/components/TagChip'
+import { TagChip, TagColorsScope } from '@/components/TagChip'
 import { Button } from '@/components/ui/button'
 import { DialogOverlay, DialogPortal, DialogTitle } from '@/components/ui/dialog'
 import { NativeSelect } from '@/components/ui/native-select'
@@ -81,7 +81,12 @@ export function SearchDialogProvider({ children }: { children: ReactNode }) {
     <Ctx.Provider value={value}>
       {children}
       {/* Mounted only while open: its state (text, filters) starts fresh each time and nothing is asked before then. */}
-      {open && <SearchDialog onClose={() => setOpen(false)} />}
+      {/* The tags' colours once for all its results' chips. */}
+      {open && (
+        <TagColorsScope>
+          <SearchDialog onClose={() => setOpen(false)} />
+        </TagColorsScope>
+      )}
     </Ctx.Provider>
   )
 }
