@@ -227,9 +227,10 @@ func (d *Doc) Meta() Meta {
 // JSON, a browser, and the encoder) would change the file. A scalar is exact
 // when it is text with the !!str tag (a calendar date written as one counts
 // too: it is written back the same), a bool written true or false, or a number
-// whose text is the one the encoder writes and, for an integer, is within
-// 2^53. Everything else is not: other spellings of a number (0x10, 1.0, +5,
-// 1e3, .5), integers past int64 or 2^53, other tags, other bools. One inexact
+// whose text is the one the encoder writes (`1.0` for a whole float, see
+// yamlfile.Float) and, for an integer, is within 2^53. Everything else is
+// not: other spellings of a number (0x10, `!!float 1`, +5, 1e3, .5, -0),
+// integers past int64 or 2^53, other tags, other bools. One inexact
 // element makes a list's key inexact. It is nil when there is none.
 func (d *Doc) InexactKeys() map[string]bool {
 	if d.root == nil {
@@ -278,7 +279,7 @@ func exactValue(n *yaml.Node, depth int) bool {
 const maxExactInt = 1 << 53
 
 func exactScalar(n *yaml.Node) bool {
-	switch n.ShortTag() {
+	switch yamlfile.ShortTag(n) {
 	case "!!null", "!!str":
 		return true
 	case "!!timestamp":
@@ -296,7 +297,7 @@ func exactScalar(n *yaml.Node) bool {
 		if n.Load(&f) != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return false
 		}
-		return strconv.FormatFloat(f, 'g', -1, 64) == n.Value
+		return yamlfile.FloatText(f) == n.Value
 	}
 	return false
 }
@@ -443,7 +444,7 @@ func nodeValue(key string, n *yaml.Node, depth int) any {
 		}
 		return out
 	case yaml.ScalarNode:
-		tag := n.ShortTag()
+		tag := yamlfile.ShortTag(n)
 		if tag == "!!null" {
 			return nil
 		}
@@ -518,7 +519,7 @@ func valueNode(key string, v any) *yaml.Node {
 	case int64:
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.FormatInt(x, 10)}
 	case float64:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: strconv.FormatFloat(x, 'g', -1, 64)}
+		return yamlfile.Float(x)
 	case []any:
 		n := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
 		allScalar, width := true, 0

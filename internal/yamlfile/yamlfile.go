@@ -14,6 +14,10 @@
 //     Text PetalBook writes that a YAML 1.1 reader (PyYAML, say) would take for
 //     something else, `yes` or `1:20`, is quoted too (Text); YAML 1.2, which
 //     PetalBook reads, takes it for text either way.
+//   - A float is written in a form that reads as a float with no tag (Float):
+//     `1.0`, not `1`, which is an integer to every reader. The YAML package
+//     takes out a tag it thinks a reader would infer, so a float written
+//     `!!float 1` would come out `1`.
 //   - Unicode is written as it is, line ends are LF, and there are no `---` or
 //     `...` markers around a document.
 //
@@ -28,7 +32,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -85,13 +91,76 @@ func EncodeValue(v any) ([]byte, error) {
 }
 
 // ValueNode is the node of a Go value, its styles (the quoting of text) chosen
-// by the options Encode writes with.
+// by the options Encode writes with. A float64 in it is written as Float
+// writes it.
 func ValueNode(v any) (*yaml.Node, error) {
 	var n yaml.Node
-	if err := n.Dump(v, dumpOptions()...); err != nil {
+	if err := n.Dump(floatsAsNodes(v), dumpOptions()...); err != nil {
 		return nil, err
 	}
 	return &n, nil
+}
+
+// floatsAsNodes is v with each float64 in its maps and lists made a
+// floatValue, which the YAML package writes through MarshalYAML.
+func floatsAsNodes(v any) any {
+	switch x := v.(type) {
+	case float64:
+		return floatValue(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = floatsAsNodes(e)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = floatsAsNodes(e)
+		}
+		return out
+	}
+	return v
+}
+
+type floatValue float64
+
+func (f floatValue) MarshalYAML() (any, error) { return Float(float64(f)), nil }
+
+// Float is the node of a float. Its text reads as a float under YAML 1.2's
+// core schema with no tag: the shortest digits that give the number back,
+// with `.0` added to a whole number (`1.0`, `-0.0`), an exponent where Go
+// writes one (`1e+21`), and `.inf`, `-.inf`, `.nan`.
+func Float(f float64) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: FloatText(f)}
+}
+
+// FloatText is the text Float writes for f.
+func FloatText(f float64) string {
+	switch {
+	case math.IsNaN(f):
+		return ".nan"
+	case math.IsInf(f, 1):
+		return ".inf"
+	case math.IsInf(f, -1):
+		return "-.inf"
+	}
+	s := strconv.FormatFloat(f, 'g', -1, 64)
+	if !strings.ContainsAny(s, ".e") {
+		s += ".0"
+	}
+	return s
+}
+
+// ShortTag is the tag of n as YAML 1.2's core schema reads it. It is the YAML
+// package's, but for a plain `-0`: that is the integer 0 to the core schema
+// (and to YAML 1.1 readers), which the package takes for the float -0.
+func ShortTag(n *yaml.Node) string {
+	t := n.ShortTag()
+	if t == "!!float" && n.Kind == yaml.ScalarNode && n.Style == 0 && n.Value == "-0" {
+		return "!!int"
+	}
+	return t
 }
 
 // Clone is a copy of a tree. An alias in it refers to the copy of its anchor

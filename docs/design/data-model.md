@@ -53,8 +53,13 @@ status: 定稿
   indented under it (`  - item`), no line ever wrapped (a long title or a list
   written on one line stays on its line), double quotes where text needs them
   to stay text, and text a YAML 1.1 reader would take for something else
-  (`yes`, `off`, `1:20`) quoted as well. Reading a file the server wrote and
-  writing it again gives the same bytes. Blank lines between keys are not kept.
+  (`yes`, `off`, `1:20`) quoted as well. A number keeps its type with no tag:
+  a float is written so that it reads as a float (`1.0`, `-0.0`, `0.1`,
+  `1e+21`, `.inf`, `.nan`), an integer as its digits (`1`, exact past 2^53),
+  so a field's 1.0 is still a float after a save and a reload. A plain `-0` in
+  a file is the integer 0, as YAML 1.2's core schema reads it. Reading a file
+  the server wrote and writing it again gives the same bytes. Blank lines
+  between keys are not kept.
 - **Updated time** is not written into the file. The index derives it from the
   Git commit time.
 - **File name** is taken from the title, with characters the file system does
