@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route, Routes } from 'react-router'
 import type { FixtureServer } from '@/api/fixtures/server'
 import { FolderList, RecentList, TagList } from '@/pages/Lists'
@@ -13,6 +13,7 @@ import { byLabel, click, installDomShims, mount, settle, type FxMounted } from '
 import { browserPrefs, prefsStore, setPrefsStore, type PrefsStore } from '@/lib/prefsStore'
 import { readPrefs } from '@/lib/tablePrefs'
 import { forgetViewAs, startViewAs } from '@/lib/viewAs'
+import { setTextMeasure } from '@/lib/textWidth'
 
 // The folder as a table: subfolders first or mixed in, a column for each thing a page has, sort by a header, the filters
 // above it as chips, a star that fades in, a phone's rows, and where the person's choices are kept.
@@ -245,17 +246,53 @@ describe('on a phone', () => {
     }
   })
 
-  // Widths as a browser would give them: the meta line 100px, each chip 40px at its natural width, "+n" 20px; anything
-  // else 0. The chips' squeezable wrappers of before measured 0 here and showed everything.
-  const widths = () => {
+  // Widths as a browser would give them, read from the list's one probe row: every character of a text 6px (what a
+  // canvas measures), a tag or a source 34px more than its text, "+0" 20px and each more digit 7, a star 24, and the
+  // meta line `line` px beside it (jsdom has no CSS: the gaps are 0). What is read inside the rows is noted: nothing
+  // should be.
+  const widths = (initial = 66) => {
+    let line = initial
     const real = Element.prototype.getBoundingClientRect
+    const read: string[] = []
     Element.prototype.getBoundingClientRect = function (this: Element) {
-      const copy = this.parentElement?.matches('[data-slot="chip-measure"]') ?? false
-      const w = this.matches('[data-slot="row-meta"]') ? 100 : copy ? (this.hasAttribute('data-more') ? 20 : 40) : 0
+      if (this.closest('[data-slot="phone-rows"]')) read.push(this.outerHTML.slice(0, 80))
+      const i = this.parentElement?.matches('[data-probe="chips"]')
+        ? [...this.parentElement.children].indexOf(this)
+        : -1
+      const w = this.matches('[data-probe="meta"]')
+        ? line
+        : this.matches('[data-probe="star"]')
+          ? 24
+          : this.matches('[data-probe="folder"]')
+            ? 28
+            : i === 0 || i === 2
+              ? 46
+              : i === 1
+                ? 44
+                : i === 3
+                  ? 20
+                  : i === 4
+                    ? 27
+                    : 0
       return { width: w, height: 16, top: 0, left: 0, right: w, bottom: 16, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
     }
-    return () => void (Element.prototype.getBoundingClientRect = real)
+    setTextMeasure((text) => [...text].length * 6)
+    return Object.assign(
+      () => {
+        Element.prototype.getBoundingClientRect = real
+        setTextMeasure(undefined)
+      },
+      { read, setLine: (n: number) => void (line = n) },
+    )
   }
+  const rowOf = (name: string) =>
+    [...document.querySelectorAll<HTMLElement>('[data-slot="phone-rows"] > li')].find((r) =>
+      r.textContent?.includes(name),
+    )!
+  const shownChips = (row: Element) =>
+    [...row.querySelector('[data-slot="row-chips-shown"]')!.children].filter(
+      (c) => !c.matches('[data-slot="row-more"]'),
+    )
 
   it('shows the chips that fit at their natural widths and counts the rest in "+n"', async () => {
     const restore = phone()
@@ -263,20 +300,88 @@ describe('on a phone', () => {
     try {
       m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
       await settle(() => document.querySelector('[data-slot="phone-rows"]') !== null, 'the rows')
-      const bravo = [...document.querySelectorAll('[data-slot="phone-rows"] > li')].find((r) =>
-        r.textContent?.includes('Bravo'),
-      )!
-      // Three chips of 40 in 100: one, a gap and "+2" (40 + 4 + 20); two would need 108.
+      const bravo = rowOf('Bravo')
+      // Chips of 40 (x), 40 (书) and 46 (电影) in 66: one and "+2" (40 + 20); two would need 100.
       await settle(() => bravo.querySelector('[data-slot="row-more"]')?.textContent === '+2', 'the "+2"')
-      const box = bravo.querySelector('[data-slot="row-chips"]')!
-      const shown = [...box.querySelector('[data-slot="row-chips-shown"]')!.children].filter(
-        (c) => !c.matches('[data-slot="row-more"]'),
-      )
+      const shown = shownChips(bravo)
       expect(shown.map((c) => c.textContent)).toEqual(['x'])
       expect(shown[0].className).toMatch(/\bshrink-0\b/)
-      // The copies that are measured are out of the flow and never seen.
-      expect(box.querySelector('[data-slot="chip-measure"]')!.className).toMatch(/\binvisible\b.*\babsolute\b/)
+      // No copies are drawn to be measured, and no row's layout was read: only the list's probe.
+      expect(document.querySelector('[data-slot="chip-measure"]')).toBeNull()
+      expect(unmeasure.read).toEqual([])
     } finally {
+      unmeasure()
+      restore()
+    }
+  })
+
+  it('shows only "+n" when there is no room for even a capped chip, and nothing for a row without chips', async () => {
+    const restore = phone()
+    // A meta line of 30: after "+3" (20) there are 10 left, less than a capped chip's 34 + "M…".
+    const unmeasure = widths(30)
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => document.querySelector('[data-slot="row-more"]') !== null, 'the "+n"')
+      const bravo = rowOf('Bravo')
+      expect(bravo.querySelector('[data-slot="row-more"]')!.textContent).toBe('+3')
+      expect(shownChips(bravo)).toEqual([])
+      expect(bravo.querySelector('[data-slot="row-chips-text"]')!.textContent).toBe(
+        t.list.rowChips('x', t.fmt.list(['书', '电影'])),
+      )
+      // A folder has no chips: no "+n", no pill.
+      expect(rowOf('Sub').querySelector('[data-slot="row-chips"]')).toBeNull()
+    } finally {
+      unmeasure()
+      restore()
+    }
+  })
+
+  it('draws a row again only when what it shows changes, not when the width moves no "+n"', async () => {
+    const restore = phone()
+    const unmeasure = widths(66)
+    const observers: { cb: ResizeObserverCallback; els: Element[] }[] = []
+    const RealRO = window.ResizeObserver
+    window.ResizeObserver = class {
+      rec: { cb: ResizeObserverCallback; els: Element[] }
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, els: [] }
+        observers.push(this.rec)
+      }
+      observe(el: Element) {
+        this.rec.els.push(el)
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    let width = 300
+    const realWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!
+    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => width })
+    try {
+      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
+      await settle(() => rowOf('Bravo')?.querySelector('[data-slot="row-more"]')?.textContent === '+2', 'the "+2"')
+      const list = observers.find((o) => o.els.some((e) => e.matches('[data-slot="narrow-list"]')))!
+      // One observer, on the list: no row is observed.
+      expect(list.els).toHaveLength(1)
+      expect(observers.flatMap((o) => o.els).filter((e) => e.closest('[data-slot="phone-rows"]'))).toEqual([])
+      const resize = async (line: number) => {
+        unmeasure.setLine(line)
+        width += 10
+        await act(async () => list.cb([], {} as ResizeObserver))
+      }
+      // A meta line says what its chips are each time it is drawn: the count is how many were drawn.
+      const drawn = vi.spyOn(t.list, 'rowChips')
+      // 66 → 70: Bravo still shows one chip and "+2"; nothing is drawn.
+      await resize(70)
+      expect(drawn).toHaveBeenCalledTimes(0)
+      // 70 → 100: Bravo shows two and "+1"; its meta line alone is drawn again (Alpha's one source and Charlie's one tag
+      // fit at any of these widths).
+      await resize(100)
+      expect(rowOf('Bravo').querySelector('[data-slot="row-more"]')!.textContent).toBe('+1')
+      expect(drawn).toHaveBeenCalledTimes(1)
+      drawn.mockRestore()
+    } finally {
+      Object.defineProperty(Element.prototype, 'clientWidth', realWidth)
+      window.ResizeObserver = RealRO
       unmeasure()
       restore()
     }
@@ -330,27 +435,6 @@ describe('on a phone', () => {
       expect(bravo.querySelector('[data-slot="row-more"]')!.closest('[aria-hidden="true"]')).not.toBeNull()
     } finally {
       unmeasure()
-      restore()
-    }
-  })
-
-  it('watches the sizes of all its rows with one observer', async () => {
-    const restore = phone()
-    // The observers that watch elements of the rows (other parts of the page have observers of their own). The one
-    // shared observer may have been made by an earlier test, so its calls are what is counted, not the constructor.
-    const watching = new Map<object, number>()
-    const proto = window.ResizeObserver.prototype
-    const real = proto.observe
-    proto.observe = function (this: ResizeObserver, el: Element) {
-      if (el.closest('[data-slot="phone-rows"]')) watching.set(this, (watching.get(this) ?? 0) + 1)
-    }
-    try {
-      m = await mount(shell, { fixtures: true, entries: (server) => (seed(server), ['/s/default/f/Notes']) })
-      await settle(() => document.querySelectorAll('[data-slot="row-chips"]').length >= 2, 'rows with chips')
-      expect(watching.size).toBe(1)
-      expect([...watching.values()][0]).toBeGreaterThanOrEqual(3)
-    } finally {
-      proto.observe = real
       restore()
     }
   })

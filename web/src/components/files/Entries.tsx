@@ -41,24 +41,31 @@ export interface EntryState {
 // "Open in new tab" opens it in a new tab. Without `write` there is no selection and every click is the browser's.
 export function useEntryClick(state: EntryState) {
   const { write } = useSpacePermissions()
-  return (e: MouseEvent) => {
-    // Selecting is for moving and deleting: without `write` the click just opens.
-    if (!write) return
-    if (!(e.shiftKey || e.metaKey || e.ctrlKey)) return
-    e.preventDefault()
-    state.pick({ shift: e.shiftKey && !e.metaKey && !e.ctrlKey })
-  }
+  return (e: MouseEvent) => entryClick(write, e, state.pick)
+}
+
+/** The rule itself, for a list that reads `write` once for all its rows. */
+export function entryClick(write: boolean, e: MouseEvent, pick: (mods: Picked) => void) {
+  // Selecting is for moving and deleting: without `write` the click just opens.
+  if (!write) return
+  if (!(e.shiftKey || e.metaKey || e.ctrlKey)) return
+  e.preventDefault()
+  pick({ shift: e.shiftKey && !e.metaKey && !e.ctrlKey })
 }
 
 export function useDragSource(state: EntryState) {
+  return useDragSourceAs(useSpacePermissions().write, state.dragItems)
+}
+
+/** The same, with `write` given by the caller (a list that reads it once); `dragItems` is called when a drag starts. */
+export function useDragSourceAs(write: boolean, dragItems: () => FileItem[]) {
   const [dragging, setDragging] = useState(false)
-  const { write } = useSpacePermissions()
   return {
     dragging,
     props: {
       draggable: write,
       onDragStart: (e: DragEvent) => {
-        startDrag(e, state.dragItems())
+        startDrag(e, dragItems())
         setDragging(true)
       },
       onDragEnd: () => {

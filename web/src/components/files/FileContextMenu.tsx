@@ -206,6 +206,9 @@ function FavoriteItem({ item }: { item: FileItem }) {
   )
 }
 
+/** Whether the entries here have the menu (and so the "…" button): a list sizes its rows' room by it. */
+export const useHasEntryMenu = () => useContext(Open) !== null
+
 // The button at the end of an entry that opens the same menu, for touch.
 export function MoreButton({ label, className = '' }: { label: string; className?: string }) {
   const open = useContext(Open)
