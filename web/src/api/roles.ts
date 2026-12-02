@@ -2,14 +2,15 @@
 // Only the administration uses them (the role pages, the roles of a person and of a group), so they sit apart from the
 // main bundle. What a space's role picker reads is spaceApi(space).roles.
 
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { enc, request } from './client'
-import type { CustomRole, RoleDetail, RoleInput, RoleLevel, RoleList } from './types'
+import type { CustomRole, HeldRoleList, RoleDetail, RoleInput, RoleLevel, RoleList } from './types'
 
 export const roleKeys = {
   all: (tenant: string) => ['admin', 'roles', tenant] as const,
   list: (tenant: string) => ['admin', 'roles', tenant, 'list'] as const,
   one: (tenant: string, id: string) => ['admin', 'roles', tenant, 'one', id] as const,
+  held: (tenant: string, kind: 'user' | 'group', id: string) => ['admin', 'roles', tenant, 'held', kind, id] as const,
 }
 
 const base = (tenant: string) => `/admin/tenants/${enc(tenant)}/roles`
@@ -17,6 +18,8 @@ const base = (tenant: string) => `/admin/tenants/${enc(tenant)}/roles`
 export const rolesApi = {
   list: (tenant: string, level?: RoleLevel, signal?: AbortSignal) =>
     request<RoleList>(`${base(tenant)}${level ? `?level=${level}` : ''}`, { signal }),
+  heldBy: (tenant: string, kind: 'user' | 'group', id: string, signal?: AbortSignal) =>
+    request<HeldRoleList>(`${base(tenant)}?heldBy=${kind}:${enc(id)}`, { signal }),
   one: (tenant: string, id: string, signal?: AbortSignal) =>
     request<RoleDetail>(`${base(tenant)}/${enc(id)}`, { signal }),
   create: (tenant: string, input: RoleInput) =>
@@ -98,35 +101,25 @@ export function useRevokeRole(tenant: string) {
   })
 }
 
-// The organisation roles a person or a group holds directly. The server has no read of that (a role lists its holders,
-// and the page of a person or a group would need the other way round), so it is worked out from the list: each role
-// that somebody of that kind holds is read for its holders, up to 200 of them. `partial` is true while a role the person
-// may hold is held by more than that many, so that its holders are not all listed.
+// The organisation roles a person or a group holds, in one read (`?heldBy=`): the ones given to them (`direct`) and, for a
+// person, the ones their groups give (`viaGroups`, read only here). The list of all roles is read beside it for what may
+// still be added.
 export function useSubjectRoles(tenant: string, kind: 'user' | 'group', id: string, enabled = true) {
   const list = useRoleList(tenant, enabled)
-  const held = (list.data?.roles ?? []).filter(
-    (r) => r.scope === 'tenant' && (kind === 'user' ? r.people : r.groups) > 0,
-  )
-  const details = useQueries({
-    queries: held.map((r) => ({
-      queryKey: roleKeys.one(tenant, r.id),
-      queryFn: ({ signal }: { signal: AbortSignal }) => rolesApi.one(tenant, r.id, signal),
-      staleTime: 5_000,
-    })),
+  const held = useQuery({
+    queryKey: roleKeys.held(tenant, kind, id),
+    queryFn: ({ signal }) => rolesApi.heldBy(tenant, kind, id, signal),
+    enabled: enabled && tenant !== '' && id !== '',
+    staleTime: 5_000,
   })
-  const roles = held.filter((_, i) =>
-    (kind === 'user' ? details[i]?.data?.holders.people : details[i]?.data?.holders.groups)?.some((h) => h.id === id),
-  )
-  const partial = held.some((r) => (kind === 'user' ? r.people : r.groups) > 200)
   return {
     list,
-    roles,
-    pending: list.isPending || details.some((d) => d.isPending),
-    error: list.isError || details.some((d) => d.isError),
-    partial,
+    roles: held.data?.roles ?? [],
+    pending: list.isPending || held.isPending,
+    error: list.isError || held.isError,
     retry: () => {
       void list.refetch()
-      details.forEach((d) => void d.refetch())
+      void held.refetch()
     },
   }
 }

@@ -4,7 +4,16 @@
 // so with `fx.fail`.
 
 import registries from '../../generated/registries.json' with { type: 'json' }
-import type { BuiltInOrgRole, BuiltInSpaceRole, CustomRole, Permission, RoleDetail, RoleHolder } from '../../types.ts'
+import type {
+  BuiltInOrgRole,
+  BuiltInSpaceRole,
+  CustomRole,
+  HeldRole,
+  HeldRoleList,
+  Permission,
+  RoleDetail,
+  RoleHolder,
+} from '../../types.ts'
 import type { RoleRec } from '../data/admin.ts'
 import type { FixtureData, SpaceData } from '../data/model.ts'
 import { Refusal, find, newId, remove, reply, rfc3339, type Ctx, type Route } from '../kit.ts'
@@ -99,7 +108,10 @@ function view(d: FixtureData, tenant: string, r: RoleRec): CustomRole {
     permissions: permissionsOfKeys(r.keys),
     people: held.people.length,
     groups: held.groups.length,
-    spaces: new Set([...held.people, ...held.groups].map((h) => h.space)).size,
+    // The server leaves it out for a role no space holds.
+    ...(held.people.length + held.groups.length > 0
+      ? { spaces: new Set([...held.people, ...held.groups].map((h) => h.space)).size }
+      : {}),
   }
 }
 
@@ -141,12 +153,42 @@ function check(
   }
 }
 
+// GET …/roles?heldBy=user:{id}|group:{id}: the organisation roles a person or a group holds, directly and (for a person)
+// through their groups. Someone of another organisation is held by none of this one's roles, so the list is empty.
+function heldRoles(c: Ctx, tenant: string, heldBy: string): HeldRoleList {
+  const [kind, ...rest] = heldBy.split(':')
+  const id = rest.join(':')
+  if ((kind !== 'user' && kind !== 'group') || id === '' || c.query.get('level') === 'space')
+    throw new Refusal(400, 'invalid', 'heldBy is user:{id} or group:{id}.')
+  const mine = kind === 'user' ? A(c).groups.filter((g) => g.members.includes(id)) : []
+  const roles: HeldRole[] = []
+  for (const r of [...rolesOf(c.data, tenant)].filter((x) => x.scope === 'tenant').sort(byName)) {
+    const direct = r.holders.some((h) => h.kind === kind && h.id === id)
+    const via = mine.filter((g) => r.holders.some((h) => h.kind === 'group' && h.id === g.id))
+    if (!direct && via.length === 0) continue
+    roles.push({
+      id: r.id,
+      scope: 'tenant',
+      name: r.name,
+      description: r.description,
+      keys: r.keys,
+      created: r.created,
+      updated: r.updated,
+      direct,
+      viaGroups: via.map((g) => ({ id: g.id, name: g.name })),
+    })
+  }
+  return { roles }
+}
+
 export const roleRoutes: Route[] = [
   [
     'GET',
     '/api/admin/tenants/:tenant/roles',
     (c) => {
       const tenant = tenantOf(c)
+      const heldBy = c.query.get('heldBy')
+      if (heldBy !== null) return heldRoles(c, tenant, heldBy)
       const level = c.query.get('level')
       if (level !== null && level !== 'tenant' && level !== 'space')
         throw new Refusal(400, 'invalid_role', 'Level is tenant or space.')

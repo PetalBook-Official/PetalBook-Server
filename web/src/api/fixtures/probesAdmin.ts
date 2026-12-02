@@ -7,12 +7,6 @@ import { newDomain } from './routes/admin.ts'
 
 // What the contract suite does not record, and why.
 export const ADMIN_UNRECORDED: Record<string, string> = {
-  // Custom roles (3.7): no contract case makes a role yet (the Go API tests do).
-  'GET /api/admin/tenants/{}/roles 200': 'no contract case lists roles yet (the Go API tests do)',
-  'POST /api/admin/tenants/{}/roles 201': 'no contract case makes a role yet (the Go API tests do)',
-  'GET /api/admin/tenants/{}/roles/{} 200': 'no contract case reads a role yet (the Go API tests do)',
-  'PATCH /api/admin/tenants/{}/roles/{} 200': 'no contract case changes a role yet (the Go API tests do)',
-  'GET /api/spaces/default/roles 200': 'the contract server has no organization, so no space role to offer',
   'GET /api/admin/tenants/{}/members 200':
     'no contract case lists an organisation members page yet (the Go API tests do)',
   'PATCH /api/admin/tenants/{}/members/{} 200': 'no contract case changes a membership yet (the Go API tests do)',
@@ -21,7 +15,6 @@ export const ADMIN_UNRECORDED: Record<string, string> = {
   'GET /api/users/{}/passkeys 200': 'the suite has no person with a passkey',
   'POST /api/users/{}/password-reset 200': 'needs mail',
   'GET /api/admin/tenants/{}/overview 200': 'no contract case reads a tenant overview yet',
-  'GET /api/admin/groups/{}/spaces 200': 'no contract case reads a group spaces list yet',
   'POST /api/admin/groups/{}/members/batch 200': 'no contract case adds people to a group in a batch yet',
   'PUT /api/admin/mail 200': 'needs mail',
   'POST /api/admin/mail/test 200': 'needs mail',
@@ -355,6 +348,8 @@ export function adminProbes(fx: FixtureServer): Call[] {
     // custom roles and who holds them
     ['GET', R],
     ['GET', `${R}?level=space`],
+    ['GET', `${R}?heldBy=user:01FXDAVE01`],
+    ['GET', `${R}?heldBy=group:01GPONE001`],
     ['POST', R, { scope: 'tenant', name: 'Helpers', description: '', keys: ['tenant.groups.read'] }],
     ['POST', R, { scope: 'space', name: 'Writers', keys: ['space.read', 'space.write'] }],
     ['GET', `${R}/01JRPROBE1`],

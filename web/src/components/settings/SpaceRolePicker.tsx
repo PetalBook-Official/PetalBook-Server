@@ -44,10 +44,11 @@ export function startRole(options: readonly RoleOption[], want: string): string 
 }
 
 // The select of a member's or a group's role. With the organisation's own roles the choices are in two groups; a choice
-// the caller may not give is listed, disabled, with the reason; a role held that is not among the choices (a custom one
-// for someone who cannot read the list) is shown by its name or what it gives.
+// the caller may not give is listed, disabled, with the reason; a role held that is not among the choices (one that no
+// longer exists) is shown as it is.
 export function SpaceRoleSelect({
   value,
+  roleName,
   permissions,
   choices,
   names,
@@ -57,6 +58,8 @@ export function SpaceRoleSelect({
   onChange,
 }: {
   value: RoleRef
+  // The name the server says for a custom role held.
+  roleName?: string
   permissions: readonly Permission[]
   choices: readonly SpaceRoleChoice[]
   names: RoleNames
@@ -84,7 +87,7 @@ export function SpaceRoleSelect({
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
     >
-      {!listed && <option value={value}>{spaceRoleName(value, permissions, names)}</option>}
+      {!listed && <option value={value}>{spaceRoleName(value, permissions, names, roleName)}</option>}
       {custom ? (
         <>
           <optgroup label={tr.space.builtInGroup}>{choices.filter((c) => c.builtIn).map(option)}</optgroup>

@@ -522,7 +522,7 @@ function GroupSpaces({ group }: { group: Group }) {
           {items.map((s) => (
             <li key={s.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
               <span className="min-w-0 truncate">{s.name}</span>
-              <Badge variant="outline">{spaceRoleName(s.role, s.permissions)}</Badge>
+              <Badge variant="outline">{spaceRoleName(s.role, s.permissions, undefined, s.roleName)}</Badge>
             </li>
           ))}
         </ul>

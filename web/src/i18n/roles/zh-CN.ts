@@ -117,7 +117,7 @@ export const rolesZhCN = {
 
   subject: {
     title: '角色',
-    personHelp: (name: string) => `${name}直接持有的组织角色；通过组得到的角色在组里管理。`,
+    personHelp: (name: string) => `${name}直接持有的组织角色；通过组得到的角色会注明来源，要在组里管理。`,
     groupHelp: '这个组持有的组织角色，组里的每个人都拥有它们。',
     none: '没有自定义角色。',
     add: '添加角色',
@@ -135,7 +135,7 @@ export const rolesZhCN = {
     cancel: '取消',
     confirm: '添加',
     adding: '添加中…',
-    partial: '列表只包含每个角色的前 200 位持有者；人数更多的角色可能没有列出这个人。',
+    viaGroup: (groups: string) => `通过${groups}`,
   },
 
   space: {

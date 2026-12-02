@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useGrantRole, useRevokeRole, useSubjectRoles } from '@/api/roles'
-import type { CustomRole, OrgMember } from '@/api/types'
+import type { HeldRole, OrgMember } from '@/api/types'
 import { FormMessage } from '@/components/auth/Field'
 import { ErrorState, PageFallback, Spinner } from '@/components/common'
 import { ResponsiveDialog } from '@/components/people/ResponsiveDialog'
@@ -38,7 +38,8 @@ export function SubjectRoles({
   if (subject.pending) return <PageFallback />
   if (subject.error) return <ErrorState message={tr.subject.loadFailed} onRetry={subject.retry} />
   const all = (subject.list.data?.roles ?? []).filter((r) => r.scope === 'tenant')
-  const addable = all.filter((r) => !subject.roles.some((x) => x.id === r.id))
+  // What is held directly is taken back here; what a group gives is the group's to take back.
+  const addable = all.filter((r) => !subject.roles.some((x) => x.id === r.id && x.direct))
   const limits = subject.list.data?.limits
   const give = async () => {
     const role = all.find((r) => r.id === choice)
@@ -52,7 +53,7 @@ export function SubjectRoles({
       setError(roleError(e))
     }
   }
-  const take = async (role: CustomRole) => {
+  const take = async (role: HeldRole) => {
     setError('')
     try {
       await revoke.mutateAsync({ id: role.id, kind, subject: id })
@@ -84,8 +85,17 @@ export function SubjectRoles({
                 <div className="truncate text-xs text-muted-foreground">
                   {r.description || tr.keysCount(r.keys.length)}
                 </div>
+                {r.viaGroups.length > 0 && (
+                  <div
+                    className="truncate text-xs text-muted-foreground"
+                    data-via-groups
+                    title={tr.subject.viaGroup(r.viaGroups.map((g) => g.name).join(', '))}
+                  >
+                    {tr.subject.viaGroup(r.viaGroups.map((g) => g.name).join(', '))}
+                  </div>
+                )}
               </div>
-              {canManage && (
+              {canManage && r.direct && (
                 <RowMenu
                   label={t.fmt.labelled(tr.subject.remove, r.name)}
                   actions={[
@@ -103,7 +113,6 @@ export function SubjectRoles({
           ))}
         </ul>
       )}
-      {subject.partial && <p className="text-xs text-muted-foreground">{tr.subject.partial}</p>}
       {canManage &&
         (addable.length === 0 ? (
           <p className="text-xs text-muted-foreground">{tr.subject.noneLeft}</p>

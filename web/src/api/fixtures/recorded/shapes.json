@@ -328,6 +328,13 @@
   "message": "string",
   "permission": "string"
  },
+ "DELETE /api/admin/tenants/{}/roles/{} 409": {
+  "error": "string",
+  "groups": "number",
+  "members": "number",
+  "message": "string",
+  "spaces": "number"
+ },
  "DELETE /api/admin/tenants/{}/secrets/{} 200": {
   "secrets": [
    {
@@ -868,6 +875,7 @@
      },
      "created?": "boolean",
      "deleted?": "number",
+     "description?": "boolean",
      "disabled?": "boolean",
      "domain?": "string",
      "dryRun?": "boolean",
@@ -941,12 +949,16 @@
      },
      "fromName?": "string",
      "group?": "string",
+     "groups?": "number",
      "history?": "boolean",
      "host?": "string",
      "item?": "string",
      "job?": "string",
      "join?": "string",
      "key?": "string",
+     "keys?": [
+      "string"
+     ],
      "layer?": "string",
      "limit?": "number",
      "method?": "string",
@@ -982,6 +994,7 @@
      ],
      "remoteExempt?": "boolean",
      "removed?": "boolean",
+     "replacedWith?": "string",
      "restrictOrgs?": "boolean",
      "result?": "string",
      "results?": [
@@ -1000,6 +1013,10 @@
         "old": "string"
        }
       ]
+     },
+     "roleName?": {
+      "new": "string",
+      "old": "string"
      },
      "rows?": "number",
      "rules?": {
@@ -1058,6 +1075,10 @@
         "string"
        ]
       ]
+     },
+     "subject?": {
+      "id": "string",
+      "kind": "string"
      },
      "tenant?": "string",
      "to?": {
@@ -1420,6 +1441,20 @@
     "name": "string",
     "userId": "string",
     "username": "string"
+   }
+  ],
+  "next": "string"
+ },
+ "GET /api/admin/groups/{}/spaces 200": {
+  "items": [
+   {
+    "id": "string",
+    "name": "string",
+    "permissions": [
+     "string"
+    ],
+    "role": "string",
+    "roleName?": "string"
    }
   ],
   "next": "string"
@@ -2345,6 +2380,105 @@
   "error": "string",
   "message": "string"
  },
+ "GET /api/admin/tenants/{}/roles 200": {
+  "builtIn?": [
+   {
+    "keys": [
+     "string"
+    ],
+    "name": "string"
+   }
+  ],
+  "limits?": {
+   "description": "number",
+   "name": "number",
+   "perPerson": "number",
+   "roles": "number"
+  },
+  "roles": [
+   {
+    "created": "string",
+    "description": "string",
+    "direct?": "boolean",
+    "groups?": "number",
+    "id": "string",
+    "keys": [
+     "string"
+    ],
+    "name": "string",
+    "people?": "number",
+    "permissions?": [
+     "string"
+    ],
+    "scope": "string",
+    "spaces?": "number",
+    "updated": "string",
+    "viaGroups?": [
+     {
+      "id": "string",
+      "name": "string"
+     }
+    ]
+   }
+  ],
+  "spaceBuiltIn?": [
+   {
+    "keys": [
+     "string"
+    ],
+    "name": "string",
+    "permissions": [
+     "string"
+    ]
+   }
+  ]
+ },
+ "GET /api/admin/tenants/{}/roles 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "GET /api/admin/tenants/{}/roles/{} 200": {
+  "holders": {
+   "groups": [
+    {
+     "id": "string",
+     "kind": "string",
+     "name": "string",
+     "since": "string",
+     "space": "string",
+     "spaceName": "string"
+    }
+   ],
+   "people": [
+    {
+     "id": "string",
+     "kind": "string",
+     "name": "string",
+     "since": "string",
+     "space?": "string",
+     "spaceName?": "string",
+     "username": "string"
+    }
+   ]
+  },
+  "role": {
+   "created": "string",
+   "description": "string",
+   "groups": "number",
+   "id": "string",
+   "keys": [
+    "string"
+   ],
+   "name": "string",
+   "people": "number",
+   "permissions?": [
+    "string"
+   ],
+   "scope": "string",
+   "spaces?": "number",
+   "updated": "string"
+  }
+ },
  "GET /api/admin/tenants/{}/secrets 200": {
   "secrets": [
    {
@@ -2920,6 +3054,7 @@
   "spaces": [
    {
     "directRole": "string",
+    "directRoleName?": "string",
     "disabled": "boolean",
     "id": "string",
     "inbox": "string",
@@ -2929,6 +3064,7 @@
     ],
     "personal": "boolean",
     "role": "string",
+    "roleName?": "string",
     "storage?": {
      "assets": "string",
      "cache": "string",
@@ -3797,6 +3933,7 @@
      "string"
     ],
     "role": "string",
+    "roleName?": "string",
     "source": "string",
     "yours": "boolean"
    }
@@ -3807,11 +3944,13 @@
      "string"
     ],
     "effectiveRole": "string",
+    "effectiveRoleName?": "string",
     "name": "string",
     "permissions": [
      "string"
     ],
     "role": "string",
+    "roleName?": "string",
     "userId": "string",
     "username": "string",
     "viaGroups": "boolean",
@@ -3831,11 +3970,13 @@
   "items": [
    {
     "directRole": "string",
+    "directRoleName?": "string",
     "groups": [
      {
       "groupId": "string",
       "name": "string",
-      "role": "string"
+      "role": "string",
+      "roleName?": "string"
      }
     ],
     "name": "string",
@@ -3843,6 +3984,7 @@
      "string"
     ],
     "role": "string",
+    "roleName?": "string",
     "userId": "string",
     "username": "string",
     "you": "boolean"
@@ -4129,6 +4271,20 @@
  "GET /api/spaces/{}/remote/assets 404": {
   "error": "string",
   "message": "string"
+ },
+ "GET /api/spaces/{}/roles 200": {
+  "roles": [
+   {
+    "assignable": "boolean",
+    "builtIn": "boolean",
+    "description": "string",
+    "id": "string",
+    "name": "string",
+    "permissions": [
+     "string"
+    ]
+   }
+  ]
  },
  "GET /api/spaces/{}/sources 200": {
   "sources": [
@@ -4685,6 +4841,21 @@
   "error": "string",
   "message": "string"
  },
+ "PATCH /api/admin/tenants/{}/roles/{} 200": {
+  "role": {
+   "created": "string",
+   "description": "string",
+   "groups": "number",
+   "id": "string",
+   "keys": [
+    "string"
+   ],
+   "name": "string",
+   "people": "number",
+   "scope": "string",
+   "updated": "string"
+  }
+ },
  "PATCH /api/prefs 200": {
   "personal": "boolean"
  },
@@ -4792,6 +4963,7 @@
    "string"
   ],
   "role": "string",
+  "roleName?": "string",
   "source": "string",
   "yours": "boolean"
  },
@@ -5561,6 +5733,24 @@
  "POST /api/admin/tenants/{}/providers 400": {
   "error": "string",
   "message": "string"
+ },
+ "POST /api/admin/tenants/{}/roles 201": {
+  "role": {
+   "created": "string",
+   "description": "string",
+   "groups": "number",
+   "id": "string",
+   "keys": [
+    "string"
+   ],
+   "name": "string",
+   "people": "number",
+   "permissions?": [
+    "string"
+   ],
+   "scope": "string",
+   "updated": "string"
+  }
  },
  "POST /api/admin/tenants/{}/storage/target/check 403": {
   "error": "string",
@@ -6377,6 +6567,7 @@
    "string"
   ],
   "role": "string",
+  "roleName?": "string",
   "userId": "string",
   "username": "string",
   "you": "boolean"

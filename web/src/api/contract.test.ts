@@ -2787,6 +2787,145 @@ function suite(target: Target) {
         })
       })
 
+      describe('custom roles of an organisation', () => {
+        it('are made, read, held directly and through a group, and named beside their id in a space', async () => {
+          const was = await siteValue(admin, 'features.tenancy')
+          await call(admin, 'PUT', '/api/admin/settings/features.tenancy', { value: true })
+          const username = uniq('cr')
+          const made = await call(admin, 'POST', '/api/admin/tenants', {
+            slug: `qc${run}`
+              .toLowerCase()
+              .replace(/[^a-z0-9]/g, '')
+              .slice(0, 24),
+            name: 'Custom roles',
+            admin: { username },
+          })
+          expect(made.status).toBe(201)
+          const tenantId = made.json.id as string
+          try {
+            const owner = browser()
+            const accepted = await call(owner, 'POST', '/api/invites/accept', {
+              token: made.json.invite.token,
+              username,
+              name: 'Roles Admin',
+              password: 'a-long-password',
+            })
+            expect(accepted.status, JSON.stringify(accepted.json)).toBe(201)
+            created.users.push(accepted.json.user.id)
+            const me = accepted.json.user.id as string
+            // A second person of the organisation, whom the roles are shown to.
+            const invite = await call(owner, 'POST', '/api/invites', { role: 'member', days: 1 })
+            expect(invite.status).toBe(201)
+            const other = browser()
+            const second = await call(other, 'POST', '/api/invites/accept', {
+              token: invite.json.token,
+              username: uniq('cs'),
+              name: 'Second',
+              password: 'a-long-password',
+            })
+            expect(second.status, JSON.stringify(second.json)).toBe(201)
+            created.users.push(second.json.user.id)
+
+            const R = `/api/admin/tenants/${tenantId}/roles`
+            const tenantRole = await call(owner, 'POST', R, {
+              scope: 'tenant',
+              name: 'Auditors',
+              description: 'Reads the log',
+              keys: ['tenant.audit.read', 'tenant.users.read'],
+            })
+            expect(tenantRole.status, JSON.stringify(tenantRole.json)).toBe(201)
+            const auditors = tenantRole.json.role.id as string
+            const spaceRole = await call(owner, 'POST', R, {
+              scope: 'space',
+              name: 'Moderator',
+              keys: ['space.read', 'space.write', 'space.members.manage'],
+            })
+            expect(spaceRole.status).toBe(201)
+            const moderator = spaceRole.json.role.id as string
+            const all = await call(owner, 'GET', R)
+            expect((all.json.roles as { id: string }[]).map((r) => r.id).sort()).toEqual([auditors, moderator].sort())
+            expect((await call(owner, 'GET', `${R}?level=space`)).json.roles).toHaveLength(1)
+            expect((await call(owner, 'GET', `${R}/${moderator}`)).status).toBe(200)
+            const patched = await call(owner, 'PATCH', `${R}/${auditors}`, { description: 'Reads the audit log' })
+            expect(patched.json.role.description).toBe('Reads the audit log')
+
+            // Held directly, then through a group too: one read says both.
+            expect((await call(owner, 'PUT', `${R}/${auditors}/holders/user/${me}`)).status).toBe(204)
+            expect((await call(owner, 'GET', `${R}/${auditors}`)).json.holders.people).toHaveLength(1)
+            const mine = await call(owner, 'GET', `${R}?heldBy=user:${me}`)
+            expect(mine.json.roles.map((r: { id: string; direct: boolean }) => [r.id, r.direct])).toEqual([
+              [auditors, true],
+            ])
+            const group = await call(owner, 'POST', '/api/admin/groups', { name: uniq('Crew'), source: 'local' })
+            expect(group.status).toBe(201)
+            const crew = group.json.id as string
+            expect((await call(owner, 'POST', `/api/admin/groups/${crew}/members`, { userIds: [me] })).status).toBe(200)
+            expect((await call(owner, 'PUT', `${R}/${auditors}/holders/group/${crew}`)).status).toBe(204)
+            const both = await call(owner, 'GET', `${R}?heldBy=user:${me}`)
+            expect(both.json.roles[0].viaGroups.map((g: { id: string }) => g.id)).toEqual([crew])
+            const theirs = await call(owner, 'GET', `${R}?heldBy=group:${crew}`)
+            expect(theirs.json.roles.map((r: { id: string }) => r.id)).toEqual([auditors])
+            // Somebody who is not of the organisation holds none of its roles; nor is it told which.
+            for (const who of [`user:${accepted.json.user.id.replace(/.$/, '0')}`, 'group:01ZZZZZZZZ'])
+              expect((await call(owner, 'GET', `${R}?heldBy=${who}`)).json).toEqual({ roles: [] })
+            expect((await call(owner, 'GET', `${R}?heldBy=nobody`)).status).toBe(400)
+
+            // In a space of the organisation: a member and a group hold the space role, and it is named.
+            const space = await call(owner, 'POST', '/api/spaces', { name: 'Roles space' })
+            expect(space.status).toBe(201)
+            const sp = space.json.id as string
+            const offered = await call(owner, 'GET', `/api/spaces/${sp}/roles`)
+            expect((offered.json.roles as { id: string }[]).map((r) => r.id)).toContain(moderator)
+            const added = await call(owner, 'POST', `/api/spaces/${sp}/members`, {
+              username: second.json.user.username,
+              role: moderator,
+            })
+            expect(added.status, JSON.stringify(added.json)).toBe(201)
+            expect(added.json.roleName).toBe('Moderator')
+            // The group comes with a built-in role and is changed to the custom one: both are read, named or not.
+            expect(
+              (await call(owner, 'POST', `/api/spaces/${sp}/groups`, { groupId: crew, role: 'viewer' })).status,
+            ).toBe(201)
+            const plain = await call(owner, 'GET', `/api/admin/groups/${crew}/spaces`)
+            expect(plain.json.items[0].roleName).toBeUndefined()
+            const changed = await call(owner, 'PATCH', `/api/spaces/${sp}/groups/${crew}`, { role: moderator })
+            expect([changed.status, changed.json.roleName]).toEqual([200, 'Moderator'])
+            const members = await call(owner, 'GET', `/api/spaces/${sp}/members`)
+            expect(members.json.members.find((m: Member) => m.userId === second.json.user.id).roleName).toBe(
+              'Moderator',
+            )
+            expect(members.json.groups[0].roleName).toBe('Moderator')
+            const theirSpaces = (await call(other, 'GET', '/api/spaces')).json.spaces as SpaceInfo[]
+            expect(theirSpaces.find((x) => x.id === sp)).toMatchObject({ role: moderator, roleName: 'Moderator' })
+            expect((await call(owner, 'GET', `/api/spaces/${sp}/members/effective`)).status).toBe(200)
+            expect((await call(owner, 'GET', `/api/admin/groups/${crew}/spaces`)).json.items[0].roleName).toBe(
+              'Moderator',
+            )
+
+            // Held, a space role says in how many spaces, and is deleted with the role to put in its place; the
+            // people it reached read the built-in role with no name.
+            const one = await call(owner, 'GET', `${R}/${moderator}`)
+            expect([one.json.role.spaces, one.json.holders.people.length]).toEqual([1, 1])
+            expect(
+              (await call(owner, 'GET', R)).json.roles.find((r: { id: string }) => r.id === moderator).spaces,
+            ).toBe(1)
+            const inUse = await call(owner, 'DELETE', `${R}/${moderator}`)
+            expect([inUse.status, inUse.json.error]).toEqual([409, 'role_in_use'])
+            expect((await call(owner, 'DELETE', `${R}/${moderator}?replaceWith=viewer`)).status).toBe(204)
+            const after = await call(owner, 'GET', `/api/spaces/${sp}/members`)
+            expect(after.json.members.find((m: Member) => m.userId === second.json.user.id)).toMatchObject({
+              role: 'viewer',
+            })
+            expect((await call(owner, 'DELETE', `${R}/${auditors}/holders/group/${crew}`)).status).toBe(204)
+            expect((await call(owner, 'DELETE', `${R}/${auditors}/holders/user/${me}`)).status).toBe(204)
+            expect((await call(owner, 'GET', `${R}?heldBy=user:${me}`)).json).toEqual({ roles: [] })
+          } finally {
+            await call(admin, 'PATCH', `/api/admin/tenants/${tenantId}`, { disabled: true })
+            await call(admin, 'PUT', '/api/admin/settings/features.tenancy', { value: was })
+          }
+        })
+      })
+
       describe('members and permissions', () => {
         it('finds people of the tenant by name for the picker, and adds a batch of rows: checked first (dry run), then applied', async () => {
           const owner = await newMember(uniq('bo'))
@@ -7787,6 +7926,10 @@ function suite(target: Target) {
         // Administration records the capacity it was done in; the rest has none.
         expect([null, 'site_admin', 'tenant_admin']).toContain(r.capacity)
       }
+      // A change of a group's role in a space says the role before and after: read by its kind, so that the busy
+      // tail of a long run does not push it out of the page above.
+      const changed = await adminApi.audit({ kind: 'space_group_changed', limit: 20 })
+      expect(changed.items.length).toBeGreaterThan(0)
       const some = await adminApi.audit({ category: ['security', 'admin'], limit: 200 })
       expect(some.items.every((r) => r.category === 'security' || r.category === 'admin')).toBe(true)
       const none = await adminApi.audit({ from: '2999-01-01' })

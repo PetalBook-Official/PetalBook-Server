@@ -210,7 +210,7 @@ function MemberList({ space, members, manage }: { space: SpaceInfo; members: Mem
                   <span className="text-xs text-muted-foreground">
                     {tg.space.viaGroups}
                     {m.effectiveRole && m.effectiveRole !== m.role
-                      ? ` · ${tg.space.effective(spaceRoleName(m.effectiveRole, m.effectivePermissions, picker.names))}`
+                      ? ` · ${tg.space.effective(spaceRoleName(m.effectiveRole, m.effectivePermissions, picker.names, m.effectiveRoleName))}`
                       : ''}
                   </span>
                 )}
@@ -221,6 +221,7 @@ function MemberList({ space, members, manage }: { space: SpaceInfo; members: Mem
               {manage ? (
                 <SpaceRoleSelect
                   value={m.role}
+                  roleName={m.roleName}
                   permissions={m.permissions}
                   choices={picker.choices}
                   names={picker.names}
@@ -230,8 +231,11 @@ function MemberList({ space, members, manage }: { space: SpaceInfo; members: Mem
                   onChange={(r) => void change(m, r)}
                 />
               ) : (
-                <span className="block truncate text-sm" title={spaceRoleName(m.role, m.permissions, picker.names)}>
-                  {spaceRoleName(m.role, m.permissions, picker.names)}
+                <span
+                  className="block truncate text-sm"
+                  title={spaceRoleName(m.role, m.permissions, picker.names, m.roleName)}
+                >
+                  {spaceRoleName(m.role, m.permissions, picker.names, m.roleName)}
                 </span>
               )}
             </div>
@@ -253,7 +257,12 @@ function MemberList({ space, members, manage }: { space: SpaceInfo; members: Mem
           <AlertDialogHeader>
             <AlertDialogTitle>{t.members.demoteTitle}</AlertDialogTitle>
             <AlertDialogDescription>
-              {demoting ? t.members.demoteHelp(space.name, spaceRoleName(demoting.role, [], picker.names)) : ''}
+              {demoting
+                ? t.members.demoteHelp(
+                    space.name,
+                    spaceRoleName(demoting.role, [], picker.names, demoting.member.roleName),
+                  )
+                : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -16,6 +16,8 @@ export interface SpaceInfo {
   // For showing ("Owner", "Viewer"); never for deciding what is allowed. The id of a space role of the organisation
   // when a custom role holds exactly the permissions.
   role: RoleRef
+  // The name of that space role; absent for a built-in role.
+  roleName?: string
   // What the caller may do here.
   permissions: Permission[]
   // True while an administrator has switched the space off: it stays in the
@@ -35,6 +37,7 @@ export interface SpaceInfo {
   // role and their groups' together). The person's own role, "" when they reach
   // the space only through groups, and whether a group of theirs is a member.
   directRole?: RoleRef
+  directRoleName?: string
   viaGroups?: boolean
   // What the space's copy on the server is and what the storage policy asks of
   // it (docs/api.md, "Server storage"). Absent in single-user mode.
@@ -1667,6 +1670,8 @@ export interface Member {
   name: string
   // What is stored: a built-in role's name or the id of a space role of the organisation.
   role: RoleRef
+  // The name of that space role; absent for a built-in role.
+  roleName?: string
   // What the role gives in the space.
   permissions: Permission[]
   // True for the caller.
@@ -1676,6 +1681,7 @@ export interface Member {
   // holds exactly that).
   viaGroups?: boolean
   effectiveRole?: RoleRef
+  effectiveRoleName?: string
   effectivePermissions?: Permission[]
 }
 
@@ -1717,6 +1723,7 @@ export interface GroupSpaceRef {
   id: string
   name: string
   role: RoleRef
+  roleName?: string
   permissions: Permission[]
 }
 export interface GroupSpaceList {
@@ -1729,6 +1736,7 @@ export interface GroupMember {
   name: string
   source: GroupSource
   role: RoleRef
+  roleName?: string
   permissions: Permission[]
   people: number
   // The caller is in the group.
@@ -1780,6 +1788,22 @@ export interface RoleList {
   spaceBuiltIn: BuiltInSpaceRole[]
   limits: RoleLimits
 }
+// An organisation role a person or a group holds (GET …/roles?heldBy=): `direct` says the subject holds it themselves,
+// `viaGroups` the groups of a person that give it too.
+export interface HeldRole {
+  id: string
+  scope: 'tenant'
+  name: string
+  description: string
+  keys: string[]
+  created: string
+  updated: string
+  direct: boolean
+  viaGroups: { id: string; name: string }[]
+}
+export interface HeldRoleList {
+  roles: HeldRole[]
+}
 export interface RoleHolder {
   kind: 'user' | 'group'
   id: string
@@ -1815,9 +1839,11 @@ export interface EffectiveMember {
   username: string
   name: string
   role: RoleRef
+  roleName?: string
   permissions: Permission[]
   directRole: RoleRef
-  groups: { groupId: string; name: string; role: RoleRef }[]
+  directRoleName?: string
+  groups: { groupId: string; name: string; role: RoleRef; roleName?: string }[]
   you: boolean
 }
 export interface EffectiveMemberList {

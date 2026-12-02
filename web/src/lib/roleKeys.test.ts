@@ -3,6 +3,7 @@ import registries from '../api/generated/registries.json' with { type: 'json' }
 import { rolesEn } from '@/i18n/roles/en'
 import { rolesZhCN } from '@/i18n/roles/zh-CN'
 import { grantableGroups, grantableKeys, keyText } from './roleKeys'
+import { tr } from '@/i18n/roles'
 import { spaceRoleName } from './roleNames'
 
 // The keys a custom role may hold are the server's registry's, with words in both languages for each.
@@ -35,10 +36,14 @@ describe('the keys of the role editor', () => {
     }
   })
 
-  it('names a space role by its name, else by what it gives', () => {
+  it("names a space role by the name the server says, else the list's; what no role holds exactly by what it gives", () => {
     expect(spaceRoleName('owner')).not.toBe('')
-    expect(spaceRoleName('01JR1', ['read', 'write'], new Map([['01JR1', 'Moderator']]))).toBe('Moderator')
-    expect(spaceRoleName('01JR1', ['read'])).toContain('(')
+    expect(spaceRoleName('01JR1', ['read', 'write'], undefined, 'Moderator')).toBe('Moderator')
+    expect(spaceRoleName('01JR1', ['read', 'write'], new Map([['01JR1', 'Helper']]))).toBe('Helper')
+    expect(spaceRoleName('01JR1', ['read'], new Map([['01JR1', 'Helper']]), 'Moderator')).toBe('Moderator')
+    // A role that no longer exists has no name and no permissions: it is not described by what it gives.
+    expect(spaceRoleName('01JR1', [])).toBe(tr.space.unknown)
+    expect(spaceRoleName('', ['read', 'write'])).toContain('(')
     expect(spaceRoleName('', [])).toBe('')
   })
 })

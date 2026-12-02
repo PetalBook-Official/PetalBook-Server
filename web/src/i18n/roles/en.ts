@@ -125,7 +125,7 @@ export const rolesEn: RolesMessages = {
   subject: {
     title: 'Roles',
     personHelp: (name: string) =>
-      `The organisation roles ${name} holds directly. Roles from a group are managed in the group.`,
+      `The organisation roles ${name} holds directly. Roles from a group are shown as such and managed in the group.`,
     groupHelp: 'The organisation roles this group holds. Everyone in the group holds them.',
     none: 'No custom roles.',
     add: 'Add a role',
@@ -143,7 +143,7 @@ export const rolesEn: RolesMessages = {
     cancel: 'Cancel',
     confirm: 'Add',
     adding: 'Adding…',
-    partial: 'The list reads the first 200 holders of each role; a role with more may not list this one.',
+    viaGroup: (groups: string) => `Through ${groups}`,
   },
 
   space: {

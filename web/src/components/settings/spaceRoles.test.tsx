@@ -143,7 +143,7 @@ describe("a space's role picker", () => {
     await settle(() => dialog().textContent!.includes(tr.space.takeover), 'the takeover message')
   })
 
-  it('shows a member who may not read the list what the custom role gives, in words', async () => {
+  it("shows a member who may not read the list the custom role's name, which the members list says", async () => {
     await openAsOwner(['read'], (fx) => {
       fx.data.area.members[ids.space] = [
         { userId: fx.data.auth.users[0].id, role: 'viewer' },
@@ -152,8 +152,18 @@ describe("a space's role picker", () => {
     })
     expect(dialog().querySelector('select')).toBeNull()
     expect(m!.requests.some((r) => r.url === `/api/spaces/${ids.space}/roles`)).toBe(false)
-    expect(dialog().textContent).toContain(
-      `${tr.space.custom} (${tr.perm.read} · ${tr.perm.write} · ${tr.perm.members})`,
-    )
+    expect(dialog().textContent).toContain('Moderator')
+    expect(dialog().textContent).not.toContain(tr.space.custom)
+  })
+
+  it('says "Custom role" for an id that no role has any more, and not what it would give', async () => {
+    await openAsOwner(['read'], (fx) => {
+      fx.data.area.members[ids.space] = [
+        { userId: fx.data.auth.users[0].id, role: 'viewer' },
+        { userId: ids.tang, role: '01JRGONE' },
+      ]
+    })
+    expect(dialog().textContent).toContain(tr.space.unknown)
+    expect(dialog().textContent).not.toContain(`${tr.space.custom} (`)
   })
 })

@@ -124,6 +124,7 @@ export function GroupMembers({ space, groups, manage }: { space: SpaceInfo; grou
                 {manage ? (
                   <SpaceRoleSelect
                     value={g.role}
+                    roleName={g.roleName}
                     permissions={g.permissions}
                     choices={picker.choices}
                     names={picker.names}
@@ -133,8 +134,11 @@ export function GroupMembers({ space, groups, manage }: { space: SpaceInfo; grou
                     onChange={(r) => void change(g, r)}
                   />
                 ) : (
-                  <span className="block truncate text-sm" title={spaceRoleName(g.role, g.permissions, picker.names)}>
-                    {spaceRoleName(g.role, g.permissions, picker.names)}
+                  <span
+                    className="block truncate text-sm"
+                    title={spaceRoleName(g.role, g.permissions, picker.names, g.roleName)}
+                  >
+                    {spaceRoleName(g.role, g.permissions, picker.names, g.roleName)}
                   </span>
                 )}
               </div>
@@ -265,16 +269,17 @@ export function EffectiveMembers({ space, manage }: { space: string; manage: boo
                   </div>
                   <div className="min-w-0 text-xs text-muted-foreground">
                     <div>
-                      {tgs.direct}: {m.directRole ? spaceRoleName(m.directRole, [], names) : tgs.noDirect}
+                      {tgs.direct}:{' '}
+                      {m.directRole ? spaceRoleName(m.directRole, [], names, m.directRoleName) : tgs.noDirect}
                     </div>
                     {m.groups.length > 0 && (
                       <div className="break-words">
                         {tgs.viaLabel}:{' '}
-                        {m.groups.map((g) => `${g.name} (${spaceRoleName(g.role, [], names)})`).join(', ')}
+                        {m.groups.map((g) => `${g.name} (${spaceRoleName(g.role, [], names, g.roleName)})`).join(', ')}
                       </div>
                     )}
                   </div>
-                  <Badge variant="secondary">{spaceRoleName(m.role, m.permissions, names)}</Badge>
+                  <Badge variant="secondary">{spaceRoleName(m.role, m.permissions, names, m.roleName)}</Badge>
                 </li>
               ))}
             </ul>

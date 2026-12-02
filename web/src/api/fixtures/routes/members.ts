@@ -34,6 +34,18 @@ function permissionsOf(d: FixtureData, role: RoleRef): Permission[] {
   }
   return []
 }
+// The name of a space role, beside its id as the server says it; nothing for a built-in role, "" and an id of no role.
+function nameOf(d: FixtureData, role: RoleRef): string | undefined {
+  if (role === '' || role in BUILT_IN_PERMISSIONS) return undefined
+  for (const list of Object.values(d.admin.roles)) {
+    const r = list.find((x) => x.id === role && x.scope === 'space')
+    if (r) return r.name
+  }
+  return undefined
+}
+// `{ [key]: name }` when there is a name, else nothing (the server leaves the field out).
+const named = (key: string, name: string | undefined) => (name === undefined ? {} : { [key]: name })
+
 // The more it gives, the stronger it is (the union a real server works out is not needed by what the pages show).
 const strength = (d: FixtureData, role: RoleRef) => permissionsOf(d, role).length
 const strongest = (d: FixtureData, a: RoleRef, b: RoleRef): RoleRef =>
@@ -72,6 +84,9 @@ function syncInfo(d: FixtureData, s: SpaceData) {
     role,
     permissions: permissionsOf(d, role),
   })
+  delete s.info.roleName
+  delete s.info.directRoleName
+  Object.assign(s.info, named('roleName', nameOf(d, role)), named('directRoleName', nameOf(d, mine?.role ?? '')))
 }
 
 function memberOf(d: FixtureData, s: SpaceData, row: { userId: string; role: RoleRef }, full = true): Member {
@@ -83,6 +98,7 @@ function memberOf(d: FixtureData, s: SpaceData, row: { userId: string; role: Rol
     username: u?.username ?? '',
     name: u?.name ?? '',
     role: row.role,
+    ...named('roleName', nameOf(d, row.role)),
     permissions: permissionsOf(d, row.role),
     you: row.userId === meOf(d)?.id,
     // Only the list says how the groups add to the role.
@@ -90,6 +106,7 @@ function memberOf(d: FixtureData, s: SpaceData, row: { userId: string; role: Rol
       ? {
           viaGroups: via !== '',
           effectiveRole: effective,
+          ...named('effectiveRoleName', nameOf(d, effective)),
           effectivePermissions: permissionsOf(d, effective),
         }
       : {}),
@@ -104,6 +121,7 @@ function groupMember(d: FixtureData, g: { groupId: string; role: RoleRef }): Gro
     name: group?.name ?? '',
     source: group?.source ?? 'local',
     role: g.role,
+    ...named('roleName', nameOf(d, g.role)),
     permissions: permissionsOf(d, g.role),
     people: group?.members.length ?? 0,
     yours: !!me && !!group?.members.includes(me.id),
@@ -202,14 +220,17 @@ export const memberRoutes: Route[] = [
             username: u.username,
             name: u.name,
             role,
+            ...named('roleName', nameOf(c.data, role)),
             permissions: permissionsOf(c.data, role),
             directRole: own,
+            ...named('directRoleName', nameOf(c.data, own)),
             groups: groupsIn(c.data, s)
               .filter((g) => c.data.admin.groups.find((x) => x.id === g.groupId)?.members.includes(u.id))
               .map((g) => ({
                 groupId: g.groupId,
                 name: c.data.admin.groups.find((x) => x.id === g.groupId)!.name,
                 role: g.role,
+                ...named('roleName', nameOf(c.data, g.role)),
               })),
             you: u.id === meOf(c.data)?.id,
           }

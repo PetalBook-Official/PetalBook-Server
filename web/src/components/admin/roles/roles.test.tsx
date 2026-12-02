@@ -426,6 +426,30 @@ describe('the roles of a person and of a group', () => {
     await settle(() => sent().includes(`PUT ${base()}/${ids.auditors}/holders/user/${ids.bob}`), 'given again')
   })
 
+  it("reads a person's roles in one request, and shows what a group gives read only", async () => {
+    await open('users', (d) => {
+      const g = d.admin.groups.find((x) => x.id === ids.team)!
+      g.members.push(ids.bob)
+      addRole(d, ids.tenant, { name: 'Team lead', keys: ['tenant.groups.manage'], groups: [g.id] })
+    })
+    await settle(() => document.querySelector(`[data-member="${ids.bob}"]`) !== null, 'the members')
+    await click(document.querySelector(`[data-member="${ids.bob}"] button[aria-label*="${tc.members.more}"]`))
+    await settle(() => menuItem(tr.subject.manage) !== undefined, 'the menu')
+    await click(menuItem(tr.subject.manage))
+    await settle(() => top().querySelectorAll('[data-slot="subject-roles"] [data-role]').length === 2, 'both roles')
+    const row = (name: string) =>
+      [...top().querySelectorAll('[data-slot="subject-roles"] [data-role]')].find((r) => r.textContent?.includes(name))!
+    // Theirs can be taken back; the group's is shown with where it comes from, and is the group's to take back.
+    expect(row('Auditors').querySelector('button')).not.toBeNull()
+    expect(row('Auditors').querySelector('[data-via-groups]')).toBeNull()
+    expect(row('Team lead').querySelector('button')).toBeNull()
+    expect(row('Team lead').textContent).toContain(tr.subject.viaGroup('Team'))
+    // One read of the person's roles beside the list; none of the roles is read for its holders.
+    const gets = m!.requests.filter((r) => r.method === 'GET').map((r) => r.url)
+    expect(gets.filter((u) => u === `${base()}?heldBy=user:${ids.bob}`).length).toBe(1)
+    expect(gets.some((u) => u.startsWith(`${base()}/`))).toBe(false)
+  })
+
   it("shows a group's roles in its dialog", async () => {
     await open('groups', (d) => {
       const g = d.admin.groups.find((x) => x.id === ids.team)!
