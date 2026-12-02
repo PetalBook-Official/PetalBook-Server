@@ -92,7 +92,7 @@ function Profile({ account, multiple }: { account: AccountInfo; multiple: boolea
           {tp.profile.editProfile}
         </Button>
       </div>
-      <dl className="grid gap-3 rounded-lg border p-3 text-sm sm:grid-cols-[8rem_1fr]" data-slot="profile-values">
+      <dl className="grid gap-3 rounded-lg border p-3 text-sm @xl:grid-cols-[8rem_1fr]" data-slot="profile-values">
         <dt className="text-muted-foreground">{tp.profile.name}</dt>
         <dd className="min-w-0 break-words">{user.name}</dd>
         <dt className="text-muted-foreground">{tp.profile.username}</dt>

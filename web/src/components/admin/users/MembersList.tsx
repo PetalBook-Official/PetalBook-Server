@@ -133,8 +133,10 @@ export function MembersList({ tenant }: { tenant: string }) {
               </div>
               <div className="truncate text-xs text-muted-foreground">{m.username}</div>
               {m.state === 'suspended' && (
-                // The state column is among the first to go on a phone: the one thing that matters is not lost.
-                <Badge variant="secondary" className="mt-0.5 @xl:hidden">
+                // The state column is among the first to go when the table is narrow: the one thing that matters is
+                // not lost. The badge is here exactly while the table has no state column (it follows the table's
+                // own header, so the two never disagree, whatever the pane's width or the person's column choice).
+                <Badge variant="secondary" className="mt-0.5 [[data-slot=data-table]:has(th[data-column=state])_&]:hidden">
                   {tm.stateSuspended}
                 </Badge>
               )}

@@ -135,7 +135,7 @@ export function AdminLayout({
           <SheetContent
             side="left"
             showCloseButton
-            className="flex w-[min(20rem,calc(100vw-3rem))] flex-col gap-0 bg-sidebar p-0 text-sidebar-foreground md:hidden"
+            className="flex flex-col data-[side=left]:w-[min(20rem,calc(100vw-3rem))] gap-0 bg-sidebar p-0 text-sidebar-foreground md:hidden"
           >
             <SheetTitle className="sr-only">{tc.nav}</SheetTitle>
             <Nav
