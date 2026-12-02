@@ -1506,6 +1506,7 @@ function suite(target: Target) {
             name: g.name,
             source: 'local',
             role: 'editor',
+            permissions: ['read', 'write'],
             people: 1,
             yours: false,
           })
@@ -2851,6 +2852,7 @@ function suite(target: Target) {
             username: guest.user.username,
             name: guest.user.name,
             role: 'viewer',
+            permissions: ['read'],
             you: false,
           })
           const list = (await call(owner.browser, 'GET', `/api/spaces/${sp.id}/members`)).json.members as Member[]

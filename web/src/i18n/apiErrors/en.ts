@@ -151,6 +151,7 @@ export const apiErrorsEn: ApiErrorTexts = {
   last_admin: 'An organisation keeps at least one administrator.',
   invalid_role: 'That is not a role this organisation may make: check the name, the description and the permissions.',
   role_exists: 'A role with that name already exists in this organisation.',
+  role_in_use: 'Members or groups of spaces still hold this role: choose the role they are given in its place.',
   role_limit: 'That is as many roles as an organisation, or a person, may have.',
   local_admin_required: 'An administrator who can sign in with a password has to exist first.',
   last_emergency_account: 'This organisation requires single sign-on: keep at least one emergency account.',

@@ -1655,13 +1655,19 @@ export interface Member {
   userId: string
   username: string
   name: string
+  // What is stored. (With the roles of an organisation's spaces it may also be the id of one: the pages of
+  // those are the next part; the permissions say what it gives, whatever the name.)
   role: SpaceRole
+  // What the role gives in the space.
+  permissions: Permission[]
   // True for the caller.
   you: boolean
   // A group of theirs is a member of the space too; the role the person's own
-  // role and those groups give together.
+  // role and those groups give together, and what they give ("" when no role
+  // holds exactly that).
   viaGroups?: boolean
   effectiveRole?: SpaceRole
+  effectivePermissions?: Permission[]
 }
 
 // --- groups (docs/api.md, "Groups") --------------------------------------------------
@@ -1702,6 +1708,7 @@ export interface GroupSpaceRef {
   id: string
   name: string
   role: SpaceRole
+  permissions: Permission[]
 }
 export interface GroupSpaceList {
   items: GroupSpaceRef[]
@@ -1713,6 +1720,7 @@ export interface GroupMember {
   name: string
   source: GroupSource
   role: SpaceRole
+  permissions: Permission[]
   people: number
   // The caller is in the group.
   yours: boolean
@@ -1726,6 +1734,7 @@ export interface EffectiveMember {
   username: string
   name: string
   role: SpaceRole | ''
+  permissions: Permission[]
   directRole: SpaceRole | ''
   groups: { groupId: string; name: string; role: SpaceRole }[]
   you: boolean

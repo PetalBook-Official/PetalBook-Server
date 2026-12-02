@@ -1525,7 +1525,10 @@ In single-user mode the one user has all of them.
 From 3.2 `role` and `permissions` are the caller's effective ones, which
 include the roles of their groups, and the Space also has `directRole` (the
 caller's own role, `""` when they reach the space only through groups) and
-`viaGroups`; see "Effective permission" under "Groups".
+`viaGroups`; see "Effective permission" under "Groups". With roles of the
+organisation's spaces `role` and `directRole` may also be the id of a space role,
+or `""` when the permissions are held by no role exactly (see "Space roles" under
+"Members"); clients decide by `permissions`, never by the name.
 `personal` marks the space made together with the account. `sync` is `local`
 (the repository exists only on the server) or the `state` of its remote (see
 "Remote repository"). `inbox` is the folder that quick notes go to: a folder
@@ -1634,10 +1637,65 @@ section is about people.
 ### Member
 
 ```json
-{"userId": "01JD3K8Q7Z", "username": "tang", "name": "Tang", "role": "editor", "you": false}
+{"userId": "01JD3K8Q7Z", "username": "tang", "name": "Tang", "role": "editor", "permissions": ["read", "write"], "you": false}
 ```
 
-`you` is true for the caller.
+`you` is true for the caller. `role` is what is stored: a built-in role's name, or the
+id of a **space role** of the space's organisation ("Space roles", below);
+`permissions` are what it gives in the space (`read`, `write`, `members`, `manage`).
+
+### Space roles
+
+An organisation makes roles of its spaces beside `owner`, `editor` and `viewer`
+(`scope: "space"` in "Custom roles of an organisation"; design:
+`docs/design/custom-roles.md`, 3). A member or a group of a space holds either a
+built-in role's name or the id of a space role of **that space's organisation** in
+`role`, one role for each member as before; a role of another organisation, an id
+nothing has, and any id in a space of the personal home (a shared space of the
+default tenant takes the built-in roles only) are `400 invalid`. A role that is
+deleted behind a member's back, or an id that matches no role of the organisation,
+gives nothing: the member is listed with no permissions.
+
+- **What it gives.** The union of the person's own role and their groups' roles, under the
+  ceiling of their account (a viewer reads), as before; a custom role gives the permissions of
+  its keys (`space.read`, `space.write`, `space.members.manage`, `space.manage`). While the
+  organisation's `features.customRoles` is off the roles give nothing; they are back when it
+  is on.
+- **How a person's role is named** (`role` and `directRole` of a space in `GET /api/spaces`, and
+  `effectiveRole` and `role` of the lists below): the built-in role with exactly the permissions
+  they hold, else the id of a space role that holds exactly those, else `""` and the
+  `permissions` say it. The owner is a name: a space role with all four permissions is named by its
+  own id, never `owner`.
+- **Owner stays a name.** A space keeps at least one direct `owner` (`409 last_owner`), and the Git
+  author of its commits is the first one; a custom role that holds every permission is neither.
+- **Nobody gives more than they hold.** Whoever acts as a member of the space gives, changes to or
+  takes away (changes from, removes) only roles whose permissions they hold in the space: a
+  moderator (`read`, `write`, `members`) adds viewers, editors and moderators, and cannot add,
+  change or remove an owner. `403 forbidden` with `reason: "outranked"`, nothing written. It is
+  asked in the transaction of the change, on `POST` and `PATCH` and `DELETE` of
+  `…/members` and `…/groups`, and per row of `…/members/batch` (a row it refuses is `forbidden`,
+  the others go on, a dry run says the same). Leaving oneself needs no more than being a member.
+  An administrator who manages the space through `tenant.spaces.manage` without being a member is
+  not bound by it, as before (and never gives or changes an owner: that is a takeover).
+- **Cache.** Changing a space role's keys, deleting it, and a change of the organisation's
+  `features.customRoles` apply to the holders' very next request: the cached lists of the people
+  they reach (directly and through groups) are read again, nobody else's.
+- **Deleting a held space role** needs `replaceWith` (`viewer` or `editor`, as a query parameter of
+  `DELETE …/roles/{id}`): its holders are rewritten in the same transaction. Without it
+  `409 role_in_use` with `members`, `groups` and `spaces` (how many members, groups and spaces hold
+  it).
+- No path moves a space between organisations or makes one personal, so no role is rewritten
+  for that; a space put back from the recycle bin whose recorded role was deleted meanwhile
+  comes back with `viewer` for it.
+
+#### `GET /api/spaces/{space}/roles`
+
+Needs `members`. What may be chosen as a role here: `{"roles": [{"id", "name", "description",
+"builtIn", "permissions", "assignable"}]}`, the built-in `owner`, `editor`, `viewer` first (their `id`
+is their name), then the organisation's space roles by name (none for a personal space, and
+none while `features.customRoles` is off). `id` is what is sent as `role`; `assignable` says the
+caller holds every permission of it (an administrator who is not a member is never offered
+`owner`).
 
 ### `GET /api/spaces/{space}/members`
 
@@ -1648,14 +1706,17 @@ Needs `read`. `{"members": [{…}]}`: owners first, then by name.
 Needs `members`. `{"username": "tang", "role": "editor"}`. `201` with the member.
 `404 user_not_found` when no enabled user has that username; `409 exists` when
 they are a member already; `409 personal_space` for a personal space;
-`400 invalid` for a role that is not one of the three.
+`400 invalid` for a role that is neither one of the three nor a space role of the space's
+organisation; `403 forbidden` (`outranked`) for a role holding permissions the caller lacks in the
+space.
 
 ### `PATCH /api/spaces/{space}/members/{user}`
 
 Needs `members`. `{"role": "viewer"}`, `{user}` being the member's `userId`.
 `200` with the member. `404 not_found` when they are not a member;
-`409 last_owner` when it would leave the space without an owner. The change
-applies to the member's very next request.
+`409 last_owner` when it would leave the space without an owner; `403 forbidden`
+(`outranked`) when the new role, or the one being replaced, holds permissions the caller lacks
+in the space. The change applies to the member's very next request.
 
 ### `DELETE /api/spaces/{space}/members/{user}`
 
@@ -1665,7 +1726,8 @@ space an administrator has switched off too (removing someone else does not: tha
 goes through the space, which cannot be opened). `204`. `409 last_owner` when no
 other owner who can sign in would be left (a disabled user cannot be the one
 remaining owner; the same goes for `PATCH`): make someone else an owner first.
-The removed member's very next request to the space answers `404 not_found`.
+Removing someone else whose role holds permissions the caller lacks is `403 forbidden`
+(`outranked`). The removed member's very next request to the space answers `404 not_found`.
 
 ## Adding people in batches
 
@@ -1819,7 +1881,8 @@ A person's permissions in a space are the union of the permissions of their
 direct role, if they are a member, and the roles of every group of theirs that
 is a member of the space. The built-in roles nest (`viewer` ⊂ `editor` ⊂
 `owner`), so the union is the highest of those roles. In the Space object (see
-"Spaces") `role` is the built-in role whose permissions are that union and
+"Spaces") `role` is the built-in role whose permissions are that union (or, with
+space roles, the id of a space role that holds exactly them, else `""`) and
 `permissions` lists them; `directRole` is the person's own role, `""` when they
 reach the space only through groups; `viaGroups` is `true` when at least one of
 their groups is a member. A space reached both ways is listed once.
@@ -1866,10 +1929,11 @@ space's default commits.
 #### Group member
 
 ```json
-{"groupId": "01JD4A2K9P", "name": "Engineering", "source": "synced", "role": "editor", "people": 214, "yours": true}
+{"groupId": "01JD4A2K9P", "name": "Engineering", "source": "synced", "role": "editor", "permissions": ["read", "write"], "people": 214, "yours": true}
 ```
 
-`yours` is true when the caller is in the group.
+`yours` is true when the caller is in the group. `role` is stored as for a member (a built-in
+name or a space role's id) and `permissions` is what it gives.
 
 #### `GET /api/spaces/{space}/members`
 
@@ -1877,14 +1941,16 @@ Needs `read`, as before: `{"members": [{…}], "groups": [{…}]}`. `members` is
 unchanged: the direct members (owners first, then by name). `groups` are the
 groups that are members, by name. Neither is expanded or paged: a space has at
 most 200 groups. Each Member gains `viaGroups` (whether one of their groups is
-in the space too) and `effectiveRole`.
+in the space too), `effectiveRole` (named as in "Space roles": `""` when no role holds exactly
+what they hold) and `effectivePermissions`; every Member has `permissions` (those of their own
+role).
 
 #### `GET /api/spaces/{space}/members/effective?q={text}&cursor={cursor}&limit={n}`
 
 Needs `read`. Every person who can reach the space, with how:
 
 ```json
-{"items": [{"userId": "01JD3K8Q7Z", "username": "tang", "name": "Tang", "role": "owner",
+{"items": [{"userId": "01JD3K8Q7Z", "username": "tang", "name": "Tang", "role": "owner", "permissions": ["read", "write", "members", "manage"],
             "directRole": "editor", "groups": [{"groupId": "01JD4A2K9P", "name": "Engineering", "role": "owner"}],
             "you": false}],
  "next": "tang"}
@@ -1900,17 +1966,20 @@ users are left out. Administrators who are not members are not listed.
 `{"groupId": "01JD4A2K9P", "role": "editor"}`. `201` with the group member.
 `404 group_not_found` for no such group; `409 exists` when it is a member
 already; `409 personal_space`; `409 group_limit` at 200 groups;
-`400 invalid` for a role that is not one of the three. Its people's very next
-request sees the space.
+`400 invalid` for a role that is neither one of the three nor a space role of the space's
+organisation; `403 forbidden` (`outranked`) for a role holding permissions the caller lacks. Its
+people's very next request sees the space.
 
 #### `PATCH /api/spaces/{space}/groups/{group}`
 
 `{"role": "viewer"}`. `200` with the group member; `404 not_found` when the group
-is not a member. Applies to its people's very next request.
+is not a member; `403 forbidden` (`outranked`) when the new role, or the one being replaced,
+holds permissions the caller lacks. Applies to its people's very next request.
 
 #### `DELETE /api/spaces/{space}/groups/{group}`
 
-`204`; `404 not_found` when the group is not a member. Its people who are not
+`204`; `404 not_found` when the group is not a member; `403 forbidden` (`outranked`) when its
+role holds permissions the caller lacks. Its people who are not
 direct members (and in no other group of the space) answer `404 not_found` on
 their very next request to it; their drafts are kept, as for a removed member.
 
@@ -12202,8 +12271,8 @@ held by the built-in site administrator only: no custom role may hold it.
 - **Built-in roles**, in code: a **site administrator** holds every site and
   tenant key, in every tenant; a **tenant administrator** every tenant key in
   their tenant; a **member** `tenant.spaces.create`; a **viewer** none, and a
-  ceiling on what spaces give it ("The viewer role"). Custom roles are a later
-  part of 3.6.
+  ceiling on what spaces give it ("The viewer role"). Custom roles of the
+  organisation and of its spaces are "Custom roles of an organisation".
 - **The check**, in this order: (1) the tenant's feature the key needs
   (`403 feature_off` with `feature` and `permission`; a site
   administrator is not bound by features); (2) the key, among what the caller
@@ -13429,6 +13498,7 @@ suspension is lifted.
 | `forbidden` with `reason: "outranked"` | 403 | an act that would give more than the caller holds in the organisation, or that changes someone who holds more than the caller does (see "Custom roles of an organisation") |
 | `invalid_role` | 400 | a custom role's name, description, key or scope the rules refuse |
 | `role_exists`, `role_limit` | 409 | the name of a role is taken in the organisation (whatever its case); 50 roles of a level in an organisation, or 20 roles held directly by a person |
+| `role_in_use` | 409 | deleting a space role that members or groups of spaces hold, without `replaceWith`; with `members`, `groups` and `spaces` |
 
 ### Custom roles of an organisation
 
@@ -13436,9 +13506,9 @@ An organisation makes its own roles on top of the built-in `admin`, `member` and
 `viewer` (design: `docs/design/custom-roles.md`). A role is a named set of the
 organisation's keys (`tenant.*`), given to members or to groups; it only **adds**
 to what the built-in role holds and never takes away. This part is the
-organisation's own level (`scope: "tenant"`); the roles of its spaces are the next
-part and are answered `400 invalid_role` for now. The personal home has no roles
-(`404 not_found`). The capability is `features.customRoles` (a site setting with
+organisation's own level (`scope: "tenant"`) and, with the same routes, the level of
+its spaces (`scope: "space"`, see "Space roles" under "Members"). The personal home has no
+roles (`404 not_found`). The capability is `features.customRoles` (a site setting with
 rules for one tenant, on by default): off, the routes answer `403 feature_off` and
 the roles stay stored but give nothing; on again, they give what they gave (the
 cached subjects are read again when the settings change, and at the latest after
@@ -13448,11 +13518,11 @@ Under `/api/admin/tenants/{tenant}`:
 
 | Route | Key |
 |---|---|
-| `GET /roles?level=tenant` | `tenant.users.read` |
+| `GET /roles[?level=tenant\|space]` | `tenant.users.read` |
 | `POST /roles` | `tenant.roles.manage` |
 | `GET /roles/{id}` | `tenant.users.read` |
 | `PATCH /roles/{id}` | `tenant.roles.manage` |
-| `DELETE /roles/{id}` | `tenant.roles.manage` |
+| `DELETE /roles/{id}[?replaceWith=viewer\|editor]` | `tenant.roles.manage` |
 | `PUT /roles/{id}/holders/{kind}/{subject}` | `tenant.roles.manage` |
 | `DELETE /roles/{id}/holders/{kind}/{subject}` | `tenant.roles.manage` |
 
@@ -13462,7 +13532,8 @@ invalid_role`), so nobody widens the role they hold. A caller needs a fresh
 session for the five that change something (`403 reverify_required`,
 `orgHighRisk`: a fresh single sign-on of the organisation counts), and none of the
 routes is reachable under an emergency proof (`403 emergency_scope`). The filter of
-the list is `level` (the query `scope` is the request's acting scope everywhere).
+the list is `level` (the query `scope` is the request's acting scope everywhere); without it the list
+has both levels.
 
 A role:
 
@@ -13473,25 +13544,38 @@ A role:
 ```
 
 - `GET …/roles` answers `{"roles": [Role], "builtIn": [{"name": "admin", "keys": […]}, member, viewer],
+  "spaceBuiltIn": [{"name": "owner", "keys": […], "permissions": […]}, editor, viewer],
   "limits": {"roles": 50, "perPerson": 20, "name": 64, "description": 200}}`: the roles by name
-  (case folded), then the built-in roles with the keys each holds, read only.
+  (case folded), then the built-in roles of both levels with what each holds, read only. A role of
+  scope `space` carries its keys (`space.read` …) and `permissions` (`read`, `write`, `members`,
+  `manage`); its `people` and `groups` are how many members and groups of spaces hold it, and
+  `spaces` in how many spaces.
 - `GET …/roles/{id}` answers `{"role": Role, "holders": {"people": [{"kind": "user", "id",
   "name", "username", "since"}], "groups": [{"kind": "group", "id", "name", "since"}]}}`, at
-  most 200 of each (the counts in the role are exact).
-- `POST …/roles` takes `{"scope": "tenant", "name", "description", "keys"}` (`scope` may be left
-  out; `description` and `keys` too: an empty list is a role being prepared) and answers `201`
+  most 200 of each (the counts in the role are exact). For a space role each holder carries the
+  `space` (and `spaceName`) it holds the role in, one row for each space.
+- `POST …/roles` takes `{"scope": "tenant" or "space", "name", "description", "keys"}` (`scope` may be
+  left out, meaning `tenant`; `description` and `keys` too for an organisation role: an empty list is a
+  role being prepared) and answers `201`
   with `{"role": Role}` and a `Location`. The name is trimmed, 1 to 64 characters, without a control
   character, never `admin`, `member`, `viewer`, `owner` or `editor` (whatever the case), and unique
   in the organisation without regard to case. The description is at most 200 characters. The keys
-  are keys that exist, of the organisation's scope and not built-in only.
+  are keys that exist, of the organisation's scope and not built-in only; a space role's are some of
+  `space.read`, `space.write`, `space.members.manage` and `space.manage` and include `space.read`
+  (`400 invalid_role` otherwise). An organisation has at most 50 roles of each level, and a name is
+  unique across both. No space role is made for the personal home.
 - `PATCH …/roles/{id}` takes any of `{"name", "description", "keys"}` and answers `{"role": Role}`.
   Narrowed keys apply to every holder at their next request.
-- `DELETE …/roles/{id}` answers `204`: the role and its grants go in one transaction.
+- `DELETE …/roles/{id}` answers `204`: the role and its grants go in one transaction. A space role
+  that members or groups of spaces hold needs `?replaceWith=viewer` or `editor` (rewritten in the same
+  transaction); without it, `409 role_in_use` with `members`, `groups` and `spaces`. `replaceWith`
+  anything else is `400 invalid_role`.
 - `PUT …/roles/{id}/holders/{kind}/{subject}` gives the role to a member of the organisation
   (`kind` `user`, any membership state: a suspended one holds nothing until it is active again) or
   to one of its groups (`group`). `204`; giving it again changes nothing and writes nothing.
   `404 not_found` for a person who is not a member, a group of another organisation, a role of
-  another organisation.
+  another organisation. A space role is not held through these routes (`400 invalid_role`): it is
+  given to a member or a group of a space.
 - `DELETE …/roles/{id}/holders/{kind}/{subject}` takes it back: `204`, `404 not_found` when it was
   not held.
 
@@ -13524,12 +13608,16 @@ keys.
 **Audit** (category `admin`, with the organisation as `tenant`): `role_created` (`role`, `name`,
 `scope`, `keys`), `role_changed` (`role`, `name`, `renamed: {from, to}`, `description: true`, `added`
 and `removed` keys), `role_deleted` (`role`, `name`, `keys`, `people`, `groups`), `role_granted` and
-`role_revoked` (`role`, `name`, `subject: {kind, id}`, and `user` for a person).
+`role_revoked` (`role`, `name`, `subject: {kind, id}`, and `user` for a person). A space role's
+`role_deleted` also has `spaces` and, when holders were rewritten, `replacedWith`. The rows of a
+group's role in a space (`space_group_added`, `space_group_changed`, `space_group_removed`) carry the
+role's id in `role` and its name in `roleName`.
 
 Errors: `400 invalid_role` (a name, a key or a scope the rules refuse), `403 feature_off`, `403
 forbidden` (`reason: "outranked"`, or the key), `403 reverify_required`, `404 not_found`, `409
 role_exists` (the name is taken, whatever its case), `409 role_limit` (an organisation has at most
-50 roles of a level; a person holds at most 20 directly in one organisation).
+50 roles of a level; a person holds at most 20 directly in one organisation), `409 role_in_use` (a
+held space role deleted without `replaceWith`).
 
 ## Connections to GitLab and Gitea
 

@@ -3793,6 +3793,9 @@
     "groupId": "string",
     "name": "string",
     "people": "number",
+    "permissions": [
+     "string"
+    ],
     "role": "string",
     "source": "string",
     "yours": "boolean"
@@ -3800,8 +3803,14 @@
   ],
   "members": [
    {
+    "effectivePermissions": [
+     "string"
+    ],
     "effectiveRole": "string",
     "name": "string",
+    "permissions": [
+     "string"
+    ],
     "role": "string",
     "userId": "string",
     "username": "string",
@@ -3830,6 +3839,9 @@
      }
     ],
     "name": "string",
+    "permissions": [
+     "string"
+    ],
     "role": "string",
     "userId": "string",
     "username": "string",
@@ -4776,6 +4788,9 @@
   "groupId": "string",
   "name": "string",
   "people": "number",
+  "permissions": [
+   "string"
+  ],
   "role": "string",
   "source": "string",
   "yours": "boolean"
@@ -4786,6 +4801,9 @@
  },
  "PATCH /api/spaces/{}/members/{} 200": {
   "name": "string",
+  "permissions": [
+   "string"
+  ],
   "role": "string",
   "userId": "string",
   "username": "string",
@@ -6321,6 +6339,9 @@
   "groupId": "string",
   "name": "string",
   "people": "number",
+  "permissions": [
+   "string"
+  ],
   "role": "string",
   "source": "string",
   "yours": "boolean"
@@ -6352,6 +6373,9 @@
  },
  "POST /api/spaces/{}/members 201": {
   "name": "string",
+  "permissions": [
+   "string"
+  ],
   "role": "string",
   "userId": "string",
   "username": "string",

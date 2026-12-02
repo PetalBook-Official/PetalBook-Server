@@ -149,6 +149,7 @@
   "reverify_failed",
   "reverify_required",
   "role_exists",
+  "role_in_use",
   "role_limit",
   "saml_metadata_invalid",
   "saml_needs_https",

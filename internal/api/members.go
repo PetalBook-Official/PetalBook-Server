@@ -43,6 +43,25 @@ func (s *server) roleLabel(ctx context.Context, role string) string {
 	return role
 }
 
+// nameRoles adds to an audit detail the names of the space roles among the stored roles (one for a role added or
+// removed, the old and the new for a change): "roleName" only when one is a space role, so the rows of the built-in
+// roles stay as they were.
+func (s *server) nameRoles(ctx context.Context, detail map[string]any, roles ...string) {
+	custom := false
+	names := make([]string, len(roles))
+	for i, r := range roles {
+		names[i] = s.roleLabel(ctx, r)
+		custom = custom || !perm.ValidRole(r)
+	}
+	switch {
+	case !custom:
+	case len(names) == 2:
+		detail["roleName"] = map[string]string{"old": names[0], "new": names[1]}
+	default:
+		detail["roleName"] = names[0]
+	}
+}
+
 func toMember(m store.Member, you string) memberResp {
 	return memberResp{m.UserID, m.Username, m.Name, m.Role, m.Perms.Names(), m.UserID == you}
 }

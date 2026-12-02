@@ -62,9 +62,16 @@ function memberOf(d: FixtureData, s: SpaceData, row: { userId: string; role: Spa
     username: u?.username ?? '',
     name: u?.name ?? '',
     role: row.role,
+    permissions: PERMISSIONS[row.role],
     you: row.userId === meOf(d)?.id,
     // Only the list says how the groups add to the role.
-    ...(full ? { viaGroups: via !== '', effectiveRole: effective as SpaceRole } : {}),
+    ...(full
+      ? {
+          viaGroups: via !== '',
+          effectiveRole: effective as SpaceRole,
+          effectivePermissions: effective ? PERMISSIONS[effective] : [],
+        }
+      : {}),
   }
 }
 
@@ -76,6 +83,7 @@ function groupMember(d: FixtureData, g: { groupId: string; role: SpaceRole }): G
     name: group?.name ?? '',
     source: group?.source ?? 'local',
     role: g.role,
+    permissions: PERMISSIONS[g.role],
     people: group?.members.length ?? 0,
     yours: !!me && !!group?.members.includes(me.id),
   }
@@ -167,11 +175,13 @@ export const memberRoutes: Route[] = [
         .filter((u): u is UserRec => !!u && matches(u, q))
         .map((u) => {
           const own = direct(c.data, s).find((m) => m.userId === u.id)?.role ?? ''
+          const role = strongest(own, viaGroups(c.data, s, u.id))
           return {
             userId: u.id,
             username: u.username,
             name: u.name,
-            role: strongest(own, viaGroups(c.data, s, u.id)),
+            role,
+            permissions: role ? PERMISSIONS[role] : [],
             directRole: own,
             groups: groupsIn(c.data, s)
               .filter((g) => c.data.admin.groups.find((x) => x.id === g.groupId)?.members.includes(u.id))

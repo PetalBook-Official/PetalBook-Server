@@ -102,7 +102,7 @@ export function adminProbes(fx: FixtureServer): Call[] {
     created: at,
     updated: at,
     members: [d.auth.users[0].id],
-    spaceRefs: [{ id: 'default', name: '我的笔记', role: 'editor' }],
+    spaceRefs: [{ id: 'default', name: '我的笔记', role: 'editor', permissions: ['read', 'write'] }],
   })
   d.admin.tenants.push({
     ...d.admin.tenants[0],

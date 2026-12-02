@@ -320,3 +320,52 @@ Only where the build differs from the text above.
   transaction of the change). `RolesChanged()` (everyone) is left for tests.
 - **Schema.** `roles.name_key` (the name folded, as a group's) carries the case-insensitive
   uniqueness; `roles.description` is new.
+
+### Step 2: space roles on the server
+
+Only where the build differs from the text above.
+
+- **Where a stored space role becomes permissions.** `store.ListUserAccess` (the cache fill) and
+  `store.MemberStanding` (what a credential's owner may still do) left-join `roles` only while
+  `Store.CustomRoles()` is true; without a role they run the statements they ran before (a test
+  records the SQL and counts one statement, with no look at `roles`). The row carries `Perms` (the role's
+  set, before the ceiling) and `Custom`. The feature gate is **not** asked in the store: the cache fill
+  (`spaces.cellsOf`) asks `Store.RolesOn` once for each organisation of a custom role it read, before it takes
+  its lock, and gives nothing for a role of an organisation without the feature; `MemberStanding` asks the
+  gate only outside a transaction (`rolesGate`). Inside a transaction every stored role counts, as for
+  organisation roles. The "single-space read" is the same cache: there is no other read of one space's role.
+  Lists that name an effective role (members, the people who reach a space, a group's spaces) load the
+  organisation's space roles in one query (`Manager.RoleSets`, at most 50 rows, none while no role exists).
+- **Naming** (3.3) has one exception to "the built-in role with exactly that set": the `owner` name is given
+  only when the owner role itself is one of the roles held (`cellOwner`), so a custom role of all four
+  permissions is named by its own id (3.4: it does not count as an owner). A cell stays 24 bytes: the ids of
+  the custom roles that name the union and the direct set are small numbers into a table of the manager
+  (`roleTable`), 0 for none.
+- **A change of the feature drops the cached lists**: `Manager.RolesGateChanged(tenant)` is called from
+  `auth.Service.settingsChanged`; it drops everybody's list only when a cached list holds a custom role of
+  that tenant (`customIn`, set whether the role gave anything or not, so that turning the feature back on
+  reads the lists again).
+- **The rule of 3.4 is `spaces.Manager.checkRoles`**, run inside the change's transaction after the space is
+  locked: it validates what is given (`store.SpaceRolePerms`: a built-in name, or a space role of the space's
+  own organisation, never in a personal space or the default tenant; on PostgreSQL the role's row is
+  share-locked, and the role's deletion locks it first) and, for a caller who is a member of the space,
+  covers given and taken roles (`store.CoverSpaceRoles`, which reads the caller's permissions in that
+  space with the cache's own rule, ungated). With no custom role in the process nothing is read. Leaving
+  oneself is exempt. In a batch a row that is refused is `forbidden` (outranked) or `invalid`, the others go
+  on.
+- **No invitation names a space** in this codebase (an invitation names groups, and what a group holds in
+  spaces is the rule of joining it, which is unchanged); and **no path moves a space to another organisation
+  or makes it personal**, so §3.5's rewrite has nothing to hook into. The one way a stored id can be left
+  with no role is a space put back from the recycle bin after its role was deleted:
+  `store.DropDanglingSpaceRoles` rewrites those rows to `viewer` in the restore's transaction. Anything else
+  that holds an id with no role (a row written behind the API) gives nothing, by the join.
+- **Deleting** a space role is `DELETE …/roles/{id}?replaceWith=viewer|editor` (a query parameter: a body on
+  a `DELETE` is not safe through proxies); the counts of `409 role_in_use` are `members`, `groups`,
+  `spaces`. The holders are listed by `GET …/roles/{id}` one row for each space.
+- **The list** has both levels without `?level=`, and carries `spaceBuiltIn` beside `builtIn`. A space role
+  says its `permissions` (the short names) beside its `keys`, and `people`/`groups`/`spaces` are its holders in
+  spaces. The personal home has no roles of either level (`CreateRole` refuses its id).
+- **`GET /api/spaces/{space}/roles`** also says whether each role is `assignable` by the caller, and offers
+  the built-in roles only while the capability is off.
+- **Texts.** A notification of being added to a space and the `roleName` of the audit rows of a group's role
+  say the role's name, not its id.

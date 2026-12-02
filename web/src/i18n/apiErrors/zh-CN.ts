@@ -130,6 +130,7 @@ export const apiErrorsZhCN: ApiErrorTexts = {
   last_admin: '组织至少要保留一位管理员。',
   invalid_role: '组织不能创建这样的角色：请检查名称、说明和权限。',
   role_exists: '本组织里已经有同名的角色。',
+  role_in_use: '仍有空间成员或用户组持有这个角色：请选择替代它的角色。',
   role_limit: '组织或个人拥有的角色已达上限。',
   local_admin_required: '要先有一个能用密码登录的管理员，才能这样设置。',
   last_emergency_account: '这个组织要求单点登录：至少要留一个应急账号。',

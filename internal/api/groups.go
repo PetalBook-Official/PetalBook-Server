@@ -504,7 +504,9 @@ func (s *server) addSpaceGroup(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	s.auditGroup(c, s.groupTenant(c, g.GroupID), "space_group_added", "", map[string]any{"space": c.sp.Info.ID, "group": g.GroupID, "role": g.Role, "roleName": s.roleLabel(c.r.Context(), g.Role)})
+	d := map[string]any{"space": c.sp.Info.ID, "group": g.GroupID, "role": g.Role}
+	s.nameRoles(c.r.Context(), d, g.Role)
+	s.auditGroup(c, s.groupTenant(c, g.GroupID), "space_group_added", "", d)
 	writeJSON(c.w, http.StatusCreated, toGroupMember(*g))
 }
 
@@ -521,7 +523,9 @@ func (s *server) patchSpaceGroup(c *call) {
 		return
 	}
 	if old != g.Role {
-		s.auditGroup(c, s.groupTenant(c, g.GroupID), "space_group_changed", "", map[string]any{"space": c.sp.Info.ID, "group": g.GroupID, "role": map[string]string{"old": old, "new": g.Role}, "roleName": map[string]string{"old": s.roleLabel(c.r.Context(), old), "new": s.roleLabel(c.r.Context(), g.Role)}})
+		d := map[string]any{"space": c.sp.Info.ID, "group": g.GroupID, "role": map[string]string{"old": old, "new": g.Role}}
+		s.nameRoles(c.r.Context(), d, old, g.Role)
+		s.auditGroup(c, s.groupTenant(c, g.GroupID), "space_group_changed", "", d)
 	}
 	writeJSON(c.w, http.StatusOK, toGroupMember(*g))
 }
@@ -533,6 +537,8 @@ func (s *server) deleteSpaceGroup(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	s.auditGroup(c, s.groupTenant(c, id), "space_group_removed", "", map[string]any{"space": c.sp.Info.ID, "group": id, "role": old, "roleName": s.roleLabel(c.r.Context(), old)})
+	d := map[string]any{"space": c.sp.Info.ID, "group": id, "role": old}
+	s.nameRoles(c.r.Context(), d, old)
+	s.auditGroup(c, s.groupTenant(c, id), "space_group_removed", "", d)
 	c.w.WriteHeader(http.StatusNoContent)
 }
