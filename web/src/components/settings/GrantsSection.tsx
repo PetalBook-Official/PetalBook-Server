@@ -73,7 +73,7 @@ export default function GrantsSection({ off = false }: { off?: boolean }) {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="max-sm:w-full"
+                  className="@max-xl:w-full"
                   aria-label={oa.yours.revokeLabel(g.client.name)}
                   onClick={() => setRevoking(g)}
                 >

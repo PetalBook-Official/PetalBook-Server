@@ -308,7 +308,7 @@ export function SignInMethods({ account, onPassword }: { account: AccountInfo; o
           </div>
         )}
         {linkable.length > 0 && (
-          <div className="grid grid-cols-1 gap-2 sm:max-w-sm">
+          <div className="grid grid-cols-1 gap-2 @xl:max-w-sm">
             {linkable.map((p) => (
               <Button
                 key={`${p.kind}/${p.slug}`}

@@ -55,7 +55,7 @@ export function SourceFields({
     onChange({ ...draft, filter: draft.filter.map((f, j) => (j === i ? { ...f, ...patch } : f)) })
   return (
     <div className="grid grid-cols-1 gap-4" data-slot="source-fields">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-3 @xl:grid-cols-[10rem_minmax(0,1fr)]">
         <div className="grid gap-1.5">
           <Label htmlFor={`${id}-kind`}>{th.settings.kindLabel}</Label>
           <NativeSelect
@@ -110,7 +110,7 @@ export function SourceFields({
         {draft.filter.map((f, i) => (
           <div
             key={i}
-            className="grid grid-cols-[1fr_9rem_auto] items-end gap-2 max-sm:grid-cols-1"
+            className="grid grid-cols-[1fr_9rem_auto] items-end gap-2 @max-xl:grid-cols-1"
             data-slot="source-filter"
           >
             <div className="grid gap-1">
@@ -156,7 +156,7 @@ export function SourceFields({
               <Trash2 />
             </Button>
             {opTakesValues(f.op) && (
-              <div className="grid gap-1 sm:col-span-3">
+              <div className="grid gap-1 @xl:col-span-3">
                 <Label className="text-xs" htmlFor={`${id}-fv${i}`}>
                   {th.settings.filterValues}
                 </Label>

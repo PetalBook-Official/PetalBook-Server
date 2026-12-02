@@ -415,7 +415,7 @@ function TypeEditor({
         void submit()
       }}
     >
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 @xl:grid-cols-2">
         <div className="grid gap-1.5">
           <Label htmlFor="type-name">{tp.types.name}</Label>
           {isNew ? (
@@ -454,7 +454,7 @@ function TypeEditor({
             const problem = fieldProblems[i]
             return (
               <li key={f.id} data-field={f.key} className="grid gap-2 rounded-lg border bg-muted/20 p-2.5">
-                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_9rem_auto] items-start gap-2 max-sm:grid-cols-2">
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_9rem_auto] items-start gap-2 @max-xl:grid-cols-2">
                   <Input
                     aria-label={tp.types.fieldKey(label)}
                     value={f.key}
@@ -495,7 +495,7 @@ function TypeEditor({
                       ))}
                     </NativeSelect>
                   )}
-                  <div className="flex items-center gap-0.5 max-sm:col-span-2 max-sm:justify-end">
+                  <div className="flex items-center gap-0.5 @max-xl:col-span-2 @max-xl:justify-end">
                     <Button
                       type="button"
                       variant="ghost"
