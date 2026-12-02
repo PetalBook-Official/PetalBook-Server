@@ -220,7 +220,9 @@ func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string
 					case err == nil:
 					case errors.Is(err, ErrInvalid):
 						v = BatchInvalid
-					case errors.Is(err, store.ErrOutranked):
+					case errors.Is(err, store.ErrOutranked), errors.Is(err, ErrTakeover):
+						// (A role that manages the space, asked by an administrator outside it: that row is
+						// refused, as a row naming the owner role is, and the others go on.)
 						v = BatchForbidden
 					default:
 						return err

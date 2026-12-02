@@ -481,11 +481,11 @@ func RolesHeldBy(ctx context.Context, q Q, tenant, kind, subject string) ([]Subj
 	if kind != GrantToUser {
 		return out, nil
 	}
-	rows, err = q.Query(ctx, `SELECT `+cols+`, gr.id, gr.name FROM group_members gm
+	rows, err = q.Query(ctx, `SELECT `+cols+`, gr.id, gr.name FROM (SELECT DISTINCT group_id FROM group_members WHERE user_id = ?) gm
 		JOIN groups gr ON gr.id = gm.group_id AND gr.tenant_id = ?
 		JOIN role_grants g ON g.subject_kind = 'group' AND g.subject_id = gm.group_id
 		JOIN roles r ON r.id = g.role_id AND r.tenant_id = gr.tenant_id AND r.scope = 'tenant'
-		WHERE gm.user_id = ? ORDER BY gr.name_key, gr.id`, tenant, subject)
+		ORDER BY gr.name_key, gr.id`, subject, tenant)
 	if err != nil {
 		return nil, err
 	}

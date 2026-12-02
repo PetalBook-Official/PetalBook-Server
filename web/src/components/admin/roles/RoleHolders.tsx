@@ -61,7 +61,7 @@ export function RoleHolders({ tenant, role, canManage }: { tenant: string; role:
             title={tr.holders.people}
             empty={tr.holders.noPeople}
             items={holders?.people ?? []}
-            total={role.people}
+            total={detail.data?.role.people ?? role.people}
             canManage={canManage}
             busy={revoke.isPending}
             onAdd={() => setAdding('user')}
@@ -72,7 +72,7 @@ export function RoleHolders({ tenant, role, canManage }: { tenant: string; role:
             title={tr.holders.groups}
             empty={tr.holders.noGroups}
             items={holders?.groups ?? []}
-            total={role.groups}
+            total={detail.data?.role.groups ?? role.groups}
             canManage={canManage}
             busy={revoke.isPending}
             onAdd={() => setAdding('group')}

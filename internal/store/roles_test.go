@@ -238,6 +238,10 @@ func TestRolesHeldBy(t *testing.T) {
 		if err := store.AddLocalMembers(ctx, q, "Gb", []string{"Ub"}, now); err != nil {
 			t.Fatal(err)
 		}
+		// The same person is in the group a second time, through a provider's value: the group is told once.
+		if _, err := q.Exec(ctx, `INSERT INTO group_members(group_id, user_id, provider, value, created) VALUES ('Gb', 'Ub', 'idp', 'staff', ?)`, now.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
 		give("RB1", store.GrantToUser, "Ub", tenB)
 		give("RB2", store.GrantToGroup, "Gb", tenB)
 		give("RB1", store.GrantToGroup, "Gb", tenB)
