@@ -38,7 +38,7 @@ export function EmergencyBanner({ org, until, onLeave }: { org: string; until: s
         size="sm"
         onClick={onLeave}
         aria-label={t.emergency.leave}
-        className="h-9 shrink-0 border-white/40 bg-transparent text-white hover:bg-white/15 hover:text-white max-sm:size-10 max-sm:px-0 pointer-coarse:h-10 dark:border-white/30 dark:bg-transparent dark:hover:bg-white/15"
+        className="h-9 shrink-0 border-white/40 bg-transparent text-white hover:bg-white/15 hover:text-white max-sm:size-11 max-sm:px-0 pointer-coarse:h-11 dark:border-white/30 dark:bg-transparent dark:hover:bg-white/15"
       >
         <LogOut aria-hidden="true" />
         <span className="max-sm:sr-only">{t.emergency.leave}</span>

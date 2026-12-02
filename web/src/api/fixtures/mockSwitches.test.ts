@@ -34,6 +34,8 @@ describe('MOCK_SCOPED', () => {
     expect(user.scoped).toBeTruthy()
     expect(user.current).toBe(user.scoped)
     expect(user.tenants.map((t) => t.slug)).toEqual(['acme'])
+    // What it may do is Acme's: not the whole site's.
+    expect((user as { siteAdmin?: boolean }).siteAdmin).toBe(false)
   })
 
   it('is not scoped without the switch, and needs the organisations', () => {

@@ -283,6 +283,11 @@ function seedAccounts(d: FixtureData) {
     // Signed in already, through Acme's single sign-on: the session is for Acme alone until the person signs in fully.
     d.auth.signedIn = d.auth.users[0]!.id
     d.auth.scoped = acme.id
+    // What the session may do is Acme's alone: its administrator, with nothing of the whole site.
+    const me = d.auth.users[0]!
+    me.siteAdmin = false
+    me.permissions = (me.permissions ?? []).filter((k) => !k.startsWith('site.'))
+    d.admin.scopeTenants = [acme.id]
   }
   if (process.env.MOCK_REVERIFY) {
     const methods = process.env.MOCK_REVERIFY.split(',').filter((m): m is ReverifyMethod =>
