@@ -333,8 +333,6 @@ export const zhCN = {
     alignDefault: '默认对齐',
     deleteHeaderRow: '删除表头行（下一行成为表头）',
     tableSize: (cols: number, rows: number) => `${cols} × ${rows}`,
-    tableGrid: '选择表格大小（列 × 行），方向键移动，回车插入',
-    insertTableSized: (cols: number, rows: number) => `插入 ${cols} 列 ${rows} 行的表格`,
     tableHandle: '整个表格',
     rowHandle: '这一行',
     columnHandle: '这一列',

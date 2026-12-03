@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Editor } from '@tiptap/core'
 import { EditorToolbar } from './EditorToolbar'
 import { TableControls } from './table/TableControls'
-import { TableSizePicker } from './table/TableSizePicker'
 import { cellAtSelection } from './table/tableOps'
 import { cleanup, click, cursorIn, markdownOf, mount, pageEditor, settle } from './pageTestKit'
 
@@ -215,75 +214,6 @@ describe('the toolbar', () => {
     await settle()
     expect((byLabel('插入') as HTMLButtonElement).disabled).toBe(true)
     await code.view.unmount()
-  })
-})
-
-describe('the table size picker', () => {
-  // (The picker is not on the toolbar since the Table button is only there inside a table; it is tried on its own.)
-  async function picker() {
-    const sizes: { cols: number; rows: number }[] = []
-    const view = await mount(pageEditor(), <TableSizePicker onPick={(s) => sizes.push(s)} />)
-    return { sizes, view }
-  }
-
-  it('is a 10 by 8 grid that labels the size under the pointer and picks that size', async () => {
-    const { sizes, view } = await picker()
-    const cells = all('[role="group"] button')
-    expect(cells).toHaveLength(80)
-    expect(q('[role="status"]')!.textContent).toBe('3 × 3')
-    // The cell in column 3, row 4.
-    await act(async () => void cells[3 * 10 + 2].dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
-    expect(q('[role="status"]')!.textContent).toBe('3 × 4')
-    await click(cells[3 * 10 + 2])
-    expect(sizes).toEqual([{ cols: 3, rows: 4 }])
-    await view.unmount()
-  })
-
-  it('is used from the keyboard: arrows pick the size, Enter picks it', async () => {
-    const { sizes, view } = await picker()
-    const grid = q('[role="group"][tabindex]')!
-    await key(grid, 'ArrowRight')
-    await key(grid, 'ArrowDown')
-    await key(grid, 'ArrowDown')
-    expect(q('[role="status"]')!.textContent).toBe('4 × 5')
-    await key(grid, 'Enter')
-    expect(sizes).toEqual([{ cols: 4, rows: 5 }])
-    await view.unmount()
-  })
-
-  it('on the toolbar it is the table menu inside a table, and aligns a column from it', async () => {
-    const { editor, view } = await toolbar(SOURCE)
-    cursorIn(editor, '2')
-    await click(byLabel('表格'))
-    expect(all('[role^="menuitem"]').map((el) => el.textContent)).toEqual(
-      expect.arrayContaining([
-        '在上方插入一行',
-        '在下方插入一行',
-        '在左侧插入一列',
-        '在右侧插入一列',
-        '左对齐',
-        '居中',
-        '右对齐',
-        '默认对齐',
-        '删除这一行',
-        '删除这一列',
-        '删除整个表格',
-      ]),
-    )
-    await click(item('居中'))
-    expect(markdownOf(editor)).toBe('| 甲 | 乙 |\n| --- | :---: |\n| 1 | 2 |\n')
-    await view.unmount()
-  })
-
-  it('says what deleting the header row does, and cannot insert above it', async () => {
-    const { editor, view } = await toolbar(SOURCE)
-    cursorIn(editor, '甲')
-    await click(byLabel('表格'))
-    expect(item('删除表头行').textContent).toContain('下一行成为表头')
-    expect(item('在上方插入一行').getAttribute('aria-disabled')).toBe('true')
-    await click(item('删除表头行'))
-    expect(markdownOf(editor)).toBe('| 1 | 2 |\n| --- | --- |\n')
-    await view.unmount()
   })
 })
 

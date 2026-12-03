@@ -349,8 +349,6 @@ export const en: Messages = {
     alignDefault: 'Default alignment',
     deleteHeaderRow: 'Delete header row (the next row becomes the header)',
     tableSize: (cols: number, rows: number) => `${cols} × ${rows}`,
-    tableGrid: 'Pick a table size (columns × rows); arrow keys move, Enter inserts',
-    insertTableSized: (cols: number, rows: number) => `Insert a table of ${cols} columns and ${rows} rows`,
     tableHandle: 'Whole table',
     rowHandle: 'This row',
     columnHandle: 'This column',
