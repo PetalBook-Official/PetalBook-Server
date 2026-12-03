@@ -110,7 +110,6 @@ export function BlockPanel({ editor, onClose }: { editor: Editor; onClose: () =>
             {COMMANDS.filter((c) => s.turn.includes(c.id)).map((c) => (
               <PanelButton
                 editor={editor}
-                editor={editor}
                 key={c.id}
                 label={labelOf(c)}
                 onClick={() => {
