@@ -151,31 +151,46 @@ describe('moving by one place', () => {
 })
 
 describe('lists that meet', () => {
-  it('are one list when a block between them moves away', () => {
+  it('stay two lists when a block between them moves away, as they are in the file', () => {
     const editor = pageEditor('- x\n\n段\n\n- y\n')
     run(editor, (tr) => moveBlock(tr, at(editor, '段'), 1))
-    expect(markdownOf(editor)).toBe('- x\n- y\n\n段\n')
+    expect(markdownOf(editor)).toBe('- x\n\n* y\n\n段\n')
+    expect(editor.state.doc.childCount).toBe(3)
+    roundTrips(editor)
     editor.commands.undo()
     expect(markdownOf(editor)).toBe('- x\n\n段\n\n- y\n')
   })
 
-  it('are one list when the block lands against one', () => {
+  it('stay two lists when the block lands against one', () => {
     const editor = pageEditor('- x\n\n段\n\n- y\n')
     run(editor, (tr) => moveBlock(tr, at(editor, '段'), -1))
-    expect(markdownOf(editor)).toBe('段\n\n- x\n- y\n')
+    expect(markdownOf(editor)).toBe('段\n\n- x\n\n* y\n')
+    roundTrips(editor)
   })
 
-  it('keeps the numbering of the first', () => {
+  it('keep their own numbering', () => {
     const editor = pageEditor('3. a\n\n段\n\n1. b\n')
     run(editor, (tr) => moveBlock(tr, at(editor, '段'), 1))
-    expect(markdownOf(editor)).toBe('3. a\n4. b\n\n段\n')
+    expect(markdownOf(editor)).toBe('3. a\n\n1) b\n\n段\n')
+    roundTrips(editor)
   })
 
-  it('are not joined when they are of different kinds', () => {
-    const editor = pageEditor('- x\n\n段\n\n1. y\n')
-    run(editor, (tr) => moveBlock(tr, at(editor, '段'), 1))
-    expect(markdownOf(editor)).toBe('- x\n\n1. y\n\n段\n')
-    expect(editor.state.doc.childCount).toBe(3)
+  it('are not joined when a separator between them is moved away either', () => {
+    const editor = pageEditor('3. a\n\n<!-- -->\n\n1. b\n\n尾\n')
+    const gaps = dropGaps(editor.state.doc, {
+      pos: editor.state.doc.child(0).nodeSize,
+      node: editor.state.doc.child(1),
+      kind: 'top',
+    })
+    run(editor, (tr) =>
+      moveBlockTo(
+        tr,
+        { pos: editor.state.doc.child(0).nodeSize, node: editor.state.doc.child(1), kind: 'top' },
+        gaps[gaps.length - 1],
+      ),
+    )
+    expect(markdownOf(editor)).toBe('3. a\n\n1) b\n\n尾\n\n<!-- -->\n')
+    roundTrips(editor)
   })
 })
 
@@ -202,11 +217,11 @@ describe('moving to a place', () => {
     expect(markdownOf(editor)).toBe('甲\n\n乙\n\n丙\n')
   })
 
-  it('is one step of Undo, and joins lists at both seams', () => {
+  it('is one step of Undo, and does not join the lists it leaves side by side', () => {
     const editor = pageEditor('- x\n\n段\n\n- y\n\n尾\n')
     const gaps = dropGaps(editor.state.doc, at(editor, '段'))
     top(editor, '段', gaps[gaps.length - 1])
-    expect(markdownOf(editor)).toBe('- x\n- y\n\n尾\n\n段\n')
+    expect(markdownOf(editor)).toBe('- x\n\n* y\n\n尾\n\n段\n')
     editor.commands.undo()
     expect(markdownOf(editor)).toBe('- x\n\n段\n\n- y\n\n尾\n')
   })
@@ -222,6 +237,30 @@ describe('moving to a place', () => {
     run(editor, (tr) => moveBlockTo(tr, item, last))
     expect(markdownOf(editor)).toBe('- b\n\n段\n\n1. c\n2. d\n3. a\n')
     roundTrips(editor)
+  })
+
+  it('takes the only item of a list with its list, and leaves nothing empty behind', () => {
+    // Each place the item can go; before, a sublist, a task list or a numbered list was left with an empty item.
+    const cases: [string, string, string[]][] = [
+      ['- a\n  - b\n- c\n', 'b', ['- b\n- a\n- c\n', '- a\n- b\n- c\n', '- a\n- c\n- b\n']],
+      ['- [ ] a\n\n段落\n\n- [x] b\n', 'a', ['段落\n\n- [ ] a\n- [x] b\n', '段落\n\n- [x] b\n- [ ] a\n']],
+      ['1. a\n\n段落\n\n3. b\n', 'a', ['段落\n\n3. a\n4. b\n', '段落\n\n3. b\n4. a\n']],
+    ]
+    for (const [md, text, results] of cases) {
+      const first = pageEditor(md)
+      const gaps = dropGaps(first.state.doc, at(first, text))
+      expect(gaps.length, md).toBe(results.length)
+      gaps.forEach((gap, i) => {
+        const editor = pageEditor(md)
+        expect(
+          run(editor, (tr) => moveBlockTo(tr, at(editor, text), gap)),
+          md,
+        ).toBe(true)
+        expect(markdownOf(editor), md).toBe(results[i])
+        expect(editor.state.selection.$from.parent.textContent).toBe(text)
+        roundTrips(editor)
+      })
+    }
   })
 
   it('does not put a task item into a plain list', () => {

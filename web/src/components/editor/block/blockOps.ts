@@ -7,7 +7,6 @@
 
 import { Fragment, type Node as PMNode, type ResolvedPos, type Schema } from '@tiptap/pm/model'
 import { Selection, NodeSelection, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
-import { canJoin } from '@tiptap/pm/transform'
 import { closeHistory } from '@tiptap/pm/history'
 
 export interface Block {
@@ -76,31 +75,23 @@ function neighbour(doc: PMNode, block: Block, dir: -1 | 1): { node: PMNode; pos:
 
 export const canMove = (doc: PMNode, block: Block, dir: -1 | 1): boolean => neighbour(doc, block, dir) !== null
 
-// Two lists of one kind that end up side by side after a move are one list again: otherwise the page would be
-// written with a second list in other markers. The first list's numbering stays.
-function joinLists(tr: Transaction, seams: number[]) {
-  for (const p of [...new Set(seams)].sort((a, b) => b - a)) {
-    if (p <= 0 || p >= tr.doc.content.size) continue
-    const $p = tr.doc.resolve(p)
-    const a = $p.nodeBefore
-    const b = $p.nodeAfter
-    if (a && b && a.type === b.type && isList(a) && canJoin(tr.doc, p)) tr.join(p)
-  }
-}
+// Lists are never joined after a move. Two lists that were apart in the file stay two lists (the second is written
+// with other markers, and keeps its own first number): a move takes a block out of its list or puts it into one,
+// and never cuts one list in two, so there is nothing a move would have to mend.
 
 // Where the selection goes when a block has moved: the cursor stays at the same place in it; a selection that was
 // elsewhere goes into the block, so that the keys go on with it.
-function settleSelection(tr: Transaction, before: Selection, block: Block, newStart: number, since: number) {
+// The block is the same node at `newStart` as it was at `block.pos`, so a place in it is the same distance in.
+function settleSelection(tr: Transaction, before: Selection, block: Block, newStart: number) {
   const end = block.pos + block.node.nodeSize
-  const maps = tr.mapping.slice(since)
   const delta = newStart - block.pos
   let next: Selection
   if (before instanceof NodeSelection && before.from === block.pos) {
-    next = NodeSelection.create(tr.doc, maps.map(newStart))
+    next = NodeSelection.create(tr.doc, newStart)
   } else if (before instanceof TextSelection && before.from > block.pos && before.to < end) {
-    next = TextSelection.create(tr.doc, maps.map(before.anchor + delta), maps.map(before.head + delta))
+    next = TextSelection.create(tr.doc, before.anchor + delta, before.head + delta)
   } else {
-    next = Selection.near(tr.doc.resolve(maps.map(newStart + 1)), 1)
+    next = Selection.near(tr.doc.resolve(newStart + 1), 1)
   }
   tr.setSelection(next)
 }
@@ -118,9 +109,7 @@ export function moveBlock(tr: Transaction, block: Block, dir: -1 | 1): boolean {
   closeHistory(tr)
   tr.replaceWith(from, to, Fragment.from([first, second]))
   const newStart = dir < 0 ? from : from + other.node.nodeSize
-  const since = tr.steps.length
-  if (there.kind === 'top') joinLists(tr, [from, to])
-  settleSelection(tr, before, there, newStart, since)
+  settleSelection(tr, before, there, newStart)
   return true
 }
 
@@ -161,17 +150,17 @@ export function dropGaps(doc: PMNode, block: Block): number[] {
 export function moveBlockTo(tr: Transaction, block: Block, gap: number): boolean {
   const there = stillThere(tr.doc, block)
   if (!there || !dropGaps(tr.doc, there).includes(gap)) return false
-  const size = there.node.nodeSize
   const before = tr.selection
   closeHistory(tr)
-  const target = gap > there.pos ? gap - size : gap
-  tr.delete(there.pos, there.pos + size)
-  tr.insert(target, there.node)
-  // Where it came from is now a seam, and so are both of its new sides.
-  const seam = there.pos >= target ? there.pos + size : there.pos
+  // The item a list holds alone goes with its list: a list cannot be empty, and deleting only the item would leave
+  // an empty one in its place.
+  const [from, to] = removalRange(tr.doc, there)
   const since = tr.steps.length
-  if (there.kind === 'top') joinLists(tr, [seam, target, target + size])
-  settleSelection(tr, before, there, target, since)
+  tr.delete(from, to)
+  // Where the gap is now, by what the deletion did, not by sums.
+  const target = tr.mapping.slice(since).map(gap)
+  tr.insert(target, there.node)
+  settleSelection(tr, before, there, target)
   return true
 }
 
@@ -185,7 +174,7 @@ export function duplicateBlock(tr: Transaction, block: Block): boolean {
   const end = there.pos + there.node.nodeSize
   closeHistory(tr)
   tr.insert(end, there.node)
-  settleSelection(tr, before, there, end, tr.steps.length)
+  settleSelection(tr, before, there, end)
   return true
 }
 
@@ -198,18 +187,19 @@ const bodyCount = (doc: PMNode) => {
   return n
 }
 
+// What taking a block away removes: the block, or, for the only item of a list, the list.
+function removalRange(doc: PMNode, block: Block): [number, number] {
+  const $b = doc.resolve(block.pos)
+  if (block.kind === 'item' && $b.parent.childCount === 1) return [$b.before(), $b.after()]
+  return [block.pos, block.pos + block.node.nodeSize]
+}
+
 // Takes the block away. What is left stays well formed: a list that loses its last item goes, and a page that loses
 // its last block keeps an empty paragraph.
 export function deleteBlock(tr: Transaction, block: Block, schema: Schema = tr.doc.type.schema): boolean {
   const there = stillThere(tr.doc, block)
   if (!there) return false
-  let from = there.pos
-  let to = from + there.node.nodeSize
-  const $b = tr.doc.resolve(from)
-  if (there.kind === 'item' && $b.parent.childCount === 1) {
-    from = $b.before()
-    to = $b.after()
-  }
+  const [from, to] = removalRange(tr.doc, there)
   closeHistory(tr)
   if (tr.doc.resolve(from).depth === 0 && bodyCount(tr.doc) <= 1) {
     tr.replaceWith(from, to, schema.nodes.paragraph.create())
