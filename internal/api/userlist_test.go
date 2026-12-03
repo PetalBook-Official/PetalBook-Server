@@ -73,7 +73,7 @@ func TestUsersListPagesSortsAndFilters(t *testing.T) {
 		}
 		// Last active: written once in a while as people use the server.
 		a.clock.Advance(48 * time.Hour)
-		if err := a.st.NoteActive(t.Context(), mustUserID(t, a, "u4"), a.clock.Now()); err != nil {
+		if err := a.st.NoteActive(t.Context(), mustUserID(t, a, "u4"), "", a.clock.Now()); err != nil {
 			t.Fatal(err)
 		}
 		// (The administrator asking is active too.)

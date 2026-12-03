@@ -8054,7 +8054,12 @@ theirs or does not exist). People by usage, largest bytes first, then by id:
 has no near, and no audit row is written for coming near). `near=1` keeps the
 rows that are over a limit or near one, read from the partial index
 `usage_marks` (a tenant's) or `usage_marks_all` and ranked as the list is; it
-does not walk the people.
+does not walk the people. `over=1` and `near=1` only narrow the list: together
+they keep the rows that are over a limit, and every filter lists a subset of the
+people the plain list shows the same caller (the same condition on the rows,
+including whose accounts the scope sees: an organisation's member is not one of
+the personal home's people, and a former member who still owns spaces in an
+organisation is not one of its people).
 
 An entry is one person's row of one tenant: what their spaces in that tenant use
 (`tenant` says which). A tenant's scope lists that tenant's rows. Across the site
@@ -9692,11 +9697,13 @@ become a problem, is the server used, were there sensitive actions lately, and
 **Who.** The route admits whoever holds one of `tenant.settings.read`,
 `tenant.users.read`, `tenant.users.manage`, `tenant.spaces.read`,
 `tenant.storage.read`, `tenant.usage.read`, `tenant.tokens.read`,
-`tenant.bulk.run`, `tenant.data.export`, `tenant.recycle.read`, or one of the
-site keys `site.status.read`, `site.mail.manage`, `site.signin.manage`,
-`site.connections.manage`, `site.tenants.manage`, `site.audit.purge`. Someone who
-holds only keys bound to a feature (the audit, the domains) gets `403`: the
-console does not offer them the home. No new permission key. An emergency proof
+`tenant.bulk.run`, `tenant.data.export`, `tenant.recycle.read`. No site key
+admits: the site's blocks (the server, the clones, the tenants over a limit, the
+site's mail and providers) are shown in the site's scope only, which is a site
+administrator's, who holds these keys too; a person whose custom role holds only
+site keys would get an empty home, and gets `403` instead. Someone who holds
+only keys bound to a feature (the audit, the domains) gets `403` too. The
+console offers the home to exactly these keys. No new permission key. An emergency proof
 does not reach it (it is not in the emergency routes). A person without an
 administrator's key, and a token, get `403`.
 
@@ -9726,7 +9733,14 @@ more than was checked.
    "rebuilds": {"running": 0, "waiting": 0, "slots": 2}, "diskFreeBytes": 1234}}
 ```
 
-Series values are numbers or `null`: a day without a row is `null`, never 0.
+Series values are numbers or `null`. A total (`bytes`, `spaces`, `people`) is
+what the daily recount stored: a day without its row is `null`. A counter
+(`activePeople`, `edits`, and the API and MCP calls summed into
+`apiRequests7d`, `mcpRequests7d`) gets a row only on a day something was
+counted, so a day without one is `0` from the day counting began for the scope
+(its first daily row of any key) up to today, and `null` before it. That day is
+known from the rows of the window when its first day has one, else from one
+read of the start of the primary key.
 `server` appears only across the site (and never in a tenant's scope, a site
 administrator's included); the server returns kinds, not console paths.
 
@@ -9736,7 +9750,7 @@ console shows "99+"). Kinds, sources and costs:
 
 | Kind | Source | Key (and feature) | Cost |
 |---|---|---|---|
-| `syncFailed` (`error`, `rewritten`, not set aside) | `spaces.remote_state`, `spaces_rstate_t` or `spaces_rstate`, one range for each state, the sample joins the remote's key for the error kind | `tenant.spaces.read` | ≤ 202 rows |
+| `syncFailed` (`error`, `rewritten`; a space whose content was set aside is one too, its `detail` saying `rescued`, as the spaces list's `remote=error` shows it) | `spaces.remote_state`, `spaces_rstate_t` or `spaces_rstate`, one range for each state, the sample joins the remote's key for the error kind | `tenant.spaces.read` | ≤ 202 rows |
 | `remoteOffline` | the same, state `offline` | the same | ≤ 101 rows |
 | `contentSetAside` | partial index `remotes_rescued`, each joined to its space by key | the same | ≤ 101 rows |
 | `pastDeadline` | `overdue_spaces` of the tenant's usage row; the site's sum | `tenant.storage.read` | 1 key read; site O(tenants), kept 60 s |
@@ -9745,10 +9759,17 @@ console shows "99+"). Kinds, sources and costs:
 | `repoProviderFailing` (site) | the providers that hold repositories, their last check, in memory | `site.connections.manage` | memory |
 | `tokenExpiring` (site; within 7 days) | partial index `api_tokens_expiring (expires, id)` | `tenant.tokens.read`, held site-wide | ≤ 101 rows |
 | `domainTrouble` (a claim cancelled, or whose record is missing) | partial index `tenant_domains_trouble` | organisation `tenant.domains.manage` (`features.domains`); site `site.tenants.manage` | ≤ 101 rows |
-| `jobsFailed` (failed, or done with failures, in 7 days) | partial index `jobs_trouble` (a tenant's) or `jobs_trouble_all`, narrowed to the kinds the caller may follow (the jobs route's keys) | the jobs' keys | ≤ 101 rows |
+| `jobsFailed` (failed, or done with failures, in 7 days) | partial index `jobs_trouble` (a tenant's) or `jobs_trouble_all`, narrowed to the kinds the caller may follow (the jobs route's keys); a purge of the audit (`site.audit.purge`) is the site's job and is looked for in the site's scope only | the jobs' keys | ≤ 101 rows |
 | `tenantsOver` (site) | partial index `usage_tenant_over` | `site.tenants.manage` | O(over), kept 60 s |
 | `orgOver` (organisation) | `over` of the tenant's usage row | `tenant.usage.read` | 1 key read |
 | `joinRequests` (organisation) | `join_requests_list`, pending and not expired | `tenant.users.manage` (`features.domains`) | ≤ 101 rows |
+
+A card's count is the count of the list it names: `syncFailed` and
+`remoteOffline` are the spaces list's `remote=error` and `remote=offline`. The
+console shows a card's "View all", and the links of its sample, only to a caller
+who holds the key of the page they open (the spaces list needs
+`tenant.spaces.read`, so `pastDeadline`, a counter of `tenant.storage.read`, is
+not linked for someone without it).
 
 Personal spaces follow the spaces list: a tenant administrator's scope leaves
 them out, and across the site a caller without `site.spaces.personal.meta` does
@@ -9770,8 +9791,10 @@ for the clones and the attachment cache and the disk (the site's).
   `storage.cache.clonesBytes` (`heldBytes`) and the attachment cache against its
   budget (`assetCache`, memory), and `diskFreeBytes` (a `statfs`).
 - `people`: who is over a limit or near one, by id, a sample of 5 and the count
-  (partial indexes `usage_marks`, `usage_marks_all`); `GET /api/admin/usage?near=1`
-  is "View all".
+  (partial indexes `usage_marks`, `usage_marks_all`), with the condition of the
+  plain list of people by usage (`GET /api/admin/usage`): it never names someone
+  that list does not show the caller. `GET /api/admin/usage?near=1` is "View
+  all".
 - `series`: 30 days of `bytes`, `spaces` and `people`, one range of the primary
   key of `tenant_usage_daily` (or of `site_usage_daily`).
 - `projection` (an organisation's only; the site has no limit to reach): the
@@ -9782,15 +9805,17 @@ for the clones and the attachment cache and the disk (the site's).
 - `measuredAt`: when a space was last measured (the newest of the queue's index).
 
 **Activity.** Needs `tenant.usage.read`. 30 days of people active (`activePeople`
-of the tenant; for the site `activeAccounts`) and **changes saved** (`edits`),
-and the sums of the last 7 days of API and MCP calls. Counted from the day the
-server first ran with them: nothing is backfilled. "Changes saved" counts
-requests that changed content; drafts are not counted, and a page saved twice is
-two.
+of the tenant: the tenant's people who acted in it that day; for the site
+`activeAccounts`) and **changes saved** (`edits`), and the sums of the last 7
+days of API and MCP calls. Counted from the day the server first ran with them:
+nothing is backfilled. "Changes saved" counts requests that changed content (a
+folder's style and type included); drafts are not counted, and a page saved
+twice is two.
 
 **Sensitive actions.** Needs `tenant.audit.read` (and `features.tenantAudit`
 unless held site-wide). The newest 5 rows of `audit_log.sensitive` (see "Audit
-log"), `more` when a sixth exists; the kinds only the server's administrators see
+log"), `more` when a sixth exists (the audit's own list reads one row beyond
+the five); the kinds only the server's administrators see
 are left out for a caller who does not hold the key site-wide. "View all" is
 `GET /api/admin/audit?sensitive=1`.
 
@@ -10015,10 +10040,18 @@ administration's home reads its charts from it as a range of the primary key.
   or uploaded content, and succeeded, through the web, a token or an MCP write
   tool; a draft is not one; counted per request, in memory, one atomic add, the
   routes are `editRoutes` in `internal/api/edits.go`), `activePeople` (the people
-  of the tenant who used the server that day, once each: counted when a
-  person's last use moves into a new UTC day, in the transaction that already
-  writes it at most once an hour; nothing is counted from before this was
-  built), `apiRequests` (requests made with an API token),
+  of the tenant who acted in it that day, once each: a request of a session
+  counts in the tenant it acts in, a token or an MCP grant in the tenant it is
+  bound to; only the tenant's people count, an active member of an organisation,
+  or someone of no organisation for the personal home, so an organisation a
+  person left, is suspended from, or did not use that day is not credited. Each
+  person and tenant is counted on the first such request of the UTC day: a
+  lookup in memory after that, and the person's usage row of the tenant keeps
+  the day (`active_day`), so a restart or a second process does not count them
+  twice; it costs at most one statement per person per tenant per day, in the
+  transaction that writes the person's last use (at most once an hour) when that
+  one is due, else in one of its own.
+  Nothing is counted from before this was built), `apiRequests` (requests made with an API token),
   `mcpRequests` (requests to `/mcp`), `mail` (every message the site's mailer
   queued, invitations included, charged to one tenant as below) and `outgoing`
   (reserved: nothing counts it

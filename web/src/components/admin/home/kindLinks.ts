@@ -1,4 +1,4 @@
-import type { DashboardKind } from '@/api/types'
+import type { DashboardKind, PermissionKey } from '@/api/types'
 import { adminTenantPath, type AdminSection } from '@/lib/urls'
 
 // Where "View all" of each kind goes. The server answers kinds, never paths: this is the one place that knows where
@@ -35,6 +35,37 @@ export function viewAllPath(kind: DashboardKind, site: boolean, path: PathFn): s
       return path('storage', 'usage')
     case 'joinRequests':
       return path('users', 'all')
+  }
+}
+
+// The key of the page viewAllPath opens (the key of the list that page reads, internal/api/routes.go): a card's "View
+// all" and its rows' links are shown only to whom holds it. It is not always the card's own key: the count of spaces past
+// the remote deadline is a storage counter, its list is the spaces'.
+export function viewAllKey(kind: DashboardKind, site: boolean): PermissionKey {
+  switch (kind) {
+    case 'syncFailed':
+    case 'remoteOffline':
+    case 'contentSetAside':
+    case 'pastDeadline':
+      return 'tenant.spaces.read'
+    case 'mailNotSent':
+      return site ? 'site.mail.manage' : 'tenant.mail.manage'
+    case 'certificateExpiring':
+      return site ? 'site.signin.manage' : 'tenant.signin.manage'
+    case 'repoProviderFailing':
+      return 'site.connections.manage'
+    case 'tokenExpiring':
+      return 'tenant.tokens.read'
+    case 'domainTrouble':
+      return site ? 'site.tenants.manage' : 'tenant.domains.manage'
+    case 'jobsFailed':
+      return 'tenant.storage.read'
+    case 'tenantsOver':
+      return 'site.tenants.manage'
+    case 'orgOver':
+      return 'tenant.usage.read'
+    case 'joinRequests':
+      return 'tenant.users.read'
   }
 }
 

@@ -82,6 +82,35 @@ func ListUsageDaily(ctx context.Context, q Q, tenantID, from, to string) ([]Usag
 	return out, rows.Err()
 }
 
+// FirstUsageDay is the first day a tenant has a daily row of any key ("" for
+// none): the day counting began for it. One lookup at the start of the
+// tenant's range of the primary key.
+func FirstUsageDay(ctx context.Context, q Q, tenantID string) (string, error) {
+	return firstDay(ctx, q, `SELECT day FROM tenant_usage_daily WHERE tenant_id = ? ORDER BY day LIMIT 1`, tenantID)
+}
+
+// FirstSiteUsageDay is FirstUsageDay for the server's rows: the first entry of
+// the primary key of site_usage_daily.
+func FirstSiteUsageDay(ctx context.Context, q Q) (string, error) {
+	return firstDay(ctx, q, `SELECT day FROM site_usage_daily ORDER BY day LIMIT 1`)
+}
+
+// firstDay reads the one day a query selects ("" when it selects none).
+func firstDay(ctx context.Context, q Q, query string, args ...any) (string, error) {
+	rows, err := q.Query(ctx, query, args...)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	day := ""
+	if rows.Next() {
+		if err := rows.Scan(&day); err != nil {
+			return "", err
+		}
+	}
+	return day, rows.Err()
+}
+
 // TenantTotals are the totals the daily recount sets for a tenant.
 type TenantTotals struct {
 	TenantID                           string

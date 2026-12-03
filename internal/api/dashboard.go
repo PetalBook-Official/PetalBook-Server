@@ -353,7 +353,13 @@ func dashWindow(now time.Time) []string {
 }
 
 // series reads the daily rows of the window (the tenant's, or the server's)
-// and lays each key out by day; a day without a row is nil.
+// and lays each key out by day. A total (people, spaces, bytes, pinned bytes)
+// is what was stored: a day without its row is nil. A counter (dashCounters)
+// gets a row only on a day something was counted, so a day without one is 0
+// from the day counting began for the scope (its first daily row of any key)
+// up to today, and nil before it. That day is known from the rows read when the
+// window's first day has one; otherwise it is one lookup of the start of the
+// primary key.
 func (d *dashCall) series(days []string) (map[string][]*int64, error) {
 	var rows []store.UsageDailyRow
 	var err error
@@ -370,6 +376,7 @@ func (d *dashCall) series(days []string) (map[string][]*int64, error) {
 		at[day] = i
 	}
 	out := map[string][]*int64{}
+	first := ""
 	for _, r := range rows {
 		i, ok := at[r.Day]
 		if !ok {
@@ -380,8 +387,50 @@ func (d *dashCall) series(days []string) (map[string][]*int64, error) {
 		}
 		v := r.Value
 		out[r.Key][i] = &v
+		if first == "" || r.Day < first {
+			first = r.Day
+		}
+	}
+	if first != days[0] {
+		var before string
+		if d.site {
+			before, err = store.FirstSiteUsageDay(d.ctx, d.q)
+		} else {
+			before, err = store.FirstUsageDay(d.ctx, d.q, d.tenant)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if before != "" && (first == "" || before < first) {
+			first = before
+		}
+	}
+	if first == "" {
+		return out, nil
+	}
+	for _, key := range dashCounters(d.site) {
+		v := out[key]
+		if v == nil {
+			v = make([]*int64, len(days))
+			out[key] = v
+		}
+		for i, day := range days {
+			if v[i] == nil && day >= first {
+				v[i] = new(int64)
+			}
+		}
 	}
 	return out, nil
+}
+
+// dashCounters are the keys of the daily rows the home shows that are counted
+// as they happen (a row only on a day with something), not set as totals.
+func dashCounters(site bool) []string {
+	people := store.UsageKeyActivePeople
+	if site {
+		people = store.SiteKeyActiveAccounts
+	}
+	return []string{people, store.UsageKeyEdits, store.UsageKeyAPIRequests, store.UsageKeyMCPRequests}
 }
 
 func seriesOf(m map[string][]*int64, key string, n int) []*int64 {
@@ -508,9 +557,14 @@ func (d *dashCall) attention() (dashAttention, error) {
 		checked(attDomain)
 		add(d.item(attDomain, dm))
 	}
-	// Jobs: the kinds the caller may follow, as the jobs list narrows them.
+	// Jobs: the kinds the caller may follow, as the jobs list narrows them. A
+	// purge of the audit is the site's job (site_only): only the site's scope
+	// lists it, so only there is it looked for.
 	var kinds []string
 	for _, k := range jobKinds {
+		if k == store.JobAuditPurge && !d.site {
+			continue
+		}
 		if s.dashCan(c, jobKeyOf(k), d.tenant) {
 			kinds = append(kinds, k)
 		}
@@ -527,7 +581,10 @@ func (d *dashCall) attention() (dashAttention, error) {
 	if d.site {
 		if s.dashCan(c, authz.SiteTenantsManage, "") {
 			checked(attTenantsOver)
+			// The cached list is shared by every caller of the minute: the names go
+			// on a copy of it.
 			over := d.siteOver
+			over.Items = slices.Clone(over.Items)
 			for i := range over.Items {
 				over.Items[i].Name = d.tenantName(over.Items[i].ID)
 			}
@@ -832,14 +889,12 @@ func (d *dashCall) sensitive() (*dashSensitive, error) {
 	if d.site {
 		sc = store.AllTenants()
 	}
-	rows, _, err := s.auth.ListAudit(d.ctx, sc, store.AuditFilter{Sensitive: true, HideSite: !c.siteWide(authz.TenantAuditRead)}, dashSample)
+	// ListAudit reads one row beyond the limit and cuts it: next says it was there.
+	rows, next, err := s.auth.ListAudit(d.ctx, sc, store.AuditFilter{Sensitive: true, HideSite: !c.siteWide(authz.TenantAuditRead)}, dashSample)
 	if err != nil {
 		return nil, err
 	}
-	out := &dashSensitive{Items: []dashSensitiveItem{}}
-	if len(rows) > dashSample {
-		rows, out.More = rows[:dashSample], true
-	}
+	out := &dashSensitive{Items: []dashSensitiveItem{}, More: next != ""}
 	for _, r := range rows {
 		out.Items = append(out.Items, dashSensitiveItem{r.ID, rfc3339(r.At), r.Kind, r.Category, nullableStr(r.Capacity), nullableStr(r.Actor), r.Username})
 	}

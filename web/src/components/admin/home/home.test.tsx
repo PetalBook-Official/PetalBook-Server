@@ -265,7 +265,103 @@ describe('with nothing wrong', () => {
   })
 })
 
+describe('quiet days', () => {
+  it('says 0 active yesterday, and draws the zeros, when the counting has begun and nobody was active', async () => {
+    await open('/admin', (d) => {
+      homeClean(d)
+      const zeros = d.admin.home.series.edits.map((_, i) => (i < 7 ? null : 0))
+      d.admin.home.series.edits = zeros
+      d.admin.home.series.activePeople = zeros
+    })
+    expect(q('[data-tile="yesterday"] dd')!.textContent).toBe('0')
+    expect(q('[data-tile="edits7"] dd')!.textContent).toBe('0')
+    expect(q('[data-slot="activity-empty"]')).toBeNull()
+    const figures = q('[data-chart="activePeople"] [data-slot="chart-figures"]')!.textContent
+    expect(figures).toBe(`${tc.dashboard.chart.min}0${tc.dashboard.chart.max}0${tc.dashboard.chart.last}0`)
+  })
+})
+
+describe('a card and the page it opens', () => {
+  it('links "View all" and its rows only for whom holds the key of that page', async () => {
+    // The count past the remote deadline is a storage counter; its list is the spaces'.
+    await open('/admin', (d) => {
+      homeWithProblems(d)
+      d.auth.users[0].permissions = ['tenant.storage.read', 'tenant.usage.read']
+      d.auth.users[0].siteAdmin = false
+    })
+    const past = q('[data-kind="pastDeadline"]')!
+    expect(past.querySelector('[data-slot="attention-card"]')).not.toBeNull()
+    expect(past.querySelector('a')).toBeNull()
+    expect(past.querySelector('[data-slot="attention-compact"]')!.tagName).toBe('DIV')
+    // Its usage list is theirs: the people near a limit lead to it.
+    expect(q('[data-slot="marked-people"] a[data-slot="view-all"]')).not.toBeNull()
+    await m!.unmount()
+    await open('/admin', (d) => {
+      homeWithProblems(d)
+      d.auth.users[0].permissions = ['tenant.storage.read', 'tenant.spaces.read']
+      d.auth.users[0].siteAdmin = false
+    })
+    expect(card('pastDeadline').querySelector('a[data-slot="view-all"]')!.getAttribute('href')).toBe(
+      '/admin/spaces/all?filter=overdue',
+    )
+  })
+
+  it('is one compact row where the cards are one column: name, count, the mark in words and an arrow, all one link', async () => {
+    await open('/admin', (d) => {
+      homeWithProblems(d)
+      d.admin.home.problems.syncFailed = Array.from({ length: 130 }, (_, i) => ({
+        tenant: 'default',
+        id: `S${i}`,
+        name: `Space ${i}`,
+      }))
+    })
+    const row = q('[data-kind="syncFailed"] [data-slot="attention-compact"]')!
+    expect(row.tagName).toBe('A')
+    expect(row.getAttribute('href')).toBe('/admin/spaces/all?remote=error')
+    expect(row.className).toContain('min-h-11')
+    // Shown below the width of two columns only; the card above it.
+    expect(row.className).toContain('@xl:hidden')
+    expect(card('syncFailed').parentElement!.className).toContain('hidden')
+    expect(card('syncFailed').parentElement!.className).toContain('@xl:block')
+    expect(row.textContent).toContain(tc.dashboard.attention.kinds.syncFailed)
+    expect(row.querySelector('[data-slot="compact-count"]')!.textContent).toBe('99+')
+    expect(row.querySelector('.sr-only')!.textContent).toContain(tc.dashboard.attention.needsAction)
+    expect(row.querySelectorAll('svg')).toHaveLength(2)
+    // No samples in it.
+    expect(row.querySelector('[data-slot="attention-row"]')).toBeNull()
+  })
+})
+
+describe('a limit of 0', () => {
+  it('is a limit: used of 0, not "no limit"', async () => {
+    await open('/admin', (d) => {
+      homeWithProblems(d)
+      d.admin.home.clonesBudget = 0
+    })
+    const held = q('[data-meter="heldBytes"] [data-slot="meter-reading"]')!
+    expect(held.textContent).toBe(tc.dashboard.capacity.readingOfNone(formatBytes(6.4e9), formatBytes(0)))
+    expect(q('[data-meter="heldBytes"] [role="meter"]')!.getAttribute('aria-valuenow')).toBe('100')
+  })
+})
+
 describe('the home is not offered', () => {
+  it('to a person whose role holds only site keys (it would be empty)', async () => {
+    m = await mount(routes, {
+      signIn: true,
+      fixtures: {
+        mode: 'accounts',
+        data: (d) => {
+          d.auth.users[0].permissions = ['site.status.read', 'site.audit.purge', 'tenant.groups.read']
+          d.auth.users[0].siteAdmin = false
+        },
+      },
+      entries: ['/admin'],
+    })
+    await settle(() => document.querySelector('[data-slot="admin-layout"]') !== null, 'the console')
+    expect(document.querySelector('[data-slot="home"]')).toBeNull()
+    expect(m.requests.some((r) => r.url.startsWith('/api/admin/dashboard'))).toBe(false)
+  })
+
   it('to a person who holds no key that opens it', async () => {
     m = await mount(routes, {
       signIn: true,

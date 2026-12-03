@@ -32,6 +32,15 @@ func TestEditsAreCountedPerChangeSaved(t *testing.T) {
 		if got := edits() - base; got != 2 {
 			t.Fatalf("a page saved: %d, want 2", got)
 		}
+		// A folder's properties (its style, its type) are changes saved.
+		f.cookA.do("POST", f.pagesA, map[string]any{"meta": map[string]any{"title": "In a folder"}, "body": "x\n", "folder": "Work"}).want(t, 201, "")
+		base++
+		f.cookA.do("PUT", spacePath(f.sidA)+"/folders/style", map[string]any{"folder": "Work", "icon": "book-open", "color": "teal"}).want(t, 200, "")
+		f.cookA.do("PUT", spacePath(f.sidA)+"/folders/type", map[string]any{"folder": "Work", "type": ""}).want(t, 200, "")
+		if got := edits() - base; got != 4 {
+			t.Fatalf("a folder's style and type: %d, want 4", got)
+		}
+		base += 2
 		// A draft, a read, and a refused write are not changes saved.
 		f.cookA.do("PUT", f.pagesA+"/"+id+"/draft", map[string]any{"meta": page["meta"], "body": "z\n", "baseRev": page["rev"]}).want(t, 200, "")
 		f.cookA.do("GET", f.pagesA, nil).want(t, 200, "")

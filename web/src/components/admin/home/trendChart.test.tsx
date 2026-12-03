@@ -97,6 +97,22 @@ describe('the trend chart', () => {
     expect(localStorage.getItem('pb.admin.chartsAsTable')).toBe('0')
   })
 
+  it('draws a quiet day as a zero, not a gap, and counts it as the lowest', async () => {
+    await draw([3, 0, 0, 2, 0])
+    // One stretch: an area and a line, unbroken.
+    expect(svg().querySelectorAll('g')).toHaveLength(1)
+    expect(svg().querySelectorAll('path')).toHaveLength(2)
+    expect(host.querySelector('[data-slot="chart-figures"]')!.textContent).toBe(
+      `${tc.dashboard.chart.min}0 x${tc.dashboard.chart.max}3 x${tc.dashboard.chart.last}0 x`,
+    )
+    // Before counting began is no record; after it, a quiet day is 0.
+    await draw([null, null, 0, 0, 0])
+    expect(svg().querySelectorAll('g')).toHaveLength(1)
+    await act(async () => sw().click())
+    const cells = [...host.querySelectorAll('tbody td')].map((c) => c.textContent)
+    expect(cells).toEqual([tc.dashboard.chart.noValue, tc.dashboard.chart.noValue, '0 x', '0 x', '0 x'])
+  })
+
   it('has a switch that is at least 44 px tall on a phone', async () => {
     await draw([1, 2, 3, 4, 5])
     expect(sw().className).toContain('h-11')

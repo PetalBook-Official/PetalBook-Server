@@ -89,6 +89,18 @@ func TestDashboardQueriesUseTheirIndexes(t *testing.T) {
 		bulk(t, st, "api_tokens", "id, user_id, tenant_id, name, prefix, hash, access, created, expires, revoked", n, 200, func(i int) []any {
 			return []any{fmt.Sprintf("K%07d", i), fmt.Sprintf("U%07d", i), tenantOf(i), "t", "p", fmt.Sprintf("h%d", i), "read", ms, ms + int64(i)*60000, i % 3 / 2}
 		})
+		// Each person is a member of the organisation of their row (the usage rows
+		// below put person i in tenants[i%4]): the scopes' person condition has
+		// memberships to read.
+		var members []any
+		for i := range n {
+			if tn := tenants[i%4]; tn != store.DefaultTenantID {
+				members = append(members, tn, fmt.Sprintf("U%07d", i))
+			}
+		}
+		bulk(t, st, "tenant_members", "tenant_id, user_id, role, via, joined", len(members)/2, 200, func(i int) []any {
+			return []any{members[i*2], members[i*2+1], "member", "admin", ms}
+		})
 		bulk(t, st, "usage", "kind, id, tenant_id, spaces, over, near", n, 100, func(i int) []any {
 			over, near := "", ""
 			switch {
@@ -164,10 +176,10 @@ func TestDashboardQueriesUseTheirIndexes(t *testing.T) {
 					}
 				}
 			}
-			scopes := map[string]store.Scope{"tenant": store.InTenant(tenants[1]), "site": store.AllTenants()}
+			scopes := map[string]store.Scope{"tenant": store.InTenant(tenants[1]), "home": store.InTenant(store.DefaultTenantID), "site": store.AllTenants()}
 			for sn, sc := range scopes {
 				rstate := "spaces_rstate"
-				if sn == "tenant" {
+				if sn != "site" {
 					rstate = "spaces_rstate_t"
 				}
 				one("failing remotes, "+sn, rstate, "s", func(pq *planQ) error {
@@ -248,6 +260,15 @@ func TestDashboardQueriesUseTheirIndexes(t *testing.T) {
 			// The charts: a range of the primary key of the daily tables.
 			one("tenant series", "", "tenant_usage_daily", func(pq *planQ) error {
 				_, err := store.ListUsageDaily(ctx, pq, tenants[1], "2026-10-26", "2026-11-24")
+				return err
+			})
+			// The day counting began: the first entry of the primary key.
+			one("tenant's first day", "", "tenant_usage_daily", func(pq *planQ) error {
+				_, err := store.FirstUsageDay(ctx, pq, tenants[1])
+				return err
+			})
+			one("site's first day", "", "site_usage_daily", func(pq *planQ) error {
+				_, err := store.FirstSiteUsageDay(ctx, pq)
 				return err
 			})
 			one("site series", "", "site_usage_daily", func(pq *planQ) error {

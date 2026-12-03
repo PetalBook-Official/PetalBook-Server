@@ -687,19 +687,16 @@ func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []Usa
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
-	cond, args := sc.person("id")
-	tcond, targs := sc.listRows("tenant_id")
-	if sc.all {
-		tcond = "(tenant_id = ? OR bytes > 0 OR over <> '' OR near <> '')"
-	}
-	args = append(args, targs...)
-	where := []string{"kind = 'user'", cond, tcond}
+	rows, args := sc.usageRows()
+	where := []string{"kind = 'user'", rows}
 	if f.OverOnly {
 		where = append(where, "over <> ''")
 	}
 	if f.NearOnly {
 		where = append(where, "(over <> '' OR near <> '')")
 	}
+	var cursor string
+	var cargs []any
 	if f.After != "" {
 		bytes, rest, ok := strings.Cut(f.After, ":")
 		id, tenant, hasTenant := strings.Cut(rest, ":")
@@ -708,62 +705,47 @@ func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []Usa
 			return nil, "", ErrBadCursor
 		}
 		if sc.all {
-			where = append(where, "(bytes < ? OR (bytes = ? AND (id > ? OR (id = ? AND tenant_id > ?))))")
-			args = append(args, n, n, id, id, tenant)
+			cursor, cargs = "(bytes < ? OR (bytes = ? AND (id > ? OR (id = ? AND tenant_id > ?))))", []any{n, n, id, id, tenant}
 		} else {
-			where = append(where, "(bytes < ? OR (bytes = ? AND id > ?))")
-			args = append(args, n, n, id)
+			cursor, cargs = "(bytes < ? OR (bytes = ? AND id > ?))", []any{n, n, id}
 		}
 	}
-	args = append(args, f.Limit+1)
-	// The people over a limit or near one are few, and the planner given the
-	// whole list would walk the index of bytes for them: the rows of the partial
-	// index are read first, apart, and only those are ranked.
-	src := `(SELECT id, tenant_id, spaces, bytes, pages, over, near, measured FROM usage WHERE ` + strings.Join(where, " AND ") + `
-			ORDER BY bytes DESC, id, tenant_id LIMIT ?)`
-	prefix := ""
+	const cols = `id, tenant_id, spaces, bytes, pages, over, near, measured`
+	var prefix, src string
 	if f.NearOnly {
-		prefix = `WITH m AS MATERIALIZED (SELECT id, tenant_id, spaces, bytes, pages, over, near, measured FROM usage WHERE kind = 'user' AND (over <> '' OR near <> '') AND ` + marksCond(sc) + `)
+		// The people over a limit or near one are few, and the planner given the
+		// whole list would walk the index of bytes for them: the rows of the
+		// partial index (with the scope's condition, the same as the plain list's)
+		// are read first, apart, and only those are ranked.
+		prefix = `WITH m AS MATERIALIZED (SELECT ` + cols + ` FROM usage WHERE ` + strings.Join(where, " AND ") + `)
 			`
-		where = []string{}
-		args = args[:0]
-		var cursor []any
-		if f.After != "" {
-			bytes, rest, _ := strings.Cut(f.After, ":")
-			id, tenant, _ := strings.Cut(rest, ":")
-			n, _ := strconv.ParseInt(bytes, 10, 64)
-			if sc.all {
-				where = append(where, "(bytes < ? OR (bytes = ? AND (id > ? OR (id = ? AND tenant_id > ?))))")
-				cursor = []any{n, n, id, id, tenant}
-			} else {
-				where = append(where, "(bytes < ? OR (bytes = ? AND id > ?))")
-				cursor = []any{n, n, id}
-			}
-		}
-		if !sc.all {
-			args = append(args, sc.tenant)
-		}
-		args = append(append(args, cursor...), f.Limit+1)
 		w := ""
-		if len(where) > 0 {
-			w = "WHERE " + strings.Join(where, " AND ")
+		if cursor != "" {
+			w = "WHERE " + cursor
 		}
 		src = `(SELECT * FROM m ` + w + ` ORDER BY bytes DESC, id, tenant_id LIMIT ?)`
+	} else {
+		if cursor != "" {
+			where = append(where, cursor)
+		}
+		src = `(SELECT ` + cols + ` FROM usage WHERE ` + strings.Join(where, " AND ") + `
+			ORDER BY bytes DESC, id, tenant_id LIMIT ?)`
 	}
-	rows, err := q.Query(ctx, prefix+`SELECT p.id, p.tenant_id, p.spaces, p.bytes, p.pages, p.over, p.near, p.measured, u.username, u.name, u.quota
+	args = append(append(args, cargs...), f.Limit+1)
+	res, err := q.Query(ctx, prefix+`SELECT p.id, p.tenant_id, p.spaces, p.bytes, p.pages, p.over, p.near, p.measured, u.username, u.name, u.quota
 		FROM `+src+` p
 		JOIN users u ON u.id = p.id AND u.deleted_at IS NULL
 		ORDER BY p.bytes DESC, p.id, p.tenant_id`, args...)
 	if err != nil {
 		return nil, "", err
 	}
-	defer rows.Close()
-	for rows.Next() {
+	defer res.Close()
+	for res.Next() {
 		e := UsageEntry{}
 		e.Kind = UsageUser
 		var over, near string
 		var measured int64
-		if err := rows.Scan(&e.ID, &e.TenantID, &e.Spaces, &e.Bytes, &e.Pages, &over, &near, &measured, &e.Username, &e.Name, &e.Quota); err != nil {
+		if err := res.Scan(&e.ID, &e.TenantID, &e.Spaces, &e.Bytes, &e.Pages, &over, &near, &measured, &e.Username, &e.Name, &e.Quota); err != nil {
 			return nil, "", err
 		}
 		e.Over, e.Near = splitOver(over), splitOver(near)
@@ -772,7 +754,7 @@ func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []Usa
 		}
 		out = append(out, e)
 	}
-	if err := rows.Err(); err != nil {
+	if err := res.Err(); err != nil {
 		return nil, "", err
 	}
 	if len(out) > f.Limit {
@@ -786,13 +768,22 @@ func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []Usa
 	return out, next, nil
 }
 
-// marksCond is the condition on a scope's rows for the people over a limit or
-// near one: a tenant's rows (the index usage_marks), or all of them.
-func marksCond(sc Scope) string {
+// usageRows is the condition on the usage rows of people (kind 'user', columns
+// id and tenant_id) that a scope lists: in a tenant's scope the rows of that
+// tenant whose person the scope sees (person: a former member who still owns
+// spaces there, or an organisation's member's row of the personal home, is not
+// one); across the site a person's row of the personal home, and each other row
+// that holds something or carries a mark. It is the one definition the list of
+// people by usage, its over and near filters, and the people the
+// administration's home names (MarkedUsers) all read, so that no list of
+// marked people can name someone the plain list does not.
+func (sc Scope) usageRows() (string, []any) {
 	if sc.all {
-		return "1 = 1"
+		return "(tenant_id = ? OR bytes > 0 OR over <> '' OR near <> '')", []any{DefaultTenantID}
 	}
-	return "tenant_id = ?"
+	tcond, args := sc.cond("tenant_id")
+	cond, pargs := sc.person("id")
+	return tcond + " AND " + cond, append(args, pargs...)
 }
 
 // ErrBadCursor is a cursor that is not one a list gave (or was made for another

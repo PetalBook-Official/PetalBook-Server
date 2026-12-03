@@ -20,7 +20,7 @@ const SAMPLE = 5
 const CAP = 100
 type Key = PermissionKey
 
-// The keys that open the home (the route's: any one of them).
+// The keys that open the home (the route's: any one of them; no site key, as in the console's HOME_KEYS).
 export const HOME_ROUTE_KEYS: Key[] = [
   'tenant.settings.read',
   'tenant.users.read',
@@ -32,15 +32,11 @@ export const HOME_ROUTE_KEYS: Key[] = [
   'tenant.bulk.run',
   'tenant.data.export',
   'tenant.recycle.read',
-  'site.status.read',
-  'site.mail.manage',
-  'site.signin.manage',
-  'site.connections.manage',
-  'site.tenants.manage',
-  'site.audit.purge',
 ]
 
+// A purge of the audit is the site's job: an organisation's home never lists it, so its key checks nothing there.
 const JOB_KEYS: Key[] = ['tenant.bulk.run', 'tenant.data.export', 'tenant.recycle.read', 'site.audit.purge']
+const ORG_JOB_KEYS: Key[] = ['tenant.bulk.run', 'tenant.data.export', 'tenant.recycle.read']
 
 // Which key a kind needs in each kind of scope; every one must be held (a list of lists: any of the inner ones).
 const NEEDS: Record<DashboardKind, { site?: Key[][]; org?: Key[][] }> = {
@@ -53,7 +49,7 @@ const NEEDS: Record<DashboardKind, { site?: Key[][]; org?: Key[][] }> = {
   repoProviderFailing: { site: [['site.connections.manage']] },
   tokenExpiring: { site: [['tenant.tokens.read']] },
   domainTrouble: { site: [['site.tenants.manage']], org: [['tenant.domains.manage']] },
-  jobsFailed: { site: [JOB_KEYS], org: [JOB_KEYS] },
+  jobsFailed: { site: [JOB_KEYS], org: [ORG_JOB_KEYS] },
   tenantsOver: { site: [['site.tenants.manage']] },
   orgOver: { org: [['tenant.usage.read']] },
   joinRequests: { org: [['tenant.users.manage']] },

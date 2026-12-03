@@ -33,54 +33,102 @@ func siteVal(t *testing.T, st *store.Store, day, key string) int64 {
 	return n
 }
 
-// A person is counted active once a day in each tenant they have a row in and
-// once for the server, however often they are noted, and a note that crosses
-// midnight inside the hour starts the next day's count.
-func TestNoteActiveCountsOncePerPersonPerDay(t *testing.T) {
+// A person is counted active in an organisation on a day they acted in that
+// organisation, once however often they act, and once a day for the server; an
+// organisation they are not an active member of (another one, one they left or
+// are suspended from), or the personal home for someone in an organisation, is
+// not credited. A membership made later in a day counts that day, and a note that
+// crosses midnight inside the hour starts the next day's count.
+func TestNoteActiveCountsOncePerPersonPerOrganisationPerDay(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		twoTenants(t, st)
 		d1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
-		note := func(id string, at time.Time) {
+		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "Uc", Username: "user-c", Name: "User c", Role: "member", Created: d1}, store.DefaultTenantID); err != nil {
+			t.Fatal(err)
+		}
+		note := func(id, tenant string, at time.Time) {
 			t.Helper()
-			if err := st.NoteActive(ctx, id, at); err != nil {
+			if err := st.NoteActive(ctx, id, tenant, at); err != nil {
 				t.Fatal(err)
 			}
 		}
-		note("Ua", d1)
-		note("Ua", d1.Add(10*time.Minute)) // within the hour
-		note("Ua", d1.Add(90*time.Minute)) // an hour on, the same day
-		note("Ub", d1)
 		day := store.UsageDay(d1)
-		for _, c := range []struct {
-			tenant string
-			want   int64
-		}{{tenA, 1}, {tenB, 1}, {store.DefaultTenantID, 2}} {
-			if got := dayVal(t, st, c.tenant, day, store.UsageKeyActivePeople); got != c.want {
-				t.Errorf("tenant %s: %d active, want %d", c.tenant, got, c.want)
+		want := func(when string, tenants map[string]int64, site int64) {
+			t.Helper()
+			for tn, n := range tenants {
+				if got := dayVal(t, st, tn, day, store.UsageKeyActivePeople); got != n {
+					t.Errorf("%s: tenant %s has %d active, want %d", when, tn, got, n)
+				}
+			}
+			if got := siteVal(t, st, day, store.SiteKeyActiveAccounts); got != site {
+				t.Errorf("%s: the site has %d accounts, want %d", when, got, site)
 			}
 		}
-		if got := siteVal(t, st, day, store.SiteKeyActiveAccounts); got != 2 {
-			t.Errorf("site: %d accounts, want 2", got)
+		note("Ua", tenA, d1)
+		note("Ua", tenA, d1.Add(10*time.Minute)) // within the hour
+		note("Ua", tenA, d1.Add(90*time.Minute)) // an hour on, the same day
+		note("Ua", store.DefaultTenantID, d1.Add(20*time.Minute))
+		note("Ua", "", d1.Add(30*time.Minute)) // no organisation: the last use only
+		note("Ub", tenA, d1)                   // not a member of A
+		want("A's member in A", map[string]int64{tenA: 1, tenB: 0, store.DefaultTenantID: 0}, 2)
+		note("Ub", tenB, d1.Add(5*time.Minute))
+		note("Uc", store.DefaultTenantID, d1)
+		want("each in their own", map[string]int64{tenA: 1, tenB: 1, store.DefaultTenantID: 1}, 3)
+		// Uc joins B later the same day, after their first use of it: counted in B that day.
+		if _, err := store.AddMembership(ctx, st.Q(), store.NewMembership{Tenant: tenB, User: "Uc", Role: "member", Via: "admin", Now: d1.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		note("Uc", tenB, d1.Add(2*time.Hour))
+		want("a new membership", map[string]int64{tenB: 2}, 3)
+		// A suspended member, and one who left, are not credited.
+		if err := store.SetMembershipState(ctx, st.Q(), tenB, "Ub", "suspended"); err != nil {
+			t.Fatal(err)
+		}
+		d2 := d1.AddDate(0, 0, 1)
+		note("Ub", tenB, d2)
+		note("Uc", tenB, d2)
+		if got := dayVal(t, st, tenB, store.UsageDay(d2), store.UsageKeyActivePeople); got != 1 {
+			t.Errorf("a suspended member counted: %d in B, want 1", got)
 		}
 		// 23:50 and then 00:10: ten minutes apart, two days.
-		note("Ua", time.Date(2026, 6, 1, 23, 50, 0, 0, time.UTC))
-		note("Ua", time.Date(2026, 6, 2, 0, 10, 0, 0, time.UTC))
-		note("Ua", time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC))
-		d2 := "2026-06-02"
-		if got := dayVal(t, st, tenA, d2, store.UsageKeyActivePeople); got != 1 {
+		note("Ua", tenA, time.Date(2026, 6, 2, 23, 50, 0, 0, time.UTC))
+		note("Ua", tenA, time.Date(2026, 6, 3, 0, 10, 0, 0, time.UTC))
+		note("Ua", tenA, time.Date(2026, 6, 3, 12, 0, 0, 0, time.UTC))
+		d3 := "2026-06-03"
+		if got := dayVal(t, st, tenA, d3, store.UsageKeyActivePeople); got != 1 {
 			t.Errorf("after midnight: %d in the tenant, want 1", got)
 		}
-		if got := siteVal(t, st, d2, store.SiteKeyActiveAccounts); got != 1 {
+		if got := siteVal(t, st, d3, store.SiteKeyActiveAccounts); got != 1 {
 			t.Errorf("after midnight: %d accounts, want 1", got)
 		}
-		if got := siteVal(t, st, day, store.SiteKeyActiveAccounts); got != 2 {
-			t.Errorf("the first day changed: %d", got)
-		}
+		want("the first day afterwards", map[string]int64{tenA: 1, tenB: 2, store.DefaultTenantID: 1}, 3)
 		// A person who does not exist is not counted.
-		note("nobody", d1)
-		if got := siteVal(t, st, day, store.SiteKeyActiveAccounts); got != 2 {
-			t.Errorf("an unknown person counted: %d", got)
+		note("nobody", tenA, d1)
+		want("an unknown person", map[string]int64{tenA: 1}, 3)
+	})
+}
+
+// A second store (another process, or this one after a restart) forgets what
+// it noted: the database still counts each person once a day in each
+// organisation.
+func TestNoteActiveCountsOnceAcrossRestarts(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		twoTenants(t, st)
+		d1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+		if err := st.NoteActive(ctx, "Ua", tenA, d1); err != nil {
+			t.Fatal(err)
+		}
+		st.ForgetNoted()
+		if err := st.NoteActive(ctx, "Ua", tenA, d1.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if got := dayVal(t, st, tenA, store.UsageDay(d1), store.UsageKeyActivePeople); got != 1 {
+			t.Errorf("%d active, want 1", got)
+		}
+		if got := siteVal(t, st, store.UsageDay(d1), store.SiteKeyActiveAccounts); got != 1 {
+			t.Errorf("site: %d, want 1", got)
 		}
 	})
 }
@@ -185,8 +233,8 @@ func TestFailingRemotesAreCappedAndScoped(t *testing.T) {
 		if c.Count != store.DashCap || !c.More || len(c.Items) != 5 {
 			t.Fatalf("count %d more %v sample %d", c.Count, c.More, len(c.Items))
 		}
-		// Oldest first, and the rescued F0000 is not among them.
-		if c.Items[0].ID != "F0001" || c.Items[1].ID != "F0002" || c.Items[0].TenantID != tenA {
+		// Oldest first, the rescued F0000 among them (the spaces list's remote=error has it), saying so.
+		if c.Items[0].ID != "F0000" || c.Items[0].Detail != "rescued" || c.Items[1].ID != "F0001" || c.Items[0].TenantID != tenA {
 			t.Fatalf("%+v", c.Items)
 		}
 		off, err := store.FailingRemotes(ctx, q, store.InTenant(tenA), []string{"offline"}, 5)
@@ -213,11 +261,11 @@ func TestFailingRemotesAreCappedAndScoped(t *testing.T) {
 			t.Fatal(err)
 		}
 		c, _ = store.FailingRemotes(ctx, q, store.InTenant(tenA).WithoutPersonal(), []string{"error", "rewritten"}, 5)
-		if c.Items[0].ID != "F0002" {
+		if c.Items[1].ID != "F0002" {
 			t.Fatalf("a personal space is listed: %+v", c.Items)
 		}
 		c, _ = store.FailingRemotes(ctx, q, store.InTenant(tenA), []string{"error", "rewritten"}, 5)
-		if c.Items[0].ID != "F0001" {
+		if c.Items[1].ID != "F0001" {
 			t.Fatalf("a scope that sees personal spaces lost one: %+v", c.Items)
 		}
 	})
@@ -316,6 +364,40 @@ func TestTroubleListsAreScoped(t *testing.T) {
 		p, err := store.PendingJoins(ctx, st.Q(), tenA, now, 5)
 		if err != nil || p.Count != 1 || p.Items[0].ID != "R0" {
 			t.Fatalf("%+v %v", p, err)
+		}
+	})
+}
+
+// The day counting began for a tenant, and for the server, is its first daily
+// row of any key; none is "".
+func TestFirstUsageDayIsTheFirstRowOfAnyKey(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		twoTenants(t, st)
+		q := st.Q()
+		for _, f := range []func() (string, error){
+			func() (string, error) { return store.FirstUsageDay(ctx, q, tenA) },
+			func() (string, error) { return store.FirstSiteUsageDay(ctx, q) },
+		} {
+			if d, err := f(); err != nil || d != "" {
+				t.Fatalf("no rows: %q %v", d, err)
+			}
+		}
+		for _, r := range []struct{ tenant, day, key string }{{tenA, "2026-06-03", store.UsageKeyEdits}, {tenA, "2026-05-30", store.UsageKeyBytes}, {tenB, "2026-01-01", store.UsageKeyEdits}} {
+			if err := store.AddUsageDaily(ctx, q, r.tenant, r.day, r.key, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if d, err := store.FirstUsageDay(ctx, q, tenA); err != nil || d != "2026-05-30" {
+			t.Fatalf("tenant A: %q %v", d, err)
+		}
+		for _, day := range []string{"2026-04-02", "2026-03-09"} {
+			if err := store.AddSiteUsageDaily(ctx, q, day, store.UsageKeyEdits, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if d, err := store.FirstSiteUsageDay(ctx, q); err != nil || d != "2026-03-09" {
+			t.Fatalf("site: %q %v", d, err)
 		}
 	})
 }

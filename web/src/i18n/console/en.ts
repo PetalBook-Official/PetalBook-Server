@@ -88,6 +88,7 @@ export const consoleEn: ConsoleMessages = {
         assetCache: 'Attachment cache',
       },
       reading: (used, limit, pct) => `${used} of ${limit} (${pct} %)`,
+      readingOfNone: (used, limit) => `${used} of ${limit}`,
       noLimit: (used) => `${used}, no limit`,
       near: 'near limit',
       over: 'over limit',

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -331,6 +332,291 @@ func TestDashboardCostIsFlatInSpaces(t *testing.T) {
 		t.Logf("PERF site 1k %s, 100k %s; organisation 1k %s, 100k %s", smallSite, bigSite, smallOrg, bigOrg)
 		if bigSite > 3*smallSite+25*time.Millisecond || bigOrg > 3*smallOrg+25*time.Millisecond {
 			t.Fatalf("the home grew with the spaces: site %s -> %s, organisation %s -> %s", smallSite, bigSite, smallOrg, bigOrg)
+		}
+	})
+}
+
+// usageIDs is every person@tenant a caller's GET /api/admin/usage lists with
+// the query given (all its pages).
+func usageIDs(t *testing.T, c *client, query string, header ...string) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	cursor := ""
+	for {
+		p := c.do("GET", "/api/admin/usage?limit=200"+query+"&cursor="+cursor, nil, header...).want(t, 200, "")
+		for _, it := range asList(p.body["items"]) {
+			m := it.(map[string]any)
+			out[m["user"].(map[string]any)["id"].(string)+"@"+m["tenant"].(string)] = true
+		}
+		if cursor, _ = p.body["next"].(string); cursor == "" {
+			return out
+		}
+	}
+}
+
+// The people the home names near or over a limit, and the usage list's near=1
+// and over=1, never name someone the caller's plain usage list does not: for
+// every scope and caller of the fixture, each is a subset of GET
+// /api/admin/usage. The marks are on every person's row in every tenant (an
+// organisation's member's home row too), and a former member of B still has a
+// row there (they own a space in it).
+func TestDashboardNamesOnlyPeopleTheUsageListShows(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		f := newDashFx(t, a)
+		ctx := context.Background()
+		mem := mustUserID(t, a, "mem")
+		grantRole(t, a, "RU", store.RoleScopeTenant, store.DefaultTenantID, store.GrantToUser, mem, "tenant.usage.read")
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := a.st.Q().Exec(ctx, q, args...); err != nil {
+				t.Fatal(q, err)
+			}
+		}
+		exec(`INSERT INTO usage(kind, id, tenant_id, spaces) VALUES ('user', ?, ?, 1)`, mem, f.tenB)
+		exec(`UPDATE usage SET near = 'bytes' WHERE kind = 'user'`)
+		exec(`UPDATE usage SET over = 'spaces' WHERE kind = 'user' AND tenant_id = ?`, f.tenB)
+		for _, c := range []struct {
+			name   string
+			c      *client
+			header []string
+		}{
+			{"site", f.root, nil},
+			{"site in B's scope", f.root, []string{"PetalBook-Scope", "tenant:" + f.tenB}},
+			{"B's administrator", f.admB, nil},
+			{"a role with tenant.usage.read in the home", f.cookA, nil},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				plain := usageIDs(t, c.c, "", c.header...)
+				people := asList(c.c.do("GET", dashPath, nil, c.header...).want(t, 200, "").body["capacity"].(map[string]any)["people"].(map[string]any)["sample"])
+				if len(people) == 0 {
+					t.Fatal("the fixture names nobody: the test proves nothing")
+				}
+				for _, p := range people {
+					m := p.(map[string]any)
+					if id := m["user"].(map[string]any)["id"].(string) + "@" + m["tenant"].(string); !plain[id] {
+						t.Errorf("the home names %s, whom the usage list %v does not", id, plain)
+					}
+				}
+				for _, q := range []string{"&near=1", "&over=1", "&near=1&over=1"} {
+					got := usageIDs(t, c.c, q, c.header...)
+					for id := range got {
+						if !plain[id] {
+							t.Errorf("%s names %s, whom the usage list %v does not", q, id, plain)
+						}
+					}
+					if q == "&near=1&over=1" {
+						for id := range got {
+							if !usageIDs(t, c.c, "&over=1", c.header...)[id] {
+								t.Errorf("near=1&over=1 names %s, who is not over a limit", id)
+							}
+						}
+					}
+				}
+			})
+		}
+	})
+}
+
+func series(t *testing.T, v any) []*float64 {
+	t.Helper()
+	var out []*float64
+	for _, x := range asList(v) {
+		if x == nil {
+			out = append(out, nil)
+			continue
+		}
+		f := x.(float64)
+		out = append(out, &f)
+	}
+	return out
+}
+
+// A counter (people active, changes saved, calls) is 0 on a day nothing was
+// counted, from the first day the scope has a daily row up to today; a day
+// before counting began has no value. A total (bytes, spaces, people) is what
+// was stored: a day without its row has none.
+func TestDashboardCountersAreZeroOnQuietDays(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		f := newDashFx(t, a)
+		ctx := context.Background()
+		days := asList(f.admB.do("GET", dashPath, nil).want(t, 200, "").body["activity"].(map[string]any)["days"])
+		day := func(i int) string { return days[i].(string) }
+		// B's first row: 10 days ago, a total; 5 changes saved 3 days ago.
+		if err := store.SetUsageDaily(ctx, a.st.Q(), f.tenB, day(19), store.UsageKeyPeople, 4); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddUsageDaily(ctx, a.st.Q(), f.tenB, day(26), store.UsageKeyEdits, 5); err != nil {
+			t.Fatal(err)
+		}
+		b := f.admB.do("GET", dashPath, nil).want(t, 200, "").body
+		act := b["activity"].(map[string]any)
+		for _, key := range []string{"activePeople", "edits"} {
+			v := series(t, act[key])
+			for i := range 19 {
+				if v[i] != nil {
+					t.Fatalf("%s on %s, before counting began: %v", key, day(i), *v[i])
+				}
+			}
+			for i := 19; i < 30; i++ {
+				if v[i] == nil {
+					t.Fatalf("%s on %s is no value: a quiet day is 0", key, day(i))
+				}
+			}
+			if key == "edits" && (*v[26] != 5 || *v[25] != 0 || *v[28] != 0) {
+				t.Fatalf("edits %v %v %v", *v[25], *v[26], *v[28])
+			}
+			if key == "activePeople" && *v[28] != 0 {
+				t.Fatalf("yesterday: %v people, want 0", *v[28])
+			}
+		}
+		// A total keeps the days it was stored on.
+		people := series(t, b["capacity"].(map[string]any)["series"].(map[string]any)["people"])
+		if people[19] == nil || *people[19] != 4 || people[20] != nil {
+			t.Fatalf("people %v %v", people[19], people[20])
+		}
+		// The site: counting began before the window, so every day of it has a value.
+		first, err := time.Parse(time.DateOnly, day(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetSiteUsageDaily(ctx, a.st.Q(), store.UsageDay(first.AddDate(0, 0, -10)), store.UsageKeyBytes, 1); err != nil {
+			t.Fatal(err)
+		}
+		site := f.root.do("GET", dashPath, nil).want(t, 200, "").body["activity"].(map[string]any)
+		for _, key := range []string{"activePeople", "edits"} {
+			for i, v := range series(t, site[key]) {
+				if v == nil {
+					t.Fatalf("site %s on %s is no value", key, day(i))
+				}
+			}
+		}
+	})
+}
+
+// More sensitive actions than the home shows: it says older ones exist.
+func TestDashboardSaysWhenThereAreMoreSensitiveActions(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		f := newDashFx(t, a)
+		more := func() bool {
+			return f.admB.do("GET", dashPath, nil).want(t, 200, "").body["sensitive"].(map[string]any)["more"].(bool)
+		}
+		if more() {
+			t.Fatal("one sensitive action, and more is said")
+		}
+		for range 6 {
+			a.auth.Audit(auth.AuditEvent{Kind: "emergency_set", Tenant: f.tenB})
+		}
+		a.auth.FlushAudit(context.Background())
+		if !more() {
+			t.Fatal("seven sensitive actions, five shown, and no more")
+		}
+	})
+}
+
+// Site administrators asking at once share the minute's sums without writing
+// into them (run under -race).
+func TestDashboardSiteCallersShareTheSumsSafely(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		f := newDashFx(t, a)
+		var wg sync.WaitGroup
+		const callers, calls = 24, 4
+		names := make(chan any, callers*calls)
+		for range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range calls {
+					r := f.root.do("GET", dashPath, nil)
+					if r.code != 200 {
+						names <- r.raw
+						return
+					}
+					names <- item(r.body, "tenantsOver")["sample"].([]any)[0].(map[string]any)["name"]
+				}
+			}()
+		}
+		wg.Wait()
+		close(names)
+		for n := range names {
+			if n != "globex" {
+				t.Fatalf("the tenant over a limit is named %v", n)
+			}
+		}
+	})
+}
+
+// A person of a session is counted active in the organisation their requests
+// act in, not in every tenant they have a row in: B's administrator in B, the
+// home's member in the home, and B's administrator not in the home.
+func TestActivePeopleAreCountedWhereTheyAct(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		f := newDashFx(t, a)
+		f.admB.do("GET", "/api/spaces", nil).want(t, 200, "")
+		f.cookA.do("GET", "/api/spaces", nil).want(t, 200, "")
+		if got := dayRows(t, a, f.tenB)[store.UsageKeyActivePeople]; got != 1 {
+			t.Errorf("B: %d active, want 1 (its administrator)", got)
+		}
+		// The home's people: mem, and root (no organisation either); not B's administrator.
+		if got := dayRows(t, a, store.DefaultTenantID)[store.UsageKeyActivePeople]; got != 2 {
+			t.Errorf("the home: %d active, want 2", got)
+		}
+	})
+}
+
+// A card's count is the count of the list its View all opens: "Sync failed" and
+// "Remote unreachable" count a space whose content was set aside as the spaces
+// list's remote=error and remote=offline do.
+func TestDashboardCardsCountWhatTheirListShows(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		f := newDashFx(t, a)
+		ctx := context.Background()
+		now := time.Now().UnixMilli()
+		for _, sid := range []string{f.sidA, f.sidB} {
+			if _, err := a.st.Q().Exec(ctx, `INSERT INTO remotes(space_id, role, url, updated, error_kind, state) VALUES (?, 'content', 'https://example.test/r.git', ?, 'rescued', 'error')
+				ON CONFLICT (space_id, role) DO UPDATE SET error_kind = 'rescued'`, sid, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b := f.root.do("GET", dashPath, nil).want(t, 200, "").body
+		for kind, filter := range map[string]string{"syncFailed": "error", "remoteOffline": "offline", "contentSetAside": "rescued"} {
+			list := len(asList(f.root.do("GET", "/api/admin/spaces?limit=200&remote="+filter, nil).want(t, 200, "").body["items"]))
+			n := 0
+			if it := item(b, kind); it != nil {
+				n = int(it["count"].(float64))
+			}
+			if n != list || n == 0 {
+				t.Errorf("%s counts %d, its list remote=%s shows %d", kind, n, filter, list)
+			}
+		}
+	})
+}
+
+// The home is for whom it has something: a person who is not a site
+// administrator, and whose role holds only site keys, is not admitted (their
+// console is not the site's, and a site key opens no block of a tenant's home).
+// A site key beside a tenant key checks nothing it cannot find: the purges of the
+// audit are the site's jobs, which a tenant's home never lists.
+func TestDashboardAdmitsOnlyWhomItHasSomethingFor(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		f := newDashFx(t, a)
+		ops := a.addUser("ops", pw, "member")
+		grantRole(t, a, "RS1", store.RoleScopeSite, "", store.GrantToUser, mustUserID(t, a, "ops"), "site.status.read", "site.audit.purge", "site.mail.manage")
+		ops.do("GET", dashPath, nil).want(t, 403, "forbidden")
+		grantRole(t, a, "RT1", store.RoleScopeTenant, store.DefaultTenantID, store.GrantToUser, mustUserID(t, a, "ops"), "tenant.spaces.read")
+		b := ops.do("GET", dashPath, nil).want(t, 200, "").body
+		if slices.Contains(checkedOf(b), "jobsFailed") || b["server"] != nil {
+			t.Fatalf("checked %v, server %v", checkedOf(b), b["server"])
+		}
+		// The site's administrator still sees the purges among the failed jobs.
+		if !slices.Contains(checkedOf(f.root.do("GET", dashPath, nil).want(t, 200, "").body), "jobsFailed") {
+			t.Fatal("the site does not check its jobs")
 		}
 	})
 }

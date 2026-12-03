@@ -37,7 +37,7 @@ export function resetChartChoice() {
 }
 
 const W = 300
-const H = 80
+const H = 64
 const PAD = 4
 
 // A day's value as a drawing: contiguous days are one area and one line; a day without a value (null) breaks them, so
@@ -63,9 +63,10 @@ function segments(values: (number | null)[]): { x: number; y: number }[][] {
   return out
 }
 
-// One series over 30 days: a line and a faint area in the brand colour (inline SVG, no chart library), the lowest,
-// highest and latest values as text beside it, and a switch that turns the drawing into a table of the same days. The
-// drawing has a text summary for a reader that cannot see it.
+// One series over 30 days: a line and a faint area in the brand colour (inline SVG, no chart library, 64 px tall), the
+// lowest, highest and latest values as text beside it (one under another where the chart is narrow, as three in a
+// row are), and a switch that turns the drawing into a table of the same days. The drawing has a text summary for a
+// reader that cannot see it.
 export function TrendChart({
   title,
   days,
@@ -95,7 +96,7 @@ export function TrendChart({
     <figure
       data-slot="trend-chart"
       data-chart={slot}
-      className="m-0 flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3"
+      className="@container/chart m-0 flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3"
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <figcaption className="min-w-0 text-sm font-medium break-words">{title}</figcaption>
@@ -146,7 +147,7 @@ export function TrendChart({
               preserveAspectRatio="none"
               role="img"
               aria-label={summary}
-              className="block h-20 w-full"
+              className="block h-16 w-full"
               data-slot="chart-svg"
             >
               {segs.map((seg, i) =>
@@ -175,13 +176,19 @@ export function TrendChart({
         )}
       </div>
       {known.length > 0 && !asTable && (
-        <dl className="grid grid-cols-3 gap-2 text-xs" data-slot="chart-figures">
+        <dl
+          className="grid grid-cols-3 gap-2 text-xs @max-[12rem]/chart:grid-cols-1 @max-[12rem]/chart:gap-0.5"
+          data-slot="chart-figures"
+        >
           {[
             [tch.min, lo],
             [tch.max, hi],
             [tch.last, last?.v ?? null],
           ].map(([label, v]) => (
-            <div key={String(label)} className="min-w-0">
+            <div
+              key={String(label)}
+              className="min-w-0 @max-[12rem]/chart:flex @max-[12rem]/chart:items-baseline @max-[12rem]/chart:justify-between @max-[12rem]/chart:gap-2"
+            >
               <dt className="text-muted-foreground">{label}</dt>
               <dd className="font-medium break-words tabular-nums">{v === null ? tch.noValue : format(v as number)}</dd>
             </div>

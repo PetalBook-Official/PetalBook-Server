@@ -71,11 +71,13 @@ func scanRefs(ctx context.Context, q Q, query string, args ...any) ([]Ref, error
 }
 
 // FailingRemotes lists the spaces whose remote is in one of states ('error' and
-// 'rewritten' together, or 'offline'), oldest first, leaving out the ones whose
-// content was set aside (RescuedRemotes lists those). One range of the index on
-// the remote's state for each state, cut at DashCap+1; the sample's rows join
-// the remote's primary key for what kind of error it is. A scope that leaves
-// personal spaces out does (spaceCond).
+// 'rewritten' together, or 'offline'), oldest first: what the spaces list's
+// remote=error and remote=offline show, so that a card counts what its View all
+// opens (a space whose content was set aside is in it too, its kind saying so,
+// and RescuedRemotes lists those apart as well). One range of the index on the
+// remote's state for each state, cut at DashCap+1; the rows join the remote's
+// primary key for what kind of error it is. A scope that leaves personal spaces
+// out does (spaceCond).
 func FailingRemotes(ctx context.Context, q Q, sc Scope, states []string, sample int) (Capped, error) {
 	cond, args := sc.spaceCond("s.tenant_id", "s.personal_of IS NULL")
 	var all []Ref
@@ -83,7 +85,7 @@ func FailingRemotes(ctx context.Context, q Q, sc Scope, states []string, sample 
 	for _, state := range states {
 		rows, err := q.Query(ctx, `SELECT s.id, s.name, s.tenant_id, COALESCE(r.error_kind, ''), s.created
 			FROM spaces s LEFT JOIN remotes r ON r.space_id = s.id AND r.role = 'content'
-			WHERE s.remote_state = ? AND `+cond+` AND (r.error_kind IS NULL OR r.error_kind <> 'rescued')
+			WHERE s.remote_state = ? AND `+cond+`
 			ORDER BY s.created, s.id LIMIT ?`, append(append([]any{state}, args...), DashCap+1)...)
 		if err != nil {
 			return Capped{}, err
@@ -206,13 +208,15 @@ type MarkedUser struct {
 // MarkedUsers is a short list of the people whose usage is over a limit or
 // near one, by id (not by how much: it is a list of who to look at, and View
 // all has the ranking): the rows of the partial index usage_marks (of one
-// tenant) or usage_marks_all, cut before the names are looked up. Count counts
-// the rows, a person with rows in several tenants once for each.
+// tenant) or usage_marks_all, with the scope's condition of the plain list of
+// people by usage (Scope.usageRows), cut before the names are looked up. Count
+// counts the rows, a person with rows in several tenants once for each; a
+// deleted person is left out, as the list leaves them out.
 func MarkedUsers(ctx context.Context, q Q, sc Scope, sample int) (out []MarkedUser, count int, more bool, err error) {
-	cond, args := sc.cond("tenant_id")
-	rows, err := q.Query(ctx, `SELECT p.id, p.tenant_id, p.over, p.near, COALESCE(u.username, ''), COALESCE(u.name, '')
+	cond, args := sc.usageRows()
+	rows, err := q.Query(ctx, `SELECT p.id, p.tenant_id, p.over, p.near, u.username, u.name
 		FROM (SELECT id, tenant_id, over, near FROM usage WHERE kind = 'user' AND (over <> '' OR near <> '') AND `+cond+` ORDER BY id, tenant_id LIMIT ?) p
-		LEFT JOIN users u ON u.id = p.id AND u.deleted_at IS NULL`, append(args, DashCap+1)...)
+		JOIN users u ON u.id = p.id AND u.deleted_at IS NULL`, append(args, DashCap+1)...)
 	if err != nil {
 		return nil, 0, false, err
 	}

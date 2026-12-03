@@ -26,6 +26,8 @@ var editRoutes = map[string]bool{
 	"POST /api/spaces/{space}/folders":           true,
 	"POST /api/spaces/{space}/folders/move":      true,
 	"DELETE /api/spaces/{space}/folders":         true,
+	"PUT /api/spaces/{space}/folders/style":      true,
+	"PUT /api/spaces/{space}/folders/type":       true,
 	"PUT /api/spaces/{space}/tags/{tag}":         true,
 	"POST /api/spaces/{space}/import":            true,
 	"POST /api/spaces/{space}/checks/fix":        true,

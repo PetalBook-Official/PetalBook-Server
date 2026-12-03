@@ -86,6 +86,7 @@ export const consoleZhCN = {
         assetCache: '附件缓存',
       },
       reading: (used: string, limit: string, pct: number) => `${used}，限额 ${limit}（${pct}%）`,
+      readingOfNone: (used: string, limit: string) => `${used}，限额 ${limit}`,
       noLimit: (used: string) => `${used}，没有限额`,
       near: '接近限额',
       over: '超出限额',

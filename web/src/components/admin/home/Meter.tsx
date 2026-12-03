@@ -21,7 +21,8 @@ export function Meter({
   fmt: (n: number) => string
   slot: string
 }) {
-  const pct = limit && limit > 0 ? Math.round((used / limit) * 100) : null
+  // A limit of 0 is a limit (nothing is allowed): read as "used of 0", its bar full once anything is used.
+  const pct = limit === null ? null : limit > 0 ? Math.round((used / limit) * 100) : used > 0 ? 100 : 0
   return (
     <div
       data-slot="meter"
@@ -43,7 +44,11 @@ export function Meter({
         )}
       </div>
       <p className="text-xs text-muted-foreground tabular-nums" data-slot="meter-reading">
-        {limit !== null && pct !== null ? td.reading(fmt(used), fmt(limit), pct) : td.noLimit(fmt(used))}
+        {limit === null || pct === null
+          ? td.noLimit(fmt(used))
+          : limit === 0
+            ? td.readingOfNone(fmt(used), fmt(limit))
+            : td.reading(fmt(used), fmt(limit), pct)}
       </p>
       {pct !== null && (
         <div

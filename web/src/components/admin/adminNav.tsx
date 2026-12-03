@@ -74,7 +74,8 @@ export const NAV_GROUPS: readonly { key: NavGroup; label: string }[] = [
 ]
 
 // The keys that open the home: the route's own (internal/api/routes.go, GET /api/admin/dashboard): any one of them. Each
-// block of it then asks for the key of its own list.
+// block of it then asks for the key of its own list. No site key is one: the site's blocks are shown in the site's
+// console only, whose administrators hold these keys too, so a role of site keys alone would open an empty home.
 export const HOME_KEYS: readonly PermissionKey[] = [
   'tenant.settings.read',
   'tenant.users.read',
@@ -86,12 +87,6 @@ export const HOME_KEYS: readonly PermissionKey[] = [
   'tenant.bulk.run',
   'tenant.data.export',
   'tenant.recycle.read',
-  'site.status.read',
-  'site.mail.manage',
-  'site.signin.manage',
-  'site.connections.manage',
-  'site.tenants.manage',
-  'site.audit.purge',
 ]
 
 export interface NavSection {

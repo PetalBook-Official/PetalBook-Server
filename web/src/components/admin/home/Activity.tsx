@@ -38,7 +38,7 @@ export function Activity({ data }: { data: Dashboard }) {
         <Tile slot="mcp" label={td.mcp} value={String(a.mcpRequests7d)} />
       </dl>
       {counted ? (
-        <div className="grid min-w-0 grid-cols-1 gap-3">
+        <div className="grid min-w-0 grid-cols-1 gap-3 @min-[56rem]:grid-cols-2" data-slot="chart-row">
           <TrendChart
             slot="activePeople"
             title={td.activePeople}

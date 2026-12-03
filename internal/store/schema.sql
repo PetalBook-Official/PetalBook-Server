@@ -880,6 +880,10 @@ CREATE TABLE usage (
   dormant         BIGINT NOT NULL DEFAULT 0,
   created         BIGINT NOT NULL DEFAULT 0,
   last_active     BIGINT NOT NULL DEFAULT 0,
+  -- A person's row only: the start of the UTC day (ms) the person was last
+  -- counted active in this tenant (tenant_usage_daily's activePeople), so that
+  -- each is counted once a day whatever the number of processes (NoteActive).
+  active_day      BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (kind, id, tenant_id)
 );
 -- The lists of people: one index for each sort, within a tenant and across all
