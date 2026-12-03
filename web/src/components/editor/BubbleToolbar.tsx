@@ -5,6 +5,7 @@ import { BubbleMenu } from '@tiptap/react/menus'
 import { Bold, Code, ExternalLink, Italic, Link2, Link2Off, Strikethrough, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { normalizeUrl } from '@/lib/url'
+import { getUploadOriginal, setUploadOriginal } from '@/lib/uploadPrefs'
 import { t } from '@/i18n'
 import { resolveAddressIn } from './pageFiles'
 import { pageLinksOf } from './pageLinks'
@@ -225,6 +226,8 @@ export function ImageFields({ editor, alt, src }: { editor: Editor; alt: string;
   const [draftAlt, setDraftAlt] = useState<string | null>(null)
   const [draftSrc, setDraftSrc] = useState<string | null>(null)
   const [refused, setRefused] = useState(false)
+  // Whether pictures added from now on are uploaded as they are (a choice of this browser, not of this picture).
+  const [original, setOriginal] = useState(getUploadOriginal)
 
   // Compared with the document at the moment of applying, not with what was drawn
   // last: leaving a field right after Enter must not apply twice.
@@ -298,6 +301,18 @@ export function ImageFields({ editor, alt, src }: { editor: Editor; alt: string;
           {t.files.addressRequired}
         </p>
       )}
+      <label className="flex items-center gap-2 pl-12 text-xs text-muted-foreground">
+        <input
+          type="checkbox"
+          checked={original}
+          onChange={(e) => {
+            setOriginal(e.target.checked)
+            setUploadOriginal(e.target.checked)
+          }}
+          className="size-4 accent-[var(--color-primary)]"
+        />
+        {t.files.keepOriginal}
+      </label>
     </div>
   )
 }

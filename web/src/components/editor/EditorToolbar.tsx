@@ -6,17 +6,14 @@ import {
   Bold,
   ChevronDown,
   Code,
-  Code2,
   Italic,
   Link2,
+  Plus,
   List,
   ListChecks,
   ListOrdered,
-  Minus,
-  Quote,
   Redo2,
   Strikethrough,
-  Superscript,
   Table2,
   Undo2,
 } from 'lucide-react'
@@ -32,15 +29,14 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { t } from '@/i18n'
 import { UrlInput } from './BubbleToolbar'
-import { canInsertFootnote, insertFootnote } from './footnote'
 import { withShortcut } from './shortcuts'
-import { TableSizePicker } from './table/TableSizePicker'
 import { ColumnItems, RowItems, TableItems } from './table/TableMenus'
-import { cellAtSelection, insertTable } from './table/tableOps'
-import { UploadButtons } from './UploadButtons'
+import { cellAtSelection } from './table/tableOps'
+import { openSlashMenu } from './slash/slashMenu'
 
 function Tool({
   label,
+  hint,
   shortcut,
   active,
   disabled,
@@ -48,13 +44,15 @@ function Tool({
   children,
 }: {
   label: string
+  // Said when the pointer rests on the button, where the label alone is too little.
+  hint?: string
   shortcut?: string
   active?: boolean
   disabled?: boolean
   onClick: () => void
   children: ReactNode
 }) {
-  const title = shortcut ? withShortcut(label, shortcut) : label
+  const title = shortcut ? withShortcut(label, shortcut) : (hint ?? label)
   return (
     <Button
       type="button"
@@ -125,54 +123,37 @@ function HeadingMenu({ editor, level, disabled }: { editor: Editor; level: numbe
   )
 }
 
-// A grid to pick the size of a new table; inside a table, its row, column and
-// table actions instead (the keyboard's way to what the handles at the table's
-// edges do with the pointer).
-function TableMenu({ editor, inTable, disabled }: { editor: Editor; inTable: boolean; disabled: boolean }) {
-  const [open, setOpen] = useState(false)
+// Inside a table, its row, column and table actions (the keyboard's way to what the handles at the table's edges do
+// with the pointer). A new table is inserted from the `/` menu or the `+` button.
+function TableMenu({ editor, disabled }: { editor: Editor; disabled: boolean }) {
   const cell = useEditorState({ editor, selector: ({ editor: e }) => cellAtSelection(e.state) })
-  const trigger = (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-sm"
-      title={t.toolbar.table}
-      aria-label={t.toolbar.table}
-      disabled={disabled}
-      className={inTable ? 'bg-muted text-foreground' : 'text-muted-foreground'}
-      onMouseDown={(e) => e.preventDefault()}
-    />
-  )
-  if (inTable && cell) {
-    return (
-      <DropdownMenu>
-        <DropdownMenuTrigger render={trigger}>
-          <Table2 />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-56">
-          <RowItems editor={editor} cell={cell} />
-          <DropdownMenuSeparator />
-          <ColumnItems editor={editor} cell={cell} />
-          <DropdownMenuSeparator />
-          <TableItems editor={editor} cell={cell} />
-        </DropdownMenuContent>
-      </DropdownMenu>
-    )
-  }
+  if (!cell) return null
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger render={trigger}>
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            title={t.toolbar.table}
+            aria-label={t.toolbar.table}
+            disabled={disabled}
+            className="bg-muted text-foreground"
+            onMouseDown={(e) => e.preventDefault()}
+          />
+        }
+      >
         <Table2 />
-      </PopoverTrigger>
-      <PopoverContent contain={false} align="start" className="w-auto p-2">
-        <TableSizePicker
-          onPick={({ cols, rows }) => {
-            setOpen(false)
-            insertTable(editor, cols, rows)
-          }}
-        />
-      </PopoverContent>
-    </Popover>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-56">
+        <RowItems editor={editor} cell={cell} />
+        <DropdownMenuSeparator />
+        <ColumnItems editor={editor} cell={cell} />
+        <DropdownMenuSeparator />
+        <TableItems editor={editor} cell={cell} />
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
@@ -194,17 +175,16 @@ export function EditorToolbar({ editor }: { editor: Editor }) {
       code: e.isActive('code'),
       link: e.isActive('link'),
       href: (e.getAttributes('link').href as string | undefined) ?? '',
-      // A cell is one line of text in Markdown: a list, quote, code block or rule made in one cannot be saved.
       // Code blocks take no formatting; a link needs text to sit on or a link to edit.
       canMark: e.can().toggleBold(),
       canLink: e.can().setLink({ href: 'https://example.com' }) && (!e.state.selection.empty || e.isActive('link')),
       bullet: e.isActive('bulletList'),
       ordered: e.isActive('orderedList'),
       task: e.isActive('taskList'),
-      quote: e.isActive('blockquote'),
       codeBlock: e.isActive('codeBlock'),
       table: e.isActive('table'),
-      footnote: canInsertFootnote(e.state),
+      // Where a `/` can be written, which opens the menu of what to insert.
+      canInsert: e.isEditable && !e.isActive('codeBlock') && !e.isActive('code'),
       canUndo: e.can().undo(),
       canRedo: e.can().redo(),
     }),
@@ -333,32 +313,17 @@ export function EditorToolbar({ editor }: { editor: Editor }) {
         <ListChecks />
       </Tool>
       <Sep />
+      {/* Everything else is inserted from here, or by typing `/`. */}
       <Tool
-        label={t.toolbar.blockquote}
-        disabled={s.table}
-        shortcut="Mod-Shift-b"
-        active={s.quote}
-        onClick={() => run().toggleBlockquote().run()}
+        label={t.toolbar.insert}
+        hint={t.toolbar.insertHint}
+        disabled={!s.canInsert}
+        onClick={() => openSlashMenu(editor)}
       >
-        <Quote />
+        <Plus />
       </Tool>
-      <Tool
-        label={t.toolbar.codeBlock}
-        disabled={s.table}
-        shortcut="Mod-Alt-c"
-        active={s.codeBlock}
-        onClick={() => run().toggleCodeBlock().run()}
-      >
-        <Code2 />
-      </Tool>
-      <Tool label={t.toolbar.rule} disabled={s.table} onClick={() => run().setHorizontalRule().run()}>
-        <Minus />
-      </Tool>
-      <Tool label={t.toolbar.footnote} disabled={!s.footnote} onClick={() => insertFootnote(editor)}>
-        <Superscript />
-      </Tool>
-      <UploadButtons editor={editor} />
-      <TableMenu editor={editor} inTable={s.table} disabled={s.codeBlock} />
+      {/* The keyboard's way to a table's rows and columns, so it is there while the cursor is in one. */}
+      {s.table && <TableMenu editor={editor} disabled={s.codeBlock} />}
     </div>
   )
 }

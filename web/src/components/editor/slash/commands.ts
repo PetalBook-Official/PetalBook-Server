@@ -5,11 +5,14 @@
 // a pinyin library would cost more than these twenty lines of words are worth.
 
 import type { ChainedCommands, Editor } from '@tiptap/core'
+import type { Node as PMNode } from '@tiptap/pm/model'
+import { Selection, type Transaction } from '@tiptap/pm/state'
 import { en } from '@/i18n/en'
 import { zhCN } from '@/i18n/zh-CN'
 import { t } from '@/i18n'
 import { closeGroup } from '../closeGroup'
 import { canInsertFootnote, insertFootnote } from '../footnote'
+import { isList } from '../block/blockOps'
 import { insertTable, inTableCell } from '../table/tableOps'
 
 export type CommandId = keyof typeof zhCN.slash.items
@@ -203,6 +206,48 @@ export function runCommand(editor: Editor, c: SlashCommand, range: Range, env: E
   if (c.run) return c.run(editor, range, env)
   return c.chain!(editor.chain().focus().command(closeGroup).deleteRange(range)).run()
 }
+
+// --- turning a block into something else, from the block menu (no typed text to replace) ---
+
+// Whether the block already is what the item makes of it: it is then not offered (a toggle would undo it).
+export function isCurrent(c: SlashCommand, node: PMNode, parent: PMNode | null): boolean {
+  const here = parent && isList(parent) ? parent : node
+  switch (c.id) {
+    case 'h1':
+    case 'h2':
+    case 'h3':
+    case 'h4':
+      return here.type.name === 'heading' && here.attrs.level === Number(c.id.slice(1))
+    case 'bullet':
+      return here.type.name === 'bulletList'
+    case 'ordered':
+      return here.type.name === 'orderedList'
+    case 'task':
+      return here.type.name === 'taskList'
+    case 'quote':
+      return here.type.name === 'blockquote'
+    case 'code':
+      return here.type.name === 'codeBlock'
+    default:
+      return false
+  }
+}
+
+// The cursor goes to the start of the block, so the commands act on it.
+const inside =
+  (pos: number) =>
+  ({ tr }: { tr: Transaction }) => {
+    tr.setSelection(Selection.near(tr.doc.resolve(pos + 1), 1))
+    return true
+  }
+
+// Whether the item can turn the block (at `pos`) into what it is.
+export const canTurnInto = (editor: Editor, c: SlashCommand, pos: number): boolean =>
+  !!c.chain && c.chain(editor.can().chain().command(inside(pos))).run()
+
+// Turns the block at `pos` into what the item is, as one step of Undo.
+export const turnInto = (editor: Editor, c: SlashCommand, pos: number): boolean =>
+  !!c.chain && c.chain(editor.chain().focus().command(closeGroup).command(inside(pos))).run()
 
 // What is searched for an item: its label in both languages and its keywords, lower-cased.
 const fields = new Map<CommandId, string[]>(

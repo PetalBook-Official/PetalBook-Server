@@ -13,6 +13,7 @@ import { PageFiles, type PageFilesOptions } from './pageFiles'
 import { TableTools } from './table/TableTools'
 import { PageLinks, type PageLinksOptions } from './pageLinks'
 import { PageLinkPicker } from './pageLinkPicker'
+import { BlockHandle } from './block/BlockHandle'
 import { SlashMenuTrigger } from './slash/slashMenu'
 
 export function createPageExtensions(files: PageFilesOptions, links?: PageLinksOptions): Extensions {
@@ -30,6 +31,7 @@ export function createPageExtensions(files: PageFilesOptions, links?: PageLinksO
     PageFiles.configure(files),
     ...(links ? [PageLinks.configure(links), PageLinkPicker] : []),
     SlashMenuTrigger,
+    BlockHandle,
     // The hints of an empty line (display only): what the page is for, then how to insert something.
     Placeholder.configure({
       placeholder: ({ editor, node, pos }) => {

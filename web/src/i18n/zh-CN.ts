@@ -307,9 +307,6 @@ export const zhCN = {
     bulletList: '无序列表',
     orderedList: '有序列表',
     taskList: '待办列表',
-    blockquote: '引用',
-    codeBlock: '代码块',
-    rule: '分割线',
     table: '表格',
     addRowAfter: '在下方插入一行',
     addColumnBefore: '在左侧插入一列',
@@ -327,7 +324,8 @@ export const zhCN = {
     redo: '重做',
     headingMenu: '段落样式',
     heading: (level: number) => `标题 ${level}`,
-    footnote: '脚注',
+    insert: '插入',
+    insertHint: '插入内容（也可以输入 /）',
     addRowBefore: '在上方插入一行',
     alignLeft: '左对齐',
     alignCenter: '居中',
@@ -389,10 +387,7 @@ export const zhCN = {
   },
   // Images and attachments in the page body.
   files: {
-    imageMenu: '图片',
-    chooseImage: '上传图片…',
     keepOriginal: '上传原图，不压缩',
-    attach: '添加附件',
     uploading: (name: string) => `正在上传 ${name}…`,
     tooLarge: (name: string, size: string, limit: string) =>
       `「${name}」有 ${size}，超过了 ${limit} 的上传上限，没有上传。`,
@@ -435,6 +430,22 @@ export const zhCN = {
       footnote: '脚注',
       date: '今天的日期',
     },
+  },
+  // The handle beside a block, and its menu.
+  block: {
+    handle: '块菜单',
+    handleHint: '拖动以移动，点击打开菜单',
+    add: '在下方添加',
+    turnInto: '转换为',
+    duplicate: '创建副本',
+    moveUp: '上移',
+    moveDown: '下移',
+    delete: '删除',
+    movedUp: '已上移',
+    movedDown: '已下移',
+    moved: '已移动',
+    duplicated: '已创建副本',
+    deleted: '已删除',
   },
   move: {
     title: '移动页面',

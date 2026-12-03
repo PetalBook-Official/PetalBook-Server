@@ -423,6 +423,22 @@
     height: 0;
     pointer-events: none;
 }
+/* A block being dragged, the line where it would land, and the block a menu is about to act on. */
+.pb-prose .pb-block-dragging {
+    opacity: 0.4;
+}
+.pb-prose .pb-drop-line {
+    list-style: none;
+    height: 0;
+    margin: -1px 0;
+    border-top: 2px solid var(--brand);
+    pointer-events: none;
+}
+.pb-prose .pb-block-active {
+    border-radius: 0.375rem;
+    outline: 2px solid color-mix(in oklch, var(--brand) 55%, transparent);
+    outline-offset: 3px;
+}
 .pb-prose .ProseMirror-selectednode {
     outline: 2px solid color-mix(in oklch, var(--brand) 50%, transparent);
     outline-offset: 2px;

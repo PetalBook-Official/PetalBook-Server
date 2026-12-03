@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Editor } from '@tiptap/core'
 import { EditorToolbar } from './EditorToolbar'
 import { TableControls } from './table/TableControls'
+import { TableSizePicker } from './table/TableSizePicker'
 import { cellAtSelection } from './table/tableOps'
 import { cleanup, click, cursorIn, markdownOf, mount, pageEditor, settle } from './pageTestKit'
 
@@ -139,9 +140,9 @@ describe('the link button', () => {
 })
 
 describe('the block buttons', () => {
-  const BLOCK_LABELS = ['无序列表', '有序列表', '待办列表', '引用', '代码块', '分割线']
+  const BLOCK_LABELS = ['无序列表', '有序列表', '待办列表']
 
-  // Why they are off: a cell is one line of text in Markdown, so a list or a quote made in one cannot be written.
+  // Why they are off: a cell is one line of text in Markdown, so a list made in one cannot be written.
   it('a block made inside a cell has no Markdown form', () => {
     const editor = pageEditor(SOURCE)
     cursorIn(editor, '1')
@@ -149,7 +150,7 @@ describe('the block buttons', () => {
     expect(() => markdownOf(editor)).toThrow()
   })
 
-  it('are off inside a table cell and on outside it', async () => {
+  it('block buttons are off inside a table cell and on outside it', async () => {
     const { editor, view } = await toolbar(`${SOURCE}\n正文\n`)
     cursorIn(editor, '1')
     await settle()
@@ -161,22 +162,71 @@ describe('the block buttons', () => {
   })
 })
 
-describe('the footnote button', () => {
-  it('inserts a reference and its definition', async () => {
+describe('the toolbar', () => {
+  const labels = () => all('[role="toolbar"] button').map((el) => el.getAttribute('aria-label'))
+
+  it('holds the reduced set: what is inserted is inserted from the + button or the / menu', async () => {
     const { editor, view } = await toolbar('正文\n')
     cursorIn(editor, '正')
     await settle()
-    await click(byLabel('脚注'))
-    expect(markdownOf(editor)).toMatch(/正\[\^1\]文\n\n\[\^1\]: /)
+    expect(labels()).toEqual([
+      '撤销',
+      '重做',
+      '段落样式: 正文',
+      '粗体',
+      '斜体',
+      '删除线',
+      '行内代码',
+      '链接',
+      '无序列表',
+      '有序列表',
+      '待办列表',
+      '插入',
+    ])
     await view.unmount()
+  })
+
+  it('has the Table button only while the cursor is in a table', async () => {
+    const { editor, view } = await toolbar(`${SOURCE}\n正文\n`)
+    cursorIn(editor, '正文')
+    await settle()
+    expect(labels()).not.toContain('表格')
+    cursorIn(editor, '1')
+    await settle()
+    expect(labels().at(-1)).toBe('表格')
+    cursorIn(editor, '正文')
+    await settle()
+    expect(labels()).not.toContain('表格')
+    await view.unmount()
+  })
+
+  it('the + button writes a slash at the cursor, which opens the / menu, and is off in code', async () => {
+    const { editor, view } = await toolbar('正文\n')
+    cursorIn(editor, '正')
+    editor.commands.focus('end')
+    await settle()
+    expect(byLabel('插入').title).toBe('插入内容（也可以输入 /）')
+    await click(byLabel('插入'))
+    expect(editor.state.doc.textContent).toBe('正文 /')
+    await view.unmount()
+    const code = await toolbar('```\ncode\n```\n')
+    code.editor.commands.setTextSelection(3)
+    await settle()
+    expect((byLabel('插入') as HTMLButtonElement).disabled).toBe(true)
+    await code.view.unmount()
   })
 })
 
 describe('the table size picker', () => {
-  it('opens a 10 by 8 grid, labels the size under the pointer, and inserts that size', async () => {
-    const { editor, view } = await toolbar('正文\n')
-    cursorIn(editor, '正')
-    await click(byLabel('表格'))
+  // (The picker is not on the toolbar since the Table button is only there inside a table; it is tried on its own.)
+  async function picker() {
+    const sizes: { cols: number; rows: number }[] = []
+    const view = await mount(pageEditor(), <TableSizePicker onPick={(s) => sizes.push(s)} />)
+    return { sizes, view }
+  }
+
+  it('is a 10 by 8 grid that labels the size under the pointer and picks that size', async () => {
+    const { sizes, view } = await picker()
     const cells = all('[role="group"] button')
     expect(cells).toHaveLength(80)
     expect(q('[role="status"]')!.textContent).toBe('3 × 3')
@@ -184,29 +234,23 @@ describe('the table size picker', () => {
     await act(async () => void cells[3 * 10 + 2].dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
     expect(q('[role="status"]')!.textContent).toBe('3 × 4')
     await click(cells[3 * 10 + 2])
-    const table = editor.state.doc.child(1)
-    expect(table.type.name).toBe('table')
-    expect([table.childCount, table.firstChild!.childCount]).toEqual([4, 3])
-    expect(q('[role="status"]')).toBeNull()
+    expect(sizes).toEqual([{ cols: 3, rows: 4 }])
     await view.unmount()
   })
 
-  it('is used from the keyboard: arrows pick the size, Enter inserts', async () => {
-    const { editor, view } = await toolbar('正文\n')
-    cursorIn(editor, '正')
-    await click(byLabel('表格'))
+  it('is used from the keyboard: arrows pick the size, Enter picks it', async () => {
+    const { sizes, view } = await picker()
     const grid = q('[role="group"][tabindex]')!
     await key(grid, 'ArrowRight')
     await key(grid, 'ArrowDown')
     await key(grid, 'ArrowDown')
     expect(q('[role="status"]')!.textContent).toBe('4 × 5')
     await key(grid, 'Enter')
-    const table = editor.state.doc.child(1)
-    expect([table.childCount, table.firstChild!.childCount]).toEqual([5, 4])
+    expect(sizes).toEqual([{ cols: 4, rows: 5 }])
     await view.unmount()
   })
 
-  it('becomes the table menu inside a table, and aligns a column from it', async () => {
+  it('on the toolbar it is the table menu inside a table, and aligns a column from it', async () => {
     const { editor, view } = await toolbar(SOURCE)
     cursorIn(editor, '2')
     await click(byLabel('表格'))

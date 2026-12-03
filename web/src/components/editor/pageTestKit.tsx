@@ -1,5 +1,5 @@
 // Test helpers for the page editor's own extensions: a real editor under jsdom
-// with the code block, the table rules and the Markdown layer, and the same
+// with the code block, the table rules, the `/` trigger, the block handle and the Markdown layer, and the same
 // mounted through React so node views and menus are built.
 
 import { act } from 'react'
@@ -9,6 +9,8 @@ import { EditorContent } from '@tiptap/react'
 import { createExtensions, docToMarkdown, markdownToDoc, type DocJSON } from '@/markdown'
 import { CodeBlockWithView } from './code/codeBlock'
 import { TableTools } from './table/TableTools'
+import { BlockHandle } from './block/BlockHandle'
+import { SlashMenuTrigger } from './slash/slashMenu'
 import { trackEditor } from '@/testing/editors'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -22,6 +24,8 @@ if (!Range.prototype.getClientRects) {
 export const pageExtensions = () => [
   ...createExtensions({ linkOpensOnClick: false, codeBlock: CodeBlockWithView }),
   TableTools,
+  SlashMenuTrigger,
+  BlockHandle,
 ]
 
 export function pageEditor(markdown = ''): Editor {
