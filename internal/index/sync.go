@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"path"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -90,8 +89,6 @@ func (x *Index) SyncContext(slotCtx context.Context, src Source, full bool) (Sta
 		recheck []string
 		removed []string
 		todo    []FileInfo
-		gone    int
-		differs bool
 		big     bool // holds one of the server's slots for big syncs
 		err     error
 	)
@@ -125,22 +122,15 @@ func (x *Index) SyncContext(slotCtx context.Context, src Source, full bool) (Sta
 				removed = append(removed, p)
 			}
 		}
-		gone = len(removed)
 		for _, p := range recheck {
 			if _, ok := disk[p]; !ok {
 				removed = append(removed, p)
 			}
 		}
 		todo = nil
-		// differs: the files are not what the index recorded (files looked at again on
-		// every sync do not count).
-		differs = gone > 0
 		for p, f := range disk {
 			if k, ok := have[p]; !ok || k.size != f.Size || k.mtimeNs != f.MtimeNs {
 				todo = append(todo, f)
-				if !differs && (ok || !slices.Contains(recheck, p)) {
-					differs = true
-				}
 			}
 		}
 		if big || !full && len(todo) <= x.bigFiles {

@@ -763,6 +763,9 @@ func TestMoveFolderIsOneIndexWrite(t *testing.T) {
 	if _, err := s.MoveFolder(Author{}, "随笔", "归档"); err != nil {
 		t.Fatal(err)
 	}
+	if len(counts) == 0 {
+		t.Fatal("nothing was read during the move: the check below proved nothing")
+	}
 	for _, n := range counts {
 		if n != 2 {
 			t.Fatalf("a read during the move saw %d pages, want 2 (%v)", n, counts)
