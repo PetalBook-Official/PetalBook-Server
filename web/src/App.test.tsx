@@ -141,7 +141,7 @@ describe('the way into the administration', () => {
     await click(
       [...document.querySelectorAll('[role="menuitem"]')].find((e) => e.textContent?.trim() === t.userMenu.admin),
     )
-    await settle(() => where() === '/admin/users', 'the administration')
+    await settle(() => where() === '/admin', 'the administration home')
   })
 
   it('a member does not have the item', async () => {

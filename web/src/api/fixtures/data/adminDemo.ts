@@ -5,9 +5,12 @@
 import type { TenantDomain } from '../../types.ts'
 import { DEFAULT_TENANT, makeProvider } from './admin.ts'
 import { emptySpace, type FixtureData } from './model.ts'
+import { homeWithProblems } from './home.ts'
 import { DEMO_MEMBER } from './people.ts'
 
 export function seedAdminDemo(d: FixtureData) {
+  // The home has something wrong everywhere to look at (MOCK_HOME=clean in dev/mock.ts takes it away).
+  homeWithProblems(d)
   const at = '2026-11-20T08:00:00Z'
   const me = d.auth.users[0]
   const carol = { ...DEMO_MEMBER }

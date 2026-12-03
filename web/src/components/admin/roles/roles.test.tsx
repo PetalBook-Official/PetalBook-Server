@@ -136,9 +136,9 @@ describe('the Roles page: the lists', () => {
     expect(space.contains(row(ids.moderator))).toBe(true)
   })
 
-  it('has no entry while the capability is off, and a link to the page goes to the people', async () => {
+  it('has no entry while the capability is off, and a link to the page goes to the home', async () => {
     await open('roles', (d) => setSite(d, 'features.customRoles', false))
-    await settle(() => locationText() === `/admin/t/${ids.tenant}/users`, 'sent to the people')
+    await settle(() => locationText() === `/admin/t/${ids.tenant}`, 'sent to the home')
     expect(navLabels()).not.toContain(tc.sections.roles)
   })
 
@@ -148,7 +148,7 @@ describe('the Roles page: the lists', () => {
       d.admin.scopeTenants.push(ids.tenant)
       d.admin.scopeKeys[ids.tenant] = ['tenant.settings.read', 'tenant.groups.read']
     })
-    await settle(() => locationText() === `/admin/t/${ids.tenant}/users`, 'sent away')
+    await settle(() => locationText() === `/admin/t/${ids.tenant}`, 'sent away')
     expect(navLabels()).not.toContain(tc.sections.roles)
     await m!.unmount()
     await open('roles', (d) => {

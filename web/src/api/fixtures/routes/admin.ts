@@ -1190,11 +1190,13 @@ export const adminRoutes: Route[] = [
             own,
             ownInEffect: { spaces: true, bytes: true, pages: true },
             over: [],
+            near: [],
             measuredAt: null,
             ...rec.usage,
           }
         })
         .filter((r) => !c.query.get('over') || r.over.length > 0)
+        .filter((r) => !c.query.get('near') || r.over.length > 0 || r.near.length > 0)
         .sort((a, b) => b.bytes - a.bytes)
       return page(c, rows)
     },

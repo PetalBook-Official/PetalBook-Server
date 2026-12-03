@@ -1993,7 +1993,7 @@ export interface AdminSpacesParams {
   order?: 'asc' | 'desc'
   tenant?: string
   owner?: string
-  remote?: 'none' | 'ok' | 'offline' | 'error'
+  remote?: 'none' | 'ok' | 'offline' | 'error' | 'rescued'
   deadline?: 'grace' | 'overdue'
   pinned?: boolean
   exempt?: boolean
@@ -2461,6 +2461,8 @@ export interface AuditItem {
 }
 // The filters of GET /api/admin/audit and of its CSV download; the audit page keeps them in its address.
 export interface AuditFilters {
+  // Only the sensitive actions (GET /api/admin/audit?sensitive=1).
+  sensitive?: boolean
   category: AuditCategory[]
   kind: string
   user: string
@@ -2658,6 +2660,8 @@ export interface PersonUsage {
   // false for an own limit a lock or restriction put on the setting later forbids (kept, in force again when lifted).
   ownInEffect: Record<PersonQuotaKey, boolean>
   over: PersonQuotaKey[]
+  // The quotas the person is at 90 % of or more and not over.
+  near: PersonQuotaKey[]
   measuredAt: string | null
 }
 export interface AdminUsageList {
@@ -3339,4 +3343,102 @@ export interface JoinOffPlanLine {
   tenant: string
   domain: string
   requests: number
+}
+
+// --- the administration's home (GET /api/admin/dashboard, docs/api.md "The administration's home") ---
+
+export type DashboardKind =
+  | 'syncFailed'
+  | 'remoteOffline'
+  | 'contentSetAside'
+  | 'pastDeadline'
+  | 'mailNotSent'
+  | 'certificateExpiring'
+  | 'repoProviderFailing'
+  | 'tokenExpiring'
+  | 'domainTrouble'
+  | 'jobsFailed'
+  | 'tenantsOver'
+  | 'orgOver'
+  | 'joinRequests'
+
+export interface DashboardRef {
+  id: string
+  name: string
+  // Across the site: the tenant the thing is in.
+  tenant?: { id: string; name: string }
+  detail?: string
+  at?: string
+}
+export interface DashboardItem {
+  kind: DashboardKind
+  // Stops at 100 for a list (`more` says it was cut there): shown as "99+".
+  count: number
+  more: boolean
+  sample: DashboardRef[]
+}
+export type MeterState = 'ok' | 'near' | 'over'
+export interface DashboardLimit {
+  key: string
+  used: number
+  limit: number | null
+  state: MeterState
+}
+export interface DashboardPerson {
+  user: { id: string; username: string; name: string }
+  tenant: string
+  over: string[]
+  near: string[]
+}
+// A day without a row is null, never 0.
+export type DashboardSeries = (number | null)[]
+export interface DashboardCapacity {
+  limits: DashboardLimit[]
+  pinned?: { used: number | null; limit: number }
+  people?: { count: number; more: boolean; sample: DashboardPerson[] }
+  series?: { days: string[]; bytes: DashboardSeries; spaces: DashboardSeries; people: DashboardSeries }
+  projection: { key: string; reachOn: string; basisDays: number } | null
+  measuredAt: string | null
+  diskFreeBytes?: number
+}
+export interface DashboardActivity {
+  days: string[]
+  activePeople: DashboardSeries
+  edits: DashboardSeries
+  apiRequests7d: number
+  mcpRequests7d: number
+}
+export interface DashboardSensitive {
+  items: {
+    id: string
+    at: string
+    kind: string
+    category: string
+    capacity: string | null
+    actor: string | null
+    username: string
+  }[]
+  more: boolean
+}
+export interface DashboardServer {
+  version: string
+  build: { commit: string; time: string; timeKind: string; modified: boolean }
+  database: string
+  startedAt: string
+  uptimeSeconds: number
+  openSpaces: number
+  memory: { used: number; budget: number }
+  restores: { running: number; waiting: number }
+  rebuilds: { running: number; waiting: number; slots: number }
+  diskFreeBytes?: number
+}
+export interface Dashboard {
+  scope: 'site' | 'tenant'
+  tenant?: { id: string; name: string }
+  at: string
+  attention: { checked: DashboardKind[]; items: DashboardItem[] }
+  capacity?: DashboardCapacity
+  activity?: DashboardActivity
+  sensitive?: DashboardSensitive
+  server?: DashboardServer
 }

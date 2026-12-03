@@ -55,7 +55,26 @@ describe('the filters of the audit log page', () => {
       from: '2026-11-01',
       to: '',
       tenant: 'T1',
+      sensitive: false,
     })
+    expect(auditFiltersOf(new URLSearchParams('sensitive=1')).sensitive).toBe(true)
+    expect(auditFiltersOf(new URLSearchParams('sensitive=yes')).sensitive).toBe(false)
+  })
+
+  it('starts on the sensitive actions when the address says so (the home\'s "View all"), and the chip toggles it', async () => {
+    await open('/admin/audit/audit?sensitive=1')
+    expect(lastList()).toContain('sensitive=1')
+    const chip = q<HTMLButtonElement>('[data-filter="sensitive"]')!
+    expect(chip.getAttribute('aria-pressed')).toBe('true')
+    await click(chip)
+    await settle(() => !lastList().includes('sensitive=1'), 'the log without the filter')
+    expect(q<HTMLButtonElement>('[data-filter="sensitive"]')!.getAttribute('aria-pressed')).toBe('false')
+    // On again: the answer of the first visit is still fresh, so the chip is what shows it.
+    await click(q('[data-filter="sensitive"]'))
+    await settle(
+      () => q<HTMLButtonElement>('[data-filter="sensitive"]')!.getAttribute('aria-pressed') === 'true',
+      'the filter again',
+    )
   })
 
   it('asks for what the address says, and a link reproduces the view', async () => {

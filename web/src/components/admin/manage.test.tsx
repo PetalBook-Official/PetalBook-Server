@@ -226,6 +226,21 @@ describe('the list of spaces', () => {
     await settle(() => queries('/api/admin/spaces').some((q) => q.get('idleDays') === '30'), 'filtered by idle days')
   })
 
+  it('starts on what the address says (the home\'s "View all"): a remote state and the deadline, and offers the set-aside ones', async () => {
+    await open('spaces/all?remote=rescued&filter=overdue')
+    await settle(() => queries('/api/admin/spaces').length > 0, 'the list')
+    const first = queries('/api/admin/spaces').at(-1)!
+    expect(first.get('remote')).toBe('rescued')
+    expect(first.get('overdue')).toBe('1')
+    expect((select(tg.spaces.remote) as HTMLSelectElement).value).toBe('rescued')
+    expect([...(select(tg.spaces.remote) as HTMLSelectElement).options].map((o) => o.value)).toContain('rescued')
+    // A value the list does not have is left out.
+    await m!.unmount()
+    await open('spaces/all?remote=nonsense')
+    await settle(() => queries('/api/admin/spaces').length > 0, 'the list')
+    expect(queries('/api/admin/spaces').at(-1)!.get('remote')).toBeNull()
+  })
+
   it("offers a tenant administrator no personal space and nothing that is the site's", async () => {
     await open('spaces', (d) => {
       addSpace(d, '团队', { owner: addPerson(d, 'tang') })

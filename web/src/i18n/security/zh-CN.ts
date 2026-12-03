@@ -344,6 +344,7 @@ export const securityZhCN = {
     categoriesLabel: '类别',
     category: '类别',
     allCategories: '全部',
+    sensitive: '敏感操作',
     categories: {
       security: '安全',
       admin: '管理',

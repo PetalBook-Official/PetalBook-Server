@@ -144,6 +144,7 @@ export const manageEn = {
       ok: 'Reachable',
       offline: 'Unreachable',
       error: 'Has a problem',
+      rescued: 'Content set aside',
     },
     deadline: 'Deadline',
     deadlines: {

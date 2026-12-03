@@ -26,6 +26,7 @@ export type SpaceUrls = ReturnType<typeof spaceUrls>
 // address is `/admin/<section>/<tab>`: a section is an item of the sidebar and a tab one of its pages. A person has a
 // page of their own, `/admin/user/<id>/<tab>`.
 export const ADMIN_SECTIONS = [
+  'home',
   'users',
   'groups',
   'roles',
@@ -47,7 +48,8 @@ export const isAdminSection = (v: unknown): v is AdminSection => ADMIN_SECTIONS.
 const adminBase = (scope?: string | null) => (scope ? `/admin/t/${encodeURIComponent(scope)}` : '/admin')
 export function adminPath(section?: AdminSection, tab?: string, scope?: string | null): string {
   const base = adminBase(scope)
-  if (!section) return base
+  // The home is the console's own address.
+  if (!section || section === 'home') return base
   return tab ? `${base}/${section}/${tab}` : `${base}/${section}`
 }
 export const adminUserPath = (id: string, tab?: string, scope?: string | null): string =>

@@ -80,17 +80,27 @@ describe('the administration frame', () => {
     expect(tabs()).toEqual([])
   })
 
-  it('takes an unknown address to the users', async () => {
+  it("opens the home at /admin, and takes an unknown address there, or a section's own to the section", async () => {
     for (const [from, to] of [
-      ['/admin/nothing', '/admin/users'],
+      ['/admin/nothing', '/admin'],
       ['/admin/users/nothing', '/admin/users'],
-      ['/admin', '/admin/users'],
+      ['/admin/home', '/admin'],
+      ['/admin', '/admin'],
     ] as const) {
       m = await open(from)
-      await settle(() => locationText().startsWith(to), `${from} -> ${to}`)
+      await settle(() => document.querySelector('[data-slot="admin-layout"]') !== null, `${from}: the frame`)
+      await settle(() => locationText() === to, `${from} -> ${to}`)
       await m.unmount()
       m = undefined
     }
+  })
+
+  it('falls back to the first section when the person holds no key that opens the home', async () => {
+    m = await open('/admin', (d) => {
+      d.auth.users[0].permissions = ['tenant.groups.read']
+    })
+    await settle(() => locationText() === '/admin/users', 'the first section, as before the home existed')
+    expect(links()).not.toContain(tc.sections.home)
   })
 
   it('shows a tenant administrator the sections and pages of their tenant only', async () => {
@@ -115,7 +125,7 @@ describe('the administration frame', () => {
       tenantAdmin(d)
       d.features['features.tenantAudit'] = false
     })
-    await settle(() => locationText() === '/admin/users', 'sent to the users')
+    await settle(() => locationText() === '/admin', 'sent to the home')
     expect(links()).not.toContain(tc.sections.audit)
     await m.unmount()
     m = await open('/admin/audit', (d) => void (d.features['features.tenantAudit'] = false))
@@ -182,5 +192,80 @@ describe('the administration frame', () => {
     expect(main.className).toContain('min-w-0')
     // The tables scroll in a box of their own.
     await settle(() => document.querySelector('[data-slot="data-table"] .overflow-x-auto') !== null, 'the table')
+  })
+})
+
+describe('the sidebar in groups', () => {
+  const groupsOf = (root: ParentNode = document) =>
+    [...root.querySelectorAll('[data-slot="nav-group"]')].map((g) => ({
+      label: g.querySelector('[data-slot="nav-group-label"]')!.textContent,
+      items: [...g.querySelectorAll('a')].map((a) => a.textContent?.trim()),
+    }))
+
+  it('puts the home first, outside every group, and the sections under their labels', async () => {
+    m = await open('/admin/groups')
+    await settle(() => document.querySelector('[data-slot="nav-group"]') !== null, 'the groups')
+    const nav = document.querySelector(`aside nav[aria-label="${tc.nav}"]`)!
+    // The first item is the home, a direct child of the list; the groups follow.
+    expect(nav.querySelector('ul > li:first-child > a')!.textContent).toBe(tc.sections.home)
+    expect(groupsOf(nav)).toEqual([
+      { label: tc.groups.people, items: [tc.sections.users, tc.sections.groups, tc.sections.tenants] },
+      { label: tc.groups.content, items: [tc.sections.spaces, tc.sections.storage] },
+      {
+        label: tc.groups.settings,
+        items: [tc.sections.settings, tc.sections.security, tc.sections.mail, tc.sections.daily],
+      },
+      { label: tc.groups.oversight, items: [tc.sections.audit, tc.sections.status] },
+    ])
+    // A list under each label, named by it.
+    for (const g of nav.querySelectorAll('[data-slot="nav-group"]')) {
+      const label = g.querySelector('[data-slot="nav-group-label"]')!
+      expect(g.querySelector('ul')!.getAttribute('aria-labelledby')).toBe(label.id)
+    }
+  })
+
+  it('does not draw a group none of whose sections the person may open', async () => {
+    m = await open('/admin/groups', (d) => {
+      addPerson(d, 'second', { role: 'admin', siteAdmin: true })
+      asTenantAdmin(d)
+      d.features['features.tenantAudit'] = false
+    })
+    await settle(() => document.querySelector('[data-slot="nav-group"]') !== null, 'the groups')
+    // A tenant administrator has no tenants, no server status and, with the audit withheld, nothing under Oversight.
+    expect(groupsOf().map((g) => g.label)).toEqual([tc.groups.people, tc.groups.content, tc.groups.settings])
+    expect(groupsOf()[0].items).toEqual([tc.sections.users, tc.sections.groups])
+  })
+
+  it('shows the labels to a screen reader only on the folded rail, with a line between the groups', async () => {
+    localStorage.setItem('pb.admin.collapsed', '1')
+    m = await open('/admin/groups')
+    await settle(() => document.querySelector('[data-slot="nav-group"]') !== null, 'the groups')
+    const labels = [...sidebar().querySelectorAll('[data-slot="nav-group-label"]')]
+    expect(labels).toHaveLength(4)
+    for (const l of labels) expect(l.className).toContain('sr-only')
+    for (const g of sidebar().querySelectorAll('[data-slot="nav-group"]')) expect(g.className).toContain('border-t')
+    // Open, the labels are seen and the groups are parted by room.
+    await m.unmount()
+    localStorage.setItem('pb.admin.collapsed', '0')
+    m = await open('/admin/groups')
+    await settle(() => document.querySelector('[data-slot="nav-group"]') !== null, 'the groups')
+    for (const l of sidebar().querySelectorAll('[data-slot="nav-group-label"]'))
+      expect(l.className).not.toContain('sr-only')
+  })
+
+  it('shows the same labels in the drawer of a phone', async () => {
+    m = await open('/admin/groups')
+    await settle(() => document.querySelector('[data-slot="admin-layout"]') !== null, 'the frame')
+    await click(document.querySelector(`[aria-label="${tc.menu}"]`))
+    await settle(() => document.querySelector('[role="dialog"] [data-slot="nav-group"]') !== null, 'the drawer')
+    const drawer = document.querySelector('[role="dialog"]')!
+    expect(groupsOf(drawer).map((g) => g.label)).toEqual([
+      tc.groups.people,
+      tc.groups.content,
+      tc.groups.settings,
+      tc.groups.oversight,
+    ])
+    // A row is at least 44 px tall on a phone.
+    for (const a of drawer.querySelectorAll('nav a')) expect(a.className).toContain('h-11')
   })
 })

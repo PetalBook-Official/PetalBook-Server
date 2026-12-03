@@ -5,6 +5,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
 import { seedAdminDemo } from '../src/api/fixtures/data/adminDemo.ts'
+import { homeClean } from '../src/api/fixtures/data/home.ts'
 import { addNotification, addProblems, approveApp, withAuthorizationServer } from '../src/api/fixtures/data/area.ts'
 import { githubInstallations, githubPendingClaims, githubProvider } from '../src/api/fixtures/data/connections.ts'
 import { sharedSpace, type FixtureData, type FixtureOptions } from '../src/api/fixtures/data/model.ts'
@@ -46,6 +47,8 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 //   MOCK_SCOPED=1    with MOCK_ORGS: the session is for Acme alone, as after a sign-in through its single sign-on (the
 //                    scoped-session bar on top, and the rest of the account answering session_scoped); the page opens
 //                    signed in, and "Sign in with your password" in the bar ends it for the full sign-in
+//   MOCK_HOME=clean  the administration's home (/admin, and /admin/t/<id> in an organisation) has nothing wrong: no problem to
+//                    act on, nobody near a limit, no sensitive action; without it the home has something wrong in every place
 //   MOCK_TENANT_ADMIN=1  the administrator is a tenant administrator, not a site administrator
 //   MOCK_NARROW_ROLE=1   with MOCK_MEMBER_ADMIN: the role in Acme only reads
 //   MOCK_MEMBER_ADMIN=1  with MOCK_ORGS: a plain member who administers only Acme (the console opens in its scope)
@@ -106,6 +109,7 @@ const REMOTE_STATES = ['ok', 'offline', 'rewritten', 'error'] as const
 // administrator (and the notification of it), a group, GitHub set up on the server, and a space with a problem.
 function seedAccounts(d: FixtureData) {
   seedAdminDemo(d)
+  if (process.env.MOCK_HOME === 'clean') homeClean(d)
   const olive = addPerson(d, 'olive')
   const team = sharedSpace(d, 'editor', '团队')
   d.area.members[team.info.id] = [
