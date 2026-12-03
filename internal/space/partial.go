@@ -212,6 +212,47 @@ func StateClean(stateDir string) string {
 	return ""
 }
 
+// ClearJournal empties the journal of a space that is not open, and removes the
+// content staged beside it, and returns how many records it held. It is for a
+// space whose clone is made again from its remote: the journal records changes
+// of the clone that is gone (and the commit each started from), which a new
+// clone has no use for and which would be taken back, or replayed, onto
+// history it does not have. In a space that follows a remote every record is a
+// change whose answer was not given as saved (see rollbackRemote), so nothing
+// is lost that a person was told was kept. It is the state directory only: the
+// index is left alone.
+func ClearJournal(stateDir string) (records int, err error) {
+	path := filepath.Join(stateDir, "pending.journal")
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return 0, err
+	default:
+		records = len(readJournal(data).recs)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+		if err != nil {
+			return 0, err
+		}
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return 0, err
+		}
+		if err := f.Close(); err != nil {
+			return 0, err
+		}
+	}
+	for _, pat := range []string{"tx-*.blob", "tx-staging-*.part"} {
+		old, _ := filepath.Glob(filepath.Join(stateDir, pat))
+		for _, f := range old {
+			if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return records, err
+			}
+		}
+	}
+	return records, nil
+}
+
 func bytesTrim(b []byte) []byte {
 	for len(b) > 0 && (b[0] == '\n' || b[0] == ' ' || b[0] == '\r' || b[0] == '\t') {
 		b = b[1:]

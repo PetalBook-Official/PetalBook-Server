@@ -105,6 +105,8 @@ describe("an organisation's storage target, in its console", () => {
   it('has none to begin with, offers the organisation’s installations, and sets the one chosen with its prefix', async () => {
     await open()
     await settle(() => text().includes(tst.none), 'the empty state')
+    // The form comes with the installations, which are read after the target is known to be none.
+    await settle(() => (select()?.options.length ?? 0) > 1, 'the installations to choose from')
     // Only the installations on GitHub organisations of this organisation are offered.
     const options = [...select().options].map((o) => o.textContent)
     expect(options).toEqual([tst.installationPick, 'kazuhahub', 'petal-team'])

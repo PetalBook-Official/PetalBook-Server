@@ -156,6 +156,7 @@ var registered = []Kind{
 	{Name: "space_purged", Category: Data},
 	{Name: "space_taken_over", Category: Data},
 	{Name: "space_transferred", Category: Data},
+	{Name: "space_refetched", Category: Data},
 	{Name: "space_viewed", Category: Data},
 	{Name: "page_viewed", Category: Data},
 	{Name: "view_as_started", Category: Data},

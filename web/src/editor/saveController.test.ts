@@ -2042,3 +2042,76 @@ describe('an action of the person changed the header on the server', () => {
     expect(t.c.state).toBe('conflict')
   })
 })
+
+// The server applied the draft on its own while the person kept typing, and
+// rewrote a link in it. The next store is refused (the draft is gone) and says
+// what the server did: no dialog, and the typing goes out on textRev.
+describe('a commit the server made on its own', () => {
+  const refused = (current: Page) => new ApiError(409, 'conflict', '草稿不是这一份', current, undefined, null)
+  const swept = (over: Partial<Page> = {}) =>
+    page({
+      rev: 'revW',
+      path: '新.md',
+      body: '[上](新.md "回到上面")\n',
+      committed: { version: 'verA', rev: 'revW', textRev: 'revT' },
+      ...over,
+    })
+  const storedOnce = async () => {
+    const t = setup()
+    t.edit({ title: 'A', body: '[上](原标题.md "回到上面")\n', bodyTyped: true })
+    await vi.advanceTimersByTimeAsync(1500)
+    await t.answerPut({ version: 'verA' })
+    t.edit({ body: '[上](原标题.md "回到上面")\n又写了一句\n' })
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(t.puts()[1].input.prev).toBe('verA')
+    return t
+  }
+
+  it('with link rewrites, while typing: no dialog, and the next store is on textRev with the rewrite kept', async () => {
+    const t = await storedOnce()
+    t.last('put').reject(refused(swept()))
+    await t.settle()
+    expect(t.c.state).not.toBe('conflict')
+    expect(t.onConflict).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(t.puts()).toHaveLength(3)
+    expect(t.puts()[2].input).toMatchObject({
+      prev: '',
+      baseRev: 'revT',
+      body: '[上](原标题.md "回到上面")\n又写了一句\n',
+    })
+    // Not replaced under the person's hands.
+    expect(t.onExternalChange).not.toHaveBeenCalled()
+    expect(t.c.page.rev).toBe('revW')
+    await t.answerPut({ version: 'verB' })
+    expect(t.c.state).toBe('drafted')
+  })
+
+  it('another person saved after the idle commit: the dialog, as before', async () => {
+    const t = await storedOnce()
+    // The server leaves `committed` out once the file is not at the rev it made.
+    t.last('put').reject(refused(swept({ rev: 'revZ', body: '别人改的\n', committed: undefined })))
+    await t.settle()
+    expect(t.c.state).toBe('conflict')
+    expect(t.onConflict.mock.calls[0][0].kind).toBe('file')
+  })
+
+  it('a record of a draft this editor did not store is not taken for its own', async () => {
+    const t = await storedOnce()
+    t.last('put').reject(refused(swept({ committed: { version: 'verElsewhere', rev: 'revW', textRev: 'revT' } })))
+    await t.settle()
+    expect(t.c.state).toBe('conflict')
+  })
+
+  it('found by a read after a store with no answer: adopted the same way', async () => {
+    const t = await storedOnce()
+    t.last('put').reject(new ApiError(0, 'network', ''))
+    await t.settle()
+    t.c.noticeOnline()
+    await t.settle()
+    t.last('get').resolve(swept())
+    await t.settle()
+    expect(t.c.state).not.toBe('conflict')
+    expect(t.c.page.rev).toBe('revW')
+  })
+})

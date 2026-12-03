@@ -6,20 +6,25 @@
 import type { DraftReceipt } from '../../types.ts'
 import type { DraftRec, FixtureData, SpaceData, StoredPage } from '../data/model.ts'
 import { Refusal, rfc3339, type Route } from '../kit.ts'
-import { draftView, pageOf, pageView, revOf, sameParsed, spaceOf, writePage } from './files.ts'
+import { committedView, draftView, pageOf, pageView, revOf, sameParsed, spaceOf, writePage } from './files.ts'
 
 // The 409 of a request that names a draft the server does not have: the draft as it is (or null) and the page.
-const conflict = (s: SpaceData, p: StoredPage) =>
-  new Refusal(409, 'conflict', 'the draft on the server is not that one', {
-    draft: draftView(s, p),
+const conflict = (s: SpaceData, p: StoredPage) => {
+  const draft = draftView(s, p)
+  const committed = draft ? null : committedView(s, p)
+  return new Refusal(409, 'conflict', 'the draft on the server is not that one', {
+    draft,
     current: pageView(s, p),
+    ...(committed ? { committed } : {}),
   })
+}
 
 const newVersion = (data: FixtureData) => `v${(++data.counter).toString(36)}`
 
 function commitDraft(now: number, s: SpaceData, p: StoredPage, d: DraftRec) {
   writePage(now, s, p, d.meta, d.body)
   delete s.drafts[p.id]
+  s.swept[p.id] = { version: d.version, rev: revOf(p) }
 }
 
 export const draftRoutes: Route[] = [
@@ -41,6 +46,7 @@ export const draftRoutes: Route[] = [
         first: before && before.baseRev === c.body.baseRev ? before.first : t,
       }
       s.drafts[p.id] = d
+      delete s.swept[p.id]
       return { version: d.version, baseRev: d.baseRev, updated: rfc3339(t), stale: d.baseRev !== revOf(p) }
     },
   ],
@@ -55,6 +61,7 @@ export const draftRoutes: Route[] = [
       if (version && rev && revOf(p) !== rev) throw conflict(s, p)
       if (version && s.drafts[p.id]?.version !== version) throw conflict(s, p)
       delete s.drafts[p.id]
+      delete s.swept[p.id]
     },
   ],
   [

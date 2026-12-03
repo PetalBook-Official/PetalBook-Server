@@ -55,6 +55,7 @@ var scopeAllowlist = map[string]string{
 	"NotifyUser":                 "a notification for one person by id: the row carries the person's own tenant, or the tenant of the space it is about, read here",
 	"NotifyUserIn":               "a notification for one person by id, in the tenant the caller names: an organisation's own, for what is said to its administrators",
 	"TrimAudit":                  "background job: the audit log of every tenant",
+	"AuditDetailsHolding":        "the server's own lookup of the rows it wrote about a space it names by id (whether it told about a tree set aside for it)",
 	"CountAuditPurgeUpTo":        "the cap given: the site administrator's purge of the audit log of every tenant (site.audit.purge)",
 	"DisabledSpaces":             "the server's set of disabled space ids, which is checked by id",
 	// --- rows reached through a row that was already found in scope --------------

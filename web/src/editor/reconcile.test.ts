@@ -153,6 +153,33 @@ describe('situations that were each a bug once', () => {
   })
 })
 
+describe('a commit the server made on its own', () => {
+  const noEdit = { equalsFile: false, equalsDraft: false }
+  const committed = { version: 'v1', rev: 'r2', textRev: 'r1x' }
+  const moved = (): ServerView => ({ ...server(true, false, 'none'), committed })
+  const knownV = (v: string | null): Known => ({ ...known(), draftVersion: v })
+
+  it('the version we last stored, and the file still at the rev it made: the commit is ours', () => {
+    expect(reconcile(knownV('v1'), moved(), noEdit)).toEqual({ kind: 'committed', textRev: 'r1x' })
+    // Whatever the editor holds: the text typed since goes out on textRev.
+    expect(reconcile(knownV('v1'), moved(), { equalsFile: true, equalsDraft: false }).kind).toBe('committed')
+  })
+  it('another version is a conflict, as before', () => {
+    expect(reconcile(knownV('v0'), moved(), noEdit).kind).toBe('conflict-file')
+    expect(reconcile(knownV(null), moved(), noEdit).kind).toBe('conflict-file')
+    expect(reconcile(known(), moved(), noEdit).kind).toBe('conflict-file')
+  })
+  it('the right version but the file moved on after it: a conflict', () => {
+    const s = moved()
+    s.file.rev = 'r3'
+    expect(reconcile(knownV('v1'), s, noEdit).kind).toBe('conflict-file')
+  })
+  it('a draft on the server still decides first', () => {
+    const s = { ...server(true, false, 'foreign'), committed }
+    expect(reconcile(knownV('v1'), s, noEdit).kind).toBe('conflict-draft')
+  })
+})
+
 describe('sameContent', () => {
   it('ignores key order and an id or created one side leaves out, nothing else', () => {
     const a = { meta: { id: 'X', title: 't', created: 'c' }, body: 'b' }

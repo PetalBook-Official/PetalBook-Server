@@ -19,6 +19,10 @@ package spaces
 //     directory aside (one rename), mark "evicted", delete what was moved.
 //     At the next start recoverEvictions finishes or undoes what it finds.
 //   - A local space (no remote) is never evicted and never partially cloned.
+//   - A space that follows a remote and has its directory but not its .git is
+//     restored like an evicted one, after its directory is set aside whole; what
+//     the directory had that the remote's tip does not is kept in a ref, never
+//     pushed and never a deletion (refetch.go).
 
 import (
 	"context"
@@ -240,7 +244,7 @@ func (m *Manager) recoverEvictions(ctx context.Context) error {
 	}
 	for id := range evicted {
 		root, _ := m.paths(id)
-		if fi, err := os.Stat(root); err == nil && fi.IsDir() {
+		if fi, err := os.Stat(root); err == nil && fi.IsDir() && hasGit(root) {
 			state := store.CacheFull
 			if gitstore.New(gitstore.Options{Dir: root}).IsPartial(ctx) {
 				state = store.CachePartial
@@ -263,7 +267,7 @@ func (m *Manager) recoverEvictions(ctx context.Context) error {
 			continue
 		}
 		root, _ := m.paths(id)
-		if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) && !lostGit(root) {
 			continue
 		}
 		if err := store.SetSpaceCache(ctx, m.opt.Store.Q(), id, store.CacheEvicted); err != nil {
@@ -273,6 +277,10 @@ func (m *Manager) recoverEvictions(ctx context.Context) error {
 			return err
 		}
 		m.log.Warn("a space that follows a remote has no clone; it is restored when it is needed", "space", id)
+	}
+	// What a re-fetch that a crash cut short after its commit point had still to do.
+	if err := m.recoverLostGit(ctx); err != nil {
+		return err
 	}
 	// What was set aside is removed; a half restored clone is removed.
 	for _, dir := range []string{m.evictDir(), m.restoringDir()} {
@@ -298,8 +306,9 @@ func (m *Manager) isEvicted(id string) bool {
 		return false
 	}
 	root, _ := m.paths(id)
-	if _, err := os.Stat(root); err == nil {
-		// Restored (or never gone): the set was behind.
+	if _, err := os.Stat(root); err == nil && hasGit(root) {
+		// Restored (or never gone): the set was behind. A directory with no
+		// repository in it is not a clone: it is set aside when restored.
 		m.ev.mu.Lock()
 		delete(m.ev.evicted, id)
 		m.ev.mu.Unlock()
@@ -616,6 +625,11 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 		return &RestoreFailed{Msg: "The space has no remote repository to restore it from.", Err: err}
 	}
 	root, state := m.paths(id)
+	// A directory with no repository in it is set aside whole before anything
+	// else; the space is fetched again as if the directory were gone.
+	if err := m.setAsideLostTree(ctx, id, root); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(m.restoringDir(), 0o755); err != nil {
 		return err
 	}
@@ -647,12 +661,22 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 		ferr = repo.Fetch(ctx, rem.Branch, true)
 	}
 	if ferr != nil {
+		if gitstore.IsNoBranch(ferr) {
+			m.noteNoBranch(id, rem.Branch)
+			return &RestoreFailed{Msg: noBranchMsg(rem.Branch), Err: ferr}
+		}
 		return m.restoreFailure(id, ferr)
 	}
 	tip := repo.RemoteTip(ctx, rem.Branch)
 	if tip == "" {
-		return &RestoreFailed{Msg: "The remote has no branch " + rem.Branch + "."}
+		m.noteNoBranch(id, rem.Branch)
+		return &RestoreFailed{Msg: noBranchMsg(rem.Branch)}
 	}
+	// The branch is there: the error of a restore before this one that did not
+	// find it is taken back (and only that error). It is done here, before the
+	// clone is in place, so that no stop can leave it behind a space that is
+	// never restored again; a failure from here on records its own state.
+	m.clearNoBranch(context.WithoutCancel(ctx), id, rem.Branch)
 	if partial {
 		if err := repo.PrefetchMove(ctx, "", tip); err != nil {
 			return m.restoreFailure(id, err)
@@ -675,6 +699,25 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 		}
 	} else {
 		repo.WriteLastGood(ctx, rem.Branch, tip)
+	}
+	// What the work trees set aside have that the tip does not, kept in refs of
+	// this clone; and the journal of the state directory, which records changes
+	// of a clone that is not this one, is cleared (see refetch.go).
+	kept, err := m.keepAsideTrees(ctx, id, repo, tip, rem.LastGood)
+	if err != nil {
+		return err
+	}
+	if err := m.evictHook("refetch:kept"); err != nil {
+		return err
+	}
+	if kept.journalRecords, err = space.ClearJournal(state); err != nil {
+		return err
+	}
+	if kept.journalRecords > 0 {
+		m.log.Warn("the journal of a space that is restored had records of a clone that is gone; it is cleared", "space", id, "records", kept.journalRecords)
+	}
+	if err := m.evictHook("refetch:journal"); err != nil {
+		return err
 	}
 	op.setPhase("indexing")
 	tree, err := repo.ListTree(ctx, tip)
@@ -715,8 +758,27 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	m.ev.mu.Lock()
 	delete(m.ev.evicted, id)
 	m.ev.mu.Unlock()
+	if err := m.evictHook("refetch:placed"); err != nil {
+		return err
+	}
+	// Told, and the trees set aside removed when nothing is left in them that
+	// only they hold (removeAsideTrees). A failure leaves them where they are
+	// for the next start (recoverLostGit).
+	told := true
+	if len(kept.trees) > 0 {
+		if err := m.tellRefetched(context.WithoutCancel(ctx), id, kept); err != nil {
+			told = false
+			m.log.Error("could not tell the owners that a space was fetched again; the trees set aside stay until the next start", "space", id, "error", err)
+		}
+	}
 	if err := m.setCacheState(context.WithoutCancel(ctx), id, cache); err != nil {
 		m.log.Warn("could not record that a space was restored", "space", id, "error", err)
+	}
+	if err := m.evictHook("refetch:told"); err != nil {
+		return err
+	}
+	if told && len(kept.trees) > 0 {
+		m.removeAsideTrees(id, root, kept)
 	}
 	m.log.Info("restored a space", "space", id, "files", len(tree), "stamps", restored, "known", known, "partial", partial)
 	if err := m.evictHook("restore:done"); err != nil {
@@ -796,13 +858,23 @@ func (m *Manager) restoreFailure(id string, err error) error {
 	case gitstore.KindOf(err) == gitstore.KindHostKey:
 		state, kind = store.RemoteError, space.KindHostKey
 	}
+	m.noteRemote(id, state, kind, msg)
+	return &RestoreFailed{Msg: msg, Code: code, Err: err}
+}
+
+// noteRemoteError records an error of the remote that a restore found, as long
+// as the remote does not already say something that needs more attention.
+func (m *Manager) noteRemoteError(id, kind, msg string) {
+	m.noteRemote(id, store.RemoteError, kind, msg)
+}
+
+func (m *Manager) noteRemote(id, state, kind, msg string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if cur, gerr := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); gerr == nil && cur.State != store.RemoteRewritten && !(cur.State == store.RemoteError && cur.ErrorKind == space.KindRescued) {
 		store.UpdateRemoteStatus(ctx, m.opt.Store.Q(), id, store.RoleContent, store.RemoteStatus{State: state, ErrorKind: kind, LastError: msg, LastGood: cur.LastGood, RemoteTip: cur.RemoteTip}, m.opt.Now())
 		m.setSync(id, state)
 	}
-	return &RestoreFailed{Msg: msg, Code: code, Err: err}
 }
 
 // --- evicting --------------------------------------------------------------------------

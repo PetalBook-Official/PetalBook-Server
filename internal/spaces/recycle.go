@@ -731,6 +731,10 @@ func (m *Manager) finishPurge(ctx context.Context, it *store.RecycleItem) error 
 		}
 	}
 	if it.SpaceID != "" {
+		// What was set aside when the space was fetched again (refetch.go) goes with it.
+		if err := m.purgeLostGit(it.SpaceID); err != nil {
+			return err
+		}
 		// The repositories made at a storage target for the space are kept,
 		// untouched: only the record of whose they were says "released".
 		if err := store.ReleaseTargetRepos(ctx, m.opt.Store.Q(), it.SpaceID); err != nil {

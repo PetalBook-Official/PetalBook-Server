@@ -247,8 +247,11 @@ Known issues, carried forward:
   cannot recognize it as the same file and the history breaks there.
 - In a history with merge commits, cursor paging may miss earlier versions that
   were on a side branch and merged in later.
-- If the local clone (`.git`) is lost, it is not re-fetched automatically:
-  opening reports an error, and the administrator has to deal with it.
+- ~~If the local clone (`.git`) is lost, it is not re-fetched automatically:
+  opening reports an error, and the administrator has to deal with it.~~ Fixed
+  for spaces that follow a remote: the space is fetched again and what was left
+  is kept aside (see [storage-and-sync.md §4.5](../storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache)).
+  A space with no remote, and the single-user mode, still refuse it.
 - The first fetch of a very large repository is limited by `InitialTimeout` (4
   minutes), which must be shorter than the service's response timeout.
 - The GitHub App, automatic repository creation, a second push-only mirror, and

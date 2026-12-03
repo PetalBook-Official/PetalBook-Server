@@ -92,6 +92,12 @@ export function pageView(s: SpaceData, p: StoredPage): Page {
   }
 }
 
+// What the server did with the draft that is gone, while the file is still as that left it (null otherwise).
+export const committedView = (s: SpaceData, p: StoredPage) => {
+  const c = s.swept[p.id]
+  return c && c.rev === revOf(p) ? { version: c.version, rev: c.rev, textRev: c.rev } : null
+}
+
 // The draft the signed-in person has on a page, as GET gives it.
 export const draftView = (s: SpaceData, p: StoredPage) => {
   const d = s.drafts[p.id]
@@ -308,6 +314,7 @@ export const fileRoutes: Route[] = [
         favorites: [],
         views: {},
         drafts: {},
+        swept: {},
         checks: [],
       }
       s.info = newSpace(c, c.body.name)
@@ -449,7 +456,8 @@ export const fileRoutes: Route[] = [
       const s = spaceOf(c)
       const p = pageOf(s, c.params.id)
       const draft = draftView(s, p)
-      return { ...pageView(s, p), ...(draft ? { draft } : {}) }
+      const committed = draft ? null : committedView(s, p)
+      return { ...pageView(s, p), ...(draft ? { draft } : {}), ...(committed ? { committed } : {}) }
     },
   ],
   [
@@ -501,6 +509,7 @@ export const fileRoutes: Route[] = [
       const p = pageOf(s, c.params.id)
       remove(s.pages, p)
       delete s.drafts[p.id]
+      delete s.swept[p.id]
     },
   ],
   [
