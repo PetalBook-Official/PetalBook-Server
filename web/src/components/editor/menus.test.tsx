@@ -142,12 +142,13 @@ describe('the link button', () => {
 describe('the block buttons', () => {
   const BLOCK_LABELS = ['无序列表', '有序列表', '待办列表']
 
-  // Why they are off: a cell is one line of text in Markdown, so a list made in one cannot be written.
-  it('a block made inside a cell has no Markdown form', () => {
+  // Why they are off: a cell is one line of text in Markdown, and holds nothing but paragraphs.
+  it('no block can be made inside a cell, and the page still saves', () => {
     const editor = pageEditor(SOURCE)
+    const before = markdownOf(editor)
     cursorIn(editor, '1')
     editor.chain().toggleBulletList().run()
-    expect(() => markdownOf(editor)).toThrow()
+    expect(markdownOf(editor)).toBe(before)
   })
 
   it('block buttons are off inside a table cell and on outside it', async () => {
