@@ -62,10 +62,28 @@ export function useKeyboardShell(
     const onScroll = () => {
       if (vv.offsetTop !== 0 || window.scrollY !== 0) window.scrollTo(0, 0)
     }
+    // The page's place can change with no resize of the window (a sidebar opening beside it).
+    const sized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+    sized?.observe(host)
+    // What is placed against the text by others (the bubble over a selection, a link's and an image's popover) looks
+    // again when the window scrolls, and the window no longer does: they are told when the page scrolls instead, once
+    // a frame. Nothing of the shell or the bar is moved by this.
+    let told = 0
+    const onPageScroll = () => {
+      if (told) return
+      told = requestAnimationFrame(() => {
+        told = 0
+        window.dispatchEvent(new Event('scroll'))
+      })
+    }
+    scroller.addEventListener('scroll', onPageScroll, { passive: true })
     vv.addEventListener('resize', onResize)
     vv.addEventListener('scroll', onScroll)
     window.addEventListener('resize', onResize)
     return () => {
+      sized?.disconnect()
+      scroller.removeEventListener('scroll', onPageScroll)
+      cancelAnimationFrame(told)
       vv.removeEventListener('resize', onResize)
       vv.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', onResize)

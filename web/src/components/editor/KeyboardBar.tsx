@@ -257,7 +257,7 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
       <div
         role="toolbar"
         aria-label={t.keyboardBar.label}
-        className="flex h-12 items-center border-t bg-background/95 backdrop-blur"
+        className="flex h-12 touch-pan-x items-center border-t bg-background/95 backdrop-blur"
       >
         {blockMode ? (
           <BlockRow editor={editor} turnOpen={turnOpen} onTurn={() => setTurnOpen((o) => !o)} onBack={endBlockMode} />

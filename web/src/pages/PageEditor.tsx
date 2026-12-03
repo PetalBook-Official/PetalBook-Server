@@ -1329,7 +1329,7 @@ function EditorSession({ space, userId, initial }: { space: string; userId: stri
               >
                 {editor && !readOnly && (
                   <div
-                    className={`sticky z-20 border-b bg-background/90 backdrop-blur ${mode === 'split' ? 'top-0' : 'top-(--topbar-h) group-data-[keyboard-shell]/shell:top-0'} ${keyboardBar ? 'max-md:hidden' : ''}`}
+                    className={`sticky z-20 border-b bg-background/90 backdrop-blur ${mode === 'split' ? 'top-0' : 'top-(--topbar-h) group-data-[keyboard-shell]/shell:top-0'} ${keyboardBar ? 'hidden' : ''}`}
                   >
                     <div className="mx-auto max-w-[720px] px-3">
                       <EditorToolbar editor={editor} />

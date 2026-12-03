@@ -231,17 +231,19 @@ describe('when the bar is up', () => {
     expect(root.style.getPropertyValue('--vvh')).toBe('')
   })
 
-  it('takes the toolbar off the top of the page under 768px while it is there, and gives it back', async () => {
+  // At any width: a tablet or a phone on its side has too little height left for two rows of tools.
+  it('takes the toolbar off the top of the page while it is there, and gives it back', async () => {
     const { resize } = viewport(400)
     await openEditorPage('正文')
     const wrapper = () => topToolbar()!.closest('.sticky')!
-    expect(wrapper().className).not.toContain('max-md:hidden')
+    const hidden = () => wrapper().className.split(' ').includes('hidden')
+    expect(hidden()).toBe(false)
     await focusEditor()
     await settle(() => bar() !== null, 'the bar')
-    expect(wrapper().className).toContain('max-md:hidden')
+    expect(hidden()).toBe(true)
     await resize({ height: 800 })
     await tick()
-    expect(wrapper().className).not.toContain('max-md:hidden')
+    expect(hidden()).toBe(false)
   })
 
   it('has targets of 44px, and presses on it do not take the focus from the text', async () => {
