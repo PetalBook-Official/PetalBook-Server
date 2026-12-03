@@ -145,7 +145,8 @@ function BarButton({
       {...keepFocus(editor)}
       onClick={onClick}
       className={cn(
-        'size-11 shrink-0',
+        // (A finger has no hover: the press itself has to show.)
+        'size-11 shrink-0 transition-all active:scale-90 active:bg-muted',
         active || expanded ? 'bg-muted text-foreground' : 'text-muted-foreground',
         className,
       )}
@@ -247,7 +248,8 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
         data-keyboard-list
         className={cn(
           'flex max-h-[min(calc(var(--vvh,100dvh)*0.45),18rem)] flex-col overflow-hidden border-t bg-popover text-popover-foreground shadow-md',
-          !listOpen && 'hidden',
+          // (It comes up from the bar; a display that changes starts the animation again each time it opens.)
+          listOpen ? 'pb-bar-list-up' : 'hidden',
         )}
       >
         {/* The `/` menu draws its list here. */}
@@ -257,7 +259,7 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
       <div
         role="toolbar"
         aria-label={t.keyboardBar.label}
-        className="flex h-12 touch-pan-x items-center border-t bg-background/95 backdrop-blur"
+        className="flex h-12 touch-pan-x items-center overflow-hidden border-t bg-background/95 backdrop-blur"
       >
         {blockMode ? (
           <BlockRow editor={editor} turnOpen={turnOpen} onTurn={() => setTurnOpen((o) => !o)} onBack={endBlockMode} />
@@ -299,7 +301,8 @@ function MainRow({ editor, onInsert, onBlock }: { editor: Editor; onInsert: () =
     }),
   })
   return (
-    <>
+    // (Each row comes in from its own side: the block's actions from the right, this one back from the left.)
+    <div className="pb-bar-from-left flex min-w-0 flex-1 items-center">
       <div ref={fade} className={`${scrollFadeClass} flex min-w-0 flex-1 items-center gap-0.5 px-1`}>
         <BarButton editor={editor} label={t.toolbar.insert} disabled={!s.canInsert} onClick={onInsert}>
           <Plus />
@@ -337,7 +340,10 @@ function MainRow({ editor, onInsert, onBlock }: { editor: Editor; onInsert: () =
                 type="button"
                 variant="ghost"
                 size="icon"
-                className={cn('size-11 shrink-0', s.link ? 'bg-muted text-foreground' : 'text-muted-foreground')}
+                className={cn(
+                  'size-11 shrink-0 transition-all active:scale-90 active:bg-muted',
+                  s.link ? 'bg-muted text-foreground' : 'text-muted-foreground',
+                )}
               />
             }
           >
@@ -376,7 +382,7 @@ function MainRow({ editor, onInsert, onBlock }: { editor: Editor; onInsert: () =
           <ChevronDown />
         </BarButton>
       </div>
-    </>
+    </div>
   )
 }
 
@@ -414,7 +420,7 @@ function BlockRow({
     then?.()
   }
   return (
-    <div role="group" aria-label={t.keyboardBar.panel} className="flex min-w-0 flex-1 items-center">
+    <div role="group" aria-label={t.keyboardBar.panel} className="pb-bar-from-right flex min-w-0 flex-1 items-center">
       <div ref={fade} className={`${scrollFadeClass} flex min-w-0 flex-1 items-center gap-0.5 px-1`}>
         <BarButton editor={editor} label={t.keyboardBar.back} onClick={onBack}>
           <ArrowLeft />
@@ -477,7 +483,7 @@ function TurnList({ editor, onDone }: { editor: Editor; onDone: () => void }) {
             if (block) turnInto(editor, c, block.pos)
             onDone()
           }}
-          className="flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm text-foreground active:bg-accent"
+          className="flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm text-foreground transition-colors duration-150 active:bg-accent"
         >
           <span className="min-w-0 flex-1 truncate">{labelOf(c)}</span>
         </button>

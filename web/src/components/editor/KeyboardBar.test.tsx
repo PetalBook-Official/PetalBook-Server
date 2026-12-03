@@ -477,7 +477,7 @@ describe('the / list above the bar', () => {
       typeText(editorOf(), s)
     })
 
-  it('opens with +, as tall as its rows, of 44px, and typing goes on filtering it', async () => {
+  it('opens with +, as rows of tiles to swipe, and typing goes on filtering it', async () => {
     await up('')
     expect(listShown()).toBe(false)
     await click(byLabel('插入'))
@@ -489,7 +489,7 @@ describe('the / list above the bar', () => {
     expect(list()!.nextElementSibling).toBe(bar())
     const rows = () => [...menu.querySelectorAll<HTMLElement>('[role="option"]')]
     expect(rows().length).toBeGreaterThan(5)
-    for (const r of rows()) expect(r.className).toContain('min-h-11')
+    for (const r of rows()) expect(r.className).toContain('min-h-16')
     await typeAtEnd('bt')
     expect(rows().map((r) => r.textContent)).toEqual(['标题 1', '标题 2', '标题 3', '标题 4'])
     // Few rows: nothing gives the list, or the menu in it, a height of its own.

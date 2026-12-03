@@ -57,6 +57,9 @@ const ICONS: Record<CommandId, LucideIcon> = {
   date: CalendarDays,
 }
 
+// One row of tiles above the keyboard: swiped sideways, without a scrollbar.
+const DOCK_ROW = 'flex touch-pan-x gap-0.5 overflow-x-auto overscroll-contain py-0.5 [scrollbar-width:none]'
+
 // The list that opens at the cursor after `/`: what can be inserted or turned into here, narrowed by what is typed,
 // chosen with the arrow keys and Enter, or the pointer. On a phone it is drawn in the list above the keyboard bar
 // (`dock`) instead of floating at the cursor.
@@ -160,12 +163,31 @@ function Open({
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const row = list.current?.querySelector<HTMLElement>('[aria-selected="true"]')
-    row?.scrollIntoView?.({ block: 'nearest' })
+    row?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [index, query])
 
   const grouped = query.trim() === ''
   const rows = (c: SlashCommand, i: number) => {
     const Icon = ICONS[c.id]
+    // Above the keyboard there is little height and the whole width: an item is a tile, its icon over its name,
+    // in a row that is swiped sideways, so everything is a swipe away instead of a long list to scroll.
+    if (dock)
+      return (
+        <div
+          key={c.id}
+          id={rowId(base, i)}
+          role="option"
+          aria-selected={i === index}
+          className={cn(
+            'flex min-h-16 w-20 shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-1 py-1.5 text-center text-xs leading-tight transition-colors duration-150 active:bg-accent',
+            i === index && 'bg-accent text-accent-foreground',
+          )}
+          onClick={() => choose(c)}
+        >
+          <Icon className="size-5 shrink-0 text-muted-foreground" />
+          <span className="line-clamp-2 w-full break-words">{labelOf(c)}</span>
+        </div>
+      )
     return (
       <div
         key={c.id}
@@ -174,8 +196,6 @@ function Open({
         aria-selected={i === index}
         className={cn(
           'flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:min-h-11 pointer-coarse:py-2',
-          // In the panel above the keyboard a row is a thumb's target, whatever the pointer is said to be.
-          dock && 'min-h-11 py-2',
           i === index && 'bg-accent text-accent-foreground',
         )}
         onMouseMove={() => i !== index && setActive(i)}
@@ -201,6 +221,12 @@ function Open({
     body = groups.map((g) => {
       const members = items.map((c, i) => ({ c, i })).filter(({ c }) => c.group === g.id)
       if (members.length === 0) return null
+      if (dock)
+        return (
+          <div key={g.id} role="group" aria-label={g.label} className={DOCK_ROW}>
+            {members.map(({ c, i }) => rows(c, i))}
+          </div>
+        )
       return (
         <div key={g.id} role="group" aria-label={g.label}>
           <div aria-hidden className="px-2 pt-1.5 pb-0.5 text-xs text-muted-foreground">
@@ -210,6 +236,8 @@ function Open({
         </div>
       )
     })
+  } else if (dock) {
+    body = <div className={DOCK_ROW}>{items.map(rows)}</div>
   } else {
     body = items.map(rows)
   }
@@ -221,7 +249,7 @@ function Open({
         ref={list}
         role="listbox"
         aria-label={t.slash.label}
-        className={cn('overflow-y-auto overscroll-contain p-1', dock ? 'min-h-0' : 'max-h-72')}
+        className={cn('overflow-y-auto overscroll-contain p-1', dock ? 'min-h-0 divide-y' : 'max-h-72')}
       >
         {body}
       </div>
