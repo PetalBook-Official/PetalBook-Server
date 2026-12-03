@@ -95,6 +95,8 @@ async function up(md: string) {
   await openEditorPage(md)
   await focusEditor()
   await settle(() => bar() !== null, 'the bar')
+  // The look for the cursor the bar takes as it comes up is over before a test stands in for what is measured.
+  await frame()
   return v
 }
 const selectIn = (n: number, offset = 2) =>
@@ -190,6 +192,8 @@ describe('when the bar is up', () => {
   it('keeps what is on the screen where it was when the shell comes and goes', async () => {
     const v = viewport(400)
     await openEditorPage('甲\n\n乙\n')
+    await tick()
+    expect(shell()).toBeNull()
     // The document is scrolled 500 down; the page's scroller starts 56 under the top of the shell.
     scrollY = 500
     const el = scroller()
@@ -197,8 +201,11 @@ describe('when the bar is up', () => {
     Object.defineProperty(el, 'scrollTop', { get: () => top, set: (n: number) => void (top = n), configurable: true })
     el.getBoundingClientRect = () =>
       (shell() ? new DOMRect(0, 56, 375, 296) : new DOMRect(0, 56 - scrollY, 375, 2000)) as DOMRect
+    // The line with the cursor is in view: nothing else moves the scroller.
+    editorOf().view.coordsAtPos = () => ({ left: 0, right: 0, top: 100, bottom: 120 })
     await focusEditor()
     await settle(() => bar() !== null, 'the bar')
+    await frame()
     expect(scrollTo).toHaveBeenCalledWith(0, 0)
     expect(top).toBe(500)
     // Scrolled on in the shell, then the keyboard goes: the document is scrolled to the same place.
@@ -268,15 +275,15 @@ describe('when the bar is up', () => {
 
   it('focus that comes by the keyboard stays on a button of the bar, which can be reached that way', async () => {
     await up('甲\n')
-    vi.useFakeTimers()
+    // Long after any press. (The clock only: faked timers would hold up the editor's own focus, which waits a frame.)
+    const later = Date.now() + 60_000
+    const now = vi.spyOn(Date, 'now').mockReturnValue(later)
     try {
-      // Long after any press.
-      vi.setSystemTime(Date.now() + 60_000)
       const button = byLabel('这一块的操作')
       await act(async () => button.focus())
       expect(document.activeElement).toBe(button)
     } finally {
-      vi.useRealTimers()
+      now.mockRestore()
     }
   })
 })
