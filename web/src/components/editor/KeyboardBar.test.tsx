@@ -61,6 +61,8 @@ const panelButton = (label: string) =>
 const markdown = () => docToMarkdown(editorOf().getJSON() as DocJSON).trim()
 const focusEditor = () => act(async () => void editorOf().commands.focus('end'))
 const tick = () => act(() => new Promise<void>((r) => setTimeout(r, 10)))
+// The bar and the panel follow the viewport on the next frame.
+const frame = () => act(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
 
 describe('when the bar is up', () => {
   it('is not, while the keyboard is down, or for someone who cannot write', async () => {
@@ -96,6 +98,7 @@ describe('when the bar is up', () => {
     expect(bar()!.style.top).toBe('352px')
     expect(bar()!.style.width).toBe('375px')
     await change({ height: 300, offsetTop: 40 })
+    await frame()
     expect(bar()!.style.top).toBe('292px')
     await change({ height: 800, offsetTop: 0 })
     await tick()
@@ -210,6 +213,7 @@ describe('the panel', () => {
     await click(byLabel('插入'))
     expect(panel()!.style.height).toBe('180px')
     await change({ height: 660 })
+    await frame()
     expect(panel()!.style.height).toBe('288px')
   })
 

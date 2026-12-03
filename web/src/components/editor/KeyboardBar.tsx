@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from '@tiptap/core'
 import { useEditorState } from '@tiptap/react'
 import { Bold, ChevronDown, Italic, Link2, MoreVertical, Plus, Redo2, Undo2 } from 'lucide-react'
@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { scrollFadeClass, useScrollFade } from '@/components/ui/scroll-fade'
 import { useFinePointer } from '@/hooks/use-fine-pointer'
-import { useVisualViewport } from '@/hooks/use-visual-viewport'
+import { readViewport, useKeyboardOpen, useViewportFrame, type ViewportBox } from '@/hooks/use-visual-viewport'
 import { cn } from '@/lib/utils'
 import { t } from '@/i18n'
 import { UrlInput } from './BubbleToolbar'
@@ -21,7 +21,8 @@ import { openSlashMenu, slashOf } from './slash/slashMenu'
 // menu open in a panel over the bar, not in a layer of their own: that would take the focus and the keyboard goes.
 //
 // All of it is placed by the visual viewport (what the keyboard has not covered), which is the only thing that
-// knows where the keyboard is.
+// knows where the keyboard is. It changes on every scroll while the keyboard is up: the bar and the panel are moved
+// directly, once a frame, and nothing is drawn again for it.
 
 export const BAR_HEIGHT = 48
 const PANEL_MAX = 288
@@ -56,10 +57,13 @@ function useEditing(editor: Editor | null): boolean {
 
 // Whether the bar is up: the keyboard is, and the editor is being written in.
 export function useKeyboardBar(editor: Editor | null): boolean {
-  const vv = useVisualViewport()
+  const keyboard = useKeyboardOpen()
   const editing = useEditing(editor)
-  return !!editor && editing && vv.keyboard && editor.isEditable
+  return !!editor && editing && keyboard && editor.isEditable
 }
+
+// The panel's height for a viewport: 45% of what is in view, at most 18rem.
+const panelHeightFor = (box: ViewportBox) => Math.round(Math.min(box.height * 0.45, PANEL_MAX))
 
 function scrollerOf(el: HTMLElement): HTMLElement | null {
   for (let p = el.parentElement; p; p = p.parentElement) {
@@ -70,15 +74,16 @@ function scrollerOf(el: HTMLElement): HTMLElement | null {
 }
 
 // Keeps the line with the cursor above the bar (and the panel): the browser scrolls the cursor into the part of the
-// page the keyboard leaves, and does not know of these.
-function useCaretAbove(editor: Editor, inset: number) {
-  const vv = useVisualViewport()
+// page the keyboard leaves, and does not know of these. `inset` says how much of the bottom they cover now; `again`
+// is a reason to look again (the panel opening or closing).
+function useCaretAbove(editor: Editor, inset: () => number, again: unknown) {
+  const reveal = useRef(() => {})
   useEffect(() => {
     let frame = 0
-    const reveal = () => {
+    const run = () => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        const view = window.visualViewport
+        const view = readViewport()
         if (editor.isDestroyed || !view) return
         let caret: { bottom: number }
         try {
@@ -86,23 +91,25 @@ function useCaretAbove(editor: Editor, inset: number) {
         } catch {
           return
         }
-        const limit = view.offsetTop + view.height - inset - 8
+        const limit = view.offsetTop + view.height - inset() - 8
         if (caret.bottom <= limit) return
         const scroller = scrollerOf(editor.view.dom)
         if (scroller) scroller.scrollBy({ top: caret.bottom - limit })
         else window.scrollBy({ top: caret.bottom - limit })
       })
     }
-    editor.on('selectionUpdate', reveal)
-    editor.on('update', reveal)
-    reveal()
+    reveal.current = run
+    editor.on('selectionUpdate', run)
+    editor.on('update', run)
     return () => {
       cancelAnimationFrame(frame)
-      editor.off('selectionUpdate', reveal)
-      editor.off('update', reveal)
+      editor.off('selectionUpdate', run)
+      editor.off('update', run)
     }
-    // (The viewport's size is a dependency: the keyboard opening or a panel growing is a reason to look again.)
-  }, [editor, inset, vv.height, vv.offsetTop])
+  }, [editor, inset])
+  useEffect(() => reveal.current(), [again])
+  // The keyboard opening or the page scrolling under it is a reason to look again.
+  useViewportFrame(() => reveal.current())
 }
 
 function BarButton({
@@ -142,7 +149,9 @@ function BarButton({
 }
 
 export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: HTMLElement | null) => void }) {
-  const vv = useVisualViewport()
+  const barRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const panelHeight = useRef(0)
   const fine = useFinePointer()
   const fade = useRef<HTMLDivElement>(null)
   useScrollFade(fade)
@@ -166,8 +175,28 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
   // (A hardware keyboard's Ctrl+/ on a touch device opens it here too; a mouse has the menu beside the block.)
   const blockOpen = asked === 'bar' || (asked === 'keyboard' && !fine)
   const panelOpen = blockOpen || slashOpen
-  const panelHeight = Math.round(Math.min(vv.height * 0.45, PANEL_MAX))
-  useCaretAbove(editor, BAR_HEIGHT + (panelOpen ? panelHeight : 0))
+  const panelOpenRef = useRef(panelOpen)
+  useEffect(() => {
+    panelOpenRef.current = panelOpen
+  }, [panelOpen])
+
+  // Where the bar and the panel are: moved here, by the viewport, not drawn again.
+  useViewportFrame((box) => {
+    const top = box.offsetTop + box.height - BAR_HEIGHT
+    const height = panelHeightFor(box)
+    panelHeight.current = height
+    const place = (el: HTMLElement | null, y: number, h: number) => {
+      if (!el) return
+      el.style.top = `${y}px`
+      el.style.left = `${box.offsetLeft}px`
+      el.style.width = `${box.width}px`
+      el.style.height = `${h}px`
+    }
+    place(barRef.current, top, BAR_HEIGHT)
+    place(panelRef.current, top - height, height)
+  })
+  const inset = useCallback(() => BAR_HEIGHT + (panelOpenRef.current ? panelHeight.current : 0), [])
+  useCaretAbove(editor, inset, panelOpen)
 
   const s = useEditorState({
     editor,
@@ -198,17 +227,16 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
   )
 
   const closeBlock = () => handle.set({ menu: null })
-  const top = vv.offsetTop + vv.height - BAR_HEIGHT
 
   return (
     <>
       <div
+        ref={panelRef}
         data-editor-bar
         className={cn(
           'fixed z-45 overflow-hidden border-t bg-popover text-popover-foreground shadow-md',
           !panelOpen && 'hidden',
         )}
-        style={{ top: top - panelHeight, left: vv.offsetLeft, width: vv.width, height: panelHeight }}
       >
         {/* The `/` menu draws its list here. */}
         <div ref={onDock} className={cn('h-full', blockOpen && 'hidden')} />
@@ -218,8 +246,8 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
         data-editor-bar
         role="toolbar"
         aria-label={t.keyboardBar.label}
+        ref={barRef}
         className="fixed z-45 flex items-center border-t bg-background/95 backdrop-blur"
-        style={{ top, left: vv.offsetLeft, width: vv.width, height: BAR_HEIGHT }}
       >
         <div ref={fade} className={`${scrollFadeClass} flex min-w-0 flex-1 items-center gap-0.5 px-1`}>
           <BarButton
