@@ -415,7 +415,7 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/admin/audit/kinds":                      {kind: isoList},
 	"GET /api/admin/audit/download":                   {kind: isoList},
 	"GET /api/admin/usage":                            {kind: isoList},
-	"GET /api/admin/dashboard":                        {kind: isoList},
+	"GET /api/admin/dashboard":                        {kind: isoExempt, reason: "takes no ?tenant=: the scope is the PetalBook-Scope header (checked like every administration route) and every block reads the caller's own scope only; TestDashboardOfATenantAdministrator shows another tenant's rows absent"},
 	"GET /api/admin/tenants/{tenant}":                 {kind: isoParam},
 	"PATCH /api/admin/tenants/{tenant}":               {kind: isoParam, body: func(f *tenFx, id string) any { return map[string]any{"name": "taken over"} }},
 	"GET /api/admin/tenants/{tenant}/settings":        {kind: isoParam},
