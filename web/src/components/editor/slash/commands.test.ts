@@ -76,13 +76,35 @@ describe('what is offered where', () => {
     expect(ids(availableCommands(editor)).sort()).toEqual(['date', 'file', 'footnote', 'image', 'page'])
   })
 
-  it('in a list item does not offer headings', () => {
+  it('in a list item does not offer headings, nor the list it already is in', () => {
     const editor = pageEditor('- 甲\n')
     cursorIn(editor, '甲')
     const found = ids(availableCommands(editor))
     for (const h of ['h1', 'h2', 'h3', 'h4'] as const) expect(found).not.toContain(h)
-    expect(found).toContain('bullet')
+    expect(found).not.toContain('bullet')
+    expect(found).toContain('ordered')
     expect(found).toContain('task')
+    const ordered = pageEditor('1. 甲\n   - 乙\n')
+    cursorIn(ordered, '甲')
+    expect(ids(availableCommands(ordered))).not.toContain('ordered')
+    // The nearest list is the one it is in.
+    cursorIn(ordered, '乙')
+    expect(ids(availableCommands(ordered))).not.toContain('bullet')
+    expect(ids(availableCommands(ordered))).toContain('ordered')
+    const task = pageEditor('- [ ] 甲\n')
+    cursorIn(task, '甲')
+    expect(ids(availableCommands(task))).not.toContain('task')
+  })
+
+  it('in a quote does not offer the quote, and in a heading not that heading', () => {
+    const quote = pageEditor('> 甲\n')
+    cursorIn(quote, '甲')
+    expect(ids(availableCommands(quote))).not.toContain('quote')
+    const heading = pageEditor('## 甲\n')
+    cursorIn(heading, '甲')
+    const found = ids(availableCommands(heading))
+    expect(found).not.toContain('h2')
+    expect(found).toContain('h1')
   })
 
   it('in a code block offers nothing to write inline, and no footnote', () => {
@@ -149,6 +171,21 @@ describe('what an item does', () => {
     const { editor, range } = typed('i')
     expect(runCommand(editor, command('image'), range, {})).toBe(false)
     expect(editor.state.doc.textContent).toBe('甲/i')
+  })
+
+  it('leaves the typed text alone when the item cannot be done there', () => {
+    // A heading in a list item, the list it is already in, a quote in a quote.
+    const cases: [string, CommandId][] = [
+      ['- 甲\n', 'h1'],
+      ['- 甲\n', 'bullet'],
+      ['> 甲\n', 'quote'],
+    ]
+    for (const [md, id] of cases) {
+      const { editor, range } = typed('x', md)
+      const before = markdownOf(editor)
+      expect(runCommand(editor, command(id), range), `${md} ${id}`).toBe(false)
+      expect(markdownOf(editor), `${md} ${id}`).toBe(before)
+    }
   })
 
   it('replaces what was typed as one step of Undo, and Undo brings the typed text back, not less', () => {

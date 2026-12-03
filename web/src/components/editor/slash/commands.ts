@@ -188,11 +188,52 @@ export const COMMANDS: SlashCommand[] = [
 
 export const labelOf = (c: SlashCommand): string => t.slash.items[c.id]
 
+// Whether the line with the cursor already is what the item makes: a heading of that level, or a line in a list of
+// that kind (the nearest list around it) or in a quote. The item would do nothing there, or undo what it is.
+function alreadyIs(editor: Editor, c: SlashCommand): boolean {
+  const { $from } = editor.state.selection
+  const line = $from.parent
+  let list: PMNode | null = null
+  let quote = false
+  for (let d = $from.depth - 1; d > 0; d--) {
+    const node = $from.node(d)
+    if (!list && isList(node)) list = node
+    if (node.type.name === 'blockquote') quote = true
+  }
+  switch (c.id) {
+    case 'text':
+      return line.type.name === 'paragraph'
+    case 'h1':
+    case 'h2':
+    case 'h3':
+    case 'h4':
+      return line.type.name === 'heading' && line.attrs.level === Number(c.id.slice(1))
+    case 'bullet':
+      return list?.type.name === 'bulletList'
+    case 'ordered':
+      return list?.type.name === 'orderedList'
+    case 'task':
+      return list?.type.name === 'taskList'
+    case 'quote':
+      return quote
+    case 'code':
+      return line.type.name === 'codeBlock'
+    default:
+      return false
+  }
+}
+
 // Whether the item can be done where the cursor is: asked of the editor itself, so a heading in a list item
-// (not allowed there) is not offered, and in a table cell only what is inline.
+// (not allowed there) is not offered, and in a table cell only what is inline. What the line already is is not
+// offered either.
 export function isAvailable(editor: Editor, c: SlashCommand, features: Features): boolean {
   if (c.feature && !features[c.feature]) return false
+  return canRun(editor, c)
+}
+
+function canRun(editor: Editor, c: SlashCommand): boolean {
   if (inTableCell(editor.state) && !c.inline) return false
+  if (alreadyIs(editor, c)) return false
   if (c.allowed && !c.allowed(editor)) return false
   if (c.chain && !c.chain(editor.can().chain()).run()) return false
   return true
@@ -201,8 +242,10 @@ export function isAvailable(editor: Editor, c: SlashCommand, features: Features)
 export const availableCommands = (editor: Editor, features: Features = { files: true, links: true }) =>
   COMMANDS.filter((c) => isAvailable(editor, c, features))
 
-// Runs the item in place of the typed `/query`. One chain, so one step of Undo.
+// Runs the item in place of the typed `/query`. One chain, so one step of Undo. An item that cannot be done there
+// does nothing at all: the typed text is not taken away for a command that then fails.
 export function runCommand(editor: Editor, c: SlashCommand, range: Range, env: Env = {}): boolean {
+  if (!canRun(editor, c)) return false
   if (c.run) return c.run(editor, range, env)
   return c.chain!(editor.chain().focus().command(closeGroup).deleteRange(range)).run()
 }

@@ -70,14 +70,33 @@ describe('opening', () => {
     await typeAtEnd('、')
     expect(menu()).not.toBeNull()
     await typeAtEnd('、')
-    // The second 、 is part of what is typed after the first; the menu follows it.
-    expect(labels()).toEqual([])
+    // What follows a 、 is letters and digits only: a second 、 is punctuation, and the menu goes.
+    expect(menu()).toBeNull()
     await act(async () => void editorOf().commands.clearContent())
     await typeAtEnd('正文 、')
     expect(menu()).toBeNull()
     await act(async () => void editorOf().commands.clearContent())
     await typeAtEnd('／')
     expect(menu()).not.toBeNull()
+  })
+
+  it('after 、 filters by letters only: 、 and a Chinese word is text, and Enter is a new line', async () => {
+    await openPage('')
+    await typeAtEnd('、bt')
+    expect(labels()).toEqual(['标题 1', '标题 2', '标题 3', '标题 4'])
+    await act(async () => void editorOf().commands.clearContent())
+    await typeAtEnd('、表')
+    expect(menu()).toBeNull()
+    await key('Enter')
+    expect(editorOf().state.doc.childCount).toBe(2)
+    expect(editorOf().state.doc.child(0).textContent).toBe('、表')
+    // A slash, narrow or wide, still filters by a Chinese word.
+    await act(async () => void editorOf().commands.clearContent())
+    await typeAtEnd('/表')
+    expect(labels()[0]).toBe('表格')
+    await act(async () => void editorOf().commands.clearContent())
+    await typeAtEnd('／表')
+    expect(labels()[0]).toBe('表格')
   })
 
   it('does not open in code, and a slash there is a slash', async () => {

@@ -41,7 +41,9 @@ export interface SlashStorage {
 const key = new PluginKey('slashMenu')
 // A slash after a space (or at the start of the block) and up to 24 characters without a space.
 const TRIGGER = /(?:^|\s)[/／]([^\s￼]{0,24})$/
-const TRIGGER_CJK = /^、([^\s￼]{0,24})$/
+// A 、 is also a Chinese comma: after it only letters and digits make a query (`、bt`), so that `、表` at the start
+// of a line is text, and Enter there is a new line.
+const TRIGGER_CJK = /^、([A-Za-z0-9]{0,24})$/
 
 export const slashOf = (editor: Editor): SlashStorage =>
   (editor.storage as unknown as { slashMenu: SlashStorage }).slashMenu
