@@ -290,6 +290,12 @@ func TestChangingAndDeletingASpaceRoleReachesItsHolders(t *testing.T) {
 		}
 		f.memB.do("POST", spaceMembers(f), map[string]any{"username": "adm-b", "role": "viewer"}).want(t, 403, "no_permission")
 		f.admB.do("PATCH", rolesPath(f.tenB, "/", mod), map[string]any{"keys": moderatorKeys}).want(t, 200, "")
+		// Widening it again reaches them the same way.
+		for _, c := range []*client{f.memB, vg} {
+			if _, perms := permsOfSpace(t, c, f.spaceB); !slices.Equal(perms, []string{"read", "write", "members"}) {
+				t.Fatalf("after widening: %v", perms)
+			}
+		}
 		// Deleting a held role: not without a role in its place, nor with one that is not offered.
 		r := f.admB.do("DELETE", rolesPath(f.tenB, "/", mod), nil).want(t, 409, "role_in_use")
 		if r.body["members"] != float64(1) || r.body["groups"] != float64(1) || r.body["spaces"] != float64(1) {

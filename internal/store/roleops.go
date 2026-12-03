@@ -203,6 +203,8 @@ func (s *Store) ChangeRole(ctx context.Context, by authz.Subject, tenant, id str
 		if err := lockTenantRow(ctx, q, tenant); err != nil {
 			return err
 		}
+		// Read under the tenant's row, which every writer of a role's keys (this, RemoveRole) takes first: the
+		// keys cannot change between this read and the role's own lock below.
 		before, err := GetRole(ctx, q, id)
 		if err != nil {
 			return err

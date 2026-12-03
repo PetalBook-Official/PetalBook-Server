@@ -467,3 +467,7 @@ counts a deletion reads (indexed), and only when the edit adds the key. Removing
 other keys and adding `space.manage` to a role nobody holds stay allowed; the last is safe because giving the role
 afterwards meets the takeover rule with its keys as they are then. Roles of the organisation's own level are not
 concerned: they cannot hold `space.manage`.
+
+A space in the recycle bin is not counted: its members are kept with the bin and come back with their roles when it
+is restored, whatever the role holds by then. Whoever restores a space as an administrator may name its owner in the
+same step, which is recorded, so this gives them nothing they do not have.
