@@ -761,11 +761,12 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	if err := m.evictHook("refetch:placed"); err != nil {
 		return err
 	}
-	// Told, and the trees set aside removed, when they were kept (or held nothing).
-	// A failure leaves them where they are for the next start (recoverLostGit).
+	// Told, and the trees set aside removed when nothing is left in them that
+	// only they hold (removeAsideTrees). A failure leaves them where they are
+	// for the next start (recoverLostGit).
 	told := true
 	if len(kept.trees) > 0 {
-		if err := m.tellRefetched(context.WithoutCancel(ctx), id, kept.refs(), kept.files, kept.journalRecords); err != nil {
+		if err := m.tellRefetched(context.WithoutCancel(ctx), id, kept); err != nil {
 			told = false
 			m.log.Error("could not tell the owners that a space was fetched again; the trees set aside stay until the next start", "space", id, "error", err)
 		}

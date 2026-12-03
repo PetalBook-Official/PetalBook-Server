@@ -706,8 +706,10 @@ func TestARefetchCutShortAtEachStepEndsTheSameAtTheNextStart(t *testing.T) {
 }
 
 // A tree set aside is removed only when its ref resolves in the repository that
-// is in place: here the ref is taken away by hand before the start finishes.
-func TestAnAsideTreeStaysUntilItsRefResolvesInTheRepositoryInPlace(t *testing.T) {
+// is in place: here the ref is taken away by hand before the start finishes, and
+// the start keeps the tree again (KeepTree is idempotent by name) before it
+// removes it.
+func TestAnAsideTreeWhoseRefIsGoneIsKeptAgainBeforeItIsRemoved(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		var crash string
@@ -736,19 +738,213 @@ func TestAnAsideTreeStaysUntilItsRefResolvesInTheRepositoryInPlace(t *testing.T)
 		runGit(t, root, "update-ref", "-d", refs[0])
 		crash = ""
 		m2 := f.open(serving, hook)
-		aside := filepath.Join(m2.lostGitDir(), in.ID)
-		if ents, _ := os.ReadDir(aside); len(ents) != 1 {
-			t.Fatalf("the tree was removed with no ref to hold it: %d left", len(ents))
+		if got := keptRefs(t, root); len(got) != 1 || got[0] != refs[0] || !strings.Contains(runGit(t, root, "show", refs[0]+":Mine.md"), "written here") {
+			t.Fatalf("the tree was not kept again: %v", got)
 		}
-		if refetchRows(t, st) != 0 {
-			t.Fatal("told about files that no ref holds")
-		}
-		// The ref is back: the start that follows finishes the work.
-		runGit(t, root, "update-ref", refs[0], runGit(t, root, "rev-parse", "HEAD"))
-		m2.Close()
-		m3 := f.open(serving, hook)
-		if ents, _ := os.ReadDir(filepath.Join(m3.lostGitDir(), in.ID)); len(ents) != 0 || refetchRows(t, st) != 1 {
+		if ents, _ := os.ReadDir(filepath.Join(m2.lostGitDir(), in.ID)); len(ents) != 0 || refetchRows(t, st) != 1 {
 			t.Fatalf("%d left, %d audit rows", len(ents), refetchRows(t, st))
+		}
+	})
+}
+
+// An entry of the lost tree that cannot be read does not stop the re-fetch: the
+// rest is kept (names of any bytes too), the tree stays set aside as the only
+// copy of that entry, the owners are told so once, and the starts that follow
+// do nothing more, also after the notice was cleared.
+func TestAnEntryThatCannotBeKeptLeavesTheTreeAsideAndIsToldOnce(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("a file cannot be made unreadable to root")
+	}
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st)
+		remote := filterBare(t)
+		seedRemote(t, remote, 2)
+		in, root := f.evictable(remote)
+		f.lose(root, func(root string) {
+			mineAndChanged(root)
+			os.WriteFile(filepath.Join(root, "new\nline.md"), []byte("a newline\n"), 0o644)
+			os.WriteFile(filepath.Join(root, "caf\xe9.md"), []byte("not UTF-8\n"), 0o644)
+			os.WriteFile(filepath.Join(root, "locked.md"), []byte("cannot be read\n"), 0)
+		})
+		h, err := f.m.Open(ctx, f.user, in.ID)
+		if err != nil {
+			t.Fatalf("one entry that cannot be read stops the re-fetch: %v", err)
+		}
+		refs := keptRefs(t, root)
+		if len(refs) != 1 {
+			t.Fatalf("%v", refs)
+		}
+		for p, want := range map[string]string{"Mine.md": "written here", "new\nline.md": "a newline", "caf\xe9.md": "not UTF-8"} {
+			if !strings.Contains(runGit(t, root, "show", refs[0]+":"+p), want) {
+				t.Fatalf("%q is not kept", p)
+			}
+		}
+		aside := f.asides(in.ID)
+		if len(aside) != 1 {
+			t.Fatalf("the tree set aside went with an entry only it holds: %v", aside)
+		}
+		locked := filepath.Join(f.m.lostGitDir(), in.ID, aside[0], "locked.md")
+		t.Cleanup(func() { os.Chmod(locked, 0o644) })
+		if _, err := os.Lstat(locked); err != nil {
+			t.Fatal(err)
+		}
+		r := f.remoteRow(in.ID)
+		if r.State != store.RemoteError || r.ErrorKind != space.KindRescued || !strings.Contains(r.LastError, refs[0]) ||
+			!strings.Contains(r.LastError, "could not be kept (locked.md)") || !strings.Contains(r.LastError, "lost-git/"+in.ID+"/"+aside[0]) {
+			t.Fatalf("%+v", r)
+		}
+		var detail string
+		st.Q().QueryRow(ctx, `SELECT detail FROM audit_log WHERE kind = 'space_refetched'`).Scan(&detail)
+		var d struct {
+			Unkept      int
+			UnkeptPaths []string
+			Asides      []struct {
+				Name   string
+				Unkept int
+			}
+		}
+		if err := json.Unmarshal([]byte(detail), &d); err != nil || d.Unkept != 1 || len(d.UnkeptPaths) != 1 || d.UnkeptPaths[0] != "locked.md" ||
+			len(d.Asides) != 1 || d.Asides[0].Name != aside[0] || d.Asides[0].Unkept != 1 {
+			t.Fatalf("%s %v", detail, err)
+		}
+		// The owner clears the notice; two starts follow.
+		if _, err := f.m.Sync(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+		h.Release()
+		if r := f.remoteRow(in.ID); r.State != store.RemoteOK {
+			t.Fatalf("the notice was not cleared: %+v", r)
+		}
+		for i := 0; i < 2; i++ {
+			f.m.Close()
+			f.m = f.open(serving)
+			if refetchRows(t, st) != 1 || noticesTo(t, st, f.user.ID) != 1 {
+				t.Fatalf("start %d: %d audit rows, %d notices", i, refetchRows(t, st), noticesTo(t, st, f.user.ID))
+			}
+			if r := f.remoteRow(in.ID); r.State != store.RemoteOK {
+				t.Fatalf("start %d: the state was set again: %+v", i, r)
+			}
+			if got := f.asides(in.ID); len(got) != 1 || got[0] != aside[0] {
+				t.Fatalf("start %d: %v", i, got)
+			}
+		}
+	})
+}
+
+// A tree set aside that kept nothing is removed by the start after a stop that
+// came after the clone was in place, whether or not the owners were told yet;
+// they are told once.
+func TestAnAsideTreeThatKeptNothingIsRemovedAtTheNextStart(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"refetch:placed", "refetch:told"} {
+		t.Run(step, func(t *testing.T) {
+			storetest.Each(t, func(t *testing.T, st *store.Store) {
+				var crash string
+				hook := func(o *Options) {
+					o.EvictHook = func(s string) error {
+						if s == crash {
+							return errors.New("crash at " + s)
+						}
+						return nil
+					}
+				}
+				f := remoteManager(t, st, hook)
+				remote := filterBare(t)
+				seedRemote(t, remote, 2)
+				in, root := f.evictable(remote)
+				f.lose(root, nil, hook)
+				crash = step
+				if _, err := f.m.Open(ctx, f.user, in.ID); err == nil {
+					t.Fatalf("the re-fetch did not stop at %s", step)
+				}
+				f.m.Close()
+				crash = ""
+				m2 := f.open(serving, hook)
+				if ents, _ := os.ReadDir(filepath.Join(m2.lostGitDir(), in.ID)); len(ents) != 0 {
+					t.Fatalf("%d trees are still set aside", len(ents))
+				}
+				if len(keptRefs(t, root)) != 0 || refetchRows(t, st) != 1 || noticesTo(t, st, f.user.ID) != 1 {
+					t.Fatalf("%v, %d audit rows, %d notices", keptRefs(t, root), refetchRows(t, st), noticesTo(t, st, f.user.ID))
+				}
+				if r := f.remoteRow(in.ID); r.State != store.RemoteOK {
+					t.Fatalf("%+v", r)
+				}
+			})
+		})
+	}
+}
+
+// A tree set aside whose ref exists and whose removal fails is told about once:
+// the starts that follow, also after an owner cleared the notice, write no
+// audit row and no notification again and do not set the state again.
+func TestATreeSetAsideIsToldAboutOnce(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("a removal cannot be made to fail for root")
+	}
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var crash string
+		hook := func(o *Options) {
+			o.EvictHook = func(s string) error {
+				if s == crash {
+					return errors.New("crash at " + s)
+				}
+				return nil
+			}
+		}
+		f := remoteManager(t, st, hook)
+		remote := filterBare(t)
+		seedRemote(t, remote, 2)
+		in, root := f.evictable(remote)
+		f.lose(root, mineAndChanged, hook)
+		crash = "refetch:told"
+		if _, err := f.m.Open(ctx, f.user, in.ID); err == nil {
+			t.Fatal("no crash")
+		}
+		f.m.Close()
+		crash = ""
+		if refetchRows(t, st) != 1 || len(keptRefs(t, root)) != 1 {
+			t.Fatalf("%d audit rows, %v", refetchRows(t, st), keptRefs(t, root))
+		}
+		// The tree cannot be removed.
+		dir := filepath.Join(f.m.lostGitDir(), in.ID)
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(dir, 0o755) })
+		f.m = f.open(serving, hook)
+		if refetchRows(t, st) != 1 || noticesTo(t, st, f.user.ID) != 1 || len(f.asides(in.ID)) != 1 {
+			t.Fatalf("%d audit rows, %d notices, %v", refetchRows(t, st), noticesTo(t, st, f.user.ID), f.asides(in.ID))
+		}
+		// The owner clears the notice.
+		h, err := f.m.Open(ctx, f.user, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.m.Sync(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+		h.Release()
+		if r := f.remoteRow(in.ID); r.State != store.RemoteOK {
+			t.Fatalf("%+v", r)
+		}
+		for i := 0; i < 2; i++ {
+			f.m.Close()
+			f.m = f.open(serving, hook)
+			if refetchRows(t, st) != 1 || noticesTo(t, st, f.user.ID) != 1 {
+				t.Fatalf("start %d: %d audit rows, %d notices", i, refetchRows(t, st), noticesTo(t, st, f.user.ID))
+			}
+			if r := f.remoteRow(in.ID); r.State != store.RemoteOK {
+				t.Fatalf("start %d: the state was set again: %+v", i, r)
+			}
+		}
+		// Once it can be removed, it is.
+		os.Chmod(dir, 0o755)
+		f.m.Close()
+		f.m = f.open(serving, hook)
+		if got := f.asides(in.ID); len(got) != 0 || refetchRows(t, st) != 1 {
+			t.Fatalf("%v, %d audit rows", got, refetchRows(t, st))
 		}
 	})
 }

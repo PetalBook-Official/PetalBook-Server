@@ -474,3 +474,24 @@ func trimAuditWhere(ctx context.Context, q Q, step func(int64), cond string, arg
 		}
 	}
 }
+
+// AuditDetailsHolding returns the detail of the rows of a kind whose detail
+// holds s as it is written (a plain substring), newest first, at most limit.
+// The caller reads each detail to see whether it is the one it looks for.
+func AuditDetailsHolding(ctx context.Context, q Q, kind, s string, limit int) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT detail FROM audit_log WHERE kind = ? AND detail LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT ?`,
+		kind, "%"+likeEscape(s)+"%", limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}

@@ -184,13 +184,26 @@ is committed only into a ref (`refs/petalbook/unpushed/<name>`), as added or
 changed files, never as a deletion, and never pushed or applied to the new work
 tree. The order is: set aside, record `evicted`, clone, keep, clear the journal,
 rename into place (the commit point), tell the owners and record the state,
-remove the aside tree once its ref resolves. A stop after any step ends the
+remove the aside tree once its ref resolves. A tree that kept nothing is
+removed once it is found again to hold nothing to keep (the start runs the
+keeping again against the clone in place; it is idempotent by name). An entry
+that cannot be read or placed does not stop the restore: the rest is kept, the
+entry is reported in the rescued state and the audit row, and the aside tree
+stays, as its only copy. The owners are told once per aside tree, decided by
+the audit row that names it; a tree that row says holds such entries is not
+looked at again. A stop after any step ends the
 same way at the next start. When the remote cannot be reached the tree stays
 aside and the restore backs off. The journal is cleared because it records
 changes of the clone that is gone; it is cleared in every restore. Attachments
 are not affected: the attachment repository's clone holds no contents and is
 made again when it is missing. Single-user mode and spaces with no remote keep
 refusing such a directory, because there is nothing to fetch from.
+
+Known limits. `DATA/spaces` and `DATA/lost-git` must be on one filesystem: the
+tree is set aside by a rename, and when the rename fails the space is refused
+as before. What was kept lives in the new clone, so losing `.git` a second time
+before anyone acts on it loses the first rescue (an aside tree that stayed
+because of entries it could not keep is kept again into the next clone).
 
 Steps 3 and 4 need the remote to support partial clone (GitHub and GitLab do),
 and also need the commands allowed by the restricted git executor to be loosened;

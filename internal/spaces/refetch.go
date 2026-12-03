@@ -26,7 +26,16 @@ package spaces
 //	9. the owners are told, the remote's state says what was kept, and the cache
 //	   state is recorded (refetch:told). A crash after 8 leaves a space with its
 //	   clone; the start finishes 9 and 10 from what it finds (recoverLostGit).
-//	10. the aside tree is removed, once its ref resolves in the clone in place.
+//	10. the aside tree is removed, once its ref resolves in the clone in place,
+//	   or, when it kept nothing, once KeepTree found nothing in it to keep; and
+//	   never while an entry of it could not be kept (KeepTree's Unkept): then
+//	   it stays, as the only copy of those entries, and the owners are told so.
+//
+// An entry of the tree that cannot be read or placed does not stop the restore.
+// The owners are told once per aside tree: the audit row of space_refetched
+// names each tree (detail.asides), and nothing is told again about a tree it
+// names. A tree that row says holds entries that could not be kept is handled,
+// and the start does not look at it again.
 //
 // A space with no remote, and the single-user mode, are not touched by any of
 // this: they have nothing to fetch from.
@@ -35,6 +44,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -125,42 +135,74 @@ func (m *Manager) setAsideLostTree(ctx context.Context, id, root string) error {
 // refetched is what keeping the aside trees of a restore came to.
 type refetched struct {
 	trees          []asideRef // every aside tree, with its ref when something was kept
-	files          int
 	journalRecords int
 }
 
-type asideRef struct{ name, ref string }
-
-func (r refetched) refs() []string {
-	var out []string
-	for _, t := range r.trees {
-		if t.ref != "" {
-			out = append(out, t.ref)
-		}
-	}
-	return out
+// asideRef is what was kept of one aside tree: its ref ("" for none), the
+// number of files in it, and the entries that could not be kept.
+type asideRef struct {
+	name, ref string
+	files     int
+	unkept    []gitstore.Unkept
 }
 
 // keepAsideTrees is step 6: what each aside tree has that the clone does not,
-// into refs of the clone in tmp.
+// into refs of the clone in tmp. An entry that cannot be kept does not stop it
+// (KeepTree reports it); only a failure of the clone itself does.
 func (m *Manager) keepAsideTrees(ctx context.Context, id string, repo *gitstore.Repo, tip, lastGood string) (refetched, error) {
 	var res refetched
 	for _, name := range m.asideTrees(id) {
-		ref, n, err := repo.KeepTree(ctx, filepath.Join(m.lostGitDir(), id, name), tip, lastGood, name)
+		k, err := repo.KeepTree(ctx, filepath.Join(m.lostGitDir(), id, name), tip, lastGood, name)
 		if err != nil {
 			return res, err
 		}
-		res.trees = append(res.trees, asideRef{name, ref})
-		res.files += n
+		res.trees = append(res.trees, asideRef{name, k.Ref, k.Files, k.Unkept})
 	}
 	return res, nil
 }
 
+// unkeptShown is how many of the paths that could not be kept the message and
+// the audit row name.
+const unkeptShown = 5
+
+// toldAside is what the audit row of a re-fetch recorded of one aside tree.
+type toldAside struct {
+	Name, Ref string
+	Unkept    int
+}
+
+// asideTold returns what was recorded when the owners were told about the aside
+// tree name of space id, or nil when they were not: telling happens once per
+// aside tree, and this audit row is what says it did.
+func asideTold(ctx context.Context, q store.Q, id, name string) (*toldAside, error) {
+	details, err := store.AuditDetailsHolding(ctx, q, notify.SpaceRefetched.Audit, `"`+name+`"`, 20)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range details {
+		var row struct {
+			Space  string
+			Asides []toldAside
+		}
+		if json.Unmarshal([]byte(d), &row) != nil || row.Space != id {
+			continue
+		}
+		for _, a := range row.Asides {
+			if a.Name == name {
+				return &a, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
 // tellRefetched is step 9: one transaction with the audit row, the notice to the
-// owners and, when something was kept, the remote's state, which stays until an
-// owner asks for a sync (a rescued state is sticky) and keeps the space from
-// being evicted while the ref exists.
-func (m *Manager) tellRefetched(ctx context.Context, id string, refs []string, files, journalRecords int) error {
+// owners and, when something was kept or could not be, the remote's state, which
+// stays until an owner asks for a sync (a rescued state is sticky) and keeps the
+// space from being evicted while it is shown. Only the aside trees not told about
+// already are told about, decided in the same transaction: when there is none,
+// nothing is written.
+func (m *Manager) tellRefetched(ctx context.Context, id string, res refetched) error {
 	q := m.opt.Store.Q()
 	mt, err := m.metaFor(ctx, id)
 	if err != nil {
@@ -170,27 +212,68 @@ func (m *Manager) tellRefetched(ctx context.Context, id string, refs []string, f
 	if err != nil {
 		return err
 	}
-	rem, err := store.GetRemote(ctx, q, id, store.RoleContent)
-	if err != nil {
-		return err
-	}
 	now := m.opt.Now()
-	ref := ""
-	if len(refs) > 0 {
-		ref = refs[len(refs)-1]
-	}
-	detail := map[string]any{"space": id, "ref": ref, "refs": refs, "files": files, "journalRecords": journalRecords}
+	sticky := false
 	err = store.Atomically(ctx, q, func(q store.Q) error {
+		var refs, unkeptPaths, holding []string
+		var asides []map[string]any
+		files, unkept := 0, 0
+		for _, t := range res.trees {
+			told, err := asideTold(ctx, q, id, t.name)
+			if err != nil {
+				return err
+			}
+			if told != nil {
+				continue
+			}
+			if t.ref != "" {
+				refs = append(refs, t.ref)
+			}
+			if len(t.unkept) > 0 {
+				holding = append(holding, "lost-git/"+id+"/"+t.name)
+			}
+			files += t.files
+			unkept += len(t.unkept)
+			if room := unkeptShown - len(unkeptPaths); room > 0 {
+				unkeptPaths = append(unkeptPaths, gitstore.UnkeptPaths(t.unkept, room)...)
+			}
+			asides = append(asides, map[string]any{"name": t.name, "ref": t.ref, "files": t.files, "unkept": len(t.unkept)})
+		}
+		if len(asides) == 0 {
+			return nil
+		}
+		ref := ""
+		if len(refs) > 0 {
+			ref = refs[len(refs)-1]
+		}
+		detail := map[string]any{"space": id, "ref": ref, "refs": refs, "files": files, "journalRecords": res.journalRecords,
+			"asides": asides, "unkept": unkept, "unkeptPaths": unkeptPaths}
 		if err := notify.WithAudit(ctx, q, notify.SpaceRefetched, notify.Entry{
 			Tenant: mt.tenant, Detail: detail, To: owners, Ref: id, Now: now,
-			Payload: map[string]any{"space": mt.name, "ref": ref, "files": files, "journalRecords": journalRecords},
+			Payload: map[string]any{"space": mt.name, "ref": ref, "files": files, "journalRecords": res.journalRecords},
 		}); err != nil {
 			return err
 		}
-		if len(refs) == 0 {
+		if len(refs) == 0 && unkept == 0 {
 			return nil
 		}
-		msg := fmt.Sprintf("The server's copy of this space had lost its repository and was fetched again. %d file(s) found in what was left of it are kept as %s in the server's clone; they were not pushed and are not in the space.", files, ref)
+		rem, err := store.GetRemote(ctx, q, id, store.RoleContent)
+		if err != nil {
+			return err
+		}
+		msg := "The server's copy of this space had lost its repository and was fetched again."
+		if len(refs) > 0 {
+			msg += fmt.Sprintf(" %d file(s) found in what was left of it are kept as %s in the server's clone; they were not pushed and are not in the space.", files, ref)
+		}
+		if unkept > 0 {
+			more := ""
+			if unkept > len(unkeptPaths) {
+				more = ", …"
+			}
+			msg += fmt.Sprintf(" %d entr%s found in it could not be kept (%s%s); what was left stays set aside on the server, in %s, as their only copy.",
+				unkept, map[bool]string{true: "y", false: "ies"}[unkept == 1], strings.Join(unkeptPaths, ", "), more, strings.Join(holding, ", "))
+		}
+		sticky = true
 		return store.UpdateRemoteStatus(ctx, q, id, store.RoleContent, store.RemoteStatus{
 			State: store.RemoteError, ErrorKind: space.KindRescued, LastError: msg, LastGood: rem.LastGood, RemoteTip: rem.RemoteTip,
 		}, now)
@@ -198,17 +281,25 @@ func (m *Manager) tellRefetched(ctx context.Context, id string, refs []string, f
 	if err != nil {
 		return err
 	}
-	if len(refs) > 0 {
+	if sticky {
 		m.setSync(id, store.RemoteError)
 	}
 	return nil
 }
 
-// removeAsideTrees is step 10: each aside tree of res is removed, once its ref
-// resolves in the repository at root (a tree that kept nothing has no ref).
+// removeAsideTrees is step 10: each aside tree of res is removed once nothing
+// is left in it that only it holds. That is when its ref resolves in the
+// repository at root, or, for a tree that kept nothing, when KeepTree found
+// nothing in it to keep; and in either case only when no entry of it could
+// not be kept: then it stays, as the only copy of those entries, by design.
 func (m *Manager) removeAsideTrees(id, root string, res refetched) {
 	repo := gitstore.New(gitstore.Options{Dir: root})
 	for _, t := range res.trees {
+		if len(t.unkept) > 0 {
+			m.log.Warn("entries of a tree set aside could not be kept; the tree stays as their only copy", "space", id, "name", t.name,
+				"entries", len(t.unkept), "first", gitstore.UnkeptPaths(t.unkept, unkeptShown), "why", t.unkept[0].Why)
+			continue
+		}
 		if t.ref != "" && repo.CommitOf(context.Background(), t.ref) == "" {
 			m.log.Error("a ref of the files kept from a lost work tree does not resolve; the tree stays aside", "space", id, "ref", t.ref)
 			continue
@@ -220,12 +311,16 @@ func (m *Manager) removeAsideTrees(id, root string, res refetched) {
 	os.Remove(filepath.Join(m.lostGitDir(), id)) // only when empty
 }
 
-// recoverLostGit finishes what a crash after the commit point of a re-fetch
-// left (steps 9 and 10), at the start of a server. A tree set aside whose space
-// has its repository again and whose ref resolves in it was kept: the owners are
-// told, unless the remote's state already says so, and it is removed. One whose
-// space has no directory waits for the restore that takes it up. Anything else
-// stays where it is and is logged: nothing here deletes a tree that no ref holds.
+// recoverLostGit finishes, at the start of a server, what a stop after the
+// commit point of a re-fetch left (steps 9 and 10), and what a failed removal
+// left. For each tree set aside whose space has its repository again, KeepTree
+// is run again against the repository in place (it is idempotent by name: a ref
+// that exists is left as it is); the owners are told unless an audit row says
+// they were told about that tree; and the tree is removed by the rules of
+// removeAsideTrees. A tree that the owners were told holds entries that could
+// not be kept is handled: it stays, and is not looked at again. One whose space
+// has no directory waits for the restore that takes it up. Nothing here
+// deletes a tree that something kept nowhere else is in.
 func (m *Manager) recoverLostGit(ctx context.Context) error {
 	if m.single != nil {
 		return nil
@@ -234,6 +329,7 @@ func (m *Manager) recoverLostGit(ctx context.Context) error {
 	if err != nil {
 		return nil
 	}
+	q := m.opt.Store.Q()
 	for _, e := range ids {
 		id := e.Name()
 		if !e.IsDir() || !page.ValidID(id) {
@@ -248,38 +344,41 @@ func (m *Manager) recoverLostGit(ctx context.Context) error {
 			continue // the restore of the space takes it up
 		}
 		repo := gitstore.New(gitstore.Options{Dir: root})
-		var res refetched
-		var refs []string
-		files := 0
-		for _, name := range m.asideTrees(id) {
-			ref := "refs/petalbook/unpushed/" + name
-			commit := repo.CommitOf(ctx, ref)
-			if commit == "" {
-				m.log.Warn("a tree is set aside and the space has no ref of that name; it stays", "space", id, "name", name)
-				continue
-			}
-			if changed, err := repo.DiffNames(ctx, repo.CommitOf(ctx, ref+"^"), commit); err == nil {
-				files += len(changed)
-			}
-			refs = append(refs, ref)
-			res.trees = append(res.trees, asideRef{name, ref})
-		}
-		if len(refs) == 0 {
+		head := repo.Head(ctx)
+		if head == "" {
+			m.log.Warn("a tree is set aside and the repository in place has no commit; it stays", "space", id)
 			continue
 		}
-		rem, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
-		if err != nil {
-			return err
+		lastGood := ""
+		if rem, err := store.GetRemote(ctx, q, id, store.RoleContent); err == nil {
+			lastGood = rem.LastGood
 		}
-		told := rem.State == store.RemoteError && rem.ErrorKind == space.KindRescued && strings.Contains(rem.LastError, refs[len(refs)-1])
-		if !told {
-			if err := m.tellRefetched(ctx, id, refs, files, 0); err != nil {
-				m.log.Error("could not tell the owners that a space was fetched again; the tree stays aside", "space", id, "error", err)
+		var res refetched
+		for _, name := range m.asideTrees(id) {
+			told, err := asideTold(ctx, q, id, name)
+			if err != nil {
+				m.log.Error("could not read whether the owners were told about a tree set aside; it stays", "space", id, "name", name, "error", err)
 				continue
 			}
+			if told != nil && told.Unkept > 0 {
+				continue // handled: it stays as the only copy of what could not be kept
+			}
+			k, err := repo.KeepTree(ctx, filepath.Join(m.lostGitDir(), id, name), head, lastGood, name)
+			if err != nil {
+				m.log.Error("could not keep a tree set aside in the repository in place; it stays", "space", id, "name", name, "error", err)
+				continue
+			}
+			res.trees = append(res.trees, asideRef{name, k.Ref, k.Files, k.Unkept})
+		}
+		if len(res.trees) == 0 {
+			continue
+		}
+		if err := m.tellRefetched(ctx, id, res); err != nil {
+			m.log.Error("could not tell the owners that a space was fetched again; the trees set aside stay", "space", id, "error", err)
+			continue
 		}
 		m.removeAsideTrees(id, root, res)
-		m.log.Warn("a re-fetch that a stop cut short is finished", "space", id, "refs", refs)
+		m.log.Warn("a re-fetch that a stop cut short, or a tree set aside that was left, is finished", "space", id, "trees", len(res.trees))
 	}
 	return nil
 }

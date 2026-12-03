@@ -3518,13 +3518,28 @@ kept commit has it as the tip does. A file whose contents are those of the tip
 or of the last commit the server knew to be on the remote is not kept. Files
 the server writes next to others while saving, and any `.git` inside the
 directory, are not content and are left out; a file a `.gitignore` would hide
-is kept like any other. Nothing of it is ever pushed or put in the space's work
-tree. When something was kept, the remote's state becomes `error` with
-`errorCode` `rescued`, naming the ref, and stays so until an owner asks for a
-sync; while the ref exists the space is not evicted. The left-over directory is
-removed only after the ref resolves in the clone that is in place. There is no
-way in the app yet to look at the ref: an administrator reads it in the
-server's clone.
+is kept like any other. A file keeps its executable bit, and a symbolic link
+is kept as a link (its target), never followed. Names of any bytes (a newline,
+a quote, bytes that are not UTF-8) are kept like any other. A file where the
+tip has a folder or a submodule, or below a file or a submodule of the tip, is
+kept under `.petalbook-rescued/` at the same path, so that nothing the tip has
+is replaced. Nothing of it is ever pushed or put in the space's work tree.
+
+An entry that cannot be kept does not stop the restore: one that cannot be
+read (a permission, an entry that went while it was read), one of a kind that
+holds no contents (a socket, a device, a named pipe), or one that has no place
+in the kept commit. Everything else is kept, and the left-over directory then
+stays where it is, as the only copy of those entries.
+
+When something was kept, or an entry could not be, the remote's state becomes
+`error` with `errorCode` `rescued`, naming the ref and the entries that could
+not be kept (their number, the first few paths, and the folder they stay in),
+and stays so until an owner asks for a sync; while it is shown, and while the
+ref exists, the space is not evicted. The left-over directory is removed only
+after the ref resolves in the clone that is in place, or, when nothing in it
+differed from the tip, once it is found again to hold nothing to keep; and
+never while it holds an entry that could not be kept. There is no way in the
+app yet to look at the ref: an administrator reads it in the server's clone.
 
 When the remote cannot be reached, nothing changes but where the directory is:
 it stays aside, the space shows `evicted`, the remote is `offline` (or `error`
@@ -3532,7 +3547,9 @@ for a refused credential), and the restore is tried again after the back-off
 above. When the remote has no such branch (an empty repository, or the branch
 was deleted or renamed), the remote is `error` with `errorCode` `clone` and the
 message says which branch; the directory stays aside. This holds for every
-restore, not only for this one.
+restore, not only for this one. A later restore that finds the branch takes
+that error back (only that one: a `rescued` state, or an error something else
+recorded, stays), so the space is `ok` again and can be evicted.
 
 The journal of the space (the changes the lost clone had written and not
 answered) is emptied whenever a space is restored from its remote: it
@@ -3542,10 +3559,14 @@ draft whose base the file no longer has is `stale`, as after any change made
 elsewhere.
 
 The owners who can still use the space (not disabled, still in their
-organisation) get one notification of kind `space_refetched` and the audit
-log a `space_refetched` row, also when nothing was kept. A server that stops
-in the middle starts again at the same place: what is set aside, and what is
-kept, is the same at the next start.
+organisation), by membership or through a group that owns the space, get
+one notification of kind `space_refetched` and the audit log a
+`space_refetched` row, also when nothing was kept. They are told once for each
+left-over directory: the audit row names it, and a directory it names is not
+told about again, also when it is still there at a later start or after an
+owner cleared the notice. A server that stops in the middle starts again at
+the same place: what is set aside, and what is kept, is the same at the next
+start.
 
 The same answer is given for a space whose index has to be rebuilt when it is
 opened (after a schema change of the index, a lost index, or the first open of
@@ -6081,7 +6102,7 @@ kinds (a registry in the server's code, `store.NotifyKinds`):
 | `todo` | reserved: the sidebar's reminders (5.x) | |
 | `space_taken_over` | an administrator took over a space the person owned (`POST /api/admin/spaces/{space}/takeover`); `ref` is the space; written with the `space_taken_over` audit row | `{"space", "by", "reason"}` |
 | `space_transferred` | an administrator transferred a space the person owned (`…/transfer`); as above, with the `space_transferred` row | `{"space", "by", "reason"}` |
-| `space_refetched` | the server's copy of a space the person owns had lost its repository and was fetched again from the remote (see "A space whose repository is missing"); to each owner who is not disabled and still in the organisation, once, also when nothing was kept; `ref` is the space; written with the `space_refetched` audit row | `{"space", "ref", "files", "journalRecords"}` (`ref` is the kept ref, `""` when nothing was kept) |
+| `space_refetched` | the server's copy of a space the person owns had lost its repository and was fetched again from the remote (see "A space whose repository is missing"); to each owner, by membership or through a group, who is not disabled and still in the organisation, once for each left-over directory, also when nothing was kept; `ref` is the space; written with the `space_refetched` audit row | `{"space", "ref", "files", "journalRecords"}` (`ref` is the kept ref, `""` when nothing was kept) |
 | `account_changed` | someone else changed the person's name, username or address (`PATCH /api/users/{id}`); nothing is said of what they did themselves; written with the `user_changed` row | `{"fields": ["name", "username", "email", "emailVerified"], "by"}`, never the values |
 | `password_set` | an administrator gave the person a temporary password; written with the `password_set_by_admin` row | `{"by"}` |
 | `email_released` | an address the person held unverified moved to the account that proved it; written with the `email_released` row | `{"email"}` |
@@ -12367,7 +12388,7 @@ SQLite and PostgreSQL.
 | `space_storage_moved` | a space moved between modes or targets | `space`, `from`, `to`, `job` |
 | `audit_downloaded` | someone downloaded audit rows as CSV (category `data`) | the filter used (`category`, `kind`, `user`, `actor`, `capacity`, `from`, `to`), `rows`, `truncated` |
 | `space_taken_over`, `space_transferred` | an administrator took a space over, or transferred it | `space`, `to`, `previous`, `ownerGroups`, `reason` |
-| `space_refetched` | a space whose repository was lost on the server was fetched again from its remote | `space`, `ref` (the kept ref, `""` for none), `refs`, `files`, `journalRecords` |
+| `space_refetched` | a space whose repository was lost on the server was fetched again from its remote | `space`, `ref` (the kept ref, `""` for none), `refs`, `files`, `journalRecords`, `unkept` (entries that could not be kept), `unkeptPaths` (the first five), `asides` (one `{name, ref, files, unkept}` for each left-over directory told about) |
 | `email_released` | an account lost an address it held unverified to one that proved it (the row is about the account that lost it; the actor is the one that took it) | `email`, `to` |
 
 Every row about a tenant carries `by.role` (`site` or `tenant`). Tenant
