@@ -50,6 +50,10 @@ export const rolesZhCN = {
     creating: '创建中…',
     cancel: '取消',
     close: '关闭',
+    tabRole: '角色',
+    tabHolders: (n: number) => `持有者（${n}）`,
+    deleteHelp: '删除角色后，持有它的人和组都会失去它。无法恢复。',
+    deleteRole: '删除角色',
     created: (name: string) => `已创建“${name}”`,
     saved: '已保存',
     areas: {
@@ -67,6 +71,7 @@ export const rolesZhCN = {
     failed: '没有成功，请再试一次。',
     outranked: '这个操作会给出你自己没有的权限，或者涉及权限比你多的人，所以不能做。',
     takeover: '只有空间的成员才能改动管理它的角色。请先接管这个空间。',
+    spaceRoleInUse: '已有空间在使用这个角色，所以不能再给它管理空间的权限。请另建一个角色。',
     notFound: '找不到这个角色，可能刚被删除。',
     featureOff: '本组织没有开启“自定义角色”。',
   },

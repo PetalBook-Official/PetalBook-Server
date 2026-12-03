@@ -1,11 +1,11 @@
 import { useId, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { useTenantSettings } from '@/api/admin'
-import { useCreateRole, useUpdateRole } from '@/api/roles'
+import { useCreateRole, useRoleDetail, useUpdateRole } from '@/api/roles'
 import type { CustomRole, RoleLevel, RoleLimits } from '@/api/types'
 import { Field, FormMessage } from '@/components/auth/Field'
 import { Spinner } from '@/components/common'
-import { ResponsiveDialog } from '@/components/people/ResponsiveDialog'
+import { DialogTabs, ResponsiveDialog, dialogPanelId, dialogTabId } from '@/components/people/ResponsiveDialog'
 import { Button } from '@/components/ui/button'
 import { SPACE_KEYS, featureLabel, grantableGroups } from '@/lib/roleKeys'
 import { tr } from '@/i18n/roles'
@@ -17,19 +17,25 @@ export type EditorTarget = { mode: 'create'; level: RoleLevel } | { mode: 'edit'
 
 const FORM = 'role-editor-form'
 
+export type EditorTab = 'role' | 'holders'
+
 // Making and changing a role: its name, its description and what it holds. An organisation role holds some of the
 // organisation's permissions, as a checklist grouped by area; a space role holds some of the four a space has (reading
-// is always on). Someone who may only read roles sees the same dialog with nothing to change. An organisation role also
-// lists its holders here, to give it to more people and groups or take it back.
+// is always on). Someone who may only read roles sees the same dialog with nothing to change. An organisation role that
+// exists has a second tab for its holders, to give it to more people and groups or take it back; they change at once,
+// so that tab has nothing to save. Deleting is asked for at the end of the role's own tab, apart from the buttons that
+// save.
 export function RoleEditor({
   tenant,
   target,
   limits,
+  initialTab = 'role',
   onClose,
 }: {
   tenant: string
   target: EditorTarget
   limits: RoleLimits
+  initialTab?: EditorTab
   onClose: () => void
 }) {
   const { canManage } = useRolesAccess()
@@ -44,6 +50,13 @@ export function RoleEditor({
   const [descriptionError, setDescriptionError] = useState('')
   const [error, setError] = useState('')
   const [deleting, setDeleting] = useState(false)
+  const hasTabs = role !== null && level === 'tenant'
+  const [tab, setTab] = useState<EditorTab>(hasTabs ? initialTab : 'role')
+  const tabsId = useId()
+  // The same read the holders tab makes (one cache entry), so the count in the tab follows a grant or a take back.
+  const detail = useRoleDetail(tenant, role?.id ?? '', hasTabs)
+  const holderCount = (detail.data?.role.people ?? role?.people ?? 0) + (detail.data?.role.groups ?? role?.groups ?? 0)
+  const onHolders = hasTabs && tab === 'holders'
   const busy = create.isPending || update.isPending
   const readOnly = !canManage
 
@@ -109,61 +122,108 @@ export function RoleEditor({
         onOpenChange={(o) => !o && onClose()}
         title={title}
         footer={
-          <>
-            {role && !readOnly && (
-              <Button
-                type="button"
-                variant="outline"
-                className="h-10 text-destructive sm:mr-auto"
-                onClick={() => setDeleting(true)}
-              >
-                {tr.delete}
-              </Button>
-            )}
+          onHolders || readOnly ? (
             <Button type="button" variant="outline" className="h-10" onClick={onClose}>
-              {readOnly ? tr.editor.close : tr.editor.cancel}
+              {tr.editor.close}
             </Button>
-            {!readOnly && (
+          ) : (
+            <>
+              <Button type="button" variant="outline" className="h-10" onClick={onClose}>
+                {tr.editor.cancel}
+              </Button>
               <Button type="submit" form={FORM} className="h-10" disabled={busy}>
                 {busy && <Spinner />}
                 {role ? (busy ? tr.editor.saving : tr.editor.save) : busy ? tr.editor.creating : tr.editor.create}
               </Button>
-            )}
-          </>
+            </>
+          )
         }
       >
-        <div className="grid min-w-0 grid-cols-1 gap-5 py-1" data-slot="role-editor">
-          <form id={FORM} className="grid min-w-0 grid-cols-1 gap-4" onSubmit={(e) => void submit(e)} noValidate>
-            <Field
-              label={tr.editor.name}
-              requiredMark
-              help={tr.editor.nameHelp(limits.name)}
-              error={nameError}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              readOnly={readOnly}
-              className="h-10"
-              autoComplete="off"
-              autoFocus={!role}
-            />
-            <Field
-              label={tr.editor.description}
-              help={tr.editor.descriptionHelp(limits.description)}
-              error={descriptionError}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              readOnly={readOnly}
-              className="h-10"
-              autoComplete="off"
-            />
-            {level === 'tenant' ? (
-              <KeyChecklist tenant={tenant} keys={keys} onToggle={toggle} readOnly={readOnly} />
-            ) : (
-              <SpacePermissions keys={keys} onToggle={toggle} readOnly={readOnly} />
-            )}
-            <FormMessage>{error}</FormMessage>
-          </form>
-          {role && level === 'tenant' && <RoleHolders tenant={tenant} role={role} canManage={!readOnly} />}
+        <div className="grid min-w-0 grid-cols-1 gap-4 py-1" data-slot="role-editor">
+          {hasTabs && (
+            // The tabs stay at the top while the role's long list scrolls under them.
+            <div className="sticky top-0 z-10 -mx-1 bg-popover px-1 pb-1">
+              <DialogTabs
+                idPrefix={tabsId}
+                value={tab}
+                onChange={setTab}
+                tabs={[
+                  { id: 'role', label: tr.editor.tabRole },
+                  { id: 'holders', label: tr.editor.tabHolders(holderCount) },
+                ]}
+              />
+            </div>
+          )}
+          {/* Kept in place and hidden while the holders show, so what was typed is still there on coming back. */}
+          <div
+            className="min-w-0"
+            hidden={onHolders}
+            {...(hasTabs && {
+              role: 'tabpanel',
+              id: dialogPanelId(tabsId, 'role'),
+              'aria-labelledby': dialogTabId(tabsId, 'role'),
+            })}
+          >
+            <div className="grid min-w-0 grid-cols-1 gap-5">
+              <form id={FORM} className="grid min-w-0 grid-cols-1 gap-4" onSubmit={(e) => void submit(e)} noValidate>
+                <Field
+                  label={tr.editor.name}
+                  requiredMark
+                  help={tr.editor.nameHelp(limits.name)}
+                  error={nameError}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  readOnly={readOnly}
+                  className="h-10"
+                  autoComplete="off"
+                  autoFocus={!role}
+                />
+                <Field
+                  label={tr.editor.description}
+                  help={tr.editor.descriptionHelp(limits.description)}
+                  error={descriptionError}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  readOnly={readOnly}
+                  className="h-10"
+                  autoComplete="off"
+                />
+                {level === 'tenant' ? (
+                  <KeyChecklist tenant={tenant} keys={keys} onToggle={toggle} readOnly={readOnly} />
+                ) : (
+                  <SpacePermissions keys={keys} onToggle={toggle} readOnly={readOnly} />
+                )}
+                <FormMessage>{error}</FormMessage>
+              </form>
+              {role && !readOnly && (
+                <section
+                  className="flex min-w-0 flex-col gap-3 rounded-lg border border-destructive/30 p-3 @lg/dialog:flex-row @lg/dialog:items-center @lg/dialog:justify-between"
+                  data-slot="role-delete"
+                >
+                  <p className="min-w-0 text-sm text-muted-foreground">{tr.editor.deleteHelp}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-10 shrink-0 text-destructive"
+                    onClick={() => setDeleting(true)}
+                  >
+                    {tr.editor.deleteRole}
+                  </Button>
+                </section>
+              )}
+            </div>
+          </div>
+          {hasTabs && (
+            <div
+              className="min-w-0"
+              hidden={!onHolders}
+              role="tabpanel"
+              id={dialogPanelId(tabsId, 'holders')}
+              aria-labelledby={dialogTabId(tabsId, 'holders')}
+            >
+              {role && onHolders && <RoleHolders tenant={tenant} role={role} canManage={!readOnly} />}
+            </div>
+          )}
         </div>
       </ResponsiveDialog>
       {deleting && role && (

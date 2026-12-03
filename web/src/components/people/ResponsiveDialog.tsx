@@ -31,7 +31,8 @@ export function ResponsiveDialog({
     <div
       data-slot="dialog-footer"
       className={cn(
-        'flex flex-col-reverse gap-2 sm:flex-row sm:justify-end',
+        // On a phone the actions wrap in a row, each growing to share it: two sit side by side, three wrap.
+        'flex flex-wrap gap-2 *:flex-[1_1_8rem] sm:flex-row sm:justify-end sm:*:flex-none',
         mobile ? 'border-t p-4' : '-mx-4 -mb-4 rounded-b-xl border-t bg-muted/50 p-4',
       )}
     >
@@ -72,14 +73,21 @@ export function useDialogState(initial = false) {
 }
 
 // The tab strip of a dialog with a few tabs.
+// With an `idPrefix` each tab gets an id and names the panel it controls (`dialogPanelId`), which the dialog gives the
+// same prefix and `role="tabpanel"`.
+export const dialogTabId = (prefix: string, id: string) => `${prefix}-tab-${id}`
+export const dialogPanelId = (prefix: string, id: string) => `${prefix}-panel-${id}`
+
 export function DialogTabs<T extends string>({
   tabs,
   value,
   onChange,
+  idPrefix,
 }: {
   tabs: { id: T; label: string }[]
   value: T
   onChange: (id: T) => void
+  idPrefix?: string
 }) {
   return (
     <div role="tablist" className="flex gap-1 rounded-lg bg-muted p-0.5">
@@ -88,9 +96,11 @@ export function DialogTabs<T extends string>({
           key={tab.id}
           type="button"
           role="tab"
+          id={idPrefix === undefined ? undefined : dialogTabId(idPrefix, tab.id)}
+          aria-controls={idPrefix === undefined ? undefined : dialogPanelId(idPrefix, tab.id)}
           aria-selected={tab.id === value}
           className={cn(
-            'min-h-8 flex-1 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+            'min-h-10 min-w-0 flex-1 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
             tab.id === value ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground',
           )}
           onClick={() => onChange(tab.id)}

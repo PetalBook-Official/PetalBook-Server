@@ -266,6 +266,21 @@ export const roleRoutes: Route[] = [
       const tenant = tenantOf(c)
       const r = roleOf(c, tenant)
       check(c, tenant, r.scope, c.body, r)
+      // A space role that spaces use is not given the management of a space.
+      if (
+        r.scope === 'space' &&
+        Array.isArray(c.body.keys) &&
+        c.body.keys.includes('space.manage') &&
+        !r.keys.includes('space.manage')
+      ) {
+        const v = view(c.data, tenant, r)
+        if (v.people + v.groups > 0)
+          throw new Refusal(
+            409,
+            'role_in_use',
+            'Spaces already use this role, so it cannot be given the management of a space. Make a new role for that.',
+          )
+      }
       if (c.body.name !== undefined) r.name = String(c.body.name).trim()
       if (c.body.description !== undefined) r.description = String(c.body.description).trim()
       if (c.body.keys !== undefined) r.keys = c.body.keys

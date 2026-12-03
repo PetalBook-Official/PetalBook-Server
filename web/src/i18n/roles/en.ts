@@ -56,6 +56,10 @@ export const rolesEn: RolesMessages = {
     creating: 'Creating…',
     cancel: 'Cancel',
     close: 'Close',
+    tabRole: 'Role',
+    tabHolders: (n: number) => `Holders (${n})`,
+    deleteHelp: 'Deleting the role takes it away from everyone who holds it. It cannot be undone.',
+    deleteRole: 'Delete role',
     created: (name: string) => `Made "${name}"`,
     saved: 'Saved',
     areas: {
@@ -74,6 +78,8 @@ export const rolesEn: RolesMessages = {
     outranked:
       'That would give more than you hold yourself, or change someone who holds more than you do, so it is not allowed.',
     takeover: 'Only a member of the space can change the roles that manage it. Take the space over first.',
+    spaceRoleInUse:
+      'Spaces already use this role, so it cannot be given the management of a space. Make a new role for that.',
     notFound: 'That role is not there. It may have just been deleted.',
     featureOff: 'This organisation does not have custom roles turned on.',
   },

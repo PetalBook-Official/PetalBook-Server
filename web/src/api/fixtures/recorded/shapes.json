@@ -4856,6 +4856,10 @@
    "updated": "string"
   }
  },
+ "PATCH /api/admin/tenants/{}/roles/{} 409": {
+  "error": "string",
+  "message": "string"
+ },
  "PATCH /api/prefs 200": {
   "personal": "boolean"
  },

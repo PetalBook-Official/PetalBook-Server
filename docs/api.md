@@ -13512,7 +13512,7 @@ suspension is lifted.
 | `forbidden` with `reason: "outranked"` | 403 | an act that would give more than the caller holds in the organisation, or that changes someone who holds more than the caller does (see "Custom roles of an organisation") |
 | `invalid_role` | 400 | a custom role's name, description, key or scope the rules refuse |
 | `role_exists`, `role_limit` | 409 | the name of a role is taken in the organisation (whatever its case); 50 roles of a level in an organisation, or 20 roles held directly by a person |
-| `role_in_use` | 409 | deleting a space role that members or groups of spaces hold, without `replaceWith`; with `members`, `groups` and `spaces` |
+| `role_in_use` | 409 | deleting a space role that members or groups of spaces hold, without `replaceWith`; with `members`, `groups` and `spaces`. Also `PATCH …/roles/{id}` adding `space.manage` to a space role that is held (no counts) |
 
 ### Custom roles of an organisation
 
@@ -13591,7 +13591,11 @@ A role:
   (`400 invalid_role` otherwise). An organisation has at most 50 roles of each level, and a name is
   unique across both. No space role is made for the personal home.
 - `PATCH …/roles/{id}` takes any of `{"name", "description", "keys"}` and answers `{"role": Role}`.
-  Narrowed keys apply to every holder at their next request.
+  Narrowed keys apply to every holder at their next request. A space role that a member or a group of any
+  space holds is not given `space.manage` by an edit (it did not hold it before and would after):
+  `409 role_in_use`, with a message of its own and no counts; whoever may not give a role that manages a
+  space cannot give it by this way either. Taking `space.manage` away, other keys, a new name, and a
+  role nobody holds are as before.
 - `DELETE …/roles/{id}` answers `204`: the role and its grants go in one transaction. A space role
   that members or groups of spaces hold needs `?replaceWith=viewer` or `editor` (rewritten in the same
   transaction); without it, `409 role_in_use` with `members`, `groups` and `spaces`. `replaceWith`
