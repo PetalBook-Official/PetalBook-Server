@@ -144,13 +144,45 @@ func (s *Store) NoteActive(ctx context.Context, userID, tenant string, at time.T
 		s.people.active[userID] = at.UnixMilli()
 	}
 	if count {
-		if s.people.counted == nil || len(s.people.counted) >= maxNoted {
+		if s.people.counted == nil {
 			s.people.counted = map[string]int64{}
+		}
+		if len(s.people.counted) >= maxNoted {
+			// Earlier days go first: they decide nothing any more. Only a day with more pairs than the map
+			// holds starts it again (each then costs one update that changes nothing).
+			for k, d := range s.people.counted {
+				if d < dayStart {
+					delete(s.people.counted, k)
+				}
+			}
+			if len(s.people.counted) >= maxNoted {
+				s.people.counted = map[string]int64{}
+			}
 		}
 		s.people.counted[key] = dayStart
 	}
 	s.people.mu.Unlock()
 	day := UsageDay(at)
+	err := s.noteActiveTx(ctx, userID, tenant, at, dayStart, day, touch, count)
+	if err != nil && count {
+		// Not counted after all: the next request tries again.
+		s.people.mu.Lock()
+		if s.people.counted[key] == dayStart {
+			delete(s.people.counted, key)
+		}
+		s.people.mu.Unlock()
+	}
+	return err
+}
+
+// ForgetNotedActive drops what NoteActive remembers in memory, as a restart does; for tests.
+func (s *Store) ForgetNotedActive() {
+	s.people.mu.Lock()
+	s.people.active, s.people.counted = nil, nil
+	s.people.mu.Unlock()
+}
+
+func (s *Store) noteActiveTx(ctx context.Context, userID, tenant string, at time.Time, dayStart int64, day string, touch, count bool) error {
 	return s.Tx(ctx, func(q Q) error {
 		if touch {
 			gone, err := touchActive(ctx, q, userID, at, dayStart, day)

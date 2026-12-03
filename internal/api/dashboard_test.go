@@ -568,6 +568,34 @@ func TestActivePeopleAreCountedWhereTheyAct(t *testing.T) {
 	})
 }
 
+// Working in the console's scope of one's own organisation is using it: the
+// member counts there. A site administrator looking into an organisation they
+// are no member of does not.
+func TestAMemberWorkingInTheConsolesScopeCountsAsActive(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		f := newDashFx(t, a)
+		ctx := context.Background()
+		// As on a new day: nobody counted yet in B (the fixture's own requests were its administrator's), here and
+		// in the server's memory.
+		if _, err := a.st.Q().Exec(ctx, `UPDATE usage SET active_day = 0 WHERE tenant_id = ?`, f.tenB); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.st.Q().Exec(ctx, `DELETE FROM tenant_usage_daily WHERE tenant_id = ? AND key = ?`, f.tenB, store.UsageKeyActivePeople); err != nil {
+			t.Fatal(err)
+		}
+		a.st.ForgetNotedActive()
+		f.root.do("GET", dashPath, nil, "PetalBook-Scope", "tenant:"+f.tenB).want(t, 200, "")
+		if got := dayRows(t, a, f.tenB)[store.UsageKeyActivePeople]; got != 0 {
+			t.Fatalf("B: %d active after a site administrator looked in, want 0", got)
+		}
+		f.admB.do("GET", dashPath, nil, "PetalBook-Scope", "tenant:"+f.tenB).want(t, 200, "")
+		if got := dayRows(t, a, f.tenB)[store.UsageKeyActivePeople]; got != 1 {
+			t.Errorf("B: %d active after its administrator worked in its scope, want 1", got)
+		}
+	})
+}
+
 // A card's count is the count of the list its View all opens: "Sync failed" and
 // "Remote unreachable" count a space whose content was set aside as the spaces
 // list's remote=error and remote=offline do.
