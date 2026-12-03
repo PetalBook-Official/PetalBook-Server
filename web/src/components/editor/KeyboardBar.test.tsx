@@ -78,7 +78,12 @@ const listShown = () => !!list() && !list()!.classList.contains('hidden')
 const turnRow = (label: string) =>
   [...list()!.querySelectorAll<HTMLButtonElement>('[aria-label="转换为"] button')].find((b) => b.textContent === label)!
 const outlined = () => q('.pb-block-active')
-const inBlockMode = () => !!bar()?.querySelector('[role="group"][aria-label="块的操作"]')
+const inBlockMode = () => listShown() && !!list()!.querySelector('[role="group"][aria-label="块的操作"]')
+const sheetButton = (label: string) =>
+  [...list()!.querySelectorAll<HTMLButtonElement>('button')].find(
+    (b) => b.textContent === label || b.getAttribute('aria-label') === label,
+  )!
+const scrim = () => q('[data-keyboard-scrim]')
 const markdown = () => docToMarkdown(editorOf().getJSON() as DocJSON).trim()
 const focusEditor = () => act(async () => void editorOf().commands.focus('end'))
 // The focus a tap gives a button: the press first, then the browser's own focus.
@@ -249,7 +254,21 @@ describe('when the bar is up', () => {
   it('has targets of 44px, and presses on it do not take the focus from the text', async () => {
     await up('正文')
     const buttons = [...bar()!.querySelectorAll('button')]
-    expect(labels()).toEqual(['插入', '这一块的操作', '粗体', '斜体', '链接', '撤销', '重做', '收起键盘'])
+    expect(labels()).toEqual([
+      '插入',
+      '粗体',
+      '斜体',
+      '链接',
+      '上移',
+      '下移',
+      '撤销',
+      '重做',
+      '这一块的操作',
+      '收起键盘',
+    ])
+    // More and Done are at the end, outside the part that is swiped.
+    expect(byLabel('这一块的操作').parentElement).toBe(byLabel('收起键盘').parentElement)
+    expect(byLabel('这一块的操作').parentElement!.contains(byLabel('插入'))).toBe(false)
     for (const b of buttons) expect(b.className, b.getAttribute('aria-label')!).toContain('size-11')
     // (One that is off, the link with nothing selected, does not take the press at all.)
     for (const b of buttons.filter((b) => !b.disabled)) {
@@ -291,35 +310,64 @@ describe('when the bar is up', () => {
 })
 
 describe("the block's actions", () => {
-  it('are the bar itself: ⋮ turns it into them, ← turns it back, and the block is outlined meanwhile', async () => {
+  it('come up as a sheet over the bar from ⋮, with the block outlined; its close button and a tap outside put it away', async () => {
     await up('甲\n\n乙\n\n丙\n')
     await selectIn(1)
     await tick()
+    expect(listShown()).toBe(false)
+    expect(scrim()).toBeNull()
     await click(byLabel('这一块的操作'))
     expect(inBlockMode()).toBe(true)
-    expect(labels()).toEqual(['返回编辑工具', '上移', '下移', '创建副本', '转换为', '删除'])
-    for (const b of bar()!.querySelectorAll('button')) expect(b.className).toContain('size-11')
-    // Delete is last, apart from the rest, and red.
-    const del = byLabel('删除')
-    expect(del.parentElement!.className).toContain('border-l')
-    expect(del.parentElement!.contains(byLabel('下移'))).toBe(false)
-    expect(del.className).toContain('text-destructive')
+    expect(byLabel('这一块的操作').getAttribute('aria-expanded')).toBe('true')
+    // Over the bar, from the bottom, as tall as what is in it and never all of what is in view.
+    expect(list()!.nextElementSibling).toBe(bar())
+    expect(list()!.className).toContain('absolute')
+    expect(list()!.className).toContain('bottom-0')
+    expect(list()!.className).toContain('pb-bar-sheet-up')
+    expect(list()!.className).toContain('max-h-[calc(var(--vvh,100dvh)-3.5rem)]')
+    expect(list()!.style.height).toBe('')
+    expect(list()!.className).not.toMatch(/(^|\s)h-/)
+    expect([...list()!.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual([
+      '返回编辑工具',
+      '创建副本',
+      '删除',
+      // (Not what it already is.)
+      '标题 1',
+      '标题 2',
+      '标题 3',
+      '标题 4',
+      '无序列表',
+      '有序列表',
+      '待办列表',
+      '引用',
+      '代码块',
+    ])
+    for (const b of list()!.querySelectorAll('button')) expect(b.className).toMatch(/min-h-(11|16)|size-11/)
+    expect(sheetButton('删除').className).toContain('text-destructive')
     expect(outlined()!.textContent).toBe('乙')
-    // No list, no empty area above the bar.
-    expect(listShown()).toBe(false)
-    await click(byLabel('返回编辑工具'))
-    expect(inBlockMode()).toBe(false)
+    // The bar stays what it is, under the sheet.
     expect(labels()[0]).toBe('插入')
+    await click(sheetButton('返回编辑工具'))
+    expect(listShown()).toBe(false)
     expect(outlined()).toBeNull()
     expect(blockHandleOf(editorOf()).state.menu).toBeNull()
+
+    // A tap on what is dimmed behind it closes it too, and the focus stays in the text.
+    await click(byLabel('这一块的操作'))
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    scrim()!.dispatchEvent(down)
+    expect(down.defaultPrevented).toBe(true)
+    await click(scrim()!)
+    expect(listShown()).toBe(false)
+    expect(scrim()).toBeNull()
+    expect(editorOf().view.hasFocus()).toBe(true)
   })
 
-  it('Move up and Move down can be pressed again and again: the mode, the outline and the focus in the text stay', async () => {
+  it('Move up and Move down are in the bar and can be pressed again and again, with the focus in the text', async () => {
     await up('甲\n\n乙乙\n\n丙\n')
     const editor = editorOf()
     await selectIn(1)
     await tick()
-    await click(byLabel('这一块的操作'))
     for (const label of ['下移', '下移', '上移', '上移', '上移']) {
       const button = byLabel(label)
       if (button.disabled) continue
@@ -331,29 +379,25 @@ describe("the block's actions", () => {
       expect(editor.view.hasFocus(), label).toBe(true)
       expect(editor.state.selection.$from.parent.textContent, label).toBe('乙乙')
       expect(editor.state.selection.$from.parentOffset, label).toBe(1)
-      expect(inBlockMode(), label).toBe(true)
-      expect(outlined()!.textContent, label).toBe('乙乙')
+      expect(listShown(), label).toBe(false)
       expect(bar(), label).not.toBeNull()
     }
     expect(markdown()).toBe('乙乙\n\n甲\n\n丙')
     // At the top: Move up is off, the rest is as it was.
     expect(byLabel('上移').disabled).toBe(true)
     expect(byLabel('下移').disabled).toBe(false)
-    // The bar's buttons give the focus back too.
-    await act(async () => tapFocus(byLabel('返回编辑工具')))
-    expect(document.activeElement).toBe(editor.view.dom)
   })
 
   it('a move is told to assistive technology', async () => {
     await up('甲\n\n乙\n')
     await selectIn(1)
-    await click(byLabel('这一块的操作'))
+    await tick()
     await click(byLabel('上移'))
     const status = [...document.querySelectorAll('[role="status"][aria-live="polite"]')].map((s) => s.textContent)
     expect(status.some((s) => s?.startsWith('已上移'))).toBe(true)
   })
 
-  it('Duplicate and Delete do their work and go back to the ordinary bar, with the focus in the text', async () => {
+  it('Duplicate and Delete do their work and close the sheet, with the focus in the text', async () => {
     for (const [label, want] of [
       ['创建副本', '甲\n\n甲\n\n乙'],
       ['删除', '乙'],
@@ -363,51 +407,43 @@ describe("the block's actions", () => {
       await selectIn(0)
       await tick()
       await click(byLabel('这一块的操作'))
-      await act(async () => tapFocus(byLabel(label)))
-      await click(byLabel(label))
+      await act(async () => tapFocus(sheetButton(label)))
+      expect(document.activeElement, label).toBe(editor.view.dom)
+      await click(sheetButton(label))
       await tick()
       expect(markdown(), label).toBe(want)
       expect(editor.view.hasFocus(), label).toBe(true)
       expect(blockHandleOf(editor).state.menu, label).toBeNull()
-      expect(inBlockMode(), label).toBe(false)
+      expect(listShown(), label).toBe(false)
       expect(outlined(), label).toBeNull()
       await closeEditorPage()
     }
   })
 
-  it('Turn into opens a list above the bar as tall as its rows; a choice turns the block and goes back', async () => {
+  it('a choice of Turn into turns the block and closes the sheet', async () => {
     await up('甲\n\n乙\n')
     await selectIn(0)
+    await tick()
     await click(byLabel('这一块的操作'))
-    await click(byLabel('转换为'))
-    expect(byLabel('转换为').getAttribute('aria-expanded')).toBe('true')
-    expect(listShown()).toBe(true)
-    // No height of its own: only the most it may take.
-    expect(list()!.style.height).toBe('')
-    expect(list()!.className).not.toMatch(/(^|\s)h-/)
-    expect(list()!.className).toContain('max-h-[min(calc(var(--vvh,100dvh)*0.45),18rem)]')
-    for (const b of list()!.querySelectorAll('button')) expect(b.className).toContain('min-h-11')
-    // Pressed again, it closes, and the mode stays.
-    await click(byLabel('转换为'))
-    expect(listShown()).toBe(false)
-    expect(inBlockMode()).toBe(true)
-    await click(byLabel('转换为'))
     await act(async () => tapFocus(turnRow('标题 2')))
     await click(turnRow('标题 2'))
     expect(markdown()).toBe('## 甲\n\n乙')
     expect(editorOf().view.hasFocus()).toBe(true)
-    expect(inBlockMode()).toBe(false)
     expect(listShown()).toBe(false)
   })
 
-  it('has no Turn into, and no list area, for a block that cannot be turned into anything', async () => {
+  it('has no Turn into for a block that cannot be turned into anything', async () => {
     await up('```\ncode\n```\n\n乙\n')
     await selectIn(0)
     await tick()
     await click(byLabel('这一块的操作'))
     expect(inBlockMode()).toBe(true)
-    expect(labels()).toEqual(['返回编辑工具', '上移', '下移', '创建副本', '删除'])
-    expect(listShown()).toBe(false)
+    expect(list()!.querySelector('[aria-label="转换为"]')).toBeNull()
+    expect([...list()!.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual([
+      '返回编辑工具',
+      '创建副本',
+      '删除',
+    ])
   })
 
   it('ends when the cursor goes to another block, on Escape, and when the keyboard closes', async () => {
@@ -428,16 +464,9 @@ describe("the block's actions", () => {
     expect(outlined()).toBeNull()
 
     await open()
-    await click(byLabel('转换为'))
-    const esc = () =>
-      act(async () => {
-        editorOf().view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-      })
-    // The first Escape closes the list, the second the mode.
-    await esc()
-    expect(listShown()).toBe(false)
-    expect(inBlockMode()).toBe(true)
-    await esc()
+    await act(async () => {
+      editorOf().view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
     expect(inBlockMode()).toBe(false)
 
     await open()
@@ -477,7 +506,7 @@ describe('the / list above the bar', () => {
       typeText(editorOf(), s)
     })
 
-  it('opens with +, as rows of tiles to swipe, and typing goes on filtering it', async () => {
+  it('opens with +, as a sheet of tiles, and typing goes on filtering it', async () => {
     await up('')
     expect(listShown()).toBe(false)
     await click(byLabel('插入'))
@@ -507,13 +536,14 @@ describe('the / list above the bar', () => {
 })
 
 describe('the cursor', () => {
-  it('is brought back into view when the list above the bar makes the page shorter under it', async () => {
+  it('is brought above a sheet that comes up over the line it is on', async () => {
     await up('甲\n\n乙\n')
     const el = scroller()
     let top = 100
     Object.defineProperty(el, 'scrollTop', { get: () => top, set: (n: number) => void (top = n), configurable: true })
-    // With the list open, the scroller ends at 200; the line with the cursor ends at 230.
-    el.getBoundingClientRect = () => new DOMRect(0, 56, 375, 144)
+    // The scroller ends at 350; the sheet starts at 200; the line with the cursor ends at 230.
+    el.getBoundingClientRect = () => new DOMRect(0, 56, 375, 294)
+    list()!.getBoundingClientRect = () => new DOMRect(0, 200, 375, 198)
     editorOf().view.coordsAtPos = () => ({ left: 0, right: 0, top: 210, bottom: 230 })
     await click(byLabel('插入'))
     await frame()

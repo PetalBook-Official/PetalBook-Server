@@ -36,7 +36,7 @@ import {
 } from './commands'
 import { slashOf } from './slashMenu'
 
-const ICONS: Record<CommandId, LucideIcon> = {
+export const COMMAND_ICONS: Record<CommandId, LucideIcon> = {
   text: Type,
   h1: Heading1,
   h2: Heading2,
@@ -57,8 +57,8 @@ const ICONS: Record<CommandId, LucideIcon> = {
   date: CalendarDays,
 }
 
-// One row of tiles above the keyboard: swiped sideways, without a scrollbar.
-const DOCK_ROW = 'flex touch-pan-x gap-0.5 overflow-x-auto overscroll-contain py-0.5 [scrollbar-width:none]'
+// In the sheet above the keyboard the items are tiles, four to a row.
+const DOCK_GRID = 'grid grid-cols-4 gap-0.5'
 
 // The list that opens at the cursor after `/`: what can be inserted or turned into here, narrowed by what is typed,
 // chosen with the arrow keys and Enter, or the pointer. On a phone it is drawn in the list above the keyboard bar
@@ -168,9 +168,9 @@ function Open({
 
   const grouped = query.trim() === ''
   const rows = (c: SlashCommand, i: number) => {
-    const Icon = ICONS[c.id]
-    // Above the keyboard there is little height and the whole width: an item is a tile, its icon over its name,
-    // in a row that is swiped sideways, so everything is a swipe away instead of a long list to scroll.
+    const Icon = COMMAND_ICONS[c.id]
+    // In the sheet above the keyboard there is little height and the whole width: an item is a tile, its icon
+    // over its name, so that what there is can be seen at once instead of a long list to scroll.
     if (dock)
       return (
         <div
@@ -179,7 +179,7 @@ function Open({
           role="option"
           aria-selected={i === index}
           className={cn(
-            'flex min-h-16 w-20 shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-1 py-1.5 text-center text-xs leading-tight transition-colors duration-150 active:bg-accent',
+            'flex min-h-16 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-1 py-1.5 text-center text-xs leading-tight transition-colors duration-150 active:bg-accent',
             i === index && 'bg-accent text-accent-foreground',
           )}
           onClick={() => choose(c)}
@@ -223,8 +223,11 @@ function Open({
       if (members.length === 0) return null
       if (dock)
         return (
-          <div key={g.id} role="group" aria-label={g.label} className={DOCK_ROW}>
-            {members.map(({ c, i }) => rows(c, i))}
+          <div key={g.id} role="group" aria-label={g.label}>
+            <div aria-hidden className="px-2 pt-2 pb-1 text-xs text-muted-foreground">
+              {g.label}
+            </div>
+            <div className={DOCK_GRID}>{members.map(({ c, i }) => rows(c, i))}</div>
           </div>
         )
       return (
@@ -237,7 +240,7 @@ function Open({
       )
     })
   } else if (dock) {
-    body = <div className={DOCK_ROW}>{items.map(rows)}</div>
+    body = <div className={DOCK_GRID}>{items.map(rows)}</div>
   } else {
     body = items.map(rows)
   }
@@ -249,7 +252,7 @@ function Open({
         ref={list}
         role="listbox"
         aria-label={t.slash.label}
-        className={cn('overflow-y-auto overscroll-contain p-1', dock ? 'min-h-0 divide-y' : 'max-h-72')}
+        className={cn('overflow-y-auto overscroll-contain p-1', dock ? 'min-h-0 px-2 pt-0 pb-2' : 'max-h-72')}
       >
         {body}
       </div>
