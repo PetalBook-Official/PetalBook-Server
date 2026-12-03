@@ -159,6 +159,9 @@ export const notifyEn: NotifyMessages = {
       title: (space: string) => `“${space}” was fetched again from its remote repository`,
       nothing:
         'Its repository on the server had been lost. The space is back as the remote has it, and nothing was left to set aside.',
+      lost: 'Its repository on the server had been lost. The space is back as the remote has it.',
+      unkept: (n: number) =>
+        ` ${n} ${n === 1 ? 'entry' : 'entries'} of what was left could not be read and ${n === 1 ? 'stays' : 'stay'} in a folder on the server. Ask an administrator to look at ${n === 1 ? 'it' : 'them'}.`,
       kept: (files: number) =>
         `Its repository on the server had been lost. The space is back as the remote has it. ${files} ${files === 1 ? 'file' : 'files'} found in what was left are kept on the server only, were not pushed, and are not in the space. Ask an administrator to look at them.`,
     },

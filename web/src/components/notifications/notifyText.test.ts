@@ -73,4 +73,17 @@ describe('the notice that a space was fetched again', () => {
     })
     expect(nothing.body).toBe(tn.items.refetched.nothing)
   })
+
+  it('says what could not be kept, alone or beside what was', () => {
+    const only = describeNotification({
+      ...note('space_refetched', { space: 'Tang', files: 0, unkept: 1, ref: '' }),
+      ref: 'SP1',
+    })
+    expect(only.body).toBe(tn.items.refetched.lost + tn.items.refetched.unkept(1))
+    const both = describeNotification({
+      ...note('space_refetched', { space: 'Tang', files: 2, unkept: 3, ref: 'refs/x' }),
+      ref: 'SP1',
+    })
+    expect(both.body).toBe(tn.items.refetched.kept(2) + tn.items.refetched.unkept(3))
+  })
 })

@@ -136,7 +136,10 @@ export function describeNotification(n: NotificationItem): Described {
       const files = num(p.files)
       return {
         title: p2.refetched.title(str(p.space)),
-        body: files > 0 ? p2.refetched.kept(files) : p2.refetched.nothing,
+        // What could not be kept is said too: it stays in a folder on the server and is in neither place.
+        body:
+          (files > 0 ? p2.refetched.kept(files) : num(p.unkept) > 0 ? p2.refetched.lost : p2.refetched.nothing) +
+          (num(p.unkept) > 0 ? p2.refetched.unkept(num(p.unkept)) : ''),
         to: spaceUrls(n.ref).home(),
       }
     }

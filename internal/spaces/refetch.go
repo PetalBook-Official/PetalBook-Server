@@ -250,7 +250,7 @@ func (m *Manager) tellRefetched(ctx context.Context, id string, res refetched) e
 			"asides": asides, "unkept": unkept, "unkeptPaths": unkeptPaths}
 		if err := notify.WithAudit(ctx, q, notify.SpaceRefetched, notify.Entry{
 			Tenant: mt.tenant, Detail: detail, To: owners, Ref: id, Now: now,
-			Payload: map[string]any{"space": mt.name, "ref": ref, "files": files, "journalRecords": res.journalRecords},
+			Payload: map[string]any{"space": mt.name, "ref": ref, "files": files, "unkept": unkept, "journalRecords": res.journalRecords},
 		}); err != nil {
 			return err
 		}
