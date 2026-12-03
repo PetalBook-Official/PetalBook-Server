@@ -458,6 +458,12 @@ export const en: Messages = {
     duplicated: 'Duplicated',
     deleted: 'Deleted',
   },
+  keyboardBar: {
+    label: 'Editing tools',
+    done: 'Hide keyboard',
+    block: 'Actions for this block',
+    panel: 'Block actions',
+  },
   move: {
     title: 'Move page',
     help: 'Choose a folder, or type a new path.',

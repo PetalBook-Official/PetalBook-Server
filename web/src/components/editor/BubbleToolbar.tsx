@@ -80,7 +80,7 @@ export function UrlInput({
         onKeyDown={onKeyDown}
         placeholder={t.link.urlPlaceholder}
         aria-label={t.link.edit}
-        className="h-7 w-56 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="h-7 w-56 rounded-md border border-input bg-background px-2 text-sm outline-none pointer-coarse:h-11 pointer-coarse:text-base focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
       />
       <Button type="button" size="sm" variant="ghost" onClick={apply}>
         {t.link.apply}

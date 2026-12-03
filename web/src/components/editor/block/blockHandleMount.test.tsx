@@ -1,14 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act } from 'react'
-import type { Editor } from '@tiptap/core'
-import { FileOpsProvider } from '@/components/files/FileOps'
-import { QuickCaptureProvider } from '@/components/layout/QuickCapture'
-import { SidebarProvider } from '@/components/ui/sidebar'
-import PageEditor from '@/pages/PageEditor'
-import { sharedSpace } from '@/api/fixtures/data/model'
 import { t } from '@/i18n'
-import { click, installDomShims, mount, settle, type FxMounted } from '@/testing/harness'
+import { click, settle } from '@/testing/harness'
+import { closeEditorPage, editorOf, installPageShims, openEditorPage } from '../editorPageKit'
 
 // Where the block handle must not be: for someone who cannot write, and while the history is shown over the editor.
 // The whole page is mounted over the fixture server, on a pointer that hovers.
@@ -25,51 +20,11 @@ beforeAll(() => {
     dispatchEvent: () => false,
     onchange: null,
   })) as typeof window.matchMedia
-  installDomShims()
-  if (!Range.prototype.getClientRects) {
-    Range.prototype.getClientRects = () => [] as unknown as DOMRectList
-    Range.prototype.getBoundingClientRect = () => new DOMRect()
-  }
-  document.elementFromPoint ??= () => null
+  installPageShims()
 })
 beforeEach(() => localStorage.clear())
+afterEach(closeEditorPage)
 
-let m: FxMounted | undefined
-afterEach(async () => {
-  await m?.unmount()
-  m = undefined
-})
-
-async function openPage(role: 'editor' | 'viewer') {
-  m = await mount(null, {
-    signIn: true,
-    fixtures: { mode: 'accounts' },
-    entries: (fx) => {
-      const space = sharedSpace(fx.data, role).info.id
-      const page = fx.on(space)('POST', '/pages', { folder: 'Notes', meta: { title: '当前页' }, body: '正文' })
-        .body as { id: string }
-      return [`/s/${space}/p/${page.id}`]
-    },
-    routes: [
-      {
-        path: '/s/:space/p/:id',
-        element: (
-          <SidebarProvider>
-            <QuickCaptureProvider>
-              <FileOpsProvider>
-                <PageEditor />
-              </FileOpsProvider>
-            </QuickCaptureProvider>
-          </SidebarProvider>
-        ),
-      },
-    ],
-  })
-  await settle(() => document.querySelector('.pb-prose') !== null, 'the editor')
-}
-
-const body = () => document.querySelector<HTMLElement>('.pb-prose')!
-const editorOf = () => (body() as unknown as { editor: Editor }).editor
 const grip = () => document.querySelector<HTMLElement>('[aria-label="块菜单"]')
 async function hover() {
   const editor = editorOf()
@@ -80,14 +35,14 @@ async function hover() {
 
 describe('the block handle in the page', () => {
   it('is beside the block under the pointer for someone who can write', async () => {
-    await openPage('editor')
+    await openEditorPage('正文')
     await hover()
     expect(grip()).not.toBeNull()
     expect(grip()!.closest('[inert]')).toBeNull()
   })
 
   it('is not there for someone who cannot write, and neither is a menu', async () => {
-    await openPage('viewer')
+    await openEditorPage('正文', 'viewer')
     await hover()
     expect(grip()).toBeNull()
     expect(document.querySelector('[aria-label="在下方添加"]')).toBeNull()
@@ -97,7 +52,7 @@ describe('the block handle in the page', () => {
   })
 
   it('is out of reach while the history is shown over the editor', async () => {
-    await openPage('editor')
+    await openEditorPage('正文')
     await hover()
     expect(grip()).not.toBeNull()
     await click(document.querySelector(`[aria-label="${t.history.open}"]`))

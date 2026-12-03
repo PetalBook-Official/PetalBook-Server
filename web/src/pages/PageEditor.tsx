@@ -98,6 +98,7 @@ import { AutoTextarea } from '@/components/editor/AutoTextarea'
 import { ImagePopover, LinkPopover, SelectionBubble } from '@/components/editor/BubbleToolbar'
 import { ConflictDialog } from '@/components/editor/ConflictDialog'
 import { EditorTools } from '@/components/editor/EditorTools'
+import { useKeyboardBar } from '@/components/editor/KeyboardBar'
 import { EditorToolbar } from '@/components/editor/EditorToolbar'
 import { TableControls } from '@/components/editor/table/TableControls'
 import { MovePageDialog } from '@/components/editor/MovePageDialog'
@@ -654,6 +655,8 @@ function EditorSession({ space, userId, initial }: { space: string; userId: stri
   useEffect(() => {
     if (editor) live.attachEditor(editor)
   }, [editor, live])
+  // On a phone with the keyboard up, the tools are in the bar above it and not at the top of the page.
+  const keyboardBar = useKeyboardBar(editor)
   // The role can change while the page is open (the list of spaces is read again).
   useEffect(() => {
     if (editor) setEditableQuietly(editor, !readOnly)
@@ -1308,7 +1311,7 @@ function EditorSession({ space, userId, initial }: { space: string; userId: stri
             >
               {editor && !readOnly && (
                 <div
-                  className={`sticky z-20 border-b bg-background/90 backdrop-blur ${mode === 'split' ? 'top-0' : 'top-(--topbar-h)'}`}
+                  className={`sticky z-20 border-b bg-background/90 backdrop-blur ${mode === 'split' ? 'top-0' : 'top-(--topbar-h)'} ${keyboardBar ? 'max-md:hidden' : ''}`}
                 >
                   <div className="mx-auto max-w-[720px] px-3">
                     <EditorToolbar editor={editor} />
@@ -1392,7 +1395,7 @@ function EditorSession({ space, userId, initial }: { space: string; userId: stri
                         <LinkPopover editor={editor} />
                         <ImagePopover editor={editor} />
                         <TableControls editor={editor} />
-                        <EditorTools editor={editor} />
+                        <EditorTools editor={editor} bar={keyboardBar} />
                       </>
                     )}
                   </>

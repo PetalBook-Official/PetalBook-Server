@@ -172,6 +172,8 @@ function Open({
         aria-selected={i === index}
         className={cn(
           'flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:min-h-11 pointer-coarse:py-2',
+          // In the panel above the keyboard a row is a thumb's target, whatever the pointer is said to be.
+          dock && 'min-h-11 py-2',
           i === index && 'bg-accent text-accent-foreground',
         )}
         onMouseMove={() => i !== index && setActive(i)}

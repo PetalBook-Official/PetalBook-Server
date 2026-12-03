@@ -1,67 +1,21 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act } from 'react'
-import type { Editor } from '@tiptap/core'
 import { docToMarkdown, type DocJSON } from '@/markdown'
 import { typeText } from '@/markdown/testTyping'
-import { FileOpsProvider } from '@/components/files/FileOps'
-import { QuickCaptureProvider } from '@/components/layout/QuickCapture'
-import { SidebarProvider } from '@/components/ui/sidebar'
-import PageEditor from '@/pages/PageEditor'
-import { sharedSpace } from '@/api/fixtures/data/model'
 import { t } from '@/i18n'
-import { click, installDomShims, mount, settle, type FxMounted } from '@/testing/harness'
+import { click, settle } from '@/testing/harness'
+import { bodyEl, closeEditorPage, editorOf, installPageShims, openEditorPage } from '../editorPageKit'
 import { openSlashMenu, slashOf } from './slashMenu'
 
 // The `/` menu in the page editor, mounted as the page is, over the fixture server.
 
-beforeAll(() => {
-  installDomShims()
-  if (!Range.prototype.getClientRects) {
-    Range.prototype.getClientRects = () => [] as unknown as DOMRectList
-    Range.prototype.getBoundingClientRect = () => new DOMRect()
-  }
-})
+beforeAll(installPageShims)
 beforeEach(() => localStorage.clear())
+afterEach(closeEditorPage)
 
-let m: FxMounted | undefined
-afterEach(async () => {
-  await m?.unmount()
-  m = undefined
-})
+const openPage = openEditorPage
 
-// Opens a page with `body` of a space someone else owns, in which the signed-in person has `role`.
-async function openPage(body: string, role: 'editor' | 'viewer' = 'editor') {
-  m = await mount(null, {
-    signIn: true,
-    fixtures: { mode: 'accounts' },
-    entries: (fx) => {
-      const space = sharedSpace(fx.data, role).info.id
-      const page = fx.on(space)('POST', '/pages', { folder: 'Notes', meta: { title: '当前页' }, body }).body as {
-        id: string
-      }
-      return [`/s/${space}/p/${page.id}`]
-    },
-    routes: [
-      {
-        path: '/s/:space/p/:id',
-        element: (
-          <SidebarProvider>
-            <QuickCaptureProvider>
-              <FileOpsProvider>
-                <PageEditor />
-              </FileOpsProvider>
-            </QuickCaptureProvider>
-          </SidebarProvider>
-        ),
-      },
-    ],
-  })
-  await settle(() => document.querySelector('.pb-prose') !== null, 'the editor')
-}
-
-const bodyEl = () => document.querySelector<HTMLElement>('.pb-prose')!
-const editorOf = () => (bodyEl() as unknown as { editor: Editor }).editor
 const markdown = () => docToMarkdown(editorOf().getJSON() as DocJSON).trim()
 const text = () => editorOf().state.doc.textContent
 const menu = () => document.querySelector<HTMLElement>('[data-testid="slash-menu"]')

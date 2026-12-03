@@ -1,6 +1,7 @@
-import { useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import type { Editor } from '@tiptap/core'
 import { BlockHandleLayer } from './block/BlockHandleLayer'
+import { KeyboardBar } from './KeyboardBar'
 import { blockHandleOf } from './block/BlockHandle'
 import { SlashMenu } from './slash/SlashMenu'
 import { useFilePickers } from './useFilePickers'
@@ -23,13 +24,16 @@ function Announcer({ editor }: { editor: Editor }) {
 }
 
 // What the page editor draws over its text besides the pickers and popovers of its own: the `/` menu, the handle
-// beside a block, and the file inputs the menu opens. Mounted only where the page can be written.
-export function EditorTools({ editor }: { editor: Editor }) {
+// beside a block, the bar above a phone's keyboard, and the file inputs the menu opens. Mounted only where the
+// page can be written. `bar` says the bar is up (see useKeyboardBar): the `/` menu is then drawn in its panel.
+export function EditorTools({ editor, bar }: { editor: Editor; bar: boolean }) {
   const { pickImage, pickFile, inputs } = useFilePickers(editor)
+  const [dock, setDock] = useState<HTMLElement | null>(null)
   return (
     <>
       {inputs}
-      <SlashMenu editor={editor} env={{ pickImage, pickFile }} />
+      <SlashMenu editor={editor} env={{ pickImage, pickFile }} dock={bar ? dock : null} />
+      {bar && <KeyboardBar editor={editor} onDock={setDock} />}
       <BlockHandleLayer editor={editor} />
       <Announcer editor={editor} />
     </>

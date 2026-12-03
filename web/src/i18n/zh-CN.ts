@@ -447,6 +447,13 @@ export const zhCN = {
     duplicated: '已创建副本',
     deleted: '已删除',
   },
+  // The bar above a phone's keyboard, and the panel over it.
+  keyboardBar: {
+    label: '编辑工具',
+    done: '收起键盘',
+    block: '这一块的操作',
+    panel: '块的操作',
+  },
   move: {
     title: '移动页面',
     help: '选择一个文件夹，或输入新的路径。',
