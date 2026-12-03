@@ -16,7 +16,6 @@ export type SectionId =
   | 'home'
   | 'members'
   | 'sync'
-  | 'offline'
   | 'import'
 export type GroupId = 'account' | 'space'
 
@@ -40,7 +39,6 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: 'home', group: 'space' },
   { id: 'members', group: 'space' },
   { id: 'sync', group: 'space' },
-  { id: 'offline', group: 'space' },
   { id: 'import', group: 'space' },
 ]
 
@@ -94,9 +92,6 @@ export function visibleSections(v: Visibility): SectionDef[] {
         return v.hasSpace && v.canWrite
       case 'members':
         return v.mode === 'accounts' && v.hasSpace && (v.canRead || v.canMembers === true || v.disabled === true)
-      case 'offline':
-        // A copy of the space on this device: for anyone who may read it, in either mode.
-        return v.hasSpace && v.canRead
       case 'sync':
         return v.mode === 'accounts' && v.hasSpace
     }

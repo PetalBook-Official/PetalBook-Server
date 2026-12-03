@@ -26,7 +26,7 @@ repositories and separate products.
 - By default everyone sees only their own content; shared spaces can be created,
   with access granted per person or per group.
 - AI can read and write through MCP.
-- Eventually usable offline, with desktop and mobile clients.
+- Eventually usable offline, with desktop and mobile clients (the native apps carry a local engine; the web keeps no offline copies).
 
 ### Non-goals
 
@@ -154,10 +154,9 @@ chain, if any engine package reaches a package outside the set:
 | The repository is bloated by attachments | A size limit; leave the storage interface ready for object storage |
 | An outside edit of the files breaks the header | Validate after fetch, flag the problem pages, do not lose content |
 | The two copies of the Git storage code drift apart before the module is extracted | Keep security-related files unchanged, sync the fixes |
-| Offline changes overwrite other people's content when they come back, or are lost on the device | All judgment is on the server; keep using `baseRev` and "never implicitly drop a draft"; what cannot be merged is saved as a conflict copy; content waiting to sync is never evicted on the device because of a space cap ([storage-and-sync.md §4.2](storage-and-sync.md#42-creating-a-space)) |
-| The browser clears offline data (iOS: 7 days for sites not installed, or storage full) | Install to the home screen, request persistent storage; unsynced changes stay visible in the UI and can be exported ([storage-and-sync.md §4.2, §4.5](storage-and-sync.md#42-creating-a-space)) |
+| Changes made offline in a native app overwrite other people's content when they come back, or are lost on the device | All judgment is on the server; keep using `baseRev` and "never implicitly drop a draft"; what cannot be merged is saved as a conflict copy; content waiting to sync is never evicted on the device because of a space cap ([storage-and-sync.md §4.2](storage-and-sync.md#42-creating-a-space)) |
 | An old app shell writes to the new server under the old contract | Check the API version before replay, and refresh first if it does not match ([storage-and-sync.md §4.3](storage-and-sync.md#43-remote-credentials-chosen-per-space)) |
-| A space of tens of thousands of pages makes offline sync slow | Fetch only the lightweight catalog and the bodies in scope, then afterwards fetch only changed ones via the change feed; the polling cost scales with the number of changes ([storage-and-sync.md §4.1](storage-and-sync.md#41-two-modes-chosen-per-space)) |
+| A space of tens of thousands of pages makes a native app's sync slow | The apps sync by Git, so only what changed is fetched, and the cost scales with the number of changes ([storage-and-sync.md §4.1](storage-and-sync.md#41-two-modes-chosen-per-space)) |
 | When two processes run at the same time (rolling restart), the cache and counters are inconsistent | A known limitation, written in each milestone; 5.3 shares via PostgreSQL |
 
 ## 13. Decided and open

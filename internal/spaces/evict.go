@@ -704,14 +704,6 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	if m.restoreStopped(id) {
 		return errSpaceGone // deleted meanwhile: its live place stays empty
 	}
-	// The index is kept: its epoch and sequence numbers stay, so the cursors of
-	// offline clients stay good, and the files that changed on the remote come
-	// in as changes at the first sync. Without the note (it fails, or the index
-	// was not closed cleanly) that sync starts a new epoch: clients walk the
-	// catalogue again, which is safe.
-	if err := space.NoteRestored(state); err != nil {
-		m.log.Warn("could not note the restore in the index; offline clients will read the catalogue again", "space", id, "error", err)
-	}
 	if err := os.Rename(tmp, root); err != nil {
 		return err
 	}
@@ -751,7 +743,7 @@ func (m *Manager) restoreStopped(id string) bool {
 // stopRestores keeps a space that is being deleted from being restored from its
 // remote (3.1): no restore starts for it from now on, one that runs is cancelled
 // and waited for (it puts nothing at the space's live place once stopped), and
-// its index-only handle (4.1) is closed. allowRestores undoes it, for a deletion
+// its index-only handle is closed. allowRestores undoes it, for a deletion
 // that did not happen or a space that comes back from the bin.
 func (m *Manager) stopRestores(ctx context.Context, id string) error {
 	m.ev.mu.Lock()
@@ -892,10 +884,6 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 		if err := sp.Close(); err != nil {
 			return busyf("It could not be closed cleanly: %v.", err)
 		}
-		// The head it closed at, for the offline heads (as closeIdle keeps it).
-		m.mu.Lock()
-		m.rememberHead(id, sp.Head())
-		m.mu.Unlock()
 	}
 	if err := m.evictHook("held"); err != nil {
 		return err

@@ -384,7 +384,7 @@ func (s *Space) moveFolderLocked(tx *txn, from, to string) (string, error) {
 	}
 	// The old names are forgotten outright rather than looked up: under a
 	// change of case they still answer on a file system that ignores it. One
-	// write: a poll of the change feed never sees the pages gone in between.
+	// write: a read never sees the pages gone in between.
 	if _, err := s.idx.Move(s.src, oldPages, visibleDirs(oldDirs), append(newPages, edited...), visibleDirs(newDirs)); err != nil {
 		return "", err
 	}

@@ -174,7 +174,7 @@ func TestAnSSOOnlyOrganisationAsksItsProofAndNothingElseDoes(t *testing.T) {
 			duo.do("POST", "/api/spaces/"+f.spaceB+"/pages", map[string]any{"title": "x"}, tenantHeader, h).want(t, 403, "tenant_sso_required")
 		}
 		duo.do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "tenant_sso_required")
-		for _, p := range []string{"/api/groups", "/api/people?q=a", "/api/settings", "/api/notifications", "/api/sync/heads", "/api/prefs"} {
+		for _, p := range []string{"/api/groups", "/api/people?q=a", "/api/settings", "/api/notifications", "/api/prefs"} {
 			duo.do("GET", p, nil, tenantHeader, f.tenB).want(t, 403, "tenant_sso_required")
 		}
 		duo.do("POST", "/api/spaces", map[string]any{"name": "New"}, tenantHeader, f.tenB).want(t, 403, "tenant_sso_required")
@@ -890,9 +890,6 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			t.Fatalf("the meta: %v", l)
 		}
 		// Across places, from the home: B's space is as one that is not there, and its problems are not listed.
-		if r := atHome.do("GET", "/api/sync/heads?space="+f.spaceB, nil).want(t, 200, ""); len(r.body["heads"].(map[string]any)) != 0 {
-			t.Fatalf("a head of B's space without B's proof: %s", r.raw)
-		}
 		for _, p := range []string{"/api/spaces", "/api/notifications", "/api/notifications/unread", "/api/account/tokens", "/api/account/grants"} {
 			r := atHome.do("GET", p, nil).want(t, 200, "")
 			for _, id := range b {
@@ -970,37 +967,6 @@ func TestAGrantIsAuthorisedByTheOrganisationsProofAtConsent(t *testing.T) {
 		}
 		// The personal home asks nothing.
 		dec(store.DefaultTenantID, home).want(t, 200, "")
-	})
-}
-
-// The heads of spaces ask each space's organisation for its proof; a space
-// whose organisation cannot be read is answered as one that is not there,
-// never with its head.
-func TestTheHeadsOfASpaceWhoseOrganisationIsUnknownAreMissing(t *testing.T) {
-	t.Parallel()
-	idp := proofIDP(t)
-	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
-		f := newProofFx(t, a, idp)
-		// Renamed before the rule turns on: B's administrator is asked for its single sign-on after.
-		f.admB.do("PATCH", "/api/spaces/"+f.spaceB, map[string]any{"name": "Renamed"}).want(t, 200, "")
-		f.ssoOnly(t, f.admB, f.tenB, true)
-		duo := f.signIn(t, "duo")
-		home := store.DefaultTenantID
-		heads := func() map[string]any {
-			t.Helper()
-			r := duo.do("GET", "/api/sync/heads?space="+f.spaceB, nil, tenantHeader, home).want(t, 200, "")
-			return r.body["heads"].(map[string]any)
-		}
-		if h := heads(); len(h) != 0 {
-			t.Fatalf("B's head without its proof: %v", h)
-		}
-		// Its row cannot be found: its tenant is unknown.
-		if _, err := a.st.Q().Exec(context.Background(), `DELETE FROM spaces WHERE id = ?`, f.spaceB); err != nil {
-			t.Fatal(err)
-		}
-		if h := heads(); len(h) != 0 {
-			t.Fatalf("the head of a space whose organisation is unknown: %v", h)
-		}
 	})
 }
 

@@ -651,7 +651,6 @@ const GROUP_ORDER = [
   'jobs',
   'users',
   'accounts',
-  'offline',
 ]
 const groupOf = (key: string) => key.split('.')[0]
 

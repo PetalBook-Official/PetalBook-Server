@@ -21,7 +21,6 @@ import { adminRoutes } from './routes/admin.ts'
 import { authRoutes } from './routes/auth.ts'
 import { draftRoutes } from './routes/drafts.ts'
 import { fileRoutes } from './routes/files.ts'
-import { syncRoutes } from './routes/sync.ts'
 import { checkRoutes } from './routes/check.ts'
 import { viewRoutes } from './routes/views.ts'
 import { areaRoutes } from './routes/area.ts'
@@ -80,7 +79,6 @@ export function createFixtureServer(options: FixtureOptions = {}): FixtureServer
     ...fileRoutes,
     ...draftRoutes,
     ...viewRoutes,
-    ...syncRoutes,
     ...checkRoutes,
     ...areaRoutes,
     ...orgRoutes,

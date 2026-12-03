@@ -130,7 +130,7 @@ func TestPrefsOfOneAreNeverReadOrWrittenByAnother(t *testing.T) {
 		f.root.do("GET", path, nil).want(t, 404, "not_found")
 		f.root.do("GET", "/api/spaces/"+pid+"/files/.petalbook/%2e%2e/.petalbook/prefs.yml", nil).want(t, 404, "not_found")
 		// The pages of a space are not where it is: it is in no listing, search or sync catalogue.
-		for _, q := range []string{"/pages", "/tree", "/sync/catalog?limit=50"} {
+		for _, q := range []string{"/pages", "/tree"} {
 			if r := f.memA.do("GET", "/api/spaces/"+pid+q, nil); r.code != 200 || strings.Contains(r.raw, "prefs") {
 				t.Errorf("%s: %d %s", q, r.code, r.raw)
 			}

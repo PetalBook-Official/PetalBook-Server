@@ -151,29 +151,24 @@ describe('the Tenants page', () => {
 })
 
 describe('the Settings page', () => {
-  it("has features.offline on both layers, named and explained, and a tenant's switch writes the tenant layer", async () => {
+  it("has a boolean on both layers, named and explained, and a tenant's switch writes the tenant layer", async () => {
     await open('settings')
     await settle(
-      () => document.querySelectorAll('[data-slot="setting-row"][data-key="features.offline"]').length === 2,
+      () => document.querySelectorAll('[data-slot="setting-row"][data-key="daily.own"]').length === 2,
       'the rows',
     )
-    const rows = [...document.querySelectorAll<HTMLElement>('[data-slot="setting-row"][data-key="features.offline"]')]
-    expect(rows[0].textContent).toContain(tt.settings.names['features.offline'])
-    expect(rows[0].textContent).toContain(tt.settings.helps['features.offline'])
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-slot="setting-row"][data-key="daily.own"]')]
+    expect(rows[0].textContent).toContain(tt.settings.names['daily.own'])
     expect(rows[0].querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('true')
-    expect(tt.settings.helps['features.offline']).toMatch(/feature_off/)
     await click(rows[1].querySelector('[role="switch"][aria-label$="' + tt.settings.follow + '"]'))
-    await click(rows[1].querySelector(`[role="switch"][aria-label="${tt.settings.names['features.offline']}"]`))
+    await click(rows[1].querySelector(`[role="switch"][aria-label="${tt.settings.names['daily.own']}"]`))
     await click(button(tt.settings.save, rows[1]))
     await settle(
-      () =>
-        m!.requests.some(
-          (r) => r.method === 'PUT' && r.url === '/api/admin/tenants/0000000000/settings/features.offline',
-        ),
+      () => m!.requests.some((r) => r.method === 'PUT' && r.url === '/api/admin/tenants/0000000000/settings/daily.own'),
       'saved',
     )
     expect(
-      JSON.parse(m!.requests.find((r) => r.url === '/api/admin/tenants/0000000000/settings/features.offline')!.body!),
+      JSON.parse(m!.requests.find((r) => r.url === '/api/admin/tenants/0000000000/settings/daily.own')!.body!),
     ).toEqual({ value: false })
   })
 

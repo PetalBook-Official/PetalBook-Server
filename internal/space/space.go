@@ -101,9 +101,6 @@ type Space struct {
 	// evicted is set for a space opened by OpenIndexOnly: it has an index and
 	// no files, so only what the index answers is available.
 	evicted bool
-	// settingsNote is the settings stamp the space had when it was last closed
-	// with its files (SettingsStamp of an evicted space).
-	settingsNote string
 
 	mu     sync.Mutex // serialises every change to files and the index
 	closed bool       // set by Close, under mu: later changes are refused before they write
@@ -196,20 +193,6 @@ func (e *ConflictError) Error() string { return "the page was changed by someone
 
 // indexFile is the name of a space's index in its state directory.
 const indexFile = "index.db"
-
-// StoredHead is the change cursor the index of the closed space with this state
-// directory was left at, read without opening the space (see index.StoredHead):
-// "" when there is none to give.
-func StoredHead(stateDir string) (string, error) {
-	return index.StoredHead(filepath.Join(stateDir, indexFile))
-}
-
-// NoteRestored notes in the closed index of the space with this state directory
-// that its clone was made again from the remote (see index.NoteRestored): the
-// change cursors handed out before stay good.
-func NoteRestored(stateDir string) error {
-	return index.NoteRestored(filepath.Join(stateDir, indexFile))
-}
 
 // Open prepares the directory (git init, .petalbook/, space.yml), opens the
 // index, brings it up to date with the files and starts the committer. On a
@@ -558,13 +541,7 @@ func (s *Space) Close() error {
 	if s.cm != nil {
 		err = s.cm.Close()
 	}
-	// The settings stamp is kept with the index, for the offline sync of the
-	// space when it is evicted and has no files to stamp (SettingsStamp).
-	var notes map[string]string
-	if !s.evicted {
-		notes = map[string]string{"settings": s.SettingsStamp()}
-	}
-	if cerr := s.idx.CloseWith(notes); err == nil {
+	if cerr := s.idx.Close(); err == nil {
 		err = cerr
 	}
 	return err
@@ -644,18 +621,7 @@ func OpenIndexOnly(opt Options) (*Space, error) {
 		}
 		return nil, err
 	}
-	// Once the space's directory is there, the full space owns the index
-	// (a restore moved it into place): this handle does not say, on closing,
-	// that the index was closed cleanly.
-	idx.SetCloseGuard(func() bool {
-		_, err := os.Lstat(root)
-		return errors.Is(err, fs.ErrNotExist)
-	})
 	s := &Space{root: root, stateDir: stateDir, name: opt.Name, idx: idx, log: log, now: time.Now, evicted: true}
-	if s.settingsNote, err = idx.StoredNote("settings"); err != nil {
-		idx.Close()
-		return nil, err
-	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	return s, nil
 }

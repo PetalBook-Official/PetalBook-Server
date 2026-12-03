@@ -14,10 +14,10 @@ import (
 // space: the columns and widths of the tables they use, the sort, whether
 // folders come first, which parts of the tour they have seen, and the like. It
 // is a file of the repository (so it travels with it) and nothing of a page:
-// the index does not see it, no page's history lists it, and the settings stamp
-// of the offline sync leaves it out. Who may read it is not decided here but by
-// whom the space may be opened for (a personal space only by its person; see
-// api/prefs.go, which never takes a space from the request).
+// the index does not see it, and no page's history lists it. Who may read it is
+// not decided here but by whom the space may be opened for (a personal space
+// only by its person; see api/prefs.go, which never takes a space from the
+// request).
 const PrefsFile = ".petalbook/prefs.yml"
 
 // MaxPrefsBytes is the most the file holds.

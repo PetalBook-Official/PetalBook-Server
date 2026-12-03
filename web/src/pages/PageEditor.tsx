@@ -1,4 +1,3 @@
-import { isOffline, useOffline } from '@/lib/offline/status'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, useBlocker, useNavigate, useParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -348,21 +347,9 @@ export default function PageEditor() {
       </>
     )
   }
-  // A session opened without the server read the page from this device. Once the server answers again the page is
-  // read from it and the editor opens afresh, so the drafts (here and on the server) are weighed against what the
-  // server has before anything can be typed.
-  const reopen = () => void qc.resetQueries({ queryKey: keys.page(space, id) }).then(() => setGained((n) => n + 1))
   // One session per page id. It reads `data` once: later cache updates must
   // never reset what the person is typing.
-  return (
-    <EditorSession
-      key={`${userId}/${space}/${data.id}/${gained}`}
-      space={space}
-      userId={userId}
-      initial={data}
-      onBackOnline={reopen}
-    />
-  )
+  return <EditorSession key={`${userId}/${space}/${data.id}/${gained}`} space={space} userId={userId} initial={data} />
 }
 
 function MissingPage({ space, id, userId }: { space: string; id: string; userId: string }) {
@@ -451,17 +438,7 @@ function watchLeave(done: Promise<void>, c: SaveController, id: string) {
   })
 }
 
-function EditorSession({
-  space,
-  userId,
-  initial,
-  onBackOnline,
-}: {
-  space: string
-  userId: string
-  initial: Page
-  onBackOnline: () => void
-}) {
+function EditorSession({ space, userId, initial }: { space: string; userId: string; initial: Page }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const urls = useUrls()
@@ -476,24 +453,11 @@ function EditorSession({
   const { write, manage } = useSpacePermissions()
   // The source view shows the body only; an administrator of the space can bring the header's YAML into it.
   const [withHeader, setWithHeader] = useState(false)
-  // Offline the page can be read and not changed (4.2 makes offline editing); what was typed stays in the browser's
-  // own draft.
-  const offline = useOffline()
-  const readOnly = !write || offline
+  const readOnly = !write
   const readOnlyRef = useRef(readOnly)
   useEffect(() => {
     readOnlyRef.current = readOnly
   })
-  // Opened from the copy on this device: the drafts are shown and nothing is sent; the editor opens afresh from the
-  // server once it answers (see PageEditor). One that was open when the network went stays, with what was typed.
-  const [openedOffline] = useState(isOffline)
-  const reopened = useRef(false)
-  useEffect(() => {
-    if (!openedOffline || offline || reopened.current) return
-    reopened.current = true
-    onBackOnline()
-  }, [openedOffline, offline, onBackOnline])
-
   // The page file, without the draft that came with it.
   const [file] = useState<Page>(() => {
     const { draft: _draft, ...rest } = initial
@@ -506,7 +470,6 @@ function EditorSession({
   const [ref] = useState(() => draftRefFor(userId, space, initial.id))
   const [drafts] = useState(() => draftStoreFor(ref))
   // What this browser kept is the text of someone who could write; it is not offered back.
-  // Being offline only stops typing: the drafts are weighed as on any open.
   const [local] = useState(() => (write ? loadDraft(ref) : null))
   const [restore] = useState(() =>
     planRestore(write ? initial : file, local, docToMarkdown, (md) => docToMarkdown(markdownToDoc(md))),
@@ -612,10 +575,8 @@ function EditorSession({
     }
   }, [controller, initial.id])
 
-  // Once, on open: show the draft that was found, or raise the conflict it implies. Offline the draft is only shown;
-  // the session that opens when the server is back does the rest.
+  // Once, on open: show the draft that was found, or raise the conflict it implies.
   useEffect(() => {
-    if (openedOffline) return
     switch (restore.kind) {
       case 'file':
         if (restore.dropLocal && local) drafts.clearIf(local.token)
@@ -638,7 +599,7 @@ function EditorSession({
         if (restore.dropLocal && local) drafts.clearIf(local.token)
         controller.enterConflict(restore.info, restore.unsaved)
     }
-  }, [restore, local, drafts, live, controller, openedOffline])
+  }, [restore, local, drafts, live, controller])
 
   // Tells the source view (when it is open) that something changed outside it.
   const noteRich = useRef<(what?: { fields?: boolean; force?: boolean }) => void>(() => {})
@@ -1157,12 +1118,9 @@ function EditorSession({
               className={`${topBarStatus} min-w-0 fold-1:gap-0 fold-1:[&>*]:gap-0 fold-1:[&>*]:text-[0px] fold-1:[&>button]:min-h-10 fold-1:[&>button]:min-w-10 fold-1:[&>button]:justify-center`}
             >
               {readOnly ? (
-                <span
-                  className="inline-flex items-center gap-1 text-xs"
-                  title={offline ? t.offline.readOnlyNote : t.permissions.readOnlyNote}
-                >
+                <span className="inline-flex items-center gap-1 text-xs" title={t.permissions.readOnlyNote}>
                   <Lock className="size-3.5" />
-                  {offline ? t.offline.readOnly : t.permissions.readOnly}
+                  {t.permissions.readOnly}
                 </span>
               ) : (
                 <SaveIndicator

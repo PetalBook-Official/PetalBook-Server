@@ -323,7 +323,6 @@ export const tenantsZhCN = {
       'registration.perHour': '每小时注册数',
       'legal.termsUrl': '服务条款链接',
       'legal.privacyUrl': '隐私政策链接',
-      'features.offline': '允许在设备上保存离线副本',
       'daily.own': '空间可以用自己的每日文案来源',
       'daily.api': '空间可以选外部接口',
       'daily.default': '没有来源的空间的每日文案默认',
@@ -444,8 +443,6 @@ export const tenantsZhCN = {
       'registration.mode':
         '默认凭邀请。全站的值管不属于任何组织的人；每个组织有自己的值，不受全站的限制。关闭会连邀请链接和邮箱域名加入也停掉。密码注册需要发信。',
       'registration.perHour': '一个租户一小时最多接受多少个注册。',
-      'features.offline':
-        '默认开。关掉后，同步接口答 403 feature_off（features.offline），网页端停止同步，并在下次启动或轮询时删除当前账号的离线副本。应用不对离线副本加密，人退出登录时会清掉。租户可以给自己关掉；全站的值是没有表态的租户的默认，全站可以锁定它（锁定的关对所有租户都是关）或限制为只能关。',
       'daily.default': '租户可以选本租户的空间或全站的外部接口；贴的文案仍只在全站。',
       'quota.spacesPerPerson':
         '一个人最多可以拥有多少个空间，0 是不限，到了上限就不能再建新的。给了 --max-spaces 时以参数为准。个人的上限在「用户和邀请」里设。',

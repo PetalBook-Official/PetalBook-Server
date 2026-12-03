@@ -100,8 +100,8 @@ export const queryClient: QueryClient = new QueryClient({
   mutationCache: new MutationCache({ onError: (e) => refreshFeaturesOnRefusal(queryClient, e) }),
   defaultOptions: {
     queries: {
-      // Reads are answered from the copy on the device when the server cannot be reached (src/lib/offline), so a
-      // query is not held back while the browser says it is offline.
+      // A query is not held back while the browser says it is offline: the request is made and fails with its own
+      // error, which the page shows.
       networkMode: 'always',
       refetchOnWindowFocus: false,
       // A 4xx will not get better by asking again.

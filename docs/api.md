@@ -3429,8 +3429,7 @@ reached, and tries again at the next opening.
 An evicted space has no clone on the server: `DATA/spaces/<id>` is removed. Its
 index, its records (members, remote, drafts) and its settings in the state
 database stay. Lists, the tree, tags, search (the space's and the global one),
-links and backlinks, the checks, and the offline sync's catalogue, changes
-and heads (see "Offline sync") are answered from the index without
+links and backlinks, and the checks are answered from the index without
 fetching anything, as fast as for a cached space. What the index does not
 hold is left out rather than fetched: a backlink's `excerpt` is `""` (it is
 the paragraph, read from the file), a listing has no tag colours and no type
@@ -3471,9 +3470,8 @@ restore and waits for it, up to 10 seconds:
    modification time the index recorded, so the index sees them as unchanged
    and the order "by update" is what it was; only the files that changed on
    the remote meanwhile are read again, as after a pull;
-4. the space opens as usual. Its index is the one it had: the change cursors
-   of offline clients stay good (no `410`), and what changed on the remote
-   meanwhile comes to them as changes (see "Offline sync").
+4. the space opens as usual. Its index is the one it had; the files that
+   changed on the remote meanwhile are brought into it by the first sync.
 
 For a space of 2 000 pages that is about 10 MB to fetch and 1 to 3 seconds;
 for 50 000 pages about 200 MB and some 20 to 40 seconds on a 100 Mbit/s link.
@@ -4140,8 +4138,7 @@ Other writers send their own base. The MCP `page_update` tool takes the `rev`
 the agent read; its `edits` are applied to the file as it is, and a whole
 `body` is rebased over the server's rewrites since that `rev`. An agent that
 changes the title and then sends a whole body reads the page again first (its
-answer carries the new `rev` only). The offline copy (`/sync/…`) only reads:
-writing offline is not supported, so it saves nothing.
+answer carries the new `rev` only).
 
 ### `PATCH /api/spaces/{space}/pages/{id}/props`
 
@@ -6093,7 +6090,7 @@ the database. The route takes no space and no person: it is always the
 caller's own, so nobody else's can be named; an API token or an
 administrator's view cannot reach it (`token_scope`); the file is no page, no
 attachment and no setting of the space, so no route serves it (a path with a
-dot in it is `404 not_found`), the index and the offline sync's catalogue do not
+dot in it is `404 not_found`), the index does not
 see it, and an export an administrator makes of a personal space leaves it out
 (an export with `history` carries the repository's history, which names the
 file in the commits that wrote it: a site administrator's export of a personal
@@ -6854,304 +6851,6 @@ changed since. Returns `{"page": Page item}`. Needs `write`.
 There is no tool to delete pages or folders, move folders, or change types,
 templates, settings or members.
 
-## Offline sync
-
-Milestone 4.1. These endpoints let a client keep a copy of some spaces on the
-device and bring it up to date by asking only for what changed. They change
-nothing on the server; writing back what was done offline is milestone 4.2.
-Every endpoint here works in both modes (in single-user mode the space is
-`default`) and with an API token; an OAuth access token is still for `/mcp`
-only (`403 token_scope`).
-
-They follow the rules of reads, tenants included (see "Tenants, registration
-and mail"): a space of another tenant answers as one that does not exist, and
-a person of a disabled tenant, or their token, is refused as on every other
-route (`401`). The spaces of a disabled tenant are `403 space_disabled` to
-everyone, as for their pages, and are never in `heads`.
-
-**Allowing offline copies.** The layered setting `features.offline` (site, tenant;
-allowed unless turned off, see "Settings by layer") decides whether the people
-of a tenant may keep copies on a device. A tenant administrator can turn it off
-for its own tenant. A site administrator (`PUT /api/admin/settings/features.offline`)
-sets what tenants that say nothing follow, and can lock it (`lower` `lock`: the
-site's value is the tenant's, so a locked `false` is off for every tenant) or
-restrict it to off (`lower` `restrict`, `options` `[false]`: a tenant may only
-turn it off). When it is
-off for the caller's tenant, **all four endpoints** (`sync/catalog`, `changes`,
-`sync/pages`, `heads`) answer `403 feature_off` with `feature` `features.offline`. This is decided
-after the sign-in and the token's own checks but before the space is opened: an evicted
-space is never restored for a request that is refused, and the answer is the
-same for every space id (one of another tenant, or one that does not exist,
-answers it too), so it tells nothing about the space. Nothing else changes: the rest of the API works as before. A client
-reads the effective value from `features` of `GET /api/settings`; when it is off it stops
-syncing and polling, and deletes the offline copies of the signed-in account
-on the next start or poll. The app does not encrypt the copies; the client
-clears them on sign-out.
-
-**One person, several organizations.** The setting, and the answers above, are those of the
-organization the request acts in (`X-PetalBook-Tenant`), so a client keeps the copies of a person
-**per organization**: what an organization's pages stored is never shown or synced while the client is
-in another, and switching organizations deletes none. A client syncs the organization it is in, asks
-`heads` for that organization's spaces only, and deletes an organization's copies when the person is no
-longer an active member of it, when the organization asks for a verification (single sign-on, a passkey,
-an emergency proof; see "Security rules per organisation"), when the setting is off there, and on
-sign-out (all of the person's). A session for one organization only, or an emergency proof, stores
-nothing. The web app does all of this (`docs/design/3-7.md`, "As built in PR 10").
-
-The server keeps no record of devices. A client holds a **change cursor** per
-space and asks what changed after it; nothing is registered, and a device that
-is never seen again leaves nothing behind.
-
-A client typically:
-
-1. walks the **catalogue** of a space once (`GET …/sync/catalog`), which also
-   hands it the change cursor taken before the walk began;
-2. fetches the bodies of the pages it wants (`GET …/sync/pages`);
-3. from then on asks `GET /api/sync/heads` for all its spaces at once, and
-   `GET …/changes` only for a space whose head differs from its cursor;
-4. when told `410 changes_expired`, walks the catalogue again and compares
-   `rev`s, fetching only the bodies whose `rev` changed.
-
-### Change cursor
-
-An opaque string. It names a point in the index of one space: an epoch, which
-is new every time the index is built from scratch (at an upgrade that changes
-the index, `POST …/reindex`, or when the index does not match the files), when
-the server opens an index that was not closed cleanly (a crash or a power cut
-may have taken its last writes), and when the first look at the files after
-the space is opened finds changes the index did not record (except after a
-restore of an evicted space, see below, whose changes come from its remote);
-and a sequence
-number. Every write of a page to the index (added, its file changed,
-renamed or moved, its links rewritten by the server, read again after a change
-made outside the server) gives the page a new sequence number, higher than any
-before; a page that is removed leaves a record of its removal. So "what changed
-after a cursor" is one range read of an index, whatever the size of the space,
-and a page that changed many times since is reported once, as it is now.
-
-A cursor is good for as long as the index keeps its epoch and the server still
-holds the removals after it: the last 100,000, and none older than 180 days.
-Otherwise the answer is `410 changes_expired`, and the client walks the
-catalogue again. A string that is not a cursor this server made is
-`400 invalid`.
-
-### Catalogue entry
-
-The light summary that a catalogue and a change list hold for a page: what a
-tree, a list, a search by title and a check of `rev` need, without the
-excerpt, the properties or the body.
-
-```json
-{"id": "01JD3K8Q7Z", "path": "Tang/暮雪.md", "folder": "Tang", "title": "暮雪",
- "label": "暮雪", "untitled": false, "tags": ["玉兰", "黄昏"], "type": "",
- "created": "2025-12-03", "updated": "2026-11-21T08:30:00Z",
- "rev": "3b18e512dba79e4c8300dd08aeb37f8e728b8dad"}
-```
-
-The fields mean what they mean in a page summary (see "Page summary");
-`title` and `created` are absent when the page has none. A page that was
-removed is `{"id": "01JD3K8Q7Z", "deleted": true}` in a change list (never in
-a catalogue).
-
-### `GET /api/spaces/{space}/sync/catalog`
-
-Needs `read`. Every page of the space, in the order the server holds them, a
-batch at a time.
-
-| name | meaning |
-|---|---|
-| `folder` | only pages in this folder and below it (repeatable, at most 50; the root, `""`, means all) |
-| `limit` | 1–5000, default 2000 |
-| `cursor` | the `next` of the previous batch |
-
-```json
-{"items": [/* catalogue entries */], "next": "opaque-or-empty",
- "changes": "change cursor", "tree": "k2f0…", "settings": "9a1c…"}
-```
-
-`changes` is in the first batch only (the one asked for without `cursor`): the
-change cursor as it was before the walk began. A page that changes while the
-client walks may be in the catalogue as it was or as it is; either way it is
-in `GET …/changes?since=` that cursor, so nothing is missed. `tree` and
-`settings` are as in a change list (below). `next` is `""` after the last
-batch. A batch is one range read of the index; no file is read.
-
-A `cursor` made for another set of `folder`s, or that is not one this server
-made, is `400 invalid`. A cursor outlives changes to the space (it names a
-position, not an offset), but not a rebuild of the index: then `410
-changes_expired`, and the walk starts again.
-
-### `GET /api/spaces/{space}/changes?since={cursor}&limit={n}`
-
-Needs `read`. What changed in the space after the change cursor `since`
-(required): the pages added, changed, renamed or moved, as catalogue entries,
-and the pages removed, in the order they last changed.
-
-| name | meaning |
-|---|---|
-| `since` | a change cursor (required) |
-| `limit` | 1–5000, default 1000 |
-
-```json
-{"items": [{"id": "01JD3K8Q7Z", "path": "Tang/暮雪.md", "…": "…", "rev": "3b18e5…"},
-           {"id": "01JD3K8Q80", "deleted": true}],
- "next": "change cursor", "more": false, "tree": "k2f0…", "settings": "9a1c…"}
-```
-
-- `next` is the cursor to keep: the client asks with it next time. It is the
-  head the answer was read at (so `GET /api/sync/heads` gives the same string
-  while nothing else changes), or, when `more` is `true`, the position of the
-  last change in `items`. When `since` is already the head, `items` is empty and
-  `next` is `since`.
-- `more` is `true` when there were more changes than `limit`; the client asks
-  again with `next` at once.
-- Each page is in the answer at most once, as it is now. A page removed and
-  then made again with the same id (moved out of the space and back, outside
-  the server) is a catalogue entry, not a removal.
-- `tree` changes whenever a folder is made, moved or removed, or the number of
-  pages in a folder changes. A folder's `updated` in that answer can change
-  without `tree` changing (a page was edited), so a client working offline
-  derives each folder's `updated` from the catalogue entries' `updated`
-  instead of from the tree it saved. The client then reads `GET …/tree` (and
-  `GET …/tags` if it shows tags). `settings` changes whenever a file the server
-  reads as settings changes (`.petalbook/space.yml`, `tags.yml`, the types and
-  the templates); the client then reads again what it uses of them (`…/types`,
-  `…/views`, `…/templates`, `…/tags`). Neither is a change of a page, so
-  neither is in `items`.
-- A change of a page's effective type that comes only from a folder binding
-  is a change of `settings`, not of the page.
-
-What counts is the index. In a space that follows a remote, changes made on
-the remote arrive with the space's next pull, which happens only while the
-space is open (see "Remote repository"). Changes made to the files outside the
-server arrive when the index sees them (see "Maintenance").
-
-Errors: `400 invalid` without `since`, or for a `since` or `limit` that cannot
-be used; `410 changes_expired` (see "Change cursor").
-
-### `GET /api/spaces/{space}/sync/pages?ids={id},{id},…`
-
-Needs `read`. Several pages at once, for filling the device's copy: 1 to 100
-page ids, comma-separated, each once.
-
-```json
-{"pages": [/* pages, as GET …/pages/{id} returns them, with the caller's draft */],
- "missing": ["01JD3K8Q81"], "rest": ["01JD3K8Q90"]}
-```
-
-- Each page is what `GET …/pages/{id}` returns, `draft` included when the
-  caller has one (the drafts of the whole request are read in one query).
-- `missing` lists the ids that are not pages of the space (any more). Left out
-  when empty.
-- An answer holds at most 8 MiB of pages; the pages that did not fit are listed
-  in `rest`, in the order asked, for the next request. The first page always
-  fits, whatever its size (a page file is at most 8 MiB). Left out when empty.
-
-`400 invalid` for no ids, more than 100, an id given twice, or one that is not
-in the form of a page id.
-
-### `GET /api/sync/heads?space={id}&space={id}…`
-
-The change cursor each space is at now, so that a client with many spaces can
-ask once and then read changes only where something changed. 1 to 100
-`space` parameters, each once.
-
-```json
-{"heads": {"01JD4A2K9P": "change cursor", "default": "change cursor"},
- "missing": ["01JD4A2K9Q"]}
-```
-
-- `heads` holds every space the caller may `read`; `missing` (left out when
-  empty) every other one, not telling a space that does not exist from one the
-  caller may not see. A disabled space is in `missing`, and so is every space
-  of a disabled tenant.
-- A head equal to the client's cursor means nothing changed; a different one
-  means the client calls `GET …/changes`. A head is not a promise that there are
-  changes: comparing it is cheap, reading the changes settles it.
-- A space that has not been open since the server started answers the head
-  its index was closed at, read from the index without opening the space. A
-  space with no index, or whose index was not closed cleanly, has no head to
-  give: its head is `""`, which is never a cursor, so the client asks for its
-  changes (which opens it); from then on its head is known, also after it
-  closes. A head read this way can be followed, when the space is opened, by
-  a new epoch (see "Change cursor"): the client then gets `410` and walks the
-  catalogue again.
-- A person who reaches a space only as an administrator, without being a member
-  of it, has no head for it (it is in `missing`): heads come from the
-  membership the server holds in memory, and a client that can read such a
-  space asks its changes directly.
-- The answer never opens or pulls a space: a space that is closed (idle, or
-  cleared from the disk by milestone 3.1) answers the head it had when it
-  closed, from memory, or after a restart from its index as above. So a device polling heads keeps no space open, and
-  a space that follows a remote and is closed shows the remote's changes only
-  once someone opens it.
-
-`400 invalid` for no `space`, more than 100, or one given twice.
-
-### Evicted spaces
-
-A space that milestone 3.1 evicted (see "Eviction") keeps its index, closed,
-and the sync treats it like any other closed space:
-
-- `heads` answers the head it was evicted at (from memory, or after a restart
-  from its index, read without opening it), and never opens or restores it.
-  A space with no index on disk answers `""`.
-- `sync/catalog` and `changes` are answered from its index without restoring
-  it. Their `settings` stamp is the one the space had when it was last open
-  with its files (`""` for a space evicted before the server kept it).
-- `sync/pages` reads the page files, so it restores the space first, as every
-  other read of a page does: it waits up to 10 seconds, then answers `503
-  restoring` with `Retry-After` (or `503 unavailable` when the remote cannot be
-  reached), and the client tries again later.
-- An index that cannot answer as it is (missing, or of another index version
-  because the server was upgraded while the space was evicted) is not used for
-  `sync/catalog`, `changes` or any other route answered from the index: the
-  space is restored instead, exactly as for `sync/pages` (`503 restoring`
-  while it takes longer than the wait). The old index is only looked at,
-  read-only, and is replaced only by the rebuild from the restored files; it is
-  never answered from empty. Such a rebuild starts a new epoch (`410` for older
-  cursors), like any index that must be built again.
-- While a restore puts the files in place (from the moment it closes the
-  index-only reader until the space is open in full), the routes answered from
-  the index answer `503 restoring` too, instead of reading the index the full
-  space is about to own.
-- A restore keeps the index: its epoch and sequence numbers stay, so a cursor
-  from before the eviction stays good, and the pages that changed on the remote
-  meanwhile are in the next `changes` with new sequence numbers. Only an index
-  that was not closed cleanly, or one that must be built again, starts a new
-  epoch (`410`). The `settings` stamp usually changes once after a restore
-  (the files were written again).
-
-### What a client is expected to do
-
-Not enforced by the server, but what it is built for:
-
-- Ask `heads` once a minute while the app is visible and online, and at once
-  when it comes back to the foreground or the network returns. Do not poll
-  `changes` for spaces whose head did not move.
-- Walk a catalogue in batches one after another, not in parallel; fetch bodies
-  at most 4 requests at a time. A walk that is cut off goes on with the `next`
-  it had (the batch cursor outlives changes to the space).
-- After a failure that is not the network (a `5xx`, say), wait before asking
-  that space again, longer each time (the web app: one poll period, doubling,
-  at most 30 minutes).
-- On `404` from any of these for a space, remove that space's copy from the
-  device (the caller can no longer read it). On `403 space_disabled`, keep the
-  copy, show it as read-only and stop asking until the space is in `heads`
-  again.
-
-**What it costs**, in a space of 50 000 pages (measured with
-`PETALBOOK_TIMING=1 go test -run TestChangeFeedInALargeSpace ./internal/space/`;
-the numbers are in docs/design/milestones/phase-4.md, "4.1 as built"): a
-`changes` with nothing new under a millisecond; a catalogue batch of 2000 about 15 to 20 ms; 100 bodies
-about 20 ms on an SSD; `heads` for 100 spaces a few microseconds each, and no
-disk (after a restart, about a millisecond once for each closed space, to read
-its head from its index). The index grows by one column and one small table, under 1% of its size.
-The `settings` stamp of an answer is made from the names, sizes and times of
-the files in `.petalbook/`, `.petalbook/types/` and `.petalbook/templates/` (three
-directory listings, as many entries as the space has settings, not as many as
-it has pages).
-
 ## Maintenance
 
 ### `POST /api/spaces/{space}/reindex`
@@ -7476,8 +7175,7 @@ not have the feature, the route is `403 feature_off` before its handler runs**
   (`features.tokens`, for the current tenant and for the tenant named in the body);
   `GET`/`POST /api/oauth/consent` (`features.mcp`, asked by the handler: it is that of the tenant the person
   chooses, so the route declares none);
-  `GET /api/sync/heads`, `…/sync/catalog`, `…/changes`, `…/sync/pages`
-  (`features.offline`); `POST /api/admin/tenants` (`features.tenancy`);
+  `POST /api/admin/tenants` (`features.tenancy`);
   `POST /api/account/emails`, `…/emails/verify`, `…/emails/primary` and
   `DELETE /api/account/emails/{email}` (`accounts.multipleEmails`, a feature
   that is off by default);
@@ -7532,7 +7230,6 @@ The settings of 3.3 (others join this table as they are made):
 | `quota.bytesPerPerson` | limit in bytes, or `null` | site, tenant, person | `null` | `allow` |
 | `quota.pagesPerPerson` | limit, or `null` | site, tenant, person | `null` | `allow` |
 | `daily.own`, `daily.api` | boolean (what a space may do) | site, tenant | `true` | `allow` |
-| `features.offline` | boolean (may people keep offline copies; see "Offline sync") | site, tenant | `true` | `allow` |
 | `daily.default` | the shape of `/api/admin/daily`'s `default`; a tenant may name a space of its own tenant or an interface | site, tenant | `null` | `allow` |
 
 - `daily.own` and `daily.api` are the 2.3 `allow` switches; `PUT
@@ -7584,7 +7281,7 @@ site-only setting that must be the same for every tenant says why in
 `users.emailNonAscii`) and is not in this list.
 
 ```json
-{"settings": [{"key": "features.offline", "kind": "boolean", "layers": ["site", "tenant"],
+{"settings": [{"key": "daily.useSiteApis", "kind": "boolean", "layers": ["site", "tenant"],
                "site": {"value": true, "lower": {"mode": "allow"}},
                "tenant": {"value": true, "lower": null, "inEffect": false, "siteLocked": true,
                           "siteRule": {"value": false, "lower": {"mode": "lock"}, "inEffect": true}},
@@ -7603,7 +7300,7 @@ held to in place of the site's (`null`: the site's). It is the site's own
 choice for that tenant, so it is not held to the site's `lower` for tenants;
 only the site's lock over everyone beats it (`siteRule.inEffect: false`, kept).
 This is how the site decides what one organisation may have: "Acme has no
-offline copies" is `features.offline` locked to `false` for Acme, "at most 10
+MCP" is `features.mcp` locked to `false` for Acme, "at most 10
 spaces a person in Acme" is `quota.spacesPerPerson` restricted to `max: 10` for
 Acme. `siteLocked` says the rule is a lock. Strongest first: the site's lock
 over everyone > the site's rule for the tenant > the tenant's value > the site's
@@ -7657,7 +7354,7 @@ or restored.
   administrators".
 
 ```json
-{"features": {"features.tokens": true, "features.offline": false},
+{"features": {"features.tokens": true, "features.mcp": false},
  "settings": [{"key": "daily.own", "effective": false, "space": {"canChange": false, "inEffect": false, "source": "tenant"}}]}
 ```
 
@@ -8834,7 +8531,7 @@ administrator deletes is gone at once. An item is kept for `recycle.days`
   started again and what is set aside is deleted, so an item is never stuck
   `moving` and a space is never left partial.
 - Deleting a space whose clone is being restored from its remote (3.1) stops
-  that restore and waits for it, and closes the space's index-only handle (4.1):
+  that restore and waits for it, and closes the space's index-only handle:
   nothing is written at its live place after the move.
 
 #### Recycle item
@@ -9395,7 +9092,7 @@ reason, and shows a banner "管理员查看，只读，已记录" while it lasts
   item is the tenant's: restoring it brings their personal space back with them. A site administrator reaches it as any space,
   with a view each time recorded.
 - `page_viewed` is recorded for `GET …/pages/{id}`, its history and versions,
-  `GET …/files/{path}` and `GET …/sync/pages` (one row an hour for each
+  `GET …/files/{path}` (one row an hour for each
   administrator and page or path), and, as the path `pages?body=1`, for a listing
   that asks for the pages' text.
 - A view of a space of a disabled tenant is `403 space_disabled`. The capability
@@ -9496,7 +9193,7 @@ of file, images included.
   - `POST …/import`: each file that would be written (a page, an attachment, a
     file of a zip); the import's own size stays `maxImport` (site only);
   - pages saved by `PUT`/`POST` of pages, drafts (`PUT …/draft`), commits, MCP's
-    `page_create` and `page_update`, and 4.2's offline replay: the size of the
+    `page_create` and `page_update`: the size of the
     page file as it would be written;
   - a commit to an attachment repository (3.1), which only uploads and imports
     make.
@@ -9507,7 +9204,7 @@ of file, images included.
 - **Refusal**: `413 file_too_large` with `{"limit": 10485760, "size": 23068672, "name": "street.jpg"}`
   (`size` is absent when the body was cut off at the limit). MCP answers a tool error with `code: "file_too_large"`.
 - `GET /api/meta`'s `maxUpload` is the effective value for the caller's tenant
-  (the site's for a caller not signed in); 4.1's offline uploads use it.
+  (the site's for a caller not signed in).
 - The effective value is read from the settings cache (one map lookup), never
   per layer on a request.
 - **As built.** The site's value is `--max-upload` and cannot be written
@@ -9523,8 +9220,7 @@ of file, images included.
   the first page or attachment over the limit is named and nothing is imported
   (`name` is the path in the zip). The upload endpoint's old `413 invalid` is
   now `413 file_too_large`; the `413 invalid` of a request body over `maxBody`
-  or `maxImport` stays as it was. 4.2's offline replay does not exist yet; it
-  goes through the same page writes, so it is judged by them.
+  or `maxImport` stays as it was.
 
 ### Audit
 
@@ -9896,7 +9592,7 @@ the **site layer's rule for that tenant** in the layered settings (owner,
   `features.idpAdmins` (default off),
   `features.adminView`, `features.auditDownload`, `features.tenantAudit`,
   `features.ownCaptcha`, `features.ownConnections`, `features.ownDaily`, `features.customRoles`, `mail.ownSender` (default
-  **off**), and the setting that already existed, `features.offline`. A feature is on unless a rule says otherwise. "This
+  **off**), and the setting that already existed. A feature is on unless a rule says otherwise. "This
   organisation does not have feature X" is X's value `false`, locked, for that
   tenant.
 - **A route declares its feature** (see "Features"): while the caller's tenant
@@ -10324,7 +10020,7 @@ tenant is set, see "Rules for a tenant"; "S!" is the server's alone):
 
 | Keys | Kind | Layers |
 |---|---|---|
-| `features.tokens`, `features.mcp`, `features.offline` | boolean | S, T |
+| `features.tokens`, `features.mcp` | boolean | S, T |
 | `features.ownSso`, `.domains`, `.idpAdmins`, `.adminView`, `.auditDownload`, `.tenantAudit`, `.ownCaptcha`, `.ownConnections`, `.ownDaily`, `.githubConnect`, `.customRoles`; `mail.ownSender` | boolean (features) | S + rule |
 | `features.passkeys`, `features.tenancy` | boolean | S! |
 | `signin.social` | list: provider slugs, or `["*"]` (default) | S, T (3.6 d3) |
@@ -12895,8 +12591,7 @@ The account's own session follows the personal home, which is the site's layer.
   no space), `PUT /api/session/tenant`, `GET /api/account`, the account's
   passkey routes, the verification below, signing out, and the public routes.
   Everything else that needs a session is gated. Lists that cross organisations
-  leave a closed one out: `GET /api/sync/heads` (its spaces are `missing`, as
-  is a space whose organisation cannot be read), the `groups` of
+  leave a closed one out: the `groups` of
   `GET /api/account`, the consent page's spaces, and the notifications (a notification about a space is
   stored under the space's tenant, and one told to an organisation's
   administrators under that organisation, so each is listed there alone; the
@@ -13256,7 +12951,7 @@ changes the account.
   key, acting in that organisation; never a write to `/api/users/{id}`), and
   `GET /api/meta`, `GET /api/session`, `POST /api/login`, `POST /api/logout`,
   `PUT /api/session/tenant` (to that organisation only), `GET /api/spaces`,
-  `GET /api/sync/heads`, `GET /api/groups`, `GET /api/people`,
+  `GET /api/groups`, `GET /api/people`,
   `GET /api/settings`, `GET /api/notifications`, `GET /api/notifications/unread`,
   `POST /api/notifications/read`, the sign-in starts and callbacks
   (`/api/auth/…`: providers, discover, `{kind}/{slug}/start`, the callbacks,

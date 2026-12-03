@@ -341,7 +341,7 @@ func TestLabelAndExcerpt(t *testing.T) {
 }
 
 func TestExcerptKeepsTaskState(t *testing.T) {
-	// The same cases run in the web app's offline reader (web/src/lib/offline/reader.test.ts).
+	// The same cases run in the web app's fixtures (web/src/lib/excerpt.test.ts).
 	raw, err := os.ReadFile("testdata/excerpts.json")
 	if err != nil {
 		t.Fatal(err)

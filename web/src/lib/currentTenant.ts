@@ -25,8 +25,7 @@ export function adoptCurrentTenantId(id: string | null): void {
 }
 
 // A request carries the organisation it was made for, not the one the tab is in when it is sent or answered: what an
-// organisation's query client runs (lib/tenantClient), and what the copies of one organisation sync (lib/offline), keeps
-// its organisation however the tab moves meanwhile. As for the console's scope (lib/adminScope): a function run for an
+// organisation's query client runs (lib/tenantClient) keeps its organisation however the tab moves meanwhile. As for the console's scope (lib/adminScope): a function run for an
 // organisation (runInTenant) makes its requests before its first await for it, and every request made later with the
 // abort signal it was given (bindTenant). Anything else (a component's own call) is made for the tab's organisation.
 const bySignal = new WeakMap<AbortSignal, string>()

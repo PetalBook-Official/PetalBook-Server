@@ -33,7 +33,6 @@ export const apiErrorsEn: ApiErrorTexts = {
       : `The file is over the limit for one file${p.limit ? ` of ${p.limit}` : ''}.`,
   space_full: 'This space is full and cannot hold more.',
   exports_full: 'The exports already take all the room they may. Delete some, or wait for them to expire.',
-  changes_expired: 'The offline position is too old. Read the catalogue again.',
 
   // Spaces, members and groups.
   space_disabled: 'This space has been disabled by an administrator.',

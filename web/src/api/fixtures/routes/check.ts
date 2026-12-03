@@ -60,4 +60,5 @@ export const checkRoutes: Route[] = [
       } as Page
     },
   ],
+  ['POST', '/api/spaces/:space/reindex', (c) => ({ pages: spaceOf(c).pages.length, ms: 0 })],
 ]

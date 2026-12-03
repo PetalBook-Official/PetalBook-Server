@@ -331,7 +331,6 @@ type Manager struct {
 
 	authors authorCache // names for commits, by user id (see AuthorByID)
 
-	heads map[string]string // space id -> the change cursor it had when it was last closed (guarded by mu; see heads.go)
 	syncs map[string]string // space id -> state of its remote, for Info.Sync (guarded by mu; nil until first needed)
 	// settled is the last state of each space's remote that was not "offline",
 	// what a notice is told against (notify.go; guarded by mu).
@@ -1483,9 +1482,6 @@ func (m *Manager) Close() error {
 			if err := e.sp.Close(); err != nil {
 				errs = append(errs, err)
 			}
-			m.mu.Lock()
-			m.rememberHead(openID(open, e), e.sp.Head())
-			m.mu.Unlock()
 		}
 	}
 	m.mu.Lock()
@@ -1737,7 +1733,6 @@ func (m *Manager) closeIdle(id string, e *opening) bool {
 		m.log.Warn("closing an idle space", "space", id, "error", err)
 	}
 	m.mu.Lock()
-	m.rememberHead(id, e.sp.Head())
 	if m.open[id] == e {
 		delete(m.open, id)
 	}

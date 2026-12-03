@@ -318,7 +318,6 @@ func TestEmergencyEntry(t *testing.T) {
 		em.do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "emergency_scope")
 		in(em, f.tenB).want(t, 403, "emergency_scope")
 		em.do("POST", "/api/account/tokens", map[string]any{"name": "t", "access": "read", "tenant": f.tenB, "spaces": []string{f.spaceB}}).want(t, 403, "emergency_scope")
-		em.do("GET", "/api/sync/heads?space="+f.spaceB, nil, tenantHeader, store.DefaultTenantID).want(t, 200, "")
 		// The audit row and the other administrators' notification and mail.
 		a.auth.FlushAudit(context.Background())
 		if r := f.root.do("GET", "/api/admin/audit?kind=emergency_signin", nil, scopeHeader, "tenant:"+f.tenB).want(t, 200, ""); strings.Count(r.raw, `"kind":"emergency_signin"`) != 1 || !strings.Contains(r.raw, "adm-b") {

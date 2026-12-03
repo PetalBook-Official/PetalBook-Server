@@ -4,7 +4,6 @@ import { t } from '@/i18n'
 import { apiErrorText, type ErrorParams } from '@/i18n/apiErrors'
 import { featureName } from '@/i18n/featureNames'
 import { formatBytes } from '@/lib/bytes'
-import { noteNetworkOk } from '@/lib/offline/status'
 import { forgetLastAccount } from '@/lib/lastAccount'
 import { scopeHeaderFor, scopeOfRequest } from '@/lib/adminScope'
 import { viewAsHeaders, viewAsId } from '@/lib/viewAs'
@@ -39,11 +38,7 @@ import type {
   DailySettings,
   FavoriteList,
   FavoriteRef,
-  CatalogBatch,
-  ChangeList,
   CreatePageInput,
-  SyncHeads,
-  SyncPages,
   DraftInput,
   DraftReceipt,
   BatchPagesInput,
@@ -219,27 +214,7 @@ export function errorParams(code: string, body: unknown, retryAfter: number | un
   }
 }
 
-// --- the copy on this device (milestone 4.1) ---------------------------------------------
-//
-// When a read cannot reach the server, the copy of the space on this device answers it, if there is one
-// (src/lib/offline). The module that does so registers itself here, so this one needs nothing from it; and when the
-// person signs out, it is told whose copy to delete.
-
-export interface OfflineHooks {
-  // Answers a GET (`path` is without the /api prefix) from the device, from the copy of the organisation the request
-  // was made for (`tenant`, null: none named); undefined when it does not. May throw an ApiError (a page that was not
-  // kept).
-  read?: (path: string, tenant: string | null) => Promise<unknown>
-  // Called after a sign-out with the id of the person who signed out, to delete their copies.
-  signedOut?: (user: string) => Promise<void>
-  // Called when a request was answered from the device, not by the server.
-  answered?: () => void
-}
-let offlineHooks: OfflineHooks = {}
-export function setOfflineHooks(h: OfflineHooks) {
-  offlineHooks = h
-}
-// Who is signed in, as far as this tab has seen: the copies on the device are theirs.
+// Who is signed in, as far as this tab has seen.
 let knownUser: string | null = null
 export const currentUserId = () => knownUser
 export function rememberUser(id: string | null) {
@@ -445,8 +420,8 @@ export async function ensureFresh(): Promise<boolean> {
 }
 
 export async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-  // The organisation the request is made for, decided now, before the first await (lib/currentTenant): its header, the
-  // copy that answers it offline, and what its refusal is about.
+  // The organisation the request is made for, decided now, before the first await (lib/currentTenant): its header and what its
+  // refusal is about.
   const tenant = tenantOfRequest(opts.signal)
   try {
     try {
@@ -507,22 +482,9 @@ async function send<T>(
     })
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError' && !timedOut(e, signal)) throw e
-    // A read that cannot reach the server may be answered by the copy on this device.
-    // Never in a view as a person: the copy on this device is the administrator's own.
-    if (method === 'GET' && offlineHooks.read && viewAsId() === null) {
-      const local = await offlineHooks.read(path, tenant).catch((err) => {
-        if (err instanceof ApiError) throw err
-        return undefined
-      })
-      if (local !== undefined) {
-        offlineHooks.answered?.()
-        return local as T
-      }
-    }
     if (timedOut(e, signal)) throw new ApiError(0, 'timeout', t.errors.timeout)
     throw new ApiError(0, 'network', t.errors.network)
   }
-  noteNetworkOk()
   if (res.status === 204) return undefined as T
   let text: string
   try {
@@ -819,21 +781,6 @@ export function spaceApi(space: string) {
 
     reindex: () => request<{ pages: number; ms: number }>(base('/reindex'), { method: 'POST' }),
 
-    // Offline sync (docs/api.md, "Offline sync"): the catalogue a batch at a time, what changed after a change
-    // cursor (410 `changes_expired` when it is too old), and several pages at once.
-    syncCatalog: (params: { folders?: string[]; limit?: number; cursor?: string } = {}, signal?: AbortSignal) => {
-      const q = new URLSearchParams()
-      for (const f of params.folders ?? []) q.append('folder', f)
-      if (params.limit) q.set('limit', String(params.limit))
-      if (params.cursor) q.set('cursor', params.cursor)
-      const qs = q.toString()
-      return request<CatalogBatch>(base(`/sync/catalog${qs ? `?${qs}` : ''}`), { signal })
-    },
-    changes: (since: string, limit?: number, signal?: AbortSignal) =>
-      request<ChangeList>(base(`/changes?since=${enc(since)}${limit ? `&limit=${limit}` : ''}`), { signal }),
-    syncPages: (ids: string[], signal?: AbortSignal) =>
-      request<SyncPages>(base(`/sync/pages?ids=${ids.map(enc).join(',')}`), { signal }),
-
     // The people of the space (accounts mode). `user` is a member's `userId`.
     members: (signal?: AbortSignal) => request<MembersResponse>(base('/members'), { signal }),
     // Everyone who can reach the space, through their own role or a group, a cursor page at a time.
@@ -917,14 +864,11 @@ export const api = {
     rememberUser(r.user.id)
     return r
   },
-  // Signing out deletes this person's copies on the device (they are not encrypted: see the offline settings).
   logout: async () => {
-    const who = knownUser
     await request<void>('/logout', { method: 'POST' })
     // On purpose: the browser forgets who it was too (a session that ended by itself keeps it).
     forgetLastAccount()
     knownUser = null
-    if (who) await offlineHooks.signedOut?.(who).catch(() => undefined)
   },
   // What the sign-in page draws: the enabled providers, the mode in effect and whether passkeys work.
   providers: (signal?: AbortSignal, tenant?: string) =>
@@ -1171,10 +1115,6 @@ export const api = {
   // Either field or both; the server refuses a body with neither.
   updateSpace: (id: string, patch: { name?: string; inbox?: string }) =>
     request<SpaceInfo>(`/spaces/${enc(id)}`, { method: 'PATCH', body: patch }),
-
-  // The change cursor each of the spaces is at (1 to 100), from the server's memory.
-  syncHeads: (spaces: string[], signal?: AbortSignal) =>
-    request<SyncHeads>(`/sync/heads?${spaces.map((s) => `space=${enc(s)}`).join('&')}`, { signal }),
 
   // --- administration (administrators, accounts mode) ---
   // One space as the list has it; 404 for an id that is no space.

@@ -63,7 +63,7 @@ func TestTheSettingsAnswerSaysWhichFeaturesTheTenantHasAndIsRevalidated(t *testi
 		b := get(f.memB, "").want(t, 200, "")
 		tagB := b.resp.Header.Get("ETag")
 		fb := featuresOf(b)
-		if tagB == "" || b.resp.Header.Get("Cache-Control") != "private, no-cache" || fb["features.tokens"] != true || fb["features.offline"] != true || fb["mail.ownSender"] != false {
+		if tagB == "" || b.resp.Header.Get("Cache-Control") != "private, no-cache" || fb["features.tokens"] != true || fb["mail.ownSender"] != false {
 			t.Fatalf("%s: %s", tagB, b.raw)
 		}
 		if _, ok := fb["features.mcp"]; !ok || fb["storage.assets"] != nil {

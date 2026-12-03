@@ -31,7 +31,6 @@ export const apiErrorsZhCN: ApiErrorTexts = {
       : `文件超过了单个文件的上限${p.limit ? ` ${p.limit}` : ''}。`,
   space_full: '这个空间已满，放不下更多了。',
   exports_full: '导出文件占满了可用的空间，请先删除一些，或等它们过期。',
-  changes_expired: '离线记录的位置太旧了，请重新读取目录。',
 
   // Spaces, members and groups.
   space_disabled: '这个空间已被管理员停用。',

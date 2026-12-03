@@ -46,7 +46,7 @@ and the known issues together.
 - [milestones/phase-3-tenants.md](design/milestones/phase-3-tenants.md): Phase 3, tenants: the 3.3 contract (tenants, layered settings, mail, registration, quotas) and as built
 - [milestones/phase-3-storage.md](design/milestones/phase-3-storage.md): Phase 3, storage management (3.5): recycle bin, deleting spaces and people, archive, storage pressure
 - [milestones/phase-3-autonomy-and-providers.md](design/milestones/phase-3-autonomy-and-providers.md): Phase 3, tenant autonomy (3.6), several organizations per person (3.7), GitLab and Gitea (3.8), avatars and brand icons (3.9)
-- [milestones/phase-4.md](design/milestones/phase-4.md): Phase 4, offline and clients: offline sync (4.1), service worker, desktop and mobile directions
+- [milestones/phase-4.md](design/milestones/phase-4.md): Phase 4, offline and clients: the web keeps no offline copies (note of 2026-12-03); the text of 4.1 to 4.5 is the record of the design, desktop and mobile directions
 - [milestones/phase-5.md](design/milestones/phase-5.md): Phase 5, everything else not yet scheduled (including 5.17 redundancy)
 
 ## Reserved and decisions

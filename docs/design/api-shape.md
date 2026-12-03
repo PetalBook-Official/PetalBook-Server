@@ -13,8 +13,6 @@ reuse it.
 - `POST /api/spaces/{s}/pages/{id}/commit`
 - `GET /api/spaces/{s}/pages/{id}/history`
 - `POST /api/spaces/{s}/assets`
-- `GET /api/spaces/{s}/changes?since={rev}`: what changed after a given
-  version (used for sync)
 - `GET /api/search?q=`: across all spaces visible to the current user
 
 `baseRev` and `changes` are designed from the first phase for offline sync,

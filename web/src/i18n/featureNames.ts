@@ -8,7 +8,6 @@ import { lang } from './index.ts'
 const zhCN: Record<FeatureKey, string> = {
   'features.tokens': '访问令牌',
   'features.mcp': 'MCP',
-  'features.offline': '离线副本',
   'features.tenancy': '多个组织',
   'features.passkeys': '通行密钥',
   'features.adminView': '管理员查看空间内容',
@@ -30,7 +29,6 @@ const zhCN: Record<FeatureKey, string> = {
 const en: Record<FeatureKey, string> = {
   'features.tokens': 'API tokens',
   'features.mcp': 'MCP',
-  'features.offline': 'offline copies',
   'features.tenancy': 'several organisations',
   'features.passkeys': 'passkeys',
   'features.adminView': 'administrators viewing space contents',

@@ -741,48 +741,40 @@ func (s statSpy) Stat(rel string) (index.FileInfo, error) {
 	return s.Source.Stat(rel)
 }
 
-// A folder move is one write of the index: a poll of the change feed while it is
-// under way never sees the pages that move as removed.
+// A folder move is one write of the index: a read while it is under way never
+// sees the pages that move as missing.
 func TestMoveFolderIsOneIndexWrite(t *testing.T) {
 	t.Parallel()
 	s := open(t)
 	a := mustCreate(t, s, "随笔", meta("title", "一"), "x\n")
 	b := mustCreate(t, s, "随笔/深", meta("title", "二"), "y\n")
-	before := s.idx.Head()
 	var mu sync.Mutex
-	var seen []string
+	var counts []int
 	s.src = statSpy{s.src, func() {
 		mu.Lock()
 		defer mu.Unlock()
-		cl, err := s.idx.Changes(before, 1000)
+		n, err := s.idx.Count()
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		for _, it := range cl.Items {
-			if it.Deleted {
-				seen = append(seen, it.ID)
-			}
-		}
+		counts = append(counts, n)
 	}}
 	if _, err := s.MoveFolder(Author{}, "随笔", "归档"); err != nil {
 		t.Fatal(err)
 	}
-	if len(seen) != 0 {
-		t.Fatalf("a poll during the move saw %v removed", seen)
+	if len(counts) == 0 {
+		t.Fatal("nothing was read during the move: the check below proved nothing")
 	}
-	cl, err := s.idx.Changes(before, 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved := map[string]string{}
-	for _, it := range cl.Items {
-		if it.Deleted {
-			t.Fatalf("%s reported as removed after the move", it.ID)
+	for _, n := range counts {
+		if n != 2 {
+			t.Fatalf("a read during the move saw %d pages, want 2 (%v)", n, counts)
 		}
-		moved[it.ID] = it.Path
 	}
-	if moved[a.ID] != "归档/一.md" || moved[b.ID] != "归档/深/二.md" {
-		t.Fatalf("%v", moved)
+	for id, want := range map[string]string{a.ID: "归档/一.md", b.ID: "归档/深/二.md"} {
+		got, err := s.Get(id)
+		if err != nil || got.Path != want {
+			t.Fatalf("%s is at %q (%v), want %q", id, got.Path, err, want)
+		}
 	}
 }
