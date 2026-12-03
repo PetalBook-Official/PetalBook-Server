@@ -1,0 +1,33 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getUploadOriginal, UPLOAD_ORIGINAL_KEY } from '@/lib/uploadPrefs'
+import { cleanup, mount, pageEditor } from './pageTestKit'
+import { useFilePickers } from './useFilePickers'
+
+// The picker for pictures is opened compressed or as they are, and the choice is remembered where the image menu
+// of the toolbar remembered it (the same preference the settings and the image's popover show).
+
+beforeEach(() => localStorage.clear())
+afterEach(cleanup)
+
+let pickers: ReturnType<typeof useFilePickers> | null = null
+function Probe({ editor }: { editor: ReturnType<typeof pageEditor> }) {
+  pickers = useFilePickers(editor)
+  return pickers.inputs
+}
+
+describe('picking images', () => {
+  it('remembers whether the originals are uploaded, and opens the picker', async () => {
+    const editor = pageEditor('甲\n')
+    const { host } = await mount(editor, <Probe editor={editor} />)
+    const input = host.querySelector<HTMLInputElement>('input[accept="image/*"]')!
+    const opened = vi.spyOn(input, 'click').mockImplementation(() => {})
+    await act(async () => pickers!.pickImage(true))
+    expect(localStorage.getItem(UPLOAD_ORIGINAL_KEY)).toBe('1')
+    expect(getUploadOriginal()).toBe(true)
+    await act(async () => pickers!.pickImage(false))
+    expect(getUploadOriginal()).toBe(false)
+    expect(opened).toHaveBeenCalledTimes(2)
+  })
+})

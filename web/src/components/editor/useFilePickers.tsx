@@ -1,9 +1,14 @@
 import { useRef } from 'react'
 import type { Editor } from '@tiptap/core'
+import { setUploadOriginal } from '@/lib/uploadPrefs'
 import { uploadFiles, type UploadMode } from './pageFiles'
 
 // The two hidden file inputs of the editor, for whatever opens them: pictures and any file. The editor keeps its
 // selection while a picker is open, so the files go where the cursor was. `inputs` is to be drawn once, anywhere.
+//
+// Pictures are picked to be compressed or as they are (`original`). The choice is remembered as the image menu of
+// the toolbar remembered its tick: in the preference that the settings and an image's popover show, and that
+// pasted and dropped pictures follow too.
 export function useFilePickers(editor: Editor) {
   const images = useRef<HTMLInputElement>(null)
   const files = useRef<HTMLInputElement>(null)
@@ -16,7 +21,10 @@ export function useFilePickers(editor: Editor) {
   }
 
   return {
-    pickImage: () => images.current?.click(),
+    pickImage: (original: boolean) => {
+      setUploadOriginal(original)
+      images.current?.click()
+    },
     pickFile: () => files.current?.click(),
     inputs: (
       <>

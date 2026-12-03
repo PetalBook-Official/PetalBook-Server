@@ -435,6 +435,7 @@ export const en: Messages = {
       table: 'Table',
       rule: 'Divider',
       image: 'Image',
+      imageOriginal: 'Image, original size',
       file: 'File',
       page: 'Link to a page',
       footnote: 'Footnote',

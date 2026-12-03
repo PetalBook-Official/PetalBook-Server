@@ -423,6 +423,7 @@ export const zhCN = {
       table: '表格',
       rule: '分割线',
       image: '图片',
+      imageOriginal: '图片（原图，不压缩）',
       file: '附件',
       page: '链接到页面',
       footnote: '脚注',
