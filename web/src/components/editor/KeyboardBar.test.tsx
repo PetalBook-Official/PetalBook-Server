@@ -5,6 +5,7 @@ import { docToMarkdown, type DocJSON } from '@/markdown'
 import { typeText } from '@/markdown/testTyping'
 import { click, settle } from '@/testing/harness'
 import { closeEditorPage, editorOf, installPageShims, openEditorPage } from './editorPageKit'
+import { blockHandleOf } from './block/BlockHandle'
 
 // The bar above a phone's keyboard and the panel over it. jsdom has no keyboard and no visual viewport: the
 // viewport is stood in for by an object the tests change.
@@ -234,6 +235,50 @@ describe('the panel', () => {
     await click(byLabel('这一块的操作'))
     expect(panel()!.classList.contains('hidden')).toBe(true)
     expect(q('.pb-block-active')).toBeNull()
+  })
+
+  it('after a move the text keeps the focus, the block the cursor and its outline, and the panel stays open', async () => {
+    await up('甲\n\n乙乙\n\n丙\n')
+    const editor = editorOf()
+    await act(async () => void editor.commands.setTextSelection(editor.state.doc.child(0).nodeSize + 2))
+    await tick()
+    await click(byLabel('这一块的操作'))
+    for (const label of ['下移', '下移', '上移']) {
+      const button = panelButton(label)
+      // A tap can focus the button before its click (the browser's own focus on a tap): it gives the focus back.
+      await act(async () => button.focus())
+      expect(document.activeElement, label).toBe(editor.view.dom)
+      await click(button)
+      await tick()
+      expect(editor.view.hasFocus(), label).toBe(true)
+      expect(editor.state.selection.$from.parent.textContent, label).toBe('乙乙')
+      expect(editor.state.selection.$from.parentOffset, label).toBe(1)
+      expect(blockHandleOf(editor).state.menu, label).toBe('bar')
+      expect(panel()!.classList.contains('hidden'), label).toBe(false)
+      expect(q('.pb-block-active')!.textContent, label).toBe('乙乙')
+      expect(bar(), label).not.toBeNull()
+    }
+    expect(markdown()).toBe('甲\n\n乙乙\n\n丙')
+    // The buttons of the bar give the focus back too.
+    await act(async () => byLabel('撤销').focus())
+    expect(document.activeElement).toBe(editor.view.dom)
+  })
+
+  it('duplicate, delete and turn-into close the panel and leave the focus in the text', async () => {
+    for (const label of ['创建副本', '删除', '标题 1']) {
+      await up('甲\n\n乙\n')
+      const editor = editorOf()
+      await act(async () => void editor.commands.setTextSelection(2))
+      await tick()
+      await click(byLabel('这一块的操作'))
+      await act(async () => panelButton(label).focus())
+      await click(panelButton(label))
+      await tick()
+      expect(editor.view.hasFocus(), label).toBe(true)
+      expect(blockHandleOf(editor).state.menu, label).toBeNull()
+      expect(panel()!.classList.contains('hidden'), label).toBe(true)
+      await closeEditorPage()
+    }
   })
 
   it('turns the block into something else, copies it and deletes it, and then closes', async () => {

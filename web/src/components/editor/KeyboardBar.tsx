@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { t } from '@/i18n'
 import { UrlInput } from './BubbleToolbar'
 import { BlockPanel } from './block/BlockPanel'
+import { keepFocus } from './keepFocus'
 import { blockHandleOf, outlineBlock } from './block/BlockHandle'
 import { selectedBlock } from './block/blockOps'
 import { openSlashMenu, slashOf } from './slash/slashMenu'
@@ -105,6 +106,7 @@ function useCaretAbove(editor: Editor, inset: number) {
 }
 
 function BarButton({
+  editor,
   label,
   active,
   expanded,
@@ -112,6 +114,7 @@ function BarButton({
   onClick,
   children,
 }: {
+  editor: Editor
   label: string
   active?: boolean
   expanded?: boolean
@@ -129,8 +132,7 @@ function BarButton({
       aria-expanded={expanded}
       disabled={disabled}
       // A press on the bar does not take the focus from the text: the keyboard stays up.
-      onPointerDown={(e) => e.preventDefault()}
-      onMouseDown={(e) => e.preventDefault()}
+      {...keepFocus(editor)}
       onClick={onClick}
       className={cn('size-11 shrink-0', active || expanded ? 'bg-muted text-foreground' : 'text-muted-foreground')}
     >
@@ -221,6 +223,7 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
       >
         <div ref={fade} className={`${scrollFadeClass} flex min-w-0 flex-1 items-center gap-0.5 px-1`}>
           <BarButton
+            editor={editor}
             label={t.toolbar.insert}
             disabled={!s.canInsert}
             onClick={() => {
@@ -231,6 +234,7 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
             <Plus />
           </BarButton>
           <BarButton
+            editor={editor}
             label={t.keyboardBar.block}
             expanded={blockOpen}
             disabled={!s.hasBlock}
@@ -242,6 +246,7 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
             <MoreVertical />
           </BarButton>
           <BarButton
+            editor={editor}
             label={t.toolbar.bold}
             active={s.bold}
             disabled={!s.canMark}
@@ -250,6 +255,7 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
             <Bold />
           </BarButton>
           <BarButton
+            editor={editor}
             label={t.toolbar.italic}
             active={s.italic}
             disabled={!s.canMark}
@@ -285,16 +291,26 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
               <UrlInput key={s.href} editor={editor} initial={s.href} autoFocus onDone={() => setLinkOpen(false)} />
             </PopoverContent>
           </Popover>
-          <BarButton label={t.toolbar.undo} disabled={!s.canUndo} onClick={() => editor.chain().focus().undo().run()}>
+          <BarButton
+            editor={editor}
+            label={t.toolbar.undo}
+            disabled={!s.canUndo}
+            onClick={() => editor.chain().focus().undo().run()}
+          >
             <Undo2 />
           </BarButton>
-          <BarButton label={t.toolbar.redo} disabled={!s.canRedo} onClick={() => editor.chain().focus().redo().run()}>
+          <BarButton
+            editor={editor}
+            label={t.toolbar.redo}
+            disabled={!s.canRedo}
+            onClick={() => editor.chain().focus().redo().run()}
+          >
             <Redo2 />
           </BarButton>
         </div>
         {/* Always in reach, at the end. */}
         <div className="shrink-0 border-l px-1">
-          <BarButton label={t.keyboardBar.done} onClick={() => editor.commands.blur()}>
+          <BarButton editor={editor} label={t.keyboardBar.done} onClick={() => editor.commands.blur()}>
             <ChevronDown />
           </BarButton>
         </div>

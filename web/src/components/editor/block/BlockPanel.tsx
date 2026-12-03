@@ -7,6 +7,7 @@ import { COMMANDS, labelOf, turnInto } from '../slash/commands'
 import { canMove, selectedBlock } from './blockOps'
 import { actOnBlock, type BlockAction } from './BlockHandle'
 import { turnChoices } from './BlockHandleLayer'
+import { keepFocus } from '../keepFocus'
 
 // The block menu on a phone: in the panel above the keyboard, for the block with the cursor. It is not a menu in a
 // layer of its own: taking the focus would put the keyboard away. The buttons keep the focus in the editor.
@@ -15,12 +16,14 @@ const row =
   'flex min-h-11 w-full items-center gap-2 rounded-md px-3 text-left text-sm text-foreground active:bg-accent disabled:opacity-40 disabled:active:bg-transparent'
 
 function PanelButton({
+  editor,
   label,
   icon: Icon,
   disabled,
   destructive,
   onClick,
 }: {
+  editor: Editor
   label: string
   icon?: LucideIcon
   disabled?: boolean
@@ -32,8 +35,7 @@ function PanelButton({
       type="button"
       disabled={disabled}
       // The press does not take the focus from the text (the keyboard stays up).
-      onPointerDown={(e) => e.preventDefault()}
-      onMouseDown={(e) => e.preventDefault()}
+      {...keepFocus(editor)}
       onClick={onClick}
       className={cn(row, destructive && 'text-destructive')}
     >
@@ -71,10 +73,29 @@ export function BlockPanel({ editor, onClose }: { editor: Editor; onClose: () =>
       className="@container/panel h-full overflow-y-auto overscroll-contain p-1"
     >
       <div className="grid grid-cols-2 gap-x-1 @md/panel:grid-cols-4">
-        <PanelButton label={t.block.moveUp} icon={ArrowUp} disabled={!s.has || !s.up} onClick={act('up')} />
-        <PanelButton label={t.block.moveDown} icon={ArrowDown} disabled={!s.has || !s.down} onClick={act('down')} />
-        <PanelButton label={t.block.duplicate} icon={Copy} disabled={!s.has} onClick={act('duplicate', onClose)} />
         <PanelButton
+          editor={editor}
+          label={t.block.moveUp}
+          icon={ArrowUp}
+          disabled={!s.has || !s.up}
+          onClick={act('up')}
+        />
+        <PanelButton
+          editor={editor}
+          label={t.block.moveDown}
+          icon={ArrowDown}
+          disabled={!s.has || !s.down}
+          onClick={act('down')}
+        />
+        <PanelButton
+          editor={editor}
+          label={t.block.duplicate}
+          icon={Copy}
+          disabled={!s.has}
+          onClick={act('duplicate', onClose)}
+        />
+        <PanelButton
+          editor={editor}
           label={t.block.delete}
           icon={Trash2}
           destructive
@@ -88,6 +109,8 @@ export function BlockPanel({ editor, onClose }: { editor: Editor; onClose: () =>
           <div className="grid grid-cols-2 gap-x-1 @md/panel:grid-cols-4">
             {COMMANDS.filter((c) => s.turn.includes(c.id)).map((c) => (
               <PanelButton
+                editor={editor}
+                editor={editor}
                 key={c.id}
                 label={labelOf(c)}
                 onClick={() => {
