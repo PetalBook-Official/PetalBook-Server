@@ -6913,8 +6913,9 @@ folder (found as the app finds a folder, whatever its case).
 
 ### `tags_list`
 
-`{"space", "cursor", "limit"}`: `{"items": [{"tag", "pages"}], "next"}`, most
-used first. `limit` 1–500, default 100.
+`{"space", "cursor", "limit"}`: `{"items": [{"tag", "pages", "color"?, "updated"?}], "next"}`,
+most used first. `color` is the tag's colour when it has one, `updated` the
+time of its newest page. `limit` 1–500, default 100.
 
 ### `types_list`
 
@@ -7033,8 +7034,31 @@ the other tags in their order and everything else byte for byte. Without
 one that is not there, changes nothing); with it, `conflict` if the page
 changed since. Returns `{"page": Page item}`. Needs `write`.
 
-There is no tool to delete pages or folders, move folders, or change types,
-templates, settings or members.
+### `tag_rename`
+
+`{"space", "from", "to", "pages"}`: as `POST …/tags/rename` without merging.
+`pages` is required, the count from `tags_list`; `tag_changed` (details:
+`current.pages`) when the tag is on another number now, `exists` when a tag
+named `to` exists (use `tag_merge`), and nothing is written then. Returns
+`{"from", "to", "merged": false, "pages", "skipped", "color", "views"}`. Needs
+`write`. Annotations: not read only, not destructive, idempotent.
+
+### `tag_merge`
+
+`{"space", "from", "into", "pages"}`: as `POST …/tags/rename` with
+`"merge": true`; where no tag named `into` exists it is a plain rename. The
+target's colour wins, saved views are folded in (`views_full` when together they
+would be more than 20). Annotations: not read only, **destructive** (the two
+tags cannot be told apart afterwards, and the colour and views of `from` may
+go), idempotent. Needs `write`.
+
+Every tool carries `readOnlyHint`, `destructiveHint` and `idempotentHint`
+annotations; the tools that only read are read only and idempotent, `page_create`,
+`page_update`, `page_move` and `page_tag` are none of the three except as listed
+here.
+
+There is no tool to delete pages or folders, to delete a tag, move folders, or
+change types, templates, settings or members.
 
 ## Maintenance
 

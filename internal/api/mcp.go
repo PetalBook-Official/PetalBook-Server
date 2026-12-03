@@ -44,7 +44,7 @@ Start with spaces_list: it says which spaces you may use, what you may do in eac
 - Find pages: pages_search for words, pages_query for folder, tag, date and typed-field conditions (filter, sort). Both return page items without bodies, newest first unless sorted; pass "next" back as "cursor" for the following page.
 - Read a page with page_get (by id or by path). A long body comes in pieces of at most 128 KiB: repeat with offset = next until next is null.
 - Change a page with page_update, passing the rev you read as baseRev. To change a few places in a long text give edits (each "old" must occur exactly once) instead of the whole body. On a conflict read the page again and redo the change.
-- page_create makes a page, page_move moves it to a folder, page_tag adds and removes tags. Nothing is ever deleted through this server.
+- page_create makes a page, page_move moves it to a folder, page_tag adds and removes tags of one page. tag_rename gives a tag another name in every page, and tag_merge puts a tag into another one that exists (the first name is gone after it, and its colour and saved views may be too); both take the number of pages from tags_list as "pages", and answer tag_changed if the tag is on another number now. Nothing is ever deleted through this server.
 - A result larger than 1 MiB is refused with too_large: repeat the same request with a smaller limit.`
 
 // mcpIdentity is who a request to /mcp is from, kept in the request's context
@@ -282,6 +282,21 @@ func (s *server) toolError(err error) *mcpError {
 		}
 		return &mcpError{Code: "file_too_large", Message: ftl.Error(), Details: d}
 	}
+	var tch *space.TagChangedError
+	if errors.As(err, &tch) {
+		return &mcpError{Code: "tag_changed", Message: "The tag is on another number of pages than you were told; check the number and call again.",
+			Details: map[string]any{"current": map[string]any{"pages": tch.Pages}}}
+	}
+	var tex *space.TagExistsError
+	if errors.As(err, &tex) {
+		return &mcpError{Code: "exists", Message: "A tag with that name exists already; use tag_merge to put this one into it.",
+			Details: map[string]any{"current": map[string]any{"pages": tex.Pages}}}
+	}
+	var tlg *space.TagTooLargeError
+	if errors.As(err, &tlg) {
+		return &mcpError{Code: "too_large", Message: "The tag is on more pages than one change may rewrite.",
+			Details: map[string]any{"current": map[string]any{"pages": tlg.Pages, "max": tlg.Max}}}
+	}
 	w := &memWriter{h: http.Header{}}
 	s.fail(w, err)
 	var b errorBody
@@ -356,6 +371,17 @@ func (c *mcpCall) open(id string, write bool) (*spaces.Handle, error) {
 // fields of a page and the filter of a listing) has no schema of its own: kinds
 // says what it is, by field name ("object" or "array").
 func addTool[In any](t *mcpTools, name, desc string, write bool, kinds map[string]string, fn func(c *mcpCall, in In) (any, error)) {
+	addToolWith(t, name, desc, write, toolHints{idempotent: !write}, kinds, fn)
+}
+
+// toolHints are the annotations of a tool that are not the same for every
+// tool: destructive says that what it changes cannot be told apart from what it
+// replaced (the answer to a client asking whether to confirm), idempotent that
+// calling it again with the same input changes nothing more.
+type toolHints struct{ destructive, idempotent bool }
+
+// addToolWith is addTool with hints of its own.
+func addToolWith[In any](t *mcpTools, name, desc string, write bool, hints toolHints, kinds map[string]string, fn func(c *mcpCall, in In) (any, error)) {
 	if write {
 		t.writes[name] = true
 	}
@@ -370,9 +396,9 @@ func addTool[In any](t *mcpTools, name, desc string, write bool, kinds map[strin
 			schema.Properties[field].Items = &jsonschema.Schema{Type: "object"}
 		}
 	}
-	f := false
+	f, destructive := false, hints.destructive
 	mcp.AddTool(t.srv, &mcp.Tool{Name: name, Description: desc, InputSchema: schema, Annotations: &mcp.ToolAnnotations{
-		ReadOnlyHint: !write, DestructiveHint: &f, OpenWorldHint: &f, IdempotentHint: !write,
+		ReadOnlyHint: !write, DestructiveHint: &destructive, OpenWorldHint: &f, IdempotentHint: hints.idempotent,
 	}}, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		p := mcpIdentityFrom(ctx)
 		if p == nil {

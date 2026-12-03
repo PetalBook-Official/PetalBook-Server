@@ -509,3 +509,124 @@ func TestMCPCostsNoQueryPerCall(t *testing.T) {
 		e.w.tool("spaces_list", nil).http(t, 401, "token_invalid") // read again
 	})
 }
+
+func tagItems(t *testing.T, e *mcpEnv) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	for _, it := range e.r.tool("tags_list", e.args()).ok(t).out["items"].([]any) {
+		m := it.(map[string]any)
+		out[m["tag"].(string)] = m
+	}
+	return out
+}
+
+func TestMCPTagRenameAndMerge(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		p1 := e.create(t, map[string]any{"title": "甲", "tags": []string{"旧", "留"}})
+		e.create(t, map[string]any{"title": "乙", "tags": []string{"旧", "新"}})
+		e.create(t, map[string]any{"title": "丙", "tags": []string{"旧"}})
+		e.tm.owner.do("PUT", spacePath(e.sid)+"/tags/"+"旧", map[string]any{"color": "red"}).want(t, 200, "")
+		e.tm.owner.do("PUT", spacePath(e.sid)+"/tags/"+"新", map[string]any{"color": "blue"}).want(t, 200, "")
+
+		// What the listing says now: the count to confirm, the colour and the time.
+		tags := tagItems(t, e)
+		if tags["旧"]["pages"] != float64(3) || tags["旧"]["color"] != "red" || tags["旧"]["updated"] == "" {
+			t.Fatalf("%v", tags["旧"])
+		}
+
+		// A read credential neither is offered the tools nor can call them.
+		for _, n := range []string{"tag_rename", "tag_merge"} {
+			if toolNames(t, e.r)[n] || !toolNames(t, e.w)[n] {
+				t.Errorf("%s: offered to a read credential, or not to a write one", n)
+			}
+		}
+		if r := e.r.tool("tag_rename", e.args("from", "旧", "to", "x", "pages", 3)); !r.isErr && r.rpcErr == nil {
+			t.Fatalf("a read credential renamed a tag: %s", r.r.raw)
+		}
+
+		// The count guard, and the refusals that write nothing.
+		c := e.w.tool("tag_rename", e.args("from", "旧", "to", "改名", "pages", 2)).refused(t, "tag_changed")
+		if c.out["details"].(map[string]any)["current"].(map[string]any)["pages"] != float64(3) {
+			t.Fatalf("%v", c.out)
+		}
+		x := e.w.tool("tag_rename", e.args("from", "旧", "to", "新", "pages", 3)).refused(t, "exists")
+		if x.out["details"].(map[string]any)["current"].(map[string]any)["pages"] != float64(1) {
+			t.Fatalf("%v", x.out)
+		}
+		e.w.tool("tag_rename", e.args("from", "旧", "to", "  ", "pages", 3)).refused(t, "invalid")
+		e.w.tool("tag_rename", e.args("from", "旧", "to", "旧", "pages", 3)).refused(t, "invalid")
+		e.w.tool("tag_rename", e.args("from", "没有", "to", "改名", "pages", 0)).refused(t, "not_found")
+		if r := e.w.tool("tag_rename", e.args("from", "旧", "to", "改名")); r.rpcErr == nil && !r.isErr {
+			t.Fatalf("pages is required: %s", r.r.raw)
+		}
+		if tagItems(t, e)["旧"]["pages"] != float64(3) {
+			t.Fatal("a refusal changed something")
+		}
+
+		r := e.w.tool("tag_rename", e.args("from", "旧", "to", "改名", "pages", 3)).ok(t)
+		if r.out["pages"] != float64(3) || r.out["merged"] != false || r.out["color"] != "red" {
+			t.Fatalf("%v", r.out)
+		}
+		tags = tagItems(t, e)
+		if _, has := tags["旧"]; has || tags["改名"]["pages"] != float64(3) || tags["改名"]["color"] != "red" {
+			t.Fatalf("%v", tags)
+		}
+		if got := e.restPage(t, p1["id"].(string))["meta"].(map[string]any)["tags"]; fmt.Sprint(got) != "[改名 留]" {
+			t.Fatalf("%v", got)
+		}
+
+		m := e.w.tool("tag_merge", e.args("from", "改名", "into", "新", "pages", 3)).ok(t)
+		if m.out["merged"] != true || m.out["color"] != "blue" || m.out["pages"] != float64(3) {
+			t.Fatalf("%v", m.out)
+		}
+		tags = tagItems(t, e)
+		if tags["新"]["pages"] != float64(3) || tags["新"]["color"] != "blue" || len(tags) != 2 {
+			t.Fatalf("%v", tags)
+		}
+		e.w.tool("tag_merge", e.args("from", "改名", "into", "新", "pages", 0)).refused(t, "not_found")
+	})
+}
+
+// Every tool says what it does to what it changes: a tool that only reads is
+// read only and idempotent; one that writes is not read only; a merge is
+// destructive, because the two tags cannot be told apart afterwards.
+func TestMCPToolHints(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		type hint struct{ readOnly, destructive, idempotent bool }
+		want := map[string]hint{}
+		for _, n := range readTools {
+			want[n] = hint{true, false, true}
+		}
+		for _, n := range []string{"page_create", "page_update", "page_move", "page_tag"} {
+			want[n] = hint{false, false, false}
+		}
+		want["tag_rename"] = hint{false, false, true}
+		want["tag_merge"] = hint{false, true, true}
+		r := e.w.rpc("tools/list", nil).want(t, 200, "")
+		got := 0
+		for _, x := range r.body["result"].(map[string]any)["tools"].([]any) {
+			tl := x.(map[string]any)
+			an, _ := tl["annotations"].(map[string]any)
+			h := hint{an["readOnlyHint"] == true, an["destructiveHint"] == true, an["idempotentHint"] == true}
+			w, ok := want[tl["name"].(string)]
+			if !ok {
+				t.Errorf("a tool with no expected hints: %s", tl["name"])
+				continue
+			}
+			got++
+			if h != w {
+				t.Errorf("%s: hints %+v, want %+v", tl["name"], h, w)
+			}
+			if an["openWorldHint"] != false && an["openWorldHint"] != nil {
+				t.Errorf("%s: open world", tl["name"])
+			}
+		}
+		if got != len(want) {
+			t.Errorf("%d tools listed, %d expected", got, len(want))
+		}
+	})
+}

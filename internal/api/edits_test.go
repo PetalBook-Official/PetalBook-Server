@@ -60,6 +60,17 @@ func TestEditsAreCountedPerChangeSaved(t *testing.T) {
 		if got := edits() - base; got != 3 {
 			t.Fatalf("one MCP create, played twice: %d, want 3 in all", got)
 		}
+		// A tag renamed through MCP is one change saved, a refused one is none.
+		tw.tool("page_create", map[string]any{"space": f.sidA, "title": "Tagged", "tags": []string{"t1"}}).ok(t)
+		base = edits() - 1 // the create above is counted: it is not what this checks
+		tw.tool("tag_rename", map[string]any{"space": f.sidA, "from": "t1", "to": "t2", "pages": 2}).refused(t, "tag_changed")
+		if got := edits() - base; got != 1 {
+			t.Fatalf("a refused tag_rename counted: %d, want 1", got)
+		}
+		tw.tool("tag_rename", map[string]any{"space": f.sidA, "from": "t1", "to": "t2", "pages": 1}).ok(t)
+		if got := edits() - base; got != 2 {
+			t.Fatalf("a tag renamed through MCP: %d, want 2", got)
+		}
 		// The server's day has the sum of the tenants'.
 		rows, err := store.ListSiteUsageDaily(ctx, a.st.Q(), "2000-01-01", "2100-01-01")
 		if err != nil {

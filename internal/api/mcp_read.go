@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"petalbook.app/server/internal/index"
@@ -139,7 +140,7 @@ func jsonSize(r rune, n int) int {
 func (t *mcpTools) addReadTools() {
 	addTool(t, "spaces_list", "What this credential reaches: who you act for, whether the credential reads or also writes, the spaces it names that you are a member of with what you may do in each (read, write), the folder quick notes go to, and the limits of the other tools. Start here.", false, nil, t.spacesList)
 	addTool(t, "folders_list", "List folders of a space, in path order, each with the number of pages directly in it. By default the folders directly in parent (the top level when parent is left out); with recursive, every folder below it. Paged.", false, nil, t.foldersList)
-	addTool(t, "tags_list", "List the tags of a space with the number of pages using each, the most used first. Paged.", false, nil, t.tagsList)
+	addTool(t, "tags_list", "List the tags of a space with the number of pages using each, its colour (if it has one) and when its newest page was changed, the most used first. Paged.", false, nil, t.tagsList)
 	addTool(t, "types_list", "List the page types of a space: the typed header fields of each (key, title, kind and, for a choice, its options) and the folders bound to it. Use the field keys in pages_query filters and sorts (sort \"prop:{key}\").", false, nil, t.typesList)
 	addTool(t, "pages_search", "Full-text search of the pages of a space, by relevance, with the matching as in the app's search box. Returns page items (no bodies) with an excerpt, tags and properties. Paged: pass next back as cursor.", false, nil, t.pagesSearch)
 	addTool(t, "pages_query", "List pages of a space by folder, tags, dates and conditions on typed fields, sorted. filter is a JSON array of {\"key\": field, \"op\": \"in\"|\"notIn\"|\"range\"|\"empty\"|\"notEmpty\"|\"contains\", \"values\": [...]} (range takes [from, to], either may be null). sort is updated, created, title or prop:{key}, with a leading - to reverse; the default is the most recently changed first. Paged: pass next back as cursor.", false, map[string]string{"filter": "array"}, t.pagesQuery)
@@ -317,7 +318,22 @@ func (t *mcpTools) tagsList(c *mcpCall, in tagsIn) (any, error) {
 	if end < len(tags) {
 		next = pathCursor(strconv.Itoa(tags[end-1].Pages) + "\n" + tags[end-1].Tag)
 	}
-	return map[string]any{"items": tags[start:end], "next": next}, nil
+	colors := h.Space.TagColors()
+	type item struct {
+		Tag     string `json:"tag"`
+		Pages   int    `json:"pages"`
+		Color   string `json:"color,omitempty"`
+		Updated string `json:"updated,omitempty"`
+	}
+	items := make([]item, 0, end-start)
+	for _, tc := range tags[start:end] {
+		it := item{Tag: tc.Tag, Pages: tc.Pages, Color: colors[tc.Tag]}
+		if tc.Updated != 0 {
+			it.Updated = rfc3339(time.Unix(0, tc.Updated))
+		}
+		items = append(items, it)
+	}
+	return map[string]any{"items": items, "next": next}, nil
 }
 
 // --- types_list ----------------------------------------------------------------
