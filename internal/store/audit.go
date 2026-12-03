@@ -91,9 +91,13 @@ func InsertAudit(ctx context.Context, q Q, rows []AuditRow) error {
 		if cat == "" {
 			cat = string(auditlog.CategoryOf(r.Kind))
 		}
-		if _, err := q.Exec(ctx, `INSERT INTO audit_log(id, at, kind, actor, user_id, username, ip, detail, tenant_id, category, capacity)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = '-' THEN '' ELSE COALESCE(NULLIF(?, ''), (SELECT '`+DefaultTenantID+`' FROM users WHERE id = ?), (SELECT '`+DefaultTenantID+`' FROM users WHERE id = ?), '') END, ?, ?)
-			ON CONFLICT (id) DO NOTHING`, r.ID, ms(r.At), r.Kind, r.Actor, r.UserID, r.Username, r.IP, r.Detail, r.TenantID, r.TenantID, r.UserID, r.Actor, cat, r.Capacity); err != nil {
+		sensitive := 0
+		if auditlog.IsSensitive(r.Kind, r.Detail) {
+			sensitive = 1
+		}
+		if _, err := q.Exec(ctx, `INSERT INTO audit_log(id, at, kind, actor, user_id, username, ip, detail, tenant_id, category, capacity, sensitive)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = '-' THEN '' ELSE COALESCE(NULLIF(?, ''), (SELECT '`+DefaultTenantID+`' FROM users WHERE id = ?), (SELECT '`+DefaultTenantID+`' FROM users WHERE id = ?), '') END, ?, ?, ?)
+			ON CONFLICT (id) DO NOTHING`, r.ID, ms(r.At), r.Kind, r.Actor, r.UserID, r.Username, r.IP, r.Detail, r.TenantID, r.TenantID, r.UserID, r.Actor, cat, r.Capacity, sensitive); err != nil {
 			return err
 		}
 	}
@@ -114,6 +118,9 @@ type AuditFilter struct {
 	// From and To bound the time: rows at From or later, before To (zero: no
 	// bound). They become a range of ids, since an id starts with its time.
 	From, To time.Time
+	// Sensitive keeps only the sensitive actions (auditlog.IsSensitive, written
+	// with the row), read from a partial index of them.
+	Sensitive bool
 	// HideSite leaves out the kinds only the server's administrators see.
 	HideSite bool
 	// Cursor: only the rows with an id below it ("" for the first page).
@@ -186,6 +193,17 @@ func listAudit(ctx context.Context, q Q, sc Scope, f AuditFilter, limit int) ([]
 	eq("kind", f.Kind)
 	eq("user_id", f.User)
 	eq("actor", f.Actor)
+	if f.Sensitive {
+		// Two partial indexes hold these rows, a tenant's (tenant_id, id) and the
+		// server's (id), and they differ in their predicate on purpose: a tenant's
+		// query, which cannot use the server's, is never planned as a walk of every
+		// tenant's sensitive rows for the few that are its own.
+		if sc.all {
+			conds = append(conds, `sensitive = 1`)
+		} else {
+			conds = append(conds, `sensitive > 0`)
+		}
+	}
 	if f.Capacity != "" {
 		// The partial index (capacity, id) holds the rows that have one only; the
 		// second term is what lets the planner use it.

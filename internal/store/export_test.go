@@ -67,3 +67,10 @@ func (s *Store) RecordingQ() (Q, func() []string) {
 		return append([]string(nil), log...)
 	}
 }
+
+// ForgetNoted forgets what NoteActive and NoteWrite remember, as a restart does.
+func (s *Store) ForgetNoted() {
+	s.people.mu.Lock()
+	s.people.active, s.people.counted, s.people.wrote = nil, nil, nil
+	s.people.mu.Unlock()
+}

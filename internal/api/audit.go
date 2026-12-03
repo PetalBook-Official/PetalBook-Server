@@ -61,6 +61,13 @@ func (s *server) auditFilter(c *call) (store.Scope, store.AuditFilter, bool) {
 	if f.Capacity = strings.TrimSpace(q.Get("capacity")); f.Capacity != "" && !auditlog.ValidCapacity(f.Capacity) {
 		return bad("Capacity is site_admin or tenant_admin.")
 	}
+	switch q.Get("sensitive") {
+	case "1":
+		f.Sensitive = true
+	case "", "0":
+	default:
+		return bad("Sensitive is 1 or 0.")
+	}
 	var err error
 	if f.From, _, err = auditTime(q.Get("from")); err != nil {
 		return bad("From is a time (RFC 3339) or a day (YYYY-MM-DD).")

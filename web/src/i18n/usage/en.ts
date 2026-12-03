@@ -36,6 +36,8 @@ export const usageEn: UsageMessages = {
     tenantFilter: 'Tenant',
     allTenants: 'All tenants',
     overOnly: 'Only those over a limit',
+    nearOnly: 'Over or near a limit',
+    noneNear: 'Nobody is over or near a limit.',
     empty: 'Nobody here yet.',
     noneOver: 'Nobody is over a limit.',
     more: 'Show more',

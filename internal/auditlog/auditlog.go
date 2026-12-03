@@ -8,7 +8,9 @@ package auditlog
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
+	"strings"
 )
 
 // Category groups kinds. The core categories are always written; the optional
@@ -90,6 +92,13 @@ type Kind struct {
 	// the address reads "(hidden)" there (RedactAddresses); an address anywhere
 	// else in a detail is a bug the writer's check finds (UndeclaredAddress).
 	AddressFields []string
+	// Sensitive marks the kind as one the administration's home lists among
+	// "sensitive actions lately": the rows of it always are. SensitiveIf decides
+	// from the row's detail for a kind that is only sometimes (a role going to or
+	// from administrator). The flag is written with the row (IsSensitive), so
+	// the home reads a partial index and never a kind list.
+	Sensitive   bool
+	SensitiveIf func(detail map[string]any) bool
 	// reserved: written by a later part; the scan does not require a writer.
 	reserved bool
 }
@@ -200,4 +209,63 @@ func CategoryOf(kind string) Category {
 func Reserved(kind string) bool {
 	k, ok := byName[kind]
 	return ok && k.reserved
+}
+
+// IsSensitive says whether a row of kind with this detail (the JSON that is
+// stored) is a sensitive action. A kind that decides from the detail parses it;
+// every other kind is a table lookup, so the insert pays nothing for the rest.
+func IsSensitive(kind, detail string) bool {
+	k, ok := byName[kind]
+	if !ok {
+		return false
+	}
+	if k.Sensitive {
+		return true
+	}
+	if k.SensitiveIf == nil {
+		return false
+	}
+	var d map[string]any
+	if json.Unmarshal([]byte(detail), &d) != nil {
+		return false
+	}
+	return k.SensitiveIf(d)
+}
+
+// SensitiveKinds are the names of the kinds whose rows are always sensitive,
+// sorted.
+func SensitiveKinds() []string {
+	var out []string
+	for _, k := range ordered {
+		if k.Sensitive {
+			out = append(out, k.Name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// adminRoleMoved: a membership's role went to or from administrator.
+func adminRoleMoved(d map[string]any) bool {
+	r, _ := d["role"].(map[string]any)
+	return r["from"] == "admin" || r["to"] == "admin"
+}
+
+// changesSiteAdmin: an account's site-administrator flag is in the change.
+func changesSiteAdmin(d map[string]any) bool { _, ok := d["siteAdmin"]; return ok }
+
+// madeAdmin: an account made as an administrator of an organisation or of the site.
+func madeAdmin(d map[string]any) bool {
+	site, _ := d["siteAdmin"].(bool)
+	return d["role"] == "admin" || site
+}
+
+// changesRouting: the sign-in provider a domain routes to changed (its join mode
+// or its restriction alone is not a sign-in path).
+func changesRouting(d map[string]any) bool { _, ok := d["provider"]; return ok }
+
+// changesSignin: a setting of the sign-in rules.
+func changesSignin(d map[string]any) bool {
+	k, _ := d["key"].(string)
+	return strings.HasPrefix(k, "signin.")
 }

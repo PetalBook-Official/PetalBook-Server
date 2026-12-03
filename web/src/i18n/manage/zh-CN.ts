@@ -145,6 +145,7 @@ export const manageZhCN: ManageMessages = {
       ok: '连得上',
       offline: '连不上',
       error: '有问题',
+      rescued: '内容被另存',
     },
     deadline: '期限',
     deadlines: { '': '不限', grace: '在宽限期内', overdue: '已过期限' },

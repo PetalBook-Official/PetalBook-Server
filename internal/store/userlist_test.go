@@ -29,7 +29,7 @@ func TestUserRowsSortFilterAndPage(t *testing.T) {
 				t.Fatal(err)
 			}
 			if i%3 != 0 {
-				if err := st.NoteActive(ctx, id, base.Add(time.Duration(i%4)*24*time.Hour)); err != nil {
+				if err := st.NoteActive(ctx, id, "", base.Add(time.Duration(i%4)*24*time.Hour)); err != nil {
 					t.Fatal(err)
 				}
 			}

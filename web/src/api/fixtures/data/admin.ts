@@ -41,6 +41,7 @@ import type {
 import type { SpaceData } from './model.ts'
 import { DAILY_LANGUAGES, DAILY_PROVIDERS } from './dailyRegistry.ts'
 import { SETTING_DEFS } from './settingDefs.ts'
+import { emptyHome, type HomeData } from './home.ts'
 
 export const DEFAULT_TENANT = '0000000000'
 
@@ -70,7 +71,7 @@ export interface PersonRec {
   passkeys: Passkey[]
   lastActive?: string
   // What the person holds, as measured, and the totals they are over.
-  usage?: Partial<Pick<PersonUsage, 'spaces' | 'bytes' | 'pages' | 'measuredAt' | 'over'>>
+  usage?: Partial<Pick<PersonUsage, 'spaces' | 'bytes' | 'pages' | 'measuredAt' | 'over' | 'near'>>
   quota?: { spaces: number | null; bytes: number | null; pages: number | null }
 }
 
@@ -85,6 +86,8 @@ export interface OrgMemberRec {
 }
 
 export interface AdminData {
+  // What the administration's home shows (data/home.ts).
+  home: HomeData
   // The site's settings with the site's value of each; what a tenant sets of its own is in `tenantRules`.
   settings: SiteSetting[]
   tenants: Tenant[]
@@ -268,6 +271,7 @@ export function createAdminData(now: number, admin: { id: string; username: stri
     },
     dailyLines: {},
     otherSpaces: [],
+    home: emptyHome(),
     invites: [],
     spaceExtra: {},
     people: {},

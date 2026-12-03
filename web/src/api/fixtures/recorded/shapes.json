@@ -1318,6 +1318,161 @@
    }
   ]
  },
+ "GET /api/admin/dashboard 200": {
+  "activity?": {
+   "activePeople": [
+    "null|number"
+   ],
+   "apiRequests7d": "number",
+   "days": [
+    "string"
+   ],
+   "edits": [
+    "null|number"
+   ],
+   "mcpRequests7d": "number"
+  },
+  "at": "string",
+  "attention": {
+   "checked": [
+    "string"
+   ],
+   "items": [
+    {
+     "count": "number",
+     "kind": "string",
+     "more": "boolean",
+     "sample": [
+      {
+       "at?": "string",
+       "detail?": "string",
+       "id": "string",
+       "name": "string",
+       "tenant?": {
+        "id": "string",
+        "name": "string"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "capacity?": {
+   "diskFreeBytes?": "number",
+   "limits": [
+    {
+     "key": "string",
+     "limit": "null|number",
+     "state": "string",
+     "used": "number"
+    }
+   ],
+   "measuredAt": "null|string",
+   "people?": {
+    "count": "number",
+    "more": "boolean",
+    "sample": [
+     {
+      "near": [
+       "string"
+      ],
+      "over": [
+       "string"
+      ],
+      "tenant": "string",
+      "user": {
+       "id": "string",
+       "name": "string",
+       "username": "string"
+      }
+     }
+    ]
+   },
+   "pinned?": {
+    "limit": "number",
+    "used": "null|number"
+   },
+   "projection": {
+    "$or": [
+     "null",
+     {
+      "basisDays": "number",
+      "key": "string",
+      "reachOn": "string"
+     }
+    ]
+   },
+   "series?": {
+    "bytes": [
+     "null|number"
+    ],
+    "days": [
+     "string"
+    ],
+    "people": [
+     "null|number"
+    ],
+    "spaces": [
+     "null|number"
+    ]
+   }
+  },
+  "scope": "string",
+  "sensitive?": {
+   "items": [
+    {
+     "actor": "null|string",
+     "at": "string",
+     "capacity": "null|string",
+     "category": "string",
+     "id": "string",
+     "kind": "string",
+     "username": "string"
+    }
+   ],
+   "more": "boolean"
+  },
+  "server?": {
+   "build": {
+    "commit": "string",
+    "modified": "boolean",
+    "time": "string",
+    "timeKind": "string"
+   },
+   "database": "string",
+   "memory": {
+    "budget": "number",
+    "used": "number"
+   },
+   "openSpaces": "number",
+   "rebuilds": {
+    "running": "number",
+    "slots": "number",
+    "waiting": "number"
+   },
+   "restores": {
+    "running": "number",
+    "waiting": "number"
+   },
+   "startedAt": "string",
+   "uptimeSeconds": "number",
+   "version": "string",
+   "diskFreeBytes?": "number"
+  },
+  "tenant?": {
+   "id": "string",
+   "name": "string"
+  }
+ },
+ "GET /api/admin/dashboard 403": {
+  "error": "string",
+  "message": "string",
+  "permission": "string"
+ },
+ "GET /api/admin/dashboard 404": {
+  "error": "string",
+  "message": "string"
+ },
  "GET /api/admin/domains 200": {
   "domains": [
    {
@@ -2648,7 +2803,7 @@
       }
      ],
      "siteLocked": "boolean",
-     "value": "null|number|string"
+     "value": "boolean|null|number|string"
     }
    }
   ]
@@ -2719,6 +2874,7 @@
      "spaces": "number"
     },
     "measuredAt": "null",
+    "near": [],
     "over": [],
     "own": {
      "bytes": "null",

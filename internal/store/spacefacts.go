@@ -102,36 +102,140 @@ const maxNoted = 200_000
 type noted struct {
 	mu     sync.Mutex
 	active map[string]int64 // person -> the last_active written (ms)
-	wrote  map[string]bool  // people whose first_write is known to be set
-	busy   map[string]bool  // people whose first_write is being written
+	// counted holds, for a person and a tenant (id, NUL, tenant), the start of
+	// the UTC day they were last counted active in it (ms).
+	counted map[string]int64
+	wrote   map[string]bool // people whose first_write is known to be set
+	busy    map[string]bool // people whose first_write is being written
 }
 
-// NoteActive records that a session or a token of the person was used: at most
-// one write an hour for each person (the time of the last write is held in
-// memory, and a write is skipped while it is recent). The usage row carries a
-// copy, so the list of people is one index.
-func (s *Store) NoteActive(ctx context.Context, userID string, at time.Time) error {
+// NoteActive records that a session or a token of the person was used, acting
+// in tenant ("" for none, such as a sign-in): at most one write an hour for
+// each person (the time of the last write is held in memory, and a write is
+// skipped while it is recent and on the same UTC day). The usage rows carry a
+// copy, so the list of people is one index. The first note of a UTC day counts
+// the person as active that day for the server (activeAccounts).
+//
+// The first note of a day in a tenant counts the person as active in that tenant
+// (activePeople) when it is one of the tenant's people: an active member of an
+// organisation, or, in the personal home, someone of no organisation. Each
+// person and tenant is remembered in memory for the day, and the row of usage
+// of the person in the tenant holds the day it was last counted (active_day),
+// so that a restart, or a second process, counts no one twice. That is at most
+// one more statement per person per tenant per day (and the add to the day's
+// row when it counted), in the transaction of the hourly note when that one is
+// due, else in one of its own; a note within the hour in a tenant already
+// counted that day is a lookup in memory.
+func (s *Store) NoteActive(ctx context.Context, userID, tenant string, at time.Time) error {
+	dayStart := at.UTC().Truncate(24 * time.Hour).UnixMilli()
+	key := userID + "\x00" + tenant
 	s.people.mu.Lock()
-	if last, ok := s.people.active[userID]; ok && at.UnixMilli()-last < activeEvery.Milliseconds() {
+	last, ok := s.people.active[userID]
+	touch := !ok || at.UnixMilli()-last >= activeEvery.Milliseconds() || last < dayStart
+	count := tenant != "" && s.people.counted[key] < dayStart
+	if !touch && !count {
 		s.people.mu.Unlock()
 		return nil
 	}
-	if s.people.active == nil || len(s.people.active) >= maxNoted {
-		s.people.active = map[string]int64{}
+	if touch {
+		if s.people.active == nil || len(s.people.active) >= maxNoted {
+			s.people.active = map[string]int64{}
+		}
+		s.people.active[userID] = at.UnixMilli()
 	}
-	s.people.active[userID] = at.UnixMilli()
+	if count {
+		if s.people.counted == nil {
+			s.people.counted = map[string]int64{}
+		}
+		if len(s.people.counted) >= maxNoted {
+			// Earlier days go first: they decide nothing any more. Only a day with more pairs than the map
+			// holds starts it again (each then costs one update that changes nothing).
+			for k, d := range s.people.counted {
+				if d < dayStart {
+					delete(s.people.counted, k)
+				}
+			}
+			if len(s.people.counted) >= maxNoted {
+				s.people.counted = map[string]int64{}
+			}
+		}
+		s.people.counted[key] = dayStart
+	}
 	s.people.mu.Unlock()
+	day := UsageDay(at)
+	err := s.noteActiveTx(ctx, userID, tenant, at, dayStart, day, touch, count)
+	if err != nil && count {
+		// Not counted after all: the next request tries again.
+		s.people.mu.Lock()
+		if s.people.counted[key] == dayStart {
+			delete(s.people.counted, key)
+		}
+		s.people.mu.Unlock()
+	}
+	return err
+}
+
+// ForgetNotedActive drops what NoteActive remembers in memory, as a restart does; for tests.
+func (s *Store) ForgetNotedActive() {
+	s.people.mu.Lock()
+	s.people.active, s.people.counted = nil, nil
+	s.people.mu.Unlock()
+}
+
+func (s *Store) noteActiveTx(ctx context.Context, userID, tenant string, at time.Time, dayStart int64, day string, touch, count bool) error {
 	return s.Tx(ctx, func(q Q) error {
-		res, err := q.Exec(ctx, `UPDATE users SET last_active = ? WHERE id = ? AND deleted_at IS NULL AND (last_active IS NULL OR last_active < ?)`, ms(at), userID, ms(at)-activeEvery.Milliseconds())
+		if touch {
+			gone, err := touchActive(ctx, q, userID, at, dayStart, day)
+			if err != nil || gone {
+				return err
+			}
+		}
+		if !count {
+			return nil
+		}
+		// The update repeats the test of the day, so two notes that both found it
+		// not counted (two processes) cannot both count it.
+		cond, args := InTenant(tenant).activePerson("id")
+		res, err := q.Exec(ctx, `UPDATE usage SET active_day = ? WHERE kind = 'user' AND id = ? AND tenant_id = ? AND active_day < ? AND `+cond,
+			append([]any{dayStart, userID, tenant, dayStart}, args...)...)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return nil
 		}
-		_, err = q.Exec(ctx, `UPDATE usage SET last_active = ? WHERE kind = 'user' AND id = ?`, ms(at), userID)
-		return err
+		return AddUsageDaily(ctx, q, tenant, day, UsageKeyActivePeople, 1)
 	})
+}
+
+// touchActive is the hourly part of NoteActive: the person's last use, its copy
+// on their usage rows, and on the first note of the day the server's count.
+// gone is a person who is not there (deleted, or no such account).
+func touchActive(ctx context.Context, q Q, userID string, at time.Time, dayStart int64, day string) (gone bool, err error) {
+	var prev sql.NullInt64
+	if err := q.QueryRow(ctx, `SELECT last_active FROM users WHERE id = ? AND deleted_at IS NULL`, userID).Scan(&prev); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return true, nil
+		}
+		return false, err
+	}
+	// The update repeats the test, so two notes of one person that both read
+	// the old time cannot both win: only the one that changed the row counts.
+	res, err := q.Exec(ctx, `UPDATE users SET last_active = ? WHERE id = ? AND deleted_at IS NULL AND (last_active IS NULL OR last_active < ? OR last_active < ?)`,
+		ms(at), userID, ms(at)-activeEvery.Milliseconds(), dayStart)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	if _, err := q.Exec(ctx, `UPDATE usage SET last_active = ? WHERE kind = 'user' AND id = ?`, ms(at), userID); err != nil {
+		return false, err
+	}
+	if prev.Valid && prev.Int64 >= dayStart {
+		return false, nil // already counted today
+	}
+	return false, AddSiteUsageDaily(ctx, q, day, SiteKeyActiveAccounts, 1)
 }
 
 // NoteWrite records that the person changed something in a space. The first time

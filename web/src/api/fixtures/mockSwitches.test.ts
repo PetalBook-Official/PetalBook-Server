@@ -14,7 +14,7 @@ const { optionsFromEnv } = (await import(/* @vite-ignore */ DEV_MOCK)) as { opti
 declare const process: { env: Record<string, string | undefined> }
 const env = process.env
 
-const KEYS = ['MOCK_MODE', 'MOCK_ORGS', 'MOCK_EMERGENCY', 'MOCK_SCOPED']
+const KEYS = ['MOCK_MODE', 'MOCK_ORGS', 'MOCK_EMERGENCY', 'MOCK_SCOPED', 'MOCK_HOME']
 afterEach(() => {
   for (const k of KEYS) delete env[k]
 })
@@ -131,5 +131,27 @@ describe('the routes that ask to verify again', () => {
     const bulk = (confirm: string) => isHighRisk('POST', '/api/admin/bulk', { confirm }, d as never)
     expect([bulk('a'), bulk('b'), bulk('c'), bulk('d')]).toEqual([true, true, false, false])
     expect(reverifyData().stale).toBe(true)
+  })
+})
+
+describe('MOCK_HOME', () => {
+  const dashboard = (fx: FixtureServer) => {
+    fx.handle('POST', '/api/login', JSON.stringify({ username: 'admin', password: 'petalbook-admin' }))
+    return get(fx, '/api/admin/dashboard').body as {
+      attention: { items: { kind: string }[] }
+      capacity: { people: { count: number } }
+      sensitive: { items: unknown[] }
+    }
+  }
+
+  it('has something wrong in every place of the home, and a clean scene without it', () => {
+    const wrong = dashboard(mock({ MOCK_ORGS: '1' }))
+    expect(wrong.attention.items.length).toBeGreaterThan(5)
+    expect(wrong.capacity.people.count).toBeGreaterThan(0)
+    expect(wrong.sensitive.items.length).toBeGreaterThan(0)
+    const clean = dashboard(mock({ MOCK_ORGS: '1', MOCK_HOME: 'clean' }))
+    expect(clean.attention.items).toEqual([])
+    expect(clean.capacity.people.count).toBe(0)
+    expect(clean.sensitive.items).toEqual([])
   })
 })

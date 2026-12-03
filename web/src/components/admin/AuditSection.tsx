@@ -54,6 +54,7 @@ export function auditFiltersOf(p: URLSearchParams): AuditFilters {
     from: day('from'),
     to: day('to'),
     tenant: p.get('tenant') ?? '',
+    sensitive: p.get('sensitive') === '1',
   }
 }
 
@@ -84,7 +85,8 @@ export function AuditSection() {
       (prev) => {
         const next = new URLSearchParams(prev)
         const merged = { ...auditFiltersOf(prev), ...patch }
-        for (const k of ['category', 'kind', 'user', 'actor', 'capacity', 'from', 'to', 'tenant']) next.delete(k)
+        for (const k of ['category', 'kind', 'user', 'actor', 'capacity', 'from', 'to', 'tenant', 'sensitive'])
+          next.delete(k)
         for (const [k, v] of auditQuery(merged)) next.set(k, v)
         return next
       },
@@ -117,13 +119,13 @@ export function AuditSection() {
               aria-label={ta.filtersLabel}
             >
               {fields}
-              {count + filters.category.length > 0 && <ClearButton set={set} />}
+              {count + filters.category.length + (filters.sensitive ? 1 : 0) > 0 && <ClearButton set={set} />}
             </PopoverContent>
           </Popover>
         ) : (
           <>
             {fields}
-            {count + filters.category.length > 0 && <ClearButton set={set} />}
+            {count + filters.category.length + (filters.sensitive ? 1 : 0) > 0 && <ClearButton set={set} />}
           </>
         )}
         <div className="ml-auto flex items-center gap-2">
@@ -192,7 +194,19 @@ function ClearButton({ set }: { set: (p: Partial<AuditFilters>) => void }) {
     <Button
       type="button"
       variant="ghost"
-      onClick={() => set({ category: [], kind: '', user: '', actor: '', capacity: '', from: '', to: '', tenant: '' })}
+      onClick={() =>
+        set({
+          category: [],
+          kind: '',
+          user: '',
+          actor: '',
+          capacity: '',
+          from: '',
+          to: '',
+          tenant: '',
+          sensitive: false,
+        })
+      }
     >
       <X aria-hidden="true" />
       {ta.clear}
@@ -215,6 +229,7 @@ function Chips({
   useScrollFade(strip)
   const toggle = (c: AuditCategory) =>
     set({ category: filters.category.includes(c) ? filters.category.filter((x) => x !== c) : [...filters.category, c] })
+  const sensitive = filters.sensitive === true
   return (
     <div className="min-w-0" role="group" aria-label={ta.categoriesLabel} data-slot="audit-categories">
       <div ref={strip} className={`${scrollFadeClass} -mx-1 flex gap-2 px-1 py-1`}>
@@ -251,6 +266,18 @@ function Chips({
             </Button>
           )
         })}
+        {/* The sensitive actions, across the categories: what the home's "View all" opens. */}
+        <Button
+          type="button"
+          size="sm"
+          variant={sensitive ? 'default' : 'outline'}
+          aria-pressed={sensitive}
+          className="h-10 shrink-0 lg:h-8"
+          data-filter="sensitive"
+          onClick={() => set({ sensitive: !sensitive })}
+        >
+          {ta.sensitive}
+        </Button>
       </div>
     </div>
   )

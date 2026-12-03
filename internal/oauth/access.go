@@ -100,7 +100,7 @@ func (s *Service) Authenticate(ctx context.Context, raw, ip string) (*auth.Princ
 		g = auth.NewGrant(GrantKind, e.id, e.name, false, e.spaces).BoundTo(e.tenant).Proved(e.grant.Proof)
 	}
 	if s.st != nil {
-		if err := s.st.NoteActive(ctx, u.ID, now); err != nil {
+		if err := s.st.NoteActive(ctx, u.ID, e.tenant, now); err != nil {
 			s.log.Warn("could not record a person's last use", "error", err)
 		}
 	}

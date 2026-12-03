@@ -1539,6 +1539,21 @@ func (m *Manager) OpenCount() int {
 	return len(m.open)
 }
 
+// MemoryGauge is the memory the open spaces hold (as the last estimate of each
+// says, refreshed while the manager trims) and the budget they are held to: a
+// sum over the open spaces under the manager's lock, no I/O. The open spaces are
+// at most MaxOpen.
+func (m *Manager) MemoryGauge() (used, budget int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.open {
+		if e.closing == nil && opened(e) && e.sp != nil {
+			used += e.cost
+		}
+	}
+	return used, m.opt.MemoryBudget
+}
+
 // trimSoon, after a space was opened, closes in the background the least
 // recently used idle spaces while the open ones are over the memory budget or
 // the cap, so the request that opened one does not wait for another to be

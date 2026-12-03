@@ -179,6 +179,8 @@ type server struct {
 	// limits holds the per-minute allowances of tenants and the meter of their
 	// daily usage (accounts mode; limits.go).
 	limits *tenantLimits
+	// siteAgg keeps the sums the site's home reads over every tenant's usage row.
+	siteAgg siteFacts
 	// peopleGate limits the people search per person, batchGate the rows of
 	// batches per person (see batch.go).
 	peopleGate, batchGate *ratelimit.Bucket

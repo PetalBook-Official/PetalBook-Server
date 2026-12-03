@@ -295,10 +295,10 @@ func TestLastActiveIsWrittenOnceAnHour(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		twoTenants(t, st)
 		t0 := time.Now().Truncate(time.Millisecond)
-		if err := st.NoteActive(ctx, "Ua", t0); err != nil {
+		if err := st.NoteActive(ctx, "Ua", "", t0); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.NoteActive(ctx, "Ua", t0.Add(59*time.Minute)); err != nil {
+		if err := st.NoteActive(ctx, "Ua", "", t0.Add(59*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		last := func() int {
@@ -310,7 +310,7 @@ func TestLastActiveIsWrittenOnceAnHour(t *testing.T) {
 		if got := count(t, st, `SELECT last_active FROM usage WHERE kind = 'user' AND id = 'Ua'`); got != int(t0.UnixMilli()) {
 			t.Fatalf("the usage row's copy: %d", got)
 		}
-		if err := st.NoteActive(ctx, "Ua", t0.Add(61*time.Minute)); err != nil {
+		if err := st.NoteActive(ctx, "Ua", "", t0.Add(61*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		if last() != int(t0.Add(61*time.Minute).UnixMilli()) {
@@ -876,7 +876,7 @@ func TestPeopleListSortsFiltersAndPages(t *testing.T) {
 				t.Fatal(err)
 			}
 			if i%3 != 0 {
-				if err := st.NoteActive(ctx, id, base.Add(time.Duration(i%4)*24*time.Hour)); err != nil {
+				if err := st.NoteActive(ctx, id, "", base.Add(time.Duration(i%4)*24*time.Hour)); err != nil {
 					t.Fatal(err)
 				}
 			}

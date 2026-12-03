@@ -31,6 +31,13 @@ func NewSyncSlots(n int) *SyncSlots {
 	return &SyncSlots{ch: make(chan struct{}, max(n, 1))}
 }
 
+// Slots is how many big syncs may run at once, and Running how many do now: the
+// slots taken (a channel's length, no lock).
+func (s *SyncSlots) Slots() int { return cap(s.ch) }
+
+// Running is how many big syncs hold a slot now.
+func (s *SyncSlots) Running() int { return len(s.ch) }
+
 // Waiting is the number of big syncs waiting for a slot.
 func (s *SyncSlots) Waiting() int { return int(s.waiting.Load()) }
 

@@ -326,6 +326,14 @@ var routeTable = []route{
 	{"PUT", "/api/admin/daily/providers/{id}", needs(authz.SiteDailyManage).always(), true, false, false, (*server).adminPutDailyProvider},
 	{"POST", "/api/admin/daily/try", needs(authz.SiteDailyManage).always(), true, false, false, (*server).adminTryDailyAPI},
 	{"GET", "/api/admin/status", needs(authz.SiteStatusRead).always(), true, false, false, (*server).adminStatus},
+	// The administration's home: one answer shaped by the keys the caller holds (dashboard.go). Any tenant key
+	// of a list it summarises admits; each block asks its own. A site key admits no one: the site's blocks are
+	// shown only in the site's scope, which is a site administrator's (who holds the tenant keys too), so a
+	// person whose role holds only site keys would get an empty home, and is refused instead. A person who
+	// holds only a key bound to a feature (the audit, the domains) is refused too. The console offers the home
+	// to exactly these keys (web adminNav.tsx, HOME_KEYS).
+	{"GET", "/api/admin/dashboard", needsAny(authz.TenantSettingsRead, authz.TenantUsersRead, authz.TenantUsersManage, authz.TenantSpacesRead, authz.TenantStorageRead,
+		authz.TenantUsageRead, authz.TenantTokensRead, authz.TenantBulkRun, authz.TenantDataExport, authz.TenantRecycleRead).always(), true, false, false, (*server).adminDashboard},
 	{"GET", "/api/admin/groups", needs(authz.TenantGroupsRead).always(), true, false, false, (*server).adminListGroups},
 	{"POST", "/api/admin/groups", needs(authz.TenantGroupsManage).always(), true, false, false, (*server).adminCreateGroup},
 	{"GET", "/api/admin/groups/{group}", needs(authz.TenantGroupsRead).always(), true, false, false, (*server).adminGetGroup},
@@ -711,8 +719,26 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		if !s.highRiskGate(c, rt) {
 			return
 		}
+		s.noteActiveIn(c)
 		rt.h(s, c)
+		s.countRouteEdit(c, rt)
 		s.emergencyEnded(c)
+	}
+}
+
+// noteActiveIn counts the person of a session as active in the tenant the
+// request acts in, now that it is known (the session's own note, at sign-in
+// time, knows no tenant; a token or a grant is noted by its service, in the
+// tenant it is bound to). A view as another person counts no one. It is a lookup
+// in memory but once a day for each person and tenant (Store.NoteActive).
+func (s *server) noteActiveIn(c *call) {
+	// (A view is known by its person: in a scope of the console the principal is a narrowed copy of the caller's
+	// own, and a member working there does count.)
+	if s.single || c.p == nil || c.p.Grant != nil || c.p.SessionID == "" || c.self == nil || c.self.User.ID != c.p.User.ID {
+		return
+	}
+	if err := s.opt.Store.NoteActive(c.r.Context(), c.p.User.ID, c.tenant(), s.now()); err != nil {
+		s.log.Warn("could not record a person's use of an organisation", "error", err)
 	}
 }
 

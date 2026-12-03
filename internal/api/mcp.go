@@ -383,6 +383,9 @@ func addTool[In any](t *mcpTools, name, desc string, write bool, kinds map[strin
 		if err != nil {
 			return t.errorResult(t.s.toolError(err)), nil, nil
 		}
+		if write {
+			t.s.countToolEdit(c, out)
+		}
 		return t.okResult(out), nil, nil
 	})
 }

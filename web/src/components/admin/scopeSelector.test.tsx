@@ -261,7 +261,7 @@ describe("the console's scope selector", () => {
 
     it('opens the console in the first tenant they administer, and only that one', async () => {
       await open(
-        () => '/admin',
+        () => '/admin/users',
         (d) => {
           memberOf(d)
           d.admin.scopeTenants.push(ids.acme)
@@ -291,7 +291,7 @@ describe("the console's scope selector", () => {
 
     it("offers a person who administers only B all of B's controls, from the keys B gives them", async () => {
       await open(
-        () => '/admin',
+        () => '/admin/users',
         (d) => {
           memberOf(d)
           d.admin.scopeTenants.push(ids.acme)
@@ -306,7 +306,7 @@ describe("the console's scope selector", () => {
       // A member of Acme (their current organization) who administers Acme by the list of scopes: "/admin" leads
       // to "/admin/t/acme" and the scope's own address must not lead back (it did, without end).
       await open(
-        () => '/admin',
+        () => '/admin/users',
         (d) => {
           memberOf(d)
           d.admin.scopeTenants.push(ids.acme)
@@ -325,7 +325,7 @@ describe("the console's scope selector", () => {
 
     it('offers a narrow role in B no write control, whatever their own tenant gives', async () => {
       await open(
-        () => '/admin',
+        () => '/admin/users',
         (d) => {
           // An administrator of their own tenant, with only the keys to read in Acme.
           asTenantAdmin(d)

@@ -206,7 +206,7 @@ var spaceSorts = []sortSpec{
 var (
 	SpaceSorts    = []string{"created", "name", "bytes", "lastUsed"}
 	SpaceCaches   = []string{"local", "full", "partial", "evicted", "archived", "restoring"}
-	SpaceRemotes  = []string{"none", "ok", "offline", "error"}
+	SpaceRemotes  = []string{"none", "ok", "offline", "error", "rescued"}
 	SpaceDeadline = []string{"grace", "overdue"}
 )
 
@@ -376,6 +376,10 @@ func ListAllSpaces(ctx context.Context, q Q, sc Scope, f SpaceFilter) (out []Adm
 		add(`s.remote_state = ?`, f.Remote)
 	case "error":
 		add(`s.remote_state IN ('error', 'rewritten')`)
+	case "rescued":
+		// Content set aside by a refetch: the few remotes the partial index
+		// remotes_rescued holds, not a walk of the spaces in error.
+		add(`s.id IN (SELECT space_id FROM remotes WHERE role = 'content' AND error_kind = 'rescued')`)
 	default:
 		return nil, "", ErrBadFilter
 	}

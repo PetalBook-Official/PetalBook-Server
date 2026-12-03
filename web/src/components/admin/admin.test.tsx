@@ -65,24 +65,29 @@ async function openMenu(name: string) {
 }
 
 describe('who can reach the administration', () => {
-  it('an administrator of an accounts server has it: users and invites first, and /admin goes there', async () => {
+  it('an administrator of an accounts server has it: the home first, then the sections in their groups', async () => {
     m = await mount(routes, { entries: ['/admin'], signIn: true, fixtures: { mode: 'accounts' } })
-    await settle(() => locationText() === '/admin/users' && text().includes(tc.users.invite), 'users and invites')
-    expect(heading()).toBe(tc.sections.users)
+    await settle(() => document.querySelector('[data-slot="home"]') !== null, 'the home')
+    expect(locationText()).toBe('/admin')
+    expect(heading()).toBe(tc.sections.home)
     expect(navLinks()).toEqual([
+      tc.sections.home,
       tc.sections.users,
       tc.sections.groups,
+      tc.sections.tenants,
       tc.sections.spaces,
       tc.sections.storage,
+      tc.sections.settings,
       tc.sections.security,
       tc.sections.mail,
       tc.sections.daily,
-      tc.sections.settings,
-      tc.sections.tenants,
       tc.sections.audit,
       tc.sections.status,
     ])
-    expect(document.querySelector('nav [aria-current="page"]')?.textContent).toBe(tc.sections.users)
+    expect(document.querySelector('nav [aria-current="page"]')?.textContent).toBe(tc.sections.home)
+    // The users are one click away, with their invitations.
+    await click([...document.querySelectorAll('nav a')].find((a) => a.textContent === tc.sections.users))
+    await settle(() => locationText() === '/admin/users' && text().includes(tc.users.invite), 'users and invites')
   })
 
   it('a member gets the page every unknown address gets, and nothing of the administration is asked for', async () => {
