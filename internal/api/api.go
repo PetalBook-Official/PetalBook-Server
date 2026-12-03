@@ -873,6 +873,10 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		tple  *space.TemplateError
 		fixe  *space.FixError
 		vce   *space.ViewsConflictError
+		tce2  *space.TagChangedError
+		tee   *space.TagExistsError
+		tle   *space.TagTooLargeError
+		tve   *space.TagViewsFullError
 		ae    *auth.Error
 		te    *tokens.Error
 		dc    *drafts.Conflict
@@ -1076,6 +1080,14 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "exists", "It already exists.")
 	case errors.As(err, &vce):
 		writeJSON(w, http.StatusConflict, viewsConflict(vce))
+	case errors.As(err, &tce2):
+		writeJSON(w, http.StatusConflict, errorBody{Error: "tag_changed", Message: "The tag is on another number of pages than you were shown; here is the number now.", Current: map[string]int{"pages": tce2.Pages}})
+	case errors.As(err, &tee):
+		writeJSON(w, http.StatusConflict, errorBody{Error: "exists", Message: "A tag with that name exists; say to merge into it.", Current: map[string]int{"pages": tee.Pages}})
+	case errors.As(err, &tle):
+		writeJSON(w, http.StatusConflict, errorBody{Error: "too_large", Message: "The tag is on more pages than one change may rewrite.", Current: map[string]int{"pages": tle.Pages, "max": tle.Max}})
+	case errors.As(err, &tve):
+		writeError(w, http.StatusConflict, "views_full", "The two tags have more saved views together than a tag may have.")
 	case errors.As(err, &fixe):
 		writeJSON(w, http.StatusBadRequest, errorBody{Error: fixe.Code, Message: fixe.Msg})
 	case errors.As(err, &tple):

@@ -371,6 +371,9 @@ func TestMoveAndDeletePage(t *testing.T) {
 	}
 }
 
+// tagsWithTimes is the tags of TestFoldersTreeAndTags, each with the time of its newest page.
+var tagsWithTimes = regexp.MustCompile(`^\{"tags":\[\{"tag":"栀子","pages":3,"updated":"[^"]+"\},\{"tag":"玉兰","pages":1,"updated":"[^"]+"\},\{"tag":"黄昏","pages":1,"updated":"[^"]+"\}\]\}\n$`)
+
 func TestFoldersTreeAndTags(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -402,7 +405,7 @@ func TestFoldersTreeAndTags(t *testing.T) {
 		t.Fatalf("%s", raw)
 	}
 	_, _, raw = f.do("GET", base+"/tags", nil)
-	if raw != `{"tags":[{"tag":"栀子","pages":3},{"tag":"玉兰","pages":1},{"tag":"黄昏","pages":1}]}`+"\n" {
+	if !tagsWithTimes.MatchString(raw) {
 		t.Fatalf("%s", raw)
 	}
 	// With nothing there the lists are empty arrays, not null.

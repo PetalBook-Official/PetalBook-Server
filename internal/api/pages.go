@@ -469,12 +469,16 @@ func (s *server) getTags(c *call) {
 	}
 	type tagResp struct {
 		index.TagCount
-		Color string `json:"color,omitempty"`
+		Color   string `json:"color,omitempty"`
+		Updated string `json:"updated,omitempty"`
 	}
 	colors := c.sp.Space.TagColors()
 	out := make([]tagResp, len(tags))
 	for i, t := range tags {
-		out[i] = tagResp{t, colors[t.Tag]}
+		out[i] = tagResp{TagCount: t, Color: colors[t.Tag]}
+		if t.Updated != 0 {
+			out[i].Updated = rfc3339(time.Unix(0, t.Updated))
+		}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Tags []tagResp `json:"tags"`

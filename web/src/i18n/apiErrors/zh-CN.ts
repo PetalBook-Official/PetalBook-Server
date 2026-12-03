@@ -61,6 +61,8 @@ export const apiErrorsZhCN: ApiErrorTexts = {
   template_limit: '一个空间最多 200 个模板，请先删掉不用的。',
   template_too_large: '模板太大了，最大 256 KiB。',
   template_not_found: '找不到这个模板，可能刚刚被删掉了。',
+  tag_changed: '这个标签现在的页面数变了，请看清新的数字后再确认一次。',
+  views_full: '两个标签的视图加起来超过了一个标签的上限（20 个），请先删掉一些。',
   tenant_limit: '组织数量已达上限。',
   feature_off: (p) => (p.feature ? `你的组织关闭了「${p.feature}」功能。` : '你的组织没有这项功能。'),
   takeover_required: '只有空间的成员才能改它的所有者或远程仓库。管理员需要先接管这个空间。',

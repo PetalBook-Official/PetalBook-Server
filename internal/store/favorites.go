@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -191,6 +192,54 @@ func MoveFolderFavorites(ctx context.Context, q Q, spaceID, from, to string) err
 	}
 	for _, r := range moves {
 		if _, err := q.Exec(ctx, `UPDATE favorites SET target = ? WHERE user_id = ? AND space_id = ? AND kind = ? AND target = ?`, r.to, r.user, spaceID, r.kind, r.target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MoveTagViewFavorites makes the favourites of every person in a space follow
+// the saved views of a tag that was renamed or merged from `from` to `to`
+// (`tag:<from>#<id>` becomes `tag:<to>#<id>`). Where the person has the
+// favourite already, their old one is dropped instead, as in
+// MoveFolderFavorites, so running it again does nothing more. Cost: the
+// favourites of the space that name the tag.
+func MoveTagViewFavorites(ctx context.Context, q Q, spaceID, from, to string) error {
+	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	rows, err := q.Query(ctx, `SELECT user_id, target FROM favorites WHERE space_id = ? AND kind = ? AND target LIKE ? ESCAPE '\'`,
+		spaceID, FavView, esc.Replace("tag:"+from+"#")+"%")
+	if err != nil {
+		return err
+	}
+	type row struct{ user, target, to string }
+	var found []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.user, &r.target); err != nil {
+			rows.Close()
+			return err
+		}
+		if tag, id, ok := SplitViewTarget("tag:", r.target); ok && tag == from {
+			r.to = "tag:" + to + "#" + id
+			found = append(found, r)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range found {
+		var have int
+		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM favorites WHERE user_id = ? AND space_id = ? AND kind = ? AND target = ?`, r.user, spaceID, FavView, r.to).Scan(&have); err != nil {
+			return err
+		}
+		if have > 0 {
+			if _, err := q.Exec(ctx, `DELETE FROM favorites WHERE user_id = ? AND space_id = ? AND kind = ? AND target = ?`, r.user, spaceID, FavView, r.target); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := q.Exec(ctx, `UPDATE favorites SET target = ? WHERE user_id = ? AND space_id = ? AND kind = ? AND target = ?`, r.to, r.user, spaceID, FavView, r.target); err != nil {
 			return err
 		}
 	}

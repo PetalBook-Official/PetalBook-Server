@@ -5960,10 +5960,12 @@ folder, `400 invalid` for the root.
 ### `GET /api/spaces/{space}/tags`
 
 ```json
-{"tags": [{"tag": "栀子", "pages": 41, "color": "rose"}]}
+{"tags": [{"tag": "栀子", "pages": 41, "color": "rose", "updated": "2026-11-20T10:02:11Z"}]}
 ```
 
 Ordered by count, descending. `color` is absent when the tag has none.
+`updated` is the time of the newest page that has the tag, in the format a page
+has.
 
 ### `PUT /api/spaces/{space}/tags/{tag}`
 
@@ -5988,6 +5990,70 @@ holds the tag's saved views (see Saved views), which setting or removing the
 colour leaves alone. A colour written as an alias (`color: *c`) is the colour
 of its anchor, and changing or removing the colour of one tag never changes
 another's (see Anchors, aliases and merge keys).
+
+### `POST /api/spaces/{space}/tags/rename`
+
+```json
+{"from": "旧", "to": "新", "merge": false, "pages": 12}
+```
+
+Renames a tag in every place that names it, as one change: the header of
+every page that has it, the templates, and its entry in `.petalbook/tags.yml`
+(its colour and saved views). It is one change: one commit, and one push in a
+space that follows a remote; a stop part way is finished at the next start.
+The names are in the body, so a tag with a `/` in it needs no escaping. Tags
+are compared as the index compares them: after trimming, byte for byte. `Foo`
+and `foo` are two tags, and renaming `a` never touches `a/b`.
+
+`pages` is required: the number of pages the person was shown. The change is
+made only if the tag is on that many pages now, counted under the space's lock.
+
+`200`:
+
+```json
+{"from": "旧", "to": "新", "merged": false, "pages": 12, "skipped": [{"id": "…", "path": "…", "reason": "unreadable"}], "color": "blue", "views": 2}
+```
+
+`skipped` lists pages that have the tag and were not rewritten because their
+header cannot be read. `color` and `views` say how the tag stands now.
+
+**Merging.** A tag exists when some page has it or `.petalbook/tags.yml` has an
+entry for it. Renaming onto an existing tag is `409 exists` (with `current`:
+`{"pages": n}`, the pages that have the target) unless the request says
+`"merge": true`. A page that has both loses the old one and keeps the first
+place of the new one. The target's colour wins; the source's colour is kept only
+if the target has none. The target's saved views come first, then the source's,
+with their ids. If together they would be more than 20, the merge is refused
+with `409 views_full` before anything is written. Any other key the source's
+entry has is kept where the target has no such key.
+
+**Open editors and drafts.** The rewrite is a step that drafts and saves
+follow, as they follow a moved link: a draft or an open editor that started
+before the rename is not stale, and what is written has the new tag with the
+person's own text and header. The draft's header is rewritten too. Someone who
+types the old tag again into a draft based before the rename gets the new one.
+
+Errors: `400 invalid` for a bad name, the same name, or no `pages`;
+`404 not_found` when no page has the tag and the tags file has no entry for it;
+`409 tag_changed` with `current: {"pages": n}` when the count is not the one
+given (confirm again with the new number); `409 exists`; `409 views_full`;
+`409 too_large` with `current: {"pages": n, "max": 5000}` when the tag is on
+more pages than one change may rewrite (the change holds the space's lock while
+it runs); `503` for a `.petalbook/tags.yml` that cannot be used. It needs
+`space.write`, like the colour of a tag. It writes no audit row of its own and
+sends no notification: the commit, with its author, is the record. People's
+favourites of the tag's saved views follow the rename.
+
+### `DELETE /api/spaces/{space}/tags?tag={tag}&pages={n}`
+
+Takes the tag out of every page that has it, out of the templates, and removes
+its entry from `.petalbook/tags.yml`, with its colour and saved views, as one
+change. `pages` is required and is checked as for a rename.
+
+`200` with `{"tag": "旧", "pages": 12, "skipped": []}`. The errors are those of a
+rename that apply (`400 invalid`, `404 not_found`, `409 tag_changed`,
+`409 too_large`, `503`). Favourites of the tag's saved views then show as
+missing, as those of a deleted folder do.
 
 ## Templates
 

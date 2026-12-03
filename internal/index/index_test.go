@@ -537,7 +537,13 @@ func TestTreeAndTags(t *testing.T) {
 		t.Fatalf("%+v", tree)
 	}
 	tags, _ := x.Tags()
-	if !reflect.DeepEqual(tags, []TagCount{{"x", 3}, {"y", 1}, {"z", 1}}) {
+	for i := range tags {
+		if tags[i].Updated == 0 {
+			t.Fatalf("no time for %+v", tags[i])
+		}
+		tags[i].Updated = 0 // the times are checked in TestTagsSayWhenTheyWereLastUsed
+	}
+	if !reflect.DeepEqual(tags, []TagCount{{"x", 3, 0}, {"y", 1, 0}, {"z", 1, 0}}) {
 		t.Fatalf("%+v", tags)
 	}
 }
@@ -869,5 +875,33 @@ func TestTagCountIsTheCountOfTags(t *testing.T) {
 		if n, err := x.TagCount(tag); err != nil || n != want {
 			t.Errorf("%q: %d %v", tag, n, err)
 		}
+	}
+}
+
+// A tag is as new as the newest page that has it.
+func TestTagsSayWhenTheyWereLastUsed(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	m.put("a.md", pageFile("AAAAAAAAAA", "A", "", []string{"x", "y"}, "", ""))
+	m.put("b.md", pageFile("BBBBBBBBBB", "B", "", []string{"x"}, "", ""))
+	x := openIndex(t)
+	syncAll(t, x, m, false)
+	byTag := map[string]int64{}
+	var newest int64
+	list, err := x.List(Query{Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range list.Items {
+		if n := it.Updated.UnixNano(); n > newest {
+			newest = n
+		}
+	}
+	tags, _ := x.Tags()
+	for _, tc := range tags {
+		byTag[tc.Tag] = tc.Updated
+	}
+	if byTag["x"] != newest || byTag["y"] == 0 || byTag["y"] > byTag["x"] {
+		t.Fatalf("%v (newest %d)", byTag, newest)
 	}
 }

@@ -173,6 +173,7 @@
   "status",
   "storage_target_error",
   "subject_fixed",
+  "tag_changed",
   "takeover_required",
   "template_fixed",
   "template_limit",
@@ -198,5 +199,6 @@
   "user_not_found",
   "view_as_ended",
   "view_as_read_only",
-  "viewer_cannot_own"
+  "viewer_cannot_own",
+  "views_full"
 ]

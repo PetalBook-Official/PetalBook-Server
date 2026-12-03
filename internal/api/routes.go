@@ -418,6 +418,8 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/pages/batch", inSpace(perm.Write).always(), false, false, false, (*server).batchPages},
 	{"GET", "/api/spaces/{space}/tags", inSpace(perm.Read).always(), false, false, false, (*server).getTags},
 	{"PUT", "/api/spaces/{space}/tags/{tag}", inSpace(perm.Write).always(), false, false, false, (*server).putTag},
+	{"POST", "/api/spaces/{space}/tags/rename", inSpace(perm.Write).always(), false, false, false, (*server).renameTag},
+	{"DELETE", "/api/spaces/{space}/tags", inSpace(perm.Write).always(), false, false, false, (*server).deleteTag},
 	{"GET", "/api/spaces/{space}/types", inSpace(perm.Read).always(), false, false, false, (*server).getTypes},
 	{"PUT", "/api/spaces/{space}/types/{name}", inSpace(perm.Manage).always(), false, false, false, (*server).putType},
 	{"DELETE", "/api/spaces/{space}/types/{name}", inSpace(perm.Manage).always(), false, false, false, (*server).deleteType},
