@@ -61,6 +61,7 @@ func TestNoHandlerChecksAFeatureTheTableCouldDeclare(t *testing.T) {
 		"domains.go":         "a domain's PATCH is features.domains' route; the one field of it that routes the domain to a sign-in provider also needs features.ownSso, asked for that field alone",
 		"tenantdaily.go":     "which daily text interfaces a person's text comes from (their organisation's own, the site's or none) asks whether the organisation has features.ownDaily; it gates no request",
 		"roles.go":           "its route table declares features.customRoles on the two reads, whose key (tenant.users.read) has no feature of its own",
+		"dashboard.go":       "the administration's home shows the block of a list only where the feature the list belongs to is on (the join requests: features.domains); it gates no request, and the route has no feature",
 		"capabilities.go":    "the preview of switching a feature off counts what each tenant uses of it: it reads the switch to know who has it, and gates nothing",
 	}
 	isKey := func(s string) bool { return strings.HasPrefix(s, "features.") || s == settings.MailOwnSender }

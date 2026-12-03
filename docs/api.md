@@ -832,6 +832,20 @@ it is off for a row's tenant the row is not written at all. `reads`,
 `downloads` and `api` have their switches now and are written once their
 events exist.
 
+A row is also flagged **sensitive** when it is written (`audit_log.sensitive`,
+decided by `auditlog.IsSensitive`, never when it is read). Always sensitive:
+`space_taken_over`, `space_transferred`, `space_viewed`, `view_as_started`,
+`role_created`, `role_changed`, `role_deleted`, `role_granted`, `role_revoked`,
+`emergency_set`, `emergency_cleared`, `emergency_signin`, `emergency_action`,
+`provider_created`, `provider_changed`, `provider_deleted`,
+`tenant_provider_created`, `tenant_provider_changed`, `tenant_provider_deleted`
+and `password_set_by_admin`. By the row's detail: `member_changed` when the role
+goes to or from `admin`, `user_changed` when the change names `siteAdmin`,
+`user_created` as an administrator, `domain_changed` when the sign-in provider
+the domain routes to changes, and `setting_changed` for a key of `signin.`.
+`GET /api/admin/audit?sensitive=1` keeps only those rows, read from a partial
+index of them (`audit_log_tenant_sensitive`, `audit_log_sensitive`).
+
 A tenant's administrators see the rows about their tenant, a site
 administrator's changes to it included. Only the server's own doings are
 site-only: `provider_created`, `provider_changed`, `provider_deleted` (the
@@ -8019,7 +8033,7 @@ new to record, so it may lag the last measurement that found the same as before
 quota that is over: `scope` `person` for the person's own limit, `tenant` for
 the tenant's total (`quota` is then also `people`). Three lookups of rows by key; the numbers are the stored ones.
 
-#### `GET /api/admin/usage?tenant={id}&over=1&cursor={cursor}&limit={n}`
+#### `GET /api/admin/usage?tenant={id}&over=1&near=1&cursor={cursor}&limit={n}`
 
 Administrators (in their scope: a tenant administrator's own tenant, a site
 administrator's every tenant, or `?tenant=`: `404 not_found` for one that is not
@@ -8031,9 +8045,16 @@ theirs or does not exist). People by usage, largest bytes first, then by id:
   "limits": {"spaces": 20, "bytes": null, "pages": 2000},
   "own": {"spaces": null, "bytes": null, "pages": 2000},
   "ownInEffect": {"spaces": true, "bytes": true, "pages": true},
-  "over": ["pages"], "measuredAt": "2026-11-23T02:10:00Z"}],
+  "over": ["pages"], "near": ["bytes"], "measuredAt": "2026-11-23T02:10:00Z"}],
  "next": "52428800:01JD3K7A2M"}
 ```
+
+`near` lists the quotas the row is at 90 % of the limit or more and not over
+(the quota service stores it beside `over`, when it settles a row; a limit of 0
+has no near, and no audit row is written for coming near). `near=1` keeps the
+rows that are over a limit or near one, read from the partial index
+`usage_marks` (a tenant's) or `usage_marks_all` and ranked as the list is; it
+does not walk the people.
 
 An entry is one person's row of one tenant: what their spaces in that tenant use
 (`tenant` says which). A tenant's scope lists that tenant's rows. Across the site
@@ -8439,7 +8460,7 @@ The 1.7 list, with 3.1's `storage` block, gains:
   `counted` (whether its bytes count toward quotas: see "Measurements this
   adds").
 - Filters, combinable: `tenant`, `q` (as before), `owner={user}`, `cache`
-  (3.1), `remote=none|ok|offline|error`, `deadline=grace|overdue`, `pinned=1`,
+  (3.1), `remote=none|ok|offline|error|rescued` (`rescued`: the remote's content was set aside by a refetch; read from the partial index of those remotes, `remotes_rescued`), `deadline=grace|overdue`, `pinned=1`,
   `exempt=1`, `idleDays={n}` (not used for at least `n` days, or never).
 - `400 invalid` for an unknown `sort`, `order` or filter value, and for a
   cursor that was made for another `sort`.
@@ -9660,6 +9681,135 @@ SQLite and PostgreSQL.
   preset keeps the restore share under 5% and the restore p95 under 30
   seconds. It is how the defaults are tuned.
 
+## The administration's home
+
+`GET /api/admin/dashboard`, the page the console opens on. One call, scoped by
+the `PetalBook-Scope` header as every administration route is (no `?tenant=`).
+It answers, in this order: is there anything to act on now, will capacity
+become a problem, is the server used, were there sensitive actions lately, and
+(the site only) how is the server itself.
+
+**Who.** The route admits whoever holds one of `tenant.settings.read`,
+`tenant.users.read`, `tenant.users.manage`, `tenant.spaces.read`,
+`tenant.storage.read`, `tenant.usage.read`, `tenant.tokens.read`,
+`tenant.bulk.run`, `tenant.data.export`, `tenant.recycle.read`, or one of the
+site keys `site.status.read`, `site.mail.manage`, `site.signin.manage`,
+`site.connections.manage`, `site.tenants.manage`, `site.audit.purge`. Someone who
+holds only keys bound to a feature (the audit, the domains) gets `403`: the
+console does not offer them the home. No new permission key. An emergency proof
+does not reach it (it is not in the emergency routes). A person without an
+administrator's key, and a token, get `403`.
+
+**What each block needs.** A block is gated by the key the list it summarises
+already requires (and that key's feature, unless it is held across the site).
+Across the site a tenant key counts only when it is held site-wide. A block or
+an attention kind the caller may not read is **absent** from the answer, not
+empty; one they may read and that is empty is present. `attention.checked` lists
+the kinds that were looked at, so that "nothing needs attention" never claims
+more than was checked.
+
+```json
+{"scope": "site" | "tenant", "tenant": {"id": "…", "name": "…"}, "at": "2026-12-03T09:00:00Z",
+ "attention": {"checked": ["syncFailed", …],
+   "items": [{"kind": "syncFailed", "count": 12, "more": false,
+              "sample": [{"id": "…", "name": "…", "tenant": {"id": "…", "name": "…"}, "detail": "auth", "at": "…"}]}]},
+ "capacity": {"limits": [{"key": "bytes", "used": 8100, "limit": 10000, "state": "ok" | "near" | "over"}],
+   "pinned": {"used": 0, "limit": 0},
+   "people": {"count": 2, "more": false, "sample": [{"user": {"id": "…", "username": "…", "name": "…"}, "tenant": "…", "over": [], "near": ["bytes"]}]},
+   "series": {"days": ["2026-11-04", …], "bytes": [123, null, …], "spaces": […], "people": […]},
+   "projection": {"key": "bytes", "reachOn": "2027-03-01", "basisDays": 30} | null,
+   "measuredAt": "…" | null, "diskFreeBytes": 1234},
+ "activity": {"days": […], "activePeople": [3, null, …], "edits": […], "apiRequests7d": 40, "mcpRequests7d": 2},
+ "sensitive": {"items": [{"id": "…", "at": "…", "kind": "role_created", "category": "admin", "capacity": "tenant_admin" | null, "actor": "…" | null, "username": "…"}], "more": false},
+ "server": {"version": "…", "build": {…}, "database": "sqlite", "startedAt": "…", "uptimeSeconds": 1, "openSpaces": 3,
+   "memory": {"used": 1, "budget": 2}, "restores": {"running": 0, "waiting": 0},
+   "rebuilds": {"running": 0, "waiting": 0, "slots": 2}, "diskFreeBytes": 1234}}
+```
+
+Series values are numbers or `null`: a day without a row is `null`, never 0.
+`server` appears only across the site (and never in a tenant's scope, a site
+administrator's included); the server returns kinds, not console paths.
+
+**Attention.** Each kind is a short sample (at most 5), the count and `more`.
+Every count read from a list stops at 100 (`more` says it was cut there; the
+console shows "99+"). Kinds, sources and costs:
+
+| Kind | Source | Key (and feature) | Cost |
+|---|---|---|---|
+| `syncFailed` (`error`, `rewritten`, not set aside) | `spaces.remote_state`, `spaces_rstate_t` or `spaces_rstate`, one range for each state, the sample joins the remote's key for the error kind | `tenant.spaces.read` | ≤ 202 rows |
+| `remoteOffline` | the same, state `offline` | the same | ≤ 101 rows |
+| `contentSetAside` | partial index `remotes_rescued`, each joined to its space by key | the same | ≤ 101 rows |
+| `pastDeadline` | `overdue_spaces` of the tenant's usage row; the site's sum | `tenant.storage.read` | 1 key read; site O(tenants), kept 60 s |
+| `mailNotSent` | the site's sender from the mail service's memory (the last delivery failed, or one failed within the hour); an organisation's own sender likewise, and its newest `mail_not_sent` row of the last 24 hours (`audit_log_tenant_kind`, LIMIT 1) | site `site.mail.manage`; organisation `tenant.mail.manage` (`mail.ownSender`) and `tenant.audit.read` | memory, 0 or 1 query |
+| `certificateExpiring` (a SAML signing certificate ends within 30 days, or has) | the providers the server runs, in memory | site `site.signin.manage`; organisation `tenant.signin.manage` (`features.ownSso`) | O(providers), memory |
+| `repoProviderFailing` (site) | the providers that hold repositories, their last check, in memory | `site.connections.manage` | memory |
+| `tokenExpiring` (site; within 7 days) | partial index `api_tokens_expiring (expires, id)` | `tenant.tokens.read`, held site-wide | ≤ 101 rows |
+| `domainTrouble` (a claim cancelled, or whose record is missing) | partial index `tenant_domains_trouble` | organisation `tenant.domains.manage` (`features.domains`); site `site.tenants.manage` | ≤ 101 rows |
+| `jobsFailed` (failed, or done with failures, in 7 days) | partial index `jobs_trouble` (a tenant's) or `jobs_trouble_all`, narrowed to the kinds the caller may follow (the jobs route's keys) | the jobs' keys | ≤ 101 rows |
+| `tenantsOver` (site) | partial index `usage_tenant_over` | `site.tenants.manage` | O(over), kept 60 s |
+| `orgOver` (organisation) | `over` of the tenant's usage row | `tenant.usage.read` | 1 key read |
+| `joinRequests` (organisation) | `join_requests_list`, pending and not expired | `tenant.users.manage` (`features.domains`) | ≤ 101 rows |
+
+Personal spaces follow the spaces list: a tenant administrator's scope leaves
+them out, and across the site a caller without `site.spaces.personal.meta` does
+not see them. The site does not gather an organisation's own problems (requests
+to join, an organisation that requires single sign-on and has no ready emergency
+account): they are in that organisation's own home.
+
+**Capacity.** Needs `tenant.usage.read` (the meters, the people, the series);
+`tenant.storage.read` for `pinned` (an organisation's); `site.storage.manage`
+for the clones and the attachment cache and the disk (the site's).
+
+- An organisation's `limits` are its people, spaces, bytes and pages (the usage
+  row, one key read) against its totals (the settings' cache); a total with no
+  limit has `limit: null`. `state` is `near` from 90 % of the limit and `over`
+  above it (`quota.NearTenant`, `OverTenant`).
+- The site's `limits` are its people (each account once), spaces and bytes (the
+  tenants' usage rows, summed: O(tenants), **kept for 60 seconds** in memory, the
+  only part of the answer that is), the clones held against
+  `storage.cache.clonesBytes` (`heldBytes`) and the attachment cache against its
+  budget (`assetCache`, memory), and `diskFreeBytes` (a `statfs`).
+- `people`: who is over a limit or near one, by id, a sample of 5 and the count
+  (partial indexes `usage_marks`, `usage_marks_all`); `GET /api/admin/usage?near=1`
+  is "View all".
+- `series`: 30 days of `bytes`, `spaces` and `people`, one range of the primary
+  key of `tenant_usage_daily` (or of `site_usage_daily`).
+- `projection` (an organisation's only; the site has no limit to reach): the
+  soonest of its bytes, spaces and people at which the total would reach its
+  limit **at the pace of the last 30 days**, and only when there are at least 14
+  days with a value, the least-squares slope is above 0, the total is below the
+  limit and the date is within 365 days. Otherwise `null`.
+- `measuredAt`: when a space was last measured (the newest of the queue's index).
+
+**Activity.** Needs `tenant.usage.read`. 30 days of people active (`activePeople`
+of the tenant; for the site `activeAccounts`) and **changes saved** (`edits`),
+and the sums of the last 7 days of API and MCP calls. Counted from the day the
+server first ran with them: nothing is backfilled. "Changes saved" counts
+requests that changed content; drafts are not counted, and a page saved twice is
+two.
+
+**Sensitive actions.** Needs `tenant.audit.read` (and `features.tenantAudit`
+unless held site-wide). The newest 5 rows of `audit_log.sensitive` (see "Audit
+log"), `more` when a sixth exists; the kinds only the server's administrators see
+are left out for a caller who does not hold the key site-wide. "View all" is
+`GET /api/admin/audit?sensitive=1`.
+
+**Server.** Needs `site.status.read`, across the site only; everything is in
+memory: the version, build, database, start and uptime, the open spaces and the
+memory they hold against the budget (a sum over the open spaces under the
+manager's lock), the restores running and waiting, the rebuilds (big syncs)
+running and waiting against their slots, and the free disk. It does not call
+`GET /api/admin/status` (which counts spaces and people and sums the storage:
+O(spaces)). Packing has no gauge and is not shown.
+
+**Cost.** Every number is a counter, an indexed range cut at 100 rows, a
+primary-key read, or memory; nothing is O(spaces) or O(people) per request. The
+queries are checked by `internal/store/dashboard_explain_test.go` on SQLite and
+on PostgreSQL, and `TestDashboardCostIsFlatInSpaces` (`PETALBOOK_PERF=1`) times
+the call at 1,000 and at 100,000 spaces. The console asks every 60 seconds
+while the page is visible. This is not an MCP tool: MCP's tools are content
+tools, and the home depends on the console's scope.
+
 ## Tenant autonomy
 
 Milestone 3.6 (contract, 2026-11-23; written for after 2.7, 3.1 and 3.5 are
@@ -9832,7 +9982,7 @@ with `feature`).
 Site administrators (any tenant), and the tenant's administrators (their own
 tenant: another is `404 not_found`, as for one that does not exist): one row per
 day and key (`people`, `spaces`, `bytes`, `pinnedBytes`, `apiRequests`,
-`mcpRequests`, `mail`, `outgoing`), from `tenant_usage_daily`.
+`mcpRequests`, `mail`, `outgoing`, `edits`, `activePeople`), from `tenant_usage_daily`.
 
 - `from` and `to` are days (`2026-11-23`, UTC), both included. `to` is today
   when left out and `from` is 29 days before `to`. At most 366 days:
@@ -9851,9 +10001,24 @@ day and key (`people`, `spaces`, `bytes`, `pinnedBytes`, `apiRequests`,
 
 #### What a tenant's usage counts
 
+The whole server has a table of its own, `site_usage_daily(day, key, value)`: the
+sum of what the tenants counted (the usage flush adds each of its rows to the
+server's day in the same transaction, so a retry for one tenant stays exact),
+the totals the recount sets (`people` counting each account once, `spaces`,
+`bytes`) and `activeAccounts` (the accounts that were active, once each). The
+administration's home reads its charts from it as a range of the primary key.
+
 `tenant_usage_daily` has a row for each tenant, day (UTC) and key. Two kinds:
 
-- **Counted as it happens**: `apiRequests` (requests made with an API token),
+- **Counted as it happens**: `edits` (changes saved: a request that created,
+  saved, deleted, committed, moved, changed the properties of, batched, imported
+  or uploaded content, and succeeded, through the web, a token or an MCP write
+  tool; a draft is not one; counted per request, in memory, one atomic add, the
+  routes are `editRoutes` in `internal/api/edits.go`), `activePeople` (the people
+  of the tenant who used the server that day, once each: counted when a
+  person's last use moves into a new UTC day, in the transaction that already
+  writes it at most once an hour; nothing is counted from before this was
+  built), `apiRequests` (requests made with an API token),
   `mcpRequests` (requests to `/mcp`), `mail` (every message the site's mailer
   queued, invitations included, charged to one tenant as below) and `outgoing`
   (reserved: nothing counts it
@@ -12011,6 +12176,7 @@ own organisation**.
 | `GET /api/admin/audit/download` | their tenant's rows, with `features.tenantAudit` and `features.auditDownload` | every row |
 | `POST /api/admin/audit/purge` (`site.audit.purge`) | `403 forbidden` | yes |
 | `POST /api/spaces/{space}/storage/move` | their tenant's spaces (and owners their own) | every space |
+| `GET /api/admin/dashboard` (the administration's home) | their tenant's blocks, each by the key of its list | every tenant's, and the server's |
 | `/api/admin/security`, `/api/admin/providers…`, `/api/admin/mail…`, `/api/admin/daily…`, `/api/admin/providers…` (the site's providers; a tenant administrator may `GET` the list), `/api/admin/settings…`, `/api/admin/domains…`, `/api/admin/status`, `/api/admin/secrets…`, the tenant list, create, delete, `disabled`, `slug`, `GET /api/admin/storage/pressure` | `403 forbidden` | yes |
 
 The machine-access switches are the settings `features.tokens` and

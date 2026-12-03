@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -240,4 +242,54 @@ func MarkedUsers(ctx context.Context, q Q, sc Scope, sample int) (out []MarkedUs
 		count, more = DashCap, true
 	}
 	return out[:min(len(out), sample)], count, more, nil
+}
+
+// TenantFacts are the stored counts of a tenant's usage row that the home
+// shows: one primary-key read.
+type TenantFacts struct {
+	People, Spaces, Bytes, Pages, HeldBytes, Overdue int64
+	Over, Near                                       []string
+}
+
+// GetTenantFacts reads a tenant's usage row (all zeros when it has none).
+func GetTenantFacts(ctx context.Context, q Q, id string) (TenantFacts, error) {
+	var f TenantFacts
+	var over, near string
+	err := q.QueryRow(ctx, `SELECT people, spaces, bytes, pages, held_bytes, overdue_spaces, over, near FROM usage WHERE kind = 'tenant' AND id = ? AND tenant_id = ?`, id, id).
+		Scan(&f.People, &f.Spaces, &f.Bytes, &f.Pages, &f.HeldBytes, &f.Overdue, &over, &near)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return f, err
+	}
+	f.Over, f.Near = splitOver(over), splitOver(near)
+	return f, nil
+}
+
+// SiteFacts are the sums of every tenant's usage row (the people counted once
+// each, as the storage summary counts them): one aggregate over the rows of the
+// tenants, O(tenants). The home keeps it for a minute.
+type SiteFacts struct {
+	People, Spaces, Bytes, HeldBytes, Overdue int64
+}
+
+// GetSiteFacts sums the tenants' usage rows.
+func GetSiteFacts(ctx context.Context, q Q) (SiteFacts, error) {
+	var f SiteFacts
+	err := q.QueryRow(ctx, `SELECT COALESCE(SUM(spaces), 0), COALESCE(SUM(bytes), 0), COALESCE(SUM(held_bytes), 0), COALESCE(SUM(overdue_spaces), 0),
+		COALESCE(SUM(CASE WHEN id = '`+DefaultTenantID+`' THEN people + org_people ELSE 0 END), 0) FROM usage WHERE kind = 'tenant'`).
+		Scan(&f.Spaces, &f.Bytes, &f.HeldBytes, &f.Overdue, &f.People)
+	return f, err
+}
+
+// LastMeasured is when a space of the scope was last measured (zero: never): the
+// newest of the queue, one lookup of its index.
+func LastMeasured(ctx context.Context, q Q, sc Scope) (time.Time, error) {
+	cond, args := sc.cond("tenant_id")
+	var at int64
+	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(measured_at), 0) FROM space_measure WHERE `+cond, args...).Scan(&at); err != nil {
+		return time.Time{}, err
+	}
+	if at == 0 {
+		return time.Time{}, nil
+	}
+	return fromMS(at), nil
 }

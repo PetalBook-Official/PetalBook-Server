@@ -462,6 +462,7 @@ function suite(target: Target) {
         ['DELETE', `/api/spaces/${spaceId}/members/local`],
         ['GET', '/api/admin/spaces'],
         ['GET', '/api/admin/status'],
+        ['GET', '/api/admin/dashboard'],
         ['GET', `/api/admin/spaces/${spaceId}`],
         ['POST', `/api/admin/spaces/${spaceId}/size`],
         ['POST', `/api/admin/spaces/${spaceId}/transfer`, { userId: 'local' }],
@@ -2768,6 +2769,71 @@ function suite(target: Target) {
             ).toBe(400)
           } finally {
             // A tenant with a person in it is not deleted: it is disabled, as the suite disables its people.
+            await call(admin, 'PATCH', `/api/admin/tenants/${tenantId}`, { disabled: true })
+            await call(admin, 'PUT', '/api/admin/settings/features.tenancy', { value: was })
+          }
+        })
+      })
+
+      describe('the administration home', () => {
+        it('is shaped by the scope and the keys: the site, a tenant entered from the site, a tenant administrator, and a member', async () => {
+          const was = await siteValue(admin, 'features.tenancy')
+          await call(admin, 'PUT', '/api/admin/settings/features.tenancy', { value: true })
+          const username = uniq('qh')
+          const made = await call(admin, 'POST', '/api/admin/tenants', {
+            slug: `qh${run}`
+              .toLowerCase()
+              .replace(/[^a-z0-9]/g, '')
+              .slice(0, 24),
+            name: 'Home',
+            admin: { username },
+          })
+          expect(made.status).toBe(201)
+          const tenantId = made.json.id as string
+          try {
+            const b = browser()
+            const r = await call(b, 'POST', '/api/invites/accept', {
+              token: made.json.invite.token,
+              username,
+              name: 'Home Admin',
+              password: 'a-long-password',
+            })
+            expect(r.status).toBe(201)
+            created.users.push(r.json.user.id)
+            // The site: every block, the server's included.
+            const site = (await call(admin, 'GET', '/api/admin/dashboard')).json
+            expect([site.scope, site.tenant]).toEqual(['site', undefined])
+            expect(Object.keys(site).sort()).toEqual(
+              ['activity', 'at', 'attention', 'capacity', 'scope', 'sensitive', 'server'].sort(),
+            )
+            expect(site.attention.checked).toEqual(expect.arrayContaining(['syncFailed', 'tenantsOver']))
+            expect(site.capacity.series.days).toHaveLength(30)
+            expect(site.capacity.projection).toBeNull()
+            expect(site.server.rebuilds.slots).toBeGreaterThan(0)
+            // A site administrator who enters the tenant's scope: that tenant's, and no server.
+            const inScope = (
+              await call(admin, 'GET', '/api/admin/dashboard', undefined, {
+                ...JSON_HEADERS,
+                'PetalBook-Scope': `tenant:${tenantId}`,
+              })
+            ).json
+            expect([inScope.scope, inScope.tenant.id, inScope.server]).toEqual(['tenant', tenantId, undefined])
+            expect(inScope.attention.checked).not.toContain('tenantsOver')
+            // The tenant's own administrator sees the same.
+            const own = (await call(b, 'GET', '/api/admin/dashboard')).json
+            expect([own.scope, own.tenant.id, own.server]).toEqual(['tenant', tenantId, undefined])
+            expect(own.attention.checked).toEqual(inScope.attention.checked)
+            expect(own.capacity.limits.map((l: { key: string }) => l.key)).toEqual([
+              'people',
+              'spaces',
+              'bytes',
+              'pages',
+            ])
+            // A member holds no administrator's key.
+            const member = await newMember(uniq('qm'))
+            const refused = await call(member.browser, 'GET', '/api/admin/dashboard')
+            expect([refused.status, refused.json.error]).toEqual([403, 'forbidden'])
+          } finally {
             await call(admin, 'PATCH', `/api/admin/tenants/${tenantId}`, { disabled: true })
             await call(admin, 'PUT', '/api/admin/settings/features.tenancy', { value: was })
           }

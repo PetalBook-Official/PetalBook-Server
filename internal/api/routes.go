@@ -326,6 +326,13 @@ var routeTable = []route{
 	{"PUT", "/api/admin/daily/providers/{id}", needs(authz.SiteDailyManage).always(), true, false, false, (*server).adminPutDailyProvider},
 	{"POST", "/api/admin/daily/try", needs(authz.SiteDailyManage).always(), true, false, false, (*server).adminTryDailyAPI},
 	{"GET", "/api/admin/status", needs(authz.SiteStatusRead).always(), true, false, false, (*server).adminStatus},
+	// The administration's home: one answer shaped by the keys the caller holds (dashboard.go). Any key of a
+	// list it summarises admits; each block asks its own. A person who holds only a key bound to a feature
+	// (the audit, the domains) is refused here, and the console does not offer them the home.
+	{"GET", "/api/admin/dashboard", needsAny(authz.TenantSettingsRead, authz.TenantUsersRead, authz.TenantUsersManage, authz.TenantSpacesRead, authz.TenantStorageRead,
+		authz.TenantUsageRead, authz.TenantTokensRead, authz.TenantBulkRun, authz.TenantDataExport, authz.TenantRecycleRead).
+		orSite(authz.SiteStatusRead).orSite(authz.SiteMailManage).orSite(authz.SiteSigninManage).orSite(authz.SiteConnectionsManage).
+		orSite(authz.SiteTenantsManage).orSite(authz.SiteAuditPurge).always(), true, false, false, (*server).adminDashboard},
 	{"GET", "/api/admin/groups", needs(authz.TenantGroupsRead).always(), true, false, false, (*server).adminListGroups},
 	{"POST", "/api/admin/groups", needs(authz.TenantGroupsManage).always(), true, false, false, (*server).adminCreateGroup},
 	{"GET", "/api/admin/groups/{group}", needs(authz.TenantGroupsRead).always(), true, false, false, (*server).adminGetGroup},

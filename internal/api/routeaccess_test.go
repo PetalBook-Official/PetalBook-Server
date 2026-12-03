@@ -66,6 +66,8 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// The administration's home: an administrator's, never a token's; each block asks its own key.
+	"GET /api/admin/dashboard": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// The session's current organisation (3.7 PR 5): a person's own, never a token's.
 	"PUT /api/session/tenant": {"ok", "ok", "ok", "403 token_scope"},
 	// The roles a space offers its members (space roles): who manages the space's members (the members permission),
