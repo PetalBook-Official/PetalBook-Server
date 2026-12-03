@@ -237,6 +237,12 @@ func (s *Service) SpaceLimits(ctx context.Context, u store.User, tenant string) 
 
 func over(used int64, limit *int64) bool { return limit != nil && used > *limit }
 
+// near says a row is at 90 % of a limit or more without being over it. A limit
+// of 0 is "none or nothing allowed": it has no near.
+func near(used int64, limit *int64) bool {
+	return limit != nil && *limit > 0 && used <= *limit && used*10 >= *limit*9
+}
+
 // OverPerson lists the quotas a person's row is over.
 func OverPerson(u store.Usage, l Person) []string {
 	var out []string
@@ -247,6 +253,39 @@ func OverPerson(u store.Usage, l Person) []string {
 		out = append(out, Bytes)
 	}
 	if over(u.Pages, l.Pages) {
+		out = append(out, Pages)
+	}
+	return out
+}
+
+// NearPerson lists the quotas a person's row is near (see near).
+func NearPerson(u store.Usage, l Person) []string {
+	var out []string
+	if near(u.Spaces, l.Spaces) {
+		out = append(out, Spaces)
+	}
+	if near(u.Bytes, l.Bytes) {
+		out = append(out, Bytes)
+	}
+	if near(u.Pages, l.Pages) {
+		out = append(out, Pages)
+	}
+	return out
+}
+
+// NearTenant lists the quotas a tenant's row is near.
+func NearTenant(u store.Usage, l Tenant) []string {
+	var out []string
+	if near(u.People, l.People) {
+		out = append(out, People)
+	}
+	if near(u.Spaces, l.Spaces) {
+		out = append(out, Spaces)
+	}
+	if near(u.Bytes, l.Bytes) {
+		out = append(out, Bytes)
+	}
+	if near(u.Pages, l.Pages) {
 		out = append(out, Pages)
 	}
 	return out
@@ -327,13 +366,14 @@ func contains(l []string, s string) bool {
 	return false
 }
 
-// settle stores which quotas a row is over and audits each one it was not over
-// before: once per crossing, however often it is looked at.
-func (s *Service) settle(ctx context.Context, u store.Usage, now []string, p Person, t Tenant, tenant bool) error {
-	if sameSet(u.Over, now) {
+// settle stores which quotas a row is over and which it is near, and audits each
+// one it was not over before: once per crossing, however often it is looked at.
+// Coming near a limit is stored for the home to list and is not audited.
+func (s *Service) settle(ctx context.Context, u store.Usage, now, nearNow []string, p Person, t Tenant, tenant bool) error {
+	if sameSet(u.Over, now) && sameSet(u.Near, nearNow) {
 		return nil // nothing to store: looking at everyone writes only what changed
 	}
-	changed, err := store.SetUsageOver(ctx, s.st.Q(), u.Kind, u.ID, u.TenantID, now)
+	changed, err := store.SetUsageMarks(ctx, s.st.Q(), u.Kind, u.ID, u.TenantID, now, nearNow)
 	if err != nil || !changed || s.audit == nil {
 		return err
 	}
@@ -403,7 +443,7 @@ func (s *Service) person(ctx context.Context, tenant, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.settle(ctx, u, OverPerson(u, l), l, Tenant{}, false)
+	return s.settle(ctx, u, OverPerson(u, l), NearPerson(u, l), l, Tenant{}, false)
 }
 
 func (s *Service) tenant(ctx context.Context, id string) error {
@@ -413,7 +453,7 @@ func (s *Service) tenant(ctx context.Context, id string) error {
 		return err
 	}
 	l := s.Totals(ctx, id)
-	return s.settle(ctx, u, OverTenant(u, l), Person{}, l, true)
+	return s.settle(ctx, u, OverTenant(u, l), NearTenant(u, l), Person{}, l, true)
 }
 
 // EvaluateScope looks at every person in the scope and the tenants in it: after
@@ -435,7 +475,7 @@ func (s *Service) EvaluateScope(ctx context.Context, sc store.Scope) error {
 			return err
 		}
 		for _, u := range rows {
-			if len(u.Over) == 0 && u.Spaces == 0 && u.Bytes == 0 && u.Pages == 0 {
+			if len(u.Over) == 0 && len(u.Near) == 0 && u.Spaces == 0 && u.Bytes == 0 && u.Pages == 0 {
 				continue
 			}
 			key := u.TenantID
@@ -448,7 +488,7 @@ func (s *Service) EvaluateScope(ctx context.Context, sc store.Scope) error {
 					limits[key] = l
 				}
 			}
-			if err := s.settle(ctx, u, OverPerson(u, l), l, Tenant{}, false); err != nil {
+			if err := s.settle(ctx, u, OverPerson(u, l), NearPerson(u, l), l, Tenant{}, false); err != nil {
 				return err
 			}
 		}
@@ -466,7 +506,7 @@ func (s *Service) EvaluateScope(ctx context.Context, sc store.Scope) error {
 			return err
 		}
 		l := s.Totals(ctx, id)
-		if err := s.settle(ctx, u, OverTenant(u, l), Person{}, l, true); err != nil {
+		if err := s.settle(ctx, u, OverTenant(u, l), NearTenant(u, l), Person{}, l, true); err != nil {
 			return err
 		}
 	}

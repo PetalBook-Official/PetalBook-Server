@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import {
   Ban,
   CircleCheck,
@@ -106,6 +106,9 @@ function actionError(e: unknown): string {
   }
 }
 
+// What the remote filter offers (and what an address may seed it with).
+const REMOTE_FILTERS = ['', 'none', 'ok', 'offline', 'error', 'rescued'] as const
+
 // Every space on the server, a page at a time, with what an administrator may do
 // to one. The list is read from stored values only: the server never walks the
 // spaces to answer it, so sizes are as old as the last measurement.
@@ -113,11 +116,16 @@ export function SpacesPanel() {
   const [text, setText] = useState('')
   const q = useDebounced(text.trim(), 300)
   // What to show: all spaces, those past their deadline for a remote, or those in one cache state.
-  const [filter, setFilter] = useState('')
+  // The address can say it (the home's "View all": ?remote=error, ?filter=overdue): what it names is where the list starts.
+  const [seed] = useSearchParams()
+  const [filter, setFilter] = useState(() => (seed.get('filter') === 'overdue' ? 'overdue' : ''))
   const site = useIsSite()
   const prefs = useTablePrefs('admin-spaces')
   const [sort, setSort] = useState<{ key: SpaceSort; order: 'asc' | 'desc' }>({ key: 'created', order: 'asc' })
-  const [remote, setRemote] = useState('')
+  const [remote, setRemote] = useState(() => {
+    const r = seed.get('remote') ?? ''
+    return (REMOTE_FILTERS as readonly string[]).includes(r) ? r : ''
+  })
   const [idle, setIdle] = useState('')
   const [pinnedOnly, setPinnedOnly] = useState(false)
   const [exemptOnly, setExemptOnly] = useState(false)
@@ -129,7 +137,7 @@ export function SpacesPanel() {
     overdue: filter === 'overdue' || undefined,
     sort: sort.key,
     order: sort.order,
-    remote: (remote || undefined) as 'none' | 'ok' | 'offline' | 'error' | undefined,
+    remote: (remote || undefined) as 'none' | 'ok' | 'offline' | 'error' | 'rescued' | undefined,
     idleDays: idle ? Number(idle) : undefined,
     pinned: pinnedOnly || undefined,
     exempt: exemptOnly || undefined,
@@ -305,7 +313,7 @@ export function SpacesPanel() {
           wrapperClassName="w-48 @max-xl:w-full"
           className="h-10"
         >
-          {(['', 'none', 'ok', 'offline', 'error'] as const).map((k) => (
+          {REMOTE_FILTERS.map((k) => (
             <option key={k} value={k}>
               {tg.spaces.remote}：{tg.spaces.remotes[k]}
             </option>

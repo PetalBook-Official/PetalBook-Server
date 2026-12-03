@@ -27,7 +27,7 @@ type planQ struct {
 }
 
 func (p *planQ) Query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
-	if strings.HasPrefix(strings.TrimSpace(q), "SELECT") {
+	if t := strings.TrimSpace(q); strings.HasPrefix(t, "SELECT") || strings.HasPrefix(t, "WITH") {
 		ex := "EXPLAIN "
 		if p.d == store.SQLite {
 			ex = "EXPLAIN QUERY PLAN "

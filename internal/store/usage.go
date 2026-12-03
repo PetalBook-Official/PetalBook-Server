@@ -46,8 +46,9 @@ type Usage struct {
 	Kind, ID, TenantID string
 	Spaces, Bytes      int64
 	Pages, People      int64
-	// Over lists the quotas the row was last found to be over.
-	Over []string
+	// Over lists the quotas the row was last found to be over, Near those it is
+	// at 90 % of or more and not over.
+	Over, Near []string
 	// Measured is when a measurement last changed the row (zero: never).
 	Measured time.Time
 }
@@ -589,14 +590,14 @@ func GetUserUsage(ctx context.Context, q Q, tenant, id string) (Usage, error) {
 
 func getUsage(ctx context.Context, q Q, kind, id, tenant string) (Usage, error) {
 	u := Usage{Kind: kind, ID: id, TenantID: tenant}
-	var over string
+	var over, near string
 	var measured int64
-	err := q.QueryRow(ctx, `SELECT spaces, bytes, pages, people, over, `+measuredSQL+` FROM usage WHERE kind = ? AND id = ? AND tenant_id = ?`, kind, id, tenant).
-		Scan(&u.Spaces, &u.Bytes, &u.Pages, &u.People, &over, &measured)
+	err := q.QueryRow(ctx, `SELECT spaces, bytes, pages, people, over, near, `+measuredSQL+` FROM usage WHERE kind = ? AND id = ? AND tenant_id = ?`, kind, id, tenant).
+		Scan(&u.Spaces, &u.Bytes, &u.Pages, &u.People, &over, &near, &measured)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return u, err
 	}
-	u.Over = splitOver(over)
+	u.Over, u.Near = splitOver(over), splitOver(near)
 	if measured > 0 {
 		u.Measured = fromMS(measured)
 	}
@@ -615,19 +616,19 @@ func UsageOfTenants(ctx context.Context, q Q, ids []string) (map[string]Usage, e
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := q.Query(ctx, `SELECT id, tenant_id, spaces, bytes, pages, people, over, `+measuredSQL+` FROM usage WHERE kind = 'tenant' AND id IN (`+marks+`)`, args...)
+	rows, err := q.Query(ctx, `SELECT id, tenant_id, spaces, bytes, pages, people, over, near, `+measuredSQL+` FROM usage WHERE kind = 'tenant' AND id IN (`+marks+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		u := Usage{Kind: UsageTenant}
-		var over string
+		var over, near string
 		var measured int64
-		if err := rows.Scan(&u.ID, &u.TenantID, &u.Spaces, &u.Bytes, &u.Pages, &u.People, &over, &measured); err != nil {
+		if err := rows.Scan(&u.ID, &u.TenantID, &u.Spaces, &u.Bytes, &u.Pages, &u.People, &over, &near, &measured); err != nil {
 			return nil, err
 		}
-		u.Over = splitOver(over)
+		u.Over, u.Near = splitOver(over), splitOver(near)
 		if measured > 0 {
 			u.Measured = fromMS(measured)
 		}
@@ -643,15 +644,17 @@ func splitOver(s string) []string {
 	return strings.Split(s, ",")
 }
 
-// SetUsageOver records which quotas a row is over, and reports whether that
-// changed it (so a crossing is noticed once).
-func SetUsageOver(ctx context.Context, q Q, kind, id, tenant string, over []string) (changed bool, err error) {
-	res, err := q.Exec(ctx, `UPDATE usage SET over = ? WHERE kind = ? AND id = ? AND tenant_id = ? AND over <> ?`, strings.Join(over, ","), kind, id, tenant, strings.Join(over, ","))
+// SetUsageMarks records which quotas a row is over and which it is near (at 90 %
+// of the limit or more, and not over), and reports whether either changed (so a
+// crossing is noticed once). It writes only a row that differs.
+func SetUsageMarks(ctx context.Context, q Q, kind, id, tenant string, over, near []string) (changed bool, err error) {
+	o, n := strings.Join(over, ","), strings.Join(near, ",")
+	res, err := q.Exec(ctx, `UPDATE usage SET over = ?, near = ? WHERE kind = ? AND id = ? AND tenant_id = ? AND (over <> ? OR near <> ?)`, o, n, kind, id, tenant, o, n)
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	rows, _ := res.RowsAffected()
+	return rows > 0, nil
 }
 
 // UsageEntry is one person in the administrators' list.
@@ -664,6 +667,9 @@ type UsageEntry struct {
 // UsageFilter picks a page of the list of people by usage.
 type UsageFilter struct {
 	OverOnly bool
+	// NearOnly lists the rows that are over a limit or near one (the partial
+	// index usage_marks holds exactly those).
+	NearOnly bool
 	After    string // the cursor of the page before ("" for the first)
 	Limit    int
 }
@@ -681,16 +687,16 @@ func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []Usa
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
-	cond, args := sc.person("id")
-	tcond, targs := sc.listRows("tenant_id")
-	if sc.all {
-		tcond = "(tenant_id = ? OR bytes > 0 OR over <> '')"
-	}
-	args = append(args, targs...)
-	where := []string{"kind = 'user'", cond, tcond}
+	rows, args := sc.usageRows()
+	where := []string{"kind = 'user'", rows}
 	if f.OverOnly {
 		where = append(where, "over <> ''")
 	}
+	if f.NearOnly {
+		where = append(where, "(over <> '' OR near <> '')")
+	}
+	var cursor string
+	var cargs []any
 	if f.After != "" {
 		bytes, rest, ok := strings.Cut(f.After, ":")
 		id, tenant, hasTenant := strings.Cut(rest, ":")
@@ -699,38 +705,56 @@ func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []Usa
 			return nil, "", ErrBadCursor
 		}
 		if sc.all {
-			where = append(where, "(bytes < ? OR (bytes = ? AND (id > ? OR (id = ? AND tenant_id > ?))))")
-			args = append(args, n, n, id, id, tenant)
+			cursor, cargs = "(bytes < ? OR (bytes = ? AND (id > ? OR (id = ? AND tenant_id > ?))))", []any{n, n, id, id, tenant}
 		} else {
-			where = append(where, "(bytes < ? OR (bytes = ? AND id > ?))")
-			args = append(args, n, n, id)
+			cursor, cargs = "(bytes < ? OR (bytes = ? AND id > ?))", []any{n, n, id}
 		}
 	}
-	args = append(args, f.Limit+1)
-	rows, err := q.Query(ctx, `SELECT p.id, p.tenant_id, p.spaces, p.bytes, p.pages, p.over, p.measured, u.username, u.name, u.quota
-		FROM (SELECT id, tenant_id, spaces, bytes, pages, over, measured FROM usage WHERE `+strings.Join(where, " AND ")+`
-			ORDER BY bytes DESC, id, tenant_id LIMIT ?) p
+	const cols = `id, tenant_id, spaces, bytes, pages, over, near, measured`
+	var prefix, src string
+	if f.NearOnly {
+		// The people over a limit or near one are few, and the planner given the
+		// whole list would walk the index of bytes for them: the rows of the
+		// partial index (with the scope's condition, the same as the plain list's)
+		// are read first, apart, and only those are ranked.
+		prefix = `WITH m AS MATERIALIZED (SELECT ` + cols + ` FROM usage WHERE ` + strings.Join(where, " AND ") + `)
+			`
+		w := ""
+		if cursor != "" {
+			w = "WHERE " + cursor
+		}
+		src = `(SELECT * FROM m ` + w + ` ORDER BY bytes DESC, id, tenant_id LIMIT ?)`
+	} else {
+		if cursor != "" {
+			where = append(where, cursor)
+		}
+		src = `(SELECT ` + cols + ` FROM usage WHERE ` + strings.Join(where, " AND ") + `
+			ORDER BY bytes DESC, id, tenant_id LIMIT ?)`
+	}
+	args = append(append(args, cargs...), f.Limit+1)
+	res, err := q.Query(ctx, prefix+`SELECT p.id, p.tenant_id, p.spaces, p.bytes, p.pages, p.over, p.near, p.measured, u.username, u.name, u.quota
+		FROM `+src+` p
 		JOIN users u ON u.id = p.id AND u.deleted_at IS NULL
 		ORDER BY p.bytes DESC, p.id, p.tenant_id`, args...)
 	if err != nil {
 		return nil, "", err
 	}
-	defer rows.Close()
-	for rows.Next() {
+	defer res.Close()
+	for res.Next() {
 		e := UsageEntry{}
 		e.Kind = UsageUser
-		var over string
+		var over, near string
 		var measured int64
-		if err := rows.Scan(&e.ID, &e.TenantID, &e.Spaces, &e.Bytes, &e.Pages, &over, &measured, &e.Username, &e.Name, &e.Quota); err != nil {
+		if err := res.Scan(&e.ID, &e.TenantID, &e.Spaces, &e.Bytes, &e.Pages, &over, &near, &measured, &e.Username, &e.Name, &e.Quota); err != nil {
 			return nil, "", err
 		}
-		e.Over = splitOver(over)
+		e.Over, e.Near = splitOver(over), splitOver(near)
 		if measured > 0 {
 			e.Measured = fromMS(measured)
 		}
 		out = append(out, e)
 	}
-	if err := rows.Err(); err != nil {
+	if err := res.Err(); err != nil {
 		return nil, "", err
 	}
 	if len(out) > f.Limit {
@@ -742,6 +766,24 @@ func ListUserUsage(ctx context.Context, q Q, sc Scope, f UsageFilter) (out []Usa
 		}
 	}
 	return out, next, nil
+}
+
+// usageRows is the condition on the usage rows of people (kind 'user', columns
+// id and tenant_id) that a scope lists: in a tenant's scope the rows of that
+// tenant whose person the scope sees (person: a former member who still owns
+// spaces there, or an organisation's member's row of the personal home, is not
+// one); across the site a person's row of the personal home, and each other row
+// that holds something or carries a mark. It is the one definition the list of
+// people by usage, its over and near filters, and the people the
+// administration's home names (MarkedUsers) all read, so that no list of
+// marked people can name someone the plain list does not.
+func (sc Scope) usageRows() (string, []any) {
+	if sc.all {
+		return "(tenant_id = ? OR bytes > 0 OR over <> '' OR near <> '')", []any{DefaultTenantID}
+	}
+	tcond, args := sc.cond("tenant_id")
+	cond, pargs := sc.person("id")
+	return tcond + " AND " + cond, append(args, pargs...)
 }
 
 // ErrBadCursor is a cursor that is not one a list gave (or was made for another
@@ -804,7 +846,7 @@ func UserUsageTenants(ctx context.Context, q Q, id string) ([]string, error) {
 func UserUsageRows(ctx context.Context, q Q, sc Scope, after UsageRowKey, limit int) ([]Usage, error) {
 	cond, args := sc.person("id")
 	tcond, targs := sc.cond("tenant_id")
-	rows, err := q.Query(ctx, `SELECT id, tenant_id, spaces, bytes, pages, over FROM usage WHERE kind = 'user' AND (id > ? OR (id = ? AND tenant_id > ?)) AND `+cond+` AND `+tcond+` ORDER BY id, tenant_id LIMIT ?`,
+	rows, err := q.Query(ctx, `SELECT id, tenant_id, spaces, bytes, pages, over, near FROM usage WHERE kind = 'user' AND (id > ? OR (id = ? AND tenant_id > ?)) AND `+cond+` AND `+tcond+` ORDER BY id, tenant_id LIMIT ?`,
 		append(append(append([]any{after.ID, after.ID, after.Tenant}, args...), targs...), limit)...)
 	if err != nil {
 		return nil, err
@@ -813,11 +855,11 @@ func UserUsageRows(ctx context.Context, q Q, sc Scope, after UsageRowKey, limit 
 	var out []Usage
 	for rows.Next() {
 		u := Usage{Kind: UsageUser}
-		var over string
-		if err := rows.Scan(&u.ID, &u.TenantID, &u.Spaces, &u.Bytes, &u.Pages, &over); err != nil {
+		var over, near string
+		if err := rows.Scan(&u.ID, &u.TenantID, &u.Spaces, &u.Bytes, &u.Pages, &over, &near); err != nil {
 			return nil, err
 		}
-		u.Over = splitOver(over)
+		u.Over, u.Near = splitOver(over), splitOver(near)
 		out = append(out, u)
 	}
 	return out, rows.Err()

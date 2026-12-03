@@ -103,3 +103,46 @@ func TestRedactAddressesHidesOnlyDeclaredAddresses(t *testing.T) {
 		t.Fatal(string(got))
 	}
 }
+
+// Which rows are sensitive actions: the kinds that always are, and the kinds
+// that are by what their detail says.
+func TestIsSensitive(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		kind, detail string
+		want         bool
+	}{
+		{"space_taken_over", `{}`, true},
+		{"role_created", `{}`, true},
+		{"role_from_idp", `{}`, false},
+		{"emergency_signin", `{}`, true},
+		{"provider_changed", `{}`, true},
+		{"tenant_provider_deleted", `{}`, true},
+		{"password_set_by_admin", `{}`, true},
+		{"view_as_started", `{}`, true},
+		{"login", `{}`, false},
+		{"page_read", `{}`, false},
+		{"member_changed", `{"role":{"from":"member","to":"admin"}}`, true},
+		{"member_changed", `{"role":{"from":"admin","to":"member"}}`, true},
+		{"member_changed", `{"role":{"from":"member","to":"viewer"}}`, false},
+		{"member_changed", `{"state":{"from":"active","to":"suspended"}}`, false},
+		{"user_changed", `{"siteAdmin":true}`, true},
+		{"user_changed", `{"quota":{}}`, false},
+		{"user_created", `{"role":"admin","siteAdmin":false}`, true},
+		{"user_created", `{"role":"member","siteAdmin":true}`, true},
+		{"user_created", `{"role":"member","siteAdmin":false}`, false},
+		{"domain_changed", `{"domain":"x.test","provider":"p1"}`, true},
+		{"domain_changed", `{"domain":"x.test","join":"auto"}`, false},
+		{"setting_changed", `{"key":"signin.ssoOnly"}`, true},
+		{"setting_changed", `{"key":"quota.bytes"}`, false},
+		{"setting_changed", `not json`, false},
+		{"not_a_kind", `{}`, false},
+	} {
+		if got := auditlog.IsSensitive(c.kind, c.detail); got != c.want {
+			t.Errorf("%s %s: %v, want %v", c.kind, c.detail, got, c.want)
+		}
+	}
+	if len(auditlog.SensitiveKinds()) == 0 {
+		t.Fatal("no kind is always sensitive")
+	}
+}

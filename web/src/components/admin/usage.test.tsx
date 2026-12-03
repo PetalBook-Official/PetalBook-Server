@@ -112,6 +112,33 @@ describe('the Usage page', () => {
     await settle(() => text().includes(tu.admin.noneOver), 'nobody over')
   })
 
+  it('starts on the people over or near a limit when the address says so (the home\'s "View all")', async () => {
+    await open('storage/usage', (d) => {
+      const amy = sized(d, 'amy', 100)
+      sized(d, 'bob', 50)
+      sized(d, 'cat', 10)
+      measured(d, amy, { bytes: 100, pages: 1, spaces: 1, over: ['bytes'] })
+      measured(
+        d,
+        d.auth.users.find((u) => u.username === 'bob')!,
+        { bytes: 50, pages: 1, spaces: 1, near: ['bytes'] },
+      )
+      return '/admin/storage/usage?near=1'
+    })
+    await settle(() => people().length === 2, 'the two people over or near')
+    expect(usageCalls().some((u) => u.includes('near=1'))).toBe(true)
+    expect(switchOf(tu.admin.nearOnly).getAttribute('aria-checked')).toBe('true')
+    expect(
+      people()
+        .map((r) => r.textContent)
+        .join(),
+    ).not.toContain('名 cat')
+    // The switch takes it off again.
+    await click(switchOf(tu.admin.nearOnly))
+    await settle(() => people().length >= 3, 'everyone')
+    expect(switchOf(tu.admin.nearOnly).getAttribute('aria-checked')).toBe('false')
+  })
+
   it("loads more people on request, and edits one person's own limits in a dialog", async () => {
     await open('storage/usage', (d) => {
       for (let i = 1; i <= 55; i++) addPerson(d, `p${String(i).padStart(2, '0')}`)

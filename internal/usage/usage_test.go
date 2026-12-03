@@ -187,7 +187,7 @@ func TestRecountFillsTheTotals(t *testing.T) {
 		now := time.Date(2026, 3, 5, 12, 0, 0, 0, time.UTC)
 		var rc usage.Recounter
 		first, err := rc.Run(ctx, st, now)
-		if err != nil || first != 8 { // four totals of two tenants
+		if err != nil || first != 11 { // four totals of two tenants, and the server's three
 			t.Fatalf("first run wrote %d: %v", first, err)
 		}
 		// Nothing changed: nothing is written, and a recounter that starts again
@@ -210,6 +210,35 @@ func TestRecountFillsTheTotals(t *testing.T) {
 				t.Fatalf("%s %s: %d, want %d", c.tenant, c.key, got, c.want)
 			}
 		}
+		// The server's totals are the sums, the people counted once each.
+		site := func(day, key string) int64 {
+			rows, err := store.ListSiteUsageDaily(ctx, st.Q(), day, day)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range rows {
+				if r.Key == key {
+					return r.Value
+				}
+			}
+			return -1
+		}
+		for key, want := range map[string]int64{store.UsageKeyPeople: 3, store.UsageKeySpaces: 4, store.UsageKeyBytes: 140} {
+			if got := site(day, key); got != want {
+				t.Fatalf("site %s: %d, want %d", key, got, want)
+			}
+		}
+		// Accounts in an organisation are in the default tenant's org_people, and the
+		// site counts them with the personal home's.
+		if _, err := q.Exec(ctx, `UPDATE usage SET org_people = 4 WHERE kind = 'tenant' AND id = ?`, store.DefaultTenantID); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := rc.Run(ctx, st, now); err != nil || n != 1 {
+			t.Fatalf("one total of the server changed, %d written: %v", n, err)
+		}
+		if got := site(day, store.UsageKeyPeople); got != 7 {
+			t.Fatalf("site people %d, want 7", got)
+		}
 		// Pinning another space is seen by the next recount of the day.
 		if err := store.SetSpacePinned(ctx, q, "S2", true); err != nil {
 			t.Fatal(err)
@@ -221,7 +250,7 @@ func TestRecountFillsTheTotals(t *testing.T) {
 			t.Fatalf("pinned %d", got)
 		}
 		// A new day writes the day's rows again.
-		if n, err := rc.Run(ctx, st, now.Add(24*time.Hour)); err != nil || n != 8 {
+		if n, err := rc.Run(ctx, st, now.Add(24*time.Hour)); err != nil || n != 11 {
 			t.Fatalf("a new day wrote %d: %v", n, err)
 		}
 	})
@@ -339,6 +368,54 @@ func TestGenChangesOnlyWhenRowsAreWritten(t *testing.T) {
 		}
 		if got := value(t, st, store.DefaultTenantID, "2026-03-06", store.UsageKeyMail); got != 2 {
 			t.Fatalf("%d", got)
+		}
+	})
+}
+
+// A flush adds what it writes for the tenants to the server's day in the same
+// transaction, and a tenant that is gone is in neither.
+func TestFlushAddsToTheServersDay(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Date(2026, 3, 5, 12, 0, 0, 0, time.UTC)
+		m := usage.NewMeter(func() time.Time { return now })
+		makeTenant(t, st, "T000000021")
+		makeTenant(t, st, "T000000022")
+		site := func(key string) int64 {
+			rows, err := store.ListSiteUsageDaily(ctx, st.Q(), "2026-03-05", "2026-03-05")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range rows {
+				if r.Key == key {
+					return r.Value
+				}
+			}
+			return 0
+		}
+		m.Add("T000000021", usage.Edits, 3)
+		m.Add("T000000022", usage.Edits, 4)
+		m.Add("T000000022", usage.APIRequests, 10)
+		m.Add("T000000099", usage.Edits, 100) // a tenant that is gone: the whole transaction fails, then it is let go
+		if err := m.Flush(ctx, st); err != nil {
+			t.Fatal(err)
+		}
+		if got := site(store.UsageKeyEdits); got != 7 {
+			t.Fatalf("server edits %d, want 7 (the tenant that is gone is not counted)", got)
+		}
+		if got := site(store.UsageKeyAPIRequests); got != 10 {
+			t.Fatalf("server requests %d, want 10", got)
+		}
+		if got := value(t, st, "T000000021", "2026-03-05", store.UsageKeyEdits); got != 3 {
+			t.Fatalf("tenant edits %d", got)
+		}
+		// Adding again: the sum is the sum of the tenants', never twice.
+		m.Add("T000000021", usage.Edits, 1)
+		if err := m.Flush(ctx, st); err != nil {
+			t.Fatal(err)
+		}
+		if got, a, b := site(store.UsageKeyEdits), value(t, st, "T000000021", "2026-03-05", store.UsageKeyEdits), value(t, st, "T000000022", "2026-03-05", store.UsageKeyEdits); got != a+b || got != 8 {
+			t.Fatalf("server edits %d, tenants %d and %d", got, a, b)
 		}
 	})
 }

@@ -65,3 +65,6 @@ func (h *Handler) SetFeatureFault(f func(tenant, feature string) error) { h.s.fe
 func (h *Handler) JobLimits(tenant string) (maxRunning, perTenant int) {
 	return h.s.jobLimit("", settings.JobsMaxRunning, 2), h.s.jobLimit(tenant, settings.JobsPerTenant, 1)
 }
+
+// EmergencyRouteListed says whether an emergency proof reaches a route.
+func EmergencyRouteListed(key string) bool { return emergencyRoutes[key] }

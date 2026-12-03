@@ -35,6 +35,8 @@ export const usageZhCN = {
     tenantFilter: '租户',
     allTenants: '所有租户',
     overOnly: '只看超出上限的',
+    nearOnly: '超出或接近上限的',
+    noneNear: '没有人超出或接近上限。',
     empty: '这里还没有人。',
     noneOver: '没有人超出上限。',
     more: '再看一些',

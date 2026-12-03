@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ArrowLeft, Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import { useActiveSpace, useSession } from '@/api/hooks'
@@ -9,7 +9,7 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { spaceUrls, type AdminSection } from '@/lib/urls'
 import { t } from '@/i18n'
 import { tc } from '@/i18n/console'
-import type { NavSection } from './adminNav'
+import { NAV_GROUPS, type NavSection } from './adminNav'
 import { VersionBadge } from './VersionBadge'
 import { useAdminPaths, useScope } from './TenantScope'
 import { ScopeSelector } from './ScopeSelector'
@@ -17,7 +17,7 @@ import { ScopeSelector } from './ScopeSelector'
 // A row of the rail. Collapsed, a row is a 40 px square centred in the rail, so the icon is on the rail's centre line and
 // the highlight is a square round it; open, it is a full-width row.
 const RAIL_ITEM =
-  'flex h-10 items-center rounded-md text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50'
+  'flex h-11 items-center rounded-md text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 md:h-10'
 const RAIL_ICON_ONLY = 'mx-auto w-10 justify-center'
 
 const COLLAPSED_KEY = 'pb.admin.collapsed'
@@ -185,6 +185,28 @@ function Nav({
 }) {
   const { path } = useAdminPaths()
   const backText = spaceName ? tc.back(spaceName) : tc.backFallback
+  const labelId = useId()
+  const groups = NAV_GROUPS.map((g) => ({ ...g, sections: sections.filter((s) => s.group === g.key) })).filter(
+    (g) => g.sections.length > 0,
+  )
+  const item = ({ key, label, Icon }: NavSection) => {
+    const on = key === active
+    return (
+      <li key={key}>
+        <Link
+          to={path(key)}
+          onClick={onNavigate}
+          aria-current={on ? 'page' : undefined}
+          title={collapsed ? label : undefined}
+          aria-label={collapsed ? label : undefined}
+          className={`${RAIL_ITEM} ${collapsed ? RAIL_ICON_ONLY : 'gap-3 px-3'} ${on ? 'bg-brand/10 font-medium text-brand' : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-foreground'}`}
+        >
+          <Icon aria-hidden="true" className={`size-4 shrink-0 ${on ? 'text-brand' : ''}`} strokeWidth={1.75} />
+          {!collapsed && <span className="truncate">{label}</span>}
+        </Link>
+      </li>
+    )
+  }
   return (
     <>
       <div className="shrink-0 px-2 pt-3">
@@ -210,24 +232,29 @@ function Nav({
       {scopeControl}
       <nav aria-label={tc.nav} className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         <ul className="grid gap-0.5">
-          {sections.map(({ key, label, Icon }) => {
-            const on = key === active
-            return (
-              <li key={key}>
-                <Link
-                  to={path(key)}
-                  onClick={onNavigate}
-                  aria-current={on ? 'page' : undefined}
-                  title={collapsed ? label : undefined}
-                  aria-label={collapsed ? label : undefined}
-                  className={`${RAIL_ITEM} ${collapsed ? RAIL_ICON_ONLY : 'gap-3 px-3'} ${on ? 'bg-brand/10 font-medium text-brand' : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-foreground'}`}
-                >
-                  <Icon aria-hidden="true" className={`size-4 shrink-0 ${on ? 'text-brand' : ''}`} strokeWidth={1.75} />
-                  {!collapsed && <span className="truncate">{label}</span>}
-                </Link>
-              </li>
-            )
-          })}
+          {/* The home stands first, outside every group; the groups follow under their labels. A group none of whose
+              sections the person may open is not drawn. On the folded rail the labels are for a screen reader and a thin
+              line parts the groups. */}
+          {sections.filter((s) => !s.group).map(item)}
+          {groups.map((g) => (
+            <li
+              key={g.key}
+              data-slot="nav-group"
+              data-group={g.key}
+              className={collapsed ? 'mt-1 border-t pt-1' : 'mt-3'}
+            >
+              <p
+                id={`${labelId}-${g.key}`}
+                className={collapsed ? 'sr-only' : 'px-3 pb-1 text-xs font-medium text-muted-foreground'}
+                data-slot="nav-group-label"
+              >
+                {g.label}
+              </p>
+              <ul aria-labelledby={`${labelId}-${g.key}`} className="grid gap-0.5">
+                {g.sections.map(item)}
+              </ul>
+            </li>
+          ))}
         </ul>
       </nav>
       {footer && <div className="grid shrink-0 gap-0.5 border-t p-2">{footer}</div>}

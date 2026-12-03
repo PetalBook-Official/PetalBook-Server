@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { Pencil } from 'lucide-react'
 import { useAdminUsage, useTenants } from '@/api/admin'
 import { useAcrossSite, useScope } from './TenantScope'
@@ -25,7 +26,10 @@ import { ownTenantOf } from '@/lib/access'
 export function UsagePanel() {
   const site = useAcrossSite()
   const [tenant, setTenant] = useState('')
-  const [overOnly, setOverOnly] = useState(false)
+  // The address can say it (the home's "View all": ?near=1, ?over=1): where the list starts.
+  const [seed] = useSearchParams()
+  const [overOnly, setOverOnly] = useState(() => seed.get('over') === '1')
+  const [nearOnly, setNearOnly] = useState(() => seed.get('near') === '1')
   const tenants = useTenants(site)
   // Only a site administrator has tenants to choose between, and only when there is more than the default one.
   const many = site && (tenants.data?.length ?? 0) > 1
@@ -50,6 +54,8 @@ export function UsagePanel() {
         onTenant={setTenant}
         overOnly={overOnly}
         onOverOnly={setOverOnly}
+        nearOnly={nearOnly}
+        onNearOnly={setNearOnly}
       />
     </div>
   )
@@ -125,14 +131,18 @@ function PeopleUsage({
   onTenant,
   overOnly,
   onOverOnly,
+  nearOnly,
+  onNearOnly,
 }: {
   tenant: string
   tenants: Tenant[]
   onTenant: (id: string) => void
   overOnly: boolean
   onOverOnly: (on: boolean) => void
+  nearOnly: boolean
+  onNearOnly: (on: boolean) => void
 }) {
-  const list = useAdminUsage({ tenant, over: overOnly })
+  const list = useAdminUsage({ tenant, over: overOnly, near: nearOnly })
   const [editing, setEditing] = useState<PersonUsage | null>(null)
   const items = list.data?.pages.flatMap((p) => p.items) ?? []
   return (
@@ -157,13 +167,19 @@ function PeopleUsage({
           <Switch checked={overOnly} onCheckedChange={onOverOnly} aria-label={tu.admin.overOnly} />
           {tu.admin.overOnly}
         </label>
+        <label className="flex items-center gap-2 pb-1.5 text-sm">
+          <Switch checked={nearOnly} onCheckedChange={onNearOnly} aria-label={tu.admin.nearOnly} />
+          {tu.admin.nearOnly}
+        </label>
       </div>
       {list.isPending ? (
         <PageFallback />
       ) : list.isError ? (
         <ErrorState message={tu.admin.loadFailed} onRetry={() => void list.refetch()} />
       ) : items.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{overOnly ? tu.admin.noneOver : tu.admin.empty}</p>
+        <p className="text-sm text-muted-foreground">
+          {nearOnly ? tu.admin.noneNear : overOnly ? tu.admin.noneOver : tu.admin.empty}
+        </p>
       ) : (
         <ul className="divide-y rounded-lg border" data-slot="people-usage">
           {items.map((p) => (

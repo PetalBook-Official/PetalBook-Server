@@ -321,3 +321,85 @@ func TestADualMembersQuotaIsFoundAndAuditedInTheSpacesTenant(t *testing.T) {
 		}
 	})
 }
+
+func TestNearMeansNinetyPercentWithoutBeingOver(t *testing.T) {
+	u := store.Usage{Spaces: 9, Bytes: 90, Pages: 100, People: 1}
+	if got := NearPerson(u, Person{Spaces: n(10), Bytes: n(100), Pages: n(100)}); fmt.Sprint(got) != "[spaces bytes pages]" {
+		t.Fatalf("at 90 %% and at the limit are near: %v", got)
+	}
+	if got := NearPerson(store.Usage{Bytes: 89}, Person{Bytes: n(100)}); got != nil {
+		t.Fatalf("89 %% is not near: %v", got)
+	}
+	if got := NearPerson(store.Usage{Bytes: 101}, Person{Bytes: n(100)}); got != nil {
+		t.Fatalf("over is not near: %v", got)
+	}
+	if got := NearPerson(store.Usage{}, Person{Spaces: n(0), Bytes: nil}); got != nil {
+		t.Fatalf("a limit of 0 or none has no near: %v", got)
+	}
+	if got := NearTenant(store.Usage{People: 9}, Tenant{People: n(10)}); fmt.Sprint(got) != "[people]" {
+		t.Fatalf("%v", got)
+	}
+}
+
+// Near is stored and cleared as usage moves, and no audit row is written for it.
+func TestNearIsStoredAndClearedWithoutAuditing(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		svc, rows, mu := newService(t, st)
+		now := time.Now()
+		q := st.Q()
+		if err := store.InsertUser(ctx, q, store.User{ID: "Un", Username: "un", Name: "un", Role: "member", Created: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Tx(ctx, func(q store.Q) error {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sn", "Sn", "", "", now); err != nil {
+				return err
+			}
+			return store.AddMember(ctx, q, "Sn", "Un", "owner", now)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		measure := func(b int64) {
+			t.Helper()
+			if _, err := st.RecordMeasurement(ctx, "Sn", store.Measurement{Bytes: b, Pages: 1, HavePages: true, At: now}); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Evaluate(ctx, []store.Touched{{UserID: "Un", TenantID: store.DefaultTenantID}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := svc.set.SetSite(ctx, settings.QuotaBytesPerPerson, settings.Change{HasValue: true, Value: int64(100)}); err != nil {
+			t.Fatal(err)
+		}
+		marks := func() (over, near string) {
+			u, err := store.GetUserUsage(ctx, q, store.DefaultTenantID, "Un")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fmt.Sprint(u.Over), fmt.Sprint(u.Near)
+		}
+		measure(95)
+		if o, nr := marks(); o != "[]" || nr != "[bytes]" {
+			t.Fatalf("at 95: over %s near %s", o, nr)
+		}
+		mu.Lock()
+		got := len(*rows)
+		mu.Unlock()
+		if got != 0 {
+			t.Fatalf("coming near wrote %d audit rows", got)
+		}
+		measure(120) // over replaces near, and the crossing is audited
+		if o, nr := marks(); o != "[bytes]" || nr != "[]" {
+			t.Fatalf("at 120: over %s near %s", o, nr)
+		}
+		mu.Lock()
+		got = len(*rows)
+		mu.Unlock()
+		if got != 1 {
+			t.Fatalf("the crossing wrote %d rows", got)
+		}
+		measure(50)
+		if o, nr := marks(); o != "[]" || nr != "[]" {
+			t.Fatalf("at 50: over %s near %s", o, nr)
+		}
+	})
+}

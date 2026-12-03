@@ -160,7 +160,7 @@ describe("the console in a tenant's scope", () => {
       expect(links).not.toContain(gone)
     // Every link stays in the scope.
     for (const a of document.querySelectorAll<HTMLAnchorElement>(`aside nav[aria-label="${tc.nav}"] a`))
-      expect(a.getAttribute('href')).toMatch(new RegExp(`^/admin/t/${tenant}/`))
+      expect(a.getAttribute('href')).toMatch(new RegExp(`^/admin/t/${tenant}(/|$)`))
 
     const before = m!.requests.length
     await click(exit)
@@ -198,7 +198,7 @@ describe("the console in a tenant's scope", () => {
 
   it('does not open a site page inside a tenant scope', async () => {
     await open((id) => `/admin/t/${id}/tenants`)
-    await settle(() => locationText() === `/admin/t/${tenant}/users`, 'sent to the people')
+    await settle(() => locationText() === `/admin/t/${tenant}`, 'sent to the home')
   })
 
   it('answers an unknown tenant as an address that does not exist', async () => {

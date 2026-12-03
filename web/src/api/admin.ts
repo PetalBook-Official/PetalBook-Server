@@ -59,6 +59,7 @@ import type {
   TenantDomainList,
   Tenancy,
   ConsoleScope,
+  Dashboard,
   Tenant,
   TenantList,
   TenantOverview,
@@ -289,12 +290,17 @@ export const adminApi = {
   adminDeleteSpace: (id: string, reason = '') =>
     request<RecycleItem>(`/admin/spaces/${enc(id)}`, { method: 'DELETE', body: reason ? { reason } : {} }),
   adminStatus: (signal?: AbortSignal) => request<ServerStatus>('/admin/status', { signal }),
+  dashboard: (signal?: AbortSignal) => request<Dashboard>('/admin/dashboard', { signal }),
 
   // --- usage (3.3): people by bytes, in the caller's scope; a site administrator may narrow to one tenant ---
-  usage: (params: { tenant?: string; over?: boolean; cursor?: string; limit?: number } = {}, signal?: AbortSignal) => {
+  usage: (
+    params: { tenant?: string; over?: boolean; near?: boolean; cursor?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ) => {
     const q = new URLSearchParams()
     if (params.tenant) q.set('tenant', params.tenant)
     if (params.over) q.set('over', '1')
+    if (params.near) q.set('near', '1')
     if (params.cursor) q.set('cursor', params.cursor)
     if (params.limit) q.set('limit', String(params.limit))
     const qs = q.toString()
@@ -781,15 +787,16 @@ export function useAdminSpacesPage(params: AdminSpacesParams) {
 }
 
 // People by usage, the most bytes first, a cursor page at a time.
-export function useAdminUsage(params: { tenant: string; over: boolean }, enabled = true) {
+export function useAdminUsage(params: { tenant: string; over: boolean; near?: boolean }, enabled = true) {
   return useInfiniteQuery({
-    queryKey: keys.adminUsage(params.tenant, params.over),
+    queryKey: keys.adminUsage(params.tenant, params.over, params.near ?? false),
     initialPageParam: '',
     queryFn: ({ pageParam, signal }) =>
       adminApi.usage(
         {
           tenant: params.tenant || undefined,
           over: params.over,
+          near: params.near,
           cursor: pageParam || undefined,
           limit: ADMIN_PAGE_SIZE,
         },
@@ -1287,6 +1294,18 @@ function useJoined<A, B, R>(a: UseQueryResult<A>, b: UseQueryResult<B>, make: (a
   } as unknown as UseQueryResult<R>
 }
 
+// The administration's home: one call, shaped by the scope and the keys. Fresh for 30 seconds and read again every minute
+// while the page is visible (the server keeps the site's sums for a minute).
+export function useAdminDashboard() {
+  return useQuery({
+    queryKey: keys.adminDashboard,
+    queryFn: ({ signal }) => adminApi.dashboard(signal),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+  })
+}
+
 export function useAdminStatus(enabled = true, staleTime = 5_000) {
   return useQuery({
     queryKey: keys.adminStatus,
@@ -1645,6 +1664,7 @@ export function auditQuery(f: Partial<AuditFilters>): URLSearchParams {
   const q = new URLSearchParams()
   if (f.category?.length) q.set('category', f.category.join(','))
   for (const k of ['kind', 'user', 'actor', 'capacity', 'from', 'to', 'tenant'] as const) if (f[k]) q.set(k, f[k])
+  if (f.sensitive) q.set('sensitive', '1')
   return q
 }
 

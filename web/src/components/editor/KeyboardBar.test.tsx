@@ -275,15 +275,15 @@ describe('the panel', () => {
 
   it('focus that comes by the keyboard stays on a button of the bar, which can be reached that way', async () => {
     await up('甲\n')
-    vi.useFakeTimers()
+    // Long after any press. (The clock only: faked timers would hold up the editor's own focus, which waits a frame.)
+    const later = Date.now() + 60_000
+    const now = vi.spyOn(Date, 'now').mockReturnValue(later)
     try {
-      // Long after any press.
-      vi.setSystemTime(Date.now() + 60_000)
       const button = byLabel('这一块的操作')
       await act(async () => button.focus())
       expect(document.activeElement).toBe(button)
     } finally {
-      vi.useRealTimers()
+      now.mockRestore()
     }
   })
 

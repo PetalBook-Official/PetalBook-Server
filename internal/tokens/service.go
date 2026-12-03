@@ -186,7 +186,7 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 	}
 	s.touch(ctx, e.key, now)
 	if s.st != nil {
-		if err := s.st.NoteActive(ctx, u.ID, now); err != nil {
+		if err := s.st.NoteActive(ctx, u.ID, e.tenant, now); err != nil {
 			s.log.Warn("could not record a person's last use", "error", err)
 		}
 	}

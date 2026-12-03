@@ -409,15 +409,16 @@ describe('administrators and tenants in the Users page and the navigation', () =
     await open('users')
     await settle(() => navLabels().length > 0, 'the navigation')
     expect(navLabels()).toEqual([
+      tc.sections.home,
       tc.sections.users,
       tc.sections.groups,
+      tc.sections.tenants,
       tc.sections.spaces,
       tc.sections.storage,
+      tc.sections.settings,
       tc.sections.security,
       tc.sections.mail,
       tc.sections.daily,
-      tc.sections.settings,
-      tc.sections.tenants,
       tc.sections.audit,
       tc.sections.status,
     ])
@@ -429,6 +430,7 @@ describe('administrators and tenants in the Users page and the navigation', () =
     })
     await settle(() => navLabels().length > 0, 'the navigation')
     expect(navLabels()).toEqual([
+      tc.sections.home,
       tc.sections.users,
       tc.sections.groups,
       tc.sections.spaces,

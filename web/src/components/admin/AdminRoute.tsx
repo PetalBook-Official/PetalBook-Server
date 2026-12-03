@@ -6,14 +6,14 @@ import { useSession } from '@/api/hooks'
 import { useTenant as usePlace } from '@/components/layout/TenantProvider'
 import { PageFallback } from '@/components/common'
 import { NotFoundPage } from '@/pages/NotFoundPage'
-import { acrossSite, administers, ownTenantOf } from '@/lib/access'
+import { acrossSite, administers, can, ownTenantOf } from '@/lib/access'
 import { useDocumentTitle } from '@/lib/useDocumentTitle'
 import { t } from '@/i18n'
 import { tc } from '@/i18n/console'
 import { AdminLayout } from './AdminLayout'
 import { AdminPageHeader } from './AdminPageHeader'
 import { AdminTabs } from './AdminTabs'
-import { emergencyNav, navFor, type NavSection } from './adminNav'
+import { emergencyNav, HOME_KEYS, navFor, type NavSection } from './adminNav'
 import { useConsoleFeature } from './useConsoleFeature'
 import { useRolesAccess } from './roles/useRolesAccess'
 import { useConsoleScopes } from './ScopeSelector'
@@ -82,7 +82,8 @@ function Console({ scope, segments, siteUser }: { scope: string | null; segments
   const actsAsSite = siteUser
   const site = actsAsSite && scope === null
   const tenant = useTenant(scope)
-  const ownTenant = ownTenantOf(useSession().data?.user)
+  const me = useSession().data?.user
+  const ownTenant = ownTenantOf(me)
   const ownTenantName = ownTenant?.name
   // An organisation's console: a tenant's (its own administrator's, or a site administrator's in its scope), not the
   // default tenant's, which is no organisation.
@@ -96,14 +97,20 @@ function Console({ scope, segments, siteUser }: { scope: string | null; segments
   const holding = usePlace().emergency !== null
   // The roles page is the organisation's, while roles are on and the person may read them.
   const roles = useRolesAccess()
+  // The home is for whoever holds a key that opens one of its blocks (what the route admits, inside this scope), and
+  // never for an emergency proof, which does not reach it.
+  const homeOn = !holding && HOME_KEYS.some((k) => can(me, k))
   const sections = (holding ? emergencyNav : (s: NavSection[]) => s)(
-    navFor(site, org).filter((s) => (s.key !== 'audit' || !auditOff) && (s.key !== 'roles' || roles.available)),
+    navFor(site, org).filter(
+      (s) => (s.key !== 'audit' || !auditOff) && (s.key !== 'roles' || roles.available) && (s.key !== 'home' || homeOn),
+    ),
   )
   const person = first === 'user' && second !== undefined
   // A tenant's own page: `/admin/tenants/<id>/<tab>`; the section's own pages are tenants, plans and domains.
   const ofTenant =
     site && first === 'tenants' && second !== undefined && !['tenants', 'plans', 'domains'].includes(second)
-  const section = person ? sections.find((s) => s.key === 'users') : sections.find((s) => s.key === first)
+  // The console's own address is the home (when it is offered); the first section otherwise.
+  const section = person ? sections.find((s) => s.key === 'users') : sections.find((s) => s.key === (first ?? 'home'))
   const tabs = section?.tabs ?? []
   const tab = person || ofTenant ? undefined : (tabs.find((x) => x.key === second) ?? tabs[0])
   useDocumentTitle(
@@ -116,7 +123,9 @@ function Console({ scope, segments, siteUser }: { scope: string | null; segments
   if (scope !== null && tenant.isPending) return <PageFallback />
   // A link to the roles page waits until it is known whether roles are on, rather than being sent away at once.
   if (!section && first === 'roles' && roles.pending) return <PageFallback />
-  if (!section) return <Navigate to={path('users')} replace />
+  // /admin/home is the home's own address, /admin.
+  if (first === 'home' && section) return <Navigate to={path('home')} replace />
+  if (!section) return <Navigate to={path(sections[0]?.key)} replace />
   // A person's page is their account's, which only the site's administrators act on: an organization's console lists
   // its members and has no page of a person (3.7).
   if (person && scope !== null) return <Navigate to={path('users')} replace />

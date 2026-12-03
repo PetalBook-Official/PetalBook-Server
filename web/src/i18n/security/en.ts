@@ -383,6 +383,7 @@ export const securityEn: SecurityMessages = {
     categoriesLabel: 'Categories',
     category: 'Category',
     allCategories: 'All',
+    sensitive: 'Sensitive actions',
     categories: {
       security: 'Security',
       admin: 'Administration',
