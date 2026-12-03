@@ -3197,6 +3197,7 @@ export const NOTIFY_KINDS = [
   'todo',
   'space_taken_over',
   'space_transferred',
+  'space_refetched',
   'account_changed',
   'password_set',
   'email_released',

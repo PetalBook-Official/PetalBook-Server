@@ -218,6 +218,32 @@ type Member struct {
 	RoleName string
 }
 
+// ActiveOwners is the people who own a space and can be told about it: its
+// owners by membership who are not disabled and who stand in the space's
+// organisation (a suspended or removed person reaches nothing of it, see
+// MemberStanding). Owners by a group are not among them.
+func ActiveOwners(ctx context.Context, q Q, spaceID string) ([]string, error) {
+	members, err := ListMembers(ctx, q, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, mb := range members {
+		if mb.Role != "owner" {
+			continue
+		}
+		_, disabled, err := MemberStanding(ctx, q, spaceID, mb.UserID)
+		if errors.Is(err, ErrNotFound) || (err == nil && disabled) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, mb.UserID)
+	}
+	return out, nil
+}
+
 // ListMembers returns the members of a space, owners first, then by name. One
 // query on the space's index, joined to users; a space has as many members as
 // people share it, not as many as the server has users.

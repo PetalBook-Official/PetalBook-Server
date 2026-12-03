@@ -29,6 +29,7 @@ export const notifyZhCN = {
     todo: '提醒',
     space_taken_over: '空间被接管',
     space_transferred: '空间被转让',
+    space_refetched: '空间被重新拉取',
     account_changed: '账号变更',
     password_set: '密码',
     email_released: '邮箱',
@@ -150,6 +151,12 @@ export const notifyZhCN = {
       takenTitle: (by: string, space: string) => `${by} 接管了「${space}」`,
       transferredTitle: (by: string, space: string) => `${by} 转让了「${space}」`,
       body: (reason: string) => (reason ? `你现在是它的编辑者。原因：${reason}` : '你现在是它的编辑者。'),
+    },
+    refetched: {
+      title: (space: string) => `「${space}」已从远程仓库重新拉取`,
+      nothing: '服务器上它的仓库丢失了。空间已恢复成远程仓库里的样子，没有剩下需要另外保存的内容。',
+      kept: (files: number) =>
+        `服务器上它的仓库丢失了。空间已恢复成远程仓库里的样子。残留目录里找到的 ${files} 个文件只保存在服务器上，没有推送，也不在空间里。请联系管理员查看。`,
     },
   },
   browser: {

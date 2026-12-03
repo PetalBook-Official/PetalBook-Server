@@ -174,6 +174,24 @@ or on putting attachments in object storage):
 4. **Even the body text is fetched on demand**: locally there is only the index
    and the recently opened pages.
 
+**A lost repository is fetched again.** A space that follows a
+remote and has its directory but not its `.git` is the case that steps 1 and 3
+make ordinary: the remote is the real copy, so the server's copy can be made
+again. The directory is not trusted and not repaired. It is moved aside whole
+(`DATA/lost-git/<id>/<name>`, one rename), the space is cloned again exactly at
+the remote's tip as in step 1, and what the old tree has that the tip does not
+is committed only into a ref (`refs/petalbook/unpushed/<name>`), as added or
+changed files, never as a deletion, and never pushed or applied to the new work
+tree. The order is: set aside, record `evicted`, clone, keep, clear the journal,
+rename into place (the commit point), tell the owners and record the state,
+remove the aside tree once its ref resolves. A stop after any step ends the
+same way at the next start. When the remote cannot be reached the tree stays
+aside and the restore backs off. The journal is cleared because it records
+changes of the clone that is gone; it is cleared in every restore. Attachments
+are not affected: the attachment repository's clone holds no contents and is
+made again when it is missing. Single-user mode and spaces with no remote keep
+refusing such a directory, because there is nothing to fetch from.
+
 Steps 3 and 4 need the remote to support partial clone (GitHub and GitLab do),
 and also need the commands allowed by the restricted git executor to be loosened;
 neither has been verified. Verify them once on their own before doing it.

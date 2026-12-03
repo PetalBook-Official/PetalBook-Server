@@ -819,7 +819,7 @@ and keeps it. The categories:
 |---|---|---|
 | `security` | sign-in failures (`login_failed`, `rate_limited`, `lockout`, `passkey_clone`), passkeys, identities, addresses, passwords, `sessions_ended`, sign-in providers, mail, `secret_changed`, email domains (`domain_*`) | core: always written |
 | `admin` | settings and rules, plans, tenants, people, invites, groups, tokens and grants, bulk jobs | core |
-| `data` | deleting, restoring and purging spaces, `space_taken_over`, `space_transferred`, space and page views, exports, `audit_downloaded` | core |
+| `data` | deleting, restoring and purging spaces, `space_taken_over`, `space_transferred`, `space_refetched`, space and page views, exports, `audit_downloaded` | core |
 | `system` | `dropped`, `audit_purged` | core |
 | `signins` | `login`, a session was started | `audit.signins`, on by default |
 | `reads` | a member opening a page or file | `audit.reads`, off |
@@ -2209,7 +2209,9 @@ allows any).
 - `errorCode` says, for a program, what `state: "error"` needs; it is `""` in
   every other state. `auth` (the remote refused the credential), `hostkey`
   (the SSH host key changed), `clone` (the clone is not as the server left
-  it), `rescued` (commits that could not be pushed were kept aside), and for a
+  it), `rescued` (commits that could not be pushed, or files found in what was
+  left of a lost repository, were kept aside: see "A space whose repository is
+  missing" under "Eviction"), and for a
   `connection` credential `connection_expired`, `connection_missing`,
   `installation_gone`, `access_lost`, `app_missing_permission`, `provider_not_configured` (see
   "The GitHub provider", "When a GitHub credential stops working"). The error
@@ -3494,6 +3496,56 @@ failure the space is not tried again for a while (3 seconds, doubled with each
 failure in a row, at most 2 minutes): requests meanwhile answer `503
 unavailable` at once, with `Retry-After` set to the seconds left. A failed restore leaves no half clone: the clone is made
 in a directory of its own and moved into place when it is complete.
+
+#### A space whose repository is missing
+
+A space that follows a remote can have its directory on the server and not the
+repository (`.git`) in it: someone removed it, or a disk lost it. It is not
+opened as it is (that would make up a history), and it is not left refused:
+the next request that needs it fetches it again, as a restore does, with the
+same phases and the same answers (`503 restoring`, and `503 unavailable` with
+`Retry-After` while the remote cannot be reached). A space without a remote
+is not touched, and the single-user mode keeps refusing such a directory.
+
+What is left of the directory is never trusted. It is moved aside whole, to
+`DATA/lost-git/<space id>/<name>`, and the space is cloned again exactly at
+the remote's tip. Its files are then compared with the tip: a file that the
+tip does not have, or has with other contents, is committed on top of the tip
+into a ref of the new clone, `refs/petalbook/unpushed/<name>` (the same
+mechanism as for commits that could not be pushed; the name is the aside
+folder's). A file that the left-over directory lacks is never a deletion: the
+kept commit has it as the tip does. A file whose contents are those of the tip
+or of the last commit the server knew to be on the remote is not kept. Files
+the server writes next to others while saving, and any `.git` inside the
+directory, are not content and are left out; a file a `.gitignore` would hide
+is kept like any other. Nothing of it is ever pushed or put in the space's work
+tree. When something was kept, the remote's state becomes `error` with
+`errorCode` `rescued`, naming the ref, and stays so until an owner asks for a
+sync; while the ref exists the space is not evicted. The left-over directory is
+removed only after the ref resolves in the clone that is in place. There is no
+way in the app yet to look at the ref: an administrator reads it in the
+server's clone.
+
+When the remote cannot be reached, nothing changes but where the directory is:
+it stays aside, the space shows `evicted`, the remote is `offline` (or `error`
+for a refused credential), and the restore is tried again after the back-off
+above. When the remote has no such branch (an empty repository, or the branch
+was deleted or renamed), the remote is `error` with `errorCode` `clone` and the
+message says which branch; the directory stays aside. This holds for every
+restore, not only for this one.
+
+The journal of the space (the changes the lost clone had written and not
+answered) is emptied whenever a space is restored from its remote: it
+describes a clone that is not the new one. It is the same for a directory that
+is gone altogether. The drafts, the index and the settings are untouched; a
+draft whose base the file no longer has is `stale`, as after any change made
+elsewhere.
+
+The owners who can still use the space (not disabled, still in their
+organisation) get one notification of kind `space_refetched` and the audit
+log a `space_refetched` row, also when nothing was kept. A server that stops
+in the middle starts again at the same place: what is set aside, and what is
+kept, is the same at the next start.
 
 The same answer is given for a space whose index has to be rebuilt when it is
 opened (after a schema change of the index, a lost index, or the first open of
@@ -6029,6 +6081,7 @@ kinds (a registry in the server's code, `store.NotifyKinds`):
 | `todo` | reserved: the sidebar's reminders (5.x) | |
 | `space_taken_over` | an administrator took over a space the person owned (`POST /api/admin/spaces/{space}/takeover`); `ref` is the space; written with the `space_taken_over` audit row | `{"space", "by", "reason"}` |
 | `space_transferred` | an administrator transferred a space the person owned (`…/transfer`); as above, with the `space_transferred` row | `{"space", "by", "reason"}` |
+| `space_refetched` | the server's copy of a space the person owns had lost its repository and was fetched again from the remote (see "A space whose repository is missing"); to each owner who is not disabled and still in the organisation, once, also when nothing was kept; `ref` is the space; written with the `space_refetched` audit row | `{"space", "ref", "files", "journalRecords"}` (`ref` is the kept ref, `""` when nothing was kept) |
 | `account_changed` | someone else changed the person's name, username or address (`PATCH /api/users/{id}`); nothing is said of what they did themselves; written with the `user_changed` row | `{"fields": ["name", "username", "email", "emailVerified"], "by"}`, never the values |
 | `password_set` | an administrator gave the person a temporary password; written with the `password_set_by_admin` row | `{"by"}` |
 | `email_released` | an address the person held unverified moved to the account that proved it; written with the `email_released` row | `{"email"}` |
@@ -12314,6 +12367,7 @@ SQLite and PostgreSQL.
 | `space_storage_moved` | a space moved between modes or targets | `space`, `from`, `to`, `job` |
 | `audit_downloaded` | someone downloaded audit rows as CSV (category `data`) | the filter used (`category`, `kind`, `user`, `actor`, `capacity`, `from`, `to`), `rows`, `truncated` |
 | `space_taken_over`, `space_transferred` | an administrator took a space over, or transferred it | `space`, `to`, `previous`, `ownerGroups`, `reason` |
+| `space_refetched` | a space whose repository was lost on the server was fetched again from its remote | `space`, `ref` (the kept ref, `""` for none), `refs`, `files`, `journalRecords` |
 | `email_released` | an account lost an address it held unverified to one that proved it (the row is about the account that lost it; the actor is the one that took it) | `email`, `to` |
 
 Every row about a tenant carries `by.role` (`site` or `tenant`). Tenant

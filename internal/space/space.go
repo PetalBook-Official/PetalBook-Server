@@ -230,7 +230,10 @@ func Open(opt Options) (*Space, error) {
 	if _, err := os.Lstat(filepath.Join(root, ".git")); errors.Is(err, fs.ErrNotExist) {
 		if opt.Remote != nil {
 			// Making an empty repository here would hide pages that were never
-			// pushed. Putting the clone back is for an administrator.
+			// pushed. In the server a space that follows a remote never gets
+			// here without its .git: it is fetched again first (spaces,
+			// refetch.go). This is the rule for a single-user space, and for a
+			// caller that opens a directory itself.
 			return nil, fmt.Errorf("the repository of this space is missing (%s has no .git): restore it, or disconnect the remote", root)
 		}
 		if err := g.init(); err != nil {

@@ -29,6 +29,7 @@ export const notifyEn: NotifyMessages = {
     todo: 'Reminders',
     space_taken_over: 'Space takeovers',
     space_transferred: 'Space transfers',
+    space_refetched: 'Spaces fetched again',
     account_changed: 'Account changes',
     password_set: 'Password',
     email_released: 'Email address',
@@ -153,6 +154,13 @@ export const notifyEn: NotifyMessages = {
       transferredTitle: (by: string, space: string) => `${by} transferred “${space}”`,
       body: (reason: string) =>
         reason ? `You are an editor of it now. Reason: ${reason}` : 'You are an editor of it now.',
+    },
+    refetched: {
+      title: (space: string) => `“${space}” was fetched again from its remote repository`,
+      nothing:
+        'Its repository on the server had been lost. The space is back as the remote has it, and nothing was left to set aside.',
+      kept: (files: number) =>
+        `Its repository on the server had been lost. The space is back as the remote has it. ${files} ${files === 1 ? 'file' : 'files'} found in what was left are kept on the server only, were not pushed, and are not in the space. Ask an administrator to look at them.`,
     },
   },
   browser: {

@@ -1,0 +1,298 @@
+package spaces
+
+// A space that follows a remote whose repository (.git) is gone from the
+// server's copy, while the directory is not: the copy is made again from the
+// remote (docs/design/storage-and-sync.md, "4.5"). The work tree that is left is
+// never trusted. It is moved aside whole, the space is cloned again exactly at
+// the remote's tip, and what the old tree had that the tip does not is committed
+// only into a kept ref (refs/petalbook/unpushed/<name>, see KeepTree), which is
+// never pushed and never applied to the work tree. A file the old tree lacks is
+// never a deletion, anywhere.
+//
+// The steps, and what a crash after each one leaves (the numbers are those of
+// restore, evict.go; the hooks are EvictHook steps named refetch:*):
+//
+//	2. DATA/spaces/<id> is renamed to DATA/lost-git/<id>/<name>, the name a UTC
+//	   time and a random part, which is also the name of the kept ref, so that doing
+//	   it again makes the same ref. A crash leaves the directory gone: the start marks the
+//	   space evicted and the aside tree waits (refetch:aside).
+//	3. the space is recorded as evicted (refetch:marked).
+//	4-5. the clone is made in restoring/, as for any restore.
+//	6. each aside tree, oldest first, is kept in that clone (refetch:kept). A crash
+//	   wipes restoring/; it is done again with the same ref names.
+//	7. the journal of the state directory is cleared (refetch:journal): it records
+//	   changes of the clone that is gone.
+//	8. the clone is renamed into place: the commit point (refetch:placed).
+//	9. the owners are told, the remote's state says what was kept, and the cache
+//	   state is recorded (refetch:told). A crash after 8 leaves a space with its
+//	   clone; the start finishes 9 and 10 from what it finds (recoverLostGit).
+//	10. the aside tree is removed, once its ref resolves in the clone in place.
+//
+// A space with no remote, and the single-user mode, are not touched by any of
+// this: they have nothing to fetch from.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"petalbook.app/server/internal/gitstore"
+	"petalbook.app/server/internal/notify"
+	"petalbook.app/server/internal/page"
+	"petalbook.app/server/internal/space"
+	"petalbook.app/server/internal/store"
+)
+
+// errLostGit: a space that follows a remote has its directory and not its
+// repository. It is a missing clone, to be made again from the remote.
+var errLostGit = fmt.Errorf("%w: the repository inside is gone", errNoClone)
+
+// asideNameRe is what a name under lost-git/<id> is (the name of a ref under
+// refs/petalbook/unpushed/ too).
+var asideNameRe = regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`)
+
+func (m *Manager) lostGitDir() string { return filepath.Join(m.opt.DataDir, "lost-git") }
+
+// lostGit: root is a directory that has no .git. A link to a directory is not
+// one: it is left to fail as it always did.
+func lostGit(root string) bool {
+	fi, err := os.Lstat(root)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(root, ".git"))
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// hasGit: root has an entry named .git.
+func hasGit(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, ".git"))
+	return err == nil
+}
+
+// asideTrees lists the trees set aside for a space, oldest first.
+func (m *Manager) asideTrees(id string) []string {
+	ents, err := os.ReadDir(filepath.Join(m.lostGitDir(), id))
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range ents {
+		if e.IsDir() && asideNameRe.MatchString(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// setAsideLostTree is steps 2 and 3: the directory of a space whose repository is
+// gone is moved aside whole and the space is recorded as evicted. It does
+// nothing for a space whose directory is gone or whole.
+func (m *Manager) setAsideLostTree(ctx context.Context, id, root string) error {
+	if !lostGit(root) {
+		return nil
+	}
+	var rnd [3]byte
+	rand.Read(rnd[:])
+	name := m.opt.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(rnd[:])
+	dir := filepath.Join(m.lostGitDir(), id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(root, filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	syncDir(dir)
+	syncDir(filepath.Dir(root))
+	m.log.Warn("the repository inside a space's directory is gone; the directory is set aside and the space is fetched again from its remote", "space", id, "aside", filepath.Join(dir, name))
+	if err := m.evictHook("refetch:aside"); err != nil {
+		return err
+	}
+	if err := m.setCacheState(context.WithoutCancel(ctx), id, store.CacheEvicted); err != nil {
+		return err
+	}
+	return m.evictHook("refetch:marked")
+}
+
+// refetched is what keeping the aside trees of a restore came to.
+type refetched struct {
+	trees          []asideRef // every aside tree, with its ref when something was kept
+	files          int
+	journalRecords int
+}
+
+type asideRef struct{ name, ref string }
+
+func (r refetched) refs() []string {
+	var out []string
+	for _, t := range r.trees {
+		if t.ref != "" {
+			out = append(out, t.ref)
+		}
+	}
+	return out
+}
+
+// keepAsideTrees is step 6: what each aside tree has that the clone does not,
+// into refs of the clone in tmp.
+func (m *Manager) keepAsideTrees(ctx context.Context, id string, repo *gitstore.Repo, tip, lastGood string) (refetched, error) {
+	var res refetched
+	for _, name := range m.asideTrees(id) {
+		ref, n, err := repo.KeepTree(ctx, filepath.Join(m.lostGitDir(), id, name), tip, lastGood, name)
+		if err != nil {
+			return res, err
+		}
+		res.trees = append(res.trees, asideRef{name, ref})
+		res.files += n
+	}
+	return res, nil
+}
+
+// tellRefetched is step 9: one transaction with the audit row, the notice to the
+// owners and, when something was kept, the remote's state, which stays until an
+// owner asks for a sync (a rescued state is sticky) and keeps the space from
+// being evicted while the ref exists.
+func (m *Manager) tellRefetched(ctx context.Context, id string, refs []string, files, journalRecords int) error {
+	q := m.opt.Store.Q()
+	mt, err := m.metaFor(ctx, id)
+	if err != nil {
+		return err
+	}
+	owners, err := store.ActiveOwners(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	rem, err := store.GetRemote(ctx, q, id, store.RoleContent)
+	if err != nil {
+		return err
+	}
+	now := m.opt.Now()
+	ref := ""
+	if len(refs) > 0 {
+		ref = refs[len(refs)-1]
+	}
+	detail := map[string]any{"space": id, "ref": ref, "refs": refs, "files": files, "journalRecords": journalRecords}
+	err = store.Atomically(ctx, q, func(q store.Q) error {
+		if err := notify.WithAudit(ctx, q, notify.SpaceRefetched, notify.Entry{
+			Tenant: mt.tenant, Detail: detail, To: owners, Ref: id, Now: now,
+			Payload: map[string]any{"space": mt.name, "ref": ref, "files": files, "journalRecords": journalRecords},
+		}); err != nil {
+			return err
+		}
+		if len(refs) == 0 {
+			return nil
+		}
+		msg := fmt.Sprintf("The server's copy of this space had lost its repository and was fetched again. %d file(s) found in what was left of it are kept as %s in the server's clone; they were not pushed and are not in the space.", files, ref)
+		return store.UpdateRemoteStatus(ctx, q, id, store.RoleContent, store.RemoteStatus{
+			State: store.RemoteError, ErrorKind: space.KindRescued, LastError: msg, LastGood: rem.LastGood, RemoteTip: rem.RemoteTip,
+		}, now)
+	})
+	if err != nil {
+		return err
+	}
+	if len(refs) > 0 {
+		m.setSync(id, store.RemoteError)
+	}
+	return nil
+}
+
+// removeAsideTrees is step 10: each aside tree of res is removed, once its ref
+// resolves in the repository at root (a tree that kept nothing has no ref).
+func (m *Manager) removeAsideTrees(id, root string, res refetched) {
+	repo := gitstore.New(gitstore.Options{Dir: root})
+	for _, t := range res.trees {
+		if t.ref != "" && repo.CommitOf(context.Background(), t.ref) == "" {
+			m.log.Error("a ref of the files kept from a lost work tree does not resolve; the tree stays aside", "space", id, "ref", t.ref)
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(m.lostGitDir(), id, t.name)); err != nil {
+			m.log.Warn("could not remove a tree set aside", "space", id, "name", t.name, "error", err)
+		}
+	}
+	os.Remove(filepath.Join(m.lostGitDir(), id)) // only when empty
+}
+
+// recoverLostGit finishes what a crash after the commit point of a re-fetch
+// left (steps 9 and 10), at the start of a server. A tree set aside whose space
+// has its repository again and whose ref resolves in it was kept: the owners are
+// told, unless the remote's state already says so, and it is removed. One whose
+// space has no directory waits for the restore that takes it up. Anything else
+// stays where it is and is logged: nothing here deletes a tree that no ref holds.
+func (m *Manager) recoverLostGit(ctx context.Context) error {
+	if m.single != nil {
+		return nil
+	}
+	ids, err := os.ReadDir(m.lostGitDir())
+	if err != nil {
+		return nil
+	}
+	for _, e := range ids {
+		id := e.Name()
+		if !e.IsDir() || !page.ValidID(id) {
+			continue
+		}
+		if _, err := m.metaFor(ctx, id); err != nil {
+			m.log.Warn("a tree set aside belongs to a space that is not here; it stays", "space", id)
+			continue
+		}
+		root, _ := m.paths(id)
+		if !hasGit(root) {
+			continue // the restore of the space takes it up
+		}
+		repo := gitstore.New(gitstore.Options{Dir: root})
+		var res refetched
+		var refs []string
+		files := 0
+		for _, name := range m.asideTrees(id) {
+			ref := "refs/petalbook/unpushed/" + name
+			commit := repo.CommitOf(ctx, ref)
+			if commit == "" {
+				m.log.Warn("a tree is set aside and the space has no ref of that name; it stays", "space", id, "name", name)
+				continue
+			}
+			if changed, err := repo.DiffNames(ctx, repo.CommitOf(ctx, ref+"^"), commit); err == nil {
+				files += len(changed)
+			}
+			refs = append(refs, ref)
+			res.trees = append(res.trees, asideRef{name, ref})
+		}
+		if len(refs) == 0 {
+			continue
+		}
+		rem, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
+		if err != nil {
+			return err
+		}
+		told := rem.State == store.RemoteError && rem.ErrorKind == space.KindRescued && strings.Contains(rem.LastError, refs[len(refs)-1])
+		if !told {
+			if err := m.tellRefetched(ctx, id, refs, files, 0); err != nil {
+				m.log.Error("could not tell the owners that a space was fetched again; the tree stays aside", "space", id, "error", err)
+				continue
+			}
+		}
+		m.removeAsideTrees(id, root, res)
+		m.log.Warn("a re-fetch that a stop cut short is finished", "space", id, "refs", refs)
+	}
+	return nil
+}
+
+// purgeLostGit removes what is set aside for a space that is purged for good.
+func (m *Manager) purgeLostGit(id string) error {
+	if m.single != nil || !page.ValidID(id) {
+		return nil
+	}
+	return os.RemoveAll(filepath.Join(m.lostGitDir(), id))
+}
+
+// noteNoBranch records that the remote has no branch the space follows.
+func (m *Manager) noteNoBranch(id, branch string) {
+	m.noteRemoteError(id, space.KindClone, "The remote has no branch "+branch+".")
+}
