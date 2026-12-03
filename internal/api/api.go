@@ -782,6 +782,29 @@ type draftConflictBody struct {
 	Message string     `json:"message"`
 	Draft   *draftResp `json:"draft"`
 	Current pageResp   `json:"current"`
+	// Committed is there when the draft is gone because the server applied it
+	// and the file is still as that left it.
+	Committed *committedResp `json:"committed,omitempty"`
+}
+
+// committedResp is drafts.Committed: the version of the draft the server
+// applied, the rev of the file it made, and the rev the draft's text stands
+// for (the page's textRev).
+type committedResp struct {
+	Version string `json:"version"`
+	Rev     string `json:"rev"`
+	TextRev string `json:"textRev"`
+}
+
+func toCommittedResp(c *drafts.Committed) *committedResp {
+	if c == nil {
+		return nil
+	}
+	r := &committedResp{Version: c.Version, Rev: c.Rev, TextRev: c.TextRev}
+	if r.TextRev == "" {
+		r.TextRev = c.Rev
+	}
+	return r
 }
 
 func writeError(w http.ResponseWriter, status int, code, msg string) {
@@ -982,7 +1005,7 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 			draft = toDraftResp(dc.Draft)
 		}
 		writeJSON(w, http.StatusConflict, draftConflictBody{Error: "conflict",
-			Message: "The draft on the server is not the one you meant; here is what there is.", Draft: draft, Current: toPage(dc.Current)})
+			Message: "The draft on the server is not the one you meant; here is what there is.", Draft: draft, Current: toPage(dc.Current), Committed: toCommittedResp(dc.Committed)})
 	case errors.As(err, &ue):
 		writeError(w, http.StatusServiceUnavailable, "unavailable", ue.Msg)
 	case errors.As(err, &urle):

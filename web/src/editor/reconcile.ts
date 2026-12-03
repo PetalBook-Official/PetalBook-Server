@@ -12,18 +12,27 @@
 //                   when a new file rev is adopted and at every conflict resolution.
 //                   (If its cap were ever reached the caller passes it empty: the
 //                   answer is then a conflict dialog, never a silent adoption.)
+//   known.draftVersion  the version of the draft the controller last had stored
+//                   (an answered store, or the draft it was opened on), or null
 //   server          what the server shows, as just observed (the body of a 409, or
-//                   a GET): the file with its rev, and the caller's draft or null
+//                   a GET): the file with its rev, and the caller's draft or null;
+//                   and `committed`, when the server applied the caller's draft
+//                   itself and the file is still as that left it
 //   editor          whether the editor's text equals that file / that draft
 //
 // Definitions
 //   moved       server.file.rev != known.fileRev
+//   swept       there is no draft, the file moved, and the server's `committed` is
+//               the version known.draftVersion at the rev the file has now: the
+//               server applied our own last draft, and nothing has touched the
+//               file since
 //   fileOurs    the server file's whole content is in known.ours
 //   draftOurs   the server draft's whole content and base rev are in known.ours
 //
 // Rules, first match wins
 //   #  draft     file          editor          decision
 //   1  present   any           any             draft not ours        -> conflict-draft
+//   1b none      swept         any                                   -> committed
 //   2  any       moved, not    any                                   -> conflict-file
 //                ours
 //   3  none      unmoved, or   equals the file                       -> holds(file)
@@ -40,7 +49,9 @@
 // observed, is the editor's text. "proceed" with a moved file means: adopt that
 // rev (our own older text was committed), forget `ours`, then do what it says
 // with the editor's text. A conflict keeps the editor's text and hands the choice
-// to the person. Rule 2 does not look at anything else: a file that changed
+// to the person. "committed" is a commit of our own text that no answer reached:
+// the caller treats it as the answer to its own commit (the page with `textRev`,
+// which differs from `rev` when the save rewrote links). Rule 2 does not look at anything else: a file that changed
 // under us and is not our own text is a conflict whatever the draft or the
 // editor say.
 
@@ -70,10 +81,12 @@ export interface ServerDraftView extends Body {
 export interface ServerView {
   file: Body & { rev: string }
   draft: ServerDraftView | null
+  committed?: { version: string; rev: string; textRev: string } | null
 }
 export interface Known {
   fileRev: string
   ours: Ours[]
+  draftVersion?: string | null
 }
 export interface EditorView {
   equalsFile: boolean
@@ -83,6 +96,7 @@ export interface EditorView {
 export type Decision =
   | { kind: 'conflict-draft'; afterFile: boolean }
   | { kind: 'conflict-file' }
+  | { kind: 'committed'; textRev: string }
   | { kind: 'holds'; where: 'file' | 'draft'; adoptFile: boolean }
   | { kind: 'proceed'; then: 'store' | 'delete'; adoptFile: boolean }
 
@@ -129,6 +143,17 @@ export function reconcile(known: Known, server: ServerView, editor: EditorView):
   const draftOurs = d !== null && known.ours.some((o) => o.baseRev === d.baseRev && o.digest === draftDigest)
 
   if (d && !draftOurs) return { kind: 'conflict-draft', afterFile: d.stale || (moved && !fileOurs) }
+  const c = server.committed
+  if (
+    !d &&
+    moved &&
+    !fileOurs &&
+    c &&
+    known.draftVersion &&
+    c.version === known.draftVersion &&
+    c.rev === server.file.rev
+  )
+    return { kind: 'committed', textRev: c.textRev || c.rev }
   if (moved && !fileOurs) return { kind: 'conflict-file' }
   if (!d)
     return editor.equalsFile

@@ -133,6 +133,12 @@ export interface PageDraft {
   stale: boolean
 }
 
+export interface CommittedDraft {
+  version: string
+  rev: string
+  textRev: string
+}
+
 export interface Page {
   id: string
   path: string
@@ -151,6 +157,10 @@ export interface Page {
   body: string
   // Only `GET .../pages/{id}` carries it, and only when the caller has one.
   draft?: PageDraft
+  // The server applied the caller's draft to the file on its own (the idle commit) and the file is still as that
+  // left it: the version of that draft, the file's rev, and the rev the draft's text stands for (see `textRev`). Set
+  // by `GET .../pages/{id}` with no draft, and on the `current` of a draft 409 with `draft: null`; never with a draft.
+  committed?: CommittedDraft
   // The type the page has: its header's `type`, else its folder's, else "".
   effectiveType?: string
   // The keys of `meta` that a listing holds only in part (the summary's list, judged by the server from

@@ -396,6 +396,11 @@
   "message": "string"
  },
  "DELETE /api/spaces/default/pages/{}/draft 409": {
+  "committed?": {
+   "rev": "string",
+   "textRev": "string",
+   "version": "string"
+  },
   "current": {
    "body": "string",
    "effectiveType": "string",
@@ -531,6 +536,11 @@
   "message": "string"
  },
  "DELETE /api/spaces/{}/pages/{}/draft 409": {
+  "committed?": {
+   "rev": "string",
+   "textRev": "string",
+   "version": "string"
+  },
   "current": {
    "body": "string",
    "effectiveType": "string",
@@ -3313,6 +3323,11 @@
  },
  "GET /api/spaces/default/pages/{} 200": {
   "body": "string",
+  "committed?": {
+   "rev": "string",
+   "textRev": "string",
+   "version": "string"
+  },
   "draft?": {
    "baseRev": "string",
    "body": "string",
@@ -3946,6 +3961,11 @@
  },
  "GET /api/spaces/{}/pages/{} 200": {
   "body": "string",
+  "committed?": {
+   "rev": "string",
+   "textRev": "string",
+   "version": "string"
+  },
   "draft?": {
    "baseRev": "string",
    "body": "string",
@@ -6056,6 +6076,11 @@
   "message": "string"
  },
  "POST /api/spaces/default/pages/{}/commit 409": {
+  "committed?": {
+   "rev": "string",
+   "textRev": "string",
+   "version": "string"
+  },
   "current": {
    "body": "string",
    "effectiveType": "string",
@@ -6531,6 +6556,11 @@
   "message": "string"
  },
  "POST /api/spaces/{}/pages/{}/commit 409": {
+  "committed?": {
+   "rev": "string",
+   "textRev": "string",
+   "version": "string"
+  },
   "current": {
    "body": "string",
    "effectiveType": "string",
@@ -7478,6 +7508,11 @@
   "message": "string"
  },
  "PUT /api/spaces/default/pages/{}/draft 409": {
+  "committed?": {
+   "rev": "string",
+   "textRev": "string",
+   "version": "string"
+  },
   "current": {
    "body": "string",
    "effectiveType": "string",
@@ -7943,6 +7978,11 @@
   "message": "string"
  },
  "PUT /api/spaces/{}/pages/{}/draft 409": {
+  "committed?": {
+   "rev": "string",
+   "textRev": "string",
+   "version": "string"
+  },
   "current": {
    "body": "string",
    "effectiveType": "string",

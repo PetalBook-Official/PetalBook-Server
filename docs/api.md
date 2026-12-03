@@ -4051,6 +4051,13 @@ The page, or `404 not_found`. With the caller's draft, if any:
  "draft": {"version": "k3f9…", "baseRev": "3b18e5…", "meta": {…}, "body": "…", "updated": "2026-11-21T08:31:10Z", "stale": false}}
 ```
 
+When the caller has no draft because the server applied it (see "Drafts"), and
+the file is still as that left it, the page carries `committed` instead:
+`{"version": "k3f9…", "rev": "3b18e5…", "textRev": "57ad…"}`, the version of the
+draft that was applied, the rev of the file it made, and the rev the draft's
+text stands for ("Typing during a save"; equal to `rev` when no link was
+rewritten). It is never present together with `draft`.
+
 ### `POST /api/spaces/{space}/pages`
 
 ```json
@@ -4213,11 +4220,12 @@ typing on two devices cannot silently replace one draft with the other:
   `stale` is `true` when the file's rev is no longer `baseRev` (and not only
   because of the server's link rewrites, see "Links between pages"): the draft
   is kept, but it cannot be committed as it is.
-- `409 conflict` with `{"error": "conflict", "message": "…", "draft": {…} or null, "current": {/* page */}}`
+- `409 conflict` with `{"error": "conflict", "message": "…", "draft": {…} or null, "current": {/* page */}, "committed": {…}}`
   when the caller's draft on the server is not version `prev`: there is
   another one (`draft`, in the shape `GET` gives), or there is none any more
   (`draft` is `null`: it was committed or deleted in the meantime, and
-  `current` shows what the file holds now). Nothing is stored.
+  `current` shows what the file holds now). Nothing is stored. `committed`
+  (see below) is there only when `draft` is `null`.
 - `404 not_found` when the page does not exist.
 
 #### `DELETE /api/spaces/{space}/pages/{id}/draft`
@@ -4246,7 +4254,30 @@ is required: the draft is committed only if it is that one.
   is stored again.
 
 A client that gets `409` with `"draft": null` compares `current` with what it
-meant to commit: equal means its draft is already the file.
+meant to commit: equal means its draft is already the file. That comparison
+fails when the server's own save rewrote links or added link ids to the text,
+so the server also says what it did. Every `409` of the three requests above
+with `"draft": null`, and `GET …/pages/{id}` when the caller has no draft,
+carry `committed`:
+
+```json
+{"version": "p81c…", "rev": "3b18e5…", "textRev": "57ad…"}
+```
+
+It is the last draft of the caller's on that page that the server applied (by
+itself after the idle time, or on a commit): its `version`, the `rev` of the
+file it made, and the `textRev` of the answer to a commit ("Typing during a
+save"; `rev` when nothing was rewritten). It is there only while the file is
+still at that `rev`: once anyone saves the page, or it is moved, it is left out
+and the `409` is a plain one. A client whose last stored draft was that
+`version`, and whose `current.rev` equals `committed.rev`, knows the file is its
+own text: it takes the answer as that of its own commit, and text typed since
+goes out with `baseRev = textRev`. Any other case is a change made by someone
+else, as before. The server keeps this record in memory only, for at most 10 000
+drafts and one day each, and forgets it when it restarts or when the caller
+stores or deletes a draft of the page again; a client that gets no
+`committed` treats the page as changed elsewhere, which is safe and may show a
+conflict that was none.
 
 To get past a stale draft the app shows both versions and then either deletes
 the draft, or stores it again with the current rev as `baseRev`.

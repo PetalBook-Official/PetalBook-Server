@@ -39,6 +39,7 @@ import type {
   FavoriteList,
   FavoriteRef,
   CreatePageInput,
+  CommittedDraft,
   DraftInput,
   DraftReceipt,
   BatchPagesInput,
@@ -509,6 +510,7 @@ async function send<T>(
       message?: string
       current?: Page
       draft?: PageDraft | null
+      committed?: CommittedDraft
       host?: unknown
       header?: unknown
       field?: unknown
@@ -544,7 +546,8 @@ async function send<T>(
       res.status,
       (err.error as ErrorCode) || 'unknown',
       text || err.message || t.errors.requestFailed(res.status),
-      err.current,
+      // What the server did with the draft that is gone travels with the page it made.
+      err.current && err.committed ? { ...err.current, committed: err.committed } : err.current,
       res.status === 429 && wait ? wait : undefined,
       err.draft,
       typeof err.error === 'string' && DAILY_CODES.has(err.error)
