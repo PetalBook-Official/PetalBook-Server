@@ -292,7 +292,40 @@ func (m *Manager) purgeLostGit(id string) error {
 	return os.RemoveAll(filepath.Join(m.lostGitDir(), id))
 }
 
-// noteNoBranch records that the remote has no branch the space follows.
+// noBranchMsg is what a restore records when the remote has no branch the space
+// follows.
+func noBranchMsg(branch string) string { return "The remote has no branch " + branch + "." }
+
+// noteNoBranch records that the remote has no branch the space follows. It is
+// an error while it lasts; the restore that then succeeds takes it back
+// (clearNoBranch).
 func (m *Manager) noteNoBranch(id, branch string) {
-	m.noteRemoteError(id, space.KindClone, "The remote has no branch "+branch+".")
+	m.noteRemoteError(id, space.KindClone, noBranchMsg(branch))
+}
+
+// clearNoBranch takes back, after a restore that succeeded, exactly the error
+// noteNoBranch recorded: the state, kind and message must all be its own, so a
+// rescued state, or an error something else recorded, stays.
+func (m *Manager) clearNoBranch(ctx context.Context, id, branch string) {
+	cleared := false
+	err := store.Atomically(ctx, m.opt.Store.Q(), func(q store.Q) error {
+		cur, err := store.GetRemote(ctx, q, id, store.RoleContent)
+		if err != nil {
+			return err
+		}
+		if cur.State != store.RemoteError || cur.ErrorKind != space.KindClone || cur.LastError != noBranchMsg(branch) {
+			return nil
+		}
+		cleared = true
+		return store.UpdateRemoteStatus(ctx, q, id, store.RoleContent, store.RemoteStatus{
+			State: store.RemoteOK, LastGood: cur.LastGood, RemoteTip: cur.RemoteTip,
+		}, m.opt.Now())
+	})
+	if err != nil {
+		m.log.Warn("could not take back the error of a missing branch after a restore", "space", id, "error", err)
+		return
+	}
+	if cleared {
+		m.setSync(id, store.RemoteOK)
+	}
 }

@@ -663,15 +663,20 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	if ferr != nil {
 		if gitstore.IsNoBranch(ferr) {
 			m.noteNoBranch(id, rem.Branch)
-			return &RestoreFailed{Msg: "The remote has no branch " + rem.Branch + ".", Err: ferr}
+			return &RestoreFailed{Msg: noBranchMsg(rem.Branch), Err: ferr}
 		}
 		return m.restoreFailure(id, ferr)
 	}
 	tip := repo.RemoteTip(ctx, rem.Branch)
 	if tip == "" {
 		m.noteNoBranch(id, rem.Branch)
-		return &RestoreFailed{Msg: "The remote has no branch " + rem.Branch + "."}
+		return &RestoreFailed{Msg: noBranchMsg(rem.Branch)}
 	}
+	// The branch is there: the error of a restore before this one that did not
+	// find it is taken back (and only that error). It is done here, before the
+	// clone is in place, so that no stop can leave it behind a space that is
+	// never restored again; a failure from here on records its own state.
+	m.clearNoBranch(context.WithoutCancel(ctx), id, rem.Branch)
 	if partial {
 		if err := repo.PrefetchMove(ctx, "", tip); err != nil {
 			return m.restoreFailure(id, err)

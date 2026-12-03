@@ -508,6 +508,90 @@ func TestARefetchFromARemoteWithoutTheBranchShowsAnError(t *testing.T) {
 	})
 }
 
+// The error a restore records for a missing branch lasts while the branch is
+// missing, and a restore that then succeeds takes back exactly that: the space
+// is OK again, in memory and in its row, and can be evicted again.
+func TestAMissingBranchShowsAnErrorUntilARestoreSucceeds(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st)
+		remote := filterBare(t)
+		seedRemote(t, remote, 2)
+		in, root := f.evictable(remote)
+		if err := f.m.Evict(ctx, in.ID, EvictOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, remote, "branch", "-m", "main", "elsewhere")
+		_, err := f.m.Open(ctx, f.user, in.ID)
+		var rf *RestoreFailed
+		if !errors.As(err, &rf) || !strings.Contains(rf.Msg, "no branch main") {
+			t.Fatalf("%v", err)
+		}
+		if r := f.remoteRow(in.ID); r.State != store.RemoteError || !strings.Contains(r.LastError, "no branch main") {
+			t.Fatalf("%+v", r)
+		}
+		if info, _ := f.m.List(ctx, f.user.ID); info[0].Sync != store.RemoteError {
+			t.Fatalf("the list says %q", info[0].Sync)
+		}
+		runGit(t, remote, "branch", "-m", "elsewhere", "main")
+		f.m.opt.FailFast = time.Millisecond
+		time.Sleep(20 * time.Millisecond)
+		h, err := f.m.Open(ctx, f.user, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := f.remoteRow(in.ID); r.State != store.RemoteOK || r.ErrorKind != "" || r.LastError != "" {
+			t.Fatalf("the row still says %+v", r)
+		}
+		if rs, _ := h.Space.Remote(); rs.State != space.RemoteOK || rs.Error != "" {
+			t.Fatalf("the space still says %+v", rs)
+		}
+		if info, _ := f.m.List(ctx, f.user.ID); info[0].Sync != store.RemoteOK && info[0].Sync != "" {
+			t.Fatalf("the list says %q", info[0].Sync)
+		}
+		if _, err := h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "After"}}}); err != nil {
+			t.Fatal(err)
+		}
+		h.Release()
+		f.idle(72 * time.Hour)
+		if err := f.m.Evict(ctx, in.ID, EvictOptions{}); err != nil {
+			t.Fatalf("a space restored after its branch came back is not evicted: %v", err)
+		}
+		if exists(root) {
+			t.Fatal("the clone is still there")
+		}
+	})
+}
+
+// A restore that succeeds takes back only the error a missing branch left: an
+// error that says something else stays.
+func TestARestoreLeavesAnErrorItDidNotRecord(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st)
+		remote := filterBare(t)
+		seedRemote(t, remote, 2)
+		in, _ := f.evictable(remote)
+		if err := f.m.Evict(ctx, in.ID, EvictOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		cur := f.remoteRow(in.ID)
+		if err := store.UpdateRemoteStatus(ctx, st.Q(), in.ID, store.RoleContent, store.RemoteStatus{
+			State: store.RemoteError, ErrorKind: space.KindClone, LastError: "Something else.", LastGood: cur.LastGood,
+		}, f.clk.Now()); err != nil {
+			t.Fatal(err)
+		}
+		h, err := f.m.Open(ctx, f.user, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		if r := f.remoteRow(in.ID); r.State != store.RemoteError || r.LastError != "Something else." {
+			t.Fatalf("%+v", r)
+		}
+	})
+}
+
 func TestRequestsDuringARefetchAnswerRestoring(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
