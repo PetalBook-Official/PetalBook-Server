@@ -18,7 +18,6 @@
   "captcha_not_configured",
   "captcha_secret_required",
   "captcha_site_key_required",
-  "changes_expired",
   "client_rejected",
   "confirm_required",
   "confirm_stale",

@@ -3019,7 +3019,6 @@
    "features.githubConnect": "boolean",
    "features.idpAdmins": "boolean",
    "features.mcp": "boolean",
-   "features.offline": "boolean",
    "features.orgCreation": "boolean",
    "features.ownCaptcha": "boolean",
    "features.ownConnections": "boolean",
@@ -3107,36 +3106,6 @@
     ]
    ]
   }
- },
- "GET /api/spaces/default/changes 200": {
-  "items": [
-   {
-    "created?": "string",
-    "deleted?": "boolean",
-    "folder?": "string",
-    "id": "string",
-    "label?": "string",
-    "path?": "string",
-    "rev?": "string",
-    "tags?": [],
-    "title?": "string",
-    "type?": "string",
-    "untitled?": "boolean",
-    "updated?": "string"
-   }
-  ],
-  "more": "boolean",
-  "next": "string",
-  "settings": "string",
-  "tree": "string"
- },
- "GET /api/spaces/default/changes 400": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/spaces/default/changes 410": {
-  "error": "string",
-  "message": "string"
  },
  "GET /api/spaces/default/checks 200": {
   "counts": {
@@ -3514,75 +3483,6 @@
    }
   ]
  },
- "GET /api/spaces/default/sync/catalog 200": {
-  "changes?": "string",
-  "items": [
-   {
-    "created": "string",
-    "folder": "string",
-    "id": "string",
-    "label": "string",
-    "path": "string",
-    "rev": "string",
-    "tags": [
-     "string"
-    ],
-    "title?": "string",
-    "type": "string",
-    "untitled": "boolean",
-    "updated": "string"
-   }
-  ],
-  "next": "string",
-  "settings": "string",
-  "tree": "string"
- },
- "GET /api/spaces/default/sync/catalog 400": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/spaces/default/sync/catalog 410": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/spaces/default/sync/pages 200": {
-  "missing": [
-   "string"
-  ],
-  "pages": [
-   {
-    "body": "string",
-    "draft?": {
-     "baseRev": "string",
-     "body": "string",
-     "meta": {
-      "created": "string",
-      "id": "string",
-      "title": "string"
-     },
-     "stale": "boolean",
-     "updated": "string",
-     "version": "string"
-    },
-    "effectiveType": "string",
-    "folder": "string",
-    "header": "string",
-    "id": "string",
-    "meta": {
-     "created": "string",
-     "id": "string",
-     "title": "string"
-    },
-    "path": "string",
-    "rev": "string",
-    "updated": "string"
-   }
-  ]
- },
- "GET /api/spaces/default/sync/pages 400": {
-  "error": "string",
-  "message": "string"
- },
  "GET /api/spaces/default/tags 200": {
   "tags": [
    {
@@ -3735,45 +3635,6 @@
     ]
    ]
   }
- },
- "GET /api/spaces/{}/changes 200": {
-  "items": [
-   {
-    "created?": "string",
-    "deleted?": "boolean",
-    "folder?": "string",
-    "id": "string",
-    "label?": "string",
-    "path?": "string",
-    "rev?": "string",
-    "tags?": [],
-    "title?": "string",
-    "type?": "string",
-    "untitled?": "boolean",
-    "updated?": "string"
-   }
-  ],
-  "more": "boolean",
-  "next": "string",
-  "settings": "string",
-  "tree": "string"
- },
- "GET /api/spaces/{}/changes 400": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/spaces/{}/changes 403": {
-  "error": "string",
-  "feature": "string",
-  "message": "string"
- },
- "GET /api/spaces/{}/changes 404": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/spaces/{}/changes 410": {
-  "error": "string",
-  "message": "string"
  },
  "GET /api/spaces/{}/checks 200": {
   "counts": {
@@ -4294,97 +4155,6 @@
    }
   ]
  },
- "GET /api/spaces/{}/sync/catalog 200": {
-  "changes?": "string",
-  "items": [
-   {
-    "created": "string",
-    "folder": "string",
-    "id": "string",
-    "label": "string",
-    "path": "string",
-    "rev": "string",
-    "tags": [
-     "string"
-    ],
-    "title?": "string",
-    "type": "string",
-    "untitled": "boolean",
-    "updated": "string"
-   }
-  ],
-  "next": "string",
-  "settings": "string",
-  "tree": "string"
- },
- "GET /api/spaces/{}/sync/catalog 400": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/spaces/{}/sync/catalog 401": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/spaces/{}/sync/catalog 403": {
-  "error": "string",
-  "feature": "string",
-  "message": "string"
- },
- "GET /api/spaces/{}/sync/catalog 404": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/spaces/{}/sync/catalog 410": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/spaces/{}/sync/pages 200": {
-  "missing": [
-   "string"
-  ],
-  "pages": [
-   {
-    "body": "string",
-    "draft?": {
-     "baseRev": "string",
-     "body": "string",
-     "meta": {
-      "created": "string",
-      "id": "string",
-      "title": "string"
-     },
-     "stale": "boolean",
-     "updated": "string",
-     "version": "string"
-    },
-    "effectiveType": "string",
-    "folder": "string",
-    "header": "string",
-    "id": "string",
-    "meta": {
-     "created": "string",
-     "id": "string",
-     "title": "string"
-    },
-    "path": "string",
-    "rev": "string",
-    "updated": "string"
-   }
-  ]
- },
- "GET /api/spaces/{}/sync/pages 400": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/spaces/{}/sync/pages 403": {
-  "error": "string",
-  "feature": "string",
-  "message": "string"
- },
- "GET /api/spaces/{}/sync/pages 404": {
-  "error": "string",
-  "message": "string"
- },
  "GET /api/spaces/{}/tags 200": {
   "tags": [
    {
@@ -4531,28 +4301,6 @@
  },
  "GET /api/spaces/{}/views 400": {
   "error": "string",
-  "message": "string"
- },
- "GET /api/sync/heads 200": {
-  "heads": {
-   "default?": "string",
-   "{id}?": "string"
-  },
-  "missing?": [
-   "string"
-  ]
- },
- "GET /api/sync/heads 400": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/sync/heads 401": {
-  "error": "string",
-  "message": "string"
- },
- "GET /api/sync/heads 403": {
-  "error": "string",
-  "feature": "string",
   "message": "string"
  },
  "GET /api/users 200": {

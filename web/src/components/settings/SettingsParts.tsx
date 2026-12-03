@@ -1,6 +1,5 @@
 import { useId, type ReactNode } from 'react'
 import {
-  CloudOff,
   Download,
   Gauge,
   GitBranch,
@@ -122,7 +121,6 @@ const ICONS: Record<Exclude<SectionId, 'profile'>, typeof User> = {
   templates: LayoutTemplate,
   home: House,
   sync: GitBranch,
-  offline: CloudOff,
   import: Download,
   members: Users,
 }

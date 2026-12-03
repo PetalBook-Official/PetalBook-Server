@@ -344,7 +344,6 @@ export const tenantsEn: TenantsMessages = {
       'registration.perHour': 'Registrations per hour',
       'legal.termsUrl': 'Terms of service link',
       'legal.privacyUrl': 'Privacy policy link',
-      'features.offline': 'People may keep offline copies on their devices',
       'daily.own': 'Spaces may use a daily text source of their own',
       'daily.api': 'Spaces may choose an external interface',
       'daily.default': 'Daily text default for spaces with no source',
@@ -467,8 +466,6 @@ export const tenantsEn: TenantsMessages = {
       'registration.mode':
         "By invitation by default. For the site this governs people who belong to no organization; each organization has its own, which the site's does not bound. Closed also stops invite links and email-domain joins. Password sign-up needs mail.",
       'registration.perHour': 'How many registrations one tenant takes in an hour.',
-      'features.offline':
-        "On by default. Off: the sync endpoints answer 403 feature_off (features.offline), and the web app stops syncing and deletes the offline copies of the signed-in account on its next start or poll. Copies are not encrypted by the app and are deleted when a person signs out. A tenant can turn it off for itself; the site's value is what tenants that say nothing follow, and the site can lock it (a locked off is off for every tenant) or restrict it to off.",
       'daily.default':
         "A tenant may name one of its own spaces or one of the site's external interfaces; pasted lines stay with the site.",
       'quota.spacesPerPerson':

@@ -384,7 +384,6 @@ var routeTable = []route{
 	{"DELETE", "/api/admin/grants/{id}", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminRevokeGrant},
 
 	{"GET", "/api/spaces", signedIn.always(), false, false, false, (*server).listSpaces},
-	{"GET", "/api/sync/heads", signedIn.on(settings.OfflineCopies), false, false, false, (*server).syncHeads},
 	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, (*server).createSpace},
 	{"PATCH", "/api/spaces/{space}", inSpace(perm.Manage).always(), true, false, false, (*server).renameSpace},
 
@@ -443,9 +442,6 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/favorites", inSpace(perm.Read).always(), false, false, false, (*server).addFavorite},
 	{"DELETE", "/api/spaces/{space}/favorites", inSpace(perm.Read).always(), false, false, false, (*server).deleteFavorite},
 	{"PUT", "/api/spaces/{space}/favorites/order", inSpace(perm.Read).always(), false, false, false, (*server).putFavoritesOrder},
-	{"GET", "/api/spaces/{space}/sync/catalog", inSpace(perm.Read).on(settings.OfflineCopies), false, false, false, (*server).syncCatalog},
-	{"GET", "/api/spaces/{space}/changes", inSpace(perm.Read).on(settings.OfflineCopies), false, false, false, (*server).syncChanges},
-	{"GET", "/api/spaces/{space}/sync/pages", inSpace(perm.Read).on(settings.OfflineCopies), false, false, false, (*server).syncPages},
 	{"POST", "/api/spaces/{space}/reindex", inSpace(perm.Manage).always(), false, false, false, (*server).reindex},
 
 	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, (*server).putAsset},
@@ -736,10 +732,6 @@ var indexOnlyRoutes = map[string]bool{
 	"GET /api/spaces/{space}/checks":               true,
 	// The people search of a space's dialog of members reads no content.
 	"GET /api/spaces/{space}/people": true,
-	// The offline sync's catalogue and changes (4.1); its page bodies
-	// (sync/pages) read files and restore the space as other content reads do.
-	"GET /api/spaces/{space}/sync/catalog": true,
-	"GET /api/spaces/{space}/changes":      true,
 }
 
 // indexOnly says whether this request can be answered by the index of an

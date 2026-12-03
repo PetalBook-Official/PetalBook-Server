@@ -670,10 +670,7 @@ func (w *writer) finish() error {
 	if err := w.finishTitles(); err != nil {
 		return err
 	}
-	if err := w.finishLinks(); err != nil {
-		return err
-	}
-	return w.flushFeed()
+	return w.finishLinks()
 }
 
 // --- titles ------------------------------------------------------------------

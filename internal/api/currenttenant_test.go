@@ -375,10 +375,6 @@ func TestASpaceRouteIsJudgedByTheSpacesTenantNotTheHeader(t *testing.T) {
 		f := newTenFx(t, a)
 		inA, inB, _ := f.dualSpaces(t)
 		_ = inB
-		// A switched offline copies off; the person asks as if they acted in B, which has them on.
-		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/features.offline", map[string]any{"value": false}).want(t, 200, "")
-		f.dual.do("GET", spacePath(inA)+"/sync/catalog", nil, tenantHeader, f.tenA).want(t, 403, "feature_off")
-		f.dual.do("GET", spacePath(inA)+"/sync/catalog", nil, tenantHeader, f.tenB).want(t, 403, "feature_off")
 		// A's file limit is small, B's is not: a page in A's space is judged by A's, whatever the header.
 		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/files.maxBytes", map[string]any{"value": 1000}).want(t, 200, "")
 		big := strings.Repeat("z", 1200)

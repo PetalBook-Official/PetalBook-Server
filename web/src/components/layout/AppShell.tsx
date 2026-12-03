@@ -10,7 +10,6 @@ import { AppSidebar } from './AppSidebar'
 import { QuickCaptureProvider } from './QuickCapture'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { useTenant } from './TenantProvider'
-import { OfflineBanner, OfflineSync } from './OfflineSync'
 import { viewAsId } from '@/lib/viewAs'
 import { useWidthClass } from '@/hooks/use-width-class'
 import { MainWidthProvider } from '@/hooks/use-main-width'
@@ -52,11 +51,10 @@ export function AppShell() {
         <SearchDialogProvider>
           <FileOpsProvider>
             <CloseMobileOnNavigate />
-            {/* None of these in a view as a person: the copies on the device, the notices and the tour are the
+            {/* None of these in a view as a person: the notices and the tour are the
                 administrator's own, or the person's (lib/viewAs). */}
             {viewAsId() === null && !emergency && (
               <>
-                <OfflineSync />
                 <BrowserNotifier />
                 <OnboardingHost />
               </>
@@ -65,7 +63,6 @@ export function AppShell() {
             {/* The page is a container: what is inside it follows its own width, not the screen's. */}
             <SidebarInset ref={setMain} className="@container/main min-w-0">
               <MainWidthProvider el={main}>
-                <OfflineBanner />
                 <ErrorBoundary>
                   {/* An address of an organization that is not the person's: the ordinary page, and nothing else. */}
                   {notFound ? <NotFoundPage /> : <Outlet />}

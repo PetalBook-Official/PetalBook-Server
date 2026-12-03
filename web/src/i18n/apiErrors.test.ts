@@ -20,7 +20,7 @@ describe('the texts of the server error codes', () => {
     quota: 'spaces',
     spaces: '2',
     accounts: '4',
-    feature: 'offline copies',
+    feature: 'passkeys',
     wait: '30 s',
   }
   for (const [name, table] of [
@@ -49,7 +49,7 @@ describe('the texts of the server error codes', () => {
   it('names the feature that is off in the feature_off text, in both languages', () => {
     for (const table of [apiErrorsEn, apiErrorsZhCN]) {
       const text = table.feature_off
-      expect(typeof text === 'function' && text({ feature: 'offline copies' })).toContain('offline copies')
+      expect(typeof text === 'function' && text({ feature: 'passkeys' })).toContain('passkeys')
       expect(typeof text === 'function' && text({})).not.toBe('')
     }
   })

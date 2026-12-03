@@ -37,7 +37,7 @@ func TestViewableRoutesAreReadsOutsideThePersonsOwnAreas(t *testing.T) {
 				t.Errorf("%s is viewable and is under %s", name, p)
 			}
 		}
-		for _, bad := range []string{"/favorites", "/prefs", "/draft", "/sync", "/changes", "/remote", "/members", "/people", "/export"} {
+		for _, bad := range []string{"/favorites", "/prefs", "/draft", "/remote", "/members", "/people", "/export"} {
 			if strings.Contains(r.Pattern, bad) {
 				t.Errorf("%s is viewable and reads the person's own or a space's administration (%s)", name, bad)
 			}

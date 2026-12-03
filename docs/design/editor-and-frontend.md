@@ -178,7 +178,8 @@ floating button.
 Single column. The left column becomes a drawer, with navigation and quick
 capture at the bottom; while editing, the formatting toolbar sticks above the
 keyboard. From the first phase it is made an installable PWA (installable only;
-offline is in phase 4).
+the web keeps no offline copies: offline use is for the native apps, see
+[phase 4](milestones/phase-4.md)).
 
 ### 8.7 History and diff highlighting
 

@@ -137,8 +137,8 @@ func TestPrecedenceOfTheLayers(t *testing.T) {
 	})
 }
 
-// What was a capability is the site's rule for one tenant: "Acme has no
-// offline copies" is features.offline locked off for Acme, "at most 10 spaces a
+// What was a capability is the site's rule for one tenant: "Acme may not use
+// the site's daily text interfaces" is daily.useSiteApis locked off for Acme, "at most 10 spaces a
 // person in Acme" is quota.spacesPerPerson restricted to 10 for Acme. The
 // tenant's own value is kept, and counts when it fits; another tenant is not
 // touched; the tenant's administrators cannot change the rule.
@@ -150,20 +150,20 @@ func TestTheSitesRuleForOneTenantIsTheCapability(t *testing.T) {
 
 		off := site
 		off.SiteRule = siteRule(false, settings.Lock)
-		if err := s.SetTenant(ctx, ten, settings.OfflineCopies, off); err != nil {
+		if err := s.SetTenant(ctx, ten, settings.DailyUseSiteAPIs, off); err != nil {
 			t.Fatal(err)
 		}
-		e, _ := s.Get(ctx, ten, settings.OfflineCopies)
+		e, _ := s.Get(ctx, ten, settings.DailyUseSiteAPIs)
 		if e.Value != false || e.LockedBy != settings.Site || !e.Tenant.SiteLocked || !e.Tenant.SiteRule.InEffect {
 			t.Fatalf("locked off: %+v %+v", e, e.Tenant)
 		}
-		if c := code(s.SetTenant(ctx, ten, settings.OfflineCopies, settings.Change{HasValue: true, Value: true})); c != settings.CodeLocked {
+		if c := code(s.SetTenant(ctx, ten, settings.DailyUseSiteAPIs, settings.Change{HasValue: true, Value: true})); c != settings.CodeLocked {
 			t.Fatalf("the tenant's write: %s", c)
 		}
-		if c := code(s.SetTenant(ctx, ten, settings.OfflineCopies, settings.Change{HasSiteRule: true})); c != settings.CodeLocked {
+		if c := code(s.SetTenant(ctx, ten, settings.DailyUseSiteAPIs, settings.Change{HasSiteRule: true})); c != settings.CodeLocked {
 			t.Fatalf("the tenant removed the site's rule: %s", c)
 		}
-		if e, _ := s.Get(ctx, ten2, settings.OfflineCopies); e.Value != true || e.Tenant.SiteRule != nil {
+		if e, _ := s.Get(ctx, ten2, settings.DailyUseSiteAPIs); e.Value != true || e.Tenant.SiteRule != nil {
 			t.Fatalf("another tenant: %+v", e)
 		}
 
@@ -255,7 +255,7 @@ func TestARestrictionBoundsTheValueInEffect(t *testing.T) {
 		for key, l := range map[string]settings.Lower{
 			settings.QuotaSpacesPerPerson: {Mode: settings.Restrict, Max: ptr(int64(5))},
 			settings.QuotaBytesPerPerson:  {Mode: settings.Restrict, Max: ptr(int64(1 << 30))},
-			settings.OfflineCopies:        {Mode: settings.Restrict, Options: []any{false}},
+			settings.DailyUseSiteAPIs:     {Mode: settings.Restrict, Options: []any{false}},
 			settings.StorageAssets:        {Mode: settings.Restrict, Options: []any{"space"}},
 		} {
 			if _, err := s.SetSite(ctx, key, settings.Change{HasLower: true, Lower: &l}); err != nil {
@@ -265,7 +265,7 @@ func TestARestrictionBoundsTheValueInEffect(t *testing.T) {
 		for key, want := range map[string]any{
 			settings.QuotaSpacesPerPerson: int64(5),       // the site's 20
 			settings.QuotaBytesPerPerson:  int64(1 << 30), // the site's no limit
-			settings.OfflineCopies:        false,          // the site's true
+			settings.DailyUseSiteAPIs:     false,          // the site's true
 			settings.StorageAssets:        "space",        // the site's repository
 		} {
 			if e, _ := s.Get(ctx, ten2, key); e.Value != want {
@@ -295,16 +295,16 @@ func TestRemovingTheSitesRuleDeletesItsRow(t *testing.T) {
 			{Site: true, HasSiteRule: true},
 			{Site: true, HasSiteLock: true, SiteLock: false},
 		} {
-			if err := s.SetTenant(ctx, ten, settings.OfflineCopies, settings.Change{Site: true, HasSiteRule: true, SiteRule: siteRule(false, settings.Lock)}); err != nil {
+			if err := s.SetTenant(ctx, ten, settings.DailyUseSiteAPIs, settings.Change{Site: true, HasSiteRule: true, SiteRule: siteRule(false, settings.Lock)}); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.SetTenant(ctx, ten, settings.OfflineCopies, remove); err != nil {
+			if err := s.SetTenant(ctx, ten, settings.DailyUseSiteAPIs, remove); err != nil {
 				t.Fatal(err)
 			}
-			if r, err := store.GetLayered(ctx, st.Q(), string(settings.Site), ten, settings.OfflineCopies, "manual"); !errors.Is(err, store.ErrNotFound) {
+			if r, err := store.GetLayered(ctx, st.Q(), string(settings.Site), ten, settings.DailyUseSiteAPIs, "manual"); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("%+v: the row is %+v (%v)", remove, r, err)
 			}
-			if e, _ := s.Get(ctx, ten, settings.OfflineCopies); e.Value != true || e.Tenant.SiteRule != nil {
+			if e, _ := s.Get(ctx, ten, settings.DailyUseSiteAPIs); e.Value != true || e.Tenant.SiteRule != nil {
 				t.Fatalf("%+v: %+v", remove, e.Tenant)
 			}
 		}
@@ -363,7 +363,7 @@ func TestTheCacheIsPerTenant(t *testing.T) {
 		if err := s.SetTenant(ctx, ten, settings.LegalTermsURL, settings.Change{HasValue: true, Value: "https://acme.example/t"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetTenant(ctx, ten, settings.OfflineCopies, settings.Change{Site: true, HasSiteRule: true, SiteRule: siteRule(false, settings.Lock)}); err != nil {
+		if err := s.SetTenant(ctx, ten, settings.DailyUseSiteAPIs, settings.Change{Site: true, HasSiteRule: true, SiteRule: siteRule(false, settings.Lock)}); err != nil {
 			t.Fatal(err)
 		}
 		read()
@@ -406,14 +406,14 @@ func TestTheVersionOfATenantsSettingsFollowsItsChanges(t *testing.T) {
 		if a == b || a != ver(ten) || b != ver(ten2) {
 			t.Fatalf("a tenant's version is its own and stays: %q %q", a, b)
 		}
-		if err := s.SetTenant(ctx, ten, settings.OfflineCopies, settings.Change{HasValue: true, Value: false}); err != nil {
+		if err := s.SetTenant(ctx, ten, settings.DailyUseSiteAPIs, settings.Change{HasValue: true, Value: false}); err != nil {
 			t.Fatal(err)
 		}
 		a2 := ver(ten)
 		if a2 == a || ver(ten2) != b {
 			t.Fatalf("a write moves its tenant's version only: %q -> %q, other %q", a, a2, ver(ten2))
 		}
-		if _, err := s.SetSite(ctx, settings.OfflineCopies, settings.Change{HasValue: true, Value: false}); err != nil {
+		if _, err := s.SetSite(ctx, settings.DailyUseSiteAPIs, settings.Change{HasValue: true, Value: false}); err != nil {
 			t.Fatal(err)
 		}
 		if ver(ten) == a2 || ver(ten2) == b {
@@ -422,7 +422,7 @@ func TestTheVersionOfATenantsSettingsFollowsItsChanges(t *testing.T) {
 		if err := st.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if s.On(ctx, ten, settings.OfflineCopies) || ver(ten) == "" { // no query: a closed database would fail it
+		if s.On(ctx, ten, settings.DailyUseSiteAPIs) || ver(ten) == "" { // no query: a closed database would fail it
 			t.Fatal("off for the tenant that said so")
 		}
 	})

@@ -389,7 +389,7 @@ func calledFrom(suffix string) bool {
 // or a verification. Every other one answers 403 session_scoped, a new one too.
 var scopedAllowed = map[string]bool{
 	"GET /api/meta": true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
-	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/sync/heads": true,
+	"PUT /api/session/tenant": true, "GET /api/spaces": true,
 	"GET /api/groups": true, "GET /api/people": true, "GET /api/settings": true,
 	"GET /api/notifications": true, "GET /api/notifications/unread": true, "POST /api/notifications/read": true,
 	"GET /api/auth/providers": true, "POST /api/auth/discover": true, "GET /api/captcha": true,
@@ -450,9 +450,6 @@ func TestAScopedSessionIsRefusedOnEveryRouteButItsOrganisations(t *testing.T) {
 			if r := c.do("GET", p, nil).want(t, 200, ""); strings.Contains(r.raw, home) {
 				t.Errorf("%s names the home's space: %s", p, r.raw)
 			}
-		}
-		if r := c.do("GET", "/api/sync/heads?space="+home, nil).want(t, 200, ""); len(r.body["heads"].(map[string]any)) != 0 {
-			t.Errorf("a head of the home's space: %s", r.raw)
 		}
 
 		// The session: Acme alone, said to be scoped, and no address of the account.

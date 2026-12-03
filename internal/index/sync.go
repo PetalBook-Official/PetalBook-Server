@@ -179,7 +179,6 @@ func (x *Index) SyncContext(slotCtx context.Context, src Source, full bool) (Sta
 	defer tx.Rollback()
 	w := x.newWriter(ctx, tx)
 	defer w.close()
-	w.fd.pruneAge = true
 	rules := x.rules.Load()
 	if big && x.bigSyncHook != nil {
 		x.bigSyncHook(tx)
@@ -188,14 +187,6 @@ func (x *Index) SyncContext(slotCtx context.Context, src Source, full bool) (Sta
 	st := Stats{}
 	if full {
 		if err := w.clearAll(); err != nil {
-			return Stats{}, err
-		}
-	} else if !x.synced && differs && !x.restored {
-		// The first sync after an open found files the index did not record: its
-		// last commits may have been lost, with the sequence numbers they handed out.
-		// Not after a restore (see NoteRestored): the index was closed cleanly and
-		// the files differ because the remote moved on.
-		if err := w.newEpoch(); err != nil {
 			return Stats{}, err
 		}
 	}
@@ -268,10 +259,9 @@ func (x *Index) SyncContext(slotCtx context.Context, src Source, full bool) (Sta
 			return Stats{}, err
 		}
 	}
-	if err := x.commitW(tx, w); err != nil {
+	if err := x.commit(tx); err != nil {
 		return Stats{}, err
 	}
-	x.synced = true
 	if len(todo) > 1000 {
 		// After a big load, compact the full-text index and shrink the WAL.
 		x.wdb.ExecContext(ctx, `INSERT INTO fts(fts) VALUES ('optimize')`)
@@ -420,7 +410,7 @@ func (x *Index) Put(rel string, data []byte, mtimeNs int64) (bool, error) {
 	if err := w.finish(); err != nil {
 		return false, err
 	}
-	return ok, x.commitW(tx, w)
+	return ok, x.commit(tx)
 }
 
 // Remove drops a page from the index by id.
@@ -447,7 +437,7 @@ func (x *Index) Remove(id string) error {
 	if err := w.finish(); err != nil {
 		return err
 	}
-	return x.commitW(tx, w)
+	return x.commit(tx)
 }
 
 // AddFolder records a folder and its ancestors.
@@ -467,10 +457,7 @@ func (x *Index) AddFolder(rel string) error {
 			return err
 		}
 	}
-	if err := w.flushFeed(); err != nil {
-		return err
-	}
-	return x.commitW(tx, w)
+	return x.commit(tx)
 }
 
 // Forget drops the rows of these file paths and these folders, whatever is on
@@ -501,7 +488,7 @@ func (x *Index) Forget(paths, dirs []string) error {
 	if err := w.finish(); err != nil {
 		return err
 	}
-	return x.commitW(tx, w)
+	return x.commit(tx)
 }
 
 // PathByID returns the file path of a page.
@@ -567,16 +554,10 @@ type writer struct {
 	// fresh says the tables were emptied in this transaction (a full
 	// rebuild): there is nothing to replace.
 	fresh bool
-
-	// The change feed (see feed.go): where it stands, read at the first need
-	// and written back by finish.
-	now       func() time.Time
-	fd        feedState
-	treeDirty bool
 }
 
 func (x *Index) newWriter(ctx context.Context, tx *sql.Tx) *writer {
-	return &writer{ctx: ctx, tx: tx, stmts: map[string]*sql.Stmt{}, now: x.now}
+	return &writer{ctx: ctx, tx: tx, stmts: map[string]*sql.Stmt{}}
 }
 
 func (w *writer) close() {
@@ -618,7 +599,7 @@ func (w *writer) clearAll() error {
 		}
 	}
 	w.allTitles, w.allLinks, w.fresh = true, true, true
-	return w.newEpoch()
+	return nil
 }
 
 // removePath deletes whatever the index holds for a file path.
@@ -639,10 +620,6 @@ func (w *writer) deleteRow(rowid int64) error {
 		if !w.allLinks {
 			// The links to the page are broken now.
 			w.markLinkTarget(id, p)
-		}
-		// The page is gone for the change feed (until it is made again).
-		if err := w.recordGone(id); err != nil {
-			return err
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -715,20 +692,8 @@ func (w *writer) upsert(e *Entry, onDisk func(string) bool) (conflict string, er
 			return "", err
 		}
 	}
-	seq, err := w.nextSeq()
-	if err != nil {
-		return "", err
-	}
-	if !found || oldFolder != e.Folder {
-		if err := w.treeChanged(); err != nil {
-			return "", err
-		}
-	}
-	if err := w.forgetGone(e.ID); err != nil {
-		return "", err
-	}
 	args := []any{e.ID, e.Path, e.Folder, e.Title, e.Subtitle, sourcesJSON(e.Sources), b2i(e.Untitled), strings.ToLower(e.Title), e.Label, e.Type,
-		tagsJSON(e.Tags), e.Created, e.CreatedKey, e.MtimeNs, e.Size, e.Rev, e.PropsJSON, e.PartialJSON, e.Icon, e.Color, seq}
+		tagsJSON(e.Tags), e.Created, e.CreatedKey, e.MtimeNs, e.Size, e.Rev, e.PropsJSON, e.PartialJSON, e.Icon, e.Color}
 	titleKey := strings.ToLower(e.Title)
 	if found {
 		w.markTitle(oldFolder, oldKey, oldUntitled)
@@ -740,11 +705,11 @@ func (w *writer) upsert(e *Entry, onDisk func(string) bool) (conflict string, er
 			return "", err
 		}
 		_, err = w.exec(`UPDATE pages SET id=?, path=?, folder=?, title=?, subtitle=?, source=?, untitled=?, title_key=?, label=?, type=?,
-			tags=?, created=?, created_key=?, mtime_ns=?, size=?, rev=?, props=?, partial=?, icon=?, color=?, seq=? WHERE rowid = ?`, append(args, rowid)...)
+			tags=?, created=?, created_key=?, mtime_ns=?, size=?, rev=?, props=?, partial=?, icon=?, color=? WHERE rowid = ?`, append(args, rowid)...)
 	} else {
 		var res sql.Result
 		res, err = w.exec(`INSERT INTO pages(id, path, folder, title, subtitle, source, untitled, title_key, label, type,
-			tags, created, created_key, mtime_ns, size, rev, props, partial, icon, color, seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
+			tags, created, created_key, mtime_ns, size, rev, props, partial, icon, color) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
 		if err == nil {
 			rowid, err = res.LastInsertId()
 		}
@@ -854,38 +819,20 @@ func (w *writer) replaceFolders(dirs map[string]bool, exists func(string) bool) 
 		}
 	}
 	// Folders of indexed pages exist even if the walk skipped them.
-	res, err := w.exec(`INSERT OR IGNORE INTO folders(path) SELECT DISTINCT folder FROM pages`)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return w.treeChanged()
-	}
-	return nil
+	_, err = w.exec(`INSERT OR IGNORE INTO folders(path) SELECT DISTINCT folder FROM pages`)
+	return err
 }
 
-// addFolder records a folder; the tree changed if it was not there.
+// addFolder records a folder.
 func (w *writer) addFolder(rel string) error {
-	res, err := w.exec(`INSERT OR IGNORE INTO folders(path) VALUES (?)`, rel)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return w.treeChanged()
-	}
-	return nil
+	_, err := w.exec(`INSERT OR IGNORE INTO folders(path) VALUES (?)`, rel)
+	return err
 }
 
-// dropFolder forgets a folder; the tree changed if it was there.
+// dropFolder forgets a folder.
 func (w *writer) dropFolder(rel string) error {
-	res, err := w.exec(`DELETE FROM folders WHERE path = ?`, rel)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return w.treeChanged()
-	}
-	return nil
+	_, err := w.exec(`DELETE FROM folders WHERE path = ?`, rel)
+	return err
 }
 
 func b2i(b bool) int {
@@ -966,7 +913,7 @@ func (x *Index) RetryDuplicates(src Source) error {
 	if err := w.finish(); err != nil {
 		return err
 	}
-	return x.commitW(tx, w)
+	return x.commit(tx)
 }
 
 // Refresh brings the index in line with the source for exactly these page
@@ -985,7 +932,7 @@ func (x *Index) Refresh(src Source, paths, dirs []string) (Stats, error) {
 
 // Move is Forget(oldPaths, oldDirs) and then Refresh(src, paths, dirs) in one
 // write: what moved (a folder and the pages in it) is never seen gone from its
-// old place and not yet at its new one, by a read or by the change feed.
+// old place and not yet at its new one, by a read.
 func (x *Index) Move(src Source, oldPaths, oldDirs, paths, dirs []string) (Stats, error) {
 	return x.refresh(src, oldPaths, oldDirs, paths, dirs)
 }
@@ -1089,7 +1036,7 @@ func (x *Index) refresh(src Source, forget, forgetDirs, paths, dirs []string) (S
 	if err := w.finish(); err != nil {
 		return Stats{}, err
 	}
-	if err := x.commitW(tx, w); err != nil {
+	if err := x.commit(tx); err != nil {
 		return Stats{}, err
 	}
 	x.wdb.QueryRowContext(ctx, `SELECT count(*) FROM pages`).Scan(&st.Pages)

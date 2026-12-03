@@ -72,14 +72,6 @@ export interface SpaceData {
   drafts: Record<string, DraftRec>
   // What the server found wrong in the space (the check page lists them).
   checks: Problem[]
-  // The change feed: the epoch changes with a reindex; each write numbers the page it touched.
-  feed: {
-    epoch: string
-    seq: number
-    floor: number
-    seen: Record<string, { fp: string; seq: number }>
-    gone: { id: string; seq: number }[]
-  }
 }
 
 export interface ProviderRec {
@@ -165,7 +157,6 @@ export const DEFAULT_FEATURES: Record<string, boolean> = {
   'features.githubConnect': true,
   'features.idpAdmins': false,
   'features.mcp': false,
-  'features.offline': true,
   'features.orgCreation': false,
   'features.ownCaptcha': false,
   'features.ownConnections': false,
@@ -240,7 +231,6 @@ export function emptySpace(info: Partial<SpaceInfo> & Pick<SpaceInfo, 'id' | 'na
     settingsNotices: [],
     drafts: {},
     checks: [],
-    feed: { epoch: '00000000', seq: 0, floor: 0, seen: {}, gone: [] },
   }
 }
 

@@ -64,7 +64,7 @@ func TestNoHandlerChecksAFeatureTheTableCouldDeclare(t *testing.T) {
 		"capabilities.go":    "the preview of switching a feature off counts what each tenant uses of it: it reads the switch to know who has it, and gates nothing",
 	}
 	isKey := func(s string) bool { return strings.HasPrefix(s, "features.") || s == settings.MailOwnSender }
-	consts := []string{"OfflineCopies", "MailOwnSender"}
+	consts := []string{"MailOwnSender"}
 	used := map[string]bool{}
 	files, err := filepath.Glob("*.go")
 	if err != nil {

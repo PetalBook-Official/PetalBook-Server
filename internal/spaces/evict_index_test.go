@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/index"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -44,17 +43,6 @@ func indexVersion(t *testing.T, p string) int {
 	defer db.Close()
 	var v int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
-		t.Fatal(err)
-	}
-	return v
-}
-
-func indexMeta(t *testing.T, p, key string) string {
-	t.Helper()
-	db := indexDB(t, p, true)
-	defer db.Close()
-	var v string
-	if err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&v); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
 	return v
@@ -201,44 +189,6 @@ func TestNoIndexOnlyHandleIsGivenOnceARestoreClosedIt(t *testing.T) {
 		f.m.ev.mu.Unlock()
 		if e != nil {
 			t.Fatal("an index-only handle is left beside the full space")
-		}
-	})
-}
-
-// An index-only handle that outlives the restore (its holder took longer than
-// the restore waits) never writes that the index was closed cleanly once the
-// space's directory exists: the full space has the index open then.
-func TestAStaleIndexOnlyHandleNeverMarksTheIndexOfTheFullSpaceClean(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		f := remoteManager(t, st)
-		remote := filterBare(t)
-		seedRemote(t, remote, 1)
-		in, _ := f.evictable(remote)
-		if err := f.m.Evict(ctx, in.ID, EvictOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		old := indexCloseWait
-		indexCloseWait = 50 * time.Millisecond
-		defer func() { indexCloseWait = old }()
-		held, release, err := f.m.acquireIndex(ctx, in.ID)
-		if err != nil || !held.Evicted() {
-			t.Fatalf("%v", err)
-		}
-		h, err := f.m.Open(ctx, f.user, in.ID)
-		if err != nil {
-			release()
-			t.Fatal(err)
-		}
-		defer h.Release()
-		if c := indexMeta(t, f.indexPath(in.ID), "clean"); c != "0" {
-			t.Fatalf("the full space is open and the index says clean=%q", c)
-		}
-		release() // the stale handle closes now
-		if c := indexMeta(t, f.indexPath(in.ID), "clean"); c != "0" {
-			t.Fatalf("a stale index-only handle marked the index of the open full space clean (clean=%q)", c)
-		}
-		if h, err := index.StoredHead(f.indexPath(in.ID)); err != nil || h != "" {
-			t.Fatalf("the index of an open space has a stored head %q (%v)", h, err)
 		}
 	})
 }

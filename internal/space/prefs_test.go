@@ -68,8 +68,6 @@ func TestPrefsAreInQuietCommitsThatNoPageHistoryShows(t *testing.T) {
 	ctx := context.Background()
 	p := mustCreate(t, s, "Tang", meta("title", "暮雪"), "v1\n")
 	flushed(t, s)
-	stamp := s.SettingsStamp()
-	head := s.Head()
 	// Ten writes in a burst are one commit: the committer commits after a quiet period.
 	for i := 0; i < 10; i++ {
 		setPrefs(t, s, map[string]any{"k": float64(i)})
@@ -83,16 +81,6 @@ func TestPrefsAreInQuietCommitsThatNoPageHistoryShows(t *testing.T) {
 	items, _, err := s.History(ctx, p.ID, 30, "")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("history: %v %v", items, err)
-	}
-	// Nothing for the offline sync: the index did not change, nor the settings stamp.
-	if s.Head() != head {
-		t.Errorf("the change cursor moved: %s -> %s", head, s.Head())
-	}
-	if s.SettingsStamp() != stamp {
-		t.Errorf("the settings stamp moved")
-	}
-	if ch, err := s.Changes(head, 50); err != nil || len(ch.Items) != 0 {
-		t.Errorf("changes: %v %v", ch, err)
 	}
 	// It is no page, no attachment and no settings file to read.
 	if _, _, err := s.OpenFile(PrefsFile); err == nil {

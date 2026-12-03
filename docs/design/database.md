@@ -49,8 +49,7 @@ time and rebuilt from the files.
   (b) costs about 4% more disk, one more query of about 0.3 ms per page of a
   response, and leaves the hot table about a third of its size, so the page cache
   holds three times as many rows of it; (a) and (c) save 40 MB but shorten what
-  the three displays above show. The offline feed sends no excerpt (the client
-  makes it from the body), so it is unchanged.
+  the three displays above show.
   Known and accepted: the excerpts of a response are read in a second query
   after the listing, so a page that changes between the two shows a newer
   excerpt than its metadata, or an empty one when it was deleted in between.

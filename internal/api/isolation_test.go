@@ -3,7 +3,6 @@ package api_test
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"sort"
 	"strings"
 	"testing"
@@ -49,8 +48,6 @@ type tenFx struct {
 
 	// syncedB is a synced group of B that a provider of B maps (addMappedB).
 	syncedB string
-	// cursorB is a change cursor of spaceB, as its member's device holds it.
-	cursorB string
 	// itemB is an item of B's recycle bin and exportB an export of B's.
 	itemB, exportB, jobB string
 }
@@ -138,8 +135,6 @@ func newTenFx(t *testing.T, a *acc) *tenFx {
 		Resource: "https://notes.example.test/mcp", Created: now, LastUsed: now, RefreshHash: "rh", Spaces: []store.TokenSpace{{ID: f.spaceB}}}); err != nil {
 		t.Fatal(err)
 	}
-	// A change cursor of B's space, as B's member's device would hold one.
-	f.cursorB = f.memB.do("GET", "/api/spaces/"+f.spaceB+"/sync/catalog", nil).want(t, 200, "").body["changes"].(string)
 	// B's recycle bin and B's exports (3.5).
 	spaceB2 := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Space B2"}).want(t, 201, "").body["id"].(string)
 	f.itemB = f.admB.do("DELETE", "/api/admin/spaces/"+spaceB2, nil).want(t, 200, "").body["id"].(string)
@@ -542,16 +537,6 @@ var isolationRoutes = map[string]isoEntry{
 	"PUT /api/admin/tenants/{tenant}/secrets/{name}":    {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB, "name": "mail.password"} }, body: func(f *tenFx, id string) any { return map[string]any{"value": "evil"} }},
 	"DELETE /api/admin/tenants/{tenant}/secrets/{name}": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB, "name": "mail.password"} }},
 	"PUT /api/admin/tenants/{tenant}/settings/{key}":    {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB, "key": "legal.termsUrl"} }, body: func(f *tenFx, id string) any { return map[string]any{"value": "https://evil.example"} }},
-
-	// Offline sync (4.1). heads names spaces in its query and answers each back,
-	// in heads or in missing: B's space must be in missing as a made-up one is.
-	// The other three are space routes; their queries make the request one that
-	// would be answered (a cursor of B's space, page ids of the right form), so
-	// it is the {space} that refuses it.
-	"GET /api/sync/heads":                  {kind: isoEcho, queryOf: func(f *tenFx, id string) string { return "?space=" + id + "&space=" + f.spaceA }},
-	"GET /api/spaces/{space}/sync/catalog": {kind: isoParam, query: "?limit=10"},
-	"GET /api/spaces/{space}/changes":      {kind: isoParam, queryOf: func(f *tenFx, _ string) string { return "?since=" + url.QueryEscape(f.cursorB) }},
-	"GET /api/spaces/{space}/sync/pages":   {kind: isoParam, query: "?ids=0000000AAA,0000000AAB"},
 }
 
 func init() {

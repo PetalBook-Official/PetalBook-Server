@@ -40,12 +40,6 @@ const DEFS: SiteSetting[] = [
     layers: ['site', 'tenant', 'space'],
     site: { value: true, lower: { mode: 'allow' } },
   },
-  {
-    key: 'features.offline',
-    kind: 'boolean',
-    layers: ['site', 'tenant'],
-    site: { value: true, lower: { mode: 'allow' } },
-  },
   { key: 'daily.default', kind: 'doc', layers: ['site', 'tenant'], site: { value: null, lower: { mode: 'allow' } } },
   {
     key: 'quota.spacesPerPerson',
@@ -465,7 +459,6 @@ export const TENANT_KEYS: string[] = [
   'legal.privacyUrl',
   'daily.own',
   'daily.api',
-  'features.offline',
   'daily.default',
   'quota.spacesPerPerson',
   'quota.bytesPerPerson',

@@ -101,7 +101,6 @@ GET /api/session	ok	ok	ok	ok
 GET /api/settings	ok	ok	ok	403 token_scope
 GET /api/spaces	ok	ok	ok	ok
 GET /api/spaces/{space}/appearance	403 no_permission	403 no_permission	ok	ok
-GET /api/spaces/{space}/changes	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/checks	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/daily	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/daily/prefs	403 no_permission	403 no_permission	ok	ok
@@ -121,15 +120,12 @@ GET /api/spaces/{space}/people	ok	ok	403 no_permission	403 token_scope
 GET /api/spaces/{space}/remote	ok	ok	403 no_permission	403 token_scope
 GET /api/spaces/{space}/remote/assets	ok	ok	403 no_permission	403 token_scope
 GET /api/spaces/{space}/sources	403 no_permission	403 no_permission	ok	ok
-GET /api/spaces/{space}/sync/catalog	403 no_permission	403 no_permission	ok	ok
-GET /api/spaces/{space}/sync/pages	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/tags	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/templates	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/templates/{name}	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/tree	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/types	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/views	403 no_permission	403 no_permission	ok	ok
-GET /api/sync/heads	ok	ok	ok	ok
 GET /api/users	ok	ok	403 forbidden	403 token_scope
 GET /api/users/{id}	ok	ok	403 forbidden	403 token_scope
 GET /api/users/{id}/links	ok	ok	403 forbidden	403 token_scope

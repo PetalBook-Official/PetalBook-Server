@@ -16,7 +16,6 @@ import { api, onTenantGate } from '@/api/client'
 import { keys, useSession } from '@/api/hooks'
 import type { TenantVerify } from '@/api/types'
 import { adoptCurrentTenantId, HOME_TENANT } from '@/lib/currentTenant'
-import { keepOnlyIn, setOfflineAllowed } from '@/lib/offline'
 import { addressFor, addressSettled, addressSlug, parseAddress, settleAddress, writeAddressOrg } from '@/lib/orgAddress'
 import { mainClientOf, tenantClient } from '@/lib/tenantClient'
 import { viewAsId } from '@/lib/viewAs'
@@ -83,7 +82,6 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   if (!user || viewAsId() !== null) {
     adoptCurrentTenantId(null)
     writeAddressOrg(null)
-    setOfflineAllowed(undefined)
     return children
   }
   return <Provider>{children}</Provider>
@@ -194,19 +192,6 @@ function Provider({ children }: { children: ReactNode }) {
     if (notFound || slug === wanted || (slug === null && onSpace && !spaceSettled)) return
     navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true })
   }, [notFound, slug, wanted, onSpace, spaceSettled, navigate, location.pathname, location.search, location.hash])
-
-  // The copies on this device are kept per organization: of the personal home and those that ask nothing more of
-  // this session. The others go (an organization left, one that asks for a verification, a closed one); a session for
-  // one organization only keeps none.
-  const scoped = Boolean(user.scoped)
-  const allowedTenants = useMemo(
-    () => (scoped ? new Set<string>() : new Set(places.filter((p) => !p.verify).map((p) => p.id))),
-    [places, scoped],
-  )
-  setOfflineAllowed(allowedTenants)
-  useEffect(() => {
-    if (!scoped) void keepOnlyIn(user.id, allowedTenants).catch(() => undefined)
-  }, [user.id, scoped, allowedTenants])
 
   // Entering a place: the address of its own, and the server told for plain links.
   const enter = useCallback(

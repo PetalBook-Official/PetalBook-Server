@@ -592,8 +592,7 @@ once by the trim after the commit.
   into the editor, the same way as a change made elsewhere, so the old link is not sent
   back by the next edit.
 - **Other writers.** MCP `page_update` sends the rev the agent read: `edits` work on
-  the file as it is, and a whole `body` is rebased (`UpdateBody`). The offline copy
-  only reads. Neither needs `textRev`.
+  the file as it is, and a whole `body` is rebased (`UpdateBody`). Neither needs `textRev`.
 - **Cost.** One field in two answers. A save that rewrote nothing does what it did
   before. A rebased save hashes the sent text once per step and logs as many steps
   more in the rebase log (one short line each); the rewrites are made once, as before.

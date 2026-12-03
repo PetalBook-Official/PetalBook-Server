@@ -912,17 +912,6 @@ export const en: Messages = {
     readOnly: 'Read only',
     readOnlyNote: 'You can only read in this space; you cannot change it.',
   },
-  // Reading what is on this device when the server cannot be reached (milestone 4.1).
-  offline: {
-    banner: 'Offline: this is what is saved on this device. You can read and search; changes are not possible for now.',
-    readOnly: 'Offline, read only',
-    readOnlyNote:
-      'The server cannot be reached: pages can be read but not changed. You can edit again once you are back online.',
-    notDownloaded: 'The text of this page is not downloaded to this device, so it cannot be opened offline.',
-    notHere: 'This page is not on this device.',
-    searchNote:
-      'Offline, only what is downloaded is searched: titles everywhere, text only in pages whose text is saved.',
-  },
   // The members section of the space settings.
   members: {
     title: 'Members',

@@ -154,14 +154,6 @@ function probes(fx: FixtureServer): Call[] {
         views: [{ name: '全部', layout: 'list' }],
       }),
     ],
-    // the offline feed
-    ['GET', '/api/sync/heads?space=default'],
-    ['GET', '/api/spaces/default/sync/catalog'],
-    ['GET', `/api/spaces/default/sync/pages?ids=${page.id}`],
-    [
-      'GET',
-      `/api/spaces/default/changes?since=${fx.call('GET', '/api/spaces/default/sync/catalog?limit=1').body.changes}`,
-    ],
     ['POST', '/api/spaces/default/reindex'],
     // signing in
     ['POST', '/api/login', { identifier: 'admin', password: 'x' }],

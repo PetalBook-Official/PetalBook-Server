@@ -66,19 +66,19 @@ func (f *tokenFx) grant(t *testing.T, c *client, tenant, space string) granted {
 	return granted{cid: cid, access: x.body["access_token"].(string), refresh: x.body["refresh_token"].(string), verifier: v}
 }
 
-// reaches asks the way each kind of client does: the REST route of the space, the offline sync's heads and,
-// for the tools of MCP, the list of spaces. It returns the codes of the three.
-func (f *tokenFx) reaches(t *testing.T, secret, space string, mcp bool) (rest, sync, tool int, body string) {
+// reaches asks the way each kind of client does: the REST routes of the space (its tree and its pages) and, for
+// the tools of MCP, the list of spaces. It returns the codes of the three.
+func (f *tokenFx) reaches(t *testing.T, secret, space string, mcp bool) (rest, pages, tool int, body string) {
 	t.Helper()
 	b := f.a.bearer(secret, "")
 	var r1, r2 result
 	if !mcp {
 		r1 = b.do("GET", "/api/spaces/"+space+"/tree", nil)
-		r2 = b.do("GET", "/api/sync/heads?space="+space, nil)
-		rest, sync = r1.code, r2.code
+		r2 = b.do("GET", "/api/spaces/"+space+"/pages", nil)
+		rest, pages = r1.code, r2.code
 	}
 	r3 := b.tool("spaces_list", nil)
-	return rest, sync, r3.r.code, r1.raw + r2.raw + r3.r.raw
+	return rest, pages, r3.r.code, r1.raw + r2.raw + r3.r.raw
 }
 
 // proofRow is what the row of a token or a grant records of its maker's proof.
@@ -135,10 +135,10 @@ func TestATokenMadeWithoutTheSSOIsRefusedOnceTheOrganisationAsksForIt(t *testing
 					space = f.homeSpace
 				}
 				for _, mcp := range []bool{false, true} {
-					rest, sync, tool, raw := f.reaches(t, secret, space, mcp)
+					rest, pages, tool, raw := f.reaches(t, secret, space, mcp)
 					got := []int{tool}
 					if !mcp {
-						got = []int{rest, sync, tool}
+						got = []int{rest, pages, tool}
 					}
 					for _, g := range got {
 						if (want == 200) != (g == 200) {
@@ -161,7 +161,7 @@ func TestATokenMadeWithoutTheSSOIsRefusedOnceTheOrganisationAsksForIt(t *testing
 		if r.body["tenant"] != f.tenB || !strings.Contains(r.body["message"].(string), "make the token again") || !strings.Contains(r.body["start"].(string), "/api/auth/oidc/") {
 			t.Fatal(r.raw)
 		}
-		b.do("GET", "/api/sync/heads?space="+f.spaceB, nil).want(t, 403, "tenant_sso_required")
+		b.do("GET", "/api/spaces/"+f.spaceB+"/pages", nil).want(t, 403, "tenant_sso_required")
 		b.do("GET", "/api/session", nil).want(t, 403, "tenant_sso_required")
 		b.tool("spaces_list", nil).http(t, 403, "tenant_sso_required")
 		// The list shows it.

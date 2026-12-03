@@ -2,6 +2,12 @@
 
 ## Phase 4: offline and clients
 
+> **Note, 2026-12-03.** The web keeps no offline copies. Offline editing and
+> offline reading are for the native apps, which carry a local engine and sync
+> by Git. Milestone 4.1 was built (the change feed, the sync routes, the
+> `features.offline` setting and the web's offline store) and then removed
+> again; the text of 4.1 to 4.5 below stays as the record of the design.
+
 PWA local storage and sync; the desktop version (the same Go program in a shell,
 running against a local repository); the mobile version.
 

@@ -20,7 +20,6 @@ import { waitForSaves } from '@/editor/saveController'
 import { noteWrote, wroteKey } from '@/lib/homePrefs'
 import { spaceUrls } from '@/lib/urls'
 import { api, ApiError, spaceApi } from './client'
-import { noteOpened } from '@/lib/offline'
 import { clearPendingMethod } from '@/lib/lastAccount'
 import { signOutTo } from '@/lib/auth'
 import { parseTagColor } from '../lib/tagColors.ts'
@@ -562,10 +561,7 @@ export function usePage(space: string, id: string) {
     queryKey: keys.page(space, id),
     queryFn: async ({ signal }) => {
       await waitForSaves(space, id)
-      const page = await spaceApi(space).getPage(id, signal)
-      // A page that was opened is one of the last opened, for the copy on this device.
-      void noteOpened(space, page).catch(() => undefined)
-      return page
+      return await spaceApi(space).getPage(id, signal)
     },
     gcTime: 0,
     staleTime: Infinity,

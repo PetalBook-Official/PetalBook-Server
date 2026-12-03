@@ -957,7 +957,6 @@
     "daily.own",
     "daily.api",
     "daily.default",
-    "features.offline",
     "files.maxBytes",
     "storage.assets",
     "storage.assets.ownStorageExempt",

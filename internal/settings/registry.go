@@ -22,9 +22,6 @@ const (
 	DailyOwn            = "daily.own"
 	DailyAPI            = "daily.api"
 	DailyDefault        = "daily.default"
-	// OfflineCopies is whether a person may keep offline copies of spaces on a
-	// device (4.1): the four sync endpoints answer 403 feature_off (features.offline) when it is off.
-	OfflineCopies = "features.offline"
 
 	// FilesMaxBytes is the largest file a write may create or replace (3.5):
 	// site and tenant. The site's value is --max-upload and its lower rule
@@ -272,10 +269,6 @@ func baseDefinitions() []*Def {
 		// the tenant's comes between the space's and the site's. Validated by
 		// the daily text's code (see Service.Bind, Check).
 		{Key: DailyDefault, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: nil, Lower: Lower{Mode: Allow}},
-		// Offline copies (4.1): allowed unless the site or the tenant turns them
-		// off. No space or person layer: a person who is not allowed has none, and
-		// one who is allowed chooses by which spaces they keep on the device.
-		{Key: OfflineCopies, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		// The size of one file (3.5). The default and the site's lower rule are the
 		// site's --max-upload, which the server sets (SetFileCeiling).
 		{Key: FilesMaxBytes, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(10 << 20), Min: 1, Max: 256 << 20,
