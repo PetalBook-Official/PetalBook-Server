@@ -3,7 +3,7 @@
 ## 7. Editor
 
 - WYSIWYG, with a `/` command menu, a formatting toolbar that pops up when text
-  is selected, and drag handles to reorder blocks.
+  is selected, and a handle beside each block to move it.
 - Supported: headings, bold, italic, strikethrough, inline code, links,
   bulleted/numbered/task lists, quotes, code blocks (with language
   highlighting), tables, images, attachments, horizontal rules, footnotes.
@@ -11,6 +11,38 @@
 - People who know Markdown can type shortcuts such as `#`, `-` and `>` directly.
 - **Links**: when the cursor is in a link, a small popover appears, where you can
   change the address, change the text, open it, or remove the link.
+- **The toolbar above the page** holds only the everyday formatting: undo, redo,
+  text style, bold, italic, strikethrough, code, link, the three lists, and a `+`
+  that starts the `/` menu at the cursor. Everything else is inserted from the
+  `/` menu. The table menu (rows, columns, alignment) is there only while the
+  cursor is in a table. The choice of uploading pictures as they are is in the
+  panel of a selected image.
+- **The `/` menu**: typing `/` at the start of a block or after a space (or `、`
+  at the start of a block, which is what a Chinese input method writes for the
+  key) opens a list at the cursor of what the block can be turned into (text,
+  headings 1 to 4, bulleted, numbered and task lists, quote, code block) and what
+  can be inserted (table, divider, image, file, link to a page, footnote, today's
+  date as plain text `YYYY-MM-DD`). What is typed after the slash narrows it: by
+  the name in either language, pinyin or its initials, the English word or the
+  Markdown token (`bt`, `标题`, `h1` and `#` all find heading 1). Up and down move,
+  Enter or Tab chooses, Esc closes (the typed text stays). A choice takes the
+  typed text away and does its work as one step of Undo. In a table cell only the
+  inline items are listed: a cell is one line of text in Markdown, so a list,
+  quote, code block or divider made in one could not be saved, and those buttons
+  are off there too. It does not open in code, and while an input method is
+  composing it neither opens nor takes keys; once open it follows the letters
+  composed after the slash.
+- **The handle beside a block** (a mouse or trackpad; not on a touch screen): on
+  the first line of the block under the pointer, a `+` that adds a block below
+  and starts the `/` menu in it, and a grip. The grip opens the block's menu
+  (turn into, duplicate, move up, move down, delete) and drags the block: a block
+  of the page only between the blocks of the page, a list item only between list
+  items, with a line where it will land. Ctrl or Command with Shift and the up or
+  down arrow move the block with the cursor, and Ctrl or Command with `/` opens its
+  menu. A move swaps with the neighbour in the same list or page and never takes
+  an item out of its list; lists of one kind left side by side by a move become
+  one list. Every action is one step of Undo. A footnote's definition has no
+  handle, and what is in a quote or a table is moved with it.
 - **Tables**: add row, add column, delete row, delete column, delete table, set
   column alignment, all from the menu next to the cell. A Markdown table must
   have exactly one header row, the first row, so the header row cannot be turned
@@ -176,8 +208,23 @@ floating button.
 ### 8.6 Phone
 
 Single column. The left column becomes a drawer, with navigation and quick
-capture at the bottom; while editing, the formatting toolbar sticks above the
-keyboard. From the first phase it is made an installable PWA (installable only;
+capture at the bottom.
+
+While editing, a bar is pinned to the bottom of what the on-screen keyboard
+leaves in view (placed by the visual viewport; it appears when the editor has the
+focus and the visible height is more than 120 px less than the window's), and
+the toolbar at the top of the page is hidden under 768 px while it is there. The
+bar holds `+` (starts the `/` menu), the block menu, bold, italic, link, undo,
+redo, and "Done" (puts the keyboard away); every target is at least 44 px, and the
+bar scrolls sideways if it overflows. The `/` menu and the block menu (turn into,
+move up and down, duplicate, delete, for the block with the cursor, which is
+outlined) open in a panel docked over the bar, 45% of the visible height at most
+18 rem. They are not a dialog or a sheet: those take the focus and the keyboard
+goes, so the panel's buttons keep the focus in the text, and typing goes on
+filtering the list. The line with the cursor is kept above the bar and the panel.
+There is no hover handle, no long press and no drag on a touch screen: Move up
+and Move down in the panel do the same work. The empty line says "Type / or tap
++". From the first phase it is made an installable PWA (installable only;
 the web keeps no offline copies: offline use is for the native apps, see
 [phase 4](milestones/phase-4.md)).
 
