@@ -857,3 +857,17 @@ func TestRefreshAgreesWithARebuildAndReadsOnlyTheChanged(t *testing.T) {
 		}
 	}
 }
+
+func TestTagCountIsTheCountOfTags(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	m.put("a.md", pageFile("AAAAAAAAAA", "A", "", []string{"x", "y"}, "", ""))
+	m.put("d/b.md", pageFile("BBBBBBBBBB", "B", "", []string{"x"}, "", ""))
+	x := openIndex(t)
+	syncAll(t, x, m, false)
+	for tag, want := range map[string]int{"x": 2, "y": 1, "z": 0, "": 0} {
+		if n, err := x.TagCount(tag); err != nil || n != want {
+			t.Errorf("%q: %d %v", tag, n, err)
+		}
+	}
+}

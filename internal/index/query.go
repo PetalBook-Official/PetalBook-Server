@@ -564,6 +564,16 @@ func (x *Index) Tags() ([]TagCount, error) {
 	return out, nil
 }
 
+// TagCount returns the number of pages that have the tag: the count Tags
+// gives for it, in one lookup.
+func (x *Index) TagCount(tag string) (int, error) {
+	n := 0
+	err := x.one(func(db querier) error {
+		return db.QueryRow(`SELECT count(*) FROM tags WHERE tag = ?`, tag).Scan(&n)
+	})
+	return n, err
+}
+
 // SourceCount is a source with the number of pages that have it.
 type SourceCount struct {
 	Source string `json:"source"`
