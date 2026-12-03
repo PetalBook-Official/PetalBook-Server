@@ -97,6 +97,7 @@ import {
 import { AutoTextarea } from '@/components/editor/AutoTextarea'
 import { ImagePopover, LinkPopover, SelectionBubble } from '@/components/editor/BubbleToolbar'
 import { ConflictDialog } from '@/components/editor/ConflictDialog'
+import { EditorTools } from '@/components/editor/EditorTools'
 import { EditorToolbar } from '@/components/editor/EditorToolbar'
 import { TableControls } from '@/components/editor/table/TableControls'
 import { MovePageDialog } from '@/components/editor/MovePageDialog'
@@ -1391,6 +1392,7 @@ function EditorSession({ space, userId, initial }: { space: string; userId: stri
                         <LinkPopover editor={editor} />
                         <ImagePopover editor={editor} />
                         <TableControls editor={editor} />
+                        <EditorTools editor={editor} />
                       </>
                     )}
                   </>

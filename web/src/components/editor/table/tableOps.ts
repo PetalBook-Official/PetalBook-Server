@@ -13,6 +13,7 @@ import type { EditorState } from '@tiptap/pm/state'
 import { Selection } from '@tiptap/pm/state'
 import type { Node as PMNode, ResolvedPos } from '@tiptap/pm/model'
 import { TableMap, cellAround } from '@tiptap/pm/tables'
+import { closeGroup } from '../closeGroup'
 
 export type Align = 'left' | 'center' | 'right' | null
 
@@ -162,6 +163,18 @@ export function canRemove(state: EditorState, ref: CellRef) {
   return { row: (size?.rows ?? 0) > 1, column: (size?.cols ?? 0) > 1 }
 }
 
-export function insertTable(editor: Editor, cols: number, rows: number): boolean {
-  return editor.chain().focus().insertTable({ rows, cols, withHeaderRow: true }).run()
+// Whether the cursor is in a table cell, where only what is inline can be written (a cell is one line of text in
+// Markdown): block commands are off there.
+export const inTableCell = (state: EditorState): boolean => cellAtSelection(state) !== null
+
+// A table at the cursor; with `replace`, in place of that text (what the `/` menu typed), as one step of Undo.
+export function insertTable(
+  editor: Editor,
+  cols: number,
+  rows: number,
+  replace?: { from: number; to: number },
+): boolean {
+  const chain = editor.chain().focus()
+  if (replace) chain.command(closeGroup).deleteRange(replace)
+  return chain.insertTable({ rows, cols, withHeaderRow: true }).run()
 }

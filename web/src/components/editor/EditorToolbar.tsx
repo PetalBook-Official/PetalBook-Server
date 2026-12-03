@@ -194,6 +194,7 @@ export function EditorToolbar({ editor }: { editor: Editor }) {
       code: e.isActive('code'),
       link: e.isActive('link'),
       href: (e.getAttributes('link').href as string | undefined) ?? '',
+      // A cell is one line of text in Markdown: a list, quote, code block or rule made in one cannot be saved.
       // Code blocks take no formatting; a link needs text to sit on or a link to edit.
       canMark: e.can().toggleBold(),
       canLink: e.can().setLink({ href: 'https://example.com' }) && (!e.state.selection.empty || e.isActive('link')),
@@ -306,6 +307,7 @@ export function EditorToolbar({ editor }: { editor: Editor }) {
       <Sep />
       <Tool
         label={t.toolbar.bulletList}
+        disabled={s.table}
         shortcut="Mod-Shift-8"
         active={s.bullet}
         onClick={() => run().toggleBulletList().run()}
@@ -314,6 +316,7 @@ export function EditorToolbar({ editor }: { editor: Editor }) {
       </Tool>
       <Tool
         label={t.toolbar.orderedList}
+        disabled={s.table}
         shortcut="Mod-Shift-7"
         active={s.ordered}
         onClick={() => run().toggleOrderedList().run()}
@@ -322,6 +325,7 @@ export function EditorToolbar({ editor }: { editor: Editor }) {
       </Tool>
       <Tool
         label={t.toolbar.taskList}
+        disabled={s.table}
         shortcut="Mod-Shift-9"
         active={s.task}
         onClick={() => run().toggleTaskList().run()}
@@ -331,6 +335,7 @@ export function EditorToolbar({ editor }: { editor: Editor }) {
       <Sep />
       <Tool
         label={t.toolbar.blockquote}
+        disabled={s.table}
         shortcut="Mod-Shift-b"
         active={s.quote}
         onClick={() => run().toggleBlockquote().run()}
@@ -339,13 +344,14 @@ export function EditorToolbar({ editor }: { editor: Editor }) {
       </Tool>
       <Tool
         label={t.toolbar.codeBlock}
+        disabled={s.table}
         shortcut="Mod-Alt-c"
         active={s.codeBlock}
         onClick={() => run().toggleCodeBlock().run()}
       >
         <Code2 />
       </Tool>
-      <Tool label={t.toolbar.rule} onClick={() => run().setHorizontalRule().run()}>
+      <Tool label={t.toolbar.rule} disabled={s.table} onClick={() => run().setHorizontalRule().run()}>
         <Minus />
       </Tool>
       <Tool label={t.toolbar.footnote} disabled={!s.footnote} onClick={() => insertFootnote(editor)}>

@@ -138,6 +138,29 @@ describe('the link button', () => {
   })
 })
 
+describe('the block buttons', () => {
+  const BLOCK_LABELS = ['无序列表', '有序列表', '待办列表', '引用', '代码块', '分割线']
+
+  // Why they are off: a cell is one line of text in Markdown, so a list or a quote made in one cannot be written.
+  it('a block made inside a cell has no Markdown form', () => {
+    const editor = pageEditor(SOURCE)
+    cursorIn(editor, '1')
+    editor.chain().toggleBulletList().run()
+    expect(() => markdownOf(editor)).toThrow()
+  })
+
+  it('are off inside a table cell and on outside it', async () => {
+    const { editor, view } = await toolbar(`${SOURCE}\n正文\n`)
+    cursorIn(editor, '1')
+    await settle()
+    for (const label of BLOCK_LABELS) expect((byLabel(label) as HTMLButtonElement).disabled, label).toBe(true)
+    cursorIn(editor, '正文')
+    await settle()
+    for (const label of BLOCK_LABELS) expect((byLabel(label) as HTMLButtonElement).disabled, label).toBe(false)
+    await view.unmount()
+  })
+})
+
 describe('the footnote button', () => {
   it('inserts a reference and its definition', async () => {
     const { editor, view } = await toolbar('正文\n')

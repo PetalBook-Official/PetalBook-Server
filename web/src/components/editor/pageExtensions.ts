@@ -13,6 +13,7 @@ import { PageFiles, type PageFilesOptions } from './pageFiles'
 import { TableTools } from './table/TableTools'
 import { PageLinks, type PageLinksOptions } from './pageLinks'
 import { PageLinkPicker } from './pageLinkPicker'
+import { SlashMenuTrigger } from './slash/slashMenu'
 
 export function createPageExtensions(files: PageFilesOptions, links?: PageLinksOptions): Extensions {
   return [
@@ -28,7 +29,22 @@ export function createPageExtensions(files: PageFilesOptions, links?: PageLinksO
     PlainTextPaste,
     PageFiles.configure(files),
     ...(links ? [PageLinks.configure(links), PageLinkPicker] : []),
-    // The empty-body hint (display only).
-    Placeholder.configure({ placeholder: t.editor.bodyPlaceholder }),
+    SlashMenuTrigger,
+    // The hints of an empty line (display only): what the page is for, then how to insert something.
+    Placeholder.configure({
+      placeholder: ({ editor, node, pos }) => {
+        if (editor.isEmpty) return t.editor.bodyPlaceholder
+        if (node.type.name !== 'paragraph') return ''
+        // A cell is one line of inline text: no menu of blocks there.
+        const inCell = ['tableCell', 'tableHeader'].includes(editor.state.doc.resolve(pos).parent.type.name)
+        if (inCell) return ''
+        return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+          ? t.slash.placeholderTouch
+          : t.slash.placeholder
+      },
+      showOnlyCurrent: true,
+      includeChildren: true,
+      emptyNodeClass: 'is-empty pb-placeholder',
+    }),
   ]
 }

@@ -5,6 +5,7 @@
 import type { Editor } from '@tiptap/core'
 import type { EditorState } from '@tiptap/pm/state'
 import { TextSelection } from '@tiptap/pm/state'
+import { closeHistory } from '@tiptap/pm/history'
 
 // The smallest positive whole number no footnote uses yet. Names that are not
 // numbers ("note") are never reused or renumbered.
@@ -25,7 +26,8 @@ export function canInsertFootnote(state: EditorState): boolean {
   )
 }
 
-export function insertFootnote(editor: Editor): boolean {
+// With `replace`, in place of that text (what the `/` menu typed), in the same transaction.
+export function insertFootnote(editor: Editor, replace?: { from: number; to: number }): boolean {
   const { state } = editor
   if (!canInsertFootnote(state)) return false
   const used = new Set<string>()
@@ -35,7 +37,12 @@ export function insertFootnote(editor: Editor): boolean {
   })
   const id = nextFootnoteId(used)
   const { footnoteRef, footnoteDef, paragraph } = state.schema.nodes
-  const tr = state.tr.insert(state.selection.to, footnoteRef.create({ id }))
+  const tr = state.tr
+  if (replace) {
+    closeHistory(tr)
+    tr.delete(replace.from, replace.to)
+  }
+  tr.insert(replace ? replace.from : state.selection.to, footnoteRef.create({ id }))
   const def = footnoteDef.create({ id }, paragraph.create())
   const at = tr.doc.content.size
   tr.insert(at, def)

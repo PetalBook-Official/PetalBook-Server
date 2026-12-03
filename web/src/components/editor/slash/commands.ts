@@ -1,0 +1,227 @@
+// What the `/` menu offers. Each item wraps a command the toolbar has (or had) as a button, so what a
+// choice does is what that button does; the menu only adds finding it by typing.
+//
+// The keyword lists are written by hand (pinyin and its initials, the English word, the Markdown token):
+// a pinyin library would cost more than these twenty lines of words are worth.
+
+import type { ChainedCommands, Editor } from '@tiptap/core'
+import { en } from '@/i18n/en'
+import { zhCN } from '@/i18n/zh-CN'
+import { t } from '@/i18n'
+import { closeGroup } from '../closeGroup'
+import { canInsertFootnote, insertFootnote } from '../footnote'
+import { insertTable, inTableCell } from '../table/tableOps'
+
+export type CommandId = keyof typeof zhCN.slash.items
+export interface Range {
+  from: number
+  to: number
+}
+
+// What the menu can reach that the editor itself does not know of: the pickers for files, and whether the page
+// has the `[[` picker.
+export interface Features {
+  files: boolean
+  links: boolean
+}
+export interface Env {
+  pickImage?: () => void
+  pickFile?: () => void
+}
+
+export interface SlashCommand {
+  id: CommandId
+  group: 'turn' | 'insert'
+  keywords: string[]
+  // A block cannot be made in a table cell (a cell is one line of text in Markdown); an inline item can.
+  inline: boolean
+  feature?: keyof Features
+  // The command as a chain, when it is one: `can()` is asked of it, and it is what runs.
+  chain?: (c: ChainedCommands) => ChainedCommands
+  // Anything else the item needs for itself.
+  allowed?: (editor: Editor) => boolean
+  run?: (editor: Editor, range: Range, env: Env) => boolean
+}
+
+// A line of text that takes inline content: where a reference, a link or a date can be written.
+const inText = (editor: Editor) => {
+  const { $to } = editor.state.selection
+  return $to.parent.inlineContent && !$to.parent.type.spec.code
+}
+
+export const localDate = (d = new Date()): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+const heading = (level: 1 | 2 | 3 | 4) => (c: ChainedCommands) => c.setHeading({ level })
+const hKeys = (n: number, word: string) => [
+  'biaoti',
+  'bt',
+  `h${n}`,
+  `heading ${n}`,
+  'heading',
+  'title',
+  '#'.repeat(n),
+  word,
+]
+
+export const COMMANDS: SlashCommand[] = [
+  {
+    id: 'text',
+    group: 'turn',
+    inline: false,
+    keywords: ['zhengwen', 'zw', 'text', 'paragraph', 'p'],
+    chain: (c) => c.setParagraph(),
+  },
+  { id: 'h1', group: 'turn', inline: false, keywords: hKeys(1, 'dabiaoti'), chain: heading(1) },
+  { id: 'h2', group: 'turn', inline: false, keywords: hKeys(2, 'erji'), chain: heading(2) },
+  { id: 'h3', group: 'turn', inline: false, keywords: hKeys(3, 'sanji'), chain: heading(3) },
+  { id: 'h4', group: 'turn', inline: false, keywords: hKeys(4, 'siji'), chain: heading(4) },
+  {
+    id: 'bullet',
+    group: 'turn',
+    inline: false,
+    keywords: ['wuxu', 'liebiao', 'wxlb', 'lb', 'bullet', 'list', 'ul', '-', '*'],
+    chain: (c) => c.toggleBulletList(),
+  },
+  {
+    id: 'ordered',
+    group: 'turn',
+    inline: false,
+    keywords: ['youxu', 'liebiao', 'yxlb', 'lb', 'numbered', 'ordered', 'list', 'ol', '1.'],
+    chain: (c) => c.toggleOrderedList(),
+  },
+  {
+    id: 'task',
+    group: 'turn',
+    inline: false,
+    keywords: ['daiban', 'db', 'renwu', 'rw', 'todo', 'task', 'checklist', 'checkbox', '[]'],
+    chain: (c) => c.toggleTaskList(),
+  },
+  {
+    id: 'quote',
+    group: 'turn',
+    inline: false,
+    keywords: ['yinyong', 'yy', 'quote', 'blockquote', '>'],
+    chain: (c) => c.toggleBlockquote(),
+  },
+  {
+    id: 'code',
+    group: 'turn',
+    inline: false,
+    keywords: ['daimakuai', 'dmk', 'daima', 'dm', 'code', 'codeblock', '```'],
+    chain: (c) => c.toggleCodeBlock(),
+  },
+  {
+    id: 'table',
+    group: 'insert',
+    inline: false,
+    keywords: ['biaoge', 'bg', 'table', 'grid', '|'],
+    run: (editor, range) => insertTable(editor, 3, 2, range),
+    allowed: (editor) => editor.can().insertTable({ rows: 2, cols: 3, withHeaderRow: true }),
+  },
+  {
+    id: 'rule',
+    group: 'insert',
+    inline: false,
+    keywords: ['fengexian', 'fgx', 'fg', 'divider', 'rule', 'hr', 'line', '---'],
+    chain: (c) => c.setHorizontalRule(),
+  },
+  {
+    id: 'image',
+    group: 'insert',
+    inline: true,
+    feature: 'files',
+    keywords: ['tupian', 'tp', 'image', 'picture', 'pic', 'photo', 'img'],
+    allowed: inText,
+    run: (editor, range, env) => {
+      if (!env.pickImage) return false
+      editor.chain().focus().command(closeGroup).deleteRange(range).run()
+      env.pickImage()
+      return true
+    },
+  },
+  {
+    id: 'file',
+    group: 'insert',
+    inline: true,
+    feature: 'files',
+    keywords: ['fujian', 'fj', 'wenjian', 'wj', 'file', 'attach', 'attachment', 'upload'],
+    allowed: inText,
+    run: (editor, range, env) => {
+      if (!env.pickFile) return false
+      editor.chain().focus().command(closeGroup).deleteRange(range).run()
+      env.pickFile()
+      return true
+    },
+  },
+  {
+    id: 'page',
+    group: 'insert',
+    inline: true,
+    feature: 'links',
+    keywords: ['lianjie', 'lj', 'ljym', 'yemian', 'ym', 'page', 'link', 'wiki', '[['],
+    allowed: inText,
+    // The picker opens by itself on the brackets.
+    run: (editor, range) => editor.chain().focus().command(closeGroup).deleteRange(range).insertContent('[[').run(),
+  },
+  {
+    id: 'footnote',
+    group: 'insert',
+    inline: true,
+    keywords: ['jiaozhu', 'jz', 'footnote', 'note', 'fn', '[^'],
+    allowed: (editor) => canInsertFootnote(editor.state),
+    run: (editor, range) => insertFootnote(editor, range),
+  },
+  {
+    id: 'date',
+    group: 'insert',
+    inline: true,
+    keywords: ['jintian', 'jt', 'riqi', 'rq', 'date', 'today', 'now'],
+    allowed: inText,
+    run: (editor, range) =>
+      editor.chain().focus().command(closeGroup).deleteRange(range).insertContent(localDate()).run(),
+  },
+]
+
+export const labelOf = (c: SlashCommand): string => t.slash.items[c.id]
+
+// Whether the item can be done where the cursor is: asked of the editor itself, so a heading in a list item
+// (not allowed there) is not offered, and in a table cell only what is inline.
+export function isAvailable(editor: Editor, c: SlashCommand, features: Features): boolean {
+  if (c.feature && !features[c.feature]) return false
+  if (inTableCell(editor.state) && !c.inline) return false
+  if (c.allowed && !c.allowed(editor)) return false
+  if (c.chain && !c.chain(editor.can().chain()).run()) return false
+  return true
+}
+
+export const availableCommands = (editor: Editor, features: Features = { files: true, links: true }) =>
+  COMMANDS.filter((c) => isAvailable(editor, c, features))
+
+// Runs the item in place of the typed `/query`. One chain, so one step of Undo.
+export function runCommand(editor: Editor, c: SlashCommand, range: Range, env: Env = {}): boolean {
+  if (c.run) return c.run(editor, range, env)
+  return c.chain!(editor.chain().focus().command(closeGroup).deleteRange(range)).run()
+}
+
+// What is searched for an item: its label in both languages and its keywords, lower-cased.
+const fields = new Map<CommandId, string[]>(
+  COMMANDS.map((c) => [
+    c.id,
+    [zhCN.slash.items[c.id], en.slash.items[c.id], ...c.keywords].map((s) => s.toLowerCase()),
+  ]),
+)
+
+// The items that match what was typed after the slash. Those with a word that starts with it come first, then
+// those that have it inside; each keeps the order of the menu.
+export function matchCommands(query: string, list: readonly SlashCommand[] = COMMANDS): SlashCommand[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return [...list]
+  const ranked: { c: SlashCommand; rank: number }[] = []
+  for (const c of list) {
+    const f = fields.get(c.id)!
+    const rank = f.some((s) => s.startsWith(q)) ? 0 : f.some((s) => s.includes(q)) ? 1 : -1
+    if (rank >= 0) ranked.push({ c, rank })
+  }
+  return ranked.sort((a, b) => a.rank - b.rank).map((r) => r.c)
+}

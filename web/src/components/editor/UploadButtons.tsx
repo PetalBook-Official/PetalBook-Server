@@ -14,13 +14,11 @@ import { getUploadOriginal, setUploadOriginal } from '@/lib/uploadPrefs'
 import { t } from '@/i18n'
 import { uploadFiles, type UploadMode } from './pageFiles'
 
-// Two toolbar buttons that open a file picker: pictures (with the choice of
-// uploading them as they are) and any file. The editor keeps its selection
-// while the picker is open, so the files go where the cursor was.
-export function UploadButtons({ editor }: { editor: Editor }) {
+// The two hidden file inputs of the editor, for whatever opens them: pictures and any file. The editor keeps its
+// selection while a picker is open, so the files go where the cursor was. `inputs` is to be drawn once, anywhere.
+export function useFilePickers(editor: Editor) {
   const images = useRef<HTMLInputElement>(null)
   const files = useRef<HTMLInputElement>(null)
-  const [original, setOriginal] = useState(getUploadOriginal)
 
   const chosen = (input: HTMLInputElement, mode: UploadMode) => {
     const list = Array.from(input.files ?? [])
@@ -28,6 +26,41 @@ export function UploadButtons({ editor }: { editor: Editor }) {
     input.value = ''
     if (list.length) uploadFiles(editor, list, { mode })
   }
+
+  return {
+    pickImage: () => images.current?.click(),
+    pickFile: () => files.current?.click(),
+    inputs: (
+      <>
+        <input
+          ref={images}
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          tabIndex={-1}
+          aria-hidden
+          onChange={(e) => chosen(e.currentTarget, 'image')}
+        />
+        <input
+          ref={files}
+          type="file"
+          multiple
+          hidden
+          tabIndex={-1}
+          aria-hidden
+          onChange={(e) => chosen(e.currentTarget, 'file')}
+        />
+      </>
+    ),
+  }
+}
+
+// Two toolbar buttons that open a file picker: pictures (with the choice of
+// uploading them as they are) and any file.
+export function UploadButtons({ editor }: { editor: Editor }) {
+  const { pickImage, pickFile, inputs } = useFilePickers(editor)
+  const [original, setOriginal] = useState(getUploadOriginal)
 
   return (
     <>
@@ -48,7 +81,7 @@ export function UploadButtons({ editor }: { editor: Editor }) {
           <ImagePlus />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-44">
-          <DropdownMenuItem onClick={() => images.current?.click()}>
+          <DropdownMenuItem onClick={() => pickImage()}>
             <ImagePlus />
             {t.files.chooseImage}
           </DropdownMenuItem>
@@ -72,29 +105,11 @@ export function UploadButtons({ editor }: { editor: Editor }) {
         aria-label={t.files.attach}
         className="text-muted-foreground"
         onMouseDown={(e) => e.preventDefault()}
-        onClick={() => files.current?.click()}
+        onClick={() => pickFile()}
       >
         <Paperclip />
       </Button>
-      <input
-        ref={images}
-        type="file"
-        accept="image/*"
-        multiple
-        hidden
-        tabIndex={-1}
-        aria-hidden
-        onChange={(e) => chosen(e.currentTarget, 'image')}
-      />
-      <input
-        ref={files}
-        type="file"
-        multiple
-        hidden
-        tabIndex={-1}
-        aria-hidden
-        onChange={(e) => chosen(e.currentTarget, 'file')}
-      />
+      {inputs}
     </>
   )
 }
