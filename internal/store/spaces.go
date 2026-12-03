@@ -219,27 +219,40 @@ type Member struct {
 }
 
 // ActiveOwners is the people who own a space and can be told about it: its
-// owners by membership who are not disabled and who stand in the space's
-// organisation (a suspended or removed person reaches nothing of it, see
-// MemberStanding). Owners by a group are not among them.
+// owners by membership and the people of the groups that hold the owner role in
+// it, each once, who are not disabled and who stand in the space's organisation
+// (a suspended or removed person reaches nothing of it, see MemberStanding).
 func ActiveOwners(ctx context.Context, q Q, spaceID string) ([]string, error) {
 	members, err := ListMembers(ctx, q, spaceID)
 	if err != nil {
 		return nil, err
 	}
-	var out []string
+	_, byGroup, err := OwnerGroupsOf(ctx, q, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	var cand []string
 	for _, mb := range members {
-		if mb.Role != "owner" {
+		if mb.Role == "owner" {
+			cand = append(cand, mb.UserID)
+		}
+	}
+	cand = append(cand, byGroup...)
+	seen := map[string]bool{}
+	var out []string
+	for _, u := range cand {
+		if seen[u] {
 			continue
 		}
-		_, disabled, err := MemberStanding(ctx, q, spaceID, mb.UserID)
+		seen[u] = true
+		_, disabled, err := MemberStanding(ctx, q, spaceID, u)
 		if errors.Is(err, ErrNotFound) || (err == nil && disabled) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, mb.UserID)
+		out = append(out, u)
 	}
 	return out, nil
 }
