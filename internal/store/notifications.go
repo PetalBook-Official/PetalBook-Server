@@ -39,6 +39,12 @@ const (
 	// NotifySpaceTransferred: an administrator transferred a space the person
 	// owned to someone else (payload as space_taken_over).
 	NotifySpaceTransferred = "space_transferred"
+	// NotifySpaceRefetched: the server's copy of a space that follows a remote
+	// had lost its repository and was fetched again from the remote (payload
+	// {"space", "ref", "files", "journalRecords"}; ref is the space). `ref` and
+	// `files` say what was kept aside from what was left of the old copy, "" and 0
+	// when nothing was. Sent to the space's active owners.
+	NotifySpaceRefetched = "space_refetched"
 	// NotifyAccountChanged: someone else changed how the person is known or
 	// reached (payload {"fields": [name, username, email, emailVerified], "by"},
 	// never the values).
@@ -107,6 +113,7 @@ var NotifyKinds = []NotifyKind{
 	{NotifyTodo, false, ""},
 	{NotifySpaceTakenOver, false, "an administrator taking a space over"},
 	{NotifySpaceTransferred, false, "an administrator transferring a space"},
+	{NotifySpaceRefetched, false, "fetching a space again from its remote after its repository on the server was lost"},
 	{NotifyAccountChanged, false, "someone else editing the person's account"},
 	{NotifyPasswordSet, false, "an administrator setting a temporary password"},
 	{NotifyEmailReleased, false, "another account proving an address the person held unverified"},
@@ -211,7 +218,7 @@ func InsertNotification(ctx context.Context, q Q, n Notification) (string, error
 
 // spaceNotifications are the kinds whose ref is a space: what they say is the
 // space's (its name, who acted in it), so the row is the space's tenant's.
-var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true}
+var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true, NotifySpaceRefetched: true}
 
 // NotifyUser adds a row for a person. A row about a space (spaceNotifications)
 // is written under the space's tenant, so it is listed where the space is and

@@ -239,6 +239,9 @@ func toDraftResp(d *drafts.Draft) *draftResp {
 type pageWithDraft struct {
 	pageResp
 	Draft *draftResp `json:"draft,omitempty"`
+	// Committed is there when the caller has no draft because the server
+	// applied it and the file is still as that left it.
+	Committed *committedResp `json:"committed,omitempty"`
 }
 
 func (s *server) getPage(c *call) {
@@ -266,6 +269,8 @@ func (s *server) getPage(c *call) {
 	}
 	if d != nil {
 		out.Draft = toDraftResp(d)
+	} else {
+		out.Committed = toCommittedResp(s.drafts.Committed(c.sp.Info.ID, id, c.user().ID, p.Rev))
 	}
 	writeJSON(c.w, http.StatusOK, out)
 }

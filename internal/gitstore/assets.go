@@ -82,15 +82,18 @@ func treeSortKey(e treeNode) string {
 }
 
 // TreeEdit is a change to a tree: files to put (path to blob id) and paths to
-// take out (a file, or a folder with everything in it).
+// take out (a file, or a folder with everything in it). Modes gives the mode of
+// a file put ("100755", "120000"); one it does not name is "100644".
 type TreeEdit struct {
 	Put    map[string]string
+	Modes  map[string]string
 	Remove []string
 }
 
 type editNode struct {
 	kids   map[string]*editNode
 	put    string // blob id, for a leaf
+	mode   string // its mode
 	remove bool
 }
 
@@ -112,15 +115,35 @@ func (r *Repo) EditTree(ctx context.Context, base string, e TreeEdit) (tree stri
 		return n
 	}
 	for p, id := range e.Put {
-		if !hexRe.MatchString(id) || p == "" || strings.ContainsAny(p, "\x00\n") {
+		mode := e.Modes[p]
+		if mode == "" {
+			mode = "100644"
+		}
+		if !hexRe.MatchString(id) || !validTreePath(p) || (mode != "100644" && mode != "100755" && mode != "120000") {
 			return "", false, fmt.Errorf("cannot put %q at %q", id, p)
 		}
-		walk(p).put = id
+		n := walk(p)
+		n.put, n.mode = id, mode
 	}
 	for _, p := range e.Remove {
 		walk(p).remove = true
 	}
 	return r.editLevel(ctx, base, root)
+}
+
+// validTreePath: p is a path a tree can hold: names of any bytes but NUL and
+// "/", none of them empty, "." or "..". (Trees are written NUL-separated, so a
+// newline is a byte like another.)
+func validTreePath(p string) bool {
+	if p == "" || strings.Contains(p, "\x00") {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Repo) editLevel(ctx context.Context, tree string, n *editNode) (string, bool, error) {
@@ -136,7 +159,7 @@ func (r *Repo) editLevel(ctx context.Context, tree string, n *editNode) (string,
 		old, had := byName[name]
 		switch {
 		case len(k.kids) == 0 && k.put != "":
-			byName[name] = treeNode{"100644", "blob", k.put, name}
+			byName[name] = treeNode{k.mode, "blob", k.put, name}
 		case len(k.kids) == 0 && k.remove:
 			delete(byName, name)
 		default:

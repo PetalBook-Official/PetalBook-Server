@@ -131,6 +131,18 @@ export function describeNotification(n: NotificationItem): Described {
         to: spaceUrls(n.ref).home(),
       }
     }
+    // The server's copy of a space lost its repository and was fetched again from the remote.
+    case 'space_refetched': {
+      const files = num(p.files)
+      return {
+        title: p2.refetched.title(str(p.space)),
+        // What could not be kept is said too: it stays in a folder on the server and is in neither place.
+        body:
+          (files > 0 ? p2.refetched.kept(files) : num(p.unkept) > 0 ? p2.refetched.lost : p2.refetched.nothing) +
+          (num(p.unkept) > 0 ? p2.refetched.unkept(num(p.unkept)) : ''),
+        to: spaceUrls(n.ref).home(),
+      }
+    }
     // Someone else changed the person's name, username or address: the fields, never the values.
     case 'account_changed': {
       const names = p2.accountChanged.fields as Record<string, string>

@@ -819,7 +819,7 @@ and keeps it. The categories:
 |---|---|---|
 | `security` | sign-in failures (`login_failed`, `rate_limited`, `lockout`, `passkey_clone`), passkeys, identities, addresses, passwords, `sessions_ended`, sign-in providers, mail, `secret_changed`, email domains (`domain_*`) | core: always written |
 | `admin` | settings and rules, plans, tenants, people, invites, groups, tokens and grants, bulk jobs | core |
-| `data` | deleting, restoring and purging spaces, `space_taken_over`, `space_transferred`, space and page views, exports, `audit_downloaded` | core |
+| `data` | deleting, restoring and purging spaces, `space_taken_over`, `space_transferred`, `space_refetched`, space and page views, exports, `audit_downloaded` | core |
 | `system` | `dropped`, `audit_purged` | core |
 | `signins` | `login`, a session was started | `audit.signins`, on by default |
 | `reads` | a member opening a page or file | `audit.reads`, off |
@@ -2209,7 +2209,9 @@ allows any).
 - `errorCode` says, for a program, what `state: "error"` needs; it is `""` in
   every other state. `auth` (the remote refused the credential), `hostkey`
   (the SSH host key changed), `clone` (the clone is not as the server left
-  it), `rescued` (commits that could not be pushed were kept aside), and for a
+  it), `rescued` (commits that could not be pushed, or files found in what was
+  left of a lost repository, were kept aside: see "A space whose repository is
+  missing" under "Eviction"), and for a
   `connection` credential `connection_expired`, `connection_missing`,
   `installation_gone`, `access_lost`, `app_missing_permission`, `provider_not_configured` (see
   "The GitHub provider", "When a GitHub credential stops working"). The error
@@ -3495,6 +3497,77 @@ failure in a row, at most 2 minutes): requests meanwhile answer `503
 unavailable` at once, with `Retry-After` set to the seconds left. A failed restore leaves no half clone: the clone is made
 in a directory of its own and moved into place when it is complete.
 
+#### A space whose repository is missing
+
+A space that follows a remote can have its directory on the server and not the
+repository (`.git`) in it: someone removed it, or a disk lost it. It is not
+opened as it is (that would make up a history), and it is not left refused:
+the next request that needs it fetches it again, as a restore does, with the
+same phases and the same answers (`503 restoring`, and `503 unavailable` with
+`Retry-After` while the remote cannot be reached). A space without a remote
+is not touched, and the single-user mode keeps refusing such a directory.
+
+What is left of the directory is never trusted. It is moved aside whole, to
+`DATA/lost-git/<space id>/<name>`, and the space is cloned again exactly at
+the remote's tip. Its files are then compared with the tip: a file that the
+tip does not have, or has with other contents, is committed on top of the tip
+into a ref of the new clone, `refs/petalbook/unpushed/<name>` (the same
+mechanism as for commits that could not be pushed; the name is the aside
+folder's). A file that the left-over directory lacks is never a deletion: the
+kept commit has it as the tip does. A file whose contents are those of the tip
+or of the last commit the server knew to be on the remote is not kept. Files
+the server writes next to others while saving, and any `.git` inside the
+directory, are not content and are left out; a file a `.gitignore` would hide
+is kept like any other. A file keeps its executable bit, and a symbolic link
+is kept as a link (its target), never followed. Names of any bytes (a newline,
+a quote, bytes that are not UTF-8) are kept like any other. A file where the
+tip has a folder or a submodule, or below a file or a submodule of the tip, is
+kept under `.petalbook-rescued/` at the same path, so that nothing the tip has
+is replaced. Nothing of it is ever pushed or put in the space's work tree.
+
+An entry that cannot be kept does not stop the restore: one that cannot be
+read (a permission, an entry that went while it was read), one of a kind that
+holds no contents (a socket, a device, a named pipe), or one that has no place
+in the kept commit. Everything else is kept, and the left-over directory then
+stays where it is, as the only copy of those entries.
+
+When something was kept, or an entry could not be, the remote's state becomes
+`error` with `errorCode` `rescued`, naming the ref and the entries that could
+not be kept (their number, the first few paths, and the folder they stay in),
+and stays so until an owner asks for a sync; while it is shown, and while the
+ref exists, the space is not evicted. The left-over directory is removed only
+after the ref resolves in the clone that is in place, or, when nothing in it
+differed from the tip, once it is found again to hold nothing to keep; and
+never while it holds an entry that could not be kept. There is no way in the
+app yet to look at the ref: an administrator reads it in the server's clone.
+
+When the remote cannot be reached, nothing changes but where the directory is:
+it stays aside, the space shows `evicted`, the remote is `offline` (or `error`
+for a refused credential), and the restore is tried again after the back-off
+above. When the remote has no such branch (an empty repository, or the branch
+was deleted or renamed), the remote is `error` with `errorCode` `clone` and the
+message says which branch; the directory stays aside. This holds for every
+restore, not only for this one. A later restore that finds the branch takes
+that error back (only that one: a `rescued` state, or an error something else
+recorded, stays), so the space is `ok` again and can be evicted.
+
+The journal of the space (the changes the lost clone had written and not
+answered) is emptied whenever a space is restored from its remote: it
+describes a clone that is not the new one. It is the same for a directory that
+is gone altogether. The drafts, the index and the settings are untouched; a
+draft whose base the file no longer has is `stale`, as after any change made
+elsewhere.
+
+The owners who can still use the space (not disabled, still in their
+organisation), by membership or through a group that owns the space, get
+one notification of kind `space_refetched` and the audit log a
+`space_refetched` row, also when nothing was kept. They are told once for each
+left-over directory: the audit row names it, and a directory it names is not
+told about again, also when it is still there at a later start or after an
+owner cleared the notice. A server that stops in the middle starts again at
+the same place: what is set aside, and what is kept, is the same at the next
+start.
+
 The same answer is given for a space whose index has to be rebuilt when it is
 opened (after a schema change of the index, a lost index, or the first open of
 a large space): such rebuilds are limited server-wide (`--max-rebuilds`, 2 by
@@ -4051,6 +4124,13 @@ The page, or `404 not_found`. With the caller's draft, if any:
  "draft": {"version": "k3f9…", "baseRev": "3b18e5…", "meta": {…}, "body": "…", "updated": "2026-11-21T08:31:10Z", "stale": false}}
 ```
 
+When the caller has no draft because the server applied it (see "Drafts"), and
+the file is still as that left it, the page carries `committed` instead:
+`{"version": "k3f9…", "rev": "3b18e5…", "textRev": "57ad…"}`, the version of the
+draft that was applied, the rev of the file it made, and the rev the draft's
+text stands for ("Typing during a save"; equal to `rev` when no link was
+rewritten). It is never present together with `draft`.
+
 ### `POST /api/spaces/{space}/pages`
 
 ```json
@@ -4213,11 +4293,12 @@ typing on two devices cannot silently replace one draft with the other:
   `stale` is `true` when the file's rev is no longer `baseRev` (and not only
   because of the server's link rewrites, see "Links between pages"): the draft
   is kept, but it cannot be committed as it is.
-- `409 conflict` with `{"error": "conflict", "message": "…", "draft": {…} or null, "current": {/* page */}}`
+- `409 conflict` with `{"error": "conflict", "message": "…", "draft": {…} or null, "current": {/* page */}, "committed": {…}}`
   when the caller's draft on the server is not version `prev`: there is
   another one (`draft`, in the shape `GET` gives), or there is none any more
   (`draft` is `null`: it was committed or deleted in the meantime, and
-  `current` shows what the file holds now). Nothing is stored.
+  `current` shows what the file holds now). Nothing is stored. `committed`
+  (see below) is there only when `draft` is `null`.
 - `404 not_found` when the page does not exist.
 
 #### `DELETE /api/spaces/{space}/pages/{id}/draft`
@@ -4246,7 +4327,30 @@ is required: the draft is committed only if it is that one.
   is stored again.
 
 A client that gets `409` with `"draft": null` compares `current` with what it
-meant to commit: equal means its draft is already the file.
+meant to commit: equal means its draft is already the file. That comparison
+fails when the server's own save rewrote links or added link ids to the text,
+so the server also says what it did. Every `409` of the three requests above
+with `"draft": null`, and `GET …/pages/{id}` when the caller has no draft,
+carry `committed`:
+
+```json
+{"version": "p81c…", "rev": "3b18e5…", "textRev": "57ad…"}
+```
+
+It is the last draft of the caller's on that page that the server applied (by
+itself after the idle time, or on a commit): its `version`, the `rev` of the
+file it made, and the `textRev` of the answer to a commit ("Typing during a
+save"; `rev` when nothing was rewritten). It is there only while the file is
+still at that `rev`: once anyone saves the page, or it is moved, it is left out
+and the `409` is a plain one. A client whose last stored draft was that
+`version`, and whose `current.rev` equals `committed.rev`, knows the file is its
+own text: it takes the answer as that of its own commit, and text typed since
+goes out with `baseRev = textRev`. Any other case is a change made by someone
+else, as before. The server keeps this record in memory only, for at most 10 000
+drafts and one day each, and forgets it when it restarts or when the caller
+stores or deletes a draft of the page again; a client that gets no
+`committed` treats the page as changed elsewhere, which is safe and may show a
+conflict that was none.
 
 To get past a stale draft the app shows both versions and then either deletes
 the draft, or stores it again with the current rev as `baseRev`.
@@ -5998,6 +6102,7 @@ kinds (a registry in the server's code, `store.NotifyKinds`):
 | `todo` | reserved: the sidebar's reminders (5.x) | |
 | `space_taken_over` | an administrator took over a space the person owned (`POST /api/admin/spaces/{space}/takeover`); `ref` is the space; written with the `space_taken_over` audit row | `{"space", "by", "reason"}` |
 | `space_transferred` | an administrator transferred a space the person owned (`…/transfer`); as above, with the `space_transferred` row | `{"space", "by", "reason"}` |
+| `space_refetched` | the server's copy of a space the person owns had lost its repository and was fetched again from the remote (see "A space whose repository is missing"); to each owner, by membership or through a group, who is not disabled and still in the organisation, once for each left-over directory, also when nothing was kept; `ref` is the space; written with the `space_refetched` audit row | `{"space", "ref", "files", "unkept", "journalRecords"}` (`ref` is the kept ref, `""` when nothing was kept; `unkept` counts the entries that could not be kept and stay on the server) |
 | `account_changed` | someone else changed the person's name, username or address (`PATCH /api/users/{id}`); nothing is said of what they did themselves; written with the `user_changed` row | `{"fields": ["name", "username", "email", "emailVerified"], "by"}`, never the values |
 | `password_set` | an administrator gave the person a temporary password; written with the `password_set_by_admin` row | `{"by"}` |
 | `email_released` | an address the person held unverified moved to the account that proved it; written with the `email_released` row | `{"email"}` |
@@ -12283,6 +12388,7 @@ SQLite and PostgreSQL.
 | `space_storage_moved` | a space moved between modes or targets | `space`, `from`, `to`, `job` |
 | `audit_downloaded` | someone downloaded audit rows as CSV (category `data`) | the filter used (`category`, `kind`, `user`, `actor`, `capacity`, `from`, `to`), `rows`, `truncated` |
 | `space_taken_over`, `space_transferred` | an administrator took a space over, or transferred it | `space`, `to`, `previous`, `ownerGroups`, `reason` |
+| `space_refetched` | a space whose repository was lost on the server was fetched again from its remote | `space`, `ref` (the kept ref, `""` for none), `refs`, `files`, `journalRecords`, `unkept` (entries that could not be kept), `unkeptPaths` (the first five), `asides` (one `{name, ref, files, unkept}` for each left-over directory told about) |
 | `email_released` | an account lost an address it held unverified to one that proved it (the row is about the account that lost it; the actor is the one that took it) | `email`, `to` |
 
 Every row about a tenant carries `by.role` (`site` or `tenant`). Tenant

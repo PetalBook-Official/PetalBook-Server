@@ -949,6 +949,14 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 		}
 		return nil, fmt.Errorf("the directory of space %s is missing", id)
 	}
+	if lostGit(root) {
+		// The repository inside is gone. space.Open refuses such a directory (its
+		// history would be made up again); a space that follows a remote is
+		// fetched again from it instead (see refetch.go and acquire).
+		if r, rerr := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); rerr == nil && r.Connected() {
+			return nil, fmt.Errorf("%w: space %s", errLostGit, id)
+		}
+	}
 	owner, name, err := store.SpaceOwner(ctx, m.opt.Store.Q(), id)
 	if err != nil {
 		return nil, err

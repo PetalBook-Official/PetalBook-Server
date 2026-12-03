@@ -24,11 +24,14 @@ type Event struct {
 var (
 	SpaceTakenOver   = Event{store.NotifySpaceTakenOver, "space_taken_over"}
 	SpaceTransferred = Event{store.NotifySpaceTransferred, "space_transferred"}
-	AccountChanged   = Event{store.NotifyAccountChanged, "user_changed"}
-	PasswordSet      = Event{store.NotifyPasswordSet, "password_set_by_admin"}
-	EmailReleased    = Event{store.NotifyEmailReleased, "email_released"}
-	ViewedAs         = Event{store.NotifyViewedAs, "view_as_started"}
-	DomainLapsed     = Event{store.NotifyDomainLapsed, "domain_lapsed"}
+	// SpaceRefetched: a space that follows a remote lost its repository on the
+	// server and was fetched again; its active owners are told.
+	SpaceRefetched = Event{store.NotifySpaceRefetched, "space_refetched"}
+	AccountChanged = Event{store.NotifyAccountChanged, "user_changed"}
+	PasswordSet    = Event{store.NotifyPasswordSet, "password_set_by_admin"}
+	EmailReleased  = Event{store.NotifyEmailReleased, "email_released"}
+	ViewedAs       = Event{store.NotifyViewedAs, "view_as_started"}
+	DomainLapsed   = Event{store.NotifyDomainLapsed, "domain_lapsed"}
 	// JoinRequested: someone whose address is on a verified domain asks to
 	// join the tenant (3.6 d5); its administrators are told.
 	JoinRequested = Event{store.NotifyJoinRequested, "join_requested"}

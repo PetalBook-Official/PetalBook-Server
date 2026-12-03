@@ -631,3 +631,48 @@ func TestVersionedDraftDelete(t *testing.T) {
 		c.do("DELETE", "/api/spaces/"+sid+"/pages/0000000000/draft?version=x", nil).want(t, 404, "not_found")
 	})
 }
+
+// A draft the server applied on its own is reported to its writer, so that an
+// editor can tell that the file it finds is its own text and not a conflict.
+func TestA409ForASweptDraftCarriesCommitted(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		ctx := context.Background()
+		c := a.setup("kazuha", pw)
+		url, p := draftPage(t, c, "T", "one\n")
+		c.draft(url, p["rev"], "T", "typed\n").want(t, 200, "")
+		v1 := c.versions[url]
+		a.clock.Advance(3 * time.Minute)
+		if res := a.drafts.Sweep(ctx); res.Applied != 1 {
+			t.Fatalf("%+v", res)
+		}
+		cur := g(c, url)
+		if cur["draft"] != nil {
+			t.Fatalf("%v", cur)
+		}
+		want := map[string]any{"version": v1, "rev": cur["rev"], "textRev": cur["rev"]}
+		same := func(what string, got any) {
+			t.Helper()
+			m, ok := got.(map[string]any)
+			if !ok || len(m) != 3 || m["version"] != want["version"] || m["rev"] != want["rev"] || m["textRev"] != want["textRev"] {
+				t.Fatalf("%s: committed is %v, want %v", what, got, want)
+			}
+		}
+		same("page", cur["committed"])
+		r := c.do("PUT", url+"/draft", map[string]any{"prev": v1, "baseRev": cur["rev"], "meta": map[string]any{"title": "T"}, "body": "more\n"}).want(t, 409, "conflict")
+		same("put", r.body["committed"])
+		r = c.do("POST", url+"/commit", map[string]any{"version": v1}).want(t, 409, "conflict")
+		same("commit", r.body["committed"])
+		r = c.do("DELETE", url+"/draft?version="+v1, nil).want(t, 409, "conflict")
+		same("delete", r.body["committed"])
+		// Once the file has moved on, there is nothing to report.
+		c.do("PUT", url, map[string]any{"baseRev": cur["rev"], "meta": map[string]any{"title": "T"}, "body": "someone else\n"}).want(t, 200, "")
+		r = c.do("DELETE", url+"/draft?version="+v1, nil).want(t, 409, "conflict")
+		if _, has := r.body["committed"]; has {
+			t.Fatalf("%s", r.raw)
+		}
+		if _, has := g(c, url)["committed"]; has {
+			t.Fatal("the page carries a record of an older file")
+		}
+	})
+}

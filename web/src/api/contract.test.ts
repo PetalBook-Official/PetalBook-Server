@@ -6979,7 +6979,12 @@ function suite(target: Target) {
       expect(e.draft).toBeNull()
       expect(e.current?.rev).toBe(committed.rev)
       expect(e.current?.body).toBe('b\n')
-      expect('draft' in (await S.getPage(p.id))).toBe(false)
+      // The server applied that draft (here at the person's own commit): the refusal says so, for the editor that
+      // never got the answer, and the page read says it too while the file is still as it left it.
+      expect(e.current?.committed).toEqual({ version: first.version, rev: committed.rev, textRev: committed.rev })
+      const read = await S.getPage(p.id)
+      expect('draft' in read).toBe(false)
+      expect(read.committed).toEqual(e.current?.committed)
     })
 
     it('is refused like a save: 400 for a missing field or another id, 404 for a page that is not there, 415 without JSON', async () => {
@@ -7028,8 +7033,12 @@ function suite(target: Target) {
       )
       expect(committed.body).toBe(saved.body)
       const got = await S.getPage(a.id)
-      // The file, as GET shows it: the answer adds only textRev.
-      expect(got).toEqual({ ...committed, textRev: undefined })
+      // The file, as GET shows it: the answer adds only textRev, and GET says the server applied the draft.
+      expect(got).toEqual({
+        ...committed,
+        textRev: undefined,
+        committed: { version: r.version, rev: committed.rev, textRev: committed.rev },
+      })
       expect('draft' in got).toBe(false)
       expect((await walk({ folder: `${root}/dr6a` }))[0].title).toBe(`提交后${run}`)
     })
@@ -7058,7 +7067,11 @@ function suite(target: Target) {
       const again = await failure(S.commitPage(p.id, r.version))
       expect([again.status, again.code]).toEqual([409, 'conflict'])
       expect(again.draft).toBeNull()
-      expect(again.current).toEqual({ ...done, textRev: undefined })
+      expect(again.current).toEqual({
+        ...done,
+        textRev: undefined,
+        committed: { version: r.version, rev: done.rev, textRev: done.rev },
+      })
       // And with no draft ever.
       const q = await mk(`${root}/dr8b`, { title: `从没有${run}` })
       const none = await failure(S.commitPage(q.id, 'whatever'))
@@ -7106,7 +7119,11 @@ function suite(target: Target) {
       const e = await failure(S.deleteDraft(p.id, r.version))
       expect([e.status, e.code]).toEqual([409, 'conflict'])
       expect(e.draft).toBeNull()
-      expect(e.current).toEqual({ ...done, textRev: undefined })
+      expect(e.current).toEqual({
+        ...done,
+        textRev: undefined,
+        committed: { version: r.version, rev: done.rev, textRev: done.rev },
+      })
       expect((await S.getPage(p.id)).body).toBe('y\n')
       expect(await S.deleteDraft(p.id)).toBeUndefined()
     })

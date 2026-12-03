@@ -1213,7 +1213,7 @@ export class SaveController {
   private diverged(server: { file: Page; draft: PageDraft | null }, seq: number): StepResult {
     this.uncertain = false
     if (!this.detached) this.persistNow()
-    const { draft: _d, ...file } = server.file
+    const { draft: _d, committed: swept, ...file } = server.file
     void _d
     let mine: Draft
     try {
@@ -1227,8 +1227,8 @@ export class SaveController {
     const equalsFile = buildSave(file, mine, norm(file)) === null
     const equalsDraft = dv ? buildSave(draftAsPage(file, dv), mine, () => this.normalize(dv.body)) === null : false
     const d = reconcile(
-      { fileRev: this.file.rev, ours: this.knownOurs() },
-      { file, draft: dv },
+      { fileRev: this.file.rev, ours: this.knownOurs(), draftVersion: this.serverDraft?.version ?? null },
+      { file, draft: dv, committed: swept },
       { equalsFile, equalsDraft },
     )
     switch (d.kind) {
@@ -1247,6 +1247,11 @@ export class SaveController {
         this.raise({ kind: 'file', theirs: file, mine }, base)
         return 'stop'
       }
+      case 'committed':
+        // The server applied our last stored draft on its own. Treated as the
+        // answer to a commit of ours: text typed since goes out on `textRev`.
+        this.committed({ ...file, textRev: d.textRev })
+        return 'ok'
       case 'holds':
         if (d.adoptFile) this.adoptFile(file)
         else this.file = file

@@ -77,6 +77,9 @@ type Draft struct {
 type Conflict struct {
 	Draft   *Draft
 	Current *space.Page
+	// Committed is set when there is no draft because the server applied it
+	// and the file has not changed since.
+	Committed *Committed
 }
 
 func (*Conflict) Error() string { return "the draft on the server is not the one expected" }
@@ -103,6 +106,9 @@ type Service struct {
 	// unavailable. It is only a delay: a restart forgets it.
 	bmu     sync.Mutex
 	backoff map[string]int
+	// applied is the last draft the server applied for each (space, page,
+	// user), for the editor that finds its draft gone (see Committed).
+	applied *applied
 	// writing has an entry for every page whose file is being written through
 	// the network right now (see remoteCall and enter).
 	pmu     sync.Mutex
@@ -148,7 +154,7 @@ func New(ctx context.Context, st *store.Store, mgr *spaces.Manager, cfg Config, 
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{st: st, spaces: mgr, cfg: cfg, log: log, now: now, backoff: map[string]int{}, writing: map[string]chan struct{}{}}, nil
+	return &Service{st: st, spaces: mgr, cfg: cfg, log: log, now: now, backoff: map[string]int{}, applied: newApplied(appliedCap, appliedTTL), writing: map[string]chan struct{}{}}, nil
 }
 
 // lock is the lock of a page. It is per page, not per draft, so that deleting
@@ -264,24 +270,27 @@ func (s *Service) Put(ctx context.Context, sp *space.Space, spaceID, userID, pag
 	}, prev, s.cfg.Idle, s.cfg.Max)
 	var dc *store.DraftConflict
 	if errors.As(err, &dc) {
-		return nil, s.conflict(dc.Current, cur)
+		return nil, s.conflict(spaceID, pageID, userID, dc.Current, cur)
 	}
 	if err != nil {
 		return nil, err
 	}
+	s.applied.drop(appliedKey(spaceID, pageID, userID))
 	// A base that is behind only by the service's link rewrites is not stale:
 	// saving the draft makes the same rewrites (space.Rebase).
 	stale := d.BaseRev != cur.Rev && !sp.Rebasable(pageID, d.BaseRev, cur.Rev)
 	return &Stored{Version: d.Version, BaseRev: d.BaseRev, Updated: d.Updated, Stale: stale}, nil
 }
 
-func (s *Service) conflict(d *store.Draft, cur *space.Page) error {
+func (s *Service) conflict(spaceID, pageID, userID string, d *store.Draft, cur *space.Page) error {
 	c := &Conflict{Current: cur}
 	if d != nil {
 		var err error
 		if c.Draft, err = toDraft(d, cur.Rev); err != nil {
 			return err
 		}
+	} else {
+		c.Committed = s.Committed(spaceID, pageID, userID, cur.Rev)
 	}
 	return c
 }
@@ -349,6 +358,7 @@ func (s *Service) Delete(ctx context.Context, sp *space.Space, spaceID, pageID, 
 	defer l.Unlock()
 	s.enter(l, spaceID, pageID)
 	if version == "" {
+		s.applied.drop(appliedKey(spaceID, pageID, userID))
 		return store.DeleteDraft(ctx, s.st.Q(), spaceID, pageID, userID)
 	}
 	if rev != "" {
@@ -364,10 +374,13 @@ func (s *Service) Delete(ctx context.Context, sp *space.Space, spaceID, pageID, 
 			if err != nil {
 				return err
 			}
-			return s.conflict(d, cur)
+			return s.conflict(spaceID, pageID, userID, d, cur)
 		}
 	}
 	ok, err := store.DeleteDraftVersion(ctx, s.st.Q(), spaceID, pageID, userID, version)
+	if ok {
+		s.applied.drop(appliedKey(spaceID, pageID, userID))
+	}
 	if err != nil || ok {
 		return err
 	}
@@ -384,7 +397,7 @@ func (s *Service) Delete(ctx context.Context, sp *space.Space, spaceID, pageID, 
 	if err != nil {
 		return err
 	}
-	return s.conflict(d, cur)
+	return s.conflict(spaceID, pageID, userID, d, cur)
 }
 
 // DeletePage discards every user's draft of a page that no longer exists.
@@ -551,13 +564,13 @@ func (s *Service) Commit(ctx context.Context, sp *space.Space, spaceID, userID, 
 	}
 	d, err := store.GetDraft(ctx, s.st.Q(), spaceID, pageID, userID)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, &Conflict{Current: cur}
+		return nil, s.conflict(spaceID, pageID, userID, nil, cur)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if d.Version != version {
-		return nil, s.conflict(d, cur)
+		return nil, s.conflict(spaceID, pageID, userID, d, cur)
 	}
 	p, err := s.applyUnder(ctx, sp, d, l)
 	var ce *space.ConflictError
@@ -567,7 +580,7 @@ func (s *Service) Commit(ctx context.Context, sp *space.Space, spaceID, userID, 
 		if herr := store.HoldDraft(bk, s.st.Q(), spaceID, pageID, userID, d.Version); herr != nil {
 			s.log.Warn("could not hold a stale draft", "error", herr)
 		}
-		return nil, s.conflict(d, ce.Current)
+		return nil, s.conflict(spaceID, pageID, userID, d, ce.Current)
 	}
 	return p, err
 }
@@ -608,8 +621,18 @@ func (s *Service) applyUnder(ctx context.Context, sp *space.Space, d *store.Draf
 	}
 	bk, cancel := bookkeeping(ctx)
 	defer cancel()
-	if _, err := store.DeleteDraftVersion(bk, s.st.Q(), d.SpaceID, d.PageID, d.UserID, d.Version); err != nil {
+	ok, err := store.DeleteDraftVersion(bk, s.st.Q(), d.SpaceID, d.PageID, d.UserID, d.Version)
+	if err != nil {
 		return nil, err
+	}
+	if ok {
+		// Only when this draft was the one removed: if it was stored again
+		// meanwhile, that newer draft is what the writer has.
+		textRev := p.TextRev
+		if textRev == "" {
+			textRev = p.Rev
+		}
+		s.applied.set(appliedKey(d.SpaceID, d.PageID, d.UserID), Committed{Version: d.Version, Rev: p.Rev, TextRev: textRev}, s.now())
 	}
 	s.forget(d)
 	return p, nil
