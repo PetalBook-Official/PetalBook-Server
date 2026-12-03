@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import type { Editor } from '@tiptap/core'
 import { BlockHandleLayer } from './block/BlockHandleLayer'
 import { KeyboardBar } from './KeyboardBar'
@@ -25,16 +26,17 @@ function Announcer({ editor }: { editor: Editor }) {
 
 // What the page editor draws over its text besides the pickers and popovers of its own: the `/` menu, the handle
 // beside a block, the bar above a phone's keyboard, and the file inputs the menu opens. Mounted only where the
-// page can be written. `bar` says the bar is up (see useKeyboardBar): the `/` menu is then drawn in its panel.
-export function EditorTools({ editor, bar }: { editor: Editor; bar: boolean }) {
+// page can be written. `bar` is where the bar is drawn while it is up (see useKeyboardBar; the last row of the page's
+// shell, keyboardShell.ts), null while it is not: the `/` menu is then drawn in the list above it.
+export function EditorTools({ editor, bar }: { editor: Editor; bar: HTMLElement | null }) {
   const { pickImage, pickFile, inputs } = useFilePickers(editor)
   const [dock, setDock] = useState<HTMLElement | null>(null)
   return (
     <>
       {inputs}
       <SlashMenu editor={editor} env={{ pickImage, pickFile }} dock={bar ? dock : null} />
-      {bar && <KeyboardBar editor={editor} onDock={setDock} />}
-      <BlockHandleLayer editor={editor} bar={bar} />
+      {bar && createPortal(<KeyboardBar editor={editor} onDock={setDock} />, bar)}
+      <BlockHandleLayer editor={editor} bar={!!bar} />
       <Announcer editor={editor} />
     </>
   )

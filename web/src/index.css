@@ -1393,3 +1393,9 @@ html[data-scoped] {
     --viewas-h: calc(2.75rem + env(safe-area-inset-top, 0px));
     --app-top: var(--viewas-h);
 }
+/* While the bar above a phone's keyboard is up, the editor's page is laid out inside what the keyboard leaves and
+   scrolls in a scroller of its own (components/editor/keyboardShell.ts): the document itself does not scroll. */
+html[data-keyboard-shell] {
+    overflow: hidden;
+    overscroll-behavior: none;
+}

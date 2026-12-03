@@ -222,22 +222,50 @@ floating button.
 Single column. The left column becomes a drawer, with navigation and quick
 capture at the bottom.
 
-While editing, a bar is pinned to the bottom of what the on-screen keyboard
-leaves in view (placed by the visual viewport and moved at most once a frame,
-without drawing the page again; it appears when the editor has the
-focus and the visible height is more than 120 px less than the window's), and
-the toolbar at the top of the page is hidden under 768 px while it is there. The
-bar holds `+` (starts the `/` menu), the block menu, bold, italic, link, undo,
-redo, and "Done" (puts the keyboard away); every target is at least 44 px, and the
-bar scrolls sideways if it overflows. The `/` menu and the block menu (turn into,
-move up and down, duplicate, delete, for the block with the cursor, which is
-outlined) open in a panel docked over the bar, 45% of the visible height at most
-18 rem. They are not a dialog or a sheet: those take the focus and the keyboard
-goes, so the panel's buttons keep the focus in the text (a button that gets it
-anyway gives it straight back), and typing goes on filtering the list. Move up
-and Move down keep the panel open and the block selected and outlined. The line with the cursor is kept above the bar and the panel.
+While editing with the on-screen keyboard up (the editor has the focus and the
+visible height is more than 120 px less than the window's), the editor's page is
+laid out inside what the keyboard leaves in view, and nothing of it is placed by
+script while the page scrolls. Its shell (the top bar, the page, and a last row
+for the tools) is fixed to the top of the layout viewport and is exactly as tall
+as the visual viewport: a CSS variable, `--vvh`, written only when that height
+changes (the keyboard opening or closing, the phone turning), never on a scroll.
+The page scrolls in a scroller of its own inside the shell (`overscroll-behavior:
+contain`), and the bar is the shell's last row, in the normal flow, so the
+browser's own scrolling moves nothing of it. The document does not scroll
+meanwhile (`html[data-keyboard-shell]` hides its overflow); iOS still pans the
+visual viewport to show the cursor as the keyboard opens, and a pan is put back
+at once on the viewport's scroll event, the only thing done on a scroll. What
+was on the screen stays where it was when the shell comes and goes. All of it is
+let go the moment the keyboard closes, the editor loses the focus, the page
+becomes read-only or is left. The viewport meta does not ask Chrome on Android to
+resize the page for the keyboard (`interactive-widget=resizes-content`): the
+keyboard is recognised by the visual viewport being smaller than the window,
+which that would hide, every page would be laid out again on each keyboard, and
+the shell does not need it.
+
+The toolbar at the top of the page is hidden under 768 px while the bar is
+there. The bar holds `+` (starts the `/` menu), ⋮ (the block's actions), bold,
+italic, link, undo, redo, and "Done" (puts the keyboard away); every target is
+at least 44 px, and the bar scrolls sideways, with a fade, if it overflows. ⋮
+turns the bar itself into the block's actions, for the block with the cursor,
+which is outlined while they last: ← (back to the ordinary bar), move up, move
+down, duplicate, "Turn into" (only where the block can be turned into
+something), and delete, last and set apart. Move up and down can be pressed
+again and again and keep the mode, the block and its outline; duplicate, delete
+and a choice of "Turn into" go back to the ordinary bar, and so do the cursor
+leaving the block, `/`, Escape and the keyboard closing. Delete is one tap:
+Undo is in the ordinary bar. A move is told to assistive technology. The `/`
+menu and "Turn into" open a list in the row above the bar, as tall as its rows
+and at most 45% of the visible height or 18 rem; there is no list area while
+neither is open. None of this is a dialog or a sheet: those take the focus and
+the keyboard goes, so the buttons keep the focus in the text (a button that gets
+it anyway gives it straight back), and typing goes on filtering the `/` list.
+The line with the cursor stays in view: typing and the block's moves scroll the
+page's scroller (whose bottom is the bar's top) themselves, and the cursor is
+brought back into view when the scroller gets shorter under it (the keyboard
+opening, the list opening, the phone turning).
 There is no hover handle, no long press and no drag on a touch screen: Move up
-and Move down in the panel do the same work. The empty line says "Type / or tap
+and Move down in the bar do the same work. The empty line says "Type / or tap
 +". From the first phase it is made an installable PWA (installable only;
 the web keeps no offline copies: offline use is for the native apps, see
 [phase 4](milestones/phase-4.md)).

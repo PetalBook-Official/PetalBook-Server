@@ -99,6 +99,7 @@ import { ImagePopover, LinkPopover, SelectionBubble } from '@/components/editor/
 import { ConflictDialog } from '@/components/editor/ConflictDialog'
 import { EditorTools } from '@/components/editor/EditorTools'
 import { useKeyboardBar } from '@/components/editor/KeyboardBar'
+import { useKeyboardShell } from '@/components/editor/keyboardShell'
 import { EditorToolbar } from '@/components/editor/EditorToolbar'
 import { TableControls } from '@/components/editor/table/TableControls'
 import { MovePageDialog } from '@/components/editor/MovePageDialog'
@@ -656,7 +657,8 @@ function EditorSession({ space, userId, initial }: { space: string; userId: stri
     if (editor) live.attachEditor(editor)
   }, [editor, live])
   // On a phone with the keyboard up, the tools are in the bar above it and not at the top of the page.
-  const keyboardBar = useKeyboardBar(editor)
+  // (Not for a page that has just become read-only, before the editor is told so.)
+  const keyboardBar = useKeyboardBar(editor) && !readOnly
   // The role can change while the page is open (the list of spaces is read again).
   useEffect(() => {
     if (editor) setEditableQuietly(editor, !readOnly)
@@ -817,6 +819,12 @@ function EditorSession({ space, userId, initial }: { space: string; userId: stri
   const [rawLeft, setRawLeft] = useState(() => takeOldSource(ref))
   const [chosenMode, setChosenMode] = useState<EditMode>(loadMode)
   const richScroller = useRef<HTMLDivElement>(null)
+  // While the bar is up the page is laid out inside what the keyboard leaves (keyboardShell.ts): the shell, the
+  // scroller the page scrolls in then, and the shell's last row, which the bar is drawn in.
+  const shellRef = useRef<HTMLDivElement>(null)
+  const pageScroller = useRef<HTMLDivElement>(null)
+  const [barSlot, setBarSlot] = useState<HTMLDivElement | null>(null)
+  useKeyboardShell(shellRef, pageScroller, keyboardBar)
   const sourceRef = useRef<SourceHandle>(null)
   const [narrowTo, setNarrowTo] = useState<EditMode>('rich')
   // Side by side on a screen too narrow for it shows one side: the editor,
@@ -1113,297 +1121,310 @@ function EditorSession({ space, userId, initial }: { space: string; userId: stri
     (snapshot.state === 'error' && !isUnauthenticated(snapshot.error))
   return (
     <>
-      <TopBar
-        actions={
-          <>
-            {/* Status, not buttons: plain text on the same 40 px line, and only the icon where the bar is narrow. */}
-            <div
-              onPointerEnter={(e) => (e.currentTarget.title = e.currentTarget.textContent ?? '')}
-              className={`${topBarStatus} min-w-0 fold-1:gap-0 fold-1:[&>*]:gap-0 fold-1:[&>*]:text-[0px] fold-1:[&>button]:min-h-10 fold-1:[&>button]:min-w-10 fold-1:[&>button]:justify-center`}
-            >
-              {readOnly ? (
-                <span className="inline-flex items-center gap-1 text-xs" title={t.permissions.readOnlyNote}>
-                  <Lock className="size-3.5" />
-                  {t.permissions.readOnly}
-                </span>
-              ) : (
-                <SaveIndicator
-                  snapshot={snapshot}
-                  draftSafe={!controller.hasUnsaved()}
-                  onRetry={() => void controller.retry()}
-                  onOpenConflict={() => setConflictOpen(true)}
+      {/* The page's shell. As it is, it is only the column of the page; with the keyboard up it is fixed, as tall as
+          what is in view, and the page scrolls in the div below the top bar (keyboardShell.ts). */}
+      <div
+        ref={shellRef}
+        className="group/shell flex flex-1 flex-col data-[keyboard-shell]:fixed data-[keyboard-shell]:top-0 data-[keyboard-shell]:left-(--kb-left) data-[keyboard-shell]:z-40 data-[keyboard-shell]:h-(--vvh) data-[keyboard-shell]:w-(--kb-width) data-[keyboard-shell]:bg-background"
+      >
+        <TopBar
+          actions={
+            <>
+              {/* Status, not buttons: plain text on the same 40 px line, and only the icon where the bar is narrow. */}
+              <div
+                onPointerEnter={(e) => (e.currentTarget.title = e.currentTarget.textContent ?? '')}
+                className={`${topBarStatus} min-w-0 fold-1:gap-0 fold-1:[&>*]:gap-0 fold-1:[&>*]:text-[0px] fold-1:[&>button]:min-h-10 fold-1:[&>button]:min-w-10 fold-1:[&>button]:justify-center`}
+              >
+                {readOnly ? (
+                  <span className="inline-flex items-center gap-1 text-xs" title={t.permissions.readOnlyNote}>
+                    <Lock className="size-3.5" />
+                    {t.permissions.readOnly}
+                  </span>
+                ) : (
+                  <SaveIndicator
+                    snapshot={snapshot}
+                    draftSafe={!controller.hasUnsaved()}
+                    onRetry={() => void controller.retry()}
+                    onOpenConflict={() => setConflictOpen(true)}
+                  />
+                )}
+              </div>
+              <StarButton
+                target={{ kind: 'page', target: page.id }}
+                labels={{ add: t.fav.addPage, remove: t.fav.removePage }}
+                className={`${topBarButton} ${hideFrom[FOLD.extras]}`}
+              />
+              {!historyOpen && <ModeSwitch mode={mode} wide={wide} onChange={changeMode} />}
+              {!historyOpen && (
+                <Button
+                  variant="ghost"
+                  aria-pressed={backlinksOpen}
+                  onClick={toggleBacklinks}
+                  title={backlinksOpen ? t.pageLinks.backlinksClose : t.pageLinks.backlinksOpen}
+                  aria-label={backlinksOpen ? t.pageLinks.backlinksClose : t.pageLinks.backlinksOpen}
+                  className={`${topBarButton} ${hideFrom[FOLD.extras]}`}
+                >
+                  <Link2 />
+                </Button>
+              )}
+              {!historyOpen && (
+                <Button
+                  variant="ghost"
+                  onClick={() => setHistoryOpen(true)}
+                  onPointerEnter={() => void loadHistory()}
+                  onFocus={() => void loadHistory()}
+                  title={t.history.openHint}
+                  aria-label={t.history.open}
+                  className={`${topBarTextButton} ${hideFrom[FOLD.secondary]}`}
+                >
+                  <History />
+                  <span className={hideFrom[FOLD.words]}>{t.history.open}</span>
+                </Button>
+              )}
+              {!historyOpen && !readOnly && (
+                <Button
+                  variant="ghost"
+                  disabled={!canSave}
+                  onClick={() => void controller.commit()}
+                  title={t.editor.saveVersionHint}
+                  aria-label={t.editor.saveVersion}
+                  className={`${topBarTextButton} ${hideFrom[FOLD.secondary]}`}
+                >
+                  <Save />
+                  <span className={hideFrom[FOLD.words]}>{t.editor.saveVersion}</span>
+                </Button>
+              )}
+              {!historyOpen && (
+                <EditorMore
+                  page={page.id}
+                  readOnly={readOnly}
+                  canSave={canSave}
+                  backlinksOpen={backlinksOpen}
+                  onHistory={() => setHistoryOpen(true)}
+                  onBacklinks={toggleBacklinks}
+                  onSave={() => void controller.commit()}
+                  onMove={() => setMoveOpen(true)}
+                  onDelete={() => setDeleteOpen(true)}
                 />
               )}
-            </div>
-            <StarButton
-              target={{ kind: 'page', target: page.id }}
-              labels={{ add: t.fav.addPage, remove: t.fav.removePage }}
-              className={`${topBarButton} ${hideFrom[FOLD.extras]}`}
-            />
-            {!historyOpen && <ModeSwitch mode={mode} wide={wide} onChange={changeMode} />}
-            {!historyOpen && (
-              <Button
-                variant="ghost"
-                aria-pressed={backlinksOpen}
-                onClick={toggleBacklinks}
-                title={backlinksOpen ? t.pageLinks.backlinksClose : t.pageLinks.backlinksOpen}
-                aria-label={backlinksOpen ? t.pageLinks.backlinksClose : t.pageLinks.backlinksOpen}
-                className={`${topBarButton} ${hideFrom[FOLD.extras]}`}
-              >
-                <Link2 />
-              </Button>
-            )}
-            {!historyOpen && (
-              <Button
-                variant="ghost"
-                onClick={() => setHistoryOpen(true)}
-                onPointerEnter={() => void loadHistory()}
-                onFocus={() => void loadHistory()}
-                title={t.history.openHint}
-                aria-label={t.history.open}
-                className={`${topBarTextButton} ${hideFrom[FOLD.secondary]}`}
-              >
-                <History />
-                <span className={hideFrom[FOLD.words]}>{t.history.open}</span>
-              </Button>
-            )}
-            {!historyOpen && !readOnly && (
-              <Button
-                variant="ghost"
-                disabled={!canSave}
-                onClick={() => void controller.commit()}
-                title={t.editor.saveVersionHint}
-                aria-label={t.editor.saveVersion}
-                className={`${topBarTextButton} ${hideFrom[FOLD.secondary]}`}
-              >
-                <Save />
-                <span className={hideFrom[FOLD.words]}>{t.editor.saveVersion}</span>
-              </Button>
-            )}
-            {!historyOpen && (
-              <EditorMore
-                page={page.id}
-                readOnly={readOnly}
-                canSave={canSave}
-                backlinksOpen={backlinksOpen}
-                onHistory={() => setHistoryOpen(true)}
-                onBacklinks={toggleBacklinks}
-                onSave={() => void controller.commit()}
-                onMove={() => setMoveOpen(true)}
-                onDelete={() => setDeleteOpen(true)}
-              />
-            )}
-          </>
-        }
-      >
-        <Breadcrumbs folder={page.folder} currentLast={false} />
-      </TopBar>
-
-      {/* On a wide screen the backlinks stand to the right of the page and make room for themselves. */}
-      <div className={backlinksOpen && !historyOpen ? 'lg:pr-80' : undefined}>
-        {historyOpen && (
-          <Suspense fallback={<PageFallback />}>
-            <HistoryMode
-              space={space}
-              pageId={page.id}
-              folder={page.folder}
-              getCurrent={currentContent}
-              saveState={snapshot.state}
-              onClose={() => setHistoryOpen(false)}
-              onRestore={restoreVersion}
-              readOnly={readOnly}
-            />
-          </Suspense>
-        )}
-
-        {/* Under the history view the editor stays as it is (so does everything typed
-          in it), hidden and out of reach of the keyboard. */}
-        <div
-          className={
-            historyOpen
-              ? 'hidden'
-              : mode === 'rich'
-                ? 'flex flex-1 flex-col'
-                : 'flex h-[calc(100dvh-var(--topbar-h))] flex-col'
+            </>
           }
-          inert={historyOpen}
         >
-          {mode !== 'rich' && sv.problem && (
-            <div role="alert" className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-sm">
-              <span className="font-medium text-destructive">
-                {t.fmt.labelled(t.modes.problemAt(sv.problem.line), t.modes.problem[sv.problem.code])}
-              </span>
-              {sv.problem.code === 'bad_yaml' && (
-                <span className="ml-2 font-mono text-xs text-muted-foreground">{sv.problem.message}</span>
-              )}
-              <span className="ml-2 text-muted-foreground">{t.modes.problemHelp}</span>
-              <button type="button" className="ml-2 underline underline-offset-4" onClick={sv.discardBroken}>
-                {t.modes.discardBroken}
-              </button>
-            </div>
+          <Breadcrumbs folder={page.folder} currentLast={false} />
+        </TopBar>
+
+        {/* On a wide screen the backlinks stand to the right of the page and make room for themselves. */}
+        <div
+          ref={pageScroller}
+          data-keyboard-scroller
+          className={`group-data-[keyboard-shell]/shell:min-h-0 group-data-[keyboard-shell]/shell:flex-1 group-data-[keyboard-shell]/shell:overflow-y-auto group-data-[keyboard-shell]/shell:overscroll-contain ${backlinksOpen && !historyOpen ? 'lg:pr-80' : ''}`}
+        >
+          {historyOpen && (
+            <Suspense fallback={<PageFallback />}>
+              <HistoryMode
+                space={space}
+                pageId={page.id}
+                folder={page.folder}
+                getCurrent={currentContent}
+                saveState={snapshot.state}
+                onClose={() => setHistoryOpen(false)}
+                onRestore={restoreVersion}
+                readOnly={readOnly}
+              />
+            </Suspense>
           )}
-          {staleRaw && (
-            <div role="status" className="shrink-0 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm">
-              <span>{t.modes.staleRaw}</span>
-              <button type="button" className="ml-2 underline underline-offset-4" onClick={resumeRaw}>
-                {t.modes.staleRawResume}
-              </button>
-              <button type="button" className="ml-2 underline underline-offset-4" onClick={dropRaw}>
-                {t.modes.staleRawDrop}
-              </button>
-            </div>
-          )}
+
+          {/* Under the history view the editor stays as it is (so does everything typed
+          in it), hidden and out of reach of the keyboard. */}
           <div
             className={
-              mode === 'rich'
-                ? 'flex flex-1 flex-col'
-                : `grid min-h-0 flex-1 ${mode === 'split' ? 'grid-cols-2 divide-x' : 'grid-cols-1'}`
+              historyOpen
+                ? 'hidden'
+                : mode === 'rich'
+                  ? 'flex flex-1 flex-col'
+                  : 'flex h-[calc(100dvh-var(--topbar-h))] flex-col group-data-[keyboard-shell]/shell:h-full'
             }
+            inert={historyOpen}
           >
-            {mode !== 'rich' && (
-              <div
-                className="flex min-h-0 min-w-0 flex-col"
-                onPointerDownCapture={() => sv.settle('source')}
-                onFocusCapture={() => sv.settle('source')}
-              >
-                {manage && !readOnly && (
-                  <label className="flex min-h-10 items-center gap-2 border-b px-3 text-xs text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      data-slot="source-header-toggle"
-                      checked={withHeader}
-                      onChange={toggleHeader}
-                      className="size-4 accent-[var(--color-primary)]"
-                    />
-                    {t.modes.withHeader}
-                  </label>
+            {mode !== 'rich' && sv.problem && (
+              <div role="alert" className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-sm">
+                <span className="font-medium text-destructive">
+                  {t.fmt.labelled(t.modes.problemAt(sv.problem.line), t.modes.problem[sv.problem.code])}
+                </span>
+                {sv.problem.code === 'bad_yaml' && (
+                  <span className="ml-2 font-mono text-xs text-muted-foreground">{sv.problem.message}</span>
                 )}
-                <Suspense fallback={<PageFallback />}>
-                  <SourceEditor
-                    key={sourceKey}
-                    ref={sourceRef}
-                    getInitialText={sv.currentText}
-                    onChange={sv.onSourceChange}
-                    onScroll={sv.onSourceScroll}
-                    problemLine={sv.problem?.line ?? null}
-                    label={t.modes.sourceLabel}
-                    className="h-full"
-                    readOnly={readOnly}
-                  />
-                </Suspense>
+                <span className="ml-2 text-muted-foreground">{t.modes.problemHelp}</span>
+                <button type="button" className="ml-2 underline underline-offset-4" onClick={sv.discardBroken}>
+                  {t.modes.discardBroken}
+                </button>
+              </div>
+            )}
+            {staleRaw && (
+              <div role="status" className="shrink-0 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm">
+                <span>{t.modes.staleRaw}</span>
+                <button type="button" className="ml-2 underline underline-offset-4" onClick={resumeRaw}>
+                  {t.modes.staleRawResume}
+                </button>
+                <button type="button" className="ml-2 underline underline-offset-4" onClick={dropRaw}>
+                  {t.modes.staleRawDrop}
+                </button>
               </div>
             )}
             <div
-              ref={richScroller}
-              onScroll={mode === 'split' ? sv.onRichScroll : undefined}
-              onPointerDownCapture={mode === 'split' ? () => sv.settle('rich') : undefined}
-              onFocusCapture={mode === 'split' ? () => sv.settle('rich') : undefined}
-              // While the source text does not read as a page the editor side cannot
-              // follow it, so it is out of reach: an edit there would be on old text.
-              inert={mode === 'split' && sv.broken}
               className={
-                mode === 'source'
-                  ? 'hidden'
-                  : mode === 'split'
-                    ? `min-h-0 min-w-0 overflow-y-auto ${sv.broken ? 'opacity-50' : ''}`
-                    : 'flex flex-1 flex-col'
+                mode === 'rich'
+                  ? 'flex flex-1 flex-col'
+                  : `grid min-h-0 flex-1 ${mode === 'split' ? 'grid-cols-2 divide-x' : 'grid-cols-1'}`
               }
             >
-              {editor && !readOnly && (
+              {mode !== 'rich' && (
                 <div
-                  className={`sticky z-20 border-b bg-background/90 backdrop-blur ${mode === 'split' ? 'top-0' : 'top-(--topbar-h)'} ${keyboardBar ? 'max-md:hidden' : ''}`}
+                  className="flex min-h-0 min-w-0 flex-col"
+                  onPointerDownCapture={() => sv.settle('source')}
+                  onFocusCapture={() => sv.settle('source')}
                 >
-                  <div className="mx-auto max-w-[720px] px-3">
-                    <EditorToolbar editor={editor} />
-                  </div>
+                  {manage && !readOnly && (
+                    <label className="flex min-h-10 items-center gap-2 border-b px-3 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        data-slot="source-header-toggle"
+                        checked={withHeader}
+                        onChange={toggleHeader}
+                        className="size-4 accent-[var(--color-primary)]"
+                      />
+                      {t.modes.withHeader}
+                    </label>
+                  )}
+                  <Suspense fallback={<PageFallback />}>
+                    <SourceEditor
+                      key={sourceKey}
+                      ref={sourceRef}
+                      getInitialText={sv.currentText}
+                      onChange={sv.onSourceChange}
+                      onScroll={sv.onSourceScroll}
+                      problemLine={sv.problem?.line ?? null}
+                      label={t.modes.sourceLabel}
+                      className="h-full"
+                      readOnly={readOnly}
+                    />
+                  </Suspense>
                 </div>
               )}
-
-              <div className="group/title mx-auto w-full max-w-[720px] flex-1 px-5 pt-10 pb-24">
-                <PageHeaderIcon
-                  id={initial.id}
-                  folder={page.folder}
-                  label={fields.title || page.id}
-                  icon={typeof page.meta.icon === 'string' ? page.meta.icon : undefined}
-                  color={typeof page.meta.color === 'string' ? page.meta.color : undefined}
-                  effectiveType={page.effectiveType}
-                />
-                <AutoTextarea
-                  value={fields.title}
-                  readOnly={readOnly}
-                  onChange={(v) => setField('title', v)}
-                  onEnter={() => subtitleRef.current?.focus()}
-                  placeholder={t.editor.titlePlaceholder}
-                  label={t.editor.titlePlaceholder}
-                  className="pb-title"
-                />
-                {(!readOnly || fields.subtitle !== '') && (
-                  <AutoTextarea
-                    ref={subtitleRef}
-                    value={fields.subtitle}
-                    readOnly={readOnly}
-                    onChange={(v) => setField('subtitle', v)}
-                    onEnter={() => editor?.commands.focus('start')}
-                    placeholder={t.editor.subtitlePlaceholder}
-                    label={t.editor.subtitlePlaceholder}
-                    className="pb-subtitle mt-1"
-                  />
+              <div
+                ref={richScroller}
+                onScroll={mode === 'split' ? sv.onRichScroll : undefined}
+                onPointerDownCapture={mode === 'split' ? () => sv.settle('rich') : undefined}
+                onFocusCapture={mode === 'split' ? () => sv.settle('rich') : undefined}
+                // While the source text does not read as a page the editor side cannot
+                // follow it, so it is out of reach: an edit there would be on old text.
+                inert={mode === 'split' && sv.broken}
+                className={
+                  mode === 'source'
+                    ? 'hidden'
+                    : mode === 'split'
+                      ? `min-h-0 min-w-0 overflow-y-auto ${sv.broken ? 'opacity-50' : ''}`
+                      : 'flex flex-1 flex-col'
+                }
+              >
+                {editor && !readOnly && (
+                  <div
+                    className={`sticky z-20 border-b bg-background/90 backdrop-blur ${mode === 'split' ? 'top-0' : 'top-(--topbar-h) group-data-[keyboard-shell]/shell:top-0'} ${keyboardBar ? 'max-md:hidden' : ''}`}
+                  >
+                    <div className="mx-auto max-w-[720px] px-3">
+                      <EditorToolbar editor={editor} />
+                    </div>
+                  </div>
                 )}
-                <div className="mt-4 mb-6 flex flex-col gap-2">
-                  <TagsEditor
-                    tags={fields.tags}
-                    onChange={setTags}
-                    suggestions={tags.data?.tags ?? []}
-                    readOnly={readOnly}
-                  />
-                  <SourcesEditor
-                    sources={fields.source}
-                    onChange={setSources}
-                    used={sourceList.data?.sources ?? []}
-                    presets={presets}
-                    chosen={appearance.data?.sourcePresets != null}
-                    readOnly={readOnly}
-                  />
-                  <SystemFields
+
+                <div className="group/title mx-auto w-full max-w-[720px] flex-1 px-5 pt-10 pb-24">
+                  <PageHeaderIcon
                     id={initial.id}
-                    created={typeof page.meta.created === 'string' ? page.meta.created : undefined}
+                    folder={page.folder}
+                    label={fields.title || page.id}
+                    icon={typeof page.meta.icon === 'string' ? page.meta.icon : undefined}
+                    color={typeof page.meta.color === 'string' ? page.meta.color : undefined}
+                    effectiveType={page.effectiveType}
                   />
-                  {typeName !== '' && (
-                    <Suspense fallback={null}>
-                      <PropertyPanel
-                        typeName={typeName}
-                        values={propValues}
-                        onChange={setProps}
-                        readOnly={readOnly}
-                        onFieldRenamed={(from, to) => void fieldRenamed(from, to)}
-                      />
-                    </Suspense>
+                  <AutoTextarea
+                    value={fields.title}
+                    readOnly={readOnly}
+                    onChange={(v) => setField('title', v)}
+                    onEnter={() => subtitleRef.current?.focus()}
+                    placeholder={t.editor.titlePlaceholder}
+                    label={t.editor.titlePlaceholder}
+                    className="pb-title"
+                  />
+                  {(!readOnly || fields.subtitle !== '') && (
+                    <AutoTextarea
+                      ref={subtitleRef}
+                      value={fields.subtitle}
+                      readOnly={readOnly}
+                      onChange={(v) => setField('subtitle', v)}
+                      onEnter={() => editor?.commands.focus('start')}
+                      placeholder={t.editor.subtitlePlaceholder}
+                      label={t.editor.subtitlePlaceholder}
+                      className="pb-subtitle mt-1"
+                    />
+                  )}
+                  <div className="mt-4 mb-6 flex flex-col gap-2">
+                    <TagsEditor
+                      tags={fields.tags}
+                      onChange={setTags}
+                      suggestions={tags.data?.tags ?? []}
+                      readOnly={readOnly}
+                    />
+                    <SourcesEditor
+                      sources={fields.source}
+                      onChange={setSources}
+                      used={sourceList.data?.sources ?? []}
+                      presets={presets}
+                      chosen={appearance.data?.sourcePresets != null}
+                      readOnly={readOnly}
+                    />
+                    <SystemFields
+                      id={initial.id}
+                      created={typeof page.meta.created === 'string' ? page.meta.created : undefined}
+                    />
+                    {typeName !== '' && (
+                      <Suspense fallback={null}>
+                        <PropertyPanel
+                          typeName={typeName}
+                          values={propValues}
+                          onChange={setProps}
+                          readOnly={readOnly}
+                          onFieldRenamed={(from, to) => void fieldRenamed(from, to)}
+                        />
+                      </Suspense>
+                    )}
+                  </div>
+                  {editor && (
+                    <>
+                      <EditorContent editor={editor} />
+                      {!readOnly && (
+                        <>
+                          <SelectionBubble editor={editor} />
+                          <PageLinkPicker
+                            editor={editor}
+                            space={space}
+                            pageId={initial.id}
+                            getFolder={() => controller.page.folder}
+                          />
+                          <LinkPopover editor={editor} />
+                          <ImagePopover editor={editor} />
+                          <TableControls editor={editor} />
+                          <EditorTools editor={editor} bar={keyboardBar ? barSlot : null} />
+                        </>
+                      )}
+                    </>
                   )}
                 </div>
-                {editor && (
-                  <>
-                    <EditorContent editor={editor} />
-                    {!readOnly && (
-                      <>
-                        <SelectionBubble editor={editor} />
-                        <PageLinkPicker
-                          editor={editor}
-                          space={space}
-                          pageId={initial.id}
-                          getFolder={() => controller.page.folder}
-                        />
-                        <LinkPopover editor={editor} />
-                        <ImagePopover editor={editor} />
-                        <TableControls editor={editor} />
-                        <EditorTools editor={editor} bar={keyboardBar} />
-                      </>
-                    )}
-                  </>
-                )}
               </div>
             </div>
           </div>
         </div>
+        {/* The bar above the keyboard, and what opens over it, in the flow at the end of the shell. */}
+        <div ref={setBarSlot} className="shrink-0 empty:hidden" />
       </div>
 
       {backlinksOpen && !historyOpen && (

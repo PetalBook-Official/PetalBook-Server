@@ -58,7 +58,7 @@ const ICONS: Record<CommandId, LucideIcon> = {
 }
 
 // The list that opens at the cursor after `/`: what can be inserted or turned into here, narrowed by what is typed,
-// chosen with the arrow keys and Enter, or the pointer. On a phone it is drawn in the panel above the keyboard
+// chosen with the arrow keys and Enter, or the pointer. On a phone it is drawn in the list above the keyboard bar
 // (`dock`) instead of floating at the cursor.
 export function SlashMenu({
   editor,
@@ -221,7 +221,7 @@ function Open({
         ref={list}
         role="listbox"
         aria-label={t.slash.label}
-        className={cn('overflow-y-auto overscroll-contain p-1', dock ? 'h-full' : 'max-h-72')}
+        className={cn('overflow-y-auto overscroll-contain p-1', dock ? 'min-h-0' : 'max-h-72')}
       >
         {body}
       </div>
@@ -235,7 +235,8 @@ function Open({
 
   if (dock)
     return createPortal(
-      <div data-testid="slash-menu" className="h-full" onMouseDown={(e) => e.preventDefault()}>
+      // As tall as its rows, up to what the list above the bar allows.
+      <div data-testid="slash-menu" className="flex min-h-0 flex-col" onMouseDown={(e) => e.preventDefault()}>
         {content}
       </div>,
       dock,

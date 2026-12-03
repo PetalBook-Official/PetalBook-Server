@@ -462,6 +462,7 @@ export const en: Messages = {
     done: 'Hide keyboard',
     block: 'Actions for this block',
     panel: 'Block actions',
+    back: 'Back to editing tools',
   },
   move: {
     title: 'Move page',

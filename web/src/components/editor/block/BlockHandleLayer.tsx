@@ -81,10 +81,10 @@ function place(editor: Editor, el: HTMLElement): Layout | null {
   return { top, left: Math.max((clip?.left ?? 0) + 2, edge - WIDTH - 2 - (table ? 24 : 0)) }
 }
 
-const canTurn = (block: Block) =>
+export const canTurn = (block: Block) =>
   block.kind === 'item' || block.node.type.name === 'paragraph' || block.node.type.name === 'heading'
 
-// `bar` says the bar above a phone's keyboard is up: on a touch screen its panel has the block's menu then.
+// `bar` says the bar above a phone's keyboard is up: on a touch screen the bar itself has the block's actions then.
 export function BlockHandleLayer({ editor, bar = false }: { editor: Editor; bar?: boolean }) {
   const fine = useFinePointer()
   return <Handles editor={editor} hover={fine} keys={fine || !bar} />
