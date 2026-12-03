@@ -712,6 +712,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			return
 		}
 		rt.h(s, c)
+		s.countRouteEdit(c, rt)
 		s.emergencyEnded(c)
 	}
 }

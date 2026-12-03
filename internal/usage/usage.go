@@ -26,10 +26,13 @@ const (
 	MCPRequests
 	Mail
 	Outgoing
+	// Edits counts the requests that changed content (internal/api's editRoutes
+	// and the MCP write tools).
+	Edits
 	nKeys
 )
 
-var keyNames = [nKeys]string{store.UsageKeyAPIRequests, store.UsageKeyMCPRequests, store.UsageKeyMail, store.UsageKeyOutgoing}
+var keyNames = [nKeys]string{store.UsageKeyAPIRequests, store.UsageKeyMCPRequests, store.UsageKeyMail, store.UsageKeyOutgoing, store.UsageKeyEdits}
 
 // DefaultFlushEvery is how often the counters are written; DefaultRecountEvery
 // how often the totals are set again (the day's row keeps the last).
@@ -224,7 +227,8 @@ func (m *Meter) done() {
 	m.mu.Unlock()
 }
 
-// Flush writes the counters with AddUsageDaily, in one transaction. On failure
+// Flush writes the counters with AddUsageDaily, in one transaction, and adds
+// them to the server's day (site_usage_daily) in the same one. On failure
 // nothing is lost: what could not be written is counted again (a tenant that
 // no longer exists is let go).
 func (m *Meter) Flush(ctx context.Context, st *store.Store) error { return m.flush(ctx, st, "") }
@@ -242,9 +246,24 @@ func (m *Meter) flush(ctx context.Context, st *store.Store, tenant string) error
 	if len(rows) == 0 {
 		return nil // nothing written: nothing for Reserve to be told of
 	}
+	// The server's day gets the sum of what a transaction writes for the tenants,
+	// in the same transaction: a retry for one tenant after a failure adds only
+	// that tenant's rows, so the sum stays exact. One upsert for each day and key,
+	// not for each tenant.
 	write := func(q store.Q, rs []row) error {
+		type dk struct {
+			day int64
+			key int
+		}
+		site := map[dk]int64{}
 		for _, r := range rs {
 			if err := store.AddUsageDaily(ctx, q, r.tenant, dayText(r.day), keyNames[r.key], r.n); err != nil {
+				return err
+			}
+			site[dk{r.day, r.key}] += r.n
+		}
+		for k, n := range site {
+			if err := store.AddSiteUsageDaily(ctx, q, dayText(k.day), keyNames[k.key], n); err != nil {
 				return err
 			}
 		}
@@ -284,12 +303,13 @@ func gone(ctx context.Context, st *store.Store, tenant string) bool {
 }
 
 // Recounter sets the totals of every tenant's day (people, spaces, bytes,
-// pinned bytes) and writes only the ones that changed since it last wrote
+// pinned bytes) and the server's (the sums, from the same read), and writes only the ones that changed since it last wrote
 // them: it remembers what it wrote, and reads today's rows once (when it first
 // runs, and when the day changes) to know what is there.
 type Recounter struct {
 	day  string
 	last map[string]map[string]int64 // tenant -> key -> the value the database has
+	site map[string]int64            // the server's totals the database has (nil: not read yet today)
 }
 
 const recountChunk = 200
@@ -304,7 +324,7 @@ func (r *Recounter) Run(ctx context.Context, st *store.Store, now time.Time) (wr
 	d := store.UsageDay(now)
 	fresh := r.last == nil || r.day != d
 	if fresh {
-		r.day, r.last = d, map[string]map[string]int64{}
+		r.day, r.last, r.site = d, map[string]map[string]int64{}, nil
 	}
 	for start := 0; start < len(totals); start += recountChunk {
 		chunk := totals[start:min(start+recountChunk, len(totals))]
@@ -338,7 +358,35 @@ func (r *Recounter) Run(ctx context.Context, st *store.Store, now time.Time) (wr
 			return written, err
 		}
 	}
-	return written, nil
+	n, err := r.writeSite(ctx, st, d, totals)
+	return written + n, err
+}
+
+// writeSite sets the server's totals of the day when they differ from what it
+// last wrote (the first run of a day reads the day's rows once).
+func (r *Recounter) writeSite(ctx context.Context, st *store.Store, d string, totals []store.TenantTotals) (int, error) {
+	if r.site == nil {
+		rows, err := store.ListSiteUsageDaily(ctx, st.Q(), d, d)
+		if err != nil {
+			return 0, err
+		}
+		r.site = map[string]int64{}
+		for _, row := range rows {
+			r.site[row.Key] = row.Value
+		}
+	}
+	n := 0
+	for k, v := range store.SiteValues(totals) {
+		if old, ok := r.site[k]; ok && old == v {
+			continue
+		}
+		if err := store.SetSiteUsageDaily(ctx, st.Q(), d, k, v); err != nil {
+			return n, err
+		}
+		r.site[k] = v
+		n++
+	}
+	return n, nil
 }
 
 // write sets the changed values in one transaction; if it fails (a tenant was

@@ -108,11 +108,18 @@ type noted struct {
 
 // NoteActive records that a session or a token of the person was used: at most
 // one write an hour for each person (the time of the last write is held in
-// memory, and a write is skipped while it is recent). The usage row carries a
-// copy, so the list of people is one index.
+// memory, and a write is skipped while it is recent and on the same UTC day).
+// The usage row carries a copy, so the list of people is one index.
+//
+// The first note of a UTC day also counts the person as active that day: one
+// more upsert for each tenant they have a usage row in (activePeople of the
+// tenant), and one for the server (activeAccounts). That is one more statement
+// per person per day and one per membership, on the transaction the hourly note
+// already costs; a note that does not cross into a new day costs what it did.
 func (s *Store) NoteActive(ctx context.Context, userID string, at time.Time) error {
+	dayStart := at.UTC().Truncate(24 * time.Hour).UnixMilli()
 	s.people.mu.Lock()
-	if last, ok := s.people.active[userID]; ok && at.UnixMilli()-last < activeEvery.Milliseconds() {
+	if last, ok := s.people.active[userID]; ok && at.UnixMilli()-last < activeEvery.Milliseconds() && last >= dayStart {
 		s.people.mu.Unlock()
 		return nil
 	}
@@ -121,16 +128,55 @@ func (s *Store) NoteActive(ctx context.Context, userID string, at time.Time) err
 	}
 	s.people.active[userID] = at.UnixMilli()
 	s.people.mu.Unlock()
+	day := UsageDay(at)
 	return s.Tx(ctx, func(q Q) error {
-		res, err := q.Exec(ctx, `UPDATE users SET last_active = ? WHERE id = ? AND deleted_at IS NULL AND (last_active IS NULL OR last_active < ?)`, ms(at), userID, ms(at)-activeEvery.Milliseconds())
+		var prev sql.NullInt64
+		if err := q.QueryRow(ctx, `SELECT last_active FROM users WHERE id = ? AND deleted_at IS NULL`, userID).Scan(&prev); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		// The update repeats the test, so two notes of one person that both read
+		// the old time cannot both win: only the one that changed the row counts.
+		res, err := q.Exec(ctx, `UPDATE users SET last_active = ? WHERE id = ? AND deleted_at IS NULL AND (last_active IS NULL OR last_active < ? OR last_active < ?)`,
+			ms(at), userID, ms(at)-activeEvery.Milliseconds(), dayStart)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return nil
 		}
-		_, err = q.Exec(ctx, `UPDATE usage SET last_active = ? WHERE kind = 'user' AND id = ?`, ms(at), userID)
-		return err
+		if prev.Valid && prev.Int64 >= dayStart {
+			// Already counted today: only the copy on the usage rows moves.
+			_, err = q.Exec(ctx, `UPDATE usage SET last_active = ? WHERE kind = 'user' AND id = ?`, ms(at), userID)
+			return err
+		}
+		// The first note of the day: the rows that move are the tenants the
+		// person is counted active in.
+		rows, err := q.Query(ctx, `UPDATE usage SET last_active = ? WHERE kind = 'user' AND id = ? AND last_active < ? RETURNING tenant_id`, ms(at), userID, dayStart)
+		if err != nil {
+			return err
+		}
+		var tenants []string
+		for rows.Next() {
+			var t string
+			if err := rows.Scan(&t); err != nil {
+				rows.Close()
+				return err
+			}
+			tenants = append(tenants, t)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, t := range tenants {
+			if err := AddUsageDaily(ctx, q, t, day, UsageKeyActivePeople, 1); err != nil {
+				return err
+			}
+		}
+		return AddSiteUsageDaily(ctx, q, day, SiteKeyActiveAccounts, 1)
 	})
 }
 

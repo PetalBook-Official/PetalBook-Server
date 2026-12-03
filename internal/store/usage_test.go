@@ -391,7 +391,7 @@ func TestUsageListIsByBytesWithACursorAndAScope(t *testing.T) {
 			t.Fatalf("%d", len(rows))
 		}
 		// A person marked over a limit is what over=1 keeps.
-		if _, err := store.SetUsageOver(ctx, q, store.UsageUser, "L1", store.DefaultTenantID, []string{"bytes"}); err != nil {
+		if _, err := store.SetUsageMarks(ctx, q, store.UsageUser, "L1", store.DefaultTenantID, []string{"bytes"}, nil); err != nil {
 			t.Fatal(err)
 		}
 		rows, _, _ = store.ListUserUsage(ctx, q, store.AllTenants(), store.UsageFilter{OverOnly: true})
@@ -402,7 +402,7 @@ func TestUsageListIsByBytesWithACursorAndAScope(t *testing.T) {
 			t.Fatal("a bad cursor was taken")
 		}
 		// Setting the same set again changes nothing, which is how a crossing is noticed once.
-		if changed, _ := store.SetUsageOver(ctx, q, store.UsageUser, "L1", store.DefaultTenantID, []string{"bytes"}); changed {
+		if changed, _ := store.SetUsageMarks(ctx, q, store.UsageUser, "L1", store.DefaultTenantID, []string{"bytes"}, nil); changed {
 			t.Fatal("the same set was a change")
 		}
 	})

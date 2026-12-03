@@ -410,6 +410,9 @@ CREATE INDEX remotes_cred_user ON remotes(cred_user_id) WHERE cred_user_id <> ''
 CREATE INDEX remotes_repo ON remotes(repo_id) WHERE repo_id <> 0;
 -- "The spaces made at a storage target".
 CREATE INDEX remotes_target ON remotes(target_id) WHERE target_id <> '';
+-- The spaces whose content was set aside (error_kind 'rescued'): rare, and they
+-- stay until an owner syncs; the home lists them.
+CREATE INDEX remotes_rescued ON remotes(space_id) WHERE role = 'content' AND error_kind = 'rescued';
 
 -- Server-wide records as text by key (most are JSON): what is not a setting.
 -- The daily text's interfaces and providers, the captcha's site key, the
@@ -592,6 +595,9 @@ CREATE TABLE api_tokens (
 CREATE UNIQUE INDEX api_tokens_hash ON api_tokens(hash);
 CREATE INDEX api_tokens_user ON api_tokens(user_id, created);
 CREATE INDEX api_tokens_created ON api_tokens(created, id);
+-- The tokens that expire (and are not revoked), by when: the site's home lists
+-- the ones about to, across tenants, so the time leads.
+CREATE INDEX api_tokens_expiring ON api_tokens(expires, id) WHERE expires > 0 AND revoked = 0;
 
 CREATE TABLE api_token_spaces (
   token_id TEXT COLLATE "C" NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
@@ -691,7 +697,11 @@ CREATE TABLE audit_log (
   -- index. capacity is reserved for acting as a tenant's administrator ('',
   -- site_admin or tenant_admin).
   category  TEXT COLLATE "C" NOT NULL DEFAULT 'admin',
-  capacity  TEXT COLLATE "C" NOT NULL DEFAULT ''
+  capacity  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- 1 for a sensitive action (auditlog.IsSensitive), decided at insert like the
+  -- category: the administration's home reads the newest of them from a partial
+  -- index.
+  sensitive BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX audit_log_kind ON audit_log(kind, id);
 CREATE INDEX audit_log_user ON audit_log(user_id, id);
@@ -705,6 +715,10 @@ CREATE INDEX audit_log_cat ON audit_log(category, id);
 -- Only the rows written in a capacity: the filter by capacity reads them alone.
 CREATE INDEX audit_log_capacity ON audit_log(capacity, id) WHERE capacity <> '';
 CREATE INDEX audit_log_tenant_capacity ON audit_log(tenant_id, capacity, id) WHERE capacity <> '';
+-- The sensitive actions only: the home's list and the filter sensitive=1.
+CREATE INDEX audit_log_sensitive ON audit_log(id) WHERE sensitive = 1;
+-- The tenant's has another predicate (sensitive > 0) so that only a query that asks for it is planned on it.
+CREATE INDEX audit_log_tenant_sensitive ON audit_log(tenant_id, id) WHERE sensitive > 0;
 -- A filter on the actor pages by id; the daily sweep of tombstones asks whether
 -- the audit log still names a person.
 CREATE INDEX audit_log_actor ON audit_log(actor, id);
@@ -850,6 +864,9 @@ CREATE TABLE usage (
   org_people      BIGINT NOT NULL DEFAULT 0,
   org_dormant     BIGINT NOT NULL DEFAULT 0,
   over            TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The quotas the row is at 90 % of or more and not over: set beside over by
+  -- the quota service, and listed by the home with the rows that are over.
+  near            TEXT COLLATE "C" NOT NULL DEFAULT '',
   measured        BIGINT NOT NULL DEFAULT 0,
   held_bytes      BIGINT NOT NULL DEFAULT 0,
   remote_spaces   BIGINT NOT NULL DEFAULT 0,
@@ -886,6 +903,12 @@ CREATE INDEX usage_nspaces_all ON usage(kind, spaces DESC, id) WHERE kind = 'use
 -- The people with a deadline running or passed are few: a partial index each.
 CREATE INDEX usage_grace ON usage(tenant_id, id) WHERE kind = 'user' AND grace_spaces > 0;
 CREATE INDEX usage_overdue ON usage(tenant_id, id) WHERE kind = 'user' AND overdue_spaces > 0;
+-- The people over a limit or near one are few: the home's list, within a tenant
+-- and across all of them (kind in front, as for the other indexes across all).
+CREATE INDEX usage_marks ON usage(tenant_id, id) WHERE kind = 'user' AND (over <> '' OR near <> '');
+CREATE INDEX usage_marks_all ON usage(kind, id, tenant_id) WHERE kind = 'user' AND (over <> '' OR near <> '');
+-- The tenants over one of their totals (the site's home).
+CREATE INDEX usage_tenant_over ON usage(id, over) WHERE kind = 'tenant' AND over <> '';
 
 -- Every outside system a person can sign in with or connect repositories to
 -- (consolidation 5). owner is 'site' or the id of the tenant that owns the row
@@ -1155,6 +1178,17 @@ CREATE TABLE tenant_usage_daily (
   PRIMARY KEY (tenant_id, day, key)
 );
 
+-- What the whole server used each day, as tenant_usage_daily is for a tenant:
+-- the sum of the tenants' counters (added in the transaction that adds theirs),
+-- the totals the recount sets, and the number of accounts that were active
+-- (SiteKey*). The home's site charts are one range of the primary key.
+CREATE TABLE site_usage_daily (
+  day   TEXT COLLATE "C" NOT NULL CHECK (length(day) = 10),
+  key   TEXT COLLATE "C" NOT NULL,
+  value BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, key)
+);
+
 -- An identity provider's group claim value mapped to a PetalBook group.
 CREATE TABLE group_mappings (
   provider_id TEXT COLLATE "C" NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
@@ -1258,6 +1292,9 @@ CREATE INDEX tenant_domains_due ON tenant_domains(next_check_at, tenant_id, doma
 -- The domains routed to a sign-in provider (3.6 d3): its view, and clearing
 -- them when it is deleted.
 CREATE INDEX tenant_domains_provider ON tenant_domains(provider_id, domain) WHERE provider_id <> '';
+-- The claims in trouble (cancelled by the recheck, or whose record is missing):
+-- few, and the home's list across tenants.
+CREATE INDEX tenant_domains_trouble ON tenant_domains(tenant_id, domain) WHERE lapsed_at > 0 OR missing_since > 0;
 
 -- Requests to join a tenant by the domain of an address (3.6 d5): a sign-up
 -- whose address is on a domain the tenant holds verified with join_mode
@@ -1367,6 +1404,9 @@ CREATE INDEX jobs_tenant ON jobs(tenant_id, kind, created DESC, id DESC);
 CREATE INDEX jobs_expires ON jobs(expires) WHERE expires > 0;
 -- The daily pass deletes the jobs that ended long ago (PruneJobs).
 CREATE INDEX jobs_updated ON jobs(updated);
+-- The jobs that failed or finished with failures, newest first: the home's list.
+CREATE INDEX jobs_trouble ON jobs(tenant_id, updated DESC, id) WHERE state = 'failed' OR (state = 'done' AND failed <> '[]');
+CREATE INDEX jobs_trouble_all ON jobs(updated DESC, id) WHERE state = 'failed' OR (state = 'done' AND failed <> '[]');
 
 -- PostgreSQL: the tables whose rows are rewritten often (usage counters,
 -- measurements of spaces, a person's last activity, a session's last use, a

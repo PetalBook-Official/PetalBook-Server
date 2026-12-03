@@ -448,7 +448,7 @@ func TestSiteUsageListFindsRowsOverInAnyOrganisation(t *testing.T) {
 			t.Fatal(err)
 		}
 		measure(t, st, "Sa", 100, 1)
-		if _, err := store.SetUsageOver(ctx, st.Q(), store.UsageUser, "Ua", tenA, []string{"bytes"}); err != nil {
+		if _, err := store.SetUsageMarks(ctx, st.Q(), store.UsageUser, "Ua", tenA, []string{"bytes"}, nil); err != nil {
 			t.Fatal(err)
 		}
 		over, _, err := store.ListUserUsage(ctx, st.Q(), store.AllTenants(), store.UsageFilter{OverOnly: true, Limit: 10})

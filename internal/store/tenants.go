@@ -53,6 +53,14 @@ func (sc Scope) Narrow(id string) Scope {
 	return sc
 }
 
+// WithoutPersonal is sc leaving personal spaces out of what it sees of spaces,
+// as a tenant administrator's scope does: for a caller across the site who does
+// not hold site.spaces.personal.meta.
+func (sc Scope) WithoutPersonal() Scope {
+	sc.noPersonal = true
+	return sc
+}
+
 // cond is the condition on the column col, with its argument.
 func (sc Scope) cond(col string) (string, []any) {
 	switch {

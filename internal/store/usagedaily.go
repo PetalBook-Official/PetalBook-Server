@@ -8,19 +8,30 @@ import (
 	"time"
 )
 
-// The keys of tenant_usage_daily. The first four are counted as they happen
-// (AddUsageDaily); the others are totals the daily recount sets
-// (SetUsageDaily).
+// The keys of tenant_usage_daily. The first four and the last two counters
+// (edits, active people) are counted as they happen (AddUsageDaily); the others
+// are totals the daily recount sets (SetUsageDaily). site_usage_daily has the
+// same keys for the whole server, and SiteKeyActiveAccounts besides.
 const (
 	UsageKeyAPIRequests = "apiRequests"
 	UsageKeyMCPRequests = "mcpRequests"
 	UsageKeyMail        = "mail"
 	UsageKeyOutgoing    = "outgoing"
-	UsageKeyPeople      = "people"
-	UsageKeySpaces      = "spaces"
-	UsageKeyBytes       = "bytes"
-	UsageKeyPinnedBytes = "pinnedBytes"
+	// UsageKeyEdits counts the requests that changed content (a page saved,
+	// deleted, moved, a file uploaded; a draft is not one); UsageKeyActivePeople
+	// the people of the tenant who used the server that day, once each.
+	UsageKeyEdits        = "edits"
+	UsageKeyActivePeople = "activePeople"
+	UsageKeyPeople       = "people"
+	UsageKeySpaces       = "spaces"
+	UsageKeyBytes        = "bytes"
+	UsageKeyPinnedBytes  = "pinnedBytes"
 )
+
+// SiteKeyActiveAccounts is the key of site_usage_daily that counts the accounts
+// that were active on the day, once each (an account in several organisations
+// is one here and one in each of theirs).
+const SiteKeyActiveAccounts = "activeAccounts"
 
 // UsageDay is the text of a day in tenant_usage_daily: the UTC date.
 func UsageDay(t time.Time) string { return t.UTC().Format(time.DateOnly) }
@@ -75,6 +86,9 @@ func ListUsageDaily(ctx context.Context, q Q, tenantID, from, to string) ([]Usag
 type TenantTotals struct {
 	TenantID                           string
 	People, Spaces, Bytes, PinnedBytes int64
+	// OrgPeople is the default tenant's row's count of the accounts in an
+	// organisation (0 for every other tenant).
+	OrgPeople int64
 }
 
 // pinnedBytesSQL is the disk a space keeps on the server when pinned: what the
@@ -101,7 +115,7 @@ func SpaceDiskBytes(ctx context.Context, q Q, id string) (int64, error) {
 // bytes of the usage rows (a tenant with no row has none) and the disk of its
 // pinned spaces. Two queries, whatever the number of tenants.
 func ListTenantTotals(ctx context.Context, q Q) ([]TenantTotals, error) {
-	rows, err := q.Query(ctx, `SELECT t.id, COALESCE(u.people, 0), COALESCE(u.spaces, 0), COALESCE(u.bytes, 0)
+	rows, err := q.Query(ctx, `SELECT t.id, COALESCE(u.people, 0), COALESCE(u.spaces, 0), COALESCE(u.bytes, 0), COALESCE(u.org_people, 0)
 		FROM tenants t LEFT JOIN usage u ON u.kind = 'tenant' AND u.id = t.id ORDER BY t.id`)
 	if err != nil {
 		return nil, err
@@ -109,7 +123,7 @@ func ListTenantTotals(ctx context.Context, q Q) ([]TenantTotals, error) {
 	var out []TenantTotals
 	for rows.Next() {
 		var t TenantTotals
-		if err := rows.Scan(&t.TenantID, &t.People, &t.Spaces, &t.Bytes); err != nil {
+		if err := rows.Scan(&t.TenantID, &t.People, &t.Spaces, &t.Bytes, &t.OrgPeople); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -211,4 +225,54 @@ func SetTenantTotalKeys(ctx context.Context, q Q, tenantID, day string, vals map
 // Values are the totals of a tenant as key -> value.
 func (t TenantTotals) Values() map[string]int64 {
 	return map[string]int64{UsageKeyPeople: t.People, UsageKeySpaces: t.Spaces, UsageKeyBytes: t.Bytes, UsageKeyPinnedBytes: t.PinnedBytes}
+}
+
+// AddSiteUsageDaily adds delta to a counter of the whole server's day: one
+// statement, as AddUsageDaily.
+func AddSiteUsageDaily(ctx context.Context, q Q, day, key string, delta int64) error {
+	_, err := q.Exec(ctx, `INSERT INTO site_usage_daily(day, key, value) VALUES (?, ?, ?)
+		ON CONFLICT (day, key) DO UPDATE SET value = site_usage_daily.value + excluded.value`, day, key, delta)
+	return err
+}
+
+// SetSiteUsageDaily sets a total of the server's day (the recount's), replacing
+// an earlier one.
+func SetSiteUsageDaily(ctx context.Context, q Q, day, key string, value int64) error {
+	_, err := q.Exec(ctx, `INSERT INTO site_usage_daily(day, key, value) VALUES (?, ?, ?)
+		ON CONFLICT (day, key) DO UPDATE SET value = excluded.value`, day, key, value)
+	return err
+}
+
+// ListSiteUsageDaily returns the server's rows for the days from through to
+// (both included): a range of the primary key, by day then key. TenantID of
+// each row is empty.
+func ListSiteUsageDaily(ctx context.Context, q Q, from, to string) ([]UsageDailyRow, error) {
+	rows, err := q.Query(ctx, `SELECT day, key, value FROM site_usage_daily WHERE day >= ? AND day <= ? ORDER BY day, key`, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UsageDailyRow
+	for rows.Next() {
+		var r UsageDailyRow
+		if err := rows.Scan(&r.Day, &r.Key, &r.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// SiteValues are the site-wide totals of the tenants' (TenantTotals): the
+// spaces and bytes summed, and the people as the accounts counted once each (the
+// default tenant's row has the personal home's and, in OrgPeople, those in an
+// organisation).
+func SiteValues(ts []TenantTotals) map[string]int64 {
+	var spaces, bytes, people int64
+	for _, t := range ts {
+		spaces += t.Spaces
+		bytes += t.Bytes
+		people += t.People + t.OrgPeople
+	}
+	return map[string]int64{UsageKeySpaces: spaces, UsageKeyBytes: bytes, UsageKeyPeople: people}
 }

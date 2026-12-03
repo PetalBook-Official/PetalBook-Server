@@ -491,3 +491,52 @@ func TestCountAuditPurgeIsBounded(t *testing.T) {
 		}
 	})
 }
+
+// A row is written with the flag of a sensitive action, and sensitive=1 reads
+// only those, within the scope; the flag is decided from the detail when the
+// kind needs it.
+func TestInsertAuditFlagsSensitiveActions(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		twoTenants(t, st)
+		now := time.Now()
+		rows := []store.AuditRow{
+			{ID: store.NewAuditID(now), At: now, Kind: "login", TenantID: tenA, Detail: "{}"},
+			{ID: store.NewAuditID(now), At: now, Kind: "role_created", TenantID: tenA, Detail: "{}"},
+			{ID: store.NewAuditID(now), At: now, Kind: "member_changed", TenantID: tenA, Detail: `{"role":{"from":"member","to":"admin"}}`},
+			{ID: store.NewAuditID(now), At: now, Kind: "member_changed", TenantID: tenA, Detail: `{"role":{"from":"member","to":"viewer"}}`},
+			{ID: store.NewAuditID(now), At: now, Kind: "provider_created", TenantID: tenB, Detail: "{}"},
+			{ID: store.NewAuditID(now), At: now, Kind: "role_deleted", TenantID: tenB, Detail: "{}"},
+		}
+		if err := store.InsertAudit(ctx, st.Q(), rows); err != nil {
+			t.Fatal(err)
+		}
+		kinds := func(sc store.Scope, f store.AuditFilter) []string {
+			t.Helper()
+			f.Sensitive = true
+			got, err := store.ListAudit(ctx, st.Q(), sc, f, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, r := range got {
+				out = append(out, r.Kind)
+			}
+			return out
+		}
+		if got := kinds(store.InTenant(tenA), store.AuditFilter{}); fmt.Sprint(got) != "[member_changed role_created]" {
+			t.Fatalf("tenant A: %v", got)
+		}
+		if got := kinds(store.AllTenants(), store.AuditFilter{}); len(got) != 4 {
+			t.Fatalf("the site: %v", got)
+		}
+		// A tenant's administrator does not see the server's own kinds.
+		if got := kinds(store.InTenant(tenB), store.AuditFilter{HideSite: true}); fmt.Sprint(got) != "[role_deleted]" {
+			t.Fatalf("tenant B: %v", got)
+		}
+		all, _ := store.ListAudit(ctx, st.Q(), store.AllTenants(), store.AuditFilter{}, 10)
+		if len(all) != 6 {
+			t.Fatalf("without the filter: %d", len(all))
+		}
+	})
+}

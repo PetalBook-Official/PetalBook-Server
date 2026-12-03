@@ -164,7 +164,9 @@ type personUsageResp struct {
 	// OwnInEffect is false for an own limit a lock or restriction above now forbids.
 	OwnInEffect quota.OwnInEffect `json:"ownInEffect"`
 	Over        []string          `json:"over"`
-	MeasuredAt  *string           `json:"measuredAt"`
+	// Near lists the quotas the person is at 90 % of or more and not over.
+	Near       []string `json:"near"`
+	MeasuredAt *string  `json:"measuredAt"`
 }
 
 type limits struct {
@@ -193,8 +195,17 @@ func (s *server) adminUsage(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Over is 1 or 0.")
 		return
 	}
+	near := false
+	switch qv.Get("near") {
+	case "1":
+		near = true
+	case "", "0":
+	default:
+		writeError(c.w, http.StatusBadRequest, "invalid", "Near is 1 or 0.")
+		return
+	}
 	ctx := c.r.Context()
-	rows, next, err := store.ListUserUsage(ctx, s.opt.Store.Q(), sc, store.UsageFilter{OverOnly: over, After: qv.Get("cursor"), Limit: limit})
+	rows, next, err := store.ListUserUsage(ctx, s.opt.Store.Q(), sc, store.UsageFilter{OverOnly: over, NearOnly: near, After: qv.Get("cursor"), Limit: limit})
 	if errors.Is(err, store.ErrBadCursor) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "That cursor is not one this list gave.")
 		return
@@ -211,9 +222,12 @@ func (s *server) adminUsage(c *call) {
 			return
 		}
 		it := personUsageResp{Tenant: r.TenantID, Spaces: r.Spaces, Bytes: r.Bytes, Pages: r.Pages, Limits: limits{l.Spaces, l.Bytes, l.Pages}, Own: toOwnQuota(r.Quota), OwnInEffect: in,
-			Over: r.Over, MeasuredAt: measuredAt(r.Measured)}
+			Over: r.Over, Near: r.Near, MeasuredAt: measuredAt(r.Measured)}
 		if it.Over == nil {
 			it.Over = []string{}
+		}
+		if it.Near == nil {
+			it.Near = []string{}
 		}
 		it.User.ID, it.User.Username, it.User.Name = r.ID, r.Username, r.Name
 		items[i] = it
