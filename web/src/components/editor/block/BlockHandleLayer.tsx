@@ -18,19 +18,12 @@ import { COMMANDS, canTurnInto, isCurrent, labelOf, turnInto } from '../slash/co
 import { openSlashMenu, slashOf } from '../slash/slashMenu'
 import { shortcutText } from '../shortcuts'
 import { addBlockAfter, blockAt, canMove, selectedBlock, stillThere, type Block } from './blockOps'
-import {
-  BLOCK_MIME,
-  actOnBlock,
-  blockHandleOf,
-  blockMarkdown,
-  endBlockDrag,
-  outlineBlock,
-  startBlockDrag,
-} from './BlockHandle'
+import { BLOCK_MIME, actOnBlock, blockHandleOf, endBlockDrag, outlineBlock, startBlockDrag } from './BlockHandle'
 
 // What stands in the left margin of the block under the pointer: a `+` that adds a block below and a grip that opens
 // the block's menu and drags the block. Drawn in a layer above the page, not in the document, only for a pointer
-// that hovers; a touch screen has the bar above the keyboard.
+// that hovers; a touch screen has the bar above the keyboard. The block's menu by the keyboard (Mod-/) is there for
+// every pointer: on a touch screen with a keyboard of its own it opens beside the block with the cursor.
 
 const WIDTH = 44
 const HEIGHT = 24
@@ -60,6 +53,16 @@ function blockOfElement(editor: Editor, el: HTMLElement): Block | null {
   }
 }
 
+// This editor's own toolbar (another editor on the page, or the bar above a phone's keyboard, is not it): the
+// nearest one around the editor's text.
+function toolbarOf(editor: Editor): HTMLElement | null {
+  for (let p = editor.view.dom.parentElement; p; p = p.parentElement) {
+    const found = p.querySelector<HTMLElement>('[data-editor-toolbar]')
+    if (found) return found
+  }
+  return null
+}
+
 // Where the handle goes for a block: level with its first line, in the margin. Null when that line is out of
 // sight (under the toolbar or the edge of the scroll area).
 function place(editor: Editor, el: HTMLElement): Layout | null {
@@ -70,7 +73,7 @@ function place(editor: Editor, el: HTMLElement): Layout | null {
   const top = line.top + (Math.min(height, line.height || height) - HEIGHT) / 2
   const edge = editor.view.dom.getBoundingClientRect().left
   const clip = scrollerOf(editor.view.dom)?.getBoundingClientRect()
-  const bar = document.querySelector('[role="toolbar"]')?.getBoundingClientRect().bottom ?? 0
+  const bar = toolbarOf(editor)?.getBoundingClientRect().bottom ?? 0
   const clipTop = Math.max(clip?.top ?? 0, bar)
   if (top + HEIGHT < clipTop || top > (clip?.bottom ?? window.innerHeight)) return null
   // A table has handles of its own on its left edge: this one is beside them.
@@ -81,12 +84,14 @@ function place(editor: Editor, el: HTMLElement): Layout | null {
 const canTurn = (block: Block) =>
   block.kind === 'item' || block.node.type.name === 'paragraph' || block.node.type.name === 'heading'
 
-export function BlockHandleLayer({ editor }: { editor: Editor }) {
+// `bar` says the bar above a phone's keyboard is up: on a touch screen its panel has the block's menu then.
+export function BlockHandleLayer({ editor, bar = false }: { editor: Editor; bar?: boolean }) {
   const fine = useFinePointer()
-  return fine ? <Handles editor={editor} /> : null
+  return <Handles editor={editor} hover={fine} keys={fine || !bar} />
 }
 
-function Handles({ editor }: { editor: Editor }) {
+// `hover`: the handle is drawn beside the block under the pointer. `keys`: Mod-/ opens the menu here.
+function Handles({ editor, hover, keys }: { editor: Editor; hover: boolean; keys: boolean }) {
   const hovered = useRef<HTMLElement | null>(null)
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const frame = useRef(0)
@@ -153,8 +158,13 @@ function Handles({ editor }: { editor: Editor }) {
         refresh()
       }
     }
-    root.addEventListener('mousemove', onMove)
-    root.addEventListener('mouseleave', scheduleHide)
+    if (hover) {
+      root.addEventListener('mousemove', onMove)
+      root.addEventListener('mouseleave', scheduleHide)
+    } else {
+      hovered.current = null
+      refresh()
+    }
     editor.on('transaction', refresh)
     editor.on('update', refresh)
     window.addEventListener('scroll', refresh, { capture: true, passive: true })
@@ -169,7 +179,7 @@ function Handles({ editor }: { editor: Editor }) {
       cancelHide()
       cancelAnimationFrame(frame.current)
     }
-  }, [editor, refresh])
+  }, [editor, refresh, hover])
 
   const open = (block: Block) => {
     setMenu({ block })
@@ -183,7 +193,7 @@ function Handles({ editor }: { editor: Editor }) {
   }, [editor, refresh])
 
   // Mod-/ asks for the menu of the block with the cursor.
-  if (asked === 'keyboard' && !menu) {
+  if (asked === 'keyboard' && !menu && keys) {
     const block = selectedBlock(editor.state)
     if (block) setMenu({ block })
   }
@@ -257,17 +267,19 @@ function Handles({ editor }: { editor: Editor }) {
           }, 300)
         }}
       >
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label={t.block.add}
-          title={t.block.add}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={addBelow}
-          className="flex h-6 w-5 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground"
-        >
-          <Plus className="size-4" />
-        </button>
+        {hover && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t.block.add}
+            title={t.block.add}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={addBelow}
+            className="flex h-6 w-5 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground"
+          >
+            <Plus className="size-4" />
+          </button>
+        )}
         <DropdownMenu
           open={menu !== null}
           onOpenChange={(next, details) => {
@@ -282,7 +294,9 @@ function Handles({ editor }: { editor: Editor }) {
               <span
                 role="button"
                 tabIndex={-1}
-                draggable
+                draggable={hover}
+                // Without a pointer that hovers there is no handle to see: only where the menu opens from.
+                aria-hidden={hover ? undefined : true}
                 aria-label={t.block.handle}
                 aria-keyshortcuts="Control+/"
                 title={t.block.handleHint}
@@ -298,7 +312,8 @@ function Handles({ editor }: { editor: Editor }) {
                   if (!b || !el) return e.preventDefault()
                   dragging.current = true
                   e.dataTransfer.effectAllowed = 'move'
-                  e.dataTransfer.setData('text/plain', blockMarkdown(editor, b))
+                  // Only under a type of its own: as text the title, the source pane or another field would take a
+                  // copy of the block, and it would be both there and here.
                   e.dataTransfer.setData(BLOCK_MIME, '1')
                   const box = el.getBoundingClientRect()
                   e.dataTransfer.setDragImage?.(el, 0, Math.min(20, box.height / 2))
@@ -309,7 +324,7 @@ function Handles({ editor }: { editor: Editor }) {
                   endBlockDrag(editor)
                   refresh()
                 }}
-                className="flex h-6 w-5 cursor-grab items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground"
+                className={`flex h-6 w-5 cursor-grab items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground ${hover ? '' : 'invisible'}`}
               />
             }
           >

@@ -34,7 +34,7 @@ export function EditorTools({ editor, bar }: { editor: Editor; bar: boolean }) {
       {inputs}
       <SlashMenu editor={editor} env={{ pickImage, pickFile }} dock={bar ? dock : null} />
       {bar && <KeyboardBar editor={editor} onDock={setDock} />}
-      <BlockHandleLayer editor={editor} />
+      <BlockHandleLayer editor={editor} bar={bar} />
       <Announcer editor={editor} />
     </>
   )

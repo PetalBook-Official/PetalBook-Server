@@ -11,9 +11,11 @@ import { BlockHandleLayer } from './BlockHandleLayer'
 // The handle beside a block and its menu, on a pointer that hovers. (jsdom has no layout: where things are is
 // not looked at here, only what they do.)
 
+// Whether the pointer hovers and is precise (a mouse); a test of a touch screen turns it off.
+let fine = true
 beforeAll(() => {
   window.matchMedia = ((query: string) => ({
-    matches: true,
+    matches: fine,
     media: query,
     addEventListener() {},
     removeEventListener() {},
@@ -24,7 +26,10 @@ beforeAll(() => {
   })) as typeof window.matchMedia
   document.elementFromPoint ??= () => null
 })
-afterEach(cleanup)
+afterEach(async () => {
+  await cleanup()
+  fine = true
+})
 
 const q = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel)
 const all = (sel: string) => Array.from(document.querySelectorAll<HTMLElement>(sel))
@@ -34,12 +39,12 @@ const item = (label: string) => all('[role^="menuitem"]').find((el) => el.textCo
 const frames = () =>
   act(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
 
-async function page(markdown: string) {
+async function page(markdown: string, bar = false) {
   const editor = pageEditor(markdown)
   const view = await mount(
     editor,
     <>
-      <BlockHandleLayer editor={editor} />
+      <BlockHandleLayer editor={editor} bar={bar} />
       <SlashMenu editor={editor} env={{}} />
     </>,
   )
@@ -70,6 +75,22 @@ describe('the handle', () => {
     await act(() => new Promise((r) => setTimeout(r, 350)))
     expect(grip()).toBeNull()
     await view.unmount()
+  })
+
+  it('is placed by the toolbar of its own editor, not by another toolbar on the page', async () => {
+    // Another toolbar, as low as the whole page: by it, every block would be hidden under it.
+    const other = document.createElement('div')
+    other.setAttribute('role', 'toolbar')
+    other.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10000)
+    document.body.prepend(other)
+    try {
+      const { editor, view } = await page('甲\n\n乙\n')
+      await hover(editor, '乙')
+      expect(grip()).not.toBeNull()
+      await view.unmount()
+    } finally {
+      other.remove()
+    }
   })
 
   it('is not there for a footnote, nor for a page that cannot be written', async () => {
@@ -213,8 +234,46 @@ describe('the block menu', () => {
   })
 })
 
+describe('the block menu without a mouse', () => {
+  const modSlash = (editor: Editor) =>
+    act(
+      async () =>
+        void editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true })),
+    )
+
+  it('opens with Mod-/ on a touch screen with a keyboard, with no handle drawn, and acts on the block', async () => {
+    fine = false
+    const { editor, view } = await page('甲\n\n乙\n')
+    await hover(editor, '甲')
+    expect(grip()).toBeNull()
+    expect(plus()).toBeNull()
+    cursorIn(editor, '乙')
+    await modSlash(editor)
+    await frames()
+    await settle()
+    expect(all('[role^="menuitem"]').length).toBeGreaterThan(0)
+    await click(item('上移'))
+    expect(markdownOf(editor)).toBe('乙\n\n甲\n')
+    await expect.poll(() => all('[role^="menuitem"]').length).toBe(0)
+    expect(blockHandleOf(editor).state.menu).toBeNull()
+    await view.unmount()
+  })
+
+  it('is left to the panel over the bar when the on-screen keyboard is up', async () => {
+    fine = false
+    const { editor, view } = await page('甲\n\n乙\n', true)
+    cursorIn(editor, '乙')
+    await modSlash(editor)
+    await frames()
+    await settle()
+    expect(blockHandleOf(editor).state.menu).toBe('keyboard')
+    expect(all('[role^="menuitem"]')).toEqual([])
+    await view.unmount()
+  })
+})
+
 describe('dragging by the grip', () => {
-  it('carries the block as Markdown, and marks the drag as a block', async () => {
+  it('carries the block under a type of its own only, never as text another field would take', async () => {
     const { editor, view } = await page('甲\n\n- 乙\n')
     await hover(editor, '乙')
     const set: Record<string, string> = {}
@@ -223,8 +282,8 @@ describe('dragging by the grip', () => {
       value: { setData: (k: string, v: string) => (set[k] = v), effectAllowed: '' },
     })
     await act(async () => void grip()!.dispatchEvent(event))
-    expect(set['text/plain']).toBe('- 乙\n')
-    expect(set[BLOCK_MIME]).toBe('1')
+    expect(set['text/plain']).toBeUndefined()
+    expect(Object.keys(set)).toEqual([BLOCK_MIME])
     await view.unmount()
   })
 })

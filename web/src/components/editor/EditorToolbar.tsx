@@ -212,6 +212,7 @@ export function EditorToolbar({ editor }: { editor: Editor }) {
     <div
       ref={fadeRef}
       role="toolbar"
+      data-editor-toolbar
       aria-label={t.toolbar.label}
       className={`${scrollFadeClass} flex items-center gap-0.5 px-1 py-1`}
     >

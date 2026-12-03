@@ -9,7 +9,6 @@
 import { Extension, type Editor } from '@tiptap/core'
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
-import { docToMarkdown, type DocJSON } from '@/markdown'
 import { t } from '@/i18n'
 import { deleteBlock, dropGaps, duplicateBlock, moveBlock, moveBlockTo, selectedBlock, type Block } from './blockOps'
 
@@ -51,17 +50,6 @@ let announced = 0
 export function announce(editor: Editor, text: string) {
   announced++
   blockHandleOf(editor).set({ message: announced % 2 ? text : `${text}\u200b` })
-}
-
-// What a block drag leaves of the block as text outside the page: its Markdown.
-export function blockMarkdown(editor: Editor, block: Block): string {
-  try {
-    const parent = editor.state.doc.resolve(block.pos).parent
-    const json = block.kind === 'item' ? { ...parent.toJSON(), content: [block.node.toJSON()] } : block.node.toJSON()
-    return docToMarkdown({ type: 'doc', content: [json] } as DocJSON)
-  } catch {
-    return block.node.textContent
-  }
 }
 
 const dispatchMeta = (view: EditorView, meta: Meta) => view.dispatch(view.state.tr.setMeta(key, meta))
