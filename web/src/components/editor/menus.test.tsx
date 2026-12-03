@@ -138,84 +138,82 @@ describe('the link button', () => {
   })
 })
 
-describe('the footnote button', () => {
-  it('inserts a reference and its definition', async () => {
-    const { editor, view } = await toolbar('正文\n')
-    cursorIn(editor, '正')
+describe('the block buttons', () => {
+  const BLOCK_LABELS = ['无序列表', '有序列表', '待办列表']
+
+  // Why they are off: a cell is one line of text in Markdown, and holds nothing but paragraphs.
+  it('no block can be made inside a cell, and the page still saves', () => {
+    const editor = pageEditor(SOURCE)
+    const before = markdownOf(editor)
+    cursorIn(editor, '1')
+    editor.chain().toggleBulletList().run()
+    expect(markdownOf(editor)).toBe(before)
+  })
+
+  it('block buttons are off inside a table cell and on outside it', async () => {
+    const { editor, view } = await toolbar(`${SOURCE}\n正文\n`)
+    cursorIn(editor, '1')
     await settle()
-    await click(byLabel('脚注'))
-    expect(markdownOf(editor)).toMatch(/正\[\^1\]文\n\n\[\^1\]: /)
+    for (const label of BLOCK_LABELS) expect((byLabel(label) as HTMLButtonElement).disabled, label).toBe(true)
+    cursorIn(editor, '正文')
+    await settle()
+    for (const label of BLOCK_LABELS) expect((byLabel(label) as HTMLButtonElement).disabled, label).toBe(false)
     await view.unmount()
   })
 })
 
-describe('the table size picker', () => {
-  it('opens a 10 by 8 grid, labels the size under the pointer, and inserts that size', async () => {
+describe('the toolbar', () => {
+  const labels = () => all('[role="toolbar"] button').map((el) => el.getAttribute('aria-label'))
+
+  it('holds the reduced set: what is inserted is inserted from the + button or the / menu', async () => {
     const { editor, view } = await toolbar('正文\n')
     cursorIn(editor, '正')
-    await click(byLabel('表格'))
-    const cells = all('[role="group"] button')
-    expect(cells).toHaveLength(80)
-    expect(q('[role="status"]')!.textContent).toBe('3 × 3')
-    // The cell in column 3, row 4.
-    await act(async () => void cells[3 * 10 + 2].dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
-    expect(q('[role="status"]')!.textContent).toBe('3 × 4')
-    await click(cells[3 * 10 + 2])
-    const table = editor.state.doc.child(1)
-    expect(table.type.name).toBe('table')
-    expect([table.childCount, table.firstChild!.childCount]).toEqual([4, 3])
-    expect(q('[role="status"]')).toBeNull()
+    await settle()
+    expect(labels()).toEqual([
+      '撤销',
+      '重做',
+      '段落样式: 正文',
+      '粗体',
+      '斜体',
+      '删除线',
+      '行内代码',
+      '链接',
+      '无序列表',
+      '有序列表',
+      '待办列表',
+      '插入',
+    ])
     await view.unmount()
   })
 
-  it('is used from the keyboard: arrows pick the size, Enter inserts', async () => {
+  it('has the Table button only while the cursor is in a table', async () => {
+    const { editor, view } = await toolbar(`${SOURCE}\n正文\n`)
+    cursorIn(editor, '正文')
+    await settle()
+    expect(labels()).not.toContain('表格')
+    cursorIn(editor, '1')
+    await settle()
+    expect(labels().at(-1)).toBe('表格')
+    cursorIn(editor, '正文')
+    await settle()
+    expect(labels()).not.toContain('表格')
+    await view.unmount()
+  })
+
+  it('the + button writes a slash at the cursor, which opens the / menu, and is off in code', async () => {
     const { editor, view } = await toolbar('正文\n')
     cursorIn(editor, '正')
-    await click(byLabel('表格'))
-    const grid = q('[role="group"][tabindex]')!
-    await key(grid, 'ArrowRight')
-    await key(grid, 'ArrowDown')
-    await key(grid, 'ArrowDown')
-    expect(q('[role="status"]')!.textContent).toBe('4 × 5')
-    await key(grid, 'Enter')
-    const table = editor.state.doc.child(1)
-    expect([table.childCount, table.firstChild!.childCount]).toEqual([5, 4])
+    editor.commands.focus('end')
+    await settle()
+    expect(byLabel('插入').title).toBe('插入内容（也可以输入 /）')
+    await click(byLabel('插入'))
+    expect(editor.state.doc.textContent).toBe('正文 /')
     await view.unmount()
-  })
-
-  it('becomes the table menu inside a table, and aligns a column from it', async () => {
-    const { editor, view } = await toolbar(SOURCE)
-    cursorIn(editor, '2')
-    await click(byLabel('表格'))
-    expect(all('[role^="menuitem"]').map((el) => el.textContent)).toEqual(
-      expect.arrayContaining([
-        '在上方插入一行',
-        '在下方插入一行',
-        '在左侧插入一列',
-        '在右侧插入一列',
-        '左对齐',
-        '居中',
-        '右对齐',
-        '默认对齐',
-        '删除这一行',
-        '删除这一列',
-        '删除整个表格',
-      ]),
-    )
-    await click(item('居中'))
-    expect(markdownOf(editor)).toBe('| 甲 | 乙 |\n| --- | :---: |\n| 1 | 2 |\n')
-    await view.unmount()
-  })
-
-  it('says what deleting the header row does, and cannot insert above it', async () => {
-    const { editor, view } = await toolbar(SOURCE)
-    cursorIn(editor, '甲')
-    await click(byLabel('表格'))
-    expect(item('删除表头行').textContent).toContain('下一行成为表头')
-    expect(item('在上方插入一行').getAttribute('aria-disabled')).toBe('true')
-    await click(item('删除表头行'))
-    expect(markdownOf(editor)).toBe('| 1 | 2 |\n| --- | --- |\n')
-    await view.unmount()
+    const code = await toolbar('```\ncode\n```\n')
+    code.editor.commands.setTextSelection(3)
+    await settle()
+    expect((byLabel('插入') as HTMLButtonElement).disabled).toBe(true)
+    await code.view.unmount()
   })
 })
 

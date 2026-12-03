@@ -6,9 +6,12 @@ import { Extension, getChangedRanges } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Mapping } from '@tiptap/pm/transform'
 import { tableFixes } from './tableOps'
+import { CellText } from './cellText'
 
 export const TableTools = Extension.create({
   name: 'tableTools',
+  // What is typed or pasted in a cell stays text there.
+  addExtensions: () => [CellText],
   addProseMirrorPlugins() {
     return [
       new Plugin({

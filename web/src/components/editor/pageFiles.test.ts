@@ -5,6 +5,8 @@ import { docToMarkdown, markdownToDoc } from '@/markdown'
 import type { UploadedAsset } from '@/api/types'
 import { ApiError } from '@/api/client'
 import { createPageExtensions } from './pageExtensions'
+import { blockAt } from './block/blockOps'
+import { BLOCK_MIME, startBlockDrag } from './block/BlockHandle'
 import {
   clipboardMeansFiles,
   isImageFile,
@@ -235,6 +237,21 @@ describe('paste and drop', () => {
     h.finish(0)
     await tick()
     expect(md()).toBe('一二![a](/assets/01TESTPAGE/a.png)三')
+  })
+  it('a block dragged by its handle is a move, not an upload, even if the drop carries files', async () => {
+    const h = setup({}, { type: 'doc', content: [p(t0('一')), p(t0('二'))] })
+    const block = blockAt(editor.state.doc.resolve(editor.state.doc.content.size - 2))!
+    startBlockDrag(editor, block)
+    editor.view.posAtCoords = () => ({ pos: 1, inside: -1 })
+    const event = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', {
+      value: { files: [file('a.png', 'image/png')], getData: () => '', types: ['Files', BLOCK_MIME] },
+    })
+    editor.view.dom.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    await tick()
+    expect(h.uploads).toEqual([])
+    expect(placeholders()).toEqual([])
   })
   it('a drop with no files is left to the editor', () => {
     setup()

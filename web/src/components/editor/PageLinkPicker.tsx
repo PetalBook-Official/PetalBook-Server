@@ -9,6 +9,7 @@ import type { PageSummary } from '@/api/types'
 import { useDebounced } from '@/lib/useDebounced'
 import { cn } from '@/lib/utils'
 import { t } from '@/i18n'
+import { rowId as rowIdOf, useEditorListbox } from './editorListbox'
 import { insertPageLink, pickerOf } from './pageLinkPicker'
 
 const LIMIT = 8
@@ -121,14 +122,9 @@ function Open({
   })
 
   // The editor keeps the focus; the list says which row is chosen.
-  const rowId = (i: number) => `${base}-row-${i}`
-  useEffect(() => {
-    const dom = editor.view.dom
-    dom.setAttribute('aria-activedescendant', items.length > 0 ? rowId(index) : '')
-    if (items.length === 0) dom.removeAttribute('aria-activedescendant')
-    return () => dom.removeAttribute('aria-activedescendant')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, index, items.length, base])
+  const rowId = (i: number) => rowIdOf(base, i)
+  const listId = `${base}-list`
+  useEditorListbox(editor, listId, items.length > 0 ? rowId(index) : undefined)
 
   // Below the line the cursor is on; drawn again when the page scrolls or resizes.
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
@@ -151,7 +147,6 @@ function Open({
     }
   }, [editor, to])
 
-  const listId = `${base}-list`
   return createPortal(
     <div
       className="fixed z-50 w-[min(22rem,calc(100vw-1rem))] overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10"

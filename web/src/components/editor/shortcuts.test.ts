@@ -9,6 +9,11 @@ describe('shortcut labels', () => {
     expect(shortcutText('Mod-b', false)).toBe('Ctrl+B')
     expect(shortcutText('Mod-Shift-s', false)).toBe('Ctrl+Shift+S')
   })
+  it('arrows render ↑/↓', () => {
+    expect(shortcutText('Mod-Shift-ArrowUp', false)).toBe('Ctrl+Shift+↑')
+    expect(shortcutText('Mod-Shift-ArrowDown', true)).toBe('⌘⇧↓')
+    expect(shortcutText('Mod-/', false)).toBe('Ctrl+/')
+  })
   it('go after the name', () => {
     expect(withShortcut('Bold', 'Mod-b', false)).toBe('Bold (Ctrl+B)')
   })

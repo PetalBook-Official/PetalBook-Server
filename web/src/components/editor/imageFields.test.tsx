@@ -50,6 +50,20 @@ async function open(markdown = PAGE) {
 }
 
 describe('the image popover fields', () => {
+  it('keep the choice of uploading pictures as they are, in this browser', async () => {
+    localStorage.clear()
+    const f = await open()
+    const box = f.host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(box.checked).toBe(false)
+    expect(f.host.textContent).toContain('上传原图，不压缩')
+    await act(async () => box.click())
+    expect(localStorage.getItem('pb.upload.original')).toBe('1')
+    expect(box.checked).toBe(true)
+    await act(async () => box.click())
+    expect(localStorage.getItem('pb.upload.original')).toBeNull()
+    await f.done()
+  })
+
   it('show the description and the address written in the page, not the mapped URL', async () => {
     const f = await open()
     expect(f.input('图片说明（替代文字）').value).toBe('旧说明')

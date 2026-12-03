@@ -3,7 +3,7 @@
 
 import { Node, type AnyExtension } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import { TableKit } from '@tiptap/extension-table'
+import { TableCell, TableHeader, TableKit } from '@tiptap/extension-table'
 import { TaskList, TaskItem } from '@tiptap/extension-list'
 import { MappedImage, type ResolveSrc } from './imageView'
 import { CjkBold, CjkCode, CjkItalic, CjkStrike } from './inputRules'
@@ -45,6 +45,14 @@ const FootnoteDef = Node.create({
   renderHTML: ({ node }) => ['aside', { 'data-footnote-def': node.attrs.id }, 0],
 })
 
+// A Markdown table cell is one line of inline content (lines joined by <br>): in the editor a cell holds paragraphs
+// and nothing else. This is the one place that keeps lists, headings, quotes, code blocks and rules out of a cell,
+// whatever puts them there (a typed `- `, a key, a paste, a command): a change that would is not a valid document,
+// and the Markdown of the page could not be written.
+const CELL_CONTENT = 'paragraph+'
+const InlineTableCell = TableCell.extend({ content: CELL_CONTENT })
+const InlineTableHeader = TableHeader.extend({ content: CELL_CONTENT })
+
 export interface ExtensionOptions {
   // The page UI edits links in a popover, so a click on a link must not
   // navigate away. The Markdown tests keep the library default.
@@ -78,7 +86,9 @@ export function createExtensions({ linkOpensOnClick, resolveImageSrc, codeBlock 
     CjkStrike,
     CjkCode,
     ...(codeBlock ? [codeBlock] : []),
-    TableKit,
+    TableKit.configure({ tableCell: false, tableHeader: false }),
+    InlineTableCell,
+    InlineTableHeader,
     TaskList,
     TaskItem.configure({ nested: true }),
     MappedImage.configure({ inline: true, resolveSrc: resolveImageSrc }),

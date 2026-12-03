@@ -201,6 +201,23 @@ describe('the page picker', () => {
     expect(md).not.toContain('[[')
   })
 
+  it('tells assistive technology that a list is open, controlled by the editor, and which row is chosen', async () => {
+    await openPage('editor', ({ make }) => {
+      make('暮雪', 'Tang')
+    })
+    const dom = editorOf().view.dom
+    expect(dom.getAttribute('aria-expanded')).toBeNull()
+    await typeAtEnd('[[')
+    await pickerOptions(1)
+    expect(dom.getAttribute('aria-expanded')).toBe('true')
+    expect(dom.getAttribute('aria-controls')).toBe(picker()!.querySelector('[role="listbox"]')!.id)
+    expect(dom.getAttribute('aria-autocomplete')).toBe('list')
+    expect(dom.getAttribute('aria-haspopup')).toBe('listbox')
+    await key('Escape')
+    expect(dom.getAttribute('aria-expanded')).toBeNull()
+    expect(dom.getAttribute('aria-activedescendant')).toBeNull()
+  })
+
   it('inserts with a click on a row, and what is typed next is not part of the link', async () => {
     await openPage('editor', ({ make }) => {
       make('暮雪', 'Tang')
