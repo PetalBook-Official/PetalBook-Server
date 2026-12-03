@@ -21,8 +21,10 @@ export function useFilePickers(editor: Editor) {
   }
 
   return {
+    // Asking for the original switches the preference on; the plain item leaves it as it is set, so that it does
+    // not quietly undo what someone chose in the settings.
     pickImage: (original: boolean) => {
-      setUploadOriginal(original)
+      if (original) setUploadOriginal(true)
       images.current?.click()
     },
     pickFile: () => files.current?.click(),

@@ -60,6 +60,11 @@ const panelButton = (label: string) =>
   [...panel()!.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === label)!
 const markdown = () => docToMarkdown(editorOf().getJSON() as DocJSON).trim()
 const focusEditor = () => act(async () => void editorOf().commands.focus('end'))
+// The focus a tap gives a button: the press first, then the browser's own focus.
+function tapFocus(el: HTMLElement) {
+  el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+  el.focus()
+}
 const tick = () => act(() => new Promise<void>((r) => setTimeout(r, 10)))
 // The bar and the panel follow the viewport on the next frame.
 const frame = () => act(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
@@ -250,7 +255,7 @@ describe('the panel', () => {
     for (const label of ['下移', '下移', '上移']) {
       const button = panelButton(label)
       // A tap can focus the button before its click (the browser's own focus on a tap): it gives the focus back.
-      await act(async () => button.focus())
+      await act(async () => tapFocus(button))
       expect(document.activeElement, label).toBe(editor.view.dom)
       await click(button)
       await tick()
@@ -264,8 +269,22 @@ describe('the panel', () => {
     }
     expect(markdown()).toBe('甲\n\n乙乙\n\n丙')
     // The buttons of the bar give the focus back too.
-    await act(async () => byLabel('撤销').focus())
+    await act(async () => tapFocus(byLabel('撤销')))
     expect(document.activeElement).toBe(editor.view.dom)
+  })
+
+  it('focus that comes by the keyboard stays on a button of the bar, which can be reached that way', async () => {
+    await up('甲\n')
+    vi.useFakeTimers()
+    try {
+      // Long after any press.
+      vi.setSystemTime(Date.now() + 60_000)
+      const button = byLabel('这一块的操作')
+      await act(async () => button.focus())
+      expect(document.activeElement).toBe(button)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('duplicate, delete and turn-into close the panel and leave the focus in the text', async () => {
@@ -275,7 +294,7 @@ describe('the panel', () => {
       await act(async () => void editor.commands.setTextSelection(2))
       await tick()
       await click(byLabel('这一块的操作'))
-      await act(async () => panelButton(label).focus())
+      await act(async () => tapFocus(panelButton(label)))
       await click(panelButton(label))
       await tick()
       expect(editor.view.hasFocus(), label).toBe(true)

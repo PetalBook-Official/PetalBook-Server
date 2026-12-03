@@ -22,7 +22,7 @@ function Probe({ editor, expose }: { editor: ReturnType<typeof pageEditor>; expo
 }
 
 describe('picking images', () => {
-  it('remembers whether the originals are uploaded, and opens the picker', async () => {
+  it('asking for the originals is remembered, the plain item leaves the choice alone, and both open the picker', async () => {
     const editor = pageEditor('甲\n')
     const { host } = await mount(editor, <Probe editor={editor} expose={(p) => (pickers = p)} />)
     const input = host.querySelector<HTMLInputElement>('input[accept="image/*"]')!
@@ -30,8 +30,9 @@ describe('picking images', () => {
     await act(async () => pickers!.pickImage(true))
     expect(localStorage.getItem(UPLOAD_ORIGINAL_KEY)).toBe('1')
     expect(getUploadOriginal()).toBe(true)
+    // Not switched off behind the back of whoever set it (in the settings too).
     await act(async () => pickers!.pickImage(false))
-    expect(getUploadOriginal()).toBe(false)
+    expect(getUploadOriginal()).toBe(true)
     expect(opened).toHaveBeenCalledTimes(2)
   })
 })

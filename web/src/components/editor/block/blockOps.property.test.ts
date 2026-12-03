@@ -120,6 +120,12 @@ function check(source: string, index: number, op: Op, run: (tr: Transaction, blo
     sorted(rest(now)).filter((x) => !(emptied && x === 'block ')),
     what,
   ).toEqual(sorted(rest(expected)))
+  // And in the order they were: a move takes one block out and puts it in, and does not shuffle the others.
+  if (op === 'move') {
+    const kept = (all: string[]) => without(rest(all), rest(mine))
+    const gone = without(lists(was), lists(now))
+    expect(kept(now), what).toEqual(without(kept(was), gone))
+  }
   // No list appears, and none changes its kind or its first number; one may go with its only item.
   const listsNow = lists(now)
   expect(without(listsNow, lists(expected)), what).toEqual([])
