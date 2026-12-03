@@ -263,7 +263,7 @@ func mkdirIn(root, dir string) (*os.Root, error) {
 
 // tempMark is in the name of a file written next to a settings file before
 // it takes the place of that file; one left by a crash is removed at the start.
-const tempMark = ".petalbook-w-"
+const tempMark = gitstore.TempMark
 
 // writeIn replaces the file rel of root with data, the folders on the way made
 // when they are not there: a reader or a crash sees the old file or the new

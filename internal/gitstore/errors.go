@@ -111,6 +111,17 @@ func clip(s string, n int) string {
 	return strings.ToValidUTF8(s[:n], "") + "…"
 }
 
+// IsNoBranch reports whether a failed fetch was for a branch the remote does not
+// have (an empty repository, or one whose branch was deleted or renamed), as
+// opposed to a remote that could not be reached.
+func IsNoBranch(err error) bool {
+	var ge *GitError
+	if !errors.As(err, &ge) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(ge.Stderr), "couldn't find remote ref")
+}
+
 // ErrNoBranch: the remote has no such branch (a new, empty repository).
 var ErrNoBranch = errors.New("the remote has no such branch")
 
