@@ -63,8 +63,14 @@ GOTEST_TIMEOUT ?= 30m
 # Core's (CORE_PKGS, run by Core's Makefile; empty runs none). A few stress and
 # model tests use a smaller size there (see raceDetector in Core's engine/index
 # and engine/space). CI's go job splits the packages into four groups.
-PKGS ?= ./cmd/... ./internal/...
+# "make test" runs both; "make test PKGS=./internal/x" (or PKGS in the
+# environment) runs only those, and Core's tests only if CORE_PKGS is given too.
+ifeq ($(origin PKGS),undefined)
 CORE_PKGS ?= ./...
+else
+CORE_PKGS ?=
+endif
+PKGS ?= ./cmd/... ./internal/...
 # The race detector also turns on checkptr, which checks every unsafe pointer
 # conversion. modernc.org/sqlite is C translated to Go and does pointer
 # arithmetic on almost every line, so checkptr there took about half the CPU of
