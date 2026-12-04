@@ -30,7 +30,7 @@ const (
 	DefaultInbox = userstate.DefaultInbox
 	// localTenant is the tenant the single-user server says its person acts
 	// in: its default tenant's id, which a session shows as current.
-	localTenant = "0000000000"
+	localTenant = userstate.DefaultTenantID
 )
 
 // localPermissions are the permission keys the single-user server's session
