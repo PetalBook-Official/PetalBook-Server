@@ -7,6 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"petalbook.app/server/internal/api"
 )
 
 func tagURL(base, tag string, pages int) string {
@@ -138,5 +141,51 @@ func TestRenameMergeAndDeleteTags(t *testing.T) {
 		}
 		tm.editor.do("DELETE", tagURL(base, "新", 0), nil).want(t, 404, "not_found")
 		tm.editor.do("DELETE", base+"/tags?tag=x", nil).want(t, 400, "invalid")
+	})
+}
+
+// Two renames one after the other (甲 to 乙, then 乙 back to 甲) move the
+// favourites of the tag's views in the same order, so they end on the tag the
+// views are on, even when the first one's move of the favourites is slow.
+func TestFavouritesFollowTagRenamesInTheirOrder(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		tm := newTeam(t, a)
+		base := spacePath(tm.sid)
+		tm.editor.do("POST", base+"/pages", map[string]any{"meta": map[string]any{"title": "页", "tags": []string{"甲"}}, "body": "x\n"}).want(t, 201, "")
+		rev := tm.owner.do("GET", base+"/views?tag="+url.QueryEscape("甲"), nil).want(t, 200, "").body["rev"]
+		v := tm.owner.do("PUT", base+"/views", map[string]any{"tag": "甲", "baseRev": rev, "views": []any{map[string]any{"name": "视图", "layout": "list"}}}).want(t, 200, "")
+		viewID := v.body["views"].([]any)[0].(map[string]any)["id"].(string)
+		tm.owner.do("POST", base+"/favorites", map[string]any{"kind": "view", "target": "tag:甲#" + viewID}).want(t, 200, "")
+
+		// The first rename's move of the favourites waits for the second
+		// rename to be done, or for half a second if the second has to wait
+		// for it.
+		started, second := make(chan struct{}), make(chan struct{})
+		defer api.SetTagFollowHook(tm.sid, func(from, _ string) {
+			if from == "甲" {
+				close(started)
+				select {
+				case <-second:
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+		})()
+		first := make(chan int, 1)
+		go func() {
+			first <- tm.editor.do("POST", base+"/tags/rename", map[string]any{"from": "甲", "to": "乙", "pages": 1}).code
+		}()
+		<-started
+		code := tm.editor.do("POST", base+"/tags/rename", map[string]any{"from": "乙", "to": "甲", "pages": 1}).code
+		close(second)
+		if c := <-first; c != 200 || code != 200 {
+			t.Fatalf("%d %d", c, code)
+		}
+		if tags := tagMap(t, tm.editor, base); tags["甲"]["pages"] != float64(1) {
+			t.Fatalf("%v", tags)
+		}
+		if got := favTargets(t, tm.owner, base); len(got) != 1 || got[0] != "tag:甲#"+viewID {
+			t.Fatalf("favourites: %v", got)
+		}
 	})
 }

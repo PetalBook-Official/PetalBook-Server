@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"petalbook.app/server/internal/space"
@@ -33,6 +34,7 @@ func (s *server) renameTag(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Give the name the tag is to have.")
 		return
 	}
+	defer s.tagChangesIn(c.sp.Info.ID)()
 	r, err := c.sp.Space.ChangeTag(s.author(c), space.TagChange{From: req.From, To: req.To, Merge: req.Merge, Pages: *req.Pages})
 	if err != nil {
 		s.fail(c.w, err)
@@ -87,7 +89,33 @@ func (s *server) followTag(c *call, from, to string) {
 	s.followTagIn(c.r.Context(), c.sp.Info.ID, from, to)
 }
 
+// tagOrder holds, by space id, the lock that a rename or merge of a tag holds
+// from the change to the space until its favourites are moved.
+var tagOrder sync.Map
+
+// tagChangesIn takes the lock of the renames of tags in space spaceID, and
+// returns the function that gives it back. The favourites of a tag's views
+// are moved after the space's own lock is given back (a store call is never
+// made under it), so without this two renames in a row (a to b, then b back
+// to a) could move them in the other order, and leave them on b. It is held
+// across the change and the move of its favourites, so those moves come in
+// the order of the changes. Only renames wait for it: they are one at a time
+// under the space's lock anyway.
+func (s *server) tagChangesIn(spaceID string) (unlock func()) {
+	mu, _ := tagOrder.LoadOrStore(spaceID, &sync.Mutex{})
+	m := mu.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
+}
+
+// tagFollowHooks are called, by space, before the favourites of a tag change
+// are moved (for the tests).
+var tagFollowHooks sync.Map
+
 func (s *server) followTagIn(rctx context.Context, spaceID, from, to string) {
+	if f, ok := tagFollowHooks.Load(spaceID); ok {
+		f.(func(from, to string))(from, to)
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(rctx), 10*time.Second)
 	defer cancel()
 	err := s.opt.Store.Tx(ctx, func(q store.Q) error {

@@ -420,6 +420,7 @@ func (t *mcpTools) changeTag(c *mcpCall, spaceID, from, to string, merge bool, p
 		return nil, err
 	}
 	defer h.Release()
+	defer c.s.tagChangesIn(h.Info.ID)()
 	r, err := h.Space.ChangeTag(c.author(), space.TagChange{From: from, To: to, Merge: merge, Pages: *pages})
 	if err != nil {
 		return nil, err
