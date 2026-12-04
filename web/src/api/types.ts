@@ -490,6 +490,24 @@ export interface TagInfo {
   updated?: string
 }
 
+// What renaming or merging a tag did (docs/api.md, "POST /api/spaces/{space}/tags/rename").
+export interface TagRenameResult {
+  from: string
+  to: string
+  merged: boolean
+  pages: number
+  // Pages that have the tag and were not rewritten: their header cannot be read.
+  skipped: { id?: string; path: string; reason: string }[]
+  color?: TagColor
+  views: number
+}
+
+export interface TagDeleteResult {
+  tag: string
+  pages: number
+  skipped: { id?: string; path: string; reason: string }[]
+}
+
 export interface TagsResponse {
   tags: TagInfo[]
 }
@@ -943,6 +961,9 @@ export interface ReasonCode {
 }
 
 export type ErrorCode =
+  | 'tag_changed'
+  | 'views_full'
+  | 'too_large'
   | 'template_not_found'
   | 'template_limit'
   | 'template_too_large'

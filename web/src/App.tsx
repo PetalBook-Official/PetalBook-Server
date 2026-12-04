@@ -57,6 +57,7 @@ const ConsentPage = lazy(() => import('@/pages/auth/ConsentPage'))
 const SettingsRoute = lazy(() => import('@/components/settings/SettingsRoute'))
 const ImportPage = lazy(() => import('@/pages/ImportPage'))
 const CheckPage = lazy(() => import('@/pages/CheckPage'))
+const TagsPage = lazy(() => import('@/pages/TagsPage'))
 const NotificationsPage = lazy(() => import('@/components/notifications/NotificationsPage'))
 // The home page of a space: the default landing, in a chunk of its own so the lists do not carry it.
 const HomePage = lazy(() => import('@/components/home/HomePage'))
@@ -237,6 +238,7 @@ const router = createOrgRouter([
               { path: 'recent', element: <RecentList /> },
               { path: 'f/*', element: <FolderList /> },
               { path: 't/*', element: <TagList /> },
+              { path: 'tags', element: later(<TagsPage />) },
               { path: 'search', element: <SearchList /> },
               { path: 'import', element: later(<ImportPage />) },
               { path: 'check', element: later(<CheckPage />) },

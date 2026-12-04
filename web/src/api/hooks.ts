@@ -517,6 +517,37 @@ export function useSetTagColor() {
   })
 }
 
+// What a rename, a merge or a delete of a tag changes in what is shown: the tags, every listing (the pages carry their
+// tags), the saved views of tags, favourites of those views, and the pages that are open.
+function invalidateTagChange(qc: QueryClient, space: string) {
+  return Promise.all([
+    invalidateListings(qc, space),
+    invalidateFavorites(qc, space),
+    qc.invalidateQueries({ queryKey: ['space', space, 'views'] }),
+    qc.invalidateQueries({ queryKey: ['space', space, 'page'] }),
+  ])
+}
+
+// Renames a tag, or merges it into one that exists. `pages` is the count the person confirmed (see the API).
+export function useRenameTag() {
+  const qc = useQueryClient()
+  const space = useSpaceId()
+  return useMutation({
+    mutationFn: (input: { from: string; to: string; pages: number; merge?: boolean }) =>
+      spaceApi(space).renameTag(input),
+    onSuccess: () => invalidateTagChange(qc, space),
+  })
+}
+
+export function useDeleteTag() {
+  const qc = useQueryClient()
+  const space = useSpaceId()
+  return useMutation({
+    mutationFn: ({ tag, pages }: { tag: string; pages: number }) => spaceApi(space).deleteTag(tag, pages),
+    onSuccess: () => invalidateTagChange(qc, space),
+  })
+}
+
 // Listings are fetched one cursor page at a time; nothing renders more rows
 // than the person has asked for with "load more".
 // `keep`: a new sort or filter keeps the rows on screen until the new ones arrive (a table that does not blink).

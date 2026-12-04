@@ -101,6 +101,8 @@ import type {
   IconColor,
   SourceCount,
   TagColor,
+  TagDeleteResult,
+  TagRenameResult,
   TagsResponse,
   TypeInput,
   PageType,
@@ -676,6 +678,13 @@ export function spaceApi(space: string) {
     // Sets a tag's colour, or removes it with null. The answer leaves `color` out when removed.
     setTagColor: (tag: string, color: TagColor | null) =>
       request<{ tag: string; color?: TagColor }>(base(`/tags/${enc(tag)}`), { method: 'PUT', body: { color } }),
+
+    // Renames a tag everywhere, or merges it into one that exists (`merge`). `pages` is the number of pages the person
+    // was shown: 409 `tag_changed` (with the count now) when the tag is on another number.
+    renameTag: (input: { from: string; to: string; pages: number; merge?: boolean }) =>
+      request<TagRenameResult>(base('/tags/rename'), { method: 'POST', body: input }),
+    deleteTag: (tag: string, pages: number) =>
+      request<TagDeleteResult>(base(`/tags?tag=${enc(tag)}&pages=${pages}`), { method: 'DELETE' }),
 
     // Page types and the folders bound to them. Writing needs `manage`.
     types: (signal?: AbortSignal) => request<TypesResponse>(base('/types'), { signal }),

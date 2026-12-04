@@ -43,6 +43,64 @@ const labelOf = (p: StoredPage) =>
     .slice(0, 30)
     .join('')
 
+const tagPages = (s: SpaceData, tag: string) => s.pages.filter((p) => listOf(p.meta.tags).includes(tag))
+
+// The change a tag rename, merge or delete (`to` ""): what the server does, in the pages the fixture holds.
+function changeTag(s: SpaceData, from: string, to: string, shown: number, merge: boolean, now: number) {
+  const have = tagPages(s, from)
+  const entry = (t: string) => t in s.tagColors || `tag=${t}` in s.views
+  if (have.length === 0 && !entry(from)) throw new Refusal(404, 'not_found', 'No such page.')
+  if (have.length !== shown)
+    throw new Refusal(409, 'tag_changed', 'The tag is on another number of pages.', { current: { pages: have.length } })
+  const there = to === '' ? [] : tagPages(s, to)
+  const merged = to !== '' && (there.length > 0 || entry(to))
+  if (merged && !merge)
+    throw new Refusal(409, 'exists', 'A tag with that name exists.', { current: { pages: there.length } })
+  const fromViews = s.views[`tag=${from}`]
+  const toViews = s.views[`tag=${to}`]
+  if (merged && (fromViews?.views.length ?? 0) + (toViews?.views.length ?? 0) > 20)
+    throw new Refusal(409, 'views_full', 'Too many saved views.')
+  for (const p of have) {
+    const tags: string[] = []
+    for (const t of listOf(p.meta.tags)) {
+      const next = t === from ? to : t
+      if (next !== '' && !tags.includes(next)) tags.push(next)
+    }
+    if (tags.length) p.meta = { ...p.meta, tags }
+    else delete p.meta.tags
+    p.updated = now
+  }
+  if (to === '') {
+    delete s.tagColors[from]
+    delete s.views[`tag=${from}`]
+    return { from, to, merged: false, pages: have.length, skipped: [], views: 0 }
+  }
+  if (from in s.tagColors) {
+    if (!(to in s.tagColors)) s.tagColors[to] = s.tagColors[from]
+    delete s.tagColors[from]
+  }
+  if (fromViews) {
+    const all = [...(toViews?.views ?? []), ...fromViews.views]
+    s.views[`tag=${to}`] = { rev: hash(JSON.stringify(all)), views: all }
+    delete s.views[`tag=${from}`]
+  }
+  s.favorites = s.favorites.flatMap((f) => {
+    if (f.kind !== 'view' || !f.target.startsWith(`tag:${from}#`)) return [f]
+    const target = `tag:${to}#${f.target.slice(`tag:${from}#`.length)}`
+    return s.favorites.some((g) => g.kind === 'view' && g.target === target) ? [] : [{ ...f, target }]
+  })
+  const color = s.tagColors[to]
+  return {
+    from,
+    to,
+    merged,
+    pages: have.length,
+    skipped: [],
+    ...(color ? { color } : {}),
+    views: s.views[`tag=${to}`]?.views.length ?? 0,
+  }
+}
+
 export const pathOf = (p: StoredPage) => (p.folder ? `${p.folder}/${p.file}` : p.file)
 export const revOf = (p: Pick<StoredPage, 'meta' | 'body'>) => hash(JSON.stringify([p.meta, p.body]))
 export const typeOf = (s: SpaceData, p: StoredPage) =>
@@ -666,6 +724,33 @@ export const fileRoutes: Route[] = [
       if (c.body.color === null) delete s.tagColors[c.params.tag]
       else s.tagColors[c.params.tag] = c.body.color
       return { tag: c.params.tag, ...(c.body.color ? { color: c.body.color } : {}) }
+    },
+  ],
+
+  // Renaming, merging and deleting a tag: the pages, the colour, the saved views and the favourites of them. The
+  // count the person was shown is checked, as the server does.
+  [
+    'POST',
+    '/api/spaces/:space/tags/rename',
+    (c) => {
+      const s = spaceOf(c)
+      const from = String(c.body.from ?? '').trim()
+      const to = String(c.body.to ?? '').trim()
+      if (!from || !to || from === to || typeof c.body.pages !== 'number')
+        throw new Refusal(400, 'invalid', 'That is not a tag change.')
+      return changeTag(s, from, to, c.body.pages, c.body.merge === true, c.now())
+    },
+  ],
+  [
+    'DELETE',
+    '/api/spaces/:space/tags',
+    (c) => {
+      const pages = Number(c.query.get('pages'))
+      const tag = (c.query.get('tag') ?? '').trim()
+      if (!tag || c.query.get('pages') === null || !Number.isInteger(pages))
+        throw new Refusal(400, 'invalid', 'That is not a tag change.')
+      const r = changeTag(spaceOf(c), tag, '', pages, false, c.now())
+      return { tag, pages: r.pages, skipped: [] }
     },
   ],
 

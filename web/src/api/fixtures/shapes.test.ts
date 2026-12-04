@@ -124,6 +124,9 @@ function probes(fx: FixtureServer): Call[] {
     ['PUT', '/api/spaces/default/sources/presets', { presets: ['书'] }],
     ['GET', '/api/spaces/default/tags'],
     ['PUT', '/api/spaces/default/tags/%E9%9A%8F%E7%AC%94', { color: 'rose' }],
+    // The page made above is the only one with the tag `a`.
+    ['POST', '/api/spaces/default/tags/rename', { from: 'a', to: 'b', pages: 1 }],
+    ['DELETE', '/api/spaces/default/tags?tag=b&pages=1'],
     // types, templates, favourites, views
     ['GET', '/api/spaces/default/types'],
     [
