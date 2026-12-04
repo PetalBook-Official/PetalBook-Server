@@ -1,12 +1,12 @@
-# The web app, built once on the build machine's own architecture.
+# The web app (Core's, in core/web), built once on the build machine's own architecture.
 FROM --platform=$BUILDPLATFORM node:26-alpine AS web
-WORKDIR /src/web
-COPY web/package.json web/package-lock.json ./
+WORKDIR /src/core/web
+COPY core/web/package.json core/web/package-lock.json ./
 RUN npm ci
-COPY web/ ./
-# The web tests share the excerpt cases with the Go tests (internal/page/testdata),
+COPY core/web/ ./
+# The web tests share the excerpt cases with the Go tests (core/engine/page/testdata),
 # and the build type-checks them, so that one file comes along.
-COPY internal/page/testdata/excerpts.json /src/internal/page/testdata/excerpts.json
+COPY core/engine/page/testdata/excerpts.json /src/core/engine/page/testdata/excerpts.json
 RUN npm run build
 
 # The server with the web app embedded. Cross-compiled instead of emulated:
@@ -17,13 +17,20 @@ ARG TARGETARCH
 ARG VERSION=dev
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src
+# The server requires Core, which go.mod replaces with the nested module core/.
 COPY go.mod go.sum ./
+COPY core/go.mod core/go.sum core/
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY core/cmd/ core/cmd/
+COPY core/engine/ core/engine/
+COPY core/client/ core/client/
+COPY core/internal/ core/internal/
+COPY core/testguard/ core/testguard/
 # Fill the directory internal/webdist embeds (see the Makefile's release target).
 RUN find internal/webdist/dist -mindepth 1 ! -name placeholder.txt -delete
-COPY --from=web /src/web/dist/ internal/webdist/dist/
+COPY --from=web /src/core/web/dist/ internal/webdist/dist/
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/petalbook ./cmd/petalbook
 

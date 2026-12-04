@@ -1,7 +1,7 @@
 node_modules/
 # Build output. The embedded copy under internal/webdist/dist is filled by
 # "make release"; only its placeholder is tracked, so a fresh clone builds.
-/web/dist/
+# Core's own build output is in core/.gitignore.
 /internal/webdist/dist/*
 !/internal/webdist/dist/placeholder.txt
 .DS_Store
@@ -9,4 +9,3 @@ node_modules/
 *.db-wal
 *.db-shm
 /petalbook
-/petalbook-engine

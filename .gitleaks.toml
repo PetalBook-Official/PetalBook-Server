@@ -1,6 +1,8 @@
 # The default rules, plus the few places where the tests hold a made-up secret
 # on purpose. Each entry names the rule and the file, so a real key anywhere
-# else, or any other kind of secret in these files, is still found.
+# else, or any other kind of secret in these files, is still found. The web app
+# is under core/ now; the paths without it are its files in older commits,
+# which a scan of the whole history still reads.
 [extend]
 useDefault = true
 
@@ -8,14 +10,14 @@ useDefault = true
 description = "RSA private key text that the GitHub App form and its API tests send, to check that it is never echoed back"
 targetRules = ["private-key"]
 paths = [
-  '''^web/src/api/contract\.test\.ts$''',
-  '''^web/src/components/github\.test\.tsx$''',
+  '''^(core/)?web/src/api/contract\.test\.ts$''',
+  '''^(core/)?web/src/components/github\.test\.tsx$''',
 ]
 
 [[allowlists]]
 description = "Made-up Apple .p8 text the sign-in templates form sends, to check that it is never shown again"
 targetRules = ["private-key"]
-paths = ['''^web/src/components/admin/security\.test\.tsx$''']
+paths = ['''^(core/)?web/src/components/admin/security\.test\.tsx$''']
 
 [[allowlists]]
 description = "Made-up sealed value written straight into the test database"

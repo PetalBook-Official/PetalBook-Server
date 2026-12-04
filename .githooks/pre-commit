@@ -15,8 +15,9 @@ command -v gofmt >/dev/null 2>&1 || {
   have_gofmt=false
   echo "pre-commit: gofmt is not on PATH, Go files not checked" >&2
 }
+# The web app is Core's, in core/web.
 have_web=true
-[ -d web/node_modules ] || have_web=false
+[ -d core/web/node_modules ] || have_web=false
 web_warned=false
 status=0
 
@@ -24,8 +25,8 @@ status=0
 # modified, not deleted (renames show as added).
 while IFS= read -r -d '' f; do
   case "$f" in
-    # The same tree the Makefile's fmt-check covers (spikes/ is left alone).
-    cmd/*.go | internal/*.go)
+    # The same trees the Makefiles' fmt-check covers (core/spikes/ is left alone).
+    cmd/*.go | internal/*.go | core/cmd/*.go | core/engine/*.go | core/client/*.go | core/internal/*.go | core/testguard/*.go)
       "$have_gofmt" || continue
       if partial "$f"; then
         if [ -n "$(git show ":$f" | gofmt -l)" ]; then
@@ -39,24 +40,24 @@ while IFS= read -r -d '' f; do
       fi
       ;;
     # The files "npm run format" covers: web/src, web/dev, and the web config files.
-    web/src/*.ts | web/src/*.tsx | web/src/*.css | web/src/*.json | web/dev/*.ts | web/*.ts | web/*.json | web/*.html)
-      case "$f" in web/src/markdown/__fixtures__/*) continue ;; esac
+    core/web/src/*.ts | core/web/src/*.tsx | core/web/src/*.css | core/web/src/*.json | core/web/dev/*.ts | core/web/*.ts | core/web/*.json | core/web/*.html)
+      case "$f" in core/web/src/markdown/__fixtures__/*) continue ;; esac
       if ! "$have_web"; then
         if ! "$web_warned"; then
-          echo "pre-commit: web/node_modules is missing (make web), web files not formatted or linted" >&2
+          echo "pre-commit: core/web/node_modules is missing (make web), web files not formatted or linted" >&2
           web_warned=true
         fi
         continue
       fi
-      rel="${f#web/}"
+      rel="${f#core/web/}"
       if partial "$f"; then
         # Check what is staged, not the working copy.
-        if ! git show ":$f" | (cd web && npx --no-install prettier --stdin-filepath "$rel") | cmp -s - <(git show ":$f"); then
-          echo "pre-commit: $f is not Prettier-formatted and also has changes that are not staged, so it is left alone; run npm --prefix web run format on it and stage it again" >&2
+        if ! git show ":$f" | (cd core/web && npx --no-install prettier --stdin-filepath "$rel") | cmp -s - <(git show ":$f"); then
+          echo "pre-commit: $f is not Prettier-formatted and also has changes that are not staged, so it is left alone; run npm --prefix core/web run format on it and stage it again" >&2
           status=1
         fi
       else
-        (cd web && npx --no-install prettier --write --log-level warn -- "$rel") || status=1
+        (cd core/web && npx --no-install prettier --write --log-level warn -- "$rel") || status=1
         git add -- "$f"
       fi
       # ESLint only reads TypeScript.
@@ -66,9 +67,9 @@ while IFS= read -r -d '' f; do
       esac
       if partial "$f"; then
         # Lint what is staged, not the working copy.
-        git show ":$f" | (cd web && npx --no-install eslint --stdin --stdin-filename "$rel") || status=1
+        git show ":$f" | (cd core/web && npx --no-install eslint --stdin --stdin-filename "$rel") || status=1
       else
-        (cd web && npx --no-install eslint --fix -- "$rel") || status=1
+        (cd core/web && npx --no-install eslint --fix -- "$rel") || status=1
         git add -- "$f"
       fi
       ;;

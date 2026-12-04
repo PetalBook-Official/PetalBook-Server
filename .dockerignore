@@ -1,14 +1,21 @@
 # Nothing whose name starts with a dot is needed to build.
 .*
 docs
-spikes
 scripts
 petalbook
 space
 *.db
 *.db-wal
 *.db-shm
-web/node_modules
-web/dist
 internal/webdist/dist/*
 !internal/webdist/dist/placeholder.txt
+# Core's parts that the image does not build from.
+core/.*
+core/docs
+core/scripts
+core/spikes
+core/petalbook-engine
+core/web/node_modules
+core/web/dist
+core/internal/webdist/dist/*
+!core/internal/webdist/dist/placeholder.txt
