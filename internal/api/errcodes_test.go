@@ -26,7 +26,7 @@ const codesFile = "../../web/src/i18n/errorCodes.json"
 var notAPICode = map[string]bool{"mcpError": true, "jsonrpc.Error": true, "Notice": true, "page.Problem": true, "ssoError": true}
 
 // errorCodesInSource finds every error code in the non-test Go files under
-// internal/: the code argument of writeError and coded, the Error of an errorBody,
+// internal/: the code argument of writeError and coded, the Error of an errorBody (in localapi, WriteError and ErrorBody),
 // the code or Code of an error value (a TemplateError's first value too), and the Code* constants. It reads the source
 // instead of running the server, so a code is found when it is added, whether or
 // not a test reaches it.
@@ -85,7 +85,8 @@ func errorCodesInSource(t *testing.T) []string {
 					name = fn.Sel.Name
 				}
 				// The helpers that answer with a status and a code: where the code is.
-				idx := map[string]int{"writeError": 2, "coded": 1, "refuse": 1, "errf": 1, "Errorf": 2, "connError": 3, "err": 1}[name]
+				// (WriteError and ErrorBody are localapi's spellings of writeError and errorBody.)
+				idx := map[string]int{"writeError": 2, "WriteError": 2, "coded": 1, "refuse": 1, "errf": 1, "Errorf": 2, "connError": 3, "err": 1}[name]
 				if idx == 0 || len(x.Args) <= idx {
 					break
 				}
@@ -138,7 +139,7 @@ func errorCodesInSource(t *testing.T) []string {
 							found[s] = true
 						}
 					case "Error":
-						if tn == "errorBody" {
+						if tn == "errorBody" || tn == "ErrorBody" || tn == "localapi.ErrorBody" {
 							if s, ok := str(kv.Value); ok {
 								found[s] = true
 							}

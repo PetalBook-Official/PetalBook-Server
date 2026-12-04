@@ -442,10 +442,10 @@ func (s *server) patchPrefs(c *call) {
 				}
 			}
 			if len(all) > maxPrefKeys {
-				return &codedError{code: "prefs_full", msg: fmt.Sprintf("A person keeps at most %d preferences.", maxPrefKeys)}
+				return &codedError{Code: "prefs_full", Msg: fmt.Sprintf("A person keeps at most %d preferences.", maxPrefKeys)}
 			}
 			if n, err := space.PrefsSize(all); err != nil || n > space.MaxPrefsBytes {
-				return &codedError{code: "prefs_full", msg: fmt.Sprintf("The preferences would be larger than %d bytes.", space.MaxPrefsBytes)}
+				return &codedError{Code: "prefs_full", Msg: fmt.Sprintf("The preferences would be larger than %d bytes.", space.MaxPrefsBytes)}
 			}
 			return nil
 		}

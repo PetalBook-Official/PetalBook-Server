@@ -148,7 +148,9 @@ func (s *server) reverifyRequired(c *call) {
 	body := errorBody{Error: "reverify_required", Message: "Verify yourself again to do this: your sign-in is more than ten minutes old."}
 	if v, err := s.auth.ReverifyView(c.r.Context(), c.p); err == nil {
 		body.Methods = v.Methods
-		body.SignIn = v.SignIn
+		if len(v.SignIn) > 0 {
+			body.SignIn = v.SignIn
+		}
 	}
 	writeJSON(c.w, http.StatusForbidden, body)
 }

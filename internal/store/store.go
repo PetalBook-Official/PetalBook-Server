@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // PostgreSQL driver
 	"modernc.org/sqlite"
+
+	"petalbook.app/server/internal/userstate"
 )
 
 // Dialect names the database in use.
@@ -73,12 +75,10 @@ func (s *Store) Shared(kind string, make func() any) any {
 	return v
 }
 
-// Q is what queries run on: the database, or a transaction of it.
-type Q interface {
-	Exec(ctx context.Context, query string, args ...any) (sql.Result, error)
-	Query(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRow(ctx context.Context, query string, args ...any) *sql.Row
-}
+// Q is what queries run on: the database, or a transaction of it. It is the
+// client set's (userstate.Q), so that the statements of a person's own state
+// run on the server's database and on the engine's file alike.
+type Q = userstate.Q
 
 type runner interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)

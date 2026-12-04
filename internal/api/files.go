@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"path"
-	"strconv"
 	"strings"
 	"time"
 
@@ -105,13 +104,6 @@ func filenameStar(name string) string {
 		b.WriteByte(hexdigits[c&15])
 	}
 	return b.String()
-}
-
-func sizeText(n int64) string {
-	if n >= 1<<20 && n%(1<<20) == 0 {
-		return strconv.FormatInt(n>>20, 10) + " MiB"
-	}
-	return strconv.FormatInt(n, 10) + " bytes"
 }
 
 func (s *server) getFile(c *call) {

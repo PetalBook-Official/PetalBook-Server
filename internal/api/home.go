@@ -57,7 +57,7 @@ func (s *server) putDailySettings(c *call) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		var inv *space.InvalidError
 		if errors.As(err, &inv) && inv.Code != "" {
-			writeCoded(c.w, &codedError{code: inv.Code, msg: "Daily: " + inv.Msg + "."})
+			writeCoded(c.w, &codedError{Code: inv.Code, Msg: "Daily: " + inv.Msg + "."})
 			return
 		}
 		writeError(c.w, http.StatusBadRequest, "invalid", "Daily: "+err.Error()+".")
@@ -101,7 +101,7 @@ func (s *server) getDaily(c *call) {
 			writeError(c.w, http.StatusBadRequest, "invalid", "Skip must be a number from 0 up.")
 			return
 		case !space.ValidDailySkip(n):
-			writeCoded(c.w, &codedError{code: codeSkipTooLarge, msg: "Skip is too large."})
+			writeCoded(c.w, &codedError{Code: codeSkipTooLarge, Msg: "Skip is too large."})
 			return
 		}
 		skip = n
@@ -110,7 +110,7 @@ func (s *server) getDaily(c *call) {
 	if raw := v.Get("lang"); raw != "" {
 		var ok bool
 		if lang, ok = langtag.Canonical(raw); !ok {
-			writeCoded(c.w, &codedError{code: space.CodeBadLanguage, msg: "Lang is a language tag like zh-Hans, en or pt-BR."})
+			writeCoded(c.w, &codedError{Code: space.CodeBadLanguage, Msg: "Lang is a language tag like zh-Hans, en or pt-BR."})
 			return
 		}
 	}

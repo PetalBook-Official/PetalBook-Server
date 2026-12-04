@@ -11,13 +11,6 @@ import (
 	"petalbook.app/server/internal/space"
 )
 
-type viewsResp struct {
-	Views []space.View `json:"views"`
-	Rev   string       `json:"rev"`
-}
-
-func toViews(l space.ViewList) viewsResp { return viewsResp{Views: l.Views, Rev: l.Rev} }
-
 // getViews lists the views of a folder or a tag.
 func (s *server) getViews(c *call) {
 	v := c.r.URL.Query()
@@ -145,9 +138,4 @@ func (s *server) getGroups(c *call) {
 		return
 	}
 	writeJSON(c.w, http.StatusOK, res)
-}
-
-// viewsConflict is the body of the 409 of PUT views.
-func viewsConflict(e *space.ViewsConflictError) errorBody {
-	return errorBody{Error: "conflict", Message: "The views changed since you opened them; here is how they are now.", Current: toViews(e.Current)}
 }

@@ -90,7 +90,7 @@ func (s *server) apiCalls(w http.ResponseWriter, c *call, route, tenant string) 
 	}
 	method := c.r.Method
 	return sw, func() {
-		status := sw.status
+		status := sw.Status
 		if status == 0 {
 			status = http.StatusOK
 		}

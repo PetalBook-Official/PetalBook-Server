@@ -8,26 +8,6 @@ import (
 	"petalbook.app/server/internal/space"
 )
 
-type templateResp struct {
-	Name string    `json:"name"`
-	Path string    `json:"path"`
-	Rev  string    `json:"rev"`
-	Meta page.Meta `json:"meta"`
-	Body *string   `json:"body,omitempty"`
-}
-
-func toTemplate(t space.Template, withBody bool) templateResp {
-	m := t.Meta
-	if m == nil {
-		m = page.Meta{}
-	}
-	out := templateResp{Name: t.Name, Path: t.Path, Rev: t.Rev, Meta: m}
-	if withBody {
-		out.Body = &t.Body
-	}
-	return out
-}
-
 type templateDefaultsResp struct {
 	Folders   map[string]string `json:"folders"`
 	QuickNote string            `json:"quickNote"`

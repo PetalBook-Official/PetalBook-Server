@@ -3,23 +3,16 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
-	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -28,18 +21,14 @@ import (
 	"petalbook.app/server/internal/domains"
 	"petalbook.app/server/internal/drafts"
 	"petalbook.app/server/internal/github"
-	"petalbook.app/server/internal/gitstore"
-	"petalbook.app/server/internal/index"
 	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/oauth"
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/quota"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/secrets"
-	"petalbook.app/server/internal/sentence"
 	"petalbook.app/server/internal/settings"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"
@@ -399,113 +388,32 @@ func New(opt Options) *Handler {
 	}
 	mux := http.NewServeMux()
 	uploads := map[string]bool{}
+	// served are the routes this mode answers, for the 405 of a path that has
+	// other methods: single-user mode answers none of accountsOnly.
+	var served []localapi.Endpoint
 	for _, rt := range routeTable {
 		mux.HandleFunc(rt.method+" "+rt.pattern, s.handle(rt))
 		if rt.upload {
 			uploads[rt.method+" "+rt.pattern] = true
 		}
+		if !rt.accountsOnly || !s.single {
+			served = append(served, localapi.Endpoint{Method: rt.method, Pattern: rt.pattern})
+		}
 	}
 	s.mountOAuth(mux)
 	s.mountMCP(mux)
-	// A path that exists with other methods is 405 in the API's error shape
-	// (the mux would answer in plain text), anything else 404. This cannot be
-	// method-less patterns in the mux: they conflict with wildcard routes such
-	// as /api/invites/{id} next to /api/invites/accept.
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if methods := s.methodsFor(r.URL.Path); len(methods) > 0 {
-			allow := strings.Join(methods, ", ")
-			w.Header().Set("Allow", allow)
-			writeError(w, http.StatusMethodNotAllowed, "invalid", "Method "+r.Method+" is not allowed here; use "+allow+".")
-			return
-		}
-		writeError(w, http.StatusNotFound, "not_found", "No such endpoint.")
-	})
+	mux.HandleFunc("/", localapi.NotFound(served))
 	// The body of a request that changes something must be JSON, or, on an
 	// upload route, a file: asked of the mux, so the route table decides.
-	bodyType := func(r *http.Request) string {
-		if _, pattern := mux.Handler(r); uploads[pattern] {
-			return "application/octet-stream"
-		} else if formRoute(pattern) {
-			return "application/x-www-form-urlencoded"
-		}
-		return "application/json"
-	}
-	return &Handler{h: s.wrap(mux, bodyType), s: s}
+	bodyType := localapi.BodyTypeOf(mux, uploads, formRoute)
+	return &Handler{h: localapi.Wrap(mux, s.guard(bodyType)), s: s}
 }
 
-// methodsFor lists the methods of the routes a path matches, preferring the
-// most literal match (so /api/invites/accept is not also /api/invites/{id}).
-func (s *server) methodsFor(path string) []string {
-	all := strings.Split(path, "/")
-	best := -1
-	var out []string
-	for _, rt := range routeTable {
-		segs := all
-		if rt.accountsOnly && s.single {
-			continue
-		}
-		ps := strings.Split(rt.pattern, "/")
-		if last := ps[len(ps)-1]; strings.HasSuffix(last, "...}") && len(segs) >= len(ps) {
-			segs = append(append([]string{}, segs[:len(ps)-1]...), strings.Join(segs[len(ps)-1:], "/"))
-		}
-		if len(ps) != len(segs) {
-			continue
-		}
-		wild, ok := 0, true
-		for i := range ps {
-			if strings.HasPrefix(ps[i], "{") {
-				if segs[i] == "" {
-					ok = false
-				}
-				wild++
-			} else if ps[i] != segs[i] {
-				ok = false
-			}
-		}
-		if !ok {
-			continue
-		}
-		if best < 0 || wild < best {
-			best, out = wild, nil
-		}
-		if wild == best {
-			out = append(out, rt.method)
-		}
-	}
-	return out
-}
-
-// OriginOf returns scheme://host[:port], lower case, of a URL.
-func OriginOf(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return ""
-	}
-	return strings.ToLower(u.Scheme + "://" + u.Host)
-}
-
-// wrap adds the Host check, panic recovery and access logging.
-func (s *server) wrap(next http.Handler, bodyType func(*http.Request) string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w}
-		defer func() {
-			if v := recover(); v != nil {
-				if v == http.ErrAbortHandler {
-					panic(v)
-				}
-				s.log.Error("panic in handler", "path", r.URL.Path, "panic", v)
-				if sw.status == 0 {
-					writeError(sw, http.StatusInternalServerError, "internal", "Internal error.")
-				}
-			}
-			s.log.Debug("request", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
-		}()
-		sw.Header().Set("X-Content-Type-Options", "nosniff")
-		if s.opt.RestrictHost && !loopbackHost(r.Host) && !s.originHosts[strings.ToLower(r.Host)] {
-			writeError(sw, http.StatusForbidden, "forbidden", "This server only answers requests addressed to localhost.")
-			return
-		}
+// guard is what localapi.Wrap checks every request against: the server's own
+// exceptions come from its identity providers, its connections and its
+// authorization server.
+func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOptions {
+	return localapi.GuardOptions{Log: s.log, RestrictHost: s.opt.RestrictHost, Origins: s.origins, OriginHosts: s.originHosts, BodyType: bodyType,
 		// The identity provider's redirect is a cross-site navigation by
 		// nature. It changes nothing unless its state matches a sign-in this
 		// browser started, so the cross-site rules do not apply to it.
@@ -513,44 +421,18 @@ func (s *server) wrap(next http.Handler, bodyType func(*http.Request) string) ht
 		// sent to them, by other sites by design (see oauthCrossSite), and so are
 		// the sign-in endpoints an identity provider sends the browser to, and
 		// A platform's return from connecting an account for repos (connectionReturn).
-		if !fromIdentityProvider(r) && !connectionReturn(r) && !oauthCrossSite(r) {
-			if why := s.crossSite(r); why != "" {
-				if !oauthRefuse(sw, r, http.StatusForbidden, "invalid_request", why) {
-					writeError(sw, http.StatusForbidden, "forbidden", why)
-				}
-				return
+		CrossSiteExempt: func(r *http.Request) bool { return fromIdentityProvider(r) || connectionReturn(r) || oauthCrossSite(r) },
+		// The token endpoint takes a form, as RFC 6749 says; it checks the type itself.
+		RawBody: oauthForm,
+		// A refusal of a request for /oauth/* is in the OAuth error shape.
+		Refuse: func(w http.ResponseWriter, r *http.Request, status int, msg string) bool {
+			if status == http.StatusUnsupportedMediaType && r.URL.Path == oauth.PathRegister {
+				oauthRefuse(w, r, http.StatusBadRequest, "invalid_client_metadata", "send the client metadata with Content-Type: application/json")
+				return true
 			}
-		}
-		switch r.Method {
-		case http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch:
-			// Even without a body: a plain HTML form cannot send this type, so
-			// requiring it keeps pages on other sites from making changes.
-			// A file upload is the one exception, and its type cannot be sent by a form either.
-			want := bodyType(r)
-			if oauthForm(r) {
-				// The token endpoint takes a form, as RFC 6749 says; it checks the type itself.
-				next.ServeHTTP(sw, r)
-				return
-			}
-			if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != want {
-				msg := "send Content-Type: application/json with every request that changes something"
-				if want == "application/x-www-form-urlencoded" {
-					msg = "send the form with Content-Type: " + want
-				} else if want != "application/json" {
-					msg = "send the file with Content-Type: " + want
-				}
-				if r.URL.Path == oauth.PathRegister {
-					oauthRefuse(sw, r, http.StatusBadRequest, "invalid_client_metadata", "send the client metadata with Content-Type: application/json")
-					return
-				}
-				if !oauthRefuse(sw, r, http.StatusUnsupportedMediaType, "invalid_request", msg) {
-					writeError(sw, http.StatusUnsupportedMediaType, "invalid", msg)
-				}
-				return
-			}
-		}
-		next.ServeHTTP(sw, r)
-	})
+			return oauthRefuse(w, r, status, "invalid_request", msg)
+		},
+	}
 }
 
 // fromIdentityProvider is true for the requests an identity provider's site
@@ -584,220 +466,9 @@ func fromIdentityProvider(r *http.Request) bool {
 	return false
 }
 
-// NormalizeOrigin lower-cases an origin and drops a trailing slash.
-func NormalizeOrigin(o string) string {
-	return strings.ToLower(strings.TrimRight(strings.TrimSpace(o), "/"))
-}
-
-// crossSite returns why a request must be refused as coming from another
-// site, or "". Browsers state where a request comes from in Sec-Fetch-Site and
-// Origin; a request without either (curl, a script) is not a browser acting for
-// a web page and passes.
-//
-// An Origin is accepted only if it is in the allow list, or if the server is in
-// loopback-only mode and the Origin is a plain-http loopback address on the
-// port the request was sent to (the Host header, which has already passed the
-// loopback check). In particular there is no "same as Host" rule otherwise:
-// with the Host restriction off, a page on a rebound DNS name would have
-// Origin equal to Host, and a TLS-terminating proxy hides the scheme.
-func (s *server) crossSite(r *http.Request) string {
-	const msg = "cross-site requests are not allowed"
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-		return msg
-	}
-	o := r.Header.Get("Origin")
-	if o == "" {
-		return ""
-	}
-	u, err := url.Parse(o)
-	if o == "null" || err != nil || u.Scheme == "" || u.Host == "" {
-		return msg
-	}
-	if s.origins[NormalizeOrigin(o)] {
-		return ""
-	}
-	if s.opt.RestrictHost && u.Scheme == "http" && loopbackHost(u.Host) && hostPort(u.Host) == hostPort(r.Host) {
-		return ""
-	}
-	return msg
-}
-
-// hostPort returns the port of a host[:port] (80 when absent, the http default).
-func hostPort(h string) string {
-	if _, port, err := net.SplitHostPort(h); err == nil {
-		return port
-	}
-	return "80"
-}
-
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (w *statusWriter) WriteHeader(code int) {
-	if w.status == 0 {
-		w.status = code
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *statusWriter) Write(b []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.ResponseWriter.Write(b)
-}
-
-func loopbackHost(hostport string) bool {
-	host := hostport
-	if h, _, err := net.SplitHostPort(hostport); err == nil {
-		host = h
-	}
-	host = strings.ToLower(strings.Trim(host, "[]"))
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 // --- JSON -------------------------------------------------------------------
 
-// oneStop is a message with one full stop at its end: an error made of another
-// error's sentence and a full stop of its own would end with two.
-func oneStop(m string) string {
-	if strings.HasSuffix(m, "..") && !strings.HasSuffix(m, "...") {
-		return m[:len(m)-1]
-	}
-	return m
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	if e, ok := v.(errorBody); ok {
-		e.Message = oneStop(e.Message)
-		v = e
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		http.Error(w, `{"error":"internal","message":"Could not encode the response."}`, http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	w.Write(buf.Bytes())
-}
-
-type errorBody struct {
-	Error   string `json:"error"`
-	Message string `json:"message"`
-	// Via and Owned: how a person owns the spaces an owns_spaces answer names, and which.
-	Via     string   `json:"via,omitempty"`
-	Owned   []string `json:"owned,omitempty"`
-	Current any      `json:"current,omitempty"`
-	// Provider is the id of the provider an error of a connection is about.
-	Provider string `json:"provider,omitempty"`
-	// Host is the host a refused connection is about (partial_unsupported).
-	Host string `json:"host,omitempty"`
-	// Repo is the empty repository a failed space creation left on the platform.
-	Repo *repoRefResp `json:"repo,omitempty"`
-	// AssetsRepo is the attachment repository made with the space's (milestone 3.1).
-	AssetsRepo *repoRefResp `json:"assetsRepo,omitempty"`
-	// InstallURL is where the App is installed (app_not_installed).
-	InstallURL string `json:"installUrl,omitempty"`
-	// Permission is the first permission an App lacks (app_missing_permission),
-	// or the permission key a refused route needs (forbidden, feature_off).
-	Permission string `json:"permission,omitempty"`
-	// Feature is the tenant feature that is off (feature_off).
-	Feature string `json:"feature,omitempty"`
-	// Tenant, Start and Verify: the organisation a session has not proved itself to (tenant_sso_required,
-	// passkey_required, session_expired_for_tenant, tenant_disabled), where its single sign-on starts, and
-	// what it asks for.
-	Tenant string      `json:"tenant,omitempty"`
-	Start  string      `json:"start,omitempty"`
-	Verify *verifyResp `json:"verify,omitempty"`
-	// What some refusals are about (docs/api.md, "Daily text refusals"): a
-	// request header, a field of an interface.
-	Header string `json:"header,omitempty"`
-	Field  string `json:"field,omitempty"`
-	// Accounts is how many accounts a refused provider deletion would have left without a way in.
-	Accounts *int `json:"accounts,omitempty"`
-	// Methods and SignIn are what a person can verify again with (reverify_required): passkey, password, email,
-	// signin; and the providers of signin.
-	Methods []string            `json:"methods,omitempty"`
-	SignIn  []auth.SignInOption `json:"signin,omitempty"`
-	// Plan is what a change would stop, by tenant (confirm_required).
-	Plan []any `json:"plan,omitempty"`
-	// Organization is the organisation that manages an email domain (domain_managed).
-	Organization *auth.OrgRef `json:"organization,omitempty"`
-	// SSO is where an sso_required answer sends the person: the answer of
-	// POST /api/auth/discover for the address (absent when it routes nowhere).
-	SSO *auth.Discovered `json:"sso,omitempty"`
-	// What a refused group request is about: how many spaces and provider
-	// entries keep a group, the ids of people that do not exist.
-	Spaces *int `json:"spaces,omitempty"`
-	// Reason says what is wrong with a configuration (invalid, of a provider).
-	Reason string `json:"reason,omitempty"`
-	// Connections is how many people are connected through a provider that cannot
-	// be removed (provider_in_use).
-	Connections *int     `json:"connections,omitempty"`
-	Mappings    *int     `json:"mappings,omitempty"`
-	Missing     []string `json:"missing,omitempty"`
-	// What a refused quota is about (quota_exceeded): which one, its limit, and
-	// what is used.
-	Quota string `json:"quota,omitempty"`
-	Limit *int64 `json:"limit,omitempty"`
-	Used  *int64 `json:"used,omitempty"`
-	// What file_too_large is about: the size of the file (absent when the body
-	// was cut off at the limit) and its name; the limit is Limit.
-	Size *int64 `json:"size,omitempty"`
-	Name string `json:"name,omitempty"`
-	// What the storage refusals say (see "Server storage"): remote_required has
-	// the requirement and, for an existing space, its deadline; not_cached says
-	// whether a fetch goes on; restoring says how far the restore is; an
-	// unavailable restore carries the remote's errorCode.
-	Require   string `json:"require,omitempty"`
-	Deadline  string `json:"deadline,omitempty"`
-	Fetching  *bool  `json:"fetching,omitempty"`
-	Phase     string `json:"phase,omitempty"`
-	ErrorCode string `json:"errorCode,omitempty"`
-}
-
-// codedError is a 400 whose error code is code, with what it is about.
-type codedError struct{ code, header, field, msg string }
-
-func (e *codedError) Error() string { return e.msg }
-
-func (e *codedError) body() errorBody {
-	return errorBody{Error: e.code, Message: e.msg, Header: e.header, Field: e.field}
-}
-
-func writeCoded(w http.ResponseWriter, e *codedError) { writeJSON(w, http.StatusBadRequest, e.body()) }
-
-// draftConflictBody is the 409 of the draft endpoints: the draft there is (or
-// null) and the page as the file has it. Unlike errorBody, draft is always present.
-type draftConflictBody struct {
-	Error   string     `json:"error"`
-	Message string     `json:"message"`
-	Draft   *draftResp `json:"draft"`
-	Current pageResp   `json:"current"`
-	// Committed is there when the draft is gone because the server applied it
-	// and the file is still as that left it.
-	Committed *committedResp `json:"committed,omitempty"`
-}
-
-// committedResp is drafts.Committed: the version of the draft the server
-// applied, the rev of the file it made, and the rev the draft's text stands
-// for (the page's textRev).
-type committedResp struct {
-	Version string `json:"version"`
-	Rev     string `json:"rev"`
-	TextRev string `json:"textRev"`
-}
-
+// toCommittedResp is a draft the server applied, as the API shows it.
 func toCommittedResp(c *drafts.Committed) *committedResp {
 	if c == nil {
 		return nil
@@ -809,88 +480,38 @@ func toCommittedResp(c *drafts.Committed) *committedResp {
 	return r
 }
 
-func writeError(w http.ResponseWriter, status int, code, msg string) {
-	// Whatever the message was made from, it goes out as a sentence.
-	writeJSON(w, status, errorBody{Error: code, Message: sentence.End(msg)})
-}
-
-// readJSON decodes the request body into v. An empty body is accepted when
-// optional is true. Invalid UTF-8 is refused outright: encoding/json would
-// silently replace it, and the API promises 400 for it.
+// readJSON decodes the request body into v (localapi.ReadJSON), at most
+// --max-body bytes.
 func (s *server) readJSON(w http.ResponseWriter, r *http.Request, v any, optional bool) bool {
-	return s.readJSONMax(w, r, v, optional, s.opt.MaxBody)
+	return localapi.ReadJSON(w, r, v, optional, s.opt.MaxBody)
 }
 
 func (s *server) readJSONMax(w http.ResponseWriter, r *http.Request, v any, optional bool, max int64) bool {
-	ct := r.Header.Get("Content-Type")
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, max))
-	if err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			writeError(w, http.StatusRequestEntityTooLarge, "invalid", fmt.Sprintf("The request body is larger than %d bytes.", max))
-		} else {
-			writeError(w, http.StatusBadRequest, "invalid", "Could not read the request body.")
-		}
-		return false
-	}
-	if len(bytes.TrimSpace(raw)) == 0 && optional {
-		return true
-	}
-	if mt, _, err := mime.ParseMediaType(ct); err != nil || mt != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "invalid", "Send the body as application/json.")
-		return false
-	}
-	if !utf8.Valid(raw) {
-		writeError(w, http.StatusBadRequest, "invalid", "The request body is not valid UTF-8.")
-		return false
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if err := dec.Decode(v); err != nil {
-		var inv *space.InvalidError
-		if errors.As(err, &inv) && inv.Code != "" {
-			writeCoded(w, &codedError{code: inv.Code, msg: inv.Msg})
-			return false
-		}
-		writeError(w, http.StatusBadRequest, "invalid", "The request body is not valid JSON for this endpoint: "+err.Error()+".")
-		return false
-	}
-	if dec.More() {
-		writeError(w, http.StatusBadRequest, "invalid", "The request body has data after the JSON value.")
-		return false
-	}
-	return true
+	return localapi.ReadJSON(w, r, v, optional, max)
 }
 
 // --- errors -----------------------------------------------------------------
 
+// fail answers err: the server's own error types here, the rest as the
+// handlers of localapi answer them (localapi.Fail).
 func (s *server) fail(w http.ResponseWriter, err error) {
+	if !s.failServer(w, err) {
+		localapi.Fail(w, err, s.log)
+	}
+}
+
+// failServer answers err when it is one of the server's own error types, and
+// reports whether it did. Its cases keep the order they had in the one switch
+// fail was before localapi.Fail took the engine's errors (see there).
+func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var (
-		inv   *space.InvalidError
-		bq    badQuery
-		ce    *space.ConflictError
-		tce   *space.TypeConflictError
-		tpce  *space.TemplateConflictError
-		tple  *space.TemplateError
-		fixe  *space.FixError
-		vce   *space.ViewsConflictError
-		tce2  *space.TagChangedError
-		tee   *space.TagExistsError
-		tle   *space.TagTooLargeError
-		tve   *space.TagViewsFullError
-		pce   *space.PinsConflictError
-		ple   *space.PinLimitError
-		ae    *auth.Error
-		te    *tokens.Error
-		dc    *drafts.Conflict
-		ue    *space.UnavailableError
-		urle  *gitstore.URLError
-		hoste *gitstore.HostError
-		qe    *spaces.QuotaError
-		ftl   *space.FileTooLargeError
-		nrs   *spaces.NotRestorable
-		hre   *heirRequiredError
+		ae  *auth.Error
+		te  *tokens.Error
+		dc  *drafts.Conflict
+		qe  *spaces.QuotaError
+		nrs *spaces.NotRestorable
+		hre *heirRequiredError
 	)
-	var coded *codedError
 	var ghe *connections.Error
 	var req *spaces.RequiredError
 	var pue *spaces.PartialUnsupportedError
@@ -900,7 +521,6 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 	var full *spaces.SpaceFullError
 	var setErr *settings.Error
 	var secErr *secrets.Error
-	var nc *space.NotCachedError
 	var rst *spaces.RestoringError
 	var rf *spaces.RestoreFailed
 	switch {
@@ -930,12 +550,6 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "conflict", "A personal space is restored with its person: restore the person.")
 	case errors.As(err, &nrs):
 		writeError(w, http.StatusConflict, "conflict", nrs.Error())
-	case errors.As(err, &ftl):
-		var size int64
-		if ftl.Size > 0 {
-			size = ftl.Size
-		}
-		tooLarge(w, ftl.Limit, size, ftl.Name)
 	case errors.As(err, &riu):
 		writeError(w, http.StatusConflict, "repo_in_use", riu.Error())
 	case errors.Is(err, spaces.ErrTargetBound):
@@ -965,14 +579,6 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "no_storage_target", "This organization has no storage target to make a space at: ask its administrators to set one up, or pick another storage mode.")
 	case errors.As(err, &full):
 		writeError(w, http.StatusInsufficientStorage, "space_full", full.Error())
-	case errors.As(err, &nc):
-		retry := "60"
-		if nc.Fetching {
-			retry = "5"
-		}
-		w.Header().Set("Retry-After", retry)
-		f := nc.Fetching
-		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "not_cached", Message: nc.Error(), Fetching: &f})
 	case errors.As(err, &rst):
 		w.Header().Set("Retry-After", "5")
 		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "restoring", Message: rst.Error(), Phase: rst.Phase})
@@ -1001,8 +607,6 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 			status = http.StatusNotFound
 		}
 		writeError(w, status, secErr.Code, secErr.Msg)
-	case errors.As(err, &coded):
-		writeCoded(w, coded)
 	case errors.As(err, &te):
 		s.failToken(w, te)
 	case errors.As(err, &ae):
@@ -1014,20 +618,8 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		}
 		writeJSON(w, http.StatusConflict, draftConflictBody{Error: "conflict",
 			Message: "The draft on the server is not the one you meant; here is what there is.", Draft: draft, Current: toPage(dc.Current), Committed: toCommittedResp(dc.Committed)})
-	case errors.As(err, &ue):
-		writeError(w, http.StatusServiceUnavailable, "unavailable", ue.Msg)
-	case errors.As(err, &urle):
-		writeError(w, http.StatusBadRequest, "invalid", urle.Msg)
-	case errors.As(err, &hoste):
-		writeError(w, http.StatusForbidden, "forbidden", hoste.Error())
 	case errors.Is(err, spaces.ErrNoAssets):
 		writeError(w, http.StatusNotFound, "not_found", "This space has no attachment repository.")
-	case errors.Is(err, space.ErrNoRemote):
-		writeError(w, http.StatusNotFound, "not_found", "This space has no remote repository.")
-	case errors.Is(err, space.ErrDiverged):
-		writeError(w, http.StatusConflict, "conflict", "Both the space and the repository have content of their own, and the server will not merge two histories; make a new space for that repository.")
-	case errors.Is(err, space.ErrNotTip), errors.Is(err, space.ErrNothingToAccept):
-		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, spaces.ErrConnected):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.As(err, &qe):
@@ -1068,80 +660,19 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "last_owner", "A space needs at least one owner; make someone else an owner first.")
 	case errors.Is(err, spaces.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid", strings.TrimPrefix(err.Error(), spaces.ErrInvalid.Error()+": "))
-	case errors.Is(err, space.ErrClosed):
-		writeError(w, http.StatusInternalServerError, "internal", "The server is shutting down; try again when it is back.")
-	case errors.Is(err, space.ErrNoVersion):
-		writeError(w, http.StatusNotFound, "not_found", "That commit is not a version of this page.")
-	case errors.Is(err, space.ErrNoFolder):
-		writeError(w, http.StatusNotFound, "not_found", "No such folder.")
-	case errors.Is(err, space.ErrNotEmpty):
-		writeError(w, http.StatusConflict, "conflict", "The folder holds pages; remove them first, or ask for them to go with it.")
-	case errors.Is(err, space.ErrNotFound):
-		writeError(w, http.StatusNotFound, "not_found", "No such page.")
-	case errors.Is(err, space.ErrExists), errors.Is(err, fs.ErrExist):
-		writeError(w, http.StatusConflict, "exists", "It already exists.")
-	case errors.As(err, &vce):
-		writeJSON(w, http.StatusConflict, viewsConflict(vce))
-	case errors.As(err, &tce2):
-		writeJSON(w, http.StatusConflict, errorBody{Error: "tag_changed", Message: "The tag is on another number of pages than you were shown; here is the number now.", Current: map[string]int{"pages": tce2.Pages}})
-	case errors.As(err, &tee):
-		writeJSON(w, http.StatusConflict, errorBody{Error: "exists", Message: "A tag with that name exists; say to merge into it.", Current: map[string]int{"pages": tee.Pages}})
-	case errors.As(err, &tle):
-		writeJSON(w, http.StatusConflict, errorBody{Error: "too_large", Message: "The tag is on more pages than one change may rewrite.", Current: map[string]int{"pages": tle.Pages, "max": tle.Max}})
-	case errors.As(err, &tve):
-		writeError(w, http.StatusConflict, "views_full", "The two tags have more saved views together than a tag may have.")
-	case errors.As(err, &pce):
-		writeJSON(w, http.StatusConflict, errorBody{Error: "conflict", Message: "The pins changed since you opened them; here is how they are now.", Current: toPins("", pce.Current)})
-	case errors.As(err, &ple):
-		writeJSON(w, http.StatusConflict, errorBody{Error: "pin_limit", Message: "The folder has as many pinned pages as it may.", Current: map[string]int{"max": ple.Max}})
-	case errors.As(err, &fixe):
-		writeJSON(w, http.StatusBadRequest, errorBody{Error: fixe.Code, Message: fixe.Msg})
-	case errors.As(err, &tple):
-		writeJSON(w, http.StatusBadRequest, errorBody{Error: tple.Code, Message: tple.Msg})
-	case errors.As(err, &tpce):
-		body := errorBody{Error: "conflict", Message: "The template changed since you opened it, or is not there; here is how it is now."}
-		if tpce.Current != nil {
-			body.Current = toTemplate(*tpce.Current, true)
-		}
-		writeJSON(w, http.StatusConflict, body)
-	case errors.As(err, &tce):
-		body := errorBody{Error: "conflict", Message: "The type changed since you opened it, or is not there; here is how it is now."}
-		if tce.Current != nil {
-			body.Current = toType(*tce.Current)
-		}
-		writeJSON(w, http.StatusConflict, body)
-	case errors.As(err, &ce):
-		writeJSON(w, http.StatusConflict, errorBody{Error: "conflict",
-			Message: "The page changed since you opened it; here is the current version.", Current: toPage(ce.Current)})
-	case errors.As(err, &bq):
-		writeError(w, http.StatusBadRequest, "invalid", bq.Error())
-	case errors.As(err, &inv):
-		if inv.Code != "" {
-			writeCoded(w, &codedError{code: inv.Code, msg: inv.Msg})
-			break
-		}
-		writeError(w, http.StatusBadRequest, "invalid", inv.Msg)
-	case errors.Is(err, index.ErrInvalidQuery):
-		writeError(w, http.StatusBadRequest, "invalid", strings.TrimPrefix(err.Error(), index.ErrInvalidQuery.Error()+": "))
 	default:
-		s.log.Error("request failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal", "Something went wrong on the server.")
+		return false
 	}
-}
-
-type repoRefResp struct {
-	ID       int64  `json:"id"`
-	FullName string `json:"fullName"`
-	HTMLURL  string `json:"htmlUrl"`
+	return true
 }
 
 func (s *server) failConnection(w http.ResponseWriter, e *connections.Error) {
 	body := errorBody{Error: e.Code, Message: e.Msg, Provider: e.Provider}
 	if e.Repo != nil {
-		body.Repo = &repoRefResp{e.Repo.ID, e.Repo.FullName, e.Repo.HTMLURL}
+		body.Repo = &repoRefResp{ID: e.Repo.ID, FullName: e.Repo.FullName, HTMLURL: e.Repo.HTMLURL}
 	}
 	if e.AssetsRepo != nil {
-		body.AssetsRepo = &repoRefResp{e.AssetsRepo.ID, e.AssetsRepo.FullName, e.AssetsRepo.HTMLURL}
+		body.AssetsRepo = &repoRefResp{ID: e.AssetsRepo.ID, FullName: e.AssetsRepo.FullName, HTMLURL: e.AssetsRepo.HTMLURL}
 	}
 	if len(e.Missing) > 0 {
 		body.Missing = e.Missing
@@ -1171,7 +702,14 @@ func (s *server) failAuth(w http.ResponseWriter, e *auth.Error) {
 		if e.Status == http.StatusTooManyRequests {
 			w.Header().Set("Retry-After", strconv.Itoa(max(int((e.RetryAfter+time.Second-1)/time.Second), 1)))
 		}
-		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: e.Msg, Accounts: e.Accounts, Organization: e.Organization, SSO: e.SSO, Via: e.Via, Owned: e.Spaces, Reason: e.Reason})
+		body := errorBody{Error: e.Code, Message: e.Msg, Accounts: e.Accounts, Via: e.Via, Owned: e.Spaces, Reason: e.Reason}
+		if e.Organization != nil {
+			body.Organization = e.Organization
+		}
+		if e.SSO != nil {
+			body.SSO = e.SSO
+		}
+		writeJSON(w, e.Status, body)
 	case auth.Invalid:
 		writeError(w, http.StatusBadRequest, "invalid", e.Msg)
 	case auth.Unauthenticated:
@@ -1195,92 +733,6 @@ func (s *server) failAuth(w http.ResponseWriter, e *auth.Error) {
 }
 
 // --- resources --------------------------------------------------------------
-
-func rfc3339(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
-
-type pageResp struct {
-	ID      string    `json:"id"`
-	Path    string    `json:"path"`
-	Folder  string    `json:"folder"`
-	Rev     string    `json:"rev"`
-	Updated string    `json:"updated"`
-	Meta    page.Meta `json:"meta"`
-	Header  string    `json:"header"`
-	Body    string    `json:"body"`
-	// EffectiveType is the type the page has: its header's, else its folder's.
-	EffectiveType string `json:"effectiveType"`
-	// PartialProps are the keys of meta that a listing holds only in part
-	// (the same list as the summary's); left out when there are none.
-	PartialProps []string `json:"partialProps,omitempty"`
-	// TextRev is in the answer to a save and a commit only: the rev the text
-	// that was sent stands for, before the link rewrites the save made
-	// (docs/api.md, "Typing during a save"). Equal to Rev when there were none.
-	TextRev string `json:"textRev,omitempty"`
-}
-
-// toSaved is toPage for the answer to a save or a commit, with textRev. A save
-// that wrote nothing (the draft was the file already) rewrote nothing either.
-func toSaved(p *space.Page) pageResp {
-	r := toPage(p)
-	r.TextRev = p.TextRev
-	if r.TextRev == "" {
-		r.TextRev = p.Rev
-	}
-	return r
-}
-
-func toPage(p *space.Page) pageResp {
-	m := p.Meta
-	if m == nil {
-		m = page.Meta{}
-	}
-	return pageResp{ID: p.ID, Path: p.Path, Folder: p.Folder, Rev: p.Rev, Updated: rfc3339(p.Updated), Meta: m, Header: p.Header, Body: p.Body, EffectiveType: p.EffectiveType, PartialProps: p.PartialProps}
-}
-
-type summaryResp struct {
-	ID       string   `json:"id"`
-	Path     string   `json:"path"`
-	Folder   string   `json:"folder"`
-	Title    string   `json:"title,omitempty"`
-	Subtitle string   `json:"subtitle,omitempty"`
-	Source   []string `json:"source"`
-	Label    string   `json:"label"`
-	Untitled bool     `json:"untitled"`
-	Tags     []string `json:"tags"`
-	Type     string   `json:"type"`
-	Created  string   `json:"created,omitempty"`
-	Updated  string   `json:"updated"`
-	Excerpt  string   `json:"excerpt"`
-	// Icon and Color are the page's own (a Lucide name or an emoji, one of the eight colours), from its header.
-	Icon  string `json:"icon,omitempty"`
-	Color string `json:"color,omitempty"`
-	// EffectiveType is the type the page has: its header's, else its folder's.
-	EffectiveType string `json:"effectiveType"`
-	// Props and Rev are there when the listing was asked for them (props=1).
-	Props json.RawMessage `json:"props,omitempty"`
-	Rev   string          `json:"rev,omitempty"`
-	// Body is the page's Markdown, there when the listing was asked for it
-	// (body=1).
-	Body *string `json:"body,omitempty"`
-	// PartialProps are the keys of props that are not the whole of the value
-	// in the file (see the index); left out when there are none.
-	PartialProps []string `json:"partialProps,omitempty"`
-	// Pinned is there (true) when the page is pinned in the folder it is in.
-	Pinned bool `json:"pinned,omitempty"`
-}
-
-func toSummary(s index.Summary, types space.TypeResolver) summaryResp {
-	return summaryResp{ID: s.ID, Path: s.Path, Folder: s.Folder, Title: s.Title, Subtitle: s.Subtitle, Source: nonNil(s.Sources), Label: s.Label,
-		Untitled: s.Untitled, Tags: s.Tags, Type: s.Type, Created: s.Created, Updated: rfc3339(s.Updated), Excerpt: s.Excerpt, Icon: s.Icon, Color: s.Color,
-		EffectiveType: types.For(s.Folder, s.Type), Props: s.Props, Rev: s.Rev, PartialProps: s.PartialProps}
-}
-
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
-}
 
 // boxOf is the server's box of sealed secrets: the space manager's (nil in
 // single-user mode, which has no secrets to keep).

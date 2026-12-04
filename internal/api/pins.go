@@ -9,16 +9,6 @@ import (
 	"petalbook.app/server/internal/space"
 )
 
-type pinsResp struct {
-	Folder string   `json:"folder,omitempty"`
-	Pins   []string `json:"pins"`
-	Rev    string   `json:"rev"`
-}
-
-func toPins(folder string, l space.PinList) pinsResp {
-	return pinsResp{Folder: folder, Pins: l.Pins, Rev: l.Rev}
-}
-
 // pinPage pins a page at the end of a folder's pins (or ahead of one that is
 // pinned), or takes one off them. Both are idempotent.
 func (s *server) pinPage(c *call) {

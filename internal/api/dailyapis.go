@@ -658,14 +658,14 @@ func (s *server) build(scope string, b apiBody, old *storedAPI) (storedAPI, dail
 				}
 			}
 			if enc == "" {
-				return storedAPI{}, a, &codedError{code: codeHeaderNoValue, header: h.Name, msg: "The header " + h.Name + " has no value yet; give one."}
+				return storedAPI{}, a, &codedError{Code: codeHeaderNoValue, Header: h.Name, Msg: "The header " + h.Name + " has no value yet; give one."}
 			}
 			// A kept value goes only to the request it was given for: with any
 			// change to the address (its path and query too) it is given again,
 			// by someone who knows it.
 			if a.URL != old.URL {
-				return storedAPI{}, a, &codedError{code: codeHeaderValueAgain, header: h.Name,
-					msg: "The address is not the one the value of the header " + h.Name + " was given for; give the value again."}
+				return storedAPI{}, a, &codedError{Code: codeHeaderValueAgain, Header: h.Name,
+					Msg: "The address is not the one the value of the header " + h.Name + " was given for; give the value again."}
 			}
 			box := s.spaces.Secrets()
 			if box == nil {
@@ -686,7 +686,7 @@ func (s *server) build(scope string, b apiBody, old *storedAPI) (storedAPI, dail
 	if err != nil {
 		var ce *dailyfetch.CodedError
 		if errors.As(err, &ce) {
-			return storedAPI{}, a, &codedError{code: ce.Code, field: ce.Field, msg: ce.Msg}
+			return storedAPI{}, a, &codedError{Code: ce.Code, Field: ce.Field, Msg: ce.Msg}
 		}
 		return storedAPI{}, a, &space.InvalidError{Msg: err.Error()}
 	}
@@ -714,13 +714,13 @@ func (s *server) build(scope string, b apiBody, old *storedAPI) (storedAPI, dail
 func jsonCoded(prefix string, err error) error {
 	var inv *space.InvalidError
 	if errors.As(err, &inv) && inv.Code != "" {
-		return &codedError{code: inv.Code, msg: sentence.End(prefix + inv.Msg)}
+		return &codedError{Code: inv.Code, Msg: sentence.End(prefix + inv.Msg)}
 	}
 	return &space.InvalidError{Msg: sentence.End(prefix + err.Error())}
 }
 
 func badLangError(tag string) error {
-	return &codedError{code: space.CodeBadLanguage, msg: fmt.Sprintf("%q is not a language tag like zh-Hans, en or pt-BR.", tag)}
+	return &codedError{Code: space.CodeBadLanguage, Msg: fmt.Sprintf("%q is not a language tag like zh-Hans, en or pt-BR.", tag)}
 }
 
 // adminPutDailyAPI makes or changes an interface. A built-in one is only
@@ -782,7 +782,7 @@ func (s *server) putBuiltinFromAPI(c *call, scope string, p dailyfetch.Provider,
 	def, _ := p.WithOptions(nil)
 	same := func(field, got, want string) error {
 		if got != "" && got != want && !(field == "url" && got == def.URL) {
-			return &codedError{code: codeBuiltin, field: field, msg: "The " + field + " of the built-in interface " + p.ID + " cannot be changed."}
+			return &codedError{Code: codeBuiltin, Field: field, Msg: "The " + field + " of the built-in interface " + p.ID + " cannot be changed."}
 		}
 		return nil
 	}
@@ -798,7 +798,7 @@ func (s *server) putBuiltinFromAPI(c *call, scope string, p dailyfetch.Provider,
 		if len(b.Headers) > 0 {
 			field = "headers"
 		}
-		s.fail(c.w, &codedError{code: codeBuiltin, field: field, msg: "The " + field + " of the built-in interface " + p.ID + " cannot be changed."})
+		s.fail(c.w, &codedError{Code: codeBuiltin, Field: field, Msg: "The " + field + " of the built-in interface " + p.ID + " cannot be changed."})
 		return
 	}
 	in := providerBody{Enabled: b.Enabled, Refresh: b.Refresh, Minutes: b.RefreshMinutes, RPS: b.RPS}
@@ -912,7 +912,7 @@ func (s *server) deleteDailyAPI(c *call, scope string) {
 		}
 		if !found {
 			if _, ok := dailyfetch.ProviderByID(id); ok {
-				return &codedError{code: codeBuiltin, msg: "A built-in interface cannot be deleted; switch it off."}
+				return &codedError{Code: codeBuiltin, Msg: "A built-in interface cannot be deleted; switch it off."}
 			}
 			return errNoInterface
 		}
@@ -1008,7 +1008,7 @@ func (s *server) tryDailyAPI(c *call, scope string) {
 		writeJSON(c.w, http.StatusBadRequest, struct {
 			errorBody
 			Result dailyfetch.ProbeResult `json:"result"`
-		}{e.body(), res})
+		}{e.Body(), res})
 		return
 	}
 	writeJSON(c.w, http.StatusOK, res)
@@ -1022,12 +1022,12 @@ func (s *server) tryDailyAPI(c *call, scope string) {
 func probeRefusal(res dailyfetch.ProbeResult) *codedError {
 	switch res.Code {
 	case dailyfetch.CodeNotJSON, dailyfetch.CodeTooLarge:
-		return &codedError{code: res.Code, msg: res.Message}
+		return &codedError{Code: res.Code, Msg: res.Message}
 	}
 	for _, want := range []string{dailyfetch.CodePathRevealsSecret, dailyfetch.CodePathError} {
 		for _, pe := range res.PathErrors {
 			if pe.Code == want {
-				return &codedError{code: want, field: pe.Field, msg: pe.Message}
+				return &codedError{Code: want, Field: pe.Field, Msg: pe.Message}
 			}
 		}
 	}

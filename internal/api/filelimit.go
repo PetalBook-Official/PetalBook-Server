@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"net/http"
 
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
@@ -48,21 +47,6 @@ func (s *server) bindDraftFileLimit() {
 // fileLimit is fileLimitFor the caller's tenant.
 func (s *server) fileLimit(c *call) int64 {
 	return s.fileLimitFor(c.r.Context(), c.tenant())
-}
-
-// tooLarge answers 413 file_too_large. size is 0 when the body was cut off at
-// the limit and its size is not known.
-func tooLarge(w http.ResponseWriter, limit, size int64, name string) {
-	writeJSON(w, http.StatusRequestEntityTooLarge, fileTooLargeBody(limit, size, name))
-}
-
-func fileTooLargeBody(limit, size int64, name string) errorBody {
-	b := errorBody{Error: "file_too_large", Name: name, Limit: &limit,
-		Message: "The file is larger than " + sizeText(limit) + ", the most a file may be here."}
-	if size > 0 {
-		b.Size = &size
-	}
-	return b
 }
 
 // checkSize refuses a file of size bytes over the caller's limit, answering

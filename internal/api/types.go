@@ -1,39 +1,12 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/space"
 )
-
-type typeFieldResp struct {
-	Key     string          `json:"key"`
-	Title   string          `json:"title"`
-	Kind    string          `json:"kind"`
-	Options []string        `json:"options,omitempty"`
-	Schema  json.RawMessage `json:"schema"`
-}
-
-type typeResp struct {
-	Name   string          `json:"name"`
-	Title  string          `json:"title"`
-	Fields []typeFieldResp `json:"fields"`
-	Icon   string          `json:"icon,omitempty"`
-	Color  string          `json:"color,omitempty"`
-	Error  string          `json:"error,omitempty"`
-	Rev    string          `json:"rev"`
-}
-
-func toType(t space.TypeInfo) typeResp {
-	out := typeResp{Name: t.Name, Title: t.Title, Fields: make([]typeFieldResp, len(t.Fields)), Icon: t.Icon, Color: t.Color, Error: t.Error, Rev: t.Rev}
-	for i, f := range t.Fields {
-		out.Fields[i] = typeFieldResp{Key: f.Key, Title: f.Title, Kind: f.Kind, Options: f.Options, Schema: f.Schema}
-	}
-	return out
-}
 
 func (s *server) getTypes(c *call) {
 	types, bindings, err := c.sp.Space.Types()

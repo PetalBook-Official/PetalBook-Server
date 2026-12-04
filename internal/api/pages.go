@@ -39,11 +39,6 @@ func queryTags(v url.Values) ([]string, bool) {
 	return out, true
 }
 
-// badQuery is a listing parameter that cannot be used: 400 invalid.
-type badQuery string
-
-func (e badQuery) Error() string { return string(e) }
-
 // parseListQuery reads the parameters of a listing (GET …/pages, and the
 // listing tools of /mcp) into a query. body says that the bodies were asked for
 // too (body=1).
@@ -271,15 +266,6 @@ func parseFilters(raw string) ([]index.Filter, error) {
 		out[i] = index.Filter{Key: f.Key, Op: f.Op, Values: f.Values}
 	}
 	return out, nil
-}
-
-type draftResp struct {
-	Version string    `json:"version"`
-	BaseRev string    `json:"baseRev"`
-	Meta    page.Meta `json:"meta"`
-	Body    string    `json:"body"`
-	Updated string    `json:"updated"`
-	Stale   bool      `json:"stale"`
 }
 
 func toDraftResp(d *drafts.Draft) *draftResp {

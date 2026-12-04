@@ -169,7 +169,11 @@ func (s *server) enter(c *call, tenant string) bool {
 		return true
 	}
 	e := g.Error()
-	writeJSON(c.w, e.Status, errorBody{Error: e.Code, Message: e.Msg, Tenant: g.Tenant, Start: g.Start, Verify: toVerify(g)})
+	body := errorBody{Error: e.Code, Message: e.Msg, Tenant: g.Tenant, Start: g.Start}
+	if v := toVerify(g); v != nil {
+		body.Verify = v
+	}
+	writeJSON(c.w, e.Status, body)
 	return false
 }
 
