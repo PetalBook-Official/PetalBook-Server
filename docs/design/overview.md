@@ -174,8 +174,9 @@ set's own rule is unchanged: it may not import the client set, and not
 - `internal/localstate`: the engine's file, `local.db`, which holds that state.
 - `internal/drafts`: the draft engine, which takes a database and the spaces it
   is given and knows nothing of tenants.
-- `internal/importer`, `internal/webui` and `internal/cmdenv`: the import of
-  Markdown, the embedded web app, and the reading of `PETALBOOK_<FLAG>`.
+- `internal/importer`, `internal/webui`, `internal/webdist` and
+  `internal/cmdenv`: the import of Markdown, the server for the web app, the
+  embedded build it serves, and the reading of `PETALBOOK_<FLAG>`.
 
 `internal/perm` stays server-only, as above: the engine has no roles. Roles and
 permissions are decided in `internal/authz` and `internal/api`, never in the

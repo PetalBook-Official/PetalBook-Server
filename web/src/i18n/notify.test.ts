@@ -6,7 +6,7 @@ import { NOTIFY_KINDS } from '@/api/types'
 import { describeNotification } from '@/components/notifications/notifyText'
 import { tn } from './notify'
 
-// notifyKinds.json is written by a Go test (internal/store/notifications_test.go) from store.NotifyKinds, so a kind added
+// notifyKinds.json is written by a Go test (internal/userstate/notifykinds_test.go) from userstate.NotifyKindNames, so a kind added
 // there fails this test until the web app lists it, filters by it and has its sentence in both languages.
 describe('the notification kinds of the server', () => {
   it('are the kinds the web app lists', () => {

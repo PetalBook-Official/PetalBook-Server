@@ -36,12 +36,12 @@ web:
 	npm --prefix web ci
 	npm --prefix web run build
 
-# The copy of the web app that internal/webui embeds; git ignores it, and
+# The copy of the web app that internal/webdist embeds; git ignores it, and
 # "make clean" removes it again. Old files go first so a renamed asset does not
 # linger in the binary.
 embed-web: web
-	find internal/webui/dist -mindepth 1 ! -name placeholder.txt -delete
-	cp -R web/dist/. internal/webui/dist/
+	find internal/webdist/dist -mindepth 1 ! -name placeholder.txt -delete
+	cp -R web/dist/. internal/webdist/dist/
 
 # The single binary with the web app embedded.
 release: embed-web
@@ -95,7 +95,7 @@ run: build
 
 clean:
 	rm -f petalbook petalbook-engine
-	find internal/webui/dist -mindepth 1 ! -name placeholder.txt -delete
+	find internal/webdist/dist -mindepth 1 ! -name placeholder.txt -delete
 
 # The web app's API contract tests, which run only against the real server
 # (npm test leaves them out). PETALBOOK_RECORD=1 records the shapes of the
@@ -226,7 +226,7 @@ cross-compile:
 # tools (initdb, pg_ctl, psql) and a Linux kernel with tmpfs casefold. Like
 # "check" it runs in lanes: first the checks, PostgreSQL, and the case-folding
 # file system with the cross-compile side by side, then the release build (which
-# puts the web app into internal/webui, so it must not run beside the Go tests)
+# puts the web app into internal/webdist, so it must not run beside the Go tests)
 # with the contract tests that use its binary.
 check-full:
 	@bash scripts/lanes.sh \

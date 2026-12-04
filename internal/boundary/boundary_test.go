@@ -54,15 +54,32 @@ var forbiddenExternal = []string{
 // the engine had no violations when this test was written.
 var knownExceptions = map[string]string{}
 
+// testSupportPackages are packages only tests of the engine and client sets
+// may import. They move out with those sets, so a test using one still needs
+// nothing of the server.
+var testSupportPackages = []string{"internal/testguard", "internal/userstate/userstatetest"}
+
+// testExternalOK are the standard-library paths the tests of the engine set
+// may import although the engine itself may not: the git storage's tests serve
+// a repository over HTTP.
+var testExternalOK = []string{"net/http"}
+
 type listed struct {
 	ImportPath string
 	Imports    []string
 }
 
-// importGraph is what each package under roots imports, from go list.
-func importGraph(t *testing.T, roots []string) map[string][]string {
+// importGraph is what each package under roots imports, from go list. With
+// tests, it is also what their test files import: the in-package and the
+// external test of a package are merged into the package, and the test binary
+// ("p.test") too, so a test that reaches a server package shows as the package
+// reaching it.
+func importGraph(t *testing.T, roots []string, tests bool) map[string][]string {
 	t.Helper()
 	args := []string{"list", "-deps", "-json"}
+	if tests {
+		args = append(args, "-test")
+	}
 	for _, p := range roots {
 		args = append(args, module+p)
 	}
@@ -79,18 +96,46 @@ func importGraph(t *testing.T, roots []string) map[string][]string {
 		if err := dec.Decode(&p); err != nil {
 			t.Fatal(err)
 		}
-		graph[p.ImportPath] = p.Imports
+		key := plainPath(p.ImportPath)
+		for _, imp := range p.Imports {
+			graph[key] = append(graph[key], plainPath(imp))
+		}
+		if _, ok := graph[key]; !ok {
+			graph[key] = nil
+		}
 	}
 	return graph
 }
 
-func TestEngineDoesNotImportServer(t *testing.T) {
+// plainPath is an import path without go list's test decoration: the
+// " [p.test]" of a package rebuilt for a test, the "_test" of an external test
+// package and the ".test" of a test binary.
+func plainPath(p string) string {
+	if i := strings.IndexByte(p, ' '); i >= 0 {
+		p = p[:i]
+	}
+	p = strings.TrimSuffix(p, ".test")
+	return strings.TrimSuffix(p, "_test")
+}
+
+func TestEngineDoesNotImportServer(t *testing.T) { checkEngine(t, false) }
+
+// The same for what the engine packages' tests import: a test file that
+// reaches a server package would stop that package moving out with the engine.
+func TestEngineTestsDoNotImportServer(t *testing.T) { checkEngine(t, true) }
+
+func checkEngine(t *testing.T, tests bool) {
 	readModule(t)
-	graph := importGraph(t, enginePackages)
+	graph := importGraph(t, enginePackages, tests)
 
 	engine := map[string]bool{}
 	for _, p := range enginePackages {
 		engine[module+p] = true
+	}
+	if tests {
+		for _, p := range testSupportPackages {
+			engine[module+p] = true
+		}
 	}
 
 	for _, root := range enginePackages {
@@ -106,7 +151,7 @@ func TestEngineDoesNotImportServer(t *testing.T) {
 					continue
 				}
 				parent[imp] = cur
-				if bad := violation(imp, engine); bad != "" {
+				if bad := violation(imp, engine); bad != "" && !(tests && testAllowed(imp)) {
 					// Report the first hit and do not descend into it, so
 					// its own imports do not add noise.
 					if _, ok := knownExceptions[root+" -> "+imp]; ok {
@@ -120,6 +165,16 @@ func TestEngineDoesNotImportServer(t *testing.T) {
 			}
 		}
 	}
+}
+
+// testAllowed says whether imp is one of testExternalOK or below one.
+func testAllowed(imp string) bool {
+	for _, p := range testExternalOK {
+		if imp == p || strings.HasPrefix(imp, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // violation says why imp is not allowed under the engine, or "" if it is.
@@ -149,11 +204,11 @@ func chain(parent map[string]string, to string) string {
 // clientPackages are the packages the client-only engine is built from above
 // the engine set: the command, the HTTP layer of one person's spaces, the
 // drafts, the statements of a person's own state and the file that keeps it,
-// the import of Markdown, the web app and the command helpers.
+// the import of Markdown, the web app (webui and its embedded build, webdist) and the command helpers.
 // The server imports them too; they import nothing of the server. Keep in step
 // with the design doc (overview.md §10, apps.md §5).
 var clientPackages = []string{
-	"cmd/petalbook-engine", "internal/localapi", "internal/userstate", "internal/localstate", "internal/drafts", "internal/importer", "internal/webui", "internal/cmdenv",
+	"cmd/petalbook-engine", "internal/localapi", "internal/userstate", "internal/localstate", "internal/drafts", "internal/importer", "internal/webui", "internal/webdist", "internal/cmdenv",
 }
 
 // clientForbiddenExternal are import paths the client set may not reach: mail,
@@ -172,17 +227,38 @@ var clientForbiddenExternal = []string{
 // a package of this module must be of the engine set or the client set, and
 // none of clientForbiddenExternal may be reached. Every package of
 // clientPackages must be reached, so the list cannot hold one that is gone.
-func TestClientDoesNotImportServer(t *testing.T) {
+func TestClientDoesNotImportServer(t *testing.T) { checkClient(t, false) }
+
+// The same for what the tests of the engine set and of the client set import,
+// so that none of them needs the server to run once those packages have moved.
+func TestClientTestsDoNotImportServer(t *testing.T) { checkClient(t, true) }
+
+func checkClient(t *testing.T, tests bool) {
 	readModule(t)
 	const root = "cmd/petalbook-engine"
-	graph := importGraph(t, []string{root})
+	roots := []string{root}
+	if tests {
+		roots = append(roots, enginePackages...)
+		roots = append(roots, clientPackages...)
+	}
+	graph := importGraph(t, roots, tests)
 	allowed := map[string]bool{}
 	for _, p := range append(append([]string{}, enginePackages...), clientPackages...) {
 		allowed[module+p] = true
 	}
-	start := module + root
-	parent := map[string]string{start: ""}
-	queue := []string{start}
+	if tests {
+		for _, p := range testSupportPackages {
+			allowed[module+p] = true
+		}
+	}
+	parent := map[string]string{}
+	var queue []string
+	for _, r := range roots {
+		if _, dup := parent[module+r]; !dup {
+			parent[module+r] = ""
+			queue = append(queue, module+r)
+		}
+	}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
@@ -195,7 +271,7 @@ func TestClientDoesNotImportServer(t *testing.T) {
 				if _, ok := knownExceptions[root+" -> "+imp]; ok {
 					continue
 				}
-				t.Errorf("the engine's command reaches %s (%s):\n  %s", imp, bad, chain(parent, imp))
+				t.Errorf("the engine's command or a test of the engine or client set reaches %s (%s):\n  %s", imp, bad, chain(parent, imp))
 				continue
 			}
 			queue = append(queue, imp)

@@ -8,8 +8,7 @@ import (
 
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
-	"petalbook.app/server/internal/spaces"
-	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/userstate"
 )
 
 func tagged(title string, tags ...any) page.Meta {
@@ -32,7 +31,7 @@ func TestDraftsSurviveATagRename(t *testing.T) {
 		}
 		put := func(pg *space.Page, rev string, meta page.Meta, body string) *Stored {
 			t.Helper()
-			s, err := f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, pg.ID, f.versions[pg.ID], rev, meta, body)
+			s, err := f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, pg.ID, f.versions[pg.ID], rev, meta, body)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -51,7 +50,7 @@ func TestDraftsSurviveATagRename(t *testing.T) {
 		}
 
 		// Get and GetMany: not stale, based on the file now, the new header.
-		d, err := f.svc.Get(ctx, f.sp, spaces.SingleID, p.ID, store.LocalUserID, cur.Rev)
+		d, err := f.svc.Get(ctx, f.sp, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, cur.Rev)
 		if err != nil || d == nil || d.Stale || d.BaseRev != cur.Rev || !strings.Contains(d.Body, "草稿里的新段") {
 			t.Fatalf("%+v %v", d, err)
 		}
@@ -59,7 +58,7 @@ func TestDraftsSurviveATagRename(t *testing.T) {
 			t.Fatalf("the draft still has the old tag: %v", got)
 		}
 		curQ, _ := f.sp.Get(q.ID)
-		many, err := f.svc.GetMany(ctx, f.sp, spaces.SingleID, store.LocalUserID, map[string]string{p.ID: cur.Rev, q.ID: curQ.Rev})
+		many, err := f.svc.GetMany(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, map[string]string{p.ID: cur.Rev, q.ID: curQ.Rev})
 		if err != nil || len(many) != 2 || many[p.ID].Stale || many[q.ID].Stale {
 			t.Fatalf("%+v %v", many, err)
 		}
@@ -82,7 +81,7 @@ func TestDraftsSurviveATagRename(t *testing.T) {
 		if tags := got.Meta.Tags(); !reflect.DeepEqual(tags, []string{"新", "留"}) || !strings.Contains(got.Body, "草稿里的新段，又改了。") {
 			t.Fatalf("%v %q", tags, got.Body)
 		}
-		c := f.svc.Committed(spaces.SingleID, p.ID, store.LocalUserID, got.Rev)
+		c := f.svc.Committed(userstate.LocalSpaceID, p.ID, userstate.LocalUserID, got.Rev)
 		if c == nil || c.Rev != got.Rev || c.TextRev == c.Rev || c.TextRev == "" {
 			t.Fatalf("%+v", c)
 		}
@@ -101,7 +100,7 @@ func TestADraftDoesNotWriteBackADeletedTag(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, "", p.Rev, tagged("甲", "旧"), "x\n\n新段。\n"); err != nil {
+		if _, err := f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, "", p.Rev, tagged("甲", "旧"), "x\n\n新段。\n"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := f.sp.ChangeTag(space.Author{}, space.TagChange{From: "旧", Pages: 1}); err != nil {

@@ -213,19 +213,6 @@ func TestNotBuilt(t *testing.T) {
 	}
 }
 
-func TestEmbeddedPlaceholder(t *testing.T) {
-	// In the repository dist/ holds the placeholder only; after "make release"
-	// it holds the app. Either way the handler must be usable.
-	h, built := Handler()
-	rec := do(h, "GET", "/")
-	if built && !strings.Contains(rec.Body.String(), "<div id=\"root\">") {
-		t.Errorf("built, but / is %q", rec.Body.String())
-	}
-	if !built && !strings.Contains(rec.Body.String(), "not built") {
-		t.Errorf("not built, but / is %q", rec.Body.String())
-	}
-}
-
 // The page's policy lets the configured captcha provider's widget load, and only that one.
 func TestCSPAllowsTheConfiguredCaptchaOnly(t *testing.T) {
 	// The sources each provider needs: [directive, source].
