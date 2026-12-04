@@ -28,8 +28,10 @@ const (
 	DefaultMax  = 10 * time.Minute
 	DefaultTick = 15 * time.Second
 
-	// batch is how many due drafts one sweep takes; more wait for the next tick.
-	batch = 50
+	// SweepBatch is how many due drafts one sweep takes; more wait for the next
+	// tick. (Named for the tests of a host, which fill more than a batch.)
+	SweepBatch = 50
+	batch      = SweepBatch
 	// retryAfter is how long a draft that failed for a reason that may pass
 	// (disk, Git) waits before the sweeper tries again.
 	retryAfter = time.Minute
@@ -49,7 +51,8 @@ const (
 	// exported; looking again costs a cached membership check, so a person who
 	// is given the role back sees it applied within this time without the
 	// sweeper spinning on it meanwhile.
-	deniedRetry = 10 * time.Minute
+	DeniedRetry = 10 * time.Minute
+	deniedRetry = DeniedRetry
 	// A draft whose space follows a remote that cannot be reached is kept, not
 	// held, and tried again after a delay that doubles each time up to a limit.
 	unavailableBase = 30 * time.Second
