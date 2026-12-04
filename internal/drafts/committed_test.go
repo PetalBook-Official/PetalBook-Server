@@ -8,8 +8,7 @@ import (
 
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
-	"petalbook.app/server/internal/spaces"
-	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/userstate"
 )
 
 // swept stores a draft of p with body, lets the sweeper apply it, and
@@ -43,21 +42,21 @@ func TestASweptDraftIsReportedAsCommittedToItsWriter(t *testing.T) {
 				t.Fatalf("%s: %v %+v", what, err, c)
 			}
 		}
-		_, err := f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, v, cur.Rev, meta, "three\n")
+		_, err := f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, v, cur.Rev, meta, "three\n")
 		check("put", err)
-		_, err = f.svc.Commit(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, v)
+		_, err = f.svc.Commit(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, v)
 		check("commit", err)
-		check("delete", f.svc.Delete(ctx, f.sp, spaces.SingleID, p.ID, store.LocalUserID, v, ""))
-		check("delete at the rev", f.svc.Delete(ctx, f.sp, spaces.SingleID, p.ID, store.LocalUserID, v, cur.Rev))
+		check("delete", f.svc.Delete(ctx, f.sp, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, v, ""))
+		check("delete at the rev", f.svc.Delete(ctx, f.sp, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, v, cur.Rev))
 		// The page read.
-		if got := f.svc.Committed(spaces.SingleID, p.ID, store.LocalUserID, cur.Rev); got == nil || *got != want {
+		if got := f.svc.Committed(userstate.LocalSpaceID, p.ID, userstate.LocalUserID, cur.Rev); got == nil || *got != want {
 			t.Fatalf("%+v", got)
 		}
 		// A draft stored again is the answer of its own: the record is spent.
-		if _, err := f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, "", cur.Rev, meta, "three\n"); err != nil {
+		if _, err := f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, "", cur.Rev, meta, "three\n"); err != nil {
 			t.Fatal(err)
 		}
-		if got := f.svc.Committed(spaces.SingleID, p.ID, store.LocalUserID, cur.Rev); got != nil {
+		if got := f.svc.Committed(userstate.LocalSpaceID, p.ID, userstate.LocalUserID, cur.Rev); got != nil {
 			t.Fatalf("%+v", got)
 		}
 	})
@@ -76,7 +75,7 @@ func TestTheCommittedRecordCarriesTextRevWhenTheSweepRewroteLinks(t *testing.T) 
 		if !strings.Contains(cur.Body, "新名.md") {
 			t.Fatalf("%q", cur.Body)
 		}
-		got := f.svc.Committed(spaces.SingleID, ref.ID, store.LocalUserID, cur.Rev)
+		got := f.svc.Committed(userstate.LocalSpaceID, ref.ID, userstate.LocalUserID, cur.Rev)
 		if got == nil || got.Version != v || got.Rev != cur.Rev || got.TextRev == "" || got.TextRev == cur.Rev {
 			t.Fatalf("%+v (file %s)", got, cur.Rev)
 		}
@@ -94,11 +93,11 @@ func TestTheCommittedRecordIsLeftOutOnceTheFileMovedOn(t *testing.T) {
 			t.Fatal(err)
 		}
 		var c *Conflict
-		_, err = f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, v, moved.Rev, meta, "three\n")
+		_, err = f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, v, moved.Rev, meta, "three\n")
 		if !errors.As(err, &c) || c.Draft != nil || c.Committed != nil || c.Current.Rev != moved.Rev {
 			t.Fatalf("%v %+v", err, c)
 		}
-		if got := f.svc.Committed(spaces.SingleID, p.ID, store.LocalUserID, moved.Rev); got != nil {
+		if got := f.svc.Committed(userstate.LocalSpaceID, p.ID, userstate.LocalUserID, moved.Rev); got != nil {
 			t.Fatalf("%+v", got)
 		}
 	})
@@ -109,11 +108,11 @@ func TestTheCommittedRecordIsOnlyForTheDraftsOwnUser(t *testing.T) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		v, cur := f.swept(p, "two\n")
-		if got := f.svc.Committed(spaces.SingleID, p.ID, "another-user", cur.Rev); got != nil {
+		if got := f.svc.Committed(userstate.LocalSpaceID, p.ID, "another-user", cur.Rev); got != nil {
 			t.Fatalf("%+v", got)
 		}
 		var c *Conflict
-		err := f.svc.Delete(ctx, f.sp, spaces.SingleID, p.ID, "another-user", v, "")
+		err := f.svc.Delete(ctx, f.sp, userstate.LocalSpaceID, p.ID, "another-user", v, "")
 		if !errors.As(err, &c) || c.Committed != nil {
 			t.Fatalf("%v %+v", err, c)
 		}
@@ -125,14 +124,14 @@ func TestANewStoreForgetsTheCommittedRecord(t *testing.T) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		_, cur := f.swept(p, "two\n")
-		if f.svc.Committed(spaces.SingleID, p.ID, store.LocalUserID, cur.Rev) == nil {
+		if f.svc.Committed(userstate.LocalSpaceID, p.ID, userstate.LocalUserID, cur.Rev) == nil {
 			t.Fatal("no record")
 		}
 		again, err := New(ctx, st, f.mgr, Config{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := again.Committed(spaces.SingleID, p.ID, store.LocalUserID, cur.Rev); got != nil {
+		if got := again.Committed(userstate.LocalSpaceID, p.ID, userstate.LocalUserID, cur.Rev); got != nil {
 			t.Fatalf("%+v", got)
 		}
 	})

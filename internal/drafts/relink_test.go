@@ -7,8 +7,7 @@ import (
 
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
-	"petalbook.app/server/internal/spaces"
-	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/userstate"
 )
 
 // A draft on a page whose links the service rewrites (a page it links to was
@@ -31,13 +30,13 @@ func TestDraftsSurviveALinkRewrite(t *testing.T) {
 		}
 
 		// Opening the page: the draft is not stale and shows the new path.
-		d, err := f.svc.Get(ctx, f.sp, spaces.SingleID, ref.ID, store.LocalUserID, cur.Rev)
+		d, err := f.svc.Get(ctx, f.sp, userstate.LocalSpaceID, ref.ID, userstate.LocalUserID, cur.Rev)
 		if err != nil || d == nil || d.Stale || d.BaseRev != cur.Rev || !strings.Contains(d.Body, "[目标](新名.md)") || !strings.Contains(d.Body, "草稿里的新段") {
 			t.Fatalf("%+v %v", d, err)
 		}
 		// Typing on in the open editor, still on the old base: not stale.
 		meta := page.Meta{{Key: "title", Value: "引用"}}
-		stored, err := f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, ref.ID, f.versions[ref.ID], ref.Rev, meta, "见[目标](目标.md)。\n\n草稿里的新段，又改了。\n")
+		stored, err := f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, ref.ID, f.versions[ref.ID], ref.Rev, meta, "见[目标](目标.md)。\n\n草稿里的新段，又改了。\n")
 		if err != nil || stored.Stale {
 			t.Fatalf("%+v %v", stored, err)
 		}
@@ -53,7 +52,7 @@ func TestDraftsSurviveALinkRewrite(t *testing.T) {
 		}
 
 		// An open editor saving with the rev it loaded (PUT page).
-		p, err := f.svc.SaveFile(ctx, f.sp, spaces.SingleID, store.LocalUserID, other.ID, other.Rev, page.Meta{{Key: "title", Value: "另一篇"}}, "[t](目标.md) 加字\n")
+		p, err := f.svc.SaveFile(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, other.ID, other.Rev, page.Meta{{Key: "title", Value: "另一篇"}}, "[t](目标.md) 加字\n")
 		if err != nil {
 			t.Fatalf("save with the old rev: %v", err)
 		}

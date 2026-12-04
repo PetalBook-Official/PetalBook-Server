@@ -4,12 +4,12 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/userstate"
 )
 
 func TestUnavailableDelayGrowsAndIsBounded(t *testing.T) {
 	s := &Service{backoff: map[string]int{}}
-	d := &store.Draft{SpaceID: "S", PageID: "P", UserID: "U"}
+	d := &userstate.Draft{SpaceID: "S", PageID: "P", UserID: "U"}
 	var got []time.Duration
 	for i := 0; i < 8; i++ {
 		got = append(got, s.unavailableDelay(d))
@@ -21,7 +21,7 @@ func TestUnavailableDelayGrowsAndIsBounded(t *testing.T) {
 		}
 	}
 	// Another draft starts again, and a success forgets the count.
-	other := &store.Draft{SpaceID: "S", PageID: "Q", UserID: "U"}
+	other := &userstate.Draft{SpaceID: "S", PageID: "Q", UserID: "U"}
 	if s.unavailableDelay(other) != 30*time.Second {
 		t.Fatal("the delay of one draft leaked into another")
 	}
@@ -31,7 +31,7 @@ func TestUnavailableDelayGrowsAndIsBounded(t *testing.T) {
 	}
 	// The memory of delays is bounded.
 	for i := 0; i < maxBackoffs+50; i++ {
-		s.unavailableDelay(&store.Draft{SpaceID: "S", PageID: "P", UserID: string(rune('a'+i%26)) + time.Duration(i).String()})
+		s.unavailableDelay(&userstate.Draft{SpaceID: "S", PageID: "P", UserID: string(rune('a'+i%26)) + time.Duration(i).String()})
 	}
 	if len(s.backoff) > maxBackoffs {
 		t.Fatalf("%d entries", len(s.backoff))

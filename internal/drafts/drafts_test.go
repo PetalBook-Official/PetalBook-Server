@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -15,9 +14,7 @@ import (
 
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
-	"petalbook.app/server/internal/spaces"
-	"petalbook.app/server/internal/store"
-	"petalbook.app/server/internal/store/storetest"
+	"petalbook.app/server/internal/userstate"
 )
 
 var ctx = context.Background()
@@ -46,10 +43,7 @@ func newFixture(t *testing.T, st DB, cfg Config) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { sp.Close() })
-	mgr, err := singleSpaces(ctx, st, sp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	var mgr Spaces = oneSpace{sp}
 	clk := &clock{t: time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)}
 	if cfg.Now == nil {
 		cfg.Now = clk.now
@@ -74,7 +68,7 @@ func (f *fixture) page(title, body string) *space.Page {
 func (f *fixture) put(p *space.Page, rev, body string) {
 	f.t.Helper()
 	meta := page.Meta{{Key: "title", Value: p.Meta.String("title")}}
-	st, err := f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, f.versions[p.ID], rev, meta, body)
+	st, err := f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, f.versions[p.ID], rev, meta, body)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -129,7 +123,7 @@ func TestAnEditDuringTheApplyIsKept(t *testing.T) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		f.put(p, p.Rev, "two\n")
-		due, _ := store.DueDrafts(ctx, st.Q(), f.clk.t.Add(time.Hour), 10)
+		due, _ := userstate.DueDrafts(ctx, st.Q(), f.clk.t.Add(time.Hour), 10)
 		// The person types again after the sweeper read the draft.
 		f.clk.t = f.clk.t.Add(time.Second)
 		f.put(p, p.Rev, "three\n")
@@ -139,7 +133,7 @@ func TestAnEditDuringTheApplyIsKept(t *testing.T) {
 		if f.count() != 1 {
 			t.Fatal("the newer draft was deleted with the older one")
 		}
-		d, _ := f.svc.Get(ctx, nil, spaces.SingleID, p.ID, store.LocalUserID, "")
+		d, _ := f.svc.Get(ctx, nil, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, "")
 		if d.Body != "three\n" {
 			t.Fatalf("%q", d.Body)
 		}
@@ -171,12 +165,7 @@ func TestAFailureIsRetriedLaterNotInATightLoop(t *testing.T) {
 	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		// A draft in a space this server cannot open.
-		onServer(st, func(st *store.Store) {
-			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "OTHERSPACE", "other", "", "", f.clk.t); err != nil {
-				t.Fatal(err)
-			}
-		})
-		d, err := store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: "OTHERSPACE", PageID: "P", UserID: store.LocalUserID, BaseRev: "r", Meta: "{}", Body: "b", Updated: f.clk.t}, "", time.Minute, time.Hour)
+		d, err := userstate.PutDraft(ctx, st.Q(), userstate.Draft{SpaceID: "OTHERSPACE", PageID: "P", UserID: userstate.LocalUserID, BaseRev: "r", Meta: "{}", Body: "b", Updated: f.clk.t}, "", time.Minute, time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,7 +239,7 @@ func TestRunSweepsAndStopsWithoutForcingTheRest(t *testing.T) {
 		if got, _ := f.sp.Get(late.ID); got.Body != "x\n" {
 			t.Fatal("a draft that was not due was applied at shutdown")
 		}
-		if d, err := f.svc.Get(ctx, nil, spaces.SingleID, late.ID, store.LocalUserID, late.Rev); err != nil || d == nil || d.Body != "not yet\n" {
+		if d, err := f.svc.Get(ctx, nil, userstate.LocalSpaceID, late.ID, userstate.LocalUserID, late.Rev); err != nil || d == nil || d.Body != "not yet\n" {
 			t.Fatalf("%v %v", d, err)
 		}
 	})
@@ -261,13 +250,13 @@ func TestGetReportsStaleness(t *testing.T) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "x\n")
 		f.put(p, p.Rev, "y\n")
-		if d, _ := f.svc.Get(ctx, nil, spaces.SingleID, p.ID, store.LocalUserID, p.Rev); d.Stale {
+		if d, _ := f.svc.Get(ctx, nil, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, p.Rev); d.Stale {
 			t.Fatal("stale on the current rev")
 		}
-		if d, _ := f.svc.Get(ctx, nil, spaces.SingleID, p.ID, store.LocalUserID, "other"); !d.Stale {
+		if d, _ := f.svc.Get(ctx, nil, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, "other"); !d.Stale {
 			t.Fatal("not stale on another rev")
 		}
-		if d, err := f.svc.Get(ctx, nil, spaces.SingleID, p.ID, "nobody", p.Rev); d != nil || err != nil {
+		if d, err := f.svc.Get(ctx, nil, userstate.LocalSpaceID, p.ID, "nobody", p.Rev); d != nil || err != nil {
 			t.Fatalf("%v %v", d, err)
 		}
 	})
@@ -282,7 +271,7 @@ func TestADraftIsNeverDeletedBecauseItsPageIsMissing(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Committing it says the page is gone and keeps the text.
-		if _, err := f.svc.Commit(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, f.versions[p.ID]); !errors.Is(err, space.ErrNotFound) {
+		if _, err := f.svc.Commit(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, f.versions[p.ID]); !errors.Is(err, space.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
 		if f.count() != 1 {
@@ -297,11 +286,11 @@ func TestADraftIsNeverDeletedBecauseItsPageIsMissing(t *testing.T) {
 		if res := f.svc.Sweep(ctx); res != (SweepResult{}) {
 			t.Fatalf("%+v", res)
 		}
-		if d, err := store.GetDraft(ctx, st.Q(), spaces.SingleID, p.ID, store.LocalUserID); err != nil || !d.Held || d.Body != "my only copy of this text\n" {
+		if d, err := userstate.GetDraft(ctx, st.Q(), userstate.LocalSpaceID, p.ID, userstate.LocalUserID); err != nil || !d.Held || d.Body != "my only copy of this text\n" {
 			t.Fatalf("%v %v", d, err)
 		}
 		// Only deleting the page through the service removes drafts.
-		if err := f.svc.DeletePage(ctx, spaces.SingleID, p.ID); err != nil || f.count() != 0 {
+		if err := f.svc.DeletePage(ctx, userstate.LocalSpaceID, p.ID); err != nil || f.count() != 0 {
 			t.Fatalf("%v %d", err, f.count())
 		}
 	})
@@ -318,7 +307,7 @@ func TestADraftThatSaysWhatTheFileSaysIsNotAConflict(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := f.svc.Commit(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, f.versions[p.ID])
+		got, err := f.svc.Commit(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, f.versions[p.ID])
 		if err != nil || got.Rev != moved.Rev {
 			t.Fatalf("%v %v", got, err)
 		}
@@ -340,7 +329,7 @@ func TestADraftThatSaysWhatTheFileSaysIsNotAConflict(t *testing.T) {
 		f.put(r, r.Rev, "mine\n")
 		f.sp.Save(space.Author{}, r.ID, r.Rev, page.Meta{{Key: "title", Value: "V"}}, "theirs\n")
 		var c *Conflict
-		if _, err := f.svc.Commit(ctx, f.sp, spaces.SingleID, store.LocalUserID, r.ID, f.versions[r.ID]); !errors.As(err, &c) || c.Draft == nil || !c.Draft.Stale || c.Current.Body != "theirs\n" {
+		if _, err := f.svc.Commit(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, r.ID, f.versions[r.ID]); !errors.As(err, &c) || c.Draft == nil || !c.Draft.Stale || c.Current.Body != "theirs\n" {
 			t.Fatalf("%v", err)
 		}
 	})
@@ -355,7 +344,7 @@ func TestBookkeepingFinishesWhenTheClientGoesAway(t *testing.T) {
 		// draft row was removed.
 		cctx, cancel := context.WithCancel(ctx)
 		f.svc.afterSave = cancel
-		if _, err := f.svc.Commit(cctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, f.versions[p.ID]); err != nil {
+		if _, err := f.svc.Commit(cctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, f.versions[p.ID]); err != nil {
 			t.Fatal(err)
 		}
 		if f.count() != 0 {
@@ -366,7 +355,7 @@ func TestBookkeepingFinishesWhenTheClientGoesAway(t *testing.T) {
 		f.put(q, q.Rev, "draft\n")
 		cctx, cancel = context.WithCancel(ctx)
 		f.svc.afterSave = cancel
-		if _, err := f.svc.SaveFile(cctx, f.sp, spaces.SingleID, store.LocalUserID, q.ID, q.Rev, page.Meta{{Key: "title", Value: "U"}}, "draft\n"); err != nil {
+		if _, err := f.svc.SaveFile(cctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, q.ID, q.Rev, page.Meta{{Key: "title", Value: "U"}}, "draft\n"); err != nil {
 			t.Fatal(err)
 		}
 		if f.count() != 0 {
@@ -389,11 +378,11 @@ func TestSaveFileKeepsADraftThatSaysSomethingElse(t *testing.T) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		f.put(p, p.Rev, "only in the draft\n")
-		saved, err := f.svc.SaveFile(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, p.Rev, page.Meta{{Key: "title", Value: "T"}}, "saved elsewhere\n")
+		saved, err := f.svc.SaveFile(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, p.Rev, page.Meta{{Key: "title", Value: "T"}}, "saved elsewhere\n")
 		if err != nil {
 			t.Fatal(err)
 		}
-		d, err := f.svc.Get(ctx, nil, spaces.SingleID, p.ID, store.LocalUserID, saved.Rev)
+		d, err := f.svc.Get(ctx, nil, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, saved.Rev)
 		if err != nil || d == nil || d.Body != "only in the draft\n" || !d.Stale {
 			t.Fatalf("the draft should stay, stale: %+v %v", d, err)
 		}
@@ -413,15 +402,15 @@ func TestSaveFileLeavesADraftStoredMeanwhile(t *testing.T) {
 		meta := page.Meta{{Key: "title", Value: "T"}}
 		// A draft stored from another device while the save is being written.
 		f.svc.afterSave = func() {
-			if _, err := store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: spaces.SingleID, PageID: p.ID, UserID: store.LocalUserID,
+			if _, err := userstate.PutDraft(ctx, st.Q(), userstate.Draft{SpaceID: userstate.LocalSpaceID, PageID: p.ID, UserID: userstate.LocalUserID,
 				BaseRev: p.Rev, Meta: "{}", Body: "newer", Updated: f.clk.t}, f.versions[p.ID], time.Minute, time.Hour); err != nil {
 				t.Error(err)
 			}
 		}
-		if _, err := f.svc.SaveFile(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, p.Rev, meta, "saved\n"); err != nil {
+		if _, err := f.svc.SaveFile(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, p.Rev, meta, "saved\n"); err != nil {
 			t.Fatal(err)
 		}
-		d, err := store.GetDraft(ctx, st.Q(), spaces.SingleID, p.ID, store.LocalUserID)
+		d, err := userstate.GetDraft(ctx, st.Q(), userstate.LocalSpaceID, p.ID, userstate.LocalUserID)
 		if err != nil || d.Body != "newer" {
 			t.Fatalf("the save deleted a draft it had not seen: %v %v", d, err)
 		}
@@ -433,39 +422,39 @@ func TestPutAnswersAConflictWithTheDraftAndThePage(t *testing.T) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		meta := page.Meta{{Key: "title", Value: "T"}}
-		first, err := f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, "", p.Rev, meta, "mine\n")
+		first, err := f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, "", p.Rev, meta, "mine\n")
 		if err != nil {
 			t.Fatal(err)
 		}
 		var c *Conflict
-		_, err = f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, "", p.Rev, meta, "other device\n")
+		_, err = f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, "", p.Rev, meta, "other device\n")
 		if !errors.As(err, &c) || c.Draft == nil || c.Draft.Version != first.Version || c.Draft.Body != "mine\n" || c.Current.Rev != p.Rev {
 			t.Fatalf("%v", err)
 		}
 		// Committed (or deleted) meanwhile: no draft, and the page as it is.
-		if _, err := f.svc.Commit(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, first.Version); err != nil {
+		if _, err := f.svc.Commit(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, first.Version); err != nil {
 			t.Fatal(err)
 		}
-		_, err = f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, first.Version, p.Rev, meta, "late\n")
+		_, err = f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, first.Version, p.Rev, meta, "late\n")
 		if !errors.As(err, &c) || c.Draft != nil || c.Current.Body != "mine\n" {
 			t.Fatalf("%v", err)
 		}
 		// A delete that names another version refuses, and one that names none does not.
-		v2, _ := f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, "", c.Current.Rev, meta, "again\n")
-		if err := f.svc.Delete(ctx, f.sp, spaces.SingleID, p.ID, store.LocalUserID, "other", ""); !errors.As(err, &c) || c.Draft.Version != v2.Version {
+		v2, _ := f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, "", c.Current.Rev, meta, "again\n")
+		if err := f.svc.Delete(ctx, f.sp, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, "other", ""); !errors.As(err, &c) || c.Draft.Version != v2.Version {
 			t.Fatalf("%v", err)
 		}
 		if f.count() != 1 {
 			t.Fatal("a refused delete deleted")
 		}
-		if err := f.svc.Delete(ctx, f.sp, spaces.SingleID, p.ID, store.LocalUserID, v2.Version, ""); err != nil || f.count() != 0 {
+		if err := f.svc.Delete(ctx, f.sp, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, v2.Version, ""); err != nil || f.count() != 0 {
 			t.Fatalf("%v", err)
 		}
 		// A versioned delete with no draft there is told so, with the page.
-		if err := f.svc.Delete(ctx, f.sp, spaces.SingleID, p.ID, store.LocalUserID, "any", ""); !errors.As(err, &c) || c.Draft != nil || c.Current == nil {
+		if err := f.svc.Delete(ctx, f.sp, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, "any", ""); !errors.As(err, &c) || c.Draft != nil || c.Current == nil {
 			t.Fatalf("%v", err)
 		}
-		if err := f.svc.Delete(ctx, f.sp, spaces.SingleID, p.ID, store.LocalUserID, "", ""); err != nil { // unversioned: fine
+		if err := f.svc.Delete(ctx, f.sp, userstate.LocalSpaceID, p.ID, userstate.LocalUserID, "", ""); err != nil { // unversioned: fine
 			t.Fatal(err)
 		}
 	})
@@ -476,7 +465,7 @@ func TestAStoreWaitingOnTheLockSeesTheFileAsItIsWhenItRuns(t *testing.T) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		meta := page.Meta{{Key: "title", Value: "T"}}
-		l := f.svc.lock(spaces.SingleID, p.ID, store.LocalUserID)
+		l := f.svc.lock(userstate.LocalSpaceID, p.ID, userstate.LocalUserID)
 		l.Lock() // a direct save is in progress
 		reached := make(chan struct{})
 		f.svc.beforeLock = func() { close(reached) }
@@ -486,7 +475,7 @@ func TestAStoreWaitingOnTheLockSeesTheFileAsItIsWhenItRuns(t *testing.T) {
 		}
 		done := make(chan answer, 1)
 		go func() {
-			s, err := f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, "", p.Rev, meta, "draft\n")
+			s, err := f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, "", p.Rev, meta, "draft\n")
 			done <- answer{s, err}
 		}()
 		<-reached // the store is about to wait for the lock
@@ -507,18 +496,20 @@ func TestAStoreRacingAPageDeleteLeavesNoDraftBehind(t *testing.T) {
 			f := newFixture(t, st, Config{})
 			p := f.page("T", "one\n")
 			meta := page.Meta{{Key: "title", Value: "T"}}
-			l := f.svc.lock(spaces.SingleID, p.ID, store.LocalUserID)
+			l := f.svc.lock(userstate.LocalSpaceID, p.ID, userstate.LocalUserID)
 			l.Lock()
 			reached := make(chan struct{})
 			f.svc.beforeLock = func() { close(reached) }
 			putDone := make(chan error, 1)
 			go func() {
-				_, err := f.svc.Put(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID, "", p.Rev, meta, "draft\n")
+				_, err := f.svc.Put(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID, "", p.Rev, meta, "draft\n")
 				putDone <- err
 			}()
 			<-reached
 			delDone := make(chan error, 1)
-			go func() { delDone <- f.svc.DeletePageFile(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID) }()
+			go func() {
+				delDone <- f.svc.DeletePageFile(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID)
+			}()
 			l.Unlock()
 			perr, derr := <-putDone, <-delDone
 			if derr != nil {
@@ -540,20 +531,16 @@ func TestDeletingAPageRemovesEveryUsersDrafts(t *testing.T) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		f.put(p, p.Rev, "mine\n")
-		onServer(st, func(st *store.Store) {
-			store.InsertUser(ctx, st.Q(), store.User{ID: "other", Username: "other", Name: "o", Role: "member", Created: f.clk.t})
-			store.AddMember(ctx, st.Q(), spaces.SingleID, "other", "owner", f.clk.t)
-		})
-		if _, err := store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: spaces.SingleID, PageID: p.ID, UserID: "other", BaseRev: p.Rev, Meta: "{}", Body: "theirs", Updated: f.clk.t}, "", time.Minute, time.Hour); err != nil {
+		if _, err := userstate.PutDraft(ctx, st.Q(), userstate.Draft{SpaceID: userstate.LocalSpaceID, PageID: p.ID, UserID: "other", BaseRev: p.Rev, Meta: "{}", Body: "theirs", Updated: f.clk.t}, "", time.Minute, time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		if f.count() != 2 {
 			t.Fatal(f.count())
 		}
-		if err := f.svc.DeletePageFile(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID); err != nil || f.count() != 0 {
+		if err := f.svc.DeletePageFile(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID); err != nil || f.count() != 0 {
 			t.Fatalf("%v %d", err, f.count())
 		}
-		if err := f.svc.DeletePageFile(ctx, f.sp, spaces.SingleID, store.LocalUserID, p.ID); !errors.Is(err, space.ErrNotFound) {
+		if err := f.svc.DeletePageFile(ctx, f.sp, userstate.LocalSpaceID, userstate.LocalUserID, p.ID); !errors.Is(err, space.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
 	})
@@ -575,7 +562,7 @@ func TestAHeldDraftOfAMissingPageIsLoggedOnceWithoutItsText(t *testing.T) {
 		f.svc.Sweep(ctx)
 		f.svc.Sweep(ctx)
 		out := buf.String()
-		if strings.Count(out, "draft is kept") != 1 || !strings.Contains(out, p.ID) || !strings.Contains(out, spaces.SingleID) || !strings.Contains(out, "level=WARN") {
+		if strings.Count(out, "draft is kept") != 1 || !strings.Contains(out, p.ID) || !strings.Contains(out, userstate.LocalSpaceID) || !strings.Contains(out, "level=WARN") {
 			t.Fatalf("log:\n%s", out)
 		}
 		if strings.Contains(out, "private words") {
@@ -601,91 +588,79 @@ func (s *syncBuf) String() string {
 	return s.b.String()
 }
 
+// slowSpaces opens space A only when told to, as the server does when a space
+// has to rebuild its index; every other space is the one real space.
+type slowSpaces struct {
+	oneSpace
+	slow    string
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *slowSpaces) Acquire(ctx context.Context, id string) (*space.Space, func(), error) {
+	if id == s.slow {
+		s.once.Do(func() { close(s.entered) })
+		<-s.release // opening A takes as long as an index rebuild
+		return nil, nil, errors.New("no such space")
+	}
+	return s.oneSpace.Acquire(ctx, id)
+}
+
 func TestASlowSpaceOpenInTheSweeperDoesNotBlockOtherDrafts(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
 	}
-	st := storetest.Open(t, "sqlite")
-	dir, err := os.MkdirTemp("", "petalbook-drafts-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	opt := spaces.Options{Store: st, DataDir: dir, Committer: "S <s@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour}
-	creator, err := spaces.NewAccounts(opt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store.InsertUser(ctx, st.Q(), store.User{ID: "U1", Username: "u1", Name: "u1", Role: "member", Created: time.Now()})
-	a, err := creator.Create(ctx, "U1", "A")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := creator.Create(ctx, "U1", "B")
-	if err != nil {
-		t.Fatal(err)
-	}
-	creator.Close()
-
-	slow := make(chan struct{})
-	entered := make(chan struct{})
-	var once sync.Once
-	opt.OpenHook = func(id string) {
-		if id == a.ID {
-			once.Do(func() { close(entered) })
-			<-slow // opening A takes as long as an index rebuild
-		}
-	}
-	mgr, err := spaces.NewAccounts(opt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { mgr.Close() })
-	clk := &clock{t: time.Now()}
-	svc, err := New(ctx, st, mgr, Config{Now: clk.now}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hb, err := mgr.Open(ctx, store.User{ID: "U1"}, b.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hb.Release()
-	pb, err := hb.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "B page"}}, Body: "x\n"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A draft in A that is due, on a page that hashes to the same lock as B's page.
-	var pageA string
-	for i := 0; ; i++ {
-		pageA = fmt.Sprintf("%010d", i)
-		if svc.lock(a.ID, pageA, "U1") == svc.lock(b.ID, pb.ID, "U1") {
-			break
-		}
-	}
-	if _, err := store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: a.ID, PageID: pageA, UserID: "U1", BaseRev: "r", Meta: "{}", Body: "x", Updated: clk.t}, "", time.Minute, time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	clk.t = clk.t.Add(time.Hour)
-	swept := make(chan SweepResult, 1)
-	go func() { swept <- svc.Sweep(ctx) }()
-	<-entered // the sweeper is inside the slow open of A
-
-	stored := make(chan error, 1)
-	go func() {
-		_, err := svc.Put(ctx, hb.Space, b.ID, "U1", pb.ID, "", pb.Rev, page.Meta{{Key: "title", Value: "B page"}}, "draft\n")
-		stored <- err
-	}()
-	select {
-	case err := <-stored:
+	eachState(t, func(t *testing.T, st DB) {
+		sp, err := space.Open(space.Options{Root: filepath.Join(t.TempDir(), "s"), CommitIdle: time.Hour, CommitMax: time.Hour})
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("a draft store in another space waited for the sweeper's slow open")
-	}
-	close(slow)
-	<-swept
+		t.Cleanup(func() { sp.Close() })
+		const a = "SPACEA"
+		slow := &slowSpaces{oneSpace: oneSpace{sp}, slow: a, entered: make(chan struct{}), release: make(chan struct{})}
+		clk := &clock{t: time.Now()}
+		svc, err := New(ctx, st, slow, Config{Now: clk.now}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := userstate.LocalSpaceID
+		pb, err := sp.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "B page"}}, Body: "x\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A draft in A that is due, on a page that hashes to the same lock as B's page.
+		var pageA string
+		for i := 0; ; i++ {
+			pageA = fmt.Sprintf("%010d", i)
+			if svc.lock(a, pageA, "U1") == svc.lock(b, pb.ID, "U1") {
+				break
+			}
+		}
+		if _, err := userstate.PutDraft(ctx, st.Q(), userstate.Draft{SpaceID: a, PageID: pageA, UserID: "U1", BaseRev: "r", Meta: "{}", Body: "x", Updated: clk.t}, "", time.Minute, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		clk.t = clk.t.Add(time.Hour)
+		swept := make(chan SweepResult, 1)
+		go func() { swept <- svc.Sweep(ctx) }()
+		<-slow.entered // the sweeper is inside the slow open of A
+
+		stored := make(chan error, 1)
+		go func() {
+			_, err := svc.Put(ctx, sp, b, "U1", pb.ID, "", pb.Rev, page.Meta{{Key: "title", Value: "B page"}}, "draft\n")
+			stored <- err
+		}()
+		select {
+		case err := <-stored:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a draft store in another space waited for the sweeper's slow open")
+		}
+		close(slow.release)
+		<-swept
+	})
 }
 
 // A draft the sweeper commits is judged by files.maxBytes as a commit by its
@@ -706,10 +681,10 @@ func TestABackgroundCommitIsJudgedByTheFileLimitAndKeepsTheDraft(t *testing.T) {
 		if res := f.svc.Sweep(ctx); res.Applied != 0 || res.Held != 1 {
 			t.Fatalf("%+v", res)
 		}
-		if asked != store.LocalUserID {
+		if asked != userstate.LocalUserID {
 			t.Fatalf("the limit was asked for %q", asked)
 		}
-		d, err := store.GetDraft(ctx, st.Q(), spaces.SingleID, p.ID, store.LocalUserID)
+		d, err := userstate.GetDraft(ctx, st.Q(), userstate.LocalSpaceID, p.ID, userstate.LocalUserID)
 		if err != nil || d.Body != long || !d.Held {
 			t.Fatalf("the draft was not kept: %v %v", d, err)
 		}
