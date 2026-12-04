@@ -14,15 +14,15 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/client/drafts"
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/domains"
-	"petalbook.app/server/internal/drafts"
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/jobs"
-	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/quota"
 	"petalbook.app/server/internal/ratelimit"
@@ -144,7 +144,7 @@ type server struct {
 	started     time.Time
 	local       store.User // the built-in user of single-user mode
 	origins     map[string]bool
-	// shared are the handlers the server shares with the engine (internal/localapi),
+	// shared are the handlers the server shares with the engine (Core's client/localapi),
 	// run with serverHost.
 	shared *localapi.Handlers
 	// confirms are the tokens of the confirmations; views the views of spaces

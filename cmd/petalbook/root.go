@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"petalbook.app/server/internal/cmdenv"
+	"petalbook.app/core/client/cmdenv"
 )
 
 func newRoot() *cobra.Command {

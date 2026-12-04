@@ -11,12 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/engine/sentence"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/perm"
-	"petalbook.app/server/internal/sentence"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"

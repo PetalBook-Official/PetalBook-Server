@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"petalbook.app/server/internal/localapi"
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/settings"
 )
 

@@ -11,9 +11,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"petalbook.app/server/internal/index"
-	"petalbook.app/server/internal/page"
-	"petalbook.app/server/internal/space"
+	"petalbook.app/core/engine/index"
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 )
 
 const spaceDesc = "id of the space, from spaces_list (may be left out in single-user mode, where the only space is default)"

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/githubapp/githubapptest"
-	"petalbook.app/server/internal/gitstore"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )

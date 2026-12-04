@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/client/userstate"
 	"petalbook.app/server/internal/perm"
-	"petalbook.app/server/internal/userstate"
 )
 
 // SpaceInfo is a space as one member sees it.

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/connections"
-	"petalbook.app/server/internal/gitstore"
 	"petalbook.app/server/internal/store"
 )
 

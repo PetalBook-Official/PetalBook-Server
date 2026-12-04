@@ -7,14 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/client/userstate"
+	"petalbook.app/core/client/userstate/userstatetest"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
-	"petalbook.app/server/internal/userstate"
-	"petalbook.app/server/internal/userstate/userstatetest"
 )
 
 // The server's state database keeps a person's own state with the statements of
-// internal/userstate, on SQLite and on PostgreSQL, and answers as the engine's
+// Core's client/userstate, on SQLite and on PostgreSQL, and answers as the engine's
 // own file does: the same suite runs on both.
 //
 // It does not run in parallel: its part on two writers of one draft sets a hook

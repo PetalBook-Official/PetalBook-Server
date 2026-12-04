@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"petalbook.app/server/internal/space"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/store"
 )
 

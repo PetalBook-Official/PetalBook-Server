@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 
-	"petalbook.app/server/internal/space"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/store"
 )
 

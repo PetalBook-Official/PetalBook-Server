@@ -14,10 +14,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"petalbook.app/core/engine/langtag"
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/dailyfetch"
-	"petalbook.app/server/internal/langtag"
-	"petalbook.app/server/internal/page"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )

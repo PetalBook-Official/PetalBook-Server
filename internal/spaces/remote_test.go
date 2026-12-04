@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/gitstore"
-	"petalbook.app/server/internal/index"
+	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/core/engine/index"
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/jobs"
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/secret"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )

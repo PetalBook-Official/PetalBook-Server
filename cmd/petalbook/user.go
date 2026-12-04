@@ -14,8 +14,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auth"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )

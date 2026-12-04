@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auth"
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )

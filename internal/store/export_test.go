@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"sync"
 
-	"petalbook.app/server/internal/userstate"
+	"petalbook.app/core/client/userstate"
 )
 
 // SetDraftRaceHook makes every PutDraft call fn between reading the current

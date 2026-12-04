@@ -34,7 +34,7 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/gitstore"
+	"petalbook.app/core/engine/gitstore"
 )
 
 // Clocker is a source of time; tests give the fake the one the service under

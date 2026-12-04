@@ -15,15 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/githubapp"
 	"petalbook.app/server/internal/githubapp/githubapptest"
-	"petalbook.app/server/internal/gitstore"
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/settings"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )

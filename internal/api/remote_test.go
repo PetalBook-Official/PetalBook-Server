@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/api"
-	"petalbook.app/server/internal/gitstore"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"

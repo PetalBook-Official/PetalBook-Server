@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/engine/index"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
-	"petalbook.app/server/internal/index"
 	"petalbook.app/server/internal/quota"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"

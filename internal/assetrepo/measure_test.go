@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/assetcache"
-	"petalbook.app/server/internal/gitstore"
 )
 
 // PETALBOOK_MEASURE=20000 go test ./internal/assetrepo -run Measure -v

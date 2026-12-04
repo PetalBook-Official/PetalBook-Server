@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"petalbook.app/server/internal/userstate"
+	"petalbook.app/core/client/userstate"
 )
 
 // User is an account. The built-in user of single-user mode has the id "local".

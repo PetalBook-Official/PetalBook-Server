@@ -26,9 +26,9 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/connections"
-	"petalbook.app/server/internal/gitstore"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
 )
 

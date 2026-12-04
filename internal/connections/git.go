@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"petalbook.app/server/internal/gitstore"
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/store"
 )
 

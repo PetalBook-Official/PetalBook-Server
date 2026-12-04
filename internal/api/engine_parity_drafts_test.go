@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"petalbook.app/server/internal/space"
+	"petalbook.app/core/engine/space"
 )
 
 // The page and draft routes: a page read with and without a draft, saves and

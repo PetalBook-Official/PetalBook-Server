@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/perm"
-	"petalbook.app/server/internal/space"
 )
 
 // The problems of the spaces a person writes in, for the notification centre.

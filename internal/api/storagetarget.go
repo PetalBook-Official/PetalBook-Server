@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/github"
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/store"
 )

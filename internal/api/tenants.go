@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/store"
 )
 

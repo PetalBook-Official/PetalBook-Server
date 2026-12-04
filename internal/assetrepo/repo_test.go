@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetcache"
-	"petalbook.app/server/internal/gitstore"
-	"petalbook.app/server/internal/space"
 )
 
 // countRunner counts the fetches, how many run at once, and holds them while

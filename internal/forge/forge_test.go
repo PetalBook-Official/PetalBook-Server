@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/forge"
 	"petalbook.app/server/internal/forge/forgetest"
-	"petalbook.app/server/internal/gitstore"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
