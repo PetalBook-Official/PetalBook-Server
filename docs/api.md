@@ -117,6 +117,53 @@ The server runs in one of two modes, chosen at start-up.
 In either mode a request may carry an API token instead of a session (see "API
 tokens"); `/mcp` takes only tokens (see "MCP").
 
+### The engine
+
+`petalbook-engine` (`cmd/petalbook-engine`) is a second command that serves one
+local space to the web app on the same machine. It answers the routes of
+single-user mode, with the same JSON and the same errors, and no others: the
+handlers are the ones the server runs (`internal/localapi`), and the contract
+tests of single-user mode are run against it (`make contract-engine`). It has
+no accounts, no tokens, no organisations and no administration, and none of
+their code. Differences from `petalbook serve --space`:
+
+- `/mcp` is not served and answers `404 not_found`: MCP needs tokens, which the
+  engine does not have. A request with an `Authorization` header is refused as
+  the server refuses a token it does not know (`401 token_invalid`, or `403
+  token_scope` on a route that takes no token).
+- `GET /api/settings` answers `404` as in single-user mode: the engine has no
+  site settings, so the web app shows every feature.
+- Its state (drafts, favourites, folder moves, the marks of notifications) is
+  one SQLite file, `local.db`, in the state directory, and not the server's state
+  database.
+- It listens on a loopback address only: any other address is refused, whatever
+  the flag or the environment says.
+
+`petalbook-engine serve --space DIR` serves the space in DIR, creating it if
+needed. Every flag can also be given as `PETALBOOK_<FLAG>`: the flag's name in
+upper case with the dashes as underscores (`--state-dir` is
+`PETALBOOK_STATE_DIR`).
+
+| Flag | Default | |
+|---|---|---|
+| `--space` | none, required | The directory of the space, a Git repository. |
+| `--listen` | `127.0.0.1:8080` | The address to listen on; loopback only. |
+| `--name` | `My notes` | The display name, used when the space is created; otherwise `space.yml` decides unless this is given. |
+| `--state-dir` | `<space>/.git/petalbook-state` | Where the index and `local.db` are kept. |
+| `--committer` | `PetalBook <petalbook@localhost>` | The Git author and committer of the commits, `Name <email>`. |
+| `--commit-idle` | `5s` | A change is committed this long after the last file write. |
+| `--commit-max` | `10m` | A change is committed at most this long after the first one that is not. |
+| `--draft-idle` | `2m` | A draft is written to its page's file after this long without changes. |
+| `--draft-max` | `10m` | A draft is written at most this long after it was first stored; not shorter than `--draft-idle`. |
+| `--inbox` | `Inbox` | The folder quick notes go to. |
+| `--allow-origin` | none | An origin besides the engine's own that may call the API (repeatable, or comma-separated), for a development server on another port that proxies to it. |
+
+`petalbook-engine version` prints `petalbook-engine <version>`, the version of
+the server built from the same commit. At `SIGINT` or `SIGTERM` the engine stops
+taking requests, waits for those in flight, writes the preferences kept in
+memory (see "Preferences"), and closes the space, which commits what is
+pending; drafts not yet due wait in `local.db` for the next run.
+
 ## Meta
 
 ### `GET /api/meta`

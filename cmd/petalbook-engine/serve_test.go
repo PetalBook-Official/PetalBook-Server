@@ -18,6 +18,7 @@ import (
 
 	"petalbook.app/server/internal/localstate"
 	"petalbook.app/server/internal/userstate"
+	"petalbook.app/server/internal/webui"
 )
 
 func run(t *testing.T, args ...string) (string, error) {
@@ -125,8 +126,13 @@ func TestServeEndToEndAndGracefulShutdown(t *testing.T) {
 	if code, raw := get("/mcp"); code != 404 || !strings.Contains(raw, `"not_found"`) {
 		t.Fatalf("/mcp: %d %s", code, raw)
 	}
-	// Any other path is the web app's (here the page that says it is not built in).
-	if _, raw := get("/some/page"); strings.Contains(raw, `"not_found"`) || !strings.Contains(raw, "web app") {
+	// Any other path is the web app's: its page when it is built in (the
+	// release build), else the page that says it is not.
+	wantPage := "web app"
+	if _, built := webui.Handler(); built {
+		wantPage = "<!doctype html>"
+	}
+	if _, raw := get("/some/page"); strings.Contains(raw, `"not_found"`) || !strings.Contains(strings.ToLower(raw), wantPage) {
 		t.Fatalf("a page of the web app: %d %s", code, raw)
 	}
 	// The Host check is on: a foreign Host is refused.
@@ -294,5 +300,67 @@ func TestSigtermCommitsPendingPreferences(t *testing.T) {
 	out, err := exec.Command("git", "-C", dir, "show", "HEAD:.petalbook/prefs.yml").Output()
 	if err != nil || !strings.Contains(string(out), "table.cols") || !strings.Contains(string(out), "status") {
 		t.Fatalf("the preference was not committed: %q %v", out, err)
+	}
+}
+
+// What the engine leaves out of single-user mode answers 404 (the web never
+// asks for it there: it offers no tokens and shows every feature), and the web
+// app, when the binary has it, is served at the root with its policy.
+func TestServeLeavesOutMCPAndSettingsAndServesTheWebApp(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	// Made before the cleanup below is registered, so they are removed after the engine has stopped.
+	dir, stateDir := filepath.Join(t.TempDir(), "notes"), t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan net.Addr, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runServe(ctx, serveConfig{
+			space: dir, stateDir: stateDir, listen: "127.0.0.1:0", committer: "Test <t@example.com>",
+			commitIdle: time.Hour, commitMax: time.Hour, draftIdle: time.Hour, draftMax: 2 * time.Hour, draftTick: time.Hour,
+			onReady: func(a net.Addr) { ready <- a },
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Error("engine did not stop")
+		}
+	})
+	var addr net.Addr
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("engine stopped: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("engine did not start")
+	}
+	get := func(path string) (*http.Response, string) {
+		t.Helper()
+		resp, err := http.Get("http://" + addr.String() + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, string(b)
+	}
+	for _, path := range []string{"/mcp", "/api/settings"} {
+		if resp, raw := get(path); resp.StatusCode != 404 || !strings.Contains(raw, `"not_found"`) {
+			t.Errorf("%s: %d %s", path, resp.StatusCode, raw)
+		}
+	}
+	if _, built := webui.Handler(); !built {
+		t.Log("the web app is not embedded in this build; its root is not checked")
+		return
+	}
+	resp, raw := get("/")
+	csp := resp.Header.Get("Content-Security-Policy")
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") ||
+		!strings.Contains(strings.ToLower(raw), "<!doctype html>") || !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("GET /: %d %q\n%s\n%.200s", resp.StatusCode, resp.Header.Get("Content-Type"), csp, raw)
 	}
 }
