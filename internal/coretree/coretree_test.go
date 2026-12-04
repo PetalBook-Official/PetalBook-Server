@@ -82,3 +82,28 @@ func TestWritableDirIsACheckoutOfCore(t *testing.T) {
 		t.Errorf("a relative path failed with %q, want it to ask for an absolute one", failed)
 	}
 }
+
+// A copy of Core in .core/ (make core-tree) is what make release builds and
+// stamps with the pinned version: a generated file written there would ship
+// as if it were that version's, so WritableDir refuses any path with a .core
+// element, even when it holds a real go.mod of Core or is reached through a
+// symbolic link.
+func TestWritableDirIsNotACopyInDotCore(t *testing.T) {
+	copyDir := filepath.Join(t.TempDir(), ".core", "v0.1.0")
+	if err := os.MkdirAll(copyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(copyDir, "go.mod"), []byte("module petalbook.app/core\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "core")
+	if err := os.Symlink(copyDir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{copyDir, copyDir + string(filepath.Separator), link} {
+		got, failed := writableDir(t, dir)
+		if !strings.Contains(failed, ".core") || !strings.Contains(failed, coretree.Env) {
+			t.Errorf("%s: got %q, failed with %q, want a refusal that names .core and %s", dir, got, failed, coretree.Env)
+		}
+	}
+}

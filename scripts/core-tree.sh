@@ -8,11 +8,21 @@
 # checked against go.sum, so the web app comes from exactly the Core the Go
 # code does. The module cache is read-only, and npm writes into the tree
 # (node_modules, dist), so the tree is a copy: made in a temporary directory
-# beside the target and renamed into place, so a tree that exists is whole. It
-# is never changed afterwards; a new version gets a directory of its own.
+# beside the target and renamed into place, so a tree that exists is whole.
+# The copy holds a marker, .core-tree, with the version and the module's h1:
+# sum from go.sum.
 #
-# A directory that already exists is used as it is: an earlier copy, or a
-# checkout of Core named by CORE_DIR (see CONTRIBUTING.md).
+# A copy lives in .core/<version>, and only the pinned version's name is
+# accepted there: a copy under another version's name would later be taken
+# for that version, built, and stamped with it. An existing .core/<version>
+# is used only when its go.mod is module petalbook.app/core and its marker
+# names this version and sum; otherwise it is deleted and copied again. It is
+# a copy this script made and nothing else writes it, so nothing is lost, and
+# a stale tree is never built under the pinned version's name.
+#
+# A directory outside .core/ that exists is used as it is, when its go.mod is
+# module petalbook.app/core: a checkout of Core named by CORE_DIR (see
+# CONTRIBUTING.md).
 #
 # Usage: scripts/core-tree.sh DIR
 set -euo pipefail
@@ -20,16 +30,58 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 dir="${1:?usage: scripts/core-tree.sh DIR}"
 module=petalbook.app/core
+marker=.core-tree
 
+# The version go.mod pins (the module that replaces Core), "" under a go.work
+# that replaces it with a directory, and its h1: sum in go.sum.
+version="$(go list -m -f '{{with .Replace}}{{.Version}}{{end}}' "$module")"
+repo="$(go list -m -f '{{with .Replace}}{{.Path}}{{end}}' "$module")"
+sum=''
+if [ -n "$version" ]; then
+  sum="$(awk -v r="$repo" -v v="$version" '$1 == r && $2 == v { print $3 }' go.sum)"
+fi
+
+is_core() {
+  [ -f "$1/go.mod" ] && grep -qx "module $module" "$1/go.mod"
+}
+
+# Under .core/ (as written, or after following symbolic links), only
+# .core/<pinned version>.
+real=''
+if [ -d "$dir" ]; then
+  real="$(cd "$dir" && pwd -P)"
+fi
+ours=''
+for p in "$dir" "$real"; do
+  case "/$p/" in
+    */.core/*)
+      ours=1
+      p="${p%/}"
+      if [ -z "$version" ] || [ "$(basename "$p")" != "$version" ] || [ "$(basename "$(dirname "$p")")" != .core ]; then
+        echo "$dir is under .core/, which holds only .core/<the version go.mod pins> (${version:-none: a go.work replaces Core}); leave CORE_DIR out, or name a checkout of Core outside .core/" >&2
+        exit 2
+      fi
+      ;;
+  esac
+done
+
+want="$(printf 'module %s\nversion %s\nsum %s\n' "$module" "$version" "$sum")"
 if [ -e "$dir" ]; then
-  [ -f "$dir/go.mod" ] || { echo "$dir exists but holds no go.mod; remove it, or name a checkout of Core" >&2; exit 2; }
-  exit 0
+  if [ -z "$ours" ]; then
+    is_core "$dir" || { echo "$dir exists but is not a tree of Core (no go.mod of module $module); remove it, or name a checkout of Core" >&2; exit 2; }
+    exit 0
+  fi
+  if is_core "$dir" && [ "$(cat "$dir/$marker" 2>/dev/null || true)" = "$want" ]; then
+    exit 0
+  fi
+  echo "$dir is not a whole copy of Core $version (${sum:-no sum}); copying it again" >&2
+  rm -rf "$dir"
 fi
 
 go mod download "$module"
 src="$(go list -m -f '{{.Dir}}' "$module")"
-if [ -z "$src" ] || [ ! -f "$src/go.mod" ]; then
-  echo "go list -m $module gave no directory with a go.mod (got '$src')" >&2
+if [ -z "$src" ] || ! is_core "$src"; then
+  echo "go list -m $module gave no directory with the go.mod of $module (got '$src')" >&2
   exit 1
 fi
 
@@ -39,10 +91,25 @@ tmp="$(mktemp -d "$parent/.core-tree.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 cp -R "$src/." "$tmp/"
 chmod -R u+w "$tmp"
-# Another run may have made it meanwhile; its copy is the same files.
-if [ -e "$dir" ]; then
-  exit 0
+printf '%s\n' "$want" > "$tmp/$marker"
+# The rename fails if another run put a tree there meanwhile (its copy is the
+# same files); it must never move this tree inside that one. GNU mv -T renames
+# onto the name itself; other mv commands have no -T, and there a lost race
+# is undone by removing the nested tree.
+if mv --version >/dev/null 2>&1; then
+  if ! mv -T "$tmp" "$dir" 2>/dev/null; then
+    [ -e "$dir" ] || { echo "could not rename $tmp to $dir" >&2; exit 1; }
+    exit 0
+  fi
+else
+  if [ -e "$dir" ]; then
+    exit 0
+  fi
+  mv "$tmp" "$dir"
+  if [ -e "$dir/$(basename "$tmp")" ]; then
+    rm -rf "${dir:?}/$(basename "$tmp")"
+    exit 0
+  fi
 fi
-mv "$tmp" "$dir"
 trap - EXIT
 echo "Core from $src copied to $dir" >&2

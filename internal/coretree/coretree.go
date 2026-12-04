@@ -72,6 +72,9 @@ const Module = "petalbook.app/core"
 // anything is written when it is not an absolute path to a directory whose
 // go.mod is module petalbook.app/core: a relative path would be read from each
 // test's own package directory, and a typo would write files somewhere else.
+// A path with a .core element is refused as well: that is a copy of a version
+// of Core (make core-tree), which make release builds and stamps with that
+// version, so a file written there would ship as that version's.
 func WritableDir(t testing.TB, flag string) string {
 	t.Helper()
 	d := os.Getenv(Env)
@@ -82,6 +85,12 @@ func WritableDir(t testing.TB, flag string) string {
 	if !filepath.IsAbs(d) {
 		t.Fatalf("-%s: %s is %q, which is not absolute; %s", flag, Env, d, want)
 	}
+	if hasDotCore(d) {
+		t.Fatalf("-%s: %s is %q, a copy of Core in .core/ (make core-tree), which make release builds and stamps as the pinned version; %s, and outside .core/", flag, Env, d, want)
+	}
+	if real, err := filepath.EvalSymlinks(d); err == nil && hasDotCore(real) {
+		t.Fatalf("-%s: %s is %q, which leads to %q, a copy of Core in .core/ (make core-tree), which make release builds and stamps as the pinned version; %s, and outside .core/", flag, Env, d, real, want)
+	}
 	mod, err := os.ReadFile(filepath.Join(d, "go.mod"))
 	if err != nil {
 		t.Fatalf("-%s: %s is %q: %v; %s", flag, Env, d, err, want)
@@ -90,6 +99,16 @@ func WritableDir(t testing.TB, flag string) string {
 		t.Fatalf("-%s: %s is %q, whose go.mod is module %q; %s", flag, Env, d, got, want)
 	}
 	return d
+}
+
+// hasDotCore says whether a path has an element named .core.
+func hasDotCore(p string) bool {
+	for _, e := range strings.Split(filepath.ToSlash(p), "/") {
+		if e == ".core" {
+			return true
+		}
+	}
+	return false
 }
 
 // modulePath is the path of the module directive of a go.mod, or "".
