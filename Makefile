@@ -15,7 +15,7 @@ export GOMAXPROCS := $(SHARE)
 endif
 
 .PHONY: build embed-web release test-release test test-live-daily test-postgres test-casefold vet run clean \
-	core-tree core-deps core-web core-bump contract contract-postgres fmt-check tidy-check actionlint vuln secrets lint \
+	core-tree core-deps core-web core-bump contract contract-record-check contract-postgres fmt-check tidy-check actionlint vuln secrets lint \
 	hooks check-go check check-full cross-compile
 
 # Core (the engine, the client layer and the web app: module petalbook.app/core)
@@ -139,8 +139,26 @@ clean:
 # checking them, into CORE_DIR: so record into a checkout of Core
 # (PETALBOOK_RECORD=1 make contract CORE_DIR=/abs/path/of/PetalBook-Core),
 # whose pull request then carries them.
-contract: build core-deps
+contract: contract-record-check build core-deps
 	bash "$(CORE_DIR)/scripts/contract.sh" ./petalbook
+
+# With PETALBOOK_RECORD=1, refuses (before anything is built) unless CORE_DIR
+# is a git checkout of Core outside .core/. A copy in .core/<version> is never
+# refreshed, so shapes recorded into it would only be compared with the same
+# server's answers again: every later run at that version would pass whatever
+# the server says. Without PETALBOOK_RECORD=1 it does nothing.
+contract-record-check:
+	@if [ "$(PETALBOOK_RECORD)" != 1 ]; then exit 0; fi; \
+	dir="$(CORE_DIR)"; \
+	real="$$(cd "$$dir" 2>/dev/null && pwd -P || true)"; \
+	ok=1; \
+	case "/$$dir/:/$$real/" in */.core/*) ok='' ;; esac; \
+	if [ -z "$$real" ] || [ ! -e "$$dir/.git" ] || ! grep -qx 'module $(CORE_MODULE)' "$$dir/go.mod" 2>/dev/null; then ok=''; fi; \
+	if [ -z "$$ok" ]; then \
+	  echo "PETALBOOK_RECORD=1 writes the recorded shapes into CORE_DIR ($$dir), which is not a git checkout of Core outside .core/." >&2; \
+	  echo "Clone $(CORE_REPO), record into it with PETALBOOK_RECORD=1 make contract CORE_DIR=/abs/path/of/PetalBook-Core, then open a pull request there." >&2; \
+	  exit 2; \
+	fi
 
 # The accounts-mode half of the contract tests, with PostgreSQL as the state
 # database: a throwaway cluster (needs initdb, pg_ctl and psql on PATH), or the
