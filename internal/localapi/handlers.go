@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+
+	"petalbook.app/server/internal/page"
 )
 
 // The limits a host passes on when it has none of its own.
@@ -98,6 +100,27 @@ func (h *Handlers) goBg(f func(ctx context.Context)) bool {
 		f(h.bgCtx)
 	}()
 	return true
+}
+
+// readJSON decodes the body of the request into v, at most MaxBody bytes
+// (ReadJSON).
+func (h *Handlers) readJSON(w http.ResponseWriter, r *http.Request, v any, optional bool) bool {
+	return ReadJSON(w, r, v, optional, h.opt.MaxBody)
+}
+
+func (h *Handlers) readJSONMax(w http.ResponseWriter, r *http.Request, v any, optional bool, max int64) bool {
+	return ReadJSON(w, r, v, optional, max)
+}
+
+// pageID returns the {id} of the request, answering 404 for anything that
+// cannot be a page id.
+func (h *Handlers) pageID(c *Call) (string, bool) {
+	id := c.R.PathValue("id")
+	if !page.ValidID(id) {
+		WriteError(c.W, http.StatusNotFound, "not_found", "No such page.")
+		return "", false
+	}
+	return id, true
 }
 
 // fail answers err: the host's own error types first, then the rest (Fail).

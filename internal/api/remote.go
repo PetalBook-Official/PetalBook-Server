@@ -2,9 +2,7 @@ package api
 
 import (
 	"net/http"
-	"strconv"
 
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/spaces"
 )
 
@@ -171,70 +169,3 @@ func (s *server) acceptRemote(c *call) {
 }
 
 // --- history ------------------------------------------------------------------
-
-type historyItemResp struct {
-	Commit string `json:"commit"`
-	Time   string `json:"time"`
-	Author string `json:"author"`
-	Path   string `json:"path"`
-	Rev    string `json:"rev,omitempty"`
-	Change string `json:"change"`
-	// Via is "token" or "mcp" for a change made with an API token or through MCP.
-	Via string `json:"via,omitempty"`
-}
-
-func (s *server) getHistory(c *call) {
-	id, ok := s.pageID(c)
-	if !ok {
-		return
-	}
-	s.viewedPage(c, id)
-	limit := 30
-	if l := c.r.URL.Query().Get("limit"); l != "" {
-		n, err := strconv.Atoi(l)
-		if err != nil || n < 1 || n > 100 {
-			writeError(c.w, http.StatusBadRequest, "invalid", "Limit must be a number from 1 to 100.")
-			return
-		}
-		limit = n
-	}
-	items, next, err := c.sp.Space.History(c.r.Context(), id, limit, c.r.URL.Query().Get("cursor"))
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	out := make([]historyItemResp, len(items))
-	for i, it := range items {
-		out[i] = historyItemResp{Commit: it.Commit, Time: rfc3339(it.Time), Author: it.Author, Path: it.Path, Rev: it.Rev, Change: it.Change, Via: it.Via}
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Items []historyItemResp `json:"items"`
-		Next  string            `json:"next"`
-	}{out, next})
-}
-
-func (s *server) getVersion(c *call) {
-	id, ok := s.pageID(c)
-	if !ok {
-		return
-	}
-	s.viewedPage(c, id)
-	v, err := c.sp.Space.Version(c.r.Context(), id, c.r.PathValue("commit"))
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	meta := v.Meta
-	if meta == nil {
-		meta = page.Meta{}
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Commit string    `json:"commit"`
-		Time   string    `json:"time"`
-		Author string    `json:"author"`
-		Path   string    `json:"path"`
-		Rev    string    `json:"rev"`
-		Meta   page.Meta `json:"meta"`
-		Body   string    `json:"body"`
-	}{v.Commit, rfc3339(v.Time), v.Author, v.Path, v.Rev, meta, v.Body})
-}

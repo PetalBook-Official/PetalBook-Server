@@ -8,48 +8,6 @@ import (
 	"petalbook.app/server/internal/space"
 )
 
-type templateDefaultsResp struct {
-	Folders   map[string]string `json:"folders"`
-	QuickNote string            `json:"quickNote"`
-}
-
-func toTemplateDefaults(d space.TemplateDefaults) templateDefaultsResp {
-	f := d.Folders
-	if f == nil {
-		f = map[string]string{}
-	}
-	return templateDefaultsResp{Folders: f, QuickNote: d.QuickNote}
-}
-
-func (s *server) getTemplates(c *call) {
-	list, defaults, err := c.sp.Space.Templates()
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	out := make([]templateResp, len(list))
-	for i, t := range list {
-		out[i] = toTemplate(t, false)
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Templates []templateResp       `json:"templates"`
-		Defaults  templateDefaultsResp `json:"defaults"`
-	}{out, toTemplateDefaults(defaults)})
-}
-
-func (s *server) getTemplate(c *call) {
-	t, err := c.sp.Space.Template(c.r.PathValue("name"))
-	if errors.Is(err, space.ErrNotFound) {
-		writeError(c.w, http.StatusNotFound, "not_found", "No such template.")
-		return
-	}
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	writeJSON(c.w, http.StatusOK, toTemplate(*t, true))
-}
-
 func (s *server) putTemplate(c *call) {
 	var req struct {
 		BaseRev string     `json:"baseRev"`

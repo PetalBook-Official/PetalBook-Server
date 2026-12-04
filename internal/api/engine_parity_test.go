@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,21 +29,44 @@ import (
 // The sequence grows as routes move into localapi.
 
 // parityHeaders are the headers compared: what a client reads.
-var parityHeaders = []string{"Content-Type", "Cache-Control", "Allow", "WWW-Authenticate", "Retry-After", "X-Content-Type-Options"}
+var parityHeaders = []string{"Content-Type", "Cache-Control", "Allow", "WWW-Authenticate", "Retry-After", "X-Content-Type-Options",
+	"Location", "Content-Disposition", "Content-Security-Policy"}
 
 // parityTimes are the keys whose values are times, compared by form only: the
 // two were made a moment apart.
-var parityTimes = map[string]bool{"created": true, "updated": true}
+var parityTimes = map[string]bool{"created": true, "updated": true, "time": true}
+
+// parityOpaque are the keys of values the API gives out to be handed back
+// unread (a cursor, a rev of the pins): they carry what the two hosts made at
+// different moments, so only whether there is one is compared.
+var parityOpaque = map[string]bool{"next": true, "pinsRev": true}
+
+// parityDurations are the keys of how long something took, in the units of
+// the answer: only that they are numbers is compared.
+var parityDurations = map[string]bool{"ms": true}
 
 type parityStep struct {
 	name, method, path, body string
 	// headers are name, value pairs; the request is sent to 127.0.0.1:8080 as
 	// a JSON request unless they say otherwise.
 	headers []string
+	// capture names what to keep of the answer for the steps after it: a key
+	// of its JSON object ("id") or a header ("header:ETag"), under a name.
+	capture map[string]string
 }
 
-func TestEngineAnswersAsTheSingleUserServer(t *testing.T) {
-	t.Parallel()
+// parityPair is the single-user server and the engine, each on a new space of
+// the same name. vars are the values the two differ in (ids, revs, commits),
+// by name, for each host: a step names one as {name} and the answers are
+// compared with every var replaced by its name.
+type parityPair struct {
+	server, engine         http.Handler
+	serverSp, engineSp     *space.Space
+	serverVars, engineVars map[string]string
+}
+
+func newParityPair(t *testing.T) *parityPair {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
 	}
@@ -67,8 +91,42 @@ func TestEngineAnswersAsTheSingleUserServer(t *testing.T) {
 	}
 	server := api.New(api.Options{Store: st, Spaces: mgr, Drafts: drf, Version: "parity-1", RestrictHost: true})
 	t.Cleanup(server.Close)
-	engine := localapi.NewLocal(localapi.LocalOptions{Space: open("engine"), Version: "parity-1"})
+	esp := open("engine")
+	engine := localapi.NewLocal(localapi.LocalOptions{Space: esp, Version: "parity-1"})
 	t.Cleanup(engine.Close)
+	return &parityPair{server: server, engine: engine, serverSp: ssp, engineSp: esp, serverVars: map[string]string{}, engineVars: map[string]string{}}
+}
+
+// each runs f on both hosts' spaces and variables, in turn.
+func (p *parityPair) each(f func(sp *space.Space, vars map[string]string)) {
+	f(p.serverSp, p.serverVars)
+	f(p.engineSp, p.engineVars)
+}
+
+// run sends every step to both hosts and compares the answers.
+func (p *parityPair) run(t *testing.T, steps []parityStep) {
+	t.Helper()
+	for _, s := range steps {
+		want := paritySend(t, p.server, s, p.serverVars)
+		got := paritySend(t, p.engine, s, p.engineVars)
+		if want.status != got.status {
+			t.Errorf("%s: status %d, the server's %d\n  engine: %s\n  server: %s", s.name, got.status, want.status, got.raw, want.raw)
+			continue
+		}
+		for _, h := range parityHeaders {
+			if got.header.Get(h) != want.header.Get(h) {
+				t.Errorf("%s: %s %q, the server's %q", s.name, h, got.header.Get(h), want.header.Get(h))
+			}
+		}
+		if !reflect.DeepEqual(got.body, want.body) {
+			t.Errorf("%s: answers\n  %s\nthe server answers\n  %s", s.name, got.raw, want.raw)
+		}
+	}
+}
+
+func TestEngineAnswersAsTheSingleUserServer(t *testing.T) {
+	t.Parallel()
+	pair := newParityPair(t)
 
 	steps := []parityStep{
 		{name: "meta", method: "GET", path: "/api/meta"},
@@ -97,22 +155,7 @@ func TestEngineAnswersAsTheSingleUserServer(t *testing.T) {
 		{name: "a view as a person with a token", method: "GET", path: "/api/meta", headers: []string{"PetalBook-View-As", "v1", "Authorization", "Bearer x"}},
 		{name: "an administration scope", method: "GET", path: "/api/spaces", headers: []string{"PetalBook-Scope", "tenant:x"}},
 	}
-	for _, s := range steps {
-		want := paritySend(t, server, s)
-		got := paritySend(t, engine, s)
-		if want.status != got.status {
-			t.Errorf("%s: status %d, the server's %d\n  engine: %s\n  server: %s", s.name, got.status, want.status, got.raw, want.raw)
-			continue
-		}
-		for _, h := range parityHeaders {
-			if got.header.Get(h) != want.header.Get(h) {
-				t.Errorf("%s: %s %q, the server's %q", s.name, h, got.header.Get(h), want.header.Get(h))
-			}
-		}
-		if !reflect.DeepEqual(got.body, want.body) {
-			t.Errorf("%s: answers\n  %s\nthe server answers\n  %s", s.name, got.raw, want.raw)
-		}
-	}
+	pair.run(t, steps)
 }
 
 type parityAnswer struct {
@@ -122,15 +165,15 @@ type parityAnswer struct {
 	raw    string
 }
 
-func paritySend(t *testing.T, h http.Handler, s parityStep) parityAnswer {
+func paritySend(t *testing.T, h http.Handler, s parityStep, vars map[string]string) parityAnswer {
 	t.Helper()
-	var body *strings.Reader
-	if s.body != "" {
-		body = strings.NewReader(s.body)
-	} else {
-		body = strings.NewReader("")
+	fill := func(in string) string {
+		for k, v := range vars {
+			in = strings.ReplaceAll(in, "{"+k+"}", v)
+		}
+		return in
 	}
-	req := httptest.NewRequest(s.method, s.path, body)
+	req := httptest.NewRequest(s.method, fill(s.path), strings.NewReader(fill(s.body)))
 	req.Host = "127.0.0.1:8080"
 	if s.method != "GET" {
 		req.Header.Set("Content-Type", "application/json")
@@ -142,15 +185,57 @@ func paritySend(t *testing.T, h http.Handler, s parityStep) parityAnswer {
 		case s.headers[i+1] == "":
 			req.Header.Del(s.headers[i])
 		default:
-			req.Header.Set(s.headers[i], s.headers[i+1])
+			req.Header.Set(s.headers[i], fill(s.headers[i+1]))
 		}
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	a := parityAnswer{status: rec.Code, header: rec.Header(), raw: strings.TrimSpace(rec.Body.String())}
 	var v any
-	if err := json.Unmarshal(rec.Body.Bytes(), &v); err == nil {
-		a.body = normaliseTimes(t, v)
+	jerr := json.Unmarshal(rec.Body.Bytes(), &v)
+	for name, from := range s.capture {
+		switch {
+		case strings.HasPrefix(from, "header:"):
+			vars[name] = rec.Header().Get(strings.TrimPrefix(from, "header:"))
+		case jerr == nil:
+			if str, ok := jsonAt(v, from).(string); ok {
+				vars[name] = str
+			}
+		}
+		if vars[name] == "" {
+			t.Errorf("%s: the answer has no %s to keep: %s", s.name, from, rec.Body.String())
+		}
+	}
+	// What the two hosts make differently is told by name.
+	names := make([]string, 0, len(vars))
+	for k := range vars {
+		names = append(names, k)
+	}
+	// Longest values first, and by name among equals, so that the same
+	// value is always called by the same name.
+	slices.SortFunc(names, func(a, b string) int {
+		if d := len(vars[b]) - len(vars[a]); d != 0 {
+			return d
+		}
+		return strings.Compare(a, b)
+	})
+	named := func(in string) string {
+		for _, k := range names {
+			if vars[k] != "" {
+				in = strings.ReplaceAll(in, vars[k], "{"+k+"}")
+			}
+		}
+		return in
+	}
+	header := http.Header{}
+	for k, vs := range rec.Header() {
+		for _, x := range vs {
+			header.Add(k, named(x))
+		}
+	}
+	a := parityAnswer{status: rec.Code, header: header, raw: named(strings.TrimSpace(rec.Body.String()))}
+	var out any
+	if err := json.Unmarshal([]byte(a.raw), &out); err == nil {
+		a.body = normaliseTimes(t, out)
 	} else {
 		a.body = a.raw
 	}
@@ -164,10 +249,21 @@ func normaliseTimes(t *testing.T, v any) any {
 	case map[string]any:
 		for k, e := range x {
 			if s, ok := e.(string); ok && parityTimes[k] {
+				// A page's created is a day, the rest are moments.
 				if _, err := time.Parse(time.RFC3339, s); err != nil {
-					t.Errorf("%s: %q is not a time", k, s)
+					if _, err := time.Parse("2006-01-02", s); err != nil {
+						t.Errorf("%s: %q is not a time", k, s)
+					}
 				}
 				x[k] = "<time>"
+				continue
+			}
+			if s, ok := e.(string); ok && parityOpaque[k] && s != "" {
+				x[k] = "<opaque>"
+				continue
+			}
+			if _, ok := e.(float64); ok && parityDurations[k] {
+				x[k] = "<duration>"
 				continue
 			}
 			x[k] = normaliseTimes(t, e)
@@ -237,4 +333,24 @@ func samplePath(pattern string) string {
 		}
 	}
 	return strings.Join(segs, "/")
+}
+
+// jsonAt is the value at a dotted path of a decoded JSON value: object keys
+// and list indexes ("items.0.commit"); nil when there is none.
+func jsonAt(v any, path string) any {
+	for _, k := range strings.Split(path, ".") {
+		switch x := v.(type) {
+		case map[string]any:
+			v = x[k]
+		case []any:
+			i, err := strconv.Atoi(k)
+			if err != nil || i < 0 || i >= len(x) {
+				return nil
+			}
+			v = x[i]
+		default:
+			return nil
+		}
+	}
+	return v
 }

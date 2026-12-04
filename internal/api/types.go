@@ -4,35 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/space"
 )
-
-func (s *server) getTypes(c *call) {
-	types, bindings, err := c.sp.Space.Types()
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	out := make([]typeResp, len(types))
-	for i, t := range types {
-		out[i] = toType(t)
-	}
-	if bindings == nil {
-		bindings = []space.Binding{}
-	}
-	// What the server did about a settings file it could not use is for those
-	// who look after the space.
-	var notices []space.SettingsNotice
-	if c.sp.Info.Perms.Has(perm.Manage) {
-		notices = c.sp.Space.SettingsNotices()
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Types           []typeResp             `json:"types"`
-		Bindings        []space.Binding        `json:"bindings"`
-		SettingsNotices []space.SettingsNotice `json:"settingsNotices,omitempty"`
-	}{out, bindings, notices})
-}
 
 // putType makes a type or changes one.
 func (s *server) putType(c *call) {

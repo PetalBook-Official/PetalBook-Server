@@ -241,14 +241,11 @@ func mayAct(p *auth.Principal, tenant string) bool {
 // member of the space's organisation, so the answer is something they already know. A closed organisation answers
 // its verification step before this runs, as for any space route.
 func (s *server) getSpaceTenant(c *call) {
-	t := c.sp.Info.TenantID
-	if !s.single && !mayAct(c.p, t) {
+	if !s.single && !mayAct(c.p, c.sp.Info.TenantID) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
 		return
 	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Tenant string `json:"tenant"`
-	}{t})
+	s.shared.GetSpaceTenant(s.localCall(c))
 }
 
 // putSessionTenant answers PUT /api/session/tenant: the session's current

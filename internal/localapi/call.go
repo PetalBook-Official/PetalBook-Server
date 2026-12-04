@@ -36,6 +36,28 @@ type Opened struct {
 	CanManage, ViaAdmin, IndexOnly bool
 }
 
+// ReadKind is what a handler tells its host a caller opened (Host.Opened).
+type ReadKind int
+
+const (
+	// ViewBodies: a listing that reads the text of its pages.
+	ViewBodies ReadKind = iota + 1
+	// ViewPage and ViewFile come before the thing is looked for: an
+	// administrator's view of it is noted whether or not it is there.
+	ViewPage
+	ViewFile
+	// ReadFile and DownloadFile come once the file is found: it is shown in
+	// place, or sent as a download.
+	ReadFile
+	DownloadFile
+)
+
+// Read is what a caller opened: a page by its id, a file by its path.
+type Read struct {
+	Kind    ReadKind
+	Subject string
+}
+
 // Host is what the handlers ask of the program that runs them: the server
 // (accounts and single-user mode) or the engine (local.go). Every method is
 // given the call and nothing else of the handler, and none runs inside a
@@ -50,6 +72,9 @@ type Host interface {
 	// Room says whether the caller's space may grow by extra bytes: an error
 	// when a quota would be crossed, nil when there is room.
 	Room(c *Call, extra int64) error
+	// Opened notes that the caller opened or downloaded something, for the
+	// audit of reads and of views: nothing in the engine, which has no audit.
+	Opened(c *Call, what Read)
 	// Session is the body of GET /api/session: who is asking, as the host
 	// knows them.
 	Session(c *Call) (any, error)

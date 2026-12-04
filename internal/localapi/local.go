@@ -131,6 +131,23 @@ var localRoutes = []localRoute{
 	{"GET", "/api/meta", localPublic, true, true, false, (*Handlers).Meta},
 	{"GET", "/api/session", localPublic, true, true, false, (*Handlers).Session},
 	{"GET", "/api/spaces", localPerson, true, true, false, (*Handlers).ListSpaces},
+	{"GET", "/api/spaces/{space}/pages", localSpace, true, true, false, (*Handlers).ListPages},
+	{"GET", "/api/spaces/{space}/pages/groups", localSpace, true, true, false, (*Handlers).GetGroups},
+	{"GET", "/api/spaces/{space}/views", localSpace, true, true, false, (*Handlers).GetViews},
+	{"GET", "/api/spaces/{space}/pages/{id}/backlinks", localSpace, true, true, false, (*Handlers).GetBacklinks},
+	{"GET", "/api/spaces/{space}/pages/{id}/links", localSpace, true, true, false, (*Handlers).GetLinks},
+	{"GET", "/api/spaces/{space}/tree", localSpace, true, true, false, (*Handlers).GetTree},
+	{"GET", "/api/spaces/{space}/tenant", localSpace, true, false, false, (*Handlers).GetSpaceTenant},
+	{"GET", "/api/spaces/{space}/tags", localSpace, true, true, false, (*Handlers).GetTags},
+	{"GET", "/api/spaces/{space}/types", localSpace, true, true, false, (*Handlers).GetTypes},
+	{"GET", "/api/spaces/{space}/appearance", localSpace, true, true, false, (*Handlers).GetAppearance},
+	{"GET", "/api/spaces/{space}/sources", localSpace, true, false, false, (*Handlers).GetSources},
+	{"GET", "/api/spaces/{space}/templates", localSpace, true, false, false, (*Handlers).GetTemplates},
+	{"GET", "/api/spaces/{space}/templates/{name}", localSpace, true, false, false, (*Handlers).GetTemplate},
+	{"GET", "/api/spaces/{space}/checks", localSpace, true, false, false, (*Handlers).GetChecks},
+	{"GET", "/api/spaces/{space}/pages/{id}/history", localSpace, true, true, false, (*Handlers).GetHistory},
+	{"GET", "/api/spaces/{space}/pages/{id}/versions/{commit}", localSpace, true, true, false, (*Handlers).GetVersion},
+	{"GET", "/api/spaces/{space}/files/{path...}", localSpace, true, true, false, (*Handlers).GetFile},
 }
 
 // absentRoutes are routes of accounts mode at paths where the engine answers
@@ -306,6 +323,9 @@ type localHost struct{ l *Local }
 func (h localHost) Author(*Call) space.Author { return space.Author{MaxFile: h.l.opt.MaxUpload} }
 
 func (h localHost) FileLimit(*Call) int64 { return h.l.opt.MaxUpload }
+
+// Opened: the engine keeps no audit.
+func (h localHost) Opened(*Call, Read) {}
 
 // Room is always there: the engine has no quotas.
 func (h localHost) Room(*Call, int64) error { return nil }

@@ -6,23 +6,6 @@ import (
 	"petalbook.app/server/internal/space"
 )
 
-// getAppearance answers the icons and colours of the folders and the presets
-// of the sources a space chose (null: it chose none, and the client's defaults
-// apply).
-func (s *server) getAppearance(c *call) {
-	styles := c.sp.Space.Styles()
-	presets, set := c.sp.Space.SourcePresets()
-	var sp []string
-	if set {
-		sp = presets
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Folders       []space.FolderStyle `json:"folders"`
-		SourcePresets []string            `json:"sourcePresets"`
-		IconColors    []string            `json:"iconColors"`
-	}{styles, sp, space.IconColors})
-}
-
 func (s *server) putFolderStyle(c *call) {
 	var req struct {
 		Folder string `json:"folder"`
@@ -38,18 +21,6 @@ func (s *server) putFolderStyle(c *call) {
 		return
 	}
 	writeJSON(c.w, http.StatusOK, space.FolderStyle{Folder: folder, Icon: req.Icon, Color: req.Color})
-}
-
-// getSources answers the sources the pages use, most used first.
-func (s *server) getSources(c *call) {
-	list, err := c.sp.Space.UsedSources()
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Sources any `json:"sources"`
-	}{list})
 }
 
 func (s *server) putSourcePresets(c *call) {
