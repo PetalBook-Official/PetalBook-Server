@@ -5,8 +5,10 @@
 package coretree
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -33,23 +35,52 @@ func Dir(t testing.TB) string {
 	}
 	listOnce.Do(func() {
 		var out []byte
-		out, listErr = exec.Command("go", "list", "-m", "-f={{.Dir}}", "petalbook.app/core").Output()
+		out, listErr = exec.Command("go", "list", "-m", "-f={{.Dir}}", Module).Output()
 		listDir = strings.TrimSpace(string(out))
 	})
 	if listErr != nil || listDir == "" {
-		t.Fatalf("go list -m petalbook.app/core: %v", listErr)
+		t.Fatalf("go list -m %s: %v", Module, listErr)
 	}
 	return listDir
 }
 
+// Module is the module path of Core.
+const Module = "petalbook.app/core"
+
 // WritableDir is the checkout of Core named by $PETALBOOK_CORE_DIR, for a test
-// that writes a file of Core. It fails the test when the variable is not set:
-// the module the server builds with may be a read-only copy.
+// that writes a file of Core. It fails the test when the variable is not set
+// (the module the server builds with may be a read-only copy), and before
+// anything is written when it is not an absolute path to a directory whose
+// go.mod is module petalbook.app/core: a relative path would be read from each
+// test's own package directory, and a typo would write files somewhere else.
 func WritableDir(t testing.TB, flag string) string {
 	t.Helper()
 	d := os.Getenv(Env)
 	if d == "" {
 		t.Fatalf("-%s writes files of Core: set %s to the checkout of Core to write them to (in this repository: %s=$PWD/core)", flag, Env, Env)
 	}
+	want := fmt.Sprintf("%s must be the absolute path of a checkout of Core, whose go.mod is module %s (in this repository: %s=$PWD/core)", Env, Module, Env)
+	if !filepath.IsAbs(d) {
+		t.Fatalf("-%s: %s is %q, which is not absolute; %s", flag, Env, d, want)
+	}
+	mod, err := os.ReadFile(filepath.Join(d, "go.mod"))
+	if err != nil {
+		t.Fatalf("-%s: %s is %q: %v; %s", flag, Env, d, err, want)
+	}
+	if got := modulePath(mod); got != Module {
+		t.Fatalf("-%s: %s is %q, whose go.mod is module %q; %s", flag, Env, d, got, want)
+	}
 	return d
+}
+
+// modulePath is the path of the module directive of a go.mod, or "".
+func modulePath(mod []byte) string {
+	for _, line := range strings.Split(string(mod), "\n") {
+		line, _, _ = strings.Cut(line, "//")
+		f := strings.Fields(line)
+		if len(f) == 2 && f[0] == "module" {
+			return strings.Trim(f[1], "\"`")
+		}
+	}
+	return ""
 }
