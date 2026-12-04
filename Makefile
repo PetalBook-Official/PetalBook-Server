@@ -41,7 +41,9 @@ build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o petalbook ./cmd/petalbook
 
 # Core's source at CORE_VERSION, as a writable tree in CORE_DIR (see
-# scripts/core-tree.sh). A tree that exists is used as it is.
+# scripts/core-tree.sh). A copy in .core/ is used again only when its marker
+# names this version and its sum, and is copied again otherwise; a checkout
+# of Core outside .core/ is used as it is.
 core-tree:
 	@bash scripts/core-tree.sh "$(CORE_DIR)"
 
