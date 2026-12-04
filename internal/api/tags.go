@@ -34,13 +34,17 @@ func (s *server) renameTag(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Give the name the tag is to have.")
 		return
 	}
-	defer s.tagChangesIn(c.sp.Info.ID)()
+	// Held for the change and the favourites that follow it, not for the answer: a client that reads slowly must
+	// not keep the next rename of the space waiting.
+	done := s.tagChangesIn(c.sp.Info.ID)
 	r, err := c.sp.Space.ChangeTag(s.author(c), space.TagChange{From: req.From, To: req.To, Merge: req.Merge, Pages: *req.Pages})
 	if err != nil {
+		done()
 		s.fail(c.w, err)
 		return
 	}
 	s.followTag(c, r.From, r.To)
+	done()
 	skipped := r.Skipped
 	if skipped == nil {
 		skipped = []space.SkippedPage{}

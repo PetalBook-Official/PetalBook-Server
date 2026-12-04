@@ -828,7 +828,7 @@ export const en: Messages = {
     renameTitle: (tag) => `Rename “${tag}”`,
     renameLabel: 'New name',
     renameConfirm: 'Rename',
-    renameSummary: (pages) => `${plural(pages, 'page', 'pages')} change.`,
+    renameSummary: (pages) => `${plural(pages, 'page', 'pages')} ${pages === 1 ? 'changes' : 'change'}.`,
     sameName: 'The new name is the same as the old one.',
     blankName: 'Type the new name.',
     mergeTitle: (tag) => `Merge “${tag}” into…`,

@@ -621,17 +621,23 @@ export function usePageList(params: Omit<ListParams, 'cursor' | 'limit'>, enable
   })
   // With pins=first the pinned section comes with the first page only, and a later page is 409 `conflict` when the
   // pins changed since (it would lose a page pinned meanwhile, or show one unpinned meanwhile twice). The listing is
-  // then read again from its first page, keeping that page on screen meanwhile. Once for each rev of the pins the
-  // server names: a refusal that names the rev the listing was just read again for is shown as the error it is, so
-  // nothing goes round in a loop.
+  // then read again from its first page, keeping that page on screen meanwhile. Once for each refusal, and not at
+  // all when the first page on hand is already of the rev the server names: that refusal is shown as the error it
+  // is, so nothing goes round in a loop. (What is compared is the first page on hand, not the rev last read again
+  // for: a reading that was cut short, or pins put back as they were, leave an older first page behind.)
   const restartedFor = useRef<string | null>(null)
+  const firstRev = query.data?.pages[0]?.pinsRev ?? ''
   const nextError = query.isFetchNextPageError ? query.error : null
   const movedTo =
     params.pins === 'first' && nextError instanceof ApiError && nextError.code === 'conflict'
       ? String((nextError.body as { current?: { pinsRev?: unknown } } | undefined)?.current?.pinsRev ?? '')
       : null
   useEffect(() => {
-    if (movedTo === null || restartedFor.current === movedTo) return
+    if (movedTo === null) {
+      restartedFor.current = null
+      return
+    }
+    if (restartedFor.current === movedTo || firstRev === movedTo) return
     restartedFor.current = movedTo
     const key = keys.list(space, params)
     qc.setQueryData<InfiniteData<PageList, string>>(key, (d) =>
@@ -639,7 +645,7 @@ export function usePageList(params: Omit<ListParams, 'cursor' | 'limit'>, enable
     )
     void qc.refetchQueries({ queryKey: key, exact: true })
     // The guard above, not the dependencies, keeps this to once: `params` is a new object on every render.
-  }, [movedTo, qc, space, params])
+  }, [movedTo, firstRev, qc, space, params])
   return query
 }
 
