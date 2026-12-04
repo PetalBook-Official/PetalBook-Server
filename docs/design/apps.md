@@ -1,7 +1,8 @@
 # App clients: the engine first, then the desktop
 
 Status: proposal, 2026-12-03, revised the same day with the owner's decisions
-(§1). Nothing here is built. It replaces the shell direction of 4.4 in
+(§1), the repositories, the early split and the phones among them. Nothing
+here is built. It replaces the shell direction of 4.4 in
 [milestones/phase-4.md](milestones/phase-4.md) (Wails or webview_go, a
 "connect to a server" mode on the web's offline store) and keeps its other
 rules: no server address setting in the official build, a per-launch secret
@@ -13,11 +14,13 @@ spike** (listed in §14) or **not verified** (§2).
 
 What the owner decided, stated here as decided:
 
-- **The engine comes first; the shell is paused.** The order is E1, E2, S, R
-  (§4): a client-only engine binary in this repository; the engine serving
-  several local spaces, and sync between two devices; the desktop shell, started
-  only when E1 and the multi-space part of E2 exist; the split into the public
-  PetalBook-App repository.
+- **The engine first, the split early, the shell paused.** The order is E1, R,
+  E2, S, then phones (§4), so that the server can go private at any time.
+- **Five repositories, named alike so that every platform is treated alike**
+  (§12): `PetalBook-Server`, `PetalBook-Core` (engine, the whole web app,
+  bridge contract; public, AGPL-3.0, the CLA kept), `PetalBook-Desktop`,
+  `PetalBook-iOS`, `PetalBook-Android`. Platforms consume Core's release
+  artefacts, never its sources; the server depends on Core too.
 - **The client never ships server code.** A release of any app carries the
   client-only engine (§5), never the `petalbook` server binary. Running the full
   binary in single-user mode behind a shell is acceptable for an internal spike
@@ -25,26 +28,31 @@ What the owner decided, stated here as decided:
   taken from the server side.
 - **Electron for the desktop shell, Tauri 2 as the alternative** (§6.2), unless
   the spike finds something that changes the picture.
-- **One codebase for the engine and the web content.** Each platform gets a
-  native shell around one shared web content area. When the team later splits
-  by platform, each platform may design its own shell (iOS materials, Face ID
-  or fingerprint app lock); what is inside the content area stays shared.
-  Phone shells are native per platform.
+- **One codebase for the engine and the web content**, in Core. Each platform
+  gets a native shell around one shared web content area. When the team later
+  splits by platform, each platform may design its own shell (iOS materials,
+  Face ID or fingerprint app lock); what is inside the content area stays
+  shared.
+- **Phones: native around the page, the shared web editor for the page**
+  (§9.4). Navigation, lists, search, settings, app lock, share, widgets and
+  notifications are native; the page editor is the web editor embedded, at
+  first, so mobile editing, which must be good, is made once in the shared
+  web. A native editor is decided per platform later, from use.
 - **The official server is the default**, a local mode without sign-in exists,
-  and the client is open (the public repository PetalBook-App will hold the
-  engine, the web and the apps). The server may go closed.
+  and the client is open (PetalBook-Core and the platform repositories). There
+  is no plan to close the server for now; it may go private later, and what
+  was already public stays public under its licence.
 - **Offline is for the apps only.** The web keeps no offline copies; its
   offline store, the service worker plan and the server's sync routes were
   removed (#176). An app does offline itself, with a local engine and Git sync.
 - **Apps carry no administration**: no site console, no organisation console.
   An app has the person's own management only: account, security, app lock,
   preferences, their spaces. Administration stays on the web.
-- **Mobile editing must be good.** The phone editor (the bar above the
-  keyboard, sheets) lives in the shared web content, not in a shell.
 
 Not in scope: mobile storage and the engine on phones (§9.4 records what
-peers do); mobile store listings; real-time collaboration; a server address
-setting in the official build.
+peers do and what is open); the native phone screens' design; mobile store
+listings; real-time collaboration; a server address setting in the official
+build.
 
 ## 2. What comparable products do
 
@@ -83,15 +91,13 @@ What PetalBook takes from this:
   a per-launch secret, a stable port). Linking Go into Electron would need cgo
   and a Node addon; Anytype builds a C archive of its core too, yet its desktop
   runs the binary [a7]. AFFiNE's napi addon suits Rust, not Go.
-- **What a phone does about the engine.** Two paths: link the same core into
-  the native app as a library (Anytype by `gomobile bind`, with a build tag
-  that leaves its server out [a7]; AFFiNE by uniffi; AppFlowy by FFI), or keep
-  the core in JavaScript in a webview shell (Standard Notes, Obsidian,
-  Logseq). The first has a Go precedent; what it lacks for PetalBook is a
-  `git` program on a phone (§9.4). Standard Notes is the precedent for the
-  content side: a native shell loading the bundled web app and talking to it
-  by messages, as the bridge of §7 does. Notion moved navigation, home and
-  search to native first and the editor last [n1][n2].
+- **Phones.** The core is either linked into the native app as a library
+  (Anytype by `gomobile bind`, a build tag leaving its server out [a7]; AFFiNE
+  by uniffi; AppFlowy by FFI) or kept in JavaScript in a webview shell
+  (Standard Notes, Obsidian, Logseq). Standard Notes shows a native shell
+  loading the bundled web app and talking to it by messages, as §7 does;
+  Notion made navigation, home and search native first and the editor last
+  [n1][n2], the shape §9.4 starts from.
 - **Sync.** Two families: CRDTs (Anytype, AFFiNE, AppFlowy, Logseq's database
   version) and file-level sync with a text merge (Obsidian, Joplin). PetalBook
   is in the second by its model and has what plain file sync lacks: a real
@@ -180,17 +186,28 @@ The web's seams a shell meets:
 | Step | What | Starts when | Done when |
 |---|---|---|---|
 | **E1** | The client-only engine binary, `cmd/petalbook-engine`, in this repository (§5) | Now | It serves one local space from engine and client packages only, and the single-user contract run passes against it |
-| **E2** | The engine serving several local spaces; sync between two devices on one repository (the merge of [storage-and-sync.md §4.7](storage-and-sync.md#47-two-devices-using-the-same-repository-of-their-own-owner-2026-11-23), designed, not built; §9.2) | E1 merged. E2 gets its own short design note (the data directory's layout, the space list routes, the sync states) before code | Several spaces in one process; a space follows a remote later, not at once, with the per-page three-way merge and conflict copies, tested with two clones |
-| **S** | The desktop shell (§6), its milestones S1 to S3 | E1 and the multi-space part of E2 are merged; sync may still be in progress | §6.7 |
-| **R** | The split into the public PetalBook-App repository (engine, web, apps; §12) | The storage rounds still on the server's plan are finished, because they change engine internals: partial-sync detection, archive and restore, storage pressure, attachment cleanup | Before the server goes private, and before the first outward app release |
+| **R** | The engine and client packages, the web and the bridge contract move into PetalBook-Core; this repository becomes PetalBook-Server and depends on Core (§12) | E1 merged: the extended boundary test is the cut line | The server builds and passes `make check` and `make contract` against a pinned Core release; Core builds the engine and passes its own tests and the engine's contract run; nothing in Core imports the server; petalbook.app serves Core's `go-import` meta, or the fallback of §12 is in place |
+| **E2** | In Core: the engine serving several local spaces; sync between two devices on one repository (the merge of [storage-and-sync.md §4.7](storage-and-sync.md#47-two-devices-using-the-same-repository-of-their-own-owner-2026-11-23), designed, not built; §9.2) | R done. E2 gets its own short design note (the data directory's layout, the space list routes, the sync states) before code | Several spaces in one process; a space follows a remote later, not at once, with the per-page three-way merge and conflict copies, tested with two clones |
+| **S** | The desktop shell (§6), its milestones S1 to S3, in PetalBook-Desktop | The multi-space part of E2 is in a Core release; sync may still be in progress | §6.7 |
+| **Phones** | PetalBook-iOS and PetalBook-Android (§9.4) | A phone engine is designed (§9.4) | Each platform's own design |
+
+**What the early split costs.** The server's storage rounds still to come
+(partial-sync detection, archive and restore, storage pressure, attachment
+cleanup) change engine internals, so each now spans two repositories: a Core
+pull request and release, then a server pull request raising the pinned
+version. Pinning keeps it small: the server names one exact Core version
+(§12), so Core never changes under it; a local `go.work` builds and tests both
+sides together before either merges; Core is in v0, so its Go API changes need
+no shims. What remains is a release step and a second review per engine
+change, the price of a server that can go private at any time.
 
 Single-user mode today holds one space and refuses a remote. E2 does not
 borrow the server's code for either: the server's remote mode is "the remote
 is the truth" (a write is pushed before it is answered,
 `internal/space/remote.go`), the opposite of what an offline client needs, and
 its multi-space manager (`spaces`) carries tenants, connections and
-permissions. Both are written in the engine and client packages; the server
-takes the shared merge from there later.
+permissions. Both are written in the engine and client packages, by then in
+Core; the server takes the shared merge from Core later.
 
 ## 5. Task brief: E1, the client-only engine
 
@@ -202,7 +219,9 @@ packages and a small set of client packages only. It serves one local space
 exactly as `petalbook serve --space` does today: the local API and the
 embedded web app, nobody signs in. No accounts, organisations, administration,
 single sign-on, quotas, mail, OAuth or tokens code is in its import graph. It
-is what every app release will ship (§1).
+is what every app release will ship (§1). It is also the line the split cuts
+along: right after E1, the engine set, the client set, the command and `web/`
+move to PetalBook-Core (R, §12), and the server keeps the rest.
 
 **Name and flags.** `cmd/petalbook-engine` beside `cmd/petalbook` (the
 repository has one command directory per binary). Its `serve` takes the
@@ -280,7 +299,7 @@ app; the space routes, a group at a time; drafts and preferences.
 
 **Out of scope.** Several spaces in one engine, sync and any remote (E2); any
 shell, the `--app-launch` and `--git` flags, packaging (S); MCP in the engine;
-the repository split (R).
+the repository split itself (R, the next step).
 
 ## 6. The desktop client
 
@@ -366,7 +385,8 @@ spike. Everything in §7 to §10 holds as written.
 
 ### 6.3 The engine as a sidecar
 
-The app ships `petalbook-engine` (§5) and a `git` program (§6.6). The full
+The app ships `petalbook-engine` (§5), taken from the Core release it pins
+(§12), and a `git` program (§6.6). The full
 `petalbook` binary may stand in for it only in an internal spike, never in a
 build that leaves the team.
 
@@ -458,8 +478,7 @@ Inside a shell the web hides the entry points of site and organisation
 administration; an administration route opened there shows "The
 administration is on the web" with a button that calls `link.openExternal`.
 The person's own pages (account, security, sessions, tokens, spaces,
-preferences) stay. Desktop app lock is not in the first release (the system's
-screen lock covers a desktop); it comes with the phone shells.
+preferences) stay. Desktop app lock: §13.
 
 ### 6.6 Git on the desktop
 
@@ -474,10 +493,11 @@ ship, and its size, are **to verify in the spike**.
 
 ### 6.7 Shell milestones
 
-They start under the conditions of §4. None adds a per-pull-request CI job: the
-engine side is tested in the existing Go job, the web side in the existing web
-job, and the three-system builds run in `release.yml` on a tag and by manual
-dispatch. Adding any other job is asked first (the project's CI rule).
+They start under the conditions of §4. Engine and web changes land in Core and
+are tested in Core's Go and web jobs; the shell's changes land in
+PetalBook-Desktop, whose three-system builds run in its release workflow on a
+tag and by manual dispatch. No per-pull-request job is added beyond those;
+adding any other job is asked first (the project's CI rule).
 
 **S1. The spike** (one person, about two weeks).
 
@@ -501,8 +521,9 @@ dispatch. Adding any other job is asked first (the project's CI rule).
   suite, drag of a block, image upload, the phone layout at a narrow window).
 - Decide §6.4 (loopback or custom scheme) on the measurements.
 - Done looks like: a short report with the numbers and the decisions, the
-  `--app-launch` and `--git` flags merged with their tests, the shell in
-  `apps/desktop/` building on all three by manual dispatch.
+  `--app-launch` and `--git` flags merged in Core with their tests and in a
+  Core release, the shell in PetalBook-Desktop pinning that release and
+  building on all three by manual dispatch.
 - Tests: Go tests of `--app-launch` (the ready line; stdin closed → normal stop
   with the commit made; no cookie, a reused or an expired ticket refused);
   TypeScript tests of the supervisor's timeouts with a fake engine and of the
@@ -517,8 +538,8 @@ dispatch. Adding any other job is asked first (the project's CI rule).
 - Shell: the system browser with PKCE, the loopback redirect, the refresh token
   stored as §8.4 says, a window that opens the server's web app with the
   handed-off session, renewal on 401, sign-out.
-- Web: `shell.ts` (§7.1), the hidden administration, `account.*` calls instead
-  of the sign-in page.
+- Web, in Core: `shell.ts` (§7.1), the hidden administration, `account.*`
+  calls instead of the sign-in page.
 - Done looks like: sign in with a password, a passkey in the browser, Google,
   and an organisation's SAML; the app's session appears in the person's list of
   sessions as "PetalBook for macOS", and ending it there signs the app out; an
@@ -562,7 +583,10 @@ and never hand the page `ipcRenderer` itself; in a native WKWebView or Android
 WebView it is a user script over the platform's message channel; in Tauri, an
 initialization script over its IPC. The web never imports a framework's
 package: it reads only this object, through one module, `web/src/lib/shell.ts`.
-Without the object the web is in a browser and behaves exactly as today.
+Without the object the web is in a browser and behaves exactly as today. The
+contract is Core's: the interface below and the lists of calls and events are
+published with each Core release (§12), and every shell implements the
+version of the release it pins.
 
 ```ts
 interface PetalbookShell {
@@ -657,9 +681,10 @@ unlocks it; the web neither knows nor can bypass it.
 - `bridge` changes only when the envelope itself changes (how `call` and `on`
   work). Then the server's web keeps both majors until the minimum client
   version (§10) has passed every shell of the old one.
-- The bundled web and its shell come from the same release, so the local place
-  never meets an unknown version; the server's web meets every app version at
-  or above the minimum, which is why every call has a fallback.
+- The bundled web is the Core release the shell pins, and the shell's build
+  refuses a Core release whose bridge major it does not implement, so the
+  local place never meets an unknown version; the server's web meets every app
+  version at or above the minimum, which is why every call has a fallback.
 
 ## 8. Sign-in for native clients
 
@@ -781,7 +806,7 @@ handoff adds one route and keeps one way of being signed in on the web.
 - **App lock gates the interface; it is not the credential.** It covers the
   window at launch and after a chosen idle time and unlocks by the system's
   authentication. The server does not know about it; while locked, the shell
-  hands off no session. Desktop timing: §6.5.
+  hands off no session. Desktop timing: §13.
 
 ## 9. Offline and sync
 
@@ -860,18 +885,26 @@ implicitly drop a draft" holds offline too.
 Offline content is never evicted while it has unsynced changes, whatever the
 cache limit.
 
-### 9.4 Left open for mobile
+### 9.4 Mobile: what is decided, what is open
 
-How a phone holds an engine is a separate design. What the peers show (§2):
-Anytype links the same Go core into its native iOS and Android apps with
-`gomobile bind`, leaving its server out by a build tag; AFFiNE and AppFlowy
-link a Rust core the same way; Standard Notes, Obsidian and Logseq keep the
-core in JavaScript inside a webview shell. For PetalBook, a gomobile build of
-the engine and client packages has a working precedent; what it does not have
-is a `git` program on a phone, which the engine runs today (§6.6), so a phone
-engine needs Git in-process or a different store, and that is the question the
-mobile design must answer first. This document fixes only what a phone reuses:
-the bridge (§7), the sign-in (§8, with its own redirect form), and the server's
+**Decided: native around the page, the shared web editor for the page.**
+PetalBook-iOS and PetalBook-Android make native what surrounds a page:
+navigation, page lists, search, settings, app lock, share, widgets,
+notifications. The page editor is the shared web editor from Core's bundle in
+a native webview, at first: a native Markdown editor on two more platforms is
+the costliest part to build and to keep identical, and the web's phone editor
+(the keyboard shell, the bar, the sheets; §3) carries over, the native shell
+removing the system's accessory row (`keyboard.accessory`, §7.2). Whether a
+platform later makes its editor native is decided per platform, from use.
+
+**Open: how a phone holds an engine**, a separate design. The peers (§2) link
+a core into the native app as a library (Anytype's Go core by `gomobile bind`)
+or keep it in JavaScript in a webview. A gomobile build of the engine and
+client packages has a working precedent, and Core's release would carry it
+(§12); what it lacks is a `git` program on a phone, which the engine runs
+today (§6.6), so a phone engine needs Git in-process or a different store, the
+question the mobile design answers first. A phone reuses the web editor and
+the bridge (§7), the sign-in (§8, with its own redirect form) and the server's
 side of offline (§9.3 C), which does not care what the client's engine is.
 
 ## 10. Updates and compatibility
@@ -880,7 +913,7 @@ Three parts, three update paths:
 
 | Part | Updated by | Must match |
 |---|---|---|
-| The shell, the engine and the bundled web | An app release (auto-update) | Each other: built together, never negotiated |
+| The shell, the engine and the bundled web | An app release (auto-update) | Each other: the shell pins one Core release, which holds the engine and the web; never negotiated |
 | The server and its web | A server deploy | Each other: served together |
 | Between them | | The bridge (§7.4), and the app's calls to the server (sign-in, handoff, later sync) |
 
@@ -967,37 +1000,64 @@ The rule:
 - **The git binary** the app ships is covered by the app's code signature like
   the rest of the bundle; the engine runs only that one (`--git`).
 
-## 12. Repository and build layout
+## 12. Repositories and build layout
 
-**E1 to S: this repository.** `cmd/petalbook-engine` beside `cmd/petalbook`;
-the client layer under `internal/` in the client set of the boundary test;
-`apps/desktop/` for the shell. The shell holds the Electron main process and
-preload in TypeScript, the packaging config, and a build script that:
+| Repository | Holds | Visibility |
+|---|---|---|
+| `PetalBook-Server` | The server-only code: accounts, organisations, the administration's server logic, providers, quotas, mail, the authorization server, the state database, `cmd/petalbook` | This repository after R; may go private |
+| `PetalBook-Core` | The engine and client packages, `cmd/petalbook-engine`, the whole web app (the administration screens too, for now), the bridge contract (§7) | Public, AGPL-3.0, the CLA kept |
+| `PetalBook-Desktop` | The Electron shell only: main process, preload, packaging, build script | Open, like the rest of the client |
+| `PetalBook-iOS`, `PetalBook-Android` | The native apps (§9.4) | Created when that work starts |
 
-1. builds `petalbook-engine` with the web embedded (the engine's form of
-   `make release`) for the target's `GOOS`/`GOARCH`, `CGO_ENABLED=0`;
-2. places it, and the git build for the target, as extra resources outside the
-   asar archive (an executable cannot run from inside it);
-3. runs the packager for the target.
+**A Core release** is a tag `vX.Y.Z` with: the engine with the web embedded
+(`CGO_ENABLED=0`; Windows, macOS, Linux; amd64 and arm64); the web bundle on
+its own, for the server and the phone apps; the bridge contract (its major
+version and the TypeScript declaration of calls and events); later, once
+§9.4 is designed, the engine as a phone library; and a checksums file
+(SHA-256 of each artefact). The tag is also the Go module version.
 
-The shell depends on no Go package and the web depends on no shell package;
-the only links are the `--app-launch` protocol (§6.3) and the bridge (§7),
-both written in docs/api.md when S1 lands.
+**A platform repository pins Core** in one file: the Core version and the
+SHA-256 of each artefact it takes. Its build downloads them, refuses a hash
+that differs and a bridge major the shell does not implement; raising the
+version is a pull request changing that file. No platform builds Core from
+source or reads its tree by path. PetalBook-Desktop's build fetches the engine
+for the target, places it and the git build outside the asar archive (an
+executable cannot run from inside it), and runs the packager. The shell
+depends on no Go package and no web source; the only links are the
+`--app-launch` protocol (§6.3) and the bridge (§7).
 
-**R: the public PetalBook-App repository** (engine and client packages, web,
-apps), when the storage rounds of §4 are done, and before the server goes
-private and before the first outward app release. The boundary test is what
-makes the split mechanical: the engine and client sets move, and the server
-depends on them as a module. Until R, the server and the client share one
-repository; nothing private may enter the engine or client sets in the
-meantime.
+**The server depends on Core** as Go code and embeds its web bundle. Go
+refuses imports of another module's `internal/` packages, so R moves what the
+server imports to an importable path in Core (for example
+`petalbook.app/core/engine/...`; the names are R's choice). Two ways to pin:
 
-**CI.** Per pull request: nothing new. The engine command, `--app-launch`,
-`--git`, handoff and sync tests run in the existing Go job; `shell.ts` and the
-hidden administration in the existing web job. The shell's own TypeScript
-tests run in the desktop build. The desktop builds for three systems run in
-`release.yml` on a tag and by manual dispatch. A per-pull-request desktop build
-job, or the engine's contract run in CI, is asked first.
+| | A. Git submodule plus `replace` | B. Go module dependency |
+|---|---|---|
+| How | Core at one commit under `core/`; `replace petalbook.app/core => ./core` | `go.mod` requires a Core tag; `go.sum` and the checksum database hold its content |
+| Works today | Yes, whatever the module path | Only for a path that resolves: the GitHub path does; `petalbook.app/core` does not, since petalbook.app serves no `go-import` meta (on 2026-12-03 the name did not resolve at all) |
+| What it pins | Any commit, by path, unlike the platforms | A release, checked against `go.sum` |
+| Clones, worktrees, CI, Docker | Each needs the submodule step; a missed one fails or builds an old commit | Plain `go build`; one module cache for every worktree |
+| Changing both at once | Edit inside the submodule | A local, uncommitted `go.work` (§4) |
+
+**Recommended: B, with the module path `petalbook.app/core`, and petalbook.app
+serving its `go-import` meta (one static answer pointing at Core's GitHub
+repository) as part of R's done list.** It pins a release, as the platforms
+do, verified by `go.sum`; it has no submodule step to forget in the many
+worktrees, CI and the Docker build; and the vanity path survives a move of
+the repository, which has happened once (2026-11-25), where a GitHub path
+would change every import. If the domain is not serving when R is otherwise
+ready, A is the fallback with the same module path, so switching to B later
+changes `go.mod` only. `make release` fetches the web bundle of the Core
+version in `go.mod`, checks it, and embeds it in a small package of the
+server's own (where `internal/webui/dist` is today); the server's contract
+run takes the suite from that version in the module cache
+(`go list -m -f '{{.Dir}}' petalbook.app/core`).
+
+**CI.** Jobs move rather than multiply: Core runs the Go and web jobs (engine,
+client layer, `--app-launch`, `--git`, `shell.ts`); the server its Go job and
+contract run against the pinned Core; PetalBook-Desktop the shell's tests, and
+its three-system builds on a tag and by manual dispatch. A per-pull-request
+desktop build, or the engine's contract run in Core's CI, is asked first.
 
 ## 13. Decisions and the open question
 
@@ -1010,11 +1070,10 @@ job, or the engine's contract run in CI, is asked first.
    from the app's own copy of the space (§9.3), and what was written is sent
    when the network is back. Until §9.3 is built, a server space needs the
    network, and no release is called complete without it.
-2. **The licence and the server going private.** There is no plan to close the
-   server for now; it is decided later. The order of §4 does not wait for it:
-   the client-only engine (E1) and the rule that the client ships no server
-   code hold either way, so that the choice stays open. The licence is to be
-   decided before R, keeping the CLA.
+2. **The licence and the server going private.** No plan to close the server
+   for now; what was already public stays public under its licence. It must be
+   able to go private at any time, hence the early split (§4). PetalBook-Core
+   is AGPL-3.0, keeping the CLA.
 3. **Crash reports are sent only when the person presses a button.** A report
    stays a local file; "Send report" shows what it holds and sends that one
    report to the official server, and "Copy report" stays beside it. Nothing
@@ -1030,12 +1089,14 @@ job, or the engine's contract run in CI, is asked first.
 5. **No app lock on the desktop in the first release**; it comes with the
    phone shells.
 
+The repositories, the early split and the phones are decided in §1.
+
 **Open.**
 
 - **Signing identities and the update feed.** Under whose name are the Apple
   Developer account and the Windows signing identity (the legal entity the CLA
-  assigns to, or a maintainer for now), and where is the update feed (the
-  public app repository's releases, or an official domain)? *Recommendation:
+  assigns to, or a maintainer for now), and where is the update feed
+  (PetalBook-Desktop's releases, or an official domain)? *Recommendation:
   the entity the CLA names, once it exists; until then unsigned beta builds
   for the team only; the feed on the official domain, so the repository can
   move without breaking installed apps.*
