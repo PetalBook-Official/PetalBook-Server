@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"petalbook.app/server/internal/cmdenv"
+	"petalbook.app/server/internal/drafts"
 	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/localstate"
 	"petalbook.app/server/internal/space"
@@ -26,6 +27,9 @@ import (
 type serveConfig struct {
 	space, listen, name, stateDir, committer string
 	commitIdle, commitMax                    time.Duration
+	draftIdle, draftMax                      time.Duration
+	// draftTick is how often due drafts are looked for (tests shorten it).
+	draftTick time.Duration
 	// inbox is the folder quick notes go to.
 	inbox        string
 	nameSet      bool
@@ -45,7 +49,9 @@ loopback address: nobody signs in, and nothing beyond this machine can reach it.
 
 The space is a Git repository. A page written is committed a few seconds
 later by a background committer (--commit-idle, --commit-max), and when the
-engine stops.`,
+engine stops. What is typed into the web app is kept as a draft beside the
+space and written to the page's file once it is left alone (--draft-idle,
+--draft-max); drafts not yet due when the engine stops wait for the next run.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c.nameSet = cmd.Flags().Changed("name")
@@ -63,14 +69,17 @@ engine stops.`,
 	f.StringVar(&c.committer, "committer", space.DefaultCommitter, "Git committer and author of the commits, \"Name <email>\"")
 	f.DurationVar(&c.commitIdle, "commit-idle", space.DefaultCommitIdle, "commit this long after the last file write")
 	f.DurationVar(&c.commitMax, "commit-max", space.DefaultCommitMax, "commit at most this long after the first uncommitted write")
+	f.DurationVar(&c.draftIdle, "draft-idle", drafts.DefaultIdle, "write a draft to its file after this long without changes")
+	f.DurationVar(&c.draftMax, "draft-max", drafts.DefaultMax, "write a draft to its file at most this long after it was first stored")
 	f.StringVar(&c.inbox, "inbox", localapi.DefaultInbox, "the folder quick notes go to")
 	f.StringSliceVar(&c.allowOrigins, "allow-origin", nil, "an origin besides the engine's own that may call the API, e.g. http://localhost:5173 for a dev server that proxies here (repeatable, or comma-separated)")
 	return cmd
 }
 
 // runServe runs until ctx is cancelled, then stops accepting requests, waits
-// for those in flight, stops the handlers' background work, and closes the
-// space, which commits what is pending.
+// for those in flight, stops the handlers' background work (the drafts'
+// sweeper among it), and closes the space, which commits what is pending: the
+// order of the single-user server (cmd/petalbook's runServe).
 func runServe(ctx context.Context, c serveConfig) error {
 	log := c.logger
 	if log == nil {
@@ -87,6 +96,9 @@ func runServe(ctx context.Context, c serveConfig) error {
 		if err := space.ValidInbox(c.inbox); err != nil {
 			return fmt.Errorf("--inbox: %s", err.Error())
 		}
+	}
+	if c.draftIdle < 0 || c.draftMax < 0 || (c.draftIdle > 0 && c.draftMax > 0 && c.draftMax < c.draftIdle) {
+		return errors.New("--draft-max must not be shorter than --draft-idle")
 	}
 	// Listen first: a bad address should fail before the (possibly long) index
 	// build. The engine has no sign-in, so it never listens beyond this machine.
@@ -126,7 +138,11 @@ func runServe(ctx context.Context, c serveConfig) error {
 	if err != nil {
 		return err
 	}
-	api := localapi.NewLocal(localapi.LocalOptions{Space: sp, Inbox: c.inbox, Version: version, AllowOrigins: origins, Logger: log, Created: created})
+	api, err := localapi.NewLocal(ctx, localapi.LocalOptions{Space: sp, State: state, Inbox: c.inbox, Version: version, AllowOrigins: origins, Logger: log, Created: created,
+		DraftIdle: c.draftIdle, DraftMax: c.draftMax, DraftTick: c.draftTick})
+	if err != nil {
+		return err
+	}
 	webApp, webBuilt := webui.Handler()
 	if !webBuilt {
 		log.Warn("this binary has no web app built in; only the API is served")
@@ -161,8 +177,9 @@ func runServe(ctx context.Context, c serveConfig) error {
 			serveErr = err
 		}
 	}
-	// The handlers' own background work ends before the space it works on is
-	// closed; then the space commits what is pending.
+	// The handlers' own background work, the drafts' sweeper with it, ends
+	// before the state and the space it works on are closed; then the space
+	// commits what is pending. Drafts not yet due stay in the state.
 	api.Close()
 	stateClosed = true
 	if err := state.Close(); err != nil {

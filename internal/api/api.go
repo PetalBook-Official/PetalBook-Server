@@ -320,7 +320,7 @@ func New(opt Options) *Handler {
 		s.now = time.Now
 	}
 	now := func() time.Time { return s.now() }
-	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
+	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
@@ -468,18 +468,6 @@ func fromIdentityProvider(r *http.Request) bool {
 
 // --- JSON -------------------------------------------------------------------
 
-// toCommittedResp is a draft the server applied, as the API shows it.
-func toCommittedResp(c *drafts.Committed) *committedResp {
-	if c == nil {
-		return nil
-	}
-	r := &committedResp{Version: c.Version, Rev: c.Rev, TextRev: c.TextRev}
-	if r.TextRev == "" {
-		r.TextRev = c.Rev
-	}
-	return r
-}
-
 // readJSON decodes the request body into v (localapi.ReadJSON), at most
 // --max-body bytes.
 func (s *server) readJSON(w http.ResponseWriter, r *http.Request, v any, optional bool) bool {
@@ -507,7 +495,6 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var (
 		ae  *auth.Error
 		te  *tokens.Error
-		dc  *drafts.Conflict
 		qe  *spaces.QuotaError
 		nrs *spaces.NotRestorable
 		hre *heirRequiredError
@@ -611,13 +598,6 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		s.failToken(w, te)
 	case errors.As(err, &ae):
 		s.failAuth(w, ae)
-	case errors.As(err, &dc):
-		var draft *draftResp
-		if dc.Draft != nil {
-			draft = toDraftResp(dc.Draft)
-		}
-		writeJSON(w, http.StatusConflict, draftConflictBody{Error: "conflict",
-			Message: "The draft on the server is not the one you meant; here is what there is.", Draft: draft, Current: toPage(dc.Current), Committed: toCommittedResp(dc.Committed)})
 	case errors.Is(err, spaces.ErrNoAssets):
 		writeError(w, http.StatusNotFound, "not_found", "This space has no attachment repository.")
 	case errors.Is(err, spaces.ErrConnected):

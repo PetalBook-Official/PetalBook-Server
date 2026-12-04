@@ -7,27 +7,24 @@ import "petalbook.app/server/internal/localapi"
 // did.
 
 type (
-	errorBody         = localapi.ErrorBody
-	repoRefResp       = localapi.RepoRef
-	codedError        = localapi.CodedError
-	statusWriter      = localapi.StatusWriter
-	badQuery          = localapi.BadQuery
-	pageResp          = localapi.PageResp
-	summaryResp       = localapi.SummaryResp
-	draftResp         = localapi.DraftResp
-	committedResp     = localapi.CommittedResp
-	draftConflictBody = localapi.DraftConflictBody
-	pinsResp          = localapi.PinsResp
-	templateResp      = localapi.TemplateResp
-	typeResp          = localapi.TypeResp
-	typeFieldResp     = localapi.TypeFieldResp
-	viewsResp         = localapi.ViewsResp
-	spaceResp         = localapi.Space
-	spaceStorageResp  = localapi.SpaceStorage
-	remoteNote        = localapi.RemoteNote
-	errPinsMoved      = localapi.ErrPinsMoved
-	historyItemResp   = localapi.HistoryItemResp
-	viewList          = localapi.ViewList
+	errorBody        = localapi.ErrorBody
+	repoRefResp      = localapi.RepoRef
+	codedError       = localapi.CodedError
+	statusWriter     = localapi.StatusWriter
+	badQuery         = localapi.BadQuery
+	pageResp         = localapi.PageResp
+	summaryResp      = localapi.SummaryResp
+	pinsResp         = localapi.PinsResp
+	templateResp     = localapi.TemplateResp
+	typeResp         = localapi.TypeResp
+	typeFieldResp    = localapi.TypeFieldResp
+	viewsResp        = localapi.ViewsResp
+	spaceResp        = localapi.Space
+	spaceStorageResp = localapi.SpaceStorage
+	remoteNote       = localapi.RemoteNote
+	errPinsMoved     = localapi.ErrPinsMoved
+	historyItemResp  = localapi.HistoryItemResp
+	viewList         = localapi.ViewList
 )
 
 var (
@@ -38,7 +35,6 @@ var (
 	nonNil           = localapi.NonNil
 	loopbackHost     = localapi.LoopbackHost
 	toPage           = localapi.ToPage
-	toSaved          = localapi.ToSaved
 	toSummary        = localapi.ToSummary
 	toPins           = localapi.ToPins
 	toTemplate       = localapi.ToTemplate

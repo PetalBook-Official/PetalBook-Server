@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"petalbook.app/server/internal/drafts"
 	"petalbook.app/server/internal/gitstore"
 	"petalbook.app/server/internal/index"
 	"petalbook.app/server/internal/space"
@@ -26,6 +27,8 @@ func (e BadQuery) Error() string { return string(e) }
 // all come first. No error matches both a case of the host and an earlier case
 // here (none of the engine's errors wraps a server error, and the server's
 // wrap only their own), so the split answers every error as the one switch did.
+// A draft's conflict, which was among the host's cases, came before all of
+// these, and still does.
 func Fail(w http.ResponseWriter, err error, log *slog.Logger) {
 	var (
 		inv   *space.InvalidError
@@ -48,8 +51,16 @@ func Fail(w http.ResponseWriter, err error, log *slog.Logger) {
 		ftl   *space.FileTooLargeError
 		nc    *space.NotCachedError
 		coded *CodedError
+		dc    *drafts.Conflict
 	)
 	switch {
+	case errors.As(err, &dc):
+		var draft *DraftResp
+		if dc.Draft != nil {
+			draft = ToDraftResp(dc.Draft)
+		}
+		WriteJSON(w, http.StatusConflict, DraftConflictBody{Error: "conflict",
+			Message: "The draft on the server is not the one you meant; here is what there is.", Draft: draft, Current: ToPage(dc.Current), Committed: ToCommittedResp(dc.Committed)})
 	case errors.As(err, &ftl):
 		var size int64
 		if ftl.Size > 0 {

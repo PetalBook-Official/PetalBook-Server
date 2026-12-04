@@ -1,6 +1,8 @@
 package localapi
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -8,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/server/internal/drafts"
 	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/userstate"
 )
@@ -76,6 +79,13 @@ func BearerToken(r *http.Request) (string, bool) {
 type LocalOptions struct {
 	// Space is the one space; required. The caller closes it after Close.
 	Space *space.Space
+	// State keeps the person's own state (internal/localstate); required. The
+	// caller closes it after Close.
+	State State
+	// DraftIdle, DraftMax and DraftTick time the drafts (drafts.Config): a
+	// draft is written to its file DraftIdle after its last change, at most
+	// DraftMax after its first; due drafts are looked for every DraftTick.
+	DraftIdle, DraftMax, DraftTick time.Duration
 	// Inbox is the folder quick notes go to (DefaultInbox when "").
 	Inbox   string
 	Version string
@@ -96,6 +106,7 @@ type LocalOptions struct {
 type Local struct {
 	opt     LocalOptions
 	h       *Handlers
+	drafts  *drafts.Service
 	handler http.Handler
 }
 
@@ -135,6 +146,13 @@ var localRoutes = []localRoute{
 	{"GET", "/api/spaces/{space}/pages", localSpace, true, true, false, (*Handlers).ListPages},
 	{"GET", "/api/spaces/{space}/pages/groups", localSpace, true, true, false, (*Handlers).GetGroups},
 	{"GET", "/api/spaces/{space}/views", localSpace, true, true, false, (*Handlers).GetViews},
+	{"GET", "/api/spaces/{space}/pages/{id}", localSpace, true, true, false, (*Handlers).GetPage},
+	{"PUT", "/api/spaces/{space}/pages/{id}", localSpace, true, false, false, (*Handlers).SavePage},
+	{"DELETE", "/api/spaces/{space}/pages/{id}", localSpace, true, false, false, (*Handlers).DeletePage},
+	{"PUT", "/api/spaces/{space}/pages/{id}/draft", localSpace, false, false, false, (*Handlers).PutDraft},
+	{"DELETE", "/api/spaces/{space}/pages/{id}/draft", localSpace, false, false, false, (*Handlers).DeleteDraft},
+	{"POST", "/api/spaces/{space}/pages/{id}/commit", localSpace, false, false, false, (*Handlers).CommitDraft},
+	{"PATCH", "/api/spaces/{space}/pages/{id}/props", localSpace, true, false, false, (*Handlers).PatchProps},
 	{"GET", "/api/spaces/{space}/pages/{id}/backlinks", localSpace, true, true, false, (*Handlers).GetBacklinks},
 	{"GET", "/api/spaces/{space}/pages/{id}/links", localSpace, true, true, false, (*Handlers).GetLinks},
 	{"GET", "/api/spaces/{space}/tree", localSpace, true, true, false, (*Handlers).GetTree},
@@ -153,6 +171,8 @@ var localRoutes = []localRoute{
 	{"POST", "/api/spaces/{space}/pages", localSpace, true, false, false, (*Handlers).CreatePage},
 	{"POST", "/api/spaces/{space}/pages/{id}/move", localSpace, true, false, false, (*Handlers).MovePage},
 	{"POST", "/api/spaces/{space}/folders", localSpace, true, false, false, (*Handlers).CreateFolder},
+	{"DELETE", "/api/spaces/{space}/folders", localSpace, true, false, false, (*Handlers).DeleteFolder},
+	{"POST", "/api/spaces/{space}/pages/batch", localSpace, true, false, false, (*Handlers).BatchPages},
 	{"POST", "/api/spaces/{space}/folders/pins", localSpace, true, false, false, (*Handlers).PinPage},
 	{"PUT", "/api/spaces/{space}/folders/pins", localSpace, true, false, false, (*Handlers).PutPins},
 	{"PUT", "/api/spaces/{space}/tags/{tag}", localSpace, true, false, false, (*Handlers).PutTag},
@@ -166,6 +186,7 @@ var localRoutes = []localRoute{
 	{"PUT", "/api/spaces/{space}/templates/defaults", localSpace, false, false, false, (*Handlers).PutTemplateDefaults},
 	{"PUT", "/api/spaces/{space}/templates/{name}", localSpace, false, false, false, (*Handlers).PutTemplate},
 	{"DELETE", "/api/spaces/{space}/templates/{name}", localSpace, false, false, false, (*Handlers).DeleteTemplate},
+	{"POST", "/api/spaces/{space}/checks/fix", localSpace, true, false, false, (*Handlers).FixCheck},
 	{"GET", "/api/spaces/{space}/daily", localSpace, true, false, false, (*Handlers).GetDaily},
 	{"GET", "/api/spaces/{space}/daily/settings", localSpace, true, false, false, (*Handlers).GetDailySettings},
 	{"PUT", "/api/spaces/{space}/daily/settings", localSpace, false, false, false, (*Handlers).PutDailySettings},
@@ -206,14 +227,19 @@ func LocalRoutes() []LocalRoute {
 	return out
 }
 
-// NewLocal returns the engine's API on one space.
-func NewLocal(opt LocalOptions) *Local {
-	return newLocal(opt, localRoutes)
+// NewLocal returns the engine's API on one space, and starts the sweeper of
+// its drafts, which Close stops. Drafts stored by an earlier run are timed
+// again by DraftIdle and DraftMax.
+func NewLocal(ctx context.Context, opt LocalOptions) (*Local, error) {
+	return newLocal(ctx, opt, localRoutes)
 }
 
-func newLocal(opt LocalOptions, routes []localRoute) *Local {
+func newLocal(ctx context.Context, opt LocalOptions, routes []localRoute) (*Local, error) {
 	if opt.Space == nil {
 		panic("localapi: the engine needs its space")
+	}
+	if opt.State == nil {
+		panic("localapi: the engine needs its state")
 	}
 	if opt.Inbox == "" {
 		opt.Inbox = DefaultInbox
@@ -228,7 +254,15 @@ func newLocal(opt LocalOptions, routes []localRoute) *Local {
 		opt.Created = time.Now()
 	}
 	l := &Local{opt: opt}
-	l.h = New(Options{Host: localHost{l}, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
+	drf, err := drafts.New(ctx, opt.State, localSpaces{l}, drafts.Config{Idle: opt.DraftIdle, Max: opt.DraftMax, Tick: opt.DraftTick}, opt.Logger)
+	if err != nil {
+		return nil, err
+	}
+	// A draft the sweeper writes has no request to carry the limit of a file:
+	// it is the one the requests have.
+	drf.SetFileLimit(func(context.Context, string) int64 { return opt.MaxUpload })
+	l.drafts = drf
+	l.h = New(Options{Host: localHost{l}, Drafts: drf, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
 	mux := http.NewServeMux()
 	uploads := map[string]bool{}
 	endpoints := make([]Endpoint, len(routes))
@@ -256,7 +290,11 @@ func newLocal(opt LocalOptions, routes []localRoute) *Local {
 	// DNS rebinding.
 	l.handler = Wrap(mux, GuardOptions{Log: opt.Logger, RestrictHost: true, Origins: origins, OriginHosts: hosts,
 		BodyType: BodyTypeOf(mux, uploads, nil)})
-	return l
+	// The sweeper is background work of the handlers: Close stops it, after
+	// the requests and before the space is closed, as the single-user server
+	// stops its own. Drafts not yet due stay in the file for the next run.
+	l.h.goBg(drf.Run)
+	return l, nil
 }
 
 // hostOf is the host[:port] of an origin.
@@ -270,8 +308,9 @@ func hostOf(origin string) string {
 // ServeHTTP serves a request.
 func (l *Local) ServeHTTP(w http.ResponseWriter, r *http.Request) { l.handler.ServeHTTP(w, r) }
 
-// Close stops the background work of the handlers and waits for it. Call it
-// after the HTTP server has stopped and before the space is closed.
+// Close stops the background work of the handlers, the sweeper of the drafts
+// with it, and waits for it. Call it after the HTTP server has stopped and
+// before the space and the state are closed.
 func (l *Local) Close() { l.h.Close() }
 
 // handle is the engine's middleware for a route: the refusals the single-user
@@ -337,6 +376,27 @@ func absent(rt localRoute) http.HandlerFunc {
 		}
 		WriteError(w, http.StatusNotFound, "not_found", "No such endpoint.")
 	}
+}
+
+// localSpaces is the engine's one space as the drafts need it
+// (drafts.Spaces): the person may always write in it, as its owner, and is
+// credited as the space's own author, as in single-user mode.
+type localSpaces struct{ l *Local }
+
+// errNoSpace: a draft names a space the engine does not have.
+var errNoSpace = errors.New("no such space")
+
+func (s localSpaces) Acquire(_ context.Context, id string) (*space.Space, func(), error) {
+	if id != LocalSpaceID {
+		return nil, nil, errNoSpace
+	}
+	return s.l.opt.Space, func() {}, nil
+}
+
+func (localSpaces) MayWrite(context.Context, string, string) (bool, error) { return true, nil }
+
+func (localSpaces) AuthorByID(context.Context, string) (space.Author, error) {
+	return space.Author{}, nil
 }
 
 // localHost is the engine as the handlers' Host.

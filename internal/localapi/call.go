@@ -19,6 +19,10 @@ type Call struct {
 	Tenant string
 	// Space is the {space} of a space route, opened for the caller.
 	Space *Opened
+	// ViewAs: the call is an administrator's view as a person (the server's
+	// alone). It reads what the person may read, but never the person's own
+	// drafts.
+	ViewAs bool
 	// Host is the host's own value for the request (the server's call); the
 	// handlers never read it, only the host's methods do.
 	Host any
@@ -46,8 +50,9 @@ const (
 	// administrator's view of it is noted whether or not it is there.
 	ViewPage
 	ViewFile
-	// ReadFile and DownloadFile come once the file is found: it is shown in
-	// place, or sent as a download.
+	// ReadPage, ReadFile and DownloadFile come once the thing is found: a
+	// page is read; a file is shown in place, or sent as a download.
+	ReadPage
 	ReadFile
 	DownloadFile
 )

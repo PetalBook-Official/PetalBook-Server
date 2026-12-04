@@ -17,6 +17,7 @@ import (
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/drafts"
 	"petalbook.app/server/internal/localapi"
+	"petalbook.app/server/internal/localstate"
 	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store/storetest"
@@ -92,7 +93,15 @@ func newParityPair(t *testing.T) *parityPair {
 	server := api.New(api.Options{Store: st, Spaces: mgr, Drafts: drf, Version: "parity-1", RestrictHost: true})
 	t.Cleanup(server.Close)
 	esp := open("engine")
-	engine := localapi.NewLocal(localapi.LocalOptions{Space: esp, Version: "parity-1"})
+	est, err := localstate.Open(context.Background(), filepath.Join(t.TempDir(), "local.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { est.Close() })
+	engine, err := localapi.NewLocal(context.Background(), localapi.LocalOptions{Space: esp, State: est, Version: "parity-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(engine.Close)
 	return &parityPair{server: server, engine: engine, serverSp: ssp, engineSp: esp, serverVars: map[string]string{}, engineVars: map[string]string{}}
 }

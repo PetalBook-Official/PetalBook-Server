@@ -10,7 +10,6 @@ import (
 	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
-	"petalbook.app/server/internal/store/storetest"
 )
 
 // swept stores a draft of p with body, lets the sweeper apply it, and
@@ -31,7 +30,7 @@ func (f *fixture) swept(p *space.Page, body string) (string, *space.Page) {
 }
 
 func TestASweptDraftIsReportedAsCommittedToItsWriter(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		meta := page.Meta{{Key: "title", Value: "T"}}
@@ -65,7 +64,7 @@ func TestASweptDraftIsReportedAsCommittedToItsWriter(t *testing.T) {
 }
 
 func TestTheCommittedRecordCarriesTextRevWhenTheSweepRewroteLinks(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		tg := f.page("目标", "x\n")
 		ref := f.page("引用", "见[目标](目标.md)。\n")
@@ -85,7 +84,7 @@ func TestTheCommittedRecordCarriesTextRevWhenTheSweepRewroteLinks(t *testing.T) 
 }
 
 func TestTheCommittedRecordIsLeftOutOnceTheFileMovedOn(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		meta := page.Meta{{Key: "title", Value: "T"}}
@@ -106,7 +105,7 @@ func TestTheCommittedRecordIsLeftOutOnceTheFileMovedOn(t *testing.T) {
 }
 
 func TestTheCommittedRecordIsOnlyForTheDraftsOwnUser(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		v, cur := f.swept(p, "two\n")
@@ -122,7 +121,7 @@ func TestTheCommittedRecordIsOnlyForTheDraftsOwnUser(t *testing.T) {
 }
 
 func TestANewStoreForgetsTheCommittedRecord(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		_, cur := f.swept(p, "two\n")

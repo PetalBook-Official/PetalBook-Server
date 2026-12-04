@@ -7,11 +7,17 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"petalbook.app/server/internal/localstate"
+	"petalbook.app/server/internal/userstate"
 )
 
 func run(t *testing.T, args ...string) (string, error) {
@@ -59,6 +65,8 @@ func TestServeChecksItsFlags(t *testing.T) {
 	}{
 		{[]string{"--allow-origin", "localhost:5173"}, "--allow-origin"},
 		{[]string{"--inbox", "../out"}, "--inbox"},
+		{[]string{"--draft-idle", "10m", "--draft-max", "1m"}, "--draft-max"},
+		{[]string{"--draft-idle", "-1s"}, "--draft-max"},
 		// The server's flags that make no sense for a client are not there.
 		{[]string{"--data", dir}, "unknown flag"},
 		{[]string{"--insecure-no-auth"}, "unknown flag"},
@@ -144,5 +152,87 @@ func TestServeEndToEndAndGracefulShutdown(t *testing.T) {
 	}
 	if _, err := http.Get(base + "/api/meta"); err == nil {
 		t.Fatal("still serving")
+	}
+}
+
+// At SIGTERM the engine stops as the single-user server does: what was saved
+// is committed, and a draft that is not yet due is neither written to its
+// file nor lost, but kept for the next run.
+func TestSigtermCommitsTheSavesAndKeepsThePendingDraft(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir, stateDir := filepath.Join(t.TempDir(), "notes"), t.TempDir()
+	// The context the serve command makes (newServe).
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ready := make(chan net.Addr, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runServe(ctx, serveConfig{
+			space: dir, stateDir: stateDir, listen: "127.0.0.1:0", committer: "Test <t@example.com>",
+			commitIdle: time.Hour, commitMax: time.Hour, draftIdle: time.Hour, draftMax: 2 * time.Hour, draftTick: 10 * time.Millisecond,
+			onReady: func(a net.Addr) { ready <- a },
+		})
+	}()
+	var addr net.Addr
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("engine stopped: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("engine did not start")
+	}
+	base := "http://" + addr.String() + "/api/spaces/default/pages"
+	send := func(method, url, body string, want int) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(method, url, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var m map[string]any
+		json.Unmarshal(raw, &m)
+		if resp.StatusCode != want {
+			t.Fatalf("%s %s: %d %s", method, url, resp.StatusCode, raw)
+		}
+		return m
+	}
+	p := send("POST", base, `{"meta":{"title":"Kept"},"body":"created\n"}`, 201)
+	id, rev := p["id"].(string), p["rev"].(string)
+	saved := send("PUT", base+"/"+id, `{"baseRev":"`+rev+`","meta":{"title":"Kept"},"body":"saved before the signal\n"}`, 200)
+	draft := send("PUT", base+"/"+id+"/draft", `{"baseRev":"`+saved["rev"].(string)+`","meta":{"title":"Kept"},"body":"typed, not yet due\n"}`, 200)
+
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("shutdown: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("engine did not stop")
+	}
+	// The save is committed, and the draft is not in the file.
+	out, err := exec.Command("git", "-C", dir, "show", "HEAD:Kept.md").Output()
+	if err != nil || !strings.Contains(string(out), "saved before the signal") {
+		t.Fatalf("the save was not committed: %q %v", out, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "Kept.md")); err != nil || strings.Contains(string(b), "typed") {
+		t.Fatalf("the draft was forced into the file: %q %v", b, err)
+	}
+	// The draft waits in the engine's state, as it was stored.
+	st, err := localstate.Open(context.Background(), filepath.Join(stateDir, "local.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	d, err := userstate.GetDraft(context.Background(), st.Q(), userstate.LocalSpaceID, id, userstate.LocalUserID)
+	if err != nil || d.Body != "typed, not yet due\n" || d.Version != draft["version"] || d.Held {
+		t.Fatalf("%+v %v", d, err)
 	}
 }

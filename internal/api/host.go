@@ -21,7 +21,7 @@ func shared(h func(*localapi.Handlers, *localapi.Call)) func(*server, *call) {
 // localCall is c as the shared handlers see it. Its Host is c itself, which
 // only serverHost reads.
 func (s *server) localCall(c *call) *localapi.Call {
-	lc := &localapi.Call{W: c.w, R: c.r, Tenant: c.tenant(), Host: c}
+	lc := &localapi.Call{W: c.w, R: c.r, Tenant: c.tenant(), ViewAs: c.viewAs != nil, Host: c}
 	if c.p != nil {
 		lc.UserID = c.p.User.ID
 	}
@@ -59,6 +59,8 @@ func (h serverHost) Opened(c *localapi.Call, what localapi.Read) {
 		h.s.viewedPage(sc, what.Subject)
 	case localapi.ViewFile:
 		h.s.viewedPath(sc, what.Subject)
+	case localapi.ReadPage:
+		h.s.activity(sc, "page_read", "page", what.Subject)
 	case localapi.ReadFile:
 		h.s.activity(sc, "file_read", "path", what.Subject)
 	case localapi.DownloadFile:

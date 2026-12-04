@@ -1,6 +1,7 @@
 package localapi
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/localstate"
 	"petalbook.app/server/internal/space"
 )
 
@@ -27,7 +29,16 @@ func openSpace(t *testing.T) *space.Space {
 func local(t *testing.T, opt LocalOptions, extra ...localRoute) *Local {
 	t.Helper()
 	opt.Space = openSpace(t)
-	l := newLocal(opt, append(append([]localRoute{}, localRoutes...), extra...))
+	st, err := localstate.Open(context.Background(), filepath.Join(t.TempDir(), "local.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	opt.State = st
+	l, err := newLocal(context.Background(), opt, append(append([]localRoute{}, localRoutes...), extra...))
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(l.Close)
 	return l
 }

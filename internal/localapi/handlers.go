@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 
+	"petalbook.app/server/internal/drafts"
 	"petalbook.app/server/internal/page"
 )
 
@@ -25,6 +26,9 @@ const (
 type Options struct {
 	// Host is the program that runs the handlers; required.
 	Host Host
+	// Drafts keeps the people's drafts of the pages; the page and draft
+	// routes need it.
+	Drafts *drafts.Service
 	// Version is what GET /api/meta reports ("dev" when empty).
 	Version string
 	// MaxBody, MaxUpload and MaxImport are the limits of a request body, an
@@ -36,9 +40,10 @@ type Options struct {
 // Handlers are the handlers of the routes single-user mode answers, and the
 // work they start in the background, which Close stops and waits for.
 type Handlers struct {
-	opt  Options
-	host Host
-	log  *slog.Logger
+	opt    Options
+	host   Host
+	drafts *drafts.Service
+	log    *slog.Logger
 	// Background work is started with goBg: it runs with bgCtx, which Close
 	// cancels, and Close waits for it on bg.
 	bgCtx    context.Context
@@ -67,7 +72,7 @@ func New(opt Options) *Handlers {
 	if opt.Version == "" {
 		opt.Version = "dev"
 	}
-	h := &Handlers{opt: opt, host: opt.Host, log: opt.Logger, importing: make(chan struct{}, 1)}
+	h := &Handlers{opt: opt, host: opt.Host, drafts: opt.Drafts, log: opt.Logger, importing: make(chan struct{}, 1)}
 	if h.log == nil {
 		h.log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}

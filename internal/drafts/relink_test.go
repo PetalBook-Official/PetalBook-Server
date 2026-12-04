@@ -9,14 +9,13 @@ import (
 	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
-	"petalbook.app/server/internal/store/storetest"
 )
 
 // A draft on a page whose links the service rewrites (a page it links to was
 // renamed) is not made stale by it: the person is never asked to choose, and
 // what is written has the new path, with the draft's text.
 func TestDraftsSurviveALinkRewrite(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		tg := f.page("目标", "x\n")
 		ref := f.page("引用", "见[目标](目标.md)。\n")
