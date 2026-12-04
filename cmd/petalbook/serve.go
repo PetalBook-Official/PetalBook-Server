@@ -38,6 +38,7 @@ import (
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"
+	"petalbook.app/server/internal/webdist"
 	"petalbook.app/server/internal/webui"
 )
 
@@ -470,8 +471,8 @@ func runServe(ctx context.Context, c serveConfig) error {
 		// The page's policy lets the widget of every captcha provider in force load (the site's and the organisations').
 		webOpts = append(webOpts, webui.WithCaptcha(func(r *http.Request) []string { return svc.CaptchaProviders(r.Context()) }))
 	}
-	webApp, webBuilt := webui.Handler(webOpts...)
-	if !webBuilt {
+	webApp := webui.New(webdist.FS(), webOpts...)
+	if !webui.Built(webdist.FS()) {
 		log.Warn("this binary has no web app built in (build it with make release); only the API is served")
 	}
 	srv := &http.Server{

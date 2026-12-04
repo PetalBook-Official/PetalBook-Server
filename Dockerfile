@@ -21,9 +21,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
-# Fill the directory internal/webui embeds (see the Makefile's release target).
-RUN find internal/webui/dist -mindepth 1 ! -name placeholder.txt -delete
-COPY --from=web /src/web/dist/ internal/webui/dist/
+# Fill the directory internal/webdist embeds (see the Makefile's release target).
+RUN find internal/webdist/dist -mindepth 1 ! -name placeholder.txt -delete
+COPY --from=web /src/web/dist/ internal/webdist/dist/
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/petalbook ./cmd/petalbook
 

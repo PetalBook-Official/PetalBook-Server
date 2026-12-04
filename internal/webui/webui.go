@@ -1,14 +1,12 @@
-// Package webui serves the built web app from files embedded in the binary.
-//
-// The files are copied into dist/ by "make release"; in the repository the
-// directory holds only a placeholder, so the package (and the server) builds
-// on a fresh clone and then serves the API alone.
+// Package webui serves the built web app from a file system given to New:
+// the files embedded in the binary (see internal/webdist), or any other.
+// A file system without an index.html (see Built) is served as "no web app
+// built in", so a binary built on a fresh clone serves the API alone.
 package webui
 
 import (
 	"bytes"
 	"crypto/sha256"
-	"embed"
 	"encoding/hex"
 	"io"
 	"io/fs"
@@ -21,22 +19,7 @@ import (
 	"time"
 )
 
-// all: keeps names that start with a dot or an underscore.
-//
-//go:embed all:dist
-var embedded embed.FS
-
 const indexName = "index.html"
-
-// Handler serves the embedded web app. built is false when only the
-// placeholder is embedded; the handler then explains how to get the app.
-func Handler(opts ...Option) (h http.Handler, built bool) {
-	sub, err := fs.Sub(embedded, "dist")
-	if err != nil { // cannot happen: dist is part of the embed pattern
-		return New(nil, opts...), false
-	}
-	return New(sub, opts...), Built(sub)
-}
 
 // Option changes how New serves the app.
 type Option func(*handler)

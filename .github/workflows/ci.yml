@@ -153,7 +153,7 @@ jobs:
           make lint SECRETS_RANGE="$range"
 
   # All the Go tests under the race detector. The tests need no web build:
-  # internal/webui/dist holds only a placeholder.
+  # internal/webdist/dist holds only a placeholder.
   # The Go tests in four groups that take about as long each: api, spaces and
   # space alone, and every other package (so a new one is never missed).
   go:
@@ -335,7 +335,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: make release
       # With the app embedded the handler's tests run against the real build.
-      - run: go test ./internal/webui/ ./cmd/...
+      - run: go test ./internal/webui/ ./internal/webdist/ ./cmd/...
       # The Dockerfile builds the web app and the binary itself; nothing is
       # pushed, and one architecture is enough to prove the build works (the
       # release builds both).

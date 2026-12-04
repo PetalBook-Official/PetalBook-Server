@@ -18,6 +18,7 @@ import (
 
 	"petalbook.app/server/internal/localstate"
 	"petalbook.app/server/internal/userstate"
+	"petalbook.app/server/internal/webdist"
 	"petalbook.app/server/internal/webui"
 )
 
@@ -129,7 +130,7 @@ func TestServeEndToEndAndGracefulShutdown(t *testing.T) {
 	// Any other path is the web app's: its page when it is built in (the
 	// release build), else the page that says it is not.
 	wantPage, wantCode := "web app", 404
-	if _, built := webui.Handler(); built {
+	if webui.Built(webdist.FS()) {
 		wantPage, wantCode = "<!doctype html>", 200
 	}
 	if pageCode, raw := get("/some/page"); pageCode != wantCode || strings.Contains(raw, `"not_found"`) || !strings.Contains(strings.ToLower(raw), wantPage) {
@@ -353,7 +354,7 @@ func TestServeLeavesOutMCPAndSettingsAndServesTheWebApp(t *testing.T) {
 			t.Errorf("%s: %d %s", path, resp.StatusCode, raw)
 		}
 	}
-	if _, built := webui.Handler(); !built {
+	if !webui.Built(webdist.FS()) {
 		t.Log("the web app is not embedded in this build; its root is not checked")
 		return
 	}

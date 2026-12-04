@@ -21,6 +21,7 @@ import (
 	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/localstate"
 	"petalbook.app/server/internal/space"
+	"petalbook.app/server/internal/webdist"
 	"petalbook.app/server/internal/webui"
 )
 
@@ -143,8 +144,8 @@ func runServe(ctx context.Context, c serveConfig) error {
 	if err != nil {
 		return err
 	}
-	webApp, webBuilt := webui.Handler()
-	if !webBuilt {
+	webApp := webui.New(webdist.FS())
+	if !webui.Built(webdist.FS()) {
 		log.Warn("this binary has no web app built in; only the API is served")
 	}
 	srv := &http.Server{
