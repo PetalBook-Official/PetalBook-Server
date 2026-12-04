@@ -64,13 +64,29 @@ type code struct {
 	expires   time.Time
 }
 
-// New returns a provider that signs with a fresh RSA key. issuer is the
-// https URL it will be served at.
+// Making an RSA key costs more than most tests that sign in through a
+// provider, so the providers of one test binary sign with the same key: it is
+// made on first use. What tells two providers apart is their issuer and
+// client, as it is for real ones.
+var (
+	keyOnce   sync.Once
+	sharedKey *rsa.PrivateKey
+)
+
+func signingKey() *rsa.PrivateKey {
+	keyOnce.Do(func() {
+		k, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			panic(err)
+		}
+		sharedKey = k
+	})
+	return sharedKey
+}
+
+// New returns a provider. issuer is the https URL it will be served at.
 func New(issuer, clientID, secret string, redirectURIs ...string) *IdP {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		panic(err)
-	}
+	key := signingKey()
 	return &IdP{
 		Issuer: issuer, ClientID: clientID, ClientSecret: secret, RedirectURIs: redirectURIs,
 		key: key, kid: "testidp-1", codes: map[string]code{}, Users: map[string]Claims{},

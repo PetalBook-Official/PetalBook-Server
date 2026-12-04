@@ -51,15 +51,16 @@ Every check is defined in the `Makefile` only; CI just calls those targets.
 
 - **拉取请求 / Pull request**：三个任务。`lint`（`make lint`：gofmt、`go mod tidy`、`go vet`、
   actionlint、govulncheck，以及对这个 PR 的提交做 gitleaks 扫描）总是跑；`go`（`make test`，全部 Go
-  测试，带 `-race`，分三组）和 `postgres`（见下）只在改了文档以外的文件时跑。
+  测试，带 `-race`，分三组，再加 SQLite 上的契约测试 `make contract`）和 `postgres`（见下）只在改了文档以外的文件时跑。
   Three jobs. `lint` (`make lint`: gofmt, `go mod tidy`, `go vet`, actionlint,
   govulncheck, and a gitleaks scan of the pull request's commits) always runs; `go` (`make test`, all the Go
-  tests with `-race`, in three groups) and `postgres` (below) only when a change is not documentation only.
-- **合并到 main / Push to main**：以上几个，再加 `compat` 和 `release`；`postgres` 总是跑。`postgres`（`make test-postgres`，只跑用到状态数据库的包的 PostgreSQL 那一半，
-  再加 `make contract` 和 `make contract-postgres` 两种契约测试）、`compat`（大小写折叠的文件系统上的测试，
+  tests with `-race`, in three groups, and `make contract`, the contract tests on SQLite) and `postgres`
+  (below) only when a change is not documentation only.
+- **合并到 main / Push to main**：以上几个，再加 `compat` 和 `release`；`postgres` 总是跑。`postgres`（`make test-postgres`，只跑用到状态数据库的包的 PostgreSQL 那一半，和 `go` 一样分三组，
+  再加 PostgreSQL 上的契约测试 `make contract-postgres`；SQLite 上的 `make contract` 在 `go` 里跑）、`compat`（大小写折叠的文件系统上的测试，
   以及交叉编译）、`release`（`make release` 单文件构建和 `make test-release`，加容器镜像构建）。
-  Those, plus `compat` and `release`; `postgres` always runs. `postgres` (`make test-postgres`, the PostgreSQL half of the packages that use the state database,
-  then the contract tests on SQLite and on PostgreSQL), `compat` (the tests on a case-folding file system, and the
+  Those, plus `compat` and `release`; `postgres` always runs. `postgres` (`make test-postgres`, the PostgreSQL half of the packages that use the state database, in the same three groups as `go`,
+  then the contract tests on PostgreSQL; those on SQLite run in `go`), `compat` (the tests on a case-folding file system, and the
   cross-compile), and `release` (the single-binary build `make release` with `make test-release`, and the image build).
 - **发布 / Release**（推送 `v*` 标签）：标签必须在 main 上，且 ci 在该提交上已通过；
   然后在 Linux amd64、arm64 和 macOS 上再跑 `make check-go`，构建四个平台的二进制和

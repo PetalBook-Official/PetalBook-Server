@@ -1,6 +1,6 @@
 // Package storetest opens state databases for tests. A test that touches the
 // database runs once on SQLite and, when PETALBOOK_TEST_POSTGRES holds a
-// postgres:// URL, once more on PostgreSQL in a schema of its own that is
+// postgres:// URL, once more on PostgreSQL in a database of its own that is
 // dropped afterwards, so the suite can be repeated and run in parallel.
 package storetest
 
@@ -54,7 +54,7 @@ func postgresDSN() string {
 }
 
 // Open returns a fresh store with the schema made on the named backend; it is closed, and
-// for PostgreSQL its schema dropped, when the test ends.
+// for PostgreSQL its database dropped, when the test ends.
 func Open(t testing.TB, backend string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -79,7 +79,7 @@ func Open(t testing.TB, backend string) *store.Store {
 // Making the schema of a fresh SQLite database takes longer than a test that
 // uses it, most of all under the race detector, so it is done once per test
 // binary: every test gets a copy of that file. (store.Open on an empty path
-// still makes it, and PostgreSQL schemas are made as before.)
+// still makes it; PostgreSQL has a template of its own, below.)
 var template struct {
 	once sync.Once
 	data []byte
@@ -119,44 +119,143 @@ func buildTemplate() ([]byte, error) {
 }
 
 func openPostgres(ctx context.Context, t testing.TB) *store.Store {
-	return openPostgresWith(ctx, t, store.Open)
-}
-
-// openPostgresWith opens a store with open in a schema of its own, dropped when
-// the test ends.
-func openPostgresWith(ctx context.Context, t testing.TB, open func(ctx context.Context, target string) (*store.Store, error)) *store.Store {
 	dsn := postgresDSN()
 	if dsn == "" {
 		t.Skip(EnvPostgres + " is not set")
 	}
+	tmpl, err := postgresTemplate(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var b [6]byte
 	rand.Read(b[:])
-	schema := "pbtest_" + hex.EncodeToString(b[:])
+	name := "pbtest_" + hex.EncodeToString(b[:])
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.ExecContext(ctx, `CREATE SCHEMA `+schema); err != nil {
+	admin.SetMaxOpenConns(1)
+	if _, err := admin.ExecContext(ctx, `CREATE DATABASE `+name+` TEMPLATE `+tmpl); err != nil {
 		admin.Close()
 		t.Fatal(err)
 	}
-	u, err := url.Parse(dsn)
+	drop := func() {
+		admin.ExecContext(context.Background(), `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`)
+		admin.Close()
+	}
+	target, err := inDatabase(dsn, name)
 	if err != nil {
+		drop()
 		t.Fatal(err)
 	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-	st, err := open(ctx, u.String())
+	// The copy has the schema made already, so Open only checks its baseline
+	// and loads the tenant state, as on SQLite.
+	st, err := store.Open(ctx, target)
 	if err != nil {
-		admin.ExecContext(ctx, `DROP SCHEMA `+schema+` CASCADE`)
-		admin.Close()
+		drop()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		st.Close()
-		admin.ExecContext(context.Background(), `DROP SCHEMA `+schema+` CASCADE`)
-		admin.Close()
+		drop()
 	})
 	return st
+}
+
+// inDatabase is dsn with its database replaced by name.
+func inDatabase(dsn, name string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	u.Path = "/" + name
+	return u.String(), nil
+}
+
+// Making the schema on PostgreSQL takes a quarter of a second of the server's
+// time, and dropping it a tenth: more than most tests that use it, and the
+// server does little else while a few thousand tests each do both. So the
+// schema is made once per baseline, in a database of its own that every test
+// copies (CREATE DATABASE ... TEMPLATE). The template is named after the
+// baseline's hash and is left in the cluster: the next test binary, and the
+// next run against the same cluster, find it there. Test binaries that start
+// together take turns making it. It takes no connections, since a session in
+// it would refuse every copy.
+//
+// The hash covers schema.sql, not the rows makeSchema adds. A cluster made for
+// the run (scripts/test-postgres.sh, CI) never has an old template; on a server
+// that is kept, drop the pbtmpl_ databases after changing those rows (they are
+// marked as templates: ALTER DATABASE ... IS_TEMPLATE false first). The user
+// needs CREATEDB.
+var pgTemplate struct {
+	once sync.Once
+	name string
+	err  error
+}
+
+func postgresTemplate(ctx context.Context, dsn string) (string, error) {
+	pgTemplate.once.Do(func() { pgTemplate.name, pgTemplate.err = buildPostgresTemplate(ctx, dsn) })
+	return pgTemplate.name, pgTemplate.err
+}
+
+func buildPostgresTemplate(ctx context.Context, dsn string) (string, error) {
+	name := "pbtmpl_" + store.BaselineHash()
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return "", err
+	}
+	defer admin.Close()
+	// One session: the advisory lock belongs to it.
+	conn, err := admin.Conn(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(727274002)`); err != nil {
+		return "", err
+	}
+	defer conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(727274002)`)
+	var n int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM pg_database WHERE datname = $1`, name).Scan(&n); err != nil {
+		return "", err
+	}
+	if n == 1 {
+		return name, nil
+	}
+	// Made under another name and renamed when whole, so a run that was killed
+	// half way leaves nothing that passes for the template.
+	building := name + "_new"
+	// (A run killed between the two statements below leaves it marked.)
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM pg_database WHERE datname = $1`, building).Scan(&n); err != nil {
+		return "", err
+	}
+	if n == 1 {
+		if _, err := conn.ExecContext(ctx, `ALTER DATABASE `+building+` WITH IS_TEMPLATE false`); err != nil {
+			return "", err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `DROP DATABASE IF EXISTS `+building+` WITH (FORCE)`); err != nil {
+		return "", err
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE DATABASE `+building); err != nil {
+		return "", err
+	}
+	target, err := inDatabase(dsn, building)
+	if err != nil {
+		return "", err
+	}
+	st, err := store.Open(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	if err := st.Close(); err != nil {
+		return "", err
+	}
+	if _, err := conn.ExecContext(ctx, `ALTER DATABASE `+building+` WITH ALLOW_CONNECTIONS false IS_TEMPLATE true`); err != nil {
+		return "", err
+	}
+	if _, err := conn.ExecContext(ctx, `ALTER DATABASE `+building+` RENAME TO `+name); err != nil {
+		return "", err
+	}
+	return name, nil
 }
