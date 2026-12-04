@@ -125,7 +125,10 @@ jobs:
           esac
       - run: make check-go
 
-  # The web app (Core's, in core/web) is built once; every binary embeds this build.
+  # The web app is Core's, built once from the Core version go.mod pins (make
+  # core-tree copies its source into .core/<version>, then make embed-web builds
+  # it and puts it, with its .core-version stamp, into internal/webdist/dist);
+  # every binary embeds this build.
   web:
     name: web
     needs: gate
@@ -137,16 +140,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Go version matches go.mod
+        shell: bash
+        run: |
+          want="$(go list -m -f '{{.GoVersion}}')"
+          case "$(go env GOVERSION)" in
+            "go$want" | "go$want".*) ;;
+            *) echo "go.mod says $want but $(go env GOVERSION) is running"; exit 1 ;;
+          esac
+      - run: make core-tree
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
-          cache-dependency-path: core/web/package-lock.json
-      - run: make -C core web
+          cache-dependency-path: .core/*/web/package-lock.json
+      - run: make embed-web
+      # The stamp is a dot-file, which upload-artifact leaves out unless asked.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-dist
-          path: core/web/dist
+          path: internal/webdist/dist
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 
@@ -184,6 +201,13 @@ jobs:
         with:
           name: web-dist
           path: internal/webdist/dist
+      # The web app and its stamp arrived whole, and the stamp names the Core
+      # this binary is built against (on the runner's own system; the build
+      # below is cross-compiled from the same source). A missing web app fails
+      # here instead of skipping.
+      - run: go test -count=1 ./internal/webdist/
+        env:
+          PETALBOOK_TEST_REQUIRE_WEB_APP: "1"
       # The same flags as "make release"; the web app is already built, and
       # the version is the tag.
       - name: Build and pack

@@ -8,12 +8,17 @@
 # afterwards, so it never meets leftovers of another run. The URL goes to the
 # server in PETALBOOK_DATABASE, not on a command line, and is never printed.
 #
-# Usage: scripts/contract-postgres.sh [path-to-binary]
+# The suite is Core's: PETALBOOK_CORE_DIR names a writable tree of it ("make
+# contract-postgres" passes its CORE_DIR, see "make core-tree").
+#
+# Usage: PETALBOOK_CORE_DIR=DIR scripts/contract-postgres.sh [path-to-binary]
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 bin="${1:-./petalbook}"
+core="${PETALBOOK_CORE_DIR:?set PETALBOOK_CORE_DIR to a tree of Core (make contract-postgres does)}"
+[ -f "$core/scripts/contract.sh" ] || { echo "$core/scripts/contract.sh is missing; PETALBOOK_CORE_DIR must name a tree of Core" >&2; exit 2; }
 dbname="petalbook_contract_$$_$RANDOM"
 admin_url=""
 created=""
@@ -49,5 +54,4 @@ case "$admin_url" in *\?*) query="?${admin_url#*\?}" ;; esac
 PETALBOOK_DATABASE="${base%/*}/$dbname$query"
 export PETALBOOK_DATABASE
 
-# The suite is Core's: PETALBOOK_CORE_DIR names a checkout of it, or core/.
-PETALBOOK_CONTRACT_ACCOUNTS_ONLY=1 bash "${PETALBOOK_CORE_DIR:-core}/scripts/contract.sh" "$bin"
+PETALBOOK_CONTRACT_ACCOUNTS_ONLY=1 bash "$core/scripts/contract.sh" "$bin"

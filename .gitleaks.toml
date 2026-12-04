@@ -1,8 +1,9 @@
 # The default rules, plus the few places where the tests hold a made-up secret
 # on purpose. Each entry names the rule and the file, so a real key anywhere
 # else, or any other kind of secret in these files, is still found. The web app
-# is under core/ now; the paths without it are its files in older commits,
-# which a scan of the whole history still reads.
+# is Core's now (its own repository, with these entries too); the entries for
+# web/ and core/web/ stay here because a scan of this repository's whole
+# history still reads those files in older commits.
 [extend]
 useDefault = true
 

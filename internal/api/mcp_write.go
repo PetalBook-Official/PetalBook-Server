@@ -13,7 +13,7 @@ import (
 
 func (t *mcpTools) addWriteTools() {
 	addTool(t, "page_create", "Make a page. Everything but space is optional; the server picks the id, the creation date and the file name, and applies the folder's template as the app does (template: \"\" for none). props are header fields that are not built in. A requestId makes a repeated call (a retry) return the first result instead of making a second page. Needs write.", true, map[string]string{"props": "object"}, t.pageCreate)
-	addTool(t, "page_update", "Change a page. baseRev is the rev from page_get or a page item (required): if the page changed since, the answer is conflict, with the current rev, and nothing is written. Say what changes and the rest stays byte for byte: title, subtitle, source, tags, type (\"\" or [] removes), set and unset for other header fields, and the body, either whole (body) or as edits, a list of {old, new} replacements applied in order, each old text occurring exactly once (edit_no_match or edit_ambiguous otherwise; nothing is written). Use edits for a change to a long text. A change of title renames the file and the links to it follow. Needs write.", true, map[string]string{"set": "object"}, t.pageUpdate)
+	addTool(t, "page_update", "Change a page. baseRev is the rev from page_get or a page item (required): if the page changed since, the answer is conflict, with the current rev, and nothing is written. Say what changes and the rest stays byte for byte: title, subtitle, source, tags, type, cover (the address of the cover image, one line: a path of the space or a web address; \"\" removes it), set and unset for other header fields, and the body, either whole (body) or as edits, a list of {old, new} replacements applied in order, each old text occurring exactly once (edit_no_match or edit_ambiguous otherwise; nothing is written). Use edits for a change to a long text. A change of title renames the file and the links to it follow. Needs write.", true, map[string]string{"set": "object"}, t.pageUpdate)
 	addTool(t, "page_move", "Move a page to a folder (made if needed; \"\" is the top level). The links to the page follow. With baseRev the answer is conflict if the page changed since. Needs write.", true, nil, t.pageMove)
 	addToolWith(t, "tag_rename", "Give a tag another name in every page that has it, in the templates and in the tags file (its colour and saved views go with it), as one change. pages is the number of pages the tag is on now (from tags_list): if it is on another number, the answer is tag_changed with the current number and nothing is written. If a tag named to exists already the answer is exists: use tag_merge. Tags match exactly (a does not match a/b, and Foo is not foo). Needs write.", true, toolHints{idempotent: true}, nil, t.tagRename)
 	addToolWith(t, "tag_merge", "Put a tag into another tag that exists: every page that has from has into instead (once), and the colour and saved views of from are folded into into (its colour wins; the colour of from is kept only if into has none; if no tag named into exists, this is a plain rename). The two cannot be told apart afterwards, which is why this tool is marked destructive. pages is the number of pages from is on now (from tags_list); tag_changed with the current number if it is another. If the saved views of the two together would be more than 20 the answer is views_full and nothing is written. Needs write.", true, toolHints{destructive: true, idempotent: true}, nil, t.tagMerge)
@@ -214,6 +214,7 @@ type updateIn struct {
 	Source   *[]string       `json:"source,omitempty" jsonschema:"all the sources the page is to have; [] removes them"`
 	Tags     *[]string       `json:"tags,omitempty" jsonschema:"all the tags the page is to have; [] removes them (page_tag adds and removes single tags)"`
 	Type     *string         `json:"type,omitempty" jsonschema:"\"\" removes it"`
+	Cover    *string         `json:"cover,omitempty" jsonschema:"the address of the page's cover image, one line: a path of the space (as an image in the body is written) or a web address; \"\" removes it"`
 	Set      json.RawMessage `json:"set,omitempty" jsonschema:"an object of other header fields to set; a null or empty value removes the field"`
 	Unset    []string        `json:"unset,omitempty" jsonschema:"other header fields to remove"`
 	Body     *string         `json:"body,omitempty" jsonschema:"the whole new body, at most 1 MiB; not together with edits"`
@@ -268,8 +269,12 @@ func (t *mcpTools) pageUpdate(c *mcpCall, in updateIn) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if in.Title == nil && in.Subtitle == nil && in.Source == nil && in.Tags == nil && in.Type == nil && len(set) == 0 && len(in.Unset) == 0 && in.Body == nil && len(in.Edits) == 0 {
-		return nil, mcpInvalid("nothing to change: give title, subtitle, source, tags, type, set, unset, body or edits")
+	// Core refuses a built-in key in set and unset; for the cover, say where it goes.
+	if set.Index("cover") >= 0 || slices.Contains(in.Unset, "cover") {
+		return nil, mcpInvalid("cover is a field of every page: change it with the cover argument (\"\" removes it), not with set or unset")
+	}
+	if in.Title == nil && in.Subtitle == nil && in.Source == nil && in.Tags == nil && in.Type == nil && in.Cover == nil && len(set) == 0 && len(in.Unset) == 0 && in.Body == nil && len(in.Edits) == 0 {
+		return nil, mcpInvalid("nothing to change: give title, subtitle, source, tags, type, cover, set, unset, body or edits")
 	}
 	var tags, sources []string
 	if in.Tags != nil {
@@ -289,7 +294,7 @@ func (t *mcpTools) pageUpdate(c *mcpCall, in updateIn) (any, error) {
 		for _, f := range []struct {
 			k string
 			v *string
-		}{{"title", in.Title}, {"subtitle", in.Subtitle}, {"type", in.Type}} {
+		}{{"title", in.Title}, {"subtitle", in.Subtitle}, {"type", in.Type}, {"cover", in.Cover}} {
 			if f.v == nil {
 				continue
 			}

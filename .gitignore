@@ -1,9 +1,13 @@
 node_modules/
 # Build output. The embedded copy under internal/webdist/dist is filled by
 # "make release"; only its placeholder is tracked, so a fresh clone builds.
-# Core's own build output is in core/.gitignore.
 /internal/webdist/dist/*
 !/internal/webdist/dist/placeholder.txt
+# The writable copies of Core that "make core-tree" makes (one per version).
+/.core/
+# A go.work that builds against a checkout of Core is local (CONTRIBUTING.md).
+/go.work
+/go.work.sum
 .DS_Store
 *.db
 *.db-wal

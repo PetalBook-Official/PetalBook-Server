@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"petalbook.app/core/client/cmdenv"
+	"petalbook.app/server/internal/webdist"
 )
 
 func newRoot() *cobra.Command {
@@ -26,12 +27,20 @@ func newRoot() *cobra.Command {
 }
 
 func newVersion() *cobra.Command {
-	return &cobra.Command{
+	var verbose bool
+	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "Print the version",
+		Long:  "Print the version. With -v, also the version of Core the binary is built against and whether its web app is built in and served (\"web app: built in, stamp ok\", \"not built in\", or \"stamp mismatch\" and why).",
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
-			fmt.Fprintf(cmd.OutOrStdout(), "petalbook %s\n", version)
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "petalbook %s\n", version)
+			if verbose {
+				fmt.Fprintf(out, "core %s\nweb app: %s\n", webdist.CoreVersion(), webStatus(webdist.FS(), webdist.Verify))
+			}
 		},
 	}
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "also print the version of Core and the state of the web app")
+	return cmd
 }

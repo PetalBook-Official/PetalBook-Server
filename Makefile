@@ -6,73 +6,103 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 SPACE   ?= ./space
 
 # The cores of this machine, and shares of them for lanes that run side by side
-# (scripts/lanes.sh): a lane given SHARE=n uses n cores' worth of workers, for Go
-# and for the web tests.
+# (scripts/lanes.sh): a lane given SHARE=n uses n cores' worth of Go workers.
 NCPU    := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
-HALF    := $(shell n=$(NCPU); echo $$(( (n + 1) / 2 )))
 THIRD   := $(shell n=$(NCPU); echo $$(( (n + 2) / 3 > 2 ? (n + 2) / 3 : 2 )))
 QUARTER := $(shell n=$(NCPU); echo $$(( n / 4 > 2 ? n / 4 : 2 )))
 ifneq ($(SHARE),)
 export GOMAXPROCS := $(SHARE)
-export VITEST_MAX_WORKERS := $(SHARE)
 endif
 
-.PHONY: build engine web embed-web release release-engine test test-fullsize test-live-daily test-postgres test-casefold vet run clean \
-	contract contract-postgres contract-engine fmt-check tidy-check actionlint vuln secrets lint hooks check-go check-web check check-full \
-	cross-compile web-typecheck web-lint web-format-check web-test
+.PHONY: build embed-web release test-release test test-live-daily test-postgres test-casefold vet run clean \
+	core-tree core-deps core-web core-bump contract contract-record-check contract-postgres fmt-check tidy-check actionlint vuln secrets lint \
+	hooks check-go check check-full cross-compile
 
-# Core (the engine, the client layer and the web app) is the nested module in
-# core/, with a Makefile of its own. The targets below that cover Core run its
-# targets too ("$(MAKE) $(IN_CORE) target"), so the commands below still check
-# everything. $(MAKE) is written out in each recipe line, as is MAKE= for
-# scripts/lanes.sh, because that is how make knows a line runs make: "make -n"
-# then shows what the sub-make would do, and "-j" shares its job slots.
-IN_CORE := --no-print-directory -C core
+# Core (the engine, the client layer and the web app: module petalbook.app/core)
+# is a repository of its own, github.com/PetalBook-Official/PetalBook-Core. The
+# Go code takes it from the module cache at the version go.mod pins. What needs
+# Core's other files (the web app, the contract suite) takes them from a
+# writable copy of the same version in CORE_DIR, made by "make core-tree":
+# .core/<version> by default, which git ignores. CORE_DIR may instead name a
+# checkout of Core, to change both together (CONTRIBUTING.md, "Core").
+CORE_MODULE := petalbook.app/core
+CORE_REPO   := github.com/PetalBook-Official/PetalBook-Core
+# The version of Core the Go code builds against: the version of the module
+# that replaces petalbook.app/core, or (devel) when a go.work replaces it with
+# a directory. Each is worked out once, and only by the targets that use it.
+# (GOWORK is given to $(shell) by name: make before 4.4 does not export to it.)
+CORE_VERSION = $(eval CORE_VERSION := $(shell GOWORK='$(GOWORK)' go list -m -f '{{with .Replace}}{{or .Version "(devel)"}}{{else}}{{.Version}}{{end}}' $(CORE_MODULE)))$(CORE_VERSION)
+# The default tree: under a go.work, the checkout it names.
+CORE_DIR = $(eval CORE_DIR := $(if $(filter (devel),$(CORE_VERSION)),$(shell GOWORK='$(GOWORK)' go list -m -f '{{.Dir}}' $(CORE_MODULE)),.core/$(CORE_VERSION)))$(CORE_DIR)
 
 # Go binary only, no Node needed: it serves the API, and the web app is run
 # with its dev server. "make release" builds the one-program version.
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o petalbook ./cmd/petalbook
 
-# The engine (Core's cmd/petalbook-engine), in core/petalbook-engine. It serves
-# one local space and has no accounts.
-engine:
-	$(MAKE) $(IN_CORE) engine
+# Core's source at CORE_VERSION, as a writable tree in CORE_DIR (see
+# scripts/core-tree.sh). A copy in .core/ is used again only when its marker
+# names this version and its sum, and is copied again otherwise; a checkout
+# of Core outside .core/ is used as it is.
+core-tree:
+	@bash scripts/core-tree.sh "$(CORE_DIR)"
 
-# The built web app, in core/web/dist.
-web:
-	$(MAKE) $(IN_CORE) web
+# The web dependencies of Core's tree, installed when missing or older than
+# its lock file (npm writes node_modules/.package-lock.json on every install).
+core-deps: core-tree
+	@web="$(CORE_DIR)/web"; \
+	if [ "$$web/node_modules/.package-lock.json" -nt "$$web/package-lock.json" ]; then exit 0; fi; \
+	npm --prefix "$$web" ci
 
-# The copy of the web app that the server's internal/webdist embeds; git
-# ignores it, and "make clean" removes it again. Old files go first so a
-# renamed asset does not linger in the binary.
-embed-web: web
+# The web app built from Core's tree, in $(CORE_DIR)/web/dist. A copy of a
+# version never changes, so its build is made once (web/dist/.built marks it
+# whole; vite empties dist/ when it starts); a checkout is built every time.
+core-web: core-deps
+	@web="$(CORE_DIR)/web"; \
+	if [ "$(CORE_DIR)" = ".core/$(CORE_VERSION)" ] && [ -f "$$web/dist/.built" ]; then exit 0; fi; \
+	npm --prefix "$$web" run build && : > "$$web/dist/.built"
+
+# Pins another version of Core: make core-bump V=v0.2.0. The require and the
+# replace always name the same version. A version that does not exist is
+# refused, and go.mod and go.sum are left as they were when anything fails
+# (scripts/core-bump.sh).
+core-bump:
+	@bash scripts/core-bump.sh "$(V)"
+
+# The copy of the web app that the server's internal/webdist embeds, with
+# dist/.core-version naming the Core it was built from (the server serves it
+# only when that is the Core it was built against); git ignores it, and "make
+# clean" removes it again. Old files go first so a renamed asset does not
+# linger in the binary. A checkout as CORE_DIR is refused unless a go.work
+# builds the Go code from it too: its web app is not the pinned version's. An
+# unknown version of Core is refused: the stamp would be empty.
+embed-web: core-web
+	$(if $(CORE_VERSION),,$(error the version of Core the Go code builds against is unknown (go list -m $(CORE_MODULE) gave nothing), so the web app cannot be stamped with it))
+	@if [ "$(CORE_VERSION)" != "(devel)" ] && [ "$(CORE_DIR)" != ".core/$(CORE_VERSION)" ]; then \
+	  echo "CORE_DIR=$(CORE_DIR) is not Core $(CORE_VERSION), which the Go code builds against: leave CORE_DIR out, or build with the go.work that names it (CONTRIBUTING.md)" >&2; exit 2; fi
 	find internal/webdist/dist -mindepth 1 ! -name placeholder.txt -delete
-	cp -R core/web/dist/. internal/webdist/dist/
+	cp -R "$(CORE_DIR)/web/dist/." internal/webdist/dist/
+	rm -f internal/webdist/dist/.built
+	printf '%s\n' "$(CORE_VERSION)" > internal/webdist/dist/.core-version
 
 # The single binary with the web app embedded.
 release: embed-web
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o petalbook ./cmd/petalbook
 
-# The engine with the web app embedded (into Core's own internal/webdist).
-release-engine:
-	$(MAKE) $(IN_CORE) release-engine
+# The tests that see the embedded web app, after "make release": the handler
+# against the real build, and the stamp against the Core of the build.
+# PETALBOOK_TEST_REQUIRE_WEB_APP=1 makes a binary with no web app built in a
+# failure here, where a plain go test skips those tests.
+test-release:
+	PETALBOOK_TEST_REQUIRE_WEB_APP=1 go test -count=1 ./internal/webdist/ ./cmd/...
 
 # go test stops a package after 10 minutes by default; internal/api under the
 # race detector is close to that on a busy CI machine, so every run gets 30.
 GOTEST_TIMEOUT ?= 30m
 
-# All the Go tests, under the race detector: the server's packages (PKGS), then
-# Core's (CORE_PKGS, run by Core's Makefile; empty runs none). A few stress and
-# model tests use a smaller size there (see raceDetector in Core's engine/index
-# and engine/space). CI's go job splits the packages into four groups.
-# "make test" runs both; "make test PKGS=./internal/x" (or PKGS in the
-# environment) runs only those, and Core's tests only if CORE_PKGS is given too.
-ifeq ($(origin PKGS),undefined)
-CORE_PKGS ?= ./...
-else
-CORE_PKGS ?=
-endif
+# All the Go tests, under the race detector. "make test PKGS=./internal/x" (or
+# PKGS in the environment) runs only those. CI's go job splits the packages
+# into three groups.
 PKGS ?= ./cmd/... ./internal/...
 # The race detector also turns on checkptr, which checks every unsafe pointer
 # conversion. modernc.org/sqlite is C translated to Go and does pointer
@@ -82,12 +112,6 @@ PKGS ?= ./cmd/... ./internal/...
 RACEFLAGS := -race -gcflags=modernc.org/...=-d=checkptr=0
 test:
 	go test $(RACEFLAGS) -timeout $(GOTEST_TIMEOUT) $(PKGS)
-	$(if $(strip $(CORE_PKGS)),$(MAKE) $(IN_CORE) test PKGS="$(CORE_PKGS)")
-
-# The full-size stress tests of Core's engine/index and engine/space, which use
-# a smaller size under -race (raceDetector). Main runs it in the compat job.
-test-fullsize:
-	$(MAKE) $(IN_CORE) test-fullsize
 
 # Asks every built-in daily-text provider over the real network (build tag
 # live). Not part of check or CI: run it when a built-in provider changes.
@@ -103,60 +127,73 @@ test-postgres:
 
 vet:
 	go vet ./...
-	$(MAKE) $(IN_CORE) vet
 
 # Serve $(SPACE) on loopback: make run SPACE=~/notes
 # The Vite dev server on 5173 proxies to this server, so its origins are allowed.
 run: build
 	./petalbook serve --space $(SPACE) --allow-origin http://localhost:5173 --allow-origin http://127.0.0.1:5173
 
+# Leaves the copies of Core in .core/ alone (each is one version's and never
+# changes); delete that directory to drop them.
 clean:
 	rm -f petalbook
 	find internal/webdist/dist -mindepth 1 ! -name placeholder.txt -delete
-	$(MAKE) $(IN_CORE) clean
 
-# The web app's API contract tests (Core's suite, core/scripts/contract.sh),
-# which run only against the real server (npm test leaves them out).
-# PETALBOOK_RECORD=1 records the shapes of the answers into core/web instead of
-# checking them. Installs the web dependencies if missing.
-contract: build core/web/node_modules/.package-lock.json
-	bash core/scripts/contract.sh ./petalbook
+# The web app's API contract tests: Core's suite (scripts/contract.sh of
+# CORE_DIR) run against this server's binary, in single-user and accounts
+# mode. PETALBOOK_RECORD=1 records the shapes of the answers instead of
+# checking them, into CORE_DIR: so record into a checkout of Core
+# (PETALBOOK_RECORD=1 make contract CORE_DIR=/abs/path/of/PetalBook-Core),
+# whose pull request then carries them.
+contract: contract-record-check
+	+$(MAKE) --no-print-directory build core-deps
+	bash "$(CORE_DIR)/scripts/contract.sh" ./petalbook
+
+# With PETALBOOK_RECORD=1, refuses (before anything is built: it is the one
+# prerequisite of contract, which builds in its recipe, so make -j cannot run
+# the build beside it) unless CORE_DIR
+# is a git checkout of Core outside .core/. A copy in .core/<version> is never
+# refreshed, so shapes recorded into it would only be compared with the same
+# server's answers again: every later run at that version would pass whatever
+# the server says. Without PETALBOOK_RECORD=1 it does nothing.
+contract-record-check:
+	@if [ "$(PETALBOOK_RECORD)" != 1 ]; then exit 0; fi; \
+	dir="$(CORE_DIR)"; \
+	real="$$(cd "$$dir" 2>/dev/null && pwd -P || true)"; \
+	ok=1; \
+	case "/$$dir/:/$$real/" in */.core/*) ok='' ;; esac; \
+	if [ -z "$$real" ] || [ ! -e "$$dir/.git" ] || ! grep -qx 'module $(CORE_MODULE)' "$$dir/go.mod" 2>/dev/null; then ok=''; fi; \
+	if [ -z "$$ok" ]; then \
+	  echo "PETALBOOK_RECORD=1 writes the recorded shapes into CORE_DIR ($$dir), which is not a git checkout of Core outside .core/." >&2; \
+	  echo "Clone $(CORE_REPO), record into it with PETALBOOK_RECORD=1 make contract CORE_DIR=/abs/path/of/PetalBook-Core, then open a pull request there." >&2; \
+	  exit 2; \
+	fi
 
 # The accounts-mode half of the contract tests, with PostgreSQL as the state
 # database: a throwaway cluster (needs initdb, pg_ctl and psql on PATH), or the
 # server in PETALBOOK_TEST_POSTGRES with a fresh database made for the run.
-contract-postgres: build core/web/node_modules/.package-lock.json
-	bash scripts/contract-postgres.sh ./petalbook
-
-# The single-user half of the contract tests against the engine, which must
-# answer as the single-user server does (Core's "make contract").
-contract-engine:
-	$(MAKE) $(IN_CORE) contract
+contract-postgres: build core-deps
+	PETALBOOK_CORE_DIR="$(abspath $(CORE_DIR))" bash scripts/contract-postgres.sh ./petalbook
 
 # Every check is defined here and nowhere else: CI only calls these targets,
 # so what passes on a laptop is what passes on the runner.
 #
-#   make check        before every push (the pull request jobs lint, go, web;
-#                     a change to Go also gets postgres: make test-postgres)
+#   make check        before every push (the pull request jobs lint and go;
+#                     a change to Go also gets postgres: make test-postgres and
+#                     the contract tests)
 #   make check-full   before a risky change (what main runs after a merge)
 
-# The web dependencies, installed only when missing (Core's rule).
-core/web/node_modules/.package-lock.json: core/web/package-lock.json
-	$(MAKE) $(IN_CORE) web/node_modules/.package-lock.json
-
-# Fails and lists the files that gofmt would change, here and in Core.
+# Fails and lists the files that gofmt would change.
 fmt-check:
 	@out="$$(gofmt -l cmd internal)"; \
 	if [ -n "$$out" ]; then echo "not gofmt-formatted:" >&2; echo "$$out" >&2; exit 1; fi
-	@$(MAKE) $(IN_CORE) fmt-check
 
-# go.mod and go.sum must already be what "go mod tidy" writes, here and in
-# Core. This compares with the index, so stage a deliberate go.mod change
-# before running it.
+# go.mod and go.sum must already be what "go mod tidy" writes. This compares
+# with the index, so stage a deliberate go.mod change before running it. It
+# always runs without a go.work, whatever GOWORK says.
 tidy-check:
-	go mod tidy
+	GOWORK=off go mod tidy
 	git diff --exit-code go.mod go.sum
-	$(MAKE) $(IN_CORE) tidy-check
 
 # Lints the workflow files (expressions, job wiring, inputs).
 actionlint:
@@ -167,7 +204,6 @@ actionlint:
 # Needs network access to the vulnerability database.
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-	$(MAKE) $(IN_CORE) vuln
 
 # Scans the git history for secrets with gitleaks (rules and the few allowed
 # test values: .gitleaks.toml). The output is redacted, so a log never shows one.
@@ -181,9 +217,9 @@ secrets:
 	go run $(GITLEAKS) git --no-banner --redact=100 "$$@" .
 
 # Everything that only reads the code: the "lint" job of CI.
-lint: fmt-check tidy-check vet web-typecheck web-lint web-format-check actionlint vuln secrets
+lint: fmt-check tidy-check vet actionlint vuln secrets
 
-# Use the hooks in .githooks (gofmt, prettier and eslint --fix on what is staged).
+# Use the hooks in .githooks (gofmt on what is staged).
 hooks:
 	git config core.hooksPath .githooks
 
@@ -191,27 +227,21 @@ hooks:
 # which is also what a release re-runs on every platform.
 check-go: fmt-check tidy-check vet test
 
-# The web app's typecheck, lint, format check and tests (Core's targets).
-web-typecheck web-lint web-format-check web-test check-web:
-	$(MAKE) $(IN_CORE) $@
-
 # The presubmit: what a pull request must pass, and what to run before
-# pushing: "make lint", "make test" and "make web-test" in one run. No
-# PostgreSQL, no root, no Docker. The lanes run side by side (scripts/lanes.sh),
-# each target's output comes whole when it ends, and a table of how long each
-# took closes the run.
+# pushing: "make lint" and "make test" in one run. No PostgreSQL, no root, no
+# Docker, no Node. The lanes run side by side (scripts/lanes.sh), each target's
+# output comes whole when it ends, and a table of how long each took closes
+# the run.
 check:
-	@MAKE="$(MAKE)" bash scripts/lanes.sh go:$(HALF)='fmt-check tidy-check vet test' web:$(HALF)='web-typecheck web-lint web-format-check web-test' static='vuln actionlint secrets'
+	@MAKE="$(MAKE)" bash scripts/lanes.sh go:$(NCPU)='fmt-check tidy-check vet test' static='vuln actionlint secrets'
 
 # The tests on a case-folding tmpfs, the way macOS and Windows treat file
 # names (Linux only, needs a kernel with tmpfs casefold and user namespaces).
 test-casefold:
 	bash scripts/test-casefold.sh
-	$(MAKE) $(IN_CORE) test-casefold
 
-# The server and the engine (Core's cross-compile) build without cgo for every
-# release platform. The web app is not embedded here: this only proves the Go
-# code compiles for each target.
+# The server builds without cgo for every release platform. The web app is not
+# embedded here: this only proves the Go code compiles for each target.
 # Each target compiles the whole dependency tree again; they are built side by
 # side. What differs between targets that matters to Go code is the operating
 # system, so by default one target is built per system other than Linux, where
@@ -228,16 +258,16 @@ cross-compile:
 	done; \
 	for p in $$pids; do wait $$p || status=1; done; \
 	exit $$status
-	$(MAKE) $(IN_CORE) cross-compile CROSS_TARGETS="$(CROSS_TARGETS)"
 
 # The postsubmit: everything main runs after a merge. Needs the PostgreSQL
-# tools (initdb, pg_ctl, psql) and a Linux kernel with tmpfs casefold. Like
-# "check" it runs in lanes: first the checks, PostgreSQL, and the case-folding
-# file system with the cross-compile side by side, then the release build (which
-# puts the web app into internal/webdist, so it must not run beside the Go tests)
-# with the contract tests that use its binary.
+# tools (initdb, pg_ctl, psql), a Linux kernel with tmpfs casefold, and Node.
+# Like "check" it runs in lanes: first the checks, PostgreSQL, the
+# case-folding file system with the cross-compile, and the build of Core's web
+# app side by side, then the release build (which puts the web app into
+# internal/webdist, so it must not run beside the Go tests), the tests that see
+# it, and the contract tests that use its binary.
 check-full:
 	@MAKE="$(MAKE)" bash scripts/lanes.sh \
-	  go:$(THIRD)='fmt-check tidy-check vet test' web:$(QUARTER)='web-typecheck web-lint web-format-check web-test' static='vuln actionlint secrets' \
-	  postgres:$(QUARTER)=test-postgres compat:$(THIRD)='test-casefold cross-compile test-fullsize' \
-	  -- release='release release-engine contract contract-postgres contract-engine'
+	  go:$(THIRD)='fmt-check tidy-check vet test' static='vuln actionlint secrets' \
+	  postgres:$(QUARTER)=test-postgres compat:$(THIRD)='test-casefold cross-compile' core:$(QUARTER)=core-web \
+	  -- release='release test-release contract contract-postgres'
