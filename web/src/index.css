@@ -188,15 +188,23 @@
     animation: pb-page-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* The sheets of the phone's bar above the keyboard come up from the bottom with a short
-   move rather than a cut. Only opacity and transform move, so nothing is laid out again while it runs. */
+/* The sheets of the phone's bar above the keyboard come up from the bottom, and go back down, with a
+   short move rather than a cut. Only opacity and transform move, so nothing is laid out again while it runs. */
 @keyframes pb-bar-sheet-up {
     from {
         transform: translateY(100%);
     }
 }
+@keyframes pb-bar-sheet-down {
+    to {
+        transform: translateY(100%);
+    }
+}
 .pb-bar-sheet-up {
     animation: pb-bar-sheet-up 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pb-bar-sheet-down {
+    animation: pb-bar-sheet-down 200ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

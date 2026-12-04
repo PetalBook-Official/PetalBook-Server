@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Component, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { Transaction } from '@tiptap/pm/state'
 import { useEditorState } from '@tiptap/react'
@@ -117,6 +117,65 @@ function useCaretInView(editor: Editor, sheetOpen: boolean) {
   useEffect(() => reveal.current(), [sheetOpen])
 }
 
+// A sheet goes down as it came up. What was in it is gone the moment it closes (the `/` menu takes its list away,
+// the block's actions end), so what goes down is a picture of it: a copy of the sheet as it stood just before the
+// change, put in its place, slid away and removed. Nothing in the copy can be pressed or is read out.
+class SheetExit extends Component<{ open: boolean; sheet: () => HTMLElement | null; children: ReactNode }> {
+  getSnapshotBeforeUpdate(prev: { open: boolean }): HTMLElement | null {
+    const el = this.props.sheet()
+    if (!prev.open || this.props.open || !el?.parentElement) return null
+    const ghost = el.cloneNode(true) as HTMLElement
+    const from = el.querySelectorAll<HTMLElement>(SHEET_SCROLLERS)
+    ghost.querySelectorAll<HTMLElement>(SHEET_SCROLLERS).forEach((g, i) => {
+      g.dataset.scrollTop = String(from[i]?.scrollTop ?? 0)
+    })
+    return ghost
+  }
+  componentDidUpdate(_: unknown, __: unknown, ghost: HTMLElement | null) {
+    const parent = this.props.sheet()?.parentElement
+    if (!ghost || !parent) return
+    ghost.removeAttribute('data-keyboard-list')
+    ghost.setAttribute('data-keyboard-ghost', '')
+    ghost.setAttribute('aria-hidden', 'true')
+    ghost.inert = true
+    for (const el of [ghost, ...ghost.querySelectorAll('[id]')]) el.removeAttribute('id')
+    ghost.classList.remove('pb-bar-sheet-up', 'hidden')
+    ghost.classList.add('pb-bar-sheet-down', 'pointer-events-none')
+    parent.appendChild(ghost)
+    ghost.querySelectorAll<HTMLElement>('[data-scroll-top]').forEach((g) => (g.scrollTop = Number(g.dataset.scrollTop)))
+    const done = () => ghost.remove()
+    ghost.addEventListener('animationend', done)
+    // (Where no animation runs, or its end is never told.)
+    setTimeout(done, 400)
+  }
+  render() {
+    return this.props.children
+  }
+}
+
+// What scrolls inside a sheet.
+const SHEET_SCROLLERS = '[role="listbox"], [data-sheet-scroll]'
+
+// While a sheet is up, a finger dragged on it or on the page behind it moves nothing but the sheet's own list,
+// when that has more than fits. Left alone, the drag goes on to the document, which the phone pans under the
+// keyboard and the shell puts back, again and again: the whole page twitches.
+function useSheetTouch(root: React.RefObject<HTMLElement | null>, open: boolean) {
+  useEffect(() => {
+    const el = root.current
+    if (!open || !el) return
+    const onMove = (e: TouchEvent) => {
+      const target = e.target instanceof Element ? e.target : null
+      // (The bar itself is swiped sideways.)
+      if (target?.closest('[role="toolbar"]')) return
+      const scroller = target?.closest<HTMLElement>(SHEET_SCROLLERS)
+      if (scroller && scroller.scrollHeight > scroller.clientHeight + 1) return
+      if (e.cancelable) e.preventDefault()
+    }
+    el.addEventListener('touchmove', onMove, { passive: false })
+    return () => el.removeEventListener('touchmove', onMove)
+  }, [root, open])
+}
+
 function BarButton({
   editor,
   label,
@@ -182,6 +241,9 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
   const blockOpen = asked === 'bar' || (asked === 'keyboard' && !fine)
   const sheetOpen = slashOpen || blockOpen
   useCaretInView(editor, sheetOpen)
+  const root = useRef<HTMLDivElement>(null)
+  const sheet = useRef<HTMLDivElement>(null)
+  useSheetTouch(root, sheetOpen)
 
   const closeBlock = () => handle.set({ menu: null })
   const closeSheet = () => {
@@ -230,6 +292,7 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
 
   return (
     <div
+      ref={root}
       data-editor-bar
       className="relative flex flex-col"
       onKeyDown={(e) => {
@@ -245,33 +308,36 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
         <div
           data-keyboard-scrim
           aria-hidden
-          className="fixed inset-0 z-40"
+          className="fixed inset-0 z-40 touch-none"
           {...keepFocus(editor)}
           onClick={closeSheet}
         />
       )}
       {/* The sheet: over the bar, from the bottom of what is in view, as tall as what is in it and never taller
           than what the keyboard leaves (less a strip of the page, so it is plain there is a page behind). */}
-      <div
-        data-keyboard-list
-        className={cn(
-          'absolute inset-x-0 bottom-0 z-50 flex max-h-[calc(var(--vvh,100dvh)-3.5rem)] flex-col overflow-hidden rounded-t-2xl border-t bg-background text-foreground shadow-[0_-4px_12px_-6px_rgb(0_0_0/0.12)]',
-          // (A display that changes starts the animation again each time it opens.)
-          sheetOpen ? 'pb-bar-sheet-up' : 'hidden',
-        )}
-      >
-        <div className="flex shrink-0 items-center gap-2 pr-1 pl-4">
-          <div className="min-w-0 flex-1 truncate text-sm font-medium">
-            {blockOpen ? t.keyboardBar.panel : t.slash.label}
+      <SheetExit open={sheetOpen} sheet={() => sheet.current}>
+        <div
+          ref={sheet}
+          data-keyboard-list
+          className={cn(
+            'absolute inset-x-0 bottom-0 z-50 flex max-h-[calc(var(--vvh,100dvh)-3.5rem)] flex-col overflow-hidden rounded-t-2xl border-t bg-background text-foreground shadow-[0_-4px_12px_-6px_rgb(0_0_0/0.12)]',
+            // (A display that changes starts the animation again each time it opens.)
+            sheetOpen ? 'pb-bar-sheet-up' : 'hidden',
+          )}
+        >
+          <div className="flex shrink-0 items-center gap-2 pr-1 pl-4">
+            <div className="min-w-0 flex-1 truncate text-sm font-medium">
+              {blockOpen ? t.keyboardBar.panel : t.slash.label}
+            </div>
+            <BarButton editor={editor} label={t.keyboardBar.back} onClick={closeSheet}>
+              <X />
+            </BarButton>
           </div>
-          <BarButton editor={editor} label={t.keyboardBar.back} onClick={closeSheet}>
-            <X />
-          </BarButton>
+          {/* The `/` menu draws what can be inserted here. */}
+          <div ref={onDock} className={cn('flex min-h-0 flex-col', !slashOpen && 'hidden')} />
+          {blockOpen && <BlockSheet editor={editor} onDone={closeBlock} />}
         </div>
-        {/* The `/` menu draws what can be inserted here. */}
-        <div ref={onDock} className={cn('flex min-h-0 flex-col', !slashOpen && 'hidden')} />
-        {blockOpen && <BlockSheet editor={editor} onDone={closeBlock} />}
-      </div>
+      </SheetExit>
       <div
         role="toolbar"
         aria-label={t.keyboardBar.label}
@@ -464,6 +530,7 @@ function BlockSheet({ editor, onDone }: { editor: Editor; onDone: () => void }) 
     <div
       role="group"
       aria-label={t.keyboardBar.panel}
+      data-sheet-scroll
       className="min-h-0 overflow-y-auto overscroll-contain px-2 pb-2"
       onMouseDown={(e) => e.preventDefault()}
     >

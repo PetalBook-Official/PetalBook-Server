@@ -363,6 +363,54 @@ describe("the block's actions", () => {
     expect(editorOf().view.hasFocus()).toBe(true)
   })
 
+  it('goes down as it came up: a picture of the sheet slides away, which nothing can press, and is taken off', async () => {
+    await up('甲\n\n乙\n')
+    await selectIn(0)
+    await tick()
+    await click(byLabel('这一块的操作'))
+    const ghost = () => q('[data-keyboard-ghost]')
+    expect(ghost()).toBeNull()
+    await click(sheetButton('返回编辑工具'))
+    expect(listShown()).toBe(false)
+    const g = ghost()!
+    expect(g.className).toContain('pb-bar-sheet-down')
+    expect(g.className).not.toContain('pb-bar-sheet-up')
+    expect(g.classList.contains('hidden')).toBe(false)
+    // It shows what the sheet held, and is no part of the page for a finger or a screen reader.
+    expect(g.textContent).toContain('创建副本')
+    expect(g.inert).toBe(true)
+    expect(g.getAttribute('aria-hidden')).toBe('true')
+    expect(g.querySelector('[id]')).toBeNull()
+    expect(document.querySelectorAll('[data-keyboard-list]').length).toBe(1)
+    await act(async () => void g.dispatchEvent(new Event('animationend')))
+    expect(ghost()).toBeNull()
+  })
+
+  it('a finger dragged on the sheet or behind it does not move the page, only a list that has more than fits', async () => {
+    await up('甲\n\n乙\n')
+    await selectIn(0)
+    await tick()
+    const drag = (el: Element) => {
+      const e = new Event('touchmove', { bubbles: true, cancelable: true })
+      el.dispatchEvent(e)
+      return e.defaultPrevented
+    }
+    // With no sheet, the bar is left to the browser.
+    expect(drag(byLabel('粗体'))).toBe(false)
+    await click(byLabel('这一块的操作'))
+    expect(drag(scrim()!)).toBe(true)
+    expect(scrim()!.className).toContain('touch-none')
+    // What is in the sheet fits: there is nothing to scroll, and the drag must not go on to the page.
+    expect(drag(sheetButton('创建副本'))).toBe(true)
+    // More than fits: the list scrolls.
+    const scrollerEl = list()!.querySelector<HTMLElement>('[data-sheet-scroll]')!
+    Object.defineProperty(scrollerEl, 'scrollHeight', { value: 500, configurable: true })
+    Object.defineProperty(scrollerEl, 'clientHeight', { value: 200, configurable: true })
+    expect(drag(sheetButton('创建副本'))).toBe(false)
+    // The bar is still swiped sideways.
+    expect(drag(byLabel('粗体'))).toBe(false)
+  })
+
   it('Move up and Move down are in the bar and can be pressed again and again, with the focus in the text', async () => {
     await up('甲\n\n乙乙\n\n丙\n')
     const editor = editorOf()
