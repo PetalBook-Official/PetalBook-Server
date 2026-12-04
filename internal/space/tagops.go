@@ -174,16 +174,12 @@ func (s *Space) changeTag(tx *txn, ch TagChange) (TagResult, error) {
 			if doc.Meta().ID() != it.ID {
 				continue // the index is behind: that file is not this page
 			}
-			meta, ok := page.ReplaceTag(doc.Meta(), ch.From, ch.To)
-			if !ok {
-				continue
-			}
-			if err := doc.SetMeta(meta); err != nil {
+			nd, changed, broke := retagData(data, ch.From, ch.To)
+			if broke {
 				res.Skipped = append(res.Skipped, SkippedPage{ID: it.ID, Path: it.Path, Reason: "unreadable"})
 				continue
 			}
-			nd := doc.Bytes()
-			if bytes.Equal(nd, data) {
+			if !changed {
 				continue
 			}
 			if err := b.add(txFile{path: it.Path, old: page.Rev(data), rev: page.Rev(nd), data: nd}); err != nil {
@@ -197,7 +193,6 @@ func (s *Space) changeTag(tx *txn, ch TagChange) (TagResult, error) {
 		}
 		after = r.Next
 	}
-	sort.Slice(res.Skipped, func(i, j int) bool { return res.Skipped[i].Path < res.Skipped[j].Path })
 	res.Pages = len(pages)
 
 	// New pages made from a template must not bring the old tag back.
@@ -213,16 +208,19 @@ func (s *Space) changeTag(tx *txn, ch TagChange) (TagResult, error) {
 		if data == nil {
 			continue
 		}
-		doc := page.Parse(data)
-		meta, ok := page.ReplaceTag(doc.Meta(), ch.From, ch.To)
-		if !ok || doc.SetMeta(meta) != nil {
+		nd, changed, broke := retagData(data, ch.From, ch.To)
+		if broke {
+			res.Skipped = append(res.Skipped, SkippedPage{Path: templateRel(name), Reason: "unreadable"})
 			continue
 		}
-		nd := doc.Bytes()
+		if !changed {
+			continue
+		}
 		if err := b.add(txFile{path: templateRel(name), old: page.Rev(data), rev: page.Rev(nd), data: nd}); err != nil {
 			return TagResult{}, err
 		}
 	}
+	sort.Slice(res.Skipped, func(i, j int) bool { return res.Skipped[i].Path < res.Skipped[j].Path })
 
 	var shown tagsShown
 	yml, ymlChanged, ymlWritten, err := s.planTagsInline(tx, func(root *yaml.Node) (bool, error) {
@@ -314,6 +312,33 @@ func (s *Space) changeTag(tx *txn, ch TagChange) (TagResult, error) {
 		}
 	}
 	return res, nil
+}
+
+// retagData is a page file (or a template) with the tag from named to (to "":
+// removed) in its header. changed is false when the file has no such tag.
+// broke is true when the rewritten file would have a problem the file does
+// not have now (its header could no longer be read): the file is then to be
+// left as it is.
+func retagData(data []byte, from, to string) (out []byte, changed, broke bool) {
+	doc := page.Parse(data)
+	had := map[string]bool{}
+	for _, p := range doc.Problems() {
+		had[p.Code] = true
+	}
+	meta, ok := page.ReplaceTag(doc.Meta(), from, to)
+	if !ok {
+		return data, false, false
+	}
+	if err := doc.SetMeta(meta); err != nil {
+		return data, false, true
+	}
+	nd := doc.Bytes()
+	for _, p := range page.Parse(nd).Problems() {
+		if !had[p.Code] {
+			return data, false, true
+		}
+	}
+	return nd, !bytes.Equal(nd, data), false
 }
 
 // tagsFileHas reports whether the tags file has an entry for the tag (a colour,

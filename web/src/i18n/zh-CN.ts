@@ -845,7 +845,7 @@ export const zhCN = {
     renamed: (from: string, to: string, n: number) => `已把“${from}”改为“${to}”（${n} 页）`,
     merged: (from: string, into: string, n: number) => `已把“${from}”合并到“${into}”（${n} 页）`,
     deleted: (tag: string, n: number) => `已删除“${tag}”（${n} 页）`,
-    skipped: (n: number) => `有 ${n} 个页面的头部读不了，没有改动。`,
+    skipped: (n: number) => `有 ${n} 个页面或模板没有改动：头部读不了，或者改动后会读不了。`,
   },
   tagColor: {
     label: '标签颜色',

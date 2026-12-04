@@ -6089,8 +6089,10 @@ made only if the tag is on that many pages now, counted under the space's lock.
 {"from": "旧", "to": "新", "merged": false, "pages": 12, "skipped": [{"id": "…", "path": "…", "reason": "unreadable"}], "color": "blue", "views": 2}
 ```
 
-`skipped` lists pages that have the tag and were not rewritten because their
-header cannot be read. `color` and `views` say how the tag stands now.
+`skipped` lists pages and templates (a template by its path, with no `id`) that
+have the tag and were left as they were, with the reason `unreadable`: their
+header cannot be read, or the rewritten header could not be (an alias of the
+old tags value, say), so the file is not written. `color` and `views` say how the tag stands now.
 
 **Merging.** A tag exists when some page has it or `.petalbook/tags.yml` has an
 entry for it. Renaming onto an existing tag is `409 exists` (with `current`:

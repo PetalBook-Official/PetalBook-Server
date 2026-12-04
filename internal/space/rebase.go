@@ -219,18 +219,11 @@ func (s *Space) applyStep(st rebaseStep, data []byte) []byte {
 // retagFile makes a tag step to a page file. A file whose header cannot be
 // read is left as it is: the step is for the files the service could rewrite.
 func retagFile(data []byte, t tagStep) []byte {
-	doc := page.Parse(data)
-	if len(doc.Problems()) > 0 {
+	if len(page.Parse(data).Problems()) > 0 {
 		return data
 	}
-	meta, ok := page.ReplaceTag(doc.Meta(), t.From, t.To)
-	if !ok {
-		return data
-	}
-	if err := doc.SetMeta(meta); err != nil {
-		return data
-	}
-	return doc.Bytes()
+	out, _, _ := retagData(data, t.From, t.To)
+	return out
 }
 
 // rebaseTo says how page id's content based on base comes up to the file's

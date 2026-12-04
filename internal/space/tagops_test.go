@@ -450,3 +450,49 @@ func TestARejectedPushRerunsATagChangeAndTheCountGuardSeesTheNewTip(t *testing.T
 		t.Fatalf("%v", got)
 	}
 }
+
+// A rewrite that would leave a header that cannot be read is not written: the
+// page and the template stay as they were and are reported, and the other
+// pages change.
+func TestATagRewriteThatWouldBreakAHeaderIsNotWritten(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	good := mustCreate(t, s, "", taggedMeta("good", "旧"), "x\n")
+	odd := mustCreate(t, s, "", taggedMeta("odd", "旧"), "x\n")
+	// An alias of the old tags value: rewriting that value must not leave
+	// the alias with no anchor.
+	abs := filepath.Join(s.Root(), filepath.FromSlash(odd.Path))
+	src := "---\nid: " + odd.ID + "\ntags: &t [旧, x]\nalso: *t\n---\nbody\n"
+	if err := os.WriteFile(abs, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.idx.Refresh(s.src, nil, nil)
+	tplSrc := "---\ntags: &t [旧, x]\nalso: *t\n---\n正文\n"
+	if err := os.MkdirAll(filepath.Join(s.Root(), filepath.FromSlash(templatesDir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tplAbs := filepath.Join(s.Root(), filepath.FromSlash(templateRel("周报")))
+	if err := os.WriteFile(tplAbs, []byte(tplSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.ChangeTag(Author{}, TagChange{From: "旧", To: "新", Pages: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readDisk(t, s, odd.Path); got != src {
+		t.Fatalf("the page was written:\n%s", got)
+	}
+	if tpl, _ := os.ReadFile(tplAbs); string(tpl) != tplSrc {
+		t.Fatalf("the template was written:\n%s", tpl)
+	}
+	want := []SkippedPage{{Path: templateRel("周报"), Reason: "unreadable"}, {ID: odd.ID, Path: odd.Path, Reason: "unreadable"}}
+	if !reflect.DeepEqual(res.Skipped, want) {
+		t.Fatalf("skipped %+v", res.Skipped)
+	}
+	if res.Pages != 1 {
+		t.Fatalf("%d pages", res.Pages)
+	}
+	if tags := parseTags(t, s, good); !reflect.DeepEqual(tags, []string{"新"}) {
+		t.Fatalf("%v", tags)
+	}
+}

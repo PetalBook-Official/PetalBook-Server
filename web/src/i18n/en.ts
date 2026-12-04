@@ -863,7 +863,7 @@ export const en: Messages = {
     renamed: (from, to, n) => `Renamed “${from}” to “${to}” (${plural(n, 'page', 'pages')})`,
     merged: (from, into, n) => `Merged “${from}” into “${into}” (${plural(n, 'page', 'pages')})`,
     deleted: (tag, n) => `Deleted “${tag}” (${plural(n, 'page', 'pages')})`,
-    skipped: (n) => `${plural(n, 'page was', 'pages were')} not changed: the header could not be read.`,
+    skipped: (n) => `${plural(n, 'page or template was', 'pages or templates were')} not changed: the header could not be read, or would not read after the change.`,
   },
   tagColor: {
     label: 'Tag colour',
