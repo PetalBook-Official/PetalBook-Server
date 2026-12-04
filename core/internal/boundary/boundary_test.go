@@ -224,23 +224,24 @@ var clientForbiddenExternal = []string{
 	"github.com/go-jose", "golang.org/x/oauth2", "github.com/modelcontextprotocol/go-sdk",
 }
 
-// TestClientDoesNotImportServer walks everything the engine's command reaches:
-// a package of this module must be of the engine set or the client set, and
-// none of clientForbiddenExternal may be reached. Every package of
-// clientPackages must be reached, so the list cannot hold one that is gone.
+// TestClientDoesNotImportServer walks everything the packages of the engine set
+// and the client set reach, whether or not the engine's command reaches them: a
+// package of this module must be of one of those sets, and none of
+// clientForbiddenExternal may be reached. Every package of clientPackages must
+// be reached from the command, since the client set is what it is built from.
 func TestClientDoesNotImportServer(t *testing.T) { checkClient(t, false) }
 
 // The same for what the tests of the engine set and of the client set import,
-// so that none of them needs the server to run once those packages have moved.
+// and the test-support packages, so that none of them needs the server to run
+// once those packages have moved.
 func TestClientTestsDoNotImportServer(t *testing.T) { checkClient(t, true) }
 
 func checkClient(t *testing.T, tests bool) {
 	readModule(t)
 	const root = "cmd/petalbook-engine"
-	roots := []string{root}
+	roots := append(append([]string{root}, enginePackages...), clientPackages...)
 	if tests {
-		roots = append(roots, enginePackages...)
-		roots = append(roots, clientPackages...)
+		roots = append(roots, testSupportPackages...)
 	}
 	graph := importGraph(t, roots, tests)
 	allowed := map[string]bool{}
@@ -272,20 +273,32 @@ func checkClient(t *testing.T, tests bool) {
 				if _, ok := knownExceptions[root+" -> "+imp]; ok {
 					continue
 				}
-				t.Errorf("the engine's command or a test of the engine or client set reaches %s (%s):\n  %s", imp, bad, chain(parent, imp))
+				t.Errorf("a package of the engine or client set, or a test of one, reaches %s (%s):\n  %s", imp, bad, chain(parent, imp))
 				continue
 			}
 			queue = append(queue, imp)
 		}
 	}
+	reached := map[string]bool{module + root: true}
+	queue = []string{module + root}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, imp := range graph[cur] {
+			if !reached[imp] {
+				reached[imp] = true
+				queue = append(queue, imp)
+			}
+		}
+	}
 	for _, p := range clientPackages {
-		if _, ok := parent[module+p]; !ok {
+		if !reached[module+p] {
 			t.Errorf("%s is listed as a client package, but %s does not reach it", p, root)
 		}
 	}
 }
 
-// clientViolation says why imp is not allowed under the engine's command, or
+// clientViolation says why imp is not allowed under the engine and client sets, or
 // "" if it is.
 func clientViolation(imp string, allowed map[string]bool) string {
 	if strings.HasPrefix(imp, module) {
@@ -300,4 +313,36 @@ func clientViolation(imp string, allowed map[string]bool) string {
 		}
 	}
 	return ""
+}
+
+// outsideTheSets are the packages of this module that belong to no set: this
+// package (tests only), and the tools under scripts/, which are run by hand and
+// built into nothing. spikes/ is not listed: go list does not see it (each
+// spike is a module of its own or holds no Go package of this one).
+var outsideTheSets = []string{"internal/boundary"}
+
+const outsideTheSetsPrefix = "scripts/"
+
+// TestEveryPackageIsInASet: every package of this module is of the engine set,
+// the client set or the test-support packages, or listed in outsideTheSets, so
+// a new package cannot sit outside the rules above.
+func TestEveryPackageIsInASet(t *testing.T) {
+	readModule(t)
+	out, err := exec.Command("go", "list", module+"...").Output()
+	if err != nil {
+		t.Fatalf("go list %s...: %v", module, err)
+	}
+	known := map[string]bool{}
+	for _, set := range [][]string{enginePackages, clientPackages, testSupportPackages, outsideTheSets} {
+		for _, p := range set {
+			known[p] = true
+		}
+	}
+	for _, line := range strings.Fields(string(out)) {
+		p := strings.TrimPrefix(line, module)
+		if known[p] || strings.HasPrefix(p, outsideTheSetsPrefix) {
+			continue
+		}
+		t.Errorf("%s is in no set: add it to enginePackages or clientPackages (or testSupportPackages), with the design doc", p)
+	}
 }
