@@ -17,6 +17,7 @@ import { MoreButton } from './FileContextMenu'
 import { NarrowList } from './NarrowRows'
 import { ENTRY_ATTR } from './FileContextMenu'
 import { useFileOps } from './FileOps'
+import { PinMark } from './PinMark'
 import { useDragSource, type EntryState } from './Entries'
 import { folderItem, pageItem } from './Entries'
 import { t } from '@/i18n'
@@ -124,9 +125,10 @@ function TitleCell({ row, state, mobile = false }: { row: TableRow; state: Entry
       />
       <span className="min-w-0 flex-1">
         <span
-          className={`block truncate text-[0.95rem] ${row.kind === 'page' && row.page.untitled ? 'text-muted-foreground' : 'font-semibold'}`}
+          className={`flex items-center gap-1.5 text-[0.95rem] ${row.kind === 'page' && row.page.untitled ? 'text-muted-foreground' : 'font-semibold'}`}
         >
-          {name}
+          <span className="truncate">{name}</span>
+          {row.kind === 'page' && row.page.pinned && <PinMark />}
         </span>
         {!mobile && sub && (
           <span className="block truncate text-xs text-muted-foreground">

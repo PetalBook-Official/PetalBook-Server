@@ -5631,7 +5631,7 @@ function suite(target: Target) {
         { q: 'x' },
         { tag: [`pt${run}`] },
         { recursive: true },
-        { props: true },
+        { body: true },
       ] as Partial<ListParams>[]) {
         const e = await failure(S.listPages({ folder, pins: 'first', ...params }))
         expect([e.status, e.code], JSON.stringify(params)).toEqual([400, 'invalid'])

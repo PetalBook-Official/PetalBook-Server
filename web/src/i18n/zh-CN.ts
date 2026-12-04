@@ -773,6 +773,23 @@ export const zhCN = {
     previewCreated: '创建',
     previewSource: '出处',
   },
+  // Folder pins: the pages a folder shows first.
+  pins: {
+    heading: '置顶',
+    section: '置顶的页面',
+    pin: '置顶',
+    unpin: '取消置顶',
+    mark: '已置顶',
+    moveUp: '上移',
+    moveDown: '下移',
+    moveUpLabel: (name: string) => `上移：${name}`,
+    moveDownLabel: (name: string) => `下移：${name}`,
+    reorderFailed: '没能保存新的顺序',
+    pinFailed: '没能置顶这个页面',
+    unpinFailed: '没能取消置顶',
+    pinned: '已置顶到文件夹顶部',
+    unpinned: '已取消置顶',
+  },
   // Managing the tags of a space: the page of all tags, and renaming, merging and deleting one.
   tags: {
     title: '标签',

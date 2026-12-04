@@ -77,7 +77,7 @@ func (s *server) putPins(c *call) {
 
 // wantsPins reads pins=first: the pinned pages of the folder come ahead of its
 // listing. It is for a folder's own listing, the one a person opens it for;
-// with a search, a tag, a filter, a date, subfolders, properties or bodies
+// with a search, a tag, a filter, a date, subfolders or bodies
 // there is no such section, and it is refused instead of ignored.
 func wantsPins(v url.Values, q index.Query, body bool) (bool, error) {
 	switch v.Get("pins") {
@@ -88,8 +88,8 @@ func wantsPins(v url.Values, q index.Query, body bool) (bool, error) {
 		return false, badQuery("Pins must be first.")
 	}
 	if q.Folder == nil || q.Recursive || q.Text != "" || len(q.Tags) > 0 || len(q.Filters) > 0 || q.UpdatedFrom != 0 || q.UpdatedTo != 0 ||
-		q.CreatedFrom != "" || q.CreatedTo != "" || q.Props || body {
-		return false, badQuery("Pins=first is for the listing of one folder, without a search, tag, filter, date, subfolders, properties or bodies.")
+		q.CreatedFrom != "" || q.CreatedTo != "" || body {
+		return false, badQuery("Pins=first is for the listing of one folder, without a search, tag, filter, date, subfolders or bodies.")
 	}
 	return true, nil
 }

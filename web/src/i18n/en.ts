@@ -790,6 +790,23 @@ export const en: Messages = {
     previewCreated: 'Created',
     previewSource: 'Source',
   },
+  // Folder pins: the pages a folder shows first.
+  pins: {
+    heading: 'Pinned',
+    section: 'Pinned pages',
+    pin: 'Pin to top',
+    unpin: 'Unpin',
+    mark: 'Pinned',
+    moveUp: 'Move up',
+    moveDown: 'Move down',
+    moveUpLabel: (name: string) => `Move up: ${name}`,
+    moveDownLabel: (name: string) => `Move down: ${name}`,
+    reorderFailed: 'Could not save the new order',
+    pinFailed: 'Could not pin the page',
+    unpinFailed: 'Could not unpin the page',
+    pinned: 'Pinned to the top of the folder',
+    unpinned: 'Unpinned',
+  },
   // Managing the tags of a space: the page of all tags, and renaming, merging and deleting one.
   tags: {
     title: 'Tags',

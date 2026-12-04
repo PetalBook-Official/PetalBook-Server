@@ -135,8 +135,13 @@ func TestFolderPinsListingFlagAndWrites(t *testing.T) {
 
 		// pins=first is for a folder's own listing only.
 		for _, q := range []string{"&pins=first&q=x", "&pins=first&tag=t", "&pins=first&recursive=true", "&pins=first&updatedFrom=2020-01-01",
-			"&pins=first&filter=" + url.QueryEscape(`[{"key":"status","op":"eq","values":["a"]}]`), "&pins=first&props=1", "&pins=other"} {
+			"&pins=first&filter=" + url.QueryEscape(`[{"key":"status","op":"eq","values":["a"]}]`), "&pins=other"} {
 			tm.viewer.do("GET", base+"/pages?folder="+url.QueryEscape("文案")+q, nil).want(t, 400, "invalid")
+		}
+		// Properties are fine (a typed folder's table asks for them); only the rows carry them.
+		withProps := list(tm.viewer, "&pins=first&props=1")
+		if _, has := withProps["pinned"].([]any)[0].(map[string]any)["props"]; has {
+			t.Fatal("a pinned summary with props")
 		}
 		tm.viewer.do("GET", base+"/pages?pins=first", nil).want(t, 400, "invalid")
 		tm.viewer.do("GET", base+"/pages?tag=t&pins=first", nil).want(t, 400, "invalid")

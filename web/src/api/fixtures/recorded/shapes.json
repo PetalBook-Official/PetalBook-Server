@@ -3489,17 +3489,24 @@
   "next": "string",
   "pinned?": [
    {
+    "color?": "string",
     "created": "string",
     "effectiveType": "string",
     "excerpt": "string",
     "folder": "string",
+    "icon?": "string",
     "id": "string",
     "label": "string",
     "path": "string",
     "pinned": "boolean",
-    "source": [],
-    "tags": [],
-    "title": "string",
+    "source": [
+     "string"
+    ],
+    "subtitle?": "string",
+    "tags": [
+     "string"
+    ],
+    "title?": "string",
     "type": "string",
     "untitled": "boolean",
     "updated": "string"
@@ -4137,17 +4144,24 @@
   "next": "string",
   "pinned?": [
    {
+    "color?": "string",
     "created": "string",
     "effectiveType": "string",
     "excerpt": "string",
     "folder": "string",
+    "icon?": "string",
     "id": "string",
     "label": "string",
     "path": "string",
     "pinned": "boolean",
-    "source": [],
-    "tags": [],
-    "title": "string",
+    "source": [
+     "string"
+    ],
+    "subtitle?": "string",
+    "tags": [
+     "string"
+    ],
+    "title?": "string",
     "type": "string",
     "untitled": "boolean",
     "updated": "string"

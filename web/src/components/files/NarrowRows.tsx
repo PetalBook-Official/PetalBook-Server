@@ -37,6 +37,7 @@ import type { TagColor } from '@/api/types'
 import { PageIcon } from '@/components/icons/PageIcon'
 import { TagPill } from '@/components/TagChip'
 import { useFolderStyle, usePageStyle } from '@/lib/icons/useStyles'
+import { PinMark } from './PinMark'
 import { narrowRow, rowFit, type NarrowChip, type NarrowRowModel, type RowMetrics } from '@/lib/narrowRow'
 import { rowKey, type TableRow } from '@/lib/folderTable'
 import { fontOf, forgetTextWidths, textWidth } from '@/lib/textWidth'
@@ -193,6 +194,7 @@ const RowHead = memo(function RowHead({ m }: { m: NarrowRowModel }) {
   return (
     <>
       <span className="flex items-baseline gap-2">
+        {m.pinned && <PinMark className="self-center" />}
         <span
           className={`min-w-0 flex-1 truncate text-[0.95rem] ${m.untitled ? 'text-muted-foreground' : 'font-medium'}`}
         >

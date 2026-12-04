@@ -4000,7 +4000,7 @@ to 2261, is `400 invalid`.
 | `body` | `1` to put the Markdown `body` of each page in the summaries (see below); default `0` |
 | `limit` | 1–200, default 50; with `body=1` at most 20, default 20 |
 | `cursor` | the `next` value of the previous response |
-| `pins` | `first`: the folder's pinned pages come ahead of the rows (see "Folder pins"); only for the listing of one folder: with no `q`, `tag`, `filter`, date bound, `recursive`, `props` or `body`, and with a `folder`, anything else is `400 invalid` |
+| `pins` | `first`: the folder's pinned pages come ahead of the rows (see "Folder pins"); only for the listing of one folder: with no `q`, `tag`, `filter`, date bound, `recursive` or `body`, and with a `folder`, anything else is `400 invalid` |
 
 ```json
 {"items": [/* page summaries */], "next": "opaque-or-empty"}
@@ -4009,7 +4009,7 @@ to 2261, is `400 invalid`.
 With `pins=first` the first page (no `cursor`) also has `"pinned": [/* page
 summaries, in pin order */]` and `"pinsRev"`, the rev a reorder is based on, and
 every page leaves the pinned pages out of `items`, whatever the sort: the sort
-orders the rest. `next` is as the index made it, so a page can be up to 20 rows
+orders the rest. The pinned summaries never carry `props` or `rev`, with `props=1` too (only `items` do). `next` is as the index made it, so a page can be up to 20 rows
 short; page by `next` only.
 
 `next` is an empty string when there are no more results. Sorting by title

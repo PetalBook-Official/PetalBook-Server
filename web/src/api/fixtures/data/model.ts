@@ -65,6 +65,8 @@ export interface SpaceData {
   favorites: Favorite[]
   tagColors: Record<string, string>
   folderStyles: Record<string, { icon: string; color: string }>
+  // The ids of the pages pinned in a folder, in order, by folder.
+  pins: Record<string, string[]>
   sourcePresets: string[] | null
   // What the server did about a settings file it could not use; only those who manage the space are told.
   settingsNotices: SettingsNotice[]
@@ -230,6 +232,7 @@ export function emptySpace(info: Partial<SpaceInfo> & Pick<SpaceInfo, 'id' | 'na
     favorites: [],
     tagColors: {},
     folderStyles: {},
+    pins: {},
     sourcePresets: null,
     settingsNotices: [],
     drafts: {},

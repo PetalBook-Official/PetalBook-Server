@@ -548,6 +548,60 @@ export function useDeleteTag() {
   })
 }
 
+// --- folder pins ---------------------------------------------------------------------------------------------------
+
+// What a change of a folder's pins changes in what is shown: the listings (the pinned section and the mark on rows).
+// The page that is open is told directly, not read again: pinning writes no page, so an editor must not be disturbed.
+const invalidatePins = (qc: QueryClient, space: string) => qc.invalidateQueries({ queryKey: keys.pages(space) })
+
+function markPinned(qc: QueryClient, space: string, id: string, pinned: boolean) {
+  qc.setQueryData<Page>(keys.page(space, id), (old) => {
+    if (!old) return old
+    const next = { ...old }
+    if (pinned) next.pinned = true
+    else delete next.pinned
+    return next
+  })
+}
+
+// Pins a page of a folder: at the end, or ahead of the pinned page `before`.
+export function usePinPage() {
+  const qc = useQueryClient()
+  const space = useSpaceId()
+  return useMutation({
+    mutationFn: (v: { folder: string; id: string; before?: string }) =>
+      spaceApi(space).pinPage(v.folder, v.id, v.before),
+    onSuccess: (_r, v) => {
+      markPinned(qc, space, v.id, true)
+      return invalidatePins(qc, space)
+    },
+  })
+}
+
+export function useUnpinPage() {
+  const qc = useQueryClient()
+  const space = useSpaceId()
+  return useMutation({
+    mutationFn: (v: { folder: string; id: string }) => spaceApi(space).unpinPage(v.folder, v.id),
+    onSuccess: (_r, v) => {
+      markPinned(qc, space, v.id, false)
+      return invalidatePins(qc, space)
+    },
+  })
+}
+
+// Puts a folder's pinned pages in a new order, based on the rev of the pins the person saw (409 `conflict` otherwise,
+// with the pins as they are: `ApiError.body.current`).
+export function useOrderPins() {
+  const qc = useQueryClient()
+  const space = useSpaceId()
+  return useMutation({
+    mutationFn: (v: { folder: string; baseRev: string; pins: string[] }) =>
+      spaceApi(space).orderPins(v.folder, v.baseRev, v.pins),
+    onSettled: () => invalidatePins(qc, space),
+  })
+}
+
 // Listings are fetched one cursor page at a time; nothing renders more rows
 // than the person has asked for with "load more".
 // `keep`: a new sort or filter keeps the rows on screen until the new ones arrive (a table that does not blink).

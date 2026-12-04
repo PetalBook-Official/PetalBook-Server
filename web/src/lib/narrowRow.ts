@@ -29,6 +29,8 @@ export interface NarrowRowModel {
   folder?: string
   // A folder's own line: how many pages it holds.
   note?: string
+  // The page is pinned in its folder.
+  pinned?: boolean
   chips: NarrowChip[]
 }
 
@@ -53,6 +55,7 @@ export function narrowRow(row: TableRow, spansFolders: boolean): NarrowRowModel 
     date: p.updated,
     subtitle: p.subtitle || undefined,
     folder: spansFolders && p.folder ? p.folder : undefined,
+    ...(p.pinned ? { pinned: true } : {}),
     chips: [
       ...(p.tags ?? []).map((text): NarrowChip => ({ kind: 'tag', text })),
       ...p.source.map((text): NarrowChip => ({ kind: 'source', text })),

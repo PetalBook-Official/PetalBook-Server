@@ -191,6 +191,7 @@ export function summary(s: SpaceData, p: StoredPage, withProps = false): PageSum
     ...(str(p.meta, 'created') ? { created: str(p.meta, 'created') } : {}),
     updated: rfc3339(p.updated),
     excerpt: excerptOf(p.body),
+    ...(s.pins[p.folder]?.includes(p.id) ? { pinned: true } : {}),
     ...(withProps
       ? { props: propsOfMeta(p.meta), rev: revOf(p), ...(partial.length ? { partialProps: partial } : {}) }
       : {}),
@@ -272,6 +273,21 @@ function select(s: SpaceData, q: URLSearchParams): StoredPage[] {
     return dir * (x < y ? -1 : x > y ? 1 : 0)
   })
   return items
+}
+
+// The pages pinned in a folder, in order: a pin counts while its page is in that folder.
+const pinnedPages = (s: SpaceData, folder: string) =>
+  (s.pins[folder] ?? []).flatMap((id) => s.pages.filter((p) => p.id === id && p.folder === folder))
+const pinsRev = (ids: string[]) => hash(ids.join('\n'))
+
+// Pins, unpins and puts in order what a folder shows first (the server's rules: only a page of the folder, at most 20).
+function changePins(c: Ctx, change: (ids: string[]) => string[]) {
+  const s = spaceOf(c)
+  const folder: string = c.body.folder
+  if (folder !== '' && !s.folders.includes(folder)) throw new Refusal(404, 'not_found', 'No such folder.')
+  const next = change(pinnedPages(s, folder).map((p) => p.id))
+  s.pins[folder] = next
+  return { folder, pins: next, rev: pinsRev(next) }
 }
 
 // --- routes ---------------------------------------------------------------------------------------------------------
@@ -369,6 +385,7 @@ export const fileRoutes: Route[] = [
         ...structuredClone(c.data.spaces[0]),
         pages: [],
         folders: [],
+        pins: {},
         favorites: [],
         views: {},
         drafts: {},
@@ -440,13 +457,28 @@ export const fileRoutes: Route[] = [
     (c) => {
       const s = spaceOf(c)
       const withBody = c.query.get('body') === '1'
+      const first = c.query.get('pins') === 'first'
+      if (first) {
+        for (const k of ['q', 'tag', 'filter', 'updatedFrom', 'updatedTo', 'createdFrom', 'createdTo', 'body'])
+          if (c.query.has(k)) throw new Refusal(400, 'invalid', 'Pins=first is for the listing of one folder.')
+        if (!c.query.has('folder') || c.query.get('recursive') === 'true')
+          throw new Refusal(400, 'invalid', 'Pins=first is for the listing of one folder.')
+      }
+      const folder = c.query.get('folder') ?? ''
+      const pinned = first ? pinnedPages(s, folder) : []
       const page = paged(select(s, c.query), c.query, withBody ? 20 : 50)
-      return {
-        items: page.items.map((p) => ({
+      const items = page.items
+        .filter((p) => !pinned.includes(p))
+        .map((p) => ({
           ...summary(s, p, c.query.get('props') === '1'),
           ...(withBody ? { body: p.body } : {}),
-        })),
+        }))
+      return {
+        items,
         next: page.next,
+        ...(first && !c.query.get('cursor')
+          ? { pinned: pinned.map((p) => summary(s, p)), pinsRev: pinsRev(pinned.map((p) => p.id)) }
+          : {}),
       }
     },
   ],
@@ -515,7 +547,12 @@ export const fileRoutes: Route[] = [
       const p = pageOf(s, c.params.id)
       const draft = draftView(s, p)
       const committed = draft ? null : committedView(s, p)
-      return { ...pageView(s, p), ...(draft ? { draft } : {}), ...(committed ? { committed } : {}) }
+      return {
+        ...pageView(s, p),
+        ...(s.pins[p.folder]?.includes(p.id) ? { pinned: true } : {}),
+        ...(draft ? { draft } : {}),
+        ...(committed ? { committed } : {}),
+      }
     },
   ],
   [
@@ -629,6 +666,7 @@ export const fileRoutes: Route[] = [
       const { from, to } = c.body
       const rename = (f: string) => to + f.slice(from.length)
       s.folders = s.folders.map((f) => (under(f, from) ? rename(f) : f))
+      s.pins = Object.fromEntries(Object.entries(s.pins).map(([f, ids]) => [under(f, from) ? rename(f) : f, ids]))
       for (const p of s.pages) if (under(p.folder, from)) p.folder = rename(p.folder)
       addFolder(s, to)
       return { path: to }
@@ -642,7 +680,41 @@ export const fileRoutes: Route[] = [
       const path = c.query.get('path') ?? ''
       s.pages = s.pages.filter((p) => !under(p.folder, path))
       s.folders = s.folders.filter((f) => !under(f, path))
+      s.pins = Object.fromEntries(Object.entries(s.pins).filter(([f]) => !under(f, path)))
     },
+  ],
+  [
+    'POST',
+    '/api/spaces/:space/folders/pins',
+    (c) =>
+      changePins(c, (ids) => {
+        const s = spaceOf(c)
+        const { pin, unpin, before } = c.body
+        if (unpin !== undefined) return ids.filter((id) => id !== unpin)
+        if (!s.pages.some((p) => p.id === pin && p.folder === c.body.folder))
+          throw new Refusal(400, 'invalid', 'The page is not in this folder.')
+        if (before !== undefined && before !== pin && !ids.includes(before))
+          throw new Refusal(400, 'invalid', 'The page to pin it before is not pinned.')
+        if (!ids.includes(pin) && ids.length >= 20)
+          throw new Refusal(409, 'pin_limit', 'Too many pins.', { current: { max: 20 } })
+        const rest = ids.filter((id) => id !== pin)
+        if (before === undefined || before === pin) return ids.includes(pin) ? ids : [...ids, pin]
+        rest.splice(rest.indexOf(before), 0, pin)
+        return rest
+      }),
+  ],
+  [
+    'PUT',
+    '/api/spaces/:space/folders/pins',
+    (c) =>
+      changePins(c, (ids) => {
+        const now = { pins: ids, rev: pinsRev(ids) }
+        if (c.body.baseRev !== now.rev) throw new Refusal(409, 'conflict', 'The pins changed.', { current: now })
+        const want: string[] = c.body.pins
+        if (want.length !== ids.length || !want.every((id) => ids.includes(id)) || new Set(want).size !== want.length)
+          throw new Refusal(400, 'invalid', 'The order must name each pinned page once.')
+        return want
+      }),
   ],
   [
     'PUT',

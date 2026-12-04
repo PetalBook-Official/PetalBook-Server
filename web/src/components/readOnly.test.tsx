@@ -187,7 +187,21 @@ describe('the page editor', () => {
     expect(title().readOnly).toBe(false)
     expect(document.querySelector('[role="toolbar"]')).not.toBeNull()
     expect(byLabel(t.editor.saveVersion)).not.toBeNull()
-    expect(await menuLabels()).toEqual([t.history.open, t.editor.move, t.editor.delete])
+    expect(await menuLabels()).toEqual([t.history.open, t.pins.pin, t.editor.move, t.editor.delete])
+  })
+
+  it('an editor pins the page to the top of its folder from the menu, and the menu then says Unpin without reading the page again', async () => {
+    await openPage('editor')
+    await menuLabels()
+    const reads = () => m!.requests.filter((r) => r.method === 'GET' && /\/pages\/[^/?]+$/.test(r.url)).length
+    const before = reads()
+    await click(
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((e) => e.textContent === t.pins.pin),
+    )
+    await settle(() => m!.requests.some((r) => r.method === 'POST' && r.url.endsWith('/folders/pins')), 'the pin')
+    expect(JSON.parse(m!.requests.find((r) => r.url.endsWith('/folders/pins'))!.body!)).toMatchObject({ folder: '' })
+    expect(await menuLabels()).toContain(t.pins.unpin)
+    expect(reads()).toBe(before)
   })
 
   it('a viewer reads the page: the body and the fields cannot be typed in, and there is no toolbar, save, move or delete', async () => {

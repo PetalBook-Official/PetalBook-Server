@@ -443,7 +443,7 @@ func (t *mcpTools) pagesQuery(c *mcpCall, in queryIn) (any, error) {
 	v := url.Values{"limit": {strconv.Itoa(limit)}, "props": {"1"}}
 	if in.PinsFirst {
 		v.Set("pins", "first")
-		v.Del("props")
+		v.Del("props") // the pinned items carry none, and the items of one listing should be alike
 	}
 	for k, val := range map[string]string{"sort": in.Sort, "updatedFrom": in.UpdatedFrom, "updatedTo": in.UpdatedTo,
 		"createdFrom": in.CreatedFrom, "createdTo": in.CreatedTo, "cursor": in.Cursor} {

@@ -216,7 +216,8 @@ export interface ListParams {
   limit?: number
   cursor?: string
   // `first`: the folder's pinned pages come ahead of the rows, on the first page (`pinned` and `pinsRev`).
-  // For the listing of one folder only, with no search, tag, filter, dates, subfolders, props or body.
+  // For the listing of one folder only, with no search, tag, filter, dates, subfolders or body. The pinned summaries
+  // carry no `props` or `rev`.
   pins?: 'first'
 }
 export interface PageList {

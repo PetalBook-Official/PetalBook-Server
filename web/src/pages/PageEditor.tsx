@@ -10,6 +10,8 @@ import {
   Link2,
   Lock,
   MoreHorizontal,
+  Pin,
+  PinOff,
   Save,
   Star,
   Trash2,
@@ -24,7 +26,10 @@ import {
   useCanFavorite,
   usePage,
   usePageLinks,
+  usePinPage,
   useSession,
+  useSpaceId,
+  useUnpinPage,
   useSpacePermissions,
   useTags,
   useUsedSources,
@@ -230,6 +235,30 @@ function FavoriteItem({ page }: { page: string }) {
   )
 }
 
+// "Pin to top" or "Unpin", for the page's own folder: shared by everyone who uses the space.
+function PinItem({ page }: { page: string }) {
+  const space = useSpaceId()
+  const data = usePage(space, page).data
+  const pin = usePinPage()
+  const unpin = useUnpinPage()
+  if (!data) return null
+  const on = !!data.pinned
+  return (
+    <DropdownMenuItem
+      disabled={pin.isPending || unpin.isPending}
+      onClick={() =>
+        (on ? unpin : pin).mutate(
+          { folder: data.folder, id: page },
+          { onError: () => void toast.error(on ? t.pins.unpinFailed : t.pins.pinFailed) },
+        )
+      }
+    >
+      {on ? <PinOff /> : <Pin />}
+      {on ? t.pins.unpin : t.pins.pin}
+    </DropdownMenuItem>
+  )
+}
+
 // The "…" menu of the top bar: what the bar has folded away (see topBarFold) is in it, besides what is always there.
 function EditorMore({
   page,
@@ -276,6 +305,7 @@ function EditorMore({
             {t.editor.saveVersion}
           </DropdownMenuItem>
         )}
+        {!readOnly && <PinItem page={page} />}
         {!readOnly && (
           <>
             <DropdownMenuItem onClick={onMove}>

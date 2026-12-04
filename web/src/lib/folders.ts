@@ -205,7 +205,9 @@ export function collapseCrumbs<T>(
 // --- dragging and moving -----------------------------------------------------------
 
 // What can be picked up in a listing.
-export type FileItem = { kind: 'page'; id: string; folder: string; label: string } | { kind: 'folder'; path: string }
+// A page is `pinned` when it is pinned in its folder (the menu then offers to unpin it).
+export type FileItem =
+  { kind: 'page'; id: string; folder: string; label: string; pinned?: boolean } | { kind: 'folder'; path: string }
 
 export const itemKey = (i: FileItem): string => (i.kind === 'page' ? `p:${i.id}` : `f:${i.path}`)
 export const itemName = (i: FileItem): string => (i.kind === 'page' ? i.label : baseName(i.path))

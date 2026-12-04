@@ -157,6 +157,7 @@ describe('the folder listing', () => {
       t.manage.open,
       t.manage.openNewTab,
       t.fav.addFolder,
+      t.pins.pin,
       t.icons.menu,
       t.manage.select,
       t.manage.move,
