@@ -17,6 +17,12 @@
 # PETALBOOK_DATABASE when that is set; scripts/contract-postgres.sh uses this to
 # run against PostgreSQL.
 #
+# With PETALBOOK_CONTRACT_SINGLE_ONLY set only the single-user run is made: for
+# a binary that has no accounts mode, the engine (cmd/petalbook-engine), which
+# must answer as the single-user server does. Its answers are held to the shapes
+# the server recorded, so recording against it is refused. The two switches
+# together would run nothing and are refused too.
+#
 # Every JSON answer is also checked against its shape (keys and types, no
 # values) in web/src/api/fixtures/recorded/shapes.json. With PETALBOOK_RECORD=1
 # the file is made again from the answers of both runs instead of being checked.
@@ -26,6 +32,16 @@ set -euo pipefail
 
 bin="${1:-./petalbook}"
 [ -x "$bin" ] || { echo "no binary at $bin; run 'make build' first" >&2; exit 2; }
+if [ -n "${PETALBOOK_CONTRACT_SINGLE_ONLY:-}" ]; then
+  if [ -n "${PETALBOOK_CONTRACT_ACCOUNTS_ONLY:-}" ]; then
+    echo "PETALBOOK_CONTRACT_SINGLE_ONLY and PETALBOOK_CONTRACT_ACCOUNTS_ONLY together would run nothing; set one" >&2
+    exit 2
+  fi
+  if [ "${PETALBOOK_RECORD:-}" = 1 ]; then
+    echo "PETALBOOK_RECORD=1 with PETALBOOK_CONTRACT_SINGLE_ONLY: record against the server (make contract), whose answers the shapes are" >&2
+    exit 2
+  fi
+fi
 
 work="$(mktemp -d)"
 # A recording starts from nothing, so a shape that is no longer answered goes.
@@ -91,6 +107,10 @@ if [ -z "${PETALBOOK_CONTRACT_ACCOUNTS_ONLY:-}" ]; then
 fi
 
 # --- accounts ------------------------------------------------------------------
+
+if [ -n "${PETALBOOK_CONTRACT_SINGLE_ONLY:-}" ]; then
+  exit 0
+fi
 
 echo "contract tests: accounts-mode server" >&2
 user="contract-$$-$RANDOM" # the administrator; only this run's data directory knows it
