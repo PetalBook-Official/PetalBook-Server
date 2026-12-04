@@ -905,3 +905,23 @@ func TestTagsSayWhenTheyWereLastUsed(t *testing.T) {
 		t.Fatalf("%v (newest %d)", byTag, newest)
 	}
 }
+
+func TestPinnedKeepsOnlyPagesOfTheFolderInTheOrderGiven(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	m.put("A/one.md", pageFile("AAAAAAAAA1", "One", "", nil, "", "text one"))
+	m.put("A/two.md", pageFile("AAAAAAAAA2", "Two", "", nil, "", "text two"))
+	m.put("B/three.md", pageFile("BBBBBBBBB3", "Three", "", nil, "", "text three"))
+	x := openIndex(t)
+	syncAll(t, x, m, false)
+	got, err := x.Pinned("A", []string{"AAAAAAAAA2", "BBBBBBBBB3", "ZZZZZZZZZZ", "AAAAAAAAA1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "AAAAAAAAA2" || got[1].ID != "AAAAAAAAA1" {
+		t.Fatalf("%+v", got)
+	}
+	if got[0].Excerpt == "" {
+		t.Fatal("no excerpt")
+	}
+}

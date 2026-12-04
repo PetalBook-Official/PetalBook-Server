@@ -106,6 +106,8 @@ type configCache struct {
 	daily      *DailyConfig           // where the daily text comes from, when the file says
 	templates  *TemplateDefaults      // the default templates, when the file says
 	styles     map[string]FolderStyle // the icon and colour of folders, by folder
+	pins       map[string][]string    // the pinned page ids of folders, by folder, in order
+	pinned     map[pinKey]struct{}    // the same as a set, for the flag of a row
 	presets    []string               // the presets of the sources, when the file says
 	presetsSet bool
 	blocked    string // what is in the way of the file, when something is
@@ -143,6 +145,7 @@ func (s *Space) config() configCache {
 		c.daily = dailyOf(doc)
 		c.templates = templatesOf(doc)
 		c.styles = stylesOf(doc)
+		c.pins, c.pinned = pinsOf(doc)
 		c.presets, c.presetsSet = sourcesOf(doc)
 		s.heal.setOdd(spaceSettings, oddEntries(doc, spaceSettings))
 	}
@@ -541,9 +544,9 @@ func unbindWhere(root *yaml.Node, drop func(folder, typ string) bool) (bool, err
 	return untype(root, folders, func(key string) bool { return gone[key] })
 }
 
-// forgetFolders takes the settings the server keeps for a folder (its type and
-// its views) off every folder for which gone says it is no more. A folder's
-// entry is dropped when nothing else is left in it; what else a person wrote
+// forgetFolders takes the settings the server keeps for a folder (its type,
+// views, icon, colour and pins) off every folder for which gone says it is no
+// more. A folder's entry is dropped when nothing else is left in it; what else a person wrote
 // there stays, as it does for a binding. An entry that is an alias, or has its
 // settings from a merge key, gets its own copy first, so that what else refers
 // to the anchor keeps them. It reports whether anything changed.
@@ -555,7 +558,7 @@ func forgetFolders(root *yaml.Node, gone func(folder string) bool) (bool, error)
 	// One pass, whatever the number of folders that go: what stays is
 	// collected, not what goes cut out one at a time.
 	changed := false
-	st := stripper{file: spaceSettings, top: root, keys: []string{"type", "views", "icon", "color"}}
+	st := stripper{file: spaceSettings, top: root, keys: []string{"type", "views", "icon", "color", "pins"}}
 	kept := make([]*yaml.Node, 0, len(folders.Content))
 	for i := 0; i+1 < len(folders.Content); i += 2 {
 		key, ok := folderAt(folders, i)
