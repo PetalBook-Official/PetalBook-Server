@@ -31,6 +31,7 @@ import { canTurn, turnChoices } from './block/BlockHandleLayer'
 import { canMove, selectedBlock } from './block/blockOps'
 import { COMMANDS, labelOf, turnInto } from './slash/commands'
 import { COMMAND_ICONS } from './slash/SlashMenu'
+import { useSwipeHint } from './swipeHint'
 import { openSlashMenu, slashOf } from './slash/slashMenu'
 
 // On a phone the tools sit above the on-screen keyboard: the toolbar at the top of the page is out of sight there,
@@ -373,6 +374,8 @@ function MainRow({
 }) {
   const fade = useRef<HTMLDivElement>(null)
   useScrollFade(fade)
+  // That the row goes on past the edge has to show (swipeHint.ts).
+  useSwipeHint(fade)
   const [linkOpen, setLinkOpen] = useState(false)
   const s = useEditorState({
     editor,
