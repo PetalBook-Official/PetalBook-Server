@@ -74,8 +74,10 @@ core-bump:
 # only when that is the Core it was built against); git ignores it, and "make
 # clean" removes it again. Old files go first so a renamed asset does not
 # linger in the binary. A checkout as CORE_DIR is refused unless a go.work
-# builds the Go code from it too: its web app is not the pinned version's.
+# builds the Go code from it too: its web app is not the pinned version's. An
+# unknown version of Core is refused: the stamp would be empty.
 embed-web: core-web
+	$(if $(CORE_VERSION),,$(error the version of Core the Go code builds against is unknown (go list -m $(CORE_MODULE) gave nothing), so the web app cannot be stamped with it))
 	@if [ "$(CORE_VERSION)" != "(devel)" ] && [ "$(CORE_DIR)" != ".core/$(CORE_VERSION)" ]; then \
 	  echo "CORE_DIR=$(CORE_DIR) is not Core $(CORE_VERSION), which the Go code builds against: leave CORE_DIR out, or build with the go.work that names it (CONTRIBUTING.md)" >&2; exit 2; fi
 	find internal/webdist/dist -mindepth 1 ! -name placeholder.txt -delete

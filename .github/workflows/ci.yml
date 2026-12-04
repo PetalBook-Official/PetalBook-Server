@@ -3,8 +3,8 @@ name: ci
 # Every check is a make target (see the Makefile); this file only decides
 # where each one runs. A pull request gets lint and go, and postgres (the
 # PostgreSQL half of the state-database tests and the contract tests) when it
-# changes anything but documentation, so what main would find is found before
-# the merge. A push to main gets those and the remaining jobs besides. The one
+# changes anything but documentation, and release when it changes go.mod or
+# go.sum (a bump of Core), so what main would find is found before the merge. A push to main gets those and the remaining jobs besides. The one
 # check branch protection requires is the "ci" job.
 #
 # Core (the engine, the client layer and the web app) is its own repository
@@ -43,6 +43,9 @@ jobs:
       contents: read
     outputs:
       go: ${{ steps.diff.outputs.go }}
+      # go.mod or go.sum changed: a bump of Core (or of anything else) gets
+      # the release job, which builds the web app of the pinned Core.
+      mod: ${{ steps.diff.outputs.mod }}
     steps:
       # The whole history, so the diff against the base branch has both ends.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,8 +60,10 @@ jobs:
         run: |
           set -euo pipefail
           go=false
+          mod=false
           if [ "$EVENT" != "pull_request" ]; then
             go=true
+            mod=true
           else
             # --no-renames: a file moved out of the Go tree is listed under both
             # names, not only the new one (docs/ would skip the checks).
@@ -70,6 +75,9 @@ jobs:
             while IFS= read -r -d '' f; do
               seen=true
               case "$f" in
+                go.mod | go.sum) mod=true ;;
+              esac
+              case "$f" in
                 docs/*) ;;
                 # Only a top-level Markdown file is documentation.
                 */*) go=true ;;
@@ -80,10 +88,14 @@ jobs:
             # When in doubt, run: an empty diff runs everything.
             if [ "$seen" = false ]; then
               go=true
+              mod=true
             fi
           fi
-          echo "go=$go" >> "$GITHUB_OUTPUT"
-          echo "go=$go"
+          {
+            echo "go=$go"
+            echo "mod=$mod"
+          } >> "$GITHUB_OUTPUT"
+          echo "go=$go mod=$mod"
 
   # Everything that only reads the code: formatting, go vet, go mod tidy, the
   # workflow files, known vulnerabilities, and a secret scan of the commits
@@ -163,7 +175,8 @@ jobs:
 
   # From here on the jobs need services, a second toolchain, or a long build.
   # postgres also runs on a pull request that changes anything but
-  # documentation; the rest only on pushes to main.
+  # documentation, release on one that changes go.mod or go.sum; compat only
+  # on pushes to main.
 
   # On a runner the database is a service container instead of the throwaway
   # cluster scripts/test-postgres.sh makes locally; the script uses the one in
@@ -270,10 +283,13 @@ jobs:
 
   # The release build: Core's web app, at the version go.mod pins, is built and
   # embedded with its stamp, so a break in either, or in the way they are put
-  # together, shows up here and not on tag day.
+  # together, shows up here and not on tag day. It runs on a push to main, and
+  # on a pull request that changes go.mod or go.sum, so a bump of Core is
+  # built, stamped and put in an image before it merges.
   release:
     name: release
-    if: github.event_name == 'push'
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.mod == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
