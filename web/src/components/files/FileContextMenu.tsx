@@ -10,6 +10,8 @@ import {
   MoreHorizontal,
   Palette,
   PenLine,
+  Pin,
+  PinOff,
   Shapes,
   SquareArrowOutUpRight,
   Star,
@@ -23,8 +25,10 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
-import { useCanFavorite, useSpacePermissions } from '@/api/hooks'
+import { toast } from 'sonner'
+import { useCanFavorite, usePinPage, useSpacePermissions, useUnpinPage } from '@/api/hooks'
 import { useToggleFavorite } from '@/components/favorites/StarButton'
+import { failureText } from '@/lib/failure'
 import type { FileItem } from '@/lib/folders'
 import { t } from '@/i18n'
 import { useFileOps } from './FileOps'
@@ -128,6 +132,7 @@ export function FileContextMenu({
                 </ContextMenuItem>
               )}
               {one && canFavorite && <FavoriteItem item={one} />}
+              {write && one?.kind === 'page' && <PinItem page={one} />}
               {write && one?.kind === 'folder' && (
                 <ContextMenuItem onClick={() => ops.rename(one.path)}>
                   <PenLine />
@@ -202,6 +207,29 @@ function FavoriteItem({ item }: { item: FileItem }) {
     <ContextMenuItem onClick={toggle}>
       {on ? <StarOff /> : <Star />}
       {on ? t.fav.remove : t.fav.addFolder}
+    </ContextMenuItem>
+  )
+}
+
+// "Pin to top" or, for a page that is pinned in its folder, "Unpin": for a single page, with `write`.
+function PinItem({ page }: { page: Extract<FileItem, { kind: 'page' }> }) {
+  const pin = usePinPage()
+  const unpin = useUnpinPage()
+  const on = !!page.pinned
+  return (
+    <ContextMenuItem
+      onClick={() => {
+        // The menu closes, and this item with it, before the answer: the promise still settles, where a callback of
+        // mutate would be dropped.
+        void (on ? unpin : pin)
+          .mutateAsync({ folder: page.folder, id: page.id })
+          .catch((e: unknown) =>
+            toast.error(t.fmt.labelled(on ? t.pins.unpinFailed : t.pins.pinFailed, failureText(e))),
+          )
+      }}
+    >
+      {on ? <PinOff /> : <Pin />}
+      {on ? t.pins.unpin : t.pins.pin}
     </ContextMenuItem>
   )
 }

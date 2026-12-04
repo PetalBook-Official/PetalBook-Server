@@ -236,3 +236,57 @@ func TestMoveFolderFavorites(t *testing.T) {
 		}
 	})
 }
+
+func TestMoveTagViewFavorites(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "A", "a", "member")
+		mkUser(t, st, "B", "b", "member")
+		mkSpace(t, st, "S1", "one")
+		mkSpace(t, st, "S2", "two")
+		put := func(user, space, kind, target string) {
+			t.Helper()
+			if err := st.Tx(ctx, func(q store.Q) error {
+				_, err := store.AddFavorite(ctx, q, user, space, store.Favorite{Kind: kind, Target: target}, time.Now())
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		put("A", "S1", "view", "tag:旧#v1")
+		put("A", "S1", "view", "tag:旧#v2")
+		put("A", "S1", "view", "tag:旧x#v1")   // another tag that starts the same
+		put("A", "S1", "view", "tag:a_b#v1")  // a name with a wildcard in it
+		put("A", "S1", "view", "tag:aXb#v1")  // what the wildcard would match
+		put("A", "S1", "view", "folder:旧#v1") // a folder, not a tag
+		put("A", "S1", "folder", "旧")         // a folder favourite
+		put("B", "S1", "view", "tag:旧#v1")    // B has the target already: the old one goes
+		put("B", "S1", "view", "tag:新#v1")
+		put("A", "S2", "view", "tag:旧#v1") // another space
+		move := func(from, to string) {
+			t.Helper()
+			if err := st.Tx(ctx, func(q store.Q) error { return store.MoveTagViewFavorites(ctx, q, "S1", from, to) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		move("旧", "新")
+		want := []string{"view:tag:新#v1", "view:tag:新#v2", "view:tag:旧x#v1", "view:tag:a_b#v1", "view:tag:aXb#v1", "view:folder:旧#v1", "folder:旧"}
+		if got := favs(t, st, "A", "S1"); !same(got, want) {
+			t.Fatalf("%v", got)
+		}
+		if got := favs(t, st, "B", "S1"); !same(got, []string{"view:tag:新#v1"}) {
+			t.Fatalf("B: %v", got)
+		}
+		if got := favs(t, st, "A", "S2"); !same(got, []string{"view:tag:旧#v1"}) {
+			t.Fatalf("another space: %v", got)
+		}
+		move("a_b", "c")
+		if got := favs(t, st, "A", "S1"); !same(got, []string{"view:tag:新#v1", "view:tag:新#v2", "view:tag:旧x#v1", "view:tag:c#v1", "view:tag:aXb#v1", "view:folder:旧#v1", "folder:旧"}) {
+			t.Fatalf("wildcard: %v", got)
+		}
+		move("旧", "新") // again: nothing more
+		if got := favs(t, st, "A", "S1"); len(got) != 7 {
+			t.Fatalf("again: %v", got)
+		}
+	})
+}

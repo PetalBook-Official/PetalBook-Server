@@ -20,6 +20,7 @@ import { ENTRY_ATTR, MoreButton } from './FileContextMenu'
 import { useFileOps } from './FileOps'
 import { useDropTarget } from './useDropTarget'
 import { ExcerptText } from './ExcerptText'
+import { PinMark } from './PinMark'
 
 export interface Picked {
   shift: boolean
@@ -145,12 +146,15 @@ export function PageRow({
   index,
   urls,
   state,
+  marked = true,
 }: {
   page: PageSummary
   showFolder: boolean
   index: number
   urls: SpaceUrls
   state: EntryState
+  // Whether a pinned page shows its pin (the pinned section says it once, for all of them).
+  marked?: boolean
 }) {
   const onClick = useEntryClick(state)
   const drag = useDragSource(state)
@@ -177,6 +181,7 @@ export function PageRow({
             <span className={`truncate text-[0.95rem] ${page.untitled ? 'text-muted-foreground' : 'font-medium'}`}>
               {name}
             </span>
+            {marked && page.pinned && <PinMark className="self-center" />}
             {page.subtitle && (
               <span className="hidden truncate text-sm text-muted-foreground @xl:inline">{page.subtitle}</span>
             )}
@@ -272,7 +277,17 @@ function CardCheck({ state, label }: { state: EntryState; label: string }) {
 
 // For short copy: the text itself, a muted line of where it is from, its tags
 // and when it was changed. The whole card opens the page.
-export function PageCard({ page, urls, state }: { page: PageSummary; urls: SpaceUrls; state: EntryState }) {
+export function PageCard({
+  page,
+  urls,
+  state,
+  marked = true,
+}: {
+  page: PageSummary
+  urls: SpaceUrls
+  state: EntryState
+  marked?: boolean
+}) {
   const titleLine = cardTitleLine(page)
   const text = useRef<HTMLDivElement>(null)
   const [clipped, setClipped] = useState(false)
@@ -327,6 +342,7 @@ export function PageCard({ page, urls, state }: { page: PageSummary; urls: Space
           empty && <div className="text-sm text-muted-foreground">{t.list.untitledHint}</div>
         )}
         <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+          {marked && page.pinned && <PinMark />}
           {page.source.length > 0 && <span className="break-all">——{t.fmt.list(page.source)}</span>}
           {page.tags?.map((tag) => (
             <TagChip key={tag} tag={tag} />
@@ -387,6 +403,12 @@ export function FolderCard({ folder, urls, state }: { folder: FolderEntry; urls:
 }
 
 // Entries as items, for the selection and the menu.
-export const pageItem = (p: PageSummary): FileItem => ({ kind: 'page', id: p.id, folder: p.folder, label: p.label })
+export const pageItem = (p: PageSummary): FileItem => ({
+  kind: 'page',
+  id: p.id,
+  folder: p.folder,
+  label: p.label,
+  ...(p.pinned ? { pinned: true } : {}),
+})
 export const folderItem = (f: FolderEntry): FileItem => ({ kind: 'folder', path: f.path })
 export const entryKey = itemKey

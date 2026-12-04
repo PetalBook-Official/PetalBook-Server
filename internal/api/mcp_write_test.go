@@ -509,3 +509,241 @@ func TestMCPCostsNoQueryPerCall(t *testing.T) {
 		e.w.tool("spaces_list", nil).http(t, 401, "token_invalid") // read again
 	})
 }
+
+func tagItems(t *testing.T, e *mcpEnv) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	for _, it := range e.r.tool("tags_list", e.args()).ok(t).out["items"].([]any) {
+		m := it.(map[string]any)
+		out[m["tag"].(string)] = m
+	}
+	return out
+}
+
+func TestMCPTagRenameAndMerge(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		p1 := e.create(t, map[string]any{"title": "甲", "tags": []string{"旧", "留"}})
+		e.create(t, map[string]any{"title": "乙", "tags": []string{"旧", "新"}})
+		e.create(t, map[string]any{"title": "丙", "tags": []string{"旧"}})
+		e.tm.owner.do("PUT", spacePath(e.sid)+"/tags/"+"旧", map[string]any{"color": "red"}).want(t, 200, "")
+		e.tm.owner.do("PUT", spacePath(e.sid)+"/tags/"+"新", map[string]any{"color": "blue"}).want(t, 200, "")
+
+		// What the listing says now: the count to confirm, the colour and the time.
+		tags := tagItems(t, e)
+		if tags["旧"]["pages"] != float64(3) || tags["旧"]["color"] != "red" || tags["旧"]["updated"] == "" {
+			t.Fatalf("%v", tags["旧"])
+		}
+
+		// A read credential neither is offered the tools nor can call them.
+		for _, n := range []string{"tag_rename", "tag_merge"} {
+			if toolNames(t, e.r)[n] || !toolNames(t, e.w)[n] {
+				t.Errorf("%s: offered to a read credential, or not to a write one", n)
+			}
+		}
+		if r := e.r.tool("tag_rename", e.args("from", "旧", "to", "x", "pages", 3)); !r.isErr && r.rpcErr == nil {
+			t.Fatalf("a read credential renamed a tag: %s", r.r.raw)
+		}
+
+		// The count guard, and the refusals that write nothing.
+		c := e.w.tool("tag_rename", e.args("from", "旧", "to", "改名", "pages", 2)).refused(t, "tag_changed")
+		if c.out["details"].(map[string]any)["current"].(map[string]any)["pages"] != float64(3) {
+			t.Fatalf("%v", c.out)
+		}
+		x := e.w.tool("tag_rename", e.args("from", "旧", "to", "新", "pages", 3)).refused(t, "exists")
+		if x.out["details"].(map[string]any)["current"].(map[string]any)["pages"] != float64(1) {
+			t.Fatalf("%v", x.out)
+		}
+		e.w.tool("tag_rename", e.args("from", "旧", "to", "  ", "pages", 3)).refused(t, "invalid")
+		e.w.tool("tag_rename", e.args("from", "旧", "to", "旧", "pages", 3)).refused(t, "invalid")
+		e.w.tool("tag_rename", e.args("from", "没有", "to", "改名", "pages", 0)).refused(t, "not_found")
+		if r := e.w.tool("tag_rename", e.args("from", "旧", "to", "改名")); r.rpcErr == nil && !r.isErr {
+			t.Fatalf("pages is required: %s", r.r.raw)
+		}
+		if tagItems(t, e)["旧"]["pages"] != float64(3) {
+			t.Fatal("a refusal changed something")
+		}
+
+		r := e.w.tool("tag_rename", e.args("from", "旧", "to", "改名", "pages", 3)).ok(t)
+		if r.out["pages"] != float64(3) || r.out["merged"] != false || r.out["color"] != "red" {
+			t.Fatalf("%v", r.out)
+		}
+		tags = tagItems(t, e)
+		if _, has := tags["旧"]; has || tags["改名"]["pages"] != float64(3) || tags["改名"]["color"] != "red" {
+			t.Fatalf("%v", tags)
+		}
+		if got := e.restPage(t, p1["id"].(string))["meta"].(map[string]any)["tags"]; fmt.Sprint(got) != "[改名 留]" {
+			t.Fatalf("%v", got)
+		}
+
+		m := e.w.tool("tag_merge", e.args("from", "改名", "into", "新", "pages", 3)).ok(t)
+		if m.out["merged"] != true || m.out["color"] != "blue" || m.out["pages"] != float64(3) {
+			t.Fatalf("%v", m.out)
+		}
+		tags = tagItems(t, e)
+		if tags["新"]["pages"] != float64(3) || tags["新"]["color"] != "blue" || len(tags) != 2 {
+			t.Fatalf("%v", tags)
+		}
+		e.w.tool("tag_merge", e.args("from", "改名", "into", "新", "pages", 0)).refused(t, "not_found")
+	})
+}
+
+// Every tool says what it does to what it changes: a tool that only reads is
+// read only and idempotent; one that writes is not read only; a merge is
+// destructive, because the two tags cannot be told apart afterwards.
+func TestMCPToolHints(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		type hint struct{ readOnly, destructive, idempotent bool }
+		want := map[string]hint{}
+		for _, n := range readTools {
+			want[n] = hint{true, false, true}
+		}
+		for _, n := range []string{"page_create", "page_update", "page_move", "page_tag"} {
+			want[n] = hint{false, false, false}
+		}
+		want["tag_rename"] = hint{false, false, true}
+		want["tag_merge"] = hint{false, true, true}
+		want["folder_pin"] = hint{false, false, true}
+		want["folder_unpin"] = hint{false, false, true}
+		r := e.w.rpc("tools/list", nil).want(t, 200, "")
+		got := 0
+		for _, x := range r.body["result"].(map[string]any)["tools"].([]any) {
+			tl := x.(map[string]any)
+			an, _ := tl["annotations"].(map[string]any)
+			h := hint{an["readOnlyHint"] == true, an["destructiveHint"] == true, an["idempotentHint"] == true}
+			w, ok := want[tl["name"].(string)]
+			if !ok {
+				t.Errorf("a tool with no expected hints: %s", tl["name"])
+				continue
+			}
+			got++
+			if h != w {
+				t.Errorf("%s: hints %+v, want %+v", tl["name"], h, w)
+			}
+			if an["openWorldHint"] != false && an["openWorldHint"] != nil {
+				t.Errorf("%s: open world", tl["name"])
+			}
+		}
+		if got != len(want) {
+			t.Errorf("%d tools listed, %d expected", got, len(want))
+		}
+	})
+}
+
+// Pinning pages in a folder through MCP: the tools need write, the listing with
+// pinsFirst has the pinned section first and leaves those pages out of the
+// rows, and the refusals are the API's.
+func TestMCPFolderPins(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		var ids []string
+		for _, title := range []string{"甲", "乙", "丙", "丁"} {
+			ids = append(ids, e.create(t, map[string]any{"title": title, "folder": "文案"})["id"].(string))
+		}
+		other := e.create(t, map[string]any{"title": "别", "folder": "别处"})["id"].(string)
+
+		for _, n := range []string{"folder_pin", "folder_unpin"} {
+			if toolNames(t, e.r)[n] || !toolNames(t, e.w)[n] {
+				t.Errorf("%s: offered to a read credential, or not to a write one", n)
+			}
+		}
+		if r := e.r.tool("folder_pin", e.args("folder", "文案", "id", ids[0])); !r.isErr && r.rpcErr == nil {
+			t.Fatalf("a read credential pinned a page: %s", r.r.raw)
+		}
+
+		e.w.tool("folder_pin", e.args("folder", "文案", "id", other)).refused(t, "invalid")
+		e.w.tool("folder_pin", e.args("folder", "没有", "id", ids[0])).refused(t, "not_found")
+		e.w.tool("folder_pin", e.args("folder", "文案", "id", ids[0])).ok(t)
+		e.w.tool("folder_pin", e.args("folder", "文案", "id", ids[2])).ok(t)
+		r := e.w.tool("folder_pin", e.args("folder", "文案", "id", ids[3], "before", ids[0])).ok(t)
+		if got := strs(r.out["pins"]); strings.Join(got, ",") != strings.Join([]string{ids[3], ids[0], ids[2]}, ",") || r.out["rev"] == "" {
+			t.Fatalf("%v", r.out)
+		}
+		// The same call again changes nothing.
+		if r2 := e.w.tool("folder_pin", e.args("folder", "文案", "id", ids[3], "before", ids[0])).ok(t); r2.out["rev"] != r.out["rev"] {
+			t.Fatalf("%v", r2.out)
+		}
+
+		q := e.r.tool("pages_query", e.args("folder", "文案", "pinsFirst", true, "sort", "title")).ok(t)
+		if got := pageIDs(q.out["pinned"]); strings.Join(got, ",") != strings.Join([]string{ids[3], ids[0], ids[2]}, ",") || q.out["pinsRev"] != r.out["rev"] {
+			t.Fatalf("%v", q.out)
+		}
+		for _, it := range q.out["pinned"].([]any) {
+			if it.(map[string]any)["pinned"] != true {
+				t.Fatalf("%v", it)
+			}
+		}
+		if got := pageIDs(q.out["items"]); strings.Join(got, ",") != ids[1] {
+			t.Fatalf("rows %v, want only the page that is not pinned", got)
+		}
+		// Without pinsFirst the page is in its place, flagged.
+		plain := e.r.tool("pages_query", e.args("folder", "文案")).ok(t)
+		n := 0
+		for _, it := range plain.out["items"].([]any) {
+			if it.(map[string]any)["pinned"] == true {
+				n++
+			}
+		}
+		if n != 3 || plain.out["pinned"] != nil {
+			t.Fatalf("%v", plain.out)
+		}
+		// pinsFirst is for a folder's own listing.
+		e.r.tool("pages_query", e.args("pinsFirst", true)).refused(t, "invalid")
+		e.r.tool("pages_query", e.args("folder", "文案", "pinsFirst", true, "tag", []string{"x"})).refused(t, "invalid")
+
+		u := e.w.tool("folder_unpin", e.args("folder", "文案", "id", ids[0])).ok(t)
+		if got := strs(u.out["pins"]); strings.Join(got, ",") != strings.Join([]string{ids[3], ids[2]}, ",") {
+			t.Fatalf("%v", u.out)
+		}
+		e.w.tool("folder_unpin", e.args("folder", "文案", "id", ids[0])).ok(t)
+
+		// The limit.
+		for i := 0; i < 20; i++ {
+			id := e.create(t, map[string]any{"title": "多", "folder": "多"})["id"].(string)
+			e.w.tool("folder_pin", e.args("folder", "多", "id", id)).ok(t)
+		}
+		id := e.create(t, map[string]any{"title": "多", "folder": "多"})["id"].(string)
+		x := e.w.tool("folder_pin", e.args("folder", "多", "id", id)).refused(t, "pin_limit")
+		if x.out["details"].(map[string]any)["current"].(map[string]any)["max"] != float64(20) {
+			t.Fatalf("%v", x.out)
+		}
+	})
+}
+
+// pages_query with pinsFirst, paged: when the pins changed after the first
+// page, the next call answers the first page again, with the pinned section as
+// it is now and "restarted", so a walk never loses or repeats a page.
+func TestMCPPinsFirstPagingStartsAgainWhenThePinsChanged(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		var ids []string
+		for _, title := range []string{"P0", "P1", "P2", "P3", "P4", "P5"} {
+			ids = append(ids, e.create(t, map[string]any{"title": title, "folder": "翻页"})["id"].(string))
+		}
+		e.w.tool("folder_pin", e.args("folder", "翻页", "id", ids[0])).ok(t)
+		q := func(more ...any) toolRes {
+			return e.r.tool("pages_query", e.args(append([]any{"folder", "翻页", "pinsFirst", true, "sort", "title", "limit", 2}, more...)...)).ok(t)
+		}
+		first := q()
+		next := first.out["next"].(string)
+		if same := q("cursor", next); same.out["restarted"] != nil || same.out["pinned"] != nil {
+			t.Fatalf("%v", same.out)
+		}
+		rev := e.w.tool("folder_pin", e.args("folder", "翻页", "id", ids[4])).ok(t).out["rev"]
+		again := q("cursor", next)
+		if again.out["restarted"] != true || again.out["pinsRev"] != rev {
+			t.Fatalf("%v", again.out)
+		}
+		if got := pageIDs(again.out["pinned"]); strings.Join(got, ",") != ids[0]+","+ids[4] {
+			t.Fatalf("pinned %v", got)
+		}
+		if got := pageIDs(again.out["items"]); strings.Join(got, ",") != ids[1] {
+			t.Fatalf("items %v", got)
+		}
+	})
+}

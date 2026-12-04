@@ -537,6 +537,9 @@ func (x *Index) Tree() ([]FolderCount, error) {
 type TagCount struct {
 	Tag   string `json:"tag"`
 	Pages int    `json:"pages"`
+	// Updated is when the newest of its pages was written, in nanoseconds
+	// since the epoch.
+	Updated int64 `json:"-"`
 }
 
 // Tags returns every tag by use, most used first. Cost: O(tag assignments),
@@ -544,14 +547,14 @@ type TagCount struct {
 func (x *Index) Tags() ([]TagCount, error) {
 	out := []TagCount{}
 	err := x.one(func(db querier) error { // one query, read like the others (read.go)
-		rows, err := db.Query(`SELECT tag, count(*) AS n FROM tags GROUP BY tag ORDER BY n DESC, tag`)
+		rows, err := db.Query(`SELECT t.tag, count(*) AS n, max(p.mtime_ns) FROM tags t JOIN pages p ON p.rowid = t.page GROUP BY t.tag ORDER BY n DESC, t.tag`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var t TagCount
-			if err := rows.Scan(&t.Tag, &t.Pages); err != nil {
+			if err := rows.Scan(&t.Tag, &t.Pages, &t.Updated); err != nil {
 				return err
 			}
 			out = append(out, t)
@@ -562,6 +565,16 @@ func (x *Index) Tags() ([]TagCount, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// TagCount returns the number of pages that have the tag: the count Tags
+// gives for it, in one lookup.
+func (x *Index) TagCount(tag string) (int, error) {
+	n := 0
+	err := x.one(func(db querier) error {
+		return db.QueryRow(`SELECT count(*) FROM tags WHERE tag = ?`, tag).Scan(&n)
+	})
+	return n, err
 }
 
 // SourceCount is a source with the number of pages that have it.

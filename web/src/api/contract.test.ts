@@ -3180,6 +3180,10 @@ function suite(target: Target) {
             ['POST', `${base}/pages/batch`, { op: 'delete', ids: [page.json.id] }],
             ['POST', `${base}/folders`, { path: 'x' }],
             ['PUT', `${base}/tags/blue`, { color: 'red' }],
+            ['POST', `${base}/tags/rename`, { from: 'blue', to: 'red', pages: 0 }],
+            ['DELETE', `${base}/tags?tag=blue&pages=0`, undefined],
+            ['POST', `${base}/folders/pins`, { folder: '', pin: page.json.id }],
+            ['PUT', `${base}/folders/pins`, { folder: '', baseRev: '0'.repeat(40), pins: [] }],
             ['PATCH', `${base}/pages/${page.json.id}/props`, { baseRev: page.json.rev, set: { status: 'x' } }],
             ['PUT', `${base}/types/task`, { title: '任务', fields: [] }],
             ['DELETE', `${base}/types/task`, undefined],
@@ -5466,6 +5470,216 @@ function suite(target: Target) {
     it('a write that does not say it is JSON is refused, as everywhere', async () => {
       const r = await call(admin, 'PUT', `/api/spaces/${spaceId}/tags/x${run}`, '{"color":"red"}', {})
       expect(r.status).toBeGreaterThanOrEqual(400)
+    })
+
+    // Renaming, merging and deleting a tag. The names go in the body (a tag may have a slash in it) and the person
+    // confirms the count of pages they were shown.
+    const tagsUrl = () => `/api/spaces/${spaceId}/tags`
+    const renameTag = (body: Record<string, unknown>) => call(admin, 'POST', `${tagsUrl()}/rename`, body)
+    const deleteTag = (tag: string, pages: number) =>
+      call(admin, 'DELETE', `${tagsUrl()}?tag=${encodeURIComponent(tag)}&pages=${pages}`)
+    const tagRow = async (t: string) => (await S.tags()).tags.find((x) => x.tag === t)
+
+    it('a rename moves the pages, the count and the colour to the new name', async () => {
+      const from = `rn${run}/旧`
+      const to = `rn${run}/新`
+      const p = await mk(`${root}/tagrename`, { title: `改名${run}`, tags: [from, `keep${run}`] })
+      await mk(`${root}/tagrename`, { title: `改名二${run}`, tags: [from] })
+      await S.setTagColor(from, 'teal')
+      const r = await renameTag({ from, to, pages: 2 })
+      expect(r.status).toBe(200)
+      expect(r.json).toMatchObject({ from, to, merged: false, pages: 2, skipped: [], color: 'teal' })
+      expect(await tagRow(from)).toBeUndefined()
+      expect(await tagRow(to)).toMatchObject({ pages: 2, color: 'teal' })
+      expect((await tagRow(to))?.updated).toMatch(/^\d{4}-\d\d-\d\dT/)
+      // The tag keeps its place in the header, and the other tag stays.
+      expect((await S.getPage(p.id)).meta.tags).toEqual([to, `keep${run}`])
+      await S.setTagColor(to, null)
+    })
+
+    it('a merge onto an existing tag leaves one tag on a page that had both, and the target colour wins', async () => {
+      const from = `mf${run}`
+      const into = `mt${run}`
+      const both = await mk(`${root}/tagmerge`, { title: `两个${run}`, tags: [from, into] })
+      const only = await mk(`${root}/tagmerge`, { title: `一个${run}`, tags: [from] })
+      await mk(`${root}/tagmerge`, { title: `原有${run}`, tags: [into] })
+      await S.setTagColor(from, 'red')
+      await S.setTagColor(into, 'blue')
+      // Without merge the answer says how many pages the target has.
+      const refused = await renameTag({ from, to: into, pages: 2 })
+      expect([refused.status, refused.json.error, refused.json.current]).toEqual([409, 'exists', { pages: 2 }])
+      const r = await renameTag({ from, to: into, merge: true, pages: 2 })
+      expect(r.status).toBe(200)
+      expect(r.json).toMatchObject({ merged: true, pages: 2, color: 'blue' })
+      expect((await S.getPage(both.id)).meta.tags).toEqual([into])
+      expect((await S.getPage(only.id)).meta.tags).toEqual([into])
+      expect(await tagRow(from)).toBeUndefined()
+      expect(await tagRow(into)).toMatchObject({ pages: 3, color: 'blue' })
+      await S.setTagColor(into, null)
+    })
+
+    it('a delete takes the tag off every page and removes its colour', async () => {
+      const t = `del${run}`
+      const p = await mk(`${root}/tagdelete`, { title: `删除${run}`, tags: [t, `stay${run}`] })
+      await mk(`${root}/tagdelete`, { title: `删除二${run}`, tags: [t] })
+      await S.setTagColor(t, 'amber')
+      const r = await deleteTag(t, 2)
+      expect(r.status).toBe(200)
+      expect(r.json).toEqual({ tag: t, pages: 2, skipped: [] })
+      expect(await tagRow(t)).toBeUndefined()
+      expect((await S.getPage(p.id)).meta.tags).toEqual([`stay${run}`])
+      // The entry is gone from the tags file: the same name starts with no colour.
+      await mk(`${root}/tagdelete`, { title: `又用${run}`, tags: [t] })
+      expect((await tagRow(t))?.color).toBeUndefined()
+      expect((await deleteTag(t, 1)).status).toBe(200)
+      expect((await deleteTag(t, 0)).status).toBe(404)
+    })
+
+    it('a count that is not the one shown is 409 tag_changed with the count now, and nothing changes', async () => {
+      const t = `chg${run}`
+      await mk(`${root}/tagguard`, { title: `守${run}`, tags: [t] })
+      await mk(`${root}/tagguard`, { title: `守二${run}`, tags: [t] })
+      for (const r of [await renameTag({ from: t, to: `${t}x`, pages: 1 }), await deleteTag(t, 3)]) {
+        expect([r.status, r.json.error, r.json.current]).toEqual([409, 'tag_changed', { pages: 2 }])
+      }
+      expect((await tagRow(t))?.pages).toBe(2)
+      expect((await call(admin, 'POST', `${tagsUrl()}/rename`, { from: t, to: `${t}x` })).status).toBe(400)
+      expect((await renameTag({ from: t, to: t, pages: 2 })).status).toBe(400)
+      expect((await renameTag({ from: `no${run}`, to: `x${run}`, pages: 0 })).status).toBe(404)
+      await deleteTag(t, 2)
+    })
+
+    it('a draft stored before a rename comes back not stale with the new tag, and its commit keeps it', async () => {
+      const from = `dr${run}`
+      const to = `dn${run}`
+      const p = await mk(`${root}/tagdraft`, { title: `草稿${run}`, tags: [from] }, '一\n')
+      const stored = await S.putDraft(p.id, { prev: '', baseRev: p.rev, meta: p.meta, body: '一\n\n草稿里的一段。\n' })
+      expect((await renameTag({ from, to, pages: 1 })).status).toBe(200)
+      const now = await S.getPage(p.id)
+      expect(now.draft).toMatchObject({ stale: false, baseRev: now.rev })
+      expect(now.draft?.meta.tags).toEqual([to])
+      const committed = await S.commitPage(p.id, now.draft!.version)
+      expect(committed.meta.tags).toEqual([to])
+      expect(committed.body).toBe('一\n\n草稿里的一段。\n')
+      expect(stored.version).not.toBe('')
+      await deleteTag(to, 1)
+    })
+  })
+
+  describe('folder pins', () => {
+    const pinsUrl = () => `/api/spaces/${spaceId}/folders/pins`
+    const folderOf = (name: string) => `${root}/${name}`
+
+    it('pins, lists the pinned section first and only on the first page, reorders, and unpins', async () => {
+      const folder = folderOf('pins')
+      const pages: Page[] = []
+      for (let i = 0; i < 5; i++) pages.push(await mk(folder, { title: `钉${i}${run}` }))
+      const [a, b, c, d, e] = pages
+      expect((await S.pinPage(folder, d.id)).pins).toEqual([d.id])
+      expect((await S.pinPage(folder, b.id)).pins).toEqual([d.id, b.id])
+      const placed = await S.pinPage(folder, e.id, d.id)
+      expect(placed).toMatchObject({ folder, pins: [e.id, d.id, b.id] })
+      // Pinning again changes nothing.
+      expect((await S.pinPage(folder, d.id)).rev).toBe(placed.rev)
+
+      const first = await S.listPages({ folder, pins: 'first', limit: 2, sort: 'title' })
+      expect(ids(first.pinned!)).toEqual([e.id, d.id, b.id])
+      expect(first.pinsRev).toBe(placed.rev)
+      expect(first.pinned!.every((p) => p.pinned)).toBe(true)
+      const rows = [...first.items]
+      let next = first.next
+      while (next) {
+        const more = await S.listPages({ folder, pins: 'first', limit: 2, sort: 'title', cursor: next })
+        expect(more.pinned).toBeUndefined()
+        rows.push(...more.items)
+        next = more.next
+      }
+      expect(ids(rows).sort()).toEqual([a.id, c.id].sort())
+      // Without pins=first the pinned pages are among the rows, with the flag.
+      const plain = await walk({ folder })
+      expect(
+        plain
+          .filter((p) => p.pinned)
+          .map((p) => p.id)
+          .sort(),
+      ).toEqual([b.id, d.id, e.id].sort())
+      expect((await S.getPage(d.id)).pinned).toBe(true)
+      expect((await S.getPage(a.id)).pinned).toBeUndefined()
+
+      const ordered = await S.orderPins(folder, placed.rev, [b.id, e.id, d.id])
+      expect(ordered.pins).toEqual([b.id, e.id, d.id])
+      // A reorder from the rev before is 409 with how the pins are now.
+      const stale = await call(admin, 'PUT', pinsUrl(), { folder, baseRev: placed.rev, pins: [d.id, e.id, b.id] })
+      expect([stale.status, stale.json.error]).toEqual([409, 'conflict'])
+      expect(stale.json.current).toEqual({ pins: [b.id, e.id, d.id], rev: ordered.rev })
+      expect((await call(admin, 'PUT', pinsUrl(), { folder, baseRev: ordered.rev, pins: [b.id] })).status).toBe(400)
+
+      expect((await S.unpinPage(folder, e.id)).pins).toEqual([b.id, d.id])
+      expect((await S.unpinPage(folder, e.id)).pins).toEqual([b.id, d.id])
+    })
+
+    it('refuses a page of another folder, a folder that is not there and a listing that has no pinned section', async () => {
+      const folder = folderOf('pinsbad')
+      const mine = await mk(folder, { title: `钉坏${run}`, tags: [`pt${run}`] })
+      const elsewhere = await mk(folderOf('pinselse'), { title: `别处${run}` })
+      const wrong = await failure(S.pinPage(folder, elsewhere.id))
+      expect([wrong.status, wrong.code]).toEqual([400, 'invalid'])
+      const none = await failure(S.pinPage(folderOf('nowhere'), mine.id))
+      expect([none.status, none.code]).toEqual([404, 'not_found'])
+      expect((await call(admin, 'POST', pinsUrl(), { folder })).status).toBe(400)
+      for (const params of [
+        { q: 'x' },
+        { tag: [`pt${run}`] },
+        { recursive: true },
+        { body: true },
+      ] as Partial<ListParams>[]) {
+        const e = await failure(S.listPages({ folder, pins: 'first', ...params }))
+        expect([e.status, e.code], JSON.stringify(params)).toEqual([400, 'invalid'])
+      }
+      expect((await failure(S.listPages({ pins: 'first' }))).status).toBe(400)
+    })
+
+    it('a later page of a pins=first listing is 409 conflict when the pins changed since its first page', async () => {
+      const folder = folderOf('pinspaging')
+      const pages: Page[] = []
+      for (let i = 0; i < 5; i++) pages.push(await mk(folder, { title: `翻${i}${run}` }))
+      await S.pinPage(folder, pages[0].id)
+      const first = await S.listPages({ folder, pins: 'first', limit: 2, sort: 'title' })
+      expect(first.next).not.toBe('')
+      // Unchanged pins: the next page comes.
+      await S.listPages({ folder, pins: 'first', limit: 2, sort: 'title', cursor: first.next })
+      const now = await S.pinPage(folder, pages[3].id)
+      const url = `/api/spaces/${spaceId}/pages?${new URLSearchParams({ folder, pins: 'first', limit: '2', sort: 'title', cursor: first.next })}`
+      const moved = await call(admin, 'GET', url)
+      expect([moved.status, moved.json.error, moved.json.current]).toEqual([409, 'conflict', { pinsRev: now.rev }])
+      // A cursor of the listing without pins=first is not one of this listing.
+      const plain = await S.listPages({ folder, limit: 2, sort: 'title' })
+      const bad = await failure(S.listPages({ folder, pins: 'first', limit: 2, sort: 'title', cursor: plain.next }))
+      expect([bad.status, bad.code]).toEqual([400, 'invalid'])
+    })
+
+    it('a folder has at most 20 pinned pages: the next is 409 pin_limit', async () => {
+      const folder = folderOf('pinslimit')
+      let last: Page | undefined
+      for (let i = 0; i < 21; i++) {
+        last = await mk(folder, { title: `限${i}${run}` })
+        if (i < 20) await S.pinPage(folder, last.id)
+      }
+      const r = await call(admin, 'POST', pinsUrl(), { folder, pin: last!.id })
+      expect([r.status, r.json.error, r.json.current]).toEqual([409, 'pin_limit', { max: 20 }])
+    })
+
+    it('a pin follows its folder when it moves and a page that moved out is no longer pinned', async () => {
+      const folder = folderOf('pinsmove')
+      const p = await mk(folder, { title: `搬${run}` })
+      await S.pinPage(folder, p.id)
+      await S.moveFolder(folder, folderOf('pinsmoved'))
+      expect((await S.getPage(p.id)).pinned).toBe(true)
+      expect((await S.listPages({ folder: folderOf('pinsmoved'), pins: 'first' })).pinned?.map((x) => x.id)).toEqual([
+        p.id,
+      ])
+      await S.movePage(p.id, folderOf('pinselse'))
+      expect((await S.getPage(p.id)).pinned).toBeUndefined()
     })
   })
 

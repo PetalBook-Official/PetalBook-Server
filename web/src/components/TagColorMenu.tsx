@@ -1,11 +1,12 @@
 import { createContext, useContext, useState, type MouseEvent, type ReactNode, type TouchEvent } from 'react'
-import { Check, Ban, Palette } from 'lucide-react'
+import { Check, Ban, GitMerge, Palette, Pencil, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useSetTagColor, useSpacePermissions } from '@/api/hooks'
 import type { TagColor } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { TagDialog, type TagAction } from '@/components/tags/TagDialogs'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -83,6 +84,8 @@ export function TagColorMenu({
   const parsed = parseTagColor(current)
   const customHex = parsed?.kind === 'custom' ? parsed.hex : undefined
   const [customFor, setCustomFor] = useState<string | null>(null)
+  // Renaming, merging or deleting the tag the menu was opened on.
+  const [managing, setManaging] = useState<{ tag: string; action: TagAction } | null>(null)
 
   // Colouring a tag changes the space: without `write` the tags are only shown.
   if (!write) return <div className={className}>{children}</div>
@@ -138,8 +141,32 @@ export function TagColorMenu({
             <Ban />
             {t.tagColor.none}
           </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            disabled={tag === null}
+            onClick={() => tag !== null && setManaging({ tag, action: 'rename' })}
+          >
+            <Pencil />
+            {t.tags.rename}
+          </ContextMenuItem>
+          <ContextMenuItem
+            disabled={tag === null}
+            onClick={() => tag !== null && setManaging({ tag, action: 'merge' })}
+          >
+            <GitMerge />
+            {t.tags.merge}
+          </ContextMenuItem>
+          <ContextMenuItem
+            variant="destructive"
+            disabled={tag === null}
+            onClick={() => tag !== null && setManaging({ tag, action: 'delete' })}
+          >
+            <Trash2 />
+            {t.tags.delete}
+          </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
+      {managing !== null && <TagDialog tag={managing.tag} action={managing.action} onClose={() => setManaging(null)} />}
       {customFor !== null && (
         <CustomColorDialog
           tag={customFor}

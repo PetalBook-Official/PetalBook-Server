@@ -57,6 +57,7 @@ import {
   type EntryState,
 } from '@/components/files/Entries'
 import { FileContextMenu } from '@/components/files/FileContextMenu'
+import { PinnedSection } from '@/components/files/PinnedSection'
 import { useFileOps } from '@/components/files/FileOps'
 import { SelectionBar } from '@/components/files/SelectionBar'
 import { childFolders, itemKey, type FileItem } from '@/lib/folders'
@@ -447,6 +448,8 @@ function Listing({ source }: { source: ListSource }) {
   ]
   const extra = isFolder ? filterParams(tableFilters) : {}
   const filtered = filterCount(tableFilters) > 0
+  // A folder's own listing, in rows or cards, with nothing narrowing it, shows the folder's pinned pages first.
+  const pinsOn = isFolder && listLike && filters.length === 0 && !filtered
 
   const query = usePageList(
     {
@@ -463,6 +466,7 @@ function Listing({ source }: { source: ListSource }) {
       ...(extra.updatedFrom ? { updatedFrom: extra.updatedFrom } : {}),
       ...(extra.updatedTo ? { updatedTo: extra.updatedTo } : {}),
       ...(filesTable && type ? { props: true } : {}),
+      ...(pinsOn ? { pins: 'first' as const } : {}),
     },
     listLike && !viewsPending,
     isFolder,
@@ -472,6 +476,9 @@ function Listing({ source }: { source: ListSource }) {
   const fetchNext = query.fetchNextPage
   const pages = query.data?.pages
   const items = useMemo(() => pages?.flatMap((p) => p.items) ?? [], [pages])
+  // The pinned pages come with the first page of the listing, with the rev a reorder is based on.
+  const pinned = useMemo(() => (pinsOn ? (pages?.[0]?.pinned ?? []) : []), [pinsOn, pages])
+  const pinsRev = pages?.[0]?.pinsRev ?? ''
   const spaceName = ops?.spaceName ?? t.nav.rootFolder
   const title = titleOf(source, spaceName)
   useDocumentTitle(`${title} · ${t.appName}`)
@@ -491,9 +498,15 @@ function Listing({ source }: { source: ListSource }) {
   // Everything selectable, in the order shown (for shift-click ranges).
   const lookup = new Map<string, FileItem>()
   for (const f of folders) lookup.set(itemKey(folderItem(f)), folderItem(f))
+  for (const p of pinned) lookup.set(itemKey(pageItem(p)), pageItem(p))
   for (const p of items) lookup.set(itemKey(pageItem(p)), pageItem(p))
-  // Ranges (shift-click) follow what is on the screen.
-  const order = filesTable || filesPhone ? tableRows.map(rowKey) : [...lookup.keys()]
+  // Ranges (shift-click) follow what is on the screen, the pinned pages first.
+  const order = [
+    ...pinned.map((p) => itemKey(pageItem(p))),
+    ...(filesTable || filesPhone
+      ? tableRows.map(rowKey)
+      : [...lookup.keys()].filter((k) => !pinned.some((p) => itemKey(pageItem(p)) === k))),
+  ]
   const selection = prune(rawSelection, order)
   const selected = [...selection.keys].map((k) => lookup.get(k)).filter((i): i is FileItem => !!i)
   const clear = () => setSelection(emptySelection())
@@ -560,7 +573,13 @@ function Listing({ source }: { source: ListSource }) {
   const empty = emptyText(source, write)
   const treeReady = source.kind !== 'folder' || !ops || ops.ready
   const nothing =
-    listLike && !query.isPending && !query.isError && items.length === 0 && folders.length === 0 && treeReady
+    listLike &&
+    !query.isPending &&
+    !query.isError &&
+    items.length === 0 &&
+    pinned.length === 0 &&
+    folders.length === 0 &&
+    treeReady
 
   return (
     <>
@@ -712,6 +731,16 @@ function Listing({ source }: { source: ListSource }) {
                 disabled={busy}
               />
             </Suspense>
+          )}
+          {pinned.length > 0 && !viewsPending && (
+            <PinnedSection
+              folder={source.kind === 'folder' ? source.folder : ''}
+              pinned={pinned}
+              rev={pinsRev}
+              cards={mode === 'cards'}
+              urls={urls}
+              stateOf={stateOf}
+            />
           )}
           {!filesTable &&
             !filesPhone &&

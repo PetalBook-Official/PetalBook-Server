@@ -64,6 +64,9 @@ export const apiErrorsEn: ApiErrorTexts = {
   template_limit: 'A space has at most 200 templates. Delete one you do not use first.',
   template_too_large: 'The template is too large: 256 KiB at most.',
   template_not_found: 'That template does not exist. It may have just been deleted.',
+  tag_changed: 'The tag is on a different number of pages now. Check the new number and confirm again.',
+  views_full: 'The two tags have more saved views together than one tag may have (20). Remove some views first.',
+  pin_limit: 'A folder can have at most 20 pinned pages. Unpin one first.',
   tenant_limit: 'The limit on organisations is reached.',
   feature_off: (p) =>
     p.feature

@@ -179,6 +179,24 @@ func (x *Index) Summaries(ids []string) (map[string]Summary, error) {
 	return out, nil
 }
 
+// Pinned returns the summaries of the pages with these ids that are in folder,
+// in the order of ids; an id that is not indexed, or whose page is in another
+// folder (it was moved out after it was pinned), is left out. It costs one
+// query for at most 500 ids, whatever the size of the space.
+func (x *Index) Pinned(folder string, ids []string) ([]Summary, error) {
+	got, err := x.Summaries(ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Summary, 0, len(ids))
+	for _, id := range ids {
+		if s, ok := got[id]; ok && s.Folder == folder {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 // FoldersKnown says which of the paths are folders of the space (empty ones
 // included); the root is always one. One query.
 func (x *Index) FoldersKnown(paths []string) (map[string]bool, error) {

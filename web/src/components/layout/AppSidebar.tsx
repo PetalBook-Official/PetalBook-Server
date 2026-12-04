@@ -334,39 +334,28 @@ function FoldersHeading({ activeFolder }: { activeFolder: string | null }) {
   )
 }
 
-// With more tags than this a filter box appears above them.
-const TAG_FILTER_FROM = 20
+// The sidebar shows the tags used most; the rest are on the page of all tags.
+const TAGS_SHOWN = 10
 
-// Tags are pills in their own colour, in a list that scrolls by itself, so
-// hundreds of them do not make the sidebar endless. A right-click, a long press
-// or the "…" on a tag opens a menu to set its colour.
+// Tags are pills in their own colour: the ten used most, and a link to the page of all of them (where they can be
+// searched, sorted and managed). A right-click, a long press or the "…" on a tag opens a menu to set its colour,
+// rename, merge or delete it.
 function TagCloud({ activeTag }: { activeTag: string | null }) {
   const { data } = useTags()
   const colors = useTagColors()
   const urls = useUrls()
-  const [filter, setFilter] = useState('')
   const tags = useMemo(() => data?.tags ?? [], [data])
-  const needle = filter.trim().toLowerCase()
-  const shown = useMemo(
-    () => (needle ? tags.filter((x) => x.tag.toLowerCase().includes(needle)) : tags),
-    [tags, needle],
-  )
+  // The listing is by count, most used first. The tag being looked at stays in view even when it is not among them.
+  const shown = useMemo(() => {
+    const top = tags.slice(0, TAGS_SHOWN)
+    const open =
+      activeTag === null || top.some((x) => x.tag === activeTag) ? undefined : tags.find((x) => x.tag === activeTag)
+    return open ? [...top, open] : top
+  }, [tags, activeTag])
   if (tags.length === 0) return null
   return (
     <div className="grid gap-1.5">
-      {tags.length > TAG_FILTER_FROM && (
-        <div className="relative px-2">
-          <input
-            type="search"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder={t.nav.filterTags}
-            aria-label={t.nav.filterTags}
-            className="h-7 w-full rounded-md border border-input bg-background px-2 text-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-search-cancel-button]:hidden"
-          />
-        </div>
-      )}
-      <TagColorMenu colorOf={(tag) => colors.get(tag)} className="max-h-48 overflow-y-auto overscroll-contain px-2">
+      <TagColorMenu colorOf={(tag) => colors.get(tag)} className="px-2">
         <div className="flex flex-wrap gap-1.5" role="list" aria-label={t.nav.tags}>
           {shown.map((tag) => (
             <TagLink
@@ -378,9 +367,14 @@ function TagCloud({ activeTag }: { activeTag: string | null }) {
               active={activeTag === tag.tag}
             />
           ))}
-          {shown.length === 0 && <p className="px-1 text-xs text-muted-foreground">{t.nav.noTagMatch}</p>}
         </div>
       </TagColorMenu>
+      <NavLink
+        to={urls.tags()}
+        className="mx-2 flex min-h-8 items-center rounded-md px-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 max-lg:min-h-11 pointer-coarse:min-h-11"
+      >
+        {t.nav.allTagsLink(tags.length)}
+      </NavLink>
     </div>
   )
 }

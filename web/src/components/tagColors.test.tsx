@@ -142,12 +142,14 @@ describe('the sidebar tags', () => {
     await contextMenu(tagLink('日常')!)
     await settle(() => menuItems().length > 0, 'menu')
     const items = menuItems()
-    expect(items).toHaveLength(12)
+    expect(items).toHaveLength(15)
     expect(items.slice(0, 10).map((i) => i.getAttribute('aria-label'))).toEqual(
       TAG_COLORS.map((c) => t.tagColor.names[c]),
     )
     expect(items[10].textContent).toBe(t.tagColor.custom)
     expect(items[11].textContent).toBe(t.tagColor.none)
+    // Then what changes the tag itself.
+    expect(items.slice(12).map((i) => i.textContent)).toEqual([t.tags.rename, t.tags.merge, t.tags.delete])
     // It names the tag, and "no colour" has nothing to do for a tag without one.
     expect(document.querySelector('[role="group"]')!.getAttribute('aria-label')).toBe(t.tagColor.menu('日常'))
     expect(items[11].getAttribute('aria-disabled') ?? items[11].getAttribute('data-disabled')).not.toBeNull()
@@ -207,7 +209,7 @@ describe('the sidebar tags', () => {
     m = await mount(sidebar, { entries: ['/s/default/recent'], fixtures: { mode: 'single' } })
     await settle(() => tagLink('日常') !== null, 'tags')
     await click(byLabel(t.tagColor.more('日常')))
-    await settle(() => menuItems().length === 12, 'menu')
+    await settle(() => menuItems().length === 15, 'menu')
   })
 
   it('a failed change says so and leaves the colour', async () => {
@@ -222,25 +224,40 @@ describe('the sidebar tags', () => {
     expect(tagLink('日常')!.className).not.toMatch(/tag-/)
   })
 
-  it('with many tags there is a filter box, and the list scrolls by itself', async () => {
+  it('the sidebar shows the ten most used tags and a link to all of them; there is no filter box', async () => {
     m = await mount(sidebar, { entries: ['/s/default/recent'], fixtures: { mode: 'single' } })
     await settle(() => tagLink('随笔') !== null, 'tags')
-    // A few tags: no filter box.
-    expect(document.querySelector(`input[aria-label="${t.nav.filterTags}"]`)).toBeNull()
+    const list = () => document.querySelector('[role="list"]')!
+    const all = () => document.querySelector<HTMLAnchorElement>('a[href$="/tags"]')
     for (let i = 0; i < 25; i++)
       await spaceApi('default').createPage({ meta: { title: `多${i}`, tags: [`批量${String(i).padStart(2, '0')}`] } })
     await act(async () => {
       await m!.qc.invalidateQueries({ queryKey: keys.tags('default') })
     })
-    await settle(() => document.querySelector(`input[aria-label="${t.nav.filterTags}"]`) !== null, 'filter box')
-    const list = document.querySelector('[role="list"]')!
-    // Its own scroll, with a ceiling.
-    expect(list.parentElement!.className).toMatch(/max-h-/)
-    expect(list.parentElement!.className).toMatch(/overflow-y-auto/)
-    expect(list.querySelectorAll('[role="listitem"]').length).toBeGreaterThan(25)
-    await type(document.querySelector<HTMLInputElement>(`input[aria-label="${t.nav.filterTags}"]`)!, '批量0')
-    await settle(() => list.querySelectorAll('[role="listitem"]').length === 10, 'filtered to 批量00..09')
-    await type(document.querySelector<HTMLInputElement>(`input[aria-label="${t.nav.filterTags}"]`)!, '没有这个标签')
-    await settle(() => list.textContent!.includes(t.nav.noTagMatch), 'nothing matches')
+    const total = (await spaceApi('default').tags()).tags.length
+    expect(total).toBeGreaterThan(25)
+    await settle(() => all()?.textContent === t.nav.allTagsLink(total), 'the link says how many there are')
+    expect(list().querySelectorAll('[role="listitem"]')).toHaveLength(10)
+    expect(document.querySelector('input[type="search"]')).toBeNull()
+    expect(all()!.getAttribute('href')).toBe('/s/default/tags')
+    // On a touch screen, and under 1024 px wide, the link is a 44 px target.
+    expect(all()!.className).toContain('max-lg:min-h-11')
+    expect(all()!.className).toContain('pointer-coarse:min-h-11')
+  })
+
+  it('the tag being looked at stays in the list even when it is not among the ten', async () => {
+    m = await mount(sidebar, { entries: ['/s/default/t/批量05'], fixtures: { mode: 'single' } })
+    await settle(() => tagLink('随笔') !== null, 'tags')
+    for (let i = 0; i < 12; i++)
+      await spaceApi('default').createPage({
+        meta: { title: `多${i}`, tags: [`批量${String(i).padStart(2, '0')}`, '常用'] },
+      })
+    // 批量05 is on one page, 常用 on twelve: it is far from the top.
+    await act(async () => {
+      await m!.qc.invalidateQueries({ queryKey: keys.tags('default') })
+    })
+    await settle(() => tagLink('常用') !== null, 'the busiest tag')
+    expect(tagLink('批量05')).not.toBeNull()
+    expect(tagLink('批量11')).toBeNull()
   })
 })

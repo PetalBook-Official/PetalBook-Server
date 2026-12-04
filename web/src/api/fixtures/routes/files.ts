@@ -43,6 +43,64 @@ const labelOf = (p: StoredPage) =>
     .slice(0, 30)
     .join('')
 
+const tagPages = (s: SpaceData, tag: string) => s.pages.filter((p) => listOf(p.meta.tags).includes(tag))
+
+// The change a tag rename, merge or delete (`to` ""): what the server does, in the pages the fixture holds.
+function changeTag(s: SpaceData, from: string, to: string, shown: number, merge: boolean, now: number) {
+  const have = tagPages(s, from)
+  const entry = (t: string) => t in s.tagColors || `tag=${t}` in s.views
+  if (have.length === 0 && !entry(from)) throw new Refusal(404, 'not_found', 'No such page.')
+  if (have.length !== shown)
+    throw new Refusal(409, 'tag_changed', 'The tag is on another number of pages.', { current: { pages: have.length } })
+  const there = to === '' ? [] : tagPages(s, to)
+  const merged = to !== '' && (there.length > 0 || entry(to))
+  if (merged && !merge)
+    throw new Refusal(409, 'exists', 'A tag with that name exists.', { current: { pages: there.length } })
+  const fromViews = s.views[`tag=${from}`]
+  const toViews = s.views[`tag=${to}`]
+  if (merged && (fromViews?.views.length ?? 0) + (toViews?.views.length ?? 0) > 20)
+    throw new Refusal(409, 'views_full', 'Too many saved views.')
+  for (const p of have) {
+    const tags: string[] = []
+    for (const t of listOf(p.meta.tags)) {
+      const next = t === from ? to : t
+      if (next !== '' && !tags.includes(next)) tags.push(next)
+    }
+    if (tags.length) p.meta = { ...p.meta, tags }
+    else delete p.meta.tags
+    p.updated = now
+  }
+  if (to === '') {
+    delete s.tagColors[from]
+    delete s.views[`tag=${from}`]
+    return { from, to, merged: false, pages: have.length, skipped: [], views: 0 }
+  }
+  if (from in s.tagColors) {
+    if (!(to in s.tagColors)) s.tagColors[to] = s.tagColors[from]
+    delete s.tagColors[from]
+  }
+  if (fromViews) {
+    const all = [...(toViews?.views ?? []), ...fromViews.views]
+    s.views[`tag=${to}`] = { rev: hash(JSON.stringify(all)), views: all }
+    delete s.views[`tag=${from}`]
+  }
+  s.favorites = s.favorites.flatMap((f) => {
+    if (f.kind !== 'view' || !f.target.startsWith(`tag:${from}#`)) return [f]
+    const target = `tag:${to}#${f.target.slice(`tag:${from}#`.length)}`
+    return s.favorites.some((g) => g.kind === 'view' && g.target === target) ? [] : [{ ...f, target }]
+  })
+  const color = s.tagColors[to]
+  return {
+    from,
+    to,
+    merged,
+    pages: have.length,
+    skipped: [],
+    ...(color ? { color } : {}),
+    views: s.views[`tag=${to}`]?.views.length ?? 0,
+  }
+}
+
 export const pathOf = (p: StoredPage) => (p.folder ? `${p.folder}/${p.file}` : p.file)
 export const revOf = (p: Pick<StoredPage, 'meta' | 'body'>) => hash(JSON.stringify([p.meta, p.body]))
 export const typeOf = (s: SpaceData, p: StoredPage) =>
@@ -133,6 +191,7 @@ export function summary(s: SpaceData, p: StoredPage, withProps = false): PageSum
     ...(str(p.meta, 'created') ? { created: str(p.meta, 'created') } : {}),
     updated: rfc3339(p.updated),
     excerpt: excerptOf(p.body),
+    ...(s.pins[p.folder]?.includes(p.id) ? { pinned: true } : {}),
     ...(withProps
       ? { props: propsOfMeta(p.meta), rev: revOf(p), ...(partial.length ? { partialProps: partial } : {}) }
       : {}),
@@ -214,6 +273,21 @@ function select(s: SpaceData, q: URLSearchParams): StoredPage[] {
     return dir * (x < y ? -1 : x > y ? 1 : 0)
   })
   return items
+}
+
+// The pages pinned in a folder, in order: a pin counts while its page is in that folder.
+const pinnedPages = (s: SpaceData, folder: string) =>
+  (s.pins[folder] ?? []).flatMap((id) => s.pages.filter((p) => p.id === id && p.folder === folder))
+const pinsRev = (ids: string[]) => hash(ids.join('\n'))
+
+// Pins, unpins and puts in order what a folder shows first (the server's rules: only a page of the folder, at most 20).
+function changePins(c: Ctx, change: (ids: string[]) => string[]) {
+  const s = spaceOf(c)
+  const folder: string = c.body.folder
+  if (folder !== '' && !s.folders.includes(folder)) throw new Refusal(404, 'not_found', 'No such folder.')
+  const next = change(pinnedPages(s, folder).map((p) => p.id))
+  s.pins[folder] = next
+  return { folder, pins: next, rev: pinsRev(next) }
 }
 
 // --- routes ---------------------------------------------------------------------------------------------------------
@@ -311,6 +385,7 @@ export const fileRoutes: Route[] = [
         ...structuredClone(c.data.spaces[0]),
         pages: [],
         folders: [],
+        pins: {},
         favorites: [],
         views: {},
         drafts: {},
@@ -382,13 +457,40 @@ export const fileRoutes: Route[] = [
     (c) => {
       const s = spaceOf(c)
       const withBody = c.query.get('body') === '1'
-      const page = paged(select(s, c.query), c.query, withBody ? 20 : 50)
-      return {
-        items: page.items.map((p) => ({
+      const first = c.query.get('pins') === 'first'
+      if (first) {
+        for (const k of ['q', 'tag', 'filter', 'updatedFrom', 'updatedTo', 'createdFrom', 'createdTo', 'body'])
+          if (c.query.has(k)) throw new Refusal(400, 'invalid', 'Pins=first is for the listing of one folder.')
+        if (!c.query.has('folder') || c.query.get('recursive') === 'true')
+          throw new Refusal(400, 'invalid', 'Pins=first is for the listing of one folder.')
+      }
+      const folder = c.query.get('folder') ?? ''
+      const pinned = first ? pinnedPages(s, folder) : []
+      const rev = pinsRev(pinned.map((p) => p.id))
+      // A later page of a pins=first listing names the pins of its first page in its cursor (index cursor, a dot,
+      // the rev): when they changed it is 409 conflict with the rev now, and the client starts from the top again.
+      const query = new URLSearchParams(c.query)
+      const cursor = c.query.get('cursor')
+      if (first && cursor) {
+        const at = cursor.lastIndexOf('.')
+        if (at < 0) throw new Refusal(400, 'invalid', 'That cursor is not one this listing gave.')
+        if (cursor.slice(at + 1) !== rev)
+          throw new Refusal(409, 'conflict', 'The pinned pages changed since the first page.', {
+            current: { pinsRev: rev },
+          })
+        query.set('cursor', cursor.slice(0, at))
+      }
+      const page = paged(select(s, c.query), query, withBody ? 20 : 50)
+      const items = page.items
+        .filter((p) => !pinned.includes(p))
+        .map((p) => ({
           ...summary(s, p, c.query.get('props') === '1'),
           ...(withBody ? { body: p.body } : {}),
-        })),
-        next: page.next,
+        }))
+      return {
+        items,
+        next: first && page.next ? `${page.next}.${rev}` : page.next,
+        ...(first && !cursor ? { pinned: pinned.map((p) => summary(s, p)), pinsRev: rev } : {}),
       }
     },
   ],
@@ -457,7 +559,12 @@ export const fileRoutes: Route[] = [
       const p = pageOf(s, c.params.id)
       const draft = draftView(s, p)
       const committed = draft ? null : committedView(s, p)
-      return { ...pageView(s, p), ...(draft ? { draft } : {}), ...(committed ? { committed } : {}) }
+      return {
+        ...pageView(s, p),
+        ...(s.pins[p.folder]?.includes(p.id) ? { pinned: true } : {}),
+        ...(draft ? { draft } : {}),
+        ...(committed ? { committed } : {}),
+      }
     },
   ],
   [
@@ -571,6 +678,7 @@ export const fileRoutes: Route[] = [
       const { from, to } = c.body
       const rename = (f: string) => to + f.slice(from.length)
       s.folders = s.folders.map((f) => (under(f, from) ? rename(f) : f))
+      s.pins = Object.fromEntries(Object.entries(s.pins).map(([f, ids]) => [under(f, from) ? rename(f) : f, ids]))
       for (const p of s.pages) if (under(p.folder, from)) p.folder = rename(p.folder)
       addFolder(s, to)
       return { path: to }
@@ -584,7 +692,41 @@ export const fileRoutes: Route[] = [
       const path = c.query.get('path') ?? ''
       s.pages = s.pages.filter((p) => !under(p.folder, path))
       s.folders = s.folders.filter((f) => !under(f, path))
+      s.pins = Object.fromEntries(Object.entries(s.pins).filter(([f]) => !under(f, path)))
     },
+  ],
+  [
+    'POST',
+    '/api/spaces/:space/folders/pins',
+    (c) =>
+      changePins(c, (ids) => {
+        const s = spaceOf(c)
+        const { pin, unpin, before } = c.body
+        if (unpin !== undefined) return ids.filter((id) => id !== unpin)
+        if (!s.pages.some((p) => p.id === pin && p.folder === c.body.folder))
+          throw new Refusal(400, 'invalid', 'The page is not in this folder.')
+        if (before !== undefined && before !== pin && !ids.includes(before))
+          throw new Refusal(400, 'invalid', 'The page to pin it before is not pinned.')
+        if (!ids.includes(pin) && ids.length >= 20)
+          throw new Refusal(409, 'pin_limit', 'Too many pins.', { current: { max: 20 } })
+        const rest = ids.filter((id) => id !== pin)
+        if (before === undefined || before === pin) return ids.includes(pin) ? ids : [...ids, pin]
+        rest.splice(rest.indexOf(before), 0, pin)
+        return rest
+      }),
+  ],
+  [
+    'PUT',
+    '/api/spaces/:space/folders/pins',
+    (c) =>
+      changePins(c, (ids) => {
+        const now = { pins: ids, rev: pinsRev(ids) }
+        if (c.body.baseRev !== now.rev) throw new Refusal(409, 'conflict', 'The pins changed.', { current: now })
+        const want: string[] = c.body.pins
+        if (want.length !== ids.length || !want.every((id) => ids.includes(id)) || new Set(want).size !== want.length)
+          throw new Refusal(400, 'invalid', 'The order must name each pinned page once.')
+        return want
+      }),
   ],
   [
     'PUT',
@@ -637,11 +779,23 @@ export const fileRoutes: Route[] = [
     '/api/spaces/:space/tags',
     (c) => {
       const s = spaceOf(c)
-      const counts = new Map<string, number>()
-      for (const p of s.pages) for (const t of new Set(listOf(p.meta.tags))) counts.set(t, (counts.get(t) ?? 0) + 1)
+      const counts = new Map<string, { pages: number; updated: number }>()
+      for (const p of s.pages)
+        for (const t of new Set(listOf(p.meta.tags))) {
+          const had = counts.get(t)
+          counts.set(t, {
+            pages: (had?.pages ?? 0) + 1,
+            updated: had && had.updated > p.updated ? had.updated : p.updated,
+          })
+        }
       return {
         tags: [...counts]
-          .map(([tag, pages]) => ({ tag, pages, ...(s.tagColors[tag] ? { color: s.tagColors[tag] } : {}) }))
+          .map(([tag, { pages, updated }]) => ({
+            tag,
+            pages,
+            ...(s.tagColors[tag] ? { color: s.tagColors[tag] } : {}),
+            updated: rfc3339(updated),
+          }))
           .sort((a, b) => b.pages - a.pages || a.tag.localeCompare(b.tag, 'zh')),
       }
     },
@@ -654,6 +808,33 @@ export const fileRoutes: Route[] = [
       if (c.body.color === null) delete s.tagColors[c.params.tag]
       else s.tagColors[c.params.tag] = c.body.color
       return { tag: c.params.tag, ...(c.body.color ? { color: c.body.color } : {}) }
+    },
+  ],
+
+  // Renaming, merging and deleting a tag: the pages, the colour, the saved views and the favourites of them. The
+  // count the person was shown is checked, as the server does.
+  [
+    'POST',
+    '/api/spaces/:space/tags/rename',
+    (c) => {
+      const s = spaceOf(c)
+      const from = String(c.body.from ?? '').trim()
+      const to = String(c.body.to ?? '').trim()
+      if (!from || !to || from === to || typeof c.body.pages !== 'number')
+        throw new Refusal(400, 'invalid', 'That is not a tag change.')
+      return changeTag(s, from, to, c.body.pages, c.body.merge === true, c.now())
+    },
+  ],
+  [
+    'DELETE',
+    '/api/spaces/:space/tags',
+    (c) => {
+      const pages = Number(c.query.get('pages'))
+      const tag = (c.query.get('tag') ?? '').trim()
+      if (!tag || c.query.get('pages') === null || !Number.isInteger(pages))
+        throw new Refusal(400, 'invalid', 'That is not a tag change.')
+      const r = changeTag(spaceOf(c), tag, '', pages, false, c.now())
+      return { tag, pages: r.pages, skipped: [] }
     },
   ],
 

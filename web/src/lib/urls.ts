@@ -12,6 +12,8 @@ export function spaceUrls(space: string) {
     recent: () => `${base}/recent`,
     folder: (path: string) => (path === '' ? `${base}/f` : `${base}/f/${encodePath(path)}`),
     tag: (tag: string) => `${base}/t/${encodePath(tag)}`,
+    // Every tag of the space, to find, sort and manage.
+    tags: (sort = '') => (sort === '' ? `${base}/tags` : `${base}/tags?sort=${encodeURIComponent(sort)}`),
     page: (id: string) => `${base}/p/${encodeURIComponent(id)}`,
     settings: () => `${base}/settings`,
     // The check page: what is wrong with the files of the space.

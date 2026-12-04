@@ -88,6 +88,8 @@ type Space struct {
 	// a crash could come after; a test panics in it to stop the change
 	// there, or returns an error to fail the step.
 	step func(name string) error
+	// tagLimit, a test's, is the most pages a tag change may rewrite (0: MaxTagPages).
+	tagLimit int
 
 	root     string // absolute, symlinks resolved
 	stateDir string

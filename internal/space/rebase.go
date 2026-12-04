@@ -45,7 +45,14 @@ type stepMove struct {
 	Dir  bool   `json:"dir,omitempty"`
 }
 
-// rebaseStep is one rewrite of the links of a page's file.
+// tagStep is a tag that was renamed in a page's header (To empty: removed).
+type tagStep struct {
+	From string `json:"f"`
+	To   string `json:"t,omitempty"`
+}
+
+// rebaseStep is one rewrite of a page's file: of its links, or of one tag in
+// its header (Tag; Moves is then empty and OldAt equals NewAt).
 type rebaseStep struct {
 	ID    string     `json:"id"`  // the page
 	Old   string     `json:"old"` // its rev before
@@ -53,6 +60,7 @@ type rebaseStep struct {
 	OldAt string     `json:"fa"`  // where the file was (its links were relative to)
 	NewAt string     `json:"ta"`  // where it is
 	Moves []stepMove `json:"mv"`
+	Tag   *tagStep   `json:"tg,omitempty"`
 }
 
 type rebaseLog struct {
@@ -190,6 +198,9 @@ func (s *Space) rebaseFile(steps []rebaseStep, data []byte) []byte {
 // page that moved is pointed at where it went, and, if the file itself moved,
 // every relative link is written from where the file is now.
 func (s *Space) applyStep(st rebaseStep, data []byte) []byte {
+	if st.Tag != nil {
+		return retagFile(data, *st.Tag)
+	}
 	rl := s.newRelinker(nil)
 	for _, m := range st.Moves {
 		switch {
@@ -203,6 +214,16 @@ func (s *Space) applyStep(st rebaseStep, data []byte) []byte {
 		}
 	}
 	return links.Apply(data, rl.edits(data, st.OldAt, st.NewAt, false))
+}
+
+// retagFile makes a tag step to a page file. A file whose header cannot be
+// read is left as it is: the step is for the files the service could rewrite.
+func retagFile(data []byte, t tagStep) []byte {
+	if len(page.Parse(data).Problems()) > 0 {
+		return data
+	}
+	out, _, _ := retagData(data, t.From, t.To)
+	return out
 }
 
 // rebaseTo says how page id's content based on base comes up to the file's
@@ -221,23 +242,32 @@ func (s *Space) rebaseTo(id, base, cur string) (steps []rebaseStep, ok bool) {
 }
 
 // Rebase is for a draft of page id based on baseRev, when the file is no longer
-// at that rev: if what changed it since was only the service rewriting links
-// (a page it links to moved, or it did), ok is true, rev is the file's rev now
-// and body is the draft's body with the same rewrites made. Nothing is
-// written.
-func (s *Space) Rebase(id, baseRev, body string) (rev, newBody string, ok bool) {
+// at that rev: if what changed it since was only the service rewriting it (a
+// page it links to moved, or it did, or a tag was renamed), ok is true, rev is
+// the file's rev now and meta and body are the draft's header and body with the
+// same rewrites made. Nothing is written.
+func (s *Space) Rebase(id, baseRev string, meta page.Meta, body string) (rev string, newMeta page.Meta, newBody string, ok bool) {
 	_, data, _, err := s.load(id, true)
 	if err != nil {
-		return "", "", false
+		return "", nil, "", false
 	}
 	cur := page.Rev(data)
 	steps, ok := s.rebaseTo(id, baseRev, cur)
 	if !ok {
-		return "", "", false
+		return "", nil, "", false
 	}
+	// The body is rebased as part of the file it would be in. The header
+	// is rewritten by the tag steps alone: link rewrites never touch it.
 	doc := page.Parse(data)
 	doc.SetBody(body)
-	return cur, page.Parse(s.rebaseFile(steps, doc.Bytes())).Body, true
+	newBody = page.Parse(s.rebaseFile(steps, doc.Bytes())).Body
+	newMeta = meta
+	for _, st := range steps {
+		if st.Tag != nil {
+			newMeta, _ = page.ReplaceTag(newMeta, st.Tag.From, st.Tag.To)
+		}
+	}
+	return cur, newMeta, newBody, true
 }
 
 // Rebasable reports whether content based on baseRev of page id is behind

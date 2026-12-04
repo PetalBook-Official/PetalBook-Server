@@ -436,6 +436,22 @@
   "error": "string",
   "message": "string"
  },
+ "DELETE /api/spaces/default/tags 200": {
+  "pages": "number",
+  "skipped": [],
+  "tag": "string"
+ },
+ "DELETE /api/spaces/default/tags 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "DELETE /api/spaces/default/tags 409": {
+  "current": {
+   "pages": "number"
+  },
+  "error": "string",
+  "message": "string"
+ },
  "DELETE /api/spaces/default/templates/{} 404": {
   "error": "string",
   "message": "string"
@@ -577,6 +593,26 @@
   "message": "string"
  },
  "DELETE /api/spaces/{}/remote/assets 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "DELETE /api/spaces/{}/tags 200": {
+  "pages": "number",
+  "skipped": [],
+  "tag": "string"
+ },
+ "DELETE /api/spaces/{}/tags 403": {
+  "error": "string",
+  "message": "string"
+ },
+ "DELETE /api/spaces/{}/tags 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "DELETE /api/spaces/{}/tags 409": {
+  "current": {
+   "pages": "number"
+  },
   "error": "string",
   "message": "string"
  },
@@ -3414,6 +3450,7 @@
      "string"
     ],
     "path": "string",
+    "pinned?": "boolean",
     "props?": {
      "due?": "string",
      "fine?": "string",
@@ -3449,9 +3486,42 @@
     "updated": "string"
    }
   ],
-  "next": "string"
+  "next": "string",
+  "pinned?": [
+   {
+    "color?": "string",
+    "created": "string",
+    "effectiveType": "string",
+    "excerpt": "string",
+    "folder": "string",
+    "icon?": "string",
+    "id": "string",
+    "label": "string",
+    "path": "string",
+    "pinned": "boolean",
+    "source": [
+     "string"
+    ],
+    "subtitle?": "string",
+    "tags": [
+     "string"
+    ],
+    "title?": "string",
+    "type": "string",
+    "untitled": "boolean",
+    "updated": "string"
+   }
+  ],
+  "pinsRev?": "string"
  },
  "GET /api/spaces/default/pages 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "GET /api/spaces/default/pages 409": {
+  "current": {
+   "pinsRev": "string"
+  },
   "error": "string",
   "message": "string"
  },
@@ -3545,6 +3615,7 @@
    "string"
   ],
   "path": "string",
+  "pinned?": "boolean",
   "rev": "string",
   "updated": "string"
  },
@@ -3659,7 +3730,8 @@
    {
     "color?": "string",
     "pages": "number",
-    "tag": "string"
+    "tag": "string",
+    "updated": "string"
    }
   ]
  },
@@ -4040,6 +4112,7 @@
      "string"
     ],
     "path": "string",
+    "pinned?": "boolean",
     "props?": {
      "due?": "string",
      "fine?": "string",
@@ -4075,7 +4148,33 @@
     "updated": "string"
    }
   ],
-  "next": "string"
+  "next": "string",
+  "pinned?": [
+   {
+    "color?": "string",
+    "created": "string",
+    "effectiveType": "string",
+    "excerpt": "string",
+    "folder": "string",
+    "icon?": "string",
+    "id": "string",
+    "label": "string",
+    "path": "string",
+    "pinned": "boolean",
+    "source": [
+     "string"
+    ],
+    "subtitle?": "string",
+    "tags": [
+     "string"
+    ],
+    "title?": "string",
+    "type": "string",
+    "untitled": "boolean",
+    "updated": "string"
+   }
+  ],
+  "pinsRev?": "string"
  },
  "GET /api/spaces/{}/pages 400": {
   "error": "string",
@@ -4090,6 +4189,13 @@
   "message": "string"
  },
  "GET /api/spaces/{}/pages 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "GET /api/spaces/{}/pages 409": {
+  "current": {
+   "pinsRev": "string"
+  },
   "error": "string",
   "message": "string"
  },
@@ -4183,6 +4289,7 @@
    "string"
   ],
   "path": "string",
+  "pinned?": "boolean",
   "rev": "string",
   "updated": "string"
  },
@@ -4336,7 +4443,8 @@
    {
     "color?": "string",
     "pages": "number",
-    "tag": "string"
+    "tag": "string",
+    "updated": "string"
    }
   ]
  },
@@ -6065,6 +6173,28 @@
   "error": "string",
   "message": "string"
  },
+ "POST /api/spaces/default/folders/pins 200": {
+  "folder": "string",
+  "pins": [
+   "string"
+  ],
+  "rev": "string"
+ },
+ "POST /api/spaces/default/folders/pins 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/default/folders/pins 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/default/folders/pins 409": {
+  "current": {
+   "max": "number"
+  },
+  "error": "string",
+  "message": "string"
+ },
  "POST /api/spaces/default/import 200": {
   "files": "number",
   "pages": "number",
@@ -6213,6 +6343,9 @@
     ]
    },
    "series?": "string",
+   "tags?": [
+    "string"
+   ],
    "title": "string"
   },
   "partialProps?": [
@@ -6300,6 +6433,30 @@
   "message": "string"
  },
  "POST /api/spaces/default/remote/sync 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/default/tags/rename 200": {
+  "color?": "string",
+  "from": "string",
+  "merged": "boolean",
+  "pages": "number",
+  "skipped": [],
+  "to": "string",
+  "views": "number"
+ },
+ "POST /api/spaces/default/tags/rename 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/default/tags/rename 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/default/tags/rename 409": {
+  "current": {
+   "pages": "number"
+  },
   "error": "string",
   "message": "string"
  },
@@ -6455,6 +6612,32 @@
   "message": "string"
  },
  "POST /api/spaces/{}/folders/move 409": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/folders/pins 200": {
+  "folder": "string",
+  "pins": [
+   "string"
+  ],
+  "rev": "string"
+ },
+ "POST /api/spaces/{}/folders/pins 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/folders/pins 403": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/folders/pins 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/folders/pins 409": {
+  "current": {
+   "max": "number"
+  },
   "error": "string",
   "message": "string"
  },
@@ -6693,6 +6876,9 @@
     ]
    },
    "series?": "string",
+   "tags?": [
+    "string"
+   ],
    "title": "string"
   },
   "partialProps?": [
@@ -6790,6 +6976,34 @@
  "POST /api/spaces/{}/remote/key 200": {
   "fingerprint": "string",
   "publicKey": "string"
+ },
+ "POST /api/spaces/{}/tags/rename 200": {
+  "color?": "string",
+  "from": "string",
+  "merged": "boolean",
+  "pages": "number",
+  "skipped": [],
+  "to": "string",
+  "views": "number"
+ },
+ "POST /api/spaces/{}/tags/rename 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/tags/rename 403": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/tags/rename 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/tags/rename 409": {
+  "current": {
+   "pages": "number"
+  },
+  "error": "string",
+  "message": "string"
  },
  "POST /api/spaces/{}/types/{}/rename-field 200": {
   "pages": "number",
@@ -7556,6 +7770,27 @@
   "error": "string",
   "message": "string"
  },
+ "PUT /api/spaces/default/folders/pins 200": {
+  "folder": "string",
+  "pins": [
+   "string"
+  ],
+  "rev": "string"
+ },
+ "PUT /api/spaces/default/folders/pins 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/spaces/default/folders/pins 409": {
+  "current": {
+   "pins": [
+    "string"
+   ],
+   "rev": "string"
+  },
+  "error": "string",
+  "message": "string"
+ },
  "PUT /api/spaces/default/folders/style 200": {
   "color?": "string",
   "folder": "string",
@@ -8011,6 +8246,31 @@
   "limit": "number"
  },
  "PUT /api/spaces/{}/favorites/order 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/spaces/{}/folders/pins 200": {
+  "folder": "string",
+  "pins": [
+   "string"
+  ],
+  "rev": "string"
+ },
+ "PUT /api/spaces/{}/folders/pins 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/spaces/{}/folders/pins 403": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/spaces/{}/folders/pins 409": {
+  "current": {
+   "pins": [
+    "string"
+   ],
+   "rev": "string"
+  },
   "error": "string",
   "message": "string"
  },

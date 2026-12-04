@@ -3898,6 +3898,10 @@ null, blank text and an empty list are left out, as is anything inside a list
 that is not a plain value. Without `props=1` the summary is as small as it
 was.
 
+`pinned` is `true` when the page is pinned in the folder it is in (see "Folder
+pins") and left out otherwise, in every listing. A pin of a page that was moved
+to another folder does not count.
+
 `body` is there only when the listing was asked for it with `body=1` (the
 continuous reading does): the page's Markdown as the file has it now, without
 the header, `""` for a page with no body. See `GET …/pages`.
@@ -3996,10 +4000,25 @@ to 2261, is `400 invalid`.
 | `body` | `1` to put the Markdown `body` of each page in the summaries (see below); default `0` |
 | `limit` | 1–200, default 50; with `body=1` at most 20, default 20 |
 | `cursor` | the `next` value of the previous response |
+| `pins` | `first`: the folder's pinned pages come ahead of the rows (see "Folder pins"); only for the listing of one folder: with no `q`, `tag`, `filter`, date bound, `recursive` or `body`, and with a `folder`, anything else is `400 invalid` |
 
 ```json
 {"items": [/* page summaries */], "next": "opaque-or-empty"}
 ```
+
+With `pins=first` the first page (no `cursor`) also has `"pinned": [/* page
+summaries, in pin order */]` and `"pinsRev"`, the rev a reorder is based on, and
+every page leaves the pinned pages out of `items`, whatever the sort: the sort
+orders the rest. The pinned summaries never carry `props` or `rev`, with `props=1` too (only `items` do). A page can be up to 20 rows
+short; page by `next` only.
+
+The cursors of such a listing name the pins its first page had. When the
+folder's pins changed since (somebody pinned, unpinned or reordered), a later
+page is `409 conflict` with `current: {"pinsRev": "…"}`, the rev they have now:
+the pinned section of the first page is no longer what the rows leave out, so a
+page pinned meanwhile would be in neither and one unpinned meanwhile in both.
+List again from the first page (no `cursor`). A cursor of a listing without
+`pins=first` is `400 invalid` with it, and the other way round.
 
 `next` is an empty string when there are no more results. Sorting by title
 puts untitled pages last in both directions, ordered by `created`; titles
@@ -4144,6 +4163,9 @@ the file is still as that left it, the page carries `committed` instead:
 draft that was applied, the rev of the file it made, and the rev the draft's
 text stands for ("Typing during a save"; equal to `rev` when no link was
 rewritten). It is never present together with `draft`.
+
+`pinned` is `true` when the page is pinned in the folder it is in (see "Folder
+pins") and left out otherwise.
 
 ### `POST /api/spaces/{space}/pages`
 
@@ -5957,13 +5979,78 @@ history. Files in the folder that are not pages are left where they are, and
 then so is the folder that holds them. `404 not_found` when it is not a
 folder, `400 invalid` for the root.
 
+### Folder pins
+
+A folder shows some of its pages first, chosen by whoever may write to the
+space. The pins are the ids of the pages, in order, in `.petalbook/space.yml`
+under the folder's entry, in block style:
+
+```yaml
+folders:
+  随笔:
+    pins:
+      - 6GCAK25W9P
+      - 6GCAK25XQ2
+```
+
+Only pages can be pinned, at most 20 a folder. A pin is the page's id, so a
+page renamed in its folder stays pinned. It counts only while the page is in
+that folder: a page moved out stops being pinned, one that comes back (or is
+restored from the recycle bin) is pinned again, and the next change of the
+folder's pins drops the stale ones. The entry moves with its folder and goes
+with it. A list entry that is not a page id (a mapping, kept for pinning a
+subfolder later) is skipped when read and kept when written. Pins are not in the
+header of a page: pinning writes no page, so no open editor or draft is
+affected. Each change is one commit (one push in a space that follows a
+remote). A listing reads no file and does no work in the number of pages for
+pins.
+
+### `POST /api/spaces/{space}/folders/pins`
+
+Needs `write`.
+
+```json
+{"folder": "随笔", "pin": "6GCAK25W9P", "before": "6GCAK25XQ2"}
+{"folder": "随笔", "unpin": "6GCAK25W9P"}
+```
+
+`pin` puts the page at the end of the folder's pins, or ahead of the pinned
+page `before`; a page that is pinned stays where it is unless `before` moves
+it. `unpin` takes it off. Both are idempotent, and a call that changes nothing
+makes no commit. `200` with the pins as they are now, the same body as the
+reorder below.
+
+Errors: `400 invalid` for an id that is not a page id, a page that is not in
+the folder (or is not there), a `before` that is not pinned, or a body with
+both or neither of `pin` and `unpin`; `404 not_found` for a folder that does not
+exist; `409 pin_limit` with `current: {"max": 20}` when the folder has as many
+pins as it may.
+
+### `PUT /api/spaces/{space}/folders/pins`
+
+Needs `write`. Puts the pins in a new order.
+
+```json
+{"folder": "随笔", "baseRev": "…", "pins": ["6GCAK25XQ2", "6GCAK25W9P"]}
+```
+
+`200` with `{"folder": "随笔", "pins": ["6GCAK25XQ2", "6GCAK25W9P"], "rev": "…"}`.
+`baseRev` is the `pinsRev` of the listing, or the `rev` of an earlier answer;
+when the pins are not as that says nothing is written and the answer is `409
+conflict` with `current: {"pins": […], "rev": "…"}`. `pins` must name each page
+pinned now exactly once (`400 invalid` otherwise), however many there are: a
+folder whose pins were written by hand may have more than 20, and they can be
+put in order all the same (the 20 is a limit on pinning one more).
+
 ### `GET /api/spaces/{space}/tags`
 
 ```json
-{"tags": [{"tag": "栀子", "pages": 41, "color": "rose"}]}
+{"tags": [{"tag": "栀子", "pages": 41, "color": "rose", "updated": "2026-11-20T10:02:11Z"}]}
 ```
 
 Ordered by count, descending. `color` is absent when the tag has none.
+`updated` is the time of the newest page that has the tag, in the format a page
+has.
 
 ### `PUT /api/spaces/{space}/tags/{tag}`
 
@@ -5988,6 +6075,77 @@ holds the tag's saved views (see Saved views), which setting or removing the
 colour leaves alone. A colour written as an alias (`color: *c`) is the colour
 of its anchor, and changing or removing the colour of one tag never changes
 another's (see Anchors, aliases and merge keys).
+
+### `POST /api/spaces/{space}/tags/rename`
+
+```json
+{"from": "旧", "to": "新", "merge": false, "pages": 12}
+```
+
+Renames a tag in every place that names it, as one change: the header of
+every page that has it, the templates, and its entry in `.petalbook/tags.yml`
+(its colour and saved views). It is one change: one commit, and one push in a
+space that follows a remote; a stop part way is finished at the next start.
+The names are in the body, so a tag with a `/` in it needs no escaping. Tags
+are compared as the index compares them: after trimming, byte for byte. `Foo`
+and `foo` are two tags, and renaming `a` never touches `a/b`.
+
+`pages` is required: the number of pages the person was shown. The change is
+made only if the tag is on that many pages now, counted under the space's lock.
+
+`200`:
+
+```json
+{"from": "旧", "to": "新", "merged": false, "pages": 12, "skipped": [{"id": "…", "path": "…", "reason": "unreadable"}], "color": "blue", "views": 2}
+```
+
+In each header only the `tags` field is edited, where it is written: the
+elements that are the tag change (or go), and their comments, the other
+elements as they are written (`1` stays a number), and the comments and anchor
+of the list stay; every other line of the file stays byte for byte.
+
+`skipped` lists pages and templates (a template by its path, with no `id`) that
+have the tag and were left as they were, with the reason `unreadable`: their
+header cannot be read, or would not read once rewritten (an alias of an
+element that a merge or delete takes out, say), so the file is not written. `color` and `views` say how the tag stands now.
+
+**Merging.** A tag exists when some page has it or `.petalbook/tags.yml` has an
+entry for it. Renaming onto an existing tag is `409 exists` (with `current`:
+`{"pages": n}`, the pages that have the target) unless the request says
+`"merge": true`. A page that has both loses the old one and keeps the first
+place of the new one. The target's colour wins; the source's colour is kept only
+if the target has none. The target's saved views come first, then the source's,
+with their ids. If together they would be more than 20, the merge is refused
+with `409 views_full` before anything is written. Any other key the source's
+entry has is kept where the target has no such key.
+
+**Open editors and drafts.** The rewrite is a step that drafts and saves
+follow, as they follow a moved link: a draft or an open editor that started
+before the rename is not stale, and what is written has the new tag with the
+person's own text and header. The draft's header is rewritten too. Someone who
+types the old tag again into a draft based before the rename gets the new one.
+
+Errors: `400 invalid` for a bad name, the same name, or no `pages`;
+`404 not_found` when no page has the tag and the tags file has no entry for it;
+`409 tag_changed` with `current: {"pages": n}` when the count is not the one
+given (confirm again with the new number); `409 exists`; `409 views_full`;
+`409 too_large` with `current: {"pages": n, "max": 5000}` when the tag is on
+more pages than one change may rewrite (the change holds the space's lock while
+it runs); `503` for a `.petalbook/tags.yml` that cannot be used. It needs
+`space.write`, like the colour of a tag. It writes no audit row of its own and
+sends no notification: the commit, with its author, is the record. People's
+favourites of the tag's saved views follow the rename.
+
+### `DELETE /api/spaces/{space}/tags?tag={tag}&pages={n}`
+
+Takes the tag out of every page that has it, out of the templates, and removes
+its entry from `.petalbook/tags.yml`, with its colour and saved views, as one
+change. `pages` is required and is checked as for a rename.
+
+`200` with `{"tag": "旧", "pages": 12, "skipped": []}`. The errors are those of a
+rename that apply (`400 invalid`, `404 not_found`, `409 tag_changed`,
+`409 too_large`, `503`). Favourites of the tag's saved views then show as
+missing, as those of a deleted folder do.
 
 ## Templates
 
@@ -6847,8 +7005,9 @@ folder (found as the app finds a folder, whatever its case).
 
 ### `tags_list`
 
-`{"space", "cursor", "limit"}`: `{"items": [{"tag", "pages"}], "next"}`, most
-used first. `limit` 1–500, default 100.
+`{"space", "cursor", "limit"}`: `{"items": [{"tag", "pages", "color"?, "updated"?}], "next"}`,
+most used first. `color` is the tag's colour when it has one, `updated` the
+time of its newest page. `limit` 1–500, default 100.
 
 ### `types_list`
 
@@ -6874,6 +7033,16 @@ a JSON array (not text): by folder, tags, dates, and conditions on type fields
 listing is (at most 10 tags, 11 conditions, 500 values each). `limit` 1–200,
 default 50. `{"items": [Page item], "next"}`. `invalid` for what the REST
 listing refuses.
+
+`pinsFirst` (true) is `pins=first` of the REST listing (see "Folder pins"): for
+a folder's own listing only (`folder` given, no `recursive`, `tag`, `filter` or
+dates). The first page then also has `"pinned": [Page item]` and `"pinsRev"`, and
+`items` leaves the pinned pages out. When the folder's pins changed after the
+first page, a call with its `cursor` answers the first page again, with the
+pinned section as it is now, and `"restarted": true`: drop what the earlier
+pages gave and go on from this `next`. The items of such a listing carry no `props`
+and no `rev` (read a page with `page_get`). A Page item has `"pinned": true` when
+the page is pinned in its folder, and nothing otherwise.
 
 ### `page_get`
 
@@ -6967,8 +7136,47 @@ the other tags in their order and everything else byte for byte. Without
 one that is not there, changes nothing); with it, `conflict` if the page
 changed since. Returns `{"page": Page item}`. Needs `write`.
 
-There is no tool to delete pages or folders, move folders, or change types,
-templates, settings or members.
+### `tag_rename`
+
+`{"space", "from", "to", "pages"}`: as `POST …/tags/rename` without merging.
+`pages` is required, the count from `tags_list`; `tag_changed` (details:
+`current.pages`) when the tag is on another number now, `exists` when a tag
+named `to` exists (use `tag_merge`), and nothing is written then. Returns
+`{"from", "to", "merged": false, "pages", "skipped", "color", "views"}`. Needs
+`write`. Annotations: not read only, not destructive, idempotent.
+
+### `tag_merge`
+
+`{"space", "from", "into", "pages"}`: as `POST …/tags/rename` with
+`"merge": true`; where no tag named `into` exists it is a plain rename. The
+target's colour wins, saved views are folded in (`views_full` when together they
+would be more than 20). Annotations: not read only, **destructive** (the two
+tags cannot be told apart afterwards, and the colour and views of `from` may
+go), idempotent. Needs `write`.
+
+### `folder_pin`
+
+`{"space", "folder", "id", "before"?}`: as `POST …/folders/pins` with `pin`: the
+page goes at the end of the folder's pins, or ahead of the pinned page `before`.
+Returns `{"folder", "pins", "rev"}`. `invalid` when the page is not in the folder
+(only pages can be pinned), `not_found` for a folder that does not exist,
+`pin_limit` (details: `current.max`) at 20 pins. Pinning a page that is pinned
+changes nothing. Needs `write`. Annotations: not read only, not destructive,
+idempotent.
+
+### `folder_unpin`
+
+`{"space", "folder", "id"}`: as `POST …/folders/pins` with `unpin`. A page that
+is not pinned is not an error; the page itself is not touched. Same answer.
+Needs `write`. Annotations: not read only, not destructive, idempotent.
+
+Every tool carries `readOnlyHint`, `destructiveHint` and `idempotentHint`
+annotations; the tools that only read are read only and idempotent, `page_create`,
+`page_update`, `page_move` and `page_tag` are none of the three except as listed
+here (`folder_pin` and `folder_unpin` are idempotent too).
+
+There is no tool to delete pages or folders, to delete a tag, move folders, or
+change types, templates, settings or members.
 
 ## Maintenance
 

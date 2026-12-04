@@ -14,6 +14,10 @@ func (t *mcpTools) addWriteTools() {
 	addTool(t, "page_create", "Make a page. Everything but space is optional; the server picks the id, the creation date and the file name, and applies the folder's template as the app does (template: \"\" for none). props are header fields that are not built in. A requestId makes a repeated call (a retry) return the first result instead of making a second page. Needs write.", true, map[string]string{"props": "object"}, t.pageCreate)
 	addTool(t, "page_update", "Change a page. baseRev is the rev from page_get or a page item (required): if the page changed since, the answer is conflict, with the current rev, and nothing is written. Say what changes and the rest stays byte for byte: title, subtitle, source, tags, type (\"\" or [] removes), set and unset for other header fields, and the body, either whole (body) or as edits, a list of {old, new} replacements applied in order, each old text occurring exactly once (edit_no_match or edit_ambiguous otherwise; nothing is written). Use edits for a change to a long text. A change of title renames the file and the links to it follow. Needs write.", true, map[string]string{"set": "object"}, t.pageUpdate)
 	addTool(t, "page_move", "Move a page to a folder (made if needed; \"\" is the top level). The links to the page follow. With baseRev the answer is conflict if the page changed since. Needs write.", true, nil, t.pageMove)
+	addToolWith(t, "tag_rename", "Give a tag another name in every page that has it, in the templates and in the tags file (its colour and saved views go with it), as one change. pages is the number of pages the tag is on now (from tags_list): if it is on another number, the answer is tag_changed with the current number and nothing is written. If a tag named to exists already the answer is exists: use tag_merge. Tags match exactly (a does not match a/b, and Foo is not foo). Needs write.", true, toolHints{idempotent: true}, nil, t.tagRename)
+	addToolWith(t, "tag_merge", "Put a tag into another tag that exists: every page that has from has into instead (once), and the colour and saved views of from are folded into into (its colour wins; the colour of from is kept only if into has none; if no tag named into exists, this is a plain rename). The two cannot be told apart afterwards, which is why this tool is marked destructive. pages is the number of pages from is on now (from tags_list); tag_changed with the current number if it is another. If the saved views of the two together would be more than 20 the answer is views_full and nothing is written. Needs write.", true, toolHints{destructive: true, idempotent: true}, nil, t.tagMerge)
+	addToolWith(t, "folder_pin", "Pin a page at the top of its folder's listing, for everyone who uses the space: at the end of the folder's pins, or ahead of the pinned page before. The page must be in the folder (invalid otherwise) and a folder has at most 20 pins (pin_limit). Pinning a page that is pinned changes nothing. Only pages can be pinned. Needs write.", true, toolHints{idempotent: true}, nil, t.folderPin)
+	addToolWith(t, "folder_unpin", "Take a page off the pins of its folder. A page that is not pinned is not an error. The page itself is not touched. Needs write.", true, toolHints{idempotent: true}, nil, t.folderUnpin)
 	addTool(t, "page_tag", "Add and remove tags of a page, keeping the other tags in their order and everything else byte for byte. Without baseRev it applies to the page as it is now; with it, conflict if the page changed since. Needs write.", true, nil, t.pageTag)
 }
 
@@ -380,6 +384,55 @@ func (t *mcpTools) pageMove(c *mcpCall, in moveIn) (any, error) {
 	return map[string]any{"page": item}, nil
 }
 
+// --- tag_rename and tag_merge ----------------------------------------------------
+
+type tagRenameIn struct {
+	Space string `json:"space,omitempty" jsonschema:"space id from spaces_list; may be left out in single-user mode"`
+	From  string `json:"from" jsonschema:"the tag to rename"`
+	To    string `json:"to" jsonschema:"the new name; a tag that has it already is refused (exists): use tag_merge"`
+	Pages *int   `json:"pages" jsonschema:"the number of pages the tag is on now, from tags_list"`
+}
+
+type tagMergeIn struct {
+	Space string `json:"space,omitempty" jsonschema:"space id from spaces_list; may be left out in single-user mode"`
+	From  string `json:"from" jsonschema:"the tag that goes into the other"`
+	Into  string `json:"into" jsonschema:"the tag that stays"`
+	Pages *int   `json:"pages" jsonschema:"the number of pages from is on now, from tags_list"`
+}
+
+func (t *mcpTools) tagRename(c *mcpCall, in tagRenameIn) (any, error) {
+	return t.changeTag(c, in.Space, in.From, in.To, false, in.Pages)
+}
+
+func (t *mcpTools) tagMerge(c *mcpCall, in tagMergeIn) (any, error) {
+	return t.changeTag(c, in.Space, in.From, in.Into, true, in.Pages)
+}
+
+func (t *mcpTools) changeTag(c *mcpCall, spaceID, from, to string, merge bool, pages *int) (any, error) {
+	if pages == nil || *pages < 0 {
+		return nil, mcpInvalid("pages is required: the number of pages the tag is on now, from tags_list")
+	}
+	if strings.TrimSpace(to) == "" {
+		return nil, mcpInvalid("the new name must not be empty")
+	}
+	h, err := c.open(spaceID, true)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Release()
+	defer c.s.tagChangesIn(h.Info.ID)()
+	r, err := h.Space.ChangeTag(c.author(), space.TagChange{From: from, To: to, Merge: merge, Pages: *pages})
+	if err != nil {
+		return nil, err
+	}
+	c.s.followTagIn(c.ctx, h.Info.ID, r.From, r.To)
+	skipped := r.Skipped
+	if skipped == nil {
+		skipped = []space.SkippedPage{}
+	}
+	return map[string]any{"from": r.From, "to": r.To, "merged": r.Merged, "pages": r.Pages, "skipped": skipped, "color": r.Color, "views": r.Views}, nil
+}
+
 // --- page_tag ---------------------------------------------------------------------
 
 type tagIn struct {
@@ -430,4 +483,45 @@ func (t *mcpTools) pageTag(c *mcpCall, in tagIn) (any, error) {
 		return putBuiltin(meta, "tags", tagValue(next)), body, nil
 	}
 	return t.writePage(c, in.Space, in.ID, in.BaseRev, false, produce)
+}
+
+// --- folder_pin and folder_unpin ------------------------------------------------
+
+type pinIn struct {
+	Space  string `json:"space,omitempty" jsonschema:"space id from spaces_list; may be left out in single-user mode"`
+	Folder string `json:"folder" jsonschema:"the folder the page is in (\"\" is the top level)"`
+	ID     string `json:"id" jsonschema:"the page's id"`
+	Before string `json:"before,omitempty" jsonschema:"the id of a page that is pinned in the folder: pin this one ahead of it"`
+}
+
+type unpinIn struct {
+	Space  string `json:"space,omitempty" jsonschema:"space id from spaces_list; may be left out in single-user mode"`
+	Folder string `json:"folder" jsonschema:"the folder the page is pinned in (\"\" is the top level)"`
+	ID     string `json:"id" jsonschema:"the page's id"`
+}
+
+func (t *mcpTools) folderPin(c *mcpCall, in pinIn) (any, error) {
+	h, err := c.open(in.Space, true)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Release()
+	l, err := h.Space.PinPage(c.author(), in.Folder, in.ID, in.Before)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"folder": in.Folder, "pins": l.Pins, "rev": l.Rev}, nil
+}
+
+func (t *mcpTools) folderUnpin(c *mcpCall, in unpinIn) (any, error) {
+	h, err := c.open(in.Space, true)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Release()
+	l, err := h.Space.UnpinPage(c.author(), in.Folder, in.ID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"folder": in.Folder, "pins": l.Pins, "rev": l.Rev}, nil
 }

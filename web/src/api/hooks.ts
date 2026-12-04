@@ -1,6 +1,6 @@
 // TanStack Query hooks over the API client.
 
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useMatch } from 'react-router'
 import {
   keepPreviousData,
@@ -9,6 +9,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type InfiniteData,
   type Query,
   type QueryClient,
 } from '@tanstack/react-query'
@@ -517,12 +518,98 @@ export function useSetTagColor() {
   })
 }
 
+// What a rename, a merge or a delete of a tag changes in what is shown: the tags, every listing (the pages carry their
+// tags), the saved views of tags, favourites of those views, and the pages that are open.
+function invalidateTagChange(qc: QueryClient, space: string) {
+  return Promise.all([
+    invalidateListings(qc, space),
+    invalidateFavorites(qc, space),
+    qc.invalidateQueries({ queryKey: ['space', space, 'views'] }),
+    qc.invalidateQueries({ queryKey: ['space', space, 'page'] }),
+  ])
+}
+
+// Renames a tag, or merges it into one that exists. `pages` is the count the person confirmed (see the API).
+export function useRenameTag() {
+  const qc = useQueryClient()
+  const space = useSpaceId()
+  return useMutation({
+    mutationFn: (input: { from: string; to: string; pages: number; merge?: boolean }) =>
+      spaceApi(space).renameTag(input),
+    onSuccess: () => invalidateTagChange(qc, space),
+  })
+}
+
+export function useDeleteTag() {
+  const qc = useQueryClient()
+  const space = useSpaceId()
+  return useMutation({
+    mutationFn: ({ tag, pages }: { tag: string; pages: number }) => spaceApi(space).deleteTag(tag, pages),
+    onSuccess: () => invalidateTagChange(qc, space),
+  })
+}
+
+// --- folder pins ---------------------------------------------------------------------------------------------------
+
+// What a change of a folder's pins changes in what is shown: the listings (the pinned section and the mark on rows).
+// The page that is open is told directly, not read again: pinning writes no page, so an editor must not be disturbed.
+const invalidatePins = (qc: QueryClient, space: string) => qc.invalidateQueries({ queryKey: keys.pages(space) })
+
+function markPinned(qc: QueryClient, space: string, id: string, pinned: boolean) {
+  qc.setQueryData<Page>(keys.page(space, id), (old) => {
+    if (!old) return old
+    const next = { ...old }
+    if (pinned) next.pinned = true
+    else delete next.pinned
+    return next
+  })
+}
+
+// Pins a page of a folder: at the end, or ahead of the pinned page `before`.
+export function usePinPage() {
+  const qc = useQueryClient()
+  const space = useSpaceId()
+  return useMutation({
+    mutationFn: (v: { folder: string; id: string; before?: string }) =>
+      spaceApi(space).pinPage(v.folder, v.id, v.before),
+    onSuccess: (_r, v) => {
+      markPinned(qc, space, v.id, true)
+      return invalidatePins(qc, space)
+    },
+  })
+}
+
+export function useUnpinPage() {
+  const qc = useQueryClient()
+  const space = useSpaceId()
+  return useMutation({
+    mutationFn: (v: { folder: string; id: string }) => spaceApi(space).unpinPage(v.folder, v.id),
+    onSuccess: (_r, v) => {
+      markPinned(qc, space, v.id, false)
+      return invalidatePins(qc, space)
+    },
+  })
+}
+
+// Puts a folder's pinned pages in a new order, based on the rev of the pins the person saw (409 `conflict` otherwise,
+// with the pins as they are: `ApiError.body.current`).
+export function useOrderPins() {
+  const qc = useQueryClient()
+  const space = useSpaceId()
+  return useMutation({
+    mutationFn: (v: { folder: string; baseRev: string; pins: string[] }) =>
+      spaceApi(space).orderPins(v.folder, v.baseRev, v.pins),
+    onSettled: () => invalidatePins(qc, space),
+  })
+}
+
 // Listings are fetched one cursor page at a time; nothing renders more rows
 // than the person has asked for with "load more".
 // `keep`: a new sort or filter keeps the rows on screen until the new ones arrive (a table that does not blink).
 export function usePageList(params: Omit<ListParams, 'cursor' | 'limit'>, enabled = true, keep = false) {
   const space = useSpaceId()
-  return useInfiniteQuery({
+  const qc = useQueryClient()
+  const query = useInfiniteQuery({
     enabled,
     queryKey: keys.list(space, params),
     initialPageParam: '',
@@ -532,6 +619,34 @@ export function usePageList(params: Omit<ListParams, 'cursor' | 'limit'>, enable
     staleTime: 10_000,
     ...(keep ? { placeholderData: keepPreviousData } : {}),
   })
+  // With pins=first the pinned section comes with the first page only, and a later page is 409 `conflict` when the
+  // pins changed since (it would lose a page pinned meanwhile, or show one unpinned meanwhile twice). The listing is
+  // then read again from its first page, keeping that page on screen meanwhile. Once for each refusal, and not at
+  // all when the first page on hand is already of the rev the server names: that refusal is shown as the error it
+  // is, so nothing goes round in a loop. (What is compared is the first page on hand, not the rev last read again
+  // for: a reading that was cut short, or pins put back as they were, leave an older first page behind.)
+  const restartedFor = useRef<string | null>(null)
+  const firstRev = query.data?.pages[0]?.pinsRev ?? ''
+  const nextError = query.isFetchNextPageError ? query.error : null
+  const movedTo =
+    params.pins === 'first' && nextError instanceof ApiError && nextError.code === 'conflict'
+      ? String((nextError.body as { current?: { pinsRev?: unknown } } | undefined)?.current?.pinsRev ?? '')
+      : null
+  useEffect(() => {
+    if (movedTo === null) {
+      restartedFor.current = null
+      return
+    }
+    if (restartedFor.current === movedTo || firstRev === movedTo) return
+    restartedFor.current = movedTo
+    const key = keys.list(space, params)
+    qc.setQueryData<InfiniteData<PageList, string>>(key, (d) =>
+      d ? { pages: d.pages.slice(0, 1), pageParams: d.pageParams.slice(0, 1) } : d,
+    )
+    void qc.refetchQueries({ queryKey: key, exact: true })
+    // The guard above, not the dependencies, keeps this to once: `params` is a new object on every render.
+  }, [movedTo, firstRev, qc, space, params])
+  return query
 }
 
 // The listing of the table view: rows with their properties and revs, a hundred

@@ -537,7 +537,13 @@ func TestTreeAndTags(t *testing.T) {
 		t.Fatalf("%+v", tree)
 	}
 	tags, _ := x.Tags()
-	if !reflect.DeepEqual(tags, []TagCount{{"x", 3}, {"y", 1}, {"z", 1}}) {
+	for i := range tags {
+		if tags[i].Updated == 0 {
+			t.Fatalf("no time for %+v", tags[i])
+		}
+		tags[i].Updated = 0 // the times are checked in TestTagsSayWhenTheyWereLastUsed
+	}
+	if !reflect.DeepEqual(tags, []TagCount{{"x", 3, 0}, {"y", 1, 0}, {"z", 1, 0}}) {
 		t.Fatalf("%+v", tags)
 	}
 }
@@ -855,5 +861,67 @@ func TestRefreshAgreesWithARebuildAndReadsOnlyTheChanged(t *testing.T) {
 		if f.Path == "twin" {
 			t.Fatal("an emptied folder is still listed")
 		}
+	}
+}
+
+func TestTagCountIsTheCountOfTags(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	m.put("a.md", pageFile("AAAAAAAAAA", "A", "", []string{"x", "y"}, "", ""))
+	m.put("d/b.md", pageFile("BBBBBBBBBB", "B", "", []string{"x"}, "", ""))
+	x := openIndex(t)
+	syncAll(t, x, m, false)
+	for tag, want := range map[string]int{"x": 2, "y": 1, "z": 0, "": 0} {
+		if n, err := x.TagCount(tag); err != nil || n != want {
+			t.Errorf("%q: %d %v", tag, n, err)
+		}
+	}
+}
+
+// A tag is as new as the newest page that has it.
+func TestTagsSayWhenTheyWereLastUsed(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	m.put("a.md", pageFile("AAAAAAAAAA", "A", "", []string{"x", "y"}, "", ""))
+	m.put("b.md", pageFile("BBBBBBBBBB", "B", "", []string{"x"}, "", ""))
+	x := openIndex(t)
+	syncAll(t, x, m, false)
+	byTag := map[string]int64{}
+	var newest int64
+	list, err := x.List(Query{Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range list.Items {
+		if n := it.Updated.UnixNano(); n > newest {
+			newest = n
+		}
+	}
+	tags, _ := x.Tags()
+	for _, tc := range tags {
+		byTag[tc.Tag] = tc.Updated
+	}
+	if byTag["x"] != newest || byTag["y"] == 0 || byTag["y"] > byTag["x"] {
+		t.Fatalf("%v (newest %d)", byTag, newest)
+	}
+}
+
+func TestPinnedKeepsOnlyPagesOfTheFolderInTheOrderGiven(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	m.put("A/one.md", pageFile("AAAAAAAAA1", "One", "", nil, "", "text one"))
+	m.put("A/two.md", pageFile("AAAAAAAAA2", "Two", "", nil, "", "text two"))
+	m.put("B/three.md", pageFile("BBBBBBBBB3", "Three", "", nil, "", "text three"))
+	x := openIndex(t)
+	syncAll(t, x, m, false)
+	got, err := x.Pinned("A", []string{"AAAAAAAAA2", "BBBBBBBBB3", "ZZZZZZZZZZ", "AAAAAAAAA1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "AAAAAAAAA2" || got[1].ID != "AAAAAAAAA1" {
+		t.Fatalf("%+v", got)
+	}
+	if got[0].Excerpt == "" {
+		t.Fatal("no excerpt")
 	}
 }

@@ -215,19 +215,23 @@ func tagsNode(root *yaml.Node, create bool) (*yaml.Node, error) {
 
 var tagsSettings = settingsFile{rel: tagsFile, section: "tags", setting: "color", max: maxTagsFile, bad: errTagsFile, problem: tagsFileProblem}
 
+// renderTags is the text of the tags file for a document; nothing at all
+// when it has nothing left to say and no comment worth keeping.
+func renderTags(doc *yaml.Node) ([]byte, error) {
+	root := doc.Content[0]
+	if len(root.Content) == 0 && doc.HeadComment == "" && doc.FootComment == "" && root.HeadComment == "" && root.FootComment == "" {
+		return nil, nil
+	}
+	return renderSettings(tagsSettings, doc)
+}
+
 // editTagsFile reads the tags file, lets edit change the document, and writes
 // it back if edit says it changed (inside a change: the write is journaled and
 // part of the commit). With nothing left to say, and no comment worth keeping,
 // the file goes. A file that cannot be used is put aside in the same change,
 // and the settings restored for it are written with the edit (see restore.go).
 func (s *Space) editTagsFile(tx *txn, edit func(root *yaml.Node) (changed bool, err error)) error {
-	data, changed, rep, err := planSettingsEdit(s.root, tagsSettings, s.heal, edit, func(doc *yaml.Node) ([]byte, error) {
-		root := doc.Content[0]
-		if len(root.Content) == 0 && doc.HeadComment == "" && doc.FootComment == "" && root.HeadComment == "" && root.FootComment == "" {
-			return nil, nil
-		}
-		return renderSettings(tagsSettings, doc)
-	})
+	data, changed, rep, err := planSettingsEdit(s.root, tagsSettings, s.heal, edit, renderTags)
 	if err != nil || !changed {
 		return err
 	}

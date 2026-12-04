@@ -220,6 +220,14 @@ func (s *Service) enter(l *sync.Mutex, spaceID, pageID string) {
 	}
 }
 
+// rebased makes d the draft the service's own rewrites of the file lead to:
+// based on the file's rev, with the header and body rewritten the same way.
+// The header matters: a draft saved with the old name of a renamed tag would
+// write it back.
+func (d *Draft) rebased(rev string, meta page.Meta, body string) {
+	d.BaseRev, d.Meta, d.Body, d.Stale = rev, meta, body, false
+}
+
 func toDraft(d *store.Draft, currentRev string) (*Draft, error) {
 	var meta page.Meta
 	if err := meta.UnmarshalJSON([]byte(d.Meta)); err != nil {
@@ -310,8 +318,8 @@ func (s *Service) Get(ctx context.Context, sp *space.Space, spaceID, pageID, use
 	}
 	out, err := toDraft(d, currentRev)
 	if err == nil && out.Stale && sp != nil {
-		if rev, body, ok := sp.Rebase(pageID, d.BaseRev, d.Body); ok && rev == currentRev {
-			out.BaseRev, out.Body, out.Stale = rev, body, false
+		if rev, meta, body, ok := sp.Rebase(pageID, d.BaseRev, out.Meta, d.Body); ok && rev == currentRev {
+			out.rebased(rev, meta, body)
 		}
 	}
 	return out, err
@@ -337,8 +345,8 @@ func (s *Service) GetMany(ctx context.Context, sp *space.Space, spaceID, userID 
 			return nil, err
 		}
 		if o.Stale && sp != nil {
-			if rev, body, ok := sp.Rebase(id, d.BaseRev, d.Body); ok && rev == cur {
-				o.BaseRev, o.Body, o.Stale = rev, body, false
+			if rev, meta, body, ok := sp.Rebase(id, d.BaseRev, o.Meta, d.Body); ok && rev == cur {
+				o.rebased(rev, meta, body)
 			}
 		}
 		out[id] = o

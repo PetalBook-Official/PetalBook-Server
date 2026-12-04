@@ -118,12 +118,30 @@ function probes(fx: FixtureServer): Call[] {
     ['POST', '/api/spaces/default/folders/move', { from: '新文件夹', to: '改名文件夹' }],
     ['PUT', '/api/spaces/default/folders/type', { folder: '工作', type: 'task' }],
     ['PUT', '/api/spaces/default/folders/style', { folder: '工作', icon: 'flower', color: 'pink' }],
+    // Folder pins: the page moved into 工作 above is pinned, listed first, put in order and unpinned.
+    ['POST', '/api/spaces/default/folders/pins', () => ({ folder: '工作', pin: other.id })],
+    ['GET', '/api/spaces/default/pages?folder=%E5%B7%A5%E4%BD%9C&pins=first'],
+    [
+      'PUT',
+      '/api/spaces/default/folders/pins',
+      () => ({
+        folder: '工作',
+        baseRev: (
+          fx.handle('GET', '/api/spaces/default/pages?folder=%E5%B7%A5%E4%BD%9C&pins=first').body as { pinsRev: string }
+        ).pinsRev,
+        pins: [other.id],
+      }),
+    ],
+    ['POST', '/api/spaces/default/folders/pins', () => ({ folder: '工作', unpin: other.id })],
     ['DELETE', '/api/spaces/default/folders?path=%E6%94%B9%E5%90%8D%E6%96%87%E4%BB%B6%E5%A4%B9'],
     ['GET', '/api/spaces/default/appearance'],
     ['GET', '/api/spaces/default/sources'],
     ['PUT', '/api/spaces/default/sources/presets', { presets: ['书'] }],
     ['GET', '/api/spaces/default/tags'],
     ['PUT', '/api/spaces/default/tags/%E9%9A%8F%E7%AC%94', { color: 'rose' }],
+    // The page made above is the only one with the tag `a`.
+    ['POST', '/api/spaces/default/tags/rename', { from: 'a', to: 'b', pages: 1 }],
+    ['DELETE', '/api/spaces/default/tags?tag=b&pages=1'],
     // types, templates, favourites, views
     ['GET', '/api/spaces/default/types'],
     [
