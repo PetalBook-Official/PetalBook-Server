@@ -61,11 +61,11 @@ core-web: core-deps
 	npm --prefix "$$web" run build && : > "$$web/dist/.built"
 
 # Pins another version of Core: make core-bump V=v0.2.0. The require and the
-# replace always name the same version.
+# replace always name the same version. A version that does not exist is
+# refused, and go.mod and go.sum are left as they were when anything fails
+# (scripts/core-bump.sh).
 core-bump:
-	@if [ -z "$(V)" ]; then echo "usage: make core-bump V=<version of Core, e.g. v0.2.0>" >&2; exit 2; fi
-	go mod edit -require=$(CORE_MODULE)@$(V) -replace=$(CORE_MODULE)=$(CORE_REPO)@$(V)
-	go mod tidy
+	@bash scripts/core-bump.sh "$(V)"
 
 # The copy of the web app that the server's internal/webdist embeds, with
 # dist/.core-version naming the Core it was built from (the server serves it
