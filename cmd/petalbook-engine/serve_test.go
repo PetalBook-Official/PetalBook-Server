@@ -1,0 +1,148 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func run(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	root := newRoot()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs(args)
+	err := root.Execute()
+	return out.String(), err
+}
+
+func TestVersion(t *testing.T) {
+	for _, args := range [][]string{{"version"}, {"--version"}} {
+		if out, err := run(t, args...); err != nil || out != "petalbook-engine dev\n" {
+			t.Fatalf("%v: %q %v", args, out, err)
+		}
+	}
+}
+
+func TestServeNeedsASpace(t *testing.T) {
+	if _, err := run(t, "serve"); err == nil || !strings.Contains(err.Error(), "--space") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// The engine has no sign-in: it never listens beyond this machine, whatever it
+// is told, by flag or by the environment.
+func TestServeListensOnLoopbackOnly(t *testing.T) {
+	if _, err := run(t, "serve", "--space", filepath.Join(t.TempDir(), "x"), "--listen", "0.0.0.0:0"); err == nil || !strings.Contains(err.Error(), "refusing") {
+		t.Fatalf("%v", err)
+	}
+	t.Setenv("PETALBOOK_LISTEN", "0.0.0.0:0")
+	if _, err := run(t, "serve", "--space", filepath.Join(t.TempDir(), "x")); err == nil || !strings.Contains(err.Error(), "refusing") {
+		t.Fatalf("PETALBOOK_LISTEN not applied: %v", err)
+	}
+}
+
+func TestServeChecksItsFlags(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "x")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--allow-origin", "localhost:5173"}, "--allow-origin"},
+		{[]string{"--inbox", "../out"}, "--inbox"},
+		// The server's flags that make no sense for a client are not there.
+		{[]string{"--data", dir}, "unknown flag"},
+		{[]string{"--insecure-no-auth"}, "unknown flag"},
+		{[]string{"--mcp=false"}, "unknown flag"},
+	} {
+		args := append([]string{"serve", "--space", dir, "--listen", "127.0.0.1:0"}, tc.args...)
+		if _, err := run(t, args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: %v", tc.args, err)
+		}
+	}
+}
+
+func TestServeEndToEndAndGracefulShutdown(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := filepath.Join(t.TempDir(), "notes") // not a repository, does not exist
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan net.Addr, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runServe(ctx, serveConfig{
+			space: dir, listen: "127.0.0.1:0", name: "我的笔记", nameSet: true,
+			committer: "Test <t@example.com>", commitIdle: time.Hour, commitMax: time.Hour, inbox: "收件箱",
+			onReady: func(a net.Addr) { ready <- a },
+		})
+	}()
+	var addr net.Addr
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("engine stopped: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("engine did not start")
+	}
+	base := "http://" + addr.String()
+	get := func(path string) (int, string) {
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	code, raw := get("/api/meta")
+	var meta struct {
+		Spaces []struct{ ID, Name, Inbox string } `json:"spaces"`
+	}
+	if err := json.Unmarshal([]byte(raw), &meta); code != 200 || err != nil || len(meta.Spaces) != 1 ||
+		meta.Spaces[0].ID != "default" || meta.Spaces[0].Name != "我的笔记" || meta.Spaces[0].Inbox != "收件箱" {
+		t.Fatalf("%d %s", code, raw)
+	}
+	// MCP is not part of the engine: /mcp is the API's, and answers 404.
+	if code, raw := get("/mcp"); code != 404 || !strings.Contains(raw, `"not_found"`) {
+		t.Fatalf("/mcp: %d %s", code, raw)
+	}
+	// Any other path is the web app's (here the page that says it is not built in).
+	if _, raw := get("/some/page"); strings.Contains(raw, `"not_found"`) || !strings.Contains(raw, "web app") {
+		t.Fatalf("a page of the web app: %d %s", code, raw)
+	}
+	// The Host check is on: a foreign Host is refused.
+	req, _ := http.NewRequest("GET", base+"/api/meta", nil)
+	req.Host = "evil.example.com"
+	if r, err := http.DefaultClient.Do(req); err != nil || r.StatusCode != 403 {
+		t.Fatalf("foreign host: %v %v", r, err)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("shutdown: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("engine did not stop")
+	}
+	// The space was closed, which commits what it wrote: its settings file.
+	files, err := exec.Command("git", "-C", dir, "ls-files").Output()
+	if err != nil || !strings.Contains(string(files), ".petalbook/space.yml") {
+		t.Fatalf("%s %v", files, err)
+	}
+	if _, err := http.Get(base + "/api/meta"); err == nil {
+		t.Fatal("still serving")
+	}
+}

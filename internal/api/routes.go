@@ -8,6 +8,7 @@ import (
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/perm"
@@ -227,8 +228,8 @@ type route struct {
 // routeTable is every endpoint. The access of each is stated here and enforced
 // in handle, in one place.
 var routeTable = []route{
-	{"GET", "/api/meta", public.always(), false, true, false, (*server).getMeta},
-	{"GET", "/api/session", public.always(), false, true, false, (*server).getSession},
+	{"GET", "/api/meta", public.always(), false, true, false, shared((*localapi.Handlers).Meta)},
+	{"GET", "/api/session", public.always(), false, true, false, shared((*localapi.Handlers).Session)},
 
 	{"POST", "/api/setup", public.always(), true, false, false, (*server).setup},
 	{"POST", "/api/login", public.always(), true, false, false, (*server).login},
@@ -391,7 +392,7 @@ var routeTable = []route{
 	{"GET", "/api/admin/permissions", needs(authz.TenantPermissionsRead).always(), true, false, false, (*server).adminPermissions},
 	{"DELETE", "/api/admin/grants/{id}", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminRevokeGrant},
 
-	{"GET", "/api/spaces", signedIn.always(), false, false, false, (*server).listSpaces},
+	{"GET", "/api/spaces", signedIn.always(), false, false, false, shared((*localapi.Handlers).ListSpaces)},
 	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, (*server).createSpace},
 	{"PATCH", "/api/spaces/{space}", inSpace(perm.Manage).always(), true, false, false, (*server).renameSpace},
 

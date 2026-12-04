@@ -12,6 +12,7 @@ import (
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
@@ -33,7 +34,7 @@ import (
 
 // ViewAsHeader carries the id of a view as a person on every request of the
 // tab that shows it.
-const ViewAsHeader = "PetalBook-View-As"
+const ViewAsHeader = localapi.ViewAsHeader
 
 const (
 	viewAsTTL = time.Hour

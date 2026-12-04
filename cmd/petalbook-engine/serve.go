@@ -1,0 +1,166 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"petalbook.app/server/internal/cmdenv"
+	"petalbook.app/server/internal/localapi"
+	"petalbook.app/server/internal/space"
+	"petalbook.app/server/internal/webui"
+)
+
+type serveConfig struct {
+	space, listen, name, stateDir, committer string
+	commitIdle, commitMax                    time.Duration
+	// inbox is the folder quick notes go to.
+	inbox        string
+	nameSet      bool
+	allowOrigins []string
+	logger       *slog.Logger
+	// onReady is told the address once the engine is accepting requests.
+	onReady func(addr net.Addr)
+}
+
+func newServe() *cobra.Command {
+	var c serveConfig
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Serve one space over HTTP on this machine",
+		Long: `Serve the space in --space DIR over the HTTP API, with the web app, on a
+loopback address: nobody signs in, and nothing beyond this machine can reach it.
+
+The space is a Git repository. A page written is committed a few seconds
+later by a background committer (--commit-idle, --commit-max), and when the
+engine stops.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c.nameSet = cmd.Flags().Changed("name")
+			c.logger = slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return runServe(ctx, c)
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&c.space, "space", "", "directory of the space (created if missing)")
+	f.StringVar(&c.listen, "listen", "127.0.0.1:8080", "loopback address to listen on")
+	f.StringVar(&c.name, "name", space.DefaultName, "display name; used when the space is created, otherwise space.yml decides unless this is given")
+	f.StringVar(&c.stateDir, "state-dir", "", "where the index and the engine's state are kept (default: <space>/.git/petalbook-state)")
+	f.StringVar(&c.committer, "committer", space.DefaultCommitter, "Git committer and author of the commits, \"Name <email>\"")
+	f.DurationVar(&c.commitIdle, "commit-idle", space.DefaultCommitIdle, "commit this long after the last file write")
+	f.DurationVar(&c.commitMax, "commit-max", space.DefaultCommitMax, "commit at most this long after the first uncommitted write")
+	f.StringVar(&c.inbox, "inbox", localapi.DefaultInbox, "the folder quick notes go to")
+	f.StringSliceVar(&c.allowOrigins, "allow-origin", nil, "an origin besides the engine's own that may call the API, e.g. http://localhost:5173 for a dev server that proxies here (repeatable, or comma-separated)")
+	return cmd
+}
+
+// runServe runs until ctx is cancelled, then stops accepting requests, waits
+// for those in flight, stops the handlers' background work, and closes the
+// space, which commits what is pending.
+func runServe(ctx context.Context, c serveConfig) error {
+	log := c.logger
+	if log == nil {
+		log = slog.Default()
+	}
+	if c.space == "" {
+		return errors.New("give the space's directory with --space")
+	}
+	origins, err := cmdenv.ParseOrigins(c.allowOrigins)
+	if err != nil {
+		return err
+	}
+	if c.inbox != "" {
+		if err := space.ValidInbox(c.inbox); err != nil {
+			return fmt.Errorf("--inbox: %s", err.Error())
+		}
+	}
+	// Listen first: a bad address should fail before the (possibly long) index
+	// build. The engine has no sign-in, so it never listens beyond this machine.
+	ln, err := net.Listen("tcp", c.listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	if !cmdenv.IsLoopback(ln.Addr().String()) {
+		return fmt.Errorf("refusing to listen on %s: the engine has no sign-in and serves this machine only; listen on 127.0.0.1", ln.Addr())
+	}
+
+	sp, err := space.Open(space.Options{Root: c.space, Name: c.nameIfSet(), StateDir: c.stateDir, Committer: c.committer,
+		CommitIdle: c.commitIdle, CommitMax: c.commitMax, Logger: log})
+	if err != nil {
+		return err
+	}
+	spClosed := false
+	defer func() {
+		if !spClosed {
+			sp.Close()
+		}
+	}()
+	api := localapi.NewLocal(localapi.LocalOptions{Space: sp, Inbox: c.inbox, Version: version, AllowOrigins: origins, Logger: log})
+	webApp, webBuilt := webui.Handler()
+	if !webBuilt {
+		log.Warn("this binary has no web app built in; only the API is served")
+	}
+	srv := &http.Server{
+		Handler:           localapi.WithWebApp(api, webApp, localapi.HandlesPath),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      5 * time.Minute, // a reindex of a large space is slow
+		IdleTimeout:       2 * time.Minute,
+	}
+	browsers := "loopback addresses on the listen port"
+	if len(origins) > 0 {
+		browsers += ", plus " + strings.Join(origins, ", ")
+	}
+	log.Info("petalbook-engine serving", "version", version, "space", sp.Root(), "name", sp.Name(), "listen", ln.Addr().String(), "browser origins", browsers)
+
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	if c.onReady != nil {
+		c.onReady(ln.Addr())
+	}
+	var serveErr error
+	select {
+	case <-ctx.Done():
+		log.Info("shutting down")
+		shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		serveErr = srv.Shutdown(shutCtx)
+		cancel()
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			serveErr = err
+		}
+	}
+	// The handlers' own background work ends before the space it works on is
+	// closed; then the space commits what is pending.
+	api.Close()
+	spClosed = true
+	if err := sp.Close(); err != nil {
+		log.Error("closing the space", "error", err)
+		if serveErr == nil {
+			serveErr = err
+		}
+	}
+	return serveErr
+}
+
+// nameIfSet returns the name only when it was given, so a name already in
+// space.yml is not overridden by the flag's default.
+func (c serveConfig) nameIfSet() string {
+	if c.nameSet {
+		return c.name
+	}
+	return ""
+}

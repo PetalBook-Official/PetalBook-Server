@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"petalbook.app/server/internal/cmdenv"
 )
 
 func run(t *testing.T, args ...string) (string, error) {
@@ -80,8 +82,8 @@ func TestCheckListen(t *testing.T) {
 		}
 	}
 	for addr, want := range map[string]bool{"127.0.0.1:1": true, "[::1]:1": true, "[::1%lo0]:1": true, "localhost:1": false, "garbage": false} {
-		if isLoopback(addr) != want {
-			t.Errorf("isLoopback(%q) != %v", addr, want)
+		if cmdenv.IsLoopback(addr) != want {
+			t.Errorf("IsLoopback(%q) != %v", addr, want)
 		}
 	}
 }
@@ -182,12 +184,12 @@ func TestEnvironmentSuppliesFlags(t *testing.T) {
 }
 
 func TestParseOrigins(t *testing.T) {
-	got, err := parseOrigins([]string{"http://localhost:5173", "HTTPS://Dev.Example.com/", ""})
+	got, err := cmdenv.ParseOrigins([]string{"http://localhost:5173", "HTTPS://Dev.Example.com/", ""})
 	if err != nil || len(got) != 2 || got[0] != "http://localhost:5173" || got[1] != "https://dev.example.com" {
 		t.Fatalf("%v %v", got, err)
 	}
 	for _, bad := range []string{"localhost:5173", "http://localhost:5173/path", "ftp://x", "http://", "*", "http://u@h"} {
-		if _, err := parseOrigins([]string{bad}); err == nil {
+		if _, err := cmdenv.ParseOrigins([]string{bad}); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}

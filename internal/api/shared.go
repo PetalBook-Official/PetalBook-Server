@@ -22,6 +22,9 @@ type (
 	typeResp          = localapi.TypeResp
 	typeFieldResp     = localapi.TypeFieldResp
 	viewsResp         = localapi.ViewsResp
+	spaceResp         = localapi.Space
+	spaceStorageResp  = localapi.SpaceStorage
+	remoteNote        = localapi.RemoteNote
 )
 
 var (
@@ -42,6 +45,7 @@ var (
 	tooLarge         = localapi.TooLarge
 	fileTooLargeBody = localapi.FileTooLargeBody
 	sizeText         = localapi.SizeText
+	bearerToken      = localapi.BearerToken
 )
 
 // OriginOf returns scheme://host[:port], lower case, of a URL.

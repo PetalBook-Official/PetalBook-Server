@@ -9,6 +9,7 @@ import (
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/store"
 )
 
@@ -27,7 +28,7 @@ import (
 // and every audit row written for it records it.
 
 // ScopeHeader names the tenant an administration request acts in.
-const ScopeHeader = "PetalBook-Scope"
+const ScopeHeader = localapi.ScopeHeader
 
 // TenantHeader names the organisation a request acts in (3.7): the id or the
 // slug of a tenant the person is an active member of, or of the personal home.

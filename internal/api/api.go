@@ -37,15 +37,12 @@ import (
 // SpaceID is the id of the one space of single-user mode.
 const SpaceID = spaces.SingleID
 
-// DefaultMaxBody caps a request body. A page is text; 8 MiB is hundreds of
-// thousands of words.
-const DefaultMaxBody = 8 << 20
-
-// DefaultMaxUpload caps an uploaded file.
-const DefaultMaxUpload = 10 << 20
-
-// DefaultMaxImport caps the body of an import.
-const DefaultMaxImport = 100 << 20
+// The limits of a request body, an uploaded file and an import (localapi's).
+const (
+	DefaultMaxBody   = localapi.DefaultMaxBody
+	DefaultMaxUpload = localapi.DefaultMaxUpload
+	DefaultMaxImport = localapi.DefaultMaxImport
+)
 
 // authBodyLimit caps the bodies of the sign-in and account endpoints, which
 // anyone can reach.
@@ -147,6 +144,9 @@ type server struct {
 	started     time.Time
 	local       store.User // the built-in user of single-user mode
 	origins     map[string]bool
+	// shared are the handlers the server shares with the engine (internal/localapi),
+	// run with serverHost.
+	shared *localapi.Handlers
 	// importing lets one import run at a time (see importMarkdown).
 	importing chan struct{}
 	// confirms are the tokens of the confirmations; views the views of spaces
@@ -234,6 +234,7 @@ func (s *server) close() {
 	s.bgCancel()
 	s.jobs.Close() // stops the running jobs and waits for them
 	s.bg.Wait()
+	s.shared.Close()
 	// What was counted since the meter's own last flush (it ran when the
 	// background work was told to stop): the server has stopped answering by now,
 	// and the database is still open.
@@ -321,6 +322,7 @@ func New(opt Options) *Handler {
 		s.now = time.Now
 	}
 	now := func() time.Time { return s.now() }
+	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())

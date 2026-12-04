@@ -511,10 +511,7 @@ func (m *Manager) SetSingleInbox(folder string) error {
 
 // ValidInbox checks an inbox folder: a valid folder path that is not the root.
 func ValidInbox(folder string) (string, error) {
-	if folder == "" {
-		return "", fmt.Errorf("%w: the inbox must be a folder, not the root of the space", ErrInvalid)
-	}
-	if err := space.ValidFolder(folder); err != nil {
+	if err := space.ValidInbox(folder); err != nil {
 		return "", fmt.Errorf("%w: %s", ErrInvalid, err.Error())
 	}
 	return folder, nil

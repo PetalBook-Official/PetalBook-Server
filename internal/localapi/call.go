@@ -50,6 +50,12 @@ type Host interface {
 	// Room says whether the caller's space may grow by extra bytes: an error
 	// when a quota would be crossed, nil when there is room.
 	Room(c *Call, extra int64) error
+	// Session is the body of GET /api/session: who is asking, as the host
+	// knows them.
+	Session(c *Call) (any, error)
+	// Spaces are the caller's spaces, as GET /api/meta and GET /api/spaces
+	// list them.
+	Spaces(c *Call) ([]Space, error)
 	// Fail answers err when it is one of the host's own error types, and
 	// reports whether it did; the handlers answer the rest (Fail).
 	Fail(w http.ResponseWriter, err error) bool

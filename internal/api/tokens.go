@@ -59,17 +59,6 @@ func (l *localUser) CachedUser(ctx context.Context, id string) (*store.User, err
 	return &u, nil
 }
 
-// bearerToken is the secret of an "Authorization: Bearer" header, and whether
-// the request has one. A header of another scheme is not a token.
-func bearerToken(r *http.Request) (string, bool) {
-	h := r.Header.Get("Authorization")
-	scheme, rest, _ := strings.Cut(strings.TrimSpace(h), " ")
-	if !strings.EqualFold(scheme, "bearer") {
-		return "", false
-	}
-	return strings.TrimSpace(rest), true
-}
-
 // tokenRoutes are the routes outside the spaces that a token may use.
 var tokenRoutes = map[string]bool{
 	"GET /api/meta":    true,
