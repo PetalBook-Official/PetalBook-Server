@@ -76,17 +76,17 @@ one, first see whether it can be written so that it does not look like a key, an
 
 ## 测试的规模与速度 / Test size and speed
 
-少数压力测试和模型测试在 `-race` 下用较小的规模（见 `internal/index`、`internal/space` 里的 `raceDetector`）；
+少数压力测试和模型测试在 `-race` 下用较小的规模（见 `core/engine/index`、`core/engine/space` 里的 `raceDetector`）；
 CI 和 `make check` 都带 `-race`，所以跑的就是这个规模。需要完整规模时在本地跑
-`go test ./internal/index ./internal/space`。新增这类测试时照此办理：两种规模都要有。
+`make test-fullsize`（即在 `core/` 里不带 `-race` 跑 `go test ./engine/index ./engine/space`）。新增这类测试时照此办理：两种规模都要有。
 会修改包级变量的测试不能并行；其余独立的测试用 `t.Parallel()`，
 但测耗时或内存的（`timed`、`bounded`）要保持串行。等待不要用真实时间：用可配置的短间隔
 （例如 `spaces.Options.CloseWait`），不要用 `time.Sleep` 去赌。网页端的模型测试拆在几个
 `src/editor/model.*.test.ts` 里（共用 `modelHarness.ts`），好让 vitest 并行跑它们。
 
-A few stress and model tests use a smaller size under `-race` (see `raceDetector` in `internal/index` and
-`internal/space`); CI and `make check` both use `-race`, so that is the size they run. For the full size run
-`make test-fullsize` (that is `go test ./internal/index ./internal/space` without `-race`); the `compat` job
+A few stress and model tests use a smaller size under `-race` (see `raceDetector` in `core/engine/index` and
+`core/engine/space`); CI and `make check` both use `-race`, so that is the size they run. For the full size run
+`make test-fullsize` (that is `go test ./engine/index ./engine/space` in `core/`, without `-race`); the `compat` job
 runs it on every push to main. A new test of that kind does the same: both sizes. A test
 that changes a package variable cannot run in parallel; the others that
 share nothing use `t.Parallel()`, but those that measure time or memory (`timed`, `bounded`) stay serial.
@@ -111,7 +111,7 @@ a failure).
 可能被撤回或带着未发现的问题，等一周再用。检查某个版本的发布时间：
 `go list -m -json <模块>@<版本>`（字段 `Time`），`npm view <包> time --json`，
 GitHub Actions 看发布页或 `gh release view <标签> --repo <所有者/仓库>`。
-Dependabot 的 `cooldown` 已设为 7 天（安全更新不受冷却影响）；`web/.npmrc` 的
+Dependabot 的 `cooldown` 已设为 7 天（安全更新不受冷却影响）；`core/web/.npmrc` 的
 `min-release-age=7` 让 `npm install` 和 `npm update` 跳过不满 7 天的版本
 （`npm ci` 照锁文件安装，不受影响）。Go 没有这样的设置，手动升级时自己查：
 `go get` 之前先看 `Time`。
@@ -121,7 +121,7 @@ pulled or carry a problem nobody has found. To check a version's age, use
 `go list -m -json <module>@<version>` (the `Time` field), `npm view <package>
 time --json`, and for an Action the release page or `gh release view <tag>
 --repo <owner/repo>`. Dependabot's `cooldown` is set to seven days (security
-updates are not delayed by it), and `min-release-age=7` in `web/.npmrc` makes
+updates are not delayed by it), and `min-release-age=7` in `core/web/.npmrc` makes
 `npm install` and `npm update` skip a version younger than that (`npm ci`
 installs the lock as written and is not affected). Go has no such setting, so
 check the `Time` before a `go get`.
