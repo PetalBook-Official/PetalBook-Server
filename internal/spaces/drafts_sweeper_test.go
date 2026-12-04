@@ -29,12 +29,12 @@ type clock struct{ t time.Time }
 
 func (c *clock) now() time.Time { return c.t }
 
-// The drafts package's own limits, which its tests cannot reach from here:
-// how many due drafts one sweep takes (drafts.batch) and how long a draft
-// whose author may no longer write is put off (drafts.deniedRetry).
+// The drafts package's own limits, by its names for them, so that a change
+// there changes these tests with it: how many due drafts one sweep takes, and
+// how long a draft whose author may no longer write is put off.
 const (
-	batch       = 50
-	deniedRetry = 10 * time.Minute
+	batch       = drafts.SweepBatch
+	deniedRetry = drafts.DeniedRetry
 )
 
 func gitLog(t *testing.T, dir string) string {
