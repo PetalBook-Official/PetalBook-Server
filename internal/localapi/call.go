@@ -107,7 +107,11 @@ type Host interface {
 	// person with none and ErrPersonalAway for one that cannot be opened now
 	// (the host's own errors otherwise). It is called with no call, for the
 	// preferences are committed in the background, minutes after a request.
-	Personal(ctx context.Context, userID string) (sp *space.Space, by space.Author, release func(), err error)
+	//
+	// by is asked only when something is written: who the person is can
+	// take a query of the host's, and reading the preferences must not fail,
+	// or wait, on a query it has no use for.
+	Personal(ctx context.Context, userID string) (sp *space.Space, by func(context.Context) (space.Author, error), release func(), err error)
 	// PermanentPrefsError says whether err, from Personal or from a write of
 	// the preferences, is one a write can never get past as it is (a space
 	// that must follow a remote and is read only past its deadline): the

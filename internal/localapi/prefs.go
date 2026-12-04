@@ -256,11 +256,15 @@ func (h *Handlers) flushPrefs(ctx context.Context, userID string) {
 		return
 	}
 	err := func() error {
-		sp, by, release, err := h.host.Personal(ctx, userID)
+		sp, author, release, err := h.host.Personal(ctx, userID)
 		if err != nil {
 			return err
 		}
 		defer release()
+		by, err := author(ctx)
+		if err != nil {
+			return err
+		}
 		return sp.WritePrefs(by, func(cur map[string]any) bool {
 			changed := false
 			for k, pv := range snap {

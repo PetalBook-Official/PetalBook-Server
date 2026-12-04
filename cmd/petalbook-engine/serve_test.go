@@ -128,12 +128,12 @@ func TestServeEndToEndAndGracefulShutdown(t *testing.T) {
 	}
 	// Any other path is the web app's: its page when it is built in (the
 	// release build), else the page that says it is not.
-	wantPage := "web app"
+	wantPage, wantCode := "web app", 404
 	if _, built := webui.Handler(); built {
-		wantPage = "<!doctype html>"
+		wantPage, wantCode = "<!doctype html>", 200
 	}
-	if _, raw := get("/some/page"); strings.Contains(raw, `"not_found"`) || !strings.Contains(strings.ToLower(raw), wantPage) {
-		t.Fatalf("a page of the web app: %d %s", code, raw)
+	if pageCode, raw := get("/some/page"); pageCode != wantCode || strings.Contains(raw, `"not_found"`) || !strings.Contains(strings.ToLower(raw), wantPage) {
+		t.Fatalf("a page of the web app: %d %s", pageCode, raw)
 	}
 	// The Host check is on: a foreign Host is refused.
 	req, _ := http.NewRequest("GET", base+"/api/meta", nil)

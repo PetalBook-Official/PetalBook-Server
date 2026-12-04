@@ -123,22 +123,19 @@ func (h serverHost) Problems(c *localapi.Call) ([]space.Problems, int, error) {
 }
 
 // Personal is the caller's personal space, with the author of their writes
-// there.
-func (h serverHost) Personal(ctx context.Context, userID string) (*space.Space, space.Author, func(), error) {
+// there. Who that is is looked up only when asked: a read of the preferences
+// makes no query for it, as it made none before.
+func (h serverHost) Personal(ctx context.Context, userID string) (*space.Space, func(context.Context) (space.Author, error), func(), error) {
 	sp, release, err := h.s.spaces.OpenPersonal(ctx, userID)
 	switch {
 	case errors.Is(err, spaces.ErrNoPersonalSpace):
-		return nil, space.Author{}, nil, localapi.ErrNoPersonalSpace
+		return nil, nil, nil, localapi.ErrNoPersonalSpace
 	case errors.Is(err, spaces.ErrPersonalAway):
-		return nil, space.Author{}, nil, localapi.ErrPersonalAway
+		return nil, nil, nil, localapi.ErrPersonalAway
 	case err != nil:
-		return nil, space.Author{}, nil, err
+		return nil, nil, nil, err
 	}
-	by, err := h.s.spaces.AuthorByID(ctx, userID)
-	if err != nil {
-		release()
-		return nil, space.Author{}, nil, err
-	}
+	by := func(ctx context.Context) (space.Author, error) { return h.s.spaces.AuthorByID(ctx, userID) }
 	return sp, by, release, nil
 }
 

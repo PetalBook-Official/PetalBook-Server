@@ -448,8 +448,9 @@ func (h localHost) Problems(*Call) ([]space.Problems, int, error) {
 
 // Personal is the one space, which holds the person's preferences, as in
 // single-user mode, with the space's own author.
-func (h localHost) Personal(context.Context, string) (*space.Space, space.Author, func(), error) {
-	return h.l.opt.Space, space.Author{}, func() {}, nil
+func (h localHost) Personal(context.Context, string) (*space.Space, func(context.Context) (space.Author, error), func(), error) {
+	by := func(context.Context) (space.Author, error) { return space.Author{}, nil }
+	return h.l.opt.Space, by, func() {}, nil
 }
 
 // PermanentPrefsError: the engine has no policy that can refuse a write for good.
