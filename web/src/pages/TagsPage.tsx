@@ -14,6 +14,7 @@ import { tagPillClass, tagPillStyle } from '@/components/TagChip'
 import { Button } from '@/components/ui/button'
 import { isTagColor, TAG_HUES, parseTagColor } from '@/lib/tagColors'
 import { relativeTime } from '@/lib/time'
+import { touchHeight, touchMinHeight } from '@/lib/touch'
 import { useDocumentTitle } from '@/lib/useDocumentTitle'
 import { lang, t } from '@/i18n'
 
@@ -72,7 +73,7 @@ export default function TagsPage() {
             }}
             placeholder={t.tags.search}
             aria-label={t.tags.search}
-            className="h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 sm:h-9 [&::-webkit-search-cancel-button]:hidden"
+            className={`min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-search-cancel-button]:hidden ${touchHeight}`}
           />
           <div
             role="radiogroup"
@@ -86,7 +87,7 @@ export default function TagsPage() {
                 role="radio"
                 aria-checked={s === sort}
                 onClick={() => setParams(s === 'count' ? {} : { sort: s }, { replace: true })}
-                className={`min-h-11 min-w-0 flex-1 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:min-h-9 ${s === sort ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                className={`min-w-0 flex-1 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${touchMinHeight} ${s === sort ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
               >
                 {t.tags.sort[s]}
               </button>
@@ -103,7 +104,7 @@ export default function TagsPage() {
         </TagColorMenu>
         {rows.length > shown && (
           <div className="flex justify-center">
-            <Button variant="outline" className="h-11 sm:h-9" onClick={() => setShown((n) => n + CHUNK)}>
+            <Button variant="outline" className={touchHeight} onClick={() => setShown((n) => n + CHUNK)}>
               {t.tags.showMore(Math.min(CHUNK, rows.length - shown))}
             </Button>
           </div>
@@ -139,12 +140,17 @@ function TagRow({ info, to }: { info: TagInfo; to: string }) {
         data-empty={swatch ? undefined : 'true'}
       />
       <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5 py-1.5">
+        {/* The pill keeps its size; the link around it is the 44 px target on a touch screen or a tablet. */}
         <NavLink
           to={to}
-          style={tagPillStyle(color)}
-          className={tagPillClass(color, 'max-w-full hover:brightness-95 dark:hover:brightness-125')}
+          className="group flex max-w-full min-w-0 items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-lg:min-h-11 max-lg:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
         >
-          <span className="truncate">{info.tag}</span>
+          <span
+            style={tagPillStyle(color)}
+            className={tagPillClass(color, 'group-hover:brightness-95 dark:group-hover:brightness-125')}
+          >
+            <span className="truncate">{info.tag}</span>
+          </span>
         </NavLink>
         {info.updated && (
           <span className="max-w-full truncate text-xs text-muted-foreground">

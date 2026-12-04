@@ -240,8 +240,9 @@ describe('the sidebar tags', () => {
     expect(list().querySelectorAll('[role="listitem"]')).toHaveLength(10)
     expect(document.querySelector('input[type="search"]')).toBeNull()
     expect(all()!.getAttribute('href')).toBe('/s/default/tags')
-    // On a phone the link is a 44 px target.
-    expect(all()!.className).toMatch(/max-md:min-h-11/)
+    // On a touch screen, and under 1024 px wide, the link is a 44 px target.
+    expect(all()!.className).toContain('max-lg:min-h-11')
+    expect(all()!.className).toContain('pointer-coarse:min-h-11')
   })
 
   it('the tag being looked at stays in the list even when it is not among the ten', async () => {

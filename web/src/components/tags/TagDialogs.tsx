@@ -8,6 +8,7 @@ import { ResponsiveDialog } from '@/components/people/ResponsiveDialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { touchHeight } from '@/lib/touch'
 import { t } from '@/i18n'
 
 // Renaming, merging and deleting a tag. Each asks for a confirmation that says what will change, with the number of
@@ -29,8 +30,8 @@ function currentOf(e: unknown): { pages?: number; max?: number } {
   }
 }
 
-// The words on a button that has to be at least 44 px tall on a phone.
-const touch = 'h-11 sm:h-9'
+// Buttons and boxes are 44 px tall on a touch screen and under 1024 px wide.
+const touch = touchHeight
 
 type Stage = 'rename' | 'pick' | 'confirm' | 'delete'
 

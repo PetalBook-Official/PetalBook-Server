@@ -371,7 +371,7 @@ function TagCloud({ activeTag }: { activeTag: string | null }) {
       </TagColorMenu>
       <NavLink
         to={urls.tags()}
-        className="mx-2 flex min-h-8 items-center rounded-md px-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 max-md:min-h-11"
+        className="mx-2 flex min-h-8 items-center rounded-md px-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 max-lg:min-h-11 pointer-coarse:min-h-11"
       >
         {t.nav.allTagsLink(tags.length)}
       </NavLink>

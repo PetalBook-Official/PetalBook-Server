@@ -89,6 +89,15 @@ async function scene(options: { readOnly?: boolean } = {}) {
   await settle(() => rows().length === 4, 'the tags')
 }
 
+// A target 44 px tall (or wide, or at least so) on a touch screen and on any screen under 1024 px wide, and nothing
+// that takes it back above some width: a mouse on a desktop keeps the compact size.
+function touch44(el: Element | null | undefined, prop: 'h' | 'min-h' | 'min-w' = 'h') {
+  const cls = el?.getAttribute('class') ?? ''
+  expect(cls).toContain(`max-lg:${prop}-11`)
+  expect(cls).toContain(`pointer-coarse:${prop}-11`)
+  expect(cls).not.toMatch(new RegExp(`(^|\\s)(sm|md|lg):${prop}-`))
+}
+
 const list = () => document.querySelector<HTMLElement>(`ul[aria-label="${t.tags.title}"]`)
 const rows = () => [...(list()?.querySelectorAll<HTMLElement>('li[data-tag]') ?? [])]
 const names = () => rows().map((r) => r.getAttribute('data-tag'))
@@ -117,16 +126,19 @@ describe('the page of all tags', () => {
     for (const row of rows()) {
       expect(row.className).toMatch(/\bflex\b/)
       expect(row.className).toMatch(/\bmin-w-0\b/)
-      expect(row.querySelector('a span')!.className).toMatch(/\btruncate\b/)
+      expect(row.querySelector('a span.truncate')).not.toBeNull()
       expect(row.querySelector('a')!.className).toMatch(/\bmax-w-full\b/)
+      // The name is a small pill; the link around it is the 44 px target.
+      touch44(row.querySelector('a'), 'min-h')
+      touch44(row.querySelector('a'), 'min-w')
       expect(row.querySelector('.tabular-nums')!.className).toMatch(/\bshrink-0\b/)
       expect(row.querySelector('button')!.className).toMatch(/\bsize-11\b/)
     }
     const column = document.querySelector<HTMLElement>('.max-w-\\[760px\\]')!
     expect(column.className).toMatch(/\bmin-w-0\b/)
     expect(list()!.className).not.toMatch(/overflow-x/)
-    expect(document.querySelector('input[type="search"]')!.className).toMatch(/\bh-11\b/)
-    for (const radio of document.querySelectorAll('[role="radio"]')) expect(radio.className).toMatch(/min-h-11/)
+    touch44(document.querySelector('input[type="search"]'))
+    for (const radio of document.querySelectorAll('[role="radio"]')) touch44(radio, 'min-h')
   })
 
   it('searches by a part of the name, in any case, and says when nothing matches', async () => {
@@ -167,7 +179,7 @@ describe('the page of all tags', () => {
     const more = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
       (b) => b.textContent === t.tags.showMore(9),
     )!
-    expect(more.className).toMatch(/\bh-11\b/)
+    touch44(more)
     await click(more)
     await settle(() => rows().length === 209, 'all of them')
   })
@@ -310,7 +322,19 @@ describe('merging', () => {
     await click(menuItem(t.tags.merge))
     await settle(() => document.querySelector('[data-slot="sheet-content"]') !== null, 'the sheet')
     const footer = document.querySelector('[data-slot="dialog-footer"]')!
-    for (const b of footer.querySelectorAll('button')) expect(b.className).toMatch(/\bh-11\b/)
+    for (const b of footer.querySelectorAll('button')) touch44(b)
+    touch44(dialog()!.querySelector('input'))
+  })
+
+  it('has buttons and a name box of 44 px on a touch screen or a tablet', async () => {
+    await scene()
+    await openMenu('yellow')
+    await click(menuItem(t.tags.rename))
+    await settle(() => document.getElementById('tag-rename-name') !== null, 'the dialog')
+    touch44(document.getElementById('tag-rename-name'))
+    const footer = document.querySelector('[data-slot="dialog-footer"]')!
+    expect(footer.querySelectorAll('button')).toHaveLength(2)
+    for (const b of footer.querySelectorAll('button')) touch44(b)
   })
 })
 
