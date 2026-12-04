@@ -179,7 +179,14 @@ func inDatabase(dsn, name string) (string, error) {
 // copies (CREATE DATABASE ... TEMPLATE). The template is named after the
 // baseline's hash and is left in the cluster: the next test binary, and the
 // next run against the same cluster, find it there. Test binaries that start
-// together take turns making it.
+// together take turns making it. It takes no connections, since a session in
+// it would refuse every copy.
+//
+// The hash covers schema.sql, not the rows makeSchema adds. A cluster made for
+// the run (scripts/test-postgres.sh, CI) never has an old template; on a server
+// that is kept, drop the pbtmpl_ databases after changing those rows (they are
+// marked as templates: ALTER DATABASE ... IS_TEMPLATE false first). The user
+// needs CREATEDB.
 var pgTemplate struct {
 	once sync.Once
 	name string
@@ -218,6 +225,15 @@ func buildPostgresTemplate(ctx context.Context, dsn string) (string, error) {
 	// Made under another name and renamed when whole, so a run that was killed
 	// half way leaves nothing that passes for the template.
 	building := name + "_new"
+	// (A run killed between the two statements below leaves it marked.)
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM pg_database WHERE datname = $1`, building).Scan(&n); err != nil {
+		return "", err
+	}
+	if n == 1 {
+		if _, err := conn.ExecContext(ctx, `ALTER DATABASE `+building+` WITH IS_TEMPLATE false`); err != nil {
+			return "", err
+		}
+	}
 	if _, err := conn.ExecContext(ctx, `DROP DATABASE IF EXISTS `+building+` WITH (FORCE)`); err != nil {
 		return "", err
 	}
@@ -233,6 +249,9 @@ func buildPostgresTemplate(ctx context.Context, dsn string) (string, error) {
 		return "", err
 	}
 	if err := st.Close(); err != nil {
+		return "", err
+	}
+	if _, err := conn.ExecContext(ctx, `ALTER DATABASE `+building+` WITH ALLOW_CONNECTIONS false IS_TEMPLATE true`); err != nil {
 		return "", err
 	}
 	if _, err := conn.ExecContext(ctx, `ALTER DATABASE `+building+` RENAME TO `+name); err != nil {

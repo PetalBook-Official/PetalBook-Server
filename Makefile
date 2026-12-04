@@ -179,8 +179,8 @@ contract-postgres: build core-deps
 # so what passes on a laptop is what passes on the runner.
 #
 #   make check        before every push (the pull request jobs lint and go;
-#                     a change to Go also gets postgres: make test-postgres and
-#                     the contract tests)
+#                     a change to Go also gets make contract in go, and
+#                     postgres: make test-postgres and make contract-postgres)
 #   make check-full   before a risky change (what main runs after a merge)
 
 # Fails and lists the files that gofmt would change.

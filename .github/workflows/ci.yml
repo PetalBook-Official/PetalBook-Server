@@ -140,9 +140,9 @@ jobs:
 
   # All the Go tests under the race detector. The tests need no web build:
   # internal/webdist/dist holds only a placeholder. The tests that read Core's
-  # files read them in the module cache. In three groups that take about as
-  # long each: api, spaces, and every other package (so a new one is never
-  # missed).
+  # files read them in the module cache. In three groups: api, spaces, and
+  # every other package (so a new one is never missed). api is the longest;
+  # spaces, the shortest, also runs the contract tests.
   go:
     name: go (${{ matrix.group }})
     needs: changes
@@ -196,6 +196,9 @@ jobs:
   # On a runner the database is a service container instead of the throwaway
   # cluster scripts/test-postgres.sh makes locally; the script uses the one in
   # PETALBOOK_TEST_POSTGRES when that is set, so this is still make test-postgres.
+  # In the same three groups as the go job, each with a server of its own: under
+  # the race detector the API package alone keeps a two-core runner busy for
+  # most of ten minutes, and nothing else should wait behind it.
   # The same service container also serves make contract-postgres (the contract
   # tests against an accounts-mode server on PostgreSQL), which makes a database
   # of its own in it. (make contract, the same tests on SQLite, runs in the go
@@ -203,10 +206,14 @@ jobs:
   # core-tree copies it into .core/<version> before setup-node, so the npm
   # cache is keyed on its lock file.
   postgres:
-    name: postgres
+    name: postgres (${{ matrix.group }})
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [api, spaces, rest]
     # Above scripts/test-postgres.sh's own 20 minutes for go test plus the
     # contract run, so a slow test ends with go test's report, not a cancel.
     timeout-minutes: 30
@@ -251,14 +258,22 @@ jobs:
           done
           [ "$(docker exec "$SERVICE" psql -U petalbook -d postgres -tAc 'SHOW max_connections')" = 300 ]
           [ "$(docker exec "$SERVICE" psql -U petalbook -d postgres -tAc 'SHOW fsync')" = off ]
-      - run: make core-tree
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+          [ "$(docker exec "$SERVICE" psql -U petalbook -d postgres -tAc 'SHOW synchronous_commit')" = off ]
+          [ "$(docker exec "$SERVICE" psql -U petalbook -d postgres -tAc 'SHOW full_page_writes')" = off ]
+      - run: make test-postgres
+        env:
+          PETALBOOK_TEST_POSTGRES_GROUP: ${{ matrix.group }}
+      # The contract tests on PostgreSQL ride with the shortest group.
+      - if: matrix.group == 'rest'
+        run: make core-tree
+      - if: matrix.group == 'rest'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: .core/*/web/package-lock.json
-      - run: make test-postgres
-      - run: make contract-postgres
+      - if: matrix.group == 'rest'
+        run: make contract-postgres
 
   # Where the code meets other platforms: the tests on a case-folding file
   # system (as macOS and Windows have), and a build for a few release targets (release.yml builds them all).
