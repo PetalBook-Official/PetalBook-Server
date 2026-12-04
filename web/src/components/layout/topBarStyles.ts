@@ -9,8 +9,9 @@ const base =
 export const topBarFrame =
   'sticky top-0 z-30 flex h-(--topbar-h) shrink-0 items-center gap-2 border-b bg-background/85 pt-(--app-top) pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] backdrop-blur'
 
-/** A square icon button: 36 px, 40 px to touch. */
-export const topBarButton = `${base} size-9 pointer-coarse:size-10`
+/** A square icon button: 36 px, 40 px to touch. On a phone it has no border: three or four boxes side by side fill
+ *  the bar and crowd the page's name, and the icon alone says as much (the tap area stays). */
+export const topBarButton = `${base} size-9 pointer-coarse:size-10 max-sm:border-transparent`
 /** A button with a label (and usually an icon): 36 px tall, 40 px to touch. */
 export const topBarTextButton = `${base} h-9 gap-1.5 px-3 text-sm font-medium pointer-coarse:h-10`
 /** The bordered group of a segmented switch; add `flex` or a container-query `display` to show it. */
