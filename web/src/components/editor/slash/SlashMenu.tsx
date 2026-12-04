@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import type { Editor } from '@tiptap/core'
 import {
   CalendarDays,
-  Check,
   Code2,
   FileText,
   Heading1,
@@ -22,11 +21,9 @@ import {
   Type,
   type LucideIcon,
 } from 'lucide-react'
-import { getUploadOriginal, setUploadOriginal } from '@/lib/uploadPrefs'
 import { cn } from '@/lib/utils'
 import { t } from '@/i18n'
 import { rowId, useEditorListbox } from '../editorListbox'
-import { keepFocus } from '../keepFocus'
 import {
   availableCommands,
   labelOf,
@@ -246,11 +243,6 @@ function Open({
     body = items.map(rows)
   }
 
-  // Where a picture can be chosen, so can whether it is uploaded as it is: the person's preference (the one the
-  // settings show), ticked here without a step more. Ticking it neither closes the list nor takes the focus.
-  const [original, setOriginal] = useState(getUploadOriginal)
-  const withImage = items.some((c) => c.id === 'image')
-
   const content = (
     <>
       <div
@@ -262,33 +254,6 @@ function Open({
       >
         {body}
       </div>
-      {withImage && (
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={original}
-          {...keepFocus(editor)}
-          onClick={() => {
-            setUploadOriginal(!original)
-            setOriginal(!original)
-          }}
-          className={cn(
-            'flex shrink-0 items-center gap-2 border-t text-left text-muted-foreground outline-none focus-visible:bg-accent',
-            dock ? 'min-h-11 px-4 text-sm' : 'px-2 py-1.5 text-xs pointer-coarse:min-h-11',
-          )}
-        >
-          <span
-            aria-hidden
-            className={cn(
-              'flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors duration-150',
-              original ? 'border-primary bg-primary text-primary-foreground' : 'border-input',
-            )}
-          >
-            {original && <Check className="size-3" strokeWidth={3} />}
-          </span>
-          <span className="min-w-0 flex-1 truncate">{t.files.keepOriginal}</span>
-        </button>
-      )}
       {items.length > 0 && (
         <div role="status" aria-live="polite" className="sr-only">
           {t.slash.count(items.length, labelOf(items[index]))}

@@ -28,7 +28,7 @@ export interface Features {
   links: boolean
 }
 export interface Env {
-  // Whether the pictures are compressed is the person's preference (the settings, and an image's own box).
+  // Whether the pictures are compressed is the person's preference (their settings).
   pickImage?: () => void
   pickFile?: () => void
 }

@@ -6,7 +6,7 @@ import { cleanup, mount, pageEditor } from './pageTestKit'
 import { useFilePickers } from './useFilePickers'
 
 // Opening the picker for pictures asks nothing about compressing them and leaves the person's preference (the
-// one the settings and an image's own box show) as it is.
+// one their settings show) as it is.
 
 beforeEach(() => localStorage.clear())
 afterEach(cleanup)

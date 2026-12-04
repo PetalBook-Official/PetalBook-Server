@@ -385,7 +385,6 @@ export const zhCN = {
   },
   // Images and attachments in the page body.
   files: {
-    keepOriginal: '上传原图，不压缩',
     uploading: (name: string) => `正在上传 ${name}…`,
     tooLarge: (name: string, size: string, limit: string) =>
       `「${name}」有 ${size}，超过了 ${limit} 的上传上限，没有上传。`,

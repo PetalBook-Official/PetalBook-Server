@@ -399,7 +399,6 @@ export const en: Messages = {
     backlinksNoExcerpt: '(the link is no longer in the text)',
   },
   files: {
-    keepOriginal: 'Upload the original, uncompressed',
     uploading: (name) => `Uploading ${name}…`,
     tooLarge: (name, size, limit) => `“${name}” is ${size}, over the upload limit of ${limit}. It was not uploaded.`,
     failed: (name, why) => `Could not upload “${name}”${why ? `: ${why}` : ''}`,

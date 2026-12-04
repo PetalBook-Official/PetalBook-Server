@@ -4,7 +4,6 @@ import { act } from 'react'
 import { docToMarkdown, type DocJSON } from '@/markdown'
 import { typeText } from '@/markdown/testTyping'
 import { t } from '@/i18n'
-import { getUploadOriginal, setUploadOriginal } from '@/lib/uploadPrefs'
 import { click, settle } from '@/testing/harness'
 import { bodyEl, closeEditorPage, editorOf, installPageShims, openEditorPage } from '../editorPageKit'
 import { openSlashMenu, slashOf } from './slashMenu'
@@ -340,41 +339,6 @@ describe('what a screen reader is told', () => {
     expect(dom().getAttribute('aria-expanded')).toBeNull()
     expect(dom().getAttribute('aria-controls')).toBeNull()
     expect(dom().getAttribute('aria-activedescendant')).toBeNull()
-  })
-})
-
-describe('uploading a picture as it is', () => {
-  const tick = () => menu()?.querySelector<HTMLElement>('[role="checkbox"]') ?? null
-
-  it('is ticked where a picture can be chosen: the preference changes, the list stays open and the focus in the text', async () => {
-    await openPage('正文')
-    await typeAtEnd(' /')
-    await settle(() => menu() !== null, 'the menu')
-    expect(labels()).toContain('图片')
-    expect(tick()!.textContent).toBe(t.files.keepOriginal)
-    expect(tick()!.getAttribute('aria-checked')).toBe('false')
-    // A press on it does not take the focus from the text.
-    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
-    tick()!.dispatchEvent(down)
-    expect(down.defaultPrevented).toBe(true)
-    await click(tick()!)
-    expect(getUploadOriginal()).toBe(true)
-    expect(tick()!.getAttribute('aria-checked')).toBe('true')
-    expect(menu()).not.toBeNull()
-    expect(text()).toBe('正文 /')
-    await click(tick()!)
-    expect(getUploadOriginal()).toBe(false)
-  })
-
-  it('shows what the settings say, and is not there when the list has no picture in it', async () => {
-    setUploadOriginal(true)
-    await openPage('正文')
-    await typeAtEnd(' /')
-    await settle(() => menu() !== null, 'the menu')
-    expect(tick()!.getAttribute('aria-checked')).toBe('true')
-    await typeAtEnd('bt')
-    expect(labels()).not.toContain('图片')
-    expect(tick()).toBeNull()
   })
 })
 
