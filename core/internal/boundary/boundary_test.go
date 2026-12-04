@@ -1,7 +1,8 @@
 // Package boundary pins the engine/server import boundary described in the
 // server's docs/design/overview.md ("The boundary between the engine and the
 // server"), and the client set above the engine that the client-only engine
-// (cmd/petalbook-engine) is built from. It holds only these tests.
+// (cmd/petalbook-engine) is built from, and keeps role checks out of Core
+// (authz_scan_test.go). It holds only these tests.
 package boundary
 
 import (
