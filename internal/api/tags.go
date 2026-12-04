@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,31 +57,6 @@ func (s *server) renameTag(c *call) {
 		Color   string              `json:"color,omitempty"`
 		Views   int                 `json:"views"`
 	}{r.From, r.To, r.Merged, r.Pages, skipped, r.Color, r.Views})
-}
-
-// deleteTag takes a tag from every page that has it, and its colour and saved
-// views with it.
-func (s *server) deleteTag(c *call) {
-	v := c.r.URL.Query()
-	pages, err := strconv.Atoi(v.Get("pages"))
-	if err != nil || pages < 0 {
-		writeError(c.w, http.StatusBadRequest, "invalid", "Pages is the number of pages the tag is on, as you were shown it.")
-		return
-	}
-	r, err := c.sp.Space.ChangeTag(s.author(c), space.TagChange{From: v.Get("tag"), Pages: pages})
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	skipped := r.Skipped
-	if skipped == nil {
-		skipped = []space.SkippedPage{}
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Tag     string              `json:"tag"`
-		Pages   int                 `json:"pages"`
-		Skipped []space.SkippedPage `json:"skipped"`
-	}{r.From, r.Pages, skipped})
 }
 
 // followTag makes everybody's favourites of the saved views of a renamed or

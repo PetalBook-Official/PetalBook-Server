@@ -152,7 +152,7 @@ func chain(parent map[string]string, to string) string {
 // The server imports them too; they import nothing of the server. Keep in step
 // with the design doc (overview.md §10, apps.md §5).
 var clientPackages = []string{
-	"cmd/petalbook-engine", "internal/localapi", "internal/userstate", "internal/webui", "internal/cmdenv",
+	"cmd/petalbook-engine", "internal/localapi", "internal/userstate", "internal/importer", "internal/webui", "internal/cmdenv",
 }
 
 // clientForbiddenExternal are import paths the client set may not reach: mail,

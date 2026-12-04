@@ -148,6 +148,29 @@ var localRoutes = []localRoute{
 	{"GET", "/api/spaces/{space}/pages/{id}/history", localSpace, true, true, false, (*Handlers).GetHistory},
 	{"GET", "/api/spaces/{space}/pages/{id}/versions/{commit}", localSpace, true, true, false, (*Handlers).GetVersion},
 	{"GET", "/api/spaces/{space}/files/{path...}", localSpace, true, true, false, (*Handlers).GetFile},
+	{"PUT", "/api/spaces/{space}/views", localSpace, true, false, false, (*Handlers).PutViews},
+	{"POST", "/api/spaces/{space}/pages", localSpace, true, false, false, (*Handlers).CreatePage},
+	{"POST", "/api/spaces/{space}/pages/{id}/move", localSpace, true, false, false, (*Handlers).MovePage},
+	{"POST", "/api/spaces/{space}/folders", localSpace, true, false, false, (*Handlers).CreateFolder},
+	{"POST", "/api/spaces/{space}/folders/pins", localSpace, true, false, false, (*Handlers).PinPage},
+	{"PUT", "/api/spaces/{space}/folders/pins", localSpace, true, false, false, (*Handlers).PutPins},
+	{"PUT", "/api/spaces/{space}/tags/{tag}", localSpace, true, false, false, (*Handlers).PutTag},
+	{"DELETE", "/api/spaces/{space}/tags", localSpace, true, false, false, (*Handlers).DeleteTag},
+	{"PUT", "/api/spaces/{space}/types/{name}", localSpace, false, false, false, (*Handlers).PutType},
+	{"DELETE", "/api/spaces/{space}/types/{name}", localSpace, false, false, false, (*Handlers).DeleteType},
+	{"POST", "/api/spaces/{space}/types/{name}/rename-field", localSpace, false, false, false, (*Handlers).RenameTypeField},
+	{"PUT", "/api/spaces/{space}/folders/style", localSpace, true, false, false, (*Handlers).PutFolderStyle},
+	{"PUT", "/api/spaces/{space}/sources/presets", localSpace, false, false, false, (*Handlers).PutSourcePresets},
+	{"PUT", "/api/spaces/{space}/folders/type", localSpace, false, false, false, (*Handlers).PutFolderType},
+	{"PUT", "/api/spaces/{space}/templates/defaults", localSpace, false, false, false, (*Handlers).PutTemplateDefaults},
+	{"PUT", "/api/spaces/{space}/templates/{name}", localSpace, false, false, false, (*Handlers).PutTemplate},
+	{"DELETE", "/api/spaces/{space}/templates/{name}", localSpace, false, false, false, (*Handlers).DeleteTemplate},
+	{"GET", "/api/spaces/{space}/daily", localSpace, true, false, false, (*Handlers).GetDaily},
+	{"GET", "/api/spaces/{space}/daily/settings", localSpace, true, false, false, (*Handlers).GetDailySettings},
+	{"PUT", "/api/spaces/{space}/daily/settings", localSpace, false, false, false, (*Handlers).PutDailySettings},
+	{"POST", "/api/spaces/{space}/reindex", localSpace, false, false, false, (*Handlers).Reindex},
+	{"POST", "/api/spaces/{space}/pages/{id}/assets", localSpace, true, false, true, (*Handlers).PutAsset},
+	{"POST", "/api/spaces/{space}/import", localSpace, true, false, true, (*Handlers).ImportMarkdown},
 }
 
 // absentRoutes are routes of accounts mode at paths where the engine answers
@@ -326,6 +349,12 @@ func (h localHost) FileLimit(*Call) int64 { return h.l.opt.MaxUpload }
 
 // Opened: the engine keeps no audit.
 func (h localHost) Opened(*Call, Read) {}
+
+// DailyOwn: the space's own daily source always counts.
+func (h localHost) DailyOwn(*Call) (bool, error) { return true, nil }
+
+// Daily: the engine has no administrators, so only the space's own source is there.
+func (h localHost) Daily(*Call) (Daily, error) { return Daily{Own: true}, nil }
 
 // Room is always there: the engine has no quotas.
 func (h localHost) Room(*Call, int64) error { return nil }

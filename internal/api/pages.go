@@ -2,15 +2,11 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"petalbook.app/server/internal/drafts"
 	"petalbook.app/server/internal/page"
-	"petalbook.app/server/internal/space"
 )
 
 func toDraftResp(d *drafts.Draft) *draftResp {
@@ -57,43 +53,6 @@ func (s *server) getPage(c *call) {
 		out.Committed = toCommittedResp(s.drafts.Committed(c.sp.Info.ID, id, c.user().ID, p.Rev))
 	}
 	writeJSON(c.w, http.StatusOK, out)
-}
-
-func (s *server) createPage(c *call) {
-	var req struct {
-		Folder string    `json:"folder"`
-		Meta   page.Meta `json:"meta"`
-		Body   string    `json:"body"`
-		// Template is the template to make the page from: absent for the
-		// folder's (or the quick-note) default, "" for none.
-		Template *string `json:"template"`
-		// TZ is the client's offset in minutes east of UTC, for the variables.
-		TZ *int `json:"tz"`
-	}
-	if !s.readJSON(c.w, c.r, &req, true) {
-		return
-	}
-	in := space.CreateInput{Folder: req.Folder, Meta: req.Meta, Body: req.Body}
-	tz := 0
-	if req.TZ != nil {
-		if *req.TZ < -840 || *req.TZ > 840 {
-			writeError(c.w, http.StatusBadRequest, "invalid", "Tz is minutes east of UTC, from -840 to 840.")
-			return
-		}
-		tz = *req.TZ
-	}
-	// A page made in the inbox is a quick note.
-	if err := c.sp.Space.ApplyTemplate(&in, req.Template, req.Folder != "" && page.NameKey(strings.Trim(req.Folder, "/")) == page.NameKey(c.sp.Info.Inbox), tz); err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	p, err := c.sp.Space.Create(s.author(c), in)
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	c.w.Header().Set("Location", "/api/spaces/"+url.PathEscape(c.sp.Info.ID)+"/pages/"+url.PathEscape(p.ID))
-	writeJSON(c.w, http.StatusCreated, toPage(p))
 }
 
 // saveRequest is the body of a save and of a draft.
@@ -174,25 +133,6 @@ func (s *server) patchProps(c *call) {
 	writeJSON(c.w, http.StatusOK, toPage(p))
 }
 
-func (s *server) movePage(c *call) {
-	id, ok := s.pageID(c)
-	if !ok {
-		return
-	}
-	var req struct {
-		Folder string `json:"folder"`
-	}
-	if !s.readJSON(c.w, c.r, &req, false) {
-		return
-	}
-	p, err := c.sp.Space.Move(s.author(c), id, req.Folder)
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	writeJSON(c.w, http.StatusOK, toPage(p))
-}
-
 func (s *server) deletePage(c *call) {
 	id, ok := s.pageID(c)
 	if !ok {
@@ -203,54 +143,6 @@ func (s *server) deletePage(c *call) {
 		return
 	}
 	c.w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *server) createFolder(c *call) {
-	var req struct {
-		Path string `json:"path"`
-	}
-	if !s.readJSON(c.w, c.r, &req, false) {
-		return
-	}
-	path, err := c.sp.Space.CreateFolder(s.author(c), req.Path)
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	writeJSON(c.w, http.StatusCreated, struct {
-		Path string `json:"path"`
-	}{path})
-}
-
-// putTag sets or removes the colour of a tag.
-func (s *server) putTag(c *call) {
-	tag := c.r.PathValue("tag")
-	// Absent and null both take the colour away; anything else must be text.
-	var req struct {
-		Color json.RawMessage `json:"color"`
-	}
-	if !s.readJSON(c.w, c.r, &req, false) {
-		return
-	}
-	color := ""
-	if raw := strings.TrimSpace(string(req.Color)); raw != "" && raw != "null" {
-		if err := json.Unmarshal(req.Color, &color); err != nil || color == "" {
-			writeError(c.w, http.StatusBadRequest, "invalid", "Color must be the name of a colour, a colour written #rrggbb, or null.")
-			return
-		}
-		// Answered and stored in one form: lower case.
-		if norm, ok := space.NormalTagColor(color); ok {
-			color = norm
-		}
-	}
-	if err := c.sp.Space.SetTagColor(s.author(c), tag, color); err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Tag   string `json:"tag"`
-		Color string `json:"color,omitempty"`
-	}{tag, color})
 }
 
 // batchPages moves or deletes several pages as one change.
@@ -369,18 +261,6 @@ func (s *server) deleteFolder(c *call) {
 		return
 	}
 	c.w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *server) reindex(c *call) {
-	st, err := c.sp.Space.Reindex()
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Pages int   `json:"pages"`
-		Ms    int64 `json:"ms"`
-	}{st.Pages, st.Elapsed.Milliseconds()})
 }
 
 // --- drafts ------------------------------------------------------------------

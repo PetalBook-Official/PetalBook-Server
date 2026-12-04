@@ -75,6 +75,12 @@ type Host interface {
 	// Opened notes that the caller opened or downloaded something, for the
 	// audit of reads and of views: nothing in the engine, which has no audit.
 	Opened(c *Call, what Read)
+	// DailyOwn says whether the caller's space may have a daily source of its
+	// own (what GET …/daily/settings reports as in effect).
+	DailyOwn(c *Call) (bool, error)
+	// Daily is the administrators' part of the daily text, read before the
+	// space's own source is.
+	Daily(c *Call) (Daily, error)
 	// Session is the body of GET /api/session: who is asking, as the host
 	// knows them.
 	Session(c *Call) (any, error)

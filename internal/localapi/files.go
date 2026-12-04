@@ -2,6 +2,7 @@ package localapi
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"path"
 	"strings"
@@ -108,3 +109,63 @@ func NoneMatch(header, tag string) bool {
 	}
 	return false
 }
+
+func (h *Handlers) PutAsset(c *Call) {
+	id, ok := h.pageID(c)
+	if !ok {
+		return
+	}
+	name := c.R.URL.Query().Get("name")
+	if strings.TrimSpace(name) == "" {
+		WriteError(c.W, http.StatusBadRequest, "invalid", "Give the file's name in the name parameter.")
+		return
+	}
+	max := h.host.FileLimit(c)
+	// The declared length is judged first: a file that says it is too large is
+	// refused before a byte of it is read.
+	if n := c.R.ContentLength; n > max {
+		TooLarge(c.W, max, n, name)
+		return
+	}
+	// The server's read timeout is sized for JSON; a file over a slow link
+	// needs longer. A failure to extend it only means the default applies.
+	// The write deadline runs from when the request began, so it moves as well.
+	rc := http.NewResponseController(c.W)
+	_ = rc.SetReadDeadline(time.Now().Add(uploadTimeout))
+	_ = rc.SetWriteDeadline(time.Now().Add(uploadTimeout + time.Minute))
+	data, err := io.ReadAll(http.MaxBytesReader(c.W, c.R.Body, max))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			TooLarge(c.W, max, 0, name)
+		} else {
+			WriteError(c.W, http.StatusBadRequest, "invalid", "Could not read the file.")
+		}
+		return
+	}
+	if len(data) == 0 {
+		WriteError(c.W, http.StatusBadRequest, "invalid", "The file is empty.")
+		return
+	}
+	if err := h.host.Room(c, int64(len(data))); err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	a, err := c.Space.Space.PutAsset(h.host.Author(c), id, name, data)
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	status := http.StatusOK
+	if a.Created {
+		status = http.StatusCreated
+	}
+	WriteJSON(c.W, status, struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	}{"/" + a.Rel, a.Name, a.Size})
+}
+
+// uploadTimeout is how long the body of an upload may take to arrive.
+const uploadTimeout = 10 * time.Minute

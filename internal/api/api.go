@@ -147,8 +147,6 @@ type server struct {
 	// shared are the handlers the server shares with the engine (internal/localapi),
 	// run with serverHost.
 	shared *localapi.Handlers
-	// importing lets one import run at a time (see importMarkdown).
-	importing chan struct{}
 	// confirms are the tokens of the confirmations; views the views of spaces
 	// that administrators opened (see confirm.go and adminview.go).
 	confirms *confirmStore
@@ -316,7 +314,7 @@ func New(opt Options) *Handler {
 		}
 	}
 	s := &server{opt: opt, log: opt.Logger, settings: settings.Of(opt.Store), auth: opt.Auth, spaces: opt.Spaces, drafts: opt.Drafts, tokens: opt.Tokens, oauth: opt.OAuth, single: opt.Auth == nil, started: time.Now(),
-		origins: map[string]bool{}, originHosts: map[string]bool{}, importing: make(chan struct{}, 1),
+		origins: map[string]bool{}, originHosts: map[string]bool{},
 		confirms: newConfirmStore(), views: newViewTable(), viewsAs: newViewAsTable(), consoles: newOnceAnHour(maxConsoleAudit), activities: newOnceAnHour(maxActivityAudit), now: opt.Now}
 	if s.now == nil {
 		s.now = time.Now

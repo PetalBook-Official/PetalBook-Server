@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
 )
@@ -66,14 +65,4 @@ func (s *server) withFileLimit(c *call) {
 		return
 	}
 	c.r = c.r.WithContext(space.ContextWithMaxFile(c.r.Context(), s.fileLimit(c)))
-}
-
-// pageFileSize is the size of the file of a page with this header and body.
-func pageFileSize(meta page.Meta, body string) int64 {
-	doc := page.Parse(nil)
-	if err := doc.SetMeta(meta); err != nil {
-		return int64(len(body))
-	}
-	doc.SetBody(body)
-	return int64(len(doc.Bytes()))
 }

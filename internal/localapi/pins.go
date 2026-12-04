@@ -1,6 +1,7 @@
 package localapi
 
 import (
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -69,4 +70,60 @@ func PinsPage(sp *space.Space, folder, cur string) (indexCursor, rev string, err
 
 func (e *ErrPinsMoved) Error() string {
 	return "The pinned pages changed since the first page of this listing; list it again from the first page."
+}
+
+// pinPage pins a page at the end of a folder's pins (or ahead of one that is
+// pinned), or takes one off them. Both are idempotent.
+func (h *Handlers) PinPage(c *Call) {
+	var req struct {
+		Folder string `json:"folder"`
+		Pin    string `json:"pin"`
+		Before string `json:"before"`
+		Unpin  string `json:"unpin"`
+	}
+	if !h.readJSON(c.W, c.R, &req, false) {
+		return
+	}
+	var (
+		l   space.PinList
+		err error
+	)
+	switch {
+	case (req.Pin == "") == (req.Unpin == ""):
+		WriteError(c.W, http.StatusBadRequest, "invalid", "Give the id of one page to pin or to unpin.")
+		return
+	case req.Pin != "":
+		l, err = c.Space.Space.PinPage(h.host.Author(c), req.Folder, req.Pin, req.Before)
+	case req.Before != "":
+		WriteError(c.W, http.StatusBadRequest, "invalid", "Before is for pinning a page.")
+		return
+	default:
+		l, err = c.Space.Space.UnpinPage(h.host.Author(c), req.Folder, req.Unpin)
+	}
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	WriteJSON(c.W, http.StatusOK, ToPins(req.Folder, l))
+}
+
+// putPins puts the pinned pages of a folder in a new order. It takes as many
+// as the folder has pinned, also more than MaxFolderPins written by hand: the
+// limit is on adding a pin, and a reorder adds none. OrderPins refuses a list
+// that is not the pins as they are, before it looks at the ids one by one.
+func (h *Handlers) PutPins(c *Call) {
+	var req struct {
+		Folder  string   `json:"folder"`
+		BaseRev string   `json:"baseRev"`
+		Pins    []string `json:"pins"`
+	}
+	if !h.readJSON(c.W, c.R, &req, false) {
+		return
+	}
+	l, err := c.Space.Space.OrderPins(h.host.Author(c), req.Folder, req.BaseRev, req.Pins)
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	WriteJSON(c.W, http.StatusOK, ToPins(req.Folder, l))
 }

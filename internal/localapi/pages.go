@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/index"
+	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
 )
 
@@ -317,4 +318,120 @@ func (h *Handlers) GetSpaceTenant(c *Call) {
 	WriteJSON(c.W, http.StatusOK, struct {
 		Tenant string `json:"tenant"`
 	}{c.Space.Tenant})
+}
+
+func (h *Handlers) CreatePage(c *Call) {
+	var req struct {
+		Folder string    `json:"folder"`
+		Meta   page.Meta `json:"meta"`
+		Body   string    `json:"body"`
+		// Template is the template to make the page from: absent for the
+		// folder's (or the quick-note) default, "" for none.
+		Template *string `json:"template"`
+		// TZ is the client's offset in minutes east of UTC, for the variables.
+		TZ *int `json:"tz"`
+	}
+	if !h.readJSON(c.W, c.R, &req, true) {
+		return
+	}
+	in := space.CreateInput{Folder: req.Folder, Meta: req.Meta, Body: req.Body}
+	tz := 0
+	if req.TZ != nil {
+		if *req.TZ < -840 || *req.TZ > 840 {
+			WriteError(c.W, http.StatusBadRequest, "invalid", "Tz is minutes east of UTC, from -840 to 840.")
+			return
+		}
+		tz = *req.TZ
+	}
+	// A page made in the inbox is a quick note.
+	if err := c.Space.Space.ApplyTemplate(&in, req.Template, req.Folder != "" && page.NameKey(strings.Trim(req.Folder, "/")) == page.NameKey(c.Space.Inbox), tz); err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	p, err := c.Space.Space.Create(h.host.Author(c), in)
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	c.W.Header().Set("Location", "/api/spaces/"+url.PathEscape(c.Space.ID)+"/pages/"+url.PathEscape(p.ID))
+	WriteJSON(c.W, http.StatusCreated, ToPage(p))
+}
+
+func (h *Handlers) MovePage(c *Call) {
+	id, ok := h.pageID(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Folder string `json:"folder"`
+	}
+	if !h.readJSON(c.W, c.R, &req, false) {
+		return
+	}
+	p, err := c.Space.Space.Move(h.host.Author(c), id, req.Folder)
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	WriteJSON(c.W, http.StatusOK, ToPage(p))
+}
+
+func (h *Handlers) CreateFolder(c *Call) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if !h.readJSON(c.W, c.R, &req, false) {
+		return
+	}
+	path, err := c.Space.Space.CreateFolder(h.host.Author(c), req.Path)
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	WriteJSON(c.W, http.StatusCreated, struct {
+		Path string `json:"path"`
+	}{path})
+}
+
+// putTag sets or removes the colour of a tag.
+func (h *Handlers) PutTag(c *Call) {
+	tag := c.R.PathValue("tag")
+	// Absent and null both take the colour away; anything else must be text.
+	var req struct {
+		Color json.RawMessage `json:"color"`
+	}
+	if !h.readJSON(c.W, c.R, &req, false) {
+		return
+	}
+	color := ""
+	if raw := strings.TrimSpace(string(req.Color)); raw != "" && raw != "null" {
+		if err := json.Unmarshal(req.Color, &color); err != nil || color == "" {
+			WriteError(c.W, http.StatusBadRequest, "invalid", "Color must be the name of a colour, a colour written #rrggbb, or null.")
+			return
+		}
+		// Answered and stored in one form: lower case.
+		if norm, ok := space.NormalTagColor(color); ok {
+			color = norm
+		}
+	}
+	if err := c.Space.Space.SetTagColor(h.host.Author(c), tag, color); err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	WriteJSON(c.W, http.StatusOK, struct {
+		Tag   string `json:"tag"`
+		Color string `json:"color,omitempty"`
+	}{tag, color})
+}
+
+func (h *Handlers) Reindex(c *Call) {
+	st, err := c.Space.Space.Reindex()
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	WriteJSON(c.W, http.StatusOK, struct {
+		Pages int   `json:"pages"`
+		Ms    int64 `json:"ms"`
+	}{st.Pages, st.Elapsed.Milliseconds()})
 }

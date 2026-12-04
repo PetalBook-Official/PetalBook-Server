@@ -112,3 +112,30 @@ func (l *ViewList) UnmarshalJSON(data []byte) error {
 	*l = out
 	return nil
 }
+
+// putViews replaces the views of a folder or a tag.
+func (h *Handlers) PutViews(c *Call) {
+	var req struct {
+		Folder  *string   `json:"folder"`
+		Tag     string    `json:"tag"`
+		BaseRev string    `json:"baseRev"`
+		Views   *ViewList `json:"views"`
+	}
+	if !h.readJSONMax(c.W, c.R, &req, false, space.MaxViewsBody) {
+		return
+	}
+	if req.BaseRev == "" {
+		WriteError(c.W, http.StatusBadRequest, "invalid", "A change needs baseRev, the rev of the views it started from.")
+		return
+	}
+	if req.Views == nil {
+		WriteError(c.W, http.StatusBadRequest, "invalid", "A change needs views, the whole list the folder or tag is to have.")
+		return
+	}
+	l, err := c.Space.Space.PutViews(h.host.Author(c), space.ViewScope{Folder: req.Folder, Tag: req.Tag}, req.BaseRev, []space.View(*req.Views))
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	WriteJSON(c.W, http.StatusOK, ToViews(l))
+}

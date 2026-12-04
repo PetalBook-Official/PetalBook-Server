@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
 )
 
@@ -47,4 +48,72 @@ func (h *Handlers) GetTemplate(c *Call) {
 		return
 	}
 	WriteJSON(c.W, http.StatusOK, ToTemplate(*t, true))
+}
+
+func (h *Handlers) PutTemplate(c *Call) {
+	var req struct {
+		BaseRev string     `json:"baseRev"`
+		Meta    *page.Meta `json:"meta"`
+		Body    *string    `json:"body"`
+	}
+	if !h.readJSON(c.W, c.R, &req, false) {
+		return
+	}
+	var meta page.Meta
+	if req.Meta != nil {
+		meta = *req.Meta
+	}
+	body := ""
+	if req.Body != nil {
+		body = *req.Body
+	}
+	t, err := c.Space.Space.PutTemplate(h.host.Author(c), c.R.PathValue("name"), req.BaseRev, meta, body)
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	WriteJSON(c.W, http.StatusOK, ToTemplate(*t, true))
+}
+
+func (h *Handlers) DeleteTemplate(c *Call) {
+	err := c.Space.Space.DeleteTemplate(h.host.Author(c), c.R.PathValue("name"), c.R.URL.Query().Get("baseRev"))
+	if errors.Is(err, space.ErrNotFound) {
+		WriteError(c.W, http.StatusNotFound, "not_found", "No such template.")
+		return
+	}
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	c.W.WriteHeader(http.StatusNoContent)
+}
+
+// putTemplateDefaults sets the default template of a folder, or the quick-note one.
+func (h *Handlers) PutTemplateDefaults(c *Call) {
+	var req struct {
+		Folder    *string `json:"folder"`
+		Template  *string `json:"template"`
+		QuickNote *string `json:"quickNote"`
+	}
+	if !h.readJSON(c.W, c.R, &req, false) {
+		return
+	}
+	var (
+		d   space.TemplateDefaults
+		err error
+	)
+	switch {
+	case req.Folder != nil && req.QuickNote == nil && req.Template != nil:
+		d, err = c.Space.Space.SetFolderTemplate(h.host.Author(c), *req.Folder, *req.Template)
+	case req.QuickNote != nil && req.Folder == nil && req.Template == nil:
+		d, err = c.Space.Space.SetQuickNoteTemplate(h.host.Author(c), *req.QuickNote)
+	default:
+		WriteError(c.W, http.StatusBadRequest, "invalid", `Send {"folder": …, "template": …} or {"quickNote": …}.`)
+		return
+	}
+	if err != nil {
+		h.fail(c.W, err)
+		return
+	}
+	WriteJSON(c.W, http.StatusOK, ToTemplateDefaults(d))
 }

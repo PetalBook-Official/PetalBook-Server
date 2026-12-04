@@ -10,7 +10,6 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -626,7 +625,6 @@ type apiBody struct {
 const (
 	codeHeaderNoValue    = "header_missing"
 	codeHeaderValueAgain = "header_reenter"
-	codeSkipTooLarge     = "skip_too_large"
 	codeBuiltin          = "builtin"
 	codeAPINotFound      = "api_not_found"
 )
@@ -1262,23 +1260,6 @@ func nearToday(date string, now time.Time, tz *int) bool {
 	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
 	diff := d.Sub(today)
 	return diff >= -24*time.Hour && diff <= 24*time.Hour
-}
-
-func parseTZ(v url.Values) (*int, bool) {
-	raw := v.Get("tz")
-	if raw == "" {
-		return nil, true
-	}
-	n, ok := atoiRange(raw, -840, 840)
-	if !ok {
-		return nil, false
-	}
-	return &n, true
-}
-
-func atoiRange(s string, lo, hi int) (int, bool) {
-	n, err := strconv.Atoi(s)
-	return n, err == nil && n >= lo && n <= hi
 }
 
 // spaceSources are the sources of a space's own list for a reader's language,

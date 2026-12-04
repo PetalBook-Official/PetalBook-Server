@@ -1,8 +1,10 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
+	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/space"
@@ -62,6 +64,45 @@ func (h serverHost) Opened(c *localapi.Call, what localapi.Read) {
 	case localapi.DownloadFile:
 		h.s.activity(sc, "file_downloaded", "path", what.Subject)
 	}
+}
+
+// DailyOwn says whether the caller's tenant lets spaces have a daily source of
+// their own; in single-user mode they always may.
+func (h serverHost) DailyOwn(c *localapi.Call) (bool, error) {
+	if h.s.single {
+		return true, nil
+	}
+	allow, err := h.s.dailyAllowFor(c.R.Context(), c.Tenant)
+	return allow.Own, err
+}
+
+// Daily is what the administrators decided about the daily text of the
+// caller's tenant. It reads the site's and the tenant's settings first, then
+// the permissions, as the handler always has; the text the administrators
+// give is fetched only when the space has none of its own.
+func (h serverHost) Daily(c *localapi.Call) (localapi.Daily, error) {
+	if h.s.single {
+		return localapi.Daily{Own: true}, nil
+	}
+	sc := callOf(c)
+	site, err := h.s.loadSiteFor(c.R.Context(), c.Tenant)
+	if err != nil {
+		return localapi.Daily{}, err
+	}
+	allow, err := h.s.dailyAllowFor(c.R.Context(), c.Tenant)
+	if err != nil {
+		return localapi.Daily{}, err
+	}
+	return localapi.Daily{Own: allow.Own, Fetch: func(date string, skip int, lang string, tz *int) (*localapi.Fetched, string, error) {
+		q, reason, err := h.s.siteDaily(sc, site, date, skip, lang, tz)
+		switch {
+		case errors.Is(err, dailyfetch.ErrRateLimited):
+			return nil, "", localapi.ErrDailyRateLimited
+		case err != nil || q == nil:
+			return nil, reason, err
+		}
+		return &localapi.Fetched{Quote: q, Origin: q.origin}, "", nil
+	}}, nil
 }
 
 func (h serverHost) Session(c *localapi.Call) (any, error) { return h.s.session(callOf(c)) }

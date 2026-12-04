@@ -46,6 +46,8 @@ type Handlers struct {
 	bgMu     sync.Mutex // guards bgClosed and the Adds to bg
 	bgClosed bool       // Close has begun: no background work starts any more
 	bg       sync.WaitGroup
+	// importing lets one import run at a time (see ImportMarkdown).
+	importing chan struct{}
 }
 
 // New returns the handlers.
@@ -65,7 +67,7 @@ func New(opt Options) *Handlers {
 	if opt.Version == "" {
 		opt.Version = "dev"
 	}
-	h := &Handlers{opt: opt, host: opt.Host, log: opt.Logger}
+	h := &Handlers{opt: opt, host: opt.Host, log: opt.Logger, importing: make(chan struct{}, 1)}
 	if h.log == nil {
 		h.log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
