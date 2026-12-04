@@ -137,7 +137,7 @@ Sources (checked 2026-12-03):
 | Ready | `onReady` is a test hook only; the listening address is printed in a text log line, not in a form a program should parse | `cmd/petalbook/serve.go` |
 | Web UI | Embedded by `make release` into `internal/webdist/dist` (`webdist` holds only the embed; `webui` takes the file system as an argument and imports no internal package); served as a single-page app with a strict CSP (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`) | `internal/webdist/webdist.go`, `internal/webui/webui.go`, `Makefile` |
 | Mode and version for the web | `GET /api/meta` gives `version`, `maxUpload`, `maxImport`, `spaces`; `GET /api/session` gives `mode` (`single` or `accounts`) and the user; `GET /api/settings` gives the `features` map | `internal/api/accounts.go`, `internal/api/settings.go`, docs/api.md "Meta" |
-| Contract tests | `make contract` runs `scripts/contract.sh ./petalbook`: the suite `web/src/api/contract.test.ts` once against `serve --space` (single-user, selected when no contract user is set) and once against `serve --data`; every JSON answer is checked against `web/src/api/fixtures/recorded/shapes.json`. `make contract-engine` runs the single-user half against `./petalbook-engine` | `Makefile`, `scripts/contract.sh` |
+| Contract tests | The server's `make contract` runs Core's `scripts/contract.sh ./petalbook` from the tree of the pinned Core version (`.core/<version>`, made by `make core-tree`): the suite `web/src/api/contract.test.ts` once against `serve --space` (single-user, selected when no contract user is set) and once against `serve --data`; every JSON answer is checked against `web/src/api/fixtures/recorded/shapes.json`. Core's own `make contract` runs the single-user half against `./petalbook-engine` | `Makefile`; Core's `scripts/contract.sh` |
 | Git | The engine runs the `git` program (looked up on `PATH`; on macOS the real git behind the Xcode shim). There is no flag to name it | `internal/gitstore/runner.go` |
 | Builds | `CGO_ENABLED=0` cross-compiles both commands for Windows, macOS and Linux; `make cross-compile` builds them. Sizes in §5 (the server 44.6 MB and the engine 19.2 MB before the web is embedded). SQLite is pure Go (`modernc.org/sqlite`). CI runs the tests on Linux only; the binaries have never been run on Windows or macOS | `go.mod`, `.github/workflows/ci.yml`, `Makefile` |
 
@@ -278,13 +278,13 @@ The engine set's rule is unchanged (no `net/http` below it).
 
 **Proof.**
 
-- `make contract-engine` builds the engine and runs the single-user half of
-  `scripts/contract.sh` against it (`PETALBOOK_CONTRACT_SINGLE_ONLY=1`; the
+- Core's `make contract` builds the engine and runs the single-user half of
+  Core's `scripts/contract.sh` against it (`PETALBOOK_CONTRACT_SINGLE_ONLY=1`; the
   accounts half does not apply). The shapes check stays on, so the engine is
   held to the server's recorded JSON shapes; recording is never done against
   it. It passes the same 196 tests the server's single-user half does. It runs
-  in CI as one more step of the postgres job, and `make check-full` runs it on
-  the release build, with the web embedded.
+  in Core's CI; the server runs Core's suite, from the tree of the pinned
+  version, against its own binary.
 - `make cross-compile` builds both commands, `CGO_ENABLED=0`; `make
   release-engine` builds the engine with the web embedded.
 - An engine test starts the real command, sends `SIGTERM` and checks that what
@@ -1061,9 +1061,9 @@ run takes the suite from that version in the module cache
 client layer, `--app-launch`, `--git`, `shell.ts`); the server its Go job and
 contract run against the pinned Core; PetalBook-Desktop the shell's tests, and
 its three-system builds on a tag and by manual dispatch. A per-pull-request
-desktop build is asked first. The engine's contract run is a step of the
-existing postgres job here (`make contract-engine`), not a job of its own, and
-moves to Core's CI with the engine.
+desktop build is asked first. The engine's contract run is Core's `make contract`, in
+Core's CI; the server's postgres job runs Core's suite from the tree of the
+pinned version against the server (`make contract`).
 
 ## 13. Decisions and the open question
 
