@@ -44,7 +44,7 @@ Start with spaces_list: it says which spaces you may use, what you may do in eac
 - Find pages: pages_search for words, pages_query for folder, tag, date and typed-field conditions (filter, sort). Both return page items without bodies, newest first unless sorted; pass "next" back as "cursor" for the following page.
 - Read a page with page_get (by id or by path). A long body comes in pieces of at most 128 KiB: repeat with offset = next until next is null.
 - Change a page with page_update, passing the rev you read as baseRev. To change a few places in a long text give edits (each "old" must occur exactly once) instead of the whole body. On a conflict read the page again and redo the change.
-- page_create makes a page, page_move moves it to a folder, page_tag adds and removes tags of one page. tag_rename gives a tag another name in every page, and tag_merge puts a tag into another one that exists (the first name is gone after it, and its colour and saved views may be too); both take the number of pages from tags_list as "pages", and answer tag_changed if the tag is on another number now. Nothing is ever deleted through this server.
+- page_create makes a page, page_move moves it to a folder, page_tag adds and removes tags of one page. tag_rename gives a tag another name in every page, and tag_merge puts a tag into another one that exists (the first name is gone after it, and its colour and saved views may be too); both take the number of pages from tags_list as "pages", and answer tag_changed if the tag is on another number now. folder_pin and folder_unpin pin a page at the top of its folder's listing (pages_query with pinsFirst lists them first), or take it off again. Nothing is ever deleted through this server.
 - A result larger than 1 MiB is refused with too_large: repeat the same request with a smaller limit.`
 
 // mcpIdentity is who a request to /mcp is from, kept in the request's context
@@ -296,6 +296,11 @@ func (s *server) toolError(err error) *mcpError {
 	if errors.As(err, &tlg) {
 		return &mcpError{Code: "too_large", Message: "The tag is on more pages than one change may rewrite.",
 			Details: map[string]any{"current": map[string]any{"pages": tlg.Pages, "max": tlg.Max}}}
+	}
+	var ple *space.PinLimitError
+	if errors.As(err, &ple) {
+		return &mcpError{Code: "pin_limit", Message: "The folder has as many pinned pages as it may; unpin one first with folder_unpin.",
+			Details: map[string]any{"current": map[string]any{"max": ple.Max}}}
 	}
 	w := &memWriter{h: http.Header{}}
 	s.fail(w, err)

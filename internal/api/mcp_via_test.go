@@ -97,7 +97,7 @@ func TestMCPWithTheSDKClient(t *testing.T) {
 				t.Fatalf("%s: %v", name, err)
 			}
 			tools, err := cs.ListTools(ctx, nil)
-			if err != nil || len(tools.Tools) != 15 {
+			if err != nil || len(tools.Tools) != 17 {
 				t.Fatalf("%s: %v %v", name, tools, err)
 			}
 			for _, tl := range tools.Tools {

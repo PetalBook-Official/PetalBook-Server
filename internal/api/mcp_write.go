@@ -16,6 +16,8 @@ func (t *mcpTools) addWriteTools() {
 	addTool(t, "page_move", "Move a page to a folder (made if needed; \"\" is the top level). The links to the page follow. With baseRev the answer is conflict if the page changed since. Needs write.", true, nil, t.pageMove)
 	addToolWith(t, "tag_rename", "Give a tag another name in every page that has it, in the templates and in the tags file (its colour and saved views go with it), as one change. pages is the number of pages the tag is on now (from tags_list): if it is on another number, the answer is tag_changed with the current number and nothing is written. If a tag named to exists already the answer is exists: use tag_merge. Tags match exactly (a does not match a/b, and Foo is not foo). Needs write.", true, toolHints{idempotent: true}, nil, t.tagRename)
 	addToolWith(t, "tag_merge", "Put a tag into another tag that exists: every page that has from has into instead (once), and the colour and saved views of from are folded into into (its colour wins; the colour of from is kept only if into has none; if no tag named into exists, this is a plain rename). The two cannot be told apart afterwards, which is why this tool is marked destructive. pages is the number of pages from is on now (from tags_list); tag_changed with the current number if it is another. If the saved views of the two together would be more than 20 the answer is views_full and nothing is written. Needs write.", true, toolHints{destructive: true, idempotent: true}, nil, t.tagMerge)
+	addToolWith(t, "folder_pin", "Pin a page at the top of its folder's listing, for everyone who uses the space: at the end of the folder's pins, or ahead of the pinned page before. The page must be in the folder (invalid otherwise) and a folder has at most 20 pins (pin_limit). Pinning a page that is pinned changes nothing. Only pages can be pinned. Needs write.", true, toolHints{idempotent: true}, nil, t.folderPin)
+	addToolWith(t, "folder_unpin", "Take a page off the pins of its folder. A page that is not pinned is not an error. The page itself is not touched. Needs write.", true, toolHints{idempotent: true}, nil, t.folderUnpin)
 	addTool(t, "page_tag", "Add and remove tags of a page, keeping the other tags in their order and everything else byte for byte. Without baseRev it applies to the page as it is now; with it, conflict if the page changed since. Needs write.", true, nil, t.pageTag)
 }
 
@@ -480,4 +482,45 @@ func (t *mcpTools) pageTag(c *mcpCall, in tagIn) (any, error) {
 		return putBuiltin(meta, "tags", tagValue(next)), body, nil
 	}
 	return t.writePage(c, in.Space, in.ID, in.BaseRev, false, produce)
+}
+
+// --- folder_pin and folder_unpin ------------------------------------------------
+
+type pinIn struct {
+	Space  string `json:"space,omitempty" jsonschema:"space id from spaces_list; may be left out in single-user mode"`
+	Folder string `json:"folder" jsonschema:"the folder the page is in (\"\" is the top level)"`
+	ID     string `json:"id" jsonschema:"the page's id"`
+	Before string `json:"before,omitempty" jsonschema:"the id of a page that is pinned in the folder: pin this one ahead of it"`
+}
+
+type unpinIn struct {
+	Space  string `json:"space,omitempty" jsonschema:"space id from spaces_list; may be left out in single-user mode"`
+	Folder string `json:"folder" jsonschema:"the folder the page is pinned in (\"\" is the top level)"`
+	ID     string `json:"id" jsonschema:"the page's id"`
+}
+
+func (t *mcpTools) folderPin(c *mcpCall, in pinIn) (any, error) {
+	h, err := c.open(in.Space, true)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Release()
+	l, err := h.Space.PinPage(c.author(), in.Folder, in.ID, in.Before)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"folder": in.Folder, "pins": l.Pins, "rev": l.Rev}, nil
+}
+
+func (t *mcpTools) folderUnpin(c *mcpCall, in unpinIn) (any, error) {
+	h, err := c.open(in.Space, true)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Release()
+	l, err := h.Space.UnpinPage(c.author(), in.Folder, in.ID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"folder": in.Folder, "pins": l.Pins, "rev": l.Rev}, nil
 }

@@ -606,6 +606,8 @@ func TestMCPToolHints(t *testing.T) {
 		}
 		want["tag_rename"] = hint{false, false, true}
 		want["tag_merge"] = hint{false, true, true}
+		want["folder_pin"] = hint{false, false, true}
+		want["folder_unpin"] = hint{false, false, true}
 		r := e.w.rpc("tools/list", nil).want(t, 200, "")
 		got := 0
 		for _, x := range r.body["result"].(map[string]any)["tools"].([]any) {
@@ -627,6 +629,87 @@ func TestMCPToolHints(t *testing.T) {
 		}
 		if got != len(want) {
 			t.Errorf("%d tools listed, %d expected", got, len(want))
+		}
+	})
+}
+
+// Pinning pages in a folder through MCP: the tools need write, the listing with
+// pinsFirst has the pinned section first and leaves those pages out of the
+// rows, and the refusals are the API's.
+func TestMCPFolderPins(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		var ids []string
+		for _, title := range []string{"甲", "乙", "丙", "丁"} {
+			ids = append(ids, e.create(t, map[string]any{"title": title, "folder": "文案"})["id"].(string))
+		}
+		other := e.create(t, map[string]any{"title": "别", "folder": "别处"})["id"].(string)
+
+		for _, n := range []string{"folder_pin", "folder_unpin"} {
+			if toolNames(t, e.r)[n] || !toolNames(t, e.w)[n] {
+				t.Errorf("%s: offered to a read credential, or not to a write one", n)
+			}
+		}
+		if r := e.r.tool("folder_pin", e.args("folder", "文案", "id", ids[0])); !r.isErr && r.rpcErr == nil {
+			t.Fatalf("a read credential pinned a page: %s", r.r.raw)
+		}
+
+		e.w.tool("folder_pin", e.args("folder", "文案", "id", other)).refused(t, "invalid")
+		e.w.tool("folder_pin", e.args("folder", "没有", "id", ids[0])).refused(t, "not_found")
+		e.w.tool("folder_pin", e.args("folder", "文案", "id", ids[0])).ok(t)
+		e.w.tool("folder_pin", e.args("folder", "文案", "id", ids[2])).ok(t)
+		r := e.w.tool("folder_pin", e.args("folder", "文案", "id", ids[3], "before", ids[0])).ok(t)
+		if got := strs(r.out["pins"]); strings.Join(got, ",") != strings.Join([]string{ids[3], ids[0], ids[2]}, ",") || r.out["rev"] == "" {
+			t.Fatalf("%v", r.out)
+		}
+		// The same call again changes nothing.
+		if r2 := e.w.tool("folder_pin", e.args("folder", "文案", "id", ids[3], "before", ids[0])).ok(t); r2.out["rev"] != r.out["rev"] {
+			t.Fatalf("%v", r2.out)
+		}
+
+		q := e.r.tool("pages_query", e.args("folder", "文案", "pinsFirst", true, "sort", "title")).ok(t)
+		if got := pageIDs(q.out["pinned"]); strings.Join(got, ",") != strings.Join([]string{ids[3], ids[0], ids[2]}, ",") || q.out["pinsRev"] != r.out["rev"] {
+			t.Fatalf("%v", q.out)
+		}
+		for _, it := range q.out["pinned"].([]any) {
+			if it.(map[string]any)["pinned"] != true {
+				t.Fatalf("%v", it)
+			}
+		}
+		if got := pageIDs(q.out["items"]); strings.Join(got, ",") != ids[1] {
+			t.Fatalf("rows %v, want only the page that is not pinned", got)
+		}
+		// Without pinsFirst the page is in its place, flagged.
+		plain := e.r.tool("pages_query", e.args("folder", "文案")).ok(t)
+		n := 0
+		for _, it := range plain.out["items"].([]any) {
+			if it.(map[string]any)["pinned"] == true {
+				n++
+			}
+		}
+		if n != 3 || plain.out["pinned"] != nil {
+			t.Fatalf("%v", plain.out)
+		}
+		// pinsFirst is for a folder's own listing.
+		e.r.tool("pages_query", e.args("pinsFirst", true)).refused(t, "invalid")
+		e.r.tool("pages_query", e.args("folder", "文案", "pinsFirst", true, "tag", []string{"x"})).refused(t, "invalid")
+
+		u := e.w.tool("folder_unpin", e.args("folder", "文案", "id", ids[0])).ok(t)
+		if got := strs(u.out["pins"]); strings.Join(got, ",") != strings.Join([]string{ids[3], ids[2]}, ",") {
+			t.Fatalf("%v", u.out)
+		}
+		e.w.tool("folder_unpin", e.args("folder", "文案", "id", ids[0])).ok(t)
+
+		// The limit.
+		for i := 0; i < 20; i++ {
+			id := e.create(t, map[string]any{"title": "多", "folder": "多"})["id"].(string)
+			e.w.tool("folder_pin", e.args("folder", "多", "id", id)).ok(t)
+		}
+		id := e.create(t, map[string]any{"title": "多", "folder": "多"})["id"].(string)
+		x := e.w.tool("folder_pin", e.args("folder", "多", "id", id)).refused(t, "pin_limit")
+		if x.out["details"].(map[string]any)["current"].(map[string]any)["max"] != float64(20) {
+			t.Fatalf("%v", x.out)
 		}
 	})
 }

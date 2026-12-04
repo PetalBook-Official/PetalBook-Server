@@ -7017,6 +7017,13 @@ listing is (at most 10 tags, 11 conditions, 500 values each). `limit` 1–200,
 default 50. `{"items": [Page item], "next"}`. `invalid` for what the REST
 listing refuses.
 
+`pinsFirst` (true) is `pins=first` of the REST listing (see "Folder pins"): for
+a folder's own listing only (`folder` given, no `recursive`, `tag`, `filter` or
+dates). The first page then also has `"pinned": [Page item]` and `"pinsRev"`, and
+`items` leaves the pinned pages out. The items of such a listing carry no `props`
+and no `rev` (read a page with `page_get`). A Page item has `"pinned": true` when
+the page is pinned in its folder, and nothing otherwise.
+
 ### `page_get`
 
 `{"space", "id"?, "path"?, "offset": 0}`: one page, by `id` or by `path`
@@ -7127,10 +7134,26 @@ would be more than 20). Annotations: not read only, **destructive** (the two
 tags cannot be told apart afterwards, and the colour and views of `from` may
 go), idempotent. Needs `write`.
 
+### `folder_pin`
+
+`{"space", "folder", "id", "before"?}`: as `POST …/folders/pins` with `pin`: the
+page goes at the end of the folder's pins, or ahead of the pinned page `before`.
+Returns `{"folder", "pins", "rev"}`. `invalid` when the page is not in the folder
+(only pages can be pinned), `not_found` for a folder that does not exist,
+`pin_limit` (details: `current.max`) at 20 pins. Pinning a page that is pinned
+changes nothing. Needs `write`. Annotations: not read only, not destructive,
+idempotent.
+
+### `folder_unpin`
+
+`{"space", "folder", "id"}`: as `POST …/folders/pins` with `unpin`. A page that
+is not pinned is not an error; the page itself is not touched. Same answer.
+Needs `write`. Annotations: not read only, not destructive, idempotent.
+
 Every tool carries `readOnlyHint`, `destructiveHint` and `idempotentHint`
 annotations; the tools that only read are read only and idempotent, `page_create`,
 `page_update`, `page_move` and `page_tag` are none of the three except as listed
-here.
+here (`folder_pin` and `folder_unpin` are idempotent too).
 
 There is no tool to delete pages or folders, to delete a tag, move folders, or
 change types, templates, settings or members.

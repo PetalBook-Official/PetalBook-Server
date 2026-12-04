@@ -37,7 +37,9 @@ type mcpItem struct {
 	Excerpt       string          `json:"excerpt"`
 	Props         json.RawMessage `json:"props,omitempty"`
 	PartialProps  []string        `json:"partialProps,omitempty"`
-	Rev           string          `json:"rev"`
+	// Rev is there with props: a listing of pinned pages first has neither (read the page with page_get).
+	Rev    string `json:"rev,omitempty"`
+	Pinned bool   `json:"pinned,omitempty"`
 }
 
 func toMCPItem(spaceID string, s index.Summary, types space.TypeResolver) mcpItem {
@@ -143,7 +145,7 @@ func (t *mcpTools) addReadTools() {
 	addTool(t, "tags_list", "List the tags of a space with the number of pages using each, its colour (if it has one) and when its newest page was changed, the most used first. Paged.", false, nil, t.tagsList)
 	addTool(t, "types_list", "List the page types of a space: the typed header fields of each (key, title, kind and, for a choice, its options) and the folders bound to it. Use the field keys in pages_query filters and sorts (sort \"prop:{key}\").", false, nil, t.typesList)
 	addTool(t, "pages_search", "Full-text search of the pages of a space, by relevance, with the matching as in the app's search box. Returns page items (no bodies) with an excerpt, tags and properties. Paged: pass next back as cursor.", false, nil, t.pagesSearch)
-	addTool(t, "pages_query", "List pages of a space by folder, tags, dates and conditions on typed fields, sorted. filter is a JSON array of {\"key\": field, \"op\": \"in\"|\"notIn\"|\"range\"|\"empty\"|\"notEmpty\"|\"contains\", \"values\": [...]} (range takes [from, to], either may be null). sort is updated, created, title or prop:{key}, with a leading - to reverse; the default is the most recently changed first. Paged: pass next back as cursor.", false, map[string]string{"filter": "array"}, t.pagesQuery)
+	addTool(t, "pages_query", "List pages of a space by folder, tags, dates and conditions on typed fields, sorted. filter is a JSON array of {\"key\": field, \"op\": \"in\"|\"notIn\"|\"range\"|\"empty\"|\"notEmpty\"|\"contains\", \"values\": [...]} (range takes [from, to], either may be null). sort is updated, created, title or prop:{key}, with a leading - to reverse; the default is the most recently changed first. Paged: pass next back as cursor. A folder's listing with pinsFirst puts its pinned pages in pinned (first page only) and leaves them out of items.", false, map[string]string{"filter": "array"}, t.pagesQuery)
 	addTool(t, "page_get", "Read a page by id or by path (as links name it, from the space root, e.g. Tang/暮雪.md): its header fields (meta), rev and body. A body larger than 128 KiB comes in pieces: repeat with offset = next until next is null. Keep the rev for page_update.", false, nil, t.pageGet)
 	addTool(t, "page_history", "The versions of a page, newest first: commit, time, author, change (add, edit, move, delete) and, for a change made through MCP or with an API token, via. Paged.", false, nil, t.pageHistory)
 	addTool(t, "page_version", "A page as it was in one version (a commit from page_history): header fields and body, the body in pieces as page_get.", false, nil, t.pageVersion)
@@ -409,6 +411,7 @@ type queryIn struct {
 	CreatedTo   string          `json:"createdTo,omitempty" jsonschema:"created on or before this day"`
 	Cursor      string          `json:"cursor,omitempty" jsonschema:"the next of the previous answer"`
 	Limit       int             `json:"limit,omitempty" jsonschema:"1 to 200, default 50"`
+	PinsFirst   bool            `json:"pinsFirst,omitempty" jsonschema:"with folder only (no recursive, tag, filter, dates): the pages pinned in the folder come first as pinned, and items leaves them out; the items then carry no props or rev"`
 }
 
 func (t *mcpTools) pagesSearch(c *mcpCall, in searchIn) (any, error) {
@@ -438,6 +441,10 @@ func (t *mcpTools) pagesQuery(c *mcpCall, in queryIn) (any, error) {
 		return nil, err
 	}
 	v := url.Values{"limit": {strconv.Itoa(limit)}, "props": {"1"}}
+	if in.PinsFirst {
+		v.Set("pins", "first")
+		v.Del("props")
+	}
 	for k, val := range map[string]string{"sort": in.Sort, "updatedFrom": in.UpdatedFrom, "updatedTo": in.UpdatedTo,
 		"createdFrom": in.CreatedFrom, "createdTo": in.CreatedTo, "cursor": in.Cursor} {
 		if val != "" {
@@ -466,6 +473,10 @@ func (t *mcpTools) list(c *mcpCall, spaceID string, v url.Values, folder *string
 	if err != nil {
 		return nil, err
 	}
+	pinsFirst, err := wantsPins(v, q, false)
+	if err != nil {
+		return nil, err
+	}
 	h, err := c.open(spaceID, false)
 	if err != nil {
 		return nil, err
@@ -476,11 +487,31 @@ func (t *mcpTools) list(c *mcpCall, spaceID string, v url.Values, folder *string
 		return nil, err
 	}
 	types := h.Space.TypeResolver()
-	items := make([]mcpItem, len(res.Items))
-	for i, it := range res.Items {
-		items[i] = toMCPItem(h.Info.ID, it, types)
+	pins := h.Space.PinResolver()
+	items := make([]mcpItem, 0, len(res.Items))
+	for _, it := range res.Items {
+		pinned := pins.Pinned(it.Folder, it.ID)
+		if pinned && pinsFirst {
+			continue
+		}
+		m := toMCPItem(h.Info.ID, it, types)
+		m.Pinned = pinned
+		items = append(items, m)
 	}
-	return map[string]any{"items": items, "next": res.Next}, nil
+	out := map[string]any{"items": items, "next": res.Next}
+	if pinsFirst && q.Cursor == "" {
+		sums, rev, err := h.Space.PinnedPages(*q.Folder)
+		if err != nil {
+			return nil, err
+		}
+		pinned := make([]mcpItem, len(sums))
+		for i, it := range sums {
+			pinned[i] = toMCPItem(h.Info.ID, it, types)
+			pinned[i].Pinned = true
+		}
+		out["pinned"], out["pinsRev"] = pinned, rev
+	}
+	return out, nil
 }
 
 // --- page_get, page_history, page_version ---------------------------------------------
