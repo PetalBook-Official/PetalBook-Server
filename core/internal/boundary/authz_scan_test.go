@@ -18,8 +18,6 @@ import (
 // every non-test Go file of Core and fails on any check rolechecks_test.go
 // finds; unlike a server's scan, no directory is allowed one. The server runs
 // the same scan over Core too.
-var coreScanDirs = []string{"cmd", "engine", "client", "internal", "testguard"}
-
 func TestNoRoleChecksInCore(t *testing.T) {
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
@@ -50,6 +48,25 @@ func TestNoRoleChecksInCore(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// A package of Core outside the directories the scan walks would never be
+// read by it, here or in a server. Every package is in a set (see
+// TestEveryPackageIsInASet), so it is enough that every package of the sets
+// lies under one of those directories.
+func TestRoleScanReachesEveryPackageOfTheSets(t *testing.T) {
+	walked := map[string]bool{}
+	for _, d := range coreScanDirs {
+		walked[d] = true
+	}
+	for _, set := range [][]string{enginePackages, clientPackages, testSupportPackages} {
+		for _, p := range set {
+			top, _, _ := strings.Cut(p, "/")
+			if !walked[top] {
+				t.Errorf("%s is under %s/, which the role-check scan does not walk: add the directory to coreScanDirs (rolechecks_test.go, in Core and in the server)", p, top)
+			}
 		}
 	}
 }

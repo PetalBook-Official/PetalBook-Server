@@ -37,9 +37,6 @@ import (
 // role check written there fails before a server takes that version.
 var authzScanAllowed = []string{"internal/authz/", "internal/store/"}
 
-// coreScanDirs are the directories of Core that hold its Go source.
-var coreScanDirs = []string{"cmd", "engine", "client", "internal", "testguard"}
-
 func TestNoRoleChecksOutsideAuthz(t *testing.T) {
 	found := scanRoleChecks(t, filepath.Join("..", ".."), []string{"internal", "cmd"}, authzScanAllowed)
 	// Core is read where the server builds it from, which may be the

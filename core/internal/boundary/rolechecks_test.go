@@ -186,3 +186,9 @@ func f() {
 		t.Fatalf("found %d checks, want 11", got)
 	}
 }
+
+// coreScanDirs are the directories of Core that hold its Go source: what both
+// scans of Core walk. It is here, in the file the two modules keep identical,
+// so that there is one list; Core checks that every package of its sets lies
+// under one of them.
+var coreScanDirs = []string{"cmd", "engine", "client", "internal", "testguard"}
