@@ -958,8 +958,8 @@ The rule:
   stack traces, never page text, titles, paths of pages, URLs with tickets or
   tokens. The engine's log lines are reviewed for this before S1 ships (they
   are written for an operator, who may see paths); the shell redacts query
-  strings. Reports are written to a local file; sending them anywhere is §13
-  Q4.
+  strings. Reports are written to a local file; one is sent only when the
+  person presses "Send report", after being shown what it holds (§13).
 - **Deep links** are untrusted input: a link may only open a path in a place
   (`nav.open`), never sign in, sign out, change a setting or start a sync.
 - **The sign-in redirect listener** accepts one request, on `127.0.0.1` only,
@@ -999,39 +999,46 @@ tests run in the desktop build. The desktop builds for three systems run in
 `release.yml` on a tag and by manual dispatch. A per-pull-request desktop build
 job, or the engine's contract run in CI, is asked first.
 
-## 13. Open questions for the owner
+## 13. Decisions and the open question
 
-Each has a recommendation, so work can start before the answer.
+**Decided by the owner (2026-12-03).**
 
 1. **Server spaces in the app show the server's own web app, loaded live from
-   the server.** This is what makes server updates reach the app without a
-   release, and it means the app needs the network for server spaces until
-   §9.3. *Recommendation: yes.*
-2. **The open-source licence, and when the server goes private.** The licence
-   decides what others may do with the client and its engine; the date decides
-   how long the public history carries server code. *Recommendation: decide the
-   licence before R so the new repository starts under it, keeping the CLA so
-   it can be changed later; make the server private on the day R lands, not
-   before (until R the engine and the server share one repository) and not
-   long after.*
-3. **Signing identities and the update feed.** Under whose name are the Apple
-   Developer account and the Windows signing identity (the legal entity the CLA
-   assigns to, or a maintainer for now), and where is the update feed (the
-   public app repository's releases, or an official domain)? *Recommendation:
-   the entity the CLA names, once it exists; until then unsigned beta builds
-   for the team only; the feed on the official domain, so the repository can
-   move without breaking installed apps.*
-4. **Crash reports.** *Recommendation: local files only in the first release,
-   with a "copy report" button; no sending anywhere until there is a privacy
-   statement (5.15) that names it, and then only by the person's explicit
-   choice.*
-5. **Linux in the first release.** With Electron the editor risk of WebKitGTK
-   is gone; what is left is packaging (AppImage and `.deb`), updates (no
-   updater from Electron itself), the sandbox on distributions that restrict
-   user namespaces, and the credential store without a Secret Service.
-   *Recommendation: yes, AppImage and `.deb`, if S1 shows the sandbox and the
-   credential store work on the two distributions measured; otherwise Windows
-   and macOS first and Linux in the next release.*
+   the server**, which is what makes server updates reach the app without a
+   release. **They must also work offline**: this is a requirement, not an
+   option. While there is no network, the window is served by the local engine
+   from the app's own copy of the space (§9.3), and what was written is sent
+   when the network is back. Until §9.3 is built, a server space needs the
+   network, and no release is called complete without it.
+2. **The licence and the server going private.** There is no plan to close the
+   server for now; it is decided later. The order of §4 does not wait for it:
+   the client-only engine (E1) and the rule that the client ships no server
+   code hold either way, so that the choice stays open. The licence is to be
+   decided before R, keeping the CLA.
+3. **Crash reports are sent only when the person presses a button.** A report
+   stays a local file; "Send report" shows what it holds and sends that one
+   report to the official server, and "Copy report" stays beside it. Nothing
+   is sent by itself, and no setting turns automatic sending on. A report
+   holds the engine's and the shell's own messages and versions and never page
+   content (§11). The server's endpoint that receives a report is to be built
+   with S3, and the privacy statement (5.15) names it before the first outward
+   release.
+4. **Linux is in the first release**, as AppImage and `.deb`. What S1 has to
+   show is how, not whether: the Chromium sandbox on distributions that
+   restrict user namespaces, the credential store where there is no Secret
+   Service, and updates (Electron itself has no updater for Linux).
+5. **No app lock on the desktop in the first release**; it comes with the
+   phone shells.
+
+**Open.**
+
+- **Signing identities and the update feed.** Under whose name are the Apple
+  Developer account and the Windows signing identity (the legal entity the CLA
+  assigns to, or a maintainer for now), and where is the update feed (the
+  public app repository's releases, or an official domain)? *Recommendation:
+  the entity the CLA names, once it exists; until then unsigned beta builds
+  for the team only; the feed on the official domain, so the repository can
+  move without breaking installed apps.*
 
 ## 14. To verify in the spike
 
