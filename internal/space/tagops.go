@@ -96,8 +96,11 @@ func (s *Space) ChangeTag(by Author, ch TagChange) (TagResult, error) {
 	if ch.From == ch.To {
 		return TagResult{}, invalidf("The tag already has that name.")
 	}
-	// What was edited outside PetalBook counts too.
-	s.resyncNow()
+	// What was edited outside PetalBook counts too, as it does for a listing:
+	// the walk is throttled. The count guard does not need a fresh walk: it
+	// compares with the count the caller was shown, which came from the same
+	// index, and each page is read again before it is rewritten.
+	s.resync()
 	return mutate(s, by, func(tx *txn) (TagResult, error) { return s.changeTag(tx, ch) })
 }
 

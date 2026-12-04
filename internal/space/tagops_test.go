@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"petalbook.app/server/internal/page"
 )
@@ -538,5 +539,24 @@ func TestATagRewriteThatWouldBreakAHeaderIsNotWritten(t *testing.T) {
 	}
 	if tags := parseTags(t, s, good); !reflect.DeepEqual(tags, []string{"新"}) {
 		t.Fatalf("%v", tags)
+	}
+}
+
+// A tag change looks for edits made outside PetalBook as listings do: at most
+// once in the sync interval, not with a walk of the whole space on every call.
+func TestTagChangesInARowWalkTheSpaceAtMostOnce(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	s.syncEvery = time.Hour
+	mustCreate(t, s, "", taggedMeta("a", "甲"), "x\n")
+	s.resyncNow()
+	before := s.walks.Load()
+	for _, ch := range []TagChange{{From: "甲", To: "乙", Pages: 1}, {From: "乙", To: "甲", Pages: 1}, {From: "甲", To: "丙", Pages: 1}} {
+		if _, err := s.ChangeTag(Author{}, ch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := s.walks.Load() - before; n > 0 {
+		t.Fatalf("%d walks of the space for three tag changes inside the interval", n)
 	}
 }
