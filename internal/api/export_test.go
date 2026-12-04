@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/settings"
 )
 
@@ -72,6 +73,5 @@ func EmergencyRouteListed(key string) bool { return emergencyRoutes[key] }
 // SetTagFollowHook calls f before the favourites of a tag change in space
 // spaceID are moved; the returned function removes it.
 func SetTagFollowHook(spaceID string, f func(from, to string)) func() {
-	tagFollowHooks.Store(spaceID, f)
-	return func() { tagFollowHooks.Delete(spaceID) }
+	return localapi.SetTagFollowHook(spaceID, f)
 }

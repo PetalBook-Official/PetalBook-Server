@@ -29,6 +29,9 @@ type Options struct {
 	// Drafts keeps the people's drafts of the pages; the page and draft
 	// routes need it.
 	Drafts *drafts.Service
+	// State keeps a person's own state (favourites, folder moves); the
+	// favourites routes, the move of a folder and the rename of a tag need it.
+	State State
 	// Version is what GET /api/meta reports ("dev" when empty).
 	Version string
 	// MaxBody, MaxUpload and MaxImport are the limits of a request body, an
@@ -43,6 +46,7 @@ type Handlers struct {
 	opt    Options
 	host   Host
 	drafts *drafts.Service
+	state  State
 	log    *slog.Logger
 	// Background work is started with goBg: it runs with bgCtx, which Close
 	// cancels, and Close waits for it on bg.
@@ -72,7 +76,7 @@ func New(opt Options) *Handlers {
 	if opt.Version == "" {
 		opt.Version = "dev"
 	}
-	h := &Handlers{opt: opt, host: opt.Host, drafts: opt.Drafts, log: opt.Logger, importing: make(chan struct{}, 1)}
+	h := &Handlers{opt: opt, host: opt.Host, drafts: opt.Drafts, state: opt.State, log: opt.Logger, importing: make(chan struct{}, 1)}
 	if h.log == nil {
 		h.log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}

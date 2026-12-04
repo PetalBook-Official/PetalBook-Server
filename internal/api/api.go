@@ -320,7 +320,7 @@ func New(opt Options) *Handler {
 		s.now = time.Now
 	}
 	now := func() time.Time { return s.now() }
-	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
+	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())

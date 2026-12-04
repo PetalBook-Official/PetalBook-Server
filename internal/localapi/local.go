@@ -171,11 +171,13 @@ var localRoutes = []localRoute{
 	{"POST", "/api/spaces/{space}/pages", localSpace, true, false, false, (*Handlers).CreatePage},
 	{"POST", "/api/spaces/{space}/pages/{id}/move", localSpace, true, false, false, (*Handlers).MovePage},
 	{"POST", "/api/spaces/{space}/folders", localSpace, true, false, false, (*Handlers).CreateFolder},
+	{"POST", "/api/spaces/{space}/folders/move", localSpace, true, false, false, (*Handlers).MoveFolder},
 	{"DELETE", "/api/spaces/{space}/folders", localSpace, true, false, false, (*Handlers).DeleteFolder},
 	{"POST", "/api/spaces/{space}/pages/batch", localSpace, true, false, false, (*Handlers).BatchPages},
 	{"POST", "/api/spaces/{space}/folders/pins", localSpace, true, false, false, (*Handlers).PinPage},
 	{"PUT", "/api/spaces/{space}/folders/pins", localSpace, true, false, false, (*Handlers).PutPins},
 	{"PUT", "/api/spaces/{space}/tags/{tag}", localSpace, true, false, false, (*Handlers).PutTag},
+	{"POST", "/api/spaces/{space}/tags/rename", localSpace, true, false, false, (*Handlers).RenameTag},
 	{"DELETE", "/api/spaces/{space}/tags", localSpace, true, false, false, (*Handlers).DeleteTag},
 	{"PUT", "/api/spaces/{space}/types/{name}", localSpace, false, false, false, (*Handlers).PutType},
 	{"DELETE", "/api/spaces/{space}/types/{name}", localSpace, false, false, false, (*Handlers).DeleteType},
@@ -190,6 +192,10 @@ var localRoutes = []localRoute{
 	{"GET", "/api/spaces/{space}/daily", localSpace, true, false, false, (*Handlers).GetDaily},
 	{"GET", "/api/spaces/{space}/daily/settings", localSpace, true, false, false, (*Handlers).GetDailySettings},
 	{"PUT", "/api/spaces/{space}/daily/settings", localSpace, false, false, false, (*Handlers).PutDailySettings},
+	{"GET", "/api/spaces/{space}/favorites", localSpace, true, false, false, (*Handlers).GetFavorites},
+	{"POST", "/api/spaces/{space}/favorites", localSpace, true, false, false, (*Handlers).AddFavorite},
+	{"DELETE", "/api/spaces/{space}/favorites", localSpace, true, false, false, (*Handlers).DeleteFavorite},
+	{"PUT", "/api/spaces/{space}/favorites/order", localSpace, true, false, false, (*Handlers).PutFavoritesOrder},
 	{"POST", "/api/spaces/{space}/reindex", localSpace, false, false, false, (*Handlers).Reindex},
 	{"POST", "/api/spaces/{space}/pages/{id}/assets", localSpace, true, false, true, (*Handlers).PutAsset},
 	{"POST", "/api/spaces/{space}/import", localSpace, true, false, true, (*Handlers).ImportMarkdown},
@@ -262,7 +268,7 @@ func newLocal(ctx context.Context, opt LocalOptions, routes []localRoute) (*Loca
 	// it is the one the requests have.
 	drf.SetFileLimit(func(context.Context, string) int64 { return opt.MaxUpload })
 	l.drafts = drf
-	l.h = New(Options{Host: localHost{l}, Drafts: drf, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
+	l.h = New(Options{Host: localHost{l}, Drafts: drf, State: opt.State, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
 	mux := http.NewServeMux()
 	uploads := map[string]bool{}
 	endpoints := make([]Endpoint, len(routes))

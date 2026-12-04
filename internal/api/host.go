@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -8,6 +9,8 @@ import (
 	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/space"
+	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/userstate"
 )
 
 // shared is the handler of a route whose handler lives in internal/localapi:
@@ -119,3 +122,23 @@ func (h serverHost) Spaces(c *localapi.Call) ([]localapi.Space, error) {
 }
 
 func (h serverHost) Fail(w http.ResponseWriter, err error) bool { return h.s.failServer(w, err) }
+
+// serverState is the server's state database as the State of the shared
+// handlers. A transaction for a person (lockUser) first takes the row lock of
+// that person (store.LockFavorites), as the favourites always have: two
+// changes of one person's favourites wait for each other on PostgreSQL as on
+// SQLite.
+type serverState struct{ st *store.Store }
+
+func (s serverState) Q() userstate.Q { return s.st.Q() }
+
+func (s serverState) Tx(ctx context.Context, lockUser string, fn func(q userstate.Q) error) error {
+	return s.st.Tx(ctx, func(q store.Q) error {
+		if lockUser != "" {
+			if err := store.LockFavorites(ctx, q, lockUser); err != nil {
+				return err
+			}
+		}
+		return fn(q)
+	})
+}
