@@ -19,7 +19,7 @@ export VITEST_MAX_WORKERS := $(SHARE)
 endif
 
 .PHONY: engine web embed-web release-engine test test-fullsize test-casefold vet run clean \
-	contract fmt-check tidy-check vuln lint check-go check-web check \
+	contract fmt-check tidy-check actionlint vuln secrets lint check-go check-web check \
 	cross-compile web-typecheck web-lint web-format-check web-test
 
 # The engine (cmd/petalbook-engine), which serves one local space and has no
@@ -113,8 +113,32 @@ tidy-check:
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
+# Lints the workflow files of .github/workflows here (expressions, job wiring,
+# inputs). They are named one by one, so that while Core sits in core/ of the
+# server's repository actionlint does not go up to the server's workflows; with
+# none here yet, it says so and passes.
+actionlint:
+	@command -v shellcheck >/dev/null || echo "warning: shellcheck is not installed, so actionlint does not check the run: scripts; CI does" >&2
+	@set -- $(wildcard .github/workflows/*.yml .github/workflows/*.yaml); \
+	if [ $$# -eq 0 ]; then echo "actionlint: no workflow files in .github/workflows"; exit 0; fi; \
+	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 "$$@"
+
+# Scans the git history for secrets with gitleaks (rules and the few allowed
+# test values: .gitleaks.toml). The output is redacted, so a log never shows one.
+# The whole history by default; CI passes the commits of the push or pull
+# request: make secrets SECRETS_RANGE=main..HEAD
+# Only changes to files under this directory are read ("-- ."): in a repository
+# of its own that is all of it; while Core sits in core/ of the server's
+# repository, it is core/ alone (the server's "make secrets" scans the rest).
+GITLEAKS = github.com/zricethezav/gitleaks/v8@v8.30.1
+secrets:
+	@range="$(SECRETS_RANGE)"; \
+	case "$$range" in 0000000000000000000000000000000000000000..*) range="-1 $${range#*..}";; esac; \
+	if [ -z "$$range" ]; then range="--full-history --all --diff-filter=tuxdb"; fi; \
+	go run $(GITLEAKS) git --no-banner --redact=100 --log-opts="$$range -- ." .
+
 # Everything that only reads the code.
-lint: fmt-check tidy-check vet web-typecheck web-lint web-format-check vuln
+lint: fmt-check tidy-check vet web-typecheck web-lint web-format-check actionlint vuln secrets
 
 # The Go checks and tests that need nothing but a Go toolchain.
 check-go: fmt-check tidy-check vet test
