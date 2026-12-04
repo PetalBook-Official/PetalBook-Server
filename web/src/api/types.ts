@@ -114,6 +114,8 @@ export interface PageSummary {
   partialProps?: string[]
   // Only with `body: true` in the listing (continuous reading): the Markdown.
   body?: string
+  // True when the page is pinned in the folder it is in (see "Folder pins").
+  pinned?: boolean
 }
 
 // The page header as the server serves it. Fields the app does not know about
@@ -166,6 +168,8 @@ export interface Page {
   // The keys of `meta` that a listing holds only in part (the summary's list, judged by the server from
   // the file); absent when none. A cell must not write such a key back.
   partialProps?: string[]
+  // Only `GET .../pages/{id}` carries it, and only when true: the page is pinned in the folder it is in.
+  pinned?: boolean
 }
 
 export interface DraftReceipt {
@@ -211,10 +215,24 @@ export interface ListParams {
   body?: boolean
   limit?: number
   cursor?: string
+  // `first`: the folder's pinned pages come ahead of the rows, on the first page (`pinned` and `pinsRev`).
+  // For the listing of one folder only, with no search, tag, filter, dates, subfolders, props or body.
+  pins?: 'first'
 }
 export interface PageList {
+  // With `pins: 'first'` the rows leave the pinned pages out (on every page).
   items: PageSummary[]
   next: string
+  // With `pins: 'first'`, on the first page: the pinned pages in order, and the rev a reorder is based on.
+  pinned?: PageSummary[]
+  pinsRev?: string
+}
+
+// The pages pinned in a folder, in order, and the rev a reorder is based on.
+export interface FolderPins {
+  folder: string
+  pins: string[]
+  rev: string
 }
 
 // A page that links to this one (`GET …/pages/{id}/backlinks`).
@@ -963,6 +981,7 @@ export interface ReasonCode {
 export type ErrorCode =
   | 'tag_changed'
   | 'views_full'
+  | 'pin_limit'
   | 'too_large'
   | 'template_not_found'
   | 'template_limit'

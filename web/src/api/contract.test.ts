@@ -3182,6 +3182,8 @@ function suite(target: Target) {
             ['PUT', `${base}/tags/blue`, { color: 'red' }],
             ['POST', `${base}/tags/rename`, { from: 'blue', to: 'red', pages: 0 }],
             ['DELETE', `${base}/tags?tag=blue&pages=0`, undefined],
+            ['POST', `${base}/folders/pins`, { folder: '', pin: page.json.id }],
+            ['PUT', `${base}/folders/pins`, { folder: '', baseRev: '0'.repeat(40), pins: [] }],
             ['PATCH', `${base}/pages/${page.json.id}/props`, { baseRev: page.json.rev, set: { status: 'x' } }],
             ['PUT', `${base}/types/task`, { title: '任务', fields: [] }],
             ['DELETE', `${base}/types/task`, undefined],
@@ -5561,6 +5563,104 @@ function suite(target: Target) {
       expect(committed.body).toBe('一\n\n草稿里的一段。\n')
       expect(stored.version).not.toBe('')
       await deleteTag(to, 1)
+    })
+  })
+
+  describe('folder pins', () => {
+    const pinsUrl = () => `/api/spaces/${spaceId}/folders/pins`
+    const folderOf = (name: string) => `${root}/${name}`
+
+    it('pins, lists the pinned section first and only on the first page, reorders, and unpins', async () => {
+      const folder = folderOf('pins')
+      const pages: Page[] = []
+      for (let i = 0; i < 5; i++) pages.push(await mk(folder, { title: `钉${i}${run}` }))
+      const [a, b, c, d, e] = pages
+      expect((await S.pinPage(folder, d.id)).pins).toEqual([d.id])
+      expect((await S.pinPage(folder, b.id)).pins).toEqual([d.id, b.id])
+      const placed = await S.pinPage(folder, e.id, d.id)
+      expect(placed).toMatchObject({ folder, pins: [e.id, d.id, b.id] })
+      // Pinning again changes nothing.
+      expect((await S.pinPage(folder, d.id)).rev).toBe(placed.rev)
+
+      const first = await S.listPages({ folder, pins: 'first', limit: 2, sort: 'title' })
+      expect(ids(first.pinned!)).toEqual([e.id, d.id, b.id])
+      expect(first.pinsRev).toBe(placed.rev)
+      expect(first.pinned!.every((p) => p.pinned)).toBe(true)
+      const rows = [...first.items]
+      let next = first.next
+      while (next) {
+        const more = await S.listPages({ folder, pins: 'first', limit: 2, sort: 'title', cursor: next })
+        expect(more.pinned).toBeUndefined()
+        rows.push(...more.items)
+        next = more.next
+      }
+      expect(ids(rows).sort()).toEqual([a.id, c.id].sort())
+      // Without pins=first the pinned pages are among the rows, with the flag.
+      const plain = await walk({ folder })
+      expect(
+        plain
+          .filter((p) => p.pinned)
+          .map((p) => p.id)
+          .sort(),
+      ).toEqual([b.id, d.id, e.id].sort())
+      expect((await S.getPage(d.id)).pinned).toBe(true)
+      expect((await S.getPage(a.id)).pinned).toBeUndefined()
+
+      const ordered = await S.orderPins(folder, placed.rev, [b.id, e.id, d.id])
+      expect(ordered.pins).toEqual([b.id, e.id, d.id])
+      // A reorder from the rev before is 409 with how the pins are now.
+      const stale = await call(admin, 'PUT', pinsUrl(), { folder, baseRev: placed.rev, pins: [d.id, e.id, b.id] })
+      expect([stale.status, stale.json.error]).toEqual([409, 'conflict'])
+      expect(stale.json.current).toEqual({ pins: [b.id, e.id, d.id], rev: ordered.rev })
+      expect((await call(admin, 'PUT', pinsUrl(), { folder, baseRev: ordered.rev, pins: [b.id] })).status).toBe(400)
+
+      expect((await S.unpinPage(folder, e.id)).pins).toEqual([b.id, d.id])
+      expect((await S.unpinPage(folder, e.id)).pins).toEqual([b.id, d.id])
+    })
+
+    it('refuses a page of another folder, a folder that is not there and a listing that has no pinned section', async () => {
+      const folder = folderOf('pinsbad')
+      const mine = await mk(folder, { title: `钉坏${run}`, tags: [`pt${run}`] })
+      const elsewhere = await mk(folderOf('pinselse'), { title: `别处${run}` })
+      const wrong = await failure(S.pinPage(folder, elsewhere.id))
+      expect([wrong.status, wrong.code]).toEqual([400, 'invalid'])
+      const none = await failure(S.pinPage(folderOf('nowhere'), mine.id))
+      expect([none.status, none.code]).toEqual([404, 'not_found'])
+      expect((await call(admin, 'POST', pinsUrl(), { folder })).status).toBe(400)
+      for (const params of [
+        { q: 'x' },
+        { tag: [`pt${run}`] },
+        { recursive: true },
+        { props: true },
+      ] as Partial<ListParams>[]) {
+        const e = await failure(S.listPages({ folder, pins: 'first', ...params }))
+        expect([e.status, e.code], JSON.stringify(params)).toEqual([400, 'invalid'])
+      }
+      expect((await failure(S.listPages({ pins: 'first' }))).status).toBe(400)
+    })
+
+    it('a folder has at most 20 pinned pages: the next is 409 pin_limit', async () => {
+      const folder = folderOf('pinslimit')
+      let last: Page | undefined
+      for (let i = 0; i < 21; i++) {
+        last = await mk(folder, { title: `限${i}${run}` })
+        if (i < 20) await S.pinPage(folder, last.id)
+      }
+      const r = await call(admin, 'POST', pinsUrl(), { folder, pin: last!.id })
+      expect([r.status, r.json.error, r.json.current]).toEqual([409, 'pin_limit', { max: 20 }])
+    })
+
+    it('a pin follows its folder when it moves and a page that moved out is no longer pinned', async () => {
+      const folder = folderOf('pinsmove')
+      const p = await mk(folder, { title: `搬${run}` })
+      await S.pinPage(folder, p.id)
+      await S.moveFolder(folder, folderOf('pinsmoved'))
+      expect((await S.getPage(p.id)).pinned).toBe(true)
+      expect((await S.listPages({ folder: folderOf('pinsmoved'), pins: 'first' })).pinned?.map((x) => x.id)).toEqual([
+        p.id,
+      ])
+      await S.movePage(p.id, folderOf('pinselse'))
+      expect((await S.getPage(p.id)).pinned).toBeUndefined()
     })
   })
 

@@ -415,6 +415,8 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/folders", inSpace(perm.Write).always(), false, false, false, (*server).createFolder},
 	{"POST", "/api/spaces/{space}/folders/move", inSpace(perm.Write).always(), false, false, false, (*server).moveFolder},
 	{"DELETE", "/api/spaces/{space}/folders", inSpace(perm.Write).always(), false, false, false, (*server).deleteFolder},
+	{"POST", "/api/spaces/{space}/folders/pins", inSpace(perm.Write).always(), false, false, false, (*server).pinPage},
+	{"PUT", "/api/spaces/{space}/folders/pins", inSpace(perm.Write).always(), false, false, false, (*server).putPins},
 	{"POST", "/api/spaces/{space}/pages/batch", inSpace(perm.Write).always(), false, false, false, (*server).batchPages},
 	{"GET", "/api/spaces/{space}/tags", inSpace(perm.Read).always(), false, false, false, (*server).getTags},
 	{"PUT", "/api/spaces/{space}/tags/{tag}", inSpace(perm.Write).always(), false, false, false, (*server).putTag},

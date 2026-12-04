@@ -123,6 +123,7 @@
   "path_reveals_secret",
   "people_limit",
   "personal_space",
+  "pin_limit",
   "plan_in_use",
   "plan_limit",
   "prefs_full",

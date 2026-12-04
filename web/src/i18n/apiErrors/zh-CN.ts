@@ -63,6 +63,7 @@ export const apiErrorsZhCN: ApiErrorTexts = {
   template_not_found: '找不到这个模板，可能刚刚被删掉了。',
   tag_changed: '这个标签现在的页面数变了，请看清新的数字后再确认一次。',
   views_full: '两个标签的视图加起来超过了一个标签的上限（20 个），请先删掉一些。',
+  pin_limit: '一个文件夹最多置顶 20 个页面，请先取消一个。',
   tenant_limit: '组织数量已达上限。',
   feature_off: (p) => (p.feature ? `你的组织关闭了「${p.feature}」功能。` : '你的组织没有这项功能。'),
   takeover_required: '只有空间的成员才能改它的所有者或远程仓库。管理员需要先接管这个空间。',

@@ -3450,6 +3450,7 @@
      "string"
     ],
     "path": "string",
+    "pinned?": "boolean",
     "props?": {
      "due?": "string",
      "fine?": "string",
@@ -3485,7 +3486,26 @@
     "updated": "string"
    }
   ],
-  "next": "string"
+  "next": "string",
+  "pinned?": [
+   {
+    "created": "string",
+    "effectiveType": "string",
+    "excerpt": "string",
+    "folder": "string",
+    "id": "string",
+    "label": "string",
+    "path": "string",
+    "pinned": "boolean",
+    "source": [],
+    "tags": [],
+    "title": "string",
+    "type": "string",
+    "untitled": "boolean",
+    "updated": "string"
+   }
+  ],
+  "pinsRev?": "string"
  },
  "GET /api/spaces/default/pages 400": {
   "error": "string",
@@ -3581,6 +3601,7 @@
    "string"
   ],
   "path": "string",
+  "pinned?": "boolean",
   "rev": "string",
   "updated": "string"
  },
@@ -4077,6 +4098,7 @@
      "string"
     ],
     "path": "string",
+    "pinned?": "boolean",
     "props?": {
      "due?": "string",
      "fine?": "string",
@@ -4112,7 +4134,26 @@
     "updated": "string"
    }
   ],
-  "next": "string"
+  "next": "string",
+  "pinned?": [
+   {
+    "created": "string",
+    "effectiveType": "string",
+    "excerpt": "string",
+    "folder": "string",
+    "id": "string",
+    "label": "string",
+    "path": "string",
+    "pinned": "boolean",
+    "source": [],
+    "tags": [],
+    "title": "string",
+    "type": "string",
+    "untitled": "boolean",
+    "updated": "string"
+   }
+  ],
+  "pinsRev?": "string"
  },
  "GET /api/spaces/{}/pages 400": {
   "error": "string",
@@ -4220,6 +4261,7 @@
    "string"
   ],
   "path": "string",
+  "pinned?": "boolean",
   "rev": "string",
   "updated": "string"
  },
@@ -6103,6 +6145,28 @@
   "error": "string",
   "message": "string"
  },
+ "POST /api/spaces/default/folders/pins 200": {
+  "folder": "string",
+  "pins": [
+   "string"
+  ],
+  "rev": "string"
+ },
+ "POST /api/spaces/default/folders/pins 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/default/folders/pins 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/default/folders/pins 409": {
+  "current": {
+   "max": "number"
+  },
+  "error": "string",
+  "message": "string"
+ },
  "POST /api/spaces/default/import 200": {
   "files": "number",
   "pages": "number",
@@ -6520,6 +6584,32 @@
   "message": "string"
  },
  "POST /api/spaces/{}/folders/move 409": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/folders/pins 200": {
+  "folder": "string",
+  "pins": [
+   "string"
+  ],
+  "rev": "string"
+ },
+ "POST /api/spaces/{}/folders/pins 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/folders/pins 403": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/folders/pins 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/folders/pins 409": {
+  "current": {
+   "max": "number"
+  },
   "error": "string",
   "message": "string"
  },
@@ -7652,6 +7742,27 @@
   "error": "string",
   "message": "string"
  },
+ "PUT /api/spaces/default/folders/pins 200": {
+  "folder": "string",
+  "pins": [
+   "string"
+  ],
+  "rev": "string"
+ },
+ "PUT /api/spaces/default/folders/pins 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/spaces/default/folders/pins 409": {
+  "current": {
+   "pins": [
+    "string"
+   ],
+   "rev": "string"
+  },
+  "error": "string",
+  "message": "string"
+ },
  "PUT /api/spaces/default/folders/style 200": {
   "color?": "string",
   "folder": "string",
@@ -8107,6 +8218,31 @@
   "limit": "number"
  },
  "PUT /api/spaces/{}/favorites/order 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/spaces/{}/folders/pins 200": {
+  "folder": "string",
+  "pins": [
+   "string"
+  ],
+  "rev": "string"
+ },
+ "PUT /api/spaces/{}/folders/pins 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/spaces/{}/folders/pins 403": {
+  "error": "string",
+  "message": "string"
+ },
+ "PUT /api/spaces/{}/folders/pins 409": {
+  "current": {
+   "pins": [
+    "string"
+   ],
+   "rev": "string"
+  },
   "error": "string",
   "message": "string"
  },

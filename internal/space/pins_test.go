@@ -2,6 +2,9 @@ package space
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -314,4 +317,45 @@ func TestAPinInARemoteSpaceIsOneCommitAndOnePush(t *testing.T) {
 		t.Fatalf("%d pushes", n)
 	}
 	consistent(t, f.s)
+}
+
+// Listing a folder's pins reads no page file and looks at no page that is not
+// pinned: the ids come from the cached settings and the summaries from one
+// index query by id.
+func TestPinnedPagesAreListedWithoutReadingAnyFile(t *testing.T) {
+	s := open(t)
+	if os.Geteuid() == 0 {
+		t.Skip("file permissions do not stop root")
+	}
+	var pages []*Page
+	for i := 0; i < 60; i++ {
+		pages = append(pages, mustCreate(t, s, "文案", meta("title", fmt.Sprintf("P%02d", i)), "text\n"))
+	}
+	want := []string{pages[41].ID, pages[7].ID, pages[30].ID}
+	for _, id := range want {
+		if _, err := s.PinPage(Author{}, "文案", id, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.PinnedPages("文案") // warms the cache of the settings
+	for _, p := range pages {
+		if err := os.Chmod(filepath.Join(s.Root(), filepath.FromSlash(p.Path)), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, p := range pages {
+			os.Chmod(filepath.Join(s.Root(), filepath.FromSlash(p.Path)), 0o644)
+		}
+	})
+	got, _, err := s.PinnedPages("文案")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].ID != want[0] || got[1].ID != want[1] || got[2].ID != want[2] {
+		t.Fatalf("%+v", got)
+	}
+	if !s.PinResolver().Pinned("文案", want[1]) || s.PinResolver().Pinned("文案", pages[0].ID) {
+		t.Fatal("the flag")
+	}
 }

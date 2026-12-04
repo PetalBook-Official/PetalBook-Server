@@ -158,6 +158,11 @@ func (s *server) listPages(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	pinsFirst, err := wantsPins(c.r.URL.Query(), q, body)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	if body {
 		// A listing with the pages' text reads them all: one row an hour says so.
 		s.viewedWhat(c, "listing:bodies", map[string]any{"path": "pages?body=1"})
@@ -167,10 +172,17 @@ func (s *server) listPages(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	items := make([]summaryResp, len(res.Items))
+	items := make([]summaryResp, 0, len(res.Items))
 	types := c.sp.Space.TypeResolver()
-	for i, it := range res.Items {
-		items[i] = toSummary(it, types)
+	pins := c.sp.Space.PinResolver()
+	for _, it := range res.Items {
+		pinned := pins.Pinned(it.Folder, it.ID)
+		if pinned && pinsFirst {
+			continue // it is in the pinned section, on the first page
+		}
+		sm := toSummary(it, types)
+		sm.Pinned = pinned
+		items = append(items, sm)
 	}
 	if body {
 		bodies, err := c.sp.Space.Bodies(res.Items)
@@ -182,10 +194,27 @@ func (s *server) listPages(c *call) {
 			items[i].Body = &bodies[i]
 		}
 	}
-	writeJSON(c.w, http.StatusOK, struct {
+	out := struct {
 		Items []summaryResp `json:"items"`
 		Next  string        `json:"next"`
-	}{items, res.Next})
+		// Pinned and PinsRev are on the first page of a listing with pins=first.
+		Pinned  *[]summaryResp `json:"pinned,omitempty"`
+		PinsRev *string        `json:"pinsRev,omitempty"`
+	}{Items: items, Next: res.Next}
+	if pinsFirst && q.Cursor == "" {
+		sums, rev, err := c.sp.Space.PinnedPages(*q.Folder)
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		pinned := make([]summaryResp, len(sums))
+		for i, it := range sums {
+			pinned[i] = toSummary(it, types)
+			pinned[i].Pinned = true
+		}
+		out.Pinned, out.PinsRev = &pinned, &rev
+	}
+	writeJSON(c.w, http.StatusOK, out)
 }
 
 // maxFilterParam is the most a filter parameter may be.
@@ -238,7 +267,9 @@ func toDraftResp(d *drafts.Draft) *draftResp {
 // pageWithDraft is a page plus the caller's draft of it, if there is one.
 type pageWithDraft struct {
 	pageResp
-	Draft *draftResp `json:"draft,omitempty"`
+	// Pinned says the page is pinned in the folder it is in; left out otherwise.
+	Pinned bool       `json:"pinned,omitempty"`
+	Draft  *draftResp `json:"draft,omitempty"`
 	// Committed is there when the caller has no draft because the server
 	// applied it and the file is still as that left it.
 	Committed *committedResp `json:"committed,omitempty"`
@@ -256,7 +287,7 @@ func (s *server) getPage(c *call) {
 		return
 	}
 	s.activity(c, "page_read", "page", id)
-	out := pageWithDraft{pageResp: toPage(p)}
+	out := pageWithDraft{pageResp: toPage(p), Pinned: c.sp.Space.IsPinned(p.Folder, id)}
 	if c.viewAs != nil {
 		// A view as a person never reads the person's draft.
 		writeJSON(c.w, http.StatusOK, out)

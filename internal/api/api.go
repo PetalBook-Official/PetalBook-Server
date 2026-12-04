@@ -877,6 +877,8 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		tee   *space.TagExistsError
 		tle   *space.TagTooLargeError
 		tve   *space.TagViewsFullError
+		pce   *space.PinsConflictError
+		ple   *space.PinLimitError
 		ae    *auth.Error
 		te    *tokens.Error
 		dc    *drafts.Conflict
@@ -1088,6 +1090,10 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "too_large", Message: "The tag is on more pages than one change may rewrite.", Current: map[string]int{"pages": tle.Pages, "max": tle.Max}})
 	case errors.As(err, &tve):
 		writeError(w, http.StatusConflict, "views_full", "The two tags have more saved views together than a tag may have.")
+	case errors.As(err, &pce):
+		writeJSON(w, http.StatusConflict, errorBody{Error: "conflict", Message: "The pins changed since you opened them; here is how they are now.", Current: toPins("", pce.Current)})
+	case errors.As(err, &ple):
+		writeJSON(w, http.StatusConflict, errorBody{Error: "pin_limit", Message: "The folder has as many pinned pages as it may.", Current: map[string]int{"max": ple.Max}})
 	case errors.As(err, &fixe):
 		writeJSON(w, http.StatusBadRequest, errorBody{Error: fixe.Code, Message: fixe.Msg})
 	case errors.As(err, &tple):
@@ -1259,6 +1265,8 @@ type summaryResp struct {
 	// PartialProps are the keys of props that are not the whole of the value
 	// in the file (see the index); left out when there are none.
 	PartialProps []string `json:"partialProps,omitempty"`
+	// Pinned is there (true) when the page is pinned in the folder it is in.
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 func toSummary(s index.Summary, types space.TypeResolver) summaryResp {

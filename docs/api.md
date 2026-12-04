@@ -3898,6 +3898,10 @@ null, blank text and an empty list are left out, as is anything inside a list
 that is not a plain value. Without `props=1` the summary is as small as it
 was.
 
+`pinned` is `true` when the page is pinned in the folder it is in (see "Folder
+pins") and left out otherwise, in every listing. A pin of a page that was moved
+to another folder does not count.
+
 `body` is there only when the listing was asked for it with `body=1` (the
 continuous reading does): the page's Markdown as the file has it now, without
 the header, `""` for a page with no body. See `GET …/pages`.
@@ -3996,10 +4000,17 @@ to 2261, is `400 invalid`.
 | `body` | `1` to put the Markdown `body` of each page in the summaries (see below); default `0` |
 | `limit` | 1–200, default 50; with `body=1` at most 20, default 20 |
 | `cursor` | the `next` value of the previous response |
+| `pins` | `first`: the folder's pinned pages come ahead of the rows (see "Folder pins"); only for the listing of one folder: with no `q`, `tag`, `filter`, date bound, `recursive`, `props` or `body`, and with a `folder`, anything else is `400 invalid` |
 
 ```json
 {"items": [/* page summaries */], "next": "opaque-or-empty"}
 ```
+
+With `pins=first` the first page (no `cursor`) also has `"pinned": [/* page
+summaries, in pin order */]` and `"pinsRev"`, the rev a reorder is based on, and
+every page leaves the pinned pages out of `items`, whatever the sort: the sort
+orders the rest. `next` is as the index made it, so a page can be up to 20 rows
+short; page by `next` only.
 
 `next` is an empty string when there are no more results. Sorting by title
 puts untitled pages last in both directions, ordered by `created`; titles
@@ -4144,6 +4155,9 @@ the file is still as that left it, the page carries `committed` instead:
 draft that was applied, the rev of the file it made, and the rev the draft's
 text stands for ("Typing during a save"; equal to `rev` when no link was
 rewritten). It is never present together with `draft`.
+
+`pinned` is `true` when the page is pinned in the folder it is in (see "Folder
+pins") and left out otherwise.
 
 ### `POST /api/spaces/{space}/pages`
 
@@ -5956,6 +5970,67 @@ it). With `recursive=true` the pages in it and below it are deleted like
 history. Files in the folder that are not pages are left where they are, and
 then so is the folder that holds them. `404 not_found` when it is not a
 folder, `400 invalid` for the root.
+
+### Folder pins
+
+A folder shows some of its pages first, chosen by whoever may write to the
+space. The pins are the ids of the pages, in order, in `.petalbook/space.yml`
+under the folder's entry, in block style:
+
+```yaml
+folders:
+  随笔:
+    pins:
+      - 6GCAK25W9P
+      - 6GCAK25XQ2
+```
+
+Only pages can be pinned, at most 20 a folder. A pin is the page's id, so a
+page renamed in its folder stays pinned. It counts only while the page is in
+that folder: a page moved out stops being pinned, one that comes back (or is
+restored from the recycle bin) is pinned again, and the next change of the
+folder's pins drops the stale ones. The entry moves with its folder and goes
+with it. A list entry that is not a page id (a mapping, kept for pinning a
+subfolder later) is skipped when read and kept when written. Pins are not in the
+header of a page: pinning writes no page, so no open editor or draft is
+affected. Each change is one commit (one push in a space that follows a
+remote). A listing reads no file and does no work in the number of pages for
+pins.
+
+### `POST /api/spaces/{space}/folders/pins`
+
+Needs `write`.
+
+```json
+{"folder": "随笔", "pin": "6GCAK25W9P", "before": "6GCAK25XQ2"}
+{"folder": "随笔", "unpin": "6GCAK25W9P"}
+```
+
+`pin` puts the page at the end of the folder's pins, or ahead of the pinned
+page `before`; a page that is pinned stays where it is unless `before` moves
+it. `unpin` takes it off. Both are idempotent, and a call that changes nothing
+makes no commit. `200` with the pins as they are now, the same body as the
+reorder below.
+
+Errors: `400 invalid` for an id that is not a page id, a page that is not in
+the folder (or is not there), a `before` that is not pinned, or a body with
+both or neither of `pin` and `unpin`; `404 not_found` for a folder that does not
+exist; `409 pin_limit` with `current: {"max": 20}` when the folder has as many
+pins as it may.
+
+### `PUT /api/spaces/{space}/folders/pins`
+
+Needs `write`. Puts the pins in a new order.
+
+```json
+{"folder": "随笔", "baseRev": "…", "pins": ["6GCAK25XQ2", "6GCAK25W9P"]}
+```
+
+`200` with `{"folder": "随笔", "pins": ["6GCAK25XQ2", "6GCAK25W9P"], "rev": "…"}`.
+`baseRev` is the `pinsRev` of the listing, or the `rev` of an earlier answer;
+when the pins are not as that says nothing is written and the answer is `409
+conflict` with `current: {"pins": […], "rev": "…"}`. `pins` must name each page
+pinned now exactly once (`400 invalid` otherwise).
 
 ### `GET /api/spaces/{space}/tags`
 

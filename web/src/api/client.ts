@@ -77,6 +77,7 @@ import type {
   PageDraft,
   PageLinkList,
   PageList,
+  FolderPins,
   ChecksParams,
   ChecksResponse,
   FixCheckInput,
@@ -579,6 +580,7 @@ export function listParamsToQuery(p: ListParams): string {
   if (p.body) q.set('body', '1')
   if (p.limit) q.set('limit', String(p.limit))
   if (p.cursor) q.set('cursor', p.cursor)
+  if (p.pins) q.set('pins', p.pins)
   const s = q.toString()
   return s ? `?${s}` : ''
 }
@@ -674,6 +676,14 @@ export function spaceApi(space: string) {
     // Without `recursive` the folder must hold no pages.
     deleteFolder: (path: string, recursive = false) =>
       request<void>(base(`/folders?path=${enc(path)}${recursive ? '&recursive=true' : ''}`), { method: 'DELETE' }),
+    // Folder pins: the pages a folder shows first. Pinning is idempotent; `before` puts the page ahead of one that is
+    // pinned. A reorder is based on the `rev` of the pins and 409s (with `current`) when they changed.
+    pinPage: (folder: string, id: string, before?: string) =>
+      request<FolderPins>(base('/folders/pins'), { method: 'POST', body: { folder, pin: id, before } }),
+    unpinPage: (folder: string, id: string) =>
+      request<FolderPins>(base('/folders/pins'), { method: 'POST', body: { folder, unpin: id } }),
+    orderPins: (folder: string, baseRev: string, pins: string[]) =>
+      request<FolderPins>(base('/folders/pins'), { method: 'PUT', body: { folder, baseRev, pins } }),
     tags: (signal?: AbortSignal) => request<TagsResponse>(base('/tags'), { signal }),
     // Sets a tag's colour, or removes it with null. The answer leaves `color` out when removed.
     setTagColor: (tag: string, color: TagColor | null) =>

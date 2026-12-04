@@ -78,6 +78,9 @@ var routeAccessAdded = map[string][4]string{
 	// Renaming, merging and removing a tag: the write permission, as setting a tag's colour.
 	"POST /api/spaces/{space}/tags/rename": {"403 no_permission", "403 no_permission", "ok", "ok"},
 	"DELETE /api/spaces/{space}/tags":      {"403 no_permission", "403 no_permission", "ok", "ok"},
+	// Pinning pages in a folder and putting the pins in order: the write permission, as folder moves.
+	"POST /api/spaces/{space}/folders/pins": {"403 no_permission", "403 no_permission", "ok", "ok"},
+	"PUT /api/spaces/{space}/folders/pins":  {"403 no_permission", "403 no_permission", "ok", "ok"},
 	// Presenting a passkey to one's own session, for an organisation (3.7 PR 6): a person's own, never a token's.
 	"POST /api/session/verify/passkey/begin":  {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/session/verify/passkey/finish": {"ok", "ok", "ok", "403 token_scope"},
