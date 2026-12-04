@@ -6251,6 +6251,9 @@
     ]
    },
    "series?": "string",
+   "tags?": [
+    "string"
+   ],
    "title": "string"
   },
   "partialProps?": [
@@ -6755,6 +6758,9 @@
     ]
    },
    "series?": "string",
+   "tags?": [
+    "string"
+   ],
    "title": "string"
   },
   "partialProps?": [
