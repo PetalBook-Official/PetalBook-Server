@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"petalbook.app/server/internal/userstate"
 )
 
 // User is an account. The built-in user of single-user mode has the id "local".
@@ -40,7 +42,7 @@ type User struct {
 }
 
 // LocalUserID is the built-in user of single-user mode.
-const LocalUserID = "local"
+const LocalUserID = userstate.LocalUserID
 
 // userInsertCols are the columns InsertUser writes.
 const userInsertCols = `id, username, name, email, disabled, created, email_verified, passkey_required, site_admin, remote_exempt`

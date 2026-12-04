@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/userstate"
 )
 
 // SpaceInfo is a space as one member sees it.
@@ -25,7 +26,7 @@ type SpaceInfo struct {
 }
 
 // DefaultInbox is the inbox folder of a space made without one.
-const DefaultInbox = "Inbox"
+const DefaultInbox = userstate.DefaultInbox
 
 // InsertSpace adds a space row. personalOf is the user a personal space
 // belongs to, or "". An empty inbox is DefaultInbox.

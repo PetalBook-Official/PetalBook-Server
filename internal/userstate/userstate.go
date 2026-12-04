@@ -10,7 +10,27 @@ package userstate
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"time"
 )
+
+// The ids the single-user server and the engine give their one person, their
+// one space and its inbox. The rows of a person's state are keyed by them, so
+// both hosts say the same.
+const (
+	// LocalUserID is the id of the one person.
+	LocalUserID = "local"
+	// LocalSpaceID is the id of the one space.
+	LocalSpaceID = "default"
+	// DefaultInbox is the folder quick notes go to unless another is chosen.
+	DefaultInbox = "Inbox"
+)
+
+// ErrNotFound: the row asked for is not there.
+var ErrNotFound = errors.New("not found")
+
+func ms(t time.Time) int64     { return t.UnixMilli() }
+func fromMS(v int64) time.Time { return time.UnixMilli(v).UTC() }
 
 // Q is what queries run on: the database, or a transaction of it.
 type Q interface {

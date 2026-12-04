@@ -8,11 +8,13 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"petalbook.app/server/internal/userstate"
 )
 
 // DefaultTenantID is the tenant made with the database (and the one rows of
 // single-user mode belong to).
-const DefaultTenantID = "0000000000"
+const DefaultTenantID = userstate.DefaultTenantID
 
 // DefaultTenantSlug is the slug of the default tenant.
 const DefaultTenantSlug = "default"

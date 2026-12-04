@@ -34,7 +34,7 @@ const (
 
 // Errors the callers map to answers.
 var (
-	ErrNotFound = errors.New("not found")
+	ErrNotFound = userstate.ErrNotFound
 	ErrExists   = errors.New("already exists")
 )
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/space"
+	"petalbook.app/server/internal/userstate"
 )
 
 // The engine's host: one space, one person, no roles and no accounts. It
@@ -19,11 +20,11 @@ import (
 // space. The engine reports the same, so a client cannot tell the two apart.
 const (
 	// LocalUserID is the id of the one person.
-	LocalUserID = "local"
+	LocalUserID = userstate.LocalUserID
 	// LocalSpaceID is the id of the one space.
-	LocalSpaceID = "default"
+	LocalSpaceID = userstate.LocalSpaceID
 	// DefaultInbox is the folder quick notes go to unless --inbox says another.
-	DefaultInbox = "Inbox"
+	DefaultInbox = userstate.DefaultInbox
 	// localTenant is the tenant the single-user server says its person acts
 	// in: its default tenant's id, which a session shows as current.
 	localTenant = "0000000000"

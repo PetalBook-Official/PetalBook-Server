@@ -25,10 +25,11 @@ import (
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/userstate"
 )
 
 // SingleID is the id of the one space of single-user mode.
-const SingleID = "default"
+const SingleID = userstate.LocalSpaceID
 
 var (
 	// ErrNotFound is the answer for a space that does not exist and for one the

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 	"petalbook.app/server/internal/cmdenv"
 	"petalbook.app/server/internal/localapi"
+	"petalbook.app/server/internal/localstate"
 	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/webui"
 )
@@ -108,7 +110,23 @@ func runServe(ctx context.Context, c serveConfig) error {
 			sp.Close()
 		}
 	}()
-	api := localapi.NewLocal(localapi.LocalOptions{Space: sp, Inbox: c.inbox, Version: version, AllowOrigins: origins, Logger: log})
+	// What is the person's own, not the space's, is kept in a file beside the
+	// space's index. It is opened after the space and closed before it.
+	state, err := localstate.Open(ctx, filepath.Join(sp.StateDir(), "local.db"))
+	if err != nil {
+		return err
+	}
+	stateClosed := false
+	defer func() {
+		if !stateClosed {
+			state.Close()
+		}
+	}()
+	created, err := state.Created(ctx, time.Now())
+	if err != nil {
+		return err
+	}
+	api := localapi.NewLocal(localapi.LocalOptions{Space: sp, Inbox: c.inbox, Version: version, AllowOrigins: origins, Logger: log, Created: created})
 	webApp, webBuilt := webui.Handler()
 	if !webBuilt {
 		log.Warn("this binary has no web app built in; only the API is served")
@@ -146,6 +164,13 @@ func runServe(ctx context.Context, c serveConfig) error {
 	// The handlers' own background work ends before the space it works on is
 	// closed; then the space commits what is pending.
 	api.Close()
+	stateClosed = true
+	if err := state.Close(); err != nil {
+		log.Error("closing the engine's state", "error", err)
+		if serveErr == nil {
+			serveErr = err
+		}
+	}
 	spClosed = true
 	if err := sp.Close(); err != nil {
 		log.Error("closing the space", "error", err)
