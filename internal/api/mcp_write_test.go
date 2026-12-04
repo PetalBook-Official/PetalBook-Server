@@ -747,3 +747,89 @@ func TestMCPPinsFirstPagingStartsAgainWhenThePinsChanged(t *testing.T) {
 		}
 	})
 }
+
+// page_update carries a page's cover: a string sets it, "" removes it, and
+// what is not the address of an image is refused as Core refuses it.
+func TestMCPUpdateCover(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		pg := e.create(t, map[string]any{"folder": "Tang", "title": "Doc", "tags": []string{"a"}, "props": map[string]any{"keep": "me"}, "body": "text\n"})
+		id := pg["id"].(string)
+		if _, ok := pg["cover"]; ok {
+			t.Fatalf("a page with no cover has one: %v", pg)
+		}
+		up := func(rev any, kv ...any) toolRes {
+			return e.w.tool("page_update", e.args(append([]any{"id", id, "baseRev", rev}, kv...)...))
+		}
+		cover := func() any { return e.r.tool("page_get", e.args("id", id)).ok(t).out["meta"].(map[string]any)["cover"] }
+		listed := func() map[string]any {
+			for _, it := range e.r.tool("pages_query", e.args("folder", "Tang")).ok(t).items(t) {
+				if it["id"] == id {
+					return it
+				}
+			}
+			t.Fatal("the page is not listed")
+			return nil
+		}
+
+		// Set: an address under the space is in the item, the rest of the header stays.
+		r := up(pg["rev"], "cover", " /images/one.png ").ok(t).page(t)
+		if r["cover"] != "images/one.png" || cover() != "/images/one.png" {
+			t.Fatalf("%v %v", r, cover())
+		}
+		if m := e.r.tool("page_get", e.args("id", id)).ok(t).out["meta"].(map[string]any); m["title"] != "Doc" || m["keep"] != "me" || fmt.Sprint(m["tags"]) != "[a]" {
+			t.Fatalf("%v", m)
+		}
+		if it := listed(); it["cover"] != "images/one.png" {
+			t.Fatalf("%v", it)
+		}
+		// Change.
+		r = up(r["rev"], "cover", "../Song/two.webp").ok(t).page(t)
+		if r["cover"] != "Song/two.webp" || cover() != "../Song/two.webp" {
+			t.Fatalf("%v %v", r, cover())
+		}
+		// An external address is the page's cover, and never the summary's.
+		r = up(r["rev"], "cover", "https://example.test/c.png").ok(t).page(t)
+		if _, ok := r["cover"]; ok || cover() != "https://example.test/c.png" {
+			t.Fatalf("%v %v", r, cover())
+		}
+		if _, ok := listed()["cover"]; ok {
+			t.Fatal("an external cover is listed")
+		}
+		// Remove: the field is gone from the header, and removing none is no error.
+		r = up(r["rev"], "cover", "").ok(t).page(t)
+		if _, ok := r["cover"]; ok || cover() != nil {
+			t.Fatalf("%v %v", r, cover())
+		}
+		if h := e.restPage(t, id)["header"].(string); strings.Contains(h, "cover") {
+			t.Fatalf("%q", h)
+		}
+		up(r["rev"], "cover", "").ok(t)
+		rev := e.restPage(t, id)["rev"]
+
+		// What is not an address of an image comes back as invalid, and nothing is written.
+		up(rev, "cover", "a.png\nb.png").refused(t, "invalid")
+		up(rev, "cover", strings.Repeat("x", 2049)).refused(t, "invalid")
+		// A value that is not text is refused by the tool's schema, as every other field's wrong type is.
+		if r := up(rev, "cover", 5); r.rpcErr == nil || r.rpcErr["code"] != float64(-32602) {
+			t.Fatalf("%s", r.r.raw)
+		}
+		// cover is a built-in header field: set does not take it.
+		refused := up(rev, "set", map[string]any{"cover": "x.png"}).refused(t, "invalid")
+		if !strings.Contains(fmt.Sprint(refused.out["message"]), "cover argument") {
+			t.Fatalf("no hint: %v", refused.out)
+		}
+		up(rev, "unset", []string{"cover"}).refused(t, "invalid")
+		if got := e.restPage(t, id); got["rev"] != rev || cover() != nil {
+			t.Fatal("a refused update wrote")
+		}
+		// A read credential cannot set it.
+		e.r.tool("page_update", e.args("id", id, "baseRev", rev, "cover", "x.png")).refused(t, "token_scope")
+		if cover() != nil {
+			t.Fatal("a read token wrote")
+		}
+		// A cover alone is a change; the call that changes nothing is still refused.
+		up(rev).refused(t, "invalid")
+	})
+}

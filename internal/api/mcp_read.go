@@ -36,6 +36,7 @@ type mcpItem struct {
 	Created       string          `json:"created,omitempty"`
 	Updated       string          `json:"updated"`
 	Excerpt       string          `json:"excerpt"`
+	Cover         string          `json:"cover,omitempty"` // the cover image under the space; an external one is not here (page_get has it in meta)
 	Props         json.RawMessage `json:"props,omitempty"`
 	PartialProps  []string        `json:"partialProps,omitempty"`
 	// Rev is there with props: a listing of pinned pages first has neither (read the page with page_get).
@@ -50,7 +51,7 @@ func toMCPItem(spaceID string, s index.Summary, types space.TypeResolver) mcpIte
 	}
 	return mcpItem{Space: spaceID, ID: s.ID, Path: s.Path, Folder: s.Folder, Title: s.Title, Subtitle: s.Subtitle, Source: nonNil(s.Sources),
 		Label: s.Label, Untitled: s.Untitled, Tags: tags, Type: s.Type, EffectiveType: types.For(s.Folder, s.Type), Created: s.Created,
-		Updated: rfc3339(s.Updated), Excerpt: cutRunes(s.Excerpt, page.ExcerptRunes), Props: s.Props, PartialProps: s.PartialProps, Rev: s.Rev}
+		Updated: rfc3339(s.Updated), Excerpt: cutRunes(s.Excerpt, page.ExcerptRunes), Props: s.Props, PartialProps: s.PartialProps, Rev: s.Rev, Cover: s.Cover}
 }
 
 // cutRunes keeps at most n characters of s.
