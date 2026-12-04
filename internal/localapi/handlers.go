@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"time"
 
 	"petalbook.app/server/internal/drafts"
 	"petalbook.app/server/internal/page"
@@ -22,6 +23,10 @@ const (
 	DefaultMaxImport = 100 << 20
 )
 
+// DefaultPrefsQuiet is how long a first preference write waits for others
+// before the batch is committed.
+const DefaultPrefsQuiet = 3 * time.Minute
+
 // Options configures the handlers.
 type Options struct {
 	// Host is the program that runs the handlers; required.
@@ -32,6 +37,11 @@ type Options struct {
 	// State keeps a person's own state (favourites, folder moves); the
 	// favourites routes, the move of a folder and the rename of a tag need it.
 	State State
+	// PrefsQuiet is how long a person's first preference write waits for
+	// others before they are committed together (DefaultPrefsQuiet when 0).
+	PrefsQuiet time.Duration
+	// Now is the clock of the marks of notifications (time.Now when nil).
+	Now func() time.Time
 	// Version is what GET /api/meta reports ("dev" when empty).
 	Version string
 	// MaxBody, MaxUpload and MaxImport are the limits of a request body, an
@@ -55,6 +65,9 @@ type Handlers struct {
 	bgMu     sync.Mutex // guards bgClosed and the Adds to bg
 	bgClosed bool       // Close has begun: no background work starts any more
 	bg       sync.WaitGroup
+	// prefs holds the preferences written and not committed yet (see prefs.go);
+	// Close commits them.
+	prefs prefsHub
 	// importing lets one import run at a time (see ImportMarkdown).
 	importing chan struct{}
 }
@@ -80,14 +93,22 @@ func New(opt Options) *Handlers {
 	if h.log == nil {
 		h.log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	if h.opt.Now == nil {
+		h.opt.Now = time.Now
+	}
 	h.bgCtx, h.bgCancel = context.WithCancel(context.Background())
 	return h
 }
 
-// Close stops the background work the handlers started and waits for it to
-// end. Call it after the HTTP server has stopped and before the spaces and
-// the state under them are closed; it may be called again.
+// now is the time of a mark.
+func (h *Handlers) now() time.Time { return h.opt.Now() }
+
+// Close commits the preferences written and not committed yet, stops the
+// background work the handlers started and waits for it to end. Call it after
+// the HTTP server has stopped and before the spaces and the state under them
+// are closed; it may be called again.
 func (h *Handlers) Close() {
+	h.flushAllPrefs()
 	h.bgMu.Lock()
 	h.bgClosed = true
 	h.bgMu.Unlock()

@@ -16,7 +16,7 @@ import (
 // is a file of the repository (so it travels with it) and nothing of a page:
 // the index does not see it, and no page's history lists it. Who may read it is
 // not decided here but by whom the space may be opened for (a personal space
-// only by its person; see api/prefs.go, which never takes a space from the
+// only by its person; see localapi/prefs.go, which never takes a space from the
 // request).
 const PrefsFile = ".petalbook/prefs.yml"
 
@@ -117,7 +117,7 @@ func (s *Space) Writable() error {
 // WritePrefs lets edit change what the file says and writes it back if edit
 // says it changed (a change of the space like any other: journaled, committed
 // by the committer's quiet period, pushed when the space follows a remote). It
-// is for a few writes a day: the caller batches (api/prefs.go). With nothing
+// is for a few writes a day: the caller batches (localapi/prefs.go). With nothing
 // left the file goes.
 func (s *Space) WritePrefs(by Author, edit func(prefs map[string]any) (changed bool)) error {
 	if s.evicted {

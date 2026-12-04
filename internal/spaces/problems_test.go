@@ -84,13 +84,13 @@ func TestProblemsAreReadFromOpenSpacesAndRememberedWhenTheyClose(t *testing.T) {
 
 func TestTheSignatureOfProblemsChangesWithThem(t *testing.T) {
 	t.Parallel()
-	a := problemsOf("S", "S", map[string]int{"no_id": 1, "bad_header": 0})
-	b := problemsOf("S", "S", map[string]int{"no_id": 1})
-	c := problemsOf("S", "S", map[string]int{"no_id": 2})
+	a := space.ProblemsOf("S", "S", map[string]int{"no_id": 1, "bad_header": 0})
+	b := space.ProblemsOf("S", "S", map[string]int{"no_id": 1})
+	c := space.ProblemsOf("S", "S", map[string]int{"no_id": 2})
 	if a == nil || b == nil || a.Sig != b.Sig || a.Sig == c.Sig || a.Total != 1 || len(a.Counts) != 1 {
 		t.Fatalf("%+v %+v %+v", a, b, c)
 	}
-	if problemsOf("S", "S", map[string]int{"no_id": 0}) != nil {
+	if space.ProblemsOf("S", "S", map[string]int{"no_id": 0}) != nil {
 		t.Fatal("no problems is no item")
 	}
 }

@@ -86,6 +86,10 @@ type LocalOptions struct {
 	// draft is written to its file DraftIdle after its last change, at most
 	// DraftMax after its first; due drafts are looked for every DraftTick.
 	DraftIdle, DraftMax, DraftTick time.Duration
+	// PrefsQuiet is how long the person's first preference write waits for
+	// others before they are committed to the space's file
+	// (DefaultPrefsQuiet when 0).
+	PrefsQuiet time.Duration
 	// Inbox is the folder quick notes go to (DefaultInbox when "").
 	Inbox   string
 	Version string
@@ -143,6 +147,12 @@ var localRoutes = []localRoute{
 	{"GET", "/api/meta", localPublic, true, true, false, (*Handlers).Meta},
 	{"GET", "/api/session", localPublic, true, true, false, (*Handlers).Session},
 	{"GET", "/api/spaces", localPerson, true, true, false, (*Handlers).ListSpaces},
+	{"GET", "/api/notifications", localPerson, false, false, false, (*Handlers).ListNotifications},
+	{"GET", "/api/notifications/unread", localPerson, false, false, false, (*Handlers).GetUnreadNotifications},
+	{"POST", "/api/notifications/read", localPerson, false, false, false, (*Handlers).MarkNotificationsRead},
+	{"POST", "/api/notifications/read-all", localPerson, false, false, false, (*Handlers).MarkAllNotificationsRead},
+	{"GET", "/api/prefs", localPerson, false, false, false, (*Handlers).GetPrefs},
+	{"PATCH", "/api/prefs", localPerson, false, false, false, (*Handlers).PatchPrefs},
 	{"GET", "/api/spaces/{space}/pages", localSpace, true, true, false, (*Handlers).ListPages},
 	{"GET", "/api/spaces/{space}/pages/groups", localSpace, true, true, false, (*Handlers).GetGroups},
 	{"GET", "/api/spaces/{space}/views", localSpace, true, true, false, (*Handlers).GetViews},
@@ -268,7 +278,7 @@ func newLocal(ctx context.Context, opt LocalOptions, routes []localRoute) (*Loca
 	// it is the one the requests have.
 	drf.SetFileLimit(func(context.Context, string) int64 { return opt.MaxUpload })
 	l.drafts = drf
-	l.h = New(Options{Host: localHost{l}, Drafts: drf, State: opt.State, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
+	l.h = New(Options{Host: localHost{l}, Drafts: drf, State: opt.State, PrefsQuiet: opt.PrefsQuiet, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
 	mux := http.NewServeMux()
 	uploads := map[string]bool{}
 	endpoints := make([]Endpoint, len(routes))
@@ -422,6 +432,28 @@ func (h localHost) DailyOwn(*Call) (bool, error) { return true, nil }
 
 // Daily: the engine has no administrators, so only the space's own source is there.
 func (h localHost) Daily(*Call) (Daily, error) { return Daily{Own: true}, nil }
+
+// Problems are those of the one space; it is always the person's to write in.
+// A space whose problems cannot be counted has none to show.
+func (h localHost) Problems(*Call) ([]space.Problems, int, error) {
+	counts, err := h.l.opt.Space.CheckCounts()
+	if err != nil {
+		return nil, 0, nil
+	}
+	if p := space.ProblemsOf(LocalSpaceID, h.l.opt.Space.Name(), counts); p != nil {
+		return []space.Problems{*p}, 0, nil
+	}
+	return nil, 0, nil
+}
+
+// Personal is the one space, which holds the person's preferences, as in
+// single-user mode, with the space's own author.
+func (h localHost) Personal(context.Context, string) (*space.Space, space.Author, func(), error) {
+	return h.l.opt.Space, space.Author{}, func() {}, nil
+}
+
+// PermanentPrefsError: the engine has no policy that can refuse a write for good.
+func (h localHost) PermanentPrefsError(error) bool { return false }
 
 // Room is always there: the engine has no quotas.
 func (h localHost) Room(*Call, int64) error { return nil }

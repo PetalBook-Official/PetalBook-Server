@@ -9,6 +9,7 @@ import (
 	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/space"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/userstate"
 )
@@ -108,6 +109,44 @@ func (h serverHost) Daily(c *localapi.Call) (localapi.Daily, error) {
 		}
 		return &localapi.Fetched{Quote: q, Origin: q.origin}, "", nil
 	}}, nil
+}
+
+// Problems are those of the spaces the caller writes in, in the tenant the
+// request acts in, so the name of a space of one organisation is never listed
+// in another, nor without its proof. Single-user mode has no tenants.
+func (h serverHost) Problems(c *localapi.Call) ([]space.Problems, int, error) {
+	tenant := ""
+	if !h.s.single {
+		tenant = c.Tenant
+	}
+	return h.s.spaces.SpaceProblems(c.R.Context(), c.UserID, tenant)
+}
+
+// Personal is the caller's personal space, with the author of their writes
+// there.
+func (h serverHost) Personal(ctx context.Context, userID string) (*space.Space, space.Author, func(), error) {
+	sp, release, err := h.s.spaces.OpenPersonal(ctx, userID)
+	switch {
+	case errors.Is(err, spaces.ErrNoPersonalSpace):
+		return nil, space.Author{}, nil, localapi.ErrNoPersonalSpace
+	case errors.Is(err, spaces.ErrPersonalAway):
+		return nil, space.Author{}, nil, localapi.ErrPersonalAway
+	case err != nil:
+		return nil, space.Author{}, nil, err
+	}
+	by, err := h.s.spaces.AuthorByID(ctx, userID)
+	if err != nil {
+		release()
+		return nil, space.Author{}, nil, err
+	}
+	return sp, by, release, nil
+}
+
+// PermanentPrefsError: a write the storage policy refuses (the space must
+// follow a remote and is past its deadline) cannot work as it is.
+func (h serverHost) PermanentPrefsError(err error) bool {
+	var req *spaces.RequiredError
+	return errors.As(err, &req)
 }
 
 func (h serverHost) Session(c *localapi.Call) (any, error) { return h.s.session(callOf(c)) }

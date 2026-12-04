@@ -105,7 +105,7 @@ type Options struct {
 	// accounts mode the administrators' setting decides.
 	NoMCP bool
 	// PrefsQuiet is how long a person's first preference write waits for others
-	// before they are committed together (DefaultPrefsQuiet when 0).
+	// before they are committed together (localapi.DefaultPrefsQuiet when 0).
 	PrefsQuiet time.Duration
 	// Domains is the tenants' email domains (accounts mode): the caller gives
 	// its map to auth (OrgDomains, ManagedDomain) and runs its recheck (Run).
@@ -161,8 +161,6 @@ type server struct {
 	// jobs runs the background jobs (internal/jobs; the bulk jobs, see
 	// bulk.go).
 	jobs *jobs.Runner
-	// prefs holds the preferences written and not committed yet (see prefs.go).
-	prefs prefsHub
 	// limits holds the per-minute allowances of tenants and the meter of their
 	// daily usage (accounts mode; limits.go).
 	limits *tenantLimits
@@ -225,14 +223,14 @@ func (s *server) goBg(f func(ctx context.Context)) bool {
 
 func (s *server) close() {
 	s.settings.Close()
-	s.flushAllPrefs()
+	// The shared handlers commit the preferences written and not committed yet.
+	s.shared.Close()
 	s.bgMu.Lock()
 	s.bgClosed = true
 	s.bgMu.Unlock()
 	s.bgCancel()
 	s.jobs.Close() // stops the running jobs and waits for them
 	s.bg.Wait()
-	s.shared.Close()
 	// What was counted since the meter's own last flush (it ran when the
 	// background work was told to stop): the server has stopped answering by now,
 	// and the database is still open.
@@ -320,7 +318,7 @@ func New(opt Options) *Handler {
 		s.now = time.Now
 	}
 	now := func() time.Time { return s.now() }
-	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
+	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())

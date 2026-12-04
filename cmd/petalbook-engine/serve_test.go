@@ -236,3 +236,63 @@ func TestSigtermCommitsTheSavesAndKeepsThePendingDraft(t *testing.T) {
 		t.Fatalf("%+v %v", d, err)
 	}
 }
+
+// A preference is kept in memory for minutes before it is committed to the
+// space's file; at SIGTERM it is committed at once, as the single-user server
+// does, and not lost.
+func TestSigtermCommitsPendingPreferences(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := filepath.Join(t.TempDir(), "notes")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ready := make(chan net.Addr, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runServe(ctx, serveConfig{
+			space: dir, stateDir: t.TempDir(), listen: "127.0.0.1:0", committer: "Test <t@example.com>",
+			commitIdle: time.Hour, commitMax: time.Hour, draftIdle: time.Hour, draftMax: 2 * time.Hour, draftTick: 10 * time.Millisecond,
+			onReady: func(a net.Addr) { ready <- a },
+		})
+	}()
+	var addr net.Addr
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("engine stopped: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("engine did not start")
+	}
+	req, _ := http.NewRequest("PATCH", "http://"+addr.String()+"/api/prefs", strings.NewReader(`{"set":{"table.cols":["title","status"]}}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"personal":true`) {
+		t.Fatalf("%d %s", resp.StatusCode, raw)
+	}
+	// Written, and still only in memory: the quiet time of a batch is minutes.
+	if _, err := os.Stat(filepath.Join(dir, ".petalbook", "prefs.yml")); err == nil {
+		t.Fatal("the preference was committed before the signal")
+	}
+
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("shutdown: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("engine did not stop")
+	}
+	out, err := exec.Command("git", "-C", dir, "show", "HEAD:.petalbook/prefs.yml").Output()
+	if err != nil || !strings.Contains(string(out), "table.cols") || !strings.Contains(string(out), "status") {
+		t.Fatalf("the preference was not committed: %q %v", out, err)
+	}
+}

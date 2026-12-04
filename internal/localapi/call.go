@@ -2,6 +2,7 @@ package localapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"petalbook.app/server/internal/space"
@@ -39,6 +40,14 @@ type Opened struct {
 	// the space was opened for its index alone (an evicted space, not restored).
 	CanManage, ViaAdmin, IndexOnly bool
 }
+
+// ErrNoPersonalSpace is what Host.Personal answers for a person with no
+// personal space of their own to open.
+var ErrNoPersonalSpace = errors.New("no personal space")
+
+// ErrPersonalAway is what Host.Personal answers when the personal space is
+// switched off or has no files here right now.
+var ErrPersonalAway = errors.New("the personal space is not available right now")
 
 // ReadKind is what a handler tells its host a caller opened (Host.Opened).
 type ReadKind int
@@ -86,6 +95,24 @@ type Host interface {
 	// Daily is the administrators' part of the daily text, read before the
 	// space's own source is.
 	Daily(c *Call) (Daily, error)
+	// Problems are what is wrong in the spaces the caller writes in, at most as
+	// many as a list may hold, and how many more spaces have problems than are
+	// listed (the notification centre shows them as derived items). They are
+	// those of the tenant the request acts in, so the name of a space of one
+	// organisation is never listed in another.
+	Problems(c *Call) (list []space.Problems, more int, err error)
+	// Personal opens the caller's own space, where their preferences are
+	// kept, and says who a write there is credited to. release is called when
+	// the space is no longer needed. The errors are ErrNoPersonalSpace for a
+	// person with none and ErrPersonalAway for one that cannot be opened now
+	// (the host's own errors otherwise). It is called with no call, for the
+	// preferences are committed in the background, minutes after a request.
+	Personal(ctx context.Context, userID string) (sp *space.Space, by space.Author, release func(), err error)
+	// PermanentPrefsError says whether err, from Personal or from a write of
+	// the preferences, is one a write can never get past as it is (a space
+	// that must follow a remote and is read only past its deadline): the
+	// write is dropped, not tried again.
+	PermanentPrefsError(err error) bool
 	// Session is the body of GET /api/session: who is asking, as the host
 	// knows them.
 	Session(c *Call) (any, error)
