@@ -42,11 +42,12 @@ var enginePackages = []string{
 	"engine/langtag", "engine/sentence", "internal/icons", "internal/yamlfile",
 }
 
-// forbiddenExternal are import paths the engine may not reach: the server side
-// of HTTP, mail, and server databases. An entry matches itself and everything
-// below it. The embedded SQLite driver is allowed, since the index is a local
-// SQLite file.
+// forbiddenExternal are import paths the engine may not reach: the server
+// (its module, which builds on Core), the server side of HTTP, mail, and
+// server databases. An entry matches itself and everything below it. The
+// embedded SQLite driver is allowed, since the index is a local SQLite file.
 var forbiddenExternal = []string{
+	"petalbook.app/server",
 	"net/http", "net/smtp", "net/rpc",
 	"github.com/jackc/pgx", "github.com/lib/pq",
 }
@@ -212,12 +213,14 @@ var clientPackages = []string{
 	"cmd/petalbook-engine", "client/localapi", "client/userstate", "client/localstate", "client/drafts", "internal/importer", "client/webui", "internal/webdist", "client/cmdenv",
 }
 
-// clientForbiddenExternal are import paths the client set may not reach: mail,
-// RPC and server databases, and, so that what the server alone needs does not
-// creep back in, its sign-in, SAML, passkey, JOSE, OAuth and MCP libraries. An
-// entry matches itself and everything below it. net/http is allowed (the
-// client set serves the web app); so is the embedded SQLite driver.
+// clientForbiddenExternal are import paths the client set may not reach: the
+// server (its module, which builds on Core), mail, RPC and server databases,
+// and, so that what the server alone needs does not creep back in, its
+// sign-in, SAML, passkey, JOSE, OAuth and MCP libraries. An entry matches
+// itself and everything below it. net/http is allowed (the client set serves
+// the web app); so is the embedded SQLite driver.
 var clientForbiddenExternal = []string{
+	"petalbook.app/server",
 	"net/smtp", "net/rpc",
 	"github.com/jackc/pgx", "github.com/lib/pq",
 	"github.com/KazuhaHub/authcore", "github.com/crewjam/saml", "github.com/go-webauthn",
@@ -344,5 +347,20 @@ func TestEveryPackageIsInASet(t *testing.T) {
 			continue
 		}
 		t.Errorf("%s is in no set: add it to enginePackages or clientPackages (or testSupportPackages), with the design doc", p)
+	}
+}
+
+// The server's module is named in both sets' forbidden lists, so the rule is
+// stated here and not only implied by go.mod (which does not require it): no
+// package of Core, and no test of one, may import a package of the server.
+func TestServerModuleIsForbidden(t *testing.T) {
+	readModule(t)
+	for _, imp := range []string{"petalbook.app/server", "petalbook.app/server/internal/store"} {
+		if violation(imp, nil) == "" || testAllowed(imp) {
+			t.Errorf("the engine set may import %s", imp)
+		}
+		if clientViolation(imp, nil) == "" {
+			t.Errorf("the client set may import %s", imp)
+		}
 	}
 }
