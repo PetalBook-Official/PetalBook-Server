@@ -359,4 +359,13 @@ describe('the hint of an empty line', () => {
     await act(async () => void editorOf().commands.focus('end'))
     expect(hint() ?? '').toBe('')
   })
+
+  it('has none in a cell of a page that is one new table, which has no text and counts as empty', async () => {
+    await openPage('')
+    await act(async () => void editorOf().chain().focus().insertTable({ rows: 2, cols: 3, withHeaderRow: true }).run())
+    expect(editorOf().isEmpty).toBe(true)
+    expect(bodyEl().querySelector('td p, th p')).not.toBeNull()
+    const hints = [...bodyEl().querySelectorAll('[data-placeholder]')].map((p) => p.getAttribute('data-placeholder'))
+    expect(hints.filter(Boolean)).toEqual([])
+  })
 })

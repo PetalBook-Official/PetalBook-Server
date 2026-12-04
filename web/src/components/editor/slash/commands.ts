@@ -28,8 +28,8 @@ export interface Features {
   links: boolean
 }
 export interface Env {
-  // `original`: the pictures are uploaded as they are, not compressed.
-  pickImage?: (original: boolean) => void
+  // Whether the pictures are compressed is the person's preference (the settings, and an image's own box).
+  pickImage?: () => void
   pickFile?: () => void
 }
 
@@ -68,10 +68,10 @@ const hKeys = (n: number, word: string) => [
   word,
 ]
 
-function pickImage(editor: Editor, range: Range, env: Env, original: boolean): boolean {
+function pickImage(editor: Editor, range: Range, env: Env): boolean {
   if (!env.pickImage) return false
   editor.chain().focus().command(closeGroup).deleteRange(range).run()
-  env.pickImage(original)
+  env.pickImage()
   return true
 }
 
@@ -144,16 +144,7 @@ export const COMMANDS: SlashCommand[] = [
     feature: 'files',
     keywords: ['tupian', 'tp', 'image', 'picture', 'pic', 'photo', 'img'],
     allowed: inText,
-    run: (editor, range, env) => pickImage(editor, range, env, false),
-  },
-  {
-    id: 'imageOriginal',
-    group: 'insert',
-    inline: true,
-    feature: 'files',
-    keywords: ['yuantu', 'yt', 'tupian', 'original', 'uncompressed', 'full size', 'image', 'picture', 'photo'],
-    allowed: inText,
-    run: (editor, range, env) => pickImage(editor, range, env, true),
+    run: (editor, range, env) => pickImage(editor, range, env),
   },
   {
     id: 'file',
