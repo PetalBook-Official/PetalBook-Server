@@ -5,23 +5,27 @@ import (
 	"encoding/json"
 	"flag"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/coretree"
 	"petalbook.app/server/internal/settings"
 )
 
-var updateRegistries = flag.Bool("update-registries", false, "rewrite web/src/api/generated/ from the registries in the source")
+var updateRegistries = flag.Bool("update-registries", false, "rewrite Core's web/src/api/generated/ (in $PETALBOOK_CORE_DIR) from the registries in the source")
 
 // The web app does not keep its own copies of the server's registries: the
 // permission keys, the audit categories with their kinds, and the setting keys
 // are written here from the Go source, and the web imports them. The permission
 // key type is a second file, because a TypeScript type cannot come from JSON.
+// Both are files of Core (coretree), relative to its root.
 const (
-	registriesFile     = "../../web/src/api/generated/registries.json"
-	permissionKeysFile = "../../web/src/api/generated/permissionKeys.ts"
+	generatedDir       = "web/src/api/generated"
+	registriesFile     = generatedDir + "/registries.json"
+	permissionKeysFile = generatedDir + "/permissionKeys.ts"
 )
 
 func registriesJSON(t *testing.T) []byte {
@@ -96,27 +100,32 @@ func permissionKeysTS() []byte {
 	return []byte(b.String())
 }
 
-// TestWebRegistriesAreCurrent keeps web/src/api/generated/ equal to the
+// TestWebRegistriesAreCurrent keeps Core's web/src/api/generated/ equal to the
 // registries in the source. When a key, kind or setting is added, this fails
-// until the files are regenerated:
+// until the files are regenerated in a checkout of Core:
 //
-//	go test ./internal/api -run TestWebRegistriesAreCurrent -update-registries
+//	PETALBOOK_CORE_DIR=$PWD/core go test ./internal/api -run TestWebRegistriesAreCurrent -update-registries
 func TestWebRegistriesAreCurrent(t *testing.T) {
 	t.Parallel()
+	core := coretree.Dir(t)
+	if *updateRegistries {
+		core = coretree.WritableDir(t, "update-registries")
+	}
 	files := map[string][]byte{registriesFile: registriesJSON(t), permissionKeysFile: permissionKeysTS()}
 	for path, want := range files {
+		full := filepath.Join(core, filepath.FromSlash(path))
 		if *updateRegistries {
-			if err := os.MkdirAll("../../web/src/api/generated", 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Join(core, filepath.FromSlash(generatedDir)), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, want, 0o644); err != nil {
+			if err := os.WriteFile(full, want, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			continue
 		}
-		got, err := os.ReadFile(path)
+		got, err := os.ReadFile(full)
 		if err != nil || !bytes.Equal(got, want) {
-			t.Errorf("%s is not what the source's registries give; run: go test ./internal/api -run TestWebRegistriesAreCurrent -update-registries (%v)", strings.TrimPrefix(path, "../../"), err)
+			t.Errorf("%s of Core is not what the source's registries give; run: PETALBOOK_CORE_DIR=$PWD/core go test ./internal/api -run TestWebRegistriesAreCurrent -update-registries (%v)", path, err)
 		}
 	}
 }

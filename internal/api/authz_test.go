@@ -10,6 +10,7 @@ import (
 
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/coretree"
 )
 
 // Every route is public, for anyone signed in, on a space, or names a key; every
@@ -107,7 +108,7 @@ func TestPermissionKeysMatchTheDocs(t *testing.T) {
 		scopes[in.Name] = in.Scope.String() + "|" + capName
 	}
 
-	doc, err := os.ReadFile("../../docs/api.md")
+	doc, err := os.ReadFile(filepath.Join(coretree.Dir(t), "docs", "api.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
