@@ -436,6 +436,22 @@
   "error": "string",
   "message": "string"
  },
+ "DELETE /api/spaces/default/tags 200": {
+  "pages": "number",
+  "skipped": [],
+  "tag": "string"
+ },
+ "DELETE /api/spaces/default/tags 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "DELETE /api/spaces/default/tags 409": {
+  "current": {
+   "pages": "number"
+  },
+  "error": "string",
+  "message": "string"
+ },
  "DELETE /api/spaces/default/templates/{} 404": {
   "error": "string",
   "message": "string"
@@ -577,6 +593,26 @@
   "message": "string"
  },
  "DELETE /api/spaces/{}/remote/assets 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "DELETE /api/spaces/{}/tags 200": {
+  "pages": "number",
+  "skipped": [],
+  "tag": "string"
+ },
+ "DELETE /api/spaces/{}/tags 403": {
+  "error": "string",
+  "message": "string"
+ },
+ "DELETE /api/spaces/{}/tags 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "DELETE /api/spaces/{}/tags 409": {
+  "current": {
+   "pages": "number"
+  },
   "error": "string",
   "message": "string"
  },
@@ -3659,7 +3695,8 @@
    {
     "color?": "string",
     "pages": "number",
-    "tag": "string"
+    "tag": "string",
+    "updated": "string"
    }
   ]
  },
@@ -4336,7 +4373,8 @@
    {
     "color?": "string",
     "pages": "number",
-    "tag": "string"
+    "tag": "string",
+    "updated": "string"
    }
   ]
  },
@@ -6303,6 +6341,30 @@
   "error": "string",
   "message": "string"
  },
+ "POST /api/spaces/default/tags/rename 200": {
+  "color?": "string",
+  "from": "string",
+  "merged": "boolean",
+  "pages": "number",
+  "skipped": [],
+  "to": "string",
+  "views": "number"
+ },
+ "POST /api/spaces/default/tags/rename 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/default/tags/rename 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/default/tags/rename 409": {
+  "current": {
+   "pages": "number"
+  },
+  "error": "string",
+  "message": "string"
+ },
  "POST /api/spaces/default/types/{}/rename-field 200": {
   "pages": "number",
   "skipped": [
@@ -6790,6 +6852,34 @@
  "POST /api/spaces/{}/remote/key 200": {
   "fingerprint": "string",
   "publicKey": "string"
+ },
+ "POST /api/spaces/{}/tags/rename 200": {
+  "color?": "string",
+  "from": "string",
+  "merged": "boolean",
+  "pages": "number",
+  "skipped": [],
+  "to": "string",
+  "views": "number"
+ },
+ "POST /api/spaces/{}/tags/rename 400": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/tags/rename 403": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/tags/rename 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "POST /api/spaces/{}/tags/rename 409": {
+  "current": {
+   "pages": "number"
+  },
+  "error": "string",
+  "message": "string"
  },
  "POST /api/spaces/{}/types/{}/rename-field 200": {
   "pages": "number",

@@ -481,9 +481,17 @@ export interface SourceCount {
   pages: number
 }
 
+export interface TagInfo {
+  tag: string
+  pages: number
+  // Absent when the tag has none.
+  color?: TagColor
+  // When the newest page that has the tag was changed (RFC 3339).
+  updated?: string
+}
+
 export interface TagsResponse {
-  // `color` is absent when the tag has none.
-  tags: { tag: string; pages: number; color?: TagColor }[]
+  tags: TagInfo[]
 }
 
 // --- history (docs/api.md, "History") -------------------------------------------

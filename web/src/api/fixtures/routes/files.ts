@@ -637,11 +637,23 @@ export const fileRoutes: Route[] = [
     '/api/spaces/:space/tags',
     (c) => {
       const s = spaceOf(c)
-      const counts = new Map<string, number>()
-      for (const p of s.pages) for (const t of new Set(listOf(p.meta.tags))) counts.set(t, (counts.get(t) ?? 0) + 1)
+      const counts = new Map<string, { pages: number; updated: number }>()
+      for (const p of s.pages)
+        for (const t of new Set(listOf(p.meta.tags))) {
+          const had = counts.get(t)
+          counts.set(t, {
+            pages: (had?.pages ?? 0) + 1,
+            updated: had && had.updated > p.updated ? had.updated : p.updated,
+          })
+        }
       return {
         tags: [...counts]
-          .map(([tag, pages]) => ({ tag, pages, ...(s.tagColors[tag] ? { color: s.tagColors[tag] } : {}) }))
+          .map(([tag, { pages, updated }]) => ({
+            tag,
+            pages,
+            ...(s.tagColors[tag] ? { color: s.tagColors[tag] } : {}),
+            updated: rfc3339(updated),
+          }))
           .sort((a, b) => b.pages - a.pages || a.tag.localeCompare(b.tag, 'zh')),
       }
     },
