@@ -812,6 +812,7 @@ export const zhCN = {
     renameTitle: (tag: string) => `重命名“${tag}”`,
     renameLabel: '新名称',
     renameConfirm: '重命名',
+    renameSummary: (pages: number) => `${pages} 个页面会改动。`,
     sameName: '新名称和旧名称一样。',
     blankName: '请输入新名称。',
     mergeTitle: (tag: string) => `把“${tag}”合并到…`,

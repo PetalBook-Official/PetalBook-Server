@@ -829,6 +829,7 @@ export const en: Messages = {
     renameTitle: (tag) => `Rename “${tag}”`,
     renameLabel: 'New name',
     renameConfirm: 'Rename',
+    renameSummary: (pages) => `${plural(pages, 'page', 'pages')} change.`,
     sameName: 'The new name is the same as the old one.',
     blankName: 'Type the new name.',
     mergeTitle: (tag) => `Merge “${tag}” into…`,
@@ -863,7 +864,8 @@ export const en: Messages = {
     renamed: (from, to, n) => `Renamed “${from}” to “${to}” (${plural(n, 'page', 'pages')})`,
     merged: (from, into, n) => `Merged “${from}” into “${into}” (${plural(n, 'page', 'pages')})`,
     deleted: (tag, n) => `Deleted “${tag}” (${plural(n, 'page', 'pages')})`,
-    skipped: (n) => `${plural(n, 'page or template was', 'pages or templates were')} not changed: the header could not be read, or would not read after the change.`,
+    skipped: (n) =>
+      `${plural(n, 'page or template was', 'pages or templates were')} not changed: the header could not be read, or would not read after the change.`,
   },
   tagColor: {
     label: 'Tag colour',

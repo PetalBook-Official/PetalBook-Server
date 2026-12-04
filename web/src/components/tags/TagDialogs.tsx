@@ -186,6 +186,7 @@ export function TagDialog({ tag, action, onClose }: { tag: string; action: TagAc
               aria-invalid={error ? true : undefined}
             />
           </div>
+          <p className="text-sm text-muted-foreground">{t.tags.renameSummary(pages)}</p>
           {message}
         </form>
       </ResponsiveDialog>

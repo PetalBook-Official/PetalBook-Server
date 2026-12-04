@@ -185,6 +185,8 @@ describe('renaming', () => {
     await openMenu('yellow')
     await click(menuItem(t.tags.rename))
     await settle(() => document.getElementById('tag-rename-name') !== null, 'the dialog')
+    // How many pages the rename rewrites is said before it is sent, as for a merge or a delete.
+    expect(dialog()!.textContent).toContain(t.tags.renameSummary(3))
     // The same name, or none, is said at once and sends nothing.
     await click(button(t.tags.renameConfirm))
     expect(dialog()!.textContent).toContain(t.tags.sameName)
@@ -235,6 +237,7 @@ describe('renaming', () => {
     await type(document.getElementById('tag-rename-name') as HTMLInputElement, 'lemon')
     await click(button(t.tags.renameConfirm))
     await settle(() => dialog()?.textContent?.includes(t.tags.changed(4)) === true, 'the new number')
+    expect(dialog()!.textContent).toContain(t.tags.renameSummary(4))
     expect(JSON.parse(posts()[0].body!).pages).toBe(3)
     // Nothing was renamed, and the same dialog is still there to confirm.
     expect(names()).toContain('yellow')
