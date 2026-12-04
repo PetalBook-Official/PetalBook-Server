@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"petalbook.app/core/client/cmdenv"
+	"petalbook.app/server/internal/webdist"
 )
 
 func run(t *testing.T, args ...string) (string, error) {
@@ -43,6 +44,24 @@ func TestVersion(t *testing.T) {
 	out, err = run(t, "--version")
 	if err != nil || out != "petalbook dev\n" {
 		t.Fatalf("%q %v", out, err)
+	}
+}
+
+// "version -v" adds the version of Core the binary is built against and the
+// state of its web app; the plain output stays one line.
+func TestVersionVerbose(t *testing.T) {
+	for _, flag := range []string{"-v", "--verbose"} {
+		out, err := run(t, "version", flag)
+		if err != nil {
+			t.Fatalf("%s: %v", flag, err)
+		}
+		want := "petalbook dev\ncore " + webdist.CoreVersion() + "\nweb app: " + webStatus(webdist.FS(), webdist.Verify) + "\n"
+		if out != want {
+			t.Errorf("version %s = %q, want %q", flag, out, want)
+		}
+		if webdist.CoreVersion() == "" {
+			t.Errorf("version %s = %q: the binary does not record its Core", flag, out)
+		}
 	}
 }
 

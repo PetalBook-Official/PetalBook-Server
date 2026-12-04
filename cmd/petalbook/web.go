@@ -26,3 +26,16 @@ func checkedWeb(log *slog.Logger, fsys fs.FS, verify func() error) fs.FS {
 	}
 	return fsys
 }
+
+// webStatus says, in one line, what webFS would do with the web app built
+// into this binary: "built in, stamp ok" (it is served), "not built in", or
+// "stamp mismatch: " and why it is not served.
+func webStatus(fsys fs.FS, verify func() error) string {
+	if !webui.Built(fsys) {
+		return "not built in"
+	}
+	if err := verify(); err != nil {
+		return "stamp mismatch: " + err.Error()
+	}
+	return "built in, stamp ok"
+}

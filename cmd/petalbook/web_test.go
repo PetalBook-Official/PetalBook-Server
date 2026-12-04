@@ -39,3 +39,18 @@ func TestAWebAppOfAnotherCoreIsNotServed(t *testing.T) {
 		t.Errorf("the log says %q", buf.String())
 	}
 }
+
+// webStatus names each of the three states the web app of a binary can be in,
+// in the words "version -v" prints and CI checks the image for.
+func TestWebStatus(t *testing.T) {
+	built := fstest.MapFS{"index.html": {Data: []byte("<div id=\"root\">")}}
+	if got := webStatus(built, func() error { return nil }); got != "built in, stamp ok" {
+		t.Errorf("a web app of the same Core: %q", got)
+	}
+	if got := webStatus(built, func() error { return errors.New("built from Core v0.1.0, but this binary from Core v0.2.0") }); got != "stamp mismatch: built from Core v0.1.0, but this binary from Core v0.2.0" {
+		t.Errorf("a web app of another Core: %q", got)
+	}
+	if got := webStatus(fstest.MapFS{"placeholder.txt": {}}, func() error { t.Error("verified without a web app"); return nil }); got != "not built in" {
+		t.Errorf("the placeholder: %q", got)
+	}
+}
