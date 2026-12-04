@@ -7,9 +7,11 @@
 # by the cooldown. See CONTRIBUTING.md, "Dependency upgrades".
 version: 2
 updates:
-  # The server's module and Core's (core/, which the server replaces it with).
+  # Core (petalbook.app/core) is left out: its path does not resolve yet, and
+  # it is pinned by hand with "make core-bump V=<version>". Core's own
+  # repository updates the web app's npm dependencies.
   - package-ecosystem: gomod
-    directories: [/, /core]
+    directory: /
     schedule:
       interval: monthly
     cooldown:
@@ -17,21 +19,10 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: deps
+    ignore:
+      - dependency-name: petalbook.app/core
     groups:
       go:
-        update-types: [minor, patch]
-
-  - package-ecosystem: npm
-    directory: /core/web
-    schedule:
-      interval: monthly
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: deps(web)
-    groups:
-      web:
         update-types: [minor, patch]
 
   - package-ecosystem: github-actions

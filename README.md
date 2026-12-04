@@ -17,7 +17,12 @@ import, and a Chinese and English interface. It has not seen long real use yet.
 
 ## 运行 / Run
 
-**一个程序（含网页端）/ One program, web app included.** 需要 Go 和 Node.js：
+**一个程序（含网页端）/ One program, web app included.** 需要 Go 和 Node.js，第一次还需要联网：
+网页端属于 [PetalBook-Core](https://github.com/PetalBook-Official/PetalBook-Core)，`make release`
+从 `go.mod` 固定的 Core 版本的源码构建它。
+Needs Go, Node.js and, the first time, the network: the web app is
+[PetalBook-Core](https://github.com/PetalBook-Official/PetalBook-Core)'s, and
+`make release` builds it from the source of the Core version `go.mod` pins.
 
 ```bash
 make release
@@ -94,30 +99,32 @@ docker run -d --name petalbook -p 8080:8080 -v petalbook-data:/data \
 要把宿主机目录挂到 `/data`，用 `--user` 指定能写它的用户。发布版本的二进制和镜像由 `v*` 标签触发
 （`.github/workflows/release.yml`）。
 
-**开发 / Development.** API 和网页端分开启动，网页端的开发服务器会把 `/api` 转到 API：
+**开发 / Development.** API 和网页端分开启动，网页端的开发服务器会把 `/api` 转到 API。
+网页端的源码在 Core 的仓库里 / The web app's source is in Core's repository:
 
 ```bash
 make run SPACE=~/notes
 ```
 
 ```bash
-npm --prefix core/web install
+git clone https://github.com/PetalBook-Official/PetalBook-Core.git
+npm --prefix PetalBook-Core/web ci
 ```
 
 ```bash
-npm --prefix core/web run dev
+npm --prefix PetalBook-Core/web run dev
 ```
 
 然后打开 http://localhost:5173 。网页端可以安装成应用（浏览器的「安装」或「添加到主屏幕」），
 不支持离线使用。
 
 - [设计与分期计划](docs/design.md)
-- [HTTP 接口](core/docs/api.md)
+- [HTTP 接口](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/api.md)（在 Core 里 / in Core）
 - [参与开发 / Contributing](CONTRIBUTING.md)：推送前跑 `make check` / run `make check` before pushing
 - 验证
-  - [Markdown 往返与浏览器编辑](core/spikes/markdown-roundtrip/README.md)
-  - [搜索与列表的规模](core/spikes/search-scale/README.md)
-  - [Go 端渲染与前端的一致性](core/spikes/render-parity/README.md)
+  - [Markdown 往返与浏览器编辑](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/spikes/markdown-roundtrip/README.md)
+  - [搜索与列表的规模](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/spikes/search-scale/README.md)
+  - [Go 端渲染与前端的一致性](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/spikes/render-parity/README.md)
 
 PetalBook 是 [Rackbook](https://github.com/KazuhaHub/rackbook) 的姊妹项目，
 登录协议层共用 [authcore](https://github.com/KazuhaHub/authcore)。
