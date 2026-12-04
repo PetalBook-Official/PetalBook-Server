@@ -1054,8 +1054,9 @@ ready, A is the fallback with the same module path, so switching to B later
 changes `go.mod` only. `make release` fetches the web bundle of the Core
 version in `go.mod`, checks it, and embeds it in a small package of the
 server's own (where `internal/webdist/dist` is today); the server's contract
-run takes the suite from that version in the module cache
-(`go list -m -f '{{.Dir}}' petalbook.app/core`).
+run takes the suite from the copy of that version that `make core-tree`
+makes in `.core/<version>` (the module cache is read-only, and the suite
+installs its packages beside itself).
 
 **CI.** Jobs move rather than multiply: Core runs the Go and web jobs (engine,
 client layer, `--app-launch`, `--git`, `shell.ts`); the server its Go job and

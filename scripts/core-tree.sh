@@ -18,7 +18,12 @@
 # is used only when its go.mod is module petalbook.app/core and its marker
 # names this version and sum; otherwise it is deleted and copied again. It is
 # a copy this script made and nothing else writes it, so nothing is lost, and
-# a stale tree is never built under the pinned version's name.
+# a tree of another version is never built under the pinned version's name.
+#
+# What is deleted is only ever this checkout's own .core/<version>, a real
+# directory: the script removes the path it worked out itself, never the one
+# it was given, and refuses a symbolic link there or a .core/ elsewhere. A
+# link at that name would otherwise have its target emptied.
 #
 # A directory outside .core/ that exists is used as it is, when its go.mod is
 # module petalbook.app/core: a checkout of Core named by CORE_DIR (see
@@ -29,6 +34,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 dir="${1:?usage: scripts/core-tree.sh DIR}"
+# A name, not "the inside of": a trailing slash on a symbolic link would make
+# every command below act on what the link points to.
+while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do
+  dir="${dir%/}"
+done
 module=petalbook.app/core
 marker=.core-tree
 
@@ -71,11 +81,19 @@ if [ -e "$dir" ]; then
     is_core "$dir" || { echo "$dir exists but is not a tree of Core (no go.mod of module $module); remove it, or name a checkout of Core" >&2; exit 2; }
     exit 0
   fi
-  if is_core "$dir" && [ "$(cat "$dir/$marker" 2>/dev/null || true)" = "$want" ]; then
+  own="$(pwd -P)/.core/$version"
+  if [ -L "$dir" ] || [ "$real" != "$own" ]; then
+    echo "$dir is a symbolic link, or is not this checkout's own .core/$version ($own); this script only makes and replaces that directory. Remove the link, leave CORE_DIR out, or name a checkout of Core outside .core/" >&2
+    exit 2
+  fi
+  if is_core "$own" && [ "$(cat "$own/$marker" 2>/dev/null || true)" = "$want" ]; then
     exit 0
   fi
-  echo "$dir is not a whole copy of Core $version (${sum:-no sum}); copying it again" >&2
-  rm -rf "$dir"
+  echo "$own is not a whole copy of Core $version (${sum:-no sum}); copying it again" >&2
+  rm -rf -- "$own"
+elif [ -L "$dir" ]; then
+  echo "$dir is a symbolic link to something that is not there; remove it" >&2
+  exit 2
 fi
 
 go mod download "$module"

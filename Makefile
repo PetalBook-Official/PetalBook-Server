@@ -145,10 +145,13 @@ clean:
 # checking them, into CORE_DIR: so record into a checkout of Core
 # (PETALBOOK_RECORD=1 make contract CORE_DIR=/abs/path/of/PetalBook-Core),
 # whose pull request then carries them.
-contract: contract-record-check build core-deps
+contract: contract-record-check
+	+$(MAKE) --no-print-directory build core-deps
 	bash "$(CORE_DIR)/scripts/contract.sh" ./petalbook
 
-# With PETALBOOK_RECORD=1, refuses (before anything is built) unless CORE_DIR
+# With PETALBOOK_RECORD=1, refuses (before anything is built: it is the one
+# prerequisite of contract, which builds in its recipe, so make -j cannot run
+# the build beside it) unless CORE_DIR
 # is a git checkout of Core outside .core/. A copy in .core/<version> is never
 # refreshed, so shapes recorded into it would only be compared with the same
 # server's answers again: every later run at that version would pass whatever
