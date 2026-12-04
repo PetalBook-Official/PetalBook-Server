@@ -231,7 +231,7 @@ jobs:
             docker exec "$SERVICE" pg_isready -U petalbook -q && break
             sleep 1
           done
-          docker exec "$SERVICE" psql -U petalbook -d postgres -tAc 'SHOW max_connections' | grep -qx 300
+          [ "$(docker exec "$SERVICE" psql -U petalbook -d postgres -tAc 'SHOW max_connections')" = 300 ]
       - run: make core-tree
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
