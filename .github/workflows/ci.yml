@@ -172,6 +172,21 @@ jobs:
             *) echo "unknown group $GROUP" >&2; exit 1 ;;
           esac
           make test PKGS="$pkgs"
+      # The contract tests (Core's suite, at the version go.mod pins, against
+      # this server on SQLite) ride with the shortest group, so no job is the
+      # sum of two long runs. make core-tree copies the suite into
+      # .core/<version> before setup-node, so the npm cache is keyed on its
+      # lock file.
+      - if: matrix.group == 'spaces'
+        run: make core-tree
+      - if: matrix.group == 'spaces'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: .core/*/web/package-lock.json
+      - if: matrix.group == 'spaces'
+        run: make contract
 
   # From here on the jobs need services, a second toolchain, or a long build.
   # postgres also runs on a pull request that changes anything but
@@ -183,16 +198,17 @@ jobs:
   # PETALBOOK_TEST_POSTGRES when that is set, so this is still make test-postgres.
   # The same service container also serves make contract-postgres (the contract
   # tests against an accounts-mode server on PostgreSQL), which makes a database
-  # of its own in it. make contract runs the same tests on SQLite. The contract
-  # suite is Core's, at the version go.mod pins: make core-tree copies it into
-  # .core/<version> before setup-node, so the npm cache is keyed on its lock file.
+  # of its own in it. (make contract, the same tests on SQLite, runs in the go
+  # job.) The contract suite is Core's, at the version go.mod pins: make
+  # core-tree copies it into .core/<version> before setup-node, so the npm
+  # cache is keyed on its lock file.
   postgres:
     name: postgres
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     # Above scripts/test-postgres.sh's own 20 minutes for go test plus the
-    # contract runs, so a slow test ends with go test's report, not a cancel.
+    # contract run, so a slow test ends with go test's report, not a cancel.
     timeout-minutes: 30
     permissions:
       contents: read
@@ -217,21 +233,24 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/go
-      # The same limit the local cluster gets: go test runs packages in
-      # parallel, each with a pool of its own, and 100 is too few.
-      - name: Allow more connections
+      # The same settings the local cluster gets (scripts/postgres-cluster.sh):
+      # go test runs packages in parallel, each with a pool of its own, and 100
+      # connections are too few; and nothing here outlives the job, so no
+      # commit waits for the disk.
+      - name: Set the server up as the local cluster is
         env:
           PGPASSWORD: petalbook
           SERVICE: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          docker exec "$SERVICE" psql -U petalbook -d postgres -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET max_connections = 300'
+          docker exec "$SERVICE" psql -U petalbook -d postgres -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET max_connections = 300' -c 'ALTER SYSTEM SET fsync = off' -c 'ALTER SYSTEM SET synchronous_commit = off' -c 'ALTER SYSTEM SET full_page_writes = off'
           docker restart "$SERVICE"
           for _ in $(seq 1 30); do
             docker exec "$SERVICE" pg_isready -U petalbook -q && break
             sleep 1
           done
           [ "$(docker exec "$SERVICE" psql -U petalbook -d postgres -tAc 'SHOW max_connections')" = 300 ]
+          [ "$(docker exec "$SERVICE" psql -U petalbook -d postgres -tAc 'SHOW fsync')" = off ]
       - run: make core-tree
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -239,7 +258,6 @@ jobs:
           cache: npm
           cache-dependency-path: .core/*/web/package-lock.json
       - run: make test-postgres
-      - run: make contract
       - run: make contract-postgres
 
   # Where the code meets other platforms: the tests on a case-folding file
