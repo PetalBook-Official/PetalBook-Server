@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
 )
@@ -420,12 +421,12 @@ func (t *mcpTools) changeTag(c *mcpCall, spaceID, from, to string, merge bool, p
 		return nil, err
 	}
 	defer h.Release()
-	defer c.s.tagChangesIn(h.Info.ID)()
+	defer localapi.TagChangesIn(h.Info.ID)()
 	r, err := h.Space.ChangeTag(c.author(), space.TagChange{From: from, To: to, Merge: merge, Pages: *pages})
 	if err != nil {
 		return nil, err
 	}
-	c.s.followTagIn(c.ctx, h.Info.ID, r.From, r.To)
+	c.s.shared.FollowTag(c.ctx, h.Info.ID, r.From, r.To)
 	skipped := r.Skipped
 	if skipped == nil {
 		skipped = []space.SkippedPage{}

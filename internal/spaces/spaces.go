@@ -25,10 +25,11 @@ import (
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/userstate"
 )
 
 // SingleID is the id of the one space of single-user mode.
-const SingleID = "default"
+const SingleID = userstate.LocalSpaceID
 
 var (
 	// ErrNotFound is the answer for a space that does not exist and for one the
@@ -511,10 +512,7 @@ func (m *Manager) SetSingleInbox(folder string) error {
 
 // ValidInbox checks an inbox folder: a valid folder path that is not the root.
 func ValidInbox(folder string) (string, error) {
-	if folder == "" {
-		return "", fmt.Errorf("%w: the inbox must be a folder, not the root of the space", ErrInvalid)
-	}
-	if err := space.ValidFolder(folder); err != nil {
+	if err := space.ValidInbox(folder); err != nil {
 		return "", fmt.Errorf("%w: %s", ErrInvalid, err.Error())
 	}
 	return folder, nil

@@ -2,6 +2,10 @@
 // draft is one user's unsaved version of one page, stored in the state
 // database; it becomes the file, and a Git commit, when the user commits it or
 // when a sweeper finds it has been left long enough.
+//
+// It is of the client set (internal/boundary): the server and the client-only
+// engine both run it, each on its own database and its own spaces, which it
+// knows only through DB and Spaces.
 package drafts
 
 import (
@@ -15,8 +19,7 @@ import (
 
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
-	"petalbook.app/server/internal/spaces"
-	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/userstate"
 )
 
 // Defaults of docs/api.md.
@@ -84,10 +87,28 @@ type Conflict struct {
 
 func (*Conflict) Error() string { return "the draft on the server is not the one expected" }
 
+// DB is where the drafts are kept: the server's state database, or the
+// engine's own file. Both run the statements of internal/userstate.
+type DB interface {
+	Q() userstate.Q
+}
+
+// Spaces are the spaces the drafts are of, as the service needs them: the
+// server's spaces (*spaces.Manager), or the engine's one space.
+type Spaces interface {
+	// Acquire opens a space for the sweeper; release gives it back.
+	Acquire(ctx context.Context, spaceID string) (sp *space.Space, release func(), err error)
+	// MayWrite says whether a person may still write in a space: a draft of
+	// someone who may not is kept, and not applied.
+	MayWrite(ctx context.Context, userID, spaceID string) (bool, error)
+	// AuthorByID is who a write by a person is credited to.
+	AuthorByID(ctx context.Context, userID string) (space.Author, error)
+}
+
 // Service is safe for concurrent use.
 type Service struct {
-	st     *store.Store
-	spaces *spaces.Manager
+	db     DB
+	spaces Spaces
 	cfg    Config
 	log    *slog.Logger
 	now    func() time.Time
@@ -131,7 +152,7 @@ func (s *Service) SetFileLimit(f func(ctx context.Context, userID string) int64)
 
 // New returns the service and brings the due times of waiting drafts in line
 // with cfg, so changed flags apply to drafts an earlier run stored.
-func New(ctx context.Context, st *store.Store, mgr *spaces.Manager, cfg Config, log *slog.Logger) (*Service, error) {
+func New(ctx context.Context, db DB, sp Spaces, cfg Config, log *slog.Logger) (*Service, error) {
 	if cfg.Idle <= 0 {
 		cfg.Idle = DefaultIdle
 	}
@@ -147,14 +168,14 @@ func New(ctx context.Context, st *store.Store, mgr *spaces.Manager, cfg Config, 
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	if err := store.RescheduleDrafts(ctx, st.Q(), cfg.Idle, cfg.Max); err != nil {
+	if err := userstate.RescheduleDrafts(ctx, db.Q(), cfg.Idle, cfg.Max); err != nil {
 		return nil, err
 	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{st: st, spaces: mgr, cfg: cfg, log: log, now: now, backoff: map[string]int{}, applied: newApplied(appliedCap, appliedTTL), writing: map[string]chan struct{}{}}, nil
+	return &Service{db: db, spaces: sp, cfg: cfg, log: log, now: now, backoff: map[string]int{}, applied: newApplied(appliedCap, appliedTTL), writing: map[string]chan struct{}{}}, nil
 }
 
 // lock is the lock of a page. It is per page, not per draft, so that deleting
@@ -228,7 +249,7 @@ func (d *Draft) rebased(rev string, meta page.Meta, body string) {
 	d.BaseRev, d.Meta, d.Body, d.Stale = rev, meta, body, false
 }
 
-func toDraft(d *store.Draft, currentRev string) (*Draft, error) {
+func toDraft(d *userstate.Draft, currentRev string) (*Draft, error) {
 	var meta page.Meta
 	if err := meta.UnmarshalJSON([]byte(d.Meta)); err != nil {
 		return nil, err
@@ -273,10 +294,10 @@ func (s *Service) Put(ctx context.Context, sp *space.Space, spaceID, userID, pag
 	if err != nil {
 		return nil, err
 	}
-	d, err := store.PutDraft(ctx, s.st.Q(), store.Draft{
+	d, err := userstate.PutDraft(ctx, s.db.Q(), userstate.Draft{
 		SpaceID: spaceID, PageID: pageID, UserID: userID, BaseRev: baseRev, Meta: string(mj), Body: body, Updated: s.now().UTC().Truncate(time.Millisecond),
 	}, prev, s.cfg.Idle, s.cfg.Max)
-	var dc *store.DraftConflict
+	var dc *userstate.DraftConflict
 	if errors.As(err, &dc) {
 		return nil, s.conflict(spaceID, pageID, userID, dc.Current, cur)
 	}
@@ -290,7 +311,7 @@ func (s *Service) Put(ctx context.Context, sp *space.Space, spaceID, userID, pag
 	return &Stored{Version: d.Version, BaseRev: d.BaseRev, Updated: d.Updated, Stale: stale}, nil
 }
 
-func (s *Service) conflict(spaceID, pageID, userID string, d *store.Draft, cur *space.Page) error {
+func (s *Service) conflict(spaceID, pageID, userID string, d *userstate.Draft, cur *space.Page) error {
 	c := &Conflict{Current: cur}
 	if d != nil {
 		var err error
@@ -309,8 +330,8 @@ func (s *Service) conflict(spaceID, pageID, userID string, d *store.Draft, cur *
 // rewrites made to its body and the file's rev as its base: not stale, and
 // with nothing for the person to choose.
 func (s *Service) Get(ctx context.Context, sp *space.Space, spaceID, pageID, userID, currentRev string) (*Draft, error) {
-	d, err := store.GetDraft(ctx, s.st.Q(), spaceID, pageID, userID)
-	if errors.Is(err, store.ErrNotFound) {
+	d, err := userstate.GetDraft(ctx, s.db.Q(), spaceID, pageID, userID)
+	if errors.Is(err, userstate.ErrNotFound) {
 		return nil, nil
 	}
 	if err != nil {
@@ -333,7 +354,7 @@ func (s *Service) GetMany(ctx context.Context, sp *space.Space, spaceID, userID 
 	for id := range revs {
 		ids = append(ids, id)
 	}
-	ds, err := store.UserDrafts(ctx, s.st.Q(), spaceID, userID, ids)
+	ds, err := userstate.UserDrafts(ctx, s.db.Q(), spaceID, userID, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +388,7 @@ func (s *Service) Delete(ctx context.Context, sp *space.Space, spaceID, pageID, 
 	s.enter(l, spaceID, pageID)
 	if version == "" {
 		s.applied.drop(appliedKey(spaceID, pageID, userID))
-		return store.DeleteDraft(ctx, s.st.Q(), spaceID, pageID, userID)
+		return userstate.DeleteDraft(ctx, s.db.Q(), spaceID, pageID, userID)
 	}
 	if rev != "" {
 		cur, err := sp.Get(pageID)
@@ -375,8 +396,8 @@ func (s *Service) Delete(ctx context.Context, sp *space.Space, spaceID, pageID, 
 			return err
 		}
 		if cur.Rev != rev {
-			d, err := store.GetDraft(ctx, s.st.Q(), spaceID, pageID, userID)
-			if errors.Is(err, store.ErrNotFound) {
+			d, err := userstate.GetDraft(ctx, s.db.Q(), spaceID, pageID, userID)
+			if errors.Is(err, userstate.ErrNotFound) {
 				d, err = nil, nil
 			}
 			if err != nil {
@@ -385,7 +406,7 @@ func (s *Service) Delete(ctx context.Context, sp *space.Space, spaceID, pageID, 
 			return s.conflict(spaceID, pageID, userID, d, cur)
 		}
 	}
-	ok, err := store.DeleteDraftVersion(ctx, s.st.Q(), spaceID, pageID, userID, version)
+	ok, err := userstate.DeleteDraftVersion(ctx, s.db.Q(), spaceID, pageID, userID, version)
 	if ok {
 		s.applied.drop(appliedKey(spaceID, pageID, userID))
 	}
@@ -394,8 +415,8 @@ func (s *Service) Delete(ctx context.Context, sp *space.Space, spaceID, pageID, 
 	}
 	// The draft is not that version, or there is none: the server may have
 	// committed it on its own, so the caller is told, with the page as it is.
-	d, err := store.GetDraft(ctx, s.st.Q(), spaceID, pageID, userID)
-	if errors.Is(err, store.ErrNotFound) {
+	d, err := userstate.GetDraft(ctx, s.db.Q(), spaceID, pageID, userID)
+	if errors.Is(err, userstate.ErrNotFound) {
 		d, err = nil, nil
 	}
 	if err != nil {
@@ -414,7 +435,7 @@ func (s *Service) DeletePage(ctx context.Context, spaceID, pageID string) error 
 	l.Lock()
 	defer l.Unlock()
 	s.enter(l, spaceID, pageID)
-	return store.DeletePageDrafts(ctx, s.st.Q(), spaceID, pageID)
+	return userstate.DeletePageDrafts(ctx, s.db.Q(), spaceID, pageID)
 }
 
 // DeletePageFile deletes a page, as userID, and, in the same exclusion, every
@@ -437,7 +458,7 @@ func (s *Service) DeletePageFile(ctx context.Context, sp *space.Space, spaceID, 
 	}
 	bk, cancel := bookkeeping(ctx)
 	defer cancel()
-	if err := store.DeletePageDrafts(bk, s.st.Q(), spaceID, pageID); err != nil {
+	if err := userstate.DeletePageDrafts(bk, s.db.Q(), spaceID, pageID); err != nil {
 		// The page is deleted; failing the request would tell the person it was not.
 		s.log.Warn("could not discard the drafts of a deleted page", "space", spaceID, "page", pageID, "error", err)
 	}
@@ -456,8 +477,8 @@ func (s *Service) SaveFile(ctx context.Context, sp *space.Space, spaceID, userID
 	l.Lock()
 	defer l.Unlock()
 	s.enter(l, spaceID, pageID)
-	seen, err := store.GetDraft(ctx, s.st.Q(), spaceID, pageID, userID)
-	if errors.Is(err, store.ErrNotFound) {
+	seen, err := userstate.GetDraft(ctx, s.db.Q(), spaceID, pageID, userID)
+	if errors.Is(err, userstate.ErrNotFound) {
 		seen, err = nil, nil
 	}
 	if err != nil {
@@ -483,7 +504,7 @@ func (s *Service) SaveFile(ctx context.Context, sp *space.Space, spaceID, userID
 // says what the draft says. A draft that says something else is kept: the
 // write moved the page's rev on, so the draft is stale and the person is asked
 // what to do with it, which loses nothing.
-func (s *Service) dropIfSaved(ctx context.Context, sp *space.Space, spaceID, userID, pageID string, seen *store.Draft) {
+func (s *Service) dropIfSaved(ctx context.Context, sp *space.Space, spaceID, userID, pageID string, seen *userstate.Draft) {
 	if seen == nil {
 		return
 	}
@@ -494,7 +515,7 @@ func (s *Service) dropIfSaved(ctx context.Context, sp *space.Space, spaceID, use
 	if _, same, err := sp.Equivalent(pageID, seen.BaseRev, dm, seen.Body); err == nil && same {
 		bk, cancel := bookkeeping(ctx)
 		defer cancel()
-		if _, err := store.DeleteDraftVersion(bk, s.st.Q(), spaceID, pageID, userID, seen.Version); err != nil {
+		if _, err := userstate.DeleteDraftVersion(bk, s.db.Q(), spaceID, pageID, userID, seen.Version); err != nil {
 			s.log.Warn("could not remove a draft that equals the saved page", "error", err)
 		}
 	}
@@ -534,8 +555,8 @@ func (s *Service) writeHeader(ctx context.Context, sp *space.Space, spaceID, use
 	l.Lock()
 	defer l.Unlock()
 	s.enter(l, spaceID, pageID)
-	seen, err := store.GetDraft(ctx, s.st.Q(), spaceID, pageID, userID)
-	if errors.Is(err, store.ErrNotFound) {
+	seen, err := userstate.GetDraft(ctx, s.db.Q(), spaceID, pageID, userID)
+	if errors.Is(err, userstate.ErrNotFound) {
 		seen, err = nil, nil
 	}
 	if err != nil {
@@ -570,8 +591,8 @@ func (s *Service) Commit(ctx context.Context, sp *space.Space, spaceID, userID, 
 	if err != nil {
 		return nil, err
 	}
-	d, err := store.GetDraft(ctx, s.st.Q(), spaceID, pageID, userID)
-	if errors.Is(err, store.ErrNotFound) {
+	d, err := userstate.GetDraft(ctx, s.db.Q(), spaceID, pageID, userID)
+	if errors.Is(err, userstate.ErrNotFound) {
 		return nil, s.conflict(spaceID, pageID, userID, nil, cur)
 	}
 	if err != nil {
@@ -585,7 +606,7 @@ func (s *Service) Commit(ctx context.Context, sp *space.Space, spaceID, userID, 
 	if errors.As(err, &ce) {
 		bk, cancel := bookkeeping(ctx)
 		defer cancel()
-		if herr := store.HoldDraft(bk, s.st.Q(), spaceID, pageID, userID, d.Version); herr != nil {
+		if herr := userstate.HoldDraft(bk, s.db.Q(), spaceID, pageID, userID, d.Version); herr != nil {
 			s.log.Warn("could not hold a stale draft", "error", herr)
 		}
 		return nil, s.conflict(spaceID, pageID, userID, d, ce.Current)
@@ -597,12 +618,12 @@ func (s *Service) Commit(ctx context.Context, sp *space.Space, spaceID, userID, 
 // stored again meanwhile. A draft that makes no difference to the file writes
 // nothing (Save sees identical bytes) and still counts as applied; so does one
 // that is stale but equals what the file holds now.
-func (s *Service) apply(ctx context.Context, sp *space.Space, d *store.Draft) (*space.Page, error) {
+func (s *Service) apply(ctx context.Context, sp *space.Space, d *userstate.Draft) (*space.Page, error) {
 	return s.applyUnder(ctx, sp, d, nil)
 }
 
 // applyUnder is apply for a caller that holds the page's lock l (see remoteCall).
-func (s *Service) applyUnder(ctx context.Context, sp *space.Space, d *store.Draft, l *sync.Mutex) (*space.Page, error) {
+func (s *Service) applyUnder(ctx context.Context, sp *space.Space, d *userstate.Draft, l *sync.Mutex) (*space.Page, error) {
 	var meta page.Meta
 	if err := meta.UnmarshalJSON([]byte(d.Meta)); err != nil {
 		return nil, err
@@ -629,7 +650,7 @@ func (s *Service) applyUnder(ctx context.Context, sp *space.Space, d *store.Draf
 	}
 	bk, cancel := bookkeeping(ctx)
 	defer cancel()
-	ok, err := store.DeleteDraftVersion(bk, s.st.Q(), d.SpaceID, d.PageID, d.UserID, d.Version)
+	ok, err := userstate.DeleteDraftVersion(bk, s.db.Q(), d.SpaceID, d.PageID, d.UserID, d.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -646,9 +667,9 @@ func (s *Service) applyUnder(ctx context.Context, sp *space.Space, d *store.Draf
 	return p, nil
 }
 
-func backoffKey(d *store.Draft) string { return d.SpaceID + "\x00" + d.PageID + "\x00" + d.UserID }
+func backoffKey(d *userstate.Draft) string { return d.SpaceID + "\x00" + d.PageID + "\x00" + d.UserID }
 
-func (s *Service) forget(d *store.Draft) {
+func (s *Service) forget(d *userstate.Draft) {
 	s.bmu.Lock()
 	delete(s.backoff, backoffKey(d))
 	s.bmu.Unlock()
@@ -656,7 +677,7 @@ func (s *Service) forget(d *store.Draft) {
 
 // unavailableDelay is how long a draft waits after its space's remote could not
 // be reached: 30 seconds, then twice as long each time, at most ten minutes.
-func (s *Service) unavailableDelay(d *store.Draft) time.Duration {
+func (s *Service) unavailableDelay(d *userstate.Draft) time.Duration {
 	s.bmu.Lock()
 	defer s.bmu.Unlock()
 	if len(s.backoff) >= maxBackoffs {
@@ -710,7 +731,7 @@ func (s *Service) Sweep(ctx context.Context) SweepResult {
 	// drafts in this sweep: each attempt would wait for the same failure.
 	down := map[string]bool{}
 	for round := 0; round < maxRounds && ctx.Err() == nil; round++ {
-		due, err := store.DueDrafts(ctx, s.st.Q(), now, batch)
+		due, err := userstate.DueDrafts(ctx, s.db.Q(), now, batch)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("could not look for due drafts", "error", err)
@@ -753,7 +774,7 @@ func (s *Service) Sweep(ctx context.Context) SweepResult {
 // more (removed, made a viewer, disabled, or gone) and, if so, leaves the draft
 // as it is and puts it off by deniedRetry. A failure of the check is no
 // refusal: the draft is tried again after the usual delay.
-func (s *Service) denied(ctx context.Context, d store.Draft, now time.Time, r *SweepResult) bool {
+func (s *Service) denied(ctx context.Context, d userstate.Draft, now time.Time, r *SweepResult) bool {
 	may, err := s.spaces.MayWrite(ctx, d.UserID, d.SpaceID)
 	if err != nil {
 		s.log.Warn("could not check whether the author of a draft may still write", "space", d.SpaceID, "error", err)
@@ -766,7 +787,7 @@ func (s *Service) denied(ctx context.Context, d store.Draft, now time.Time, r *S
 	s.log.Debug("a draft is kept, not applied: its author may no longer write in the space; \"petalbook draft export\" prints it",
 		"space", d.SpaceID, "page", d.PageID)
 	r.Denied++
-	store.DelayDraft(ctx, s.st.Q(), d.SpaceID, d.PageID, d.UserID, d.Version, now.Add(deniedRetry))
+	userstate.DelayDraft(ctx, s.db.Q(), d.SpaceID, d.PageID, d.UserID, d.Version, now.Add(deniedRetry))
 	return true
 }
 
@@ -775,7 +796,7 @@ func (s *Service) denied(ctx context.Context, d store.Draft, now time.Time, r *S
 // slow (opening a space, which may rebuild an index) is done while holding a
 // draft lock for something else. So the sweeper opens the space first and only
 // then locks, and re-reads the draft under the lock.
-func (s *Service) sweepOne(ctx context.Context, d store.Draft, now time.Time, r *SweepResult) (unavailable bool) {
+func (s *Service) sweepOne(ctx context.Context, d userstate.Draft, now time.Time, r *SweepResult) (unavailable bool) {
 	sp, release, err := s.spaces.Acquire(ctx, d.SpaceID)
 	if err != nil {
 		s.log.Warn("could not open the space of a draft", "space", d.SpaceID, "error", err)
@@ -788,7 +809,7 @@ func (s *Service) sweepOne(ctx context.Context, d store.Draft, now time.Time, r 
 	defer l.Unlock()
 	s.enter(l, d.SpaceID, d.PageID)
 	// The user may have committed or replaced it since the query.
-	cur, err := store.GetDraft(ctx, s.st.Q(), d.SpaceID, d.PageID, d.UserID)
+	cur, err := userstate.GetDraft(ctx, s.db.Q(), d.SpaceID, d.PageID, d.UserID)
 	if err != nil || cur.Held || cur.Due.After(now) {
 		return false
 	}
@@ -807,7 +828,7 @@ func (s *Service) sweepOne(ctx context.Context, d store.Draft, now time.Time, r 
 	case errors.Is(err, space.ErrNotFound), errors.As(err, &ce), errors.As(err, &inv), errors.As(err, &ftl):
 		// Kept, held: its person sees it, and a commit of theirs says why (a
 		// file over files.maxBytes answers 413 file_too_large).
-		store.HoldDraft(bk, s.st.Q(), cur.SpaceID, cur.PageID, cur.UserID, cur.Version)
+		userstate.HoldDraft(bk, s.db.Q(), cur.SpaceID, cur.PageID, cur.UserID, cur.Version)
 		r.Held++
 		if errors.Is(err, space.ErrNotFound) {
 			// The page file is gone, so the app can no longer show this draft.
@@ -829,14 +850,14 @@ func (s *Service) sweepOne(ctx context.Context, d store.Draft, now time.Time, r 
 	return false
 }
 
-func (s *Service) delayUnavailable(ctx context.Context, d *store.Draft, now time.Time, r *SweepResult) {
+func (s *Service) delayUnavailable(ctx context.Context, d *userstate.Draft, now time.Time, r *SweepResult) {
 	r.Failed++
-	store.DelayDraft(ctx, s.st.Q(), d.SpaceID, d.PageID, d.UserID, d.Version, now.Add(s.unavailableDelay(d)))
+	userstate.DelayDraft(ctx, s.db.Q(), d.SpaceID, d.PageID, d.UserID, d.Version, now.Add(s.unavailableDelay(d)))
 }
 
-func (s *Service) delay(ctx context.Context, d *store.Draft, now time.Time, r *SweepResult) {
+func (s *Service) delay(ctx context.Context, d *userstate.Draft, now time.Time, r *SweepResult) {
 	r.Failed++
-	store.DelayDraft(ctx, s.st.Q(), d.SpaceID, d.PageID, d.UserID, d.Version, now.Add(retryAfter))
+	userstate.DelayDraft(ctx, s.db.Q(), d.SpaceID, d.PageID, d.UserID, d.Version, now.Add(retryAfter))
 }
 
 // authorOf is who a write by userID is credited to: the person, and the means

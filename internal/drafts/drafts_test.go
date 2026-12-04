@@ -28,15 +28,15 @@ func (c *clock) now() time.Time { return c.t }
 
 type fixture struct {
 	t        *testing.T
-	st       *store.Store
+	st       DB
 	sp       *space.Space
-	mgr      *spaces.Manager
+	mgr      Spaces
 	svc      *Service
 	clk      *clock
 	versions map[string]string // page id -> version of the draft the test last stored
 }
 
-func newFixture(t *testing.T, st *store.Store, cfg Config) *fixture {
+func newFixture(t *testing.T, st DB, cfg Config) *fixture {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
@@ -46,7 +46,7 @@ func newFixture(t *testing.T, st *store.Store, cfg Config) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { sp.Close() })
-	mgr, err := spaces.NewSingle(ctx, st, sp, nil)
+	mgr, err := singleSpaces(ctx, st, sp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func (f *fixture) count() int {
 }
 
 func TestConfigValidation(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		if _, err := New(ctx, st, nil, Config{Idle: time.Hour, Max: time.Minute}, nil); err == nil {
 			t.Fatal("a maximum shorter than the idle time was accepted")
 		}
@@ -100,7 +100,7 @@ func TestConfigValidation(t *testing.T) {
 }
 
 func TestACommitJustBeforeTheSweepIsNotUndone(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		f.put(p, p.Rev, "two\n")
@@ -125,7 +125,7 @@ func TestACommitJustBeforeTheSweepIsNotUndone(t *testing.T) {
 }
 
 func TestAnEditDuringTheApplyIsKept(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		f.put(p, p.Rev, "two\n")
@@ -147,7 +147,7 @@ func TestAnEditDuringTheApplyIsKept(t *testing.T) {
 }
 
 func TestSweepIsBoundedAndTakesTheRestNextTime(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		const n = batch + 5
 		for i := 0; i < n; i++ {
@@ -168,12 +168,14 @@ func TestSweepIsBoundedAndTakesTheRestNextTime(t *testing.T) {
 }
 
 func TestAFailureIsRetriedLaterNotInATightLoop(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		// A draft in a space this server cannot open.
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "OTHERSPACE", "other", "", "", f.clk.t); err != nil {
-			t.Fatal(err)
-		}
+		onServer(st, func(st *store.Store) {
+			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "OTHERSPACE", "other", "", "", f.clk.t); err != nil {
+				t.Fatal(err)
+			}
+		})
 		d, err := store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: "OTHERSPACE", PageID: "P", UserID: store.LocalUserID, BaseRev: "r", Meta: "{}", Body: "b", Updated: f.clk.t}, "", time.Minute, time.Hour)
 		if err != nil {
 			t.Fatal(err)
@@ -196,7 +198,7 @@ func TestAFailureIsRetriedLaterNotInATightLoop(t *testing.T) {
 }
 
 func TestChangedFlagsApplyToStoredDrafts(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{Idle: time.Hour, Max: 2 * time.Hour})
 		p := f.page("T", "x\n")
 		f.put(p, p.Rev, "y\n")
@@ -213,7 +215,7 @@ func TestChangedFlagsApplyToStoredDrafts(t *testing.T) {
 }
 
 func TestRunSweepsAndStopsWithoutForcingTheRest(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		// Real time: one draft falls due within milliseconds, one an hour away.
 		f := newFixture(t, st, Config{Idle: 30 * time.Millisecond, Max: time.Hour, Tick: 5 * time.Millisecond, Now: time.Now})
 		soon := f.page("Soon", "x\n")
@@ -255,7 +257,7 @@ func TestRunSweepsAndStopsWithoutForcingTheRest(t *testing.T) {
 }
 
 func TestGetReportsStaleness(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "x\n")
 		f.put(p, p.Rev, "y\n")
@@ -272,7 +274,7 @@ func TestGetReportsStaleness(t *testing.T) {
 }
 
 func TestADraftIsNeverDeletedBecauseItsPageIsMissing(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "x\n")
 		f.put(p, p.Rev, "my only copy of this text\n")
@@ -306,7 +308,7 @@ func TestADraftIsNeverDeletedBecauseItsPageIsMissing(t *testing.T) {
 }
 
 func TestADraftThatSaysWhatTheFileSaysIsNotAConflict(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		// Through commit.
 		p := f.page("T", "one\n")
@@ -345,7 +347,7 @@ func TestADraftThatSaysWhatTheFileSaysIsNotAConflict(t *testing.T) {
 }
 
 func TestBookkeepingFinishesWhenTheClientGoesAway(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		f.put(p, p.Rev, "two\n")
@@ -383,7 +385,7 @@ func TestBookkeepingFinishesWhenTheClientGoesAway(t *testing.T) {
 
 // A direct save never takes a draft away: the text may exist nowhere else.
 func TestSaveFileKeepsADraftThatSaysSomethingElse(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		f.put(p, p.Rev, "only in the draft\n")
@@ -404,7 +406,7 @@ func TestSaveFileKeepsADraftThatSaysSomethingElse(t *testing.T) {
 }
 
 func TestSaveFileLeavesADraftStoredMeanwhile(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		f.put(p, p.Rev, "first\n")
@@ -427,7 +429,7 @@ func TestSaveFileLeavesADraftStoredMeanwhile(t *testing.T) {
 }
 
 func TestPutAnswersAConflictWithTheDraftAndThePage(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		meta := page.Meta{{Key: "title", Value: "T"}}
@@ -470,7 +472,7 @@ func TestPutAnswersAConflictWithTheDraftAndThePage(t *testing.T) {
 }
 
 func TestAStoreWaitingOnTheLockSeesTheFileAsItIsWhenItRuns(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		meta := page.Meta{{Key: "title", Value: "T"}}
@@ -500,7 +502,7 @@ func TestAStoreWaitingOnTheLockSeesTheFileAsItIsWhenItRuns(t *testing.T) {
 }
 
 func TestAStoreRacingAPageDeleteLeavesNoDraftBehind(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		for range 5 {
 			f := newFixture(t, st, Config{})
 			p := f.page("T", "one\n")
@@ -534,12 +536,14 @@ func TestAStoreRacingAPageDeleteLeavesNoDraftBehind(t *testing.T) {
 }
 
 func TestDeletingAPageRemovesEveryUsersDrafts(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		f.put(p, p.Rev, "mine\n")
-		store.InsertUser(ctx, st.Q(), store.User{ID: "other", Username: "other", Name: "o", Role: "member", Created: f.clk.t})
-		store.AddMember(ctx, st.Q(), spaces.SingleID, "other", "owner", f.clk.t)
+		onServer(st, func(st *store.Store) {
+			store.InsertUser(ctx, st.Q(), store.User{ID: "other", Username: "other", Name: "o", Role: "member", Created: f.clk.t})
+			store.AddMember(ctx, st.Q(), spaces.SingleID, "other", "owner", f.clk.t)
+		})
 		if _, err := store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: spaces.SingleID, PageID: p.ID, UserID: "other", BaseRev: p.Rev, Meta: "{}", Body: "theirs", Updated: f.clk.t}, "", time.Minute, time.Hour); err != nil {
 			t.Fatal(err)
 		}
@@ -556,7 +560,7 @@ func TestDeletingAPageRemovesEveryUsersDrafts(t *testing.T) {
 }
 
 func TestAHeldDraftOfAMissingPageIsLoggedOnceWithoutItsText(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		var buf syncBuf
 		f.svc.log = slog.New(slog.NewTextHandler(&buf, nil))
@@ -688,7 +692,7 @@ func TestASlowSpaceOpenInTheSweeperDoesNotBlockOtherDrafts(t *testing.T) {
 // person is: one over the limit is not written, and the draft is kept (held,
 // so that its person sees it and is told why when they commit it).
 func TestABackgroundCommitIsJudgedByTheFileLimitAndKeepsTheDraft(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "short\n")
 		long := strings.Repeat("a long line of text\n", 50)

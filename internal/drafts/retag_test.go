@@ -10,7 +10,6 @@ import (
 	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
-	"petalbook.app/server/internal/store/storetest"
 )
 
 func tagged(title string, tags ...any) page.Meta {
@@ -21,7 +20,7 @@ func tagged(title string, tags ...any) page.Meta {
 // whose tag is renamed: neither is stale, the draft is served with the new tag,
 // and what the sweeper writes has the new tag with the draft's own text.
 func TestDraftsSurviveATagRename(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p, err := f.sp.Create(space.Author{}, space.CreateInput{Meta: tagged("甲", "旧", "留"), Body: "x\n"})
 		if err != nil {
@@ -96,7 +95,7 @@ func TestDraftsSurviveATagRename(t *testing.T) {
 
 // A deleted tag is not written back by a draft either.
 func TestADraftDoesNotWriteBackADeletedTag(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p, err := f.sp.Create(space.Author{}, space.CreateInput{Meta: tagged("甲", "旧"), Body: "x\n"})
 		if err != nil {

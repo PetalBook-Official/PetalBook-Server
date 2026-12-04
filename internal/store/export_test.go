@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"sync"
+
+	"petalbook.app/server/internal/userstate"
 )
 
 // SetDraftRaceHook makes every PutDraft call fn between reading the current
 // draft and writing the new one; nil removes it.
-func SetDraftRaceHook(fn func()) { testHookAfterDraftRead = fn }
+func SetDraftRaceHook(fn func()) { userstate.SetDraftRaceHook(fn) }
 
 // SetEmailInsertRaceHook makes every SetPrimaryEmail call fn with its
 // transaction between its check of who holds the address and its insert; nil

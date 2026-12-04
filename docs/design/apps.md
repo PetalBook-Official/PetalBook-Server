@@ -125,10 +125,11 @@ Sources (checked 2026-12-03):
 
 | Area | What exists | Where |
 |---|---|---|
-| Commands | One binary, `cmd/petalbook`: `serve`, `user`, `security`, `draft`, `token`, `version`; every flag also from `PETALBOOK_<FLAG>` | `cmd/petalbook/root.go` |
+| Commands | Two binaries. `cmd/petalbook`: `serve`, `user`, `security`, `draft`, `token`, `version`. `cmd/petalbook-engine`: `serve` and `version`, the client-only engine (§5). Every flag of both also from `PETALBOOK_<FLAG>` | `cmd/petalbook/root.go`, `cmd/petalbook-engine/root.go` |
 | Single-user mode | `serve --space DIR`: one space, nobody signs in, loopback only unless `--insecure-no-auth`; `--state-dir` (default `<space>/.git/petalbook-state`), `--mcp` (default on, with an API token), `--inbox` | `cmd/petalbook/serve.go` |
-| What single-user mode is built from | Server packages: `api` (which imports `auth`, `oauth`, `mail`, `quota`, `store`, `tokens` and about twenty more), `store` (the whole state database: users, tenants, audit, drafts, preferences), `spaces` (the manager; imports `connections`, `settings`, `perm`, `notify`, `jobs`), `drafts` (imports `store`, `spaces`). Only `space` and below are engine packages. Of the 228 routes in the route table, 61 are served in single-user mode: 53 under `/api/spaces`, plus meta, session, preferences and notifications | `cmd/petalbook/serve.go`, `internal/api/routes.go` (`accountsOnly`) |
-| The boundary | `internal/boundary/boundary_test.go`: the engine set (`space`, `gitstore`, `index`, `page`, `links`, and the leaf helpers `langtag`, `sentence`, `icons`, `yamlfile`) may not reach any other internal package, nor `net/http`, `net/smtp`, `net/rpc`, `pgx`, `lib/pq`; no known exceptions | [overview.md §10](overview.md#10-reuse) |
+| What single-user mode is built from | `petalbook serve --space` is still built from server packages: `api` (which imports `auth`, `oauth`, `mail`, `quota`, `store`, `tokens` and about twenty more), `store` (the whole state database), `spaces`. It runs the shared handlers of `internal/localapi` for all 65 routes it serves (of the 348 in the route table), so it answers exactly as the engine does. Switching it to the engine's host waits for MCP (§5, out of scope) | `cmd/petalbook/serve.go`, `internal/api/routes.go` (`accountsOnly`), `internal/api/host.go` |
+| The client-only engine | `petalbook-engine serve --space`: the same 65 routes from `localapi` behind the engine's own host (one person who owns one space, no roles), the drafts (`internal/drafts`, on a database and the spaces they are given), the person's own state in a SQLite file of its own (`internal/userstate` holds the statements, `internal/localstate` the file), the web app. No `/mcp`, no tokens | `cmd/petalbook-engine`, `internal/localapi`, `internal/localstate`, `internal/userstate` |
+| The boundary | `internal/boundary/boundary_test.go`: the engine set (`space`, `gitstore`, `index`, `page`, `links`, and the leaf helpers `langtag`, `sentence`, `icons`, `yamlfile`) may not reach any other internal package, nor `net/http`, `net/smtp`, `net/rpc`, `pgx`, `lib/pq`. The client set (the engine command, `localapi`, `userstate`, `localstate`, `drafts`, `importer`, `webui`, `cmdenv`) may reach the engine set, itself and `net/http`, and none of the server's libraries (SAML, WebAuthn, JOSE, OAuth, the MCP SDK). No known exceptions | [overview.md §10](overview.md#10-reuse) |
 | Accounts mode | `serve --data DIR`: sign-in, many spaces, remotes, `--public-url` (needed for providers and for the authorization server) | `cmd/petalbook/serve.go` |
 | Remotes in single-user mode | Refused: `--pull-interval`, `--remote-host` and `--remote-timeout` are for accounts mode, "a single-user space stays local" | `cmd/petalbook/serve.go` (`serveConfig.check`) |
 | Loopback guard | `RestrictHost`: a request whose `Host` is not a loopback name is refused (DNS rebinding); loopback origins on the request's port count as the server's own; cross-site checks on every non-GET | `internal/api/api.go` |
@@ -136,9 +137,9 @@ Sources (checked 2026-12-03):
 | Ready | `onReady` is a test hook only; the listening address is printed in a text log line, not in a form a program should parse | `cmd/petalbook/serve.go` |
 | Web UI | Embedded by `make release` into `internal/webui/dist` (`webui` imports no internal package); served as a single-page app with a strict CSP (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`) | `internal/webui/webui.go`, `Makefile` |
 | Mode and version for the web | `GET /api/meta` gives `version`, `maxUpload`, `maxImport`, `spaces`; `GET /api/session` gives `mode` (`single` or `accounts`) and the user; `GET /api/settings` gives the `features` map | `internal/api/accounts.go`, `internal/api/settings.go`, docs/api.md "Meta" |
-| Contract tests | `make contract` runs `scripts/contract.sh ./petalbook`: the suite `web/src/api/contract.test.ts` once against `serve --space` (single-user, selected when no contract user is set) and once against `serve --data`; every JSON answer is checked against `web/src/api/fixtures/recorded/shapes.json` | `Makefile`, `scripts/contract.sh` |
+| Contract tests | `make contract` runs `scripts/contract.sh ./petalbook`: the suite `web/src/api/contract.test.ts` once against `serve --space` (single-user, selected when no contract user is set) and once against `serve --data`; every JSON answer is checked against `web/src/api/fixtures/recorded/shapes.json`. `make contract-engine` runs the single-user half against `./petalbook-engine` | `Makefile`, `scripts/contract.sh` |
 | Git | The engine runs the `git` program (looked up on `PATH`; on macOS the real git behind the Xcode shim). There is no flag to name it | `internal/gitstore/runner.go` |
-| Builds | `CGO_ENABLED=0` cross-compiles for Windows, macOS and Linux (about 56 to 59 MB before the web is embedded). SQLite is pure Go (`modernc.org/sqlite`). CI runs the tests on Linux only; the binary has never been run on Windows or macOS | `go.mod`, `.github/workflows/ci.yml` |
+| Builds | `CGO_ENABLED=0` cross-compiles both commands for Windows, macOS and Linux; `make cross-compile` builds them. Sizes in §5 (the server 44.6 MB and the engine 19.2 MB before the web is embedded). SQLite is pure Go (`modernc.org/sqlite`). CI runs the tests on Linux only; the binaries have never been run on Windows or macOS | `go.mod`, `.github/workflows/ci.yml`, `Makefile` |
 
 What the server has for clients that are not a browser:
 
@@ -185,7 +186,7 @@ The web's seams a shell meets:
 
 | Step | What | Starts when | Done when |
 |---|---|---|---|
-| **E1** | The client-only engine binary, `cmd/petalbook-engine`, in this repository (§5) | Now | It serves one local space from engine and client packages only, and the single-user contract run passes against it |
+| **E1** | The client-only engine binary, `cmd/petalbook-engine`, in this repository (§5) | Built; see §5 | It serves one local space from engine and client packages only, and the single-user contract run passes against it |
 | **R** | The engine and client packages, the web and the bridge contract move into PetalBook-Core; this repository becomes PetalBook-Server and depends on Core (§12) | E1 merged: the extended boundary test is the cut line | The server builds and passes `make check` and `make contract` against a pinned Core release; Core builds the engine and passes its own tests and the engine's contract run; nothing in Core imports the server; petalbook.app serves Core's `go-import` meta, or the fallback of §12 is in place |
 | **E2** | In Core: the engine serving several local spaces; sync between two devices on one repository (the merge of [storage-and-sync.md §4.7](storage-and-sync.md#47-two-devices-using-the-same-repository-of-their-own-owner-2026-11-23), designed, not built; §9.2) | R done. E2 gets its own short design note (the data directory's layout, the space list routes, the sync states) before code | Several spaces in one process; a space follows a remote later, not at once, with the per-page three-way merge and conflict copies, tested with two clones |
 | **S** | The desktop shell (§6), its milestones S1 to S3, in PetalBook-Desktop | The multi-space part of E2 is in a Core release; sync may still be in progress | §6.7 |
@@ -209,14 +210,11 @@ its multi-space manager (`spaces`) carries tenants, connections and
 permissions. Both are written in the engine and client packages, by then in
 Core; the server takes the shared merge from Core later.
 
-## 5. Task brief: E1, the client-only engine
-
-For a teammate who picks this up with no other context than this document and
-the repository.
+## 5. E1, the client-only engine
 
 **Goal.** A second command, `cmd/petalbook-engine`, built from the engine
 packages and a small set of client packages only. It serves one local space
-exactly as `petalbook serve --space` does today: the local API and the
+exactly as `petalbook serve --space` does: the local API and the
 embedded web app, nobody signs in. No accounts, organisations, administration,
 single sign-on, quotas, mail, OAuth or tokens code is in its import graph. It
 is what every app release will ship (§1). It is also the line the split cuts
@@ -226,79 +224,85 @@ move to PetalBook-Core (R, §12), and the server keeps the rest.
 **Name and flags.** `cmd/petalbook-engine` beside `cmd/petalbook` (the
 repository has one command directory per binary). Its `serve` takes the
 single-user flags that make sense for a client and the same spelling, so the
-contract script can start it unchanged: `--space`, `--state-dir`, `--name`,
-`--listen` (loopback only), `--committer`, the commit and draft timers,
-`--inbox`. It has no `--data`, `--public-url`, `--insecure-no-auth`, remote or
-provider flags. `PETALBOOK_<FLAG>` works as in the server. `version` prints the
-same version string as the server build of the same commit.
+contract script starts it unchanged: `--space`, `--state-dir`, `--name`,
+`--listen` (loopback only), `--committer`, `--commit-idle`, `--commit-max`,
+`--draft-idle`, `--draft-max`, `--inbox`, and `--allow-origin` (the web's
+development server needs it). It has no `--data`, `--public-url`,
+`--insecure-no-auth`, remote or provider flags. `PETALBOOK_<FLAG>` works as in
+the server. `version` prints the same version string as the server build of the
+same commit. docs/api.md ("The engine") lists the flags.
 
-**What it serves.** The routes the single-user server answers today (§3: the
-space routes, meta, session, preferences, notifications, and the web app), with
-the same JSON. Every route the single-user contract run expects to answer 404
+**What it serves.** The 65 routes the single-user server answers (§3: the space
+routes, meta, session, preferences, notifications, and the web app), with the
+same JSON. Every route the single-user contract run expects to answer 404
 still answers 404 (the run checks a list of them, administration and accounts
 included). MCP is out of E1 (it needs the token store); `--mcp` is absent, and
-`/mcp` answers 404.
+`/mcp` answers 404, and so does `GET /api/settings`, as in single-user mode.
 
-**The real work.** Today single-user mode is assembled from server packages
-(§3: `api`, `store`, `spaces`, `drafts`). So E1 is mostly moving code down:
+**How it is built.** Single-user mode was assembled from server packages, so E1
+moved code down, and nothing was copied:
 
-1. **A client layer**: new packages that may use `net/http` and the engine
-   packages and nothing server-only. An HTTP layer for the local routes (for
-   example `internal/localapi`) and a state store for what single-user mode
-   keeps in the state database (drafts, preferences, favourites, whatever the
-   space routes read; for example `internal/localstate`, SQLite with its own
-   small schema). Names are the implementer's choice.
-2. **Shared handlers, one copy.** The space routes' handlers move into the
-   client layer; `internal/api` keeps access rules, tenants and permissions and
-   calls the shared handlers through a small interface (who is asking, what
-   they may do, where their state is). Nothing is copied
-   ([overview.md §10](overview.md#10-reuse): two copies are not written).
-3. **Drafts.** The draft engine (timers, turning a draft into a commit) moves
-   down from `internal/drafts`; the server keeps its multi-user parts on top.
+1. **A client layer**: `internal/localapi` holds the handlers of the 65 routes,
+   the HTTP plumbing and the engine's own host; `internal/userstate` holds the
+   statements for what single-user mode keeps in the state database (drafts,
+   favourites, moves of folders, the marks of notifications) and
+   `internal/localstate` the engine's SQLite file that runs them. The
+   preferences are a file in the space, as before.
+2. **Shared handlers, one copy.** `internal/api` keeps the route table (who
+   may call a route, in which mode, behind which feature), the roles and
+   permissions, tenants, the audit and the limits, and calls the shared
+   handlers through the `Host` and `State` interfaces of `localapi` (who is
+   asking, what they may do, where their state is). The server's answers in
+   accounts mode and in `serve --space` did not change; a parity test
+   (`internal/api/engine_parity_*_test.go`) sends the same requests to the
+   single-user server and to the engine and compares the answers, and a test
+   holds the engine's routes to be exactly the server's routes that are not
+   for accounts mode.
+3. **Drafts.** The draft engine stays in `internal/drafts`, in the client set:
+   it depends on a database and the spaces it is given, not on `store` and
+   `spaces`. The server and the engine each give it theirs, and the engine runs
+   its sweeper.
 
 **When a needed function lives in a server-only package**: move the engine or
 client part down into the engine or client set and make the server call it
 there; never import upward, never add a `knownExceptions` entry to get past
-it. The pull request lists every function or type moved, from where to where.
+it.
 
-**How to prove the boundary.**
+**The boundary.** `internal/boundary/boundary_test.go` has a second set, the
+client packages, walked from `cmd/petalbook-engine`: a client package may
+reach the engine set, the client set, `net/http` and the SQLite driver,
+nothing else internal; `net/smtp`, `net/rpc`, `pgx` and `lib/pq`, and the
+server's sign-in, SAML, passkey, JOSE, OAuth and MCP libraries, stay forbidden.
+The engine set's rule is unchanged (no `net/http` below it).
+[overview.md §10](overview.md#10-reuse) lists the set.
 
-- **The boundary test is extended** with a second set, the client packages
-  (the new command, the client layer, `webui`), walked from
-  `cmd/petalbook-engine`: a client package may reach the engine set, the
-  client set, `net/http` and the SQLite driver, nothing else internal;
-  `net/smtp`, `net/rpc`, `pgx` and `lib/pq` stay forbidden. The engine set's
-  rule is unchanged (no `net/http` below it). [overview.md §10](overview.md#10-reuse)
-  lists the new set.
-- **The contract suite passes against it.** `scripts/contract.sh` takes the
-  binary as its argument and starts it with `serve --space … --state-dir …
-  --name … --listen …`; its single-user half (run when no contract user is
-  set) is what applies, the accounts half does not. Add a switch that runs
-  only the single-user half (the mirror of `PETALBOOK_CONTRACT_ACCOUNTS_ONLY`)
-  and a `make contract-engine` target that builds the engine with the web
-  embedded and runs it. The shapes check stays on, so the engine is held to
-  the server's recorded JSON shapes; recording is never done against it.
-- **It builds where apps run**: `CGO_ENABLED=0` for Windows, macOS and Linux,
-  amd64 and arm64. `make check` and `make contract` pass as before, and
-  `petalbook serve --space` keeps working on the shared handlers.
+**Proof.**
 
-**Files likely involved.** `cmd/petalbook-engine/` (new);
-`internal/boundary/boundary_test.go`; `internal/api/routes.go` and the space
-route handlers in `internal/api/`; `internal/spaces` (`NewSingle`),
-`internal/drafts`, `internal/store` (the drafts and preferences tables);
-`internal/webui`; `scripts/contract.sh`, `Makefile`; docs/api.md (the engine
-command), [overview.md §10](overview.md#10-reuse) (the client set).
+- `make contract-engine` builds the engine and runs the single-user half of
+  `scripts/contract.sh` against it (`PETALBOOK_CONTRACT_SINGLE_ONLY=1`; the
+  accounts half does not apply). The shapes check stays on, so the engine is
+  held to the server's recorded JSON shapes; recording is never done against
+  it. It passes the same 196 tests the server's single-user half does. It runs
+  in CI as one more step of the postgres job, and `make check-full` runs it on
+  the release build, with the web embedded.
+- `make cross-compile` builds both commands, `CGO_ENABLED=0`; `make
+  release-engine` builds the engine with the web embedded.
+- An engine test starts the real command, sends `SIGTERM` and checks that what
+  was saved and the preferences are committed and a draft not yet due is kept.
 
-**What done looks like.** The command builds for the six targets; the
-extended boundary test passes with no known exceptions; `make
-contract-engine` passes; the pull request records the engine's size next to
-the server's and lists the moved functions; no new CI job (adding the
-engine's contract run to an existing job is asked first). It may land as a
-short series: the command and the boundary set with meta, session and the web
-app; the space routes, a group at a time; drafts and preferences.
+**Sizes** (`-s -w`, `CGO_ENABLED=0`, linux/amd64, measured on 2026-12-03):
 
-**Out of scope.** Several spaces in one engine, sync and any remote (E2); any
-shell, the `--app-launch` and `--git` flags, packaging (S); MCP in the engine;
+| | Without the web | With the web |
+|---|---|---|
+| `petalbook` | 44.6 MB | 55.4 MB |
+| `petalbook-engine` | 19.2 MB | 30.0 MB |
+
+**Out of scope, and still to do.** Several spaces in one engine, sync and any
+remote (E2); any shell, the `--app-launch` and `--git` flags, packaging (S);
+MCP in the engine, which attaches at `/mcp` in `localapi` with a credential of
+the engine's own once the MCP tools no longer need the server (most of what
+they call is in `localapi` now), and with it `petalbook serve --space` can
+switch to the engine's host and the single-user checks leave `internal/api`;
 the repository split itself (R, the next step).
 
 ## 6. The desktop client
@@ -353,7 +357,7 @@ platform means three shells from the start.
 | Rendering | One Chromium, the same on all three systems, chosen by us | System webviews: WebView2 (Chromium) on Windows, WKWebView on macOS (follows the OS), WebKitGTK on Linux (follows the distribution) |
 | The editor across systems | One engine to test, the one the web is tested on most | Chromium and WebKit; WebKitGTK is the risk (IME, selection, paste, drag, performance on older distributions) |
 | Shell language | TypeScript, which the team writes | Rust |
-| Size | Chromium adds roughly 100 MB to the installer (**to verify**) | A few MB of shell; but the engine (about 57 MB) and a git build ship in both, so the difference is smaller than it looks |
+| Size | Chromium adds roughly 100 MB to the installer (**to verify**) | A few MB of shell; but the engine (30.0 MB with the web) and a git build ship in both, so the difference is smaller than it looks |
 | Memory | A Chromium per app; more per window | Shared with the system where it shares it |
 | Engine process | `child_process.spawn` from the main process (`utilityProcess` forks only Node scripts); the binary is packed outside the asar archive | `bundle.externalBin` and the shell plugin |
 | Security defaults | Context isolation (default since 12) and renderer sandbox (default since 20); a preload exposes a narrow API by `contextBridge`; IPC sender checks, navigation limits, permission handlers and fuses are ours to get right | Capabilities per window; on Linux it cannot tell an iframe from the window |
@@ -1057,7 +1061,9 @@ run takes the suite from that version in the module cache
 client layer, `--app-launch`, `--git`, `shell.ts`); the server its Go job and
 contract run against the pinned Core; PetalBook-Desktop the shell's tests, and
 its three-system builds on a tag and by manual dispatch. A per-pull-request
-desktop build, or the engine's contract run in Core's CI, is asked first.
+desktop build is asked first. The engine's contract run is a step of the
+existing postgres job here (`make contract-engine`), not a job of its own, and
+moves to Core's CI with the engine.
 
 ## 13. Decisions and the open question
 

@@ -145,6 +145,44 @@ chain, if any engine package reaches a package outside the set:
   the test's `knownExceptions` map with a reason and is listed here, so the
   owner decides on it.
 
+### The client set (2026-12-03)
+
+Above the engine packages there is a second set, the **client packages**: what
+the client-only engine, `cmd/petalbook-engine` (docs/api.md, "The engine"), is
+built from, and what the server shares with it. A client package may import the
+engine set, the client set, `net/http` and the embedded SQLite driver, and
+nothing else of this module. The test walks everything the engine's command
+reaches, and fails, naming the chain, if it reaches another package of the
+module, `net/smtp`, `net/rpc`, a PostgreSQL driver, or a library only the server
+needs (authcore, SAML, WebAuthn, JOSE, OAuth, the MCP SDK). It also fails when a
+package of the list is no longer reached, so the list cannot rot. The engine
+set's own rule is unchanged: it may not import the client set, and not
+`net/http`.
+
+- `cmd/petalbook-engine`: the command.
+- `internal/localapi`: the handlers of the routes of single-user mode, which
+  the server and the engine both run, the HTTP plumbing and the response types,
+  and the engine's own host. The server's `internal/api` keeps the route table
+  (who may call a route, in which mode, behind which feature), and every other
+  decision about who is asking; it calls the shared handlers through a small
+  interface, `Host`, which gives them the author of a change, the limits, the
+  audit of reads and the like. The engine's host has no roles: it is one person
+  who owns one space.
+- `internal/userstate`: the statements for a person's own state (drafts,
+  favourites, moves of folders, the marks of notifications), written once and
+  run by the server's database (SQLite and PostgreSQL) and by the engine's file.
+- `internal/localstate`: the engine's file, `local.db`, which holds that state.
+- `internal/drafts`: the draft engine, which takes a database and the spaces it
+  is given and knows nothing of tenants.
+- `internal/importer`, `internal/webui` and `internal/cmdenv`: the import of
+  Markdown, the embedded web app, and the reading of `PETALBOOK_<FLAG>`.
+
+`internal/perm` stays server-only, as above: the engine has no roles. Roles and
+permissions are decided in `internal/authz` and `internal/api`, never in the
+client set. The settings of tenants and sites are read by the host, outside
+every transaction of the state, which a handler can only open through
+`State.Tx` and is given only the query handle.
+
 ## 12. Risks
 
 | Risk | Response |

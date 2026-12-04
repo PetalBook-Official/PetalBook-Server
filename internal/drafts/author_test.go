@@ -94,7 +94,7 @@ func TestSweeperWritesADraftAsItsUser(t *testing.T) {
 
 // In single-user mode a draft is written as the space's own author, as before.
 func TestSweeperInSingleModeUsesTheSpacesAuthor(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("Solo", "one\n")
 		f.sp.Flush()

@@ -213,7 +213,9 @@ jobs:
   # PETALBOOK_TEST_POSTGRES when that is set, so this is still make test-postgres.
   # The same service container also serves make contract-postgres (the contract
   # tests against an accounts-mode server on PostgreSQL), which makes a database
-  # of its own in it. make contract runs the same tests on SQLite.
+  # of its own in it. make contract runs the same tests on SQLite, and make
+  # contract-engine runs the single-user half of them against the engine
+  # (cmd/petalbook-engine).
   postgres:
     name: postgres
     needs: changes
@@ -267,6 +269,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: make contract
+      - run: make contract-engine
       - run: make contract-postgres
 
   # Where the code meets other platforms: the tests on a case-folding file

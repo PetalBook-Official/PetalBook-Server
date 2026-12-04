@@ -21,6 +21,7 @@ import (
 
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/cmdenv"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/domains"
 	"petalbook.app/server/internal/drafts"
@@ -29,6 +30,7 @@ import (
 	"petalbook.app/server/internal/githubapp"
 	"petalbook.app/server/internal/gitstore"
 	"petalbook.app/server/internal/index"
+	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/settings"
@@ -191,23 +193,13 @@ password, prefer PETALBOOK_DATABASE and note that the URL is never logged.`,
 
 // checkListen refuses to expose an unauthenticated server beyond this machine.
 func checkListen(addr net.Addr, insecure bool) error {
-	if isLoopback(addr.String()) {
+	if cmdenv.IsLoopback(addr.String()) {
 		return nil
 	}
 	if !insecure {
 		return fmt.Errorf("refusing to listen on %s without authentication: listen on 127.0.0.1, or pass --insecure-no-auth (PETALBOOK_INSECURE_NO_AUTH=true) to accept that anyone who can reach it can read and edit everything", addr)
 	}
 	return nil
-}
-
-func isLoopback(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	host, _, _ = strings.Cut(host, "%") // IPv6 zone, e.g. ::1%lo0
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // checked is the configuration after validation.
@@ -238,7 +230,7 @@ func (c serveConfig) check() (*checked, error) {
 		return nil, errors.New("--data: '?' and '#' in the path are not supported")
 	}
 	var err error
-	if out.origins, err = parseOrigins(c.allowOrigins); err != nil {
+	if out.origins, err = cmdenv.ParseOrigins(c.allowOrigins); err != nil {
 		return nil, err
 	}
 	if c.maxSpaces < 0 || c.maxOpenSpaces < 0 || c.spaceIdle < 0 || c.openSpacesMB < 0 || c.maxRebuilds < 0 {
@@ -333,7 +325,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		return err
 	}
 	defer ln.Close()
-	loopback := isLoopback(ln.Addr().String())
+	loopback := cmdenv.IsLoopback(ln.Addr().String())
 	if cfg.accounts {
 		if !loopback && cfg.publicURL == "" && len(cfg.origins) == 0 {
 			log.Warn("no --public-url or --allow-origin is set: a browser cannot use this server, because nothing is accepted as its own origin")
@@ -483,7 +475,8 @@ func runServe(ctx context.Context, c serveConfig) error {
 		log.Warn("this binary has no web app built in (build it with make release); only the API is served")
 	}
 	srv := &http.Server{
-		Handler:           withWebApp(handler, webApp),
+		// /api/, /mcp and the endpoints of the authorization server are the API's.
+		Handler:           localapi.WithWebApp(handler, webApp, api.HandlesPath),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      5 * time.Minute, // a reindex of a large space is slow
@@ -570,22 +563,6 @@ func runServe(ctx context.Context, c serveConfig) error {
 	return serveErr
 }
 
-// withWebApp sends /api/ and the endpoints of the authorization server to the API and everything else to the web app. The
-// prefix test, not a ServeMux, so the API sees the request path exactly as it
-// did before the app was served from here. The page and the API share one
-// origin, so the API's own-origin rules (the public URL in accounts mode, the
-// loopback address on the listen port in single-user mode) already let the
-// page call it.
-func withWebApp(apiHandler, app http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if api.HandlesPath(r.URL.Path) {
-			apiHandler.ServeHTTP(w, r)
-			return
-		}
-		app.ServeHTTP(w, r)
-	})
-}
-
 func signInMethods(cfg *checked) string {
 	return "password, passkeys, providers of the state database"
 }
@@ -613,23 +590,6 @@ func (c serveConfig) nameIfSet() string {
 		return c.name
 	}
 	return ""
-}
-
-// parseOrigins checks --allow-origin values: scheme://host[:port], nothing else.
-func parseOrigins(in []string) ([]string, error) {
-	var out []string
-	for _, o := range in {
-		o = api.NormalizeOrigin(o)
-		if o == "" {
-			continue
-		}
-		u, err := url.Parse(o)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.User != nil {
-			return nil, fmt.Errorf("--allow-origin %q must look like http://localhost:5173 (scheme, host and port only)", o)
-		}
-		out = append(out, o)
-	}
-	return out, nil
 }
 
 // browserOrigins describes, for the start-up line, which browser origins the

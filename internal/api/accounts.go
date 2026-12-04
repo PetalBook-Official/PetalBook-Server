@@ -58,52 +58,14 @@ func (s *server) toUser(u store.User) userResp {
 	return r
 }
 
-type spaceResp struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	// Role is the caller's role as a member; "" for an administrator who is not one.
-	Role string `json:"role"`
-	// RoleName is the name of Role when it is the id of a space role (absent for a built-in role).
-	RoleName string `json:"roleName,omitempty"`
-	// Permissions is what the caller may do in the space; clients show and hide
-	// controls by these, never by the role's name.
-	Permissions []string `json:"permissions"`
-	Personal    bool     `json:"personal"`
-	Sync        string   `json:"sync"`
-	Inbox       string   `json:"inbox"`
-	// Disabled: an administrator switched the space off; it is listed but cannot be opened.
-	Disabled bool `json:"disabled"`
-	// DirectRole is the caller's own role, "" when they reach the space only
-	// through groups; ViaGroups is whether a group of theirs is a member.
-	DirectRole     string `json:"directRole"`
-	DirectRoleName string `json:"directRoleName,omitempty"`
-	ViaGroups      bool   `json:"viaGroups"`
-	// Storage is what the space's copy on the server is and what the storage
-	// policy asks of it (see "Server storage"); absent in single-user mode.
-	Storage *spaceStorageResp `json:"storage,omitempty"`
-}
-
-// spaceStorageResp is the storage block of a Space.
-type spaceStorageResp struct {
-	Cache  string      `json:"cache"`
-	Assets string      `json:"assets"`
-	Remote *remoteNote `json:"remote"`
-}
-
-// remoteNote is a requirement a space does not meet yet.
-type remoteNote struct {
-	Required string `json:"required"`
-	Deadline string `json:"deadline"`
-	Overdue  bool   `json:"overdue"`
-}
-
 func toNote(n *spaces.RemoteNotice) *remoteNote {
 	if n == nil {
 		return nil
 	}
-	return &remoteNote{n.Required, rfc3339(n.Deadline), n.Overdue}
+	return &remoteNote{Required: n.Required, Deadline: rfc3339(n.Deadline), Overdue: n.Overdue}
 }
 
+// toSpaces are the spaces as the API lists them.
 func toSpaces(in []spaces.Info) []spaceResp {
 	out := make([]spaceResp, len(in))
 	for i, s := range in {
@@ -121,41 +83,12 @@ func toSpaces(in []spaces.Info) []spaceResp {
 }
 
 // --- meta and session --------------------------------------------------------
+// (The handlers are localapi's; the server's part is serverHost.)
 
-func (s *server) getMeta(c *call) {
-	list := []spaceResp{}
-	if c.p != nil {
-		l, err := s.visibleSpaces(c)
-		if err != nil {
-			s.fail(c.w, err)
-			return
-		}
-		list = toSpaces(l)
-	}
-	// maxUpload is the largest file for the caller's tenant (the site's for a
-	// caller who is not signed in).
-	maxUpload := s.opt.MaxUpload
-	if c.p != nil {
-		maxUpload = s.fileLimit(c)
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Version   string      `json:"version"`
-		MaxUpload int64       `json:"maxUpload"`
-		MaxImport int64       `json:"maxImport"`
-		Spaces    []spaceResp `json:"spaces"`
-	}{s.opt.Version, maxUpload, s.opt.MaxImport, list})
-}
-
-func (s *server) getSession(c *call) {
-	c.w.Header().Set("Cache-Control", "no-store")
+// session is the body of GET /api/session (serverHost.Session).
+func (s *server) session(c *call) (any, error) {
 	if c.viewAs != nil {
-		out, err := s.viewAsSession(c)
-		if err != nil {
-			s.fail(c.w, err)
-			return
-		}
-		writeJSON(c.w, http.StatusOK, out)
-		return
+		return s.viewAsSession(c)
 	}
 	type methods struct {
 		Password bool `json:"password"`
@@ -200,13 +133,12 @@ func (s *server) getSession(c *call) {
 		}
 		setup, err := s.auth.SetupOpen(c.r.Context())
 		if err != nil {
-			s.fail(c.w, err)
-			return
+			return nil, err
 		}
 		out.Setup = setup
 		out.Methods = &methods{Password: true}
 	}
-	writeJSON(c.w, http.StatusOK, out)
+	return out, nil
 }
 
 // --- signing in --------------------------------------------------------------
@@ -855,17 +787,6 @@ func (s *server) deleteInvite(c *call) {
 }
 
 // --- spaces ------------------------------------------------------------------
-
-func (s *server) listSpaces(c *call) {
-	l, err := s.visibleSpaces(c)
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Spaces []spaceResp `json:"spaces"`
-	}{toSpaces(l)})
-}
 
 func (s *server) createSpace(c *call) {
 	var req struct {

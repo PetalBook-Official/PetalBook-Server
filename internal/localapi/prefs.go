@@ -1,4 +1,4 @@
-package api
+package localapi
 
 import (
 	"context"
@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/space"
-	"petalbook.app/server/internal/spaces"
 )
 
 // A person's own preferences (docs/api.md, "Preferences"): the columns and
@@ -24,10 +23,6 @@ import (
 // (what a read says at once) and committed in one batch after prefsQuiet, so a
 // person dragging a column makes one small commit in a few minutes and not one
 // for each drag.
-
-// DefaultPrefsQuiet is how long a first write waits for others before the
-// batch is committed.
-const DefaultPrefsQuiet = 3 * time.Minute
 
 const (
 	maxPrefKeys     = 100
@@ -233,41 +228,40 @@ func (h *prefsHub) stop() []string {
 	return users
 }
 
-func (s *server) prefsQuiet() time.Duration {
-	if s.opt.PrefsQuiet > 0 {
-		return s.opt.PrefsQuiet
+func (h *Handlers) prefsQuiet() time.Duration {
+	if h.opt.PrefsQuiet > 0 {
+		return h.opt.PrefsQuiet
 	}
 	return DefaultPrefsQuiet
 }
 
-func (s *server) prefsFire(userID string) func() {
-	return func() { s.goBg(func(ctx context.Context) { s.flushPrefs(ctx, userID) }) }
+func (h *Handlers) prefsFire(userID string) func() {
+	return func() { h.goBg(func(ctx context.Context) { h.flushPrefs(ctx, userID) }) }
 }
 
 // permanentPrefsError says whether a write of the preferences can never work
 // as it is: the file would be too large or is refused, the person has no
 // personal space, or the space is read only (past its deadline for a remote).
-func permanentPrefsError(err error) bool {
+func (h *Handlers) permanentPrefsError(err error) bool {
 	var inv *space.InvalidError
-	var req *spaces.RequiredError
-	return errors.As(err, &inv) || errors.As(err, &req) || errors.Is(err, spaces.ErrNoPersonalSpace)
+	return errors.As(err, &inv) || errors.Is(err, ErrNoPersonalSpace) || h.host.PermanentPrefsError(err)
 }
 
 // flushPrefs commits what is pending for the person, one flush at a time. A
 // write that can never work is dropped (the browser keeps its copy); one that
 // may work later is tried again, a few times, each after a longer wait.
-func (s *server) flushPrefs(ctx context.Context, userID string) {
-	snap, ok := s.prefs.begin(userID)
+func (h *Handlers) flushPrefs(ctx context.Context, userID string) {
+	snap, ok := h.prefs.begin(userID)
 	if !ok {
 		return
 	}
 	err := func() error {
-		sp, release, err := s.spaces.OpenPersonal(ctx, userID)
+		sp, author, release, err := h.host.Personal(ctx, userID)
 		if err != nil {
 			return err
 		}
 		defer release()
-		by, err := s.spaces.AuthorByID(ctx, userID)
+		by, err := author(ctx)
 		if err != nil {
 			return err
 		}
@@ -290,16 +284,16 @@ func (s *server) flushPrefs(ctx context.Context, userID string) {
 			return changed
 		})
 	}()
-	retry := err != nil && !permanentPrefsError(err) && ctx.Err() == nil
+	retry := err != nil && !h.permanentPrefsError(err) && ctx.Err() == nil
 	switch {
-	case err == nil, errors.Is(err, spaces.ErrNoPersonalSpace):
+	case err == nil, errors.Is(err, ErrNoPersonalSpace):
 	case retry:
-		s.log.Warn("could not write the preferences of a person; trying again later", "error", err)
+		h.log.Warn("could not write the preferences of a person; trying again later", "error", err)
 	default:
-		s.log.Warn("the preferences of a person cannot be written and are dropped; the browser keeps them", "keys", len(snap), "error", err)
+		h.log.Warn("the preferences of a person cannot be written and are dropped; the browser keeps them", "keys", len(snap), "error", err)
 	}
-	if s.prefs.finish(userID, snap, retry, s.prefsQuiet(), s.prefsFire(userID)) {
-		s.log.Warn("gave up writing the preferences of a person; the browser keeps them", "keys", len(snap), "tries", maxPrefsRetries+1, "error", err)
+	if h.prefs.finish(userID, snap, retry, h.prefsQuiet(), h.prefsFire(userID)) {
+		h.log.Warn("gave up writing the preferences of a person; the browser keeps them", "keys", len(snap), "tries", maxPrefsRetries+1, "error", err)
 	}
 }
 
@@ -310,25 +304,25 @@ func jsonEqual(a, b any) bool {
 }
 
 // flushAllPrefs commits everything pending (the server is closing).
-func (s *server) flushAllPrefs() {
-	for _, u := range s.prefs.stop() {
+func (h *Handlers) flushAllPrefs() {
+	for _, u := range h.prefs.stop() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		s.flushPrefs(ctx, u)
+		h.flushPrefs(ctx, u)
 		cancel()
 	}
 }
 
-func (s *server) getPrefs(c *call) {
-	ctx := c.r.Context()
-	uid := c.user().ID
+func (h *Handlers) GetPrefs(c *Call) {
+	ctx := c.R.Context()
+	uid := c.UserID
 	var prefs map[string]any
 	personal := true
-	sp, release, err := s.spaces.OpenPersonal(ctx, uid)
+	sp, _, release, err := h.host.Personal(ctx, uid)
 	switch {
-	case errors.Is(err, spaces.ErrNoPersonalSpace), errors.Is(err, spaces.ErrPersonalAway):
+	case errors.Is(err, ErrNoPersonalSpace), errors.Is(err, ErrPersonalAway):
 		personal = false
 	case err != nil:
-		s.fail(c.w, err)
+		h.fail(c.W, err)
 		return
 	default:
 		defer release()
@@ -338,18 +332,18 @@ func (s *server) getPrefs(c *call) {
 	// the look at what is pending has the file read again.
 	var pending map[string]any
 	for try := 0; ; try++ {
-		gen := s.prefs.gen(uid)
+		gen := h.prefs.gen(uid)
 		prefs = map[string]any{}
 		if personal {
 			if prefs, err = sp.ReadPrefs(); err != nil {
-				s.log.Warn("could not read the preferences of a person", "error", err)
+				h.log.Warn("could not read the preferences of a person", "error", err)
 				prefs, personal = map[string]any{}, false
 			}
 		}
 		var ok bool
-		if pending, ok = s.prefs.peekAt(uid, gen, true); ok || try == 4 {
+		if pending, ok = h.prefs.peekAt(uid, gen, true); ok || try == 4 {
 			if !ok {
-				pending = s.prefs.peek(uid)
+				pending = h.prefs.peek(uid)
 			}
 			break
 		}
@@ -361,57 +355,57 @@ func (s *server) getPrefs(c *call) {
 			prefs[k] = v
 		}
 	}
-	writeJSON(c.w, http.StatusOK, struct {
+	WriteJSON(c.W, http.StatusOK, struct {
 		Personal bool           `json:"personal"`
 		Prefs    map[string]any `json:"prefs"`
 	}{personal, prefs})
 }
 
-func (s *server) patchPrefs(c *call) {
+func (h *Handlers) PatchPrefs(c *Call) {
 	var req struct {
 		Set map[string]json.RawMessage `json:"set"`
 	}
-	if !s.readJSON(c.w, c.r, &req, false) {
+	if !h.readJSON(c.W, c.R, &req, false) {
 		return
 	}
 	if len(req.Set) == 0 || len(req.Set) > maxPrefKeys {
-		writeError(c.w, http.StatusBadRequest, "invalid", "Set from 1 to 100 preferences.")
+		WriteError(c.W, http.StatusBadRequest, "invalid", "Set from 1 to 100 preferences.")
 		return
 	}
 	set := make(map[string]any, len(req.Set))
 	for k, raw := range req.Set {
 		if !prefKey.MatchString(k) || strings.Contains(k, "..") {
-			writeError(c.w, http.StatusBadRequest, "invalid", "A preference's name is up to 120 letters, digits and . _ : / -.")
+			WriteError(c.W, http.StatusBadRequest, "invalid", "A preference's name is up to 120 letters, digits and . _ : / -.")
 			return
 		}
 		if len(raw) > maxPrefBytes {
-			writeError(c.w, http.StatusBadRequest, "invalid", "A preference is at most 32 KiB.")
+			WriteError(c.W, http.StatusBadRequest, "invalid", "A preference is at most 32 KiB.")
 			return
 		}
 		var v any
 		if err := json.Unmarshal(raw, &v); err != nil {
-			writeError(c.w, http.StatusBadRequest, "invalid", "A preference must be JSON.")
+			WriteError(c.W, http.StatusBadRequest, "invalid", "A preference must be JSON.")
 			return
 		}
 		set[k] = v // null removes
 	}
 	// A person with nowhere to keep them, or whose space cannot be written now
 	// (switched off, away, read only), is told, and the browser keeps them.
-	uid := c.user().ID
-	sp, release, err := s.spaces.OpenPersonal(c.r.Context(), uid)
-	if errors.Is(err, spaces.ErrNoPersonalSpace) || errors.Is(err, spaces.ErrPersonalAway) {
-		writeJSON(c.w, http.StatusOK, struct {
+	uid := c.UserID
+	sp, _, release, err := h.host.Personal(c.R.Context(), uid)
+	if errors.Is(err, ErrNoPersonalSpace) || errors.Is(err, ErrPersonalAway) {
+		WriteJSON(c.W, http.StatusOK, struct {
 			Personal bool `json:"personal"`
 		}{false})
 		return
 	}
 	if err != nil {
-		s.fail(c.w, err)
+		h.fail(c.W, err)
 		return
 	}
 	if err := sp.Writable(); err != nil {
 		release()
-		writeJSON(c.w, http.StatusOK, struct {
+		WriteJSON(c.W, http.StatusOK, struct {
 			Personal bool `json:"personal"`
 		}{false})
 		return
@@ -421,11 +415,11 @@ func (s *server) patchPrefs(c *call) {
 	// again if a flush ends between its read and the check.
 	var err2 error
 	for try := 0; try < 5; try++ {
-		gen := s.prefs.gen(uid)
+		gen := h.prefs.gen(uid)
 		cur, rerr := sp.ReadPrefs()
 		if rerr != nil {
 			release()
-			writeJSON(c.w, http.StatusOK, struct {
+			WriteJSON(c.W, http.StatusOK, struct {
 				Personal bool `json:"personal"`
 			}{false})
 			return
@@ -442,28 +436,28 @@ func (s *server) patchPrefs(c *call) {
 				}
 			}
 			if len(all) > maxPrefKeys {
-				return &codedError{code: "prefs_full", msg: fmt.Sprintf("A person keeps at most %d preferences.", maxPrefKeys)}
+				return &CodedError{Code: "prefs_full", Msg: fmt.Sprintf("A person keeps at most %d preferences.", maxPrefKeys)}
 			}
 			if n, err := space.PrefsSize(all); err != nil || n > space.MaxPrefsBytes {
-				return &codedError{code: "prefs_full", msg: fmt.Sprintf("The preferences would be larger than %d bytes.", space.MaxPrefsBytes)}
+				return &CodedError{Code: "prefs_full", Msg: fmt.Sprintf("The preferences would be larger than %d bytes.", space.MaxPrefsBytes)}
 			}
 			return nil
 		}
-		if err2 = s.prefs.add(uid, set, s.prefsQuiet(), s.prefsFire(uid), gen, fits); !errors.Is(err2, errPrefsStale) {
+		if err2 = h.prefs.add(uid, set, h.prefsQuiet(), h.prefsFire(uid), gen, fits); !errors.Is(err2, errPrefsStale) {
 			break
 		}
 	}
 	release()
 	if err2 != nil {
-		var ce *codedError
+		var ce *CodedError
 		if errors.As(err2, &ce) {
-			writeCoded(c.w, ce)
+			WriteCoded(c.W, ce)
 			return
 		}
-		writeError(c.w, http.StatusServiceUnavailable, "unavailable", "The server is shutting down or busy; try again.")
+		WriteError(c.W, http.StatusServiceUnavailable, "unavailable", "The server is shutting down or busy; try again.")
 		return
 	}
-	writeJSON(c.w, http.StatusOK, struct {
+	WriteJSON(c.W, http.StatusOK, struct {
 		Personal bool `json:"personal"`
 	}{true})
 }

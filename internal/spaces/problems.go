@@ -2,11 +2,6 @@ package spaces
 
 import (
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
-	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -66,14 +61,7 @@ func (p *problemMemo) put(id string, counts map[string]int, at time.Time) {
 }
 
 // SpaceProblems is what is wrong in one space.
-type SpaceProblems struct {
-	ID     string
-	Name   string
-	Counts map[string]int // by kind, only the kinds with problems
-	Total  int
-	// Sig changes when the problems do (it is what a person's "read" is kept against).
-	Sig string
-}
+type SpaceProblems = space.Problems
 
 // noteProblems remembers what an open space says, before it is closed.
 func (m *Manager) noteProblems(id string, sp *space.Space) {
@@ -139,7 +127,7 @@ func (m *Manager) SpaceProblems(ctx context.Context, userID, tenant string) (lis
 			continue
 		}
 		counts := m.problemCounts(in.ID)
-		if sp := problemsOf(in.ID, in.Name, counts); sp != nil {
+		if sp := space.ProblemsOf(in.ID, in.Name, counts); sp != nil {
 			if len(out) == problemMax {
 				more++
 				continue
@@ -175,26 +163,4 @@ func (m *Manager) problemCounts(id string) map[string]int {
 	}
 	m.problems.put(id, counts, now)
 	return counts
-}
-
-func problemsOf(id, name string, counts map[string]int) *SpaceProblems {
-	total := 0
-	kinds := make([]string, 0, len(counts))
-	for k, n := range counts {
-		if n > 0 {
-			total += n
-			kinds = append(kinds, k)
-		}
-	}
-	if total == 0 {
-		return nil
-	}
-	sort.Strings(kinds)
-	h := sha1.New()
-	only := map[string]int{}
-	for _, k := range kinds {
-		only[k] = counts[k]
-		h.Write([]byte(k + "=" + strconv.Itoa(counts[k]) + ";"))
-	}
-	return &SpaceProblems{ID: id, Name: name, Counts: only, Total: total, Sig: strings.TrimSpace(hex.EncodeToString(h.Sum(nil))[:12])}
 }

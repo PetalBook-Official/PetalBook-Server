@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"net/http"
 
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
 )
@@ -50,21 +48,6 @@ func (s *server) fileLimit(c *call) int64 {
 	return s.fileLimitFor(c.r.Context(), c.tenant())
 }
 
-// tooLarge answers 413 file_too_large. size is 0 when the body was cut off at
-// the limit and its size is not known.
-func tooLarge(w http.ResponseWriter, limit, size int64, name string) {
-	writeJSON(w, http.StatusRequestEntityTooLarge, fileTooLargeBody(limit, size, name))
-}
-
-func fileTooLargeBody(limit, size int64, name string) errorBody {
-	b := errorBody{Error: "file_too_large", Name: name, Limit: &limit,
-		Message: "The file is larger than " + sizeText(limit) + ", the most a file may be here."}
-	if size > 0 {
-		b.Size = &size
-	}
-	return b
-}
-
 // checkSize refuses a file of size bytes over the caller's limit, answering
 // 413 file_too_large, and reports whether the file may go on.
 func (s *server) checkSize(c *call, name string, size int64) bool {
@@ -82,14 +65,4 @@ func (s *server) withFileLimit(c *call) {
 		return
 	}
 	c.r = c.r.WithContext(space.ContextWithMaxFile(c.r.Context(), s.fileLimit(c)))
-}
-
-// pageFileSize is the size of the file of a page with this header and body.
-func pageFileSize(meta page.Meta, body string) int64 {
-	doc := page.Parse(nil)
-	if err := doc.SetMeta(meta); err != nil {
-		return int64(len(body))
-	}
-	doc.SetBody(body)
-	return int64(len(doc.Bytes()))
 }

@@ -329,7 +329,7 @@ func checkDefaultAPIs(d *siteDefault, site *siteDaily) error {
 		list := make([]string, 0, len(ids))
 		for _, id := range ids {
 			if !known[id] {
-				return &codedError{code: codeAPINotFound, msg: fmt.Sprintf("There is no interface %q; choose one of the interfaces that are set up.", id)}
+				return &codedError{Code: codeAPINotFound, Msg: fmt.Sprintf("There is no interface %q; choose one of the interfaces that are set up.", id)}
 			}
 			if err := site.checkServes(id, l); err != nil {
 				return err
@@ -736,7 +736,7 @@ func (s *server) checkDefaultSources(ctx context.Context, d *siteDefault, site *
 					return &space.InvalidError{Msg: "A source that is an interface has an id and options only."}
 				}
 				if !known[src.ID] {
-					return &codedError{code: codeAPINotFound, msg: fmt.Sprintf("There is no interface %q; choose one of the interfaces that are set up.", src.ID)}
+					return &codedError{Code: codeAPINotFound, Msg: fmt.Sprintf("There is no interface %q; choose one of the interfaces that are set up.", src.ID)}
 				}
 				if err := site.checkServes(src.ID, l); err != nil {
 					return err

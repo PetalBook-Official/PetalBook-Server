@@ -28,14 +28,24 @@ const EnvPostgres = "PETALBOOK_TEST_POSTGRES"
 // done the SQLite half already, under the race detector.
 const EnvPostgresOnly = "PETALBOOK_TEST_POSTGRES_ONLY"
 
+// Backends names the databases a test runs on: "sqlite", unless only
+// PostgreSQL is asked for, and "postgres" when a URL is given.
+func Backends() []string {
+	var out []string
+	if postgresDSN() == "" || os.Getenv(EnvPostgresOnly) != "1" {
+		out = append(out, "sqlite")
+	}
+	if postgresDSN() != "" {
+		out = append(out, "postgres")
+	}
+	return out
+}
+
 // Each runs fn as a subtest per available database.
 func Each(t *testing.T, fn func(t *testing.T, st *store.Store)) {
 	t.Helper()
-	if postgresDSN() == "" || os.Getenv(EnvPostgresOnly) != "1" {
-		t.Run("sqlite", func(t *testing.T) { fn(t, Open(t, "sqlite")) })
-	}
-	if postgresDSN() != "" {
-		t.Run("postgres", func(t *testing.T) { fn(t, Open(t, "postgres")) })
+	for _, backend := range Backends() {
+		t.Run(backend, func(t *testing.T) { fn(t, Open(t, backend)) })
 	}
 }
 

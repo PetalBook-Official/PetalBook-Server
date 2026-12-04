@@ -9,6 +9,7 @@ import (
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/store"
 )
 
@@ -27,7 +28,7 @@ import (
 // and every audit row written for it records it.
 
 // ScopeHeader names the tenant an administration request acts in.
-const ScopeHeader = "PetalBook-Scope"
+const ScopeHeader = localapi.ScopeHeader
 
 // TenantHeader names the organisation a request acts in (3.7): the id or the
 // slug of a tenant the person is an active member of, or of the personal home.
@@ -240,14 +241,11 @@ func mayAct(p *auth.Principal, tenant string) bool {
 // member of the space's organisation, so the answer is something they already know. A closed organisation answers
 // its verification step before this runs, as for any space route.
 func (s *server) getSpaceTenant(c *call) {
-	t := c.sp.Info.TenantID
-	if !s.single && !mayAct(c.p, t) {
+	if !s.single && !mayAct(c.p, c.sp.Info.TenantID) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
 		return
 	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Tenant string `json:"tenant"`
-	}{t})
+	s.shared.GetSpaceTenant(s.localCall(c))
 }
 
 // putSessionTenant answers PUT /api/session/tenant: the session's current

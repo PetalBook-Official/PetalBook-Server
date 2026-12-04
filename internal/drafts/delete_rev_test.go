@@ -7,14 +7,13 @@ import (
 	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
-	"petalbook.app/server/internal/store/storetest"
 )
 
 // A versioned delete that also names the file rev is refused once the file has
 // moved: the client was about to give its draft up believing its text was the
 // file's, and it is not any more.
 func TestDeleteWithARevIsRefusedOnceTheFileMoved(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
+	eachState(t, func(t *testing.T, st DB) {
 		f := newFixture(t, st, Config{})
 		p := f.page("T", "one\n")
 		f.put(p, p.Rev, "typed\n")

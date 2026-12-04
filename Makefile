@@ -17,8 +17,8 @@ export GOMAXPROCS := $(SHARE)
 export VITEST_MAX_WORKERS := $(SHARE)
 endif
 
-.PHONY: build web release test test-live-daily test-postgres test-casefold vet run clean \
-	contract contract-postgres fmt-check tidy-check actionlint vuln secrets lint hooks check-go check-web check check-full \
+.PHONY: build engine web embed-web release release-engine test test-live-daily test-postgres test-casefold vet run clean \
+	contract contract-postgres contract-engine fmt-check tidy-check actionlint vuln secrets lint hooks check-go check-web check check-full \
 	cross-compile web-typecheck web-lint web-format-check web-test
 
 # Go binary only, no Node needed: it serves the API, and the web app is run
@@ -26,18 +26,30 @@ endif
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o petalbook ./cmd/petalbook
 
+# The engine (cmd/petalbook-engine), which serves one local space and has no
+# accounts. The web app is in it only if it was embedded before (make embed-web).
+engine:
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o petalbook-engine ./cmd/petalbook-engine
+
 # The built web app, in web/dist.
 web:
 	npm --prefix web ci
 	npm --prefix web run build
 
-# The single binary with the web app embedded. The copy below is what
-# internal/webui embeds; git ignores it, and "make clean" removes it again.
-# Old files go first so a renamed asset does not linger in the binary.
-release: web
+# The copy of the web app that internal/webui embeds; git ignores it, and
+# "make clean" removes it again. Old files go first so a renamed asset does not
+# linger in the binary.
+embed-web: web
 	find internal/webui/dist -mindepth 1 ! -name placeholder.txt -delete
 	cp -R web/dist/. internal/webui/dist/
+
+# The single binary with the web app embedded.
+release: embed-web
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o petalbook ./cmd/petalbook
+
+# The engine with the web app embedded.
+release-engine: embed-web
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o petalbook-engine ./cmd/petalbook-engine
 
 # go test stops a package after 10 minutes by default; internal/api under the
 # race detector is close to that on a busy CI machine, so every run gets 30.
@@ -82,7 +94,7 @@ run: build
 	./petalbook serve --space $(SPACE) --allow-origin http://localhost:5173 --allow-origin http://127.0.0.1:5173
 
 clean:
-	rm -f petalbook
+	rm -f petalbook petalbook-engine
 	find internal/webui/dist -mindepth 1 ! -name placeholder.txt -delete
 
 # The web app's API contract tests, which run only against the real server
@@ -96,6 +108,13 @@ contract: build web/node_modules/.package-lock.json
 # server in PETALBOOK_TEST_POSTGRES with a fresh database made for the run.
 contract-postgres: build web/node_modules/.package-lock.json
 	bash scripts/contract-postgres.sh ./petalbook
+
+# The single-user half of the contract tests against the engine, which must
+# answer as the single-user server does (and is held to the same recorded
+# shapes; recording is done against the server only). Like contract it is run
+# on the binary without the web app, unless "make release-engine" put it in.
+contract-engine: engine web/node_modules/.package-lock.json
+	PETALBOOK_CONTRACT_SINGLE_ONLY=1 bash scripts/contract.sh ./petalbook-engine
 
 # Every check is defined here and nowhere else: CI only calls these targets,
 # so what passes on a laptop is what passes on the runner.
@@ -183,8 +202,8 @@ check:
 test-casefold:
 	bash scripts/test-casefold.sh
 
-# The server builds without cgo for every release platform. The web app is
-# not embedded here: this only proves the Go code compiles for each target.
+# The server and the engine build without cgo for every release platform. The
+# web app is not embedded here: this only proves the Go code compiles for each target.
 # Each target compiles the whole dependency tree again; they are built side by
 # side. What differs between targets that matters to Go code is the operating
 # system, so by default one target is built per system other than Linux, where
@@ -196,7 +215,8 @@ cross-compile:
 	@dir="$$(mktemp -d)"; trap 'rm -rf "$$dir"' EXIT; status=0; pids=; \
 	for t in $(CROSS_TARGETS); do \
 	  os=$${t%/*}; arch=$${t#*/}; \
-	  ( CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -o "$$dir/petalbook-$$os-$$arch" ./cmd/petalbook && echo "== $$t ok" ) & \
+	  ( CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -o "$$dir/petalbook-$$os-$$arch" ./cmd/petalbook && \
+	    CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -o "$$dir/petalbook-engine-$$os-$$arch" ./cmd/petalbook-engine && echo "== $$t ok" ) & \
 	  pids="$$pids $$!"; \
 	done; \
 	for p in $$pids; do wait $$p || status=1; done; \
@@ -212,4 +232,4 @@ check-full:
 	@bash scripts/lanes.sh \
 	  go:$(THIRD)='fmt-check tidy-check vet test' web:$(QUARTER)='web-typecheck web-lint web-format-check web-test' static='vuln actionlint secrets' \
 	  postgres:$(QUARTER)=test-postgres compat:$(THIRD)='test-casefold cross-compile test-fullsize' \
-	  -- release='release contract contract-postgres'
+	  -- release='release contract contract-postgres contract-engine'

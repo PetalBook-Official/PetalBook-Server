@@ -761,6 +761,15 @@ func checkRel(rel string) error {
 // ValidFolder reports whether rel is an acceptable folder path ("" is the root).
 func ValidFolder(rel string) error { return checkRel(rel) }
 
+// ValidInbox reports whether rel can be the folder quick notes go to: a valid
+// folder path that is not the root.
+func ValidInbox(rel string) error {
+	if rel == "" {
+		return errors.New("the inbox must be a folder, not the root of the space")
+	}
+	return checkRel(rel)
+}
+
 // abs maps a checked relative path to a file system path, refusing any path
 // that goes through a symbolic link (which could lead out of the space).
 func (s *Space) abs(rel string) (string, error) {

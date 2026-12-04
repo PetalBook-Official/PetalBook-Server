@@ -1,0 +1,180 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"petalbook.app/server/internal/dailyfetch"
+	"petalbook.app/server/internal/localapi"
+	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/space"
+	"petalbook.app/server/internal/spaces"
+	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/userstate"
+)
+
+// shared is the handler of a route whose handler lives in internal/localapi:
+// it runs after handle has decided everything the server decides (who is
+// asking, their tenant, their permissions, the features, the space), with
+// the call as the shared handlers know it.
+func shared(h func(*localapi.Handlers, *localapi.Call)) func(*server, *call) {
+	return func(s *server, c *call) { h(s.shared, s.localCall(c)) }
+}
+
+// localCall is c as the shared handlers see it. Its Host is c itself, which
+// only serverHost reads.
+func (s *server) localCall(c *call) *localapi.Call {
+	lc := &localapi.Call{W: c.w, R: c.r, Tenant: c.tenant(), ViewAs: c.viewAs != nil, Host: c}
+	if c.p != nil {
+		lc.UserID = c.p.User.ID
+	}
+	if sp := c.sp; sp != nil {
+		lc.Space = &localapi.Opened{Space: sp.Space, ID: sp.Info.ID, Name: sp.Info.Name, Inbox: sp.Info.Inbox, Tenant: sp.Info.TenantID,
+			CanManage: sp.Info.Perms.Has(perm.Manage), ViaAdmin: sp.Info.ViaAdmin, IndexOnly: sp.IndexOnly}
+	}
+	return lc
+}
+
+// serverHost is the server as the Host of the shared handlers.
+type serverHost struct{ s *server }
+
+// callOf is the server's call behind a shared handler's call.
+func callOf(c *localapi.Call) *call { return c.Host.(*call) }
+
+func (h serverHost) Author(c *localapi.Call) space.Author { return h.s.author(callOf(c)) }
+
+func (h serverHost) FileLimit(c *localapi.Call) int64 { return h.s.fileLimit(callOf(c)) }
+
+func (h serverHost) Room(c *localapi.Call, extra int64) error {
+	sc := callOf(c)
+	return h.s.spaces.CheckRoom(sc.r.Context(), sc.sp, extra)
+}
+
+// Opened is the audit of what the caller opened: the row of an administrator's
+// view, and the note of a read for the tenants that ask for it.
+func (h serverHost) Opened(c *localapi.Call, what localapi.Read) {
+	sc := callOf(c)
+	switch what.Kind {
+	case localapi.ViewBodies:
+		// A listing with the pages' text reads them all: one row an hour says so.
+		h.s.viewedWhat(sc, "listing:bodies", map[string]any{"path": "pages?body=1"})
+	case localapi.ViewPage:
+		h.s.viewedPage(sc, what.Subject)
+	case localapi.ViewFile:
+		h.s.viewedPath(sc, what.Subject)
+	case localapi.ReadPage:
+		h.s.activity(sc, "page_read", "page", what.Subject)
+	case localapi.ReadFile:
+		h.s.activity(sc, "file_read", "path", what.Subject)
+	case localapi.DownloadFile:
+		h.s.activity(sc, "file_downloaded", "path", what.Subject)
+	}
+}
+
+// DailyOwn says whether the caller's tenant lets spaces have a daily source of
+// their own; in single-user mode they always may.
+func (h serverHost) DailyOwn(c *localapi.Call) (bool, error) {
+	if h.s.single {
+		return true, nil
+	}
+	allow, err := h.s.dailyAllowFor(c.R.Context(), c.Tenant)
+	return allow.Own, err
+}
+
+// Daily is what the administrators decided about the daily text of the
+// caller's tenant. It reads the site's and the tenant's settings first, then
+// the permissions, as the handler always has; the text the administrators
+// give is fetched only when the space has none of its own.
+func (h serverHost) Daily(c *localapi.Call) (localapi.Daily, error) {
+	if h.s.single {
+		return localapi.Daily{Own: true}, nil
+	}
+	sc := callOf(c)
+	site, err := h.s.loadSiteFor(c.R.Context(), c.Tenant)
+	if err != nil {
+		return localapi.Daily{}, err
+	}
+	allow, err := h.s.dailyAllowFor(c.R.Context(), c.Tenant)
+	if err != nil {
+		return localapi.Daily{}, err
+	}
+	return localapi.Daily{Own: allow.Own, Fetch: func(date string, skip int, lang string, tz *int) (*localapi.Fetched, string, error) {
+		q, reason, err := h.s.siteDaily(sc, site, date, skip, lang, tz)
+		switch {
+		case errors.Is(err, dailyfetch.ErrRateLimited):
+			return nil, "", localapi.ErrDailyRateLimited
+		case err != nil || q == nil:
+			return nil, reason, err
+		}
+		return &localapi.Fetched{Quote: q, Origin: q.origin}, "", nil
+	}}, nil
+}
+
+// Problems are those of the spaces the caller writes in, in the tenant the
+// request acts in, so the name of a space of one organisation is never listed
+// in another, nor without its proof. Single-user mode has no tenants.
+func (h serverHost) Problems(c *localapi.Call) ([]space.Problems, int, error) {
+	tenant := ""
+	if !h.s.single {
+		tenant = c.Tenant
+	}
+	return h.s.spaces.SpaceProblems(c.R.Context(), c.UserID, tenant)
+}
+
+// Personal is the caller's personal space, with the author of their writes
+// there. Who that is is looked up only when asked: a read of the preferences
+// makes no query for it, as it made none before.
+func (h serverHost) Personal(ctx context.Context, userID string) (*space.Space, func(context.Context) (space.Author, error), func(), error) {
+	sp, release, err := h.s.spaces.OpenPersonal(ctx, userID)
+	switch {
+	case errors.Is(err, spaces.ErrNoPersonalSpace):
+		return nil, nil, nil, localapi.ErrNoPersonalSpace
+	case errors.Is(err, spaces.ErrPersonalAway):
+		return nil, nil, nil, localapi.ErrPersonalAway
+	case err != nil:
+		return nil, nil, nil, err
+	}
+	by := func(ctx context.Context) (space.Author, error) { return h.s.spaces.AuthorByID(ctx, userID) }
+	return sp, by, release, nil
+}
+
+// PermanentPrefsError: a write the storage policy refuses (the space must
+// follow a remote and is past its deadline) cannot work as it is.
+func (h serverHost) PermanentPrefsError(err error) bool {
+	var req *spaces.RequiredError
+	return errors.As(err, &req)
+}
+
+func (h serverHost) Session(c *localapi.Call) (any, error) { return h.s.session(callOf(c)) }
+
+// Spaces are the spaces the caller sees (visibleSpaces).
+func (h serverHost) Spaces(c *localapi.Call) ([]localapi.Space, error) {
+	l, err := h.s.visibleSpaces(callOf(c))
+	if err != nil {
+		return nil, err
+	}
+	return toSpaces(l), nil
+}
+
+func (h serverHost) Fail(w http.ResponseWriter, err error) bool { return h.s.failServer(w, err) }
+
+// serverState is the server's state database as the State of the shared
+// handlers. A transaction for a person (lockUser) first takes the row lock of
+// that person (store.LockFavorites), as the favourites always have: two
+// changes of one person's favourites wait for each other on PostgreSQL as on
+// SQLite.
+type serverState struct{ st *store.Store }
+
+func (s serverState) Q() userstate.Q { return s.st.Q() }
+
+func (s serverState) Tx(ctx context.Context, lockUser string, fn func(q userstate.Q) error) error {
+	return s.st.Tx(ctx, func(q store.Q) error {
+		if lockUser != "" {
+			if err := store.LockFavorites(ctx, q, lockUser); err != nil {
+				return err
+			}
+		}
+		return fn(q)
+	})
+}

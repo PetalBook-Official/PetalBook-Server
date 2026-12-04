@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/localapi"
 	"strconv"
 	"strings"
 	"time"
@@ -33,7 +34,7 @@ func oauthPath(p string) bool {
 // endpoints of the authorization server, as opposed to the pages of the web app
 // (the consent page, /oauth/consent, among them).
 func HandlesPath(p string) bool {
-	return strings.HasPrefix(p, "/api/") || p == mcpPath || oauthPath(p)
+	return localapi.HandlesPath(p) || oauthPath(p)
 }
 
 // oauthNoCORS are the paths that a page of another site may call, or send the

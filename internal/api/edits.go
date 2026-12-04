@@ -51,7 +51,7 @@ func (s *server) countRouteEdit(c *call, rt route) {
 	if !editRoutes[rt.method+" "+rt.pattern] || c.sp == nil {
 		return
 	}
-	if sw, ok := c.w.(*statusWriter); ok && sw.status >= http.StatusOK && sw.status < http.StatusMultipleChoices {
+	if sw, ok := c.w.(*statusWriter); ok && sw.Status >= http.StatusOK && sw.Status < http.StatusMultipleChoices {
 		s.countEdit(c.sp.Info.TenantID)
 	}
 }
