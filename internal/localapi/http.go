@@ -223,6 +223,12 @@ func (w *StatusWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
+// Unwrap gives the writer underneath to http.ResponseController, so that a
+// handler can move its deadlines (an upload or an import takes longer than
+// the server's read timeout allows) and flush. Without it those calls are
+// refused as not supported, and the handler keeps the short deadline.
+func (w *StatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // RFC3339 is a time as the API writes it: UTC, to the second.
 func RFC3339(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
 
