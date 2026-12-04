@@ -3,6 +3,8 @@ package api_test
 import (
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -178,5 +180,52 @@ func TestFolderPinsListingFlagAndWrites(t *testing.T) {
 			t.Fatal(r.raw)
 		}
 		pin(tm.editor, map[string]any{"folder": "文案", "unpin": ids[3]}).want(t, 200, "")
+	})
+}
+
+// A folder whose pins were written by hand, more of them than a folder may
+// gain over the API, can still be put in order: the limit is on adding a pin,
+// and a reorder adds none.
+func TestFolderWithMorePinsThanTheLimitCanBeReordered(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		tm := newTeam(t, a)
+		base := spacePath(tm.sid)
+		var ids []string
+		for i := 0; i < 25; i++ {
+			p := tm.editor.do("POST", base+"/pages", map[string]any{"folder": "手写", "meta": map[string]any{"title": fmt.Sprintf("H%d", i)}, "body": "x\n"}).want(t, 201, "").body
+			ids = append(ids, p["id"].(string))
+		}
+		file := filepath.Join(a.dir, "spaces", tm.sid, ".petalbook", "space.yml")
+		old, err := os.ReadFile(file)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(old), "folders:") {
+			t.Fatalf("the space has folder entries already:\n%s", old)
+		}
+		yml := string(old) + "folders:\n  手写:\n    pins:\n"
+		for _, id := range ids {
+			yml += "      - " + id + "\n"
+		}
+		if err := os.WriteFile(file, []byte(yml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		first := tm.editor.do("GET", base+"/pages?folder="+url.QueryEscape("手写")+"&pins=first", nil).want(t, 200, "").body
+		if got := pageIDs(first["pinned"]); len(got) != 25 {
+			t.Fatalf("%d pinned", len(got))
+		}
+		rev := first["pinsRev"].(string)
+		reversed := make([]string, len(ids))
+		for i, id := range ids {
+			reversed[len(ids)-1-i] = id
+		}
+		r := tm.editor.do("PUT", base+"/folders/pins", map[string]any{"folder": "手写", "baseRev": rev, "pins": reversed}).want(t, 200, "")
+		if strings.Join(strs(r.body["pins"]), ",") != strings.Join(reversed, ",") {
+			t.Fatal(r.raw)
+		}
+		// Adding one is still held to the limit.
+		p := tm.editor.do("POST", base+"/pages", map[string]any{"folder": "手写", "meta": map[string]any{"title": "new"}, "body": "x\n"}).want(t, 201, "").body
+		tm.editor.do("POST", base+"/folders/pins", map[string]any{"folder": "手写", "pin": p["id"]}).want(t, 409, "pin_limit")
 	})
 }

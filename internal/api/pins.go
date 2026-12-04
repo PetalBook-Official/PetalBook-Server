@@ -53,7 +53,10 @@ func (s *server) pinPage(c *call) {
 	writeJSON(c.w, http.StatusOK, toPins(req.Folder, l))
 }
 
-// putPins puts the pinned pages of a folder in a new order.
+// putPins puts the pinned pages of a folder in a new order. It takes as many
+// as the folder has pinned, also more than MaxFolderPins written by hand: the
+// limit is on adding a pin, and a reorder adds none. OrderPins refuses a list
+// that is not the pins as they are, before it looks at the ids one by one.
 func (s *server) putPins(c *call) {
 	var req struct {
 		Folder  string   `json:"folder"`
@@ -61,10 +64,6 @@ func (s *server) putPins(c *call) {
 		Pins    []string `json:"pins"`
 	}
 	if !s.readJSON(c.w, c.r, &req, false) {
-		return
-	}
-	if len(req.Pins) > space.MaxFolderPins {
-		writeError(c.w, http.StatusBadRequest, "invalid", "The order names more pages than a folder has pinned.")
 		return
 	}
 	l, err := c.sp.Space.OrderPins(s.author(c), req.Folder, req.BaseRev, req.Pins)

@@ -6030,7 +6030,9 @@ Needs `write`. Puts the pins in a new order.
 `baseRev` is the `pinsRev` of the listing, or the `rev` of an earlier answer;
 when the pins are not as that says nothing is written and the answer is `409
 conflict` with `current: {"pins": […], "rev": "…"}`. `pins` must name each page
-pinned now exactly once (`400 invalid` otherwise).
+pinned now exactly once (`400 invalid` otherwise), however many there are: a
+folder whose pins were written by hand may have more than 20, and they can be
+put in order all the same (the 20 is a limit on pinning one more).
 
 ### `GET /api/spaces/{space}/tags`
 
