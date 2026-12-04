@@ -27,21 +27,40 @@ var (
 
 // Dir is the root directory of Core: $PETALBOOK_CORE_DIR when that is set,
 // otherwise the directory of the module petalbook.app/core the server builds
-// with (go list -m).
+// with (go list -m): the read-only copy in the module cache, or the checkout
+// a go.work replaces it with. Tests only read it.
 func Dir(t testing.TB) string {
 	t.Helper()
 	if d := os.Getenv(Env); d != "" {
 		return d
 	}
 	listOnce.Do(func() {
-		var out []byte
-		out, listErr = exec.Command("go", "list", "-m", "-f={{.Dir}}", Module).Output()
-		listDir = strings.TrimSpace(string(out))
+		listDir, listErr = moduleDir()
+		if listErr == nil && listDir == "" {
+			// Not in the module cache yet (nothing built has needed it):
+			// download it, then ask again.
+			if out, err := exec.Command("go", "mod", "download", Module).CombinedOutput(); err != nil {
+				listErr = fmt.Errorf("go mod download %s: %v: %s", Module, err, out)
+				return
+			}
+			listDir, listErr = moduleDir()
+		}
 	})
 	if listErr != nil || listDir == "" {
 		t.Fatalf("go list -m %s: %v", Module, listErr)
 	}
 	return listDir
+}
+
+// moduleDir is the directory of Core that the server builds with, which is
+// "" when the module is not in the module cache yet. It is read-only when it
+// is in the module cache.
+func moduleDir() (string, error) {
+	out, err := exec.Command("go", "list", "-m", "-f={{.Dir}}", Module).Output()
+	if err != nil {
+		return "", fmt.Errorf("go list -m %s: %w", Module, err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // Module is the module path of Core.
@@ -57,9 +76,9 @@ func WritableDir(t testing.TB, flag string) string {
 	t.Helper()
 	d := os.Getenv(Env)
 	if d == "" {
-		t.Fatalf("-%s writes files of Core: set %s to the checkout of Core to write them to (in this repository: %s=$PWD/core)", flag, Env, Env)
+		t.Fatalf("-%s writes files of Core: set %s to the checkout of Core to write them to (a clone of github.com/PetalBook-Official/PetalBook-Core; see CONTRIBUTING.md)", flag, Env)
 	}
-	want := fmt.Sprintf("%s must be the absolute path of a checkout of Core, whose go.mod is module %s (in this repository: %s=$PWD/core)", Env, Module, Env)
+	want := fmt.Sprintf("%s must be the absolute path of a checkout of Core, whose go.mod is module %s", Env, Module)
 	if !filepath.IsAbs(d) {
 		t.Fatalf("-%s: %s is %q, which is not absolute; %s", flag, Env, d, want)
 	}

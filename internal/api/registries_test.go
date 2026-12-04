@@ -104,7 +104,7 @@ func permissionKeysTS() []byte {
 // registries in the source. When a key, kind or setting is added, this fails
 // until the files are regenerated in a checkout of Core:
 //
-//	PETALBOOK_CORE_DIR=$PWD/core go test ./internal/api -run TestWebRegistriesAreCurrent -update-registries
+//	PETALBOOK_CORE_DIR=/abs/path/of/PetalBook-Core go test ./internal/api -run TestWebRegistriesAreCurrent -update-registries
 func TestWebRegistriesAreCurrent(t *testing.T) {
 	t.Parallel()
 	core := coretree.Dir(t)
@@ -125,7 +125,7 @@ func TestWebRegistriesAreCurrent(t *testing.T) {
 		}
 		got, err := os.ReadFile(full)
 		if err != nil || !bytes.Equal(got, want) {
-			t.Errorf("%s of Core is not what the source's registries give; run: PETALBOOK_CORE_DIR=$PWD/core go test ./internal/api -run TestWebRegistriesAreCurrent -update-registries (%v)", path, err)
+			t.Errorf("%s of Core is not what the source's registries give; run: PETALBOOK_CORE_DIR=/abs/path/of/PetalBook-Core go test ./internal/api -run TestWebRegistriesAreCurrent -update-registries (%v)", path, err)
 		}
 	}
 }

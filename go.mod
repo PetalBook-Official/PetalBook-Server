@@ -20,7 +20,7 @@ require (
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/text v0.44.0
 	modernc.org/sqlite v1.63.0
-	petalbook.app/core v0.0.0-00010101000000-000000000000
+	petalbook.app/core v0.0.0-20261204130448-27cb82050991
 )
 
 require (
@@ -65,6 +65,9 @@ require (
 // authcore's saml package needs this pinned fork of crewjam/saml (see its go.mod).
 replace github.com/crewjam/saml => github.com/openctemio/saml v0.5.2-0.20261106014128-2b3cdad337cd
 
-// Core (the engine, the client layer and the web app) is the nested module in
-// core/ until it has a repository of its own.
-replace petalbook.app/core => ./core
+// Core (the engine, the client layer and the web app) is its own repository.
+// Its module path is petalbook.app/core, but that domain does not serve the
+// go-import meta yet, so the module is fetched by its GitHub path; Go accepts
+// it because its go.mod declares the required path. Change both lines
+// together, only with "make core-bump V=<version>".
+replace petalbook.app/core => github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261204130448-27cb82050991

@@ -1,3 +1,4 @@
-This directory is filled with the built web app (web/dist) by "make release"
+This directory is filled with the built web app (Core's web/dist, built from
+the Core version in go.mod) and its .core-version stamp by "make release"
 before a release build. Only this file is tracked; the rest is ignored by git.
 The server treats a directory without index.html as "no web app built in".

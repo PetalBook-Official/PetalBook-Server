@@ -1,13 +1,21 @@
-# The web app (Core's, in core/web), built once on the build machine's own architecture.
+# Core's source at the version go.mod pins (the module petalbook.app/core,
+# checked against go.sum), as a writable tree in /core: the web app is built
+# from it, so the image embeds the web app of exactly the Core its Go code is
+# built against. The same as "make core-tree".
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS core
+ENV GOWORK=off
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download petalbook.app/core \
+    && cp -R "$(go list -m -f '{{.Dir}}' petalbook.app/core)" /core \
+    && chmod -R u+w /core \
+    && go list -m -f '{{with .Replace}}{{.Version}}{{else}}{{.Version}}{{end}}' petalbook.app/core > /core-version
+
+# The web app (Core's web/), built once on the build machine's own architecture.
 FROM --platform=$BUILDPLATFORM node:26-alpine AS web
-WORKDIR /src/core/web
-COPY core/web/package.json core/web/package-lock.json ./
-RUN npm ci
-COPY core/web/ ./
-# The web tests share the excerpt cases with the Go tests (core/engine/page/testdata),
-# and the build type-checks them, so that one file comes along.
-COPY core/engine/page/testdata/excerpts.json /src/core/engine/page/testdata/excerpts.json
-RUN npm run build
+COPY --from=core /core /core
+WORKDIR /core/web
+RUN npm ci && npm run build
 
 # The server with the web app embedded. Cross-compiled instead of emulated:
 # the binary is static (no cgo), so the build machine can make any target.
@@ -17,20 +25,15 @@ ARG TARGETARCH
 ARG VERSION=dev
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src
-# The server requires Core, which go.mod replaces with the nested module core/.
 COPY go.mod go.sum ./
-COPY core/go.mod core/go.sum core/
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
-COPY core/cmd/ core/cmd/
-COPY core/engine/ core/engine/
-COPY core/client/ core/client/
-COPY core/internal/ core/internal/
-COPY core/testguard/ core/testguard/
-# Fill the directory internal/webdist embeds (see the Makefile's release target).
+# Fill the directory internal/webdist embeds, with the stamp naming the Core
+# it was built from (see the Makefile's release target).
 RUN find internal/webdist/dist -mindepth 1 ! -name placeholder.txt -delete
-COPY --from=web /src/core/web/dist/ internal/webdist/dist/
+COPY --from=web /core/web/dist/ internal/webdist/dist/
+COPY --from=core /core-version internal/webdist/dist/.core-version
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/petalbook ./cmd/petalbook
 

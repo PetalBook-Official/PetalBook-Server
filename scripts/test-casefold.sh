@@ -30,8 +30,8 @@ export GOWORK=off
 cd "$(dirname "$0")/.."
 
 # Only the packages whose tests put files with names of their own on disk; Core's
-# engine/gitstore and engine/space run in Core's copy of this script
-# (make -C core test-casefold). Left out on purpose, because it cannot tell a
+# engine/gitstore and engine/space run in Core's copy of this script, in Core's
+# repository. Left out on purpose, because it cannot tell a
 # case-folding file system from any other:
 #   internal/spaces  names directories after page ids, which are upper case only
 #                    (page.ValidID), and its tests push single-case file names

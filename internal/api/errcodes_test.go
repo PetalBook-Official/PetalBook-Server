@@ -191,7 +191,7 @@ func errorCodesInSource(t *testing.T, roots []string) []string {
 // TestErrorCodesListIsCurrent keeps Core's web/src/i18n/errorCodes.json equal to
 // the codes in the source of the server and of Core. When a code is added, this
 // fails until the list is regenerated in a checkout of Core
-// (PETALBOOK_CORE_DIR=$PWD/core go test ./internal/api -run TestErrorCodesListIsCurrent -update-codes),
+// (PETALBOOK_CORE_DIR=/abs/path/of/PetalBook-Core go test ./internal/api -run TestErrorCodesListIsCurrent -update-codes),
 // and then the web test fails until the code has a Chinese and an English text.
 func TestErrorCodesListIsCurrent(t *testing.T) {
 	t.Parallel()
@@ -210,7 +210,7 @@ func TestErrorCodesListIsCurrent(t *testing.T) {
 	}
 	got, err := os.ReadFile(filepath.Join(coretree.Dir(t), filepath.FromSlash(codesFile)))
 	if err != nil || string(got) != string(want) {
-		t.Fatalf("%s of Core is not the list of error codes in the source; run: PETALBOOK_CORE_DIR=$PWD/core go test ./internal/api -run TestErrorCodesListIsCurrent -update-codes (%v)", codesFile, err)
+		t.Fatalf("%s of Core is not the list of error codes in the source; run: PETALBOOK_CORE_DIR=/abs/path/of/PetalBook-Core go test ./internal/api -run TestErrorCodesListIsCurrent -update-codes (%v)", codesFile, err)
 	}
 }
 
