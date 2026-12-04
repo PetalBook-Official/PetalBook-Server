@@ -203,8 +203,11 @@ jobs:
           path: internal/webdist/dist
       # The web app and its stamp arrived whole, and the stamp names the Core
       # this binary is built against (on the runner's own system; the build
-      # below is cross-compiled from the same source).
+      # below is cross-compiled from the same source). A missing web app fails
+      # here instead of skipping.
       - run: go test -count=1 ./internal/webdist/
+        env:
+          PETALBOOK_TEST_REQUIRE_WEB_APP: "1"
       # The same flags as "make release"; the web app is already built, and
       # the version is the tag.
       - name: Build and pack

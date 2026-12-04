@@ -89,8 +89,10 @@ release: embed-web
 
 # The tests that see the embedded web app, after "make release": the handler
 # against the real build, and the stamp against the Core of the build.
+# PETALBOOK_TEST_REQUIRE_WEB_APP=1 makes a binary with no web app built in a
+# failure here, where a plain go test skips those tests.
 test-release:
-	go test -count=1 ./internal/webdist/ ./cmd/...
+	PETALBOOK_TEST_REQUIRE_WEB_APP=1 go test -count=1 ./internal/webdist/ ./cmd/...
 
 # go test stops a package after 10 minutes by default; internal/api under the
 # race detector is close to that on a busy CI machine, so every run gets 30.
