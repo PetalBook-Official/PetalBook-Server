@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"petalbook.app/server/internal/userstate"
+	"petalbook.app/core/client/userstate"
 )
 
 // DefaultTenantID is the tenant made with the database (and the one rows of

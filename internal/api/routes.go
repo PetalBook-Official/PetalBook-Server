@@ -6,14 +6,14 @@ import (
 	"slices"
 	"strings"
 
+	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
-	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/oauth"
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/settings"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )

@@ -3,7 +3,7 @@ name: ci
 # Every check is a make target (see the Makefile); this file only decides
 # where each one runs. A pull request gets lint, go and web, and postgres (the
 # PostgreSQL half of the state-database tests and the contract tests) when it
-# changes Go code or the web client's API layer (web/src/api), so what main would
+# changes Go code or the web client's API layer (core/web/src/api), so what main would
 # find is found before the merge. A push to main gets those and the remaining
 # jobs besides. The one check branch protection requires is the "ci" job.
 on:
@@ -71,8 +71,8 @@ jobs:
             while IFS= read -r -d '' f; do
               seen=true
               case "$f" in
-                web/*) web=true ;;
-                docs/*) ;;
+                core/web/*) web=true ;;
+                docs/* | core/docs/*) ;;
                 # Only a top-level Markdown file is documentation.
                 */*) go=true ;;
                 *.md) ;;
@@ -80,16 +80,16 @@ jobs:
               esac
               # The web job runs make targets and the workflows, so those count for it too.
               case "$f" in
-                Makefile | .github/*) web=true ;;
+                Makefile | core/Makefile | .github/*) web=true ;;
               esac
               # The contract tests (make contract) run in the postgres job, against the real
               # server, so a change to the web client, its types or its test runner needs that job too.
               case "$f" in
-                web/src/api/* | web/vite.config.ts | web/package.json | web/package-lock.json) contract=true ;;
+                core/web/src/api/* | core/web/vite.config.ts | core/web/package.json | core/web/package-lock.json) contract=true ;;
               esac
-              # internal/links/links_test.go reads this fixture, so it counts for both.
+              # core/internal/links/links_test.go reads this fixture, so it counts for both.
               case "$f" in
-                web/src/markdown/__fixtures__/links.json) go=true ;;
+                core/web/src/markdown/__fixtures__/links.json) go=true ;;
               esac
             done < "$list"
             # When in doubt, run: an empty diff runs everything.
@@ -130,7 +130,7 @@ jobs:
         with:
           node-version: 26
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: core/web/package-lock.json
       - name: make lint
         env:
           EVENT: ${{ github.event_name }}
@@ -152,10 +152,11 @@ jobs:
           fi
           make lint SECRETS_RANGE="$range"
 
-  # All the Go tests under the race detector. The tests need no web build:
-  # internal/webdist/dist holds only a placeholder.
+  # All the Go tests under the race detector, the server's and Core's (core/).
+  # The tests need no web build: internal/webdist/dist holds only a placeholder.
   # The Go tests in four groups that take about as long each: api, spaces and
-  # space alone, and every other package (so a new one is never missed).
+  # Core's engine/space alone, and every other package of either module (so a
+  # new one is never missed).
   go:
     name: go (${{ matrix.group }})
     needs: changes
@@ -167,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [api, spaces, space, rest]
+        group: [api, spaces, core-space, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -177,13 +178,16 @@ jobs:
         env:
           GROUP: ${{ matrix.group }}
         run: |
+          core=''
           case "$GROUP" in
             api) pkgs=./internal/api/... ;;
             spaces) pkgs=./internal/spaces/... ;;
-            space) pkgs=./internal/space/... ;;
-            rest) pkgs=$(go list ./cmd/... ./internal/... | grep -vE '/internal/(api|spaces|space)(/|$)' | tr '\n' ' ') ;;
+            core-space) pkgs='' core=./engine/space/... ;;
+            rest)
+              pkgs=$(go list ./cmd/... ./internal/... | grep -vE '/internal/(api|spaces)(/|$)' | tr '\n' ' ')
+              core=$(cd core && go list ./... | grep -vE '/engine/space(/|$)' | tr '\n' ' ') ;;
           esac
-          make test PKGS="$pkgs"
+          if [ -n "$pkgs" ]; then make test PKGS="$pkgs" CORE_PKGS="$core"; else make -C core test PKGS="$core"; fi
 
   web:
     name: web
@@ -201,11 +205,11 @@ jobs:
         with:
           node-version: 26
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: core/web/package-lock.json
       - run: make web-test
 
   # From here on the jobs need services, a second toolchain, or a long build.
-  # postgres also runs on a pull request that changes Go or web/src/api; the rest only on
+  # postgres also runs on a pull request that changes Go or core/web/src/api; the rest only on
   # pushes to main.
 
   # On a runner the database is a service container instead of the throwaway
@@ -213,9 +217,9 @@ jobs:
   # PETALBOOK_TEST_POSTGRES when that is set, so this is still make test-postgres.
   # The same service container also serves make contract-postgres (the contract
   # tests against an accounts-mode server on PostgreSQL), which makes a database
-  # of its own in it. make contract runs the same tests on SQLite, and make
-  # contract-engine runs the single-user half of them against the engine
-  # (cmd/petalbook-engine).
+  # of its own in it. make contract runs the same tests on SQLite, and Core's
+  # make contract runs the single-user half of them against the engine
+  # (core/cmd/petalbook-engine).
   postgres:
     name: postgres
     needs: changes
@@ -267,9 +271,9 @@ jobs:
         with:
           node-version: 26
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: core/web/package-lock.json
       - run: make contract
-      - run: make contract-engine
+      - run: make -C core contract
       - run: make contract-postgres
 
   # Where the code meets other platforms: the tests on a case-folding file
@@ -309,7 +313,7 @@ jobs:
           echo "CASEFOLD_DIR=$mnt/t" >> "$GITHUB_ENV"
       - run: make test-casefold
       # The full-size stress tests (not under -race, see raceDetector in
-      # internal/index and internal/space) only run here, on main.
+      # Core's engine/index and engine/space) only run here, on main.
       - run: make test-fullsize
       # Release builds are static (no cgo): every release target must still compile.
       - run: make cross-compile
@@ -332,10 +336,12 @@ jobs:
         with:
           node-version: 26
           cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: make release
-      # With the app embedded the handler's tests run against the real build.
-      - run: go test ./internal/webui/ ./internal/webdist/ ./cmd/...
+          cache-dependency-path: core/web/package-lock.json
+      - run: make release release-engine
+      # With the app embedded the handler's tests run against the real build,
+      # in the server and in Core (whose engine embeds a copy of its own).
+      - run: go test ./internal/webdist/ ./cmd/...
+      - run: cd core && go test ./client/webui/ ./internal/webdist/ ./cmd/...
       # The Dockerfile builds the web app and the binary itself; nothing is
       # pushed, and one architecture is enough to prove the build works (the
       # release builds both).

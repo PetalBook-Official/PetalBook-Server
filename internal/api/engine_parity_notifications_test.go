@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"petalbook.app/server/internal/space"
+	"petalbook.app/core/engine/space"
 )
 
 // The notification centre: the problems of the one space as derived items,

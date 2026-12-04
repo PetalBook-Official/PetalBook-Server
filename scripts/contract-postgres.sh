@@ -49,4 +49,5 @@ case "$admin_url" in *\?*) query="?${admin_url#*\?}" ;; esac
 PETALBOOK_DATABASE="${base%/*}/$dbname$query"
 export PETALBOOK_DATABASE
 
-PETALBOOK_CONTRACT_ACCOUNTS_ONLY=1 bash scripts/contract.sh "$bin"
+# The suite is Core's: PETALBOOK_CORE_DIR names a checkout of it, or core/.
+PETALBOOK_CONTRACT_ACCOUNTS_ONLY=1 bash "${PETALBOOK_CORE_DIR:-core}/scripts/contract.sh" "$bin"

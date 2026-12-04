@@ -6,9 +6,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"petalbook.app/server/internal/localapi"
-	"petalbook.app/server/internal/page"
-	"petalbook.app/server/internal/space"
+	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 )
 
 func (t *mcpTools) addWriteTools() {

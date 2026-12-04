@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/gitstore"
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/spaces"
 )
 

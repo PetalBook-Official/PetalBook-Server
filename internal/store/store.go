@@ -21,7 +21,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // PostgreSQL driver
 	"modernc.org/sqlite"
 
-	"petalbook.app/server/internal/userstate"
+	"petalbook.app/core/client/userstate"
 )
 
 // Dialect names the database in use.

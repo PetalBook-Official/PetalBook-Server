@@ -44,8 +44,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"petalbook.app/server/internal/langtag"
-	"petalbook.app/server/internal/sentence"
+	"petalbook.app/core/engine/langtag"
+	"petalbook.app/core/engine/sentence"
 )
 
 // Limits.

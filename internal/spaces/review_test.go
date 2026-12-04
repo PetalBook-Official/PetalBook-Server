@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/page"
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/perm"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )

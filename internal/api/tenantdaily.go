@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/engine/langtag"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/dailyfetch"
-	"petalbook.app/server/internal/langtag"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"

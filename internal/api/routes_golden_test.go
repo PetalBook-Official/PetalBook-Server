@@ -11,7 +11,7 @@ import (
 )
 
 // The route table as Routes describes it, pinned in a golden file while the
-// handlers of the single-user routes move into internal/localapi: the move
+// handlers of the single-user routes move into Core's client/localapi: the move
 // changes which function answers a route, never which routes there are or
 // what each asks of its caller. A deliberate change to the table rewrites the
 // file (go test ./internal/api -run TestRoutesGolden -update-routes) and shows

@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 
-	"petalbook.app/server/internal/langtag"
-	"petalbook.app/server/internal/page"
+	"petalbook.app/core/engine/langtag"
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/settings"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
 )
 

@@ -101,23 +101,23 @@ make run SPACE=~/notes
 ```
 
 ```bash
-npm --prefix web install
+npm --prefix core/web install
 ```
 
 ```bash
-npm --prefix web run dev
+npm --prefix core/web run dev
 ```
 
 然后打开 http://localhost:5173 。网页端可以安装成应用（浏览器的「安装」或「添加到主屏幕」），
 不支持离线使用。
 
 - [设计与分期计划](docs/design.md)
-- [HTTP 接口](docs/api.md)
+- [HTTP 接口](core/docs/api.md)
 - [参与开发 / Contributing](CONTRIBUTING.md)：推送前跑 `make check` / run `make check` before pushing
 - 验证
-  - [Markdown 往返与浏览器编辑](spikes/markdown-roundtrip/README.md)
-  - [搜索与列表的规模](spikes/search-scale/README.md)
-  - [Go 端渲染与前端的一致性](spikes/render-parity/README.md)
+  - [Markdown 往返与浏览器编辑](core/spikes/markdown-roundtrip/README.md)
+  - [搜索与列表的规模](core/spikes/search-scale/README.md)
+  - [Go 端渲染与前端的一致性](core/spikes/render-parity/README.md)
 
 PetalBook 是 [Rackbook](https://github.com/KazuhaHub/rackbook) 的姊妹项目，
 登录协议层共用 [authcore](https://github.com/KazuhaHub/authcore)。

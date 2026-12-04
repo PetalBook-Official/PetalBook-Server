@@ -8,7 +8,7 @@
 // two words, so asking whether a set holds a key is one AND on memory the
 // session cache already holds; nothing is looked up per request.
 //
-// The package is server-only: the engine (internal/space and what it uses)
+// The package is server-only: the engine (Core's engine/space and what it uses)
 // never imports it (internal/boundary).
 package authz
 

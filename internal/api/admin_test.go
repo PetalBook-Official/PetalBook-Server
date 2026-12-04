@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
-	"petalbook.app/server/internal/page"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 )
 

@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"petalbook.app/server/internal/space"
+	"petalbook.app/core/engine/space"
 )
 
 func TestExistingNameErrorsAre409NotFiveHundred(t *testing.T) {

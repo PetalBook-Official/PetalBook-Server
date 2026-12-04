@@ -6,10 +6,10 @@ import (
 	"slices"
 	"strings"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
-	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/store"
 )
 

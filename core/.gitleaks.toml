@@ -1,0 +1,20 @@
+# The default rules, plus the few places where the tests hold a made-up secret
+# on purpose. Each entry names the rule and the file, so a real key anywhere
+# else, or any other kind of secret in these files, is still found. The paths
+# hold with Core as a repository of its own (web/...) and in core/ of the
+# server's repository (core/web/...).
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "RSA private key text that the GitHub App form and its API tests send, to check that it is never echoed back"
+targetRules = ["private-key"]
+paths = [
+  '''^(core/)?web/src/api/contract\.test\.ts$''',
+  '''^(core/)?web/src/components/github\.test\.tsx$''',
+]
+
+[[allowlists]]
+description = "Made-up Apple .p8 text the sign-in templates form sends, to check that it is never shown again"
+targetRules = ["private-key"]
+paths = ['''^(core/)?web/src/components/admin/security\.test\.tsx$''']

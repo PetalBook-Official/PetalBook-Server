@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/cmdenv"
+	"petalbook.app/core/client/cmdenv"
 )
 
 func run(t *testing.T, args ...string) (string, error) {

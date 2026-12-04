@@ -7,7 +7,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"petalbook.app/server/internal/webui"
+	"petalbook.app/core/client/webui"
 )
 
 // The page's policy lets a widget load that any page of the server may show: the site's provider and every

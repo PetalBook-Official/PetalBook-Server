@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"petalbook.app/core/client/webui"
 	"petalbook.app/server/internal/webdist"
-	"petalbook.app/server/internal/webui"
 )
 
 func TestEmbeddedPlaceholder(t *testing.T) {

@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"petalbook.app/server/internal/index"
-	"petalbook.app/server/internal/testguard"
+	"petalbook.app/core/engine/index"
+	"petalbook.app/core/testguard"
 )
 
 // Most tests make spaces, and each space an index: they copy a prepared one

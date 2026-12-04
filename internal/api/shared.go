@@ -1,9 +1,9 @@
 package api
 
-import "petalbook.app/server/internal/localapi"
+import "petalbook.app/core/client/localapi"
 
 // The plumbing and the resources the handlers share with the engine live in
-// internal/localapi; these names keep the server's handlers reading as they
+// Core's client/localapi; these names keep the server's handlers reading as they
 // did.
 
 type (

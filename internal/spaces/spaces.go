@@ -16,16 +16,16 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"petalbook.app/core/client/userstate"
+	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
-	"petalbook.app/server/internal/gitstore"
 	"petalbook.app/server/internal/jobs"
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/secret"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
-	"petalbook.app/server/internal/userstate"
 )
 
 // SingleID is the id of the one space of single-user mode.

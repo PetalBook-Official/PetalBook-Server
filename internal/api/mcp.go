@@ -16,11 +16,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"petalbook.app/core/engine/sentence"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/perm"
-	"petalbook.app/server/internal/sentence"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 )
 

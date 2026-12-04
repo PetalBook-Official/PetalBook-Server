@@ -1,10 +1,10 @@
 package store
 
-import "petalbook.app/server/internal/userstate"
+import "petalbook.app/core/client/userstate"
 
 // The rows of a person's own state (drafts, favourites, folder moves, the
 // marks of notifications) and the statements that read and change them are
-// internal/userstate's, which the engine's own file runs as well. These names
+// Core's client/userstate's, which the engine's own file runs as well. These names
 // keep the server's callers as they were; what needs an account or a space's
 // tenant (the writers of notifications, the lock of favourites) stays here.
 

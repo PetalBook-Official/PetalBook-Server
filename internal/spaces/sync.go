@@ -13,11 +13,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
-	"petalbook.app/server/internal/gitstore"
 	"petalbook.app/server/internal/perm"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
 )
 

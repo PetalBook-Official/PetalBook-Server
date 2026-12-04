@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"petalbook.app/server/internal/localapi"
+	"petalbook.app/core/client/localapi"
 )
 
 // The engine refuses a token on a route as the server's rule says

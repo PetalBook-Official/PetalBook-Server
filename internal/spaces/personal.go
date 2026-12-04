@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/perm"
-	"petalbook.app/server/internal/space"
 )
 
 // ErrNoPersonalSpace: the person has no personal space of their own to open.

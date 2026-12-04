@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"

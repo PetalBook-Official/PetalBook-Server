@@ -16,11 +16,11 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/engine/langtag"
+	"petalbook.app/core/engine/sentence"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/dailyfetch"
-	"petalbook.app/server/internal/langtag"
-	"petalbook.app/server/internal/sentence"
 	"petalbook.app/server/internal/settings"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
 )
 

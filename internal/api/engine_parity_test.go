@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/client/drafts"
+	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/client/localstate"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
-	"petalbook.app/server/internal/drafts"
-	"petalbook.app/server/internal/localapi"
-	"petalbook.app/server/internal/localstate"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store/storetest"
 )

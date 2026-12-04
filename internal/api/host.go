@@ -5,16 +5,16 @@ import (
 	"errors"
 	"net/http"
 
+	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/client/userstate"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/dailyfetch"
-	"petalbook.app/server/internal/localapi"
 	"petalbook.app/server/internal/perm"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
-	"petalbook.app/server/internal/userstate"
 )
 
-// shared is the handler of a route whose handler lives in internal/localapi:
+// shared is the handler of a route whose handler lives in Core's client/localapi:
 // it runs after handle has decided everything the server decides (who is
 // asking, their tenant, their permissions, the features, the space), with
 // the call as the shared handlers know it.

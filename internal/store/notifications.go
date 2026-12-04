@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"petalbook.app/server/internal/userstate"
+	"petalbook.app/core/client/userstate"
 )
 
 // The notification centre (docs/design/decisions-2026-11-24.md, 3.10). One row is one thing that
@@ -17,7 +17,7 @@ import (
 // (Payload, JSON). The sentence is the web app's, written in the person's
 // language, so no prose is stored.
 
-// The kinds of notification, named in internal/userstate (what each means is
+// The kinds of notification, named in Core's client/userstate (what each means is
 // written there). The registry below says who makes each: a kind is reserved
 // here before any code makes one, so the web app and the filters know its name.
 const (

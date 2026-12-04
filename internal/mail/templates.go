@@ -5,7 +5,7 @@ import (
 	"html"
 	"strings"
 
-	"petalbook.app/server/internal/langtag"
+	"petalbook.app/core/engine/langtag"
 )
 
 // The kinds of message the server sends.

@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/perm"
-	"petalbook.app/server/internal/space"
 	"petalbook.app/server/internal/store"
 )
 

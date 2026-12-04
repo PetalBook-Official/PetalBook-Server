@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"petalbook.app/server/internal/page"
+	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/store"
 )
 

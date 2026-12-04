@@ -41,8 +41,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"petalbook.app/server/internal/index"
-	"petalbook.app/server/internal/space"
+	"petalbook.app/core/engine/index"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/store"
 )
 

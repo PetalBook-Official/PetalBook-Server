@@ -27,9 +27,9 @@ import (
 	"github.com/KazuhaHub/authcore/captcha"
 	authsaml "github.com/KazuhaHub/authcore/saml"
 
+	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
-	"petalbook.app/server/internal/page"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"

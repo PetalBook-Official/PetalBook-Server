@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/gitstore"
+	"petalbook.app/core/engine/gitstore"
 )
 
 // The attachment repository opened by the server that holds the data

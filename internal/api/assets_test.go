@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/gitstore"
+	"petalbook.app/core/engine/gitstore"
 )
 
 // Milestone 3.1 part 2 through the API: the attachment repository, the move,

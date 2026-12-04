@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/api"
-	"petalbook.app/server/internal/localapi"
 )
 
 // The routes localapi serves are exactly the routes the server serves in
