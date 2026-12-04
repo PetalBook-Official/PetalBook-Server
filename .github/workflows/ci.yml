@@ -178,11 +178,11 @@ jobs:
         env:
           GROUP: ${{ matrix.group }}
         run: |
-          core=
+          core=''
           case "$GROUP" in
             api) pkgs=./internal/api/... ;;
             spaces) pkgs=./internal/spaces/... ;;
-            core-space) pkgs= core=./engine/space/... ;;
+            core-space) pkgs='' core=./engine/space/... ;;
             rest)
               pkgs=$(go list ./cmd/... ./internal/... | grep -vE '/internal/(api|spaces)(/|$)' | tr '\n' ' ')
               core=$(cd core && go list ./... | grep -vE '/engine/space(/|$)' | tr '\n' ' ') ;;
