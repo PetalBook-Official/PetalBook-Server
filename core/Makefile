@@ -137,7 +137,7 @@ check-web: web-typecheck web-lint web-format-check web-test
 # What a change to Core must pass: the Go checks and tests and the web checks,
 # side by side (scripts/lanes.sh), then the contract tests against the engine.
 check:
-	@bash scripts/lanes.sh go:$(HALF)='fmt-check tidy-check vet test' web:$(HALF)='web-typecheck web-lint web-format-check web-test' static='vuln' \
+	@MAKE="$(MAKE)" bash scripts/lanes.sh go:$(HALF)='fmt-check tidy-check vet test' web:$(HALF)='web-typecheck web-lint web-format-check web-test' static='vuln' \
 	  -- contract=contract
 
 # The engine builds without cgo for every release platform; the web app is not

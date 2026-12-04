@@ -23,8 +23,11 @@ endif
 
 # Core (the engine, the client layer and the web app) is the nested module in
 # core/, with a Makefile of its own. The targets below that cover Core run its
-# targets too, so the commands below still check everything.
-CORE := $(MAKE) --no-print-directory -C core
+# targets too ("$(MAKE) $(IN_CORE) target"), so the commands below still check
+# everything. $(MAKE) is written out in each recipe line, as is MAKE= for
+# scripts/lanes.sh, because that is how make knows a line runs make: "make -n"
+# then shows what the sub-make would do, and "-j" shares its job slots.
+IN_CORE := --no-print-directory -C core
 
 # Go binary only, no Node needed: it serves the API, and the web app is run
 # with its dev server. "make release" builds the one-program version.
@@ -34,11 +37,11 @@ build:
 # The engine (Core's cmd/petalbook-engine), in core/petalbook-engine. It serves
 # one local space and has no accounts.
 engine:
-	$(CORE) engine
+	$(MAKE) $(IN_CORE) engine
 
 # The built web app, in core/web/dist.
 web:
-	$(CORE) web
+	$(MAKE) $(IN_CORE) web
 
 # The copy of the web app that the server's internal/webdist embeds; git
 # ignores it, and "make clean" removes it again. Old files go first so a
@@ -53,7 +56,7 @@ release: embed-web
 
 # The engine with the web app embedded (into Core's own internal/webdist).
 release-engine:
-	$(CORE) release-engine
+	$(MAKE) $(IN_CORE) release-engine
 
 # go test stops a package after 10 minutes by default; internal/api under the
 # race detector is close to that on a busy CI machine, so every run gets 30.
@@ -79,12 +82,12 @@ PKGS ?= ./cmd/... ./internal/...
 RACEFLAGS := -race -gcflags=modernc.org/...=-d=checkptr=0
 test:
 	go test $(RACEFLAGS) -timeout $(GOTEST_TIMEOUT) $(PKGS)
-	$(if $(strip $(CORE_PKGS)),$(CORE) test PKGS="$(CORE_PKGS)")
+	$(if $(strip $(CORE_PKGS)),$(MAKE) $(IN_CORE) test PKGS="$(CORE_PKGS)")
 
 # The full-size stress tests of Core's engine/index and engine/space, which use
 # a smaller size under -race (raceDetector). Main runs it in the compat job.
 test-fullsize:
-	$(CORE) test-fullsize
+	$(MAKE) $(IN_CORE) test-fullsize
 
 # Asks every built-in daily-text provider over the real network (build tag
 # live). Not part of check or CI: run it when a built-in provider changes.
@@ -100,7 +103,7 @@ test-postgres:
 
 vet:
 	go vet ./...
-	$(CORE) vet
+	$(MAKE) $(IN_CORE) vet
 
 # Serve $(SPACE) on loopback: make run SPACE=~/notes
 # The Vite dev server on 5173 proxies to this server, so its origins are allowed.
@@ -110,7 +113,7 @@ run: build
 clean:
 	rm -f petalbook
 	find internal/webdist/dist -mindepth 1 ! -name placeholder.txt -delete
-	$(CORE) clean
+	$(MAKE) $(IN_CORE) clean
 
 # The web app's API contract tests (Core's suite, core/scripts/contract.sh),
 # which run only against the real server (npm test leaves them out).
@@ -128,7 +131,7 @@ contract-postgres: build core/web/node_modules/.package-lock.json
 # The single-user half of the contract tests against the engine, which must
 # answer as the single-user server does (Core's "make contract").
 contract-engine:
-	$(CORE) contract
+	$(MAKE) $(IN_CORE) contract
 
 # Every check is defined here and nowhere else: CI only calls these targets,
 # so what passes on a laptop is what passes on the runner.
@@ -139,13 +142,13 @@ contract-engine:
 
 # The web dependencies, installed only when missing (Core's rule).
 core/web/node_modules/.package-lock.json: core/web/package-lock.json
-	$(CORE) web/node_modules/.package-lock.json
+	$(MAKE) $(IN_CORE) web/node_modules/.package-lock.json
 
 # Fails and lists the files that gofmt would change, here and in Core.
 fmt-check:
 	@out="$$(gofmt -l cmd internal)"; \
 	if [ -n "$$out" ]; then echo "not gofmt-formatted:" >&2; echo "$$out" >&2; exit 1; fi
-	@$(CORE) fmt-check
+	@$(MAKE) $(IN_CORE) fmt-check
 
 # go.mod and go.sum must already be what "go mod tidy" writes, here and in
 # Core. This compares with the index, so stage a deliberate go.mod change
@@ -153,7 +156,7 @@ fmt-check:
 tidy-check:
 	go mod tidy
 	git diff --exit-code go.mod go.sum
-	$(CORE) tidy-check
+	$(MAKE) $(IN_CORE) tidy-check
 
 # Lints the workflow files (expressions, job wiring, inputs).
 actionlint:
@@ -164,7 +167,7 @@ actionlint:
 # Needs network access to the vulnerability database.
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-	$(CORE) vuln
+	$(MAKE) $(IN_CORE) vuln
 
 # Scans the git history for secrets with gitleaks (rules and the few allowed
 # test values: .gitleaks.toml). The output is redacted, so a log never shows one.
@@ -190,7 +193,7 @@ check-go: fmt-check tidy-check vet test
 
 # The web app's typecheck, lint, format check and tests (Core's targets).
 web-typecheck web-lint web-format-check web-test check-web:
-	$(CORE) $@
+	$(MAKE) $(IN_CORE) $@
 
 # The presubmit: what a pull request must pass, and what to run before
 # pushing: "make lint", "make test" and "make web-test" in one run. No
@@ -198,13 +201,13 @@ web-typecheck web-lint web-format-check web-test check-web:
 # each target's output comes whole when it ends, and a table of how long each
 # took closes the run.
 check:
-	@bash scripts/lanes.sh go:$(HALF)='fmt-check tidy-check vet test' web:$(HALF)='web-typecheck web-lint web-format-check web-test' static='vuln actionlint secrets'
+	@MAKE="$(MAKE)" bash scripts/lanes.sh go:$(HALF)='fmt-check tidy-check vet test' web:$(HALF)='web-typecheck web-lint web-format-check web-test' static='vuln actionlint secrets'
 
 # The tests on a case-folding tmpfs, the way macOS and Windows treat file
 # names (Linux only, needs a kernel with tmpfs casefold and user namespaces).
 test-casefold:
 	bash scripts/test-casefold.sh
-	$(CORE) test-casefold
+	$(MAKE) $(IN_CORE) test-casefold
 
 # The server and the engine (Core's cross-compile) build without cgo for every
 # release platform. The web app is not embedded here: this only proves the Go
@@ -224,8 +227,8 @@ cross-compile:
 	  pids="$$pids $$!"; \
 	done; \
 	for p in $$pids; do wait $$p || status=1; done; \
-	[ $$status -eq 0 ] || exit $$status; \
-	$(CORE) cross-compile CROSS_TARGETS="$(CROSS_TARGETS)"
+	exit $$status
+	$(MAKE) $(IN_CORE) cross-compile CROSS_TARGETS="$(CROSS_TARGETS)"
 
 # The postsubmit: everything main runs after a merge. Needs the PostgreSQL
 # tools (initdb, pg_ctl, psql) and a Linux kernel with tmpfs casefold. Like
@@ -234,7 +237,7 @@ cross-compile:
 # puts the web app into internal/webdist, so it must not run beside the Go tests)
 # with the contract tests that use its binary.
 check-full:
-	@bash scripts/lanes.sh \
+	@MAKE="$(MAKE)" bash scripts/lanes.sh \
 	  go:$(THIRD)='fmt-check tidy-check vet test' web:$(QUARTER)='web-typecheck web-lint web-format-check web-test' static='vuln actionlint secrets' \
 	  postgres:$(QUARTER)=test-postgres compat:$(THIRD)='test-casefold cross-compile test-fullsize' \
 	  -- release='release release-engine contract contract-postgres contract-engine'
