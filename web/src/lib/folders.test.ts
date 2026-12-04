@@ -119,10 +119,10 @@ describe('breadcrumbs', () => {
     expect(collapseCrumbs(items(4), 1, 2).hidden).toEqual([])
     expect(collapseCrumbs(items(5), 1, 2).hidden).toEqual([1, 2])
   })
-  it('on a phone keeps the last two, and folds even one', () => {
-    expect(collapseCrumbs(items(2), 0, 2, 1)).toEqual({ start: [0, 1], hidden: [], end: [] })
-    expect(collapseCrumbs(items(3), 0, 2, 1)).toEqual({ start: [], hidden: [0], end: [1, 2] })
-    expect(collapseCrumbs(items(5), 0, 2, 1)).toEqual({ start: [], hidden: [0, 1, 2], end: [3, 4] })
+  it('on a phone keeps the last one, and folds even one', () => {
+    expect(collapseCrumbs(items(1), 0, 1, 1)).toEqual({ start: [0], hidden: [], end: [] })
+    expect(collapseCrumbs(items(2), 0, 1, 1)).toEqual({ start: [], hidden: [0], end: [1] })
+    expect(collapseCrumbs(items(5), 0, 1, 1)).toEqual({ start: [], hidden: [0, 1, 2, 3], end: [4] })
   })
 })
 

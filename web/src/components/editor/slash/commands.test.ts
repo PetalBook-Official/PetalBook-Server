@@ -73,14 +73,7 @@ describe('what is offered where', () => {
   it('in a table cell offers only inline items', () => {
     const editor = pageEditor('| 甲 | 乙 |\n| - | - |\n| 1 | 2 |\n')
     cursorIn(editor, '1')
-    expect(ids(availableCommands(editor)).sort()).toEqual([
-      'date',
-      'file',
-      'footnote',
-      'image',
-      'imageOriginal',
-      'page',
-    ])
+    expect(ids(availableCommands(editor)).sort()).toEqual(['date', 'file', 'footnote', 'image', 'page'])
   })
 
   it('in a list item does not offer headings, nor the list it already is in', () => {
@@ -167,22 +160,15 @@ describe('what an item does', () => {
   })
 
   it('takes the typed text away and opens the file pickers', () => {
-    for (const id of ['image', 'imageOriginal', 'file'] as const) {
+    for (const id of ['image', 'file'] as const) {
       const { editor, range } = typed('i')
       const env = { pickImage: vi.fn(), pickFile: vi.fn() }
       expect(runCommand(editor, command(id), range, env)).toBe(true)
       expect(editor.state.doc.textContent).toBe('甲')
       expect(env[id === 'file' ? 'pickFile' : 'pickImage']).toHaveBeenCalledOnce()
     }
-    // An image as it is, or compressed: the picker is told which.
-    const env = { pickImage: vi.fn(), pickFile: vi.fn() }
-    const a = typed('i')
-    runCommand(a.editor, command('image'), a.range, env)
-    const b = typed('i')
-    runCommand(b.editor, command('imageOriginal'), b.range, env)
-    expect(env.pickImage.mock.calls.slice(-2)).toEqual([[false], [true]])
-    expect(ids(matchCommands('原图'))).toEqual(['imageOriginal'])
-    expect(ids(matchCommands('original'))[0]).toBe('imageOriginal')
+    // One item for a picture: whether it is compressed is the person's preference, not a second item.
+    expect(ids(matchCommands('图片'))).toEqual(['image'])
     // Nothing to open them with: nothing is done.
     const { editor, range } = typed('i')
     expect(runCommand(editor, command('image'), range, {})).toBe(false)

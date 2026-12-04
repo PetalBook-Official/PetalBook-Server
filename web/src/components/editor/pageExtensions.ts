@@ -35,11 +35,16 @@ export function createPageExtensions(files: PageFilesOptions, links?: PageLinksO
     // The hints of an empty line (display only): what the page is for, then how to insert something.
     Placeholder.configure({
       placeholder: ({ editor, node, pos }) => {
-        if (editor.isEmpty) return t.editor.bodyPlaceholder
         if (node.type.name !== 'paragraph') return ''
-        // A cell is one line of inline text: no menu of blocks there.
-        const inCell = ['tableCell', 'tableHeader'].includes(editor.state.doc.resolve(pos).parent.type.name)
+        // A cell is one line of inline text: no menu of blocks there. Nor what the page is for, though a page
+        // that is one new table has no text and counts as empty: the sentence does not fit a cell.
+        // (While a change is being applied the position can be of a document the editor does not hold yet: no
+        // hint then, and the next look at the page gives it.)
+        const doc = editor.state.doc
+        if (pos > doc.content.size) return ''
+        const inCell = ['tableCell', 'tableHeader'].includes(doc.resolve(pos).parent.type.name)
         if (inCell) return ''
+        if (editor.isEmpty) return t.editor.bodyPlaceholder
         return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
           ? t.slash.placeholderTouch
           : t.slash.placeholder
