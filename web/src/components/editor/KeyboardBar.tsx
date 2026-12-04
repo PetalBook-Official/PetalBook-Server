@@ -38,7 +38,7 @@ import { openSlashMenu, slashOf } from './slash/slashMenu'
 // keyboard leaves in view (keyboardShell.ts): it is in the normal flow, and nothing places it by script.
 //
 // The bar is one row that is swiped sideways; what does not fit a row comes up from the bottom as a sheet over the
-// page: what can be inserted (+, or a typed `/`), and the actions of the block with the cursor (⋮, at the end of
+// page, in the bar's own colour so that it reads as the bar grown taller: what can be inserted (+, or a typed `/`), and the actions of the block with the cursor (⋮, at the end of
 // the bar; the block is outlined while it lasts). A sheet is drawn over the bar and never takes the focus: the
 // keyboard stays up under it, so typing goes on filtering what + lists, and nothing jumps when it closes.
 
@@ -239,12 +239,13 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
         }
       }}
     >
-      {/* What is behind a sheet is dimmed, and a tap there closes it (without taking the focus from the text). */}
+      {/* A tap on the page behind a sheet closes it (without taking the focus from the text). The page is not
+          dimmed: the browser's own row above the keyboard (iOS) cannot be, and would stand out bright under it. */}
       {sheetOpen && (
         <div
           data-keyboard-scrim
           aria-hidden
-          className="pb-bar-scrim fixed inset-0 z-40 bg-black/25"
+          className="fixed inset-0 z-40"
           {...keepFocus(editor)}
           onClick={closeSheet}
         />
@@ -254,7 +255,7 @@ export function KeyboardBar({ editor, onDock }: { editor: Editor; onDock: (el: H
       <div
         data-keyboard-list
         className={cn(
-          'absolute inset-x-0 bottom-0 z-50 flex max-h-[calc(var(--vvh,100dvh)-3.5rem)] flex-col overflow-hidden rounded-t-2xl border-t bg-popover text-popover-foreground shadow-[0_-8px_24px_-8px_rgb(0_0_0/0.25)]',
+          'absolute inset-x-0 bottom-0 z-50 flex max-h-[calc(var(--vvh,100dvh)-3.5rem)] flex-col overflow-hidden rounded-t-2xl border-t bg-background text-foreground shadow-[0_-4px_12px_-6px_rgb(0_0_0/0.12)]',
           // (A display that changes starts the animation again each time it opens.)
           sheetOpen ? 'pb-bar-sheet-up' : 'hidden',
         )}
