@@ -259,7 +259,7 @@ describe('the block menu without a mouse', () => {
     await view.unmount()
   })
 
-  it('is left to the panel over the bar when the on-screen keyboard is up', async () => {
+  it('is left to the bar when the on-screen keyboard is up', async () => {
     fine = false
     const { editor, view } = await page('甲\n\n乙\n', true)
     cursorIn(editor, '乙')

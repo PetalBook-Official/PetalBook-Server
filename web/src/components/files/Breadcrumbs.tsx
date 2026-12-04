@@ -11,7 +11,8 @@ import { useFileOps } from './FileOps'
 import { useDropTarget } from './useDropTarget'
 
 // Space › folder › subfolder, each a link and each a place to drop files onto.
-// A long trail folds its middle into "…"; on a phone only the last two stay.
+// A long trail folds its middle into "…". On a phone only the last one stays, the place itself: two names never
+// fit beside the bar's buttons there, and the ones above are a tap away under "…".
 export function Breadcrumbs({ folder, currentLast = true }: { folder: string; currentLast?: boolean }) {
   const ops = useFileOps()
   // A phone, or a page too narrow beside the sidebar.
@@ -20,7 +21,7 @@ export function Breadcrumbs({ folder, currentLast = true }: { folder: string; cu
   const mobile = phone || narrow
   const spaceName = ops?.spaceName ?? t.nav.rootFolder
   const all = crumbsOf(folder, spaceName)
-  const { start, hidden, end } = mobile ? collapseCrumbs(all, 0, 2, 1) : collapseCrumbs(all, 1, 2)
+  const { start, hidden, end } = mobile ? collapseCrumbs(all, 0, 1, 1) : collapseCrumbs(all, 1, 2)
   const last = all[all.length - 1].path
   const show = (c: Crumb) => <CrumbLink key={c.path} crumb={c} current={currentLast && c.path === last} />
 
@@ -43,7 +44,7 @@ export function Breadcrumbs({ folder, currentLast = true }: { folder: string; cu
                     <button
                       type="button"
                       aria-label={t.manage.trailMore}
-                      className="flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                      className="flex size-6 pointer-coarse:size-10 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                     />
                   }
                 >

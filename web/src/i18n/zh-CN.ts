@@ -385,7 +385,6 @@ export const zhCN = {
   },
   // Images and attachments in the page body.
   files: {
-    keepOriginal: '上传原图，不压缩',
     uploading: (name: string) => `正在上传 ${name}…`,
     tooLarge: (name: string, size: string, limit: string) =>
       `「${name}」有 ${size}，超过了 ${limit} 的上传上限，没有上传。`,
@@ -423,7 +422,6 @@ export const zhCN = {
       table: '表格',
       rule: '分割线',
       image: '图片',
-      imageOriginal: '图片（原图，不压缩）',
       file: '附件',
       page: '链接到页面',
       footnote: '脚注',
@@ -446,12 +444,13 @@ export const zhCN = {
     duplicated: '已创建副本',
     deleted: '已删除',
   },
-  // The bar above a phone's keyboard, and the panel over it.
+  // The bar above a phone's keyboard; it turns into the block's actions (`panel`), and `back` turns it back.
   keyboardBar: {
     label: '编辑工具',
     done: '收起键盘',
     block: '这一块的操作',
     panel: '块的操作',
+    back: '返回编辑工具',
   },
   move: {
     title: '移动页面',

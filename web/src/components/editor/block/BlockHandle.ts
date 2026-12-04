@@ -65,6 +65,8 @@ export const outlineBlock = (editor: Editor, on: boolean) => {
 // --- what the menu and the keys do to a block ---
 
 export type BlockAction = 'up' | 'down' | 'duplicate' | 'delete'
+// Set on the change an action makes, so what follows the block with the cursor knows it moved it on purpose.
+export const BLOCK_ACTION_META = 'blockAction'
 const DONE: Record<BlockAction, () => string> = {
   up: () => t.block.movedUp,
   down: () => t.block.movedDown,
@@ -85,7 +87,7 @@ export function actOnBlock(editor: Editor, block: Block, action: BlockAction): b
           ? duplicateBlock(tr, block)
           : deleteBlock(tr, block)
   if (!done) return false
-  editor.view.dispatch(tr.scrollIntoView())
+  editor.view.dispatch(tr.setMeta(BLOCK_ACTION_META, action).scrollIntoView())
   editor.view.focus()
   announce(editor, DONE[action]())
   return true

@@ -399,7 +399,6 @@ export const en: Messages = {
     backlinksNoExcerpt: '(the link is no longer in the text)',
   },
   files: {
-    keepOriginal: 'Upload the original, uncompressed',
     uploading: (name) => `Uploading ${name}…`,
     tooLarge: (name, size, limit) => `“${name}” is ${size}, over the upload limit of ${limit}. It was not uploaded.`,
     failed: (name, why) => `Could not upload “${name}”${why ? `: ${why}` : ''}`,
@@ -435,7 +434,6 @@ export const en: Messages = {
       table: 'Table',
       rule: 'Divider',
       image: 'Image',
-      imageOriginal: 'Image, original size',
       file: 'File',
       page: 'Link to a page',
       footnote: 'Footnote',
@@ -462,6 +460,7 @@ export const en: Messages = {
     done: 'Hide keyboard',
     block: 'Actions for this block',
     panel: 'Block actions',
+    back: 'Back to editing tools',
   },
   move: {
     title: 'Move page',
