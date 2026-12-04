@@ -325,12 +325,12 @@ func retagData(data []byte, from, to string) (out []byte, changed, broke bool) {
 	for _, p := range doc.Problems() {
 		had[p.Code] = true
 	}
-	meta, ok := page.ReplaceTag(doc.Meta(), from, to)
+	ok, err := retagDoc(doc, from, to)
+	if err != nil {
+		return data, false, true
+	}
 	if !ok {
 		return data, false, false
-	}
-	if err := doc.SetMeta(meta); err != nil {
-		return data, false, true
 	}
 	nd := doc.Bytes()
 	for _, p := range page.Parse(nd).Problems() {
@@ -340,6 +340,9 @@ func retagData(data []byte, from, to string) (out []byte, changed, broke bool) {
 	}
 	return nd, !bytes.Equal(nd, data), false
 }
+
+// retagDoc edits the tags of a page header (a variable for the tests).
+var retagDoc = (*page.Doc).ReplaceTag
 
 // tagsFileHas reports whether the tags file has an entry for the tag (a colour,
 // views, or only the name).

@@ -108,3 +108,87 @@ func TestReplaceTagRandomLists(t *testing.T) {
 		}
 	}
 }
+
+// The tags value of a file is edited where it is written: only the matching
+// elements change or go, and what is around them (comments, the other
+// elements as written, an anchor) stays, as does every other line of the file.
+func TestDocReplaceTagEditsTheFileInPlace(t *testing.T) {
+	for _, tc := range []struct {
+		name, src, from, to, want string
+	}{
+		{"flow list with a comment",
+			"---\nid: a1\ntags: [old, x] # c\ntitle: 'T'   # tail\n\nlist:\n    - a\n---\nbody\n", "old", "new",
+			"---\nid: a1\ntags: [new, x] # c\ntitle: 'T'   # tail\n\nlist:\n    - a\n---\nbody\n"},
+		{"block list with comments",
+			"---\n# head\nid: a1\ntags:\n  - old # c1\n  - x # c2\nnote:   \"kept\"\n---\nbody\n", "old", "new",
+			"---\n# head\nid: a1\ntags:\n  - new # c1\n  - x # c2\nnote:   \"kept\"\n---\nbody\n"},
+		{"elements that are not text stay as written",
+			"---\nid: a1\ntags: [old, 1, true, 0x10]\n---\n", "old", "new",
+			"---\nid: a1\ntags: [new, 1, true, 0x10]\n---\n"},
+		{"an anchor stays on the value its aliases name",
+			"---\nid: a1\ntags: &t [old, x]\nalso: *t\n---\n", "old", "new",
+			"---\nid: a1\ntags: &t [new, x]\nalso: *t\n---\n"},
+		{"merge drops the second and keeps the comment of the first",
+			"---\nid: a1\ntags:\n  - old # c1\n  - new # c2\n---\n", "old", "new",
+			"---\nid: a1\ntags:\n  - new # c1\n---\n"},
+		{"delete from a list",
+			"---\nid: a1\ntags: [a, old, 2]  # c\nz: 1\n---\n", "old", "",
+			"---\nid: a1\ntags: [a, 2] # c\nz: 1\n---\n"},
+		{"delete the last drops the key and keeps the lines around it",
+			"---\nid: a1\n\n# about the tags\ntags: [old]\n\nz:   1\n---\n", "old", "",
+			"---\nid: a1\n\n# about the tags\n\nz:   1\n---\n"},
+		{"a scalar keeps its comment",
+			"---\nid: a1\ntags: old # c\nz: 1\n---\n", "old", "new",
+			"---\nid: a1\ntags: new # c\nz: 1\n---\n"},
+		{"the last field, with a comment after it",
+			"---\nid: a1\ntags:\n- x\n- old\n\n# the end\n---\nbody\n", "old", "z",
+			"---\nid: a1\ntags:\n  - x\n  - z\n\n# the end\n---\nbody\n"},
+		{"an alias as the value is not changed where its anchor is",
+			"---\nid: a1\nkinds: &k [old, x]\ntags: *k\n---\n", "old", "new",
+			"---\nid: a1\nkinds: &k [old, x]\ntags: [new, x]\n---\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := Parse([]byte(tc.src))
+			want, _ := ReplaceTag(doc.Meta(), tc.from, tc.to)
+			changed, err := doc.ReplaceTag(tc.from, tc.to)
+			if err != nil || !changed {
+				t.Fatalf("%v %v", changed, err)
+			}
+			if got := string(doc.Bytes()); got != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			again := Parse(doc.Bytes())
+			if !again.HasHeader() {
+				t.Fatalf("problems %v", again.Problems())
+			}
+			if !reflect.DeepEqual(again.Meta().Tags(), want.Tags()) || !reflect.DeepEqual(doc.Meta().Tags(), want.Tags()) {
+				t.Fatalf("tags %v, want %v", again.Meta().Tags(), want.Tags())
+			}
+		})
+	}
+}
+
+// No matching tag: nothing changes, not a byte.
+func TestDocReplaceTagWithoutAMatch(t *testing.T) {
+	src := "---\nid: a1\ntags: [a,b]   # c\n---\nbody\n"
+	doc := Parse([]byte(src))
+	if changed, err := doc.ReplaceTag("old", "new"); changed || err != nil {
+		t.Fatalf("%v %v", changed, err)
+	}
+	if got := string(doc.Bytes()); got != src {
+		t.Fatalf("%s", got)
+	}
+}
+
+// A header written as one {…} mapping has no lines of its own for the tags:
+// it is written again from its nodes, and reads with the new tag.
+func TestDocReplaceTagInAFlowHeader(t *testing.T) {
+	doc := Parse([]byte("---\n{id: a1, tags: [old, 1], t: x} # c\n---\nbody\n"))
+	if changed, err := doc.ReplaceTag("old", "new"); !changed || err != nil {
+		t.Fatalf("%v %v", changed, err)
+	}
+	again := Parse(doc.Bytes())
+	if !again.HasHeader() || !reflect.DeepEqual(again.Meta().Tags(), []string{"new", "1"}) || again.Body != "body\n" || !strings.Contains(string(doc.Bytes()), "# c") {
+		t.Fatalf("%s", doc.Bytes())
+	}
+}

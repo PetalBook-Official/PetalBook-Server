@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"petalbook.app/server/internal/page"
 )
 
 const tagsHand = `# the palette of this space
@@ -451,18 +453,14 @@ func TestARejectedPushRerunsATagChangeAndTheCountGuardSeesTheNewTip(t *testing.T
 	}
 }
 
-// A rewrite that would leave a header that cannot be read is not written: the
-// page and the template stay as they were and are reported, and the other
-// pages change.
-func TestATagRewriteThatWouldBreakAHeaderIsNotWritten(t *testing.T) {
+// The tags are edited where they are written: an anchor on them stays, so an
+// alias of them elsewhere in the header still reads, in pages and templates.
+func TestATagRenameKeepsAnAnchorOnTheTags(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	good := mustCreate(t, s, "", taggedMeta("good", "旧"), "x\n")
 	odd := mustCreate(t, s, "", taggedMeta("odd", "旧"), "x\n")
-	// An alias of the old tags value: rewriting that value must not leave
-	// the alias with no anchor.
 	abs := filepath.Join(s.Root(), filepath.FromSlash(odd.Path))
-	src := "---\nid: " + odd.ID + "\ntags: &t [旧, x]\nalso: *t\n---\nbody\n"
+	src := "---\nid: " + odd.ID + "\ntags: &t [旧, x, 1] # by hand\nalso: *t\n---\nbody\n"
 	if err := os.WriteFile(abs, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -475,6 +473,52 @@ func TestATagRewriteThatWouldBreakAHeaderIsNotWritten(t *testing.T) {
 	if err := os.WriteFile(tplAbs, []byte(tplSrc), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	res, err := s.ChangeTag(Author{}, TagChange{From: "旧", To: "新", Pages: 1})
+	if err != nil || res.Pages != 1 || len(res.Skipped) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if got, want := readDisk(t, s, odd.Path), strings.Replace(src, "[旧,", "[新,", 1); got != want {
+		t.Fatalf("page:\n%s", got)
+	}
+	if tpl, _ := os.ReadFile(tplAbs); string(tpl) != strings.Replace(tplSrc, "[旧,", "[新,", 1) {
+		t.Fatalf("template:\n%s", tpl)
+	}
+}
+
+// A rewrite that would leave a header that cannot be read is not written: the
+// page and the template stay as they were and are reported, and the other
+// pages change.
+func TestATagRewriteThatWouldBreakAHeaderIsNotWritten(t *testing.T) {
+	s := open(t)
+	good := mustCreate(t, s, "", taggedMeta("good", "旧"), "x\n")
+	odd := mustCreate(t, s, "", taggedMeta("odd", "旧", "坏"), "x\n")
+	if _, err := s.PutTemplate(Author{}, "周报", "", taggedMeta("周报", "旧", "坏"), "正文\n"); err != nil {
+		t.Fatal(err)
+	}
+	src := readDisk(t, s, odd.Path)
+	tplAbs := filepath.Join(s.Root(), filepath.FromSlash(templateRel("周报")))
+	tplSrc, _ := os.ReadFile(tplAbs)
+	// A rewrite that breaks the header of a file with the tag 坏 (its id
+	// is no longer one), standing for whatever a rewrite could break.
+	real := retagDoc
+	retagDoc = func(doc *page.Doc, from, to string) (bool, error) {
+		bad := false
+		for _, tag := range doc.Meta().Tags() {
+			bad = bad || tag == "坏"
+		}
+		ok, err := real(doc, from, to)
+		if bad {
+			m := doc.Meta().Clone()
+			if i := m.Index("id"); i >= 0 {
+				m[i].Value = "not an id"
+			} else {
+				m = append(m, page.Field{Key: "id", Value: "not an id"})
+			}
+			_ = doc.SetMeta(m)
+		}
+		return ok, err
+	}
+	t.Cleanup(func() { retagDoc = real })
 	res, err := s.ChangeTag(Author{}, TagChange{From: "旧", To: "新", Pages: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -482,7 +526,7 @@ func TestATagRewriteThatWouldBreakAHeaderIsNotWritten(t *testing.T) {
 	if got := readDisk(t, s, odd.Path); got != src {
 		t.Fatalf("the page was written:\n%s", got)
 	}
-	if tpl, _ := os.ReadFile(tplAbs); string(tpl) != tplSrc {
+	if tpl, _ := os.ReadFile(tplAbs); string(tpl) != string(tplSrc) {
 		t.Fatalf("the template was written:\n%s", tpl)
 	}
 	want := []SkippedPage{{Path: templateRel("周报"), Reason: "unreadable"}, {ID: odd.ID, Path: odd.Path, Reason: "unreadable"}}
