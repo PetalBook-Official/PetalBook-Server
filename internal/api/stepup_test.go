@@ -334,15 +334,31 @@ func codeOf(t *testing.T, m mailtest.Message) string {
 	return c
 }
 
-// verified gives the client an address it holds verified, through the real link, and returns how many messages the
-// server has taken in all.
+// verified gives the client an address it holds verified, through the real link.
 func verified(t *testing.T, srv *mailtest.Server, c *client, addr string) {
 	t.Helper()
 	before := len(srv.Messages())
 	c.do("PATCH", "/api/account", map[string]any{"email": addr}).want(t, 200, "")
 	c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
-	tok := srv.Wait(before + 1)[before].Token(t)
+	tok := verifyLinkTo(t, srv, before, addr)
 	c.a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")
+}
+
+// verifyLinkTo waits for the link that proves addr, in a message taken after the first before, and returns its
+// token. The queue delivers after the request is answered, so the message at a position can be another one still on
+// its way from an earlier request (a notice, or another address's link): the link is found by its address and its
+// purpose, never by where it lands.
+func verifyLinkTo(t *testing.T, srv *mailtest.Server, before int, addr string) string {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		for _, m := range srv.Messages()[before:] {
+			if m.To == addr && strings.Contains(m.Text, "/verify-email#") {
+				return m.Token(t)
+			}
+		}
+	}
+	t.Fatalf("no link to verify %s was mailed", addr)
+	return ""
 }
 
 func TestAMailedCodeVerifiesTheSession(t *testing.T) {
@@ -525,7 +541,7 @@ func TestAnAddressAddedAfterTheSessionWentStaleIsNoCodeTargetForIt(t *testing.T)
 		other.do("POST", "/api/login", good("tang")).want(t, 200, "")
 		before := len(srv.Messages())
 		other.do("POST", "/api/account/emails", map[string]any{"email": "later@example.test"}).want(t, 202, "")
-		tok := srv.Wait(before + 1)[before].Token(t)
+		tok := verifyLinkTo(t, srv, before, "later@example.test")
 		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")
 		// The stale session is offered, and is mailed to, only the address it had while fresh.
 		v := tang.do("GET", "/api/session/reverify", nil).want(t, 200, "")

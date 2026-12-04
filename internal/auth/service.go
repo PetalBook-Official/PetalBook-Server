@@ -210,6 +210,8 @@ type Service struct {
 	unreadyMu         sync.Mutex
 	unreadyLast       map[string]unreadyMark
 	emergencyLostHook atomic.Pointer[func(user string)]
+	// setupOpenHook, set by tests (OnSetupOpen), runs in Setup once it has found setup open, before the token is judged.
+	setupOpenHook atomic.Pointer[func()]
 	// mailFault, set by tests (FailMail), refuses a message of a kind as the queue would.
 	mailFault atomic.Pointer[func(kind string) error]
 	settings  atomic.Pointer[settings.Service]

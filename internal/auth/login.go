@@ -310,6 +310,12 @@ func (s *Service) Setup(ctx context.Context, token, username, name, password, ip
 			s.refundIP(ip)
 		}
 	}()
+	// The token is read before the open state. It changes once, to "" when the
+	// first account is made, so a token read while setup was still open is the
+	// one the caller must match: a concurrent setup that finishes in between
+	// cannot turn a right token into a wrong one. A right token then goes on to
+	// CreateUser, which answers Exists if it lost; a wrong one is still wrong.
+	want := s.SetupToken()
 	open, err := s.SetupOpen(ctx)
 	if err != nil {
 		return nil, err
@@ -317,7 +323,10 @@ func (s *Service) Setup(ctx context.Context, token, username, name, password, ip
 	if !open {
 		return nil, errf(Exists, "Setup is already done.")
 	}
-	if !s.setupTokenOK(token) {
+	if h := s.setupOpenHook.Load(); h != nil {
+		(*h)()
+	}
+	if want == "" || !ctEqual(token, want) {
 		return nil, errf(Forbidden, "The setup token is wrong.")
 	}
 	good = true

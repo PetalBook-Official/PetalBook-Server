@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,6 +133,66 @@ func TestConcurrentSetupHasOneWinner(t *testing.T) {
 			t.Fatalf("%d space directories for one account", len(entries))
 		}
 	})
+}
+
+// A setup that found setup open and is still judging its token when another
+// setup makes the first account is told setup is done (409), whatever it reads
+// next: with the right token it is no failure of its address; with a wrong one
+// it is still the 403 that is counted. The held setup waits in the window
+// between the two checks until the other has finished.
+func TestSetupOvertakenBetweenItsChecks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		right    bool
+		code     int
+		failures int
+	}{
+		{"right token", true, 409, 0},
+		{"wrong token", false, 403, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+				tok := a.auth.SetupToken()
+				given := tok
+				if !tc.right {
+					given = "not the token"
+				}
+				const heldIP, winnerIP = "198.51.100.21", "198.51.100.22"
+				held, release := make(chan struct{}), make(chan struct{})
+				// Only the first setup to get there is held; the other passes.
+				var first atomic.Bool
+				auth.OnSetupOpen(a.auth, func() {
+					if first.CompareAndSwap(false, true) {
+						close(held)
+						<-release
+					}
+				})
+				done := make(chan result, 1)
+				go func() {
+					done <- a.newClient(heldIP).do("POST", "/api/setup", map[string]any{"token": given, "username": "late", "password": pw})
+				}()
+				<-held
+				a.newClient(winnerIP).do("POST", "/api/setup", map[string]any{"token": tok, "username": "first", "password": pw}).want(t, 201, "")
+				close(release)
+				r := <-done
+				want := map[int]string{409: "exists", 403: "forbidden"}[tc.code]
+				r.want(t, tc.code, want)
+				ctx := context.Background()
+				if n := auth.IPFailures(ctx, a.auth, heldIP); n != tc.failures {
+					t.Fatalf("%d failures counted against the held setup's address, want %d", n, tc.failures)
+				}
+				if n := auth.IPFailures(ctx, a.auth, winnerIP); n != 0 {
+					t.Fatalf("%d failures counted against the winner's address", n)
+				}
+				users, err := store.ListUsers(ctx, a.st.Q(), store.AllTenants())
+				if err != nil || len(users) != 1 || users[0].Username != "first" {
+					t.Fatalf("users %v, %v", users, err)
+				}
+			})
+		})
+	}
 }
 
 func TestLogin(t *testing.T) {
