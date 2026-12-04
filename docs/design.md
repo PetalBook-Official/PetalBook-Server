@@ -33,6 +33,7 @@ Markdown. See the overview for the status and the goals.
   - [§8 Frontend](design/editor-and-frontend.md#8-frontend): frontend stack, layout, page editing, folder view, quick capture, mobile, history and diff
 - [api-shape.md](design/api-shape.md): the shape of the HTTP API
   - [§9 API shape](design/api-shape.md#9-api-shape): the endpoints themselves are in [api.md](api.md)
+- [apps.md](design/apps.md): the app clients, desktop first: a native shell around the shared web content, the local engine as a sidecar, the shell's bridge, sign-in for native clients, offline by Git, versions and security
 
 ## Phased plan (§11)
 
