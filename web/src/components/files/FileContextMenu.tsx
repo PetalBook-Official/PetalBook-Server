@@ -28,6 +28,7 @@ import {
 import { toast } from 'sonner'
 import { useCanFavorite, usePinPage, useSpacePermissions, useUnpinPage } from '@/api/hooks'
 import { useToggleFavorite } from '@/components/favorites/StarButton'
+import { failureText } from '@/lib/failure'
 import type { FileItem } from '@/lib/folders'
 import { t } from '@/i18n'
 import { useFileOps } from './FileOps'
@@ -218,11 +219,13 @@ function PinItem({ page }: { page: Extract<FileItem, { kind: 'page' }> }) {
   return (
     <ContextMenuItem
       onClick={() => {
-        const done = on ? unpin : pin
-        done.mutate(
-          { folder: page.folder, id: page.id },
-          { onError: () => void toast.error(on ? t.pins.unpinFailed : t.pins.pinFailed) },
-        )
+        // The menu closes, and this item with it, before the answer: the promise still settles, where a callback of
+        // mutate would be dropped.
+        void (on ? unpin : pin)
+          .mutateAsync({ folder: page.folder, id: page.id })
+          .catch((e: unknown) =>
+            toast.error(t.fmt.labelled(on ? t.pins.unpinFailed : t.pins.pinFailed, failureText(e))),
+          )
       }}
     >
       {on ? <PinOff /> : <Pin />}

@@ -2,8 +2,14 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { act } from 'react'
 import { t } from '@/i18n'
+import { apiErrorText } from '@/i18n/apiErrors'
+import { sharedSpace } from '@/api/fixtures/data/model'
+import { FileOpsProvider } from '@/components/files/FileOps'
+import { QuickCaptureProvider } from '@/components/layout/QuickCapture'
+import { SidebarProvider } from '@/components/ui/sidebar'
+import PageEditor from '@/pages/PageEditor'
 import { listShell, sender, type Send } from '@/testing/listKit'
-import { click, installDomShims, mount, press, settle, type FxMounted } from '@/testing/harness'
+import { byLabel, click, installDomShims, mount, press, settle, type FxMounted } from '@/testing/harness'
 
 // The pinned section of a folder: what comes first, how it is put in order (buttons, keys, dragging), what happens
 // when somebody else changed the pins meanwhile, who sees the controls, and how it is laid out on a phone and a tablet.
@@ -242,11 +248,70 @@ describe('pinning from the menu', () => {
     await settle(() => !pinnedIds().includes(s.ids[0]), 'the page out of the section')
   })
 
+  it('says the folder has as many pins as it may when it is full', async () => {
+    const s = await open({
+      before: (sc) => {
+        for (let i = 0; i < 20; i++) {
+          const id = (
+            sc.send('POST', '/pages', { folder: '文案', meta: { title: `满${i}` }, body: 'x\n' }).body as { id: string }
+          ).id
+          sc.send('POST', '/folders/pins', { folder: '文案', pin: id })
+        }
+      },
+    })
+    await openMenu(s.ids[0])
+    await click(item(t.pins.pin))
+    const limit = apiErrorText('pin_limit', {}, '')!
+    await settle(() => document.body.textContent?.includes(limit) === true, 'the limit in the notice')
+  })
+
   it('is not in the menu for someone who cannot write', async () => {
     const s = await open({ readOnly: true })
     await openMenu(s.ids[0])
     expect(menuItems()).not.toContain(t.pins.pin)
     expect(menuItems()).not.toContain(t.pins.unpin)
+  })
+})
+
+describe('pinning from the page', () => {
+  it('says the folder has as many pins as it may when it is full', async () => {
+    let opened = ''
+    m = await mount(null, {
+      signIn: true,
+      fixtures: { mode: 'accounts' },
+      entries: (fx) => {
+        const space = sharedSpace(fx.data, 'editor').info.id
+        const owner = fx.on(space)
+        const make = (title: string) =>
+          (owner('POST', '/pages', { folder: 'Notes', meta: { title }, body: '正文' }).body as { id: string }).id
+        for (let i = 0; i < 20; i++) owner('POST', '/folders/pins', { folder: 'Notes', pin: make(`满${i}`) })
+        opened = make('当前页')
+        return [`/s/${space}/p/${opened}`]
+      },
+      routes: [
+        {
+          path: '/s/:space/p/:id',
+          element: (
+            <SidebarProvider>
+              <QuickCaptureProvider>
+                <FileOpsProvider>
+                  <PageEditor />
+                </FileOpsProvider>
+              </QuickCaptureProvider>
+            </SidebarProvider>
+          ),
+        },
+      ],
+    })
+    await settle(() => byLabel(t.editor.more) !== null, 'the editor')
+    await click(byLabel(t.editor.more))
+    const pinItem = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((i) => i.textContent === t.pins.pin)
+    await settle(() => pinItem() !== undefined, 'the menu')
+    await click(pinItem())
+    const limit = apiErrorText('pin_limit', {}, '')!
+    await settle(() => document.body.textContent?.includes(limit) === true, 'the limit in the notice')
+    expect(opened).not.toBe('')
   })
 })
 

@@ -247,10 +247,13 @@ function PinItem({ page }: { page: string }) {
     <DropdownMenuItem
       disabled={pin.isPending || unpin.isPending}
       onClick={() =>
-        (on ? unpin : pin).mutate(
-          { folder: data.folder, id: page },
-          { onError: () => void toast.error(on ? t.pins.unpinFailed : t.pins.pinFailed) },
-        )
+        // The menu closes, and this item with it, before the answer: the promise still settles, where a callback of
+        // mutate would be dropped.
+        void (on ? unpin : pin)
+          .mutateAsync({ folder: data.folder, id: page })
+          .catch((e: unknown) =>
+            toast.error(t.fmt.labelled(on ? t.pins.unpinFailed : t.pins.pinFailed, failureText(e))),
+          )
       }
     >
       {on ? <PinOff /> : <Pin />}
