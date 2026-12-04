@@ -713,3 +713,37 @@ func TestMCPFolderPins(t *testing.T) {
 		}
 	})
 }
+
+// pages_query with pinsFirst, paged: when the pins changed after the first
+// page, the next call answers the first page again, with the pinned section as
+// it is now and "restarted", so a walk never loses or repeats a page.
+func TestMCPPinsFirstPagingStartsAgainWhenThePinsChanged(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		var ids []string
+		for _, title := range []string{"P0", "P1", "P2", "P3", "P4", "P5"} {
+			ids = append(ids, e.create(t, map[string]any{"title": title, "folder": "翻页"})["id"].(string))
+		}
+		e.w.tool("folder_pin", e.args("folder", "翻页", "id", ids[0])).ok(t)
+		q := func(more ...any) toolRes {
+			return e.r.tool("pages_query", e.args(append([]any{"folder", "翻页", "pinsFirst", true, "sort", "title", "limit", 2}, more...)...)).ok(t)
+		}
+		first := q()
+		next := first.out["next"].(string)
+		if same := q("cursor", next); same.out["restarted"] != nil || same.out["pinned"] != nil {
+			t.Fatalf("%v", same.out)
+		}
+		rev := e.w.tool("folder_pin", e.args("folder", "翻页", "id", ids[4])).ok(t).out["rev"]
+		again := q("cursor", next)
+		if again.out["restarted"] != true || again.out["pinsRev"] != rev {
+			t.Fatalf("%v", again.out)
+		}
+		if got := pageIDs(again.out["pinned"]); strings.Join(got, ",") != ids[0]+","+ids[4] {
+			t.Fatalf("pinned %v", got)
+		}
+		if got := pageIDs(again.out["items"]); strings.Join(got, ",") != ids[1] {
+			t.Fatalf("items %v", got)
+		}
+	})
+}

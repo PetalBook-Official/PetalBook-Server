@@ -167,21 +167,49 @@ func (s *server) listPages(c *call) {
 		// A listing with the pages' text reads them all: one row an hour says so.
 		s.viewedWhat(c, "listing:bodies", map[string]any{"path": "pages?body=1"})
 	}
+	types := c.sp.Space.TypeResolver()
+	var (
+		pinned  *[]summaryResp
+		pinsRev string
+	)
+	if pinsFirst && q.Cursor == "" {
+		sums, rev, err := c.sp.Space.PinnedPages(*q.Folder)
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		section := make([]summaryResp, len(sums))
+		for i, it := range sums {
+			section[i] = toSummary(it, types)
+			section[i].Pinned = true
+		}
+		pinned, pinsRev = &section, rev
+	} else if pinsFirst {
+		q.Cursor, pinsRev, err = pinsPage(c.sp.Space, *q.Folder, q.Cursor)
+		var moved *errPinsMoved
+		if errors.As(err, &moved) {
+			writeJSON(c.w, http.StatusConflict, errorBody{Error: "conflict", Message: moved.Error(), Current: map[string]string{"pinsRev": moved.Rev}})
+			return
+		}
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
 	res, err := c.sp.Space.List(q)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	items := make([]summaryResp, 0, len(res.Items))
-	types := c.sp.Space.TypeResolver()
 	pins := c.sp.Space.PinResolver()
 	for _, it := range res.Items {
-		pinned := pins.Pinned(it.Folder, it.ID)
-		if pinned && pinsFirst {
+		isPinned := pins.Pinned(it.Folder, it.ID)
+		if isPinned && pinsFirst {
 			continue // it is in the pinned section, on the first page
 		}
 		sm := toSummary(it, types)
-		sm.Pinned = pinned
+		sm.Pinned = isPinned
 		items = append(items, sm)
 	}
 	if body {
@@ -201,18 +229,12 @@ func (s *server) listPages(c *call) {
 		Pinned  *[]summaryResp `json:"pinned,omitempty"`
 		PinsRev *string        `json:"pinsRev,omitempty"`
 	}{Items: items, Next: res.Next}
-	if pinsFirst && q.Cursor == "" {
-		sums, rev, err := c.sp.Space.PinnedPages(*q.Folder)
-		if err != nil {
-			s.fail(c.w, err)
-			return
+	if pinsFirst {
+		// The next page is checked against the pins of the section (see pinsCursor).
+		out.Next = pinsCursor(res.Next, pinsRev)
+		if pinned != nil {
+			out.Pinned, out.PinsRev = pinned, &pinsRev
 		}
-		pinned := make([]summaryResp, len(sums))
-		for i, it := range sums {
-			pinned[i] = toSummary(it, types)
-			pinned[i].Pinned = true
-		}
-		out.Pinned, out.PinsRev = &pinned, &rev
 	}
 	writeJSON(c.w, http.StatusOK, out)
 }

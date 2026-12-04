@@ -206,6 +206,33 @@ describe('the pinned section', () => {
     expect(orderRequests()).toHaveLength(1)
   })
 
+  it('reads the listing again from the top, once, when the pins changed before the next page', async () => {
+    const s = await open({
+      pin: [0],
+      before: (sc) => {
+        for (let i = 0; i < 55; i++)
+          sc.send('POST', '/pages', { folder: '文案', meta: { title: `多${i}` }, body: 'x\n' })
+      },
+    })
+    const loadMore = () =>
+      [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === t.list.loadMore)
+    await settle(() => loadMore() !== undefined, 'the button for more')
+    // Somebody else pins a page after the first page was loaded.
+    s.send('POST', '/folders/pins', { folder: '文案', pin: s.ids[4] })
+    const before = listQueries().length
+    await click(loadMore())
+    await settle(() => pinnedIds().includes(s.ids[4]), 'the section as it is now')
+    const asked = listQueries().slice(before)
+    // The next page was refused, the first page was read again, and nothing more without the person asking.
+    expect(asked.map((q) => q.has('cursor'))).toEqual([true, false])
+    expect(document.body.textContent).not.toContain(t.list.loadingMore)
+    // The rows leave both pinned pages out, and the next page now comes.
+    expect(rowKeys()).not.toContain(s.ids[4])
+    await click(loadMore())
+    await settle(() => rowKeys().length === 58, 'every row')
+    expect(new Set(rowKeys()).size).toBe(58)
+  })
+
   it('has no buttons and cannot be dragged for someone who cannot write', async () => {
     await open({ pin: [0, 1], readOnly: true })
     expect(section()).not.toBeNull()

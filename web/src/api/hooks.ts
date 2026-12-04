@@ -1,6 +1,6 @@
 // TanStack Query hooks over the API client.
 
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useMatch } from 'react-router'
 import {
   keepPreviousData,
@@ -9,6 +9,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type InfiniteData,
   type Query,
   type QueryClient,
 } from '@tanstack/react-query'
@@ -607,7 +608,8 @@ export function useOrderPins() {
 // `keep`: a new sort or filter keeps the rows on screen until the new ones arrive (a table that does not blink).
 export function usePageList(params: Omit<ListParams, 'cursor' | 'limit'>, enabled = true, keep = false) {
   const space = useSpaceId()
-  return useInfiniteQuery({
+  const qc = useQueryClient()
+  const query = useInfiniteQuery({
     enabled,
     queryKey: keys.list(space, params),
     initialPageParam: '',
@@ -617,6 +619,28 @@ export function usePageList(params: Omit<ListParams, 'cursor' | 'limit'>, enable
     staleTime: 10_000,
     ...(keep ? { placeholderData: keepPreviousData } : {}),
   })
+  // With pins=first the pinned section comes with the first page only, and a later page is 409 `conflict` when the
+  // pins changed since (it would lose a page pinned meanwhile, or show one unpinned meanwhile twice). The listing is
+  // then read again from its first page, keeping that page on screen meanwhile. Once for each rev of the pins the
+  // server names: a refusal that names the rev the listing was just read again for is shown as the error it is, so
+  // nothing goes round in a loop.
+  const restartedFor = useRef<string | null>(null)
+  const nextError = query.isFetchNextPageError ? query.error : null
+  const movedTo =
+    params.pins === 'first' && nextError instanceof ApiError && nextError.code === 'conflict'
+      ? String((nextError.body as { current?: { pinsRev?: unknown } } | undefined)?.current?.pinsRev ?? '')
+      : null
+  useEffect(() => {
+    if (movedTo === null || restartedFor.current === movedTo) return
+    restartedFor.current = movedTo
+    const key = keys.list(space, params)
+    qc.setQueryData<InfiniteData<PageList, string>>(key, (d) =>
+      d ? { pages: d.pages.slice(0, 1), pageParams: d.pageParams.slice(0, 1) } : d,
+    )
+    void qc.refetchQueries({ queryKey: key, exact: true })
+    // The guard above, not the dependencies, keeps this to once: `params` is a new object on every render.
+  }, [movedTo, qc, space, params])
+  return query
 }
 
 // The listing of the table view: rows with their properties and revs, a hundred

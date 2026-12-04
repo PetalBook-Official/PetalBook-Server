@@ -229,3 +229,76 @@ func TestFolderWithMorePinsThanTheLimitCanBeReordered(t *testing.T) {
 		tm.editor.do("POST", base+"/folders/pins", map[string]any{"folder": "手写", "pin": p["id"]}).want(t, 409, "pin_limit")
 	})
 }
+
+// A walk through the pages of a listing with pins=first agrees with the pinned
+// section its first page gave: when the pins change in between, the next page
+// is 409 conflict with the rev they have now, so the client starts again from
+// the first page instead of losing a page that was pinned meanwhile (in
+// neither the section nor the rows) or showing one that was unpinned twice.
+func TestPinsFirstPagingStartsAgainWhenThePinsChanged(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		tm := newTeam(t, a)
+		base := spacePath(tm.sid)
+		var ids []string
+		for i := 0; i < 6; i++ {
+			p := tm.editor.do("POST", base+"/pages", map[string]any{"folder": "翻页", "meta": map[string]any{"title": fmt.Sprintf("P%d", i)}, "body": "x\n"}).want(t, 201, "").body
+			ids = append(ids, p["id"].(string))
+		}
+		pin := func(body map[string]any) result {
+			return tm.editor.do("POST", base+"/folders/pins", body).want(t, 200, "")
+		}
+		pin(map[string]any{"folder": "翻页", "pin": ids[0]})
+		list := func(q string) result {
+			return tm.viewer.do("GET", base+"/pages?folder="+url.QueryEscape("翻页")+"&pins=first&limit=2&sort=title"+q, nil)
+		}
+		first := list("").want(t, 200, "").body
+		next := first["next"].(string)
+		// Unchanged pins: the next page is there.
+		list("&cursor="+url.QueryEscape(next)).want(t, 200, "")
+
+		// Somebody pins a page that sorts onto a later page.
+		now := pin(map[string]any{"folder": "翻页", "pin": ids[4]}).body["rev"]
+		r := list("&cursor="+url.QueryEscape(next)).want(t, 409, "conflict")
+		if cur, _ := r.body["current"].(map[string]any); cur == nil || cur["pinsRev"] != now {
+			t.Fatal(r.raw)
+		}
+		// From the start again, the walk is whole: every page once, in the section or in the rows.
+		again := list("").want(t, 200, "").body
+		seen := map[string]int{}
+		for _, id := range pageIDs(again["pinned"]) {
+			seen[id]++
+		}
+		cur := again
+		for n := 0; ; n++ {
+			for _, id := range pageIDs(cur["items"]) {
+				seen[id]++
+			}
+			nx, _ := cur["next"].(string)
+			if nx == "" {
+				break
+			}
+			if n > 10 {
+				t.Fatal("no end")
+			}
+			cur = list("&cursor="+url.QueryEscape(nx)).want(t, 200, "").body
+		}
+		if len(seen) != 6 {
+			t.Fatalf("%v", seen)
+		}
+		for id, n := range seen {
+			if n != 1 {
+				t.Fatalf("%s listed %d times", id, n)
+			}
+		}
+
+		// An unpin in between is the same.
+		next = again["next"].(string)
+		pin(map[string]any{"folder": "翻页", "unpin": ids[0]})
+		list("&cursor="+url.QueryEscape(next)).want(t, 409, "conflict")
+
+		// A cursor of the listing without pins=first is not one of this listing.
+		plain := tm.viewer.do("GET", base+"/pages?folder="+url.QueryEscape("翻页")+"&limit=2&sort=title", nil).want(t, 200, "").body
+		list("&cursor="+url.QueryEscape(plain["next"].(string))).want(t, 400, "invalid")
+	})
+}

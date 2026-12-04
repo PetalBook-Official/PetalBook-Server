@@ -3518,6 +3518,13 @@
   "error": "string",
   "message": "string"
  },
+ "GET /api/spaces/default/pages 409": {
+  "current": {
+   "pinsRev": "string"
+  },
+  "error": "string",
+  "message": "string"
+ },
  "GET /api/spaces/default/pages/groups 200": {
   "empty": "number",
   "groups": [
@@ -4182,6 +4189,13 @@
   "message": "string"
  },
  "GET /api/spaces/{}/pages 404": {
+  "error": "string",
+  "message": "string"
+ },
+ "GET /api/spaces/{}/pages 409": {
+  "current": {
+   "pinsRev": "string"
+  },
   "error": "string",
   "message": "string"
  },

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"sort"
 	"strconv"
@@ -411,7 +412,7 @@ type queryIn struct {
 	CreatedTo   string          `json:"createdTo,omitempty" jsonschema:"created on or before this day"`
 	Cursor      string          `json:"cursor,omitempty" jsonschema:"the next of the previous answer"`
 	Limit       int             `json:"limit,omitempty" jsonschema:"1 to 200, default 50"`
-	PinsFirst   bool            `json:"pinsFirst,omitempty" jsonschema:"with folder only (no recursive, tag, filter, dates): the pages pinned in the folder come first as pinned, and items leaves them out; the items then carry no props or rev"`
+	PinsFirst   bool            `json:"pinsFirst,omitempty" jsonschema:"with folder only (no recursive, tag, filter, dates): the pages pinned in the folder come first as pinned, and items leaves them out; the items then carry no props or rev. When the pins changed after the first page, a call with its cursor answers the first page again with restarted: true"`
 }
 
 func (t *mcpTools) pagesSearch(c *mcpCall, in searchIn) (any, error) {
@@ -482,11 +483,38 @@ func (t *mcpTools) list(c *mcpCall, spaceID string, v url.Values, folder *string
 		return nil, err
 	}
 	defer h.Release()
+	// A later page of a pinsFirst listing whose pins changed since its first
+	// page (see pinsCursor) is answered with the first page again, once, and
+	// says so: the caller drops what the earlier pages gave.
+	var pinsRev string
+	restarted := false
+	if pinsFirst && q.Cursor != "" {
+		q.Cursor, pinsRev, err = pinsPage(h.Space, *q.Folder, q.Cursor)
+		var moved *errPinsMoved
+		if errors.As(err, &moved) {
+			q.Cursor, restarted = "", true
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	var pinnedSection []mcpItem
+	types := h.Space.TypeResolver()
+	if pinsFirst && q.Cursor == "" {
+		sums, rev, err := h.Space.PinnedPages(*q.Folder)
+		if err != nil {
+			return nil, err
+		}
+		pinnedSection = make([]mcpItem, len(sums))
+		for i, it := range sums {
+			pinnedSection[i] = toMCPItem(h.Info.ID, it, types)
+			pinnedSection[i].Pinned = true
+		}
+		pinsRev = rev
+	}
 	res, err := h.Space.List(q)
 	if err != nil {
 		return nil, err
 	}
-	types := h.Space.TypeResolver()
 	pins := h.Space.PinResolver()
 	items := make([]mcpItem, 0, len(res.Items))
 	for _, it := range res.Items {
@@ -499,17 +527,14 @@ func (t *mcpTools) list(c *mcpCall, spaceID string, v url.Values, folder *string
 		items = append(items, m)
 	}
 	out := map[string]any{"items": items, "next": res.Next}
-	if pinsFirst && q.Cursor == "" {
-		sums, rev, err := h.Space.PinnedPages(*q.Folder)
-		if err != nil {
-			return nil, err
+	if pinsFirst {
+		out["next"] = pinsCursor(res.Next, pinsRev)
+		if q.Cursor == "" {
+			out["pinned"], out["pinsRev"] = pinnedSection, pinsRev
 		}
-		pinned := make([]mcpItem, len(sums))
-		for i, it := range sums {
-			pinned[i] = toMCPItem(h.Info.ID, it, types)
-			pinned[i].Pinned = true
+		if restarted {
+			out["restarted"] = true
 		}
-		out["pinned"], out["pinsRev"] = pinned, rev
 	}
 	return out, nil
 }

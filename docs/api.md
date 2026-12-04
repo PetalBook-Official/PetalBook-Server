@@ -4009,8 +4009,16 @@ to 2261, is `400 invalid`.
 With `pins=first` the first page (no `cursor`) also has `"pinned": [/* page
 summaries, in pin order */]` and `"pinsRev"`, the rev a reorder is based on, and
 every page leaves the pinned pages out of `items`, whatever the sort: the sort
-orders the rest. The pinned summaries never carry `props` or `rev`, with `props=1` too (only `items` do). `next` is as the index made it, so a page can be up to 20 rows
+orders the rest. The pinned summaries never carry `props` or `rev`, with `props=1` too (only `items` do). A page can be up to 20 rows
 short; page by `next` only.
+
+The cursors of such a listing name the pins its first page had. When the
+folder's pins changed since (somebody pinned, unpinned or reordered), a later
+page is `409 conflict` with `current: {"pinsRev": "…"}`, the rev they have now:
+the pinned section of the first page is no longer what the rows leave out, so a
+page pinned meanwhile would be in neither and one unpinned meanwhile in both.
+List again from the first page (no `cursor`). A cursor of a listing without
+`pins=first` is `400 invalid` with it, and the other way round.
 
 `next` is an empty string when there are no more results. Sorting by title
 puts untitled pages last in both directions, ordered by `created`; titles
@@ -7029,7 +7037,10 @@ listing refuses.
 `pinsFirst` (true) is `pins=first` of the REST listing (see "Folder pins"): for
 a folder's own listing only (`folder` given, no `recursive`, `tag`, `filter` or
 dates). The first page then also has `"pinned": [Page item]` and `"pinsRev"`, and
-`items` leaves the pinned pages out. The items of such a listing carry no `props`
+`items` leaves the pinned pages out. When the folder's pins changed after the
+first page, a call with its `cursor` answers the first page again, with the
+pinned section as it is now, and `"restarted": true`: drop what the earlier
+pages gave and go on from this `next`. The items of such a listing carry no `props`
 and no `rev` (read a page with `page_get`). A Page item has `"pinned": true` when
 the page is pinned in its folder, and nothing otherwise.
 

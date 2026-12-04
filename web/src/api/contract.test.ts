@@ -5639,6 +5639,25 @@ function suite(target: Target) {
       expect((await failure(S.listPages({ pins: 'first' }))).status).toBe(400)
     })
 
+    it('a later page of a pins=first listing is 409 conflict when the pins changed since its first page', async () => {
+      const folder = folderOf('pinspaging')
+      const pages: Page[] = []
+      for (let i = 0; i < 5; i++) pages.push(await mk(folder, { title: `翻${i}${run}` }))
+      await S.pinPage(folder, pages[0].id)
+      const first = await S.listPages({ folder, pins: 'first', limit: 2, sort: 'title' })
+      expect(first.next).not.toBe('')
+      // Unchanged pins: the next page comes.
+      await S.listPages({ folder, pins: 'first', limit: 2, sort: 'title', cursor: first.next })
+      const now = await S.pinPage(folder, pages[3].id)
+      const url = `/api/spaces/${spaceId}/pages?${new URLSearchParams({ folder, pins: 'first', limit: '2', sort: 'title', cursor: first.next })}`
+      const moved = await call(admin, 'GET', url)
+      expect([moved.status, moved.json.error, moved.json.current]).toEqual([409, 'conflict', { pinsRev: now.rev }])
+      // A cursor of the listing without pins=first is not one of this listing.
+      const plain = await S.listPages({ folder, limit: 2, sort: 'title' })
+      const bad = await failure(S.listPages({ folder, pins: 'first', limit: 2, sort: 'title', cursor: plain.next }))
+      expect([bad.status, bad.code]).toEqual([400, 'invalid'])
+    })
+
     it('a folder has at most 20 pinned pages: the next is 409 pin_limit', async () => {
       const folder = folderOf('pinslimit')
       let last: Page | undefined

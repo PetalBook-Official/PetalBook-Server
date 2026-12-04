@@ -466,7 +466,21 @@ export const fileRoutes: Route[] = [
       }
       const folder = c.query.get('folder') ?? ''
       const pinned = first ? pinnedPages(s, folder) : []
-      const page = paged(select(s, c.query), c.query, withBody ? 20 : 50)
+      const rev = pinsRev(pinned.map((p) => p.id))
+      // A later page of a pins=first listing names the pins of its first page in its cursor (index cursor, a dot,
+      // the rev): when they changed it is 409 conflict with the rev now, and the client starts from the top again.
+      const query = new URLSearchParams(c.query)
+      const cursor = c.query.get('cursor')
+      if (first && cursor) {
+        const at = cursor.lastIndexOf('.')
+        if (at < 0) throw new Refusal(400, 'invalid', 'That cursor is not one this listing gave.')
+        if (cursor.slice(at + 1) !== rev)
+          throw new Refusal(409, 'conflict', 'The pinned pages changed since the first page.', {
+            current: { pinsRev: rev },
+          })
+        query.set('cursor', cursor.slice(0, at))
+      }
+      const page = paged(select(s, c.query), query, withBody ? 20 : 50)
       const items = page.items
         .filter((p) => !pinned.includes(p))
         .map((p) => ({
@@ -475,10 +489,8 @@ export const fileRoutes: Route[] = [
         }))
       return {
         items,
-        next: page.next,
-        ...(first && !c.query.get('cursor')
-          ? { pinned: pinned.map((p) => summary(s, p)), pinsRev: pinsRev(pinned.map((p) => p.id)) }
-          : {}),
+        next: first && page.next ? `${page.next}.${rev}` : page.next,
+        ...(first && !cursor ? { pinned: pinned.map((p) => summary(s, p)), pinsRev: rev } : {}),
       }
     },
   ],
