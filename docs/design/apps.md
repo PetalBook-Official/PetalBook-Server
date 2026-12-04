@@ -1,25 +1,38 @@
-# App clients, desktop first
+# App clients: the engine first, then the desktop
 
-Status: proposal, 2026-12-03. Nothing here is built. It replaces the shell
-direction of 4.4 in [milestones/phase-4.md](milestones/phase-4.md) (Wails or
-webview_go, a "connect to a server" mode that relied on the web's offline
-store) and keeps its other rules: the official build has no server address
-setting, the local engine is guarded by a per-launch secret, and a native app
-syncs by Git. Framework facts that matter were checked against the
-frameworks' own documentation on 2026-12-03; what could not be checked is
-marked **to verify in the spike** and listed again in §11.
+Status: proposal, 2026-12-03, revised the same day with the owner's decisions
+(§1). Nothing here is built. It replaces the shell direction of 4.4 in
+[milestones/phase-4.md](milestones/phase-4.md) (Wails or webview_go, a
+"connect to a server" mode on the web's offline store) and keeps its other
+rules: no server address setting in the official build, a per-launch secret
+for the local engine, Git sync in native apps. Facts were checked on
+2026-12-03 in primary sources; what could not be is marked **to verify in the
+spike** (listed in §14) or **not verified** (§2).
 
-## 1. Scope and non-goals
+## 1. Scope and decisions
 
 What the owner decided, stated here as decided:
 
+- **The engine comes first; the shell is paused.** The order is E1, E2, S, R
+  (§4): a client-only engine binary in this repository; the engine serving
+  several local spaces, and sync between two devices; the desktop shell, started
+  only when E1 and the multi-space part of E2 exist; the split into the public
+  PetalBook-App repository.
+- **The client never ships server code.** A release of any app carries the
+  client-only engine (§5), never the `petalbook` server binary. Running the full
+  binary in single-user mode behind a shell is acceptable for an internal spike
+  only. Multi-space and sync are engine work, built in the engine packages, not
+  taken from the server side.
+- **Electron for the desktop shell, Tauri 2 as the alternative** (§6.2), unless
+  the spike finds something that changes the picture.
 - **One codebase for the engine and the web content.** Each platform gets a
   native shell around one shared web content area. When the team later splits
   by platform, each platform may design its own shell (iOS materials, Face ID
   or fingerprint app lock); what is inside the content area stays shared.
+  Phone shells are native per platform.
 - **The official server is the default**, a local mode without sign-in exists,
-  and the client is open (the planned public repository PetalBook-App holds
-  the engine, the web and the apps). The server may go closed.
+  and the client is open (the public repository PetalBook-App will hold the
+  engine, the web and the apps). The server may go closed.
 - **Offline is for the apps only.** The web keeps no offline copies; its
   offline store, the service worker plan and the server's sync routes were
   removed (#176). An app does offline itself, with a local engine and Git sync.
@@ -28,68 +41,125 @@ What the owner decided, stated here as decided:
   preferences, their spaces. Administration stays on the web.
 - **Mobile editing must be good.** The phone editor (the bar above the
   keyboard, sheets) lives in the shared web content, not in a shell.
-- **Desktop comes first**: Windows, macOS and Linux from one codebase, with
-  little per-platform work, so that a teammate can start now.
 
-In scope here: the desktop client in full; the contract between any shell and
-the web content; sign-in for native clients; offline on desktop; updates and
-versions; the security points; where the code lives.
+Not in scope: mobile storage and the engine on phones (§9.4 records what
+peers do); mobile store listings; real-time collaboration; a server address
+setting in the official build.
 
-Not in scope: mobile storage and the embedded engine on phones (gomobile or
-otherwise; §6.5 says only what is left open for it); mobile store listings;
-real-time collaboration; a server address setting in the official build;
-administration in any app.
+## 2. What comparable products do
 
-## 2. What the code gives today
+The question is how products close to PetalBook are built, as evidence and as
+a quality bar, not as parts to copy. PetalBook's own model decides: Markdown
+files in a Git repository per space, a Go engine, a React web app, an official
+server by default, local mode without sign-in. Checked on 2026-12-03 from each
+product's own documentation, blog or public repository; a claim with no
+primary source is marked **not verified**.
+
+| Product | Desktop | Phones | Core logic and where it lives | Offline and sync | Updates |
+|---|---|---|---|---|---|
+| Anytype | Electron + TypeScript [a1] | Native: Swift [a3], Kotlin [a4] | One Go core, anytype-heart [a2]: on desktop a **separate process** (`anytypeHelper`, gRPC on loopback) [a5][a6]; on phones the **same Go code linked as a library** by `gomobile bind` (`Lib.xcframework`, `lib.aar`) [a7] | Local-first; any-sync, encrypted DAGs, peer-to-peer or through sync nodes [a8] | `electron-updater` [a9] |
+| AFFiNE | Electron (electron-forge) [f1] | Capacitor on iOS and Android [f2] | A Rust storage core (`affine_nbstore`, SQLite, y-octo CRDT) [f3]: linked into Electron as a Node addon (napi) [f4] and into the phone apps by uniffi (`affine_mobile_native`) [f5] | CRDT documents (y-octo) [f3] | `electron-updater` [f1] |
+| AppFlowy | Flutter [p1] | Flutter, same project [p1] | Rust core linked by FFI as a static library (`dart-ffi`) [p2] | CRDT (`collab`, built on yrs) [p3] | Flutter `auto_updater` [p4] |
+| Obsidian | Electron ("the framework Obsidian is built on") [o1] | Capacitor (listed in the official credits) [o2] | In the app's JavaScript; the Node and Electron APIs are missing on phones [o3] | Files in a folder; Obsidian Sync merges Markdown with diff-match-patch, other files last-modified-wins, optionally a conflict file instead [o4] | App code updates itself; Electron itself only by a new installer [o1] |
+| Logseq | Electron (electron-builder) [l1] | Capacitor (iOS) [l2] | ClojureScript in the app [l2] | The database version adds "RTC" sync; mobile and RTC are alpha [l3] | `electron-updater` [l1] |
+| Joplin | Electron [j1] | React Native [j2] | Shared TypeScript package `@joplin/lib`, used by both apps [j1][j2] | Offline-first; items synced to a target (Joplin Server, Dropbox, WebDAV, S3, a folder) [j3] | `electron-updater` [j1] |
+| Standard Notes | Electron [s1] | React Native shell that **loads the bundled web app** in a WebView with a postMessage bridge and its own keyboard height handling [s2][s3] | Shared TypeScript packages (`snjs`, `services`, `models`) [s4] | Notes are encrypted (README [s3]); the sync design not verified | `electron-updater` [s1] |
+| Notion | Electron: **not verified** (no Notion primary source found) | Began as "simple wrappers that opened the web app in a WebView"; native screens added since 2020 (Home, Search), bridged by Message Ports [n1]; iOS moved to SwiftUI, the editor last [n2] | Server-side; a local SQLite store on every client [n1][n3] | Pages can be kept offline: the SQLite cache became persistent storage with a reason per offline page; on reconnect only pages newer on the server are fetched [n3] | Not verified |
+| VS Code | Electron, sandboxed renderers without Node; privileged work in a shared process and in utility processes; message ports between them [v1] | None | Separate processes per role [v1] | Not applicable | Not verified here |
+
+What PetalBook takes from this:
+
+- **Framework.** Seven of the nine use Electron on the desktop (Notion likely
+  too, not verified); none uses Tauri; AppFlowy, the verified exception, is
+  Flutter throughout, which would mean a second UI codebase for PetalBook. The
+  products closest to PetalBook (Markdown or local-first notes with a web
+  technology editor) all ship one Chromium. This supports §6.2.
+- **Engine as a separate process on the desktop.** Anytype is the direct
+  precedent: a Go core run by an Electron shell as a child process on
+  loopback. The shell starts it on `127.0.0.1:0`, reads the address from
+  stdout, stops it with `SIGTERM` (on Windows by writing `shutdown` to stdin),
+  and on an unexpected exit keeps the stderr history and shows a dialog [a6].
+  §6.3 does the same with a smaller surface (stdin end-of-file on all systems,
+  a per-launch secret, a stable port). Linking Go into Electron would need cgo
+  and a Node addon; Anytype builds a C archive of its core too, yet its desktop
+  runs the binary [a7]. AFFiNE's napi addon suits Rust, not Go.
+- **What a phone does about the engine.** Two paths: link the same core into
+  the native app as a library (Anytype by `gomobile bind`, with a build tag
+  that leaves its server out [a7]; AFFiNE by uniffi; AppFlowy by FFI), or keep
+  the core in JavaScript in a webview shell (Standard Notes, Obsidian,
+  Logseq). The first has a Go precedent; what it lacks for PetalBook is a
+  `git` program on a phone (§9.4). Standard Notes is the precedent for the
+  content side: a native shell loading the bundled web app and talking to it
+  by messages, as the bridge of §7 does. Notion moved navigation, home and
+  search to native first and the editor last [n1][n2].
+- **Sync.** Two families: CRDTs (Anytype, AFFiNE, AppFlowy, Logseq's database
+  version) and file-level sync with a text merge (Obsidian, Joplin). PetalBook
+  is in the second by its model and has what plain file sync lacks: a real
+  common ancestor for every merge, and history. Obsidian merges Markdown
+  automatically by default and offers "create a conflict file" instead since
+  1.9.7 [o4]; PetalBook's rule is the stricter one from the start: what does
+  not merge cleanly becomes a conflict copy (§9.3).
+- **Updates.** Every Electron peer whose package file was checked uses
+  `electron-updater` [a9][f1][l1][j1][s1]. Obsidian updates its own code apart
+  from Electron [o1], which keeps most updates small; noted for later.
+
+Sources (checked 2026-12-03):
+
+- Anytype: [a1] https://github.com/anyproto/anytype-ts (README: "Electron + TypeScript"); [a2] https://github.com/anyproto/anytype-heart (README: "Middleware library for Anytype, distributed as part of the Anytype clients"; Any Source Available License 1.0); [a3] https://github.com/anyproto/anytype-swift; [a4] https://github.com/anyproto/anytype-kotlin; [a5] https://github.com/anyproto/anytype-heart/blob/main/makefiles/install.mk (copies `dist/server` to the desktop client as `anytypeHelper`) and https://github.com/anyproto/anytype-heart/blob/main/cmd/grpcserver/grpc.go (listens on `127.0.0.1`); [a6] https://github.com/anyproto/anytype-ts/blob/main/electron/js/server.js; [a7] https://github.com/anyproto/anytype-heart/blob/main/makefiles/ios.mk, https://github.com/anyproto/anytype-heart/blob/main/makefiles/android.mk, https://github.com/anyproto/anytype-heart/blob/main/makefiles/build.mk; [a8] https://github.com/anyproto/any-sync; [a9] https://github.com/anyproto/anytype-ts/blob/main/package.json
+- AFFiNE: [f1] https://github.com/toeverything/AFFiNE/blob/canary/packages/frontend/apps/electron/package.json; [f2] https://github.com/toeverything/AFFiNE/blob/canary/packages/frontend/apps/ios/package.json, https://github.com/toeverything/AFFiNE/blob/canary/packages/frontend/apps/android/package.json; [f3] https://github.com/toeverything/AFFiNE/blob/canary/packages/frontend/native/nbstore/Cargo.toml; [f4] https://github.com/toeverything/AFFiNE/blob/canary/packages/frontend/native/Cargo.toml; [f5] https://github.com/toeverything/AFFiNE/blob/canary/packages/frontend/mobile-native/Cargo.toml
+- AppFlowy: [p1] https://github.com/AppFlowy-IO/AppFlowy/tree/main/frontend/appflowy_flutter (android, ios, linux, macos, windows in one project); [p2] https://github.com/AppFlowy-IO/AppFlowy/blob/main/frontend/rust-lib/dart-ffi/Cargo.toml; [p3] https://github.com/AppFlowy-IO/AppFlowy-Collab; [p4] https://github.com/AppFlowy-IO/AppFlowy/blob/main/frontend/appflowy_flutter/pubspec.yaml
+- Obsidian: [o1] https://obsidian.md/help/updates; [o2] https://obsidian.md/help/credits; [o3] https://docs.obsidian.md/Plugins/Getting+started/Mobile+development; [o4] https://obsidian.md/help/sync/troubleshoot
+- Logseq: [l1] https://github.com/logseq/logseq/blob/master/resources/package.json; [l2] https://github.com/logseq/logseq/blob/master/package.json; [l3] https://github.com/logseq/logseq (README)
+- Joplin: [j1] https://github.com/laurent22/joplin/blob/dev/packages/app-desktop/package.json; [j2] https://github.com/laurent22/joplin/blob/dev/packages/app-mobile/package.json; [j3] https://joplinapp.org/help/dev/spec/sync
+- Standard Notes: [s1] https://github.com/standardnotes/app/blob/main/packages/desktop/package.json; [s2] https://github.com/standardnotes/app/blob/main/packages/mobile/src/MobileWebAppContainer.tsx; [s3] https://github.com/standardnotes/app/blob/main/packages/mobile/README.md; [s4] https://github.com/standardnotes/app/tree/main/packages
+- Notion: [n1] https://www.notion.com/blog/notion-on-android-is-now-more-than-twice-as-fast-to-launch; [n2] https://developer.apple.com/news/?id=tejokjnx; [n3] https://www.notion.com/blog/how-we-made-notion-available-offline
+- VS Code: [v1] https://code.visualstudio.com/blogs/2022/11/28/vscode-sandbox
+
+## 3. What the code gives today
 
 | Area | What exists | Where |
 |---|---|---|
-| Commands | `serve`, `user`, `security`, `draft`, `token`, `version`; every flag also from `PETALBOOK_<FLAG>` | `cmd/petalbook/root.go` |
+| Commands | One binary, `cmd/petalbook`: `serve`, `user`, `security`, `draft`, `token`, `version`; every flag also from `PETALBOOK_<FLAG>` | `cmd/petalbook/root.go` |
 | Single-user mode | `serve --space DIR`: one space, nobody signs in, loopback only unless `--insecure-no-auth`; `--state-dir` (default `<space>/.git/petalbook-state`), `--mcp` (default on, with an API token), `--inbox` | `cmd/petalbook/serve.go` |
+| What single-user mode is built from | Server packages: `api` (which imports `auth`, `oauth`, `mail`, `quota`, `store`, `tokens` and about twenty more), `store` (the whole state database: users, tenants, audit, drafts, preferences), `spaces` (the manager; imports `connections`, `settings`, `perm`, `notify`, `jobs`), `drafts` (imports `store`, `spaces`). Only `space` and below are engine packages. Of the 228 routes in the route table, 61 are served in single-user mode: 53 under `/api/spaces`, plus meta, session, preferences and notifications | `cmd/petalbook/serve.go`, `internal/api/routes.go` (`accountsOnly`) |
+| The boundary | `internal/boundary/boundary_test.go`: the engine set (`space`, `gitstore`, `index`, `page`, `links`, and the leaf helpers `langtag`, `sentence`, `icons`, `yamlfile`) may not reach any other internal package, nor `net/http`, `net/smtp`, `net/rpc`, `pgx`, `lib/pq`; no known exceptions | [overview.md §10](overview.md#10-reuse) |
 | Accounts mode | `serve --data DIR`: sign-in, many spaces, remotes, `--public-url` (needed for providers and for the authorization server) | `cmd/petalbook/serve.go` |
 | Remotes in single-user mode | Refused: `--pull-interval`, `--remote-host` and `--remote-timeout` are for accounts mode, "a single-user space stays local" | `cmd/petalbook/serve.go` (`serveConfig.check`) |
 | Loopback guard | `RestrictHost`: a request whose `Host` is not a loopback name is refused (DNS rebinding); loopback origins on the request's port count as the server's own; cross-site checks on every non-GET | `internal/api/api.go` |
 | Stop | `SIGINT`/`SIGTERM` stop the server; the background committer commits on the way out | `cmd/petalbook/serve.go` |
 | Ready | `onReady` is a test hook only; the listening address is printed in a text log line, not in a form a program should parse | `cmd/petalbook/serve.go` |
-| Web UI | Embedded by `make release` into `internal/webui/dist`; served as a single-page app with a strict CSP (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`); captcha providers widen it only while in force | `internal/webui/webui.go`, `Makefile` |
-| Mode and version for the web | `GET /api/meta` gives `version` (the binary's version string), `maxUpload`, `maxImport`, `spaces`; `GET /api/session` gives `mode` (`single` or `accounts`) and the user; `GET /api/settings` gives the `features` map | `internal/api/accounts.go`, `internal/api/settings.go`, docs/api.md "Meta" |
+| Web UI | Embedded by `make release` into `internal/webui/dist` (`webui` imports no internal package); served as a single-page app with a strict CSP (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`) | `internal/webui/webui.go`, `Makefile` |
+| Mode and version for the web | `GET /api/meta` gives `version`, `maxUpload`, `maxImport`, `spaces`; `GET /api/session` gives `mode` (`single` or `accounts`) and the user; `GET /api/settings` gives the `features` map | `internal/api/accounts.go`, `internal/api/settings.go`, docs/api.md "Meta" |
+| Contract tests | `make contract` runs `scripts/contract.sh ./petalbook`: the suite `web/src/api/contract.test.ts` once against `serve --space` (single-user, selected when no contract user is set) and once against `serve --data`; every JSON answer is checked against `web/src/api/fixtures/recorded/shapes.json` | `Makefile`, `scripts/contract.sh` |
 | Git | The engine runs the `git` program (looked up on `PATH`; on macOS the real git behind the Xcode shim). There is no flag to name it | `internal/gitstore/runner.go` |
-| Builds | `CGO_ENABLED=0` cross-compiles for Windows, macOS and Linux (checked 2026-12-03: about 56 to 59 MB before the web is embedded). SQLite is pure Go (`modernc.org/sqlite`). CI runs the tests on Linux only | `go.mod`, `.github/workflows/ci.yml` |
+| Builds | `CGO_ENABLED=0` cross-compiles for Windows, macOS and Linux (about 56 to 59 MB before the web is embedded). SQLite is pure Go (`modernc.org/sqlite`). CI runs the tests on Linux only; the binary has never been run on Windows or macOS | `go.mod`, `.github/workflows/ci.yml` |
 
 What the server has for clients that are not a browser:
 
 - **Sessions** are cookies, made by the sign-in routes; each records a proof
   (how the person signed in) that the organisations' sign-in rules and the
   step-up read (`store.Proof`, docs/design/step-up.md).
-- **API tokens** (`internal/tokens`, `internal/api/tokens.go`) are bound to
-  spaces, read or read-write, and reach only the space routes plus
-  `GET /api/meta`, `GET /api/session` and `GET /api/spaces`; never drafts,
-  commits, account routes or administration. A token is never fresh for the
+- **API tokens** (`internal/tokens`) are bound to spaces, reach only the space
+  routes plus meta, session and the space list, and are never fresh for the
   step-up.
 - **The authorization server** (`internal/oauth`): OAuth 2.1, public clients,
-  PKCE with S256 only, resource indicators, the `iss` parameter, client ID
-  metadata documents with dynamic registration as the fallback, rotating
-  refresh tokens (access 10 minutes, idle expiry 90 days). Redirect URIs may be
-  https, http on a loopback host with any port (RFC 8252 §7.3,
-  `redirectAllowed` in `internal/oauth/flow.go`), or a private-use scheme
-  (`validateRedirect` in `internal/oauth/cimd.go`). Its consent page is a page
-  of the web app (`/oauth/consent`). It exists only in accounts mode with a
-  public URL, and only while MCP is on (`Config.Machine`). Its access tokens
-  are for `/mcp` only: every `/api` route answers `403 token_scope` to one
-  (`internal/api/routes.go`). A grant is bound to one tenant and to chosen
-  spaces, and `gateGrant` refuses it when its organisation now asks for single
-  sign-on the grant was made without (`internal/api/tokens.go`). There is no
-  revocation endpoint (RFC 7009); a person revokes a grant with
-  `DELETE /api/account/grants/{id}` from a session.
-- **Sign-in providers**: password, passkey, OIDC and plain OAuth 2.0 providers,
-  SAML, GitHub; an organisation may be single-sign-on only
-  (`signin.ssoOnly`). All of them start with a full-page navigation from the
-  web (`window.location.assign(providerStartUrl(...))` in
-  `web/src/pages/auth/LoginPage.tsx`, `SsoEntryPage.tsx`).
+  PKCE S256 only, resource indicators, `iss`, client ID metadata documents
+  (dynamic registration as fallback), rotating refresh tokens (access 10
+  minutes, idle expiry 90 days). Redirects may be https, loopback http with
+  any port (RFC 8252 §7.3, `internal/oauth/flow.go`) or a private-use scheme
+  (`internal/oauth/cimd.go`); consent is a web page (`/oauth/consent`). It
+  exists only in accounts mode with a public URL and only while MCP is on
+  (`Config.Machine`). Its tokens are for `/mcp` only (`/api` answers
+  `403 token_scope`). A grant has one tenant and chosen spaces; `gateGrant`
+  refuses it when its organisation now asks for single sign-on it was made
+  without. There is no revocation endpoint (RFC 7009); a person revokes a
+  grant from a session (`DELETE /api/account/grants/{id}`).
+- **Sign-in providers**: password, passkey, OIDC, OAuth 2.0, SAML, GitHub; an
+  organisation may be single-sign-on only (`signin.ssoOnly`). All start with a
+  full-page navigation from the web (`LoginPage.tsx`, `SsoEntryPage.tsx`).
 - **Step-up** (docs/design/step-up.md): a session is fresh for ten minutes after
-  sign-in or re-verification by passkey, password or a mailed code; an
-  organisation's own sensitive acts also count its single sign-on within ten
-  minutes.
+  sign-in or re-verification; an organisation's own sensitive acts also count
+  its single sign-on within ten minutes.
 
 The web's seams a shell meets:
 
@@ -105,136 +175,219 @@ The web's seams a shell meets:
 | Keyboard on phones | While the keyboard is up the page is laid out inside what it leaves in view (`keyboardShell.ts`, sized from `visualViewport`), and the bar is the last row of that shell (`KeyboardBar.tsx`) | `web/src/components/editor/keyboardShell.ts`, `web/src/hooks/use-visual-viewport.ts`, `web/src/components/editor/KeyboardBar.tsx` |
 | Passkeys | `navigator.credentials` | `web/src/lib/webauthn.ts` |
 
-## 3. The desktop client
+## 4. The order of work
 
-### 3.1 Three architectures
+| Step | What | Starts when | Done when |
+|---|---|---|---|
+| **E1** | The client-only engine binary, `cmd/petalbook-engine`, in this repository (§5) | Now | It serves one local space from engine and client packages only, and the single-user contract run passes against it |
+| **E2** | The engine serving several local spaces; sync between two devices on one repository (the merge of [storage-and-sync.md §4.7](storage-and-sync.md#47-two-devices-using-the-same-repository-of-their-own-owner-2026-11-23), designed, not built; §9.2) | E1 merged. E2 gets its own short design note (the data directory's layout, the space list routes, the sync states) before code | Several spaces in one process; a space follows a remote later, not at once, with the per-page three-way merge and conflict copies, tested with two clones |
+| **S** | The desktop shell (§6), its milestones S1 to S3 | E1 and the multi-space part of E2 are merged; sync may still be in progress | §6.7 |
+| **R** | The split into the public PetalBook-App repository (engine, web, apps; §12) | The storage rounds still on the server's plan are finished, because they change engine internals: partial-sync detection, archive and restore, storage pressure, attachment cleanup | Before the server goes private, and before the first outward app release |
+
+Single-user mode today holds one space and refuses a remote. E2 does not
+borrow the server's code for either: the server's remote mode is "the remote
+is the truth" (a write is pushed before it is answered,
+`internal/space/remote.go`), the opposite of what an offline client needs, and
+its multi-space manager (`spaces`) carries tenants, connections and
+permissions. Both are written in the engine and client packages; the server
+takes the shared merge from there later.
+
+## 5. Task brief: E1, the client-only engine
+
+For a teammate who picks this up with no other context than this document and
+the repository.
+
+**Goal.** A second command, `cmd/petalbook-engine`, built from the engine
+packages and a small set of client packages only. It serves one local space
+exactly as `petalbook serve --space` does today: the local API and the
+embedded web app, nobody signs in. No accounts, organisations, administration,
+single sign-on, quotas, mail, OAuth or tokens code is in its import graph. It
+is what every app release will ship (§1).
+
+**Name and flags.** `cmd/petalbook-engine` beside `cmd/petalbook` (the
+repository has one command directory per binary). Its `serve` takes the
+single-user flags that make sense for a client and the same spelling, so the
+contract script can start it unchanged: `--space`, `--state-dir`, `--name`,
+`--listen` (loopback only), `--committer`, the commit and draft timers,
+`--inbox`. It has no `--data`, `--public-url`, `--insecure-no-auth`, remote or
+provider flags. `PETALBOOK_<FLAG>` works as in the server. `version` prints the
+same version string as the server build of the same commit.
+
+**What it serves.** The routes the single-user server answers today (§3: the
+space routes, meta, session, preferences, notifications, and the web app), with
+the same JSON. Every route the single-user contract run expects to answer 404
+still answers 404 (the run checks a list of them, administration and accounts
+included). MCP is out of E1 (it needs the token store); `--mcp` is absent, and
+`/mcp` answers 404.
+
+**The real work.** Today single-user mode is assembled from server packages
+(§3: `api`, `store`, `spaces`, `drafts`). So E1 is mostly moving code down:
+
+1. **A client layer**: new packages that may use `net/http` and the engine
+   packages and nothing server-only. An HTTP layer for the local routes (for
+   example `internal/localapi`) and a state store for what single-user mode
+   keeps in the state database (drafts, preferences, favourites, whatever the
+   space routes read; for example `internal/localstate`, SQLite with its own
+   small schema). Names are the implementer's choice.
+2. **Shared handlers, one copy.** The space routes' handlers move into the
+   client layer; `internal/api` keeps access rules, tenants and permissions and
+   calls the shared handlers through a small interface (who is asking, what
+   they may do, where their state is). Nothing is copied
+   ([overview.md §10](overview.md#10-reuse): two copies are not written).
+3. **Drafts.** The draft engine (timers, turning a draft into a commit) moves
+   down from `internal/drafts`; the server keeps its multi-user parts on top.
+
+**When a needed function lives in a server-only package**: move the engine or
+client part down into the engine or client set and make the server call it
+there; never import upward, never add a `knownExceptions` entry to get past
+it. The pull request lists every function or type moved, from where to where.
+
+**How to prove the boundary.**
+
+- **The boundary test is extended** with a second set, the client packages
+  (the new command, the client layer, `webui`), walked from
+  `cmd/petalbook-engine`: a client package may reach the engine set, the
+  client set, `net/http` and the SQLite driver, nothing else internal;
+  `net/smtp`, `net/rpc`, `pgx` and `lib/pq` stay forbidden. The engine set's
+  rule is unchanged (no `net/http` below it). [overview.md §10](overview.md#10-reuse)
+  lists the new set.
+- **The contract suite passes against it.** `scripts/contract.sh` takes the
+  binary as its argument and starts it with `serve --space … --state-dir …
+  --name … --listen …`; its single-user half (run when no contract user is
+  set) is what applies, the accounts half does not. Add a switch that runs
+  only the single-user half (the mirror of `PETALBOOK_CONTRACT_ACCOUNTS_ONLY`)
+  and a `make contract-engine` target that builds the engine with the web
+  embedded and runs it. The shapes check stays on, so the engine is held to
+  the server's recorded JSON shapes; recording is never done against it.
+- **It builds where apps run**: `CGO_ENABLED=0` for Windows, macOS and Linux,
+  amd64 and arm64. `make check` and `make contract` pass as before, and
+  `petalbook serve --space` keeps working on the shared handlers.
+
+**Files likely involved.** `cmd/petalbook-engine/` (new);
+`internal/boundary/boundary_test.go`; `internal/api/routes.go` and the space
+route handlers in `internal/api/`; `internal/spaces` (`NewSingle`),
+`internal/drafts`, `internal/store` (the drafts and preferences tables);
+`internal/webui`; `scripts/contract.sh`, `Makefile`; docs/api.md (the engine
+command), [overview.md §10](overview.md#10-reuse) (the client set).
+
+**What done looks like.** The command builds for the six targets; the
+extended boundary test passes with no known exceptions; `make
+contract-engine` passes; the pull request records the engine's size next to
+the server's and lists the moved functions; no new CI job (adding the
+engine's contract run to an existing job is asked first). It may land as a
+short series: the command and the boundary set with meta, session and the web
+app; the space routes, a group at a time; drafts and preferences.
+
+**Out of scope.** Several spaces in one engine, sync and any remote (E2); any
+shell, the `--app-launch` and `--git` flags, packaging (S); MCP in the engine;
+the repository split (R).
+
+## 6. The desktop client
+
+### 6.1 Three architectures
 
 **(a) A thin shell** that opens the official server's web app in a window.
 
-**(b) A shell with the engine** as a local process (a sidecar): the same Go
-program in single-user mode, serving its embedded web app to the window over a
-private channel, for local spaces that work offline; the same app also signs
-in to a server account.
+**(b) A shell with the engine** as a local process (a sidecar), serving its
+embedded web app to the window over a private channel, for local spaces that
+work offline; the same app also signs in to a server account.
 
 **(c) Both in one app**: the local engine always runs; the official server is
 reached either through the engine (the engine as a client of the server) or
 directly (the window opens the server's web app, as in (a)).
 
-What each gives:
-
 | | (a) thin shell | (b) engine only | (c) engine, server direct | (c') engine, server through engine |
 |---|---|---|---|---|
 | Local spaces, no sign-in | No | Yes | Yes | Yes |
-| Own Git repository | No | Yes (when §6.2 is built) | Yes (same) | Yes (same) |
+| Own Git repository | No | Yes (with E2) | Yes (same) | Yes (same) |
 | Server account online | Yes | Only if the engine speaks to the server | Yes | Yes, once the engine proxies the whole API |
-| Server spaces offline | No | Later, by a local clone | Later, by a local clone (§6.3) | Later, same |
+| Server spaces offline | No | Later, by a local clone | Later, by a local clone (§9.3) | Later, same |
 | New server and web features reach the app | At once, with the server | Only with an app release | At once for server spaces; local spaces with an app release | Only with an app release |
 | Work before the first release | Smallest | Medium | Medium | Largest: a client of the whole API, versioned against every server |
 
-What "the app does not change when the server updates" means in each:
+In (c) server spaces show the server's web app and update with the server;
+local spaces show the engine's bundled web app and update with the app.
+Versions are negotiated at two edges only: the shell's bridge against
+whichever web content it shows (§7.4), and the app against the server's
+minimum client version (§10).
 
-- In **(a)** the window's content is the server's web app, so every change of
-  the web or the server reaches the app at the next load. What ships with an
-  app release is only the shell: window, menus, sign-in, updater, the bridge.
-- In **(b)** and **(c')** the web content is the copy bundled with the engine.
-  Nothing reaches the app without a new app version. Auto-update makes that
-  quiet, but it is still a release, signed and notarised on three systems.
-- In **(c)** there are two contents in one app. Server spaces show the server's
-  web app and update with the server. Local spaces show the engine's bundled
-  web app and update with the app. The shell and the bridge (§4) ship with the
-  app. Versions are negotiated at two edges only: the shell's bridge against
-  whichever web content it shows (§4.4), and the app against the server's
-  minimum client version (§7).
+**Recommendation: (c), with the server reached directly.** It is the only
+option that gives both a local mode that works without the network and server
+updates that reach the app without a release. Server-account offline is not
+lost: it becomes a local clone kept by the same engine (§9.3), without the
+engine proxying the whole API, which (c') would, and which would make every
+server change an app change. The engine and its bundled web are built together
+from one commit, so they never disagree. The cost: two web contents of
+possibly different versions in one app, both built from the same `web/`
+source; the server's web must keep supporting every bridge version the server
+still accepts (§7.4, §10).
 
-**Recommendation: (c), with the server reached directly.** Reasons:
+### 6.2 Framework
 
-1. It is the only option that gives both decided things: a local mode that
-   works without the network, and server updates that reach the app without a
-   release.
-2. Server-account offline is not lost: it becomes a local clone kept by the
-   same engine (§6.3), shown in the local content. It does not need the engine
-   to proxy the whole API, which (c') would, and which would make every server
-   change an app change.
-3. The engine and its bundled web are built together from one commit, so they
-   never disagree. The only cross-version edges are small and named.
+**Decided: Electron; Tauri 2 is the alternative.** Others in one line each:
+Wails (Go, system webview) would put the engine inside the UI process, against
+§1; webview_go and similar bindings are a window and nothing else; native per
+platform means three shells from the start.
 
-The cost: two web contents of possibly different versions in one app. Both are
-built from the same `web/` source, so the cost is that the server's web must
-keep supporting every bridge version the server still accepts (§4.4, §7).
-
-### 3.2 Framework
-
-Candidates: Tauri 2 (Rust shell, system webview), Electron (bundled Chromium,
-Node.js main process). One line each for the others:
-
-- **Wails** (Go, system webview): the engine could live in the same process,
-  but a crash of the UI layer would take the engine with it, the server
-  packages would sit inside the UI process, and its release, updater and
-  mobile story are thinner than Tauri's (current major version and its
-  stability **to verify**).
-- **webview_go and similar bindings**: a window and nothing else; no packaging,
-  updater, deep links or single instance.
-- **Native per platform** (WinUI, AppKit, GTK): three shells from the start,
-  which the decision to begin with one desktop codebase rules out.
-
-| | Tauri 2 | Electron |
+| | Electron | Tauri 2 |
 |---|---|---|
-| Rendering | System webview: WebView2 (Chromium, updates itself) on Windows, WKWebView on macOS (updates with the OS; an unsupported macOS keeps an old WebKit), WebKitGTK on Linux (version follows the distribution) | One Chromium, the same on all three, chosen by us |
-| The editor across systems | Two engines to test: Chromium (Windows) and WebKit (macOS, Linux). The web already supports Safari, so WebKit is a known target; WebKitGTK is the risk: IME, selection, paste, drag and performance on older distributions (**to verify in the spike**) | One engine; what passes on Chromium passes everywhere |
-| Size | Shell a few MB plus the engine (about 57 MB uncompressed today, before the web is embedded) and git | About 100 MB or more of Chromium plus the engine and git (**to verify**: current installer sizes) |
-| Memory | One webview process family per window, shared with the system where the system shares it | A Chromium per app; more per window |
-| Sidecar | First-class: `bundle.externalBin` with a target-triple suffix, started from Rust with the shell plugin (`app.shell().sidecar(...)`), stdin writable, stdout as events. Whether the sidecar is killed when the app exits is not stated in the docs (**to verify**; §3.3 does not rely on it) | `child_process` or `utilityProcess` from the main process; packaging the binary is our own work in the build config |
-| Auto-update | The updater plugin: signatures mandatory and separate from OS signing; static JSON or a dynamic endpoint; Windows MSI and NSIS, macOS `.app.tar.gz`, Linux AppImage only (not deb or rpm). The plugin's Rust requirement (the docs say 1.94) **to verify** | Built-in `autoUpdater` on macOS (needs a signed app) and Windows (Squirrel or MSIX); no Linux updater (the docs point at the package manager); AppImage self-update needs a third-party module |
-| Code signing | Apple Developer ID and notarisation; a Windows certificate or a signing service; Linux has none in common use. Same for both frameworks | Same |
-| Web content confinement | Capabilities per window label and per platform; commands reach bundled content by default, and remote URLs only when a capability lists them (`remote.urls`). On Linux and Android Tauri cannot tell an iframe from the window (stated in its docs) | `contextIsolation`, `sandbox`, a preload with `contextBridge`; checks of the sender's frame and origin are ours to write |
-| Deep links, single instance | The deep-link plugin plus the single-instance plugin (Windows and Linux deliver a link as a new process's argument); macOS registers schemes only at install; an AppImage loses its registration when moved | `setAsDefaultProtocolClient`, `requestSingleInstanceLock`; the same AppImage limit |
-| Tray, menus | Built in (menus, tray, predefined items) | Built in |
-| Mobile later | Tauri 2 builds iOS and Android from the same project, with the system webviews | No mobile; the phone shells are separate projects |
+| Rendering | One Chromium, the same on all three systems, chosen by us | System webviews: WebView2 (Chromium) on Windows, WKWebView on macOS (follows the OS), WebKitGTK on Linux (follows the distribution) |
+| The editor across systems | One engine to test, the one the web is tested on most | Chromium and WebKit; WebKitGTK is the risk (IME, selection, paste, drag, performance on older distributions) |
+| Shell language | TypeScript, which the team writes | Rust |
+| Size | Chromium adds roughly 100 MB to the installer (**to verify**) | A few MB of shell; but the engine (about 57 MB) and a git build ship in both, so the difference is smaller than it looks |
+| Memory | A Chromium per app; more per window | Shared with the system where it shares it |
+| Engine process | `child_process.spawn` from the main process (`utilityProcess` forks only Node scripts); the binary is packed outside the asar archive | `bundle.externalBin` and the shell plugin |
+| Security defaults | Context isolation (default since 12) and renderer sandbox (default since 20); a preload exposes a narrow API by `contextBridge`; IPC sender checks, navigation limits, permission handlers and fuses are ours to get right | Capabilities per window; on Linux it cannot tell an iframe from the window |
+| Auto-update | Built-in `autoUpdater` on macOS (signed app) and Windows; **no Linux updater** (the docs point at package managers); `electron-updater` adds AppImage | Updater plugin with its own mandatory signature; Linux AppImage only |
+| Mobile | None | iOS and Android targets, not needed: phone shells are native per platform |
 
-**Recommendation: Tauri 2.** Reasons, in the order of the project's rules:
+Reasons, in the project's order:
 
-1. *Correctness.* The risk Tauri adds is WebKitGTK on Linux. The web already has
-   to work in Safari and on iOS, so WebKit is not new; the spike measures
-   WebKitGTK on the distributions we name as supported, and if the editor is
-   not good enough there, the fallback is to ship Linux later or on Electron
-   (§10, Q2). The bundle can be a lean shell of Rust code whose only job is
-   window, bridge and process; the Go engine stays the one place of logic.
-2. *Runtime cost.* An installer of tens of MB instead of a hundred more, less
-   memory per window, nothing to update but our own code.
-3. *Maintainability.* The updater with mandatory signatures, sidecars, deep
-   links and single instance are documented plugins. Whether the same project
-   carries the phone shells is not needed for this decision (§6.5 and the
-   platform split say each phone platform may design its own shell); that it
-   can is an option, not a reason.
+1. *Correctness.* One Chromium on all three systems is the engine the web is
+   tested on most; the binary has never run on Windows or macOS, so the fewer
+   unknowns beside it the better. WebKitGTK, the main Tauri risk, is gone. The
+   peers closest to PetalBook made the same choice (§2).
+2. *Runtime cost.* Electron costs more disk and memory. The engine and git ship
+   either way, so the gap is a share of the download, not a multiple of it.
+3. *Maintainability.* The shell is TypeScript, which the team writes, and the
+   web's tooling covers it. Tauri's mobile targets do not count, since phone
+   shells are native.
 
-What the recommendation does not settle: the team must write some Rust. The
-shell is small (process supervision, bridge commands, sign-in listener,
-keychain), so it stays small on purpose: no business logic goes into it.
+Electron's costs, stated plainly: a larger download and more memory; every
+hardening item is ours to get right and to keep right on upgrades (§11); a
+Chromium to keep current, which means an app release for each Chromium
+security fix that matters; no updater for Linux from Electron itself.
 
-### 3.3 The engine as a sidecar
+**If Tauri instead**: the shell becomes Rust; the bridge is an initialization
+script over Tauri's IPC; the engine is an `externalBin` sidecar; the custom
+scheme on Windows appears as `http://<scheme>.localhost`; the updater has its
+own signature key; the Linux editor checklist on WebKitGTK becomes part of the
+spike. Everything in §7 to §10 holds as written.
 
-The app ships the `petalbook` binary (single-user mode for now; a client-only
-binary is a later step, §9) and a `git` program (§3.6).
+### 6.3 The engine as a sidecar
 
-**Start.** The shell starts
-`petalbook serve --space <space dir> --state-dir <state dir> --app-launch`
-with stdin and stdout as pipes. `--app-launch` is a new hidden flag that means:
+The app ships `petalbook-engine` (§5) and a `git` program (§6.6). The full
+`petalbook` binary may stand in for it only in an internal spike, never in a
+build that leaves the team.
+
+**Start.** The main process spawns `petalbook-engine serve … --app-launch`
+(the app data directory in the multi-space form E2 decides) with stdin, stdout
+and stderr as pipes and `windowsHide`. `--app-launch` is a new hidden flag:
 
 - read one line from stdin: the launch secret (32 random bytes, base64url),
   never on the command line (which other users can read) and never in the
   environment;
-- listen where the shell says (§3.4), and when ready write one JSON line to
+- listen where the shell says (§6.4), and when ready write one JSON line to
   stdout: `{"ready": "127.0.0.1:49731", "version": "…", "api": 1}`;
 - **exit when stdin reaches end of file.** This is how the engine never
   outlives the shell, on all three systems, without job objects, process
   groups or `prctl`: when the shell exits or is killed, the system closes the
-  pipe. The exit is the normal stop (drafts written, commits made), the same
-  as `SIGTERM` today. Windows has no `SIGTERM` for a child process, so this
-  path is also the only clean stop there;
-- `--mcp=false` unless the person turns MCP on in the app's preferences (a
-  later item: an MCP client would need a stable address).
+  pipe. The exit is the normal stop (drafts written, commits made). Windows has
+  no `SIGTERM` for a child process, so this path is also the only clean stop
+  there (Anytype writes a `shutdown` line to stdin on Windows for the same
+  reason, §2).
 
-**Quit.** The shell sends `app.quitting` to the web (§4.2), waits up to two
+**Quit.** The shell sends `app.quitting` to the web (§7.2), waits up to two
 seconds for `app.readyToQuit` (the page's unsaved typing reaches the engine),
 closes the engine's stdin, waits up to fifteen seconds for it to exit, then
 kills it. A kill at that point loses nothing that was stored: drafts are in the
@@ -243,21 +396,19 @@ state database and file writes go through the write journal
 which the next start replays.
 
 **Crash.** When the engine exits on its own, the shell shows a native "The
-local engine stopped" view with Restart, and keeps the last lines of its
-stderr (no page content, §8) for a report. The web content of server spaces is
-not affected.
+local engine stopped" view with Restart, and keeps the last lines of its stderr
+(no page content, §11) for a report. The web content of server spaces is not
+affected.
 
 **Where things live.** Under the system's app data directory
 (`%APPDATA%\PetalBook`, `~/Library/Application Support/PetalBook`,
-`$XDG_DATA_HOME/petalbook`): `spaces/<id>/` (the repositories),
-`state/<id>/` (index and state database, outside the repository, so that a
-synced folder never carries a SQLite file), `app.json` (the shell's own
-settings). Several local spaces need the single-user form to hold more than
-one space ("several spaces, no accounts", phase-4 4.4); until then the app
-starts one engine per open local space, which is correct but costs one process
-each, so it is a stopgap for the spike, not the release.
+`$XDG_DATA_HOME/petalbook`): `spaces/<id>/` (the repositories), `state/<id>/`
+(index and state database, outside the repository, so that a synced folder
+never carries a SQLite file), `app.json` (the shell's own settings). One
+engine serves all local spaces (E2); one process per space is not a release
+shape.
 
-### 3.4 How the window reaches the engine
+### 6.4 How the window reaches the engine
 
 Two ways, decided by measurement in the spike:
 
@@ -270,143 +421,148 @@ Two ways, decided by measurement in the spike:
    second random value, single use, valid for 30 seconds, which the engine
    trades for the cookie and a redirect to `/`. So the secret never appears in
    a URL, and a ticket seen later in a history is spent.
-2. **A custom scheme proxied by the shell to a private socket**: the window
-   loads `petalbook-local://…`; the shell forwards each request to the engine
-   over a Unix socket (Windows: an AF_UNIX socket or a named pipe). No TCP port
-   is open at all, so neither other users of the machine nor web pages can
-   reach the engine, and no secret is needed.
+2. **A custom scheme proxied by the shell to a private socket.** The scheme
+   `petalbook-local` is registered as privileged (`standard`, `secure`,
+   `supportFetchAPI`, `stream`) before the app is ready, so the page has a
+   stable origin, `petalbook-local://app`, with cookies and `localStorage`
+   (Electron disables web storage for non-standard schemes). `protocol.handle`
+   forwards each request to the engine over a Unix socket (Windows: an AF_UNIX
+   socket or a named pipe) and returns the engine's answer as a streamed
+   `Response`. No TCP port is open at all, and no secret is needed. The engine
+   accepts that origin in its cross-site checks only under `--app-launch`.
 
-The port must be **stable**, because a web origin includes its port and
-`localStorage` belongs to the origin: a new port each launch would lose the
-theme, the home preferences and, worse, the unsent text of the quick-capture
-box. Option 2 has a stable origin by construction. Option 2 is preferred if the
-spike shows on all three systems that a custom-scheme handler streams large
-uploads and downloads without holding them in memory, keeps cookies and
-`localStorage`, and gives the page an origin the engine's cross-site checks
-can accept (Tauri maps custom schemes to `http://<scheme>.localhost` on
-Windows: **to verify** how that looks to the engine). Otherwise option 1.
+The port in option 1 must be **stable**: `localStorage` belongs to the origin,
+which includes the port, and holds the theme, the home preferences and the
+quick-capture box's unsent text. Option 2 is preferred if the spike shows on
+all three systems that large uploads and downloads stream through
+`protocol.handle` without being held in memory (**to verify**); otherwise
+option 1.
 
-### 3.5 What the shell owns, what the web owns
+### 6.5 What the shell owns, what the web owns
 
 | The shell | The web content |
 |---|---|
-| Windows: open, close, restore size and place, one window per place (§4.2 `places.*`), the window title from `nav.changed` | Everything inside the page: navigation, spaces, editor, search, settings pages |
-| Menus and system shortcuts (New window, Close, Quit, Find in page where the webview lacks it); menu items that are app commands are sent as `menu.command` | Shortcuts inside the page (the editor's, `/`, search) |
-| Links to other sites: opened in the system browser, never in the window (§8) | Deciding what is a link and where it goes |
-| Downloads: the webview's download events, a native save dialog | The links and buttons that start them |
-| File pickers: the webview's own (`<input type=file>`) | Uploads |
+| Windows: open, close, restore size and place, one window per place (§7.2 `places.*`), the window title from `nav.changed` | Everything inside the page: navigation, spaces, editor, search, settings pages |
+| Menus and system shortcuts (New window, Close, Quit, Find in page); menu items that are app commands are sent as `menu.command` | Shortcuts inside the page (the editor's, `/`, search) |
+| Links to other sites: opened in the system browser, never in the window (§11) | Deciding what is a link and where it goes |
+| Downloads: `will-download`, a native save dialog | The links and buttons that start them |
+| File pickers: Chromium's own (`<input type=file>`) | Uploads |
 | Notifications: native notices, the dock or taskbar badge | What is new (the bell's polling), what a notice says |
-| Sign-in: the system browser, the redirect listener, the keychain, renewing the web's session (§5) | The account pages (profile, security, tokens, sessions) as on the web |
+| Sign-in: the system browser, the redirect listener, the stored credential, renewing the web's session (§8) | The account pages (profile, security, tokens, sessions) as on the web |
 | Updates: checking, downloading, verifying, restarting | Nothing |
 | App lock: covering the window, the system's authentication | Nothing; it does not know |
 | The engine process | Nothing; it sees an origin |
 | Deep links and the single instance | Reacting to `nav.open` |
 
-The web hides, inside a shell, the entry points of the site and organisation
-administration (the administration's home, `/admin/…`, an organisation's
-console). A route of the administration opened in a shell shows one line, "The
-administration is on the web", with a button that calls
-`link.openExternal` with the same address on the server. The person's own
-pages (account, security, sessions, tokens, their spaces, preferences) stay.
+Inside a shell the web hides the entry points of site and organisation
+administration; an administration route opened there shows "The
+administration is on the web" with a button that calls `link.openExternal`.
+The person's own pages (account, security, sessions, tokens, spaces,
+preferences) stay. Desktop app lock is not in the first release (the system's
+screen lock covers a desktop); it comes with the phone shells.
 
-### 3.6 Git on the desktop
+### 6.6 Git on the desktop
 
-The engine needs a `git` program. Windows usually has none; macOS has one only
-after the Xcode command-line tools are installed (the shim asks to install
-them); Linux distributions have it as a package. The app therefore ships a git
-of its own on Windows and macOS and names it to the engine with a new flag
-(`--git PATH`, also `PETALBOOK_GIT`), which `gitstore.gitProgram` uses before
-`PATH`. On Linux the package depends on the distribution's git; the AppImage
-carries one. The version the engine needs (partial clone, the allow-list of
-`safegit.go`) sets the minimum. Which git build to ship on each system, and its
-size, are **to verify in the spike**.
+The engine runs a `git` program. Windows usually has none; macOS has one only
+after the Xcode command-line tools are installed; Linux distributions package
+it. The app ships its own git on Windows and macOS and names it to the engine
+with a new flag (`--git PATH`, also `PETALBOOK_GIT`), which
+`gitstore.gitProgram` uses before `PATH`. The `.deb` depends on the
+distribution's git; the AppImage carries one. The engine's needs (partial
+clone, the allow-list of `safegit.go`) set the minimum version. Which build to
+ship, and its size, are **to verify in the spike**.
 
-### 3.7 First milestones
+### 6.7 Shell milestones
 
-Each is small enough to start now. None adds a per-pull-request CI job: the
+They start under the conditions of §4. None adds a per-pull-request CI job: the
 engine side is tested in the existing Go job, the web side in the existing web
 job, and the three-system builds run in `release.yml` on a tag and by manual
 dispatch. Adding any other job is asked first (the project's CI rule).
 
-**D1. The spike** (one person, about two weeks).
+**S1. The spike** (one person, about two weeks).
 
-- A Tauri 2 app with one window. It starts `petalbook serve --space …
-  --app-launch` as a sidecar, passes the secret, waits for the ready line,
-  enters through the ticket, shows the local web app.
+- An Electron app with one window, context isolation and the sandbox on, Node
+  integration off, a preload that exposes only `window.petalbookShell`. It
+  spawns `petalbook-engine serve … --app-launch`, passes the secret, waits for
+  the ready line, enters through the ticket or the custom scheme, and shows the
+  local web app.
 - Quit from the menu and by closing the last window: the engine exits within
-  the timeouts of §3.3, its last commit is made.
+  the timeouts of §6.3, its last commit is made.
 - Kill the shell (`kill -9`, Task Manager): the engine exits by itself within a
   second, no orphan process.
 - Kill the engine while typing: restart from the crash view; what had reached
   the engine is there; the journal replayed.
 - Measure on Windows 11, macOS (the oldest version we support) and two Linux
-  distributions (one LTS from two years ago, one current): installer size, cold
-  start to first paint, memory with one open page, and the editor checklist on
-  WebKitGTK (IME for Chinese and Japanese, selection across blocks, paste from a
-  browser and from an office suite, drag of a block, image upload, the phone
-  layout at a narrow window).
-- Decide §3.4 (loopback or custom scheme) on the measurements.
+  distributions (one LTS from two years ago, one current, including an Ubuntu
+  that restricts unprivileged user namespaces): installer size, cold start to
+  first paint, memory with one open page, the engine's behaviour on Windows and
+  macOS (first runs there), and the editor checklist (IME for Chinese and
+  Japanese, selection across blocks, paste from a browser and from an office
+  suite, drag of a block, image upload, the phone layout at a narrow window).
+- Decide §6.4 (loopback or custom scheme) on the measurements.
 - Done looks like: a short report with the numbers and the decisions, the
   `--app-launch` and `--git` flags merged with their tests, the shell in
   `apps/desktop/` building on all three by manual dispatch.
 - Tests: Go tests of `--app-launch` (the ready line; stdin closed → normal stop
-  with the commit made; a request without the cookie refused; a ticket used
-  twice refused; an expired ticket refused); a shell unit test (Rust) of the
-  supervisor's timeouts with a fake engine. The kill tests are a written
-  checklist run by hand on each system once, recorded in the report.
+  with the commit made; no cookie, a reused or an expired ticket refused);
+  TypeScript tests of the supervisor's timeouts with a fake engine and of the
+  bridge's sender and payload checks. The kill tests are a written checklist
+  run by hand once per system, recorded in the report.
 
-**D2. Sign-in to a server account.**
+**S2. Sign-in to a server account.**
 
 - Server: the app client and the `app` resource on the authorization server,
   the handoff into a web session, revocation, the minimum client version
-  (§5.3, §7). The authorization server runs for apps even while MCP is off.
+  (§8.3, §10). The authorization server runs for apps even while MCP is off.
 - Shell: the system browser with PKCE, the loopback redirect, the refresh token
-  in the keychain, a window that opens the server's web app with the handed-off
-  session, renewal on 401, sign-out.
-- Web: `shell.ts` (§4.1), the hidden administration, `account.*` calls instead
+  stored as §8.4 says, a window that opens the server's web app with the
+  handed-off session, renewal on 401, sign-out.
+- Web: `shell.ts` (§7.1), the hidden administration, `account.*` calls instead
   of the sign-in page.
 - Done looks like: sign in with a password, a passkey in the browser, Google,
   and an organisation's SAML; the app's session appears in the person's list of
-  sessions as "PetalBook for macOS", and ending it there signs the app out;
-  an organisation that turns on single sign-on only refuses the app's grant
-  made without it, and the app asks to sign in again.
-- Tests: Go tests in the existing go job, written like `internal/oauth`'s and
+  sessions as "PetalBook for macOS", and ending it there signs the app out; an
+  organisation that turns on single sign-on only refuses the app's grant made
+  without it, and the app asks to sign in again.
+- Tests: Go tests like `internal/oauth`'s and
   `internal/api/signin_oauth2_flow_test.go`: the full flow with a fake loopback
-  redirect; the handoff ticket single use and expiry; the session ends with the
-  grant; an `/mcp` token refused by the handoff and an `app` token refused by
-  `/mcp`; `ssoOnly` refusing an old grant; a client below the minimum refused.
-  Web tests with a fake bridge in the existing web job.
+  redirect; the ticket single use and expiry; the session ends with the grant;
+  `/mcp` and `app` tokens each refused on the other's route; `ssoOnly` refusing
+  an old grant; a client below the minimum refused. Web tests with a fake
+  bridge.
 
-**D3. Packaging, signing, update.**
+**S3. Packaging, signing, update.**
 
-- Windows: NSIS per-user installer (no administrator rights), signed.
-  macOS: a universal `.app` in a `.dmg`, signed with Developer ID and
-  notarised. Linux: AppImage (self-updating) and `.deb` (updated by the
-  package manager).
-- The updater with its own signing key (kept like the release key), a static
-  JSON feed with `stable` and `beta` channels.
+- Windows: NSIS per-user installer (no administrator rights), signed. macOS: a
+  universal `.app` in a `.dmg`, signed with Developer ID and notarised. Linux:
+  AppImage and `.deb`; packaging by electron-builder (Electron Forge is the
+  alternative; chosen in S1).
+- Updates by `electron-updater` from a static feed with `stable` and `beta`
+  channels; how each update's integrity is checked is §11.
+- Electron fuses set at packaging: `RunAsNode` off, the Node inspector
+  arguments off, the asar integrity check and "only load the app from asar" on
+  (exact names **to verify** against the pinned version).
 - Done looks like: install fresh, then update from the previous version, on
-  each system, without the person doing more than "Restart"; an update with a
-  bad signature is refused; the engine's data is untouched by an update.
+  each system, without the person doing more than "Restart"; an update that
+  fails its check is refused; the engine's data is untouched by an update.
 - Tests: the release workflow builds and signs on three runners on a tag; a
-  manual-dispatch run publishes to the `beta` channel; the update from the
-  previous beta is checked by hand once per system and recorded in the release
-  notes.
+  manual dispatch publishes to `beta`; the update from the previous beta is
+  checked by hand once per system and recorded in the release notes.
 
-After these: several local spaces in one engine; own-repository sync (§6.2);
-offline copies of server spaces (§6.3).
+After these: offline copies of server spaces (§9.3).
 
-## 4. The contract between a shell and the web content
+## 7. The contract between a shell and the web content
 
-### 4.1 How the web knows it is in a shell
+### 7.1 How the web knows it is in a shell
 
-The shell injects, before any page script runs, one global object:
-`window.petalbookShell`. In Tauri it is an initialization script that wraps
-Tauri's IPC; in any other shell it is that shell's equivalent (a preload with a
-context bridge in Electron, a user script in a native WKWebView or Android
-WebView). The web never imports a framework's package: it reads only this
-object, through one module, `web/src/lib/shell.ts`. Without the object the web
-is in a browser and behaves exactly as today.
+The shell provides, before any page script runs, one global object:
+`window.petalbookShell`. In Electron it is exposed by the preload with
+`contextBridge.exposeInMainWorld`, as functions that call `ipcRenderer.invoke`
+and never hand the page `ipcRenderer` itself; in a native WKWebView or Android
+WebView it is a user script over the platform's message channel; in Tauri, an
+initialization script over its IPC. The web never imports a framework's
+package: it reads only this object, through one module, `web/src/lib/shell.ts`.
+Without the object the web is in a browser and behaves exactly as today.
 
 ```ts
 interface PetalbookShell {
@@ -428,9 +584,9 @@ wrapper has the browser's behaviour as its fallback, so a caller writes one
 line and never tests for the shell itself.
 
 The server should also know, for naming sessions: an app session is made by
-the handoff (§5.3), which records the client, so no user-agent sniffing.
+the handoff (§8.3), which records the client, so no user-agent sniffing.
 
-### 4.2 Calls and events, version 1
+### 7.2 Calls and events, version 1
 
 Calls (web to shell):
 
@@ -476,13 +632,14 @@ them on desktop):
 App lock and biometrics have no call at all: the shell covers the window and
 unlocks it; the web neither knows nor can bypass it.
 
-### 4.3 Rules for the bridge
+### 7.3 Rules for the bridge
 
-- **Only two origins may call it**: the local place's own origin (§3.4) and the
-  official server's origin, in the top frame. A call from any other origin, or
-  from a frame, is refused as `denied` in the shell's code, whatever the
-  framework's capabilities say (Tauri cannot tell a frame from the window on
-  Linux; see §8).
+- **Only two origins may call it**: the local place's own origin (§6.4) and the
+  official server's origin, in the top frame. The main process checks every
+  call's sender (`event.senderFrame`: the top frame of a window it made, with
+  an allowed origin) and refuses anything else as `denied`, whatever else is
+  configured. The preload is not run in subframes, which is Electron's default
+  and stays so.
 - **Nothing in it reads or writes files, starts programs, or returns secrets.**
   `link.openExternal` accepts only http, https and mailto, and the shell shows
   links to other hosts in the system browser, so the worst a hostile page can
@@ -490,7 +647,7 @@ unlocks it; the web neither knows nor can bypass it.
 - **Payloads are checked by the shell** (types, lengths, a path must start with
   `/` and not `//`), as the server checks request bodies.
 
-### 4.4 Versions of the contract
+### 7.4 Versions of the contract
 
 - `bridge` is a major version. A call is never changed in place: a new shape is
   a new name (`notify.show2`), and the old name stays while any supported shell
@@ -499,22 +656,22 @@ unlocks it; the web neither knows nor can bypass it.
   `calls` and `events`.
 - `bridge` changes only when the envelope itself changes (how `call` and `on`
   work). Then the server's web keeps both majors until the minimum client
-  version (§7) has passed every shell of the old one.
+  version (§10) has passed every shell of the old one.
 - The bundled web and its shell come from the same release, so the local place
   never meets an unknown version; the server's web meets every app version at
   or above the minimum, which is why every call has a fallback.
 
-## 5. Sign-in for native clients
+## 8. Sign-in for native clients
 
-### 5.1 The choice
+### 8.1 The choice
 
-| | Sign-in inside the webview, cookies | The system browser, authorization code with PKCE |
+| | Sign-in inside the window, cookies | The system browser, authorization code with PKCE |
 |---|---|---|
 | Providers | Google refuses sign-in in embedded webviews; other providers may; organisations' SAML pages work but without the person's password manager | Every provider works as in the browser, with the browser's saved passwords, passkeys and the identity provider's existing session |
-| Passkeys | WebView2: to verify; WKWebView: only with an associated-domains entitlement (**to verify**); WebKitGTK: no WebAuthn (WebKit bug 205350 is open as of the check) | The browser's own |
+| Passkeys | Depends on the shell's webview (**to verify** for Electron on each system) | The browser's own |
 | Trust | The person types the password into our window, which they cannot check is the real site | The person sees the real address in their own browser |
-| Where the credential lives | The webview's cookie store on disk | The system keychain |
-| Server work | None | Some (§5.3) |
+| Where the credential lives | The window's cookie store on disk | The system's credential store (§8.4) |
+| Server work | None | Some (§8.3) |
 
 **Decision proposed: the system browser, authorization code with PKCE**
 (RFC 8252), against the authorization server that already exists. The redirect
@@ -526,7 +683,7 @@ desktop any program can register a scheme and an AppImage loses its
 registration when moved, so loopback is the desktop choice; phones use claimed
 https links or a private-use scheme, decided with the phone shells.
 
-### 5.2 The flow
+### 8.2 The flow
 
 1. The shell makes a PKCE verifier and `state`, opens the system browser at
    `https://<official>/oauth/authorize?client_id=<app client>&redirect_uri=http://127.0.0.1:<port>/callback&code_challenge=…&code_challenge_method=S256&resource=https://<official>/api/app&state=…`.
@@ -548,14 +705,14 @@ https links or a private-use scheme, decided with the phone shells.
    refresh token (rotating, as now) and repeats step 4. The person sees no
    sign-in page.
 
-### 5.3 What the server has and what is missing
+### 8.3 What the server has and what is missing
 
 Has: the authorize and token endpoints, PKCE S256, loopback redirects with any
 port, private-use schemes, rotating refresh tokens with a grace period, the
 consent page in the web, grants listed and revocable in the account, the proof
 recorded on a grant and `gateGrant` against an organisation's single sign-on.
 
-Missing, all small and each tested in D2:
+Missing, all small and each tested in S2:
 
 1. **The authorization server for apps while MCP is off.** It is made only with
    `Machine` on. Apps need it whenever the site has a public URL.
@@ -577,9 +734,9 @@ Missing, all small and each tested in D2:
    The session is fresh for the step-up only if the sign-in in step 2 was
    within ten minutes, by the existing rule of the proof's time.
 5. **Revocation by the client**: `POST /oauth/revoke` (RFC 7009) for sign-out
-   from the app, so the refresh token dies on the server, not only in the
-   keychain.
-6. **The client version** on every app call (§7).
+   from the app, so the refresh token dies on the server, not only on the
+   device.
+6. **The client version** on every app call (§10).
 
 Why a handoff into a cookie session, rather than bearer tokens on `/api`: the
 web app, the cross-site checks, the step-up, view-as refusal, the sessions
@@ -587,93 +744,87 @@ list and every route's access rules are built and tested for sessions. A
 second kind of credential on every person route would double that surface. The
 handoff adds one route and keeps one way of being signed in on the web.
 
-### 5.4 Keeping and ending the credential
+### 8.4 Keeping and ending the credential
 
-- **The refresh token is kept in the system keychain**: macOS Keychain, Windows
-  Credential Manager, the Secret Service on Linux (GNOME Keyring, KWallet).
-  Where there is no Secret Service, the app does not write the token anywhere
-  and asks the person to sign in at each launch. Access tokens and tickets live
-  in memory only. Which Rust library, and its behaviour on each system, **to
-  verify in the spike**.
-- **The window's session cookie** is a session cookie (no `Max-Age`) for app
-  sessions, so the webview does not need to keep it across launches; a new one
-  is handed off at each launch. Whether each webview drops session cookies on
-  exit **to verify**; if one does not, the server's short life for app sessions
-  bounds the exposure.
-- **Sign-out in the app** revokes the refresh token (5.3 item 5), ends the
-  session, deletes the keychain entry and clears the account place's webview
-  data.
+- **The refresh token is protected by the system's credential store**:
+  Electron's `safeStorage` encrypts it with a key held by the macOS Keychain,
+  Windows DPAPI or the Linux Secret Service, and the encrypted value is kept in
+  the app's data directory. On Linux without a real backend (`safeStorage` can
+  fall back to a fixed key; detection **to verify**) the token is not written
+  and the person signs in at each launch. Access tokens and tickets live in
+  memory only.
+- **The window's cookie** for an app session has no `Max-Age`; a new one is
+  handed off at each launch. If Electron keeps session cookies across exits
+  (**to verify**), the server's short life for app sessions bounds the
+  exposure.
+- **Sign-out in the app** revokes the refresh token (8.3 item 5), ends the
+  session, deletes the stored token and clears the account place's session
+  data (cookies and storage of its partition).
 - **Revocation elsewhere** (the person ends the session on the web, an
   administrator ends their sessions, the account is disabled): the next refresh
   fails, the shell shows the place as signed out, and the local spaces are
   untouched.
 
-### 5.5 Step-up, single sign-on, app lock
+### 8.5 Step-up, single sign-on, app lock
 
 - **Step-up.** The account pages in the app ask for re-verification as on the
-  web. Password and a mailed code work in every webview. A passkey works where
-  the webview supports WebAuthn for the server's domain; elsewhere the web hides
-  that method (`web/src/lib/webauthn.ts` already tests for WebAuthn before offering it). "Verify with the
-  organisation's sign-in" calls `account.reauthenticate`: the shell runs 5.2
-  again in the system browser, the new session is fresh, and the window
-  replaces its session. Most acts that count single sign-on are an
-  organisation's administration, which is not in the app.
+  web. Password and a mailed code work everywhere; a passkey where the window
+  supports WebAuthn for the server's domain (the web already hides it
+  elsewhere, `web/src/lib/webauthn.ts`). "Verify with the organisation's
+  sign-in" calls `account.reauthenticate`: the shell runs 8.2 again in the
+  system browser and the window takes the new, fresh session. Most acts that
+  count single sign-on are administration, which is not in the app.
 - **Single-sign-on-only organisations.** The sign-in in step 2 is the
-  organisation's own, in the browser, so it meets its rule; the grant records
-  that proof. When the organisation turns the rule on later, `gateGrant` already
-  refuses a grant made without it, and the shell asks to sign in again.
+  organisation's own, in the browser, so it meets the rule, and the grant
+  records that proof. When the rule is turned on later, `gateGrant` refuses a
+  grant made without it and the shell asks to sign in again.
 - **App lock gates the interface; it is not the credential.** It covers the
-  window at launch and after a chosen idle time, and unlocks by the system's
-  authentication (Touch ID, Windows Hello; on Linux a PIN of the app). The
-  refresh token's protection is the keychain's. The server does not know about
-  app lock and never asks for it. While locked, the shell does not hand off a
-  session. Desktop app lock is §10 Q4.
+  window at launch and after a chosen idle time and unlocks by the system's
+  authentication. The server does not know about it; while locked, the shell
+  hands off no session. Desktop timing: §6.5.
 
-## 6. Offline and sync
+## 9. Offline and sync
 
-### 6.1 What the engine and Git give now
+### 9.1 What the engine and Git give now
 
-- **A local space in single-user mode works fully offline**: the repository,
-  the index (search, lists, links), drafts in the state database, history, all
-  on the machine.
-- **Nothing syncs.** Single-user mode refuses a remote. The remote mode of
-  accounts mode is "the remote is the truth": every write is pushed before it
-  is answered (`internal/space/remote.go`), so with the network gone a write
-  is refused (`UnavailableError`, state `offline`). That is right for a server;
-  it is the opposite of what an offline client needs.
+- **A local space in single-user mode works fully offline**: repository,
+  index, drafts, history, all on the machine.
+- **Nothing syncs.** Single-user mode refuses a remote; accounts mode's remote
+  is "the truth" (§4), so offline a write is refused (`UnavailableError`,
+  state `offline`).
 - **Designed, not built**: two devices on one repository with fetch, merge,
   push, a three-way merge per page by its ID, conflict copies, and "a change
   beats a deletion"
   ([storage-and-sync.md §4.7](storage-and-sync.md#47-two-devices-using-the-same-repository-of-their-own-owner-2026-11-23));
-  the same merge for drafts on the server (the 4.2 item of §4.6 that was never
+  the same merge for drafts on the server (the 4.2 item of its §4.6 that was never
   done).
 - **Partial clone** (`--filter=blob:none`) and the attachment repository with a
   bounded cache exist on the server (3.1) and are engine code.
 
 Gaps for a desktop client:
 
-| Gap | Why it matters |
-|---|---|
-| Sync for a local space (the §4.7 mode) | Own-repository sync, and the base for server spaces offline |
-| The per-page three-way merge and conflict copies | Without it any sync either refuses or loses one side |
-| Several spaces in single-user mode | One engine per space is a stopgap |
-| Drafts | A draft in the app's engine is local; it becomes a commit locally and syncs as a commit. Server drafts of the same person are not seen offline (correct: they are the other device's typing) |
-| Attachments | Offline only what is cached; the bounded cache exists for the attachment repository on the server and must be reused in the engine |
-| Notifications | Server-only (`/api/notifications`); an offline place has none, and a local place has none at all |
-| Search index | Already local per space; nothing to add |
+| Gap | Why it matters | Where it is closed |
+|---|---|---|
+| A client-only engine | The client may not ship server code | E1 |
+| Several spaces in one engine | One process per space is not a release shape | E2 |
+| Sync for a local space (the mode of storage-and-sync §4.7), with the per-page three-way merge and conflict copies | Own-repository sync, and the base for server spaces offline; without the merge any sync either refuses or loses one side | E2 |
+| Drafts | A draft in the app's engine is local; it becomes a commit locally and syncs as a commit. Server drafts of the same person are not seen offline (correct: they are the other device's typing) | E1 (the draft engine moves down) |
+| Attachments | Offline only what is cached; the bounded cache must be reused in the engine | After E2 |
+| Notifications | Server-only (`/api/notifications`); a local place has none | Not needed |
+| Search index | Already local per space | Nothing to add |
 
-### 6.2 First: local spaces and the person's own repository
+### 9.2 First: local spaces and the person's own repository (E2)
 
-Build the §4.7 mode in the engine: a space whose repository follows a remote
+Build the storage-and-sync §4.7 mode in the engine: a space whose repository follows a remote
 **later**, not at once. Each change is a local commit; sync is fetch, merge per
 page, push, at open, on a timer, after an edit and by hand; a rejected push
 fetches and merges again; never a forced push. It needs no server change and no
 sign-in, it is what local mode with "connect your own repository" already
 promises, and the merge it needs is the same merge server spaces offline need.
-The merge lives in the engine packages, as §4.7 says, so the server uses the
+The merge lives in the engine packages, as that section says, so the server uses the
 same code for its drafts later.
 
-### 6.3 Then: server spaces offline on desktop
+### 9.3 Then (after S): server spaces offline on desktop
 
 The app keeps, for the spaces the person marks "Keep on this computer", a clone
 inside its engine, shown in the local place, with a sync state per space.
@@ -703,28 +854,27 @@ person export unsynced changes before removing it.
 **Conflicts are shown** as on the server: a conflict copy is a page next to the
 original, named so it sorts beside it, with a notice in the space and in the
 app's sync state ("2 pages were changed on both sides; both versions kept").
-Nothing is overwritten and nothing is silently dropped, so the rule
-"never implicitly drop a draft" holds offline too.
+Nothing is overwritten and nothing is silently combined, so the rule "never
+implicitly drop a draft" holds offline too.
 
 Offline content is never evicted while it has unsynced changes, whatever the
 cache limit.
 
-### 6.4 What to build first
+### 9.4 Left open for mobile
 
-1. The merge and conflict copies in the engine (shared, tested on both sides).
-2. The §6.2 sync mode for local spaces.
-3. Then C: the read path and `apply` on the server, the "keep on this computer"
-   choice in the app.
+How a phone holds an engine is a separate design. What the peers show (§2):
+Anytype links the same Go core into its native iOS and Android apps with
+`gomobile bind`, leaving its server out by a build tag; AFFiNE and AppFlowy
+link a Rust core the same way; Standard Notes, Obsidian and Logseq keep the
+core in JavaScript inside a webview shell. For PetalBook, a gomobile build of
+the engine and client packages has a working precedent; what it does not have
+is a `git` program on a phone, which the engine runs today (§6.6), so a phone
+engine needs Git in-process or a different store, and that is the question the
+mobile design must answer first. This document fixes only what a phone reuses:
+the bridge (§7), the sign-in (§8, with its own redirect form), and the server's
+side of offline (§9.3 C), which does not care what the client's engine is.
 
-### 6.5 Left open for mobile
-
-How a phone holds an engine (gomobile, a smaller engine, or no engine and a
-different store) is a separate design. This document fixes only what a phone
-reuses: the bridge (§4), the sign-in (§5, with its own redirect form), and the
-server's side of offline (§6.3 C), which does not care what the client's
-engine is.
-
-## 7. Updates and compatibility
+## 10. Updates and compatibility
 
 Three parts, three update paths:
 
@@ -732,7 +882,7 @@ Three parts, three update paths:
 |---|---|---|
 | The shell, the engine and the bundled web | An app release (auto-update) | Each other: built together, never negotiated |
 | The server and its web | A server deploy | Each other: served together |
-| Between them | | The bridge (§4.4), and the app's calls to the server (sign-in, handoff, later sync) |
+| Between them | | The bridge (§7.4), and the app's calls to the server (sign-in, handoff, later sync) |
 
 The rule:
 
@@ -748,104 +898,122 @@ The rule:
   continue" with Update, and the account place stays closed until updated. The
   local place keeps working, and unsynced changes are kept for after the
   update: an old app never loses data, it only stops writing to the server.
-- **An app newer than the server** reads `api`; what the server lacks is hidden
-  (for example "keep on this computer" against a server without §6.3). It never
-  blocks.
-- **The server's web inside an older shell** finds calls missing in `calls` and
-  uses its fallbacks. Raising `min` is how old shells are retired; the web may
-  drop a fallback only after `min` has passed every shell that needed it.
-- The minimum is raised only for a security or data reason, not to push people
-  to new features.
+- **An app newer than the server** reads `api` and hides what the server lacks
+  (for example "keep on this computer" without §9.3). It never blocks.
+- **The server's web inside an older shell** uses its fallbacks for calls
+  missing in `calls`; a fallback is dropped only after `min` has passed every
+  shell that needed it.
+- The minimum is raised only for a security or data reason. A Chromium
+  security fix is a reason for an app release of its own.
 
-## 8. Security review points
+## 11. Security review points
 
+- **The client carries no server code** (§1, §5), so a flaw in accounts,
+  administration or provider code cannot be reached on a person's machine, and
+  the open client does not ship the closed server.
 - **Loopback exposure.** Other users of the machine can reach a loopback port,
-  and so can any web page through the browser. Option 2 of §3.4 opens no port.
+  and so can any web page through the browser. Option 2 of §6.4 opens no port.
   Option 1 needs the per-launch secret on every request, the existing `Host`
   check against DNS rebinding, the cross-site checks, and a secret that is
   never in a URL, argv or the environment. Processes of the same user are
   outside the model: they can read the repository files directly.
+- **Electron hardening, ours to keep.** In every window context isolation and
+  the sandbox on, Node integration off, `webSecurity` on; one preload exposing
+  only `petalbookShell`, never `ipcRenderer` or any Electron or Node object;
+  every IPC handler checks its sender (§7.3); the CSPs already served; a
+  session permission handler denying camera, microphone, geolocation and the
+  rest; fuses set at packaging (§6.7 S3); a supported Electron release. The
+  shell is checked against Electron's security checklist at S1 and at each
+  Electron major upgrade.
 - **The bridge as an attack surface.** Allowed origins are the local place's
-  origin and the official server's, top frame only, checked in the shell's own
-  command code. The server's pages that show third-party frames are the
-  captcha widgets on sign-in and registration; in the app those pages are in
-  the system browser, never in the window. Tauri's documented limit (on Linux
-  it cannot tell a frame from the window) is why the shell checks the frame
-  itself where the webview lets it, and why the bridge has nothing dangerous
-  in it (§4.3).
-- **Navigation.** The window may show only its place's origin. Any navigation
-  or new-window request to another origin is cancelled and handed to the
-  system browser. The server's CSP stays as it is (`frame-ancestors 'none'`,
-  `connect-src 'self'`). The window never shows a provider's sign-in page.
+  and the official server's, top frame only, checked in the main process. The
+  server's pages with third-party frames (captcha on sign-in and registration)
+  are in the system browser, never in the window. The bridge has nothing
+  dangerous in it (§7.3), so a missed check exposes little.
+- **Navigation.** The window may show only its place's origin. `will-navigate`
+  and the window-open handler cancel any navigation or new window to another
+  origin and hand http and https links to the system browser
+  (`shell.openExternal`, only after the scheme check). The server's CSP stays
+  as it is (`frame-ancestors 'none'`, `connect-src 'self'`). The window never
+  shows a provider's sign-in page.
 - **The engine's cross-site rules** stay on in app launch mode; only the
-  secret is added.
-- **Auto-update integrity.** Updates are verified with the updater's signature
-  key (mandatory in Tauri) on top of the systems' code signing; the feed is
-  https only; a downgrade is refused. The private keys live only in the release
-  environment's secrets, with an offline backup: losing the updater key strands
-  every installed app.
-- **Secrets at rest.** The refresh token only in the keychain; no plain-text
-  fallback. The launch secret only in memory. The repositories and the state
-  database are as private as the person's other files; the app does not
-  encrypt them (disk encryption is the system's).
+  secret, and for option 2 the custom origin, are added.
+- **Auto-update integrity.** Unlike Tauri, Electron has no update signature
+  apart from the systems' code signing: macOS checks the update's code
+  signature; on Windows `electron-updater` checks the installer's publisher;
+  for a Linux AppImage there is only the feed's hash over https (exact checks
+  **to verify**). The feed is https only and a downgrade is refused. Whether to
+  add our own signature over the feed, checked by the shell before applying
+  any update, is decided in S3; such a key lives only in the release
+  environment's secrets, with an offline backup.
+- **Linux sandbox.** Chromium's sandbox on Linux needs unprivileged user
+  namespaces or a setuid helper; some distributions restrict the former. The
+  app must not ship with the sandbox off to get around it (**to verify** how
+  the AppImage and `.deb` behave on such a distribution, S1).
+- **Secrets at rest.** The refresh token only through the system's credential
+  store (§8.4); no plain-text fallback. The launch secret only in memory. The
+  repositories and the state database are as private as the person's other
+  files; the app does not encrypt them (disk encryption is the system's).
 - **Crash logs** carry the engine's and shell's own messages, versions and
   stack traces, never page text, titles, paths of pages, URLs with tickets or
-  tokens. The engine's log lines are reviewed for this before D1 ships (they
+  tokens. The engine's log lines are reviewed for this before S1 ships (they
   are written for an operator, who may see paths); the shell redacts query
-  strings. Reports are written to a local file; sending them anywhere is §10
-  Q5.
+  strings. Reports are written to a local file; sending them anywhere is §13
+  Q4.
 - **Deep links** are untrusted input: a link may only open a path in a place
   (`nav.open`), never sign in, sign out, change a setting or start a sync.
 - **The sign-in redirect listener** accepts one request, on `127.0.0.1` only,
   checks `state` and `iss`, and closes; PKCE makes a stolen code useless.
-- **The git binary** the app ships is verified by the app's own signature like
+- **The git binary** the app ships is covered by the app's code signature like
   the rest of the bundle; the engine runs only that one (`--git`).
 
-## 9. Repository and build layout
+## 12. Repository and build layout
 
-**For now: `apps/desktop/` in this repository.** The engine and the web are
-here, and a teammate can start today without a second repository's release
-process. It contains the Tauri project (`src-tauri/`), the injected bridge
-script, and a build script that:
+**E1 to S: this repository.** `cmd/petalbook-engine` beside `cmd/petalbook`;
+the client layer under `internal/` in the client set of the boundary test;
+`apps/desktop/` for the shell. The shell holds the Electron main process and
+preload in TypeScript, the packaging config, and a build script that:
 
-1. runs `make release` with the target's `GOOS`/`GOARCH` (the engine with the
-   web embedded, `CGO_ENABLED=0`);
-2. places it as the sidecar with its target-triple name;
-3. places the git build for the target;
-4. runs the Tauri build.
+1. builds `petalbook-engine` with the web embedded (the engine's form of
+   `make release`) for the target's `GOOS`/`GOARCH`, `CGO_ENABLED=0`;
+2. places it, and the git build for the target, as extra resources outside the
+   asar archive (an executable cannot run from inside it);
+3. runs the packager for the target.
 
 The shell depends on no Go package and the web depends on no shell package;
-the only links are the `--app-launch` protocol (§3.3) and the bridge (§4), both
-written in docs/api.md when D1 lands.
+the only links are the `--app-launch` protocol (§6.3) and the bridge (§7),
+both written in docs/api.md when S1 lands.
 
-**Later: the public PetalBook-App repository** (engine, web, apps), as the
-open-source split plans. Two things move with it: the shell, and a
-**client-only engine binary** (`cmd/petalbook-engine`) that serves the local
-API without the server-only packages, which the boundary test
-(`internal/boundary/boundary_test.go`) already keeps apart for the engine
-packages. Until then the sidecar is the full `petalbook` binary in single-user
-mode; it is larger than it needs to be and carries server code into an open
-client, which is acceptable only while both are in one public repository.
+**R: the public PetalBook-App repository** (engine and client packages, web,
+apps), when the storage rounds of §4 are done, and before the server goes
+private and before the first outward app release. The boundary test is what
+makes the split mechanical: the engine and client sets move, and the server
+depends on them as a module. Until R, the server and the client share one
+repository; nothing private may enter the engine or client sets in the
+meantime.
 
-**CI.** Per pull request: nothing new. The `--app-launch`, `--git`, handoff and
-sync tests run in the existing Go job; `shell.ts` and the hidden
-administration in the existing web job. The Tauri shell's own Rust tests run
-in the desktop build. The desktop builds for three systems run in
-`release.yml` on a tag and by manual dispatch. A per-pull-request desktop
-build job, if wanted later, is asked first.
+**CI.** Per pull request: nothing new. The engine command, `--app-launch`,
+`--git`, handoff and sync tests run in the existing Go job; `shell.ts` and the
+hidden administration in the existing web job. The shell's own TypeScript
+tests run in the desktop build. The desktop builds for three systems run in
+`release.yml` on a tag and by manual dispatch. A per-pull-request desktop build
+job, or the engine's contract run in CI, is asked first.
 
-## 10. Open questions for the owner
+## 13. Open questions for the owner
 
 Each has a recommendation, so work can start before the answer.
 
 1. **Server spaces in the app show the server's own web app, loaded live from
    the server.** This is what makes server updates reach the app without a
    release, and it means the app needs the network for server spaces until
-   §6.3. *Recommendation: yes.*
-2. **Linux on the system webview.** If the D1 spike finds the editor not good
-   enough on WebKitGTK, do we (a) ship Windows and macOS first and Linux later,
-   (b) ship Linux on Electron, or (c) ship Linux as is with a note?
-   *Recommendation: (a); a second shell framework doubles the shell work.*
+   §9.3. *Recommendation: yes.*
+2. **The open-source licence, and when the server goes private.** The licence
+   decides what others may do with the client and its engine; the date decides
+   how long the public history carries server code. *Recommendation: decide the
+   licence before R so the new repository starts under it, keeping the CLA so
+   it can be changed later; make the server private on the day R lands, not
+   before (until R the engine and the server share one repository) and not
+   long after.*
 3. **Signing identities and the update feed.** Under whose name are the Apple
    Developer account and the Windows signing identity (the legal entity the CLA
    assigns to, or a maintainer for now), and where is the update feed (the
@@ -853,35 +1021,39 @@ Each has a recommendation, so work can start before the answer.
    the entity the CLA names, once it exists; until then unsigned beta builds
    for the team only; the feed on the official domain, so the repository can
    move without breaking installed apps.*
-4. **App lock on desktop in the first release.** *Recommendation: not in the
-   first release; the system's screen lock covers a desktop; it comes with the
-   phone shells, where it matters more, and the desktop gets it from the same
-   design.*
-5. **Crash reports.** *Recommendation: local files only in the first release,
+4. **Crash reports.** *Recommendation: local files only in the first release,
    with a "copy report" button; no sending anywhere until there is a privacy
    statement (5.15) that names it, and then only by the person's explicit
    choice.*
+5. **Linux in the first release.** With Electron the editor risk of WebKitGTK
+   is gone; what is left is packaging (AppImage and `.deb`), updates (no
+   updater from Electron itself), the sandbox on distributions that restrict
+   user namespaces, and the credential store without a Secret Service.
+   *Recommendation: yes, AppImage and `.deb`, if S1 shows the sandbox and the
+   credential store work on the two distributions measured; otherwise Windows
+   and macOS first and Linux in the next release.*
 
-## 11. To verify in the spike
+## 14. To verify in the spike
 
 Facts this design relies on that could not be checked from documentation:
 
-- WebKitGTK: the D1 editor checklist, and the version each supported
-  distribution ships.
-- WebAuthn in WebView2, WKWebView (associated domains?) and WebKitGTK (WebKit
-  bug 205350 was open when checked).
-- Whether Tauri kills a sidecar when the app exits (the design does not rely
-  on it).
-- Tauri custom schemes: streaming large bodies, cookies, `localStorage`, the
-  origin the page gets (`http://<scheme>.localhost` on Windows).
-- Downloads through Tauri on each webview; `<input type=file>` and HTML drag
-  and drop with Tauri's file-drop handling off.
-- That the initialization script runs before page scripts on every navigation.
-- Whether each webview drops session cookies on exit.
-- The updater plugin's Rust requirement (the docs said 1.94); the current
-  Tauri and Electron versions to pin; installer sizes and memory of both.
-- The keychain library per system, and Linux without a Secret Service.
-- The git build to ship on Windows and macOS, its size, the oldest git the
-  allow-list accepts.
 - The engine on Windows and macOS: it cross-compiles, but CI tests only Linux
   and it has not been run on either.
+- Electron's custom scheme through `protocol.handle`: streaming of large
+  request bodies and of downloads, cookies and `localStorage` under the
+  privileged `standard` scheme, and the origin the engine sees.
+- Downloads (`will-download`), file pickers and drag and drop in a sandboxed
+  renderer; the preload running before page scripts on every top-frame
+  navigation and not in subframes; session cookies dropped on exit; WebAuthn in
+  the window on each system.
+- `safeStorage` on each system, and how to tell a real Linux backend from the
+  fallback on the pinned version.
+- `electron-updater`: which checks it makes on each system (code signature,
+  publisher, hash), AppImage and `.deb` behaviour, and whether a signature of
+  our own over the feed is practical.
+- The Chromium sandbox on a distribution that restricts unprivileged user
+  namespaces, for the AppImage and the `.deb`.
+- The current Electron version to pin, its fuse names, the installer sizes and
+  memory with one open page on each system.
+- The git build to ship on Windows and macOS, its size, the oldest git the
+  allow-list accepts.
