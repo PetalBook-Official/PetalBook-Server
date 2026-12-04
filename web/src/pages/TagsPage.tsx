@@ -73,7 +73,7 @@ export default function TagsPage() {
             }}
             placeholder={t.tags.search}
             aria-label={t.tags.search}
-            className={`min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-search-cancel-button]:hidden ${touchHeight}`}
+            className={`w-full shrink-0 rounded-md border border-input bg-background px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-search-cancel-button]:hidden @md:w-auto @md:min-w-0 @md:flex-1 ${touchHeight}`}
           />
           <div
             role="radiogroup"
