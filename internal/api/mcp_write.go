@@ -12,7 +12,7 @@ import (
 )
 
 func (t *mcpTools) addWriteTools() {
-	addTool(t, "page_create", "Make a page. Everything but space is optional; the server picks the id, the creation date and the file name, and applies the folder's template as the app does (template: \"\" for none). props are header fields that are not built in. A requestId makes a repeated call (a retry) return the first result instead of making a second page. Needs write.", true, map[string]string{"props": "object"}, t.pageCreate)
+	addTool(t, "page_create", "Make a page. Everything but space is optional; the server picks the id, the creation date and the file name, and applies the folder's template as the app does (template: \"\" for none). cover is the address of the cover image (a path of the space or a web address). props are header fields that are not built in. A requestId makes a repeated call (a retry) return the first result instead of making a second page. Needs write.", true, map[string]string{"props": "object"}, t.pageCreate)
 	addTool(t, "page_update", "Change a page. baseRev is the rev from page_get or a page item (required): if the page changed since, the answer is conflict, with the current rev, and nothing is written. Say what changes and the rest stays byte for byte: title, subtitle, source, tags, type, cover (the address of the cover image, one line: a path of the space or a web address; \"\" removes it), set and unset for other header fields, and the body, either whole (body) or as edits, a list of {old, new} replacements applied in order, each old text occurring exactly once (edit_no_match or edit_ambiguous otherwise; nothing is written). Use edits for a change to a long text. A change of title renames the file and the links to it follow. Needs write.", true, map[string]string{"set": "object"}, t.pageUpdate)
 	addTool(t, "page_move", "Move a page to a folder (made if needed; \"\" is the top level). The links to the page follow. With baseRev the answer is conflict if the page changed since. Needs write.", true, nil, t.pageMove)
 	addToolWith(t, "tag_rename", "Give a tag another name in every page that has it, in the templates and in the tags file (its colour and saved views go with it), as one change. pages is the number of pages the tag is on now (from tags_list): if it is on another number, the answer is tag_changed with the current number and nothing is written. If a tag named to exists already the answer is exists: use tag_merge. Tags match exactly (a does not match a/b, and Foo is not foo). Needs write.", true, toolHints{idempotent: true}, nil, t.tagRename)
@@ -103,6 +103,7 @@ type createIn struct {
 	Source    []string        `json:"source,omitempty" jsonschema:"where the text comes from: a list, like tags"`
 	Tags      []string        `json:"tags,omitempty"`
 	Type      string          `json:"type,omitempty" jsonschema:"the page type, from types_list"`
+	Cover     string          `json:"cover,omitempty" jsonschema:"the address of the page's cover image, one line: a path of the space (as an image in the body is written) or a web address"`
 	Props     json.RawMessage `json:"props,omitempty" jsonschema:"an object of other header fields, e.g. the typed fields of the type"`
 	Body      string          `json:"body,omitempty" jsonschema:"the Markdown text, at most 1 MiB"`
 	Template  *string         `json:"template,omitempty" jsonschema:"name of a template to make the page from; \"\" for none; left out for the folder's default"`
@@ -146,6 +147,12 @@ func (t *mcpTools) pageCreate(c *mcpCall, in createIn) (any, error) {
 	}
 	if v := strings.TrimSpace(in.Type); v != "" {
 		meta = append(meta, page.Field{Key: "type", Value: v})
+	}
+	if v := strings.TrimSpace(in.Cover); v != "" {
+		if strings.ContainsAny(v, "\r\n") {
+			return nil, mcpInvalid("cover is one line: the address of the cover image")
+		}
+		meta = append(meta, page.Field{Key: "cover", Value: v})
 	}
 	if meta, err = space.PatchMeta(meta, props, nil); err != nil {
 		return nil, err
