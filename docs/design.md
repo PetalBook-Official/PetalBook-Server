@@ -3,6 +3,9 @@
 The design lives in several files under `docs/design/`. This page is the table of
 contents. Section numbers (§1 to §17) are the numbers the original single document
 used; they are kept in the headings so that old references still make sense.
+The client-side documents (data model, storage and sync, editor and frontend, API
+shape, the app clients and the engine boundary) moved to PetalBook-Core in
+`docs/design/` on 2026-12-05; their entries below link there.
 
 PetalBook is a self-hosted personal writing and notes application: the content is
 Markdown files in a Git repository, edited on the web, with no need to know
@@ -13,27 +16,28 @@ Markdown. See the overview for the status and the goals.
 - [overview.md](design/overview.md): goals, core decisions, reuse, risks, and what is decided and open
   - [§1 Goals and non-goals](design/overview.md#1-goals-and-non-goals): how the app is used, the official build
   - [§2 Core decisions](design/overview.md#2-core-decisions)
-  - [§10 Reuse](design/overview.md#10-reuse): the Git storage module, the engine and server boundary
+  - [§10 Reuse](design/overview.md#10-reuse): the Git storage module, and a pointer to the engine and server boundary
   - [§12 Risks](design/overview.md#12-risks)
   - [§13 Decided and open](design/overview.md#13-decided-and-open)
 
 ## Design by topic
 
-- [data-model.md](design/data-model.md): the data model
-  - [§3 Data model](design/data-model.md#3-data-model): space directory layout, page files, organization, attachments, validation
-- [storage-and-sync.md](design/storage-and-sync.md): storage and sync
-  - [§4 Storage and sync](design/storage-and-sync.md#4-storage-and-sync): local and remote modes, credentials, drafts and commits, partial cache, conflicts, two devices, packing, the write journal
+- [boundary.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/boundary.md): the boundary between the engine and the server, and the client set
+- [data-model.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/data-model.md): the data model
+  - [§3 Data model](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/data-model.md#3-data-model): space directory layout, page files, organization, attachments, validation
+- [storage-and-sync.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md): storage and sync
+  - [§4 Storage and sync](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#4-storage-and-sync): local and remote modes, credentials, drafts and commits, partial cache, conflicts, two devices, packing, the write journal
 - [database.md](design/database.md): the databases
   - [§5 Database](design/database.md#5-database): state database, index database, the database baseline (5.3), the no-migration rule (5.4), the memory budget of open spaces and the rebuild limit (5.5)
 - [auth-and-permissions.md](design/auth-and-permissions.md): sign-in, roles and permissions
   - [§6 Sign-in and permissions](design/auth-and-permissions.md#6-sign-in-and-permissions): sign-in methods, roles, machine access
   - [§16 Reserved: custom roles and permissions](design/auth-and-permissions.md#16-reserved-custom-roles-and-permissions)
-- [editor-and-frontend.md](design/editor-and-frontend.md): the editor and the frontend
-  - [§7 Editor](design/editor-and-frontend.md#7-editor): editing modes, round-trip and browser findings, server-side rendering
-  - [§8 Frontend](design/editor-and-frontend.md#8-frontend): frontend stack, layout, page editing, folder view, quick capture, mobile, history and diff
-- [api-shape.md](design/api-shape.md): the shape of the HTTP API
-  - [§9 API shape](design/api-shape.md#9-api-shape): the endpoints themselves are in [api.md](../core/docs/api.md)
-- [apps.md](design/apps.md): the app clients, engine first: what comparable products do, the five repositories (Server, Core, Desktop, iOS, Android) and how each pins Core, the order (client-only engine, the early split into PetalBook-Core, multi-space and two-device sync, desktop shell on Electron, phones native around the shared web editor), the client-only engine's task brief, the shell's bridge, sign-in for native clients, offline by Git, versions and security
+- [editor-and-frontend.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md): the editor and the frontend
+  - [§7 Editor](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#7-editor): editing modes, round-trip and browser findings, server-side rendering
+  - [§8 Frontend](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#8-frontend): frontend stack, layout, page editing, folder view, quick capture, mobile, history and diff
+- [api-shape.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/api-shape.md): the shape of the HTTP API
+  - [§9 API shape](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/api-shape.md#9-api-shape): the endpoints themselves are in [api.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/api.md)
+- [apps.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/apps.md): the app clients, engine first: what comparable products do, the five repositories (Server, Core, Desktop, iOS, Android) and how each pins Core, the order (client-only engine, the early split into PetalBook-Core, multi-space and two-device sync, desktop shell on Electron, phones native around the shared web editor), the client-only engine's task brief, the shell's bridge, sign-in for native clients, offline by Git, versions and security
 
 ## Phased plan (§11)
 
@@ -60,4 +64,4 @@ and the known issues together.
 - [decisions-2026-11-27.md](design/decisions-2026-11-27.md): owner decisions of 2026-11-27
   - [§18 The registration mode (open, invite, closed)](design/decisions-2026-11-27.md#18-the-registration-mode-open-invite-closed)
 
-See also [api.md](../core/docs/api.md) for the HTTP API reference.
+See also [api.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/api.md) for the HTTP API reference.

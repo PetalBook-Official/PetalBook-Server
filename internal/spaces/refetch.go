@@ -2,7 +2,7 @@ package spaces
 
 // A space that follows a remote whose repository (.git) is gone from the
 // server's copy, while the directory is not: the copy is made again from the
-// remote (docs/design/storage-and-sync.md, "4.5"). The work tree that is left is
+// remote (docs/design/storage-and-sync.md in PetalBook-Core, "4.5"). The work tree that is left is
 // never trusted. It is moved aside whole, the space is cloned again exactly at
 // the remote's tip, and what the old tree had that the tip does not is committed
 // only into a kept ref (refs/petalbook/unpushed/<name>, see KeepTree), which is

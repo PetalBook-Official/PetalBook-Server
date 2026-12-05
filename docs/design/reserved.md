@@ -34,7 +34,7 @@ The conventions to be kept from now on for this:
 Not being done for now. The plan is, apart from documents, to make **tables**
 another kind of content in a space: a complete spreadsheet (rows, columns,
 types, sorting and filtering), not a Markdown table in the body of a document,
-and not the view in [editor-and-frontend.md §8.4](editor-and-frontend.md#84-folder-view) that
+and not the view in [editor-and-frontend.md §8.4](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#84-folder-view) that
 "lays out the pages of a folder as a table".
 
 Direction (to be refined when the time comes):
@@ -61,7 +61,7 @@ The conventions to be kept from now on for this:
   be possible to add a kind field later; it is not added now, but the frontend
   must not assume that every item in a list is a Markdown page. The `type` that
   already exists in the page summary is the page type
-  ([data-model.md §3.3](data-model.md#33-organization)), and is not used to express the kind.
+  ([data-model.md §3.3](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/data-model.md#33-organization)), and is not used to express the kind.
 - **The format and allocation of IDs are common to all kinds**, and an ID in one
   space is unique across all kinds.
 - **Addresses go by ID, not by kind**: `/s/<space>/p/<id>` can later open any

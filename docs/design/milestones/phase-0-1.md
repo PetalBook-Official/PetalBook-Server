@@ -4,11 +4,11 @@
 
 | Item | Result | Where |
 |---|---|---|
-| Lossless Markdown round trip | Tiptap as the editor, with the conversion layer written by us on remark; 113 of 116 cases pass, the other 3 have their reasons recorded | [editor-and-frontend.md §7.1](../editor-and-frontend.md#71-conclusions-of-the-round-trip-validation-2026-11-21), `spikes/markdown-roundtrip/` |
-| Editing in the browser | Typing, shortcuts and pasting work; the three editing modes are feasible; three things found that the real implementation must add | [editor-and-frontend.md §7.0](../editor-and-frontend.md#70-three-editing-modes), [editor-and-frontend.md §7.2](../editor-and-frontend.md#72-conclusions-of-the-browser-measurements-2026-11-21) |
+| Lossless Markdown round trip | Tiptap as the editor, with the conversion layer written by us on remark; 113 of 116 cases pass, the other 3 have their reasons recorded | [editor-and-frontend.md §7.1](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#71-conclusions-of-the-round-trip-validation-2026-11-21), `spikes/markdown-roundtrip/` |
+| Editing in the browser | Typing, shortcuts and pasting work; the three editing modes are feasible; three things found that the real implementation must add | [editor-and-frontend.md §7.0](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#70-three-editing-modes), [editor-and-frontend.md §7.2](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#72-conclusions-of-the-browser-measurements-2026-11-21) |
 | Chinese search and scale | Local SQLite with per-character splitting; 50,000 pages is fine, no Redis needed | [database.md §5.2](../database.md#52-index-database-always-a-local-sqlite), `spikes/search-scale/` |
-| Server-side rendering parity | goldmark with a Chinese emphasis extension, 114/116 identical | [editor-and-frontend.md §7.3](../editor-and-frontend.md#73-server-side-rendering-2026-11-21), `spikes/render-parity/` |
-| Permission to create GitHub repositories | The docs plus a real test on 2026-11-23 settled it, see [storage-and-sync.md §4.3](../storage-and-sync.md#43-remote-credentials-chosen-per-space) | [storage-and-sync.md §4.3](../storage-and-sync.md#43-remote-credentials-chosen-per-space) |
+| Server-side rendering parity | goldmark with a Chinese emphasis extension, 114/116 identical | [editor-and-frontend.md §7.3](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#73-server-side-rendering-2026-11-21), `spikes/render-parity/` |
+| Permission to create GitHub repositories | The docs plus a real test on 2026-11-23 settled it, see [storage-and-sync.md §4.3](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#43-remote-credentials-chosen-per-space) | [storage-and-sync.md §4.3](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#43-remote-credentials-chosen-per-space) |
 | Name, license | PetalBook, AGPL-3.0 | [overview.md §13](../overview.md#13-decided-and-open) |
 
 Not covered by phase 0 and still pending verification: composition input with
@@ -85,7 +85,7 @@ Known issues left by the review, not blocking, carried forward to 1.2:
   server created and that was changed externally before recovery is not
   committed automatically. In all three cases the file content is intact; it
   is just temporarily not in Git history. Being fixed in round 2, see
-  [storage-and-sync.md §4.9](../storage-and-sync.md#49-the-write-journal-and-how-commits-are-cut-approved-2026-11-24): the first two by framed records and the trim by
+  [storage-and-sync.md §4.9](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#49-the-write-journal-and-how-commits-are-cut-approved-2026-11-24): the first two by framed records and the trim by
   position (PR 1, done), the third by commits cut from blob hashes (PR 3).
 - When the repository stays in the middle of a rebase for a long time, the
   commit log keeps growing.
@@ -120,7 +120,7 @@ text above does not mention or words differently:
   demand; when one has been idle for 15 minutes, or more than 64 are open at
   once, the least recently used is closed. The commit author is the space
   owner and the committer is the service.
-- **Drafts** (changes a detail of [storage-and-sync.md §4.4](../storage-and-sync.md#44-drafts-and-commits)):
+- **Drafts** (changes a detail of [storage-and-sync.md §4.4](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#44-drafts-and-commits)):
   each draft has a version number; saving, committing or deleting a draft must
   carry the version the client last saw, and a mismatch is rejected, so the UI
   shows the conflict dialog. One person writing the same page on two devices
@@ -250,7 +250,7 @@ Known issues, carried forward:
 - ~~If the local clone (`.git`) is lost, it is not re-fetched automatically:
   opening reports an error, and the administrator has to deal with it.~~ Fixed
   for spaces that follow a remote: the space is fetched again and what was left
-  is kept aside (see [storage-and-sync.md §4.5](../storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache)).
+  is kept aside (see [storage-and-sync.md §4.5](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache)).
   A space with no remote, and the single-user mode, still refuse it.
 - The first fetch of a very large repository is limited by `InitialTimeout` (4
   minutes), which must be shorter than the service's response timeout.
@@ -264,7 +264,7 @@ above or the text above did not say:
 
 - **Attachment references are written as paths from the space root**
   (`/assets/<page ID>/<file name>`), not the relative paths that
-  [data-model.md §3.4](../data-model.md#34-attachments) describes. A relative path breaks when
+  [data-model.md §3.4](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/data-model.md#34-attachments) describes. A relative path breaks when
   the page is moved, and the body would have to be rewritten, while the body
   may have a draft right then; the form starting from the root is unaffected by
   moves and renames, and GitHub and GitLab web pages can show it directly.
@@ -304,9 +304,9 @@ above or the text above did not say:
   language is used). Changing the setting moves nothing.
 - **Card view**: the choice is remembered in the browser per "space, list kind,
   folder or tag" and is not written into `space.yml` (the view configuration
-  mentioned in [editor-and-frontend.md §8.4](../editor-and-frontend.md#84-folder-view) is done
+  mentioned in [editor-and-frontend.md §8.4](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#84-folder-view) is done
   together with page types). The excerpt grew from 200 to 400 characters.
-- **The three editing modes** ([editor-and-frontend.md §7.0](../editor-and-frontend.md#70-three-editing-modes)):
+- **The three editing modes** ([editor-and-frontend.md §7.0](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#70-three-editing-modes)):
   - There is only one copy of the content (header fields and body), and both
     sides are ways of editing it. Typing on the raw-text side makes the body
     exactly that text, saved as is; typing on the WYSIWYG side makes the editor
@@ -317,7 +317,7 @@ above or the text above did not say:
     order and the way unchanged values are written are kept, but comments are
     lost, and the way quotes and lists are written may be normalized. This is
     not fully consistent with "what is typed in raw text is kept as is" in
-    [editor-and-frontend.md §7.0](../editor-and-frontend.md#70-three-editing-modes); only the body does
+    [editor-and-frontend.md §7.0](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#70-three-editing-modes); only the body does
     that. When unchanged, the header shown on the raw-text side is the original
     text in the file (the API's `header`).
   - When the header is written badly (not valid YAML, `id` changed or deleted,
@@ -343,7 +343,7 @@ above or the text above did not say:
     changing a `*` list to `-`) counts as a change and is saved; on the editor
     side, a difference in style alone is not taken as a change.
   - On a narrow screen (under 768 pixels) there is no side-by-side view.
-- **The three editor improvements** ([editor-and-frontend.md §7.2](../editor-and-frontend.md#72-conclusions-of-the-browser-measurements-2026-11-21))
+- **The three editor improvements** ([editor-and-frontend.md §7.2](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#72-conclusions-of-the-browser-measurements-2026-11-21))
   are all done: input rules such as `**bold**` right after a Chinese character;
   when pasting plain text, a single line break is a line break inside the
   paragraph and only a blank line starts a new paragraph; when Markdown source

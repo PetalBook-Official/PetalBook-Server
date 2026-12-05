@@ -6,9 +6,9 @@
   organization, use the GitHub App's installation token; under a personal
   account, use GitHub user authorization (web authorization, storing a refresh
   token and renewing it automatically).
-- The two points that [storage-and-sync.md §4.3](../storage-and-sync.md#43-remote-credentials-chosen-per-space) did not
+- The two points that [storage-and-sync.md §4.3](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#43-remote-credentials-chosen-per-space) did not
   state clearly were tested against real GitHub on 2026-11-23; the conclusions
-  are written in [storage-and-sync.md §4.3](../storage-and-sync.md#43-remote-credentials-chosen-per-space).
+  are written in [storage-and-sync.md §4.3](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#43-remote-credentials-chosen-per-space).
 - Credentials are stored encrypted in the database as before, and tokens reach
   `git` only through environment variables.
 
@@ -313,9 +313,9 @@ Not doing in 2.7:
 
 Questions for the owner (in brackets is the default when there is no reply):
 
-1. **The two tested points** (left over from [storage-and-sync.md §4.3](../storage-and-sync.md#43-remote-credentials-chosen-per-space)):
+1. **The two tested points** (left over from [storage-and-sync.md §4.3](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#43-remote-credentials-chosen-per-space)):
    tested on 2026-11-23 against real GitHub, and the conclusions are written
-   back to [storage-and-sync.md §4.3](../storage-and-sync.md#43-remote-credentials-chosen-per-space).
+   back to [storage-and-sync.md §4.3](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#43-remote-credentials-chosen-per-space).
 2. When something fails after creating the repository, leave the empty
    repository or try to delete it? (Default: leave it, give the repository in
    the answer, and retry with `create: false`; decided 2026-11-23: leave it,
