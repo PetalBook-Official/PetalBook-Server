@@ -444,7 +444,11 @@ Two ways, decided by measurement in the spike:
    the cookie by a first navigation to `/app/enter?ticket=…`: the ticket is a
    second random value, single use, valid for 30 seconds, which the engine
    trades for the cookie and a redirect to `/`. So the secret never appears in
-   a URL, and a ticket seen later in a history is spent.
+   a URL, and a ticket seen later in a history is spent. The shell gets a ticket
+   with `POST /app/ticket` and the secret as a bearer token
+   (`Authorization: Bearer …`); that path and `/app/enter` are the only two a
+   request without the cookie reaches (built in Core, PetalBook-Core#7; the
+   wire details are in Core's `docs/api.md`, "Started by a desktop shell").
 2. **A custom scheme proxied by the shell to a private socket.** The scheme
    `petalbook-local` is registered as privileged (`standard`, `secure`,
    `supportFetchAPI`, `stream`) before the app is ready, so the page has a
@@ -490,7 +494,10 @@ The engine runs a `git` program. Windows usually has none; macOS has one only
 after the Xcode command-line tools are installed; Linux distributions package
 it. The app ships its own git on Windows and macOS and names it to the engine
 with a new flag (`--git PATH`, also `PETALBOOK_GIT`), which
-`gitstore.gitProgram` uses before `PATH`. The `.deb` depends on the
+`gitstore.gitProgram` uses before `PATH`. (Built in Core,
+PetalBook-Core#7: the path must be absolute and name an executable, and the
+engine runs `git version` with it at start. No minimum version is checked
+yet; the spike sets it from the build it ships.) The `.deb` depends on the
 distribution's git; the AppImage carries one. The engine's needs (partial
 clone, the allow-list of `safegit.go`) set the minimum version. Which build to
 ship, and its size, are **to verify in the spike**.
@@ -910,6 +917,17 @@ today (§6.6), so a phone engine needs Git in-process or a different store, the
 question the mobile design answers first. A phone reuses the web editor and
 the bridge (§7), the sign-in (§8, with its own redirect form) and the server's
 side of offline (§9.3 C), which does not care what the client's engine is.
+
+**Decided for Git on phones (2026-12-03): keep every route open, measure
+before choosing.** iOS cannot start a process at all, so the `git` program of
+§6.6 is no answer there. In E2 the layer of `gitstore` that runs git goes
+behind an interface (cheap then, while E2 touches that code anyway). Before
+phone work starts, a pure-Go Git library is measured on a real phone with a
+real-sized space: commit, history and sync, their speed and memory, and
+whether it supports partial clone. If it is good enough, phones use it as a
+second backend, and the same `gitstore` tests run against both. If not,
+server spaces on a phone sync through the server without Git, and local spaces
+on a phone look at libgit2 again.
 
 ## 10. Updates and compatibility
 
