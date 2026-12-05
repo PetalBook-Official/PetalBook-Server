@@ -90,8 +90,9 @@ func TestDraftStoredApartFromTheFile(t *testing.T) {
 		if len(items) != 0 {
 			t.Fatal("search finds a draft")
 		}
-		if items := c.do("GET", "/api/spaces/"+sid+"/pages", nil).body["items"].([]any); items[0].(map[string]any)["title"] != "暮雪" {
-			t.Fatal("the list shows a draft")
+		// The draft's own author sees its title in the listing.
+		if items := c.do("GET", "/api/spaces/"+sid+"/pages", nil).body["items"].([]any); items[0].(map[string]any)["title"] != "暮雪 2" {
+			t.Fatal("the list does not show the author's draft title")
 		}
 		// Replacing it keeps one draft.
 		c.draft(url, p["rev"], "暮雪 3", "three\n").want(t, 200, "")
