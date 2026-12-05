@@ -14,7 +14,7 @@ running against a local repository); the mobile version.
 **One codebase for all platforms** (decided by the owner, 2026-11-23): the UI is
 the same React, and the engine is the same Go (the packages in section 10, "The
 boundary between the engine and the server", see
-[overview.md §10](../overview.md#10-reuse)), with a thin shell around each: desktop uses the
+[boundary.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/boundary.md)), with a thin shell around each: desktop uses the
 system webview (Wails or similar), and mobile uses a webview, with Go compiled in
 by gomobile. Which shell to use is decided before 4.4 starts, in one spike
 (desktop and mobile compared together: package size, startup time, how Go and the
@@ -38,7 +38,7 @@ mode as before (see 1.7).
 | Milestone | Content | Depends on | In parallel |
 |---|---|---|---|
 | 4.1 | Local storage and the change stream: the server's change stream, the space catalog, fetching pages in batches by id; the browser uses IndexedDB to store the catalog of selected spaces and the bodies within scope; offline you can browse, read, and search by title and in the local bodies. Read-only while offline | None (based on `main`; adds only one column and one table to the index) | In parallel with 4.3 and 4.4; unrelated to the 3.x of phase 3 |
-| 4.2 | Offline editing and sync: a queue of offline changes (edit body and properties, create, quick capture, move, delete, attachments), replayed in order after coming back online; three-way merge on the server, and what cannot be merged is saved as a conflict copy (the item of section 4.6, [storage-and-sync.md §4.6](../storage-and-sync.md#46-external-changes-and-conflicts), that was never done); idempotency keys for create and replay stored in the state database | 4.1 | In parallel with the shell part of 4.3 and with 4.4 |
+| 4.2 | Offline editing and sync: a queue of offline changes (edit body and properties, create, quick capture, move, delete, attachments), replayed in order after coming back online; three-way merge on the server, and what cannot be merged is saved as a conflict copy (the item of section 4.6, [storage-and-sync.md §4.6](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#46-external-changes-and-conflicts), that was never done); idempotency keys for create and replay stored in the state database | 4.1 | In parallel with the shell part of 4.3 and with 4.4 |
 | 4.3 | Service Worker: the app shell starts offline, a new-version prompt, on-demand attachment cache (with a limit), and in browsers that support it, background sync triggers the 4.2 replay | The shell and the attachment cache do not depend on 4.1; the small background-sync piece waits for 4.2 | In parallel with 4.1 |
 | 4.4 | Desktop version: the same Go program (single-user form) plus a system webview window, running against the local repository, able to follow a Git remote; also a "connect to a server" mode, where the window is the web version and offline relies on 4.1-4.3. CI produces unsigned installers | The single-user form (1.7); offline in "connect to a server" needs 4.2 and 4.3 | The local repository part runs in parallel with 4.1-4.3 |
 | 4.5 | Mobile: offline for the web version on phones (persistent storage, iOS limits, a toolbar above the keyboard, offline quick capture, sharing from other apps into the inbox). Not in the app stores | 4.2, 4.3 | In parallel with 4.4 |
@@ -152,7 +152,7 @@ contract):
 - The desktop version has three ways of use, matching section 1
   ([overview.md §1](../overview.md#1-goals-and-non-goals)): local mode without signing in (the repository on
   this machine, no backup); connecting to one's own Git repository (several devices
-  sync; for the rules see section 4.7, [storage-and-sync.md §4.7](../storage-and-sync.md#47-two-devices-using-the-same-repository-of-their-own-owner-2026-11-23));
+  sync; for the rules see section 4.7, [storage-and-sync.md §4.7](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#47-two-devices-using-the-same-repository-of-their-own-owner-2026-11-23));
   and signing in to the official server. **The official build has no "server
   address" setting**: "connect to a server" connects only to the official server,
   and someone who wants to connect to their own server builds the open-source client

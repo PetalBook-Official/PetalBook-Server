@@ -4,7 +4,7 @@
 
 Groups (IdP mapping and local groups); partial cache for when everything does
 not fit locally (the four steps of
-[storage-and-sync.md §4.5](../storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache)); preparation for multi-tenancy
+[storage-and-sync.md §4.5](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache)); preparation for multi-tenancy
 and open registration (see 1.7 in [phase-0-1.md](phase-0-1.md)); extracting Git storage into a standalone module and
 switching Rackbook over to it. Shared spaces and the admin console were already
 done early in 1.7.
@@ -21,14 +21,14 @@ automatic repository creation). The owner's requirements:
   spaces can be exempted, and the size of local spaces can be limited.
   `--remote-host` moves to the same page.
 - Partial cache (the four steps of
-  [storage-and-sync.md §4.5](../storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache), only for spaces that follow a remote):
+  [storage-and-sync.md §4.5](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache), only for spaces that follow a remote):
   idle spaces have their local clone deleted and keep only the index; only the
   recent history is fetched; assets are fetched on demand into a capped cache;
   even the body text is fetched on demand (`--filter=blob:none`,
   「只拉取一部分，不用全部拉下来」 [fetch only a part, do not pull everything
   down]). The admin sets a disk budget.
 - A separate asset repository (the second backend of
-  [data-model.md §3.4](../data-model.md#34-attachments)): one repository for
+  [data-model.md §3.4](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/data-model.md#34-attachments)): one repository for
   text, another for assets, and before a page is committed, the assets it
   references are first made sure to be pushed.
 - Goal: for each space the server keeps only the index, the recently opened
@@ -122,7 +122,7 @@ under "GitHub" are used as they are.
 
 **Partial cache**
 
-- 3.1 does step 1 of [storage-and-sync.md §4.5](../storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache) (evict idle
+- 3.1 does step 1 of [storage-and-sync.md §4.5](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache) (evict idle
   spaces) and step 3 (fetch file contents on demand). **Step 2 (shallow clone) is not done, and step 4 (fetch body text on
   demand) is not done**; the reasons are below.
 - **Use `--filter=blob:none`, not a shallow clone**: the server has all commits
@@ -973,7 +973,7 @@ single-user mode (see 1.7 in [phase-0-1.md](phase-0-1.md)).
   preserves data.
 
 Note the numbering: the "second backend of 3.4" written in 3.1 means the second
-backend of section 3.4 (assets) in [data-model.md §3.4](../data-model.md#34-attachments), not
+backend of section 3.4 (assets) in [data-model.md §3.4](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/data-model.md#34-attachments), not
 milestone 3.4.
 
 **3.3 preparation for multi-tenancy and registration** (only the direction is

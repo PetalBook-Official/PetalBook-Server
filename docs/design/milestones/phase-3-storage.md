@@ -204,7 +204,7 @@ older items are folded into its defaults and its "Advanced" section.
   - A restore also makes a space again whose directory has no `.git` (a lost
     repository): the directory is set aside, the space is fetched at the
     remote's tip, and what was left is kept in a ref (see 3.1 and
-    [storage-and-sync.md §4.5](../storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache)).
+    [storage-and-sync.md §4.5](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache)).
 - **Smart restore on sign-in**:
   - When a person signs in (or opens the app with a valid session, counted at most
     once every 6 hours per person), the server queues, in the background, the

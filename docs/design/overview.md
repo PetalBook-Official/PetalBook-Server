@@ -52,13 +52,13 @@ repositories and separate products.
 - **Connecting directly to your own Git repository**: without signing in, you
   can also connect your own repository in the app (GitHub, GitLab, any Git
   address), and the same repository can be used on several devices (see
-  [storage-and-sync.md §4.7](storage-and-sync.md#47-two-devices-using-the-same-repository-of-their-own-owner-2026-11-23)). This is sync, not real-time
+  [storage-and-sync.md §4.7](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#47-two-devices-using-the-same-repository-of-their-own-owner-2026-11-23)). This is sync, not real-time
   collaboration.
 - **The official build in the app stores connects only to the official server**
   (plus the user's own repositories), and **has no "server address" setting**.
   People who want to use their own server modify the open-source client and
   build it themselves. So the "connect to server" mode of
-  [storage-and-sync.md §4.4](storage-and-sync.md#44-drafts-and-commits) always points to the official
+  [storage-and-sync.md §4.4](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#44-drafts-and-commits) always points to the official
   server in the official build.
 - **Scope of open source**: the client and local mode (including connecting your
   own repository) are open source. The server may later not be fully open source
@@ -113,76 +113,14 @@ mirrors. What stays in each project: Rackbook's `Store` and PR mode, and this
 project's drafts, merging, conflict copies and repository creation flow. This
 module does not go into authcore.
 
-### The boundary between the engine and the server (owner, 2026-11-23)
+### The boundary between the engine and the server
 
-Keep this from now on: the **engine packages** (`space`, `gitstore`, `index`,
-`page`, `links`, and the handling of Markdown: on the Go side it is currently
-goldmark inside `links`, on the web side it is `web/src/markdown`) **do not
-depend on packages that exist only on the server** (tenants, sign-in and
-accounts `auth`, billing, multi-user permissions `perm` and the like). This way
-the client (local mode, connecting your own repository, see
-[overview.md §1](overview.md#1-goals-and-non-goals)) can be split out on its own later. Checked once
-on 2026-11-23: `internal/space` depends only on `gitstore`, `page`, `links`,
-`index` and `langtag`, and keeps to this rule. When new code needs something
-from the server, wrap it in the server layer and do not pull it into the
-engine packages.
-
-The rule is now guarded by a test, `internal/boundary/boundary_test.go`. It
-runs `go list -deps -json` on the engine set and fails, naming the import
-chain, if any engine package reaches a package outside the set:
-
-- **Engine packages:** `space`, `gitstore`, `index`, `page`, `links`, plus the
-  leaf helpers they use, `langtag`, `sentence`, `icons` and `yamlfile` (how
-  the YAML of page headers and settings files is read and written).
-- **Server-only packages:** every other package under `internal/` (`api`,
-  `spaces`, `store`, `settings`, `auth`, `perm`, `mail`, `quota`, `tokens`,
-  `oauth`, `connections`, and so on). A new package is server-only until it is
-  added to the engine list on purpose.
-- **Also forbidden below the engine:** `net/http`, `net/smtp`, `net/rpc` and
-  the PostgreSQL drivers (`pgx`, `lib/pq`). The embedded SQLite driver is
-  allowed, because the index is a local SQLite file on the client too.
-- **Known exceptions:** none when the test was written. An exception goes in
-  the test's `knownExceptions` map with a reason and is listed here, so the
-  owner decides on it.
-
-### The client set (2026-12-03)
-
-Above the engine packages there is a second set, the **client packages**: what
-the client-only engine, `cmd/petalbook-engine` (docs/api.md, "The engine"), is
-built from, and what the server shares with it. A client package may import the
-engine set, the client set, `net/http` and the embedded SQLite driver, and
-nothing else of this module. The test walks everything the engine's command
-reaches, and fails, naming the chain, if it reaches another package of the
-module, `net/smtp`, `net/rpc`, a PostgreSQL driver, or a library only the server
-needs (authcore, SAML, WebAuthn, JOSE, OAuth, the MCP SDK). It also fails when a
-package of the list is no longer reached, so the list cannot rot. The engine
-set's own rule is unchanged: it may not import the client set, and not
-`net/http`.
-
-- `cmd/petalbook-engine`: the command.
-- `internal/localapi`: the handlers of the routes of single-user mode, which
-  the server and the engine both run, the HTTP plumbing and the response types,
-  and the engine's own host. The server's `internal/api` keeps the route table
-  (who may call a route, in which mode, behind which feature), and every other
-  decision about who is asking; it calls the shared handlers through a small
-  interface, `Host`, which gives them the author of a change, the limits, the
-  audit of reads and the like. The engine's host has no roles: it is one person
-  who owns one space.
-- `internal/userstate`: the statements for a person's own state (drafts,
-  favourites, moves of folders, the marks of notifications), written once and
-  run by the server's database (SQLite and PostgreSQL) and by the engine's file.
-- `internal/localstate`: the engine's file, `local.db`, which holds that state.
-- `internal/drafts`: the draft engine, which takes a database and the spaces it
-  is given and knows nothing of tenants.
-- `internal/importer`, `internal/webui`, `internal/webdist` and
-  `internal/cmdenv`: the import of Markdown, the server for the web app, the
-  embedded build it serves, and the reading of `PETALBOOK_<FLAG>`.
-
-`internal/perm` stays server-only, as above: the engine has no roles. Roles and
-permissions are decided in `internal/authz` and `internal/api`, never in the
-client set. The settings of tenants and sites are read by the host, outside
-every transaction of the state, which a handler can only open through
-`State.Tx` and is given only the query handle.
+The rule that the engine packages do not depend on anything that exists only on
+the server (owner, 2026-11-23), the test that guards it, and the client set
+above the engine (2026-12-03) now live with the code they describe, in
+PetalBook-Core: [docs/design/boundary.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/boundary.md). This
+repository imports those packages and keeps to the same rule from the other
+side: Core never imports the server.
 
 ## 12. Risks
 
@@ -193,9 +131,9 @@ every transaction of the state, which a handler can only open through
 | The repository is bloated by attachments | A size limit; leave the storage interface ready for object storage |
 | An outside edit of the files breaks the header | Validate after fetch, flag the problem pages, do not lose content |
 | The two copies of the Git storage code drift apart before the module is extracted | Keep security-related files unchanged, sync the fixes |
-| Changes made offline in a native app overwrite other people's content when they come back, or are lost on the device | All judgment is on the server; keep using `baseRev` and "never implicitly drop a draft"; what cannot be merged is saved as a conflict copy; content waiting to sync is never evicted on the device because of a space cap ([storage-and-sync.md §4.2](storage-and-sync.md#42-creating-a-space)) |
-| An old app shell writes to the new server under the old contract | Check the API version before replay, and refresh first if it does not match ([storage-and-sync.md §4.3](storage-and-sync.md#43-remote-credentials-chosen-per-space)) |
-| A space of tens of thousands of pages makes a native app's sync slow | The apps sync by Git, so only what changed is fetched, and the cost scales with the number of changes ([storage-and-sync.md §4.1](storage-and-sync.md#41-two-modes-chosen-per-space)) |
+| Changes made offline in a native app overwrite other people's content when they come back, or are lost on the device | All judgment is on the server; keep using `baseRev` and "never implicitly drop a draft"; what cannot be merged is saved as a conflict copy; content waiting to sync is never evicted on the device because of a space cap ([storage-and-sync.md §4.2](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#42-creating-a-space)) |
+| An old app shell writes to the new server under the old contract | Check the API version before replay, and refresh first if it does not match ([storage-and-sync.md §4.3](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#43-remote-credentials-chosen-per-space)) |
+| A space of tens of thousands of pages makes a native app's sync slow | The apps sync by Git, so only what changed is fetched, and the cost scales with the number of changes ([storage-and-sync.md §4.1](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#41-two-modes-chosen-per-space)) |
 | When two processes run at the same time (rolling restart), the cache and counters are inconsistent | A known limitation, written in each milestone; 5.3 shares via PostgreSQL |
 
 ## 13. Decided and open

@@ -12,9 +12,9 @@ import (
 )
 
 // PetalBook never force-pushes, deletes or rewrites anything on a remote
-// (docs/design/storage-and-sync.md, 4.1). Every git command is started by
-// Core's engine/gitstore, whose safegit.go alone builds or refuses the
-// dangerous ones; gitstore's own tests prove that for Core's source. These
+// (docs/design/storage-and-sync.md in PetalBook-Core, 4.1). Every git command is
+// started by Core's engine/gitstore, whose safegit.go alone builds or refuses
+// the dangerous ones; gitstore's own tests prove that for Core's source. These
 // are the same static checks over the server's non-test source: no dangerous
 // word, no push command line, and no git started with os/exec.
 
