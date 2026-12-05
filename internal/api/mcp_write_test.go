@@ -48,6 +48,13 @@ func TestMCPCreate(t *testing.T) {
 		if rp["body"] != "黄昏\n" {
 			t.Fatalf("%v", rp["body"])
 		}
+		// The cover is an argument of its own, as in page_update.
+		cv := e.w.tool("page_create", e.args("title", "封面", "cover", " https://example.com/c.png ")).ok(t).page(t)
+		if h := e.restPage(t, cv["id"].(string))["header"].(string); !strings.Contains(h, "cover: https://example.com/c.png\n") {
+			t.Fatalf("no cover in %q", h)
+		}
+		e.w.tool("page_create", e.args("props", map[string]any{"cover": "x.png"})).refused(t, "invalid")
+		e.w.tool("page_create", e.args("cover", "a.png\nb.png")).refused(t, "invalid")
 		// Nothing but a title and the like is needed.
 		bare := e.w.tool("page_create", e.args()).ok(t).page(t)
 		if bare["untitled"] != true || bare["path"] == "" {
