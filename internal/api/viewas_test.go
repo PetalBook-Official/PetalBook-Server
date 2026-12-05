@@ -154,6 +154,10 @@ func TestViewAsAPersonReadsTheirOrganisationsSpacesOnly(t *testing.T) {
 		if _, ok := pg.body["draft"]; ok || strings.Contains(pg.raw, "unsaved") {
 			t.Fatalf("a view read a draft: %s", pg.raw)
 		}
+		// The listing shows the file's title, not the person's draft title.
+		if l := f.root.do("GET", spacePath(f.spaceA)+"/pages", nil, as...).want(t, 200, ""); strings.Contains(l.raw, "Secret draft") || !strings.Contains(l.raw, "Shared") {
+			t.Fatalf("a view listed a draft title: %s", l.raw)
+		}
 		f.root.do("GET", spacePath(f.spaceA)+"/tree", nil, as...).want(t, 200, "")
 		f.root.do("GET", spacePath(f.spaceA)+"/pages/"+f.page+"/history", nil, as...).want(t, 200, "")
 		// The person's draft is still there for them.
