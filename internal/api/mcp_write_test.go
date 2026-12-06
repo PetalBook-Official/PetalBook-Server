@@ -3,6 +3,8 @@ package api_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -838,5 +840,49 @@ func TestMCPUpdateCover(t *testing.T) {
 		}
 		// A cover alone is a change; the call that changes nothing is still refused.
 		up(rev).refused(t, "invalid")
+	})
+}
+
+// page_tag keeps what it does not change: a non-text item of a hand-written
+// tags list stays, and a single string stays a string while it is the only item.
+func TestMCPTagKeepsOtherItemsAndTheForm(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		pg := e.create(t, map[string]any{"title": "Doc", "body": "x\n"})
+		id := pg["id"].(string)
+		file := filepath.Join(a.dir, "spaces", e.sid, filepath.FromSlash(pg["path"].(string)))
+		write := func(tags string) {
+			t.Helper()
+			if err := os.WriteFile(file, []byte("---\nid: "+id+"\ntitle: Doc\ntags: "+tags+"\n---\nx\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		header := func() string { return e.restPage(t, id)["header"].(string) }
+		tag := func(kv ...any) { t.Helper(); e.w.tool("page_tag", e.args(append([]any{"id", id}, kv...)...)).ok(t) }
+
+		// A map in the list stays, whichever tag is added or removed.
+		write("[a, {k: v}, b]")
+		tag("add", []string{"c"}, "remove", []string{"a"})
+		if h := header(); !strings.Contains(h, "k: v") || !strings.Contains(h, "b") || !strings.Contains(h, "c") || strings.Contains(h, "- a") {
+			t.Fatalf("%q", h)
+		}
+		// A single string stays a string when it is unchanged and the one item.
+		write("x")
+		tag("remove", []string{"zzz"})
+		if h := header(); !strings.Contains(h, "tags: x\n") {
+			t.Fatalf("%q", h)
+		}
+		// Removing it and adding one gives a list; adding to it too.
+		tag("add", []string{"y"})
+		if h := header(); strings.Contains(h, "tags: x\n") || !strings.Contains(h, "x") || !strings.Contains(h, "y") {
+			t.Fatalf("%q", h)
+		}
+		// Removing a tag next to a non-text item keeps the field.
+		write("[a, {n: 7}]")
+		tag("remove", []string{"a"})
+		if h := header(); !strings.Contains(h, "tags") || !strings.Contains(h, ": 7") {
+			t.Fatalf("%q", h)
+		}
 	})
 }

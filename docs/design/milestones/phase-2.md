@@ -1333,8 +1333,6 @@ in the result, so it was not changed.
 - The middleware treats every "`isError` without structured content" as a parameter
   error. For now only the SDK's validation does this; if in future the SDK returns
   such a result elsewhere it would be wrongly reported as `-32602`.
-- When `page_tag` meets a non-text item in `tags` (a hand-edited file), writing back
-  drops these items; `tags: x` (a single string) is written back as a list.
 - `requestId` is only in this process's memory: when several processes run on
   PostgreSQL, a retry that lands on another process is not recognized and creates a
   second page.
