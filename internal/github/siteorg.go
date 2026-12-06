@@ -36,8 +36,9 @@ func (s *Service) orgToken(ctx context.Context, st *appState, p *connections.Pla
 	return tok, nil
 }
 
-// inOrg reads the repository by its id and says whether it is in the plan's
-// organisation; got is nil when there is no such repository.
+// orgRepo reads the repository by its id and holds it to the plan's
+// organisation (an error when it is another's); nil with no error when there is
+// no such repository.
 func (s *Service) orgRepo(ctx context.Context, token string, p *connections.Plan, repo *connections.Repo) (*githubapp.Repo, error) {
 	got, err := s.c.GetRepoByID(ctx, token, repo.ID)
 	if err != nil {

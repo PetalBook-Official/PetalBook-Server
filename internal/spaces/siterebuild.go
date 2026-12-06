@@ -400,6 +400,7 @@ func (m *Manager) rebuildOne(ctx context.Context, t *store.StorageTarget, admin 
 		return nil, fmt.Errorf("the space could not be recorded: %w", err)
 	}
 	committed = true
+	m.markDisabled(spaceID, false) // a flag of an earlier life of this id (it was deleted here) is not this space's
 	stg.Commit(admin.ID)
 	m.usageAdded(ctx, store.Touched{UserID: admin.ID, TenantID: tenantID})
 	m.setSync(spaceID, row.State)

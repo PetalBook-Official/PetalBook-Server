@@ -192,9 +192,11 @@ func SiteRepoPointedTo(ctx context.Context, q Q, repo SiteRepo, url, exceptSpace
 	if norm == "" {
 		return false, nil
 	}
+	// The address without its host, as the scp form ("host:owner/name") and the
+	// URL form ("host/owner/name") both have it.
 	tail := norm
 	if i := strings.Index(norm, "/"); i >= 0 {
-		tail = norm[i:]
+		tail = norm[i+1:]
 	}
 	// A remote that names the repository by its address.
 	rows, err := q.Query(ctx, `SELECT url FROM remotes WHERE url <> '' AND space_id <> ? AND lower(url) LIKE ? ESCAPE '\'`, exceptSpace, "%"+likeEscape(tail)+"%")

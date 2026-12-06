@@ -13,7 +13,6 @@ package spaces
 import (
 	"context"
 	"errors"
-	"time"
 
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/connections"
@@ -134,13 +133,14 @@ func (m *Manager) checkSiteQuota(ctx context.Context, id string, row store.Admin
 	return m.checkBytesRoom(ctx, row.TenantID, size)
 }
 
-// siteIdentity is the engine's call that fills .petalbook/space.yml in with the
+// identityWriter is the engine's call that fills .petalbook/space.yml in with the
 // space's id and tenant, for a space that was not made in the site's
-// organisation (docs/api.md "The repository knows its space"). The engine
-// writes both when it makes the file (a space made in "site" mode has them from
-// the start, see stage); it has no call yet to add them to a file that exists,
-// so a space that moves in is recognised again by its repository's description
-// and topic alone until it does.
+// organisation (docs/api.md "The repository knows its space"). The engine writes
+// both when it makes the file, so a space made in "site" mode has them from the
+// start (see stage); it has no call yet to add them to a file that exists, so a
+// space that moves in is recognised again by its repository's description and
+// topic alone until it has (the rebuild reads the description when the file has
+// no id). The move asks for the call by its shape, and uses it when it is there.
 type identityWriter interface {
 	SetIdentity(by space.Author, id space.Identity) error
 }
@@ -159,6 +159,3 @@ func (m *Manager) recordSiteIdentity(sp *space.Space, spaceID, tenantID string) 
 	}
 	return true
 }
-
-// siteQueueTimeout bounds the write that queues a space for its size.
-const siteQueueTimeout = 10 * time.Second

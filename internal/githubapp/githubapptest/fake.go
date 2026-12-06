@@ -395,6 +395,13 @@ func (f *Fake) RepoByName(full string) *Repo {
 	return f.repos[strings.ToLower(full)]
 }
 
+// Exists reports whether a repository is there ("owner/name").
+func (f *Fake) Exists(full string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.repos[strings.ToLower(full)] != nil
+}
+
 // BareDir is where a repository's Git data is, for tests that look into it.
 func (f *Fake) BareDir(full string) string {
 	return filepath.Join(f.gitRoot, strings.ToLower(full)+".git")

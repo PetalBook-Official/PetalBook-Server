@@ -117,14 +117,14 @@ func clip(s string, n int) string {
 
 func (a *atTarget) describe(spaceName, spaceID, tenantID string) string {
 	if a.site {
-		return fmt.Sprintf("PetalBook space %q (%s, tenant %s)", clip(oneLine(spaceName), 200), spaceID, tenantID)
+		return fmt.Sprintf("PetalBook space \"%s\" (%s, tenant %s)", clip(oneLine(spaceName), 200), spaceID, tenantID)
 	}
 	return fmt.Sprintf("PetalBook space %s (%s, tenant %s)", clip(oneLine(spaceName), 200), spaceID, tenantID)
 }
 
 func (a *atTarget) describeAssets(spaceName, spaceID, tenantID string) string {
 	if a.site {
-		return fmt.Sprintf("PetalBook attachments of space %q (%s, tenant %s)", clip(oneLine(spaceName), 200), spaceID, tenantID)
+		return fmt.Sprintf("PetalBook attachments of space \"%s\" (%s, tenant %s)", clip(oneLine(spaceName), 200), spaceID, tenantID)
 	}
 	return fmt.Sprintf("PetalBook attachments of space %s (%s, tenant %s)", clip(oneLine(spaceName), 200), spaceID, tenantID)
 }
