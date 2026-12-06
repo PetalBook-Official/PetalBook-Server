@@ -74,6 +74,10 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/avatars/tenants/{id}":           {"ok", "ok", "ok", "403 token_scope"},
 	"PUT /api/admin/tenants/{tenant}/logo":    {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"DELETE /api/admin/tenants/{tenant}/logo": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	// A space's icon (3.9): changed by those who manage the space, read by those who read it; never a token's.
+	"PUT /api/spaces/{space}/icon":    {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"DELETE /api/spaces/{space}/icon": {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"GET /api/avatars/spaces/{id}":    {"ok", "ok", "ok", "403 token_scope"},
 	// The site's storage organisation (3.6): site.storage.manage, so a site administrator's, never a token's.
 	"GET /api/admin/storage/site-target":          {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"PUT /api/admin/storage/site-target":          {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},

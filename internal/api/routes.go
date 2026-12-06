@@ -245,6 +245,7 @@ var routeTable = []route{
 	{"DELETE", "/api/account/avatar", signedIn.always(), true, false, false, (*server).deleteAccountAvatar},
 	{"GET", "/api/avatars/users/{id}", signedIn.always(), true, false, false, (*server).getUserAvatar},
 	{"GET", "/api/avatars/tenants/{id}", signedIn.always(), true, false, false, (*server).getTenantLogo},
+	{"GET", "/api/avatars/spaces/{id}", signedIn.always(), false, false, false, (*server).getSpaceAvatar},
 	{"GET", "/api/account/usage", signedIn.always(), true, false, false, (*server).accountUsage},
 	{"GET", "/api/account/tokens", signedIn.always(), true, false, false, (*server).listMyTokens},
 	{"POST", "/api/account/tokens", signedIn.on(settings.FeatureTokens), true, false, false, (*server).createToken},
@@ -407,6 +408,8 @@ var routeTable = []route{
 	{"GET", "/api/spaces", signedIn.always(), false, false, false, shared((*localapi.Handlers).ListSpaces)},
 	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, unlessCritical("create_space", (*server).createSpace)},
 	{"PATCH", "/api/spaces/{space}", inSpace(perm.Manage).always(), true, false, false, (*server).renameSpace},
+	{"PUT", "/api/spaces/{space}/icon", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutSpaceIcon)},
+	{"DELETE", "/api/spaces/{space}/icon", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).DeleteSpaceIcon)},
 
 	{"GET", "/api/spaces/{space}/pages", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).ListPages)},
 	{"GET", "/api/spaces/{space}/pages/groups", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetGroups)},

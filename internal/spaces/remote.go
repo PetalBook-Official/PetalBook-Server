@@ -266,6 +266,7 @@ func (m *Manager) withSync(ctx context.Context, in []Info) []Info {
 	}
 	states := m.syncStates(ctx)
 	m.loadDisabled(ctx) // on failure nothing is shown as disabled here; Open still refuses
+	icons := m.iconTable(ctx)
 	m.mu.Lock()
 	out := make([]Info, len(in))
 	for i, x := range in {
@@ -274,6 +275,7 @@ func (m *Manager) withSync(ctx context.Context, in []Info) []Info {
 			x.Sync = st
 		}
 		x.Disabled = m.disabled[x.ID]
+		x.Icon = iconOfKey(icons[x.ID])
 		out[i] = x
 	}
 	m.mu.Unlock()
@@ -684,7 +686,9 @@ func (m *Manager) Sync(ctx context.Context, h *Handle) (*RemoteView, error) {
 	h.Space.ClearNotice()
 	// An unreachable remote is not an error of this call: the view says so.
 	var ue *space.UnavailableError
-	if err := h.Space.Pull(ctx, true); err != nil && !errors.As(err, &ue) {
+	err = h.Space.Pull(ctx, true)
+	m.refreshIcon(ctx, h.Info.ID, h.Space) // what the pull brought
+	if err != nil && !errors.As(err, &ue) {
 		return nil, err
 	}
 	return m.viewOf(h, r), nil
@@ -807,6 +811,7 @@ func (m *Manager) pullDue(ctx context.Context) {
 			if err := e.sp.Pull(ctx, false); err != nil && !errors.As(err, &ue) && ctx.Err() == nil && !errors.Is(err, space.ErrClosed) {
 				m.log.Warn("pulling a remote failed", "error", err)
 			}
+			m.refreshIcon(ctx, ids[e], e.sp)
 			if e.sp.Assets() != nil {
 				m.refreshAssets(ids[e], e.sp)
 			}
@@ -829,5 +834,7 @@ func (m *Manager) PullNow(ctx context.Context, id string) error {
 		return err
 	}
 	defer release()
-	return sp.Pull(ctx, true)
+	err = sp.Pull(ctx, true)
+	m.refreshIcon(ctx, id, sp)
+	return err
 }

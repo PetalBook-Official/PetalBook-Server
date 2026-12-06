@@ -316,9 +316,12 @@ CREATE TABLE spaces (
   restore_bytes BIGINT NOT NULL DEFAULT 0,
   storage_mode   TEXT COLLATE "C" NOT NULL DEFAULT 'server',
   storage_target TEXT COLLATE "C" NOT NULL DEFAULT '',
-  -- Reserved for the space's icon (3.9, docs/api.md, "A space's icon"): the 64 px
-  -- copy of its image, at most 16 KB, as base64 text, so that a list shows the
-  -- icon while the space is evicted or archived. Nothing writes it yet.
+  -- The space's icon (3.9, docs/api.md, "A space's icon"), kept from its
+  -- repository so that a list shows it without opening the space, also while it
+  -- is evicted or archived: icon is "" (none), "e:" and the emoji, "n:" and the
+  -- icon's name, or "i:" and the version of the image; icon_small is the 64 px
+  -- copy of that image, at most 16 KB, as base64 text ("" for the others).
+  icon           TEXT COLLATE "C" NOT NULL DEFAULT '',
   icon_small     TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 -- The lists of spaces: one index for each sort, within a tenant and across all

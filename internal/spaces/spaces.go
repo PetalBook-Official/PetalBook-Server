@@ -126,6 +126,9 @@ type Info struct {
 	Restore    *RestoreNote
 	// Assets is "repository" when the space has an attachment repository, else "space".
 	Assets string
+	// Icon is the space's icon, from what the server keeps (icons.go): a list
+	// opens no space for it. Read with Sync, not cached with the list.
+	Icon space.Icon
 }
 
 // RestoreNote is where the restore of a space stands: its phase, and the
@@ -355,6 +358,7 @@ type Manager struct {
 	authors authorCache // names for commits, by user id (see AuthorByID)
 
 	syncs map[string]string // space id -> state of its remote, for Info.Sync (guarded by mu; nil until first needed)
+	icons map[string]string // space id -> its icon as spaces.icon keeps it, for Info.Icon (guarded by mu; nil until first needed; icons.go)
 	// settled is the last state of each space's remote that was not "offline",
 	// what a notice is told against (notify.go; guarded by mu).
 	settled  map[string]string
@@ -565,7 +569,7 @@ func (m *Manager) list(ctx context.Context, userID string) ([]Info, error) {
 		if userID != store.LocalUserID {
 			return nil, nil
 		}
-		return []Info{{ID: SingleID, Name: m.single.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Personal: true, Inbox: m.singleInbox, Sync: "local"}}, nil
+		return []Info{{ID: SingleID, Name: m.single.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Personal: true, Inbox: m.singleInbox, Sync: "local", Icon: m.single.Icon()}}, nil
 	}
 	cells, err := m.cellsOf(ctx, userID)
 	if err != nil {
@@ -1025,6 +1029,7 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 		m.markCache(id, sp)
 		m.attachAssets(ctx, id, sp)
 	}
+	m.refreshIcon(ctx, id, sp) // a clone that came from elsewhere may have an icon the row does not know
 	return sp, nil
 }
 
