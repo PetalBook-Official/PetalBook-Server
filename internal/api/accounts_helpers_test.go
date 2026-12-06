@@ -20,6 +20,7 @@ import (
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/avatar"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/domains"
@@ -121,6 +122,8 @@ type accOpts struct {
 	cimd  *http.Client
 	// prefsQuiet is how long a first preference write waits before its commit.
 	prefsQuiet time.Duration
+	// avatars replaces the fetcher of pictures taken from a provider (tests talk to a server of their own).
+	avatars *avatar.Fetcher
 }
 
 func needGit(t *testing.T) {
@@ -302,7 +305,7 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 		}
 	}
 	opts := api.Options{Logger: log, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tok, OAuth: oa, PublicURL: o.public, Version: "test-1", DailyFetch: o.dailyFetch, Connections: reg, Now: clk.Now, PrefsQuiet: o.prefsQuiet,
-		Domains: dom}
+		Domains: dom, Avatars: o.avatars}
 	if o.maxSpaces > 0 {
 		n := o.maxSpaces // --max-spaces given: the site's quota.spacesPerPerson
 		opts.MaxSpaces = &n

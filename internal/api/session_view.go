@@ -62,6 +62,8 @@ type userTenantResp struct {
 	Name  string `json:"name"`
 	Role  string `json:"role"`
 	State string `json:"state"`
+	// Logo is the organisation's logo, absent when it has none.
+	Logo *logoResp `json:"logo,omitempty"`
 	// Verify is what the organisation asks of this session before it is entered (3.7): absent when the session
 	// may act there, and for a suspended membership (which reaches nothing).
 	Verify *verifyResp `json:"verify,omitempty"`
@@ -78,7 +80,7 @@ func (s *server) newSessionUser(u store.User, access authz.Subject, current stri
 			continue
 		}
 		if ref := s.toTenantRef(id); ref != nil {
-			e := userTenantResp{ID: ref.ID, Slug: ref.Slug, Name: ref.Name, Role: m.Role, State: m.State}
+			e := userTenantResp{ID: ref.ID, Slug: ref.Slug, Name: ref.Name, Role: m.Role, State: m.State, Logo: ref.Logo}
 			if gate != nil {
 				e.Verify = toVerify(gate(id))
 			}

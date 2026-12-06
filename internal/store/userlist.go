@@ -117,7 +117,7 @@ func ListUserRows(ctx context.Context, q Q, sc Scope, f UserFilter) (out []UserR
 			var disabled, created, verified, required, siteAdmin, exempt int64
 			var active sql.NullInt64
 			var key string
-			if err := rows.Scan(&e.ID, &e.Username, &e.Name, &e.Email, &e.Role, &disabled, &created, &verified, &required, &siteAdmin, &exempt,
+			if err := rows.Scan(&e.ID, &e.Username, &e.Name, &e.Email, &e.Role, &disabled, &created, &verified, &required, &siteAdmin, &exempt, &e.AvatarVersion,
 				&key, &active, &e.Quota); err != nil {
 				return 0, err
 			}

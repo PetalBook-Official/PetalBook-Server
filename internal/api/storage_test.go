@@ -423,9 +423,21 @@ func TestRestoringAnswersWithThePhaseAndRetryAfter(t *testing.T) {
 		n.hold = make(chan struct{})
 		hold := n.hold
 		n.mu2.Unlock()
-		r := admin.do("GET", base+"/pages/"+pid, nil).want(t, 503, "restoring")
-		if r.body["phase"] != "fetching" || r.resp.Header.Get("Retry-After") != "5" {
-			t.Fatalf("%s %v", r.raw, r.resp.Header)
+		// RestoreWait is short: on a busy machine the first answer can come before
+		// the restore took its turn ("waiting"); the fetch is held, so it gets there.
+		phaseBy := time.Now().Add(10 * time.Second)
+		for {
+			r := admin.do("GET", base+"/pages/"+pid, nil).want(t, 503, "restoring")
+			if r.resp.Header.Get("Retry-After") != "5" {
+				t.Fatalf("%s %v", r.raw, r.resp.Header)
+			}
+			if r.body["phase"] == "fetching" {
+				break
+			}
+			if r.body["phase"] != "waiting" || time.Now().After(phaseBy) {
+				t.Fatalf("%s %v", r.raw, r.resp.Header)
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 		close(hold)
 		n.mu2.Lock()

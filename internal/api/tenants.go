@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"petalbook.app/server/internal/avatar"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,8 @@ type tenantRefResp struct {
 	ID   string `json:"id"`
 	Slug string `json:"slug"`
 	Name string `json:"name"`
+	// Logo is the organisation's logo, absent when it has none.
+	Logo *logoResp `json:"logo,omitempty"`
 }
 
 type tenantResp struct {
@@ -42,11 +45,13 @@ type tenantResp struct {
 	Plan *planRefResp `json:"plan"`
 	// Origin is how the tenant came to be: default, admin or self; CreatedBy
 	// the id of the person who made a self one ("" otherwise).
-	Origin    string          `json:"origin"`
-	CreatedBy string          `json:"createdBy"`
-	Usage     tenantUsageResp `json:"usage"`
-	Created   string          `json:"created"`
-	Updated   string          `json:"updated"`
+	Origin    string `json:"origin"`
+	CreatedBy string `json:"createdBy"`
+	// Logo is the organisation's logo, null when it has none.
+	Logo    *logoResp       `json:"logo"`
+	Usage   tenantUsageResp `json:"usage"`
+	Created string          `json:"created"`
+	Updated string          `json:"updated"`
 }
 
 // quotaOf is the tenant's totals in force, from its quota.* settings: read only
@@ -60,7 +65,7 @@ func (s *server) quotaOf(ctx context.Context, tenant string) map[string]*int64 {
 // lookup of its own, or one query for a page: see usageOf) and plans the
 // request's plan index (nil reads it).
 func (s *server) toTenant(ctx context.Context, t store.Tenant, u store.Usage, plans planIndex) (r tenantResp, err error) {
-	r = tenantResp{ID: t.ID, Slug: t.Slug, Name: t.Name, Default: t.IsDefault(), Disabled: t.Disabled, Quota: s.quotaOf(ctx, t.ID), Origin: t.Origin, CreatedBy: t.CreatedBy,
+	r = tenantResp{ID: t.ID, Slug: t.Slug, Name: t.Name, Default: t.IsDefault(), Disabled: t.Disabled, Quota: s.quotaOf(ctx, t.ID), Origin: t.Origin, CreatedBy: t.CreatedBy, Logo: logoOf(t.ID, t.LogoVersion),
 		Usage: toTenantUsage(u), Created: rfc3339(t.Created), Updated: rfc3339(t.Updated)}
 	if r.Plan, err = s.planRef(ctx, t.ID, plans); err != nil {
 		return r, err
@@ -81,7 +86,7 @@ func (s *server) registrationReady() bool { return s.auth != nil && s.auth.MailE
 // toTenantRef names a user's tenant.
 func (s *server) toTenantRef(id string) *tenantRefResp {
 	if r, ok := s.opt.Store.TenantRefOf(id); ok {
-		return &tenantRefResp{r.ID, r.Slug, r.Name}
+		return &tenantRefResp{r.ID, r.Slug, r.Name, logoOf(r.ID, r.LogoVersion)}
 	}
 	return nil
 }
@@ -412,6 +417,7 @@ func (s *server) adminDeleteTenant(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	_ = s.avatarFiles().Remove(avatar.Tenants, t.ID) // its logo went with it
 	s.settings.Forget(t.ID)
 	s.auth.TenantDeleted(c.r.Context())
 	s.auth.ForgetTenantMail(t.ID)    // its sender went with it (ON DELETE CASCADE)
