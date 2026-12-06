@@ -67,6 +67,9 @@ func toRemote(v *spaces.RemoteView) remoteResp {
 		}
 		if g.Target != "" {
 			c.Via, c.Target = "tenant", g.Target
+			if g.TargetSite {
+				c.Via = "site" // the site's storage organisation, not the tenant's target
+			}
 		}
 	}
 	if !v.LastSync.IsZero() {

@@ -15,6 +15,10 @@ const (
 	TargetBroken   = "broken"
 )
 
+// SiteOwner is the owner of the storage target of the site (the one storage
+// organisation all tenants may store spaces in).
+const SiteOwner = "site"
+
 // StorageTarget is a place where an owner's spaces get repositories made
 // (table storage_targets). Owner is "site" or a tenant's id. App is "site" or
 // "tenant" for a GitHub target (whose App made the installation), "" for the

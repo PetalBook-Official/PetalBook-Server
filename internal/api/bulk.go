@@ -167,8 +167,12 @@ func (s *server) adminBulk(c *call) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such confirmation: it was used, has expired, or is not yours.")
 		return
 	}
-	if confirmActions[e.req.Action] == "key" {
+	switch confirmActions[e.req.Action] {
+	case "key":
 		writeError(c.w, http.StatusBadRequest, "invalid", "This confirmation is of a setting's change: send it as confirm with the change.")
+		return
+	case "site":
+		writeError(c.w, http.StatusBadRequest, "invalid", "This confirmation is of the site's storage organization: send it as confirm with the rebuild.")
 		return
 	}
 	// The plan is made again from the records now; what it was made from must be

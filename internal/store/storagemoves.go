@@ -21,6 +21,10 @@ func GetSpaceMode(ctx context.Context, q Q, spaceID string) (mode, target string
 // modes or targets (3.6, docs/api.md "When the mode changes").
 const JobStorageMove = "storage.move"
 
+// JobSiteRebuild is the kind of the job that rebuilds spaces from the site's
+// storage organisation (3.6, docs/api.md "The repository knows its space").
+const JobSiteRebuild = "storage.rebuild"
+
 // StorageMove is a space that is not where the organisation's rules put a new
 // one: it is at Mode (and Target, for "tenant"), and the effective mode is
 // not that.
@@ -74,17 +78,26 @@ func ListStorageMoves(ctx context.Context, q Q, f StorageMoveFilter) ([]StorageM
 	// Every comparison is an equality or a range of the index's columns, so the
 	// index is read at the places that match and nowhere else: "<>" would read
 	// the whole tenant.
-	if f.Mode == ModeTenant {
-		where = append(where, "(storage_mode IN (?, ?) OR (storage_mode = ? AND (storage_target < ? OR storage_target > ?)))")
-		args = append(args, ModeServer, ModeOwn, ModeTenant, f.Target, f.Target)
-	} else {
+	// A mode with a target (tenant, site) is not the effective one for a space
+	// of the mode at another target, which is a move too.
+	if f.Mode == ModeTenant || f.Mode == ModeSite {
 		var others []any
-		for _, m := range []string{ModeServer, ModeOwn, ModeTenant} {
+		for _, m := range []string{ModeServer, ModeOwn, ModeTenant, ModeSite} {
 			if m != f.Mode {
 				others = append(others, m)
 			}
 		}
-		where = append(where, "storage_mode IN (?, ?)")
+		where = append(where, "(storage_mode IN (?, ?, ?) OR (storage_mode = ? AND (storage_target < ? OR storage_target > ?)))")
+		args = append(args, others...)
+		args = append(args, f.Mode, f.Target, f.Target)
+	} else {
+		var others []any
+		for _, m := range []string{ModeServer, ModeOwn, ModeTenant, ModeSite} {
+			if m != f.Mode {
+				others = append(others, m)
+			}
+		}
+		where = append(where, "storage_mode IN (?, ?, ?)")
 		args = append(args, others...)
 	}
 	if f.From != "" {

@@ -505,9 +505,11 @@ type Touched struct {
 // measurements of a tenant's spaces do not all write one row.
 //
 // The bytes the quotas count are the measurement only where the space lives on
-// the server (LocationCounts): a space whose remote belongs to the person or the
+// the server (LocationServer): a space whose remote belongs to the person or the
 // tenant is measured and shown, and counts nothing, and what the server holds of
-// it (the clone, the index) is the pressure controller's business.
+// it (the clone, the index) is the pressure controller's business. A space in the
+// site's organisation counts what the provider reports for its repositories
+// (SetSiteSpaceSize); the measurement of its clone leaves that alone.
 func (s *Store) RecordMeasurement(ctx context.Context, spaceID string, m Measurement) (t Touched, err error) {
 	err = s.Tx(ctx, func(q Q) error {
 		if err := LockSpace(ctx, q, spaceID); err != nil {
@@ -525,8 +527,13 @@ func (s *Store) RecordMeasurement(ctx context.Context, spaceID string, m Measure
 			pages = m.Pages
 		}
 		counted := int64(0)
-		if LocationCounts(before.location) {
+		switch before.location {
+		case LocationServer:
 			counted = m.Bytes
+		case LocationSite:
+			// What the provider reports for the repositories (SetSiteSpaceSize), not
+			// what the server's clone weighs.
+			counted = before.bytes
 		}
 		res, err := q.Exec(ctx, `UPDATE spaces SET size_bytes = ?, usage_bytes = ?, page_count = ?
 			WHERE id = ? AND (size_bytes IS NULL OR size_bytes <> ? OR usage_bytes <> ? OR page_count <> ?)`,

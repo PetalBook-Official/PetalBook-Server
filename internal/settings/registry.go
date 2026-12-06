@@ -451,7 +451,7 @@ func baseDefinitions() []*Def {
 		{Key: FeatureCustomRoles, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 
 		// Where new spaces may sync; restrict is the modes allowed.
-		{Key: StorageMode, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "server", Choices: []string{"server", "own", "tenant"}, Lower: Lower{Mode: Allow}},
+		{Key: StorageMode, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "server", Choices: []string{"server", "own", "tenant", "site"}, Lower: Lower{Mode: Allow}},
 		{Key: StorageTargetCreatesPerHour, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(20), Min: 0, Max: 100000, Lower: Lower{Mode: Allow}},
 		{Key: StoragePinnedBytes, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(0), Min: 0, Max: 1 << 50, Lower: Lower{Mode: Allow}},
 

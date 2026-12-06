@@ -517,6 +517,11 @@ func (s *server) bindStorageTargets() {
 		if ch.Error != "" {
 			d["reason"] = ch.Error
 		}
+		if ch.Tenant == store.SiteOwner {
+			// The site's own: not a tenant's.
+			s.auth.AuditIn(ctx, auth.AuditEvent{Kind: "site_storage_target_changed", Detail: d})
+			return
+		}
 		s.auth.AuditIn(ctx, auth.AuditEvent{Kind: "storage_target_changed", Tenant: ch.Tenant, Detail: d})
 	})
 }

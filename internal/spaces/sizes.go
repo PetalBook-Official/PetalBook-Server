@@ -96,7 +96,11 @@ func (m *Manager) measureNext(ctx context.Context, age time.Duration) bool {
 	if !ok {
 		return false
 	}
-	_, _, err = m.Resize(ctx, store.AllTenants(), id)
+	// A space in the site's organisation is measured there, at the provider.
+	handled, err := m.measureSite(ctx, id)
+	if !handled {
+		_, _, err = m.Resize(ctx, store.AllTenants(), id)
+	}
 	switch {
 	case err == nil:
 		return true

@@ -53,9 +53,9 @@ func (s *server) tenantStorageMoves(c *call) {
 	q := c.r.URL.Query()
 	from := q.Get("mode")
 	switch from {
-	case "", spaces.ModeServer, spaces.ModeOwn, spaces.ModeTenant:
+	case "", spaces.ModeServer, spaces.ModeOwn, spaces.ModeTenant, spaces.ModeSite:
 	default:
-		writeError(c.w, http.StatusBadRequest, "invalid", "Mode is server, own or tenant.")
+		writeError(c.w, http.StatusBadRequest, "invalid", "Mode is server, own, tenant or site.")
 		return
 	}
 	limit, ok := listLimit(c, defaultAdminLimit, maxAdminLimit)
@@ -100,8 +100,8 @@ func (s *server) tenantStorageMoves(c *call) {
 }
 
 // moveSpaceStorage answers POST /api/spaces/{space}/storage/move
-// {"mode": "tenant" | "server" | "own"}: 202 with the job (GET
-// /api/admin/jobs/{id}) for "tenant" and "server"; for "own" nothing moves, and
+// {"mode": "tenant" | "site" | "server" | "own"}: 202 with the job (GET
+// /api/admin/jobs/{id}) for "tenant", "site" and "server"; for "own" nothing moves, and
 // the answer (200) points at the connect flow the owner goes through. Who may:
 // the space's owners, its tenant's administrators (tenant.spaces.manage) and the
 // site's; a member who is none of them is refused, anyone else is told there is
@@ -133,9 +133,9 @@ func (s *server) moveSpaceStorage(c *call) {
 		return
 	}
 	switch req.Mode {
-	case spaces.ModeTenant, spaces.ModeServer, spaces.ModeOwn:
+	case spaces.ModeTenant, spaces.ModeSite, spaces.ModeServer, spaces.ModeOwn:
 	default:
-		writeError(c.w, http.StatusBadRequest, "invalid", "Mode is server, own or tenant.")
+		writeError(c.w, http.StatusBadRequest, "invalid", "Mode is server, own, tenant or site.")
 		return
 	}
 	if req.Mode == spaces.ModeOwn {
@@ -232,8 +232,8 @@ type moveLine struct {
 // would go, and, when the move would be refused now, why (a blocker; the bulk
 // action lists the space as failed then).
 func (s *server) planMoveLine(c *call, sc store.Scope, req confirmRequest, id string) (moveLine, bool) {
-	if req.Mode != spaces.ModeTenant && req.Mode != spaces.ModeServer {
-		writeError(c.w, http.StatusBadRequest, "invalid", "Mode is tenant or server: a space moves to a remote of its own by its owner connecting it.")
+	if req.Mode != spaces.ModeTenant && req.Mode != spaces.ModeSite && req.Mode != spaces.ModeServer {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Mode is tenant, site or server: a space moves to a remote of its own by its owner connecting it.")
 		return moveLine{}, false
 	}
 	if !c.can(authz.TenantSpacesManage) {

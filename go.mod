@@ -15,12 +15,13 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/russellhaering/goxmldsig v1.6.1
 	github.com/spf13/cobra v1.10.2
+	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/text v0.44.0
 	modernc.org/sqlite v1.63.0
-	petalbook.app/core v0.0.0-20261206125252-200cac1024b8
+	petalbook.app/core v0.0.0-20261206152702-e268d050871b
 )
 
 require (
@@ -51,7 +52,6 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect
-	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	go.yaml.in/yaml/v4 v4.0.0 // indirect
 	golang.org/x/image v0.23.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
@@ -70,4 +70,4 @@ replace github.com/crewjam/saml => github.com/openctemio/saml v0.5.2-0.202611060
 // go-import meta yet, so the module is fetched by its GitHub path; Go accepts
 // it because its go.mod declares the required path. Change both lines
 // together, only with "make core-bump V=<version>".
-replace petalbook.app/core => github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261206125252-200cac1024b8
+replace petalbook.app/core => github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261206152702-e268d050871b

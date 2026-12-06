@@ -275,8 +275,8 @@ CREATE INDEX invites_created_by ON invites(created_by);
 -- fetched again after an eviction or an archive (the controller leaves it alone
 -- for protectHours), and restore_bytes what its clone held when it left, which
 -- is what a restore fetches (the estimate of how long one takes).
--- storage_mode (server, own or tenant) and storage_target (the id of the
--- storage target a tenant space is at, '' for the others) are the space's mode
+-- storage_mode (server, own, tenant or site) and storage_target (the id of the
+-- storage target a tenant or site space is at, '' for the others) are the space's mode
 -- of 3.6, kept like remote_via from the content remote: the list of the spaces
 -- that are not where the organisation's rules now put new ones is one index.
 CREATE TABLE spaces (
@@ -1158,26 +1158,32 @@ CREATE TABLE storage_targets (
   updated         BIGINT NOT NULL
 );
 CREATE INDEX storage_targets_owner ON storage_targets(owner);
--- A tenant has one target in use; the site's own may be several.
-CREATE UNIQUE INDEX storage_targets_in_use ON storage_targets(owner) WHERE in_use <> 0 AND owner <> 'site';
+-- An owner (a tenant, or the site) has one target in use; the old ones are kept
+-- while spaces are on them.
+CREATE UNIQUE INDEX storage_targets_in_use ON storage_targets(owner) WHERE in_use <> 0;
 
 -- The repositories made at a target: each is written as soon as the platform
 -- made it ('made'), flipped to 'used' in the transaction that records its space,
 -- and to 'released' when the space is purged (the repository itself is kept). One
 -- that a failed creation could not delete, or that a request left without
--- finishing, is 'left': listed to the tenant, never deleted by the server.
+-- finishing, is 'left': listed to the tenant, never deleted by the server. At a
+-- target of the site, whose organisation the server manages, a purge deletes the
+-- space's repositories at GitHub; a space that moved out of the site leaves them
+-- 'behind' (behind_at is when), to be deleted after recycle.days.
 CREATE TABLE storage_target_repos (
   target_id TEXT COLLATE "C" NOT NULL REFERENCES storage_targets(id) ON DELETE CASCADE,
   repo_id   BIGINT NOT NULL,
   full_name TEXT COLLATE "C" NOT NULL,
   role      TEXT COLLATE "C" NOT NULL CHECK (role IN ('content', 'assets')),
   space_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
-  state     TEXT COLLATE "C" NOT NULL CHECK (state IN ('made', 'used', 'released', 'left')),
+  state     TEXT COLLATE "C" NOT NULL CHECK (state IN ('made', 'used', 'released', 'left', 'behind')),
   created   BIGINT NOT NULL,
+  behind_at BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (target_id, repo_id)
 );
 CREATE INDEX storage_target_repos_space ON storage_target_repos(space_id) WHERE space_id <> '';
 CREATE INDEX storage_target_repos_made ON storage_target_repos(created) WHERE state = 'made';
+CREATE INDEX storage_target_repos_behind ON storage_target_repos(behind_at) WHERE state = 'behind';
 
 -- A target of the site offered to a tenant (as provider_shares does for sign-in).
 CREATE TABLE storage_target_shares (

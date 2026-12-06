@@ -223,6 +223,11 @@ func ownersSpace(o InstallOwner) (string, []any) {
 	if o.UserID != "" {
 		return `r.cred_user_id = ? AND (s.tenant_id = ? OR s.personal_of IS NOT NULL)`, []any{o.UserID, DefaultTenantID}
 	}
+	if o.TenantID == DefaultTenantID {
+		// The default tenant holds the site's installation: the spaces in the site's
+		// storage organisation (of any tenant) sync through it.
+		return `((s.tenant_id = ? AND s.personal_of IS NULL) OR r.target_id IN (SELECT id FROM storage_targets WHERE owner = 'site'))`, []any{o.TenantID}
+	}
 	return `s.tenant_id = ? AND s.personal_of IS NULL`, []any{o.TenantID}
 }
 
@@ -290,6 +295,11 @@ func DisconnectGitHubInstallation(ctx context.Context, q Q, id int64, o InstallO
 		if o.TenantID != "" {
 			if _, err := BreakStorageTargets(ctx, q, o.TenantID, id, TargetNotInstalled, now); err != nil {
 				return err
+			}
+			if o.TenantID == DefaultTenantID {
+				if _, err := BreakStorageTargets(ctx, q, SiteOwner, id, TargetNotInstalled, now); err != nil {
+					return err
+				}
 			}
 		}
 		ids, err = markAccessLost(ctx, q, id, o, msg, require, now)
@@ -389,7 +399,8 @@ func markAccessLost(ctx context.Context, q Q, id int64, o InstallOwner, msg, req
 // space (s.tenant_id) through the tenant's own, a person's through the one of
 // the person the remote names (r.cred_user_id).
 const ClaimedBySpaceOwner = `EXISTS (SELECT 1 FROM provider_installations pi WHERE pi.provider_id = 'github' AND pi.id = r.installation_id
-	AND (pi.owner_tenant = s.tenant_id OR (pi.owner_user IS NOT NULL AND pi.owner_user = r.cred_user_id)))`
+	AND (pi.owner_tenant = s.tenant_id OR (pi.owner_user IS NOT NULL AND pi.owner_user = r.cred_user_id)
+		OR (pi.owner_tenant = '` + DefaultTenantID + `' AND r.target_id IN (SELECT id FROM storage_targets WHERE owner = 'site'))))`
 
 // holdsTokens is the SQL that the person a remote r names (r.cred_user_id) has
 // a repository link with tokens at the remote's provider: one probe of the

@@ -213,6 +213,15 @@ var scopeAllowlist = map[string]string{
 	"PinnedSpaceIDs":     "background job: the spaces kept on the server's disk, of every tenant",
 	"PrefetchSpaces":     "the prefetch of one person's own spaces: by the ids of the list the manager holds for them, whatever tenant each is in",
 	"UserLastActive":     "when one person already found was last active, by id",
+	// --- 3.6: the site's storage organisation. Its repositories, targets and the
+	// spaces in it are the server's own, reached by the ids the server recorded ---
+	"SiteRepoPointedTo": "the last look before the server deletes a repository of the site's organisation: what points to it, by the ids recorded",
+	"SiteTargetHolds":   "what still needs a target of the site, by the target's id (site administrators only)",
+	"SpaceLocation":     "where a space already found is stored, by its id",
+	"SpaceTenantAny":    "the tenant of a space the server records, live or recycled, by its id (the audit of a deletion in the site's organisation)",
+	"SpaceKnown":        "whether the server has a space, by an id read from a repository of the site's organisation (the rebuild)",
+	"QueueSizeNow":      "puts a space the server just moved or rebuilt first in the queue of the background measurement, by its id",
+	"PersonInTenant":    "whether the administrator who runs a rebuild is in the tenant a repository names, by ids",
 }
 
 func TestEveryStoreMethodThatTouchesTenantTablesTakesAScope(t *testing.T) {

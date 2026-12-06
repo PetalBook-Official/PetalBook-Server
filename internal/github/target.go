@@ -24,6 +24,9 @@ const (
 	// same answer, so the route tells nothing about installations of others.
 	ReasonNotYours        = "installation_not_yours"
 	ReasonNotOrganization = "not_organization"
+	// ReasonNotSite: the installation is not one the site may take (a tenant or a
+	// person holds it, or it is not an installation of the site's App).
+	ReasonNotSite = "not_site"
 )
 
 // WarnSelectedRepositories warns that the installation reaches only the
@@ -190,12 +193,68 @@ func (s *Service) verifyTarget(ctx context.Context, tenant string, id int64) (*T
 	if in.AccountType != "Organization" {
 		return nil, reasonErr(ReasonNotOrganization, "A storage target is a GitHub organization: %s is a person's account.", in.Account)
 	}
+	return s.verifyInstalled(ctx, st, tenant, id, in.Account, strconv.FormatInt(in.AccountID, 10))
+}
+
+// VerifySiteTarget checks an installation for the site's storage organisation:
+// an installation of the site's App on a GitHub organisation that the site holds
+// (connected to the default tenant) or that nobody holds yet (claimed is then
+// true: the caller connects it to the site in the transaction that records the
+// target). One a tenant or a person holds, or that is not the App's, is refused
+// (400 invalid, reason not_site), one on a person's account too (not_organization).
+func (s *Service) VerifySiteTarget(ctx context.Context, id int64) (res *TargetCheck, claimed bool, err error) {
+	st, err := s.need(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	notSite := func() error {
+		return reasonErr(ReasonNotSite, "That installation is not the site's: the site's storage organization is an installation of the site's App on a GitHub organization that no tenant or person has connected.")
+	}
+	in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), id)
+	switch {
+	case err == nil:
+		if in.OwnerTenant != store.DefaultTenantID {
+			return nil, false, notSite()
+		}
+		if in.AccountType != "Organization" {
+			return nil, false, reasonErr(ReasonNotOrganization, "A storage target is a GitHub organization: %s is a person's account.", in.Account)
+		}
+		res, err = s.verifyInstalled(ctx, st, store.DefaultTenantID, id, in.Account, strconv.FormatInt(in.AccountID, 10))
+		return res, false, err
+	case !errors.Is(err, store.ErrNotFound):
+		return nil, false, err
+	}
+	// Nobody holds it: GitHub says whether it is the App's and what it is on.
+	if !s.takeOutbound(ctx, store.DefaultTenantID) {
+		e := errf(http.StatusTooManyRequests, CodeRateLimited, "The requests this server may make out this minute are used: try again in a moment.")
+		e.RetryAfter = time.Minute
+		return nil, false, e
+	}
+	live, err := st.app.Installation(ctx, id)
+	switch {
+	case githubapp.IsStatus(err, http.StatusNotFound) && !limited(err):
+		return nil, false, notSite()
+	case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
+		return nil, false, errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
+	case err != nil:
+		return nil, false, s.wrap(err)
+	}
+	if live.Account.Type != "Organization" {
+		return nil, false, reasonErr(ReasonNotOrganization, "A storage target is a GitHub organization: %s is a person's account.", live.Account.Login)
+	}
+	res, err = s.verifyInstalled(ctx, st, store.DefaultTenantID, id, live.Account.Login, strconv.FormatInt(live.Account.ID, 10))
+	return res, true, err
+}
+
+// verifyInstalled is verifyTarget for an installation whose claim has been
+// settled: the live checks.
+func (s *Service) verifyInstalled(ctx context.Context, st *appState, tenant string, id int64, account, accountID string) (*TargetCheck, error) {
 	if !s.takeOutbound(ctx, tenant) {
 		e := errf(http.StatusTooManyRequests, CodeRateLimited, "This organization has used the requests it may make out this minute: try again in a moment.")
 		e.RetryAfter = time.Minute
 		return nil, e
 	}
-	res := &TargetCheck{Installation: id, Account: in.Account, AccountID: strconv.FormatInt(in.AccountID, 10)}
+	res := &TargetCheck{Installation: id, Account: account, AccountID: accountID}
 	live, err := st.app.Installation(ctx, id)
 	switch {
 	case githubapp.IsStatus(err, http.StatusNotFound) && !limited(err):
@@ -288,6 +347,9 @@ func (s *Service) CheckTarget(ctx context.Context, t store.StorageTarget) (*stor
 // installation are what they concern; none is no matter.
 func (s *Service) targetEvent(ctx context.Context, action string, id int64) error {
 	q := s.opt.Store.Q()
+	if err := s.siteTargetEvent(ctx, action, id); err != nil {
+		return err
+	}
 	targets, err := store.StorageTargetsOnInstallation(ctx, q, id)
 	if err != nil || len(targets) == 0 {
 		return err
@@ -332,6 +394,45 @@ func (s *Service) targetEvent(ctx context.Context, action string, id int64) erro
 		}
 		if fixed {
 			s.changed("") // its spaces that lost access are fetched again at once
+		}
+	}
+	return nil
+}
+
+// siteTargetEvent is targetEvent for the site's storage organisation: a
+// suspension breaks the target (so mode "site" is missing until it works), and
+// an unsuspension or accepted permissions check it again. The site's installation
+// is connected to the default tenant, so the check is made as its owner.
+func (s *Service) siteTargetEvent(ctx context.Context, action string, id int64) error {
+	q := s.opt.Store.Q()
+	targets, err := store.SiteTargetsOnInstallation(ctx, q, id)
+	if err != nil || len(targets) == 0 {
+		return err
+	}
+	now := s.opt.Now()
+	for _, t := range targets {
+		switch action {
+		case "suspend":
+			changed, err := store.BreakStorageTargets(ctx, q, store.SiteOwner, id, store.TargetSuspended, now)
+			if err != nil {
+				return err
+			}
+			if len(changed) > 0 {
+				t.State, t.StateError = store.TargetBroken, store.TargetSuspended
+				s.targetChanged(ctx, t, "github")
+			}
+		case "unsuspend", "new_permissions_accepted":
+			if t.State == store.TargetOK {
+				continue
+			}
+			check := t
+			check.Owner = store.DefaultTenantID
+			got, _, err := s.CheckTarget(ctx, check)
+			if err != nil {
+				s.log.Warn("could not check the site's storage target after GitHub's event", "action", action, "reason", reason(err))
+				continue
+			}
+			s.targetChanged(ctx, *got, "github")
 		}
 	}
 	return nil

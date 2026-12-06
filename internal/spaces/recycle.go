@@ -739,7 +739,12 @@ func (m *Manager) finishPurge(ctx context.Context, it *store.RecycleItem) error 
 		if err := m.purgeLostGit(it.SpaceID); err != nil {
 			return err
 		}
-		// The repositories made at a storage target for the space are kept,
+		// The repositories the space had in the site's storage organisation are
+		// deleted there, under the rules of deleteSiteRepo (sitedelete.go).
+		if err := m.deleteSiteReposOfPurge(ctx, it); err != nil {
+			return err
+		}
+		// The repositories made at a tenant's storage target for the space are kept,
 		// untouched: only the record of whose they were says "released".
 		if err := store.ReleaseTargetRepos(ctx, m.opt.Store.Q(), it.SpaceID); err != nil {
 			return err
@@ -862,6 +867,9 @@ func (m *Manager) recycleRound(ctx context.Context) {
 	m.recycleStuckLogged(ctx)
 	if _, err := m.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not purge the recycle bin", "error", err)
+	}
+	if _, err := m.SweepSiteRepos(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not delete the repositories left behind in the site's organization", "error", err)
 	}
 	if err := m.ExpireExports(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the exports that are past their days", "error", err)
