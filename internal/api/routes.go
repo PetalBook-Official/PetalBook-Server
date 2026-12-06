@@ -229,7 +229,7 @@ type route struct {
 // in handle, in one place.
 var routeTable = []route{
 	{"GET", "/api/meta", public.always(), false, true, false, shared((*localapi.Handlers).Meta)},
-	{"GET", "/api/session", public.always(), false, true, false, shared((*localapi.Handlers).Session)},
+	{"GET", "/api/session", public.always(), false, true, false, (*server).getSession},
 
 	{"POST", "/api/setup", public.always(), true, false, false, (*server).setup},
 	{"POST", "/api/login", public.always(), true, false, false, (*server).login},

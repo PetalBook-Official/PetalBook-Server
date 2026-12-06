@@ -209,6 +209,8 @@ var scopeAllowlist = map[string]string{
 	"TopTenantsByBytes":  "the server's disk, shown to site administrators only: the tenants whose spaces hold the most",
 	"SpaceTenants":       "the tenant of each space an in-memory cache names, by id",
 	"PinnedSpaceIDs":     "background job: the spaces kept on the server's disk, of every tenant",
+	"PrefetchSpaces":     "the prefetch of one person's own spaces: by the ids of the list the manager holds for them, whatever tenant each is in",
+	"UserLastActive":     "when one person already found was last active, by id",
 }
 
 func TestEveryStoreMethodThatTouchesTenantTablesTakesAScope(t *testing.T) {

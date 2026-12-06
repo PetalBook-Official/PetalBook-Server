@@ -199,6 +199,7 @@ func TestActivityFollowsTheSpacesTenant(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		a.mgr.MembershipChanged(rootID) // a row written behind the manager's back: its cached list is dropped, as a restore of data would
 		// The site administrator's tenant (A) has reads on; B's are off.
 		f.root.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/audit.reads", map[string]any{"value": true}).want(t, 200, "")
 		f.root.do("GET", baseB+"/pages/"+id, nil).want(t, 200, "")

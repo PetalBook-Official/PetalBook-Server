@@ -484,6 +484,9 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 		// sign-in; it asks the database nothing while no domain does.
 		s.joinByDomain(ctx, userID, "")
 	}
+	if err == nil && !held && s.onSignIn != nil {
+		s.onSignIn(context.WithoutCancel(ctx), userID)
+	}
 	return token, err
 }
 

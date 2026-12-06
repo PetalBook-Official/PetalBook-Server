@@ -377,8 +377,17 @@ func New(opt Options) *Handler {
 	if s.auth != nil && opt.Spaces != nil && opt.Store != nil {
 		// The critical band of the storage pressure alerts the site's administrators by mail.
 		opt.Spaces.SetSiteAlert(func(ctx context.Context, a spaces.StorageAlert) {
+			if a.Waits {
+				s.auth.AlertSiteAdminsWaits(ctx, int(a.RestoreShare*100+0.5), int(a.P95+0.5))
+				return
+			}
 			s.auth.AlertSiteAdmins(ctx, int(a.Pressure*100+0.5))
 		})
+		// A person who signs in (or opens the app, see getSession) has their evicted
+		// and archived spaces queued for a restore, in the background.
+		if !s.single {
+			s.auth.OnSignIn(func(ctx context.Context, userID string) { s.spaces.PrefetchFor(ctx, userID, nil) })
+		}
 	}
 	if s.auth != nil {
 		s.auth.UseSettings(s.settings)

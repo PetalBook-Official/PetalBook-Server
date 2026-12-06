@@ -23,7 +23,10 @@ type IdleQuery struct {
 	TenantBefore map[string]time.Time
 	// ProtectBefore: neither used nor restored since this (protectHours).
 	ProtectBefore time.Time
-	Limit         int
+	// TenantID, when set, lists the spaces of that tenant only (a tenant
+	// administrator's own next candidates).
+	TenantID string
+	Limit    int
 }
 
 // Idle is a space the controller may reclaim from, with what its score needs.
@@ -55,7 +58,13 @@ func IdleSpaces(ctx context.Context, q Q, f IdleQuery) ([]Idle, error) {
 		state = `i.cache_state = 'evicted' AND i.kept = 0`
 	}
 	cut := `i.last_used < ?`
-	args := []any{ms(f.ProtectBefore), ms(f.ProtectBefore), ms(f.Before)}
+	var args []any
+	only := ""
+	if f.TenantID != "" {
+		only = ` AND i.tenant_id = ?`
+		args = append(args, f.TenantID)
+	}
+	args = append(args, ms(f.ProtectBefore), ms(f.ProtectBefore), ms(f.Before))
 	n := 0
 	for tenant, at := range f.TenantBefore {
 		if !at.After(f.Before) {
@@ -74,7 +83,7 @@ func IdleSpaces(ctx context.Context, q Q, f IdleQuery) ([]Idle, error) {
 		FROM spaces s WHERE s.id IN (
 			SELECT i.id FROM spaces i
 			WHERE i.remote_via <> '' AND i.remote_state = 'ok' AND i.pinned = 0 AND i.exempt = 0
-			AND `+state+`
+			AND `+state+only+`
 			AND i.last_used < ? AND i.restored_at < ? AND (`+cut+`)
 			ORDER BY i.last_used, i.id LIMIT ?)
 		ORDER BY s.last_used, s.id`, args...)
