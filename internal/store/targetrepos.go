@@ -123,10 +123,13 @@ func SweepTargetRepos(ctx context.Context, q Q, before time.Time) (int, error) {
 }
 
 // TargetUseByTenant counts, for each tenant, the remotes of the role that sit
-// at a storage target: for the content role, the spaces made at one.
+// at a storage target of the tenant's own: for the content role, the spaces made
+// at one.
 func TargetUseByTenant(ctx context.Context, q Q, role string) (map[string]int, error) {
+	// A space in the site's organisation is the site's, not the tenant's own target's.
 	rows, err := q.Query(ctx, `SELECT s.tenant_id, COUNT(*) FROM remotes r JOIN spaces s ON s.id = r.space_id
-		WHERE r.target_id <> '' AND r.role = ? GROUP BY s.tenant_id`, role)
+		JOIN storage_targets t ON t.id = r.target_id
+		WHERE t.owner <> 'site' AND r.role = ? GROUP BY s.tenant_id`, role)
 	if err != nil {
 		return nil, err
 	}

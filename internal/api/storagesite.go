@@ -275,8 +275,8 @@ func (s *server) siteDeleteStorageTarget(c *call) {
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
-// siteTargetChecks is how often the site target may be checked by hand: once a
-// minute.
+// siteCheckKey is the key of the site's target in the limit on checking by hand:
+// once a minute, as for a tenant's.
 const siteCheckKey = "\x00site"
 
 func (s *server) siteCheckStorageTarget(c *call) {

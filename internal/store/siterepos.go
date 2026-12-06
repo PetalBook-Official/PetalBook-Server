@@ -132,7 +132,7 @@ func SiteTargetHolds(ctx context.Context, q Q, targetID string) (int, error) {
 // personal home.
 func PersonInTenant(ctx context.Context, q Q, userID, tenantID string) (bool, error) {
 	var one int
-	err := q.QueryRow(ctx, `SELECT 1 FROM users u WHERE u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0 AND `+inTenantSQL("u", "?"), userID, tenantID, tenantID).Scan(&one)
+	err := q.QueryRow(ctx, `SELECT 1 FROM users u WHERE u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0 AND `+inTenantSQL("u", "CAST(? AS TEXT)"), userID, tenantID, tenantID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
