@@ -1021,3 +1021,60 @@ func TestRowFollowsTheNameInSpaceYml(t *testing.T) {
 		}
 	})
 }
+
+// A space.yml that is a link (pushed by anyone with the remote) is not followed:
+// the name of a file outside the space never becomes the space's name. Nor is a
+// .petalbook that is a link.
+func TestRowDoesNotFollowASpaceYmlThatIsALink(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := testManager(t, st)
+		u1 := addUser(t, st, "U1", "one")
+		a, err := m.Create(ctx, u1.ID, "Before")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := m.Open(ctx, u1, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		outside := filepath.Join(t.TempDir(), "secret.yml")
+		if err := os.WriteFile(outside, []byte("name: Outside\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(h.Space.Root(), ".petalbook")
+		p := filepath.Join(dir, "space.yml")
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, p); err != nil {
+			t.Skip("no symbolic links here:", err)
+		}
+		m.refreshName(ctx, a.ID, h.Space)
+		if l, _ := m.List(ctx, u1.ID); l[0].Name != "Before" {
+			t.Fatalf("the name came from a file outside the space: %q", l[0].Name)
+		}
+		// .petalbook itself a link to a directory outside.
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		other := t.TempDir()
+		if err := os.WriteFile(filepath.Join(other, "space.yml"), []byte("name: Elsewhere\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(dir, dir+".kept"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other, dir); err != nil {
+			t.Fatal(err)
+		}
+		m.refreshName(ctx, a.ID, h.Space)
+		if l, _ := m.List(ctx, u1.ID); l[0].Name != "Before" {
+			t.Fatalf("the name came from a directory outside the space: %q", l[0].Name)
+		}
+		// Put it back, so the space closes as it was.
+		_ = os.Remove(dir)
+		_ = os.Rename(dir+".kept", dir)
+	})
+}

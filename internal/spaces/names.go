@@ -3,6 +3,7 @@ package spaces
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -26,15 +27,24 @@ type fileStamp struct {
 }
 
 // spaceFileName is the name space.yml at root records ("" when there is no
-// file, it cannot be read or it names nothing).
+// file, it cannot be read or it names nothing). Whoever can push to the space's
+// remote decides what is in it, so neither .petalbook nor space.yml is
+// followed when it is a link (the name of a file outside the space must never
+// become the space's), and at most maxSpaceFile bytes are read.
 func spaceFileName(root string) (string, fileStamp) {
-	p := filepath.Join(root, ".petalbook", "space.yml")
-	fi, err := os.Stat(p)
-	if err != nil || !fi.Mode().IsRegular() {
+	st, ok := spaceFileStamp(root)
+	if !ok {
 		return "", fileStamp{}
 	}
-	st := fileStamp{fi.Size(), fi.ModTime()}
-	data, err := os.ReadFile(p)
+	f, err := openNoFollow(filepath.Join(root, ".petalbook", "space.yml"))
+	if err != nil {
+		return "", st
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return "", st
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxSpaceFile))
 	if err != nil {
 		return "", st
 	}
@@ -47,6 +57,23 @@ func spaceFileName(root string) (string, fileStamp) {
 	return cfg.Name, st
 }
 
+// maxSpaceFile is the most of space.yml read for its name.
+const maxSpaceFile = 64 << 10
+
+// spaceFileStamp is the size and time of space.yml at root, when .petalbook is
+// a directory and space.yml a regular file, neither of them a link.
+func spaceFileStamp(root string) (fileStamp, bool) {
+	dir := filepath.Join(root, ".petalbook")
+	if di, err := os.Lstat(dir); err != nil || !di.IsDir() {
+		return fileStamp{}, false
+	}
+	fi, err := os.Lstat(filepath.Join(dir, "space.yml"))
+	if err != nil || !fi.Mode().IsRegular() {
+		return fileStamp{}, false
+	}
+	return fileStamp{fi.Size(), fi.ModTime()}, true
+}
+
 // refreshName brings the row's name in line with the name in the open space's
 // space.yml, after it was opened and after a pull. A file that did not change
 // since it was last looked at costs one stat; an index-only copy has none.
@@ -54,10 +81,9 @@ func (m *Manager) refreshName(ctx context.Context, id string, sp *space.Space) {
 	if m.single != nil || sp == nil || sp.Evicted() {
 		return
 	}
-	p := filepath.Join(sp.Root(), ".petalbook", "space.yml")
-	if fi, err := os.Stat(p); err == nil {
+	if fs, ok := spaceFileStamp(sp.Root()); ok {
 		m.mu.Lock()
-		same := m.nameSeen[id] == fileStamp{fi.Size(), fi.ModTime()}
+		same := m.nameSeen[id] == fs
 		m.mu.Unlock()
 		if same {
 			return
