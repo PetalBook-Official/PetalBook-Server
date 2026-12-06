@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -36,6 +38,25 @@ func waitUsage(t *testing.T, a *acc, sid string, want int64) {
 	}
 }
 
+func waitMeasured(t *testing.T, a *acc, sid string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var at *int64
+		err := a.st.Q().QueryRow(context.Background(), `SELECT size_at FROM space_measure WHERE space_id = ?`, sid).Scan(&at)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		if at != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the space was never measured")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // A space in the site's organisation counts what GitHub reports for its
 // repositories, read in the background and not more often than the sizer's
 // age; the repositories are never downloaded to measure them.
@@ -50,8 +71,11 @@ func TestTheSizeOfASiteSpaceIsReadFromGitHubInTheBackgroundAndCounts(t *testing.
 		t.Cleanup(func() { cancel(); <-done })
 		sid := mkAtSite(f.memB, "Alpha").want(t, 201, "").body["id"].(string)
 		content, assets := "storage-gh/"+slug+"-alpha", "storage-gh/"+slug+"-alpha-assets"
-		// The first measurement of the space has been made or is on its way: the
-		// repositories are as big as GitHub says, measured again on demand below.
+		// The first measurement of the space lands first: one still on its way
+		// when the queue is reset below would stamp the space as measured with
+		// the sizes it read before, and the reset would be lost.
+		waitMeasured(t, a, sid)
+		// The repositories are as big as GitHub says, measured again on demand.
 		a.fake.SetRepoSize(content, 2048)
 		a.fake.SetRepoSize(assets, 1024)
 		requeue := func() {
