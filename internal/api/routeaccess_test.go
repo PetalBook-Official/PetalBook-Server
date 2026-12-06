@@ -78,6 +78,10 @@ var routeAccessAdded = map[string][4]string{
 	"PUT /api/spaces/{space}/icon":    {"ok", "ok", "403 no_permission", "403 token_scope"},
 	"DELETE /api/spaces/{space}/icon": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	"GET /api/avatars/spaces/{id}":    {"ok", "ok", "ok", "403 token_scope"},
+	// Pinning a space (3.9): the caller's own place in a space they are a member of; an administrator who is not a
+	// member is told there is no such space; never a token's.
+	"PUT /api/spaces/{space}/pin":    {"404 not_found", "404 not_found", "ok", "403 token_scope"},
+	"DELETE /api/spaces/{space}/pin": {"404 not_found", "404 not_found", "ok", "403 token_scope"},
 	// The site's storage organisation (3.6): site.storage.manage, so a site administrator's, never a token's.
 	"GET /api/admin/storage/site-target":          {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"PUT /api/admin/storage/site-target":          {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},

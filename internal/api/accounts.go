@@ -884,7 +884,7 @@ func (s *server) createSpace(c *call) {
 		return
 	}
 	c.w.Header().Set("Location", "/api/spaces/"+url.PathEscape(in.ID))
-	writeJSON(c.w, http.StatusCreated, toSpaces([]spaces.Info{in})[0])
+	writeJSON(c.w, http.StatusCreated, s.spaceOuts(c, []spaces.Info{in})[0])
 }
 
 func (s *server) renameSpace(c *call) {
@@ -904,7 +904,10 @@ func (s *server) renameSpace(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	writeJSON(c.w, http.StatusOK, toSpaces([]spaces.Info{in})[0])
+	if l, err := s.spaces.WithPrefs(c.r.Context(), c.user().ID, []spaces.Info{in}); err == nil {
+		in = l[0]
+	}
+	writeJSON(c.w, http.StatusOK, s.spaceOuts(c, []spaces.Info{in})[0])
 }
 
 // assetsAsked reads storage.sync.assets: absent (the administrator's default

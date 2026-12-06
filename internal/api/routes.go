@@ -32,6 +32,12 @@ type access struct {
 	// it elsewhere is taking the space over, which is its own audited
 	// endpoint, POST /api/admin/spaces/{space}/takeover).
 	memberOnly bool
+	// membership: the route is about the caller's own place in the space, not
+	// about its content (pinning it): it is judged by the membership alone, as
+	// leaving is, so it works for a space that is switched off or whose files are
+	// not on the disk, opens nothing, restores nothing, and is not a visit. A
+	// token is never admitted to it.
+	membership bool
 	// key is what a route outside spaces asks of the caller (kindKey).
 	key authz.Key
 	// orKeys are further keys any one of which admits the caller in place of
@@ -145,6 +151,14 @@ func inSpaceMembers(need perm.Perm) access {
 	return a
 }
 
+// inSpaceMembership is inSpace for a route about the caller's own membership
+// (see membership).
+func inSpaceMembership(need perm.Perm) access {
+	a := inSpace(need)
+	a.membership = true
+	return a
+}
+
 // inSpaceOrSelf is inSpace, except that the caller may do it to themselves.
 func inSpaceOrSelf(need perm.Perm) access {
 	a := inSpace(need)
@@ -228,7 +242,7 @@ type route struct {
 // routeTable is every endpoint. The access of each is stated here and enforced
 // in handle, in one place.
 var routeTable = []route{
-	{"GET", "/api/meta", public.always(), false, true, false, shared((*localapi.Handlers).Meta)},
+	{"GET", "/api/meta", public.always(), false, true, false, (*server).getMeta},
 	{"GET", "/api/session", public.always(), false, true, false, (*server).getSession},
 
 	{"POST", "/api/setup", public.always(), true, false, false, (*server).setup},
@@ -405,9 +419,11 @@ var routeTable = []route{
 	{"GET", "/api/admin/permissions", needs(authz.TenantPermissionsRead).always(), true, false, false, (*server).adminPermissions},
 	{"DELETE", "/api/admin/grants/{id}", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminRevokeGrant},
 
-	{"GET", "/api/spaces", signedIn.always(), false, false, false, shared((*localapi.Handlers).ListSpaces)},
+	{"GET", "/api/spaces", signedIn.always(), false, false, false, (*server).listSpaces},
 	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, unlessCritical("create_space", (*server).createSpace)},
 	{"PATCH", "/api/spaces/{space}", inSpace(perm.Manage).always(), true, false, false, (*server).renameSpace},
+	{"PUT", "/api/spaces/{space}/pin", inSpaceMembership(perm.Read).always(), false, false, false, (*server).pinSpace},
+	{"DELETE", "/api/spaces/{space}/pin", inSpaceMembership(perm.Read).always(), false, false, false, (*server).unpinSpace},
 	{"PUT", "/api/spaces/{space}/icon", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutSpaceIcon)},
 	{"DELETE", "/api/spaces/{space}/icon", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).DeleteSpaceIcon)},
 
@@ -839,14 +855,14 @@ func (s *server) openSpace(c *call, rt route) bool {
 		}
 		return true
 	}
-	self := rt.access.orSelf && r.PathValue("user") == c.p.User.ID
+	self := (rt.access.orSelf && r.PathValue("user") == c.p.User.ID) || rt.access.membership
 	var h *spaces.Handle
 	var err error
 	if self {
-		// Acting on one's own membership (leaving) needs no open space.
+		// Acting on one's own membership (leaving, pinning) needs no open space.
 		h, err = s.spaces.OpenMembership(r.Context(), c.p.User, spaceID)
 	}
-	if !self || errors.Is(err, spaces.ErrNotFound) {
+	if !self || (errors.Is(err, spaces.ErrNotFound) && !rt.access.membership) {
 		// A space reached otherwise than as its member (an administrator's way in) is its tenant's too: the
 		// organisation's proof comes before anything is said of the space, and before it is opened or restored.
 		admit := func(tenant string) bool {
@@ -901,6 +917,11 @@ func (s *server) openSpace(c *call, rt route) bool {
 		c.sp = nil
 		writeError(w, http.StatusForbidden, "no_permission", "Your role in this space does not allow that; it needs the "+need.String()+" permission.")
 		return false
+	}
+	// Opening a space is a visit of the person who opened it (prefs.go): a note in memory, written later in
+	// a batch. Not a visit: an administrator's way in, a view as another person, a route about the membership.
+	if !self && !h.Info.ViaAdmin && c.viewAs == nil {
+		s.spaces.NoteVisit(c.p.User.ID, spaceID)
 	}
 	return true
 }
