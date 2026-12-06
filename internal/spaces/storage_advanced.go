@@ -7,11 +7,14 @@ package spaces
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"petalbook.app/server/internal/settings"
+	"petalbook.app/server/internal/store"
 )
 
 // Limits and defaults of the pressure settings.
@@ -300,4 +303,139 @@ func (m *Manager) advancedCheck(ctx context.Context, _ string, v any) (any, erro
 		cur, _ = e.Value.(map[string]any)
 	}
 	return mergeAdvanced(cur, in)
+}
+
+// advancedKeys are the keys of the fields a tenant may tighten, and where each
+// is in the document of the section.
+var advancedKeys = map[string]string{
+	settings.StorageEvictDays:          settings.StorageAdvEvictDays,
+	settings.StorageEvictDaysElevated:  settings.StorageAdvEvictDaysElevated,
+	settings.StorageArchiveDays:        settings.StorageAdvArchiveDays,
+	settings.StorageArchiveDaysHigh:    settings.StorageAdvArchiveDaysHigh,
+	settings.StoragePrefetchEnabled:    settings.StorageAdvPrefetchEnabled,
+	settings.StoragePrefetchActiveDays: settings.StorageAdvPrefetchActiveDays,
+}
+
+// advancedValue is the field of a path as the setting of its key holds it: a
+// number, a boolean, or nil for "never" (archive days 0) and "everyone".
+func advancedValue(a StorageAdvanced, path string) any {
+	days := func(n int) any {
+		if n <= 0 {
+			return nil
+		}
+		return int64(n)
+	}
+	switch path {
+	case settings.StorageAdvEvictDays:
+		return int64(a.EvictDays)
+	case settings.StorageAdvEvictDaysElevated:
+		return int64(a.EvictDaysElevated)
+	case settings.StorageAdvArchiveDays:
+		return days(a.ArchiveDays)
+	case settings.StorageAdvArchiveDaysHigh:
+		return days(a.ArchiveDaysHigh)
+	case settings.StorageAdvPrefetchEnabled:
+		return a.Prefetch.Enabled
+	case settings.StorageAdvPrefetchActiveDays:
+		if a.Prefetch.ActiveDays == nil {
+			return nil
+		}
+		return int64(*a.Prefetch.ActiveDays)
+	}
+	return nil
+}
+
+// readAdvancedDoc is the site's document of the fields set by hand, from the
+// transaction q (nil when none is set).
+func readAdvancedDoc(ctx context.Context, q store.Q) (map[string]any, error) {
+	row, err := store.GetLayered(ctx, q, store.LayeredSite, "", settings.StorageAdvanced, store.SourceManual)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil || row.Value == "" {
+		return nil, err
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(row.Value), &doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// bindAdvancedKeys makes the site's value of each key a tenant may tighten the
+// field of storage.advanced it names: read from the document, and written into
+// it, so that the section has one value for each field at the site.
+func (m *Manager) bindAdvancedKeys() {
+	for key, path := range advancedKeys {
+		path := path
+		m.st.set.Bind(key, settings.SiteBinding{
+			Get: func(ctx context.Context, q store.Q) (any, error) {
+				doc, err := readAdvancedDoc(ctx, q)
+				if err != nil {
+					return nil, err
+				}
+				a, _ := resolveAdvanced(doc)
+				return advancedValue(a, path), nil
+			},
+			Set: func(ctx context.Context, q store.Q, v any) error {
+				doc, err := readAdvancedDoc(ctx, q)
+				if err != nil {
+					return err
+				}
+				merged, err := mergeAdvanced(doc, unflatten(map[string]any{path: v}))
+				if err != nil {
+					return err
+				}
+				raw, err := json.Marshal(merged)
+				if err != nil {
+					return err
+				}
+				row, err := store.GetLayered(ctx, q, store.LayeredSite, "", settings.StorageAdvanced, store.SourceManual)
+				if errors.Is(err, store.ErrNotFound) {
+					row, err = &store.LayeredRow{Layer: store.LayeredSite, Key: settings.StorageAdvanced}, nil
+				}
+				if err != nil {
+					return err
+				}
+				row.Value, row.Updated = string(raw), m.opt.Now()
+				return store.PutLayered(ctx, q, *row)
+			},
+		})
+	}
+}
+
+// dayRules are the days a tenant's spaces go unopened before the controller
+// acts: the evict days of the normal and the elevated bands, and the archive
+// days of the lower bands and of the high band (0: never by time).
+type dayRules struct {
+	Evict, EvictElevated, Archive, ArchiveHigh int
+}
+
+// daysOf is the days of a tenant: the site's, or the tenant's own where it
+// tightened them (the settings hold a tenant to the site's, so its are never
+// more). Read from the settings' cache: one lookup for a tenant.
+func (m *Manager) daysOf(ctx context.Context, tenant string, site StorageAdvanced) dayRules {
+	r := dayRules{site.EvictDays, site.EvictDaysElevated, site.ArchiveDays, site.ArchiveDaysHigh}
+	if tenant == "" || m.st.set == nil {
+		return r
+	}
+	eff, err := m.st.set.For(ctx, tenant)
+	if err != nil {
+		return r
+	}
+	get := func(key string, def int) int {
+		e := eff[key]
+		if e == nil {
+			return def
+		}
+		if n, ok := e.Value.(int64); ok {
+			return int(n)
+		}
+		return 0 // null: no days
+	}
+	r.Evict = get(settings.StorageEvictDays, r.Evict)
+	r.EvictElevated = get(settings.StorageEvictDaysElevated, r.EvictElevated)
+	r.Archive = get(settings.StorageArchiveDays, r.Archive)
+	r.ArchiveHigh = get(settings.StorageArchiveDaysHigh, r.ArchiveHigh)
+	return r
 }

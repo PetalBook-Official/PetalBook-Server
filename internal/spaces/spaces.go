@@ -120,8 +120,19 @@ type Info struct {
 	// that it does not have yet (nil if nothing). Both are read with Sync.
 	Cache        string
 	RemoteNotice *RemoteNotice
+	// ArchivedAt is when the space was archived (zero when it is not, and while it
+	// has no time recorded); Restore is where a restore that runs for it stands.
+	ArchivedAt time.Time
+	Restore    *RestoreNote
 	// Assets is "repository" when the space has an attachment repository, else "space".
 	Assets string
+}
+
+// RestoreNote is where the restore of a space stands: its phase, and the
+// seconds it is estimated to need.
+type RestoreNote struct {
+	Phase string
+	ETA   int
 }
 
 // AdminPerms is what a holder of tenant.spaces.manage who is not a member may
@@ -629,6 +640,7 @@ func (m *Manager) openForIndex(ctx context.Context, user store.User, access auth
 	var err error
 	var in Info
 	var found bool
+	ctx = WithRestoreBy(ctx, user.ID) // a restore this request starts says who asked
 	if m.single != nil {
 		l, err := m.list(ctx, user.ID)
 		if err != nil {
@@ -809,7 +821,7 @@ func (m *Manager) acquire(ctx context.Context, id string, admin bool) (*space.Sp
 				run()
 			}
 		}
-		if err := m.awaitOpen(ctx, e); err != nil {
+		if err := m.awaitOpen(ctx, id, e); err != nil {
 			m.unref(e)
 			return nil, nil, err
 		}
@@ -895,7 +907,7 @@ func (m *Manager) finishOpen(ctx context.Context, id string, e *opening) {
 // Options.RestoreWait, as a restore does: the open goes on in the background
 // and a later request finds the space open. Any other open, and every open for
 // any other caller, is waited for, for as long as the caller's context lasts.
-func (m *Manager) awaitOpen(ctx context.Context, e *opening) error {
+func (m *Manager) awaitOpen(ctx context.Context, id string, e *opening) error {
 	if !answersRestoring(ctx) {
 		select {
 		case <-e.done:
@@ -921,7 +933,7 @@ func (m *Manager) awaitOpen(ctx context.Context, e *opening) error {
 			phase := e.phase
 			m.mu.Unlock()
 			if phase != "" {
-				return &RestoringError{Phase: phase, Rebuild: true}
+				return &RestoringError{Phase: phase, Rebuild: true, ETA: m.restoreETA(ctx, id, phase)}
 			}
 			t.Reset(time.Second) // not a rebuild (yet): looked at again
 		}

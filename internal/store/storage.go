@@ -25,6 +25,12 @@ const (
 	// CacheEvicted after it; a crash in between is finished or undone at the
 	// next start (spaces.Manager.recoverEvictions).
 	CacheEvicting = "evicting"
+	// CacheArchived: the clone and the index are both gone; only the space's row
+	// and its small metadata stay (3.5, "Archive"). CacheArchiving is written
+	// while the index of an evicted space is deleted, and finished at the next
+	// start if a crash cut it short.
+	CacheArchived  = "archived"
+	CacheArchiving = "archiving"
 )
 
 // SpaceStorage is what the storage milestone records about one space.
@@ -36,22 +42,38 @@ type SpaceStorage struct {
 	IndexBytes int64
 	// AssetsRepo: the space has an attachment repository.
 	AssetsRepo bool
+	// Kept: a tenant keeps the space from being archived.
+	Kept bool
+	// ArchivedAt is when it was archived (zero: it is not); RestoredAt when its
+	// text last came back after an eviction or an archive (zero: never).
+	ArchivedAt, RestoredAt time.Time
+	// RestoreBytes is what the clone held when it left the server: what a restore fetches.
+	RestoreBytes int64
+	// SizeBytes is the stored size of the clone (0 for one that is gone).
+	SizeBytes int64
 }
 
 // GetSpaceStorage reads the storage columns of a space.
 func GetSpaceStorage(ctx context.Context, q Q, id string) (SpaceStorage, error) {
 	var s SpaceStorage
-	var used, pinned, exempt, assets int64
+	var used, pinned, exempt, assets, kept, archivedAt, restoredAt int64
 	err := q.QueryRow(ctx, `SELECT last_used, cache_state, pinned, exempt, index_bytes,
-		(SELECT COUNT(*) FROM remotes ar WHERE ar.space_id = spaces.id AND ar.role = 'assets' AND ar.url <> '') FROM spaces WHERE id = ?`, id).
-		Scan(&used, &s.Cache, &pinned, &exempt, &s.IndexBytes, &assets)
+		(SELECT COUNT(*) FROM remotes ar WHERE ar.space_id = spaces.id AND ar.role = 'assets' AND ar.url <> ''),
+		kept, archived_at, restored_at, restore_bytes, COALESCE(size_bytes, 0) FROM spaces WHERE id = ?`, id).
+		Scan(&used, &s.Cache, &pinned, &exempt, &s.IndexBytes, &assets, &kept, &archivedAt, &restoredAt, &s.RestoreBytes, &s.SizeBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrNotFound
 	}
 	if used > 0 {
 		s.LastUsed = fromMS(used)
 	}
-	s.Pinned, s.Exempt, s.AssetsRepo = pinned != 0, exempt != 0, assets != 0
+	if archivedAt > 0 {
+		s.ArchivedAt = fromMS(archivedAt)
+	}
+	if restoredAt > 0 {
+		s.RestoredAt = fromMS(restoredAt)
+	}
+	s.Pinned, s.Exempt, s.AssetsRepo, s.Kept = pinned != 0, exempt != 0, assets != 0, kept != 0
 	return s, err
 }
 
@@ -70,12 +92,12 @@ func SetSpaceCache(ctx context.Context, q Q, id, state string) error {
 }
 
 // SetSpaceCacheKept records the state of the space's copy unless the space is
-// evicted or being evicted: the record that a clone is partial or full, which
+// evicted, archived or being either: the record that a clone is partial or full, which
 // is written after the space opens, never undoes an eviction marked
 // meanwhile. It reports whether it wrote.
 func SetSpaceCacheKept(ctx context.Context, q Q, id, state string) (wrote bool, err error) {
 	err = withSpace(ctx, q, id, func(q Q) error {
-		res, err := q.Exec(ctx, `UPDATE spaces SET cache_state = ? WHERE id = ? AND cache_state NOT IN (?, ?)`, state, id, CacheEvicted, CacheEvicting)
+		res, err := q.Exec(ctx, `UPDATE spaces SET cache_state = ? WHERE id = ? AND cache_state NOT IN (?, ?, ?, ?)`, state, id, CacheEvicted, CacheEvicting, CacheArchived, CacheArchiving)
 		if err != nil {
 			return err
 		}
@@ -131,6 +153,46 @@ func PinSpaceWithin(ctx context.Context, q Q, id, tenant string, limit int64) (p
 func SetSpaceExempt(ctx context.Context, q Q, id string, v bool) error {
 	res, err := q.Exec(ctx, `UPDATE spaces SET exempt = ? WHERE id = ?`, b2i(v), id)
 	return oneRow(res, err)
+}
+
+// SetSpaceKept sets whether a tenant keeps the space from being archived.
+func SetSpaceKept(ctx context.Context, q Q, id string, v bool) error {
+	return withSpace(ctx, q, id, func(q Q) error {
+		_, err := q.Exec(ctx, `UPDATE spaces SET kept = ? WHERE id = ?`, b2i(v), id)
+		return err
+	})
+}
+
+// NoteCloneGone records that the clone of a space left the server (an eviction
+// or an archive): its listing size becomes 0, and what it was is kept as what a
+// restore will fetch (a space whose size was never measured keeps the earlier
+// figure).
+func NoteCloneGone(ctx context.Context, q Q, id string, at time.Time) error {
+	return withSpace(ctx, q, id, func(q Q) error {
+		if _, err := q.Exec(ctx, `UPDATE spaces SET restore_bytes = CASE WHEN COALESCE(size_bytes, 0) > 0 THEN size_bytes ELSE restore_bytes END, size_bytes = 0
+			WHERE id = ? AND (size_bytes IS NULL OR size_bytes <> 0)`, id); err != nil {
+			return err
+		}
+		return stampMeasured(ctx, q, id, at)
+	})
+}
+
+// SetSpaceArchived is the end of an archive: the space is archived at this time
+// and its index, which is gone, weighs nothing.
+func SetSpaceArchived(ctx context.Context, q Q, id string, at time.Time) error {
+	return withSpace(ctx, q, id, func(q Q) error {
+		_, err := q.Exec(ctx, `UPDATE spaces SET cache_state = ?, archived_at = ?, index_bytes = 0, size_bytes = 0 WHERE id = ?`, CacheArchived, ms(at), id)
+		return err
+	})
+}
+
+// NoteRestored records that the text of a space came back at this time: the
+// controller leaves it alone for protectHours, and it is no longer archived.
+func NoteRestored(ctx context.Context, q Q, id string, at time.Time) error {
+	return withSpace(ctx, q, id, func(q Q) error {
+		_, err := q.Exec(ctx, `UPDATE spaces SET restored_at = ?, archived_at = 0 WHERE id = ?`, ms(at), id)
+		return err
+	})
 }
 
 // SetSpaceIndexBytes stores a measurement of the space's index.
@@ -289,8 +351,8 @@ func concat(parts ...any) []any {
 
 // StorageSums is what the status of the server adds up, in one query.
 type StorageSums struct {
-	Local, Full, Partial, Evicted int
-	CloneBytes, IndexBytes        int64
+	Local, Full, Partial, Evicted, Archived int
+	CloneBytes, IndexBytes                  int64
 }
 
 // SumStorage counts the spaces by what their copy is and adds up the stored
@@ -301,47 +363,12 @@ func SumStorage(ctx context.Context, q Q) (StorageSums, error) {
 		COALESCE(SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '') THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN s.cache_state = 'evicted' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN s.cache_state = 'partial' AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '') THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN s.cache_state NOT IN ('evicted', 'partial') AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '') THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN s.cache_state = 'evicted' THEN 0 ELSE COALESCE(s.size_bytes, 0) END), 0),
-		COALESCE(SUM(s.index_bytes), 0)
-		FROM spaces s`).Scan(&s.Local, &s.Evicted, &s.Partial, &s.Full, &s.CloneBytes, &s.IndexBytes)
+		COALESCE(SUM(CASE WHEN s.cache_state NOT IN ('evicted', 'partial', 'archived', 'archiving') AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN s.cache_state IN ('evicted', 'archived', 'archiving') THEN 0 ELSE COALESCE(s.size_bytes, 0) END), 0),
+		COALESCE(SUM(s.index_bytes), 0),
+		COALESCE(SUM(CASE WHEN s.cache_state IN ('archived', 'archiving') THEN 1 ELSE 0 END), 0)
+		FROM spaces s`).Scan(&s.Local, &s.Evicted, &s.Partial, &s.Full, &s.CloneBytes, &s.IndexBytes, &s.Archived)
 	return s, err
-}
-
-// Candidate is a space the eviction may look at.
-type Candidate struct {
-	ID, Name   string
-	LastUsed   time.Time
-	CloneBytes int64
-}
-
-// EvictionCandidates lists the spaces that follow a remote whose remote is ok,
-// that are not pinned, are not evicted and were last used before idleBefore,
-// the least recently used first. It is the one query of a round of eviction
-// (the checks that need the clone come after it, for one space at a time).
-// A space that was never used has last_used 0 and goes first.
-func EvictionCandidates(ctx context.Context, q Q, idleBefore time.Time, limit int) ([]Candidate, error) {
-	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.last_used, COALESCE(s.size_bytes, 0)
-		FROM spaces s JOIN remotes r ON r.space_id = s.id AND r.role = 'content'
-		WHERE r.url <> '' AND r.state = 'ok' AND s.pinned = 0 AND s.cache_state NOT IN ('evicted', 'evicting') AND s.last_used < ?
-		ORDER BY s.last_used, s.id LIMIT ?`, ms(idleBefore), limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Candidate
-	for rows.Next() {
-		var c Candidate
-		var used int64
-		if err := rows.Scan(&c.ID, &c.Name, &used, &c.CloneBytes); err != nil {
-			return nil, err
-		}
-		if used > 0 {
-			c.LastUsed = fromMS(used)
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
 }
 
 // PolicyFacts is what the requirement of a remote looks at in one space.

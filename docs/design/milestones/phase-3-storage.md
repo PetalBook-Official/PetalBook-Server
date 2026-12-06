@@ -205,6 +205,23 @@ older items are folded into its defaults and its "Advanced" section.
     repository): the directory is set aside, the space is fetched at the
     remote's tip, and what was left is kept in a ref (see 3.1 and
     [storage-and-sync.md §4.5](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#45-when-local-space-is-not-enough-partial-cache)).
+  - **As built (part 2)**: an archive is an eviction followed by the removal of
+    the index files (`archiving` is the mark that a crash finishes at the next
+    start). The controller archives only spaces that are already evicted: its
+    candidates come from one query over `spaces_idle` (the least recently used
+    first), are cut by each tenant's own days (a tenant may only tighten
+    `storage.advanced.evictDays`, `evictDaysElevated`, `archiveDays` and
+    `archiveDaysHigh`, which are the fields of the site's document under keys of
+    their own), and are ranked with the tenants over their storage allocation
+    first, then by score. `archiveDaysHigh` applies from the high band up,
+    `archiveDays` below it, 0 never by time. The score has no "opens in the last 30
+    days" term (nothing stores it): it uses the last use, the favourites in the
+    space and the members' last sign-in. `restore_bytes` keeps what the clone held
+    when it left (the estimate of a restore: that over the moving average of the
+    measured fetch rate); `restored_at` keeps the controller away for
+    `protectHours`; `kept` is a tenant's keep. The staged restore is not here: an
+    archived space restores like an evicted one, and its index is built when it is
+    opened.
 - **Smart restore on sign-in**:
   - When a person signs in (or opens the app with a valid session, counted at most
     once every 6 hours per person), the server queues, in the background, the

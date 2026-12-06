@@ -591,8 +591,8 @@ func (m *Manager) tempBytes() int64 {
 	return n
 }
 
-// reclaim is the auto mode's steps 1, 2 and 4 (the old versions of step 3 and
-// the archive of step 5 come with their own features). Each one that reclaims
+// reclaim is the auto mode's steps 1, 2, 4 and 5 (the old versions of step 3
+// come with their own feature). Each one that reclaims
 // something is noted for the list of recent reclaims and for the audit row.
 func (m *Manager) reclaim(ctx context.Context) {
 	if n, bytes, err := m.expireExports(ctx); err != nil {
@@ -624,6 +624,11 @@ func (m *Manager) reclaim(ctx context.Context) {
 	} else if n > 0 {
 		m.pendReclaim(StepEvict, n, bytes)
 	}
+	if n, bytes, err := m.archiveRound(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("a round of archiving failed", "error", err)
+	} else if n > 0 {
+		m.pendReclaim(StepArchive, n, bytes)
+	}
 }
 
 func (m *Manager) pendReclaim(step string, spaces int, bytes int64) {
@@ -648,7 +653,7 @@ func (m *Manager) flushReclaimAudit(ctx context.Context) {
 		return
 	}
 	step := ""
-	for _, s := range []string{StepExports, StepTemp, StepAttachments, StepEvict} {
+	for _, s := range []string{StepExports, StepTemp, StepAttachments, StepEvict, StepArchive} {
 		if m.pr.pendStep[s] {
 			if step != "" {
 				step += ","
@@ -663,25 +668,37 @@ func (m *Manager) flushReclaimAudit(ctx context.Context) {
 	m.auditRow(ctx, "storage_reclaimed", detail, now)
 }
 
-// nextToEvict is the ten spaces the eviction will probably take next: the ones
-// not used for longest (the order a round takes them in) that are not
-// protected, in one query. Score is bytes freed over the cost of fetching the
-// space again and how likely it is to be needed soon: the megabytes of the
-// clone, divided by 1 plus a megabyte for each 64 of them (a restore's cost),
-// times the days since it was used plus one (the less recent, the less likely).
+// nextToEvict is the ten spaces the controller will probably take next. The
+// evictions come first: the spaces not used for longest (the order a round takes
+// them in) that are not protected, in one query. Archive candidates are the
+// evicted spaces that have gone unopened for the present band's archive days
+// (what a round would archive now), at most five of the ten. Score is bytes
+// freed over the cost of fetching the space again and how likely it is to be
+// needed soon (scoreOf).
 func (m *Manager) nextToEvict(ctx context.Context) ([]NextCandidate, error) {
 	now := m.opt.Now()
-	protect := time.Duration(m.Storage().Advanced.ProtectHours) * time.Hour
-	cands, err := store.EvictionCandidates(ctx, m.opt.Store.Q(), now.Add(-protect), nextCandidates)
+	adv := m.Storage().Advanced
+	protect := now.Add(-time.Duration(adv.ProtectHours) * time.Hour)
+	cands, err := store.IdleSpaces(ctx, m.opt.Store.Q(), store.IdleQuery{Before: protect, ProtectBefore: protect, Limit: nextCandidates})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]NextCandidate, 0, len(cands))
+	out := make([]NextCandidate, 0, nextCandidates)
 	for _, c := range cands {
-		mb := float64(c.CloneBytes) / (1 << 20)
-		idle := now.Sub(m.lastUsed(c.LastUsed, c.ID)).Hours() / 24
 		out = append(out, NextCandidate{Step: StepEvict, SpaceID: c.ID, SpaceName: c.Name, Bytes: c.CloneBytes,
-			Score: round3(mb / (1 + mb/64) * (1 + max(idle, 0)))})
+			Score: round3(scoreOf(c, c.CloneBytes, now.Sub(m.lastUsed(c.LastUsed, c.ID))))})
+	}
+	band := m.Band()
+	acands, err := m.candidates(ctx, stepArchive, band, adv, nextCandidates)
+	if err != nil {
+		return out, err
+	}
+	archives := m.rank(ctx, stepArchive, acands, band, adv, nextCandidates/2)
+	if room := nextCandidates - len(archives); len(out) > room {
+		out = out[:room]
+	}
+	for _, c := range archives {
+		out = append(out, NextCandidate{Step: StepArchive, SpaceID: c.ID, SpaceName: c.Name, Bytes: c.Bytes, Score: c.Score})
 	}
 	return out, nil
 }

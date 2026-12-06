@@ -269,6 +269,12 @@ CREATE INDEX invites_created_by ON invites(created_by);
 -- state ('' without one). remote_lost_at is when the space last lost the GitHub
 -- access its remote synced through (0: never): the
 -- storage requirement's grace period starts again from then.
+-- kept, archived_at, restored_at and restore_bytes are the archive of 3.5:
+-- kept is a tenant's request that the space is never archived, archived_at when
+-- the space was archived (0: it is not), restored_at when its text was last
+-- fetched again after an eviction or an archive (the controller leaves it alone
+-- for protectHours), and restore_bytes what its clone held when it left, which
+-- is what a restore fetches (the estimate of how long one takes).
 CREATE TABLE spaces (
   id           TEXT COLLATE "C" PRIMARY KEY,
   tenant_id    TEXT COLLATE "C" NOT NULL DEFAULT '0000000000' REFERENCES tenants(id),
@@ -290,7 +296,11 @@ CREATE TABLE spaces (
   location     TEXT COLLATE "C" NOT NULL DEFAULT 'server',
   remote_via   TEXT COLLATE "C" NOT NULL DEFAULT '',
   remote_state TEXT COLLATE "C" NOT NULL DEFAULT '',
-  remote_lost_at BIGINT NOT NULL DEFAULT 0
+  remote_lost_at BIGINT NOT NULL DEFAULT 0,
+  kept         BIGINT NOT NULL DEFAULT 0,
+  archived_at  BIGINT NOT NULL DEFAULT 0,
+  restored_at  BIGINT NOT NULL DEFAULT 0,
+  restore_bytes BIGINT NOT NULL DEFAULT 0
 );
 -- The lists of spaces: one index for each sort, within a tenant and across all
 -- of them; the filters that pick a few rows (a pin, an exemption) or a column
@@ -311,6 +321,9 @@ CREATE INDEX spaces_pinned ON spaces(created, id) WHERE pinned <> 0;
 CREATE INDEX spaces_lost ON spaces(remote_lost_at, id) WHERE remote_lost_at <> 0;
 CREATE INDEX spaces_lost_t ON spaces(tenant_id, remote_lost_at, id) WHERE remote_lost_at <> 0;
 CREATE INDEX spaces_exempt ON spaces(created, id) WHERE exempt <> 0;
+-- The controller's idle spaces (eviction and archive), the least recently used
+-- first, among the ones nothing keeps.
+CREATE INDEX spaces_idle ON spaces(last_used, id) WHERE pinned = 0 AND exempt = 0 AND remote_via <> '';
 CREATE INDEX spaces_owner ON spaces(usage_user, created, id);
 
 -- The queue of the background measurement: when each space was last measured

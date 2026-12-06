@@ -198,8 +198,8 @@ const (
 	CachePartial            = "cache.partial"
 
 	// The storage pressure controller (3.5): the site's storage budget and its
-	// advanced section. Site only for now (the evict and archive days and
-	// prefetch get a tenant layer with the archive). A limit that is null is
+	// advanced section (the evict and archive days and prefetch also have a
+	// tenant layer, below, as keys of their own). A limit that is null is
 	// "the default": for the bands and the days, the preset's; for the others,
 	// the built-in one. They replace cache.evictAfterDays, cache.minIdleHours,
 	// cache.clonesBytes, cache.minFreeBytes and cache.assetsBytes.
@@ -224,6 +224,17 @@ const (
 	StorageAdvPrefetchEnabled      = "prefetch.enabled"
 	StorageAdvPrefetchActiveDays   = "prefetch.activeDays"
 	StorageAdvPrefetchConcurrency  = "prefetch.concurrency"
+
+	// The fields of the advanced section that have a tenant layer, as keys of
+	// their own (the site's value of each is the document's field of that name).
+	// prefetch.* is reserved for the prefetch of the next part: the tenant's
+	// values are stored and held to the site's, and nothing reads them yet.
+	StorageEvictDays          = "storage.advanced.evictDays"
+	StorageEvictDaysElevated  = "storage.advanced.evictDaysElevated"
+	StorageArchiveDays        = "storage.advanced.archiveDays"
+	StorageArchiveDaysHigh    = "storage.advanced.archiveDaysHigh"
+	StoragePrefetchEnabled    = "storage.advanced.prefetch.enabled"
+	StoragePrefetchActiveDays = "storage.advanced.prefetch.activeDays"
 
 	// The switches of what a tenant may borrow from the site (3.6): its SMTP
 	// when the tenant has no sender of its own (MailUseSite), the daily text's
@@ -396,6 +407,19 @@ func baseDefinitions() []*Def {
 		// carries only what changes and is merged into it (a null resets a field to
 		// its default); internal/spaces validates and merges it.
 		{Key: StorageAdvanced, Kind: Doc, Layers: []Layer{Site}, Default: map[string]any{}, Lower: Lower{Mode: Allow}, ServerWide: cacheWhy},
+		// The fields of that document a tenant may tighten (fewer days, prefetch
+		// off or for fewer people): one key each, as `PUT /api/admin/tenants/{tenant}/settings/…`
+		// names them. The site's value of each is the document's field (a binding
+		// of internal/spaces reads and writes it there), so there is one value at
+		// the site and no second one to disagree with it. archiveDays and
+		// prefetch.activeDays hold null for "never by time" and "everyone", the
+		// loosest of all, which no tenant value is looser than.
+		{Key: StorageEvictDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(30), Min: 1, Max: 365, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: StorageEvictDaysElevated, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(14), Min: 1, Max: 365, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: StorageArchiveDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(180), Min: 1, Max: 3650, Nullable: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: StorageArchiveDaysHigh, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(90), Min: 1, Max: 3650, Nullable: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: StoragePrefetchEnabled, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: StoragePrefetchActiveDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: nil, Min: 1, Max: 365, Nullable: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 
 		// The languages of the daily text's settings pages (canonical BCP 47 tags,
 		// checked by the daily text's code).

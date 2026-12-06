@@ -291,6 +291,10 @@ var routeTable = []route{
 	{"POST", "/api/admin/spaces/{space}/size", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminResizeSpace},
 	{"PUT", "/api/admin/spaces/{space}/storage", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminPutSpaceStorage},
 	{"POST", "/api/admin/spaces/{space}/evict", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminEvictSpace},
+	// Archiving and restoring a space (3.5): a tenant's administrators reach their tenant's spaces
+	// (tenant.spaces.manage, as the pin and the exemption of a space), a site administrator any.
+	{"POST", "/api/admin/spaces/{space}/archive", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminArchiveSpace},
+	{"POST", "/api/admin/spaces/{space}/restore", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminRestoreSpace},
 	// The server's own pressure (budget, used, band, the disk): site administrators only.
 	{"GET", "/api/admin/storage/pressure", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminStoragePressure},
 	{"GET", "/api/admin/storage", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminGetStorage},

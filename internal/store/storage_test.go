@@ -110,25 +110,25 @@ func TestStoragePolicyQueries(t *testing.T) {
 		if err := store.TouchSpaceUsed(ctx, q, "S2", t0.Add(day)); err != nil {
 			t.Fatal(err)
 		}
-		cs, err := store.EvictionCandidates(ctx, q, t0.Add(2*day), 10)
+		cs, err := idleOf(q, t0.Add(2*day))
 		if err != nil || len(cs) != 1 || cs[0].ID != "S2" || cs[0].CloneBytes != 1000 {
 			t.Fatalf("%+v %v", cs, err)
 		}
 		// Used since: not a candidate. Pinned: not a candidate. A remote that is not ok: not a candidate.
-		if cs, _ = store.EvictionCandidates(ctx, q, t0.Add(day), 10); len(cs) != 0 {
+		if cs, _ = idleOf(q, t0.Add(day)); len(cs) != 0 {
 			t.Fatalf("a space used at the cut is a candidate: %+v", cs)
 		}
 		if err := store.SetSpacePinned(ctx, q, "S2", true); err != nil {
 			t.Fatal(err)
 		}
-		if cs, _ = store.EvictionCandidates(ctx, q, t0.Add(2*day), 10); len(cs) != 0 {
+		if cs, _ = idleOf(q, t0.Add(2*day)); len(cs) != 0 {
 			t.Fatalf("a pinned space is a candidate: %+v", cs)
 		}
 		store.SetSpacePinned(ctx, q, "S2", false)
 		if err := store.UpdateRemoteStatus(ctx, q, "S2", store.RoleContent, store.RemoteStatus{State: store.RemoteOffline}, t0); err != nil {
 			t.Fatal(err)
 		}
-		if cs, _ = store.EvictionCandidates(ctx, q, t0.Add(2*day), 10); len(cs) != 0 {
+		if cs, _ = idleOf(q, t0.Add(2*day)); len(cs) != 0 {
 			t.Fatalf("a space whose remote is down is a candidate: %+v", cs)
 		}
 		// A space that was never used (last_used 0) is not one either; creation records a use.
@@ -139,6 +139,11 @@ func TestStoragePolicyQueries(t *testing.T) {
 			t.Fatalf("%d %v", n, err)
 		}
 	})
+}
+
+// idleOf is the spaces that may be evicted and were last used before the cut.
+func idleOf(q store.Q, cut time.Time) ([]store.Idle, error) {
+	return store.IdleSpaces(ctx, q, store.IdleQuery{Before: cut, ProtectBefore: cut, Limit: 10})
 }
 
 func mustCounts(t *testing.T, q store.Q, p store.RemotePolicy) (int, int, int, error) {

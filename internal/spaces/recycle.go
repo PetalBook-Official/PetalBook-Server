@@ -618,6 +618,7 @@ func (m *Manager) forgetCacheState(id string) {
 	m.ev.mu.Lock()
 	if m.ev.evicted != nil {
 		delete(m.ev.evicted, id)
+		delete(m.ev.archived, id)
 	}
 	m.ev.mu.Unlock()
 }
@@ -634,10 +635,13 @@ func (m *Manager) restoreCacheState(id, state string) {
 		m.cs.m[id] = state
 	}
 	m.cs.mu.Unlock()
-	if state == store.CacheEvicted {
+	if state == store.CacheEvicted || state == store.CacheArchived {
 		m.ev.mu.Lock()
 		if m.ev.evicted != nil {
 			m.ev.evicted[id] = true
+			if state == store.CacheArchived {
+				m.ev.archived[id] = time.Time{}
+			}
 		}
 		m.ev.mu.Unlock()
 	}

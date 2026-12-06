@@ -54,6 +54,9 @@ var (
 type RestoringError struct {
 	Phase   string
 	Rebuild bool
+	// ETA is how many seconds the restore is estimated to take (at least one):
+	// from the stored size of the space and the rate of the recent fetches.
+	ETA int
 }
 
 func (e *RestoringError) Error() string {
@@ -102,6 +105,11 @@ type restoreOp struct {
 	indexClosed bool
 	// cancel stops the restore (a deletion of the space; under ev.mu).
 	cancel context.CancelFunc
+	// by is who asked for it (a user id, or "controller"); archived says the
+	// space was archived when it started, so that its end is an unarchive.
+	by           string
+	archived     bool
+	restoreBytes int64
 }
 
 func (o *restoreOp) setPhase(p string) { o.phase.Store(p) }
@@ -153,16 +161,23 @@ type idxEntry struct {
 }
 
 type evictState struct {
-	mu       sync.Mutex
-	loaded   bool
-	evicted  map[string]bool // spaces whose clone is gone, or being removed
-	restores map[string]*restoreOp
-	waiting  int // restores that wait for a turn
-	sem      chan struct{}
-	idx      map[string]*idxEntry    // index-only handles of evicted spaces
-	failed   map[string]*restoreFail // spaces whose last restore failed, not tried again for a while
-	roundMu  sync.Mutex              // one round of eviction at a time
-	filling  map[string]bool         // pinned spaces being made full
+	mu      sync.Mutex
+	loaded  bool
+	evicted map[string]bool // spaces whose clone is gone, or being removed
+	// archived are the evicted spaces whose index is gone too, or being removed
+	// (3.5); archiving the ones whose index is being removed now.
+	archived  map[string]time.Time
+	archiving map[string]bool
+	restores  map[string]*restoreOp
+	// rate is the moving average of the bytes a fetch brought a second (the
+	// bits of a float64), 0 before the first one measured (see restoreETA).
+	rate    atomic.Uint64
+	waiting int // restores that wait for a turn
+	sem     chan struct{}
+	idx     map[string]*idxEntry    // index-only handles of evicted spaces
+	failed  map[string]*restoreFail // spaces whose last restore failed, not tried again for a while
+	roundMu sync.Mutex              // one round of eviction at a time
+	filling map[string]bool         // pinned spaces being made full
 	// gone are the spaces being deleted (recycled): no restore starts for them,
 	// and one that runs puts nothing at their live place.
 	gone map[string]bool
@@ -189,7 +204,11 @@ func (m *Manager) loadEvicted(ctx context.Context) error {
 		return nil
 	}
 	m.ev.mu.Unlock()
-	set, err := store.SpacesInCacheState(ctx, m.opt.Store.Q(), store.CacheEvicted)
+	set, err := store.SpacesInCacheState(ctx, m.opt.Store.Q(), store.CacheEvicted, store.CacheArchived, store.CacheArchiving)
+	if err != nil {
+		return err
+	}
+	at, err := store.ArchivedAt(ctx, m.opt.Store.Q())
 	if err != nil {
 		return err
 	}
@@ -197,8 +216,13 @@ func (m *Manager) loadEvicted(ctx context.Context) error {
 	defer m.ev.mu.Unlock()
 	if !m.ev.loaded {
 		m.ev.evicted = map[string]bool{}
-		for id := range set {
+		m.ev.archived = map[string]time.Time{}
+		m.ev.archiving = map[string]bool{}
+		for id, st := range set {
 			m.ev.evicted[id] = true
+			if st != store.CacheEvicted {
+				m.ev.archived[id] = at[id]
+			}
 		}
 		m.ev.restores = map[string]*restoreOp{}
 		m.ev.idx = map[string]*idxEntry{}
@@ -238,7 +262,12 @@ func (m *Manager) recoverEvictions(ctx context.Context) error {
 	}
 	// A space marked evicted whose directory is there anyway (a restore moved it
 	// into place and the mark was not updated): it is whole, and says so.
-	evicted, err := store.SpacesInCacheState(ctx, m.opt.Store.Q(), store.CacheEvicted)
+	// An archive that a crash cut short is finished first: the space was evicted
+	// before it was marked, so nothing but its index is left to remove.
+	if err := m.recoverArchives(ctx); err != nil {
+		return err
+	}
+	evicted, err := store.SpacesInCacheState(ctx, m.opt.Store.Q(), store.CacheEvicted, store.CacheArchived)
 	if err != nil {
 		return err
 	}
@@ -251,6 +280,11 @@ func (m *Manager) recoverEvictions(ctx context.Context) error {
 			}
 			if err := store.SetSpaceCache(ctx, m.opt.Store.Q(), id, state); err != nil {
 				return err
+			}
+			if evicted[id] == store.CacheArchived {
+				if err := store.NoteRestored(ctx, m.opt.Store.Q(), id, m.opt.Now()); err != nil {
+					return err
+				}
 			}
 			m.log.Warn("a space was marked evicted but its clone is in place; it is whole again", "space", id, "cache", state)
 		}
@@ -311,14 +345,24 @@ func (m *Manager) isEvicted(id string) bool {
 		// repository in it is not a clone: it is set aside when restored.
 		m.ev.mu.Lock()
 		delete(m.ev.evicted, id)
+		delete(m.ev.archived, id)
 		m.ev.mu.Unlock()
 		return false
 	}
 	return true
 }
 
+// isArchived reports whether the space has no clone and no index (or its index
+// is being removed): it is restored for any request that opens it.
+func (m *Manager) isArchived(id string) bool {
+	m.ev.mu.Lock()
+	_, ok := m.ev.archived[id]
+	m.ev.mu.Unlock()
+	return ok && m.isEvicted(id)
+}
+
 // CacheState is what the space's copy on the server is: local, full, partial,
-// evicted or restoring.
+// evicted, archived or restoring.
 func (m *Manager) CacheState(stored string, hasRemote bool, id string) string {
 	if !hasRemote {
 		return "local"
@@ -332,6 +376,8 @@ func (m *Manager) CacheState(stored string, hasRemote bool, id string) string {
 	switch stored {
 	case store.CacheEvicted, store.CacheEvicting:
 		return "evicted"
+	case store.CacheArchived, store.CacheArchiving:
+		return "archived"
 	case store.CachePartial:
 		return "partial"
 	}
@@ -360,7 +406,9 @@ func (m *Manager) acquireIndex(ctx context.Context, id string) (*space.Space, fu
 	if err := m.loadEvicted(ctx); err != nil {
 		return nil, nil, err
 	}
-	if !m.isEvicted(id) {
+	if !m.isEvicted(id) || m.isArchived(id) {
+		// An archived space has no index to answer from: it is restored, as for
+		// any request that needs its files.
 		return m.acquire(ctx, id, false)
 	}
 	m.mu.Lock()
@@ -378,7 +426,7 @@ func (m *Manager) acquireIndex(ctx context.Context, id string) (*space.Space, fu
 		// The restore closed the index-only handle, or is about to: a new one
 		// would stay beside the full space (an old head, a clean note under it).
 		m.ev.mu.Unlock()
-		return nil, nil, &RestoringError{Phase: op.getPhase()}
+		return nil, nil, &RestoringError{Phase: op.getPhase(), ETA: m.restoreETA(ctx, id, op.getPhase())}
 	}
 	e := m.ev.idx[id]
 	opener := e == nil
@@ -515,35 +563,10 @@ func (m *Manager) trimIndexOnly() {
 // the one that runs) and waits for it, up to Options.RestoreWait; then
 // *RestoringError.
 func (m *Manager) ensureRestored(ctx context.Context, id string) error {
-	m.ev.mu.Lock()
-	if m.ev.gone[id] {
-		m.ev.mu.Unlock()
-		return ErrNotFound
+	op, err := m.startRestore(ctx, id, restoreBy(ctx))
+	if err != nil {
+		return err
 	}
-	op := m.ev.restores[id]
-	if f := m.ev.failed[id]; op == nil && f != nil {
-		// A restore failed a moment ago: it is not tried again yet.
-		if left := m.restoreBackoff(f.n) - time.Since(f.at); left > 0 {
-			m.ev.mu.Unlock()
-			e := *f.err
-			e.RetryAfter = left
-			return &e
-		}
-	}
-	if op == nil {
-		op = &restoreOp{done: make(chan struct{})}
-		op.setPhase("waiting")
-		m.ev.restores[id] = op
-		m.ev.waiting++
-		if !m.goBg(func() { m.runRestore(id, op) }) {
-			// Closed meanwhile: the waiters are told, nothing is restored.
-			delete(m.ev.restores, id)
-			m.ev.waiting--
-			m.ev.mu.Unlock()
-			return errClosed
-		}
-	}
-	m.ev.mu.Unlock()
 	wait := m.opt.RestoreWait
 	if wait <= 0 {
 		wait = 10 * time.Second
@@ -554,10 +577,63 @@ func (m *Manager) ensureRestored(ctx context.Context, id string) error {
 	case <-op.done:
 		return op.err
 	case <-t.C:
-		return &RestoringError{Phase: op.getPhase()}
+		return &RestoringError{Phase: op.getPhase(), ETA: m.restoreETA(ctx, id, op.getPhase())}
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// startRestore starts the restore of the space, or joins the one that runs, and
+// does not wait for it. by is who asked: a user's id, or "controller".
+func (m *Manager) startRestore(ctx context.Context, id, by string) (*restoreOp, error) {
+	m.ev.mu.Lock()
+	defer m.ev.mu.Unlock()
+	if m.ev.gone[id] {
+		return nil, ErrNotFound
+	}
+	op := m.ev.restores[id]
+	if f := m.ev.failed[id]; op == nil && f != nil {
+		// A restore failed a moment ago: it is not tried again yet.
+		if left := m.restoreBackoff(f.n) - time.Since(f.at); left > 0 {
+			e := *f.err
+			e.RetryAfter = left
+			return nil, &e
+		}
+	}
+	if op == nil && m.ev.archiving[id] {
+		// The index of an archive is being removed: the restore takes its turn after it.
+		return nil, &RestoringError{Phase: "waiting", ETA: m.restoreETA(ctx, id, "waiting")}
+	}
+	if op == nil {
+		_, archived := m.ev.archived[id]
+		op = &restoreOp{done: make(chan struct{}), by: by, archived: archived}
+		op.setPhase("waiting")
+		m.ev.restores[id] = op
+		m.ev.waiting++
+		if !m.goBg(func() { m.runRestore(id, op) }) {
+			// Closed meanwhile: the waiters are told, nothing is restored.
+			delete(m.ev.restores, id)
+			m.ev.waiting--
+			return nil, errClosed
+		}
+	}
+	return op, nil
+}
+
+type restoreByKey struct{}
+
+// WithRestoreBy marks ctx as that of a request made by a person (a user id), so
+// that a restore it starts says who asked for it (the audit row of an
+// archived space coming back).
+func WithRestoreBy(ctx context.Context, userID string) context.Context {
+	return context.WithValue(ctx, restoreByKey{}, userID)
+}
+
+func restoreBy(ctx context.Context) string {
+	if v, _ := ctx.Value(restoreByKey{}).(string); v != "" {
+		return v
+	}
+	return ByController
 }
 
 func (m *Manager) runRestore(id string, op *restoreOp) {
@@ -574,6 +650,11 @@ func (m *Manager) runRestore(id string, op *restoreOp) {
 	m.ev.mu.Lock()
 	op.cancel = cancel
 	m.ev.mu.Unlock()
+	if op.archived {
+		if st, err := store.GetSpaceStorage(ctx, m.opt.Store.Q(), id); err == nil {
+			op.restoreBytes = st.RestoreBytes
+		}
+	}
 	op.err = m.restore(ctx, id, op)
 	if op.err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		op.err = &RestoreFailed{Msg: "The remote repository did not answer in time.", Err: op.err}
@@ -601,6 +682,9 @@ func (m *Manager) runRestore(id string, op *restoreOp) {
 		}
 	}
 	m.ev.mu.Unlock()
+	if op.err == nil && op.archived {
+		m.auditArchive(context.WithoutCancel(ctx), true, id, op.restoreBytes, op.by)
+	}
 	close(op.done)
 	if op.err != nil {
 		m.log.Warn("could not restore a space", "space", id, "error", op.err)
@@ -647,6 +731,7 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	}()
 	partial := m.Storage().Cache.Partial
 	op.setPhase("fetching")
+	fetchStart := time.Now()
 	repo := gitstore.New(gitstore.Options{Dir: tmp, Runner: m.opt.RemoteRunner, Cred: m.credential(id, rem), NetTimeout: m.opt.NetTimeout, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
 	if err := repo.Init(ctx, rem.Branch); err != nil {
 		return err
@@ -682,6 +767,7 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 			return m.restoreFailure(id, err)
 		}
 	}
+	m.noteFetchRate(ctx, tmp, fetchStart)
 	if err := m.evictHook("restore:fetched"); err != nil {
 		return err
 	}
@@ -757,6 +843,7 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	}
 	m.ev.mu.Lock()
 	delete(m.ev.evicted, id)
+	delete(m.ev.archived, id)
 	m.ev.mu.Unlock()
 	if err := m.evictHook("refetch:placed"); err != nil {
 		return err
@@ -773,6 +860,10 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	}
 	if err := m.setCacheState(context.WithoutCancel(ctx), id, cache); err != nil {
 		m.log.Warn("could not record that a space was restored", "space", id, "error", err)
+	}
+	// From now on the controller leaves it alone for protectHours.
+	if err := store.NoteRestored(context.WithoutCancel(ctx), m.opt.Store.Q(), id, m.opt.Now()); err != nil {
+		m.log.Warn("could not record when a space was restored", "space", id, "error", err)
 	}
 	if err := m.evictHook("refetch:told"); err != nil {
 		return err
@@ -1042,7 +1133,7 @@ func syncDir(dir string) error {
 
 func (m *Manager) noteEvictedSize(ctx context.Context, id string) {
 	q := m.opt.Store.Q()
-	store.SetSpaceSize(ctx, q, id, 0, m.opt.Now())
+	store.NoteCloneGone(ctx, q, id, m.opt.Now())
 	_, state := m.paths(id)
 	if n, err := dirSize(ctx, state); err == nil {
 		store.SetSpaceIndexBytes(ctx, q, id, n)
@@ -1210,21 +1301,14 @@ func (m *Manager) evictRound(ctx context.Context) (spaces int, bytes int64, err 
 		return 0, 0, nil
 	}
 	adv := m.Storage().Advanced
-	now := m.opt.Now()
-	days := time.Duration(evictDaysOf(adv, m.Band())) * 24 * time.Hour
-	protect := time.Duration(adv.ProtectHours) * time.Hour
-	// Idle for the band's days and for the protection too: whichever is longer.
-	idleBefore := now.Add(-max(days, protect))
-	cands, err := store.EvictionCandidates(ctx, m.opt.Store.Q(), idleBefore, 500)
+	band := m.Band()
+	cands, err := m.candidates(ctx, stepEvict, band, adv, 500)
 	if err != nil {
 		return 0, 0, err
 	}
-	for _, c := range cands {
+	for _, c := range m.rank(ctx, stepEvict, cands, band, adv, 0) {
 		if ctx.Err() != nil {
 			return spaces, bytes, ctx.Err()
-		}
-		if !m.lastUsed(c.LastUsed, c.ID).Before(idleBefore) {
-			continue // used since the query
 		}
 		err := m.Evict(ctx, c.ID, EvictOptions{})
 		switch {
