@@ -71,7 +71,7 @@ func (m *Manager) AssetCache() *assetcache.Cache {
 		m.as.pinned = map[string]bool{}
 		c, err := assetcache.Open(assetcache.Options{
 			Dir:    filepath.Join(m.opt.DataDir, "assetcache"),
-			Budget: func() int64 { return m.Storage().Cache.AssetsBytes },
+			Budget: m.attachmentCap,
 			Pinned: func(id string) bool {
 				m.as.mu.Lock()
 				defer m.as.mu.Unlock()
@@ -189,7 +189,7 @@ func (m *Manager) AssetTotals() (total, budget int64) {
 	if c := m.AssetCache(); c != nil {
 		return c.Total(), c.Budget()
 	}
-	return 0, m.Storage().Cache.AssetsBytes
+	return 0, m.attachmentCap()
 }
 
 // AssetsMode is what the Space object's storage.assets says: "repository" when

@@ -291,6 +291,8 @@ var routeTable = []route{
 	{"POST", "/api/admin/spaces/{space}/size", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminResizeSpace},
 	{"PUT", "/api/admin/spaces/{space}/storage", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminPutSpaceStorage},
 	{"POST", "/api/admin/spaces/{space}/evict", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminEvictSpace},
+	// The server's own pressure (budget, used, band, the disk): site administrators only.
+	{"GET", "/api/admin/storage/pressure", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminStoragePressure},
 	{"GET", "/api/admin/storage", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminGetStorage},
 	{"GET", "/api/admin/storage/people", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminListPeople},
 	{"GET", "/api/admin/storage/people/{user}", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminGetPerson},
@@ -393,7 +395,7 @@ var routeTable = []route{
 	{"DELETE", "/api/admin/grants/{id}", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminRevokeGrant},
 
 	{"GET", "/api/spaces", signedIn.always(), false, false, false, shared((*localapi.Handlers).ListSpaces)},
-	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, (*server).createSpace},
+	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, unlessCritical("create_space", (*server).createSpace)},
 	{"PATCH", "/api/spaces/{space}", inSpace(perm.Manage).always(), true, false, false, (*server).renameSpace},
 
 	{"GET", "/api/spaces/{space}/pages", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).ListPages)},
@@ -457,9 +459,9 @@ var routeTable = []route{
 	{"PUT", "/api/spaces/{space}/favorites/order", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).PutFavoritesOrder)},
 	{"POST", "/api/spaces/{space}/reindex", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).Reindex)},
 
-	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, shared((*localapi.Handlers).PutAsset)},
+	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", shared((*localapi.Handlers).PutAsset))},
 	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetFile)},
-	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, shared((*localapi.Handlers).ImportMarkdown)},
+	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(shared((*localapi.Handlers).ImportMarkdown))},
 
 	{"GET", "/api/spaces/{space}/pages/{id}/history", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetHistory)},
 	{"GET", "/api/spaces/{space}/pages/{id}/versions/{commit}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetVersion)},

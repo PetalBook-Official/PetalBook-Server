@@ -195,10 +195,16 @@ type Options struct {
 	// GitSupportsPartial, when set, replaces what the server's Git version says
 	// about partial clones (tests).
 	GitSupportsPartial *bool
-	// EvictEvery is how often the eviction looks (default 10 minutes; negative
-	// turns it off). EvictHook, if set, is called at each step of an eviction
+	// EvictEvery is how often the storage pressure controller runs (default one
+	// minute; negative turns it off): the used bytes, the band, and in auto mode
+	// the expired exports, the attachment cache and the idle spaces. DiskUsage
+	// replaces the statfs of the data directory (tests). SiteAlert, if set, is
+	// told when the site's administrators are to be alerted of the band (at most
+	// once in 24 hours for each band; the server mails them). EvictHook, if set, is called at each step of an eviction
 	// and of a restore; an error it returns stops there as a crash would (tests).
 	EvictEvery time.Duration
+	DiskUsage  func(dir string) (total, free uint64, ok bool)
+	SiteAlert  func(ctx context.Context, a StorageAlert)
 	EvictHook  func(step string) error
 	// RestoreWait is how long a request that needs the files of an evicted
 	// space waits for its restore before it answers 503 restoring (default 10
@@ -342,12 +348,13 @@ type Manager struct {
 	remoteMu sync.Mutex      // one connect, disconnect or key change at a time
 	pullWake chan struct{}   // a space with a remote was just opened: pull it now
 
-	st      storageState // the storage policy (storage.go) and its caches
-	ev      evictState   // eviction and restoring (evict.go)
-	cs      cacheStates  // cache states in memory (partial.go)
-	as      assetState   // attachment repositories and their cache (assets.go)
-	recycle recycleState // the recycle bin (recycle.go)
-	exp     exportState  // exports (export.go)
+	st      storageState  // the storage policy (storage.go) and its caches
+	ev      evictState    // eviction and restoring (evict.go)
+	cs      cacheStates   // cache states in memory (partial.go)
+	as      assetState    // attachment repositories and their cache (assets.go)
+	recycle recycleState  // the recycle bin (recycle.go)
+	exp     exportState   // exports (export.go)
+	pr      pressureState // the storage pressure controller (pressure.go)
 	// jobs is the runner of the exports, the recycle actions and the moves of
 	// attachments (jobs.go).
 	jobsMu   sync.Mutex
@@ -431,6 +438,8 @@ func NewAccounts(opt Options) (*Manager, error) {
 		// The exports and the recycle actions a crash cut short are taken up by
 		// the jobs runner when it starts (each kind's Recover), and what a
 		// failure left by the recycle job's first look (RunRecycle).
+		// A server that stopped in the critical band goes on refusing at its start.
+		m.loadBand(context.Background())
 		if err := m.recoverEvictions(context.Background()); err != nil {
 			m.log.Warn("could not finish the evictions and restores a crash cut short", "error", err)
 		}
@@ -1183,6 +1192,14 @@ func (m *Manager) SweepStaged(ctx context.Context) (int, error) {
 	if _, err := m.SweepTargetRepos(ctx); err != nil {
 		m.log.Warn("could not sweep the repositories made at storage targets", "error", err)
 	}
+	return m.sweepStagedMarks(ctx)
+}
+
+// sweepStagedMarks is SweepStaged without the repositories at storage targets
+// (which have their own schedule): the spaces a crash left staged. The
+// controller runs it each round, the temporary files being step 1 of what it
+// reclaims; with nothing staged it reads one empty directory.
+func (m *Manager) sweepStagedMarks(ctx context.Context) (int, error) {
 	ents, err := os.ReadDir(m.stagingDir())
 	if os.IsNotExist(err) {
 		return 0, nil
@@ -1513,7 +1530,7 @@ func (m *Manager) Run(ctx context.Context) {
 	go func() { defer close(counted); m.runRecount(ctx) }()
 	defer func() { <-sized; <-counted }()
 	evicted := make(chan struct{})
-	go func() { defer close(evicted); m.RunEvict(ctx) }()
+	go func() { defer close(evicted); m.RunPressure(ctx) }()
 	defer func() { <-evicted }()
 	recycled := make(chan struct{})
 	go func() { defer close(recycled); m.RunRecycle(ctx) }()

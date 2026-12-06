@@ -134,6 +134,8 @@ type server struct {
 	ownStorage ownStorage
 	// featureFault, set by tests only, fails a route gate's read of a feature.
 	featureFault func(tenant, feature string) error
+	// alloc is the sum of the tenants' storage totals, a minute old at most (pressure.go).
+	alloc allocCache
 	// vault is the secrets of the site and of tenants.
 	vault *secrets.Service
 	// quota knows which limits apply and notices crossings (accounts mode).
@@ -372,6 +374,12 @@ func New(opt Options) *Handler {
 	}
 	s.jobs.Start()
 	s.bindDailySettings()
+	if s.auth != nil && opt.Spaces != nil && opt.Store != nil {
+		// The critical band of the storage pressure alerts the site's administrators by mail.
+		opt.Spaces.SetSiteAlert(func(ctx context.Context, a spaces.StorageAlert) {
+			s.auth.AlertSiteAdmins(ctx, int(a.Pressure*100+0.5))
+		})
+	}
 	if s.auth != nil {
 		s.auth.UseSettings(s.settings)
 		s.bindQuota()

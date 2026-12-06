@@ -147,6 +147,12 @@ var registered = []Kind{
 	{Name: "usage_exported", Category: Admin},
 	{Name: "bulk_started", Category: Admin},
 	{Name: "bulk_finished", Category: Admin},
+	// The storage pressure controller (3.5): the server's own doing, so only
+	// site administrators see them. A band changing, a minute's reclaims, and the
+	// budget or the advanced section being changed.
+	{Name: "storage_band_changed", Category: Admin, Visibility: Site},
+	{Name: "storage_reclaimed", Category: Admin, Visibility: Site},
+	{Name: "storage_settings_changed", Category: Admin, Visibility: Site},
 
 	// data: deleting, restoring, purging, exporting, taking over and
 	// transferring spaces, space views, views as a person, opening a page in

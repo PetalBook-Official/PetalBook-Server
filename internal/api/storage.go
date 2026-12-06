@@ -195,7 +195,7 @@ func (s *server) storageStatus(ctx context.Context) (any, error) {
 	return map[string]any{
 		"spaces":     map[string]int{"local": sums.Local, "full": sums.Full, "partial": sums.Partial, "evicted": sums.Evicted, "restoring": restoring},
 		"cloneBytes": sums.CloneBytes, "indexBytes": sums.IndexBytes, "assetCacheBytes": assetTotal,
-		"clonesBudget": set.Cache.ClonesBytes, "assetsBudget": assetBudget, "restoresWaiting": waiting,
+		"siteBudget": set.Budget, "assetsBudget": assetBudget, "restoresWaiting": waiting,
 		"remotes": map[string]int{"inGrace": aff.InGrace, "overdue": aff.Overdue},
 	}, nil
 }

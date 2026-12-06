@@ -310,7 +310,7 @@ func SumStorage(ctx context.Context, q Q) (StorageSums, error) {
 
 // Candidate is a space the eviction may look at.
 type Candidate struct {
-	ID         string
+	ID, Name   string
 	LastUsed   time.Time
 	CloneBytes int64
 }
@@ -321,7 +321,7 @@ type Candidate struct {
 // (the checks that need the clone come after it, for one space at a time).
 // A space that was never used has last_used 0 and goes first.
 func EvictionCandidates(ctx context.Context, q Q, idleBefore time.Time, limit int) ([]Candidate, error) {
-	rows, err := q.Query(ctx, `SELECT s.id, s.last_used, COALESCE(s.size_bytes, 0)
+	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.last_used, COALESCE(s.size_bytes, 0)
 		FROM spaces s JOIN remotes r ON r.space_id = s.id AND r.role = 'content'
 		WHERE r.url <> '' AND r.state = 'ok' AND s.pinned = 0 AND s.cache_state NOT IN ('evicted', 'evicting') AND s.last_used < ?
 		ORDER BY s.last_used, s.id LIMIT ?`, ms(idleBefore), limit)
@@ -333,7 +333,7 @@ func EvictionCandidates(ctx context.Context, q Q, idleBefore time.Time, limit in
 	for rows.Next() {
 		var c Candidate
 		var used int64
-		if err := rows.Scan(&c.ID, &used, &c.CloneBytes); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &used, &c.CloneBytes); err != nil {
 			return nil, err
 		}
 		if used > 0 {
@@ -342,15 +342,6 @@ func EvictionCandidates(ctx context.Context, q Q, idleBefore time.Time, limit in
 		out = append(out, c)
 	}
 	return out, rows.Err()
-}
-
-// CloneBytesOfRemoteSpaces adds up the stored sizes of the clones of spaces
-// that follow a remote and are not evicted: what clonesBytes is measured against.
-func CloneBytesOfRemoteSpaces(ctx context.Context, q Q) (int64, error) {
-	var n int64
-	err := q.QueryRow(ctx, `SELECT COALESCE(SUM(COALESCE(s.size_bytes, 0)), 0) FROM spaces s
-		WHERE s.cache_state NOT IN ('evicted') AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '')`).Scan(&n)
-	return n, err
 }
 
 // PolicyFacts is what the requirement of a remote looks at in one space.
@@ -433,4 +424,41 @@ func PinnedSpaceIDs(ctx context.Context, q Q) ([]string, error) {
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// TopBytes is a tenant or a space and the bytes it holds on the server.
+type TopBytes struct {
+	ID, Name string
+	Bytes    int64
+}
+
+// TopSpacesByBytes lists the spaces that hold the most (the stored size of the
+// clone and of the index), one query.
+func TopSpacesByBytes(ctx context.Context, q Q, limit int) ([]TopBytes, error) {
+	return topBytes(ctx, q, `SELECT s.id, s.name, COALESCE(s.size_bytes, 0) + s.index_bytes AS b FROM spaces s ORDER BY b DESC, s.id LIMIT ?`, limit)
+}
+
+// TopTenantsByBytes lists the tenants whose spaces hold the most, one query.
+func TopTenantsByBytes(ctx context.Context, q Q, limit int) ([]TopBytes, error) {
+	return topBytes(ctx, q, `SELECT t.id, t.name, SUM(COALESCE(s.size_bytes, 0) + s.index_bytes) AS b
+		FROM spaces s JOIN tenants t ON t.id = s.tenant_id GROUP BY t.id, t.name ORDER BY b DESC, t.id LIMIT ?`, limit)
+}
+
+func topBytes(ctx context.Context, q Q, query string, limit int) ([]TopBytes, error) {
+	rows, err := q.Query(ctx, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TopBytes
+	for rows.Next() {
+		var t TopBytes
+		if err := rows.Scan(&t.ID, &t.Name, &t.Bytes); err != nil {
+			return nil, err
+		}
+		if t.Bytes > 0 {
+			out = append(out, t)
+		}
+	}
+	return out, rows.Err()
 }

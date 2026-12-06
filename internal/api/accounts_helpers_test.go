@@ -491,16 +491,52 @@ func (a *acc) restart(t *testing.T) {
 // putSetting writes a site setting: PUT /api/admin/settings/{key}.
 func (c *client) putSetting(key string, value any) result {
 	c.a.t.Helper()
+	if field, ok := strings.CutPrefix(key, "storage.advanced."); ok {
+		// A field of the one document storage.advanced, written as the partial document it is.
+		doc := map[string]any{}
+		m, parts := doc, strings.Split(field, ".")
+		for _, p := range parts[:len(parts)-1] {
+			sub := map[string]any{}
+			m[p] = sub
+			m = sub
+		}
+		m[parts[len(parts)-1]] = value
+		return c.do("PUT", "/api/admin/settings/storage.advanced", map[string]any{"value": doc})
+	}
 	return c.do("PUT", "/api/admin/settings/"+key, map[string]any{"value": value})
 }
 
 // siteValue is the value of one site setting in GET /api/admin/settings.
 func (c *client) siteValue(key string) any {
 	c.a.t.Helper()
+	field, inDoc := strings.CutPrefix(key, "storage.advanced.")
+	if inDoc {
+		key = "storage.advanced"
+	}
 	r := c.do("GET", "/api/admin/settings", nil).want(c.a.t, 200, "")
 	for _, it := range r.body["settings"].([]any) {
 		if m := it.(map[string]any); m["key"] == key {
-			return m["site"].(map[string]any)["value"]
+			v := m["site"].(map[string]any)["value"]
+			if !inDoc {
+				return v
+			}
+			// The stored document holds the fields set by hand; one not set is nil.
+			doc, _ := v.(map[string]any)
+			for _, p := range strings.Split(field, ".") {
+				if doc == nil {
+					return nil
+				}
+				next, ok := doc[p]
+				if !ok {
+					return nil
+				}
+				if sub, isDoc := next.(map[string]any); isDoc {
+					doc = sub
+					continue
+				}
+				return next
+			}
+			return nil
 		}
 	}
 	c.a.t.Fatalf("no site setting %s", key)

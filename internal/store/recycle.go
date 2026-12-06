@@ -941,3 +941,11 @@ func row0(t tableRows, i int) any {
 	}
 	return t.Rows[0][i]
 }
+
+// RecycleBytes is what the recycle bin holds, across tenants: the sum of the
+// bytes its items recorded when they were deleted (one pass over the table,
+// which holds the items of the last recycle.days only).
+func RecycleBytes(ctx context.Context, q Q) (n int64, err error) {
+	err = q.QueryRow(ctx, `SELECT COALESCE(SUM(bytes), 0) FROM recycle_items`).Scan(&n)
+	return
+}

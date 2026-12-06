@@ -517,15 +517,25 @@ func (m *Manager) removeExportFiles(j *store.Job) {
 
 // ExpireExports deletes the exports whose days are over: their files and rows.
 func (m *Manager) ExpireExports(ctx context.Context) error {
+	_, _, err := m.expireExports(ctx)
+	return err
+}
+
+// expireExports is ExpireExports with how many it deleted and the bytes they
+// took (a batch of at most 100, the oldest first; the rest wait for the next
+// round).
+func (m *Manager) expireExports(ctx context.Context) (n int, bytes int64, err error) {
 	list, err := store.ExpiredExports(ctx, m.opt.Store.Q(), m.opt.Now(), 100)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	for _, j := range list {
 		m.DeleteExportFile(j)
 		if err := store.DeleteJob(ctx, m.opt.Store.Q(), j.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
+			return n, bytes, err
 		}
+		n++
+		bytes += j.BytesDone
 	}
-	return nil
+	return n, bytes, nil
 }

@@ -241,7 +241,7 @@ func TestStorageSummaryIsStoredNumbersPerTenant(t *testing.T) {
 		}
 		f.admA.do("GET", "/api/admin/storage?tenant="+f.tenB, nil).want(t, 404, "not_found")
 		// Writing the settings is still the site's.
-		f.admA.do("PUT", "/api/admin/settings/cache.minIdleHours", map[string]any{"value": 5}).want(t, 403, "forbidden")
+		f.admA.do("PUT", "/api/admin/settings/storage.advanced.protectHours", map[string]any{"value": 5}).want(t, 403, "forbidden")
 		f.memA.do("GET", "/api/admin/storage", nil).want(t, 403, "forbidden")
 		f.memA.do("GET", "/api/admin/storage/people", nil).want(t, 403, "forbidden")
 		f.tokA.do("GET", "/api/admin/storage/people", nil).want(t, 403, "token_scope")
@@ -409,7 +409,7 @@ func TestStorageDetailsOfTheServerAreForSiteAdministrators(t *testing.T) {
 		// floor among them); here since, what the requirement asks of spaces and
 		// the summary stay.
 		f.admA.do("GET", "/api/admin/settings", nil).want(t, 403, "forbidden")
-		if st := f.root.do("GET", "/api/admin/settings", nil).want(t, 200, ""); !strings.Contains(st.raw, `"cache.minFreeBytes"`) {
+		if st := f.root.do("GET", "/api/admin/settings", nil).want(t, 200, ""); !strings.Contains(st.raw, `"storage.siteBudget"`) {
 			t.Errorf("a site administrator is not told the disk floor: %s", st.raw)
 		}
 		if tenant.body["remotes"] == nil || tenant.body["cache"] != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"petalbook.app/server/internal/settings"
 )
@@ -60,30 +61,24 @@ func setStorage(m *Manager, ctx context.Context, patch StoragePatch) (StorageSet
 	if c.Partial != n.Partial {
 		write(settings.CachePartial, n.Partial)
 	}
-	if (c.EvictAfterDays == nil) != (n.EvictAfterDays == nil) || c.EvictAfterDays != nil && *c.EvictAfterDays != *n.EvictAfterDays {
-		var v any
-		if n.EvictAfterDays != nil {
-			v = int64(*n.EvictAfterDays)
-		}
-		write(settings.CacheEvictAfterDays, v)
-	}
-	if c.MinIdleHours != n.MinIdleHours {
-		write(settings.CacheMinIdleHours, int64(n.MinIdleHours))
-	}
-	for _, f := range []struct {
-		key  string
-		a, b *int64
-	}{{settings.CacheClonesBytes, c.ClonesBytes, n.ClonesBytes}, {settings.CacheMinFreeBytes, c.MinFreeBytes, n.MinFreeBytes}} {
-		if (f.a == nil) != (f.b == nil) || f.a != nil && *f.a != *f.b {
-			write(f.key, num(f.b))
-		}
-	}
-	if c.AssetsBytes != n.AssetsBytes {
-		write(settings.CacheAssetsBytes, n.AssetsBytes)
-	}
 	if len(errs) > 0 {
 		return StorageSettings{}, Affected{}, errs[0]
 	}
 	aff, err := m.StoragePolicyChanged(ctx)
 	return m.Storage(), aff, err
+}
+
+// putSetting writes one site setting as the settings API does (a refusal of
+// its value is ErrInvalid, as setStorage has it); null is a nil value.
+func putSetting(m *Manager, key string, v any) error {
+	if !strings.HasPrefix(key, "storage.") {
+		// A field of storage.advanced, named by its path: written as a partial document.
+		key, v = settings.StorageAdvanced, unflatten(map[string]any{key: v})
+	}
+	_, err := settings.Of(m.opt.Store).SetSite(context.Background(), key, settings.Change{HasValue: true, Value: v})
+	var se *settings.Error
+	if errors.As(err, &se) && se.Code == settings.CodeInvalid {
+		return fmt.Errorf("%w: %s", ErrInvalid, se.Msg)
+	}
+	return err
 }
