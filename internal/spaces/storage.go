@@ -696,7 +696,7 @@ func (m *Manager) CheckRoom(ctx context.Context, h *Handle, extra int64) error {
 // noteUse records that a request opened the space. The database is written at
 // most once an hour per space; the time in memory is what the eviction reads
 // first.
-func (m *Manager) noteUse(id string) {
+func (m *Manager) noteUse(id, tenant string) {
 	if m.single != nil {
 		return
 	}
@@ -708,7 +708,12 @@ func (m *Manager) noteUse(id string) {
 	if len(m.st.used) > 100_000 {
 		m.st.used = map[string]time.Time{}
 	}
+	prev := m.st.used[id]
 	m.st.used[id] = now
+	if prev.IsZero() || now.Sub(prev) >= openGap {
+		// The first request after a pause is an open of the space (waits.go).
+		m.wt.noteOpen(now, tenant, false)
+	}
 	last, seen := m.st.touched[id]
 	if seen && now.Sub(last) < touchEvery {
 		m.st.touchMu.Unlock()

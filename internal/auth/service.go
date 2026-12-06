@@ -172,6 +172,9 @@ type Service struct {
 	// onNewUser is told whose usage rows a new account reached (its own and its
 	// tenant's people), after it is made; nil: nobody is told.
 	onNewUser func(ctx context.Context, touched []store.Touched)
+	// onSignIn is told that a person signed in (a session was started for them,
+	// not one held for a new password); nil: nobody is told.
+	onSignIn func(ctx context.Context, userID string)
 
 	// adminMu serialises changes that must keep one enabled administrator.
 	adminMu sync.Mutex
@@ -469,6 +472,10 @@ func (s *Service) SetupOpen(ctx context.Context) (bool, error) {
 // OnNewUser installs what is told whose usage a new account reached (the quotas
 // look at the person and at the tenant's people). Call it before serving.
 func (s *Service) OnNewUser(fn func(ctx context.Context, touched []store.Touched)) { s.onNewUser = fn }
+
+// OnSignIn installs what is told that a person signed in (the spaces of theirs
+// that are not on the server are fetched again for them). Call it before serving.
+func (s *Service) OnSignIn(fn func(ctx context.Context, userID string)) { s.onSignIn = fn }
 
 func (s *Service) markUsersExist() {
 	s.setupMu.Lock()

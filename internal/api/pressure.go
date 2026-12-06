@@ -159,6 +159,8 @@ func (s *server) adminStoragePressure(c *call) {
 		}
 		out.PartialSync = append(out.PartialSync, e)
 	}
+	w := waitsOf(s.spaces.SiteWaits())
+	out.Waits.RestoreShare, out.Waits.RestoreP95Seconds, out.Waits.Opens = w.RestoreShare, w.RestoreP95Seconds, w.Opens
 	out.Top.Tenants, out.Top.Spaces = []pressureTop{}, []pressureTop{}
 	for _, t := range p.TopTenants {
 		out.Top.Tenants = append(out.Top.Tenants, pressureTop{t.ID, t.Name, t.Bytes})

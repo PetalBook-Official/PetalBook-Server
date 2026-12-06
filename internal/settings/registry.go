@@ -226,8 +226,8 @@ const (
 
 	// The fields of the advanced section that have a tenant layer, as keys of
 	// their own (the site's value of each is the document's field of that name).
-	// prefetch.* is reserved for the prefetch of the next part: the tenant's
-	// values are stored and held to the site's, and nothing reads them yet.
+	// prefetch.* is read by the prefetch (internal/spaces/prefetch.go): each
+	// tenant's own values decide for its spaces.
 	StorageEvictDays          = "storage.advanced.evictDays"
 	StorageEvictDaysElevated  = "storage.advanced.evictDaysElevated"
 	StorageArchiveDays        = "storage.advanced.archiveDays"

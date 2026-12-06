@@ -55,13 +55,17 @@ const (
 	// KindStorageAlert tells the server's administrators that its storage is
 	// nearly full and new attachments and spaces are paused (Vars.Percent).
 	KindStorageAlert = "storage_alert"
+	// KindStorageWaitsAlert tells them that people wait for spaces to be restored
+	// longer than the target and reclaiming was slowed (Vars.Percent is the share
+	// of opens that needed a restore, Vars.Seconds the p95 of the waits).
+	KindStorageWaitsAlert = "storage_waits_alert"
 )
 
 // Kinds is every kind of message, for the code that classifies them.
 var Kinds = []string{KindVerify, KindEmailClaim, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert, KindStorageWaitsAlert}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -77,7 +81,8 @@ type Vars struct {
 	What     string // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off; account_notice: see the notices below
 	Code     string // reverify_code: the six digits
 	Minutes  int    // reverify_code: how long it works
-	Percent  int    // storage_alert: how full the storage is
+	Percent  int    // storage_alert: how full the storage is; storage_waits_alert: the share of opens that needed a restore
+	Seconds  int    // storage_waits_alert: the p95 of the restore waits
 }
 
 // The Vars.What of KindAccountNotice, one per high-risk action of an account.
@@ -222,6 +227,8 @@ func en(kind string, v Vars) body {
 		return body{subject: "A security change was made to your account", paras: []string{fmt.Sprintf("%s This happened on %s. If this was not you, change your password and tell an administrator.", what, v.Site)}}
 	case KindStorageAlert:
 		return body{subject: "The storage of " + v.Site + " is nearly full", paras: []string{fmt.Sprintf("The storage of %s is %d%% used. New attachments and new spaces are paused until it falls again, and the server is reclaiming what idle spaces and caches hold; saving text still works. Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the top tenants and spaces by size. This message is sent at most once a day.", v.Site, v.Percent)}}
+	case KindStorageWaitsAlert:
+		return body{subject: "People wait for spaces to be restored on " + v.Site, paras: []string{fmt.Sprintf("On %s, %d%% of the spaces opened in the last 30 days had to be restored first, and the slowest 5%% of those waited %d seconds or more. The server has slowed its reclaiming (it evicts and archives after twice the days, and does not archive below the high band) until the waits fall back. Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the waits. This message is sent at most once a day.", v.Site, v.Percent, v.Seconds)}}
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
@@ -292,6 +299,8 @@ func zh(kind string, v Vars) body {
 		return body{subject: "你的账号有安全相关的改动", paras: []string{fmt.Sprintf("%s 这发生在 %s。如果不是你本人，请修改密码并告诉管理员。", what, v.Site)}}
 	case KindStorageAlert:
 		return body{subject: v.Site + " 的存储快满了", paras: []string{fmt.Sprintf("%s 的存储已用 %d%%。在它降下来之前，新附件和新空间暂停，服务器正在回收闲置空间和缓存占用的部分；保存文字不受影响。请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页列出占用最多的组织和空间。这封信一天最多发一次。", v.Site, v.Percent)}}
+	case KindStorageWaitsAlert:
+		return body{subject: v.Site + " 上有人在等空间恢复", paras: []string{fmt.Sprintf("在 %s 上，最近 30 天打开的空间里有 %d%% 要先恢复，其中最慢的 5%% 等了 %d 秒或更久。服务器已放慢回收（闲置天数加倍后才驱逐和归档，高位以下不归档），等待降下来后恢复。请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页显示等待情况。这封信一天最多发一次。", v.Site, v.Percent, v.Seconds)}}
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:

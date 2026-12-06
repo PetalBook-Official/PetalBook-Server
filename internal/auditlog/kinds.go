@@ -156,6 +156,8 @@ var registered = []Kind{
 	{Name: "space_archived", Category: Admin},
 	{Name: "space_unarchived", Category: Admin},
 	{Name: "storage_reclaimed", Category: Admin, Visibility: Site},
+	// Restore waits rose above their target and reclaiming slowed, or fell back.
+	{Name: "storage_waits_high", Category: Admin, Visibility: Site},
 	{Name: "storage_settings_changed", Category: Admin, Visibility: Site},
 
 	// data: deleting, restoring, purging, exporting, taking over and

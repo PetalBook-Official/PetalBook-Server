@@ -102,6 +102,10 @@ const maxNoted = 200_000
 type noted struct {
 	mu     sync.Mutex
 	active map[string]int64 // person -> the last_active written (ms)
+	// prior is what last_active was before the person's latest write of it (ms,
+	// 0: never): "when they were here before this visit", which the write itself
+	// has overwritten by the time a request asks (see PriorActive).
+	prior map[string]int64
 	// counted holds, for a person and a tenant (id, NUL, tenant), the start of
 	// the UTC day they were last counted active in it (ms).
 	counted map[string]int64
@@ -163,7 +167,15 @@ func (s *Store) NoteActive(ctx context.Context, userID, tenant string, at time.T
 	}
 	s.people.mu.Unlock()
 	day := UsageDay(at)
-	err := s.noteActiveTx(ctx, userID, tenant, at, dayStart, day, touch, count)
+	prev, err := s.noteActiveTx(ctx, userID, tenant, at, dayStart, day, touch, count)
+	if err == nil && prev != nil {
+		s.people.mu.Lock()
+		if s.people.prior == nil || len(s.people.prior) >= maxNoted {
+			s.people.prior = map[string]int64{}
+		}
+		s.people.prior[userID] = *prev
+		s.people.mu.Unlock()
+	}
 	if err != nil && count {
 		// Not counted after all: the next request tries again.
 		s.people.mu.Lock()
@@ -178,17 +190,37 @@ func (s *Store) NoteActive(ctx context.Context, userID, tenant string, at time.T
 // ForgetNotedActive drops what NoteActive remembers in memory, as a restart does; for tests.
 func (s *Store) ForgetNotedActive() {
 	s.people.mu.Lock()
-	s.people.active, s.people.counted = nil, nil
+	s.people.active, s.people.counted, s.people.prior = nil, nil, nil
 	s.people.mu.Unlock()
 }
 
-func (s *Store) noteActiveTx(ctx context.Context, userID, tenant string, at time.Time, dayStart int64, day string, touch, count bool) error {
-	return s.Tx(ctx, func(q Q) error {
+// PriorActive is when the person was last active before their latest visit: the
+// value last_active held when NoteActive last wrote it (zero for a person never
+// seen before). ok is false when this process has not written it, as after a
+// restart before the person's first request.
+func (s *Store) PriorActive(userID string) (at time.Time, ok bool) {
+	s.people.mu.Lock()
+	defer s.people.mu.Unlock()
+	v, ok := s.people.prior[userID]
+	if !ok {
+		return time.Time{}, false
+	}
+	if v <= 0 {
+		return time.Time{}, true
+	}
+	return fromMS(v), true
+}
+
+// noteActiveTx returns what last_active was before the write, when it wrote it.
+func (s *Store) noteActiveTx(ctx context.Context, userID, tenant string, at time.Time, dayStart int64, day string, touch, count bool) (prior *int64, err error) {
+	err = s.Tx(ctx, func(q Q) error {
+		prior = nil
 		if touch {
-			gone, err := touchActive(ctx, q, userID, at, dayStart, day)
+			gone, prev, err := touchActive(ctx, q, userID, at, dayStart, day)
 			if err != nil || gone {
 				return err
 			}
+			prior = prev
 		}
 		if !count {
 			return nil
@@ -206,36 +238,43 @@ func (s *Store) noteActiveTx(ctx context.Context, userID, tenant string, at time
 		}
 		return AddUsageDaily(ctx, q, tenant, day, UsageKeyActivePeople, 1)
 	})
+	if err != nil {
+		prior = nil
+	}
+	return prior, err
 }
 
 // touchActive is the hourly part of NoteActive: the person's last use, its copy
 // on their usage rows, and on the first note of the day the server's count.
-// gone is a person who is not there (deleted, or no such account).
-func touchActive(ctx context.Context, q Q, userID string, at time.Time, dayStart int64, day string) (gone bool, err error) {
+// gone is a person who is not there (deleted, or no such account); wrote is what
+// last_active was (0: never) when this call changed it, nil when it did not.
+func touchActive(ctx context.Context, q Q, userID string, at time.Time, dayStart int64, day string) (gone bool, wrote *int64, err error) {
 	var prev sql.NullInt64
 	if err := q.QueryRow(ctx, `SELECT last_active FROM users WHERE id = ? AND deleted_at IS NULL`, userID).Scan(&prev); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return true, nil
+			return true, nil, nil
 		}
-		return false, err
+		return false, nil, err
 	}
 	// The update repeats the test, so two notes of one person that both read
 	// the old time cannot both win: only the one that changed the row counts.
 	res, err := q.Exec(ctx, `UPDATE users SET last_active = ? WHERE id = ? AND deleted_at IS NULL AND (last_active IS NULL OR last_active < ? OR last_active < ?)`,
 		ms(at), userID, ms(at)-activeEvery.Milliseconds(), dayStart)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil
+		return false, nil, nil
 	}
+	before := prev.Int64 // 0 when it was NULL
+	wrote = &before
 	if _, err := q.Exec(ctx, `UPDATE usage SET last_active = ? WHERE kind = 'user' AND id = ?`, ms(at), userID); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if prev.Valid && prev.Int64 >= dayStart {
-		return false, nil // already counted today
+		return false, wrote, nil // already counted today
 	}
-	return false, AddSiteUsageDaily(ctx, q, day, SiteKeyActiveAccounts, 1)
+	return false, wrote, AddSiteUsageDaily(ctx, q, day, SiteKeyActiveAccounts, 1)
 }
 
 // NoteWrite records that the person changed something in a space. The first time
