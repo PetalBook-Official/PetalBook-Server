@@ -150,6 +150,12 @@ type StorageAlert struct {
 	Band     Band
 	Pressure float64
 	At       time.Time
+	// Waits: the alert is that restore waits rose above their target and
+	// reclamation slowed (RestoreShare of the opens needed a restore, P95 seconds
+	// is the wait of the slowest 5%), not that a band was reached.
+	Waits        bool
+	RestoreShare float64
+	P95          float64
 }
 
 type pressureState struct {
@@ -167,6 +173,13 @@ type pressureState struct {
 
 	// alert is told when the site's administrators are to be alerted (SetSiteAlert).
 	alert func(ctx context.Context, a StorageAlert)
+
+	// slowed: restore waits are above their target and reclamation is slowed
+	// (waits.go); waitsHigh is since when they have been, waitsAlerted when the
+	// site's administrators were last told (under mu).
+	slowed       atomic.Bool
+	waitsHigh    time.Time
+	waitsAlerted time.Time
 
 	mu       sync.Mutex
 	loaded   bool
@@ -385,6 +398,7 @@ func (m *Manager) pressureRound(ctx context.Context, reclaim bool) error {
 	m.pr.roundMu.Lock()
 	defer m.pr.roundMu.Unlock()
 	m.loadBand(ctx)
+	m.loadWaits(ctx)
 	p, err := m.measure(ctx)
 	if err != nil {
 		return err
@@ -408,6 +422,8 @@ func (m *Manager) pressureRound(ctx context.Context, reclaim bool) error {
 	}
 	m.pr.snap.Store(p)
 	m.flushReclaimAudit(ctx)
+	m.flushWaits(ctx, waitsFlushBatch)
+	m.pumpPrefetch()
 	return nil
 }
 
@@ -457,6 +473,7 @@ func (m *Manager) measure(ctx context.Context) (*Pressure, error) {
 		m.setBand(ctx, old, band, p.Pressure, now)
 	}
 	m.alertSite(ctx, band, p.Pressure, now)
+	p.Slowed = m.updateSlowed(ctx, now)
 	return p, nil
 }
 
@@ -676,10 +693,21 @@ func (m *Manager) flushReclaimAudit(ctx context.Context) {
 // freed over the cost of fetching the space again and how likely it is to be
 // needed soon (scoreOf).
 func (m *Manager) nextToEvict(ctx context.Context) ([]NextCandidate, error) {
+	return m.nextFor(ctx, "")
+}
+
+// NextOfTenant is the ten spaces of one tenant that the controller will probably
+// take next: the ranking of nextToEvict, over that tenant's spaces only (what a
+// tenant's administrator may see of it). Two queries, cut by spaces_idle_t.
+func (m *Manager) NextOfTenant(ctx context.Context, tenant string) ([]NextCandidate, error) {
+	return m.nextFor(ctx, tenant)
+}
+
+func (m *Manager) nextFor(ctx context.Context, tenant string) ([]NextCandidate, error) {
 	now := m.opt.Now()
 	adv := m.Storage().Advanced
 	protect := now.Add(-time.Duration(adv.ProtectHours) * time.Hour)
-	cands, err := store.IdleSpaces(ctx, m.opt.Store.Q(), store.IdleQuery{Before: protect, ProtectBefore: protect, Limit: nextCandidates})
+	cands, err := store.IdleSpaces(ctx, m.opt.Store.Q(), store.IdleQuery{Before: protect, ProtectBefore: protect, TenantID: tenant, Limit: nextCandidates})
 	if err != nil {
 		return nil, err
 	}
@@ -689,7 +717,7 @@ func (m *Manager) nextToEvict(ctx context.Context) ([]NextCandidate, error) {
 			Score: round3(scoreOf(c, c.CloneBytes, now.Sub(m.lastUsed(c.LastUsed, c.ID))))})
 	}
 	band := m.Band()
-	acands, err := m.candidates(ctx, stepArchive, band, adv, nextCandidates)
+	acands, err := m.candidatesIn(ctx, tenant, stepArchive, band, adv, nextCandidates)
 	if err != nil {
 		return out, err
 	}

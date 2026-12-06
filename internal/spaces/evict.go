@@ -110,6 +110,15 @@ type restoreOp struct {
 	by           string
 	archived     bool
 	restoreBytes int64
+	// prefetch: a prefetch started it (prefetch.go). It takes no turn of the
+	// restores that people wait for, so that those never queue behind it.
+	prefetch bool
+	// counted: a person's open waits for it, and was counted as an open that
+	// needed a restore (waits.go); tenant and since say whose, and from when
+	// (under ev.mu).
+	counted bool
+	tenant  string
+	since   time.Time
 }
 
 func (o *restoreOp) setPhase(p string) { o.phase.Store(p) }
@@ -563,9 +572,13 @@ func (m *Manager) trimIndexOnly() {
 // the one that runs) and waits for it, up to Options.RestoreWait; then
 // *RestoringError.
 func (m *Manager) ensureRestored(ctx context.Context, id string) error {
-	op, err := m.startRestore(ctx, id, restoreBy(ctx))
+	by := restoreBy(ctx)
+	op, err := m.startRestore(ctx, id, by)
 	if err != nil {
 		return err
+	}
+	if by != ByController {
+		m.noteRestoreOpen(ctx, id, op)
 	}
 	wait := m.opt.RestoreWait
 	if wait <= 0 {
@@ -586,38 +599,55 @@ func (m *Manager) ensureRestored(ctx context.Context, id string) error {
 // startRestore starts the restore of the space, or joins the one that runs, and
 // does not wait for it. by is who asked: a user's id, or "controller".
 func (m *Manager) startRestore(ctx context.Context, id, by string) (*restoreOp, error) {
+	op, _, err := m.startRestoreOp(ctx, id, by, false)
+	return op, err
+}
+
+// startRestoreOp is startRestore; prefetch starts the restore for the prefetch
+// (no turn among the restores people wait for, and only for a space that is
+// evicted: nil, with no error, when there is nothing to do). created says that
+// this call started it.
+func (m *Manager) startRestoreOp(ctx context.Context, id, by string, prefetch bool) (op *restoreOp, created bool, err error) {
 	m.ev.mu.Lock()
 	defer m.ev.mu.Unlock()
 	if m.ev.gone[id] {
-		return nil, ErrNotFound
+		return nil, false, ErrNotFound
 	}
-	op := m.ev.restores[id]
+	op = m.ev.restores[id]
+	if prefetch && (op != nil || !m.ev.evicted[id]) {
+		return nil, false, nil
+	}
 	if f := m.ev.failed[id]; op == nil && f != nil {
 		// A restore failed a moment ago: it is not tried again yet.
 		if left := m.restoreBackoff(f.n) - time.Since(f.at); left > 0 {
 			e := *f.err
 			e.RetryAfter = left
-			return nil, &e
+			return nil, false, &e
 		}
 	}
 	if op == nil && m.ev.archiving[id] {
 		// The index of an archive is being removed: the restore takes its turn after it.
-		return nil, &RestoringError{Phase: "waiting", ETA: m.restoreETA(ctx, id, "waiting")}
+		return nil, false, &RestoringError{Phase: "waiting", ETA: m.restoreETA(ctx, id, "waiting")}
 	}
 	if op == nil {
 		_, archived := m.ev.archived[id]
-		op = &restoreOp{done: make(chan struct{}), by: by, archived: archived}
+		op = &restoreOp{done: make(chan struct{}), by: by, archived: archived, prefetch: prefetch}
 		op.setPhase("waiting")
 		m.ev.restores[id] = op
-		m.ev.waiting++
+		if !prefetch {
+			m.ev.waiting++
+		}
 		if !m.goBg(func() { m.runRestore(id, op) }) {
 			// Closed meanwhile: the waiters are told, nothing is restored.
 			delete(m.ev.restores, id)
-			m.ev.waiting--
-			return nil, errClosed
+			if !prefetch {
+				m.ev.waiting--
+			}
+			return nil, false, errClosed
 		}
+		created = true
 	}
-	return op, nil
+	return op, created, nil
 }
 
 type restoreByKey struct{}
@@ -637,11 +667,14 @@ func restoreBy(ctx context.Context) string {
 }
 
 func (m *Manager) runRestore(id string, op *restoreOp) {
-	// Taking a turn: at most two restores run at a time.
-	m.ev.sem <- struct{}{}
-	m.ev.mu.Lock()
-	m.ev.waiting--
-	m.ev.mu.Unlock()
+	// Taking a turn: at most two restores run at a time (a prefetch has its own,
+	// see prefetch.go: a restore someone waits for never queues behind it).
+	if !op.prefetch {
+		m.ev.sem <- struct{}{}
+		m.ev.mu.Lock()
+		m.ev.waiting--
+		m.ev.mu.Unlock()
+	}
 	deadline := m.opt.RestoreDeadline
 	if deadline <= 0 {
 		deadline = 5 * time.Minute
@@ -660,9 +693,12 @@ func (m *Manager) runRestore(id string, op *restoreOp) {
 		op.err = &RestoreFailed{Msg: "The remote repository did not answer in time.", Err: op.err}
 	}
 	cancel()
-	<-m.ev.sem
+	if !op.prefetch {
+		<-m.ev.sem
+	}
 	m.ev.mu.Lock()
 	delete(m.ev.restores, id)
+	counted, tenant, since := op.counted, op.tenant, op.since
 	if op.err == nil {
 		delete(m.ev.failed, id)
 	} else {
@@ -685,10 +721,50 @@ func (m *Manager) runRestore(id string, op *restoreOp) {
 	if op.err == nil && op.archived {
 		m.auditArchive(context.WithoutCancel(ctx), true, id, op.restoreBytes, op.by)
 	}
+	if counted && op.err == nil {
+		m.wt.noteWait(m.opt.Now(), tenant, time.Since(since))
+	}
 	close(op.done)
 	if op.err != nil {
 		m.log.Warn("could not restore a space", "space", id, "error", op.err)
 	}
+	// A turn is free, or the restores people waited for are done: the prefetch
+	// goes on.
+	if op.prefetch {
+		m.prefetchDone(id)
+	} else {
+		m.pumpPrefetch()
+	}
+}
+
+// noteRestoreOpen counts a person's open of a space that had to be restored, once
+// for the restore however many look at it, and starts the clock of its wait. The
+// space counts as used from now (the use that waits for the restore), so the
+// request that follows it does not count a second open.
+func (m *Manager) noteRestoreOpen(ctx context.Context, id string, op *restoreOp) {
+	m.ev.mu.Lock()
+	done := op.counted
+	m.ev.mu.Unlock()
+	if done {
+		return
+	}
+	tenant := m.tenantOfSpace(ctx, id)
+	now := time.Now()
+	m.ev.mu.Lock()
+	if op.counted {
+		m.ev.mu.Unlock()
+		return
+	}
+	op.counted, op.tenant, op.since = true, tenant, now
+	m.ev.mu.Unlock()
+	at := m.opt.Now()
+	m.wt.noteOpen(at, tenant, true)
+	m.st.touchMu.Lock()
+	if m.st.used == nil {
+		m.st.touched, m.st.used = map[string]time.Time{}, map[string]time.Time{}
+	}
+	m.st.used[id] = at
+	m.st.touchMu.Unlock()
 }
 
 // restore makes the clone of an evicted space again, in a directory of its

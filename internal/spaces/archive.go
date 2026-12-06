@@ -475,7 +475,7 @@ func (m *Manager) rank(ctx context.Context, step reclaimStep, cands []store.Idle
 			d = m.daysOf(ctx, c.TenantID, adv)
 			days[c.TenantID] = d
 		}
-		n := step.daysFor(d, band)
+		n := m.slowDays(step, band, step.daysFor(d, band))
 		if n <= 0 {
 			continue // never by time
 		}
@@ -538,7 +538,7 @@ func (m *Manager) markOver(ctx context.Context, rs []ranked) {
 
 // tenantCuts are the later cutoffs of the tenants that tightened a day count:
 // the first cut of a query, which looks at each space's tenant again.
-func (m *Manager) tenantCuts(ctx context.Context, step reclaimStep, band Band, adv StorageAdvanced, now time.Time, siteBefore time.Time) map[string]time.Time {
+func (m *Manager) tenantCuts(ctx context.Context, tenant string, step reclaimStep, band Band, adv StorageAdvanced, now time.Time, siteBefore time.Time) map[string]time.Time {
 	owners, err := store.LayeredOwners(ctx, m.opt.Store.Q(), settings.StorageEvictDays, settings.StorageEvictDaysElevated, settings.StorageArchiveDays, settings.StorageArchiveDaysHigh)
 	if err != nil {
 		m.log.Warn("could not list the tenants with days of their own", "error", err)
@@ -549,7 +549,10 @@ func (m *Manager) tenantCuts(ctx context.Context, step reclaimStep, band Band, a
 		if o[0] != store.LayeredTenant && o[0] != store.LayeredSite {
 			continue
 		}
-		n := step.daysFor(m.daysOf(ctx, o[1], adv), band)
+		if tenant != "" && o[1] != tenant {
+			continue
+		}
+		n := m.slowDays(step, band, step.daysFor(m.daysOf(ctx, o[1], adv), band))
 		if n <= 0 {
 			continue
 		}
@@ -563,9 +566,14 @@ func (m *Manager) tenantCuts(ctx context.Context, step reclaimStep, band Band, a
 // candidates is the one query of a step: the idle spaces cut by the site's days
 // and the tenants' own.
 func (m *Manager) candidates(ctx context.Context, step reclaimStep, band Band, adv StorageAdvanced, limit int) ([]store.Idle, error) {
+	return m.candidatesIn(ctx, "", step, band, adv, limit)
+}
+
+// candidatesIn is candidates for the spaces of one tenant ("": every tenant's).
+func (m *Manager) candidatesIn(ctx context.Context, tenant string, step reclaimStep, band Band, adv StorageAdvanced, limit int) ([]store.Idle, error) {
 	now := m.opt.Now()
 	protect := now.Add(-time.Duration(adv.ProtectHours) * time.Hour)
-	days := step.daysFor(dayRules{adv.EvictDays, adv.EvictDaysElevated, adv.ArchiveDays, adv.ArchiveDaysHigh}, band)
+	days := m.slowDays(step, band, step.daysFor(dayRules{adv.EvictDays, adv.EvictDaysElevated, adv.ArchiveDays, adv.ArchiveDaysHigh}, band))
 	before := now
 	if days > 0 {
 		before = now.Add(-time.Duration(days) * 24 * time.Hour)
@@ -575,7 +583,7 @@ func (m *Manager) candidates(ctx context.Context, step reclaimStep, band Band, a
 	}
 	return store.IdleSpaces(ctx, m.opt.Store.Q(), store.IdleQuery{
 		Archive: step.archive, Before: before, ProtectBefore: protect,
-		TenantBefore: m.tenantCuts(ctx, step, band, adv, now, before), Limit: limit,
+		TenantBefore: m.tenantCuts(ctx, tenant, step, band, adv, now, before), TenantID: tenant, Limit: limit,
 	})
 }
 

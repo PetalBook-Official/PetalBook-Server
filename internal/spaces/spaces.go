@@ -366,6 +366,8 @@ type Manager struct {
 	recycle recycleState  // the recycle bin (recycle.go)
 	exp     exportState   // exports (export.go)
 	pr      pressureState // the storage pressure controller (pressure.go)
+	pf      prefetchState // the prefetch of what people come back to (prefetch.go)
+	wt      waitStats     // the waits people see (waits.go)
 	// jobs is the runner of the exports, the recycle actions and the moves of
 	// attachments (jobs.go).
 	jobsMu   sync.Mutex
@@ -713,7 +715,7 @@ func (m *Manager) openForIndex(ctx context.Context, user store.User, access auth
 	if err != nil {
 		return nil, err
 	}
-	m.noteUse(spaceID)
+	m.noteUse(spaceID, in.TenantID)
 	return &Handle{Space: sp, Info: in, release: release, IndexOnly: sp != nil && sp.Evicted()}, nil
 }
 
@@ -1501,6 +1503,13 @@ func (m *Manager) Close() error {
 		time.Sleep(10 * time.Millisecond)
 	}
 	m.bg.Wait() // the background tasks end with the manager (their context ends with it)
+	if m.single == nil && m.opt.Store != nil {
+		// What the waits counted since the last round is kept for the next start.
+		fctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		m.loadWaits(fctx)
+		m.flushWaits(fctx, 0)
+		cancel()
+	}
 	m.mu.Lock()
 	open := m.open
 	m.open = map[string]*opening{}

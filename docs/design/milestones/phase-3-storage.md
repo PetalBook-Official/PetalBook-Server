@@ -234,6 +234,49 @@ older items are folded into its defaults and its "Advanced" section.
     the emergency reserve (see below).
   - Administrators can turn prefetch off, or prefetch only for people active in
     the last N days (layered, see below).
+  - **As built (part 3)**: the visit is counted by `Manager.PrefetchFor`, which the
+    auth service calls when a session is issued (a sign-in that is not held for a
+    new password) and the API calls from `GET /api/session` for a person's own
+    session (not a token, a grant or a view as another person). The once in six
+    hours is a map in memory (person to the time of the last counted visit); a
+    restart forgets it, which costs each person at most one more look, and the
+    state database gets no column for it. What a visit does: the person's cached
+    list of spaces and the set of evicted spaces in memory (no query when none is
+    evicted), then one query for the evicted and archived ones (their favourites,
+    last use, the size a restore fetches, the remote's state). The queue is
+    served by `pumpPrefetch`, which the controller calls every round and a ended
+    restore calls too: it starts a restore only in the normal and elevated
+    bands, only while fewer than `prefetch.concurrency` prefetches run, only
+    while no restore a person waits for (or asked for) runs, and only when
+    `BackgroundMayAdd` says the space's stored size stays out of the emergency
+    reserve; a space that does not fit leaves the queue and is queued again at
+    the person's next counted visit. A prefetch has a turn of its own (it never
+    takes one of the two turns of the restores people wait for), so a person's
+    restore never queues behind one. A prefetch is not a use: it does not touch
+    `last_used`; `restored_at` protects the space for `protectHours` as for any
+    restore, and after that the controller takes it back if nobody opened it.
+    `prefetch.activeDays` is read against `users.last_active` as it was before
+    this visit wrote it (`Store.PriorActive`; at a sign-in, the column itself).
+    The tenant's own `prefetch.enabled` and `prefetch.activeDays` decide for the
+    spaces of that tenant.
+- **Waits** (part 3): `internal/spaces/waits.go`. An open is the first request of
+  a person after the space was unused for 30 minutes, or the request that found
+  the space evicted and started or joined its restore (counted once for a
+  restore, with its wait from that first request to the end of a restore that
+  succeeded). Per scope (each tenant, and the site) there is one slot for each of
+  the last 30 UTC days: opens, opens that needed a restore, and a histogram of
+  the waits with fixed upper bounds (0.5, 1, 2, 3, 4, 5, 7.5, 10, 15, 20, 30, 45,
+  60, 90, 120, 180, 300 seconds, and above). The p95 is the upper bound of the
+  bucket the 95th percentile falls in. The slots are kept in site records
+  (`storage.waits.*`, one per scope), written 100 at a time by the controller's
+  rounds and when the manager closes. The slowing starts when, with at least 20
+  opens (20 waits for the p95), the share is above 5% or the p95 above 30 seconds
+  for an hour without a measurement below both, and ends at the first measurement
+  at or below both; each change is a row of `storage_waits_high`, and the start
+  mails the site's administrators at most once a day. While slowed the days of
+  eviction and archiving are doubled (the site's and each tenant's) and nothing
+  is archived below the high band. A tenant's administrator reads its own
+  figures at `GET /api/admin/tenants/{tenant}/storage/usage` (`tenant.storage.read`).
 - **Site storage budget** `storage.siteBudget` ("Site storage budget"): the total
   space the server's owner gives to PetalBook. **The administrator sets only this
   one value** and everything else is derived from it. If it is not set, 80% of the

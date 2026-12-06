@@ -324,6 +324,8 @@ CREATE INDEX spaces_exempt ON spaces(created, id) WHERE exempt <> 0;
 -- The controller's idle spaces (eviction and archive), the least recently used
 -- first, among the ones nothing keeps.
 CREATE INDEX spaces_idle ON spaces(last_used, id) WHERE pinned = 0 AND exempt = 0 AND remote_via <> '';
+-- The same within one tenant (its administrator's own next candidates).
+CREATE INDEX spaces_idle_t ON spaces(tenant_id, last_used, id) WHERE pinned = 0 AND exempt = 0 AND remote_via <> '';
 CREATE INDEX spaces_owner ON spaces(usage_user, created, id);
 
 -- The queue of the background measurement: when each space was last measured

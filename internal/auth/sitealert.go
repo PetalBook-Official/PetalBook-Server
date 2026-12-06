@@ -13,6 +13,17 @@ import (
 // verified address, by the site's own sender. Nothing is sent when mail is not
 // set up; a failure is logged, never returned.
 func (s *Service) AlertSiteAdmins(ctx context.Context, percent int) {
+	s.alertSiteAdmins(ctx, mail.KindStorageAlert, mail.Vars{Percent: percent})
+}
+
+// AlertSiteAdminsWaits is AlertSiteAdmins for restore waits that rose above their
+// target (the share of opens that needed a restore, in percent, and the p95 of the
+// waits in seconds), which the controller asks at most once a day.
+func (s *Service) AlertSiteAdminsWaits(ctx context.Context, percent, seconds int) {
+	s.alertSiteAdmins(ctx, mail.KindStorageWaitsAlert, mail.Vars{Percent: percent, Seconds: seconds})
+}
+
+func (s *Service) alertSiteAdmins(ctx context.Context, kind string, vars mail.Vars) {
 	ctx = context.WithoutCancel(ctx)
 	if !s.MailEnabled() {
 		return
@@ -31,7 +42,7 @@ func (s *Service) AlertSiteAdmins(ctx context.Context, percent int) {
 		if err != nil || !u.IsSiteAdmin() || u.Email == "" || !u.EmailVerified || !s.mailable(ctx, u.Email) {
 			continue
 		}
-		if err := s.sendMail("", mail.KindStorageAlert, lang, u.Email, mail.Vars{Percent: percent}); err != nil {
+		if err := s.sendMail("", kind, lang, u.Email, vars); err != nil {
 			s.log.Warn("could not queue the alert about the storage", "error", err)
 		}
 	}
