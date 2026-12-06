@@ -389,6 +389,8 @@ var isolationRoutes = map[string]isoEntry{
 	"DELETE /api/admin/exports/{id}":          {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.exportB} }},
 	"GET /api/admin/exports/{id}/download":    {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.exportB} }},
 	"POST /api/admin/spaces/{space}/size":     {kind: isoParam},
+	"POST /api/admin/spaces/{space}/archive":  {kind: isoParam},
+	"POST /api/admin/spaces/{space}/restore":  {kind: isoParam},
 	"POST /api/admin/spaces/{space}/transfer": {kind: isoParam, body: func(f *tenFx, id string) any { return map[string]any{"userId": f.userB} }},
 	"POST /api/admin/spaces/{space}/takeover": {kind: isoParam, body: func(f *tenFx, id string) any { return map[string]any{"reason": "taking over"} }},
 	"POST /api/admin/spaces/{space}/disable":  {kind: isoParam},

@@ -275,6 +275,9 @@ func (m *Manager) withSync(ctx context.Context, in []Info) []Info {
 	m.mu.Unlock()
 	for i := range out {
 		out[i].Cache = m.cacheOf(out[i].ID, out[i].Sync != "local")
+		if out[i].Cache == "archived" || out[i].Cache == "restoring" {
+			out[i].ArchivedAt, out[i].Restore = m.archiveNotes(ctx, out[i].ID)
+		}
 		out[i].Assets = m.AssetsMode(ctx, out[i].ID)
 		if n, err := m.Notice(ctx, out[i].ID); err == nil {
 			out[i].RemoteNotice = n

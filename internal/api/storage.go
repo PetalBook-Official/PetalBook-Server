@@ -89,22 +89,25 @@ func (s *server) adminGetStorage(c *call) {
 
 // spaceStorageItem is the storage block of an item of the administration's list.
 type adminStorageResp struct {
-	Cache           string      `json:"cache"`
-	Pinned          bool        `json:"pinned"`
-	Exempt          bool        `json:"exempt"`
-	LastUsed        *string     `json:"lastUsed"`
-	CloneBytes      int64       `json:"cloneBytes"`
-	IndexBytes      int64       `json:"indexBytes"`
-	AssetCacheBytes int64       `json:"assetCacheBytes"`
-	Assets          string      `json:"assets"`
-	Remote          *remoteNote `json:"remote"`
+	Cache           string       `json:"cache"`
+	Pinned          bool         `json:"pinned"`
+	Exempt          bool         `json:"exempt"`
+	Kept            bool         `json:"kept"`
+	ArchivedAt      *string      `json:"archivedAt"`
+	Restore         *restoreResp `json:"restore,omitempty"`
+	LastUsed        *string      `json:"lastUsed"`
+	CloneBytes      int64        `json:"cloneBytes"`
+	IndexBytes      int64        `json:"indexBytes"`
+	AssetCacheBytes int64        `json:"assetCacheBytes"`
+	Assets          string       `json:"assets"`
+	Remote          *remoteNote  `json:"remote"`
 }
 
 func (s *server) adminStorageOf(ctx context.Context, r store.AdminSpace) *adminStorageResp {
 	hasRemote := r.CredType != ""
 	out := &adminStorageResp{
 		Cache:  s.spaces.CacheState(r.Storage.Cache, hasRemote, r.ID),
-		Pinned: r.Storage.Pinned, Exempt: r.Storage.Exempt,
+		Pinned: r.Storage.Pinned, Exempt: r.Storage.Exempt, Kept: r.Storage.Kept,
 		IndexBytes: r.Storage.IndexBytes, Assets: "space", AssetCacheBytes: s.spaces.AssetBytes(r.ID),
 		Remote: toNote(s.spaces.NoticeOfRow(r)),
 	}
@@ -115,10 +118,29 @@ func (s *server) adminStorageOf(ctx context.Context, r store.AdminSpace) *adminS
 		v := rfc3339(t)
 		out.LastUsed = &v
 	}
-	if r.SizeBytes != nil && out.Cache != "evicted" {
+	if r.SizeBytes != nil && out.Cache != "evicted" && out.Cache != "archived" {
 		out.CloneBytes = *r.SizeBytes
 	}
+	if out.Cache == "archived" || out.Cache == "restoring" {
+		at, note := s.spaces.ArchiveNotes(ctx, r.ID)
+		if at.IsZero() {
+			at = r.Storage.ArchivedAt
+		}
+		if !at.IsZero() {
+			v := rfc3339(at)
+			out.ArchivedAt = &v
+		}
+		if note != nil {
+			out.Restore = &restoreResp{Phase: note.Phase, ETA: note.ETA}
+		}
+	}
 	return out
+}
+
+// restoreResp is where a restore stands: its phase and the seconds it is estimated to need.
+type restoreResp struct {
+	Phase string `json:"phase"`
+	ETA   int    `json:"eta"`
 }
 
 // adminPutSpaceStorage sets the pin and the exemption of one space.
@@ -126,6 +148,9 @@ func (s *server) adminPutSpaceStorage(c *call) {
 	var req struct {
 		Pin    *bool `json:"pin"`
 		Exempt *bool `json:"exempt"`
+		// Keep: the space is never archived. A tenant's administrators set it for their
+		// tenant's spaces; its index then counts toward the tenant's allocation as it does.
+		Keep *bool `json:"keep"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
@@ -160,6 +185,12 @@ func (s *server) adminPutSpaceStorage(c *call) {
 			return
 		}
 	}
+	if req.Keep != nil {
+		if err := s.spaces.SetKept(ctx, id, *req.Keep); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
 	row, err := store.GetAdminSpace(ctx, s.opt.Store.Q(), store.AllTenants(), id)
 	if err != nil {
 		s.fail(c.w, err)
@@ -179,6 +210,56 @@ func (s *server) adminEvictSpace(c *call) {
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
+// adminArchiveSpace archives a space now (202), with the checks of an eviction:
+// 409 archive_needs_remote for a space with no remote, 409 busy with the reason
+// when one fails. The space is the tenant administrator's own to archive when it is
+// in their tenant (tenant.spaces.manage); a site administrator reaches any.
+func (s *server) adminArchiveSpace(c *call) {
+	id := c.r.PathValue("space")
+	if !s.reachSpace(c, id) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.r.Context()), 5*time.Minute)
+	defer cancel()
+	if _, err := s.spaces.Archive(ctx, id, spaces.ArchiveOptions{By: c.user().ID}); err != nil {
+		if why := spaces.BusyMessage(err); why != "" {
+			writeJSON(c.w, http.StatusConflict, errorBody{Error: "busy", Message: "The space is not archived: " + why + ".", Reason: why})
+			return
+		}
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusAccepted, map[string]string{"space": id, "cache": "archived"})
+}
+
+// adminRestoreSpace starts the restore of an evicted or archived space (202); the
+// answers of the space say restoring, with its phase and eta, until it is back.
+func (s *server) adminRestoreSpace(c *call) {
+	id := c.r.PathValue("space")
+	if !s.reachSpace(c, id) {
+		return
+	}
+	if err := s.spaces.StartRestore(c.r.Context(), id, c.user().ID); err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusAccepted, map[string]string{"space": id, "cache": "restoring"})
+}
+
+// reachSpace answers 404 and returns false for a space the administrator does not reach: a tenant's
+// administrators reach their tenant's spaces, a site administrator any.
+func (s *server) reachSpace(c *call, id string) bool {
+	if _, err := store.GetAdminSpace(c.r.Context(), s.opt.Store.Q(), c.adminReach(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
+			return false
+		}
+		s.fail(c.w, err)
+		return false
+	}
+	return true
+}
+
 // storageStatus is the storage block of the administration's status.
 func (s *server) storageStatus(ctx context.Context) (any, error) {
 	sums, err := store.SumStorage(ctx, s.opt.Store.Q())
@@ -193,7 +274,7 @@ func (s *server) storageStatus(ctx context.Context) (any, error) {
 	set := s.spaces.Storage()
 	assetTotal, assetBudget := s.spaces.AssetTotals()
 	return map[string]any{
-		"spaces":     map[string]int{"local": sums.Local, "full": sums.Full, "partial": sums.Partial, "evicted": sums.Evicted, "restoring": restoring},
+		"spaces":     map[string]int{"local": sums.Local, "full": sums.Full, "partial": sums.Partial, "evicted": sums.Evicted, "archived": sums.Archived, "restoring": restoring},
 		"cloneBytes": sums.CloneBytes, "indexBytes": sums.IndexBytes, "assetCacheBytes": assetTotal,
 		"siteBudget": set.Budget, "assetsBudget": assetBudget, "restoresWaiting": waiting,
 		"remotes": map[string]int{"inGrace": aff.InGrace, "overdue": aff.Overdue},

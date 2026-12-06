@@ -132,6 +132,17 @@ func (m *Manager) Resize(ctx context.Context, sc store.Scope, id string) (int64,
 	root, _ := m.paths(id)
 	n, err := dirSize(ctx, root)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && m.loadEvicted(ctx) == nil && m.isEvicted(id) {
+			// An evicted or archived space has no clone: it weighs nothing here.
+			at := m.opt.Now()
+			if err := store.SetSpaceSize(context.WithoutCancel(ctx), m.opt.Store.Q(), id, 0, at); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return 0, time.Time{}, ErrNotFound
+				}
+				return 0, time.Time{}, err
+			}
+			return 0, at, nil
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			// A space deleted while it was being measured has had its directory
 			// moved away: that is not a failure to measure.

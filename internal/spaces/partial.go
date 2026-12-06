@@ -108,7 +108,7 @@ func (m *Manager) loadCacheStates() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	set, err := store.SpacesInCacheState(ctx, m.opt.Store.Q(), store.CachePartial, store.CacheEvicted, store.CacheEvicting, store.CacheFull)
+	set, err := store.SpacesInCacheState(ctx, m.opt.Store.Q(), store.CachePartial, store.CacheEvicted, store.CacheEvicting, store.CacheArchived, store.CacheArchiving, store.CacheFull)
 	if err != nil {
 		m.log.Warn("could not read the cache states of the spaces", "error", err)
 		set = map[string]string{}
@@ -140,7 +140,7 @@ func (m *Manager) holdsWhole(id string) bool {
 	stored := m.cs.m[id]
 	m.cs.mu.Unlock()
 	switch stored {
-	case store.CachePartial, store.CacheEvicted, store.CacheEvicting:
+	case store.CachePartial, store.CacheEvicted, store.CacheEvicting, store.CacheArchived, store.CacheArchiving:
 		return false
 	}
 	return true
@@ -157,7 +157,7 @@ func (m *Manager) keepCacheState(ctx context.Context, id, state string) error {
 	}
 	m.loadCacheStates()
 	m.cs.mu.Lock()
-	if cur := m.cs.m[id]; cur != store.CacheEvicted && cur != store.CacheEvicting {
+	if cur := m.cs.m[id]; cur != store.CacheEvicted && cur != store.CacheEvicting && cur != store.CacheArchived && cur != store.CacheArchiving {
 		m.cs.m[id] = state
 	}
 	m.cs.mu.Unlock()

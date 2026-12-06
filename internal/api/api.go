@@ -486,6 +486,13 @@ func (s *server) readJSONMax(w http.ResponseWriter, r *http.Request, v any, opti
 
 // --- errors -----------------------------------------------------------------
 
+// restoringBody is the answer of a space that is being restored: the error body
+// and the seconds the restore is estimated to need (eta).
+type restoringBody struct {
+	errorBody
+	ETA int `json:"eta"`
+}
+
 // fail answers err: the server's own error types here, the rest as the
 // handlers of localapi answer them (localapi.Fail).
 func (s *server) fail(w http.ResponseWriter, err error) {
@@ -573,8 +580,16 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	case errors.As(err, &full):
 		writeError(w, http.StatusInsufficientStorage, "space_full", full.Error())
 	case errors.As(err, &rst):
-		w.Header().Set("Retry-After", "5")
-		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "restoring", Message: rst.Error(), Phase: rst.Phase})
+		// How long a client waits before it asks again: a few seconds, and a quarter of what a long restore is
+		// estimated to need (at most half a minute).
+		retry := 5
+		if rst.ETA > 20 {
+			retry = min(rst.ETA/4, 30)
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		writeJSON(w, http.StatusServiceUnavailable, restoringBody{errorBody{Error: "restoring", Message: rst.Error(), Phase: rst.Phase}, max(rst.ETA, 1)})
+	case errors.Is(err, spaces.ErrArchiveNeedsRemote):
+		writeError(w, http.StatusConflict, "archive_needs_remote", "This space does not follow a remote repository, so it is the only copy of its pages and cannot be archived.")
 	case errors.As(err, &rf):
 		if rf.RetryAfter > 0 {
 			// A restore failed a moment ago and is not tried again before this.
@@ -623,7 +638,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		if why := spaces.BusyMessage(err); why != "" {
 			msg = "The space is not evicted: " + why + "."
 		}
-		writeError(w, http.StatusConflict, "busy", msg)
+		writeJSON(w, http.StatusConflict, errorBody{Error: "busy", Message: msg, Reason: spaces.BusyMessage(err)})
 	case errors.Is(err, spaces.ErrPersonalSpace):
 		writeError(w, http.StatusConflict, "personal_space", "A personal space belongs to one person and cannot be transferred or deleted.")
 	case errors.Is(err, spaces.ErrUserDisabled):

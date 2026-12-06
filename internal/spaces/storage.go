@@ -238,6 +238,7 @@ func (m *Manager) bindSettings() {
 		},
 	})
 	set.Bind(settings.StorageAdvanced, settings.SiteBinding{Check: m.advancedCheck})
+	m.bindAdvancedKeys()
 	set.Bind(settings.CachePartial, settings.SiteBinding{Check: func(_ context.Context, _ string, v any) (any, error) {
 		if v == true && !m.st.gitPartial {
 			return nil, ErrGitTooOld

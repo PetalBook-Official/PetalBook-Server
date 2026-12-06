@@ -151,6 +151,10 @@ var registered = []Kind{
 	// site administrators see them. A band changing, a minute's reclaims, and the
 	// budget or the advanced section being changed.
 	{Name: "storage_band_changed", Category: Admin, Visibility: Site},
+	// A space archived (its clone and its index gone) or coming back: the row is
+	// the space's tenant's, by a person or by the controller.
+	{Name: "space_archived", Category: Admin},
+	{Name: "space_unarchived", Category: Admin},
 	{Name: "storage_reclaimed", Category: Admin, Visibility: Site},
 	{Name: "storage_settings_changed", Category: Admin, Visibility: Site},
 
