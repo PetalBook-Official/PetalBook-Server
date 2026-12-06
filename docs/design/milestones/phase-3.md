@@ -657,9 +657,10 @@ implementation:
   table into the cache.
 - **Cache**: one copy per file, named by content id, with the modification time
   being the last read (changed at most once per hour); the total is kept in
-  memory and counted once at startup (only then; it also reads every file once
-  and deletes those whose size and content id do not match, so it is
-  O(cache bytes)); a write first does `fsync` on a temporary file and then
+  memory and counted once at startup by size (only then; the service answers at
+  once, and a background check, two files at a time, reads every file once and
+  deletes those whose content id does not match; a file not yet checked is
+  checked on its first read, before it is served); a write first does `fsync` on a temporary file and then
   renames it; when over budget the least recently read are deleted first, down to
   90%, so that once full it does not scan on every added file. When several
   requests want the same file at the same time they share one fetch.
@@ -713,13 +714,6 @@ Known issues, carried forward:
     tree check in `Missing` alone cannot stop it (the old remote-tracking ref
     still points to the old commit). Whoever changes this later should not rely
     on `Missing` alone.
-  - At startup a hash is computed for every file of the asset cache,
-    synchronously before the service starts to answer: about 7 seconds for
-    5 GiB on an SSD, half a minute to a minute on a cold spinning disk; pinned
-    spaces also have to be computed and are not counted in `assetsBytes`, so with
-    a large volume it may drag to several minutes. Later change it to a
-    background check (serve first, and until the check finishes validate a file
-    that was read once more by id).
   - The check for changing the address of the asset repository reads the local
     table; if the push succeeded, the three attempts to record "used" all failed,
     the refresh after the push also failed, and then a restart followed, all

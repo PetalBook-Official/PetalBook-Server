@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -97,6 +98,108 @@ func TestPinnedSpaceIsKeptAndNotCounted(t *testing.T) {
 
 // A file whose contents are not those its name says (a write the disk lost
 // part of) is removed when the cache is opened, and not counted.
+// Open answers at once: the contents are read in the background, and a file is
+// served only after its own check, whether that is made on its first read or by
+// the background pass.
+func TestOpenDoesNotWaitForTheCheckAndNeverServesADamagedFile(t *testing.T) {
+	dir := t.TempDir()
+	good, data := blob('g', 100)
+	bad, _ := blob('b', 100)
+	os.MkdirAll(filepath.Join(dir, "s1"), 0o755)
+	os.WriteFile(filepath.Join(dir, "s1", good), data, 0o644)
+	os.WriteFile(filepath.Join(dir, "s1", bad), bytes.Repeat([]byte{'x'}, 100), 0o644)
+
+	release := make(chan struct{})
+	var mu sync.Mutex
+	checked := map[string]int{}
+	verify := func(p, id string, size int64) bool {
+		<-release // the background pass is held up
+		mu.Lock()
+		checked[id]++
+		mu.Unlock()
+		return matches(p, id, size)
+	}
+	opened := make(chan *Cache)
+	go func() {
+		c, err := Open(Options{Dir: dir, Budget: func() int64 { return 1 << 20 }, Verify: verify})
+		if err != nil {
+			t.Error(err)
+		}
+		opened <- c
+	}()
+	var c *Cache
+	select {
+	case c = <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Open waited for the files to be checked")
+	}
+	if c.Total() != 200 {
+		t.Fatalf("the files are counted by size at once: %d", c.Total())
+	}
+	// A good file is served during the check (its own check runs on its read);
+	// a damaged one is not, and goes.
+	close(release)
+	f, _, err := c.Open("s1", good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if f, _, err := c.Open("s1", bad); err == nil {
+		f.Close()
+		t.Fatal("a damaged file was served")
+	}
+	c.Wait()
+	if f, _, err := c.Open("s1", bad); err == nil {
+		f.Close()
+		t.Fatal("a damaged file was served after the check")
+	}
+	if c.Has("s1", bad) || !c.Has("s1", good) || c.Total() != 100 {
+		t.Fatalf("total %d", c.Total())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if checked[good] != 1 || checked[bad] != 1 {
+		t.Fatalf("each file is checked once: %v", checked)
+	}
+}
+
+// A damaged file that is asked for while the background pass is held up is not
+// served either.
+func TestADamagedFileIsNotServedWhileTheCheckIsHeldUp(t *testing.T) {
+	dir := t.TempDir()
+	bad, _ := blob('b', 100)
+	os.MkdirAll(filepath.Join(dir, "s1"), 0o755)
+	os.WriteFile(filepath.Join(dir, "s1", bad), bytes.Repeat([]byte{'x'}, 100), 0o644)
+	hold := make(chan struct{})
+	c, err := Open(Options{Dir: dir, Budget: func() int64 { return 1 << 20 }, Verify: func(p, id string, size int64) bool {
+		if id != bad {
+			return true
+		}
+		<-hold
+		return matches(p, id, size)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan error, 1)
+	go func() {
+		f, _, err := c.Open("s1", bad)
+		if err == nil {
+			f.Close()
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		t.Fatalf("answered before the check was made: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(hold)
+	if err := <-got; err == nil {
+		t.Fatal("a damaged file was served")
+	}
+}
+
 func TestOpenRemovesFilesWhoseContentsDoNotMatchTheirID(t *testing.T) {
 	dir := t.TempDir()
 	good, data := blob('g', 100)
@@ -110,6 +213,7 @@ func TestOpenRemovesFilesWhoseContentsDoNotMatchTheirID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Wait() // the contents are read after Open has returned
 	if c.Total() != 100 || c.SpaceBytes("s1") != 100 {
 		t.Fatalf("total %d", c.Total())
 	}
