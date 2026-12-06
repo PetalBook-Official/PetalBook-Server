@@ -22,6 +22,9 @@ import (
 // that gains a Scope, or is removed, must leave the list (the test says so), so
 // the list cannot grow stale.
 var scopeAllowlist = map[string]string{
+	// --- pictures (3.9): the caller has already found the person in its scope ---
+	"NextUserAvatar":  "the caller is the person themself, or has found the person in its scope",
+	"ClearUserAvatar": "the caller is the person themself",
 	// --- the daily usage: the caller names the tenant it counts for ---
 	"ListTenantTotals": "the daily recount sets the totals of every tenant, the server's own job",
 	"PinnedBytes":      "the pin check names the tenant of the space it has already found in the caller's scope",

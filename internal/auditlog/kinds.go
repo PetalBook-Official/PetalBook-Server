@@ -93,6 +93,8 @@ var registered = []Kind{
 	{Name: "tenant_plan_changed", Category: Admin},
 	{Name: "tenant_created", Category: Admin},
 	{Name: "tenant_changed", Category: Admin},
+	// An organisation's logo was set or removed (3.9).
+	{Name: "tenant_logo_changed", Category: Admin},
 	{Name: "tenant_deleted", Category: Admin},
 	{Name: "tenant_console_opened", Category: Admin},
 	{Name: "registered", Category: Admin, AddressFields: []string{"email"}},
@@ -109,6 +111,8 @@ var registered = []Kind{
 	{Name: "join_cancelled", Category: Admin, AddressFields: []string{"email"}},
 	{Name: "user_created", SensitiveIf: madeAdmin, Category: Admin, AddressFields: []string{"email"}},
 	{Name: "user_changed", SensitiveIf: changesSiteAdmin, Category: Admin, AddressFields: []string{"email", "old.email"}},
+	// A person set or removed their picture (3.9).
+	{Name: "avatar_changed", Category: Admin},
 	{Name: "user_deleted", Category: Admin},
 	{Name: "user_restored", Category: Admin},
 	{Name: "user_purged", Category: Admin},

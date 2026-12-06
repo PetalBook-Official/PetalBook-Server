@@ -18,6 +18,7 @@ import (
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/avatar"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/domains"
@@ -111,6 +112,9 @@ type Options struct {
 	// its map to auth (OrgDomains, ManagedDomain) and runs its recheck (Run).
 	// Made here, with the system's resolver and no recheck, when nil.
 	Domains *domains.Service
+	// Avatars fetches the picture of an account at a provider when a person
+	// takes it (avatar.NewFetcher; the one that refuses private addresses when nil).
+	Avatars *avatar.Fetcher
 }
 
 type server struct {
@@ -171,6 +175,8 @@ type server struct {
 	// peopleGate limits the people search per person, batchGate the rows of
 	// batches per person (see batch.go).
 	peopleGate, batchGate *ratelimit.Bucket
+	// avatarGate limits the changes of pictures and logos per person (avatars.go).
+	avatarGate *ratelimit.Bucket
 	// Background work (the bulk jobs) is started with goBg: it runs with bgCtx,
 	// which Close cancels, and Close waits for it on bg.
 	bgCtx    context.Context
@@ -262,6 +268,9 @@ func New(opt Options) *Handler {
 	if opt.Tokens == nil {
 		opt.Tokens = NewTokens(tokens.Config{Store: opt.Store, Logger: opt.Logger}, opt.Auth)
 	}
+	if opt.Avatars == nil {
+		opt.Avatars = avatar.NewFetcher(false)
+	}
 	if opt.DailyFetch == nil {
 		opt.DailyFetch = dailyfetch.New(NewDailyBacking(opt.Store))
 	}
@@ -323,6 +332,7 @@ func New(opt Options) *Handler {
 	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
+	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	if s.log == nil {
 		s.log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -438,7 +448,7 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 		// A platform's return from connecting an account for repos (connectionReturn).
 		CrossSiteExempt: func(r *http.Request) bool { return fromIdentityProvider(r) || connectionReturn(r) || oauthCrossSite(r) },
 		// The token endpoint takes a form, as RFC 6749 says; it checks the type itself.
-		RawBody: oauthForm,
+		RawBody: func(r *http.Request) bool { return oauthForm(r) || avatarUpload(r) },
 		// A refusal of a request for /oauth/* is in the OAuth error shape.
 		Refuse: func(w http.ResponseWriter, r *http.Request, status int, msg string) bool {
 			if status == http.StatusUnsupportedMediaType && r.URL.Path == oauth.PathRegister {

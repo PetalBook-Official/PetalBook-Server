@@ -66,6 +66,14 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// Pictures and logos (3.9): a person's own, any signed-in person's to read; a logo is the organisation's
+	// settings' (tenant.settings.write); never a token's.
+	"PUT /api/account/avatar":                 {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/avatar":              {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/avatars/users/{id}":             {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/avatars/tenants/{id}":           {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/admin/tenants/{tenant}/logo":    {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/tenants/{tenant}/logo": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// The site's storage organisation (3.6): site.storage.manage, so a site administrator's, never a token's.
 	"GET /api/admin/storage/site-target":          {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"PUT /api/admin/storage/site-target":          {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},

@@ -43,6 +43,9 @@ type userResp struct {
 	// RemoteExempt: the storage policy does not ask the spaces this user owns
 	// for a remote (absent when false).
 	RemoteExempt bool `json:"remoteExempt,omitempty"`
+	// Avatar is the person's picture, or the default one drawn from their name
+	// and id (docs/api.md, "A person's avatar").
+	Avatar *avatarResp `json:"avatar,omitempty"`
 }
 
 // toUser is the user as the API shows it. passkeyRequired is whether the
@@ -52,9 +55,11 @@ func (s *server) toUser(u store.User) userResp {
 	if s.auth != nil {
 		req = s.auth.PasskeyRequiredOf(u)
 	}
-	r := userResp{u.ID, u.Username, u.Name, u.Email, u.Role, u.Disabled, rfc3339(u.Created), u.EmailVerified, req, u.IsSiteAdmin(), nil, nil, u.RemoteExempt}
+	r := userResp{u.ID, u.Username, u.Name, u.Email, u.Role, u.Disabled, rfc3339(u.Created), u.EmailVerified, req, u.IsSiteAdmin(), nil, nil, u.RemoteExempt, nil}
 	if !s.single {
 		r.Tenant = s.toTenantRef(store.DefaultTenantID)
+		a := avatarOf(u)
+		r.Avatar = &a
 	}
 	return r
 }

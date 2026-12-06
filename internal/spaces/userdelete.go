@@ -13,6 +13,7 @@ package spaces
 import (
 	"context"
 	"errors"
+	"petalbook.app/server/internal/avatar"
 	"time"
 
 	"petalbook.app/server/internal/settings"
@@ -277,6 +278,7 @@ func (m *Manager) purgeUserItem(ctx context.Context, it *store.RecycleItem) erro
 		return err
 	}
 	m.forgetAuthor(it.UserID)
+	_ = avatar.Files{Dir: m.opt.DataDir}.Remove(avatar.Users, it.UserID) // their picture goes with their data
 	return nil
 }
 

@@ -1244,3 +1244,20 @@ func (s *Service) ProviderInfo(id string) (name, slug, kind string, ok bool) {
 	}
 	return rt.row.Name, rt.row.Slug, rt.row.Kind, true
 }
+
+// AvatarSource is the account at a provider that a person's sign-in link
+// stands for, as far as its picture is concerned: the account's id at the
+// provider, and whether that is the public GitHub (the only provider whose
+// pictures are at an address that can be worked out from the id alone).
+// store.ErrNotFound when the link is not the person's or is no sign-in.
+func (s *Service) AvatarSource(ctx context.Context, userID, linkID string) (subject string, publicGitHub bool, err error) {
+	l, err := store.GetUserLink(ctx, s.st.Q(), linkID, userID)
+	if err != nil {
+		return "", false, err
+	}
+	if !l.SignIn {
+		return "", false, store.ErrNotFound
+	}
+	rt := s.provs.getID(l.ProviderID)
+	return l.Subject, rt != nil && rt.row.Kind == KindGitHub && isPublicGitHub(rt.cfg.BaseURL), nil
+}
