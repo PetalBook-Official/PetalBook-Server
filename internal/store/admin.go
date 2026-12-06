@@ -48,6 +48,9 @@ type AdminSpace struct {
 	// and RemoteState the state of its remote ("" without one), as stored.
 	Location    string
 	RemoteState string
+	// StorageMode is the mode the space is stored in (ModeServer, ModeOwn or
+	// ModeTenant) and StorageTarget the storage target a "tenant" space is at.
+	StorageMode, StorageTarget string
 }
 
 // Counted reports whether the space counts toward quotas (see LocationCounts).

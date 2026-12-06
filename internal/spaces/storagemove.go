@@ -77,6 +77,11 @@ var ErrMoveConflict = errors.New("the space cannot be moved")
 // where its files are (409 busy).
 var ErrMoveBusy = errors.New("the space is being moved")
 
+// ErrMoveCrash, returned by Options.MoveHook at the step "switched", ends the move
+// as a crash would: the engine follows the new remote, the state database still
+// names the old one, and nothing more happens until the server stops (tests).
+var ErrMoveCrash = errors.New("the move was cut short")
+
 func moveConflict(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrMoveConflict, fmt.Sprintf(format, a...))
 }
@@ -657,6 +662,10 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		return fmt.Errorf("the history could not be pushed to the new repository: %w", err)
 	}
 	revert := func(cause error) error {
+		if errors.Is(cause, ErrMoveCrash) {
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		// Back to the old remote (or none): all or nothing.
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
