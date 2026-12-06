@@ -363,8 +363,6 @@ Known issues left by the 1.4 review, not blocking:
   of an image being uploaded may end up at the end of the text.
 - When a deleted page is recovered from a local draft, other header fields that
   were not changed are not brought back.
-- Uploading a file reads the whole of it into memory before writing to disk; the
-  limit is at most 256 MiB.
 - When quick capture is saved in two tabs at the same time, or the request
   succeeds but the response is lost, two pages may be saved.
 - In the side-by-side view, on a narrow window the rightmost button of the

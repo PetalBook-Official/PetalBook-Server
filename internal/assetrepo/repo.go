@@ -591,6 +591,10 @@ type File struct {
 	// ID is the content id when the caller knows it (Path files); filled in.
 	ID   string
 	Size int64
+	// Upload says the file is an upload held in a file (Path) only until Put
+	// returns, not one of a move: its contents go into the cache once pushed,
+	// as the contents of an upload held in memory do.
+	Upload bool
 }
 
 // Put commits the files to the repository and pushes them: one commit, on the
@@ -723,10 +727,15 @@ func (r *Repo) putOnce(ctx context.Context, files []File, author, committer gits
 			r.used.Store(true)
 		}
 	}
-	// What was uploaded from memory is in the cache from the start.
+	// What was uploaded is in the cache from the start.
 	for i, f := range todo {
-		if f.Data != nil {
+		switch {
+		case f.Data != nil:
 			if _, err := r.o.Cache.Put(r.o.Space, ids[i], bytesReader(f.Data)); err != nil {
+				r.log.Warn("could not cache an uploaded attachment", "error", err)
+			}
+		case f.Upload && f.Path != "":
+			if err := r.cacheFile(ids[i], f.Path); err != nil {
 				r.log.Warn("could not cache an uploaded attachment", "error", err)
 			}
 		}
@@ -835,4 +844,15 @@ func (r *Repo) CheckClean(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return "", nil
+}
+
+// cacheFile puts the file at path in the cache as id, read as a stream.
+func (r *Repo) cacheFile(id, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = r.o.Cache.Put(r.o.Space, id, f)
+	return err
 }
