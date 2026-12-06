@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"petalbook.app/server/internal/images"
+	"petalbook.app/core/engine/images"
 )
 
 func TestDefaultInitials(t *testing.T) {

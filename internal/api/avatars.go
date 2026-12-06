@@ -13,11 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/engine/images"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/avatar"
 	"petalbook.app/server/internal/connections"
-	"petalbook.app/server/internal/images"
 	"petalbook.app/server/internal/store"
 )
 

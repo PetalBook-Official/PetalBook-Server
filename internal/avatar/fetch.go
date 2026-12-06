@@ -11,8 +11,8 @@ import (
 	"net/url"
 	"time"
 
+	"petalbook.app/core/engine/images"
 	"petalbook.app/server/internal/dailyfetch"
-	"petalbook.app/server/internal/images"
 )
 
 // Fetcher gets the picture of an account at a provider, once, when a person

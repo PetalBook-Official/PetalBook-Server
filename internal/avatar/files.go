@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"petalbook.app/server/internal/images"
+	"petalbook.app/core/engine/images"
 )
 
 // The kinds of owner of a picture, and the directory of each under DATA/avatars.
