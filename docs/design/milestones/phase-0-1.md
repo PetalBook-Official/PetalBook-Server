@@ -164,8 +164,6 @@ Known issues, carried forward:
   source addresses apart.
 - Changes made to accounts from the command line (changing a password, adding
   a person) are only seen by the running service after up to 5 minutes.
-- In account mode, renaming a space changes only the database, not
-  `space.yml`.
 - OIDC has not been run against a real identity provider, only in automated
   tests with a fake provider.
 - An integer in the header larger than 2^53 is rewritten to a value that lost
