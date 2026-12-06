@@ -402,6 +402,15 @@ func (m *Manager) RestoreCounts() (restoring, waiting int) {
 
 // --- the index of an evicted space ---------------------------------------------------
 
+// AcquireIndex opens the space for a search of its index, and the release to
+// call when done: an evicted space is opened by its index alone, not restored,
+// and nothing is fetched. It does not ask who may read the space; the caller
+// passes only the ids of spaces the person reads. An archived space has no
+// index: the caller leaves it out (this would restore it).
+func (m *Manager) AcquireIndex(ctx context.Context, id string) (*space.Space, func(), error) {
+	return m.acquireIndex(ctx, id)
+}
+
 // acquireIndex is acquire for a request that only needs what the index
 // answers: an evicted space is opened by its index alone, without restoring
 // it. For any other space it is acquire.

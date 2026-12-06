@@ -108,6 +108,12 @@ type Options struct {
 	// PrefsQuiet is how long a person's first preference write waits for others
 	// before they are committed together (localapi.DefaultPrefsQuiet when 0).
 	PrefsQuiet time.Duration
+	// SearchNow, SearchBudget and SearchParallel are the clock, the time and the
+	// number of spaces at once of a search of every space (localapi's when
+	// zero): for tests.
+	SearchNow      func() time.Time
+	SearchBudget   time.Duration
+	SearchParallel int
 	// Domains is the tenants' email domains (accounts mode): the caller gives
 	// its map to auth (OrgDomains, ManagedDomain) and runs its recheck (Run).
 	// Made here, with the system's resolver and no recheck, when nil.
@@ -172,6 +178,8 @@ type server struct {
 	limits *tenantLimits
 	// siteAgg keeps the sums the site's home reads over every tenant's usage row.
 	siteAgg siteFacts
+	// searches is what the search of every space keeps (search.go).
+	searches searchState
 	// peopleGate limits the people search per person, batchGate the rows of
 	// batches per person (see batch.go).
 	peopleGate, batchGate *ratelimit.Bucket
@@ -328,6 +336,7 @@ func New(opt Options) *Handler {
 	if s.now == nil {
 		s.now = time.Now
 	}
+	s.searches.now, s.searches.budget, s.searches.parallel = opt.SearchNow, opt.SearchBudget, opt.SearchParallel
 	now := func() time.Time { return s.now() }
 	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)

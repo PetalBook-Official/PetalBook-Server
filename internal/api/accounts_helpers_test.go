@@ -124,6 +124,8 @@ type accOpts struct {
 	prefsQuiet time.Duration
 	// avatars replaces the fetcher of pictures taken from a provider (tests talk to a server of their own).
 	avatars *avatar.Fetcher
+	// api adjusts the handler's options.
+	api func(*api.Options)
 }
 
 func needGit(t *testing.T) {
@@ -309,6 +311,9 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	if o.maxSpaces > 0 {
 		n := o.maxSpaces // --max-spaces given: the site's quota.spacesPerPerson
 		opts.MaxSpaces = &n
+	}
+	if o.api != nil {
+		o.api(&opts)
 	}
 	h := api.New(opts)
 	// Registered after the manager's: cleanups run last first, so the handler's

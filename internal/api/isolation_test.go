@@ -337,6 +337,7 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/people":   {kind: isoList},
 	"GET /api/settings": {kind: isoList},
 	"GET /api/spaces":   {kind: isoList},
+	"GET /api/search":   {kind: isoList},
 	"POST /api/spaces":  {kind: isoExempt, reason: "makes a space of the caller's own tenant"},
 
 	"GET /api/users":                       {kind: isoList},
