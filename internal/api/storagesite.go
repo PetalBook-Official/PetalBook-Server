@@ -23,7 +23,8 @@ import (
 //
 // An installation is the site's when it is connected to the default tenant, the
 // owner no organisation is: no tenant's own installation, and no person's, is
-// ever the site's.
+// ever the site's. Setting the target claims for the site an installation of its
+// App on an organisation that nobody holds.
 
 var siteStorageRoutes = []route{
 	{"GET", "/api/admin/storage/site-target", needs(authz.SiteStorageManage).always(), true, false, false, (*server).siteGetStorageTarget},
@@ -35,8 +36,7 @@ var siteStorageRoutes = []route{
 
 func init() { routeTable = append(routeTable, siteStorageRoutes...) }
 
-// reasonNotSite is why an installation is refused as the site's target.
-const reasonNotSite = "not_site"
+var errNotSite = errors.New("the installation is held by another owner")
 
 type siteTargetResp struct {
 	ID           string   `json:"id"`
@@ -119,24 +119,6 @@ func (s *server) auditSiteTarget(c *call, detail map[string]any) {
 	s.audit(c, auth.AuditEvent{Kind: "site_storage_target_changed", Actor: c.user().ID, Detail: detail})
 }
 
-// siteInstallation reads the installation a site target is set on: it must be
-// the site's (connected to the default tenant). Another's installation, a
-// person's, and one that does not exist are the same answer (400 invalid, reason
-// not_site), so the route tells nothing about installations of others.
-func (s *server) siteInstallation(c *call, id int64) bool {
-	in, err := store.GetGitHubInstallation(c.r.Context(), s.opt.Store.Q(), id)
-	switch {
-	case errors.Is(err, store.ErrNotFound) || (err == nil && in.OwnerTenant != store.DefaultTenantID):
-		s.fail(c.w, &connections.Error{Provider: github.ProviderID, Code: connections.CodeInvalid, Status: http.StatusBadRequest, Reason: reasonNotSite,
-			Msg: "That installation is not the site's: the site's storage organization is an installation of the site's App that is connected to the site."})
-		return false
-	case err != nil:
-		s.fail(c.w, err)
-		return false
-	}
-	return true
-}
-
 func (s *server) sitePutStorageTarget(c *call) {
 	var req struct {
 		Kind         string  `json:"kind"`
@@ -165,9 +147,6 @@ func (s *server) sitePutStorageTarget(c *call) {
 	if !ok {
 		return
 	}
-	if !s.siteInstallation(c, req.Installation) {
-		return
-	}
 	ctx := c.r.Context()
 	if !s.targetHostAllowed(svc) {
 		s.fail(c.w, &connections.Error{Provider: github.ProviderID, Code: connections.CodeInvalid, Status: http.StatusBadRequest, Reason: store.TargetHostNotAllowed,
@@ -175,7 +154,7 @@ func (s *server) sitePutStorageTarget(c *call) {
 		return
 	}
 	started := s.now()
-	res, err := svc.VerifyTarget(ctx, store.DefaultTenantID, req.Installation)
+	res, claim, err := svc.VerifySiteTarget(ctx, req.Installation)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -184,6 +163,18 @@ func (s *server) sitePutStorageTarget(c *call) {
 	var row store.StorageTarget
 	var replaced string
 	err = s.opt.Store.Tx(ctx, func(q store.Q) error {
+		if claim {
+			// Nobody held it: the site takes it, with the target.
+			acct, _ := strconv.ParseInt(res.AccountID, 10, 64)
+			err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{ID: req.Installation, Account: res.Account, AccountID: acct, AccountType: "Organization",
+				OwnerTenant: store.DefaultTenantID, ClaimedBy: c.user().ID, Created: now, Updated: now})
+			if errors.Is(err, store.ErrInstallationTaken) {
+				return errNotSite
+			}
+			if err != nil {
+				return err
+			}
+		}
 		cur, err := store.InUseStorageTarget(ctx, q, store.SiteOwner)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -227,6 +218,11 @@ func (s *server) sitePutStorageTarget(c *call) {
 		row.ID = page.NewID(now)
 		return store.PutStorageTarget(ctx, q, row)
 	})
+	if errors.Is(err, errNotSite) { // held by someone meanwhile
+		s.fail(c.w, &connections.Error{Provider: github.ProviderID, Code: connections.CodeInvalid, Status: http.StatusBadRequest, Reason: github.ReasonNotSite,
+			Msg: "That installation is not the site's: another owner on this server has it."})
+		return
+	}
 	if err != nil {
 		s.failTargetWrite(c.w, err)
 		return

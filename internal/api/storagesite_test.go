@@ -15,22 +15,29 @@ import (
 
 const sitePath = "/api/admin/storage/site-target"
 
-// siteInstall is the site's installation of the App on the GitHub organisation:
-// connected to the default tenant, as the site's is.
+// siteInstall is the App installed on a GitHub organisation that nobody here has
+// connected: the site's administrator names it, and the server claims it for the
+// site.
 func siteInstall(t *testing.T, a *acc, org string) int64 {
 	t.Helper()
 	if a.fake.Account(org) == nil {
 		a.fake.AddUser(org + "-owner")
 		a.fake.AddOrg(org, org+"-owner")
 	}
-	id := a.fake.Install(org, "all")
-	now := a.clock.Now()
-	err := store.ClaimGitHubInstallation(t.Context(), a.st.Q(), store.GitHubInstallation{ID: id, Account: org, AccountID: a.fake.Account(org).ID, AccountType: "Organization",
-		OwnerTenant: store.DefaultTenantID, ClaimedBy: "", Created: now, Updated: now})
-	if err != nil {
-		t.Fatal(err)
+	return a.fake.Install(org, "all")
+}
+
+// heldBy is who holds the installation on this server: "tenant:<id>", "user", or "".
+func heldBy(t *testing.T, a *acc, id int64) string {
+	t.Helper()
+	in, err := store.GetGitHubInstallation(t.Context(), a.st.Q(), id)
+	switch {
+	case err != nil:
+		return ""
+	case in.OwnerTenant != "":
+		return "tenant:" + in.OwnerTenant
 	}
-	return id
+	return "user"
 }
 
 func putSite(c *client, inst int64) result {
@@ -82,7 +89,14 @@ func TestTheSiteTargetIsSetCheckedAndRemovedBySiteAdministrators(t *testing.T) {
 		f.root.do("DELETE", sitePath, nil).want(t, 404, "not_found")
 		f.root.do("POST", sitePath+"/check", nil).want(t, 404, "not_found")
 		// Set: verified against GitHub; there is no prefix.
+		if heldBy(t, a, inst) != "" {
+			t.Fatal("the installation is held before the site took it")
+		}
 		tg := targetOf(t, putSite(f.root, inst).want(t, 200, ""))
+		// Setting the target claimed the installation for the site, with the target.
+		if heldBy(t, a, inst) != "tenant:"+store.DefaultTenantID {
+			t.Fatalf("held by %q", heldBy(t, a, inst))
+		}
 		if tg["state"] != "ok" || tg["owner"] != "storage-gh" || tg["installation"] != float64(inst) || tg["app"] != "site" || tg["kind"] != "github" || tg["reason"] != "" ||
 			tg["spaces"] != float64(0) || tg["inUse"] != true || tg["checkedAt"] == nil {
 			t.Fatalf("%v", tg)
@@ -135,7 +149,7 @@ func TestTheSiteTargetIsRefusedOnAnInstallationThatIsNotTheSites(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f := ghTenFx(t, a)
-		// A tenant's own installation on an organisation.
+		// A tenant's own installation on an organisation: held, so not the site's.
 		own := connectOrg(t, a, f, "adm-b-gh", "acme-gh")
 		// A person's own installation on their account.
 		pers := a.addUser("pers", pw, "member")
@@ -155,15 +169,15 @@ func TestTheSiteTargetIsRefusedOnAnInstallationThatIsNotTheSites(t *testing.T) {
 		if r := f.root.do("GET", sitePath, nil).want(t, 200, ""); r.body["target"] != nil {
 			t.Fatalf("%s", r.raw)
 		}
-		// The site's own installation on a person's account is not an organisation.
+		// An installation on a person's account is not an organisation, as for a tenant's.
 		a.fake.AddUser("lone")
 		li := a.fake.Install("lone", "all")
-		now := a.clock.Now()
-		if err := store.ClaimGitHubInstallation(t.Context(), a.st.Q(), store.GitHubInstallation{ID: li, Account: "lone", AccountID: a.fake.Account("lone").ID, AccountType: "User",
-			OwnerTenant: store.DefaultTenantID, Created: now, Updated: now}); err != nil {
-			t.Fatal(err)
+		if r := putSite(f.root, li).want(t, 400, "invalid"); r.body["reason"] != "not_organization" {
+			t.Fatalf("%s", r.raw)
 		}
-		putSite(f.root, li).want(t, 400, "invalid")
+		if heldBy(t, a, li) != "" || heldBy(t, a, own) != "tenant:"+f.tenB {
+			t.Fatal("a refused installation was claimed, or a tenant's changed hands")
+		}
 	})
 }
 

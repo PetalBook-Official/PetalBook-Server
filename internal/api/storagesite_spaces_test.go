@@ -182,6 +182,11 @@ func TestASpaceMovesIntoTheSiteOrganisationAndItsQuotaIsCheckedFirst(t *testing.
 		if err := a.st.Q().QueryRow(t.Context(), `SELECT storage_mode, location, storage_target FROM spaces WHERE id = ?`, sid).Scan(&mode, &loc, &target); err != nil || mode != "site" || loc != "site" || target != site {
 			t.Fatalf("%q %q %q %v", mode, loc, target, err)
 		}
+		// The repository says whose it is: the identity was committed before the push.
+		yml := showOnRemote(t, a, full, ".petalbook/space.yml")
+		if !strings.Contains(yml, "id: "+sid) || !strings.Contains(yml, "tenant: "+f.tenB) {
+			t.Fatalf("space.yml %q", yml)
+		}
 		// Already there: a conflict.
 		startMove(f.memB, sid, "site").want(t, 409, "conflict")
 

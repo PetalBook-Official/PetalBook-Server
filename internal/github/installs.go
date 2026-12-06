@@ -398,6 +398,11 @@ func (s *Service) disconnect(ctx context.Context, o store.InstallOwner, id int64
 	var targets []store.StorageTarget
 	if o.TenantID != "" {
 		targets, _ = store.StorageTargetsOnInstallation(ctx, s.opt.Store.Q(), id)
+		if o.TenantID == store.DefaultTenantID {
+			// The site's installation: its storage target breaks the same way.
+			site, _ := store.SiteTargetsOnInstallation(ctx, s.opt.Store.Q(), id)
+			targets = append(targets, site...)
+		}
 	}
 	ids, err := store.DisconnectGitHubInstallation(ctx, s.opt.Store.Q(), id, o, lostMessage, s.tok.Require(), s.opt.Now())
 	if errors.Is(err, store.ErrNotFound) {
@@ -407,7 +412,7 @@ func (s *Service) disconnect(ctx context.Context, o store.InstallOwner, id int64
 		return nil, err
 	}
 	for _, t := range targets {
-		if t.Owner == o.TenantID && !(t.State == store.TargetBroken && t.StateError == store.TargetNotInstalled) {
+		if (t.Owner == o.TenantID || t.Owner == store.SiteOwner) && !(t.State == store.TargetBroken && t.StateError == store.TargetNotInstalled) {
 			t.State, t.StateError = store.TargetBroken, store.TargetNotInstalled
 			s.targetChanged(ctx, t, "disconnect")
 		}

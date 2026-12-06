@@ -929,6 +929,13 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	if err := m.moveHook(ctx, id, "assets-copied"); err != nil {
 		return err
 	}
+	if t.Owner == store.SiteOwner {
+		// The repository must say whose it is: the identity is committed to the space
+		// before its history is pushed, so the new repository has it.
+		if err := m.setSiteIdentity(sp, id, pl.TenantID); err != nil {
+			return fmt.Errorf("the space's identity could not be written: %w", err)
+		}
+	}
 	// The whole history goes now, from a scratch repository that borrows the
 	// space's objects, while the space works as usual: the connection below has
 	// only what was written since to push, under the engine's lock.
@@ -1058,9 +1065,6 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		return revert(err)
 	}
 	committed = true
-	if t.Owner == store.SiteOwner {
-		m.recordSiteIdentity(sp, id, pl.TenantID)
-	}
 	g.release()
 	m.setSync(id, newRow.State)
 	m.dropFacts(id)
