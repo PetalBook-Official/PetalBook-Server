@@ -26,8 +26,6 @@ type Provider struct {
 	secret   string                // the client secret, in memory only (guarded by mu)
 	attempts *attemptStore
 	onChange func(userID string)
-	// partialBusy is set while the host is asked whether it can filter a fetch.
-	partialBusy bool
 }
 
 var (
@@ -88,7 +86,7 @@ func (p *Provider) GitUsername() string { return p.d.gitUser() }
 func (p *Provider) Descriptor() connections.Descriptor {
 	r, _ := p.snap()
 	d := connections.Descriptor{ID: p.id, Type: r.Type, Host: r.Host, Name: r.Name, Owner: "site",
-		Capabilities: connections.Capabilities{CreateRepo: true, ConnectAccount: true, StorageTarget: true, PartialSync: r.PartialSync}}
+		Capabilities: connections.Capabilities{CreateRepo: true, ConnectAccount: true, StorageTarget: true, PartialSync: p.partialSync()}}
 	if r.Owner != store.ConnProviderSite {
 		d.Owner, d.TenantID = "tenant", r.Owner
 	}
@@ -264,7 +262,7 @@ func (p *Provider) AdminView(ctx context.Context) (any, error) {
 	}
 	v := adminView{ID: p.id, Type: r.Type, Host: r.Host, Name: r.Name, Owner: "site", Configured: r.State == stateOK && s != "",
 		ClientID: r.ClientID, HasSecret: s != "", CallbackURL: p.CallbackURL(), Scopes: p.d.scopes(), UserAuthorization: p.userAuth(),
-		Version: r.PlatformVersion, PartialSync: r.PartialSync, Connections: n, Spaces: sp, Updated: rfc3339(r.Updated)}
+		Version: r.PlatformVersion, PartialSync: p.partialSync(), Connections: n, Spaces: sp, Updated: rfc3339(r.Updated)}
 	if v.Scopes == nil {
 		v.Scopes = []string{}
 	}

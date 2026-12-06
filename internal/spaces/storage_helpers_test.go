@@ -57,10 +57,6 @@ func setStorage(m *Manager, ctx context.Context, patch StoragePatch) (StorageSet
 	if cur.LocalSpaces.MaxBytes != next.LocalSpaces.MaxBytes && (cur.LocalSpaces.MaxBytes == nil || next.LocalSpaces.MaxBytes == nil || *cur.LocalSpaces.MaxBytes != *next.LocalSpaces.MaxBytes) {
 		write(settings.StorageLocalMaxBytes, num(next.LocalSpaces.MaxBytes))
 	}
-	c, n := cur.Cache, next.Cache
-	if c.Partial != n.Partial {
-		write(settings.CachePartial, n.Partial)
-	}
 	if len(errs) > 0 {
 		return StorageSettings{}, Affected{}, errs[0]
 	}

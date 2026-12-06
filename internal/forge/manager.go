@@ -369,7 +369,7 @@ func (m *Manager) CreateProvider(ctx context.Context, actorID string, body []byt
 		return nil, nil, err
 	}
 	row := store.ConnProviderRow{ID: req.ID, Type: req.Type, Host: hs.host, Scheme: hs.scheme, Name: name, Owner: store.ConnProviderSite,
-		ClientID: req.ClientID, SecretEnc: enc, State: stateOK, PlatformVersion: version, PartialSync: "unknown",
+		ClientID: req.ClientID, SecretEnc: enc, State: stateOK, PlatformVersion: version,
 		Checked: now, UpdatedBy: actorID, Created: now, Updated: now}
 	switch err := store.InsertConnProviderRow(ctx, db, row); {
 	case errors.Is(err, store.ErrExists):

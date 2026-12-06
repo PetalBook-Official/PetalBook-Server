@@ -429,6 +429,18 @@ CREATE INDEX remotes_target ON remotes(target_id) WHERE target_id <> '';
 -- stay until an owner syncs; the home lists them.
 CREATE INDEX remotes_rescued ON remotes(space_id) WHERE role = 'content' AND error_kind = 'rescued';
 
+-- What is known of a remote host (3.6, "Partial sync is automatic"): whether it
+-- can filter a fetch (Git protocol v2 "fetch" advertising "filter"), found the
+-- first time a space connects to it and again every 30 days. host is the host
+-- in lower case, with its port when the address names one that is not the
+-- scheme's own; a local remote (tests only) is "file://" and its path.
+-- partial is 'yes', 'no' or 'unknown'; checked is when it was last asked (ms).
+CREATE TABLE remote_hosts (
+  host    TEXT COLLATE "C" NOT NULL PRIMARY KEY,
+  partial TEXT COLLATE "C" NOT NULL DEFAULT 'unknown' CHECK (partial IN ('yes', 'no', 'unknown')),
+  checked BIGINT NOT NULL DEFAULT 0
+);
+
 -- Server-wide records as text by key (most are JSON): what is not a setting.
 -- The daily text's interfaces and providers, the captcha's site key, the
 -- storage policy's 'since', the mail sender, the
@@ -974,8 +986,6 @@ CREATE TABLE providers (
   status_checked    BIGINT NOT NULL DEFAULT 0,
   status_message    TEXT COLLATE "C" NOT NULL DEFAULT '',
   platform_version  TEXT COLLATE "C" NOT NULL DEFAULT '',
-  partial_sync      TEXT COLLATE "C" NOT NULL DEFAULT 'unknown',
-  partial_checked   BIGINT NOT NULL DEFAULT 0,
   groups_version    BIGINT NOT NULL DEFAULT 0,
   updated_by        TEXT COLLATE "C" NOT NULL DEFAULT '',
   created           BIGINT NOT NULL,

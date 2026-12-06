@@ -16,6 +16,7 @@ import (
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/forge"
 	"petalbook.app/server/internal/forge/forgetest"
+	"petalbook.app/server/internal/remotehosts"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -205,7 +206,7 @@ func TestTheLimitOfProviders(t *testing.T) {
 	each(t, func(t *testing.T, h *harness) {
 		for i := 0; i < forge.SiteLimit; i++ {
 			err := store.InsertConnProviderRow(ctx, h.st.Q(), store.ConnProviderRow{ID: fmt.Sprintf("p%d", i), Type: h.kind, Host: fmt.Sprintf("h%d.example.com", i), Scheme: "https",
-				Name: "P", Owner: store.ConnProviderSite, ClientID: "c", SecretEnc: "x", State: "ok", PartialSync: "unknown", Created: h.now, Updated: h.now})
+				Name: "P", Owner: store.ConnProviderSite, ClientID: "c", SecretEnc: "x", State: "ok", Created: h.now, Updated: h.now})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1148,9 +1149,9 @@ func TestPartialSyncIsDetectedPerHost(t *testing.T) {
 				if got := p.Descriptor().Capabilities.PartialSync; got != want {
 					t.Fatalf("partialSync is %q, want %q", got, want)
 				}
-				row, _ := store.GetConnProviderRow(ctx, h.st.Q(), "main")
-				if row.PartialSync != want || row.PartialChecked.IsZero() {
-					t.Fatalf("%+v", row)
+				book := remotehosts.Of(h.st)
+				if row, ok := book.Get(ctx, remotehosts.ProviderKey("http", h.f.Host())); !ok || row.Partial != want || row.Checked.IsZero() {
+					t.Fatalf("%+v %v", row, ok)
 				}
 				// Kept for a month: no second question.
 				before := h.f.Count("GET", "/tang-h/notes.git")
@@ -1282,7 +1283,7 @@ func TestATenantsProviderIsNobodyElses(t *testing.T) {
 		h.f.AddUser("bob-h")
 		sealed, _ := h.box.Seal("acme", "connection-secret:T1", []byte(h.f.ClientSecret))
 		err := store.InsertConnProviderRow(ctx, h.st.Q(), store.ConnProviderRow{ID: "acme", Type: h.kind, Host: h.f.Host(), Scheme: "http", Name: "Acme", Owner: "T1",
-			ClientID: h.f.ClientID, SecretEnc: sealed, State: "ok", PartialSync: "unknown", Created: h.now, Updated: h.now})
+			ClientID: h.f.ClientID, SecretEnc: sealed, State: "ok", Created: h.now, Updated: h.now})
 		if err != nil {
 			t.Fatal(err)
 		}

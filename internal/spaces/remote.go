@@ -181,8 +181,10 @@ func (m *Manager) remoteOptions(id string, r *store.Remote) *space.RemoteOptions
 		URL: r.URL, Branch: r.Branch, Cred: m.credential(id, r), Status: statusOf(r),
 		OnStatus:   m.persistStatus(id),
 		NetTimeout: m.opt.NetTimeout, FetchFresh: m.opt.FetchFresh, FailFast: m.opt.FailFast,
-		Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe,
-		Partial: m.single == nil && m.Storage().Cache.Partial,
+		Runner: m.watchFilter(r.URL, m.opt.RemoteRunner), AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe,
+		// What is known of the host, from memory; a connection asks the host
+		// first when it has not been asked (connectRemote).
+		Partial: m.partialCached(r.URL),
 	}
 }
 
@@ -592,7 +594,7 @@ func (m *Manager) Connect(ctx context.Context, h *Handle, req ConnectRequest) (*
 		return nil, fmt.Errorf("%w: credential.type must be ssh, token or connection", ErrInvalid)
 	}
 	row.Updated = m.opt.Now()
-	if err := h.Space.Connect(ctx, *m.remoteOptions(id, &row)); err != nil {
+	if err := m.connectRemote(ctx, id, &row, true, func(ro space.RemoteOptions) error { return h.Space.Connect(ctx, ro) }); err != nil {
 		restoreHosts()
 		return nil, err
 	}

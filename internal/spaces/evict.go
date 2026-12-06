@@ -805,10 +805,11 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 			os.RemoveAll(tmp)
 		}
 	}()
-	partial := m.Storage().Cache.Partial
+	partial := m.wantPartial(ctx, id, rem)
+	watch := m.watchFilter(rem.URL, m.opt.RemoteRunner)
 	op.setPhase("fetching")
 	fetchStart := time.Now()
-	repo := gitstore.New(gitstore.Options{Dir: tmp, Runner: m.opt.RemoteRunner, Cred: m.credential(id, rem), NetTimeout: m.opt.NetTimeout, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
+	repo := gitstore.New(gitstore.Options{Dir: tmp, Runner: watch, Cred: m.credential(id, rem), NetTimeout: m.opt.NetTimeout, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
 	if err := repo.Init(ctx, rem.Branch); err != nil {
 		return err
 	}
@@ -818,6 +819,10 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	var ferr error
 	if partial {
 		ferr = repo.FetchFiltered(ctx, rem.Branch, true)
+		if ferr != nil && watch.refused.Load() {
+			// The host does not filter after all (it is marked so now): the whole of it.
+			ferr = repo.Fetch(ctx, rem.Branch, true)
+		}
 	} else {
 		ferr = repo.Fetch(ctx, rem.Branch, true)
 	}

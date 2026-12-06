@@ -477,7 +477,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	if tgt != nil {
 		row.TargetID = tgt.t.ID
 	}
-	if err := m.connectRetry(ctx, stg.sp, *m.remoteOptions(id, &row)); err != nil {
+	if err := m.connectRemote(ctx, id, &row, !g.Create, func(ro space.RemoteOptions) error { return m.connectRetry(ctx, stg.sp, ro) }); err != nil {
 		return Info{}, failed(connections.CodePushFailed, http.StatusBadGateway, err)
 	}
 	m.hook("connected")
@@ -793,7 +793,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		return Info{}, err
 	}
 	row := store.Remote{SpaceID: id, URL: remote.URL, Branch: branch, CredType: CredToken, Provider: store.ProviderGit, Username: user, TokenEnc: enc, State: store.RemoteOK, Updated: m.opt.Now()}
-	if err := stg.sp.Connect(ctx, *m.remoteOptions(id, &row)); err != nil {
+	if err := m.connectRemote(ctx, id, &row, true, func(ro space.RemoteOptions) error { return stg.sp.Connect(ctx, ro) }); err != nil {
 		return Info{}, err
 	}
 	st, _ := stg.sp.Remote()

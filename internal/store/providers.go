@@ -24,28 +24,24 @@ type ConnProviderRow struct {
 	ClientID, SecretEnc                 string
 	State                               string
 	PlatformVersion                     string
-	PartialSync                         string
-	PartialChecked, Checked             time.Time
+	Checked                             time.Time
 	UpdatedBy                           string
 	Created, Updated                    time.Time
 }
 
-const connProviderCols = `id, kind, host, scheme, name, owner, client_id, secret_enc, status_ok, platform_version, partial_sync, partial_checked, status_checked, updated_by, created, updated`
+const connProviderCols = `id, kind, host, scheme, name, owner, client_id, secret_enc, status_ok, platform_version, status_checked, updated_by, created, updated`
 
 func scanConnProvider(row interface{ Scan(...any) error }) (*ConnProviderRow, error) {
 	var p ConnProviderRow
-	var ok, pc, ck, cr, up int64
+	var ok, ck, cr, up int64
 	if err := row.Scan(&p.ID, &p.Type, &p.Host, &p.Scheme, &p.Name, &p.Owner, &p.ClientID, &p.SecretEnc, &ok, &p.PlatformVersion,
-		&p.PartialSync, &pc, &ck, &p.UpdatedBy, &cr, &up); err != nil {
+		&ck, &p.UpdatedBy, &cr, &up); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
 	p.State = connStateOf(ok != 0)
-	if pc > 0 {
-		p.PartialChecked = fromMS(pc)
-	}
 	if ck > 0 {
 		p.Checked = fromMS(ck)
 	}
@@ -96,9 +92,9 @@ func CountConnProviderRows(ctx context.Context, q Q, owner string) (n int, err e
 // InsertConnProviderRow adds a provider. ErrExists when the id, or the owner's
 // host, is taken.
 func InsertConnProviderRow(ctx context.Context, q Q, p ConnProviderRow) error {
-	_, err := q.Exec(ctx, `INSERT INTO providers(`+connProviderCols+`, slug, repos, enabled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?, 1, 1)`,
-		p.ID, p.Type, p.Host, p.Scheme, p.Name, p.Owner, p.ClientID, p.SecretEnc, connOK(p.State), p.PlatformVersion, p.PartialSync,
-		syncOrZero(p.PartialChecked), syncOrZero(p.Checked), p.UpdatedBy, ms(p.Created), ms(p.Updated), p.ID)
+	_, err := q.Exec(ctx, `INSERT INTO providers(`+connProviderCols+`, slug, repos, enabled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?, 1, 1)`,
+		p.ID, p.Type, p.Host, p.Scheme, p.Name, p.Owner, p.ClientID, p.SecretEnc, connOK(p.State), p.PlatformVersion,
+		syncOrZero(p.Checked), p.UpdatedBy, ms(p.Created), ms(p.Updated), p.ID)
 	if _, ok := UniqueOn(err); ok {
 		return ErrExists
 	}
@@ -133,12 +129,6 @@ func SetConnProviderState(ctx context.Context, q Q, id, clientID, secretEnc, sta
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
-}
-
-// SetConnProviderPartial records whether the provider's host can filter a fetch.
-func SetConnProviderPartial(ctx context.Context, q Q, id, partial string, at time.Time) error {
-	_, err := q.Exec(ctx, `UPDATE providers SET partial_sync = ?, partial_checked = ? WHERE id = ? AND repos = 1`, partial, ms(at), id)
-	return err
 }
 
 // DeleteConnProviderRow removes a provider; its links and reminders go with it.

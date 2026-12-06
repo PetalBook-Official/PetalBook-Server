@@ -542,7 +542,7 @@ func TestATenantsProviderIsInvisibleToOtherTenants(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = store.InsertConnProviderRow(context.Background(), a.st.Q(), store.ConnProviderRow{ID: "acme-" + kind, Type: kind, Host: f.Host(), Scheme: "http", Name: "Acme's own",
-			Owner: fx.tenB, ClientID: f.ClientID, SecretEnc: sealed, State: "ok", PartialSync: "unknown", Created: a.clock.Now(), Updated: a.clock.Now()})
+			Owner: fx.tenB, ClientID: f.ClientID, SecretEnc: sealed, State: "ok", Created: a.clock.Now(), Updated: a.clock.Now()})
 		if err != nil {
 			t.Fatal(err)
 		}
