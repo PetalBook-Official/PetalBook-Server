@@ -46,4 +46,3 @@ func (m *Manager) bindDraftRefs(id string, sp *space.Space) {
 		return (*p)(ctx, id)
 	})
 }
-
