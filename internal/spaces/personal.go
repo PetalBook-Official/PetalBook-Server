@@ -36,6 +36,10 @@ func (m *Manager) OpenPersonal(ctx context.Context, userID string) (*space.Space
 				return nil, nil, ErrPersonalAway
 			}
 		}
+		if m.loadEvicted(ctx) == nil && m.isArchived(in.ID) {
+			// No index to answer from, and a file of the person's preferences is not worth a restore.
+			return nil, nil, ErrPersonalAway
+		}
 		sp, release, err := m.acquireIndex(ctx, in.ID)
 		if err != nil {
 			return nil, nil, err

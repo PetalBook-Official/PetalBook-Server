@@ -198,8 +198,8 @@ const (
 	CachePartial            = "cache.partial"
 
 	// The storage pressure controller (3.5): the site's storage budget and its
-	// advanced section. Site only for now (the evict and archive days and
-	// prefetch get a tenant layer with the archive). A limit that is null is
+	// advanced section (the evict and archive days and prefetch also have a
+	// tenant layer, below, as keys of their own). A limit that is null is
 	// "the default": for the bands and the days, the preset's; for the others,
 	// the built-in one. They replace cache.evictAfterDays, cache.minIdleHours,
 	// cache.clonesBytes, cache.minFreeBytes and cache.assetsBytes.
