@@ -78,7 +78,7 @@ func TestStorageSettingsEndpoint(t *testing.T) {
 		// The policy is the site's settings.
 		for key, want := range map[string]any{
 			"storage.remotes.require": "", "storage.remotes.scope": "new", "storage.remotes.graceDays": float64(30),
-			"cache.evictAfterDays": float64(14), "cache.minIdleHours": float64(24), "cache.clonesBytes": nil, "cache.minFreeBytes": float64(10 << 30),
+			"storage.siteBudget": nil, "storage.advanced.preset": nil, "storage.advanced.mode": nil, "storage.advanced.evictDays": nil, "storage.advanced.protectHours": nil,
 			"storage.localSpaces.maxBytes": nil,
 		} {
 			if got := c.siteValue(key); got != want {
@@ -86,10 +86,10 @@ func TestStorageSettingsEndpoint(t *testing.T) {
 			}
 		}
 		// A setting is changed and the rest stays.
-		c.putSetting("cache.minIdleHours", 48).want(t, 200, "")
-		c.putSetting("cache.evictAfterDays", nil).want(t, 200, "")
+		c.putSetting("storage.advanced.protectHours", 48).want(t, 200, "")
+		c.putSetting("storage.advanced.evictDays", nil).want(t, 200, "")
 		c.putSetting("storage.localSpaces.maxBytes", 5<<20).want(t, 200, "")
-		if c.siteValue("cache.minIdleHours") != float64(48) || c.siteValue("cache.evictAfterDays") != nil || c.siteValue("cache.minFreeBytes") != float64(10<<30) || c.siteValue("storage.localSpaces.maxBytes") != float64(5<<20) {
+		if c.siteValue("storage.advanced.protectHours") != float64(48) || c.siteValue("storage.advanced.evictDays") != nil || c.siteValue("storage.advanced.mode") != nil || c.siteValue("storage.localSpaces.maxBytes") != float64(5<<20) {
 			t.Fatal("the changes were not kept, or something else moved")
 		}
 		// Ranges.
@@ -98,8 +98,10 @@ func TestStorageSettingsEndpoint(t *testing.T) {
 			value any
 		}{
 			{"storage.remotes.graceDays", 400}, {"storage.remotes.require", "gitlab"}, {"storage.remotes.scope", "most"},
-			{"storage.localSpaces.maxBytes", 1000}, {"cache.evictAfterDays", 0}, {"cache.minIdleHours", 0}, {"cache.clonesBytes", 1 << 20},
-			{"cache.minFreeBytes", -1}, {"storage.hosts", []string{}}, {"storage.hosts", []string{"a b"}}, {"cache.assetsBytes", 1 << 20},
+			{"storage.localSpaces.maxBytes", 1000}, {"storage.advanced.evictDays", 0}, {"storage.advanced.protectHours", 0}, {"storage.siteBudget", 1 << 20},
+			{"storage.advanced.reserveBytes", -1}, {"storage.hosts", []string{}}, {"storage.hosts", []string{"a b"}}, {"storage.advanced.attachmentCacheBytes", 1 << 20},
+			// The settings the storage pressure controller replaced.
+			{"cache.evictAfterDays", 14}, {"cache.minIdleHours", 24}, {"cache.clonesBytes", 1 << 30}, {"cache.minFreeBytes", 0}, {"cache.assetsBytes", 1 << 30},
 		} {
 			c.putSetting(bad.key, bad.value).want(t, 400, "invalid")
 		}
@@ -131,7 +133,7 @@ func TestTheHostsFlagWinsAndThePageIsReadOnly(t *testing.T) {
 		}
 		c.do("PUT", "/api/admin/settings/storage.hosts", map[string]any{"value": []string{"x.test"}}).want(t, 409, "conflict")
 		// The other settings still change.
-		c.do("PUT", "/api/admin/settings/cache.minIdleHours", map[string]any{"value": 30}).want(t, 200, "")
+		c.putSetting("storage.advanced.protectHours", 30).want(t, 200, "")
 	})
 }
 

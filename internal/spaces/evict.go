@@ -962,9 +962,9 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 	}
 	if !o.AdminRequest {
 		// minIdleHours, once more, now that nobody else can use it.
-		idle := time.Duration(m.Storage().Cache.MinIdleHours) * time.Hour
-		if m.opt.Now().Sub(m.lastUsed(st.LastUsed, id)) < idle {
-			return busyf("It was used within the last %d hours.", m.Storage().Cache.MinIdleHours)
+		hours := m.Storage().Advanced.ProtectHours
+		if m.opt.Now().Sub(m.lastUsed(st.LastUsed, id)) < time.Duration(hours)*time.Hour {
+			return busyf("It was used within the last %d hours.", hours)
 		}
 	}
 	root, state := m.paths(id)
@@ -1175,36 +1175,6 @@ func (m *Manager) evictUnreachable(err error) error {
 
 // --- the rounds ---------------------------------------------------------------------------
 
-// DiskFree is how much room the disk of the data directory has; replaced in tests.
-var DiskFree = diskFree
-
-// RunEvict evicts idle spaces every EvictEvery (10 minutes) until ctx ends.
-func (m *Manager) RunEvict(ctx context.Context) {
-	if m.single != nil {
-		return
-	}
-	every := m.opt.EvictEvery
-	if every == 0 {
-		every = evictRoundEvery
-	}
-	if every < 0 {
-		return
-	}
-	m.StampUnused(ctx)
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			if err := m.EvictRound(ctx); err != nil && ctx.Err() == nil {
-				m.log.Warn("a round of eviction failed", "error", err)
-			}
-		}
-	}
-}
-
 // StampUnused gives the spaces that were never used since the column exists
 // the time of now, so that an upgrade does not make every space look idle.
 func (m *Manager) StampUnused(ctx context.Context) {
@@ -1213,64 +1183,55 @@ func (m *Manager) StampUnused(ctx context.Context) {
 	}
 }
 
-// EvictRound is one round: the spaces not used for evictAfterDays, and, while
-// the clones exceed clonesBytes or the disk has less than minFreeBytes free,
-// the least recently used ones. A space used within minIdleHours is never
-// chosen. The candidates come from one query; the checks that need a clone are
-// made one space at a time, by Evict. It returns what stopped it, not what it
-// skipped (a space that is not evictable now is looked at again next round).
+// evictDaysOf is the days a space must have gone unopened to be evicted in
+// the band: evictDays in the normal band, evictDaysElevated from elevated up.
+func evictDaysOf(a StorageAdvanced, b Band) int {
+	if b >= BandElevated {
+		return a.EvictDaysElevated
+	}
+	return a.EvictDays
+}
+
+// EvictRound is one round of eviction at the present band: the spaces not
+// opened for the band's days (evictDays, evictDaysElevated from the elevated
+// band up). A space used within protectHours is never chosen. The candidates
+// come from one query; the checks that need a clone are made one space at a
+// time, by Evict. It returns what stopped it, not what it skipped (a space
+// that is not evictable now is looked at again next round).
 func (m *Manager) EvictRound(ctx context.Context) error {
+	_, _, err := m.evictRound(ctx)
+	return err
+}
+
+// evictRound is EvictRound with what it evicted: how many spaces and the
+// bytes of their clones, each noted for the controller's list of reclaims.
+func (m *Manager) evictRound(ctx context.Context) (spaces int, bytes int64, err error) {
 	if m.single != nil {
-		return nil
+		return 0, 0, nil
 	}
-	s := m.Storage()
-	if s.Cache.EvictAfterDays == nil && s.Cache.ClonesBytes == nil && s.Cache.MinFreeBytes == nil {
-		return nil
-	}
+	adv := m.Storage().Advanced
 	now := m.opt.Now()
-	idleBefore := now.Add(-time.Duration(s.Cache.MinIdleHours) * time.Hour)
+	days := time.Duration(evictDaysOf(adv, m.Band())) * 24 * time.Hour
+	protect := time.Duration(adv.ProtectHours) * time.Hour
+	// Idle for the band's days and for the protection too: whichever is longer.
+	idleBefore := now.Add(-max(days, protect))
 	cands, err := store.EvictionCandidates(ctx, m.opt.Store.Q(), idleBefore, 500)
 	if err != nil {
-		return err
-	}
-	var total int64
-	if s.Cache.ClonesBytes != nil {
-		if total, err = store.CloneBytesOfRemoteSpaces(ctx, m.opt.Store.Q()); err != nil {
-			return err
-		}
-	}
-	free := func() (uint64, bool) { return DiskFree(m.opt.DataDir) }
-	pressed := func() bool {
-		if s.Cache.ClonesBytes != nil && total > *s.Cache.ClonesBytes {
-			return true
-		}
-		if s.Cache.MinFreeBytes != nil {
-			if f, ok := free(); ok && int64(f) < *s.Cache.MinFreeBytes {
-				return true
-			}
-		}
-		return false
+		return 0, 0, err
 	}
 	for _, c := range cands {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return spaces, bytes, ctx.Err()
 		}
-		last := m.lastUsed(c.LastUsed, c.ID)
-		if !last.Before(idleBefore) {
+		if !m.lastUsed(c.LastUsed, c.ID).Before(idleBefore) {
 			continue // used since the query
-		}
-		expired := s.Cache.EvictAfterDays != nil && now.Sub(last) >= time.Duration(*s.Cache.EvictAfterDays)*24*time.Hour
-		if !expired && !pressed() {
-			// Candidates are in order of use, so the later ones are younger: the
-			// expired ones have all been seen, and there is no pressure.
-			if s.Cache.EvictAfterDays == nil || now.Sub(last) < time.Duration(*s.Cache.EvictAfterDays)*24*time.Hour {
-				break
-			}
 		}
 		err := m.Evict(ctx, c.ID, EvictOptions{})
 		switch {
 		case err == nil:
-			total -= c.CloneBytes
+			spaces++
+			bytes += c.CloneBytes
+			m.noteReclaim(Reclaim{At: m.opt.Now(), Step: StepEvict, SpaceID: c.ID, SpaceName: c.Name, Bytes: c.CloneBytes})
 		case errors.Is(err, ErrBusy), errors.Is(err, ErrNotEvictable):
 			m.log.Debug("a space is not evicted now", "space", c.ID, "why", err.Error())
 		default:
@@ -1283,7 +1244,7 @@ func (m *Manager) EvictRound(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+	return spaces, bytes, nil
 }
 
 // Pin keeps the space's files on the server: it is never evicted, an evicted

@@ -52,13 +52,16 @@ const (
 	// such action was done (Vars.What).
 	KindReverifyCode  = "reverify_code"
 	KindAccountNotice = "account_notice"
+	// KindStorageAlert tells the server's administrators that its storage is
+	// nearly full and new attachments and spaces are paused (Vars.Percent).
+	KindStorageAlert = "storage_alert"
 )
 
 // Kinds is every kind of message, for the code that classifies them.
 var Kinds = []string{KindVerify, KindEmailClaim, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -74,6 +77,7 @@ type Vars struct {
 	What     string // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off; account_notice: see the notices below
 	Code     string // reverify_code: the six digits
 	Minutes  int    // reverify_code: how long it works
+	Percent  int    // storage_alert: how full the storage is
 }
 
 // The Vars.What of KindAccountNotice, one per high-risk action of an account.
@@ -216,6 +220,8 @@ func en(kind string, v Vars) body {
 			NoticeGrantApproved:   "An application was given access to your account.",
 		}[v.What]
 		return body{subject: "A security change was made to your account", paras: []string{fmt.Sprintf("%s This happened on %s. If this was not you, change your password and tell an administrator.", what, v.Site)}}
+	case KindStorageAlert:
+		return body{subject: "The storage of " + v.Site + " is nearly full", paras: []string{fmt.Sprintf("The storage of %s is %d%% used. New attachments and new spaces are paused until it falls again, and the server is reclaiming what idle spaces and caches hold; saving text still works. Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the top tenants and spaces by size. This message is sent at most once a day.", v.Site, v.Percent)}}
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
@@ -284,6 +290,8 @@ func zh(kind string, v Vars) body {
 			NoticeGrantApproved:   "一个应用获得了访问你账号的授权。",
 		}[v.What]
 		return body{subject: "你的账号有安全相关的改动", paras: []string{fmt.Sprintf("%s 这发生在 %s。如果不是你本人，请修改密码并告诉管理员。", what, v.Site)}}
+	case KindStorageAlert:
+		return body{subject: v.Site + " 的存储快满了", paras: []string{fmt.Sprintf("%s 的存储已用 %d%%。在它降下来之前，新附件和新空间暂停，服务器正在回收闲置空间和缓存占用的部分；保存文字不受影响。请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页列出占用最多的组织和空间。这封信一天最多发一次。", v.Site, v.Percent)}}
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:

@@ -690,6 +690,9 @@ func (s *Service) checkBound(ctx context.Context, d *Def, tenant string, v any) 
 // the new rule makes ineffective (0 when lower was not given).
 func (s *Service) SetSite(ctx context.Context, key string, ch Change) (affected int, err error) {
 	d, ok := s.byK[key]
+	if r, gone := RemovedKey(key); gone && !ok {
+		return 0, &Error{Code: CodeInvalid, Msg: key + " no longer exists; use " + r + "."}
+	}
 	if !ok {
 		return 0, &Error{Code: CodeNotFound, Msg: "no such setting"}
 	}

@@ -252,6 +252,10 @@ func (s *server) adminPutSetting(c *call) {
 		return
 	}
 	ctx := c.r.Context()
+	if r, gone := settings.RemovedKey(key); gone {
+		s.failSetting(c, &settings.Error{Code: settings.CodeInvalid, Msg: key + " no longer exists; use " + r + "."})
+		return
+	}
 	if _, ok := s.settings.Def(key); !ok {
 		s.failSetting(c, &settings.Error{Code: settings.CodeNotFound, Msg: "No such setting."})
 		return
@@ -285,7 +289,12 @@ func (s *server) adminPutSetting(c *call) {
 		s.failSetting(c, err)
 		return
 	}
-	s.audit(c, auth.AuditEvent{Kind: "setting_changed", Actor: c.user().ID, Tenant: "-",
+	kind := "setting_changed"
+	if key == settings.StorageSiteBudget || key == settings.StorageAdvanced {
+		// The storage budget and its advanced section have a kind of their own.
+		kind = "storage_settings_changed"
+	}
+	s.audit(c, auth.AuditEvent{Kind: kind, Actor: c.user().ID, Tenant: "-",
 		Detail: noted(map[string]any{"key": key, "layer": "site", "source": "manual", "from": before.Site, "to": after.Site}, ch.Lower, ch.HasLower)})
 	d, _ := s.settings.Def(key)
 	out := struct {
@@ -354,6 +363,10 @@ func (s *server) adminPutTenantSetting(c *call) {
 		return
 	}
 	ctx := c.r.Context()
+	if r, gone := settings.RemovedKey(key); gone {
+		s.failSetting(c, &settings.Error{Code: settings.CodeInvalid, Msg: key + " no longer exists; use " + r + "."})
+		return
+	}
 	before, err := s.settings.Get(ctx, t.ID, key)
 	if err != nil {
 		s.failSetting(c, err)

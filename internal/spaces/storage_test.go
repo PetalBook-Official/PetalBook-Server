@@ -16,6 +16,7 @@ import (
 	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -724,10 +725,7 @@ func TestAtMostTwoRestoresRunAtOnce(t *testing.T) {
 
 // --- the rounds -----------------------------------------------------------------------
 
-func TestARoundEvictsTheSpacesNotUsedForTheConfiguredTimeOnly(t *testing.T) {
-	old := DiskFree
-	DiskFree = func(string) (uint64, bool) { return 100 << 30, true }
-	defer func() { DiskFree = old }()
+func TestARoundEvictsTheSpacesNotUsedForTheBandsDaysOnly(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := remoteManager(t, st)
 		// A repository is one space's remote: each space has its own.
@@ -738,6 +736,9 @@ func TestARoundEvictsTheSpacesNotUsedForTheConfiguredTimeOnly(t *testing.T) {
 		}
 		old, oh := f.connected("Old", remote())
 		oh.Release()
+		f.idle(12 * 24 * time.Hour)
+		mid, mh := f.connected("Mid", remote())
+		mh.Release()
 		f.idle(20 * 24 * time.Hour)
 		recent, rh := f.connected("Recent", remote())
 		rh.Release()
@@ -748,82 +749,81 @@ func TestARoundEvictsTheSpacesNotUsedForTheConfiguredTimeOnly(t *testing.T) {
 		}
 		local, lh := f.space("Local")
 		lh.Release()
-		// "Old" was opened 20 days ago, the others just now; nothing else is touched.
+		// Old was opened 32 days ago, Mid 20, the others just now.
 		time.Sleep(100 * time.Millisecond)
-		f.idle(2 * 24 * time.Hour) // Old: 22 days, Recent and Pinned: 2 days, Local too
+		f.idle(2 * 24 * time.Hour) // Old: 34 days, Mid: 22, Recent, Pinned and Local: 2
 		if err := f.m.EvictRound(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if exists(f.root(old.ID)) {
-			t.Error("a space idle for 22 days was kept")
+			t.Error("a space idle for 34 days was kept in the normal band (30 days)")
+		}
+		for _, id := range []string{mid.ID, recent.ID, pinned.ID, local.ID} {
+			if !exists(f.root(id)) {
+				t.Errorf("space %s was evicted in the normal band", id)
+			}
+		}
+		// From the elevated band the days are 14: Mid goes, the younger ones stay.
+		f.m.pr.band.Store(int32(BandElevated))
+		if err := f.m.EvictRound(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if exists(f.root(mid.ID)) {
+			t.Error("a space idle for 22 days was kept in the elevated band (14 days)")
 		}
 		for _, id := range []string{recent.ID, pinned.ID, local.ID} {
 			if !exists(f.root(id)) {
-				t.Errorf("space %s was evicted", id)
+				t.Errorf("space %s was evicted in the elevated band", id)
 			}
 		}
-		// Never: the setting turns eviction by age off.
-		if _, _, err := setStorage(f.m, ctx, func(s *StorageSettings) error { s.Cache.EvictAfterDays = nil; return nil }); err != nil {
-			t.Fatal(err)
-		}
+		// Far in the future, in any band: a pinned space and a local one are never evicted.
+		f.m.pr.band.Store(int32(BandCritical))
 		f.idle(400 * 24 * time.Hour)
 		if err := f.m.EvictRound(ctx); err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range []string{recent.ID, pinned.ID, local.ID} {
+		if exists(f.root(recent.ID)) {
+			t.Error("a space idle for 400 days was kept")
+		}
+		for _, id := range []string{pinned.ID, local.ID} {
 			if !exists(f.root(id)) {
-				t.Errorf("space %s was evicted with eviction by age off", id)
+				t.Errorf("space %s was evicted", id)
 			}
 		}
 	})
 }
 
-func TestADiskThatIsShortEvictsLeastRecentlyUsedFirstButNeverWhatWasUsedRecently(t *testing.T) {
+func TestASpaceUsedWithinProtectHoursIsNeverEvictedWhateverTheDays(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := remoteManager(t, st)
-		// A repository is one space's remote: each space has its own.
-		remote := func() string {
-			r := filterBare(t)
-			seedRemote(t, r, 1)
-			return r
-		}
-		a, ah := f.connected("A", remote())
-		ah.Release()
-		f.idle(3 * time.Hour)
-		b, bh := f.connected("B", remote())
-		bh.Release()
-		f.idle(3 * time.Hour)
-		c, ch := f.connected("C", remote())
-		ch.Release()
-		time.Sleep(100 * time.Millisecond)
-		f.idle(30 * time.Hour) // all are past minIdleHours (24 h)
-		free := uint64(1 << 20)
-		old := DiskFree
-		DiskFree = func(string) (uint64, bool) { return free, true }
-		defer func() { DiskFree = old }()
-		calls := 0
-		DiskFree = func(string) (uint64, bool) {
-			calls++
-			if calls > 2 { // the second eviction frees enough
-				return 20 << 30, true
-			}
-			return free, true
-		}
-		if err := f.m.EvictRound(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if exists(f.root(a.ID)) || exists(f.root(b.ID)) || !exists(f.root(c.ID)) {
-			t.Fatalf("a=%v b=%v c=%v: the least recently used go first, and only while the disk is short", exists(f.root(a.ID)), exists(f.root(b.ID)), exists(f.root(c.ID)))
-		}
-		// A space used within minIdleHours is not evicted, whatever the disk says.
-		h, _ := f.m.Open(ctx, f.user, c.ID)
+		remote := filterBare(t)
+		seedRemote(t, remote, 1)
+		in, h := f.connected("A", remote)
 		h.Release()
-		DiskFree = func(string) (uint64, bool) { return 1, true }
+		time.Sleep(100 * time.Millisecond)
+		// The days are one, the protection a day and a half: 30 hours is idle for the days, not for the protection.
+		if err := putSetting(f.m, settings.StorageAdvEvictDays, int64(1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := putSetting(f.m, settings.StorageAdvProtectHours, int64(36)); err != nil {
+			t.Fatal(err)
+		}
+		f.idle(30 * time.Hour)
 		if err := f.m.EvictRound(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if !exists(f.root(c.ID)) {
-			t.Fatal("a space that was used a moment ago was evicted")
+		if !exists(f.root(in.ID)) {
+			t.Fatal("a space used 30 hours ago was evicted with protectHours 36")
+		}
+		if err := f.m.Evict(ctx, in.ID, EvictOptions{}); !errors.Is(err, ErrBusy) {
+			t.Fatalf("Evict inside the protection: %v", err)
+		}
+		f.idle(7 * time.Hour)
+		if err := f.m.EvictRound(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if exists(f.root(in.ID)) {
+			t.Fatal("a space used 37 hours ago was kept")
 		}
 	})
 }
@@ -1144,9 +1144,6 @@ func TestTheSettingsAreCheckedAndStoredAndTheFlagWinsForHosts(t *testing.T) {
 			func(s *StorageSettings) error { r := "gitlab"; s.Remotes.Require = &r; return nil },
 			func(s *StorageSettings) error { s.Remotes.GraceDays = 366; return nil },
 			func(s *StorageSettings) error { v := int64(10); s.LocalSpaces.MaxBytes = &v; return nil },
-			func(s *StorageSettings) error { v := 0; s.Cache.EvictAfterDays = &v; return nil },
-			func(s *StorageSettings) error { s.Cache.MinIdleHours = 721; return nil },
-			func(s *StorageSettings) error { v := int64(1 << 20); s.Cache.ClonesBytes = &v; return nil },
 			func(s *StorageSettings) error { s.Remotes.Scope = "some"; return nil },
 		}
 		for i, p := range bad {
@@ -1154,18 +1151,20 @@ func TestTheSettingsAreCheckedAndStoredAndTheFlagWinsForHosts(t *testing.T) {
 				t.Errorf("case %d: %v", i, err)
 			}
 		}
+		if err := putSetting(f.m, settings.StorageAdvProtectHours, int64(48)); err != nil {
+			t.Fatal(err)
+		}
 		set, _, err := setStorage(f.m, ctx, func(s *StorageSettings) error {
-			s.Cache.MinIdleHours = 48
 			s.Hosts.Allowed = []string{"Example.Test"}
 			return nil
 		})
-		if err != nil || set.Cache.MinIdleHours != 48 || set.Hosts.Allowed[0] != "example.test" {
+		if err != nil || set.Advanced.ProtectHours != 48 || set.Hosts.Allowed[0] != "example.test" {
 			t.Fatalf("%+v %v", set, err)
 		}
 		// Stored: a new manager reads it.
 		f.m.Close()
 		m2 := f.open()
-		if got := m2.Storage(); got.Cache.MinIdleHours != 48 || got.Hosts.Allowed[0] != "example.test" {
+		if got := m2.Storage(); got.Advanced.ProtectHours != 48 || got.Hosts.Allowed[0] != "example.test" {
 			t.Fatalf("%+v", got)
 		}
 		m2.Close()

@@ -695,8 +695,7 @@ func (d *dashCall) capacity(days []string, series map[string][]*int64) (*dashCap
 			}
 		}
 		if siteStorage {
-			st := s.spaces.Storage()
-			held := dashLimit{Key: "heldBytes", Used: d.siteFacts.HeldBytes, State: "ok", Limit: st.Cache.ClonesBytes}
+			held := dashLimit{Key: "heldBytes", Used: d.siteFacts.HeldBytes, State: "ok"} // no limit of its own: the site's budget covers all that is used
 			held.State = meterState(held.Used, held.Limit)
 			cap.Limits = append(cap.Limits, held)
 			total, budget := s.spaces.AssetTotals()

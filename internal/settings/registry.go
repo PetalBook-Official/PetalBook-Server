@@ -196,11 +196,34 @@ const (
 	StorageLocalMaxBytes    = "storage.localSpaces.maxBytes"
 	StorageHosts            = "storage.hosts"
 	CachePartial            = "cache.partial"
-	CacheEvictAfterDays     = "cache.evictAfterDays"
-	CacheMinIdleHours       = "cache.minIdleHours"
-	CacheClonesBytes        = "cache.clonesBytes"
-	CacheMinFreeBytes       = "cache.minFreeBytes"
-	CacheAssetsBytes        = "cache.assetsBytes"
+
+	// The storage pressure controller (3.5): the site's storage budget and its
+	// advanced section. Site only for now (the evict and archive days and
+	// prefetch get a tenant layer with the archive). A limit that is null is
+	// "the default": for the bands and the days, the preset's; for the others,
+	// the built-in one. They replace cache.evictAfterDays, cache.minIdleHours,
+	// cache.clonesBytes, cache.minFreeBytes and cache.assetsBytes.
+	StorageSiteBudget = "storage.siteBudget"
+	// StorageAdvanced is one document of the fields set by hand; the StorageAdv*
+	// names are the paths of its fields (a dot goes into an object).
+	StorageAdvanced                = "storage.advanced"
+	StorageAdvPreset               = "preset"
+	StorageAdvMode                 = "mode"
+	StorageAdvBandElevated         = "bands.elevated"
+	StorageAdvBandHigh             = "bands.high"
+	StorageAdvBandCritical         = "bands.critical"
+	StorageAdvHysteresis           = "hysteresis"
+	StorageAdvReserveBytes         = "reserveBytes"
+	StorageAdvAttachmentCacheBytes = "attachmentCacheBytes"
+	StorageAdvEvictDays            = "evictDays"
+	StorageAdvEvictDaysElevated    = "evictDaysElevated"
+	StorageAdvArchiveDays          = "archiveDays"
+	StorageAdvArchiveDaysHigh      = "archiveDaysHigh"
+	StorageAdvProtectHours         = "protectHours"
+	StorageAdvMinArchiveBytes      = "minArchiveBytes"
+	StorageAdvPrefetchEnabled      = "prefetch.enabled"
+	StorageAdvPrefetchActiveDays   = "prefetch.activeDays"
+	StorageAdvPrefetchConcurrency  = "prefetch.concurrency"
 
 	// The switches of what a tenant may borrow from the site (3.6): its SMTP
 	// when the tenant has no sender of its own (MailUseSite), the daily text's
@@ -365,11 +388,14 @@ func baseDefinitions() []*Def {
 		{Key: StorageLocalMaxBytes, Kind: Limit, Layers: []Layer{Site}, Default: nil, Min: 1 << 20, Max: 1 << 50, Nullable: true, Lower: Lower{Mode: Allow}, ServerWide: storageWhy, Strict: StrictLower},
 		{Key: StorageHosts, Kind: List, Layers: []Layer{Site}, Default: []string{}, Lower: Lower{Mode: Allow}, ServerWide: "the hosts a remote may be on are the server's network policy", Strict: StrictSubset},
 		{Key: CachePartial, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow}, ServerWide: cacheWhy},
-		{Key: CacheEvictAfterDays, Kind: Limit, Layers: []Layer{Site}, Default: int64(14), Min: 1, Max: 365, Nullable: true, Lower: Lower{Mode: Allow}, ServerWide: cacheWhy},
-		{Key: CacheMinIdleHours, Kind: Limit, Layers: []Layer{Site}, Default: int64(24), Min: 1, Max: 720, Lower: Lower{Mode: Allow}, ServerWide: cacheWhy},
-		{Key: CacheClonesBytes, Kind: Limit, Layers: []Layer{Site}, Default: nil, Min: 1 << 30, Max: 1 << 50, Nullable: true, Lower: Lower{Mode: Allow}, ServerWide: cacheWhy},
-		{Key: CacheMinFreeBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(10 << 30), Min: 0, Max: 1 << 50, Nullable: true, Lower: Lower{Mode: Allow}, ServerWide: cacheWhy},
-		{Key: CacheAssetsBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(5 << 30), Min: 64 << 20, Max: 1 << 50, Lower: Lower{Mode: Allow}, ServerWide: cacheWhy},
+
+		// The storage pressure controller (see the constants). Every one of them
+		// takes null for "the default".
+		{Key: StorageSiteBudget, Kind: Limit, Layers: []Layer{Site}, Default: nil, Min: 1 << 30, Max: 1 << 50, Nullable: true, Lower: Lower{Mode: Allow}, ServerWide: cacheWhy},
+		// The advanced section is one document: the fields set by hand. A write
+		// carries only what changes and is merged into it (a null resets a field to
+		// its default); internal/spaces validates and merges it.
+		{Key: StorageAdvanced, Kind: Doc, Layers: []Layer{Site}, Default: map[string]any{}, Lower: Lower{Mode: Allow}, ServerWide: cacheWhy},
 
 		// The languages of the daily text's settings pages (canonical BCP 47 tags,
 		// checked by the daily text's code).
@@ -498,4 +524,21 @@ func checkDomains(v any) (any, error) {
 		}
 	}
 	return out, nil
+}
+
+// removedKeys are the settings the storage pressure controller replaced: a PUT
+// of one answers 400 invalid and says what to use. (cache.partial went with
+// the automatic partial sync, which is not part of this change.)
+var removedKeys = map[string]string{
+	"cache.evictAfterDays": "storage.advanced.evictDays and storage.advanced.evictDaysElevated",
+	"cache.minIdleHours":   "storage.advanced.protectHours",
+	"cache.clonesBytes":    "storage.siteBudget",
+	"cache.minFreeBytes":   "storage.siteBudget (the disk wins when it has less room than what is left of the budget)",
+	"cache.assetsBytes":    "storage.advanced.attachmentCacheBytes",
+}
+
+// RemovedKey says that key was a setting and no longer is, with what replaced it.
+func RemovedKey(key string) (replacedBy string, removed bool) {
+	r, ok := removedKeys[key]
+	return r, ok
 }

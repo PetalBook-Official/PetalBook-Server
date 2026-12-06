@@ -27,20 +27,12 @@ import (
 
 // Limits of the settings.
 const (
-	MinLocalMaxBytes   = 1 << 20
-	MinClonesBytes     = 1 << 30
-	DefaultEvictDays   = 14
-	DefaultIdleHours   = 24
-	DefaultFreeBytes   = 10 << 30
-	DefaultAssetsBytes = 5 << 30
-	MinAssetsBytes     = 64 << 20
-	DefaultGraceDays   = 30
-	maxGraceDays       = 365
-	maxEvictDays       = 365
-	maxIdleHours       = 720
-	touchEvery         = time.Hour
-	evictRoundEvery    = 10 * time.Minute
-	maxRestoresAtOnce  = 2
+	MinLocalMaxBytes  = 1 << 20
+	DefaultGraceDays  = 30
+	maxGraceDays      = 365
+	touchEvery        = time.Hour
+	pressureEvery     = time.Minute
+	maxRestoresAtOnce = 2
 )
 
 // StorageSettings is the site's storage policy.
@@ -58,13 +50,12 @@ type StorageSettings struct {
 		MaxBytes *int64 `json:"maxBytes"`
 	} `json:"localSpaces"`
 	Cache struct {
-		Partial        bool   `json:"partial"`
-		EvictAfterDays *int   `json:"evictAfterDays"`
-		MinIdleHours   int    `json:"minIdleHours"`
-		ClonesBytes    *int64 `json:"clonesBytes"`
-		MinFreeBytes   *int64 `json:"minFreeBytes"`
-		AssetsBytes    int64  `json:"assetsBytes"`
+		Partial bool `json:"partial"`
 	} `json:"cache"`
+	// Budget is storage.siteBudget in bytes; nil means 80% of the disk.
+	Budget *int64 `json:"siteBudget"`
+	// Advanced is the pressure controller's section, every field worked out.
+	Advanced StorageAdvanced `json:"advanced"`
 }
 
 // DefaultStorage is the policy of a server whose administrator has not
@@ -75,12 +66,7 @@ func DefaultStorage(partialOK bool) StorageSettings {
 	s.Remotes.GraceDays = DefaultGraceDays
 	s.Hosts.Allowed = append([]string{}, gitstore.DefaultHosts...)
 	s.Cache.Partial = partialOK
-	d := DefaultEvictDays
-	s.Cache.EvictAfterDays = &d
-	s.Cache.MinIdleHours = DefaultIdleHours
-	f := int64(DefaultFreeBytes)
-	s.Cache.MinFreeBytes = &f
-	s.Cache.AssetsBytes = DefaultAssetsBytes
+	s.Advanced, _ = resolveAdvanced(nil)
 	return s
 }
 
@@ -251,6 +237,7 @@ func (m *Manager) bindSettings() {
 			return r, nil
 		},
 	})
+	set.Bind(settings.StorageAdvanced, settings.SiteBinding{Check: m.advancedCheck})
 	set.Bind(settings.CachePartial, settings.SiteBinding{Check: func(_ context.Context, _ string, v any) (any, error) {
 		if v == true && !m.st.gitPartial {
 			return nil, ErrGitTooOld
@@ -411,14 +398,15 @@ func (m *Manager) buildStorage(ctx context.Context, eff map[string]*settings.Eff
 	c := &s.Cache
 	c.Partial, _ = eff[settings.CachePartial].Value.(bool)
 	c.Partial = c.Partial && m.st.gitPartial
-	if n := num(settings.CacheEvictAfterDays); n != nil {
-		d := int(*n)
-		c.EvictAfterDays = &d
+	s.Budget = num(settings.StorageSiteBudget)
+	var badBands bool
+	var advDoc map[string]any
+	if e := eff[settings.StorageAdvanced]; e != nil {
+		advDoc, _ = e.Value.(map[string]any)
 	}
-	c.MinIdleHours = int(*num(settings.CacheMinIdleHours))
-	c.ClonesBytes = num(settings.CacheClonesBytes)
-	c.MinFreeBytes = num(settings.CacheMinFreeBytes)
-	c.AssetsBytes = *num(settings.CacheAssetsBytes)
+	if s.Advanced, badBands = resolveAdvanced(advDoc); badBands {
+		m.log.Warn("the bands of the storage pressure that were set by hand do not increase; the preset's apply")
+	}
 	return s, unsettled
 }
 

@@ -104,11 +104,11 @@ func TestTheAttachmentRepositoryThroughTheAPI(t *testing.T) {
 		}
 		stat := admin.do("GET", "/api/admin/status", nil).want(t, 200, "")
 		ss := stat.body["storage"].(map[string]any)
-		if ss["assetCacheBytes"].(float64) <= 0 || ss["assetsBudget"] != float64(5<<30) {
+		if ss["assetCacheBytes"].(float64) <= 0 || ss["assetsBudget"].(float64) <= 0 {
 			t.Fatal(stat.raw)
 		}
-		admin.putSetting("cache.assetsBytes", 64<<20).want(t, 200, "")
-		if admin.siteValue("cache.assetsBytes") != float64(64<<20) {
+		admin.putSetting("storage.advanced.attachmentCacheBytes", 64<<20).want(t, 200, "")
+		if admin.siteValue("storage.advanced.attachmentCacheBytes") != float64(64<<20) {
 			t.Fatal("the budget of the asset cache was not kept")
 		}
 	})

@@ -369,6 +369,8 @@ var mailKinds = map[string]mailClass{
 	// code is never held back (it is the person's own request); the notice is held to the allowance, as the
 	// address notices are.
 	mail.KindReverifyCode: {true, true}, mail.KindAccountNotice: {true, false},
+	// The alert to the server's administrators that its storage is nearly full: the site's own sender, never held.
+	mail.KindStorageAlert: {true, true},
 	mail.KindEmailChanged: {true, false}, mail.KindEmailAdded: {true, false}, mail.KindEmailRemoved: {true, false}, mail.KindEmailPrimary: {true, false},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.

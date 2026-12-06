@@ -1068,7 +1068,7 @@ func TestAttachmentsGoToTheirOwnRepositoryByDefault(t *testing.T) {
 		if err != nil || in.Assets == "repository" || e.f.RepoByName("kazuhahub/b-assets") != nil {
 			t.Fatalf("%+v %v", in, err)
 		}
-		if _, _, err := setStorage(e.m, ctx, func(s *StorageSettings) error { s.Cache.AssetsBytes = 1 << 20; return nil }); !errors.Is(err, ErrInvalid) {
+		if err := putSetting(e.m, settings.StorageAdvAttachmentCacheBytes, int64(1<<20)); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("a cache under 64 MiB: %v", err)
 		}
 	})

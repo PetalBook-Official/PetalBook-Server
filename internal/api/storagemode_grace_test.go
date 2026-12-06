@@ -138,7 +138,7 @@ func TestAnUnsettledRequirementIsSettledByTheNextRebuild(t *testing.T) {
 			t.Fatal("no since for the requirement in force")
 		}
 		a.clock.Advance(5 * day)
-		admin.putSetting("cache.minIdleHours", 30).want(t, 200, "") // anything that rebuilds the policy
+		admin.putSetting("storage.advanced.protectHours", 30).want(t, 200, "") // anything that rebuilds the policy
 		if sinceOf(t, admin) != first {
 			t.Fatalf("since moved from %q to %q: the record was not settled", first, sinceOf(t, admin))
 		}

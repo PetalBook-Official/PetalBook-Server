@@ -26,8 +26,7 @@ func TestTheStraySettingsAreSiteWideKeys(t *testing.T) {
 		settings.SigninMaxFailures, settings.SigninWindowMinutes,
 		settings.CaptchaProvider, settings.StorageRemotesRequire, settings.StorageRemotesScope,
 		settings.StorageRemotesGraceDays, settings.StorageLocalMaxBytes, settings.StorageHosts, settings.CachePartial,
-		settings.CacheEvictAfterDays, settings.CacheMinIdleHours, settings.CacheClonesBytes, settings.CacheMinFreeBytes,
-		settings.CacheAssetsBytes, settings.DailyLanguages,
+		settings.StorageSiteBudget, settings.StorageAdvanced, settings.DailyLanguages,
 	} {
 		d, ok := s.Def(k)
 		if !ok || d.Has(settings.Tenant) || d.ForTenant || d.ServerWide == "" {
