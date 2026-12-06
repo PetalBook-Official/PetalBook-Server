@@ -576,7 +576,13 @@ func (m *Manager) hook(step string) {
 // bounds that case. Every other refusal of the credential, and a credential
 // that could not be had at all, is not tried again.
 func (m *Manager) connectRetry(ctx context.Context, sp *space.Space, ro space.RemoteOptions) error {
-	ctx, cancel := context.WithTimeout(ctx, m.opt.PushDeadline)
+	return m.connectRetryWithin(ctx, sp, ro, m.opt.PushDeadline)
+}
+
+// connectRetryWithin is connectRetry with its own deadline (a move pushes a
+// whole history, which a new space's first push does not).
+func (m *Manager) connectRetryWithin(ctx context.Context, sp *space.Space, ro space.RemoteOptions, within time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	delays := m.opt.PushRetry
 	for i := 0; ; i++ {

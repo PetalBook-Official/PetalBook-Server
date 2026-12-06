@@ -387,6 +387,17 @@ func (s *server) planSpaces(c *call, sc store.Scope, req confirmRequest) (confir
 			if row, err := store.GetSpace(ctx, s.opt.Store.Q(), sc, id); err == nil && row.Personal {
 				plan.Blockers = append(plan.Blockers, map[string]any{"space": id, "reason": "personal_space"})
 			}
+		case "move_storage":
+			line, ok := s.planMoveLine(c, sc, req, id)
+			if !ok {
+				return plan, false
+			}
+			plan.Plan = append(plan.Plan, line.line)
+			plan.Bytes += line.bytes
+			if line.blocker != nil {
+				plan.Blockers = append(plan.Blockers, line.blocker)
+			}
+			parts = append(parts, req.Mode, line.state)
 		default:
 			row, err := store.GetAdminSpace(ctx, s.opt.Store.Q(), sc, id)
 			if err != nil {

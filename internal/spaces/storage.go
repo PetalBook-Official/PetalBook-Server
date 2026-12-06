@@ -607,6 +607,16 @@ func (m *Manager) CheckRemoval(ctx context.Context, id string) error {
 	if r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); err == nil && r.TargetID != "" {
 		return ErrTargetBound
 	}
+	return m.checkRemovalPolicy(ctx, id)
+}
+
+// checkRemovalPolicy is CheckRemoval's look at the rules: whether the space may
+// be without a remote (what a move to the server asks, which leaves a target on
+// purpose).
+func (m *Manager) checkRemovalPolicy(ctx context.Context, id string) error {
+	if m.single != nil {
+		return nil
+	}
 	f, err := m.policyFacts(ctx, id)
 	if err != nil {
 		return err

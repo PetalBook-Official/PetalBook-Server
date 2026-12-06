@@ -445,6 +445,9 @@ func (m *Manager) Connect(ctx context.Context, h *Handle, req ConnectRequest) (*
 		return nil, err
 	}
 	id := h.Info.ID
+	if err := m.refuseWhileMoving(id); err != nil {
+		return nil, err
+	}
 	if err := m.CheckCredential(ctx, id, req.CredType, providerOf(req)); err != nil {
 		return nil, err
 	}
@@ -631,6 +634,9 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 		return ErrNotFound
 	}
 	id := h.Info.ID
+	if err := m.refuseWhileMoving(id); err != nil {
+		return err
+	}
 	if err := m.CheckRemoval(ctx, id); err != nil {
 		return err
 	}

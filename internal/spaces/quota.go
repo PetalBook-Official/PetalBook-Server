@@ -59,6 +59,9 @@ type QuotaError struct {
 }
 
 func (e *QuotaError) Error() string {
+	if e.Quota == "bytes" {
+		return fmt.Sprintf("%v: this organization holds %d bytes of the %d it may, and the space would be counted", ErrLimit, e.Used, e.Limit)
+	}
 	if e.Tenant {
 		return fmt.Sprintf("%v: this tenant already has %d spaces, the most it may have", ErrLimit, e.Used)
 	}

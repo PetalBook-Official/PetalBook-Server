@@ -87,6 +87,9 @@ func (m *Manager) StartMove(ctx context.Context, h *Handle, byID, byName string)
 		return nil, false, errors.New("the server runs no jobs")
 	}
 	id := h.Info.ID
+	if err := m.refuseWhileMoving(id); err != nil {
+		return nil, false, err
+	}
 	m.remoteMu.Lock()
 	defer m.remoteMu.Unlock()
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)

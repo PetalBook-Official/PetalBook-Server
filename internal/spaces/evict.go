@@ -1094,6 +1094,9 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 	if st.Cache == store.CacheEvicted || m.isEvicted(id) {
 		return fmt.Errorf("%w: it is evicted already", ErrNotEvictable)
 	}
+	if m.storageMoving(id) {
+		return busyf("It is being moved to another storage place.")
+	}
 	if rem.State != store.RemoteOK {
 		return busyf("Its remote repository is %s, so what the space holds cannot be checked against it.", rem.State)
 	}

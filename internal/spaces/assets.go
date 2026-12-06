@@ -534,6 +534,9 @@ func (m *Manager) ConnectAssets(ctx context.Context, h *Handle, req ConnectReque
 		return nil, err
 	}
 	id := h.Info.ID
+	if err := m.refuseWhileMoving(id); err != nil {
+		return nil, err
+	}
 	spaceRow, err := m.needSpaceRemote(ctx, id)
 	if err != nil {
 		return nil, err
@@ -823,9 +826,22 @@ func (m *Manager) DisconnectAssets(ctx context.Context, h *Handle) error {
 	if m.single != nil {
 		return ErrNotFound
 	}
-	id := h.Info.ID
+	if err := m.refuseWhileMoving(h.Info.ID); err != nil {
+		return err
+	}
 	m.remoteMu.Lock()
 	defer m.remoteMu.Unlock()
+	row, err := store.GetRemote(ctx, m.opt.Store.Q(), h.Info.ID, store.RoleAssets)
+	if err == nil && row.URL != "" && row.TargetID != "" {
+		return ErrTargetBound
+	}
+	return m.disconnectAssetsOf(ctx, h.Info.ID, h.Space)
+}
+
+// disconnectAssetsOf is DisconnectAssets for a caller that holds remoteMu and
+// has settled whether the repository may leave its target (a move off the target
+// takes it along).
+func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.Space) error {
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
 		return ErrNoAssets
@@ -835,9 +851,6 @@ func (m *Manager) DisconnectAssets(ctx context.Context, h *Handle) error {
 	}
 	if m.moveActive(ctx, row) {
 		return assetsConflict("The attachments are being moved.")
-	}
-	if row.TargetID != "" {
-		return ErrTargetBound
 	}
 	if row.HasAssets() {
 		return assetsConflict("Attachments have gone to the attachment repository; moving them back into the space is not possible.")
@@ -852,7 +865,7 @@ func (m *Manager) DisconnectAssets(ctx context.Context, h *Handle) error {
 	// took the repository before this still runs on it, and is waited for; if
 	// it, or one that landed since the check above, left a file there, the
 	// repository stays.
-	h.Space.SetAssets(nil)
+	sp.SetAssets(nil)
 	l := m.assetOpenLock(id)
 	l.Lock()
 	defer l.Unlock()
@@ -868,7 +881,7 @@ func (m *Manager) DisconnectAssets(ctx context.Context, h *Handle) error {
 	if held != nil {
 		// Put back as it was: the repository is opened again from its row.
 		if r, _, rerr := m.assetRepoLocked(context.WithoutCancel(ctx), id); rerr == nil && r != nil {
-			h.Space.SetAssets(backend{m, id, r})
+			sp.SetAssets(backend{m, id, r})
 		} else if rerr != nil {
 			m.log.Error("could not open the attachment repository again after a disconnect that did not go through", "space", id, "error", rerr)
 		}
@@ -1001,6 +1014,9 @@ func localAssetFiles(root string, limit int) int {
 func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via string, g SyncCreate) (*AssetsView, error) {
 	if m.single != nil {
 		return nil, ErrNotFound
+	}
+	if err := m.refuseWhileMoving(h.Info.ID); err != nil {
+		return nil, err
 	}
 	spaceRemote, err := m.needSpaceRemote(ctx, h.Info.ID)
 	if err != nil {

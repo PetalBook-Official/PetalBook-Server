@@ -24,7 +24,8 @@ func (m *Manager) UseJobs(r *jobs.Runner) {
 func (m *Manager) registerKinds(r *jobs.Runner) {
 	if m.single == nil {
 		m.AssetCache()
-		r.Register(MoveKind, moveKind{m}) // the moves of attachments (assets_move.go)
+		r.Register(MoveKind, moveKind{m})               // the moves of attachments (assets_move.go)
+		r.Register(StorageMoveKind, storageMoveKind{m}) // the moves between storage modes (storagemove.go)
 	}
 	r.Register(store.JobExport, exportKind{m})
 	for _, kind := range []string{store.JobRecycleMove, store.JobRecycleRestore, store.JobRecyclePurge} {

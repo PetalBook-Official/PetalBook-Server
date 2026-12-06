@@ -328,6 +328,22 @@ func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, ac
 		ectx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		return s.spaces.Evict(ectx, id, spaces.EvictOptions{AdminRequest: true})
+	case "move_storage":
+		// As the single move: the administrators of the space's organisation. The move runs here, in the bulk job
+		// (which is one per tenant and two on the server, as moves are), and survives nothing: an interrupted
+		// job leaves the space it was on where it was.
+		if !can(authz.TenantSpacesManage) {
+			return &auth.Error{Kind: auth.Forbidden, Msg: "Moving spaces to another storage place is for the administrators of their organization."}
+		}
+		row, err := store.GetAdminSpace(ctx, s.opt.Store.Q(), sc, id)
+		if err != nil {
+			return mapNotFound(err)
+		}
+		capacity := auditlog.CapacityOf(ctx)
+		if capacity == "" {
+			capacity = capacityIn(access, authz.TenantSpacesManage, row.TenantID)
+		}
+		return s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: actor.ID, ByName: actor.Username, Capacity: capacity}, job, nil)
 	case "pin", "unpin":
 		if !can(authz.SiteStorageManage) {
 			return &auth.Error{Kind: auth.Forbidden, Msg: "Only an administrator of the whole server may do that."}
