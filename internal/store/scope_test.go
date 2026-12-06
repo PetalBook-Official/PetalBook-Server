@@ -61,6 +61,9 @@ var scopeAllowlist = map[string]string{
 	"AuditDetailsHolding":        "the server's own lookup of the rows it wrote about a space it names by id (whether it told about a tree set aside for it)",
 	"CountAuditPurgeUpTo":        "the cap given: the site administrator's purge of the audit log of every tenant (site.audit.purge)",
 	"DisabledSpaces":             "the server's set of disabled space ids, which is checked by id",
+	"SpaceIcons":                 "the server's in-memory table of the spaces' icons, which a list reads for the spaces it has already found in scope",
+	"SetSpaceIcon":               "the icon of a space already opened by the caller, by id",
+	"SpaceIconSmall":             "the small copy of the icon of a space whose membership the caller was found to hold, by id",
 	// --- rows reached through a row that was already found in scope --------------
 	"LockSpace":               "locks the row of a space already found in scope, by id",
 	"LockGroup":               "locks the row of a group already found in scope, by id",

@@ -169,6 +169,7 @@ var viewableRoutes = map[string]bool{
 	"GET /api/session":                                     true,
 	"GET /api/settings":                                    true,
 	"GET /api/spaces":                                      true,
+	"GET /api/avatars/spaces/{id}":                         true,
 	"GET /api/spaces/{space}/pages":                        true,
 	"GET /api/spaces/{space}/pages/groups":                 true,
 	"GET /api/spaces/{space}/views":                        true,

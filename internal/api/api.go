@@ -448,7 +448,7 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 		// A platform's return from connecting an account for repos (connectionReturn).
 		CrossSiteExempt: func(r *http.Request) bool { return fromIdentityProvider(r) || connectionReturn(r) || oauthCrossSite(r) },
 		// The token endpoint takes a form, as RFC 6749 says; it checks the type itself.
-		RawBody: func(r *http.Request) bool { return oauthForm(r) || avatarUpload(r) },
+		RawBody: func(r *http.Request) bool { return oauthForm(r) || avatarUpload(r) || spaceIconUpload(r) },
 		// A refusal of a request for /oauth/* is in the OAuth error shape.
 		Refuse: func(w http.ResponseWriter, r *http.Request, status int, msg string) bool {
 			if status == http.StatusUnsupportedMediaType && r.URL.Path == oauth.PathRegister {

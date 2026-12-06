@@ -180,6 +180,8 @@ var registered = []Kind{
 	{Name: "space_taken_over", Sensitive: true, Category: Data},
 	{Name: "space_transferred", Sensitive: true, Category: Data},
 	{Name: "space_refetched", Category: Data},
+	// A space's icon was set or removed (3.9).
+	{Name: "space_icon_changed", Category: Admin},
 	{Name: "space_viewed", Sensitive: true, Category: Data},
 	{Name: "page_viewed", Category: Data},
 	{Name: "view_as_started", Sensitive: true, Category: Data},

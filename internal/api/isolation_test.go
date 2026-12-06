@@ -298,6 +298,7 @@ var isolationRoutes = map[string]isoEntry{
 	"DELETE /api/account/avatar":                        {kind: isoExempt, reason: "the caller's own picture"},
 	"GET /api/avatars/users/{id}":                       {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }},
 	"GET /api/avatars/tenants/{id}":                     {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.tenB} }},
+	"GET /api/avatars/spaces/{id}":                      {kind: isoExempt, reason: "answered only to a member of the space, from the member's own list of spaces (a space of another organisation is not in it: 404)"},
 	"PUT /api/admin/tenants/{tenant}/logo":              {kind: isoParam},
 	"DELETE /api/admin/tenants/{tenant}/logo":           {kind: isoParam},
 	"GET /api/account/tokens":                           {kind: isoList},
