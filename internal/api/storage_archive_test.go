@@ -54,8 +54,8 @@ func TestArchiveAndRestoreThroughTheAPI(t *testing.T) {
 			t.Fatalf("%v", st)
 		}
 		mine := spaceOf(t, admin, sid)
-		if mine["storage"].(map[string]any)["cache"] != "archived" {
-			t.Fatalf("%v", mine)
+		if ms := mine["storage"].(map[string]any); ms["cache"] != "archived" || ms["archivedAt"] == nil {
+			t.Fatalf("the member's list says when it was archived: %v", mine)
 		}
 		stat := admin.do("GET", "/api/admin/status", nil).want(t, 200, "")
 		if sp := stat.body["storage"].(map[string]any)["spaces"].(map[string]any); sp["archived"] != float64(1) {
@@ -81,6 +81,9 @@ func TestArchiveAndRestoreThroughTheAPI(t *testing.T) {
 		item := admin.do("GET", "/api/admin/spaces/"+sid, nil).want(t, 200, "").body["storage"].(map[string]any)
 		if rs, _ := item["restore"].(map[string]any); item["cache"] != "restoring" || rs == nil || rs["phase"] == nil || rs["eta"] == nil {
 			t.Fatalf("an item of the list while it restores: %v", item)
+		}
+		if ms := spaceOf(t, admin, sid)["storage"].(map[string]any); ms["cache"] != "restoring" || ms["restore"] == nil {
+			t.Fatalf("the member's list while it restores: %v", ms)
 		}
 		close(hold)
 		n.mu2.Lock()

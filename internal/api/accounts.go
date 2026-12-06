@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/authz"
 	"slices"
 	"strconv"
@@ -76,7 +77,15 @@ func toSpaces(in []spaces.Info) []spaceResp {
 			if assets == "" {
 				assets = "space"
 			}
-			out[i].Storage = &spaceStorageResp{Cache: s.Cache, Assets: assets, Remote: toNote(s.RemoteNotice)}
+			st := &spaceStorageResp{Cache: s.Cache, Assets: assets, Remote: toNote(s.RemoteNotice)}
+			if !s.ArchivedAt.IsZero() {
+				at := s.ArchivedAt.UTC().Format(time.RFC3339)
+				st.ArchivedAt = &at
+			}
+			if s.Restore != nil {
+				st.Restore = &localapi.RestoreNote{Phase: s.Restore.Phase, ETA: s.Restore.ETA}
+			}
+			out[i].Storage = st
 		}
 	}
 	return out
