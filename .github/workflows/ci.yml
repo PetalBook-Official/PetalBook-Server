@@ -172,6 +172,31 @@ jobs:
             *) echo "unknown group $GROUP" >&2; exit 1 ;;
           esac
           make test PKGS="$pkgs"
+      # The case-folding tests run on pull requests too. The ext4 image is in
+      # /dev/shm: on the runner's disk every fsync of the api tests (SQLite
+      # and git) went to a loop device and the run took over 40 minutes;
+      # in memory it is a few. A hang prints its stacks after 20 minutes.
+      # The runner's kernel may be older than tmpfs casefold (Linux 6.13), and
+      # Ubuntu restricts the user namespaces the script's local mode needs. An
+      # ext4 image made with -O casefold works on any kernel since 5.2; it is
+      # mounted here as root and handed to the runner's user, so the tests run
+      # unprivileged and the chmod tests run too.
+      - if: matrix.group == 'spaces'
+        name: Mount a case-folding ext4 file system
+        run: |
+          set -euo pipefail
+          img=/dev/shm/casefold.img
+          mnt="$RUNNER_TEMP/casefold"
+          truncate -s 4G "$img"
+          mkfs.ext4 -q -O casefold -E encoding=utf8 "$img"
+          mkdir -p "$mnt"
+          sudo mount -o loop "$img" "$mnt"
+          sudo chown "$(id -u):$(id -g)" "$mnt"
+          mkdir "$mnt/t"
+          chattr +F "$mnt/t"
+          echo "CASEFOLD_DIR=$mnt/t" >> "$GITHUB_ENV"
+      - if: matrix.group == 'spaces'
+        run: bash scripts/test-casefold.sh -test.timeout=20m
       # The contract tests (Core's suite, at the version go.mod pins, against
       # this server on SQLite) ride with the shortest group, so no job is the
       # sum of two long runs. make core-tree copies the suite into
@@ -292,25 +317,6 @@ jobs:
       - uses: ./.github/actions/go
         with:
           cache-suffix: compat
-      # The runner's kernel may be older than tmpfs casefold (Linux 6.13), and
-      # Ubuntu restricts the user namespaces the script's local mode needs. An
-      # ext4 image made with -O casefold works on any kernel since 5.2; it is
-      # mounted here as root and handed to the runner's user, so the tests run
-      # unprivileged and the chmod tests run too.
-      - name: Mount a case-folding ext4 file system
-        run: |
-          set -euo pipefail
-          img="$RUNNER_TEMP/casefold.img"
-          mnt="$RUNNER_TEMP/casefold"
-          truncate -s 4G "$img"
-          mkfs.ext4 -q -O casefold -E encoding=utf8 "$img"
-          mkdir -p "$mnt"
-          sudo mount -o loop "$img" "$mnt"
-          sudo chown "$(id -u):$(id -g)" "$mnt"
-          mkdir "$mnt/t"
-          chattr +F "$mnt/t"
-          echo "CASEFOLD_DIR=$mnt/t" >> "$GITHUB_ENV"
-      - run: make test-casefold
       # Release builds are static (no cgo): every release target must still compile.
       - run: make cross-compile
 
