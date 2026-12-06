@@ -399,7 +399,7 @@ func (b backend) Direct() bool {
 func (b backend) Put(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity) error {
 	fs := make([]assetrepo.File, len(files))
 	for i, f := range files {
-		fs[i] = assetrepo.File{Rel: f.Rel, Data: f.Data}
+		fs[i] = assetrepo.File{Rel: f.Rel, Data: f.Data, Path: f.Path, ID: f.ID, Size: f.Size, Upload: f.Path != ""}
 	}
 	msg := "Add an attachment"
 	if len(files) > 1 {
