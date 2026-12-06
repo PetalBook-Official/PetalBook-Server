@@ -600,7 +600,10 @@ func TestRequestsDuringARefetchAnswerRestoring(t *testing.T) {
 		seedRemote(t, remote, 2)
 		in, root := f.evictable(remote)
 		f.lose(root, mineAndChanged)
-		f.m.opt.RestoreWait = 100 * time.Millisecond
+		// The fetch is held below, so the restore stays in its fetching phase;
+		// the wait only has to outlast getting there (100 ms did not always,
+		// on a busy runner, and the answer said "waiting").
+		f.m.opt.RestoreWait = 2 * time.Second
 		f.r.mu.Lock()
 		f.r.hold = make(chan struct{})
 		hold := f.r.hold
