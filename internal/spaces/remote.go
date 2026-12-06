@@ -688,6 +688,7 @@ func (m *Manager) Sync(ctx context.Context, h *Handle) (*RemoteView, error) {
 	var ue *space.UnavailableError
 	err = h.Space.Pull(ctx, true)
 	m.refreshIcon(ctx, h.Info.ID, h.Space) // what the pull brought
+	m.refreshName(ctx, h.Info.ID, h.Space)
 	if err != nil && !errors.As(err, &ue) {
 		return nil, err
 	}
@@ -812,6 +813,7 @@ func (m *Manager) pullDue(ctx context.Context) {
 				m.log.Warn("pulling a remote failed", "error", err)
 			}
 			m.refreshIcon(ctx, ids[e], e.sp)
+			m.refreshName(ctx, ids[e], e.sp)
 			if e.sp.Assets() != nil {
 				m.refreshAssets(ids[e], e.sp)
 			}
@@ -836,5 +838,6 @@ func (m *Manager) PullNow(ctx context.Context, id string) error {
 	defer release()
 	err = sp.Pull(ctx, true)
 	m.refreshIcon(ctx, id, sp)
+	m.refreshName(ctx, id, sp)
 	return err
 }

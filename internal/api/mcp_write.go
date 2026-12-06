@@ -93,6 +93,46 @@ func tagValue(tags []string) []any {
 	return v
 }
 
+// changeTags removes and adds tags in a page's header, touching only the tags
+// that change: items that are not text stay where they are, and a single string
+// stays a string while it is still the one item. Nothing to change gives meta
+// back as it was.
+func changeTags(meta page.Meta, add, remove []string) page.Meta {
+	raw, _ := meta.Get("tags")
+	var items []any
+	scalar, isScalar := raw.(string)
+	switch x := raw.(type) {
+	case nil:
+	case []any:
+		items = slices.Clone(x)
+	default:
+		items = []any{x} // a string, or something else a hand-written file has
+	}
+	changed := false
+	items = slices.DeleteFunc(items, func(it any) bool {
+		s, ok := it.(string)
+		gone := ok && slices.Contains(remove, strings.TrimSpace(s))
+		changed = changed || gone
+		return gone
+	})
+	for _, a := range add {
+		if !slices.ContainsFunc(items, func(it any) bool { s, ok := it.(string); return ok && strings.TrimSpace(s) == a }) {
+			items = append(items, a)
+			changed = true
+		}
+	}
+	if !changed {
+		return meta
+	}
+	if len(items) == 0 {
+		return dropField(meta, "tags")
+	}
+	if isScalar && len(items) == 1 && items[0] == scalar {
+		return putBuiltin(meta, "tags", scalar)
+	}
+	return putBuiltin(meta, "tags", items)
+}
+
 // --- page_create ------------------------------------------------------------------
 
 type createIn struct {
@@ -480,20 +520,7 @@ func (t *mcpTools) pageTag(c *mcpCall, in tagIn) (any, error) {
 		return nil, mcpErr("not_found", "no such page")
 	}
 	produce := func(meta page.Meta, body string) (page.Meta, string, error) {
-		cur := meta.Tags()
-		next := slices.DeleteFunc(slices.Clone(cur), func(t string) bool { return slices.Contains(remove, t) })
-		for _, a := range add {
-			if !slices.Contains(next, a) {
-				next = append(next, a)
-			}
-		}
-		if slices.Equal(cur, next) {
-			return meta, body, nil
-		}
-		if len(next) == 0 {
-			return dropField(meta, "tags"), body, nil
-		}
-		return putBuiltin(meta, "tags", tagValue(next)), body, nil
+		return changeTags(meta, add, remove), body, nil
 	}
 	return t.writePage(c, in.Space, in.ID, in.BaseRev, false, produce)
 }

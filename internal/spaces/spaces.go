@@ -361,8 +361,9 @@ type Manager struct {
 
 	authors authorCache // names for commits, by user id (see AuthorByID)
 
-	syncs map[string]string // space id -> state of its remote, for Info.Sync (guarded by mu; nil until first needed)
-	icons map[string]string // space id -> its icon as spaces.icon keeps it, for Info.Icon (guarded by mu; nil until first needed; icons.go)
+	syncs    map[string]string    // space id -> state of its remote, for Info.Sync (guarded by mu; nil until first needed)
+	nameSeen map[string]fileStamp // space id -> the space.yml last read for its name (guarded by mu; names.go)
+	icons    map[string]string    // space id -> its icon as spaces.icon keeps it, for Info.Icon (guarded by mu; nil until first needed; icons.go)
 	// settled is the last state of each space's remote that was not "offline",
 	// what a notice is told against (notify.go; guarded by mu).
 	settled  map[string]string
@@ -1046,6 +1047,7 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 		m.attachAssets(ctx, id, sp)
 	}
 	m.refreshIcon(ctx, id, sp) // a clone that came from elsewhere may have an icon the row does not know
+	m.refreshName(ctx, id, sp) // ... or a name
 	return sp, nil
 }
 
@@ -1392,6 +1394,14 @@ func (m *Manager) Update(ctx context.Context, user store.User, spaceID string, n
 	}
 	if newInbox != nil {
 		if inbox, err = ValidInbox(*newInbox); err != nil {
+			return Info{}, err
+		}
+	}
+	// space.yml is the truth about the name (a rebuild or a move reads it
+	// there), so it is written first, as a commit by the person renaming; the
+	// row follows. Open has restored an evicted space, so its file is there.
+	if newName != nil {
+		if err := h.Space.SetName(m.AuthorOf(user), name); err != nil {
 			return Info{}, err
 		}
 	}

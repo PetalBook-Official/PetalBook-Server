@@ -956,3 +956,125 @@ func TestAPersonalSpaceIsNotOpenedByATenantAdministrator(t *testing.T) {
 		h.Release()
 	})
 }
+
+// space.yml is the truth about a space's name: renaming writes it there, so a
+// rebuild from the storage organisation or a move brings back the new name.
+func TestRenameWritesTheNameToSpaceYml(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := testManager(t, st)
+		u1 := addUser(t, st, "U1", "one")
+		a, err := m.Create(ctx, u1.ID, "Before")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Rename(ctx, u1, a.ID, "After"); err != nil {
+			t.Fatal(err)
+		}
+		h, err := m.Open(ctx, u1, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		data, err := os.ReadFile(filepath.Join(h.Space.Root(), ".petalbook", "space.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "name: After") {
+			t.Fatalf("space.yml still says:\n%s", data)
+		}
+	})
+}
+
+// A space.yml whose name differs (a pull brought it) is followed by the row, and
+// only when the file changed.
+func TestRowFollowsTheNameInSpaceYml(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := testManager(t, st)
+		u1 := addUser(t, st, "U1", "one")
+		a, err := m.Create(ctx, u1.ID, "Before")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := m.Open(ctx, u1, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		p := filepath.Join(h.Space.Root(), ".petalbook", "space.yml")
+		if err := os.WriteFile(p, []byte("name: Pulled\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		m.refreshName(ctx, a.ID, h.Space)
+		if l, _ := m.List(ctx, u1.ID); l[0].Name != "Pulled" {
+			t.Fatalf("the list says %q", l[0].Name)
+		}
+		// An unchanged file is not read again: the row changed by hand stays.
+		if err := store.RenameSpace(ctx, st.Q(), a.ID, "Hand"); err != nil {
+			t.Fatal(err)
+		}
+		m.spaceChanged(a.ID)
+		m.refreshName(ctx, a.ID, h.Space)
+		if l, _ := m.List(ctx, u1.ID); l[0].Name != "Hand" {
+			t.Fatalf("an unchanged file was read again: %q", l[0].Name)
+		}
+	})
+}
+
+// A space.yml that is a link (pushed by anyone with the remote) is not followed:
+// the name of a file outside the space never becomes the space's name. Nor is a
+// .petalbook that is a link.
+func TestRowDoesNotFollowASpaceYmlThatIsALink(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := testManager(t, st)
+		u1 := addUser(t, st, "U1", "one")
+		a, err := m.Create(ctx, u1.ID, "Before")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := m.Open(ctx, u1, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		outside := filepath.Join(t.TempDir(), "secret.yml")
+		if err := os.WriteFile(outside, []byte("name: Outside\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(h.Space.Root(), ".petalbook")
+		p := filepath.Join(dir, "space.yml")
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, p); err != nil {
+			t.Skip("no symbolic links here:", err)
+		}
+		m.refreshName(ctx, a.ID, h.Space)
+		if l, _ := m.List(ctx, u1.ID); l[0].Name != "Before" {
+			t.Fatalf("the name came from a file outside the space: %q", l[0].Name)
+		}
+		// .petalbook itself a link to a directory outside.
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		other := t.TempDir()
+		if err := os.WriteFile(filepath.Join(other, "space.yml"), []byte("name: Elsewhere\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(dir, dir+".kept"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other, dir); err != nil {
+			t.Fatal(err)
+		}
+		m.refreshName(ctx, a.ID, h.Space)
+		if l, _ := m.List(ctx, u1.ID); l[0].Name != "Before" {
+			t.Fatalf("the name came from a directory outside the space: %q", l[0].Name)
+		}
+		// Put it back, so the space closes as it was.
+		_ = os.Remove(dir)
+		_ = os.Rename(dir+".kept", dir)
+	})
+}

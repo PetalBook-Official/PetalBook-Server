@@ -42,6 +42,9 @@ var idRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 // ValidID reports whether id is a Git object id.
 func ValidID(id string) bool { return idRe.MatchString(id) }
 
+// CheckWorkers is how many files the check that follows Open reads at once.
+const CheckWorkers = 2
+
 // Cache is safe for concurrent use.
 type Cache struct {
 	dir    string
@@ -50,10 +53,21 @@ type Cache struct {
 	// do not count against the budget.
 	pinned func(space string) bool
 	now    func() time.Time
+	verify func(p, id string, size int64) bool
 
 	mu    sync.Mutex
 	total int64
 	space map[string]int64
+	// unchecked is the files found at Open whose contents have not been read
+	// yet (keyed by path); a file in it is read before it is served.
+	unchecked map[string]*check
+	done      chan struct{} // closed when the check that follows Open is over
+}
+
+// check is one file's pending check: done is closed when it has been made.
+type check struct {
+	running bool
+	done    chan struct{}
 }
 
 // Options configures Open.
@@ -64,12 +78,19 @@ type Options struct {
 	Budget func() int64
 	Pinned func(space string) bool
 	Now    func() time.Time
+	// Verify says whether the file at p has the content id id and size bytes;
+	// nil reads it and hashes it as Git does. It is a hook for tests.
+	Verify func(p, id string, size int64) bool
 }
 
-// Open prepares the directory and counts what is in it (once: the total is
-// kept in memory from then on). Files a crash left half written are removed,
-// and so is a file whose contents are not the ones its name says (read once
-// here: a write the disk lost part of is never served).
+// Open prepares the directory and counts what is in it by size (once: the
+// total is kept in memory from then on), and returns at once. Files a crash
+// left half written are removed. The contents of the files found are read in
+// the background, a few at a time, and a file whose contents are not the ones
+// its name says is removed (a write the disk lost part of is never served):
+// until its turn, a file is read when it is first asked for (Open, Has), before
+// it is served, so a damaged one never is. Until the check is over (Wait), the
+// totals include files not yet checked.
 func Open(o Options) (*Cache, error) {
 	if o.Dir == "" {
 		return nil, errors.New("the directory of the attachment cache is not given")
@@ -77,14 +98,19 @@ func Open(o Options) (*Cache, error) {
 	if err := os.MkdirAll(o.Dir, 0o755); err != nil {
 		return nil, err
 	}
-	c := &Cache{dir: o.Dir, budget: o.Budget, pinned: o.Pinned, now: o.Now, space: map[string]int64{}}
+	c := &Cache{dir: o.Dir, budget: o.Budget, pinned: o.Pinned, now: o.Now, verify: o.Verify,
+		space: map[string]int64{}, unchecked: map[string]*check{}, done: make(chan struct{})}
 	if c.now == nil {
 		c.now = time.Now
+	}
+	if c.verify == nil {
+		c.verify = matches
 	}
 	spaces, err := os.ReadDir(o.Dir)
 	if err != nil {
 		return nil, err
 	}
+	var todo []string
 	for _, sp := range spaces {
 		if !sp.IsDir() {
 			continue
@@ -103,15 +129,74 @@ func Open(o Options) (*Cache, error) {
 			if err != nil || !fi.Mode().IsRegular() {
 				continue
 			}
-			if !matches(p, f.Name(), fi.Size()) {
-				os.Remove(p)
-				continue
-			}
 			c.space[sp.Name()] += fi.Size()
 			c.total += fi.Size()
+			c.unchecked[p] = &check{done: make(chan struct{})}
+			todo = append(todo, p)
 		}
 	}
+	go c.checkAll(todo)
 	return c, nil
+}
+
+// checkAll reads the files found at Open, CheckWorkers at a time.
+func (c *Cache) checkAll(todo []string) {
+	defer close(c.done)
+	var wg sync.WaitGroup
+	ch := make(chan string)
+	for i := 0; i < CheckWorkers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for p := range ch {
+				c.ensure(p)
+			}
+		}()
+	}
+	for _, p := range todo {
+		ch <- p
+	}
+	close(ch)
+	wg.Wait()
+}
+
+// Wait returns when every file found at Open has been checked.
+func (c *Cache) Wait() { <-c.done }
+
+// ensure makes sure the file at p has been checked, checking it (and removing
+// it if it is damaged) when no one else is; it returns when that is done.
+func (c *Cache) ensure(p string) {
+	c.mu.Lock()
+	k := c.unchecked[p]
+	if k == nil {
+		c.mu.Unlock()
+		return
+	}
+	if k.running {
+		c.mu.Unlock()
+		<-k.done
+		return
+	}
+	k.running = true
+	c.mu.Unlock()
+	good := true // a file that is not there has nothing to serve
+	if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+		good = c.verify(p, filepath.Base(p), fi.Size())
+	}
+	c.mu.Lock()
+	// A file put since (Put forgets the check) is the server's own and stays.
+	if c.unchecked[p] == k {
+		if !good {
+			if fi, err := os.Lstat(p); err == nil && os.Remove(p) == nil {
+				sp := filepath.Base(filepath.Dir(p))
+				c.space[sp] -= fi.Size()
+				c.total -= fi.Size()
+			}
+		}
+		delete(c.unchecked, p)
+	}
+	c.mu.Unlock()
+	close(k.done)
 }
 
 // matches reports whether the file at p, of size bytes, has the content id id
@@ -149,6 +234,7 @@ func (c *Cache) Open(space, id string) (*os.File, fs.FileInfo, error) {
 		return nil, nil, fs.ErrNotExist
 	}
 	p := c.path(space, id)
+	c.ensure(p) // a file not checked yet is, before it is served
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, nil, err
@@ -172,7 +258,9 @@ func (c *Cache) Has(space, id string) bool {
 	if !okSpace(space) || !ValidID(id) {
 		return false
 	}
-	fi, err := os.Lstat(c.path(space, id))
+	p := c.path(space, id)
+	c.ensure(p)
+	fi, err := os.Lstat(p)
 	return err == nil && fi.Mode().IsRegular()
 }
 
@@ -215,6 +303,7 @@ func (c *Cache) Put(space, id string, r io.Reader) (int64, error) {
 		os.Remove(tmp.Name())
 		return 0, err
 	}
+	delete(c.unchecked, p) // the server wrote it: nothing to check
 	c.space[space] += n - old
 	c.total += n - old
 	c.mu.Unlock()
@@ -290,6 +379,11 @@ func (c *Cache) DropSpace(space string) error {
 	}
 	c.total -= c.space[space]
 	delete(c.space, space)
+	for p := range c.unchecked {
+		if filepath.Dir(p) == filepath.Join(c.dir, space) {
+			delete(c.unchecked, p)
+		}
+	}
 	return nil
 }
 
