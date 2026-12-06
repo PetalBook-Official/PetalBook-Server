@@ -9,6 +9,7 @@ package secret
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -39,6 +40,7 @@ type Box struct {
 
 	once sync.Once
 	aead cipher.AEAD
+	key  []byte
 	err  error
 }
 
@@ -72,9 +74,23 @@ func (b *Box) init() (cipher.AEAD, error) {
 			b.err = err
 			return
 		}
+		b.key = key
 		b.aead, b.err = newGCM(key)
 	})
 	return b.aead, b.err
+}
+
+// Derive is a key of 32 bytes for a purpose of the server's own (the MAC of a
+// cursor, say), made from the box's key: the same on every run and on every
+// server that shares the key, and different for each purpose, so no use of it
+// can be taken for another's, nor reveals the key.
+func (b *Box) Derive(purpose string) ([]byte, error) {
+	if _, err := b.init(); err != nil {
+		return nil, err
+	}
+	m := hmac.New(sha256.New, b.key)
+	m.Write([]byte("petalbook derived key\x00" + purpose))
+	return m.Sum(nil), nil
 }
 
 func (b *Box) loadKey() ([]byte, error) {

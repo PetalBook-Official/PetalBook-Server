@@ -420,6 +420,7 @@ var routeTable = []route{
 	{"DELETE", "/api/admin/grants/{id}", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminRevokeGrant},
 
 	{"GET", "/api/spaces", signedIn.always(), false, false, false, shared((*localapi.Handlers).ListSpaces)},
+	{"GET", "/api/search", signedIn.always(), false, false, false, (*server).searchEverywhere},
 	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, unlessCritical("create_space", (*server).createSpace)},
 	{"PATCH", "/api/spaces/{space}", inSpace(perm.Manage).always(), true, false, false, (*server).renameSpace},
 	{"PUT", "/api/spaces/{space}/pin", inSpaceMembership(perm.Read).always(), false, false, false, (*server).pinSpace},

@@ -110,6 +110,8 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/spaces/{space}/roles": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	// The organisation a space is in (3.7 PR 10): a space route that needs the read permission, as the tree does.
 	"GET /api/spaces/{space}/tenant": {"403 no_permission", "403 no_permission", "ok", "ok"},
+	// Searching every space: the caller's own readable spaces, so anyone signed in, a token too.
+	"GET /api/search": {"ok", "ok", "ok", "ok"},
 	// Renaming, merging and removing a tag: the write permission, as setting a tag's colour.
 	"POST /api/spaces/{space}/tags/rename": {"403 no_permission", "403 no_permission", "ok", "ok"},
 	"DELETE /api/spaces/{space}/tags":      {"403 no_permission", "403 no_permission", "ok", "ok"},

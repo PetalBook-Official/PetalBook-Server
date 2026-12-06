@@ -110,3 +110,18 @@ func TestConcurrentFirstUseAgreesOnOneKey(t *testing.T) {
 		}
 	}
 }
+
+func TestDeriveGivesAKeyForEachPurposeFromTheBoxKey(t *testing.T) {
+	t.Setenv(EnvKey, "")
+	dir := t.TempDir()
+	a, err := NewBox(dir).Derive("one")
+	if err != nil || len(a) != 32 {
+		t.Fatalf("%v %d", err, len(a))
+	}
+	again, _ := NewBox(dir).Derive("one") // another run, the same key file
+	other, _ := NewBox(dir).Derive("two")
+	elsewhere, _ := NewBox(t.TempDir()).Derive("one")
+	if !bytes.Equal(a, again) || bytes.Equal(a, other) || bytes.Equal(a, elsewhere) {
+		t.Fatal("a derived key is the box's and the purpose's")
+	}
+}

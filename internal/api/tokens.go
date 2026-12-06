@@ -64,6 +64,7 @@ var tokenRoutes = map[string]bool{
 	"GET /api/meta":    true,
 	"GET /api/session": true,
 	"GET /api/spaces":  true,
+	"GET /api/search":  true,
 }
 
 // tokenAllowed says whether a route may be used with a token: those on a
