@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
@@ -72,19 +73,127 @@ func TestASpaceAtTheTargetMovesToTheServerAndTheRepositoriesAreLeftAlone(t *test
 	})
 }
 
-func TestASpaceWhoseAttachmentsAreInTheirRepositoryDoesNotGoToTheServer(t *testing.T) {
+// The attachments that went to the attachment repository come back into the
+// space, at the same paths, with the same bytes: the pages' links are unchanged.
+func TestASpaceAtTheTargetBringsItsAttachmentsBackToTheServer(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
 		sid := mkAtTarget(f.memB, "Beta").want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
 		p := addPage(t, f.memB, sid, "One", "x\n")
-		f.memB.upload("/api/spaces/"+sid, p, "a.png", pngBytes).want(t, 201, "")
-		// The attachment went to its repository; the engine cannot bring it back into a space on the server.
-		r := startMove(f.memB, sid, "server").want(t, 409, "conflict")
-		if !strings.Contains(r.raw, "attachment") {
-			t.Fatal(r.raw)
+		up := f.memB.upload(base, p, "a.png", pngBytes).want(t, 201, "")
+		path := up.body["path"].(string)
+		rel := strings.TrimPrefix(path, "/")
+		before := f.memB.do("GET", base+"/pages/"+p, nil).want(t, 200, "").body["body"]
+		if got := remoteFiles(t, a, "acme-gh/beta-assets"); !strings.Contains(got, strings.TrimPrefix(rel, "assets/")) {
+			t.Fatalf("the attachment is not in its repository:\n%s", got)
 		}
-		f.memB.do("GET", "/api/spaces/"+sid+"/remote", nil).want(t, 200, "")
+		assetsHead := rg(t, a.fake.BareDir("acme-gh/beta-assets"), "rev-parse", "main")
+		if j := moved(t, f.memB, f.admB, sid, "server"); j["state"] != "done" || j["error"] != "" {
+			t.Fatalf("%v", j)
+		}
+		// The same path, the same bytes, the same page; the repository is in the space now.
+		if code, _, body := fileGet(f.memB, base+"/files/"+rel); code != 200 || body != string(pngBytes) {
+			t.Fatalf("the attachment reads %d", code)
+		}
+		if after := f.memB.do("GET", base+"/pages/"+p, nil).want(t, 200, "").body["body"]; after != before {
+			t.Fatalf("the page changed: %q -> %q", before, after)
+		}
+		if got := rg(t, cloneDir(a, sid), "ls-tree", "-r", "--name-only", "HEAD"); !strings.Contains(got, rel) {
+			t.Fatalf("the space's history does not hold the attachment:\n%s", got)
+		}
+		f.memB.do("GET", base+"/remote/assets", nil).want(t, 404, "not_found")
+		// The attachment repository is left as it was.
+		if rg(t, a.fake.BareDir("acme-gh/beta-assets"), "rev-parse", "main") != assetsHead {
+			t.Fatal("the old attachment repository was changed")
+		}
+		// And a new upload goes into the space.
+		up2 := f.memB.upload(base, p, "b.png", pngBytes[:16]).want(t, 201, "")
+		if code, _, _ := fileGet(f.memB, base+"/files/"+strings.TrimPrefix(up2.body["path"].(string), "/")); code != 200 {
+			t.Fatalf("%d", code)
+		}
+	})
+}
+
+// A file the space cannot take at its own path stops the move with the space as
+// it was, still at the target with its attachment repository.
+func TestAnAttachmentThatCannotComeBackStopsTheMoveToTheServer(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f, _ := targetFx(t, a, "")
+		sid := mkAtTarget(f.memB, "Gamma").want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		p := addPage(t, f.memB, sid, "One", "x\n")
+		f.memB.upload(base, p, "a.png", pngBytes).want(t, 201, "")
+		// Someone put a file in the attachment repository under a name the server would never make.
+		bare := a.fake.BareDir("acme-gh/gamma-assets")
+		dir := t.TempDir() + "/w"
+		rg(t, t.TempDir(), "clone", "-q", bare, dir)
+		writeFile(t, dir+"/"+p+"/odd.png", "ODD")
+		rg(t, dir, "add", "-A")
+		rg(t, dir, "commit", "-q", "-m", "odd")
+		rg(t, dir, "push", "-q", "origin", "HEAD:main")
+		j := moved(t, f.memB, f.admB, sid, "server")
+		if j["state"] != "failed" || !strings.Contains(j["error"].(string), "odd.png") {
+			t.Fatalf("%v", j)
+		}
+		// Still at the target, with the repository attached: an upload goes to it.
+		f.memB.do("GET", base+"/remote", nil).want(t, 200, "")
+		f.memB.do("GET", base+"/remote/assets", nil).want(t, 200, "")
+		up := f.memB.upload(base, p, "c.png", pngBytes[:16]).want(t, 201, "")
+		if got := remoteFiles(t, a, "acme-gh/gamma-assets"); !strings.Contains(got, strings.TrimPrefix(up.body["path"].(string), "/assets/")) {
+			t.Fatalf("an upload after the failed move did not reach the repository:\n%s", got)
+		}
+		if rows := f.admB.audit(t, "space_storage_moved"); len(rows) != 0 {
+			t.Fatalf("%v", rows)
+		}
+	})
+}
+
+// The history goes ahead of the switch, while the space works: what the switch
+// pushes under the engine's lock is only what was written since.
+func TestTheHistoryIsPushedBeforeTheSwitchAndTheSwitchSendsOnlyTheDelta(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, moveOpts(p), func(t *testing.T, a *acc) {
+		f, _ := targetFx(t, a, "")
+		sid := mkServerSpace(t, f.memB, "Wide")
+		for i := 0; i < 300; i++ {
+			addPage(t, f.memB, sid, fmt.Sprintf("Page %d", i), fmt.Sprintf("body %d\n", i))
+		}
+		bare := a.fake.BareDir("acme-gh/wide")
+		objects := func() int {
+			out, err := rgErr(bare, "rev-list", "--objects", "--all")
+			if err != nil || out == "" {
+				return 0
+			}
+			return len(strings.Split(out, "\n"))
+		}
+		var atPush, atSwitch int
+		p.set(func(ctx context.Context, space, step string) error {
+			switch step {
+			case "pushed":
+				atPush = objects()
+			case "before-switch":
+				atSwitch = objects()
+				addPage(t, f.memB, sid, "During", "d\n")
+			}
+			return nil
+		})
+		if j := moved(t, f.memB, f.admB, sid, "tenant"); j["state"] != "done" {
+			t.Fatalf("%v", j)
+		}
+		final := objects()
+		if atPush < 300 || atSwitch != atPush {
+			t.Fatalf("the history was not at the new repository before the switch: %d objects after the push, %d at the switch", atPush, atSwitch)
+		}
+		if delta := final - atSwitch; delta < 1 || delta > 15 {
+			t.Fatalf("the switch sent %d objects of the %d: it should send only what was written since", delta, final)
+		}
+		if got, want := rg(t, bare, "rev-parse", "main"), rg(t, cloneDir(a, sid), "rev-parse", "HEAD"); got != want {
+			t.Fatalf("remote %s, server %s", got, want)
+		}
 	})
 }
 
