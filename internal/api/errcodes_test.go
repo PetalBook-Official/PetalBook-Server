@@ -150,7 +150,7 @@ func errorCodesInSource(t *testing.T, roots []string) []string {
 								found[s] = true
 							}
 						case "Error":
-							if tn == "errorBody" || tn == "ErrorBody" || tn == "localapi.ErrorBody" {
+							if tn == "errorBody" || tn == "ErrorBody" || tn == "localapi.ErrorBody" || tn == "refusal" {
 								if s, ok := str(kv.Value); ok {
 									found[s] = true
 								}
