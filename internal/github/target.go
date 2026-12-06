@@ -288,6 +288,9 @@ func (s *Service) CheckTarget(ctx context.Context, t store.StorageTarget) (*stor
 // installation are what they concern; none is no matter.
 func (s *Service) targetEvent(ctx context.Context, action string, id int64) error {
 	q := s.opt.Store.Q()
+	if err := s.siteTargetEvent(ctx, action, id); err != nil {
+		return err
+	}
 	targets, err := store.StorageTargetsOnInstallation(ctx, q, id)
 	if err != nil || len(targets) == 0 {
 		return err
@@ -332,6 +335,45 @@ func (s *Service) targetEvent(ctx context.Context, action string, id int64) erro
 		}
 		if fixed {
 			s.changed("") // its spaces that lost access are fetched again at once
+		}
+	}
+	return nil
+}
+
+// siteTargetEvent is targetEvent for the site's storage organisation: a
+// suspension breaks the target (so mode "site" is missing until it works), and
+// an unsuspension or accepted permissions check it again. The site's installation
+// is connected to the default tenant, so the check is made as its owner.
+func (s *Service) siteTargetEvent(ctx context.Context, action string, id int64) error {
+	q := s.opt.Store.Q()
+	targets, err := store.SiteTargetsOnInstallation(ctx, q, id)
+	if err != nil || len(targets) == 0 {
+		return err
+	}
+	now := s.opt.Now()
+	for _, t := range targets {
+		switch action {
+		case "suspend":
+			changed, err := store.BreakStorageTargets(ctx, q, store.SiteOwner, id, store.TargetSuspended, now)
+			if err != nil {
+				return err
+			}
+			if len(changed) > 0 {
+				t.State, t.StateError = store.TargetBroken, store.TargetSuspended
+				s.targetChanged(ctx, t, "github")
+			}
+		case "unsuspend", "new_permissions_accepted":
+			if t.State == store.TargetOK {
+				continue
+			}
+			check := t
+			check.Owner = store.DefaultTenantID
+			got, _, err := s.CheckTarget(ctx, check)
+			if err != nil {
+				s.log.Warn("could not check the site's storage target after GitHub's event", "action", action, "reason", reason(err))
+				continue
+			}
+			s.targetChanged(ctx, *got, "github")
 		}
 	}
 	return nil

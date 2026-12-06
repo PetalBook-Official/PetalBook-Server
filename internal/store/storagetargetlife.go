@@ -67,6 +67,14 @@ func StorageTargetsOnInstallation(ctx context.Context, q Q, installation int64) 
 		ProviderGitHub, installation)
 }
 
+// SiteTargetsOnInstallation lists the targets of the site that are made through a
+// GitHub installation (the site's own installation is connected to the default
+// tenant).
+func SiteTargetsOnInstallation(ctx context.Context, q Q, installation int64) ([]StorageTarget, error) {
+	return queryTargets(ctx, q, `SELECT `+targetCols+` FROM storage_targets WHERE provider_id = ? AND installation_id = ? AND installation_id <> 0 AND owner = ? ORDER BY created, id`,
+		ProviderGitHub, installation, SiteOwner)
+}
+
 // RebindStorageTargets points the broken GitHub targets of a tenant that are
 // on the GitHub account accountID at a new installation: the tenant installed
 // the App on the same organisation again. Their remotes follow, and the
