@@ -27,7 +27,7 @@ import (
 //     Counted, from the size the provider's API reports (never by downloading).
 //
 // 3.6 adds the last two by changing locationOf and sizing the "site" spaces from
-// the provider; nothing else here needs to learn about them.
+// the provider (SetSiteSize); nothing else here needs to learn about them.
 const (
 	LocationServer = "server"
 	LocationOwn    = "own"
@@ -43,9 +43,12 @@ func LocationCounts(location string) bool {
 // locationOf is where a space lives, given where its remote goes through ("" for
 // no remote; see remoteViaSQL). This is the seam of 3.6: the storage mode of
 // the space or its tenant, and the site's storage organisation, decide here.
-func locationOf(remoteVia string) string {
-	if remoteVia == "" {
+func locationOf(remoteVia string, site bool) string {
+	switch {
+	case remoteVia == "":
 		return LocationServer
+	case site:
+		return LocationSite
 	}
 	return LocationOwn
 }
@@ -56,26 +59,35 @@ const (
 	ModeServer = "server"
 	ModeOwn    = "own"
 	ModeTenant = "tenant"
+	ModeSite   = "site"
 )
 
-// modeOf is the storage mode of a space, given where its remote goes through
-// and the storage target the remote was made at ("" for none): no remote is
-// the server, a remote made at a target is the tenant's, any other is the
-// person's own.
-func modeOf(remoteVia, target string) string {
+// modeOf is the storage mode of a space, given where its remote goes through,
+// the storage target the remote was made at ("" for none) and whether that
+// target is the site's: no remote is the server, a remote made at a target is
+// the tenant's (the site's when the target is), any other is the person's own.
+func modeOf(remoteVia, target string, site bool) string {
 	switch {
 	case remoteVia == "":
 		return ModeServer
+	case target != "" && site:
+		return ModeSite
 	case target != "":
 		return ModeTenant
 	}
 	return ModeOwn
 }
 
-// storageModeSQL is modeOf for SQL, given the SQL of remote_via and of the
-// content remote's target. Keep the two in step.
-func storageModeSQL(via, target string) string {
-	return `(CASE WHEN ` + via + ` = '' THEN '` + ModeServer + `' WHEN ` + target + ` <> '' THEN '` + ModeTenant + `' ELSE '` + ModeOwn + `' END)`
+// storageModeSQL is modeOf for SQL, given the SQL of remote_via, of the content
+// remote's target and of whether it is the site's. Keep the two in step.
+func storageModeSQL(via, target, site string) string {
+	return `(CASE WHEN ` + via + ` = '' THEN '` + ModeServer + `' WHEN ` + target + ` <> '' AND ` + site + ` <> 0 THEN '` + ModeSite + `' WHEN ` + target + ` <> '' THEN '` + ModeTenant + `' ELSE '` + ModeOwn + `' END)`
+}
+
+// remoteSiteSQL is 1 when the space's content remote was made at a target of the
+// site (0 otherwise), with the space's id column at id.
+func remoteSiteSQL(id string) string {
+	return `COALESCE((SELECT 1 FROM remotes r JOIN storage_targets t ON t.id = r.target_id WHERE r.space_id = ` + id + ` AND r.role = 'content' AND r.url <> '' AND t.owner = 'site'), 0)`
 }
 
 // remoteTargetSQL is the storage target the space's content remote was made at
@@ -102,23 +114,24 @@ func remoteStateSQL(id string) string {
 func settleDerived(ctx context.Context, q Q, id string) error {
 	var oldLoc, oldVia, oldState, via, state, oldMode, oldTarget, target string
 	var oldBytes int64
+	var site int
 	var size sql.NullInt64
-	err := q.QueryRow(ctx, `SELECT location, remote_via, remote_state, usage_bytes, size_bytes, storage_mode, storage_target, `+remoteViaSQL("spaces.id")+`, `+remoteStateSQL("spaces.id")+`, `+remoteTargetSQL("spaces.id")+` FROM spaces WHERE id = ?`, id).
-		Scan(&oldLoc, &oldVia, &oldState, &oldBytes, &size, &oldMode, &oldTarget, &via, &state, &target)
+	err := q.QueryRow(ctx, `SELECT location, remote_via, remote_state, usage_bytes, size_bytes, storage_mode, storage_target, `+remoteViaSQL("spaces.id")+`, `+remoteStateSQL("spaces.id")+`, `+remoteTargetSQL("spaces.id")+`, `+remoteSiteSQL("spaces.id")+` FROM spaces WHERE id = ?`, id).
+		Scan(&oldLoc, &oldVia, &oldState, &oldBytes, &size, &oldMode, &oldTarget, &via, &state, &target, &site)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	loc, bytes := locationOf(via), oldBytes
+	loc, bytes := locationOf(via, site != 0), oldBytes
 	if LocationCounts(loc) != LocationCounts(oldLoc) {
 		bytes = 0
 		if LocationCounts(loc) {
 			bytes = size.Int64
 		}
 	}
-	mode := modeOf(via, target)
+	mode := modeOf(via, target, site != 0)
 	if loc == oldLoc && via == oldVia && state == oldState && bytes == oldBytes && mode == oldMode && target == oldTarget {
 		return nil
 	}
@@ -437,8 +450,8 @@ func settleRestored(ctx context.Context, q Q, id string) error {
 
 // locationSQL is locationOf for the SQL of the daily recount: where a space
 // lives, given the SQL of its remote_via. Keep the two in step.
-func locationSQL(via string) string {
-	return `(CASE WHEN ` + via + ` = '' THEN '` + LocationServer + `' ELSE '` + LocationOwn + `' END)`
+func locationSQL(via, site string) string {
+	return `(CASE WHEN ` + via + ` = '' THEN '` + LocationServer + `' WHEN ` + site + ` <> 0 THEN '` + LocationSite + `' ELSE '` + LocationOwn + `' END)`
 }
 
 // settleSpaceFacts puts the columns that follow the remote right for every
@@ -446,15 +459,16 @@ func locationSQL(via string) string {
 // and the counted bytes of the spaces that do not count to nothing. It reports
 // how many spaces it changed. It is the first step of the daily recount.
 func settleSpaceFacts(ctx context.Context, q Q) (int, error) {
-	via, state, target := remoteViaSQL("spaces.id"), remoteStateSQL("spaces.id"), remoteTargetSQL("spaces.id")
-	mode := storageModeSQL(via, target)
+	via, state, target, site := remoteViaSQL("spaces.id"), remoteStateSQL("spaces.id"), remoteTargetSQL("spaces.id"), remoteSiteSQL("spaces.id")
+	mode := storageModeSQL(via, target, site)
+	loc := locationSQL(via, site)
 	// A space that goes back to where its bytes count (server) counts what it was
 	// last measured at, as the change of its remote does; the SET list reads the
 	// columns as they were.
-	res, err := q.Exec(ctx, `UPDATE spaces SET remote_via = `+via+`, remote_state = `+state+`, location = `+locationSQL(via)+`,
+	res, err := q.Exec(ctx, `UPDATE spaces SET remote_via = `+via+`, remote_state = `+state+`, location = `+loc+`,
 		storage_mode = `+mode+`, storage_target = `+target+`,
-		usage_bytes = CASE WHEN `+locationSQL(via)+` = '`+LocationServer+`' AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`') THEN COALESCE(size_bytes, 0) ELSE usage_bytes END
-		WHERE remote_via <> `+via+` OR remote_state <> `+state+` OR location <> `+locationSQL(via)+` OR storage_mode <> `+mode+` OR storage_target <> `+target)
+		usage_bytes = CASE WHEN `+loc+` IN ('`+LocationServer+`', '`+LocationSite+`') AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`') THEN COALESCE(size_bytes, 0) ELSE usage_bytes END
+		WHERE remote_via <> `+via+` OR remote_state <> `+state+` OR location <> `+loc+` OR storage_mode <> `+mode+` OR storage_target <> `+target)
 	if err != nil {
 		return 0, err
 	}

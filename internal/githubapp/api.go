@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -46,14 +47,18 @@ func (i Installation) Suspended() bool { return i.SuspendedAt != nil }
 
 // Repo is a repository.
 type Repo struct {
-	ID            int64   `json:"id"`
-	Name          string  `json:"name"`
-	FullName      string  `json:"full_name"`
-	Private       bool    `json:"private"`
-	DefaultBranch string  `json:"default_branch"`
-	HTMLURL       string  `json:"html_url"`
-	Owner         Account `json:"owner"`
-	Permissions   struct {
+	ID            int64    `json:"id"`
+	Name          string   `json:"name"`
+	FullName      string   `json:"full_name"`
+	Private       bool     `json:"private"`
+	DefaultBranch string   `json:"default_branch"`
+	HTMLURL       string   `json:"html_url"`
+	Owner         Account  `json:"owner"`
+	Description   string   `json:"description"`
+	Topics        []string `json:"topics"`
+	// Size is what GitHub reports for the repository, in kilobytes.
+	Size        int64 `json:"size"`
+	Permissions struct {
 		Push  bool `json:"push"`
 		Admin bool `json:"admin"`
 	} `json:"permissions"`
@@ -165,6 +170,53 @@ func (c *Client) GetRepo(ctx context.Context, token, owner, name string) (*Repo,
 		return nil, err
 	}
 	return &out, nil
+}
+
+// GetRepoByID reads one repository by the id GitHub gave it, whatever it is
+// called now.
+func (c *Client) GetRepoByID(ctx context.Context, token string, id int64) (*Repo, error) {
+	if id <= 0 {
+		return nil, errors.New("github: unusable repository id")
+	}
+	var out Repo
+	if _, err := c.bearer(ctx, token, http.MethodGet, "/repositories/"+strconv.FormatInt(id, 10), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// maxRepoFile is the most of a file ReadFile takes.
+const maxRepoFile = 1 << 20
+
+// ReadFile reads a file of a repository's default branch with the contents
+// API: its bytes, nil with no error when there is no such file.
+func (c *Client) ReadFile(ctx context.Context, token, owner, name, path string) ([]byte, error) {
+	if !validName(owner) || !validName(name) {
+		return nil, errors.New("github: unusable repository name")
+	}
+	var out struct {
+		Type     string `json:"type"`
+		Size     int64  `json:"size"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+	}
+	if _, err := c.bearer(ctx, token, http.MethodGet, "/repos/"+owner+"/"+name+"/contents/"+path, nil, nil, &out); err != nil {
+		if IsStatus(err, http.StatusNotFound) && !isLimited(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if out.Type != "file" || out.Size > maxRepoFile {
+		return nil, nil
+	}
+	if out.Encoding != "base64" {
+		return nil, errors.New("github: the file is not in a form this server reads")
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(out.Content, "\n", ""))
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // SetTopics replaces a repository's topics.

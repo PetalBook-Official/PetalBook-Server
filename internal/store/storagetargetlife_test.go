@@ -40,11 +40,15 @@ func TestATenantHasOneStorageTargetInUse(t *testing.T) {
 		if _, err := store.InUseStorageTarget(ctx, q, "T2"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatal(err)
 		}
-		// The site may have several in use.
-		for _, id := range []string{"SG1", "SG2"} {
-			if err := store.PutStorageTarget(ctx, q, store.StorageTarget{ID: id, Owner: "site", ProviderID: "github", Namespace: id, State: store.TargetOK, InUse: true, Created: now, Updated: now}); err != nil {
+		// The site has one in use too, and the old ones stay.
+		for i, id := range []string{"SG1", "SG2"} {
+			err := store.PutStorageTarget(ctx, q, store.StorageTarget{ID: id, Owner: "site", ProviderID: "github", Namespace: id, State: store.TargetOK, InUse: i == 0, Created: now, Updated: now})
+			if err != nil {
 				t.Fatal(err)
 			}
+		}
+		if err := store.PutStorageTarget(ctx, q, store.StorageTarget{ID: "SG3", Owner: "site", ProviderID: "github", Namespace: "SG3", State: store.TargetOK, InUse: true, Created: now, Updated: now}); err == nil {
+			t.Fatal("a second target of the site in use was accepted")
 		}
 		for _, id := range []string{"S1", "S2"} {
 			if err := store.InsertSpace(ctx, q, "T1", id, id, "", "", now); err != nil {

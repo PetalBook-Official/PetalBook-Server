@@ -47,8 +47,8 @@ func TestANewSpaceIsMadeInAModeTheSettingsAllow(t *testing.T) {
 			return member.do("POST", "/api/spaces", map[string]any{"name": name, "storage": st})
 		}
 		// Everything is allowed to begin with, and the default is the server.
-		if m := modeOf(t, member); m["effective"] != "server" || strings.Join(strs(m["allowed"]), ",") != "server,own,tenant" || m["locked"] != false ||
-			strings.Join(strs(m["missing"]), ",") != "tenant" {
+		if m := modeOf(t, member); m["effective"] != "server" || strings.Join(strs(m["allowed"]), ",") != "server,own,tenant,site" || m["locked"] != false ||
+			strings.Join(strs(m["missing"]), ",") != "tenant,site" {
 			t.Fatal(m)
 		}
 		mk("a", nil, false).want(t, 201, "")
@@ -60,10 +60,12 @@ func TestANewSpaceIsMadeInAModeTheSettingsAllow(t *testing.T) {
 		mk("g", "elsewhere", false).want(t, 400, "invalid")
 		// "tenant" needs the organisation's storage target.
 		mk("h", "tenant", false).want(t, 409, "no_storage_target")
+		// "site" needs the site's storage organisation.
+		mk("h2", "site", false).want(t, 409, "no_site_storage")
 		addTarget(t, a, store.DefaultTenantID, "gitlab")
 		// It has one, on a provider this server cannot make repositories at.
 		mk("i", "tenant", false).want(t, 502, "storage_target_error")
-		if m := modeOf(t, member); m["missing"] != nil {
+		if m := modeOf(t, member); strings.Join(strs(m["missing"]), ",") != "site" {
 			t.Fatal(m)
 		}
 
@@ -105,7 +107,7 @@ func TestAnOrganisationsModesAreItsOwnAndPersonalSpacesAreNotAskedAboutThem(t *t
 		if m := modeOf(t, f.memB); m["effective"] != "own" || strings.Join(strs(m["allowed"]), ",") != "own" {
 			t.Fatal(m)
 		}
-		if m := modeOf(t, f.memA); m["effective"] != "server" || strings.Join(strs(m["allowed"]), ",") != "server,own,tenant" {
+		if m := modeOf(t, f.memA); m["effective"] != "server" || strings.Join(strs(m["allowed"]), ",") != "server,own,tenant,site" {
 			t.Fatal(m)
 		}
 		f.memB.do("POST", "/api/spaces", map[string]any{"name": "x"}).want(t, 409, "remote_required")

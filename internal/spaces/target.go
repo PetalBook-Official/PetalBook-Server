@@ -61,10 +61,42 @@ func (e *RateLimitedError) Error() string { return e.Msg }
 type atTarget struct {
 	t    store.StorageTarget
 	plan *connections.Plan
+	// site is a target of the site's organisation (mode "site"): named after the
+	// owner (the tenant's slug, or a person's username in the default tenant) and
+	// the space, described as the contract says, and deleted from when a space is
+	// purged. ownerSlug and ownerID name the owner.
+	site               bool
+	ownerSlug, ownerID string
 }
 
 func (a *atTarget) nameOf(spaceName, spaceID string) string {
+	if a.site {
+		return siteRepoName(a.ownerSlug, a.ownerID, spaceName, spaceID)
+	}
 	return targetRepoName(spaceName, spaceID, a.t.Prefix)
+}
+
+// alts are the names tried, in turn, when the name is taken: the name with the
+// last 6 characters of the space's id; at the site, the space's id alone after
+// that.
+func (a *atTarget) alts(name, spaceID string) []string {
+	out := []string{suffixed(name, spaceID)}
+	if a.site {
+		if id := slugOf(spaceID); id != "" && id != out[0] && id != name {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// assetsAlts are the names tried for the attachment repository when its name
+// (the content repository's with -assets) is taken.
+func (a *atTarget) assetsAlts(name, spaceID string) []string {
+	alts := a.alts(name, spaceID)
+	for i := range alts {
+		alts[i] += "-assets"
+	}
+	return alts
 }
 
 func oneLine(s string) string {
@@ -84,10 +116,16 @@ func clip(s string, n int) string {
 }
 
 func (a *atTarget) describe(spaceName, spaceID, tenantID string) string {
+	if a.site {
+		return fmt.Sprintf("PetalBook space %q (%s, tenant %s)", clip(oneLine(spaceName), 200), spaceID, tenantID)
+	}
 	return fmt.Sprintf("PetalBook space %s (%s, tenant %s)", clip(oneLine(spaceName), 200), spaceID, tenantID)
 }
 
 func (a *atTarget) describeAssets(spaceName, spaceID, tenantID string) string {
+	if a.site {
+		return fmt.Sprintf("PetalBook attachments of space %q (%s, tenant %s)", clip(oneLine(spaceName), 200), spaceID, tenantID)
+	}
 	return fmt.Sprintf("PetalBook attachments of space %s (%s, tenant %s)", clip(oneLine(spaceName), 200), spaceID, tenantID)
 }
 
@@ -235,9 +273,9 @@ type targetGates struct {
 // --- making the repository ---------------------------------------------------------
 
 // makeTargetRepo makes one repository at the target and writes it on the list
-// of what was made at once. A taken name is tried once more with alt (when it
-// is not ""); the repository's own name says which was made.
-func (m *Manager) makeTargetRepo(ctx context.Context, gh connections.Provider, tgt *atTarget, tenant string, spec connections.NewRepoSpec, alt, spaceID, role string) (*connections.Repo, error) {
+// of what was made at once. A taken name is tried again with each of alts in
+// turn; the repository's own name says which was made.
+func (m *Manager) makeTargetRepo(ctx context.Context, gh connections.Provider, tgt *atTarget, tenant string, spec connections.NewRepoSpec, alts []string, spaceID, role string) (*connections.Repo, error) {
 	var repo *connections.Repo
 	var err error
 	for attempt := 0; ; attempt++ {
@@ -249,8 +287,8 @@ func (m *Manager) makeTargetRepo(ctx context.Context, gh connections.Provider, t
 		}
 		repo, err = gh.CreateRepo(ctx, tgt.plan, spec)
 		var ce *connections.Error
-		if err != nil && attempt == 0 && alt != "" && errors.As(err, &ce) && ce.Code == connections.CodeNameTaken {
-			spec.Name = alt
+		if err != nil && attempt < len(alts) && alts[attempt] != "" && errors.As(err, &ce) && ce.Code == connections.CodeNameTaken {
+			spec.Name = alts[attempt]
 			continue
 		}
 		break

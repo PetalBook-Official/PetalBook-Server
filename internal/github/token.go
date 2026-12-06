@@ -133,6 +133,23 @@ func (s *Service) lostAccess(ctx context.Context, r *store.Remote, checkMember b
 	if err != nil {
 		return nil, err
 	}
+	if r.TargetID != "" {
+		// A space in the site's storage organisation syncs through the site's
+		// installation, which is not its tenant's (nor a person's): the target
+		// it was made at names it.
+		t, err := store.GetStorageTarget(ctx, q, r.TargetID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return lost, nil
+		case err != nil:
+			return nil, err
+		case t.Owner == store.SiteOwner:
+			if t.InstallationID != r.InstallationID || claim.OwnerTenant != store.DefaultTenantID {
+				return lost, nil
+			}
+			return nil, nil
+		}
+	}
 	if !checkMember {
 		if (r.CredUserID != "" && claim.OwnerUser != r.CredUserID) || (r.CredUserID == "" && claim.OwnerTenant == "") {
 			return lost, nil

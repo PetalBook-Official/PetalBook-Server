@@ -21,7 +21,12 @@ const (
 	ModeServer = "server"
 	ModeOwn    = "own"
 	ModeTenant = "tenant"
+	ModeSite   = "site"
 )
+
+// ErrNoSiteStorage: the mode asked for stores the space in the site's storage
+// organisation, and the site has no usable one (409 no_site_storage).
+var ErrNoSiteStorage = errors.New("the site has no storage organization")
 
 // ErrNoStorageTarget: the mode asked for stores the space at the tenant's
 // storage target, and the tenant has none (409 no_storage_target).
@@ -57,7 +62,8 @@ type ModeRule struct {
 	// Locked is true when a lock leaves no choice.
 	Locked bool
 	// Missing are the allowed modes that cannot be used now ("tenant" while the
-	// organization has no storage target).
+	// organization has no storage target, "site" while the site has no storage
+	// organisation that works).
 	Missing []string
 }
 
@@ -82,6 +88,15 @@ func (m *Manager) ModeRule(ctx context.Context, tenantID string) (ModeRule, erro
 			out.Missing = []string{ModeTenant}
 		}
 	}
+	if slices.Contains(out.Allowed, ModeSite) {
+		ok, err := store.HasUsableSiteTarget(ctx, m.opt.Store.Q())
+		if err != nil {
+			return ModeRule{}, err
+		}
+		if !ok {
+			out.Missing = append(out.Missing, ModeSite)
+		}
+	}
 	return out, nil
 }
 
@@ -101,8 +116,8 @@ func (m *Manager) ResolveMode(ctx context.Context, userID, tenantID, asked strin
 	if m.single != nil {
 		return ModeServer, nil
 	}
-	if asked != "" && !slices.Contains([]string{ModeServer, ModeOwn, ModeTenant}, asked) {
-		return "", fmt.Errorf("%w: storage.mode is server, own or tenant", ErrInvalid)
+	if asked != "" && !slices.Contains([]string{ModeServer, ModeOwn, ModeTenant, ModeSite}, asked) {
+		return "", fmt.Errorf("%w: storage.mode is server, own, tenant or site", ErrInvalid)
 	}
 	rule, err := m.ModeRule(ctx, tenantID)
 	if err != nil {
@@ -124,6 +139,11 @@ func (m *Manager) ResolveMode(ctx context.Context, userID, tenantID, asked strin
 	case mode == ModeTenant:
 		if slices.Contains(rule.Missing, ModeTenant) {
 			return "", ErrNoStorageTarget
+		}
+		return mode, nil
+	case mode == ModeSite:
+		if slices.Contains(rule.Missing, ModeSite) {
+			return "", ErrNoSiteStorage
 		}
 		return mode, nil
 	case mode == ModeOwn && !hasRemote && !slices.Contains(rule.Allowed, ModeServer):
@@ -164,6 +184,8 @@ func modeWords(mode string) string {
 		return "only on the server"
 	case ModeOwn:
 		return "at a remote of its own"
+	case ModeSite:
+		return "in the site's storage organization"
 	}
 	return "at the organization's storage target"
 }

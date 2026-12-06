@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -33,6 +34,9 @@ type jobResp struct {
 	// Expires is when an export's file goes (null for any other job).
 	Expires *string        `json:"expires"`
 	MadeBy  recycleUserRef `json:"madeBy"`
+	// Result is what the rebuild from the site's storage organisation made: the
+	// spaces it made again, so they can be handed over.
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 func jobOf(j *store.Job) jobResp {
@@ -44,6 +48,9 @@ func jobOf(j *store.Job) jobResp {
 		Failed: f, Error: j.Error, Created: rfc3339(j.Created), Updated: rfc3339(j.Updated), MadeBy: recycleUserRef{j.MadeBy, j.MadeByName}}
 	if j.Kind == bulkKindName {
 		out.Action = bulkParamsOf(j).Action
+	}
+	if j.Kind == store.JobSiteRebuild && len(j.Result) > 0 {
+		out.Result = j.Result
 	}
 	if !j.Expires.IsZero() {
 		e := rfc3339(j.Expires)
@@ -63,19 +70,23 @@ func jobKeyOf(kind string) authz.Key {
 		return authz.TenantRecycleRead
 	case store.JobAuditPurge:
 		return authz.SiteAuditPurge
+	case store.JobSiteRebuild:
+		return authz.SiteStorageManage
 	}
 	return authz.TenantBulkRun
 }
 
 // jobKinds are the kinds a person may follow, in a list.
-var jobKinds = []string{bulkKindName, store.JobExport, store.JobRecycleMove, store.JobRecycleRestore, store.JobRecyclePurge, store.JobAuditPurge, store.JobStorageMove}
+var jobKinds = []string{bulkKindName, store.JobExport, store.JobRecycleMove, store.JobRecycleRestore, store.JobRecyclePurge, store.JobAuditPurge, store.JobStorageMove, store.JobSiteRebuild}
 
 func (s *server) adminGetJob(c *call) {
 	j, err := s.jobs.Get(c.r.Context(), c.reach(), c.r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) && c.can(authz.SiteAuditPurge) {
-		// A purge is the site's job (no tenant sees it): whoever holds the key
-		// that starts it follows it, whatever their own tenant.
-		if j, err = s.jobs.Get(c.r.Context(), store.AllTenants(), c.r.PathValue("id")); err == nil && j.Kind != store.JobAuditPurge {
+	if errors.Is(err, store.ErrNotFound) && (c.can(authz.SiteAuditPurge) || c.can(authz.SiteStorageManage)) {
+		// A purge and a rebuild of the site's storage organisation are the
+		// site's jobs (no tenant sees them): whoever holds the key that starts
+		// one follows it, whatever their own tenant.
+		if j, err = s.jobs.Get(c.r.Context(), store.AllTenants(), c.r.PathValue("id")); err == nil &&
+			!(j.Kind == store.JobAuditPurge && c.can(authz.SiteAuditPurge)) && !(j.Kind == store.JobSiteRebuild && c.can(authz.SiteStorageManage)) {
 			err = store.ErrNotFound
 		}
 	}
@@ -117,7 +128,7 @@ func (s *server) adminListJobs(c *call) {
 			known = known || kk == k
 		}
 		if !known {
-			writeError(c.w, http.StatusBadRequest, "invalid", "Kind is bulk, export, recycle.move, recycle.restore, recycle.purge, audit.purge or storage.move.")
+			writeError(c.w, http.StatusBadRequest, "invalid", "Kind is bulk, export, recycle.move, recycle.restore, recycle.purge, audit.purge, storage.move or storage.rebuild.")
 			return
 		}
 		kinds = []string{k}

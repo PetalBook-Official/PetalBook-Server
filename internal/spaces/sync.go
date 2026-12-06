@@ -328,7 +328,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	contentSuffixed := false
 	if tgt != nil {
 		spec := connections.NewRepoSpec{Name: g.Name, Private: true, Description: g.Description, Topics: targetTopics}
-		if repo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, suffixed(g.Name, stg.ID()), stg.ID(), store.RoleContent); err != nil {
+		if repo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, tgt.alts(g.Name, stg.ID()), stg.ID(), store.RoleContent); err != nil {
 			return Info{}, err
 		}
 		if repo.Name != g.Name {
@@ -399,11 +399,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	if assetsName != "" && g.Create {
 		if tgt != nil {
 			spec := connections.NewRepoSpec{Name: assetsName, Private: true, Description: tgt.describeAssets(stg.Name(), stg.ID(), tenantID), Topics: targetTopics}
-			alt := ""
+			var alts []string
 			if !contentSuffixed { // else the name is as long as it may be
-				alt = suffixed(g.Name, stg.ID()) + "-assets"
+				alts = tgt.assetsAlts(g.Name, stg.ID())
 			}
-			arepo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, alt, stg.ID(), store.RoleAssets)
+			arepo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, alts, stg.ID(), store.RoleAssets)
 			if err == nil {
 				madeRepos++
 			}

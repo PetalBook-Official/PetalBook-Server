@@ -14,6 +14,10 @@ const (
 	TargetRepoUsed     = "used"     // a space follows it
 	TargetRepoReleased = "released" // its space was purged: the repository is kept, untouched
 	TargetRepoLeft     = "left"     // a failed creation could not delete it: the tenant is told
+	// TargetRepoBehind: a space moved out of the site's organisation and left
+	// it there; the server deletes it once recycle.days have passed and no space
+	// points to it.
+	TargetRepoBehind = "behind"
 )
 
 // TargetRepo is a repository made at a storage target.

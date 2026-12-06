@@ -1100,6 +1100,12 @@ func (m *Manager) Stage(name string, author Identity) (*Staged, error) {
 // stage is Stage for a space whose space.yml records who it is: ident has the
 // tenant, and the space's id (made here) is added.
 func (m *Manager) stage(name string, author Identity, ident *space.Identity) (*Staged, error) {
+	return m.stageAs("", name, author, ident)
+}
+
+// stageAs is stage for a space that has an id already (a space made again from
+// its repository, siterebuild.go): wantID, or "" for a new one.
+func (m *Manager) stageAs(wantID, name string, author Identity, ident *space.Identity) (*Staged, error) {
 	if m.single != nil {
 		return nil, errors.New("single-user mode has one space")
 	}
@@ -1113,12 +1119,15 @@ func (m *Manager) stage(name string, author Identity, ident *space.Identity) (*S
 	var id, root, state string
 	for i := 0; ; i++ {
 		id = page.NewID(m.opt.Now())
+		if wantID != "" {
+			id = wantID
+		}
 		root, state = m.paths(id)
 		// The mark comes first, so whatever a crash leaves of this space on
 		// disk is marked; see SweepStaged.
 		mark, err := os.OpenFile(m.stagedMark(id), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err != nil {
-			if os.IsExist(err) && i < 10 {
+			if os.IsExist(err) && i < 10 && wantID == "" {
 				continue
 			}
 			return nil, err
@@ -1129,7 +1138,7 @@ func (m *Manager) stage(name string, author Identity, ident *space.Identity) (*S
 			break
 		}
 		os.Remove(m.stagedMark(id))
-		if !os.IsExist(err) || i >= 10 {
+		if !os.IsExist(err) || i >= 10 || wantID != "" {
 			return nil, err
 		}
 	}
@@ -1294,9 +1303,13 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 	if err != nil {
 		return Info{}, err
 	}
-	if resolved == ModeTenant {
+	switch resolved {
+	case ModeTenant:
 		// Stored at the organisation's target: a repository is made there with the space.
 		return m.createAtTarget(ctx, userID, tenantID, name, inbox)
+	case ModeSite:
+		// Stored in the site's organisation: its repository is made there with the space.
+		return m.createAtSite(ctx, userID, tenantID, name, inbox)
 	}
 	if err := m.CheckNewSpace(ctx, userID, "", ""); err != nil {
 		return Info{}, err

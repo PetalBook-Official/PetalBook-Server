@@ -30,9 +30,9 @@ func (m *Manager) MemberRole(ctx context.Context, userID, spaceID string) (strin
 }
 
 // EffectiveStorage is where a new space of the tenant would be made: its mode
-// and, for "tenant", the storage target in use. Usable is false when the mode
-// is "tenant" and the organisation has no target that works (nothing can be
-// moved to a place that is not there).
+// and, for "tenant" and "site", the storage target in use. Usable is false when
+// the mode is "tenant" (or "site") and there is no target that works (nothing
+// can be moved to a place that is not there).
 type EffectiveStorage struct {
 	Mode, Target string
 	Usable       bool
@@ -50,8 +50,12 @@ func (m *Manager) EffectiveStorage(ctx context.Context, tenantID string) (Effect
 		return EffectiveStorage{}, err
 	}
 	out := EffectiveStorage{Mode: r.Default, Usable: true}
-	if r.Default == ModeTenant {
-		t, err := store.InUseStorageTarget(ctx, m.opt.Store.Q(), tenantID)
+	if r.Default == ModeTenant || r.Default == ModeSite {
+		owner := tenantID
+		if r.Default == ModeSite {
+			owner = store.SiteOwner
+		}
+		t, err := store.InUseStorageTarget(ctx, m.opt.Store.Q(), owner)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			out.Usable = false

@@ -36,6 +36,12 @@ package spaces
 //     switched;
 //  6. one transaction: the remote rows, the repositories the space uses.
 //
+// Moving to "site" is moving to "tenant" at the target of the site's storage
+// organisation (the repositories are named and made there as a space made there
+// has them), after the check of the quota; a move out of "site" leaves its
+// repositories where they are, recorded, for the server to delete once
+// recycle.days have passed (sitedelete.go).
+//
 // Moving to "server": the history is completed, the attachment repository
 // (when it was never used) is taken away, and the remote is disconnected.
 // Attachments that went to an attachment repository cannot come back into the
@@ -190,8 +196,8 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 	if m.single != nil {
 		return nil, ErrNotFound
 	}
-	if !slices.Contains([]string{ModeServer, ModeOwn, ModeTenant}, to) {
-		return nil, fmt.Errorf("%w: mode is server, own or tenant", ErrInvalid)
+	if !slices.Contains([]string{ModeServer, ModeOwn, ModeTenant, ModeSite}, to) {
+		return nil, fmt.Errorf("%w: mode is server, own, tenant or site", ErrInvalid)
 	}
 	q := m.opt.Store.Q()
 	row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), id) // the caller has judged who may move it
@@ -214,6 +220,12 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 	pl := &MovePlan{SpaceID: id, Name: row.Name, TenantID: row.TenantID, From: from, FromTarget: fromTarget, To: to}
 	if row.SizeBytes != nil {
 		pl.Bytes = *row.SizeBytes
+	}
+	if to == ModeSite {
+		// The quota first: what is stored with us counts.
+		if err := m.checkSiteQuota(ctx, id, row, from); err != nil {
+			return nil, err
+		}
 	}
 	rule, err := m.ModeRule(ctx, row.TenantID)
 	if err != nil {
@@ -241,6 +253,18 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		}
 		if from == ModeTenant && fromTarget == t.ID {
 			return nil, moveConflict("it is stored at the organization's storage target already")
+		}
+		pl.Target = t
+		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err == nil && a.URL != "" && m.moveActive(ctx, a) {
+			return nil, fmt.Errorf("%w: its attachments are being moved into their repository", ErrMoveBusy)
+		}
+	case ModeSite:
+		t, err := m.siteTarget(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if from == ModeSite && fromTarget == t.ID {
+			return nil, moveConflict("it is stored in the site's storage organization already")
 		}
 		pl.Target = t
 		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err == nil && a.URL != "" && m.moveActive(ctx, a) {
@@ -274,6 +298,8 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 			return nil, moveConflict("it follows a remote of its own already")
 		case ModeTenant:
 			return nil, moveConflict("a space made at the organization's storage target stays at it; move it to the server first, then connect a remote of its own")
+		case ModeSite:
+			return nil, moveConflict("a space made in the site's storage organization stays in it; move it to the server first, then connect a remote of its own")
 		}
 	}
 	return pl, nil
@@ -415,7 +441,7 @@ func (m *Manager) RunMove(ctx context.Context, req MoveRequest, jobID string, p 
 	}
 	r := &moveRun{m: m, pl: pl, req: req, job: jobID, step: step}
 	switch pl.To {
-	case ModeTenant:
+	case ModeTenant, ModeSite:
 		err = r.toTenant(ctx)
 	case ModeServer:
 		err = r.toServer(ctx)
@@ -583,7 +609,13 @@ func (r *moveRun) toServer(ctx context.Context) error {
 				return err
 			}
 		}
-		return store.DeleteRemote(dctx, q, id, store.RoleContent)
+		if err := store.DeleteRemote(dctx, q, id, store.RoleContent); err != nil {
+			return err
+		}
+		// A space that was in the site's organisation leaves its repositories
+		// there: recorded, deleted after recycle.days.
+		_, err := store.LeaveSiteReposBehind(dctx, q, id, m.opt.Now())
+		return err
 	})
 	if err != nil {
 		// The rows still say the old remote: the engine follows it again.
@@ -786,6 +818,17 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 
 	// 2. The repositories at the target.
 	tgt := &atTarget{t: *t, plan: &connections.Plan{Owner: t.Namespace, Org: t.Namespace, Via: connections.ViaApp, UserID: r.req.By, InstallationID: t.InstallationID}}
+	if t.Owner == store.SiteOwner {
+		// In the site's organisation the names start with the owner's: the tenant's
+		// slug, or the first owner's username for the default tenant.
+		person := r.req.By
+		if u, _, err := store.SpaceOwner(ctx, q, id); err == nil && u != nil {
+			person = u.ID
+		}
+		if tgt, err = m.siteAtTarget(ctx, t, pl.TenantID, person, r.req.By); err != nil {
+			return err
+		}
+	}
 	n := 1
 	if hasAssets {
 		n = 2
@@ -811,7 +854,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	}()
 	name := tgt.nameOf(pl.Name, id)
 	spec := connections.NewRepoSpec{Name: name, Private: true, Description: tgt.describe(pl.Name, id, pl.TenantID), Topics: targetTopics}
-	repo, err := m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, spec, suffixed(name, id), id, store.RoleContent)
+	repo, err := m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, spec, tgt.alts(name, id), id, store.RoleContent)
 	if err != nil {
 		return targetFailure(err)
 	}
@@ -821,12 +864,12 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	var arepo *connections.Repo
 	if hasAssets {
 		aname := repo.Name + "-assets"
-		alt := ""
+		var alts []string
 		if !contentSuffixed {
-			alt = suffixed(name, id) + "-assets"
+			alts = tgt.assetsAlts(name, id)
 		}
 		aspec := connections.NewRepoSpec{Name: aname, Private: true, Description: tgt.describeAssets(pl.Name, id, pl.TenantID), Topics: targetTopics}
-		if arepo, err = m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, aspec, alt, id, store.RoleAssets); err != nil {
+		if arepo, err = m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, aspec, alts, id, store.RoleAssets); err != nil {
 			return targetFailure(err)
 		}
 		created = append(created, arepo)
@@ -988,6 +1031,13 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 				return err
 			}
 		}
+		if pl.From == ModeSite {
+			// Moving from one target of the site to another: the old repositories
+			// stay, and are left behind (before the new ones are the space's).
+			if _, err := store.LeaveSiteReposBehind(dctx, q, id, m.opt.Now()); err != nil {
+				return err
+			}
+		}
 		ids := []int64{repo.ID}
 		if arepo != nil {
 			ids = append(ids, arepo.ID)
@@ -995,12 +1045,22 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		if err := store.UseTargetRepos(dctx, q, t.ID, id, ids...); err != nil {
 			return err
 		}
-		return store.PutRemote(dctx, q, newRow)
+		if err := store.PutRemote(dctx, q, newRow); err != nil {
+			return err
+		}
+		if t.Owner == store.SiteOwner {
+			// Measured in the organisation before anything else is.
+			return store.QueueSizeNow(dctx, q, id)
+		}
+		return nil
 	})
 	if err != nil {
 		return revert(err)
 	}
 	committed = true
+	if t.Owner == store.SiteOwner {
+		m.recordSiteIdentity(sp, id, pl.TenantID)
+	}
 	g.release()
 	m.setSync(id, newRow.State)
 	m.dropFacts(id)

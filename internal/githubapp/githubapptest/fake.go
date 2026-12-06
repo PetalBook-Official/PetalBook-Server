@@ -31,6 +31,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -153,7 +154,9 @@ type Repo struct {
 	Private bool
 	Desc    string
 	Topics  []string
-	hide    int // Git requests still answered "not found"
+	// SizeKB is the size GitHub reports for the repository, in kilobytes.
+	SizeKB int64
+	hide   int // Git requests still answered "not found"
 }
 
 // repoPerms is the "permissions" of a repository in GitHub's answers.
@@ -918,7 +921,7 @@ func (f *Fake) repoJSON(repo *Repo, push bool) map[string]any {
 		}
 	}
 	return map[string]any{"id": repo.ID, "name": repo.Name, "full_name": repo.Owner + "/" + repo.Name, "private": repo.Private,
-		"default_branch": "main", "html_url": f.URL + "/" + repo.Owner + "/" + repo.Name,
+		"default_branch": "main", "html_url": f.URL + "/" + repo.Owner + "/" + repo.Name, "description": repo.Desc, "topics": append([]string{}, repo.Topics...), "size": repo.SizeKB,
 		"owner": map[string]any{"id": id, "login": repo.Owner, "type": typ}, "permissions": repoPerms{Push: push, Admin: push, Pull: true}}
 }
 
@@ -1004,6 +1007,10 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 		f.createRepo(w, r, p, "")
 	case r.Method == "GET" && len(seg) == 3 && seg[0] == "repos":
 		f.getRepo(w, p, seg[1], seg[2])
+	case r.Method == "GET" && len(seg) == 2 && seg[0] == "repositories":
+		f.getRepoByID(w, p, seg[1])
+	case r.Method == "GET" && len(seg) >= 5 && seg[0] == "repos" && seg[3] == "contents":
+		f.getContents(w, p, seg[1], seg[2], strings.Join(seg[4:], "/"))
 	case r.Method == "DELETE" && len(seg) == 3 && seg[0] == "repos":
 		f.deleteRepo(w, p, seg[1], seg[2])
 	case r.Method == "PUT" && len(seg) == 4 && seg[0] == "repos" && seg[3] == "topics":
@@ -1308,6 +1315,59 @@ func (f *Fake) getRepo(w http.ResponseWriter, p principal, owner, name string) {
 		writeJSON(w, 200, f.repoJSON(rp, p.inst.perms["contents"] == "write"))
 	default:
 		apiError(w, 403, "Resource not accessible")
+	}
+}
+
+// getRepoByID reads a repository by its id, as GET /repositories/{id} does.
+func (f *Fake) getRepoByID(w http.ResponseWriter, p principal, idStr string) {
+	id, _ := strconv.ParseInt(idStr, 10, 64)
+	f.mu.Lock()
+	var rp *Repo
+	for _, x := range f.repos {
+		if x.ID == id {
+			rp = x
+		}
+	}
+	f.mu.Unlock()
+	if rp == nil {
+		apiError(w, 404, "Not Found")
+		return
+	}
+	f.getRepo(w, p, rp.Owner, rp.Name)
+}
+
+// getContents reads a file of the repository's branch main, as the contents API
+// does: base64 in a JSON body; 404 for a path that is not there.
+func (f *Fake) getContents(w http.ResponseWriter, p principal, owner, name, path string) {
+	f.mu.Lock()
+	rp := f.repos[strings.ToLower(owner+"/"+name)]
+	if rp == nil || p.kind != "installation" || !f.reaches(f.installs[p.inst.install], rp) {
+		f.mu.Unlock()
+		apiError(w, 404, "Not Found")
+		return
+	}
+	if p.inst.perms["contents"] == "" {
+		f.mu.Unlock()
+		apiError(w, 403, "Resource not accessible by integration")
+		return
+	}
+	dir := filepath.Join(f.gitRoot, strings.ToLower(rp.Owner), strings.ToLower(rp.Name)+".git")
+	f.mu.Unlock()
+	out, err := exec.Command("git", "--git-dir", dir, "show", "main:"+path).Output()
+	if err != nil {
+		apiError(w, 404, "Not Found")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"type": "file", "size": len(out), "encoding": "base64", "name": filepath.Base(path), "path": path,
+		"content": base64.StdEncoding.EncodeToString(out)})
+}
+
+// SetRepoSize sets the size GitHub reports for a repository, in kilobytes.
+func (f *Fake) SetRepoSize(full string, kb int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r := f.repos[strings.ToLower(full)]; r != nil {
+		r.SizeKB = kb
 	}
 }
 

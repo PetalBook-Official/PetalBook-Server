@@ -161,7 +161,7 @@ type confirmRequest struct {
 	Domain string `json:"domain"`
 	// Emergency is what set_emergency would make of the person Users names (with Tenant).
 	Emergency bool `json:"emergency"`
-	// Mode is where move_storage moves the spaces: tenant or server.
+	// Mode is where move_storage moves the spaces: tenant, site or server.
 	Mode string `json:"mode"`
 }
 
@@ -193,6 +193,8 @@ var confirmActions = map[string]string{
 	"export": "spaces+items",
 	// Moving spaces to another storage mode (storagemove.go).
 	"move_storage": "spaces",
+	// Rebuilding spaces from the site's storage organisation (storagesite.go).
+	"rebuild_site": "site",
 	// Switching a feature off that is in use (capabilities.go).
 	"change_capabilities": "key",
 	// Cancelling the pending requests to join by a domain (domains.go).
@@ -212,6 +214,8 @@ func (r confirmRequest) idList() []string {
 		return r.Items
 	case "spaces+items":
 		return append(append([]string(nil), r.Spaces...), r.Items...)
+	case "site":
+		return []string{"site-target"}
 	case "key":
 		if r.Key == "" {
 			return nil
@@ -331,6 +335,12 @@ func (s *server) planFor(c *call, req confirmRequest) (confirmPlan, bool) {
 			return confirmPlan{}, false
 		}
 		return s.planUsers(c, sc, req)
+	case "site":
+		if !c.can(authz.SiteStorageManage) {
+			writeError(c.w, http.StatusNotFound, "not_found", "No such action.")
+			return confirmPlan{}, false
+		}
+		return s.planRebuildSite(c)
 	case "key":
 		return s.planCapabilities(c, req)
 	case "domain":

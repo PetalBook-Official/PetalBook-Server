@@ -46,6 +46,8 @@ var registered = []Kind{
 	{Name: "github_installation_disconnected", Category: Security},
 	// An organisation's storage target (3.6): set, changed, checked or broken by GitHub.
 	{Name: "storage_target_changed", Category: Security},
+	// The site's storage organisation (3.6): set, changed, checked or removed.
+	{Name: "site_storage_target_changed", Category: Security, Visibility: Site},
 	{Name: "provider_created", Sensitive: true, Category: Security, Visibility: Site},
 	{Name: "provider_changed", Sensitive: true, Category: Security, Visibility: Site},
 	{Name: "provider_deleted", Sensitive: true, Category: Security, Visibility: Site},
@@ -157,6 +159,9 @@ var registered = []Kind{
 	{Name: "space_unarchived", Category: Admin},
 	// A space moved between storage modes or targets (3.6): its tenant sees it.
 	{Name: "space_storage_moved", Category: Admin},
+	// A repository in the site's storage organisation deleted (3.6): a purge of its
+	// space, or a move out of "site" after recycle.days.
+	{Name: "space_repo_deleted", Category: Admin},
 	{Name: "storage_reclaimed", Category: Admin, Visibility: Site},
 	// Restore waits rose above their target and reclaiming slowed, or fell back.
 	{Name: "storage_waits_high", Category: Admin, Visibility: Site},

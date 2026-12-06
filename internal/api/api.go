@@ -584,6 +584,8 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeJSON(w, http.StatusConflict, body)
 	case errors.As(err, &pue):
 		writeJSON(w, http.StatusConflict, errorBody{Error: "partial_unsupported", Message: pue.Error(), Provider: pue.Provider, Host: pue.Host})
+	case errors.Is(err, spaces.ErrNoSiteStorage):
+		writeError(w, http.StatusConflict, "no_site_storage", "The site has no storage organization to make a space in: pick another storage mode.")
 	case errors.Is(err, spaces.ErrNoStorageTarget):
 		writeError(w, http.StatusConflict, "no_storage_target", "This organization has no storage target to make a space at: ask its administrators to set one up, or pick another storage mode.")
 	case errors.As(err, &full):
