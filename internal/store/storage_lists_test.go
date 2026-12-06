@@ -294,7 +294,8 @@ func TestLastActiveIsWrittenOnceAnHour(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		twoTenants(t, st)
-		t0 := time.Now().Truncate(time.Millisecond)
+		// Midday: from t0 an hour later is the same UTC day (the first activity of a new day is written whatever the hour).
+		t0 := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 		if err := st.NoteActive(ctx, "Ua", "", t0); err != nil {
 			t.Fatal(err)
 		}
