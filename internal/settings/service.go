@@ -59,7 +59,9 @@ type Service struct {
 	byK  map[string]*Def
 	bmu  sync.RWMutex // the bindings are set while the servers of one store start, and read at any time
 	bind map[string]SiteBinding
-	now  func() time.Time
+	// clock is the time, held atomically: tests set it (SetClock) while a
+	// background reader of the settings may be running.
+	clock atomic.Pointer[func() time.Time]
 
 	// guard is the check of a billing rule that would switch a feature off (UseGuard).
 	guard atomic.Pointer[func(ctx context.Context, tenant, key string) error]
@@ -160,8 +162,10 @@ func Of(st *store.Store) *Service {
 
 // New makes the service over the Definitions.
 func New(st *store.Store) *Service {
-	s := &Service{st: st, byK: map[string]*Def{}, bind: map[string]SiteBinding{}, now: time.Now, revCheck: RevCheck, boot: strconv.FormatInt(time.Now().UnixNano(), 36),
+	s := &Service{st: st, byK: map[string]*Def{}, bind: map[string]SiteBinding{}, revCheck: RevCheck, boot: strconv.FormatInt(time.Now().UnixNano(), 36),
 		afterFunc: func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) }}
+	clock := time.Now
+	s.clock.Store(&clock)
 	s.defs = Definitions()
 	for _, d := range s.defs {
 		s.byK[d.Key] = d
@@ -266,9 +270,12 @@ func (s *Service) Site(ctx context.Context) (map[string]*Effective, uint64, erro
 	return p.m, p.serial, nil
 }
 
+// now is the service's clock.
+func (s *Service) now() time.Time { return (*s.clock.Load())() }
+
 // SetClock sets the clock (tests).
 func (s *Service) SetClock(now func() time.Time) {
-	s.now = now
+	s.clock.Store(&now)
 	s.lastCheck.Store(0) // the revision is looked at again, by the new clock
 }
 
