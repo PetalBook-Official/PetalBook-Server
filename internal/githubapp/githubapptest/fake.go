@@ -12,6 +12,7 @@
 package githubapptest
 
 import (
+	"context"
 	"crypto"
 	"crypto/hmac"
 	"crypto/rand"
@@ -31,7 +32,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -1360,7 +1360,7 @@ func (f *Fake) getContents(w http.ResponseWriter, p principal, owner, name, path
 	}
 	dir := filepath.Join(f.gitRoot, strings.ToLower(rp.Owner), strings.ToLower(rp.Name)+".git")
 	f.mu.Unlock()
-	out, err := exec.Command("git", "--git-dir", dir, "show", "main:"+path).Output()
+	out, _, err := gitstore.New(gitstore.Options{Dir: dir}).ReadBlob(context.Background(), "main", path)
 	if err != nil {
 		apiError(w, 404, "Not Found")
 		return
