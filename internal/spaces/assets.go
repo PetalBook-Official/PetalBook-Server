@@ -408,6 +408,50 @@ func (b backend) Put(ctx context.Context, files []space.AssetFile, author, commi
 	return b.r.Put(ctx, fs, author, committer, msg)
 }
 
+// The attachment repository takes part in the removal of attachments no page
+// refers to (space.AssetCleaner). While the attachments of the space are being
+// copied into it, the space's own assets/ and the repository both hold files
+// and neither is the whole: nothing is listed and nothing is removed or put
+// back then.
+
+var _ space.AssetCleaner = backend{}
+
+func (b backend) Files() []space.AssetListing {
+	if !b.Direct() {
+		return nil
+	}
+	return b.r.Listing()
+}
+
+func (b backend) Added(ctx context.Context) (map[string]time.Time, error) {
+	return b.r.Added(ctx)
+}
+
+func (b backend) copying() error {
+	if b.Direct() {
+		return nil
+	}
+	return &space.UnavailableError{Msg: "The attachments of this space are being copied into the attachment repository; try again when that is done."}
+}
+
+func (b backend) Remove(ctx context.Context, rels []string, message string, author, committer gitstore.Identity) (string, error) {
+	if err := b.copying(); err != nil {
+		return "", err
+	}
+	return b.r.RemoveFiles(ctx, rels, message, author, committer)
+}
+
+func (b backend) Removals(ctx context.Context) ([]space.AssetRemoval, error) {
+	return b.r.Removals(ctx)
+}
+
+func (b backend) Restore(ctx context.Context, files []space.AssetRestore, message string, author, committer gitstore.Identity) (string, error) {
+	if err := b.copying(); err != nil {
+		return "", err
+	}
+	return b.r.RestoreFiles(ctx, files, message, author, committer)
+}
+
 // attachAssets gives a space that was just opened its attachment repository.
 // Nothing here touches the network: the table is what the last refresh left,
 // and a refresh follows in the background.
