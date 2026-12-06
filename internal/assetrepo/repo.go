@@ -143,6 +143,18 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 			}
 		}
 	}
+	if meta.IsRepo(ctx) && isOwnRepo(o.Dir) {
+		// A clone of another repository (a crash in the middle of a swap left
+		// it here) is not this one: what it knows of its remote would be read
+		// as this repository's files. It holds nothing of its own (every
+		// attachment is pushed before it counts), so it starts afresh.
+		if was := meta.RemoteURL(ctx); was != "" && was != o.URL {
+			o.Logger.Warn("the directory of an attachment repository held a clone of another repository; starting afresh", "dir", o.Dir)
+			if err := os.RemoveAll(o.Dir); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if !meta.IsRepo(ctx) || !isOwnRepo(o.Dir) {
 		if err := os.MkdirAll(o.Dir, 0o755); err != nil {
 			return nil, err

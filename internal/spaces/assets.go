@@ -254,6 +254,9 @@ func (m *Manager) openAssetRepo(ctx context.Context, id string, row *store.Remot
 	if cache == nil {
 		return nil, errors.New("the attachment cache is not available")
 	}
+	// What a swap cut short by a crash left aside (the caller holds the
+	// space's open lock, as a swap does).
+	os.RemoveAll(m.assetsDir(id) + ".old")
 	return assetrepo.Open(ctx, assetrepo.Options{
 		Space: id, Dir: m.assetsDir(id), URL: row.URL, Branch: row.Branch,
 		Cred: m.credential(id, row), Cache: cache, Status: assetStatusOf(row),
@@ -900,6 +903,7 @@ func (m *Manager) assetsGone(id string) {
 	l.Lock()
 	m.forgetAssetRepo(id)
 	os.RemoveAll(m.assetsDir(id))
+	os.RemoveAll(m.assetsDir(id) + ".old")
 	l.Unlock()
 	if c := m.AssetCache(); c != nil {
 		c.DropSpace(id)
