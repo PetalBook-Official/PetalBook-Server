@@ -97,6 +97,27 @@ func moveConflict(format string, a ...any) error {
 type storageMoves struct {
 	mu     sync.Mutex
 	active map[string]string // space id -> the job that moves it ("" for one a bulk job runs)
+	// last is the latest move job started here for each space, so its owners
+	// (who may not read the administration's jobs) can follow it. Memory only:
+	// after a restart a move reads interrupted and the space is where it was,
+	// so there is nothing left to follow.
+	last map[string]string
+}
+
+// LastStorageMove is the latest move of the space started since the server
+// started (nil when there is none).
+func (m *Manager) LastStorageMove(ctx context.Context, id string) (*store.Job, error) {
+	m.sm.mu.Lock()
+	jid := m.sm.last[id]
+	m.sm.mu.Unlock()
+	if jid == "" {
+		return nil, nil
+	}
+	j, err := m.runner().Get(ctx, store.AllTenants(), jid)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	return j, err
 }
 
 func (m *Manager) storageMoving(id string) bool {
@@ -321,6 +342,14 @@ func (m *Manager) StartStorageMove(ctx context.Context, req MoveRequest) (*store
 		MadeBy: req.By, MadeByName: req.ByName, Capacity: req.Capacity, SiteOnly: req.SiteOnly, Params: params, Total: moveSteps})
 	if errors.Is(err, store.ErrJobLocked) {
 		return nil, fmt.Errorf("%w: another job is changing where the space's files are kept", ErrMoveBusy)
+	}
+	if err == nil && j != nil {
+		m.sm.mu.Lock()
+		if m.sm.last == nil {
+			m.sm.last = map[string]string{}
+		}
+		m.sm.last[pl.SpaceID] = j.ID
+		m.sm.mu.Unlock()
 	}
 	return j, err
 }

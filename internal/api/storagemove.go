@@ -20,6 +20,7 @@ var storageMoveRoutes = []route{
 	{"GET", "/api/admin/tenants/{tenant}/storage/moves", needs(authz.TenantStorageRead).always(), true, false, false, (*server).tenantStorageMoves},
 	// Owners, and administrators who need not be members: judged in the handler.
 	{"POST", "/api/spaces/{space}/storage/move", signedIn.always(), true, false, false, (*server).moveSpaceStorage},
+	{"GET", "/api/spaces/{space}/storage/move", signedIn.always(), true, false, false, (*server).spaceStorageMove},
 }
 
 func init() { routeTable = append(routeTable, storageMoveRoutes...) }
@@ -127,18 +128,8 @@ func (s *server) moveSpaceStorage(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	admin := c.p.Access.Can(authz.TenantSpacesManage, row.TenantID)
-	role, member := s.spaces.MemberRole(ctx, c.user().ID, id)
-	switch {
-	case admin || (member && role == perm.Owner):
-	case member:
-		s.fail(c.w, spaces.ErrForbidden)
-		return
-	default:
-		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
-		return
-	}
-	if !s.enter(c, row.TenantID) {
+	admin, ok := s.mayMove(c, row.TenantID, id)
+	if !ok {
 		return
 	}
 	switch req.Mode {
@@ -166,6 +157,64 @@ func (s *server) moveSpaceStorage(c *call) {
 		return
 	}
 	writeJSON(c.w, http.StatusAccepted, struct {
+		Job jobResp `json:"job"`
+	}{jobOf(job)})
+}
+
+// mayMove is who may move a space or follow its move: its owners, its tenant's
+// administrators and the site's. A member who is not an owner is 403; anyone
+// else learns nothing of the space (404).
+func (s *server) mayMove(c *call, tenant, id string) (admin, ok bool) {
+	admin = c.p.Access.Can(authz.TenantSpacesManage, tenant)
+	role, member := s.spaces.MemberRole(c.r.Context(), c.user().ID, id)
+	switch {
+	case admin || (member && role == perm.Owner):
+	case member:
+		s.fail(c.w, spaces.ErrForbidden)
+		return false, false
+	default:
+		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
+		return false, false
+	}
+	if !s.enter(c, tenant) {
+		return false, false
+	}
+	return admin, true
+}
+
+// spaceStorageMove answers GET /api/spaces/{space}/storage/move: the latest
+// move of the space since the server started, for its owners (who cannot read
+// the administration's jobs): how far it came and, when it failed, why. 404
+// no_move when there is none.
+func (s *server) spaceStorageMove(c *call) {
+	id := c.r.PathValue("space")
+	if s.single {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
+		return
+	}
+	ctx := c.r.Context()
+	row, err := store.GetAdminSpace(ctx, s.opt.Store.Q(), store.AllTenants(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
+			return
+		}
+		s.fail(c.w, err)
+		return
+	}
+	if _, ok := s.mayMove(c, row.TenantID, id); !ok {
+		return
+	}
+	job, err := s.spaces.LastStorageMove(ctx, id)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if job == nil {
+		writeError(c.w, http.StatusNotFound, "no_move", "The space has not been moved since the server started.")
+		return
+	}
+	writeJSON(c.w, http.StatusOK, struct {
 		Job jobResp `json:"job"`
 	}{jobOf(job)})
 }

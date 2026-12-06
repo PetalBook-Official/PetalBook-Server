@@ -80,6 +80,7 @@ var routeAccessAdded = map[string][4]string{
 	// handler (a space's owners, its tenant's administrators, the site's); never a token's.
 	"GET /api/admin/tenants/{tenant}/storage/moves": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"POST /api/spaces/{space}/storage/move":         {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/spaces/{space}/storage/move":          {"ok", "ok", "ok", "403 token_scope"},
 	// The session's current organisation (3.7 PR 5): a person's own, never a token's.
 	"PUT /api/session/tenant": {"ok", "ok", "ok", "403 token_scope"},
 	// The roles a space offers its members (space roles): who manages the space's members (the members permission),

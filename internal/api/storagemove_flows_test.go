@@ -341,6 +341,11 @@ func TestAFailedVerificationLeavesTheSpaceOnItsOldRemote(t *testing.T) {
 		if j["state"] != "failed" || !strings.Contains(j["error"].(string), "does not hold") {
 			t.Fatalf("%v", j)
 		}
+		// The owner, who cannot read the administration's jobs, sees that it failed and why.
+		st := f.memB.do("GET", "/api/spaces/"+sid+"/storage/move", nil).want(t, 200, "").body["job"].(map[string]any)
+		if st["state"] != "failed" || !strings.Contains(st["error"].(string), "does not hold") {
+			t.Fatalf("the owner's view of the failed move: %v", st)
+		}
 		base := "/api/spaces/" + sid
 		f.memB.do("GET", base+"/remote", nil).want(t, 404, "not_found")
 		if got := f.memB.do("GET", base+"/pages/"+pid, nil).want(t, 200, "").body["body"].(string); !strings.Contains(got, "one") {
@@ -395,6 +400,12 @@ func TestWhoMayMoveASpace(t *testing.T) {
 		// organisation's administrator, are told there is no such space.
 		startMove(editor, sid, "tenant").want(t, 403, "no_permission")
 		startMove(stranger, sid, "tenant").want(t, 404, "not_found")
+		// Following a move: the same people; nothing to follow before one.
+		status := "/api/spaces/" + sid + "/storage/move"
+		f.memB.do("GET", status, nil).want(t, 404, "no_move")
+		editor.do("GET", status, nil).want(t, 403, "no_permission")
+		stranger.do("GET", status, nil).want(t, 404, "not_found")
+		f.admA.do("GET", status, nil).want(t, 404, "not_found")
 		startMove(f.admA, sid, "tenant").want(t, 404, "not_found")
 		startMove(f.memB, "NOSUCHSPACE", "tenant").want(t, 404, "not_found")
 		startMove(f.memB, sid, "elsewhere").want(t, 400, "invalid")
@@ -402,6 +413,9 @@ func TestWhoMayMoveASpace(t *testing.T) {
 		// The tenant's administrator, who is no member, and a site administrator may.
 		if j := moved(t, f.admB, f.admB, sid, "tenant"); j["state"] != "done" {
 			t.Fatalf("%v", j)
+		}
+		if st := f.memB.do("GET", status, nil).want(t, 200, "").body["job"].(map[string]any); st["state"] != "done" {
+			t.Fatalf("the owner follows a move an administrator made: %v", st)
 		}
 		if j := moved(t, f.root, f.root, sid, "server"); j["state"] != "done" {
 			t.Fatalf("%v", j)
