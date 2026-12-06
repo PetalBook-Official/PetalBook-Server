@@ -275,6 +275,10 @@ CREATE INDEX invites_created_by ON invites(created_by);
 -- fetched again after an eviction or an archive (the controller leaves it alone
 -- for protectHours), and restore_bytes what its clone held when it left, which
 -- is what a restore fetches (the estimate of how long one takes).
+-- storage_mode (server, own or tenant) and storage_target (the id of the
+-- storage target a tenant space is at, '' for the others) are the space's mode
+-- of 3.6, kept like remote_via from the content remote: the list of the spaces
+-- that are not where the organisation's rules now put new ones is one index.
 CREATE TABLE spaces (
   id           TEXT COLLATE "C" PRIMARY KEY,
   tenant_id    TEXT COLLATE "C" NOT NULL DEFAULT '0000000000' REFERENCES tenants(id),
@@ -300,7 +304,9 @@ CREATE TABLE spaces (
   kept         BIGINT NOT NULL DEFAULT 0,
   archived_at  BIGINT NOT NULL DEFAULT 0,
   restored_at  BIGINT NOT NULL DEFAULT 0,
-  restore_bytes BIGINT NOT NULL DEFAULT 0
+  restore_bytes BIGINT NOT NULL DEFAULT 0,
+  storage_mode   TEXT COLLATE "C" NOT NULL DEFAULT 'server',
+  storage_target TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 -- The lists of spaces: one index for each sort, within a tenant and across all
 -- of them; the filters that pick a few rows (a pin, an exemption) or a column
@@ -327,6 +333,8 @@ CREATE INDEX spaces_idle ON spaces(last_used, id) WHERE pinned = 0 AND exempt = 
 -- The same within one tenant (its administrator's own next candidates).
 CREATE INDEX spaces_idle_t ON spaces(tenant_id, last_used, id) WHERE pinned = 0 AND exempt = 0 AND remote_via <> '';
 CREATE INDEX spaces_owner ON spaces(usage_user, created, id);
+-- The moves list: the spaces whose mode or target is not the effective one.
+CREATE INDEX spaces_storage ON spaces(tenant_id, storage_mode, storage_target, id);
 
 -- The queue of the background measurement: when each space was last measured
 -- (NULL: never). It is a table of its own so that the measurement, which

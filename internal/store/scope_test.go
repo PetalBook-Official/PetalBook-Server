@@ -188,6 +188,8 @@ var scopeAllowlist = map[string]string{
 	// server's own (site administrators only, docs/design/milestones/phase-3-tenants.md, the 3.3 table); a space's
 	// records are reached by the id of a space already found ---
 	"GetSpaceStorage":    "the storage record of a space already found, by its id",
+	"GetSpaceMode":       "the storage mode of a space already found, by its id",
+	"ListStorageMoves":   "one tenant's spaces, by the tenant id the route already judged (tenant.storage.read in that tenant)",
 	"TouchSpaceUsed":     "records the use of a space already opened, by its id",
 	"SetSpaceCache":      "the cache state of a space being evicted or restored, by its id (the eviction is the server's)",
 	"SetSpaceCacheKept":  "the cache state of an open space, by its id",

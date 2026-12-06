@@ -102,6 +102,7 @@ var bulkTwins = map[string]string{
 	"disable_spaces":      "POST /api/admin/spaces/{space}/disable",
 	"enable_spaces":       "POST /api/admin/spaces/{space}/enable",
 	"evict":               "POST /api/admin/spaces/{space}/evict",
+	"move_storage":        "POST /api/spaces/{space}/storage/move",
 	"pin":                 "PUT /api/admin/spaces/{space}/storage",
 	"unpin":               "PUT /api/admin/spaces/{space}/storage",
 	"purge":               "DELETE /api/admin/recycle/{item}",

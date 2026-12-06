@@ -101,6 +101,10 @@ type adminStorageResp struct {
 	AssetCacheBytes int64        `json:"assetCacheBytes"`
 	Assets          string       `json:"assets"`
 	Remote          *remoteNote  `json:"remote"`
+	// Mode is where the space is stored (server, own or tenant) and Target the
+	// storage target a space of the tenant is at ("" for the others).
+	Mode   string `json:"mode"`
+	Target string `json:"target"`
 }
 
 func (s *server) adminStorageOf(ctx context.Context, r store.AdminSpace) *adminStorageResp {
@@ -110,6 +114,7 @@ func (s *server) adminStorageOf(ctx context.Context, r store.AdminSpace) *adminS
 		Pinned: r.Storage.Pinned, Exempt: r.Storage.Exempt, Kept: r.Storage.Kept,
 		IndexBytes: r.Storage.IndexBytes, Assets: "space", AssetCacheBytes: s.spaces.AssetBytes(r.ID),
 		Remote: toNote(s.spaces.NoticeOfRow(r)),
+		Mode:   r.StorageMode, Target: r.StorageTarget,
 	}
 	if r.Storage.AssetsRepo {
 		out.Assets = "repository"

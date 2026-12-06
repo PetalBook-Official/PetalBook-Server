@@ -161,6 +161,8 @@ type confirmRequest struct {
 	Domain string `json:"domain"`
 	// Emergency is what set_emergency would make of the person Users names (with Tenant).
 	Emergency bool `json:"emergency"`
+	// Mode is where move_storage moves the spaces: tenant or server.
+	Mode string `json:"mode"`
 }
 
 // confirmPlan is what an action would do, as the confirmation shows it.
@@ -189,6 +191,8 @@ var confirmActions = map[string]string{
 	"delete_spaces": "spaces", "purge": "items", "restore": "items", "evict": "spaces", "pin": "spaces", "unpin": "spaces",
 	"disable_spaces": "spaces", "enable_spaces": "spaces", "delete_users": "users", "disable_users": "users", "enable_users": "users",
 	"export": "spaces+items",
+	// Moving spaces to another storage mode (storagemove.go).
+	"move_storage": "spaces",
 	// Switching a feature off that is in use (capabilities.go).
 	"change_capabilities": "key",
 	// Cancelling the pending requests to join by a domain (domains.go).

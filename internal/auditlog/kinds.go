@@ -155,6 +155,8 @@ var registered = []Kind{
 	// the space's tenant's, by a person or by the controller.
 	{Name: "space_archived", Category: Admin},
 	{Name: "space_unarchived", Category: Admin},
+	// A space moved between storage modes or targets (3.6): its tenant sees it.
+	{Name: "space_storage_moved", Category: Admin},
 	{Name: "storage_reclaimed", Category: Admin, Visibility: Site},
 	// Restore waits rose above their target and reclaiming slowed, or fell back.
 	{Name: "storage_waits_high", Category: Admin, Visibility: Site},

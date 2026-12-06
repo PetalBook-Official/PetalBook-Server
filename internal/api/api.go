@@ -605,6 +605,10 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 			w.Header().Set("Retry-After", strconv.Itoa(int((rf.RetryAfter+time.Second-1)/time.Second)))
 		}
 		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "unavailable", Message: rf.Msg, ErrorCode: rf.Code})
+	case errors.Is(err, spaces.ErrMoveBusy):
+		writeError(w, http.StatusConflict, "busy", strings.TrimPrefix(err.Error(), spaces.ErrMoveBusy.Error()+": "))
+	case errors.Is(err, spaces.ErrMoveConflict):
+		writeError(w, http.StatusConflict, "conflict", strings.TrimPrefix(err.Error(), spaces.ErrMoveConflict.Error()+": "))
 	case errors.Is(err, spaces.ErrAssetsConflict):
 		writeError(w, http.StatusConflict, "conflict", strings.TrimPrefix(err.Error(), spaces.ErrAssetsConflict.Error()+": "))
 	case errors.Is(err, spaces.ErrNotEvictable):

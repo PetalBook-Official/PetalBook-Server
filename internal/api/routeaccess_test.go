@@ -76,6 +76,11 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/admin/spaces/{space}/restore": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// A tenant administrator's page of storage (3.5): the tenant's own figures; never a token's.
 	"GET /api/admin/tenants/{tenant}/storage/usage": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	// Moving spaces between storage modes (3.6): the list is the tenant's administrators', the move is judged in the
+	// handler (a space's owners, its tenant's administrators, the site's); never a token's.
+	"GET /api/admin/tenants/{tenant}/storage/moves": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/spaces/{space}/storage/move":         {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/spaces/{space}/storage/move":          {"ok", "ok", "ok", "403 token_scope"},
 	// The session's current organisation (3.7 PR 5): a person's own, never a token's.
 	"PUT /api/session/tenant": {"ok", "ok", "ok", "403 token_scope"},
 	// The roles a space offers its members (space roles): who manages the space's members (the members permission),

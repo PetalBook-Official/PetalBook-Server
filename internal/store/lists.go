@@ -474,9 +474,9 @@ func sortMissing(sort string, r AdminSpace) bool {
 func queryAdminSpaces(ctx context.Context, q Q, where, orderBy string, args []any) (out []AdminSpace, err error) {
 	rows, err := q.Query(ctx, `SELECT p.id, p.name, p.personal_of, p.inbox, p.created, p.disabled, p.size_bytes,
 			(SELECT sm.size_at FROM space_measure sm WHERE sm.space_id = p.id), p.members, p.tenant_id, u.id, u.username, u.name,
-			p.last_used, p.cache_state, p.pinned, p.exempt, p.index_bytes, p.cred_type, p.provider, p.owner_exempt, p.has_assets, p.location, p.remote_state, p.name_key, p.remote_lost_at, p.kept, p.archived_at
+			p.last_used, p.cache_state, p.pinned, p.exempt, p.index_bytes, p.cred_type, p.provider, p.owner_exempt, p.has_assets, p.location, p.remote_state, p.name_key, p.remote_lost_at, p.kept, p.archived_at, p.storage_mode, p.storage_target
 		FROM (SELECT s.id, s.name, s.name_key, s.personal_of, s.inbox, s.created, s.disabled, s.size_bytes, s.tenant_id,
-			s.last_used, s.cache_state, s.pinned, s.exempt, s.index_bytes, s.location, s.remote_state, s.remote_lost_at, s.kept, s.archived_at,
+			s.last_used, s.cache_state, s.pinned, s.exempt, s.index_bytes, s.location, s.remote_state, s.remote_lost_at, s.kept, s.archived_at, s.storage_mode, s.storage_target,
 			COALESCE((SELECT r.cred_type FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND `+usableRemote+`), '') AS cred_type,
 			COALESCE((SELECT r.provider FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND `+usableRemote+`), '') AS provider,
 			(SELECT COUNT(*) FROM remotes ar WHERE ar.space_id = s.id AND ar.role = 'assets' AND ar.url <> '') AS has_assets,
@@ -497,7 +497,7 @@ func queryAdminSpaces(ctx context.Context, q Q, where, orderBy string, args []an
 		var size, sizeAt sql.NullInt64
 		var used, pinned, exempt, ownerExempt, hasAssets, lost, kept, archivedAt int64
 		if err := rows.Scan(&s.ID, &s.Name, &personal, &s.Inbox, &created, &disabled, &size, &sizeAt, &s.Members, &s.TenantID, &ownerID, &ownerUser, &ownerName,
-			&used, &s.Storage.Cache, &pinned, &exempt, &s.Storage.IndexBytes, &s.CredType, &s.Provider, &ownerExempt, &hasAssets, &s.Location, &s.RemoteState, &s.NameKey, &lost, &kept, &archivedAt); err != nil {
+			&used, &s.Storage.Cache, &pinned, &exempt, &s.Storage.IndexBytes, &s.CredType, &s.Provider, &ownerExempt, &hasAssets, &s.Location, &s.RemoteState, &s.NameKey, &lost, &kept, &archivedAt, &s.StorageMode, &s.StorageTarget); err != nil {
 			return nil, err
 		}
 		if used > 0 {

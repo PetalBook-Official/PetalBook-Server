@@ -245,6 +245,11 @@ type Options struct {
 	// recording a failure, as a crash would (tests).
 	AssetsHook func(step string) error
 
+	// MoveHook is called at each step of a move of a space between storage
+	// modes (storagemove.go), with the move's context; an error ends the move
+	// there as a failure of that step (tests).
+	MoveHook func(ctx context.Context, space, step string) error
+
 	// SizeEvery is how often the background sizer measures one space (default
 	// DefaultSizeEvery; negative turns it off), and SizeAge how old a space's
 	// measurement must be before it is measured again (default DefaultSizeAge).
@@ -364,6 +369,7 @@ type Manager struct {
 	cs      cacheStates   // cache states in memory (partial.go)
 	hc      hostChecks    // the hosts that could not be asked lately (hosts.go)
 	as      assetState    // attachment repositories and their cache (assets.go)
+	sm      storageMoves  // the moves between storage modes under way here (storagemove.go)
 	recycle recycleState  // the recycle bin (recycle.go)
 	exp     exportState   // exports (export.go)
 	pr      pressureState // the storage pressure controller (pressure.go)
