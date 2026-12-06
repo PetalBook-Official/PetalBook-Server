@@ -108,6 +108,8 @@ type Repo struct {
 
 	used atomic.Bool
 	seq  atomic.Int64
+
+	drain sync.Once // CloseWait takes the fetch slots once
 }
 
 type flight struct {
@@ -138,6 +140,18 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 			}
 			if err != nil {
 				o.Logger.Error("could not remove the lock files an earlier run of git left behind", "gitDir", gd, "error", err)
+			}
+		}
+	}
+	if meta.IsRepo(ctx) && isOwnRepo(o.Dir) {
+		// A clone of another repository (a crash in the middle of a swap left
+		// it here) is not this one: what it knows of its remote would be read
+		// as this repository's files. It holds nothing of its own (every
+		// attachment is pushed before it counts), so it starts afresh.
+		if was := meta.RemoteURL(ctx); was != "" && was != o.URL {
+			o.Logger.Warn("the directory of an attachment repository held a clone of another repository; starting afresh", "dir", o.Dir)
+			if err := os.RemoveAll(o.Dir); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -180,8 +194,34 @@ func isOwnRepo(dir string) bool {
 	return err == nil
 }
 
-// Close ends fetches that are under way.
+// Close ends fetches that are under way. It does not wait: what was under way
+// may still be unwinding in the directory when it returns. Use it where the
+// directory is left alone afterwards (the server stopping); use CloseWait
+// where the directory is removed or replaced.
 func (r *Repo) Close() { r.stop() }
+
+// errClosed is what an operation that starts on a closed repository answers.
+func errClosed() error {
+	return &space.UnavailableError{Msg: "The attachment repository was just replaced or taken away; try again."}
+}
+
+// CloseWait closes the repository and waits until no push, refresh or fetch
+// of it is under way, so that nothing writes in its directory afterwards: an
+// operation that starts later answers *space.UnavailableError without
+// touching it. It must not be called by a caller that an operation of this
+// repository waits for.
+func (r *Repo) CloseWait() {
+	r.stop()
+	r.opMu.Lock()
+	r.opMu.Unlock() //nolint:staticcheck // waits for the operation under way
+	r.drain.Do(func() {
+		// Taken and never given back: a fetch that starts now waits for r.ctx,
+		// which is done.
+		for i := 0; i < cap(r.slots); i++ {
+			r.slots <- struct{}{}
+		}
+	})
+}
 
 // Dir is the meta repository's directory.
 func (r *Repo) Dir() string { return r.o.Dir }
@@ -331,6 +371,9 @@ func isNet(err error) bool {
 func (r *Repo) Refresh(ctx context.Context, force bool) (added, removed []string, err error) {
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
+	if r.ctx.Err() != nil {
+		return nil, nil, errClosed()
+	}
 	return r.refreshLocked(ctx, force)
 }
 
@@ -490,6 +533,8 @@ func (r *Repo) slot(ctx context.Context) (func(), error) {
 	case r.slots <- struct{}{}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-r.ctx.Done():
+		return nil, errClosed()
 	}
 	select {
 	case fetchSlots <- struct{}{}:
@@ -560,6 +605,9 @@ func (r *Repo) Put(ctx context.Context, files []File, author, committer gitstore
 	}
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
+	if r.ctx.Err() != nil {
+		return errClosed()
+	}
 	for attempt := 0; attempt < 4; attempt++ {
 		if _, _, err := r.refreshLocked(ctx, true); err != nil {
 			return err
