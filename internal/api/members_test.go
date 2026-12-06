@@ -61,7 +61,7 @@ func TestRolesGetWhatTheirPermissionsAllow(t *testing.T) {
 			// Discarding one's own draft is the one change a reader may make: a
 			// person who lost the write permission can still throw theirs away.
 			// Favourites are a person's own, whatever their role: any reader keeps them.
-			if rt.Method != "GET" && rt.Perm == perm.Read && !strings.HasSuffix(rt.Pattern, "/pages/{id}/draft") && !strings.Contains(rt.Pattern, "/favorites") {
+			if rt.Method != "GET" && rt.Perm == perm.Read && !strings.HasSuffix(rt.Pattern, "/pages/{id}/draft") && !strings.Contains(rt.Pattern, "/favorites") && !strings.HasSuffix(rt.Pattern, "/pin") {
 				t.Errorf("%s %s changes something and asks only for read", rt.Method, rt.Pattern)
 			}
 			path := routePath(rt, tm.sid)

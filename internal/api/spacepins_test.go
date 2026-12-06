@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"testing"
 	"time"
 
@@ -64,6 +65,12 @@ func TestPinAndUnpinASpace(t *testing.T) {
 		tm.owner.do("PUT", spacePath(second)+"/pin", nil).want(t, 204, "")
 		if got := spaceListIDs(t, tm.owner); len(got) < 3 || got[0] != tm.sid || got[1] != third || got[2] != second {
 			t.Fatalf("the pinned come in the order they were pinned: %v", got)
+		}
+		if m := spaceOfList(t, tm.owner, tm.sid); m["pinnedAt"] != "2026-11-21T08:00:03.000Z" && !regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`).MatchString(fmt.Sprint(m["pinnedAt"])) {
+			t.Fatalf("pinnedAt with milliseconds: %v", m["pinnedAt"])
+		}
+		if m := spaceOfList(t, tm.editor, tm.sid); m["pinnedAt"] != nil {
+			t.Fatalf("pinnedAt of someone who did not pin: %v", m["pinnedAt"])
 		}
 		for _, id := range []string{tm.sid, third, second} {
 			if m := spaceOfList(t, tm.owner, id); m["pinned"] != true {

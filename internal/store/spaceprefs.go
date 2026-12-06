@@ -99,7 +99,7 @@ type Visit struct {
 func RecordVisits(ctx context.Context, q Q, visits []Visit) error {
 	for _, v := range visits {
 		if _, err := q.Exec(ctx, `INSERT INTO space_prefs(user_id, space_id, pinned_at, visited_at)
-			SELECT u.id, s.id, NULL, ? FROM users u, spaces s WHERE u.id = ? AND s.id = ?
+			SELECT u.id, s.id, NULL, ? FROM users u, spaces s WHERE u.id = ? AND u.deleted_at IS NULL AND s.id = ?
 			ON CONFLICT (user_id, space_id) DO UPDATE SET visited_at = excluded.visited_at
 			WHERE space_prefs.visited_at IS NULL OR space_prefs.visited_at < excluded.visited_at`, ms(v.At), v.UserID, v.SpaceID); err != nil {
 			return err

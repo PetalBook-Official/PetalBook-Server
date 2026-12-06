@@ -16,7 +16,9 @@ import (
 // never opened.
 type spaceOut struct {
 	spaceResp
-	Pinned    bool    `json:"pinned"`
+	Pinned bool `json:"pinned"`
+	// PinnedAt is when it was pinned, with milliseconds, so clients can order pins; null when not pinned.
+	PinnedAt  *string `json:"pinnedAt"`
 	VisitedAt *string `json:"visitedAt"`
 }
 
@@ -31,6 +33,10 @@ func (s *server) spaceOuts(c *call, in []spaces.Info) []spaceOut {
 			continue
 		}
 		out[i].Pinned = !in[i].PinnedAt.IsZero()
+		if !in[i].PinnedAt.IsZero() {
+			v := in[i].PinnedAt.UTC().Format("2006-01-02T15:04:05.000Z")
+			out[i].PinnedAt = &v
+		}
 		out[i].VisitedAt = timeOrNil(in[i].VisitedAt)
 	}
 	return out
