@@ -1,7 +1,7 @@
 github.com/KazuhaHub/authcore v0.6.3-0.20261127233907-038409e5436a h1:qDxMJsHBy/eMDdv0NV+jkA3TN8OzEZbcj2NG2FLBxtc=
 github.com/KazuhaHub/authcore v0.6.3-0.20261127233907-038409e5436a/go.mod h1:y6LOGK3EuDJngMjLMegakIi9uhJfhIpFlm+Ivlw1ENc=
-github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261206062517-6f7efab103cc h1:INLoYpfDvXjQJeCUQ1HCh0HmGdR9okzOt5SFnSqkRuQ=
-github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261206062517-6f7efab103cc/go.mod h1:ni3brqOsbrhbbSbjCF48PiVswGaNEUHc6GN1WKY24WI=
+github.com/PetalBook-Official/PetalBook-Core v0.2.0 h1:4uQfoLxSyuYWvBLz5Xh4yhPAQL5yzS5jT2qbhb/2BjI=
+github.com/PetalBook-Official/PetalBook-Core v0.2.0/go.mod h1:ni3brqOsbrhbbSbjCF48PiVswGaNEUHc6GN1WKY24WI=
 github.com/beevik/etree v1.8.1 h1:MchsAnqPGCGsfQezhwcouHPlAHlcAOqWpyCVZoyWfjU=
 github.com/beevik/etree v1.8.1/go.mod h1:bh4zJxiIr62SOf9pRzN7UUYaEDa9HEKafK25+sLc0Gc=
 github.com/coreos/go-oidc/v3 v3.21.0 h1:wZo4Q9Pum8dYEj0eMUPrqR+kvuGkeUplbLpNCkBqoWM=
