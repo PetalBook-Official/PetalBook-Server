@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,10 +46,28 @@ type runner struct {
 	// heldStopped, if set, is closed when the held command's context ends (it
 	// goes on waiting for holdOnce).
 	heldStopped chan struct{}
+	// probes counts the questions to a host whether it can filter (an ls-remote
+	// that asks for the packet trace); refuseFilter makes every fetch with a
+	// filter fail the way a host that does not filter may.
+	probes       int
+	refuseFilter bool
 }
 
 func (r *runner) Run(c context.Context, cmd gitstore.Cmd) (string, string, error) {
 	sub, _ := gitstore.Subcommand(cmd.Args)
+	if sub == "ls-remote" && slices.Contains(cmd.Env, "GIT_TRACE_PACKET=1") {
+		r.mu.Lock()
+		r.probes++
+		r.mu.Unlock()
+	}
+	if sub == "fetch" && slices.Contains(cmd.Args, "--filter=blob:none") {
+		r.mu.Lock()
+		refuse := r.refuseFilter
+		r.mu.Unlock()
+		if refuse {
+			return "", "fatal: filter 'blob:none' is not supported by this server", errors.New("exit status 128")
+		}
+	}
 	if sub == "push" {
 		r.mu.Lock()
 		lose := r.loseAnswer && !r.down
@@ -114,6 +133,7 @@ func (r *runner) Run(c context.Context, cmd gitstore.Cmd) (string, string, error
 	return gitstore.RunReal(c, cmd)
 }
 
+func (r *runner) probeCount() int { r.mu.Lock(); defer r.mu.Unlock(); return r.probes }
 func (r *runner) fetchCount() int { r.mu.Lock(); defer r.mu.Unlock(); return r.fetches }
 func (r *runner) setDown(v bool)  { r.mu.Lock(); r.down = v; r.mu.Unlock() }
 

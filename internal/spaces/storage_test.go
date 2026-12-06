@@ -1181,11 +1181,8 @@ func TestPartialCloneNeedsGit244(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		no := false
 		f := remoteManager(t, st, func(o *Options) { o.GitSupportsPartial = &no })
-		if _, partial := f.m.GitInfo(); partial || f.m.Storage().Cache.Partial {
+		if _, partial := f.m.GitInfo(); partial {
 			t.Fatal("partial clones are on without Git 2.44")
-		}
-		if _, _, err := setStorage(f.m, ctx, func(s *StorageSettings) error { s.Cache.Partial = true; return nil }); !errors.Is(err, ErrGitTooOld) {
-			t.Fatalf("%v", err)
 		}
 		// Eviction still works, and the restore makes a full clone.
 		remote := filterBare(t)

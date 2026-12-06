@@ -13,6 +13,7 @@ import (
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/remotehosts"
 	"petalbook.app/server/internal/store"
 )
 
@@ -438,42 +439,50 @@ func (p *Provider) GitToken(ctx context.Context, r *store.Remote, staging bool) 
 
 // --- partial sync -------------------------------------------------------------------
 
-// partialEvery is how long what was found about a host is believed.
-const partialEvery = 30 * 24 * time.Hour
-
 // detectPartial finds out, once per host and then once a month, whether the
 // host can filter a fetch (Git protocol v2 "fetch" with "filter"), by asking
 // for the advertisement of a repository the caller can reach, and records the
-// answer on the provider. It is quick and never fails the caller: a host that
-// cannot be asked stays "unknown".
+// answer for the host (remote_hosts: the same book the connecting of a space
+// reads). It is quick and never fails the caller: a host that cannot be asked
+// stays as it was.
 func (p *Provider) detectPartial(ctx context.Context, repo *connections.Repo, tok string) {
 	now := p.m.opt.Now()
-	p.mu.Lock()
-	if p.partialBusy || (p.row.PartialSync != "unknown" && now.Sub(p.row.PartialChecked) < partialEvery) {
-		p.mu.Unlock()
+	book := remotehosts.Of(p.m.opt.Store)
+	key := p.hostKey()
+	h, known := book.Get(ctx, key)
+	if known && !remotehosts.Stale(h, now) {
 		return
 	}
-	p.partialBusy = true
-	p.mu.Unlock()
-	defer func() { p.mu.Lock(); p.partialBusy = false; p.mu.Unlock() }()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
-	body, status, err := p.c.getRaw(ctx, "/"+repo.FullName+".git/info/refs", url.Values{"service": {"git-upload-pack"}},
-		p.d.gitUser(), tok, map[string]string{"Git-Protocol": "version=2"})
-	if err != nil || status != http.StatusOK {
-		return
+	_, err := book.Probe(ctx, key, now, known, func(ctx context.Context) (string, error) {
+		body, status, err := p.c.getRaw(ctx, "/"+repo.FullName+".git/info/refs", url.Values{"service": {"git-upload-pack"}},
+			p.d.gitUser(), tok, map[string]string{"Git-Protocol": "version=2"})
+		if err != nil {
+			return "", err
+		}
+		if status != http.StatusOK {
+			return "", errors.New("the host did not answer the advertisement")
+		}
+		if advertisesFilter(string(body)) {
+			return remotehosts.Yes, nil
+		}
+		return remotehosts.No, nil
+	})
+	if err != nil && ctx.Err() == nil {
+		p.m.log.Debug("could not ask a host whether it supports partial sync", "provider", p.id, "error", err)
 	}
-	answer := "no"
-	if advertisesFilter(string(body)) {
-		answer = "yes"
-	}
-	if err := store.SetConnProviderPartial(ctx, p.m.opt.Store.Q(), p.id, answer, now); err != nil {
-		p.m.log.Warn("could not record whether a host supports partial sync", "provider", p.id, "error", err)
-		return
-	}
-	p.mu.Lock()
-	p.row.PartialSync, p.row.PartialChecked = answer, now
-	p.mu.Unlock()
+}
+
+// hostKey is the provider's host as the book names it.
+func (p *Provider) hostKey() string {
+	r, _ := p.snap()
+	return remotehosts.ProviderKey(r.Scheme, r.Host)
+}
+
+// partialSync is what is known of the provider's host.
+func (p *Provider) partialSync() string {
+	return remotehosts.Of(p.m.opt.Store).State(context.Background(), p.hostKey())
 }
 
 // advertisesFilter reads a git-upload-pack advertisement: protocol v2's

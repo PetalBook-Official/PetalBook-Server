@@ -362,6 +362,7 @@ type Manager struct {
 	st      storageState  // the storage policy (storage.go) and its caches
 	ev      evictState    // eviction and restoring (evict.go)
 	cs      cacheStates   // cache states in memory (partial.go)
+	hc      hostChecks    // the hosts that could not be asked lately (hosts.go)
 	as      assetState    // attachment repositories and their cache (assets.go)
 	recycle recycleState  // the recycle bin (recycle.go)
 	exp     exportState   // exports (export.go)
@@ -1547,6 +1548,9 @@ func (m *Manager) Run(ctx context.Context) {
 	recycled := make(chan struct{})
 	go func() { defer close(recycled); m.RunRecycle(ctx) }()
 	defer func() { <-recycled }()
+	hosted := make(chan struct{})
+	go func() { defer close(hosted); m.RunHostChecks(ctx) }()
+	defer func() { <-hosted }()
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {

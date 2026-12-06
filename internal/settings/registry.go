@@ -195,7 +195,6 @@ const (
 	StorageRemotesGraceDays = "storage.remotes.graceDays"
 	StorageLocalMaxBytes    = "storage.localSpaces.maxBytes"
 	StorageHosts            = "storage.hosts"
-	CachePartial            = "cache.partial"
 
 	// The storage pressure controller (3.5): the site's storage budget and its
 	// advanced section (the evict and archive days and prefetch also have a
@@ -398,7 +397,6 @@ func baseDefinitions() []*Def {
 		{Key: StorageRemotesGraceDays, Kind: Limit, Layers: []Layer{Site}, Default: int64(30), Min: 0, Max: 365, Lower: Lower{Mode: Allow}, ServerWide: storageWhy, Strict: StrictLower},
 		{Key: StorageLocalMaxBytes, Kind: Limit, Layers: []Layer{Site}, Default: nil, Min: 1 << 20, Max: 1 << 50, Nullable: true, Lower: Lower{Mode: Allow}, ServerWide: storageWhy, Strict: StrictLower},
 		{Key: StorageHosts, Kind: List, Layers: []Layer{Site}, Default: []string{}, Lower: Lower{Mode: Allow}, ServerWide: "the hosts a remote may be on are the server's network policy", Strict: StrictSubset},
-		{Key: CachePartial, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow}, ServerWide: cacheWhy},
 
 		// The storage pressure controller (see the constants). Every one of them
 		// takes null for "the default".
@@ -550,10 +548,10 @@ func checkDomains(v any) (any, error) {
 	return out, nil
 }
 
-// removedKeys are the settings the storage pressure controller replaced: a PUT
-// of one answers 400 invalid and says what to use. (cache.partial went with
-// the automatic partial sync, which is not part of this change.)
+// removedKeys are the settings the storage pressure controller and the automatic
+// partial sync replaced: a PUT of one answers 400 invalid and says what to use.
 var removedKeys = map[string]string{
+	"cache.partial":        "nothing: partial sync is decided per host (see storage.partial.unsupported for what to do with a host that cannot)",
 	"cache.evictAfterDays": "storage.advanced.evictDays and storage.advanced.evictDaysElevated",
 	"cache.minIdleHours":   "storage.advanced.protectHours",
 	"cache.clonesBytes":    "storage.siteBudget",

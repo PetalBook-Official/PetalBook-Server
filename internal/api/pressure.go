@@ -136,7 +136,9 @@ func (s *server) adminStoragePressure(c *call) {
 			RestoreP95Seconds float64 `json:"restoreP95Seconds"`
 			Opens             int64   `json:"opens"`
 		} `json:"waits"`
-		PartialSync []any `json:"partialSync"`
+		// PartialSync is every remote host the server has asked whether it can
+		// filter a fetch, and what it said (stored values only).
+		PartialSync []partialHost `json:"partialSync"`
 		// Top is what holds the most, for the notice of the high and critical
 		// bands (empty below them); Advanced the effective values of
 		// storage.advanced, preset and hand-set fields worked out.
@@ -148,8 +150,15 @@ func (s *server) adminStoragePressure(c *call) {
 	}{Band: p.Band.String(), Pressure: p.Pressure, Since: rfc3339(p.Since), AllocatedBytes: allocated, Overcommitted: p.Budget > 0 && allocated > p.Budget,
 		UsedBytes: p.Used.Total(), Used: used{p.Used.Clones, p.Used.Indexes, p.Used.AttachmentCache, p.Used.Recycle, p.Used.Exports, p.Used.Temp},
 		ReserveBytes: p.Reserve, CapBytes: p.AttachmentCap, Mode: p.Mode, Slowed: p.Slowed,
-		Recent: []recent{}, Next: []next{}, PartialSync: []any{}}
+		Recent: []recent{}, Next: []next{}, PartialSync: []partialHost{}}
 	out.Advanced = s.spaces.Storage().Advanced
+	for _, h := range s.spaces.RemoteHosts(c.r.Context()) {
+		e := partialHost{Host: h.Host, Partial: h.Partial}
+		if !h.Checked.IsZero() {
+			e.Checked = rfc3339(h.Checked)
+		}
+		out.PartialSync = append(out.PartialSync, e)
+	}
 	out.Top.Tenants, out.Top.Spaces = []pressureTop{}, []pressureTop{}
 	for _, t := range p.TopTenants {
 		out.Top.Tenants = append(out.Top.Tenants, pressureTop{t.ID, t.Name, t.Bytes})
@@ -231,4 +240,12 @@ func unlessCriticalZip(h func(*server, *call)) func(*server, *call) {
 		}
 		h(s, c)
 	}
+}
+
+// partialHost is one row of partialSync: a remote host and whether it can
+// filter a fetch ("yes", "no" or "unknown"), as of when.
+type partialHost struct {
+	Host    string `json:"host"`
+	Partial string `json:"partial"`
+	Checked string `json:"checked"`
 }

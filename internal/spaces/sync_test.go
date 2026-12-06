@@ -1317,7 +1317,7 @@ func TestAHostsGitUserNameIsKnownBeforeItsProviderIsLoaded(t *testing.T) {
 		now := e.clk.Now()
 		for _, typ := range []string{"gitlab", "gitea"} {
 			row := store.ConnProviderRow{ID: "h-" + typ, Type: typ, Host: typ + ".example.com", Scheme: "https", Name: typ, Owner: store.ConnProviderSite,
-				ClientID: "c", SecretEnc: "s", State: "ok", PartialSync: "unknown", Created: now, Updated: now}
+				ClientID: "c", SecretEnc: "s", State: "ok", Created: now, Updated: now}
 			if err := store.InsertConnProviderRow(ctx, st.Q(), row); err != nil {
 				t.Fatal(err)
 			}

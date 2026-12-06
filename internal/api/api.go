@@ -600,7 +600,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "conflict", strings.TrimPrefix(err.Error(), spaces.ErrAssetsConflict.Error()+": "))
 	case errors.Is(err, spaces.ErrNotEvictable):
 		writeError(w, http.StatusConflict, "conflict", strings.TrimPrefix(err.Error(), spaces.ErrNotEvictable.Error()+": "))
-	case errors.Is(err, spaces.ErrGitTooOld), errors.Is(err, spaces.ErrConflictFlag):
+	case errors.Is(err, spaces.ErrConflictFlag):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.As(err, &setErr):
 		// A rule of the layered settings that the request goes against.

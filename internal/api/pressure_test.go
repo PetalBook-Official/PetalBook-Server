@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/remotehosts"
 	"petalbook.app/server/internal/spaces"
 )
 
@@ -267,5 +268,38 @@ func TestTheCriticalBandHoldsAtItsStartAfterARestartOfTheServer(t *testing.T) {
 		if !m2.Critical() {
 			t.Fatal("a server that stopped in the critical band starts without refusing")
 		}
+	})
+}
+
+func TestThePressureEndpointListsTheRemoteHostsAndWhatTheyCanDo(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pressureOpts(), func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		get := func() []any {
+			return f.root.do("GET", "/api/admin/storage/pressure", nil).want(t, 200, "").body["partialSync"].([]any)
+		}
+		if got := get(); len(got) != 0 {
+			t.Fatalf("%v", got)
+		}
+		book := remotehosts.Of(a.st)
+		at := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+		for _, h := range []struct{ host, partial string }{{"github.com", "yes"}, {"git.example.org:8443", "no"}, {"a.example.net", "unknown"}} {
+			if err := book.Put(context.Background(), h.host, h.partial, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := get()
+		want := []string{"a.example.net unknown", "git.example.org:8443 no", "github.com yes"}
+		if len(got) != len(want) {
+			t.Fatalf("%v", got)
+		}
+		for i, g := range got {
+			row := g.(map[string]any)
+			if len(row) != 3 || row["host"].(string)+" "+row["partial"].(string) != want[i] || row["checked"] != "2026-11-20T10:00:00Z" {
+				t.Fatalf("%v", got)
+			}
+		}
+		// Site administrators only, as the rest of the page.
+		f.admB.do("GET", "/api/admin/storage/pressure", nil).want(t, 403, "forbidden")
 	})
 }

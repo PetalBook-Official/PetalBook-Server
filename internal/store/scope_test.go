@@ -150,6 +150,7 @@ var scopeAllowlist = map[string]string{
 	"GetGitHubApp":                  "the GitHub App of the server: its record is the config of the GitHub provider row",
 	"PutGitHubApp":                  "the GitHub App set up by a site administrator, on the GitHub provider row",
 	"CompareAndSetGitHubApp":        "what a re-check of the GitHub App found, written only to the App it was made with",
+	"RemotesLike":                   "the working remotes on one host, to ask the host with one of their credentials: the server's own check",
 	"LockProvider":                  "a lock of a provider row by its id, taken by writes that already checked who may make them",
 	// --- 3.8: GitLab and Gitea providers. A provider is the server's own (or its
 	// tenant's: owner), set up by site administrators; a connection and a reminder are
@@ -167,7 +168,6 @@ var scopeAllowlist = map[string]string{
 	"InsertConnProviderRow":   "a provider set up by a site administrator",
 	"UpdateConnProviderRow":   "a provider changed by a site administrator",
 	"SetConnProviderState":    "what a check of a provider's host found, written only to the application it was made with",
-	"SetConnProviderPartial":  "what a check of a provider's host found",
 	"CountProviderSpaces":     "the provider's own count, shown to site administrators only",
 	"CountUserProviderSpaces": "the spaces syncing through one person's connection: same-tenant, as connecting checks",
 	"PutRepoLeftover":         "a reminder of the caller's own, by the id of a user already found",

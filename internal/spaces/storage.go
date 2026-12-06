@@ -49,9 +49,6 @@ type StorageSettings struct {
 	LocalSpaces struct {
 		MaxBytes *int64 `json:"maxBytes"`
 	} `json:"localSpaces"`
-	Cache struct {
-		Partial bool `json:"partial"`
-	} `json:"cache"`
 	// Budget is storage.siteBudget in bytes; nil means 80% of the disk.
 	Budget *int64 `json:"siteBudget"`
 	// Advanced is the pressure controller's section, every field worked out.
@@ -59,13 +56,12 @@ type StorageSettings struct {
 }
 
 // DefaultStorage is the policy of a server whose administrator has not
-// changed anything. partial says whether Git can make partial clones.
-func DefaultStorage(partialOK bool) StorageSettings {
+// changed anything.
+func DefaultStorage() StorageSettings {
 	var s StorageSettings
 	s.Remotes.Scope = "new"
 	s.Remotes.GraceDays = DefaultGraceDays
 	s.Hosts.Allowed = append([]string{}, gitstore.DefaultHosts...)
-	s.Cache.Partial = partialOK
 	s.Advanced, _ = resolveAdvanced(nil)
 	return s
 }
@@ -97,9 +93,6 @@ func (e *SpaceFullError) Error() string {
 
 // ErrConflictFlag: a setting the command line decided.
 var ErrConflictFlag = errors.New("this setting was given on the command line, which wins")
-
-// ErrGitTooOld: partial clones need Git 2.44.
-var ErrGitTooOld = errors.New("this server's Git is older than 2.44 and cannot make partial clones")
 
 // storageState is the part of the manager the storage policy uses.
 type storageState struct {
@@ -239,12 +232,6 @@ func (m *Manager) bindSettings() {
 	})
 	set.Bind(settings.StorageAdvanced, settings.SiteBinding{Check: m.advancedCheck})
 	m.bindAdvancedKeys()
-	set.Bind(settings.CachePartial, settings.SiteBinding{Check: func(_ context.Context, _ string, v any) (any, error) {
-		if v == true && !m.st.gitPartial {
-			return nil, ErrGitTooOld
-		}
-		return v, nil
-	}})
 }
 
 // policyKey names a requirement: what is required, of which spaces, on which
@@ -312,7 +299,7 @@ func (m *Manager) SettlePolicy(ctx context.Context) error {
 // costs one atomic load and the settings' own cached read.
 func (m *Manager) Storage() StorageSettings {
 	if m.single != nil {
-		return DefaultStorage(false)
+		return DefaultStorage()
 	}
 	m.initStorage(context.Background())
 	ctx := context.Background()
@@ -350,7 +337,7 @@ func (m *Manager) Storage() StorageSettings {
 
 // defaultStorage is DefaultStorage with the hosts the server was started with.
 func (m *Manager) defaultStorage() StorageSettings {
-	s := DefaultStorage(m.st.gitPartial)
+	s := DefaultStorage()
 	s.Hosts.Allowed = m.hostsDefault()
 	return s
 }
@@ -396,9 +383,6 @@ func (m *Manager) buildStorage(ctx context.Context, eff map[string]*settings.Eff
 	s.Hosts.Allowed, _ = eff[settings.StorageHosts].Value.([]string)
 	s.Hosts.Allowed = append([]string{}, s.Hosts.Allowed...)
 	s.LocalSpaces.MaxBytes = num(settings.StorageLocalMaxBytes)
-	c := &s.Cache
-	c.Partial, _ = eff[settings.CachePartial].Value.(bool)
-	c.Partial = c.Partial && m.st.gitPartial
 	s.Budget = num(settings.StorageSiteBudget)
 	var badBands bool
 	var advDoc map[string]any

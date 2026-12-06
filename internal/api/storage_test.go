@@ -102,6 +102,8 @@ func TestStorageSettingsEndpoint(t *testing.T) {
 			{"storage.advanced.reserveBytes", -1}, {"storage.hosts", []string{}}, {"storage.hosts", []string{"a b"}}, {"storage.advanced.attachmentCacheBytes", 1 << 20},
 			// The settings the storage pressure controller replaced.
 			{"cache.evictAfterDays", 14}, {"cache.minIdleHours", 24}, {"cache.clonesBytes", 1 << 30}, {"cache.minFreeBytes", 0}, {"cache.assetsBytes", 1 << 30},
+			// Partial sync is decided by the host: there is no switch.
+			{"cache.partial", true}, {"cache.partial", false},
 		} {
 			c.putSetting(bad.key, bad.value).want(t, 400, "invalid")
 		}
