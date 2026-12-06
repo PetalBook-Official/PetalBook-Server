@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -341,6 +342,8 @@ type Manager struct {
 	// onMembers is told of MembershipChanged (see OnMembershipChanged).
 	onMembers func(userIDs ...string)
 	single    *space.Space
+	// draftRefs reads the files the saved drafts name (SetDraftRefs).
+	draftRefs atomic.Pointer[DraftRefs]
 	// singleInbox is the inbox folder of the one space of single-user mode.
 	singleInbox string
 	log         *slog.Logger
@@ -535,7 +538,11 @@ func newManager(opt Options, single *space.Space) *Manager {
 	if opt.PushDeadline <= 0 {
 		opt.PushDeadline = 15 * time.Second
 	}
-	return &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
+	m := &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
+	if single != nil {
+		m.bindDraftRefs(SingleID, single)
+	}
+	return m
 }
 
 // SetSingleInbox sets the inbox folder of single-user mode (the --inbox flag).
@@ -1042,6 +1049,7 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	if m.testOpened != nil {
 		m.testOpened(sp)
 	}
+	m.bindDraftRefs(id, sp)
 	if rem != nil {
 		m.markCache(id, sp)
 		m.attachAssets(ctx, id, sp)
@@ -1200,6 +1208,7 @@ func (s *Staged) Commit(ownerID string) {
 	}
 	m.dropListsLocked(ownerID)
 	m.mu.Unlock()
+	m.bindDraftRefs(s.id, s.sp)
 	if closed {
 		s.sp.Close()
 		return
