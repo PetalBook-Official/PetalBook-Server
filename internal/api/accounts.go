@@ -77,7 +77,7 @@ func toSpaces(in []spaces.Info) []spaceResp {
 	for i, s := range in {
 		out[i] = spaceResp{ID: s.ID, Name: s.Name, Role: s.Role, Permissions: s.Perms.Names(), Personal: s.Personal, Sync: s.Sync, Inbox: s.Inbox, Disabled: s.Disabled,
 			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName,
-			Icon: localapi.SpaceIconOf(s.ID, s.Icon)}
+			Icon: localapi.SpaceIconOf(s.ID, s.Icon), Pinned: !s.PinnedAt.IsZero(), PinnedAt: pinnedAtOf(s.PinnedAt), VisitedAt: timeOrNil(s.VisitedAt)}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {
@@ -884,7 +884,7 @@ func (s *server) createSpace(c *call) {
 		return
 	}
 	c.w.Header().Set("Location", "/api/spaces/"+url.PathEscape(in.ID))
-	writeJSON(c.w, http.StatusCreated, s.spaceOuts(c, []spaces.Info{in})[0])
+	writeJSON(c.w, http.StatusCreated, toSpaces([]spaces.Info{in})[0])
 }
 
 func (s *server) renameSpace(c *call) {
@@ -907,7 +907,7 @@ func (s *server) renameSpace(c *call) {
 	if l, err := s.spaces.WithPrefs(c.r.Context(), c.user().ID, []spaces.Info{in}); err == nil {
 		in = l[0]
 	}
-	writeJSON(c.w, http.StatusOK, s.spaceOuts(c, []spaces.Info{in})[0])
+	writeJSON(c.w, http.StatusOK, toSpaces([]spaces.Info{in})[0])
 }
 
 // assetsAsked reads storage.sync.assets: absent (the administrator's default

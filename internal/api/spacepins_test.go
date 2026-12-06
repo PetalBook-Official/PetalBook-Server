@@ -63,8 +63,13 @@ func TestPinAndUnpinASpace(t *testing.T) {
 		tm.owner.do("PUT", spacePath(third)+"/pin", nil).want(t, 204, "")
 		a.clock.Advance(time.Minute)
 		tm.owner.do("PUT", spacePath(second)+"/pin", nil).want(t, 204, "")
-		if got := spaceListIDs(t, tm.owner); len(got) < 3 || got[0] != tm.sid || got[1] != third || got[2] != second {
-			t.Fatalf("the pinned come in the order they were pinned: %v", got)
+		// Pins are ordered by pinnedAt; the list keeps its own order (the personal space, then by name).
+		if got := spaceListIDs(t, tm.owner); len(got) != 4 || got[1] != third || got[2] != tm.sid || got[3] != second {
+			t.Fatalf("the list is not reordered by pins: %v", got)
+		}
+		at := func(id string) string { return spaceOfList(t, tm.owner, id)["pinnedAt"].(string) }
+		if !(at(tm.sid) < at(third) && at(third) < at(second)) {
+			t.Fatalf("pinnedAt orders the pins: %s %s %s", at(tm.sid), at(third), at(second))
 		}
 		if m := spaceOfList(t, tm.owner, tm.sid); m["pinnedAt"] != "2026-11-21T08:00:03.000Z" && !regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`).MatchString(fmt.Sprint(m["pinnedAt"])) {
 			t.Fatalf("pinnedAt with milliseconds: %v", m["pinnedAt"])

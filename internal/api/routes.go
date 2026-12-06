@@ -242,7 +242,7 @@ type route struct {
 // routeTable is every endpoint. The access of each is stated here and enforced
 // in handle, in one place.
 var routeTable = []route{
-	{"GET", "/api/meta", public.always(), false, true, false, (*server).getMeta},
+	{"GET", "/api/meta", public.always(), false, true, false, shared((*localapi.Handlers).Meta)},
 	{"GET", "/api/session", public.always(), false, true, false, (*server).getSession},
 
 	{"POST", "/api/setup", public.always(), true, false, false, (*server).setup},
@@ -419,7 +419,7 @@ var routeTable = []route{
 	{"GET", "/api/admin/permissions", needs(authz.TenantPermissionsRead).always(), true, false, false, (*server).adminPermissions},
 	{"DELETE", "/api/admin/grants/{id}", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminRevokeGrant},
 
-	{"GET", "/api/spaces", signedIn.always(), false, false, false, (*server).listSpaces},
+	{"GET", "/api/spaces", signedIn.always(), false, false, false, shared((*localapi.Handlers).ListSpaces)},
 	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, unlessCritical("create_space", (*server).createSpace)},
 	{"PATCH", "/api/spaces/{space}", inSpace(perm.Manage).always(), true, false, false, (*server).renameSpace},
 	{"PUT", "/api/spaces/{space}/pin", inSpaceMembership(perm.Read).always(), false, false, false, (*server).pinSpace},

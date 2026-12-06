@@ -143,27 +143,10 @@ func (m *Manager) withPrefs(ctx context.Context, userID string, in []Info) ([]In
 	if err != nil {
 		return nil, err
 	}
-	pinned := false
 	for i := range in {
 		if p, ok := prefs[in[i].ID]; ok {
 			in[i].PinnedAt, in[i].VisitedAt = p.PinnedAt, p.VisitedAt
-			pinned = pinned || !p.PinnedAt.IsZero()
 		}
-	}
-	if pinned && len(in) > 1 {
-		// The list carries no time of pinning, so its order tells the pins' order: the pinned spaces first, in the
-		// order they were pinned, then the others as they were.
-		slices.SortStableFunc(in, func(a, b Info) int {
-			switch {
-			case a.PinnedAt.IsZero() && b.PinnedAt.IsZero():
-				return 0
-			case a.PinnedAt.IsZero():
-				return 1
-			case b.PinnedAt.IsZero():
-				return -1
-			}
-			return a.PinnedAt.Compare(b.PinnedAt)
-		})
 	}
 	return in, nil
 }
