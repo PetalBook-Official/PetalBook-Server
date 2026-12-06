@@ -986,6 +986,8 @@ func TestARefreshCancelledByAReconnectLeavesTheStateAlone(t *testing.T) {
 		release, in := make(chan struct{}), make(chan struct{})
 		a.r.mu.Lock()
 		a.r.holdDir, a.r.holdOnce, a.r.heldIn = a.m.assetsDir(a.in.ID), release, in
+		stopped := make(chan struct{})
+		a.r.heldStopped = stopped
 		a.r.mu.Unlock()
 		a.connectAssets()
 		select {
@@ -993,8 +995,22 @@ func TestARefreshCancelledByAReconnectLeavesTheStateAlone(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("no refresh after the connect")
 		}
-		a.connectAssets() // the same repository again (a new token)
+		// The same repository again (a new token). The swap waits for the
+		// refresh to end; this one is a git that takes its time to stop.
+		again := make(chan error, 1)
+		go func() {
+			_, err := a.m.ConnectAssets(ctx, a.h, fileTokenReq(a.aRemote))
+			again <- err
+		}()
+		select {
+		case <-stopped: // the old repository is closed
+		case <-time.After(10 * time.Second):
+			t.Fatal("the swap did not close the repository")
+		}
 		close(release)
+		if err := <-again; err != nil {
+			t.Fatal(err)
+		}
 		a.m.Close() // waits for the refresh
 		row, err := store.GetRemote(ctx, st.Q(), a.in.ID, store.RoleAssets)
 		if err != nil {

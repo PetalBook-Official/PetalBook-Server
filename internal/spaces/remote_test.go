@@ -42,6 +42,9 @@ type runner struct {
 	holdDir  string
 	holdOnce chan struct{}
 	heldIn   chan struct{}
+	// heldStopped, if set, is closed when the held command's context ends (it
+	// goes on waiting for holdOnce).
+	heldStopped chan struct{}
 }
 
 func (r *runner) Run(c context.Context, cmd gitstore.Cmd) (string, string, error) {
@@ -59,7 +62,7 @@ func (r *runner) Run(c context.Context, cmd gitstore.Cmd) (string, string, error
 	}
 	if sub == "fetch" || sub == "push" || sub == "ls-remote" {
 		r.mu.Lock()
-		once := r.holdOnce
+		once, stopped := r.holdOnce, r.heldStopped
 		if once != nil && cmd.Dir == r.holdDir {
 			r.holdOnce = nil
 			close(r.heldIn)
@@ -68,6 +71,13 @@ func (r *runner) Run(c context.Context, cmd gitstore.Cmd) (string, string, error
 		}
 		r.mu.Unlock()
 		if once != nil {
+			if stopped != nil {
+				select {
+				case <-once:
+				case <-c.Done():
+					close(stopped)
+				}
+			}
 			<-once
 			if c.Err() != nil {
 				return "", "fatal: the command was stopped", c.Err()
