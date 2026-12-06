@@ -79,8 +79,10 @@ type ConnectionView struct {
 	Username       string
 	Login          string
 	// Target is the storage target the space's repository was made at ("" for
-	// another).
-	Target string
+	// another); TargetSite says it is the site's storage organisation rather
+	// than the tenant's own target.
+	Target     string
+	TargetSite bool
 }
 
 // Rewritten says which commits the paused remote is about.
@@ -323,6 +325,14 @@ func (m *Manager) viewOf(h *Handle, r *store.Remote) *RemoteView {
 // connectionView says what a connection credential is: no secret, only where it points.
 func (m *Manager) connectionView(r *store.Remote) *ConnectionView {
 	g := &ConnectionView{Via: r.Via, InstallationID: r.InstallationID, RepoID: r.RepoID, UserID: r.CredUserID, Target: r.TargetID}
+	if r.TargetID != "" {
+		// One row by id, read only for a space at a target.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if t, err := store.GetStorageTarget(ctx, m.opt.Store.Q(), r.TargetID); err == nil {
+			g.TargetSite = t.Owner == store.SiteOwner
+		}
+		cancel()
+	}
 	if u, err := url.Parse(r.URL); err == nil {
 		// The account is the namespace: a person's, an organisation's, or a group
 		// with its subgroups.

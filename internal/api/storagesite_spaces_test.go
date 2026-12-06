@@ -38,6 +38,10 @@ func TestTheSiteRepositoriesAreNamedFromTheOwnerAndTheSpace(t *testing.T) {
 		if !strings.Contains(yml, "id: "+id) || !strings.Contains(yml, "tenant: "+f.tenB) {
 			t.Fatalf("space.yml %q", yml)
 		}
+		// Its remote says it is in the site's organisation, not at the tenant's target.
+		if cr := f.memB.do("GET", "/api/spaces/"+id+"/remote", nil).want(t, 200, "").body["credential"].(map[string]any); cr["via"] != "site" || cr["target"] == nil {
+			t.Fatalf("the remote's credential: %v", cr)
+		}
 		ar := a.fake.RepoByName(full + "-assets")
 		if ar == nil || !ar.Private || a.fake.Topics(full + "-assets")[0] != "petalbook" {
 			t.Fatalf("no attachment repository: %+v", ar)
