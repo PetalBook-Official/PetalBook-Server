@@ -76,7 +76,7 @@ func tokenAllowed(rt route) bool {
 		if strings.HasSuffix(rt.pattern, "/draft") || strings.HasSuffix(rt.pattern, "/commit") {
 			return false
 		}
-		return !rt.access.orSelf && (rt.access.need == perm.Read || rt.access.need == perm.Write)
+		return !rt.access.orSelf && !rt.access.membership && (rt.access.need == perm.Read || rt.access.need == perm.Write)
 	}
 	return tokenRoutes[rt.method+" "+rt.pattern]
 }
@@ -130,7 +130,11 @@ func (s *server) failToken(w http.ResponseWriter, e *tokens.Error) {
 // visibleSpaces are the spaces the caller sees: their own list, or for a token
 // the spaces it names, with the permissions it has in each.
 func (s *server) visibleSpaces(c *call) ([]spaces.Info, error) {
-	l, err := s.spaces.List(c.r.Context(), c.user().ID)
+	list := s.spaces.ListWithPrefs
+	if c.viewAs != nil {
+		list = s.spaces.List // the person's pins and visits are theirs, not shown in a view
+	}
+	l, err := list(c.r.Context(), c.user().ID)
 	if err != nil {
 		return nil, err
 	}

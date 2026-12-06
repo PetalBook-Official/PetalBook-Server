@@ -581,6 +581,20 @@ CREATE TABLE favorites (
 CREATE INDEX favorites_order ON favorites(user_id, space_id, position);
 CREATE INDEX favorites_space ON favorites(space_id);
 
+-- What one person keeps of a space for their own switcher: when they pinned it
+-- and when they last opened it (Unix milliseconds, NULL for none). A row exists
+-- only once the person pins or visits the space; pins are listed in the order of
+-- pinned_at. A row of a space the person can no longer reach stays until the
+-- space or the account goes.
+CREATE TABLE space_prefs (
+  user_id    TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  pinned_at  BIGINT,
+  visited_at BIGINT,
+  PRIMARY KEY (user_id, space_id)
+);
+CREATE INDEX space_prefs_space ON space_prefs(space_id);
+
 -- The notification centre (3.10 part 4). A row is something that happened to one
 -- person: kind says what (see store/notifications.go for the registry), ref the
 -- thing it is about (a space id), payload the facts as JSON (the web app writes

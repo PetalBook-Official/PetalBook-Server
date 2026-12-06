@@ -63,6 +63,8 @@ var scopeAllowlist = map[string]string{
 	"DisabledSpaces":             "the server's set of disabled space ids, which is checked by id",
 	"SpaceIcons":                 "the server's in-memory table of the spaces' icons, which a list reads for the spaces it has already found in scope",
 	"SetSpaceIcon":               "the icon of a space already opened by the caller, by id",
+	"PinSpace":                   "the pin of a space the caller reaches (the manager checked it from their list), for the caller themselves",
+	"RecordVisits":               "the visits the manager noted for people who opened spaces they reach, written in a batch by id",
 	"SpaceIconSmall":             "the small copy of the icon of a space whose membership the caller was found to hold, by id",
 	// --- rows reached through a row that was already found in scope --------------
 	"LockSpace":               "locks the row of a space already found in scope, by id",

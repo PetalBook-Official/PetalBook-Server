@@ -391,7 +391,7 @@ func TestWhichRoutesATokenMayUse(t *testing.T) {
 			tokenRoute := false
 			switch {
 			case rt.Space && !rt.OrSelf && (rt.Perm == perm.Read || rt.Perm == perm.Write):
-				tokenRoute = !strings.HasSuffix(rt.Pattern, "/draft") && !strings.HasSuffix(rt.Pattern, "/commit")
+				tokenRoute = !strings.HasSuffix(rt.Pattern, "/draft") && !strings.HasSuffix(rt.Pattern, "/commit") && !strings.HasSuffix(rt.Pattern, "/pin")
 			case outside[rt.Method+" "+rt.Pattern]:
 				tokenRoute = true
 			}

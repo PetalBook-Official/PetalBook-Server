@@ -356,6 +356,7 @@ var recycledTables = []recycledTable{
 	{name: "space_daily"},
 	{name: "folder_moves"},
 	{name: "favorites", user: "user_id"},
+	{name: "space_prefs", user: "user_id"},
 	{name: "drafts", user: "user_id"},
 }
 
@@ -515,6 +516,7 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		`DELETE FROM drafts WHERE space_id = ?`,
 		`DELETE FROM remotes WHERE space_id = ?`,
 		`DELETE FROM favorites WHERE space_id = ?`,
+		`DELETE FROM space_prefs WHERE space_id = ?`,
 		`DELETE FROM space_daily WHERE space_id = ?`,
 		`DELETE FROM folder_moves WHERE space_id = ?`,
 		`DELETE FROM space_members WHERE space_id = ?`,

@@ -77,7 +77,7 @@ func toSpaces(in []spaces.Info) []spaceResp {
 	for i, s := range in {
 		out[i] = spaceResp{ID: s.ID, Name: s.Name, Role: s.Role, Permissions: s.Perms.Names(), Personal: s.Personal, Sync: s.Sync, Inbox: s.Inbox, Disabled: s.Disabled,
 			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName,
-			Icon: localapi.SpaceIconOf(s.ID, s.Icon)}
+			Icon: localapi.SpaceIconOf(s.ID, s.Icon), Pinned: !s.PinnedAt.IsZero(), PinnedAt: pinnedAtOf(s.PinnedAt), VisitedAt: timeOrNil(s.VisitedAt)}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {
@@ -903,6 +903,9 @@ func (s *server) renameSpace(c *call) {
 	if err != nil {
 		s.fail(c.w, err)
 		return
+	}
+	if l, err := s.spaces.WithPrefs(c.r.Context(), c.user().ID, []spaces.Info{in}); err == nil {
+		in = l[0]
 	}
 	writeJSON(c.w, http.StatusOK, toSpaces([]spaces.Info{in})[0])
 }

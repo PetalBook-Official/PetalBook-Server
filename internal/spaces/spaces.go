@@ -129,6 +129,10 @@ type Info struct {
 	// Icon is the space's icon, from what the server keeps (icons.go): a list
 	// opens no space for it. Read with Sync, not cached with the list.
 	Icon space.Icon
+	// PinnedAt and VisitedAt are when the user pinned the space and last opened it
+	// (zero for never): their own, read with the list in one query for all the
+	// spaces (prefs.go), not cached with it.
+	PinnedAt, VisitedAt time.Time
 }
 
 // RestoreNote is where the restore of a space stands: its phase, and the
@@ -379,6 +383,7 @@ type Manager struct {
 	pr      pressureState // the storage pressure controller (pressure.go)
 	pf      prefetchState // the prefetch of what people come back to (prefetch.go)
 	wt      waitStats     // the waits people see (waits.go)
+	vs      visitState    // the visits noted and not written yet (prefs.go)
 	// jobs is the runner of the exports, the recycle actions and the moves of
 	// attachments (jobs.go).
 	jobsMu   sync.Mutex
@@ -529,7 +534,7 @@ func newManager(opt Options, single *space.Space) *Manager {
 	if opt.PushDeadline <= 0 {
 		opt.PushDeadline = 15 * time.Second
 	}
-	return &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), sizeSem: make(chan struct{}, 1)}
+	return &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
 }
 
 // SetSingleInbox sets the inbox folder of single-user mode (the --inbox flag).
@@ -562,6 +567,17 @@ func (m *Manager) List(ctx context.Context, userID string) ([]Info, error) {
 		return nil, err
 	}
 	return m.withSync(ctx, l), nil
+}
+
+// ListWithPrefs is List with the user's own pin and last visit of each space
+// (one more query, whatever the number of spaces): for the list the API shows
+// the person, not for the callers that only need to know what they reach.
+func (m *Manager) ListWithPrefs(ctx context.Context, userID string) ([]Info, error) {
+	l, err := m.List(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return m.withPrefs(ctx, userID, l)
 }
 
 func (m *Manager) list(ctx context.Context, userID string) ([]Info, error) {
@@ -1528,6 +1544,12 @@ func (m *Manager) Close() error {
 		time.Sleep(10 * time.Millisecond)
 	}
 	m.bg.Wait() // the background tasks end with the manager (their context ends with it)
+	if m.opt.Store != nil {
+		// The visits noted since the last round are written before the store goes.
+		vctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		m.FlushVisits(vctx)
+		cancel()
+	}
 	if m.single == nil && m.opt.Store != nil {
 		// What the waits counted since the last round is kept for the next start.
 		fctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1568,7 +1590,11 @@ func (m *Manager) Close() error {
 // Run closes idle spaces once a minute, and measures the sizes of spaces in
 // the background, until ctx ends.
 func (m *Manager) Run(ctx context.Context) {
+	visited := make(chan struct{})
+	go func() { defer close(visited); m.RunVisits(ctx) }()
+	defer func() { <-visited }()
 	if m.single != nil {
+		<-ctx.Done()
 		return
 	}
 	sized, counted := make(chan struct{}), make(chan struct{})
