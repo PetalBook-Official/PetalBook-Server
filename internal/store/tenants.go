@@ -192,7 +192,12 @@ type Tenant struct {
 	// id ("" for the others); it is not a foreign key and outlives them.
 	Origin    string
 	CreatedBy string
+	// LogoVersion is the count of changes of the logo, as User.AvatarVersion.
+	LogoVersion int64
 }
+
+// HasLogo says whether the tenant has a logo.
+func (t Tenant) HasLogo() bool { return t.LogoVersion > 0 }
 
 // The origins of a tenant.
 const (
@@ -259,10 +264,13 @@ var ErrTenantLimit = errors.New("too many tenants")
 
 const tenantCols = `id, slug, name, disabled, created, updated, origin, created_by`
 
+// tenantSelect is what scanTenant reads: tenantCols, which an INSERT writes, and the logo's version.
+const tenantSelect = tenantCols + `, logo_version`
+
 func scanTenant(sc interface{ Scan(...any) error }) (*Tenant, error) {
 	var t Tenant
 	var disabled, created, updated int64
-	if err := sc.Scan(&t.ID, &t.Slug, &t.Name, &disabled, &created, &updated, &t.Origin, &t.CreatedBy); err != nil {
+	if err := sc.Scan(&t.ID, &t.Slug, &t.Name, &disabled, &created, &updated, &t.Origin, &t.CreatedBy, &t.LogoVersion); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -275,12 +283,12 @@ func scanTenant(sc interface{ Scan(...any) error }) (*Tenant, error) {
 // GetTenant returns a tenant by id, or ErrNotFound. A tenants row is not a
 // tenant's data: callers decide who may see which tenant.
 func GetTenant(ctx context.Context, q Q, id string) (*Tenant, error) {
-	return scanTenant(q.QueryRow(ctx, `SELECT `+tenantCols+` FROM tenants WHERE id = ?`, id))
+	return scanTenant(q.QueryRow(ctx, `SELECT `+tenantSelect+` FROM tenants WHERE id = ?`, id))
 }
 
 // GetTenantBySlug returns a tenant by slug, or ErrNotFound.
 func GetTenantBySlug(ctx context.Context, q Q, slug string) (*Tenant, error) {
-	return scanTenant(q.QueryRow(ctx, `SELECT `+tenantCols+` FROM tenants WHERE slug = ?`, slug))
+	return scanTenant(q.QueryRow(ctx, `SELECT `+tenantSelect+` FROM tenants WHERE slug = ?`, slug))
 }
 
 // CountTenants counts the tenants.
@@ -319,7 +327,7 @@ func ListTenants(ctx context.Context, q Q, d Dialect, query, origin, after strin
 		cond = " WHERE " + strings.Join(where, " AND ")
 	}
 	args = append(args, limit+1)
-	rows, err := q.Query(ctx, `SELECT `+tenantCols+` FROM tenants`+cond+` ORDER BY CASE WHEN id = '`+DefaultTenantID+`' THEN 0 ELSE 1 END, name_key, id LIMIT ?`, args...)
+	rows, err := q.Query(ctx, `SELECT `+tenantSelect+` FROM tenants`+cond+` ORDER BY CASE WHEN id = '`+DefaultTenantID+`' THEN 0 ELSE 1 END, name_key, id LIMIT ?`, args...)
 	if err != nil {
 		return nil, "", err
 	}
@@ -364,7 +372,11 @@ func CountTenantRows(ctx context.Context, q Q, id string) (c TenantCounts, err e
 
 // TenantRef is a tenant as another object names it.
 // PlanID is the id of the tenant's plan, "" for none.
-type TenantRef struct{ ID, Slug, Name, PlanID string }
+type TenantRef struct {
+	ID, Slug, Name, PlanID string
+	// LogoVersion is the tenant's logo version (Tenant.LogoVersion).
+	LogoVersion int64
+}
 
 // tenantState is what the request path needs of the tenants: which are
 // disabled, and how each is named. It is one small map (at most MaxTenants
@@ -376,7 +388,7 @@ type tenantState struct {
 }
 
 func (s *Store) loadTenantState(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, slug, name, disabled, COALESCE(plan_id, '') FROM tenants`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, slug, name, disabled, COALESCE(plan_id, ''), logo_version FROM tenants`)
 	if err != nil {
 		return err
 	}
@@ -385,7 +397,7 @@ func (s *Store) loadTenantState(ctx context.Context) error {
 	for rows.Next() {
 		var r TenantRef
 		var dis int64
-		if err := rows.Scan(&r.ID, &r.Slug, &r.Name, &dis, &r.PlanID); err != nil {
+		if err := rows.Scan(&r.ID, &r.Slug, &r.Name, &dis, &r.PlanID, &r.LogoVersion); err != nil {
 			return err
 		}
 		st.refs[r.ID], st.bySlug[r.Slug] = r, r.ID

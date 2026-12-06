@@ -28,6 +28,7 @@ import (
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/avatar"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/domains"
 	"petalbook.app/server/internal/forge"
@@ -464,7 +465,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		}
 	}
 	handler := api.New(api.Options{Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
-		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom})
+		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom, Avatars: avatar.NewFetcher(c.remoteUnsafe)})
 	var webOpts []webui.Option
 	if svc != nil {
 		// The page's policy lets the widget of every captcha provider in force load (the site's and the organisations').

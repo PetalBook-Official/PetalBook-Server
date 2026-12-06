@@ -399,6 +399,10 @@ func (s *Service) forgetRefusals() {
 	s.cmu.Unlock()
 }
 
+// UserChanged drops what the sessions hold of an account that something outside
+// this package changed (its picture), so the next request reads it again.
+func (s *Service) UserChanged(userID string) { s.dropUser(userID) }
+
 func (s *Service) dropUser(userID string) {
 	s.cmu.Lock()
 	s.gen++

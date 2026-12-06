@@ -70,7 +70,7 @@ func (s *server) joinable(c *call) {
 	}
 	out := make([]item, len(list))
 	for i, j := range list {
-		out[i] = item{tenantRefResp{j.Tenant.ID, j.Tenant.Slug, j.Tenant.Name}, j.Domain, j.Join, accountJoinOf(j.Request)}
+		out[i] = item{tenantRefResp{j.Tenant.ID, j.Tenant.Slug, j.Tenant.Name, nil}, j.Domain, j.Join, accountJoinOf(j.Request)}
 	}
 	can, err := s.auth.OrgCreationFor(c.r.Context(), c.user())
 	if err != nil {
@@ -103,7 +103,7 @@ func (s *server) createOrganisation(c *call) {
 	writeJSON(c.w, http.StatusCreated, struct {
 		Tenant tenantRefResp `json:"tenant"`
 		Role   string        `json:"role"`
-	}{tenantRefResp{t.ID, t.Slug, t.Name}, "admin"})
+	}{tenantRefResp{t.ID, t.Slug, t.Name, nil}, "admin"})
 }
 
 // requestJoin is POST /api/join-requests {"tenant": id or slug}: the signed-in
@@ -131,13 +131,13 @@ func (s *server) requestJoin(c *call) {
 		writeJSON(c.w, http.StatusCreated, struct {
 			Joined bool          `json:"joined"`
 			Tenant tenantRefResp `json:"tenant"`
-		}{true, tenantRefResp{res.Tenant.ID, res.Tenant.Slug, res.Tenant.Name}})
+		}{true, tenantRefResp{res.Tenant.ID, res.Tenant.Slug, res.Tenant.Name, nil}})
 		return
 	}
 	writeJSON(c.w, http.StatusAccepted, struct {
 		Request *accountJoinRequestResp `json:"request"`
 		Tenant  tenantRefResp           `json:"tenant"`
-	}{accountJoinOf(res.Request), tenantRefResp{res.Tenant.ID, res.Tenant.Slug, res.Tenant.Name}})
+	}{accountJoinOf(res.Request), tenantRefResp{res.Tenant.ID, res.Tenant.Slug, res.Tenant.Name, nil}})
 }
 
 // withdrawJoin is DELETE /api/account/join-requests/{id}: the person withdraws

@@ -44,7 +44,10 @@ CREATE TABLE tenants (
   -- ('admin') or by a person who registered it ('self'); created_by is that
   -- person's id ('' for the others). Not a foreign key: it outlives the person.
   origin     TEXT COLLATE "C" NOT NULL DEFAULT 'admin' CHECK (origin IN ('default', 'admin', 'self')),
-  created_by TEXT COLLATE "C" NOT NULL DEFAULT ''
+  created_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The organisation's logo (3.9), kept like a person's picture
+  -- (users.avatar_version): DATA/avatars/tenants/{id}.{png|webp}.
+  logo_version BIGINT NOT NULL DEFAULT 0
 );
 -- What a person has made (orgCreation.perPerson counts it).
 CREATE INDEX tenants_created_by ON tenants(created_by) WHERE created_by <> '';
@@ -89,7 +92,13 @@ CREATE TABLE users (
   recycle_item      TEXT COLLATE "C" NOT NULL DEFAULT '',
   delete_pending    TEXT COLLATE "C" NOT NULL DEFAULT '',
   last_active       BIGINT,
-  first_write       BIGINT
+  first_write       BIGINT,
+  -- The picture the person gave (3.9): DATA/avatars/users/{id}.{png|webp}. A
+  -- count of changes that never goes back: positive while there is a picture,
+  -- negative (the version it had) after it was removed, 0 for one who never
+  -- had one. The next picture is the next number, so a URL with ?v= that a
+  -- browser keeps for a year never shows an older one.
+  avatar_version    BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX users_created ON users(created);
 -- The lists of people read this partial index, which holds only those who are
@@ -306,7 +315,11 @@ CREATE TABLE spaces (
   restored_at  BIGINT NOT NULL DEFAULT 0,
   restore_bytes BIGINT NOT NULL DEFAULT 0,
   storage_mode   TEXT COLLATE "C" NOT NULL DEFAULT 'server',
-  storage_target TEXT COLLATE "C" NOT NULL DEFAULT ''
+  storage_target TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Reserved for the space's icon (3.9, docs/api.md, "A space's icon"): the 64 px
+  -- copy of its image, at most 16 KB, as base64 text, so that a list shows the
+  -- icon while the space is evicted or archived. Nothing writes it yet.
+  icon_small     TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 -- The lists of spaces: one index for each sort, within a tenant and across all
 -- of them; the filters that pick a few rows (a pin, an exemption) or a column
