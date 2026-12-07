@@ -488,6 +488,10 @@ var routeTable = []route{
 	{"DELETE", "/api/spaces/{space}/favorites", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).DeleteFavorite)},
 	{"PUT", "/api/spaces/{space}/favorites/order", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).PutFavoritesOrder)},
 	{"POST", "/api/spaces/{space}/reindex", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).Reindex)},
+	// Attachments no page refers to: those who manage the space remove them after looking, and put them back.
+	{"POST", "/api/spaces/{space}/attachments/cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).CleanupAttachments)},
+	{"GET", "/api/spaces/{space}/attachments/removed", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).GetRemovedAttachments)},
+	{"POST", "/api/spaces/{space}/attachments/restore", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).RestoreAttachments)},
 
 	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", shared((*localapi.Handlers).PutAsset))},
 	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetFile)},
