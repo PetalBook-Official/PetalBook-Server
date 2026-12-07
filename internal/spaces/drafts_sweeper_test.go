@@ -80,6 +80,7 @@ func newShared(t *testing.T, st *store.Store) *sharedFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mgr.SetDraftRefs(svc.AssetRefs)
 	f := &sharedFixture{t: t, st: st, mgr: mgr, svc: svc, clk: clk}
 	f.owner = f.user("U1", "owner")
 	f.editor = f.user("U2", "editor")

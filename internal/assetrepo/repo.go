@@ -277,6 +277,17 @@ func (r *Repo) lookup(rel string) (entry, bool) {
 // (below the root of the repository), from the table in memory.
 func (r *Repo) Lookup(rel string) (space.AssetInfo, bool) {
 	e, ok := r.lookup(rel)
+	if ok && e.size < 0 {
+		// The table has no sizes; the cache has the size of what it holds.
+		if n := r.sizeOf(e); n >= 0 {
+			e.size = n
+			r.mu.Lock()
+			if cur, ok := r.table[rel]; ok && cur.id == e.id {
+				r.table[rel] = e
+			}
+			r.mu.Unlock()
+		}
+	}
 	return space.AssetInfo{ID: e.id, Size: e.size}, ok
 }
 

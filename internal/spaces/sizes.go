@@ -121,6 +121,14 @@ func (m *Manager) measureNext(ctx context.Context, age time.Duration) bool {
 	return true
 }
 
+// QueueSize puts the space first in the queue of the background measurement:
+// something changed what it holds (attachments were removed or put back), and
+// the next turn measures it, which is where its size and the usage of its owner
+// and its organisation are counted.
+func (m *Manager) QueueSize(ctx context.Context, id string) error {
+	return store.QueueSizeNow(context.WithoutCancel(ctx), m.opt.Store.Q(), id)
+}
+
 // Resize measures the space's directory now and stores the result. It waits for
 // a walk that is already running (one at a time), and stops if ctx ends.
 func (m *Manager) Resize(ctx context.Context, sc store.Scope, id string) (int64, time.Time, error) {
