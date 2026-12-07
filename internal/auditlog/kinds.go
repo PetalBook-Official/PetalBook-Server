@@ -180,6 +180,10 @@ var registered = []Kind{
 	{Name: "space_taken_over", Sensitive: true, Category: Data},
 	{Name: "space_transferred", Sensitive: true, Category: Data},
 	{Name: "space_refetched", Category: Data},
+	// Attachments no page refers to were removed by hand (count, bytes, the
+	// commit), and put back within the 30 days they are offered for.
+	{Name: "attachments_removed", Category: Data},
+	{Name: "attachments_restored", Category: Data},
 	// A space's icon was set or removed (3.9).
 	{Name: "space_icon_changed", Category: Admin},
 	{Name: "space_viewed", Sensitive: true, Category: Data},

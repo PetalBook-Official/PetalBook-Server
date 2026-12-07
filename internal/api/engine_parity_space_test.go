@@ -286,6 +286,17 @@ func TestEngineWritesAsTheSingleUserServer(t *testing.T) {
 
 		send("reindex", "POST", "/reindex", ``, nil),
 
+		send("clean up nothing named", "POST", "/attachments/cleanup", `{}`, nil),
+		send("clean up paths and all", "POST", "/attachments/cleanup", `{"all":true,"paths":["assets/x/y.png"]}`, nil),
+		send("clean up all, to see", "POST", "/attachments/cleanup", `{"all":true,"dryRun":true}`, nil),
+		send("clean up a file that is not there", "POST", "/attachments/cleanup", `{"paths":["assets/x/y.png"]}`, nil),
+		send("clean up what is not an attachment", "POST", "/attachments/cleanup", `{"paths":["Notes.md","assets/../Notes.md"],"dryRun":true}`, nil),
+		send("clean up too many", "POST", "/attachments/cleanup", `{"paths":[`+strings.TrimSuffix(strings.Repeat(`"assets/x/y.png",`, 1001), ",")+`]}`, nil),
+		send("what was removed", "GET", "/attachments/removed", ``, nil),
+		send("restore nothing", "POST", "/attachments/restore", `{"paths":[]}`, nil),
+		send("restore what was not removed", "POST", "/attachments/restore", `{"paths":["assets/x/y.png"]}`, nil),
+		send("restore what is not an attachment", "POST", "/attachments/restore", `{"paths":["Notes.md"]}`, nil),
+
 		send("upload a file", "POST", "/pages/{a}/assets?name=note.txt", "a file\n", map[string]string{"asset": "path"}, octet...),
 		send("upload the same file", "POST", "/pages/{a}/assets?name=note.txt", "a file\n", nil, octet...),
 		send("upload a file with no name", "POST", "/pages/{a}/assets", "a file\n", nil, octet...),

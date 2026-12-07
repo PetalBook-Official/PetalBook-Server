@@ -264,6 +264,19 @@ func (c *Cache) Has(space, id string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
+// Size is the size of the cached file, without counting as a read and without
+// checking its contents; false when it is not there.
+func (c *Cache) Size(space, id string) (int64, bool) {
+	if !okSpace(space) || !ValidID(id) {
+		return 0, false
+	}
+	fi, err := os.Lstat(c.path(space, id))
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0, false
+	}
+	return fi.Size(), true
+}
+
 // Put stores what r reads as the file id of the space: written beside its
 // place and renamed into it, so a reader sees all of it or none. It returns the
 // size. A file that is there already is replaced by the same bytes.
