@@ -66,6 +66,8 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// The headings of a page, for links to a heading (5.8): as the page's links.
+	"GET /api/spaces/{space}/pages/{id}/headings": {"403 no_permission", "403 no_permission", "ok", "ok"},
 	// The site's bucket for attachments (5.5): the site's storage administrators; never a token's.
 	"GET /api/admin/storage/bucket":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"PUT /api/admin/storage/bucket":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},

@@ -442,6 +442,7 @@ var routeTable = []route{
 	{"PATCH", "/api/spaces/{space}/pages/{id}/props", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PatchProps)},
 	{"GET", "/api/spaces/{space}/pages/{id}/backlinks", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetBacklinks)},
 	{"GET", "/api/spaces/{space}/pages/{id}/links", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetLinks)},
+	{"GET", "/api/spaces/{space}/pages/{id}/headings", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetHeadings)},
 	{"POST", "/api/spaces/{space}/pages/{id}/move", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).MovePage)},
 	{"GET", "/api/spaces/{space}/tree", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetTree)},
 	{"GET", "/api/spaces/{space}/tenant", inSpace(perm.Read).always(), false, false, false, (*server).getSpaceTenant},
@@ -797,6 +798,7 @@ var indexOnlyRoutes = map[string]bool{
 	"GET /api/spaces/{space}/sources":              true,
 	"GET /api/spaces/{space}/pages/{id}/backlinks": true,
 	"GET /api/spaces/{space}/pages/{id}/links":     true,
+	"GET /api/spaces/{space}/pages/{id}/headings":  true,
 	"GET /api/spaces/{space}/checks":               true,
 	// The people search of a space's dialog of members reads no content.
 	"GET /api/spaces/{space}/people": true,
