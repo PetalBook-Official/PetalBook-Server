@@ -23,7 +23,7 @@ type AssetsPolicy struct {
 
 // defaultAssetsPolicy is what a manager with no settings (tests, the commands)
 // applies: separate, and the owner may choose either.
-var defaultAssetsPolicy = AssetsPolicy{Default: "repository", Allowed: []string{"space", "repository"}}
+var defaultAssetsPolicy = AssetsPolicy{Default: "repository", Allowed: []string{"space", "repository", "bucket"}}
 
 // SetAssetsPolicy installs how the settings of a tenant decide where
 // attachments go. Call it before serving.

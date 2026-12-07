@@ -160,9 +160,32 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/go
+      # An S3-compatible server for the tests of attachments in a bucket that read
+      # PETALBOOK_TEST_S3 (they are in the spaces group, and skip without it; the
+      # ones against a fake server always run, here and in the postgres job). MinIO
+      # no longer publishes images of its own, so this is Bitnami's last, kept in
+      # bitnamilegacy, pinned by tag and digest. About five seconds with a cold
+      # pull. The image makes the bucket once the server is up; an anonymous HEAD
+      # of it is 403 when it exists and 404 when it does not.
+      - if: matrix.group == 'spaces'
+        name: Start MinIO
+        run: |
+          set -euo pipefail
+          docker run -d --name minio -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER=petalbook-test -e MINIO_ROOT_PASSWORD=petalbook-test-secret -e MINIO_DEFAULT_BUCKETS=petalbook-test \
+            bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20
+          for _ in $(seq 1 60); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' -I http://127.0.0.1:9000/petalbook-test/)" = 403 ] && exit 0
+            sleep 1
+          done
+          docker logs minio >&2
+          echo "MinIO did not come up with its bucket" >&2
+          exit 1
       - name: make test
         env:
           GROUP: ${{ matrix.group }}
+          # The keys are those of the container above (the tests' defaults).
+          PETALBOOK_TEST_S3: ${{ matrix.group == 'spaces' && 'http://127.0.0.1:9000' || '' }}
         run: |
           set -euo pipefail
           case "$GROUP" in

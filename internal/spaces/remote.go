@@ -659,6 +659,9 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err == nil && row.URL != "" {
 		return assetsConflict("The space has an attachment repository; disconnect that first.")
 	}
+	if m.bucketActive(ctx, id) != nil {
+		return assetsConflict("The space keeps its attachments in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
+	}
 	// A local space is the complete copy: a partial clone is made whole first
 	// (it waits for the fetch like any restore, and fails with the space still
 	// following its remote).

@@ -21,6 +21,7 @@ import (
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/assetbucket"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/jobs"
@@ -288,6 +289,12 @@ type Options struct {
 	// ConnectionRetry is how often a space whose connection credential does not
 	// work is tried again (default 10 minutes); a fix triggers it at once.
 	ConnectionRetry time.Duration
+	// Bucket configures the client of the site's bucket for attachments (tries, waits); the
+	// zero value is what the server uses.
+	Bucket assetbucket.Options
+	// BucketRetry is how long a delete in the bucket that failed waits for its next try, by how many
+	// tries it has had (default: a minute doubling to an hour).
+	BucketRetry func(tries int) time.Duration
 	// PushRetry are the waits between the tries of the first push of a space
 	// made with a new repository (default 1 s, 3 s, 7 s: four tries in 15 s).
 	PushRetry []time.Duration
@@ -381,6 +388,7 @@ type Manager struct {
 	cs      cacheStates   // cache states in memory (partial.go)
 	hc      hostChecks    // the hosts that could not be asked lately (hosts.go)
 	as      assetState    // attachment repositories and their cache (assets.go)
+	bk      bucketState   // the site's bucket for attachments (bucket.go)
 	sm      storageMoves  // the moves between storage modes under way here (storagemove.go)
 	recycle recycleState  // the recycle bin (recycle.go)
 	exp     exportState   // exports (export.go)
@@ -467,6 +475,7 @@ func NewAccounts(opt Options) (*Manager, error) {
 	m := newManager(opt, nil)
 	m.lock = lock
 	m.initStorage(context.Background())
+	m.startBucketSweeper() // the deletes the bucket owes from before a stop
 	if opt.Serve {
 		// The exports and the recycle actions a crash cut short are taken up by
 		// the jobs runner when it starts (each kind's Recover), and what a
@@ -1053,6 +1062,8 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	if rem != nil {
 		m.markCache(id, sp)
 		m.attachAssets(ctx, id, sp)
+	} else if m.bucketPlaced(ctx, id) {
+		m.attachAssets(ctx, id, sp) // the bucket takes a space with no remote too
 	}
 	m.refreshIcon(ctx, id, sp) // a clone that came from elsewhere may have an icon the row does not know
 	m.refreshName(ctx, id, sp) // ... or a name

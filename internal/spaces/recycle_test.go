@@ -171,6 +171,9 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 		Username: "x", TokenEnc: "sealed-assets-token", State: "ok", Updated: f.clock()}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.PlaceSpaceBucket(ctx, q, info.ID, f.clock()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := q.Exec(ctx, `INSERT INTO space_daily(space_id, inherit, apis) VALUES (?, 0, '["a"]')`, info.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -425,6 +428,7 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 		// spaces it may reach (a restore brings its reach back by itself), and the
 		// bin's own row.
 		not := map[string]string{"api_token_spaces": "names spaces a token reaches; no foreign key", "oauth_grant_spaces": "the same for a grant", "recycle_items": "the bin's own",
+			"bucket_objects":       "the rows of the attachments written to the bucket, no foreign key: they stay while the space is in the bin and go with its objects at the purge",
 			"space_measure":        "the measurement's queue: a restored space is queued again (RestoreSpaceRows)",
 			"storage_target_repos": "the record of a repository made at a target, no foreign key: it stays while the space is in the bin and goes to released at the purge",
 			"role_grants":          "a custom role held in a space names it with no foreign key, and is kept while the space is in the bin"}

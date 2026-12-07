@@ -37,7 +37,7 @@ func TestAttachmentsAreSeparateByDefault(t *testing.T) {
 			t.Fatalf("%+v %v", x, err)
 		}
 		r := rule(t, s, settings.AssetsInput{})
-		if r.Default != "repository" || !slices.Equal(r.Allowed, []string{"space", "repository"}) || r.LockedBy != "" {
+		if r.Default != "repository" || !slices.Equal(r.Allowed, []string{"space", "repository", "bucket"}) || r.LockedBy != "" {
 			t.Fatalf("%+v", r)
 		}
 	})
@@ -51,7 +51,7 @@ func TestTheLayersOfWhereAttachmentsGoAreAppliedInTheOwnersOrder(t *testing.T) {
 		if err := s.SetTenant(ctx, ten, settings.StorageAssets, settings.Change{HasValue: true, Value: "space"}); err != nil {
 			t.Fatal(err)
 		}
-		if r := rule(t, s, settings.AssetsInput{}); r.Default != "space" || len(r.Allowed) != 2 {
+		if r := rule(t, s, settings.AssetsInput{}); r.Default != "space" || len(r.Allowed) != 3 {
 			t.Fatalf("tenant default: %+v", r)
 		}
 		// The tenant can lock its own spaces' owners to its value.
@@ -115,7 +115,7 @@ func TestTheLayersOfWhereAttachmentsGoAreAppliedInTheOwnersOrder(t *testing.T) {
 		if err := s.SetTenant(ctx, ten, settings.StorageAssets, settings.Change{HasValue: true, Value: nil, HasLower: true, Lower: lower("allow")}); err != nil {
 			t.Fatal(err)
 		}
-		if r := rule(t, s, settings.AssetsInput{}); r.Default != "space" || len(r.Allowed) != 2 || r.LockedBy != "" {
+		if r := rule(t, s, settings.AssetsInput{}); r.Default != "space" || len(r.Allowed) != 3 || r.LockedBy != "" {
 			t.Fatalf("back to the site's default: %+v", r)
 		}
 	})
@@ -246,7 +246,7 @@ func TestATenantOnItsOwnStorageIsNotBoundByTheSitesDefaultOrLock(t *testing.T) {
 		if r := rule(t, s, settings.AssetsInput{}); !slices.Equal(r.Allowed, []string{"repository"}) {
 			t.Fatalf("%+v", r)
 		}
-		if r := rule(t, s, own); !slices.Equal(r.Allowed, []string{"space", "repository"}) || r.LockedBy != "" || r.Default != "repository" {
+		if r := rule(t, s, own); !slices.Equal(r.Allowed, []string{"space", "repository", "bucket"}) || r.LockedBy != "" || r.Default != "repository" {
 			t.Fatalf("exempt: %+v", r)
 		}
 		// The tenant's own layers still apply: its default and its rule for the owners.
@@ -266,7 +266,7 @@ func TestATenantOnItsOwnStorageIsNotBoundByTheSitesDefaultOrLock(t *testing.T) {
 		if err := s.SetTenant(ctx, ten, settings.StorageAssets, settings.Change{HasValue: true, Value: "repository", Site: true, HasSiteLock: true, SiteLock: true}); err != nil {
 			t.Fatal(err)
 		}
-		if r := rule(t, s, own); len(r.Allowed) != 2 || r.LockedBy != "" {
+		if r := rule(t, s, own); len(r.Allowed) != 3 || r.LockedBy != "" {
 			t.Fatalf("exempt from the site's lock for the tenant: %+v", r)
 		}
 		// With the switch off, a tenant on its own storage is bound like any other.

@@ -103,6 +103,10 @@ type SyncCreate struct {
 	// Assets asks for an attachment repository made (or found) beside the
 	// space's, with the same owner, visibility and credential; nil asks for none.
 	Assets *SyncAssets
+	// Bucket says the new space's attachments go to the site's bucket (the request
+	// asked for it, or the settings' default is it): no attachment repository is
+	// made, and the caller places the space in the bucket once it is made.
+	Bucket bool
 	// Mode is the storage mode asked for; "" for none.
 	Mode string
 }
@@ -251,6 +255,8 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	}
 	assetsOptional := false // a repository the request did not ask for: the space does without one that cannot be had
 	switch a := g.Assets; {
+	case a == nil && g.Bucket:
+		// The caller has checked the bucket, and places the space in it.
 	case a == nil:
 		if err := pol.check("space"); err != nil {
 			return Info{}, err

@@ -164,6 +164,13 @@ func (m *Manager) Resize(ctx context.Context, sc store.Scope, id string) (int64,
 		}
 		return 0, time.Time{}, err
 	}
+	// What the space has in the bucket is counted from the rows kept when each
+	// object was written, never by listing the bucket.
+	inBucket, err := m.bucketBytes(ctx, id)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	n += inBucket
 	at := m.opt.Now()
 	if !m.holdsWhole(id) {
 		// A partial clone or an evicted space (milestone 3.1): what the server

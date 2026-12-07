@@ -252,6 +252,7 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 	m.spaceChanged(id)
 	m.setSync(id, "")
 	m.assetsGone(id)
+	m.forgetBucketPlaced(id)
 	m.noteConnected(id, false)
 	m.forgetCacheState(id)
 	m.forgetNotices(id)
@@ -552,6 +553,7 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 	m.spaceChanged(it.SpaceID)
 	m.setSync(it.SpaceID, out.Remote)
 	m.noteConnected(it.SpaceID, out.AssetsRemote)
+	m.forgetBucketPlaced(it.SpaceID)
 	m.restoreCacheState(it.SpaceID, out.Cache)
 	m.usageAdded(ctx, out.Counted)
 	m.log.Info("space restored", "space", it.SpaceID, "item", it.ID)
@@ -747,6 +749,11 @@ func (m *Manager) finishPurge(ctx context.Context, it *store.RecycleItem) error 
 		// The repositories made at a tenant's storage target for the space are kept,
 		// untouched: only the record of whose they were says "released".
 		if err := store.ReleaseTargetRepos(ctx, m.opt.Store.Q(), it.SpaceID); err != nil {
+			return err
+		}
+		// What the space kept in the bucket is deleted there (queued, and tried
+		// until the bucket has done it).
+		if err := m.bucketPurge(ctx, it.SpaceID, it.ID); err != nil {
 			return err
 		}
 	}

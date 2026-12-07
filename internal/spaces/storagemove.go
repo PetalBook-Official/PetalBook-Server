@@ -258,6 +258,9 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err == nil && a.URL != "" && m.moveActive(ctx, a) {
 			return nil, fmt.Errorf("%w: its attachments are being moved into their repository", ErrMoveBusy)
 		}
+		if m.moveRunning(id) {
+			return nil, fmt.Errorf("%w: its attachments are being moved", ErrMoveBusy)
+		}
 	case ModeSite:
 		t, err := m.siteTarget(ctx)
 		if err != nil {
@@ -270,12 +273,18 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err == nil && a.URL != "" && m.moveActive(ctx, a) {
 			return nil, fmt.Errorf("%w: its attachments are being moved into their repository", ErrMoveBusy)
 		}
+		if m.moveRunning(id) {
+			return nil, fmt.Errorf("%w: its attachments are being moved", ErrMoveBusy)
+		}
 	case ModeServer:
 		if from == ModeServer {
 			return nil, moveConflict("it is stored on the server already")
 		}
 		if err := m.checkRemovalPolicy(ctx, id); err != nil {
 			return nil, err
+		}
+		if m.bucketActive(ctx, id) != nil {
+			return nil, moveConflict("its attachments are in the bucket, and a space on the server has no remote to read them through; move them back into the space first (POST …/remote/assets/move-back)")
 		}
 		var extra int64
 		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err == nil && a.URL != "" {

@@ -1499,3 +1499,63 @@ ALTER TABLE sessions SET (fillfactor = 85);
 ALTER TABLE remotes SET (fillfactor = 85);
 -- dialect: postgres
 ALTER TABLE jobs SET (fillfactor = 85);
+
+-- The site's one S3-compatible bucket for attachments (storage.assets "bucket",
+-- docs/api.md "Attachments in an S3-compatible bucket"). One row. The keys are
+-- sealed with the server's key (internal/secret) and never answered back.
+-- state is what the last check found.
+CREATE TABLE site_bucket (
+  id          BIGINT PRIMARY KEY CHECK (id = 1),
+  endpoint    TEXT COLLATE "C" NOT NULL,
+  region      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  bucket      TEXT COLLATE "C" NOT NULL,
+  prefix      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  path_style  BIGINT NOT NULL DEFAULT 0 CHECK (path_style IN (0, 1)),
+  access_enc  TEXT COLLATE "C" NOT NULL,
+  secret_enc  TEXT COLLATE "C" NOT NULL,
+  state       TEXT COLLATE "C" NOT NULL DEFAULT 'ok' CHECK (state IN ('ok', 'failing')),
+  state_error TEXT COLLATE "C" NOT NULL DEFAULT '',
+  checked_at  BIGINT NOT NULL DEFAULT 0,
+  updated_by  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created     BIGINT NOT NULL,
+  updated     BIGINT NOT NULL
+);
+
+-- The spaces whose attachments are in the bucket: used is what has gone to it
+-- (0 nothing yet, 1 an attachment, 2 the space's own were moved in, as
+-- remotes.used for an attachment repository); job_id the last move (a job's id,
+-- which may have been pruned). A row goes with its space into the recycle bin and
+-- comes back with it.
+CREATE TABLE space_buckets (
+  space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  used     BIGINT NOT NULL DEFAULT 0,
+  job_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created  BIGINT NOT NULL
+);
+
+-- One row per attachment written to the bucket, recorded after the object is
+-- there: the table is what the space reads, lists and is measured by, so the
+-- bucket is never listed for it. blob_id is the content id the cache is keyed
+-- by. No foreign key: the rows stay while the space is in the recycle bin and
+-- are deleted with its objects at the purge.
+CREATE TABLE bucket_objects (
+  space_id TEXT COLLATE "C" NOT NULL,
+  path     TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL,
+  created  BIGINT NOT NULL,
+  PRIMARY KEY (space_id, path)
+);
+
+-- The deletes the bucket still owes: one object (kind 'object') or everything
+-- under a prefix (kind 'prefix', a purge), tried again with a growing wait until
+-- the bucket has done them. key is the whole key as it was when queued.
+CREATE TABLE bucket_deletes (
+  key        TEXT COLLATE "C" PRIMARY KEY,
+  kind       TEXT COLLATE "C" NOT NULL CHECK (kind IN ('object', 'prefix')),
+  tries      BIGINT NOT NULL DEFAULT 0,
+  next_at    BIGINT NOT NULL,
+  last_error TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created    BIGINT NOT NULL
+);
+CREATE INDEX bucket_deletes_due ON bucket_deletes(next_at);
