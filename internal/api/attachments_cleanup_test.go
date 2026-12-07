@@ -205,3 +205,48 @@ func TestACleanupOfAnEvictedSpaceRestoresItFirst(t *testing.T) {
 		}
 	})
 }
+
+// An archived space has no files on the server: a cleanup starts its restore and
+// is answered "restoring", and removes nothing.
+func TestACleanupOfAnArchivedSpaceAnswersRestoring(t *testing.T) {
+	t.Parallel()
+	n := &fetchHold{}
+	eachAccounts(t, storageOpts(&n.netSwitch, func(o *spaces.Options) {
+		o.RemoteRunner = n
+		o.RestoreWait = 100 * time.Millisecond
+		o.EvictEvery = -1
+	}), func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		remote := filterRemote(t)
+		pushVersions(t, remote, 1)
+		dir := t.TempDir() + "/o"
+		rg(t, t.TempDir(), "clone", "-q", remote, dir)
+		rg(t, dir, "checkout", "-q", "-B", "main")
+		commitAt(t, dir, 30*24*time.Hour, map[string]string{"assets/up/old.png": "OLD"})
+		rg(t, dir, "push", "-q", "origin", "main")
+		sid := admin.do("POST", "/api/spaces", map[string]any{"name": "Followed", "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		a.clock.Advance(48 * time.Hour)
+		time.Sleep(200 * time.Millisecond)
+		a.clock.Advance(48 * time.Hour)
+		admin.do("POST", "/api/admin/spaces/"+sid+"/archive", nil).want(t, 202, "")
+		n.mu2.Lock()
+		n.hold = make(chan struct{})
+		hold := n.hold
+		n.mu2.Unlock()
+		defer func() {
+			select {
+			case <-hold:
+			default:
+				close(hold)
+			}
+		}()
+		admin.do("POST", base+"/attachments/cleanup", map[string]any{"all": true}).want(t, 503, "restoring")
+		admin.do("GET", base+"/attachments/removed", nil).want(t, 503, "restoring")
+		admin.do("POST", base+"/attachments/restore", map[string]any{"paths": []string{"assets/up/old.png"}}).want(t, 503, "restoring")
+		// Nothing was removed from the remote.
+		if out := rg(t, remote, "ls-tree", "-r", "--name-only", "main"); !strings.Contains(out, "assets/up/old.png") {
+			t.Fatalf("the remote has %q", out)
+		}
+	})
+}
