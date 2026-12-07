@@ -134,7 +134,7 @@ side: Core never imports the server.
 | Changes made offline in a native app overwrite other people's content when they come back, or are lost on the device | All judgment is on the server; keep using `baseRev` and "never implicitly drop a draft"; what cannot be merged is saved as a conflict copy; content waiting to sync is never evicted on the device because of a space cap ([storage-and-sync.md §4.2](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#42-creating-a-space)) |
 | An old app shell writes to the new server under the old contract | Check the API version before replay, and refresh first if it does not match ([storage-and-sync.md §4.3](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#43-remote-credentials-chosen-per-space)) |
 | A space of tens of thousands of pages makes a native app's sync slow | The apps sync by Git, so only what changed is fetched, and the cost scales with the number of changes ([storage-and-sync.md §4.1](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#41-two-modes-chosen-per-space)) |
-| When two processes run at the same time (rolling restart), the cache and counters are inconsistent | A known limitation, written in each milestone; 5.3 shares via PostgreSQL |
+| When two processes run at the same time (rolling restart), the cache and counters are inconsistent | Not allowed: 5.3 lets only one process use a data directory; the new process of a restart waits for the old one |
 
 ## 13. Decided and open
 
