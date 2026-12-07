@@ -275,8 +275,10 @@ jobs:
       - if: matrix.group == 'rest'
         run: make contract-postgres
 
-  # Where the code meets other platforms: the tests on a case-folding file
-  # system (as macOS and Windows have), and a build for a few release targets (release.yml builds them all).
+  # Where the code meets other platforms: a build for a few release targets
+  # (release.yml builds them all). The case-folding tests are not run here: on
+  # the runners fsync stalls on a loop-mounted case-folding ext4; they run
+  # locally (scripts/test-casefold.sh, Linux 6.13 or newer).
   compat:
     name: compat
     if: github.event_name == 'push'
@@ -292,25 +294,6 @@ jobs:
       - uses: ./.github/actions/go
         with:
           cache-suffix: compat
-      # The runner's kernel may be older than tmpfs casefold (Linux 6.13), and
-      # Ubuntu restricts the user namespaces the script's local mode needs. An
-      # ext4 image made with -O casefold works on any kernel since 5.2; it is
-      # mounted here as root and handed to the runner's user, so the tests run
-      # unprivileged and the chmod tests run too.
-      - name: Mount a case-folding ext4 file system
-        run: |
-          set -euo pipefail
-          img="$RUNNER_TEMP/casefold.img"
-          mnt="$RUNNER_TEMP/casefold"
-          truncate -s 4G "$img"
-          mkfs.ext4 -q -O casefold -E encoding=utf8 "$img"
-          mkdir -p "$mnt"
-          sudo mount -o loop "$img" "$mnt"
-          sudo chown "$(id -u):$(id -g)" "$mnt"
-          mkdir "$mnt/t"
-          chattr +F "$mnt/t"
-          echo "CASEFOLD_DIR=$mnt/t" >> "$GITHUB_ENV"
-      - run: make test-casefold
       # Release builds are static (no cgo): every release target must still compile.
       - run: make cross-compile
 
