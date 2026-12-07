@@ -43,6 +43,7 @@ const mcpInstructions = `PetalBook keeps Markdown pages, one file each, in space
 Start with spaces_list: it says which spaces you may use, what you may do in each and the limits. Every other tool takes the space id as "space".
 - Find pages: pages_search_all for words in every space at once (the best few pages of each space, by space), pages_search for words in one space, pages_query for folder, tag, date and typed-field conditions (filter, sort). Both return page items without bodies, newest first unless sorted; pass "next" back as "cursor" for the following page.
 - Read a page with page_get (by id or by path). A long body comes in pieces of at most 128 KiB: repeat with offset = next until next is null.
+- page_backlinks lists the pages that link to a page (paged like the others). A page is also a resource, petalbook://spaces/{space}/pages/{id}, and the prompts summarize_page and daily_note say how to use these tools for those two jobs.
 - Change a page with page_update, passing the rev you read as baseRev. To change a few places in a long text give edits (each "old" must occur exactly once) instead of the whole body. On a conflict read the page again and redo the change. A page's cover image is its "cover" field (page_create and page_update take it as cover: an address; in page_update "" removes it); a page item names the cover only when it is an image of the space.
 - page_create makes a page, page_move moves it to a folder, page_tag adds and removes tags of one page. tag_rename gives a tag another name in every page, and tag_merge puts a tag into another one that exists (the first name is gone after it, and its colour and saved views may be too); both take the number of pages from tags_list as "pages", and answer tag_changed if the tag is on another number now. folder_pin and folder_unpin pin a page at the top of its folder's listing (pages_query with pinsFirst lists them first), or take it off again. Nothing is ever deleted through this server.
 - A result larger than 1 MiB is refused with too_large: repeat the same request with a smaller limit.`
@@ -101,9 +102,12 @@ type mcpTools struct {
 // mountMCP registers /mcp on the mux.
 func (s *server) mountMCP(mux *http.ServeMux) {
 	t := &mcpTools{s: s, writes: map[string]bool{}, idem: &mcpIdem{m: map[string]*mcpIdemEntry{}, now: s.tokens.Now}}
-	t.srv = mcp.NewServer(&mcp.Implementation{Name: "petalbook", Version: s.opt.Version}, &mcp.ServerOptions{Instructions: mcpInstructions})
+	t.srv = mcp.NewServer(&mcp.Implementation{Name: "petalbook", Version: s.opt.Version}, &mcp.ServerOptions{Instructions: mcpInstructions,
+		// Resources and prompts are advertised, with no list-changed notifications and no subscriptions (the server keeps no session).
+		Capabilities: &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}, Resources: &mcp.ResourceCapabilities{}, Prompts: &mcp.PromptCapabilities{}}})
 	t.srv.AddReceivingMiddleware(t.middleware)
 	t.addReadTools()
+	t.addMachineTools()
 	t.addWriteTools()
 	sdk := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return t.srv }, &mcp.StreamableHTTPOptions{
 		Stateless:    true,
@@ -158,7 +162,7 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request, sdk http.Handl
 		s.refuseMCPOff(w)
 		return
 	}
-	if !s.meterRequest(w, boundTenant(p), true) {
+	if !s.meterCredential(w, p) || !s.meterRequest(w, boundTenant(p), true) {
 		return
 	}
 	// The request is read here, so that one that is too large answers 413 in
@@ -199,6 +203,13 @@ func (t *mcpTools) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 			if p := mcpIdentityFrom(ctx); p != nil && !t.canWriteAnywhere(ctx, p) {
 				r.Tools = slices.DeleteFunc(r.Tools, func(tool *mcp.Tool) bool { return t.writes[tool.Name] })
 			}
+		case *mcp.ListResourcesResult:
+			// The pages most recently updated across the credential's spaces, not a fixed list.
+			list, err := t.listResources(ctx)
+			if err != nil {
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "Could not list the pages."}
+			}
+			r.Resources, r.NextCursor = list, ""
 		case *mcp.CallToolResult:
 			if r.IsError && r.StructuredContent == nil {
 				msg := "invalid arguments"

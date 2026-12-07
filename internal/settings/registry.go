@@ -132,6 +132,10 @@ const (
 	// off for everybody (a lock) or for one tenant (a rule), a tenant for itself.
 	FeatureTokens = "features.tokens"
 	FeatureMCP    = "features.mcp"
+	// LimitsCredentialPerMinute is how many requests one API token or one OAuth
+	// grant may make a minute (5.9), on top of the tenant's rate.* limits: the
+	// site's value is the default, a tenant may lower it for its own credentials.
+	LimitsCredentialPerMinute = "limits.credentialPerMinute"
 	// FeatureTenancy is whether tenants besides the default one may exist.
 	FeatureTenancy = "features.tenancy"
 	// FeaturePasskeys is whether passkeys may be used to sign in.
@@ -467,6 +471,11 @@ func baseDefinitions() []*Def {
 		// What a tenant may ask of the server.
 		{Key: RateAPIPerMinute, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: nil, Min: 0, Max: 1 << 40, Nullable: true, Lower: Lower{Mode: Allow}},
 		{Key: RateMCPPerMinute, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: nil, Min: 0, Max: 1 << 40, Nullable: true, Lower: Lower{Mode: Allow}},
+		// What one credential may ask: its own allowance, site then tenant. A
+		// tenant may only lower it (the site's value, 600 until it is changed, is
+		// its ceiling).
+		{Key: LimitsCredentialPerMinute, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(600), Min: 1, Max: 1_000_000,
+			Lower: Lower{Mode: Restrict, Max: i64(600)}, Strict: StrictLower},
 		{Key: RateMailPerDay, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: nil, Min: 0, Max: 1 << 40, Nullable: true, Lower: Lower{Mode: Allow}},
 		{Key: RateOutboundPerMinute, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: nil, Min: 0, Max: 1 << 40, Nullable: true, Lower: Lower{Mode: Allow}},
 	}

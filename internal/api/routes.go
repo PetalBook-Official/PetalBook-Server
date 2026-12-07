@@ -643,7 +643,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				writeError(w, http.StatusForbidden, "token_scope", "This token is read only.")
 				return
 			}
-			if !s.meterRequest(w, boundTenant(p), false) {
+			if !s.meterCredential(w, p) || !s.meterRequest(w, boundTenant(p), false) {
 				return
 			}
 			c.p = p

@@ -41,10 +41,28 @@ func (b *Bucket) Take(key string) (time.Duration, bool) { return b.TakeN(key, 1)
 // TakeN spends n tokens, all or none; when there are not enough it returns how
 // long until there are (more than the burst never fits).
 func (b *Bucket) TakeN(key string, n int) (time.Duration, bool) {
-	now := b.now()
-	want := float64(n)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.takeLocked(key, n)
+}
+
+// TakeRate spends a token at the rate and burst of perMinute for this call
+// (1 or more), for a limit that is not the same for every key: a key's tokens
+// are clamped to the burst when they are refilled, so a limit lowered later
+// holds at the next call and one raised refills at the new rate.
+func (b *Bucket) TakeRate(key string, perMinute int) (time.Duration, bool) {
+	perMinute = max(perMinute, 1)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rate, burst := b.rate, b.burst
+	b.rate, b.burst = float64(perMinute)/60, float64(perMinute)
+	defer func() { b.rate, b.burst = rate, burst }()
+	return b.takeLocked(key, 1)
+}
+
+func (b *Bucket) takeLocked(key string, n int) (time.Duration, bool) {
+	now := b.now()
+	want := float64(n)
 	e := b.m[key]
 	if e == nil {
 		for len(b.m) >= b.max {

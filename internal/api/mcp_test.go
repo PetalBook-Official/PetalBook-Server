@@ -98,7 +98,7 @@ func toolNames(t *testing.T, c *client) map[string]bool {
 }
 
 var (
-	readTools  = []string{"spaces_list", "folders_list", "tags_list", "types_list", "pages_search", "pages_search_all", "pages_query", "page_get", "page_history", "page_version"}
+	readTools  = []string{"spaces_list", "folders_list", "tags_list", "types_list", "pages_search", "pages_search_all", "pages_query", "page_get", "page_history", "page_version", "page_backlinks"}
 	writeTools = []string{"page_create", "page_update", "page_move", "page_tag", "tag_rename", "tag_merge", "folder_pin", "folder_unpin"}
 )
 
@@ -107,7 +107,7 @@ func TestMCPToolListFollowsWhatTheCredentialCanDo(t *testing.T) {
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
 		e := newMCP(t, a)
 		all := toolNames(t, e.w)
-		if len(all) != 18 {
+		if len(all) != 19 {
 			t.Fatalf("%v", all)
 		}
 		for _, n := range append(append([]string{}, readTools...), writeTools...) {
@@ -133,7 +133,7 @@ func TestMCPToolListFollowsWhatTheCredentialCanDo(t *testing.T) {
 		if got := toolNames(t, a.bearer(grant(t, a, e.tm.owner, "read", e.sid).access, "")); len(got) != len(readTools) {
 			t.Fatalf("%v", got)
 		}
-		if got := toolNames(t, a.bearer(grant(t, a, e.tm.owner, "write", e.sid).access, "")); len(got) != 18 {
+		if got := toolNames(t, a.bearer(grant(t, a, e.tm.owner, "write", e.sid).access, "")); len(got) != 19 {
 			t.Fatalf("%v", got)
 		}
 	})
