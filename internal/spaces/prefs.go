@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
 
@@ -146,6 +147,25 @@ func (m *Manager) withPrefs(ctx context.Context, userID string, in []Info) ([]In
 	for i := range in {
 		if p, ok := prefs[in[i].ID]; ok {
 			in[i].PinnedAt, in[i].VisitedAt = p.PinnedAt, p.VisitedAt
+		}
+	}
+	// The measured size of the spaces the person manages: one query for all of them.
+	var managed []string
+	for _, x := range in {
+		if x.Perms.Has(perm.Manage) {
+			managed = append(managed, x.ID)
+		}
+	}
+	if len(managed) > 0 {
+		sizes, err := store.SpaceSizes(ctx, m.opt.Store.Q(), managed)
+		if err != nil {
+			return nil, err
+		}
+		for i := range in {
+			in[i].SizeBytes = nil
+			if n, ok := sizes[in[i].ID]; ok {
+				in[i].SizeBytes = &n
+			}
 		}
 	}
 	return in, nil

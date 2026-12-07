@@ -30,6 +30,7 @@ var scopeAllowlist = map[string]string{
 	"PinnedBytes":      "the pin check names the tenant of the space it has already found in the caller's scope",
 	"PinSpaceWithin":   "the pin names a space the caller has already found in its scope, and that space's tenant",
 	"SpaceDiskBytes":   "the pin check reads the size of a space it has already found in the caller's scope",
+	"SpaceSizes":       "the list reads the sizes of spaces already in the caller's own list, of which it manages each",
 	// --- memberships (3.7): the caller names the tenant, and the row is that pair's ---
 	"AddMembership":          "the tenant is named by the caller (an invite, a domain, an administrator), who has found it in its own scope; the person is checked to exist",
 	"ListTenantMemberRows":   "the caller names the tenant whose people it lists, within its own scope",
