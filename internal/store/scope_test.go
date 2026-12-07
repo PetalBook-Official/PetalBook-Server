@@ -190,6 +190,7 @@ var scopeAllowlist = map[string]string{
 	"RemoteStates":            "the server's map of sync states, read by space id",
 	"MarkAssetsUsed":          "the attachment repository of an open space, by its id",
 	"MarkAssetsMoved":         "the attachment repository of a space whose move the server runs, by its id",
+	"MarkAssetsMovedBack":     "the attachment repository of a space whose move back the server runs, by its id",
 	"SetAssetsMoveJob":        "the attachment repository of a space already opened by the caller",
 	"AssetRepositories":       "the server's map of spaces with an attachment repository, read by space id",
 	// --- 3.1: server storage. The disk, its policy and the cache of clones are the
