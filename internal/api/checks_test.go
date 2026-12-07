@@ -46,7 +46,7 @@ func writeRaw(t *testing.T, root, rel, content string) {
 func checksScenario(t *testing.T, base, root string, owner, editor, viewer caller, refusals bool) {
 	t.Helper()
 	counts, items, _ := checksGet(t, viewer, base, "")
-	if len(items) != 0 || len(counts) != 10 {
+	if len(items) != 0 || len(counts) != 11 {
 		t.Fatalf("a new space has problems: %v %v", counts, items)
 	}
 	for k, n := range counts {

@@ -176,6 +176,7 @@ var viewableRoutes = map[string]bool{
 	"GET /api/spaces/{space}/pages/{id}":                   true,
 	"GET /api/spaces/{space}/pages/{id}/backlinks":         true,
 	"GET /api/spaces/{space}/pages/{id}/links":             true,
+	"GET /api/spaces/{space}/pages/{id}/headings":          true,
 	"GET /api/spaces/{space}/tree":                         true,
 	"GET /api/spaces/{space}/tags":                         true,
 	"GET /api/spaces/{space}/types":                        true,
