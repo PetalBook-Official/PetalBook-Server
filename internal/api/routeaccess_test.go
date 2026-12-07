@@ -66,6 +66,9 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// Moving the attachments back into the space: as the move in is, for the space's members who manage it (the
+	// administrators take it over first); never a token's.
+	"POST /api/spaces/{space}/remote/assets/move-back": {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},
 	// Pictures and logos (3.9): a person's own, any signed-in person's to read; a logo is the organisation's
 	// settings' (tenant.settings.write); never a token's.
 	"PUT /api/account/avatar":                 {"ok", "ok", "ok", "403 token_scope"},

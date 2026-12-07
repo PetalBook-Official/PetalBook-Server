@@ -171,3 +171,98 @@ func TestAMoveAskedForWhileTheServerStopsAnswersUnavailable(t *testing.T) {
 		}
 	})
 }
+
+// Moving the attachments back through the API: 409 without an attachment
+// repository, 202 then done with direction back, every attachment served from
+// the space (no tag), and the repository can be disconnected after.
+func TestMovingTheAttachmentsBackThroughTheAPI(t *testing.T) {
+	t.Parallel()
+	n := &netSwitch{}
+	eachAccounts(t, storageOpts(n, nil), func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		remote := filterRemote(t)
+		pushVersions(t, remote, 1)
+		sid := admin.do("POST", "/api/spaces", map[string]any{"name": "Followed", "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		pid := admin.do("GET", base+"/pages", nil).body["items"].([]any)[0].(map[string]any)["id"].(string)
+		admin.do("POST", base+"/remote/assets/move-back", nil).want(t, 409, "conflict")
+		up := admin.upload(base, pid, "old.txt", []byte("OLD")).want(t, 201, "")
+		oldPath := base + "/files/" + strings.TrimPrefix(up.body["path"].(string), "/")
+		admin.do("PUT", base+"/remote/assets", connectBody("file://"+filterRemote(t))).want(t, 200, "")
+		// Nothing went to the repository: nothing to move back.
+		admin.do("POST", base+"/remote/assets/move-back", nil).want(t, 200, "")
+		admin.do("POST", base+"/remote/assets/move", nil).want(t, 202, "")
+		waitMoveState := func(direction string) {
+			t.Helper()
+			deadline := time.Now().Add(30 * time.Second)
+			for {
+				g := admin.do("GET", base+"/remote/assets", nil).want(t, 200, "")
+				if m, _ := g.body["move"].(map[string]any); m != nil && m["direction"] == direction && m["state"] == "done" {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the move did not end: " + g.raw)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		waitMoveState("in")
+		admin.do("DELETE", base+"/remote/assets", nil).want(t, 409, "conflict")
+		mv := admin.do("POST", base+"/remote/assets/move-back", nil).want(t, 202, "")
+		if m := mv.body["move"].(map[string]any); m["direction"] != "back" || m["files"] != float64(1) {
+			t.Fatal(mv.raw)
+		}
+		waitMoveState("back")
+		if code, h, body := fileGet(admin, oldPath); code != 200 || body != "OLD" || h.Get("ETag") != "" {
+			t.Fatalf("after the move back: %d %q %v", code, body, h)
+		}
+		admin.do("POST", base+"/remote/assets/move-back", nil).want(t, 200, "")
+		admin.do("DELETE", base+"/remote/assets", nil).want(t, 204, "")
+		admin.do("GET", base+"/remote/assets", nil).want(t, 404, "not_found")
+		if code, _, body := fileGet(admin, oldPath); code != 200 || body != "OLD" {
+			t.Fatalf("after the disconnect: %d %q", code, body)
+		}
+	})
+}
+
+// Where the settings lock attachments to a repository they cannot be moved
+// back: 409 conflict, naming the setting.
+func TestMovingTheAttachmentsBackIsRefusedUnderALock(t *testing.T) {
+	t.Parallel()
+	n := &netSwitch{}
+	eachAccounts(t, storageOpts(n, nil), func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		remote := filterRemote(t)
+		pushVersions(t, remote, 1)
+		sid := admin.do("POST", "/api/spaces", map[string]any{"name": "Followed", "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		pid := admin.do("GET", base+"/pages", nil).body["items"].([]any)[0].(map[string]any)["id"].(string)
+		admin.upload(base, pid, "old.txt", []byte("OLD")).want(t, 201, "")
+		admin.do("PUT", base+"/remote/assets", connectBody("file://"+filterRemote(t))).want(t, 200, "")
+		admin.do("POST", base+"/remote/assets/move", nil).want(t, 202, "")
+		admin.do("PUT", "/api/admin/settings/storage.assets", map[string]any{"value": "repository", "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		r := admin.do("POST", base+"/remote/assets/move-back", nil).want(t, 409, "conflict")
+		if cur, _ := r.body["current"].(map[string]any); cur["setting"] != "storage.assets" {
+			t.Fatal(r.raw)
+		}
+	})
+}
+
+// A move back asked for while the server stops: 503 unavailable, nothing is
+// recorded.
+func TestAMoveBackAskedForWhileTheServerStopsAnswersUnavailable(t *testing.T) {
+	t.Parallel()
+	n := &netSwitch{}
+	eachAccounts(t, storageOpts(n, nil), func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		remote := filterRemote(t)
+		pushVersions(t, remote, 1)
+		sid := admin.do("POST", "/api/spaces", map[string]any{"name": "Followed", "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		pid := admin.do("GET", base+"/pages", nil).body["items"].([]any)[0].(map[string]any)["id"].(string)
+		admin.do("PUT", base+"/remote/assets", connectBody("file://"+filterRemote(t))).want(t, 200, "")
+		admin.upload(base, pid, "new.txt", []byte("NEW")).want(t, 201, "") // goes to the repository
+		a.h.Close()
+		admin.do("POST", base+"/remote/assets/move-back", nil).want(t, 503, "unavailable")
+	})
+}

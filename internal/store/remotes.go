@@ -34,6 +34,10 @@ const (
 	// AssetsMoved: the space's own attachments were moved into it; the space's
 	// repository ignores assets/ from then on.
 	AssetsMoved = 2
+	// AssetsBack: the space's attachments were moved back out of it into the
+	// space's own assets/. It stays connected and untouched, unused, until it
+	// is disconnected; the space reads and writes its attachments itself.
+	AssetsBack = 3
 )
 
 // Remote is one remote of a space, with its credential. Secrets are still
@@ -78,9 +82,14 @@ type Remote struct {
 // Connected reports whether the space follows a remote (it is not just a key).
 func (r *Remote) Connected() bool { return r.URL != "" }
 
-// HasAssets reports whether attachments are in the attachment repository: one
-// went to it, or the space's were moved into it. It cannot be taken away then.
-func (r *Remote) HasAssets() bool { return r.Used != AssetsUnused }
+// HasAssets reports whether attachments are in the attachment repository that
+// the space reads: one went to it, or the space's were moved into it. It cannot
+// be taken away then; they are moved back first (MovedBack).
+func (r *Remote) HasAssets() bool { return r.Used == AssetsUsed || r.Used == AssetsMoved }
+
+// MovedBack reports whether the space's attachments were moved back out of the
+// repository: the space does not use it.
+func (r *Remote) MovedBack() bool { return r.Used == AssetsBack }
 
 // Moved reports whether the space's own attachments were moved into it.
 func (r *Remote) Moved() bool { return r.Used == AssetsMoved }
@@ -289,6 +298,13 @@ func MarkAssetsMoved(ctx context.Context, q Q, spaceID string) error {
 	return err
 }
 
+// MarkAssetsMovedBack records that the attachments were moved back into the
+// space (the switch landed): the space stops using the attachment repository.
+func MarkAssetsMovedBack(ctx context.Context, q Q, spaceID string) error {
+	_, err := q.Exec(ctx, `UPDATE remotes SET used = ? WHERE space_id = ? AND role = 'assets' AND url <> ''`, AssetsBack, spaceID)
+	return err
+}
+
 // SetAssetsMoveJob names the job that moves the space's attachments into its
 // attachment repository (ErrNotFound: it has none).
 func SetAssetsMoveJob(ctx context.Context, q Q, spaceID, jobID string) error {
@@ -311,6 +327,9 @@ func AssetRepositories(ctx context.Context, q Q) (map[string]bool, error) {
 		var n int
 		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
+		}
+		if n == AssetsBack {
+			continue // the space does not use it: its attachments are its own
 		}
 		out[id] = n != AssetsUnused
 	}

@@ -280,7 +280,7 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		var extra int64
 		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err == nil && a.URL != "" {
 			if a.Moved() {
-				return nil, moveConflict("its own attachments were moved into the attachment repository, and its repository ignores assets/; they cannot be brought back into the space yet")
+				return nil, moveConflict("its own attachments were moved into the attachment repository, and its repository ignores assets/; move them back into the space first (POST …/remote/assets/move-back)")
 			}
 			if m.moveActive(ctx, a) {
 				return nil, fmt.Errorf("%w: its attachments are being moved into their repository", ErrMoveBusy)
@@ -509,7 +509,7 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	var repo *assetrepo.Repo
 	if aRow != nil {
 		if aRow.Moved() {
-			return moveConflict("its own attachments were moved into the attachment repository, and its repository ignores assets/; they cannot be brought back into the space yet")
+			return moveConflict("its own attachments were moved into the attachment repository, and its repository ignores assets/; move them back into the space first (POST …/remote/assets/move-back)")
 		}
 		if repo, _, err = m.assetRepo(ctx, id); err != nil {
 			return err
