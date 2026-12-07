@@ -135,6 +135,9 @@ type Info struct {
 	// (zero for never): their own, read with the list in one query for all the
 	// spaces (prefs.go), not cached with it.
 	PinnedAt, VisitedAt time.Time
+	// SizeBytes is the space's last stored measurement, set for the spaces the user manages and only by the lists
+	// that read it (withPrefs); nil when never measured. The API shows it to a caller with manage.
+	SizeBytes *int64
 }
 
 // RestoreNote is where the restore of a space stands: its phase, and the

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -107,3 +108,42 @@ func RecordVisits(ctx context.Context, q Q, visits []Visit) error {
 	}
 	return nil
 }
+
+// SpaceSizes are the last stored measurements (size_bytes, the figure the
+// administrators' list calls sizeBytes) of the given spaces, by id; a space
+// never measured is not in the map. One query for up to sizesChunk spaces, so a
+// person's list costs one whatever their number of spaces.
+func SpaceSizes(ctx context.Context, q Q, ids []string) (map[string]int64, error) {
+	out := map[string]int64{}
+	for len(ids) > 0 {
+		n := min(len(ids), sizesChunk)
+		args := make([]any, n)
+		for i, id := range ids[:n] {
+			args[i] = id
+		}
+		ids = ids[n:]
+		rows, err := q.Query(ctx, `SELECT id, size_bytes FROM spaces WHERE size_bytes IS NOT NULL AND id IN (?`+strings.Repeat(", ?", n-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var size int64
+			if err := rows.Scan(&id, &size); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = size
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// sizesChunk is how many ids one SpaceSizes query takes (well under the
+// parameter limits of both databases).
+const sizesChunk = 500

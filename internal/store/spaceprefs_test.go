@@ -192,3 +192,30 @@ func TestSpacePrefsAreOneQuery(t *testing.T) {
 		}
 	})
 }
+
+// The measured sizes of many spaces come in chunks of one query each; a space never measured has none.
+func TestSpaceSizes(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "A", "a", "member")
+		const n = 1100
+		ids := make([]string, n)
+		for i := range n {
+			ids[i] = fmt.Sprintf("S%04d", i)
+			mkSpace(t, st, ids[i], "s")
+		}
+		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET size_bytes = 7 WHERE id = ?`, ids[n-1]); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.SpaceSizes(ctx, st.Q(), ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[ids[n-1]] != 7 {
+			t.Fatalf("got %v", got)
+		}
+		if got, err := store.SpaceSizes(ctx, st.Q(), nil); err != nil || len(got) != 0 {
+			t.Fatalf("no ids: %v %v", got, err)
+		}
+	})
+}
