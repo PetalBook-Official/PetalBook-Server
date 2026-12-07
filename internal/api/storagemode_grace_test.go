@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"petalbook.app/server/internal/spaces"
 	"testing"
 	"time"
 
@@ -74,7 +75,11 @@ func TestClearingAnExplicitRequirementStartsAFreshGracePeriodForTheDerivedOne(t 
 // merged) begins its grace period when the server starts.
 func TestARuleOlderThanTheGracePeriodDoesNotMakeSpacesOverdueAtStart(t *testing.T) {
 	t.Parallel()
-	eachAccounts(t, storageOpts(&netSwitch{}, nil), func(t *testing.T, a *acc) {
+	// No background recount: the rule is written while "the server is down", and
+	// a recount racing the writes below would settle the requirement at the old
+	// time, before the clock moves (the server's own writes settle at once).
+	noRecount := func(o *spaces.Options) { o.RecountEvery = -1 }
+	eachAccounts(t, storageOpts(&netSwitch{}, noRecount), func(t *testing.T, a *acc) {
 		admin := a.setup("kazuha", pw)
 		ctx := t.Context()
 		if _, err := settings.Of(a.st).SetSite(ctx, "storage.mode", settings.Change{HasLower: true, Lower: &settings.Lower{Mode: settings.Restrict, Options: []any{"own", "tenant"}}}); err != nil {
