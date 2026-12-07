@@ -156,6 +156,41 @@ func TestBucketBurstAndRefill(t *testing.T) {
 	}
 }
 
+// TakeRate is a bucket whose rate and burst come with each call: a limit lowered
+// later holds at once (the tokens are cut to the new burst), one raised refills
+// at the new rate, and the keys do not share.
+func TestBucketTakeRateFollowsTheLimitOfEachCall(t *testing.T) {
+	c := newClock()
+	b := NewBucket(100, 1, 1, c.now)
+	for range 60 { // 60 a minute: a burst of 60
+		if _, ok := b.TakeRate("a", 60); !ok {
+			t.Fatal("burst refused")
+		}
+	}
+	if d, ok := b.TakeRate("a", 60); ok || d != time.Second {
+		t.Fatalf("%v %v", d, ok)
+	}
+	if _, ok := b.TakeRate("b", 60); !ok {
+		t.Fatal("another key shares the bucket")
+	}
+	// Lowered to 6 a minute: a second is no longer a token, ten are.
+	c.t = c.t.Add(time.Second)
+	if _, ok := b.TakeRate("a", 6); ok {
+		t.Fatal("a token after a second at 6 a minute")
+	}
+	c.t = c.t.Add(10 * time.Second)
+	if _, ok := b.TakeRate("a", 6); !ok {
+		t.Fatal("no token after ten seconds at 6 a minute")
+	}
+	// The call that has no rate of its own keeps the table's.
+	if _, ok := b.Take("c"); !ok {
+		t.Fatal("Take")
+	}
+	if d, ok := b.Take("c"); ok || d != 60*time.Second {
+		t.Fatalf("%v %v", d, ok)
+	}
+}
+
 // The attack: a flood of new keys must not wipe a victim's failures or lock.
 func TestAFloodOfNewKeysKeepsTheVictimsFailuresAndLock(t *testing.T) {
 	c := newClock()

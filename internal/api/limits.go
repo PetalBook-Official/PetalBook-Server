@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/usage"
@@ -61,6 +62,32 @@ func (h *Handler) FlushUsage(ctx context.Context) error {
 		return nil
 	}
 	return h.s.limits.meter.Flush(ctx, h.s.opt.Store)
+}
+
+// maxCredentialKeys bounds the table of the per-credential allowances (one
+// bucket of about a hundred bytes per API token or OAuth grant that made a
+// request lately); a full table forgets only a credential whose bucket has
+// refilled (nothing is given back by it), and gives newcomers beyond it one
+// shared allowance (ratelimit.Overflow), never an unlimited one.
+const maxCredentialKeys = 50_000
+
+// meterCredential holds a request to the allowance of its own credential,
+// limits.credentialPerMinute (a token bucket in memory, nothing written per
+// request). Over it: 429 rate_limited with Retry-After, and false.
+func (s *server) meterCredential(w http.ResponseWriter, p *auth.Principal) bool {
+	if p == nil || p.Grant == nil || p.Grant.ID == "" {
+		return true
+	}
+	limit, ok := s.settings.LimitOf(context.Background(), boundTenant(p), settings.LimitsCredentialPerMinute)
+	if !ok {
+		return true
+	}
+	if wait, ok := s.credGate.TakeRate(p.Grant.Kind+":"+p.Grant.ID, int(min(limit, math.MaxInt32))); !ok {
+		w.Header().Set("Retry-After", retrySeconds(wait))
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "This token or authorisation has made too many requests this minute; wait and try again.")
+		return false
+	}
+	return true
 }
 
 // meterRequest counts a request made with a token (or through MCP when mcp is

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -177,6 +178,9 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	s.used[key] = usedCode{gid: gid, expires: now.Add(codeTTL)}
 	s.mu.Unlock()
 	s.log.Info("oauth grant created", "grant", gid, "user", c.userID, "client", c.client.ID)
+	if f := s.onGrant.Load(); f != nil {
+		(*f)(GrantCreated{ID: gid, UserID: c.userID, Tenant: tenant, ClientName: c.client.Name, Scopes: scopesOf(g.Access), Spaces: slices.Clone(c.spaces)})
+	}
 	body, err := s.tokenBody(&g, scopesOf(g.Access), refresh)
 	if err != nil {
 		s.fail(w, "signing", err)

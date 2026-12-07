@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -241,7 +240,9 @@ func (t *mcpTools) foldersList(c *mcpCall, in foldersIn) (any, error) {
 		}
 		parent = canon
 	}
-	tree, err := h.Space.Tree()
+	// One range scan of the folders from the cursor, one row more than the page
+	// to know whether there is another (never the whole tree).
+	rows, err := h.Space.FoldersPage(parent, in.Recursive, after, limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -249,24 +250,9 @@ func (t *mcpTools) foldersList(c *mcpCall, in foldersIn) (any, error) {
 		Path  string `json:"path"`
 		Pages int    `json:"pages"`
 	}
-	items := []item{}
+	items := make([]item, 0, min(len(rows), limit))
 	next := ""
-	for _, f := range tree {
-		if f.Path == "" || f.Path == parent || f.Path <= after {
-			continue
-		}
-		if parent != "" && !strings.HasPrefix(f.Path, parent+"/") {
-			continue
-		}
-		if !in.Recursive {
-			rest := f.Path
-			if parent != "" {
-				rest = strings.TrimPrefix(f.Path, parent+"/")
-			}
-			if strings.Contains(rest, "/") {
-				continue
-			}
-		}
+	for _, f := range rows {
 		if len(items) == limit {
 			next = pathCursor(items[len(items)-1].Path)
 			break
@@ -306,22 +292,15 @@ func (t *mcpTools) tagsList(c *mcpCall, in tagsIn) (any, error) {
 		return nil, err
 	}
 	defer h.Release()
-	tags, err := h.Space.Tags()
+	// One query for the page and one row more, to know whether there is another.
+	tags, err := h.Space.TagsPage(after, afterTag, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	// Tags are most used first (see index.Tags), so the page starts after the
-	// first one that comes after the cursor.
-	start := 0
-	if after >= 0 {
-		start = sort.Search(len(tags), func(i int) bool {
-			return tags[i].Pages < after || (tags[i].Pages == after && tags[i].Tag > afterTag)
-		})
-	}
-	end := min(start+limit, len(tags))
 	next := ""
-	if end < len(tags) {
-		next = pathCursor(strconv.Itoa(tags[end-1].Pages) + "\n" + tags[end-1].Tag)
+	if len(tags) > limit {
+		tags = tags[:limit]
+		next = pathCursor(strconv.Itoa(tags[limit-1].Pages) + "\n" + tags[limit-1].Tag)
 	}
 	colors := h.Space.TagColors()
 	type item struct {
@@ -330,8 +309,8 @@ func (t *mcpTools) tagsList(c *mcpCall, in tagsIn) (any, error) {
 		Color   string `json:"color,omitempty"`
 		Updated string `json:"updated,omitempty"`
 	}
-	items := make([]item, 0, end-start)
-	for _, tc := range tags[start:end] {
+	items := make([]item, 0, len(tags))
+	for _, tc := range tags {
 		it := item{Tag: tc.Tag, Pages: tc.Pages, Color: colors[tc.Tag]}
 		if tc.Updated != 0 {
 			it.Updated = rfc3339(time.Unix(0, tc.Updated))

@@ -147,6 +147,7 @@ var registered = []Kind{
 	{Name: "space_group_removed", Category: Admin},
 	{Name: "token_created", Category: Admin},
 	{Name: "token_revoked", Category: Admin},
+	{Name: "grant_created", Category: Admin},
 	{Name: "grant_revoked", Category: Admin},
 	{Name: "quota_exceeded", Category: Admin},
 	// A message a tenant's mail could not be sent by: it has no sender of its own

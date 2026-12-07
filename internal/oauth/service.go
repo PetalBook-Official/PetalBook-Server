@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"petalbook.app/server/internal/auth"
@@ -128,7 +129,25 @@ type Service struct {
 	grants   map[string]*grantEntry
 	gone     map[string]time.Time // grants known to be revoked, for a while
 	verified map[[32]byte]verifiedToken
+
+	onGrant atomic.Pointer[func(GrantCreated)]
 }
+
+// GrantCreated is what is told of a grant when it is made, at the exchange of
+// the code a person approved on the consent page (the grant has no id before
+// it). It has no token.
+type GrantCreated struct {
+	ID         string
+	UserID     string // the person who approved
+	Tenant     string
+	ClientName string
+	Scopes     []string
+	Spaces     []string // ids
+}
+
+// OnGrantCreated sets what is called, in the request that makes a grant, once
+// the grant is stored (the audit row of the grant): f must not block.
+func (s *Service) OnGrantCreated(f func(GrantCreated)) { s.onGrant.Store(&f) }
 
 // New opens the service: it loads the signing key, making one at the first
 // start. Issuer must be an origin (scheme and host).

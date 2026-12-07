@@ -185,6 +185,8 @@ type server struct {
 	peopleGate, batchGate *ratelimit.Bucket
 	// avatarGate limits the changes of pictures and logos per person (avatars.go).
 	avatarGate *ratelimit.Bucket
+	// credGate holds each API token and OAuth grant to limits.credentialPerMinute (limits.go).
+	credGate *ratelimit.Bucket
 	// Background work (the bulk jobs) is started with goBg: it runs with bgCtx,
 	// which Close cancels, and Close waits for it on bg.
 	bgCtx    context.Context
@@ -346,6 +348,14 @@ func New(opt Options) *Handler {
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
+	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
+	if opt.OAuth != nil && opt.Auth != nil {
+		// The audit row of a grant: its id exists only when the client exchanges the code the person approved.
+		opt.OAuth.OnGrantCreated(func(g oauth.GrantCreated) {
+			opt.Auth.Audit(auth.AuditEvent{Kind: "grant_created", Actor: g.UserID, User: g.UserID, Tenant: g.Tenant,
+				Detail: map[string]any{"grant": g.ID, "client": g.ClientName, "scopes": g.Scopes, "spaces": g.Spaces}})
+		})
+	}
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	if s.log == nil {
 		s.log = slog.New(slog.NewTextHandler(io.Discard, nil))
