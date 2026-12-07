@@ -18,6 +18,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
@@ -86,6 +87,9 @@ func toSpaces(in []spaces.Info) []spaceResp {
 				assets = "space"
 			}
 			st := &spaceStorageResp{Cache: s.Cache, Assets: assets, Remote: toNote(s.RemoteNotice)}
+			if s.SizeBytes != nil && s.Perms.Has(perm.Manage) {
+				st.Bytes = s.SizeBytes
+			}
 			if !s.ArchivedAt.IsZero() {
 				at := s.ArchivedAt.UTC().Format(time.RFC3339)
 				st.ArchivedAt = &at
