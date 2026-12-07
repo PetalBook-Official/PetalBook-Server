@@ -15,6 +15,7 @@ import (
 // repository").
 
 type moveResp struct {
+	Direction string `json:"direction"`
 	State     string `json:"state"`
 	Files     int64  `json:"files"`
 	FilesDone int64  `json:"filesDone"`
@@ -32,7 +33,7 @@ type assetsRemoteResp struct {
 func toAssetsRemote(v *spaces.AssetsView) assetsRemoteResp {
 	out := assetsRemoteResp{remoteResp: toRemote(&v.RemoteView)}
 	if m := v.Move; m != nil {
-		out.Move = &moveResp{m.State, m.Files, m.FilesDone, m.Bytes, m.BytesDone, m.Error}
+		out.Move = &moveResp{m.Direction, m.State, m.Files, m.FilesDone, m.Bytes, m.BytesDone, m.Error}
 	}
 	return out
 }
@@ -146,6 +147,36 @@ func (s *server) moveAssets(c *call) {
 		return
 	}
 	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	status := http.StatusOK
+	if started {
+		status = http.StatusAccepted
+	}
+	writeJSON(c.w, status, toAssetsRemote(v))
+}
+
+// moveAssetsBack moves the attachments of the attachment repository back into
+// assets/ of the space (docs/api.md "POST …/remote/assets/move-back"): 409
+// conflict without an attachment repository, while a move runs, and where the
+// settings leave attachments in a repository of their own (current: the
+// setting).
+func (s *server) moveAssetsBack(c *call) {
+	v, started, err := s.spaces.StartMoveBack(c.r.Context(), c.sp, c.user().ID, c.user().Username)
+	switch {
+	case errors.Is(err, jobs.ErrClosed):
+		// The server is stopping: the move is not added (as the move in).
+		writeError(c.w, http.StatusServiceUnavailable, "unavailable", "The server is stopping: ask again once it has started.")
+		return
+	case errors.Is(err, spaces.ErrNoAssets):
+		writeError(c.w, http.StatusConflict, "conflict", "This space has no attachment repository.")
+		return
+	case errors.Is(err, spaces.ErrAssetsLocked):
+		writeJSON(c.w, http.StatusConflict, errorBody{Error: "conflict", Message: "The administrators keep attachments in a repository of their own, so they cannot be moved back into the space.",
+			Current: map[string]string{"setting": "storage.assets"}})
+		return
+	case err != nil:
 		s.fail(c.w, err)
 		return
 	}

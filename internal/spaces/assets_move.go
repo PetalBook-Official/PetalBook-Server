@@ -37,6 +37,7 @@ package spaces
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -51,6 +52,33 @@ import (
 
 // MoveKind is the kind of the jobs that move a space's attachments.
 const MoveKind = "assets.move"
+
+// The directions of a move, as MoveView shows them and the job's Params say
+// them (empty is MoveIn): into the attachment repository, or back out of it into
+// assets/ of the space (assets_back.go).
+const (
+	MoveIn   = "in"
+	MoveBack = "back"
+)
+
+// assetMoveParams are the Params of a move's job.
+type assetMoveParams struct {
+	Direction string `json:"direction"`
+}
+
+func assetMoveParamsOf(direction string) json.RawMessage {
+	b, _ := json.Marshal(assetMoveParams{Direction: direction})
+	return b
+}
+
+// directionOf is the direction of a move's job.
+func directionOf(j *store.Job) string {
+	var p assetMoveParams
+	if len(j.Params) > 0 && json.Unmarshal(j.Params, &p) == nil && p.Direction == MoveBack {
+		return MoveBack
+	}
+	return MoveIn
+}
 
 // The phases of a move, as MoveView shows them.
 const (
@@ -102,6 +130,9 @@ func (m *Manager) StartMove(ctx context.Context, h *Handle, byID, byName string)
 	if m.moveActive(ctx, row) {
 		return nil, false, assetsConflict("The attachments are being moved already.")
 	}
+	if row.MovedBack() {
+		return nil, false, assetsConflict("The attachments were moved back into the space; disconnect the attachment repository and connect it again to use it.")
+	}
 	m.settleMove(ctx, h, row)
 	files, err := h.Space.AssetsAtHead(ctx)
 	if err != nil {
@@ -126,7 +157,7 @@ func (m *Manager) StartMove(ctx context.Context, h *Handle, byID, byName string)
 	}
 	// Uploads go into assets/ of the space from now on, until the switch.
 	m.setMoving(id, MoveCopying)
-	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id),
+	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: assetMoveParamsOf(MoveIn),
 		MadeBy: byID, MadeByName: byName, Total: int64(len(files)), BytesTotal: bytes})
 	if err != nil {
 		m.clearMoving(id)
@@ -204,11 +235,18 @@ func (m *Manager) moveView(ctx context.Context, row *store.Remote) *MoveView {
 	j := m.moveJob(ctx, row)
 	if j == nil {
 		if row.Moved() {
-			return &MoveView{State: MoveDone} // its job was pruned
+			return &MoveView{Direction: MoveIn, State: MoveDone} // its job was pruned
+		}
+		if row.MovedBack() {
+			return &MoveView{Direction: MoveBack, State: MoveDone}
 		}
 		return nil
 	}
-	v := &MoveView{Files: j.Total, FilesDone: j.Done, Bytes: j.BytesTotal, BytesDone: j.BytesDone}
+	v := &MoveView{Direction: directionOf(j), Files: j.Total, FilesDone: j.Done, Bytes: j.BytesTotal, BytesDone: j.BytesDone}
+	landed := row.Moved()
+	if v.Direction == MoveBack {
+		landed = row.MovedBack()
+	}
 	switch {
 	case !store.JobEnded(j.State):
 		m.as.mu.Lock()
@@ -217,7 +255,7 @@ func (m *Manager) moveView(ctx context.Context, row *store.Remote) *MoveView {
 		if v.State == "" {
 			v.State = MoveCopying // queued, or running elsewhere
 		}
-	case row.Moved() || j.State == store.JobDone:
+	case landed || j.State == store.JobDone:
 		v.State, v.FilesDone, v.BytesDone = MoveDone, v.Files, v.Bytes
 	default:
 		v.State, v.Error = MoveFailed, j.Error
@@ -237,7 +275,7 @@ func (m *Manager) settleMove(ctx context.Context, h *Handle, row *store.Remote) 
 		return
 	}
 	j := m.moveJob(ctx, row)
-	if j == nil || !store.JobEnded(j.State) || j.State == store.JobDone {
+	if j == nil || !store.JobEnded(j.State) || j.State == store.JobDone || directionOf(j) != MoveIn {
 		return
 	}
 	if ok, err := h.Space.AssetsSwitched(ctx); err != nil || !ok {
@@ -262,8 +300,8 @@ func (m *Manager) settleMove(ctx context.Context, h *Handle, row *store.Remote) 
 // do once the switch is pushed; assets/ is ignored by its .gitignore. The
 // job, when it runs, finds nothing left to copy and pushes the switch.
 func (m *Manager) settleSwitch(ctx context.Context, id string, sp *space.Space) {
-	if !m.moveRunning(id) {
-		return
+	if !m.moveRunning(id) || m.backingNow(id) {
+		return // a move back has nothing to settle: its space is past the move in, as it starts
 	}
 	if recovered, err := sp.RecoverSwitch(ctx); err != nil {
 		m.log.Warn("could not finish a switch of attachments a stop cut short; the move's job tries again", "space", id, "error", err)
@@ -293,11 +331,21 @@ func (moveKind) Class() jobs.Class { return jobs.IO }
 // Recover takes a move up again: it goes on from what the attachment
 // repository has. Until it runs, the space's uploads go into assets/.
 // EndedInQueue: a move cancelled or broken before it ran holds no uploads.
-func (k moveKind) EndedInQueue(_ context.Context, j *store.Job) { k.m.clearMoving(j.Subject) }
+func (k moveKind) EndedInQueue(_ context.Context, j *store.Job) {
+	if directionOf(j) == MoveBack {
+		k.m.clearBacking(j.Subject)
+		return
+	}
+	k.m.clearMoving(j.Subject)
+}
 
 func (k moveKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {
 	if !k.m.isClosed() {
-		k.m.setMoving(j.Subject, MoveCopying)
+		if directionOf(j) == MoveBack {
+			k.m.setBacking(j.Subject, MoveCopying)
+		} else {
+			k.m.setMoving(j.Subject, MoveCopying)
+		}
 	}
 	return jobs.Resume
 }
@@ -320,15 +368,26 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 	// The uploads are held in assets/ since the enqueue (or the start's
 	// Recover), unless the space was found past the switch when it was opened.
 	m.setPhase(id, MoveCopying)
-	defer m.clearMoving(id)
-	err := m.assetsHook("started")
-	if err != nil {
-		err = errCrash{err}
+	back := directionOf(j) == MoveBack
+	if back {
+		defer m.clearBacking(id)
 	} else {
+		defer m.clearMoving(id)
+	}
+	err := m.assetsHook("started")
+	switch {
+	case err != nil:
+		err = errCrash{err}
+	case back:
+		err = m.doMoveBack(ctx, id, j, p)
+	default:
 		err = m.doMove(ctx, id, j, p)
 	}
 	var crash errCrash
 	switch {
+	case err == nil && back:
+		m.log.Info("moved the attachments of a space back into the space", "space", id)
+		return nil
 	case err == nil:
 		m.log.Info("moved the attachments of a space into its attachment repository", "space", id)
 		// Step 3: the clone is replaced by a partial one. When the space is
@@ -386,6 +445,12 @@ func (mp *moveProgress) set(files, bytes, done, doneBytes int64) {
 	mp.files, mp.bytes, mp.filesDone, mp.bytesDone = files, bytes, done, doneBytes
 	mp.p.SetTotal(files, bytes)
 	mp.flush()
+}
+
+// grow adds to the total bytes: a file's size was not known when it was made.
+func (mp *moveProgress) grow(bytes int64) {
+	mp.bytes += bytes
+	mp.p.SetTotal(mp.files, mp.bytes)
 }
 
 func (mp *moveProgress) add(n, bytes int64) {

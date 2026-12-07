@@ -37,6 +37,11 @@ var ErrNoAssets = errors.New("this space has no attachment repository")
 // ErrAssetsConflict: the attachment repository cannot be changed now (409 conflict).
 var ErrAssetsConflict = errors.New("the attachment repository cannot be changed now")
 
+// ErrAssetsLocked: the settings leave attachments in a repository of their own,
+// so they cannot be moved back into the space (409 conflict, current
+// {"setting": "storage.assets"}).
+var ErrAssetsLocked = errors.New("the administrators keep attachments in a repository of their own")
+
 func assetsConflict(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrAssetsConflict, fmt.Sprintf(format, a...))
 }
@@ -50,6 +55,7 @@ type assetState struct {
 	mu        sync.Mutex
 	repos     map[string]*assetrepo.Repo
 	moving    map[string]bool   // spaces whose uploads go into assets/: a move is queued, or copying
+	backing   map[string]bool   // spaces whose attachments are being moved back into assets/: queued, or running (uploads still go to the repository)
 	phase     map[string]string // the phase of each move queued or running here (MoveCopying, MoveSwitching)
 	pinned    map[string]bool
 	tenants   map[string]string // the tenant of each space the cache named, remembered (AssetBytesOfTenant)
@@ -67,6 +73,7 @@ func (m *Manager) AssetCache() *assetcache.Cache {
 	m.as.once.Do(func() {
 		m.as.repos = map[string]*assetrepo.Repo{}
 		m.as.moving = map[string]bool{}
+		m.as.backing = map[string]bool{}
 		m.as.phase = map[string]string{}
 		m.as.pinned = map[string]bool{}
 		c, err := assetcache.Open(assetcache.Options{
@@ -417,7 +424,7 @@ func (b backend) Put(ctx context.Context, files []space.AssetFile, author, commi
 var _ space.AssetCleaner = backend{}
 
 func (b backend) Files() []space.AssetListing {
-	if !b.Direct() {
+	if !b.idle() {
 		return nil
 	}
 	return b.r.Listing()
@@ -427,11 +434,19 @@ func (b backend) Added(ctx context.Context) (map[string]time.Time, error) {
 	return b.r.Added(ctx)
 }
 
+// idle reports that no move of the space's attachments is queued or running:
+// then the attachment repository holds the whole of them.
+func (b backend) idle() bool {
+	b.m.as.mu.Lock()
+	defer b.m.as.mu.Unlock()
+	return !b.m.as.moving[b.id] && !b.m.as.backing[b.id]
+}
+
 func (b backend) copying() error {
-	if b.Direct() {
+	if b.idle() {
 		return nil
 	}
-	return &space.UnavailableError{Msg: "The attachments of this space are being copied into the attachment repository; try again when that is done."}
+	return &space.UnavailableError{Msg: "The attachments of this space are being moved between the space and the attachment repository; try again when that is done."}
 }
 
 func (b backend) Remove(ctx context.Context, rels []string, message string, author, committer gitstore.Identity) (string, error) {
@@ -456,13 +471,13 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 // Nothing here touches the network: the table is what the last refresh left,
 // and a refresh follows in the background.
 func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) {
-	r, _, err := m.assetRepo(ctx, id)
+	r, row, err := m.assetRepo(ctx, id)
 	if err != nil {
 		m.log.Error("could not open the attachment repository of a space; its attachments are not available", "space", id, "error", err)
 		return
 	}
-	if r == nil {
-		return
+	if r == nil || row.MovedBack() {
+		return // the attachments were moved back: the space keeps them in assets/ itself
 	}
 	m.settleSwitch(ctx, id, sp)
 	sp.SetAssets(backend{m, id, r})
@@ -495,6 +510,7 @@ func (m *Manager) refreshAssets(id string, sp *space.Space) {
 
 // MoveView is how far moving the attachments has come.
 type MoveView struct {
+	Direction        string // MoveIn or MoveBack
 	State            string
 	Files, FilesDone int64
 	Bytes, BytesDone int64
@@ -897,11 +913,12 @@ func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.S
 		return assetsConflict("The attachments are being moved.")
 	}
 	if row.HasAssets() {
-		return assetsConflict("Attachments have gone to the attachment repository; moving them back into the space is not possible.")
+		return assetsConflict("Attachments have gone to the attachment repository; move them back into the space first (POST …/remote/assets/move-back), then disconnect it.")
 	}
 	// Nothing has gone to it, but what it holds may be in the table from before
-	// (an empty one cannot be told from a used one by the rows alone).
-	if r, _, _ := m.assetRepo(ctx, id); r != nil && r.Count() > 0 {
+	// (an empty one cannot be told from a used one by the rows alone). After a
+	// move back it holds what the space has too.
+	if r, _, _ := m.assetRepo(ctx, id); r != nil && r.Count() > 0 && !row.MovedBack() {
 		return assetsConflict("The attachment repository has files; the space may refer to them.")
 	}
 	m.at("assets-disconnect")
@@ -919,7 +936,7 @@ func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.S
 	switch {
 	case err != nil:
 		held = err
-	case cur.HasAssets() || (closed != nil && closed.Count() > 0):
+	case cur.HasAssets() || (closed != nil && closed.Count() > 0 && !cur.MovedBack()):
 		held = assetsConflict("The attachment repository has files; the space may refer to them.")
 	}
 	if held != nil {
@@ -944,11 +961,13 @@ func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.S
 	return nil
 }
 
+// moveRunning reports whether a move of the space's attachments, in either
+// direction, is queued or running here.
 func (m *Manager) moveRunning(id string) bool {
 	m.AssetCache()
 	m.as.mu.Lock()
 	defer m.as.mu.Unlock()
-	return m.as.moving[id]
+	return m.as.moving[id] || m.as.backing[id]
 }
 
 // assetsGone cleans up after a space that is deleted.
