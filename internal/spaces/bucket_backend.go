@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetbucket"
 	"petalbook.app/server/internal/store"
@@ -399,9 +400,11 @@ func (b bucketBackend) Added(ctx context.Context) (map[string]time.Time, error) 
 	return out, nil
 }
 
-// Remove deletes the files: their rows go and their deletes are queued in one
-// transaction, so a crash leaves all of them removed or none; the bucket's
-// deletes are tried until it has done them. There is no commit.
+// Remove removes the files: their rows move to the removed (bucket_removed) in
+// one transaction, so a crash leaves all of them removed or none. They stop
+// reading, listing and counting at once, and the objects stay in the bucket for
+// the 30 days of the undo; then the sweeper queues their deletes. The "commit" is
+// the id of the removal.
 func (b bucketBackend) Remove(ctx context.Context, rels []string, message string, author, committer gitstore.Identity) (string, error) {
 	if err := b.copying(); err != nil {
 		return "", err
@@ -410,30 +413,68 @@ func (b bucketBackend) Remove(ctx context.Context, rels []string, message string
 	if err != nil {
 		return "", &space.UnavailableError{Msg: "The attachment bucket is not set up.", Err: err}
 	}
-	var paths, keys []string
+	_ = client
+	var paths []string
 	for _, r := range rels {
 		if _, ok := b.t.lookup(r); ok {
-			paths, keys = append(paths, r), append(keys, client.Key(b.id, r))
+			paths = append(paths, r)
 		}
 	}
 	if len(paths) == 0 {
 		return "", nil
 	}
 	now := b.m.opt.Now()
-	if err := b.m.opt.Store.Tx(ctx, func(q store.Q) error { return store.RemoveBucketObjects(ctx, q, b.id, paths, keys, now) }); err != nil {
+	removal := page.NewID(now)
+	if err := b.m.opt.Store.Tx(ctx, func(q store.Q) error {
+		return store.RemoveBucketObjectsKept(ctx, q, b.id, paths, author.Name, removal, now)
+	}); err != nil {
 		return "", err
 	}
 	b.t.drop(paths)
-	b.m.kickBucketDeletes()
-	return "", nil
+	return removal, nil
 }
 
-// Removals: a removal from the bucket deletes the objects, so there is nothing
-// to list and nothing to put back.
-func (b bucketBackend) Removals(ctx context.Context) ([]space.AssetRemoval, error) { return nil, nil }
+// Removals lists the files removed in the last 30 days, newest first.
+func (b bucketBackend) Removals(ctx context.Context) ([]space.AssetRemoval, error) {
+	rs, err := store.BucketRemovedSince(ctx, b.m.opt.Store.Q(), b.id, b.m.opt.Now().Add(-space.AttachmentRemovedFor))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]space.AssetRemoval, len(rs))
+	for i, r := range rs {
+		out[i] = space.AssetRemoval{Rel: r.Path, Bytes: r.Bytes, Commit: r.Removal, Time: r.RemovedAt, By: r.RemovedBy}
+	}
+	return out, nil
+}
 
+// Restore puts removed files back: the objects are still in the bucket, so their
+// rows return to the table. space.ErrExists when one has a file again,
+// space.ErrNotFound for one that is not among the removed.
 func (b bucketBackend) Restore(ctx context.Context, files []space.AssetRestore, message string, author, committer gitstore.Identity) (string, error) {
-	return "", space.ErrNotFound
+	if err := b.copying(); err != nil {
+		return "", err
+	}
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.Rel
+		if _, ok := b.t.lookup(f.Rel); ok {
+			return "", space.ErrExists
+		}
+	}
+	var objs []store.BucketObject
+	err := b.m.opt.Store.Tx(ctx, func(q store.Q) error {
+		var err error
+		objs, err = store.RestoreBucketRemoved(ctx, q, b.id, paths)
+		return err
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return "", space.ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	b.t.set(objs)
+	return "", nil
 }
 
 // --- the deletes owed ------------------------------------------------------------------
@@ -508,6 +549,7 @@ func (m *Manager) startBucketSweeper() {
 // tried again later (a minute, doubling to an hour). It returns how many were
 // finished.
 func (m *Manager) RunBucketDeletes(ctx context.Context) (finished int) {
+	m.expireBucketRemoved(ctx)
 	for ctx.Err() == nil {
 		due, err := store.DueBucketDeletes(ctx, m.opt.Store.Q(), m.opt.Now(), bucketDeleteBatch)
 		if err != nil {
@@ -559,6 +601,33 @@ func (m *Manager) RunBucketDeletes(ctx context.Context) (finished int) {
 		}
 	}
 	return finished
+}
+
+// expireBucketRemoved queues the deletes of the objects whose removal is older
+// than the days of the undo, and drops their rows from the removed.
+func (m *Manager) expireBucketRemoved(ctx context.Context) {
+	now := m.opt.Now()
+	for ctx.Err() == nil {
+		pairs, err := store.ExpiredBucketRemoved(ctx, m.opt.Store.Q(), now.Add(-space.AttachmentRemovedFor), 500)
+		if err != nil || len(pairs) == 0 {
+			if err != nil && ctx.Err() == nil {
+				m.log.Warn("could not read the removed attachments of the bucket", "error", err)
+			}
+			return
+		}
+		client, err := m.bucketClient(ctx)
+		if err != nil {
+			return
+		}
+		keys := make([]string, len(pairs))
+		for i, p := range pairs {
+			keys[i] = client.Key(p[0], p[1])
+		}
+		if err := m.opt.Store.Tx(ctx, func(q store.Q) error { return store.DropBucketRemoved(ctx, q, pairs, keys, now) }); err != nil {
+			m.log.Warn("could not queue the deletes of expired removed attachments", "error", err)
+			return
+		}
+	}
 }
 
 // makeDelete does one delete; done is false for a prefix that still has objects

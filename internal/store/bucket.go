@@ -104,7 +104,7 @@ func SiteBucketUse(ctx context.Context, q Q) (BucketUse, error) {
 // object recorded (a space in the recycle bin keeps its objects), a delete owed.
 func BucketHeld(ctx context.Context, q Q) (int, error) {
 	var n int
-	err := q.QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM space_buckets WHERE used <> 3) + (SELECT COUNT(*) FROM (SELECT 1 FROM bucket_objects LIMIT 1) o) + (SELECT COUNT(*) FROM bucket_deletes)`).Scan(&n)
+	err := q.QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM space_buckets WHERE used <> 3) + (SELECT COUNT(*) FROM (SELECT 1 FROM bucket_objects LIMIT 1) o) + (SELECT COUNT(*) FROM (SELECT 1 FROM bucket_removed LIMIT 1) r) + (SELECT COUNT(*) FROM bucket_deletes)`).Scan(&n)
 	return n, err
 }
 
@@ -202,6 +202,9 @@ func MarkBucketBack(ctx context.Context, q Q, spaceID, prefix string, now time.T
 // is written before its row, so one may be there that no row names.
 func ForgetBucketObjects(ctx context.Context, q Q, spaceID, prefix string, now time.Time) error {
 	if _, err := q.Exec(ctx, `DELETE FROM bucket_objects WHERE space_id = ?`, spaceID); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM bucket_removed WHERE space_id = ?`, spaceID); err != nil {
 		return err
 	}
 	return QueueBucketDelete(ctx, q, prefix, "prefix", now)
@@ -352,4 +355,125 @@ func RecycledHadBucket(ctx context.Context, q Q, itemID string) (bool, error) {
 		return false, err
 	}
 	return len(rec.Tables["space_buckets"].Rows) > 0, nil
+}
+
+// --- the removed, kept for the undo ----------------------------------------------------
+
+// BucketRemoved is an attachment a cleanup removed, whose object is still in the
+// bucket.
+type BucketRemoved struct {
+	Path      string
+	Bytes     int64
+	BlobID    string
+	Created   time.Time
+	RemovedAt time.Time
+	RemovedBy string
+	Removal   string
+}
+
+// RemoveBucketObjectsKept takes the objects off the space's table (so they stop
+// counting and reading) and keeps them as removed, in the caller's transaction.
+// Paths the table does not have are left out.
+func RemoveBucketObjectsKept(ctx context.Context, q Q, spaceID string, paths []string, by, removal string, now time.Time) error {
+	for _, p := range paths {
+		var bytes, created int64
+		var blob string
+		err := q.QueryRow(ctx, `SELECT bytes, blob_id, created FROM bucket_objects WHERE space_id = ? AND path = ?`, spaceID, p).Scan(&bytes, &blob, &created)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `INSERT INTO bucket_removed(space_id, path, bytes, blob_id, created, removed_at, removed_by, removal) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (space_id, path) DO UPDATE SET bytes = excluded.bytes, blob_id = excluded.blob_id, created = excluded.created, removed_at = excluded.removed_at,
+				removed_by = excluded.removed_by, removal = excluded.removal`, spaceID, p, bytes, blob, created, ms(now), by, removal); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM bucket_objects WHERE space_id = ? AND path = ?`, spaceID, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// BucketRemovedSince lists the space's removed attachments from since on, newest first.
+func BucketRemovedSince(ctx context.Context, q Q, spaceID string, since time.Time) ([]BucketRemoved, error) {
+	rows, err := q.Query(ctx, `SELECT path, bytes, blob_id, created, removed_at, removed_by, removal FROM bucket_removed WHERE space_id = ? AND removed_at >= ? ORDER BY removed_at DESC, path`, spaceID, ms(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BucketRemoved
+	for rows.Next() {
+		var r BucketRemoved
+		var created, at int64
+		if err := rows.Scan(&r.Path, &r.Bytes, &r.BlobID, &created, &at, &r.RemovedBy, &r.Removal); err != nil {
+			return nil, err
+		}
+		r.Created, r.RemovedAt = fromMS(created), fromMS(at)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RestoreBucketRemoved puts removed attachments back on the space's table, in
+// the caller's transaction; ErrNotFound when one is not among the removed.
+func RestoreBucketRemoved(ctx context.Context, q Q, spaceID string, paths []string) ([]BucketObject, error) {
+	var out []BucketObject
+	for _, p := range paths {
+		var o BucketObject
+		var created int64
+		err := q.QueryRow(ctx, `SELECT bytes, blob_id, created FROM bucket_removed WHERE space_id = ? AND path = ?`, spaceID, p).Scan(&o.Bytes, &o.BlobID, &created)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		o.Path, o.Created = p, fromMS(created)
+		if _, err := q.Exec(ctx, `INSERT INTO bucket_objects(space_id, path, bytes, blob_id, created) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (space_id, path) DO UPDATE SET bytes = excluded.bytes, blob_id = excluded.blob_id`, spaceID, p, o.Bytes, o.BlobID, created); err != nil {
+			return nil, err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM bucket_removed WHERE space_id = ? AND path = ?`, spaceID, p); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+// ExpiredBucketRemoved returns up to limit removed attachments removed before
+// the time, as (space, path).
+func ExpiredBucketRemoved(ctx context.Context, q Q, before time.Time, limit int) ([][2]string, error) {
+	rows, err := q.Query(ctx, `SELECT space_id, path FROM bucket_removed WHERE removed_at < ? ORDER BY removed_at LIMIT ?`, ms(before), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][2]string
+	for rows.Next() {
+		var sp [2]string
+		if err := rows.Scan(&sp[0], &sp[1]); err != nil {
+			return nil, err
+		}
+		out = append(out, sp)
+	}
+	return out, rows.Err()
+}
+
+// DropBucketRemoved deletes the rows of removed attachments whose days are over
+// and queues the deletion of their objects (keys, in the order of the pairs), in
+// the caller's transaction.
+func DropBucketRemoved(ctx context.Context, q Q, pairs [][2]string, keys []string, now time.Time) error {
+	for i, sp := range pairs {
+		if _, err := q.Exec(ctx, `DELETE FROM bucket_removed WHERE space_id = ? AND path = ?`, sp[0], sp[1]); err != nil {
+			return err
+		}
+		if err := QueueBucketDelete(ctx, q, keys[i], "object", now); err != nil {
+			return err
+		}
+	}
+	return nil
 }

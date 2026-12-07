@@ -1559,3 +1559,20 @@ CREATE TABLE bucket_deletes (
   created    BIGINT NOT NULL
 );
 CREATE INDEX bucket_deletes_due ON bucket_deletes(next_at);
+
+-- Attachments a cleanup removed from the bucket's table, kept for the 30 days of
+-- the undo: the object is still in the bucket until bucket_deletes has deleted it
+-- (queued when the days are over, or at the purge of the space). removal is the
+-- cleanup's id. No foreign key, as bucket_objects.
+CREATE TABLE bucket_removed (
+  space_id   TEXT COLLATE "C" NOT NULL,
+  path       TEXT COLLATE "C" NOT NULL,
+  bytes      BIGINT NOT NULL,
+  blob_id    TEXT COLLATE "C" NOT NULL,
+  created    BIGINT NOT NULL,
+  removed_at BIGINT NOT NULL,
+  removed_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  removal    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  PRIMARY KEY (space_id, path)
+);
+CREATE INDEX bucket_removed_at ON bucket_removed(removed_at);

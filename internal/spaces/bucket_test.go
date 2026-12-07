@@ -615,9 +615,10 @@ func TestACrashAtEveryStepOfMovingBackFromTheBucketLosesNone(t *testing.T) {
 	}
 }
 
-// The attachment cleanup deletes the objects it removes, and a delete that fails
-// is recorded and tried again until it is done.
-func TestCleanupDeletesTheObjectsAndRetriesAFailedDelete(t *testing.T) {
+// The attachment cleanup does not delete the objects at once: they are marked
+// removed, listed for 30 days and put back by a restore; then the objects are
+// deleted through the retried queue, and a restore is not_found.
+func TestCleanupKeepsTheObjectsFor30DaysThenDeletesThemWithRetries(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := newBucketFixture(t, st)
@@ -636,38 +637,58 @@ func TestCleanupDeletesTheObjectsAndRetriesAFailedDelete(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.clk.Advance(30 * 24 * time.Hour)
-		if got := strings.Join(listed(t, f.h.Space), ","); got != gone2.Rel+","+gone1.Rel && got != gone1.Rel+","+gone2.Rel {
-			t.Fatalf("listed %q", got)
+		before, _, err := f.m.Resize(ctx, store.AllTenants(), f.in.ID)
+		if err != nil {
+			t.Fatal(err)
 		}
-		f.fake.FailDeletes(100)
 		res, err := f.h.Space.RemoveUnreferencedAttachments(ctx, space.Author{Name: "Bo", Email: "bo@example.test"}, space.CleanupInput{All: true})
-		if err != nil || len(res.Removed) != 2 {
+		if err != nil || len(res.Removed) != 2 || res.Commit == "" {
 			t.Fatalf("%+v %v", res, err)
 		}
-		// Gone for readers at once; the objects wait for the bucket.
+		// Gone for readers, the list and the measurement at once; the objects are still in the bucket.
 		if _, _, err := readAsset(t, f.h.Space, gone1.Rel); !errors.Is(err, space.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
-		if body, _, err := readAsset(t, f.h.Space, kept.Rel); err != nil || body != "KEPT" {
+		if after, _, err := f.m.Resize(ctx, store.AllTenants(), f.in.ID); err != nil || after != before-int64(len("ONE-ONE")+len("TWO")) {
+			t.Fatalf("measured %d after, %d before: removed attachments still count (%v)", after, before, err)
+		}
+		if !f.fake.Has(f.key(gone1.Rel)) || !f.fake.Has(f.key(gone2.Rel)) || f.fake.Calls("DELETE") != 1 { // the check's probe only
+			t.Fatalf("the objects were deleted at once: %v", f.fake.Keys())
+		}
+		if n, _ := store.BucketDeletesOwed(ctx, st.Q()); n != 0 {
+			t.Fatalf("%d deletes queued at the cleanup", n)
+		}
+		items, err := f.h.Space.RemovedAttachments(ctx)
+		if err != nil || len(items) != 2 || items[0].RemovedBy != "Bo" || items[0].Bytes == 0 || items[0].Commit != res.Commit {
+			t.Fatalf("%+v %v", items, err)
+		}
+		// Restore puts one back: it reads again, and counts again.
+		if got, err := f.h.Space.RestoreAttachments(ctx, space.Author{Name: "Bo"}, []string{gone1.Rel}); err != nil || len(got) != 1 {
+			t.Fatalf("%+v %v", got, err)
+		}
+		if body, _, err := readAsset(t, f.h.Space, gone1.Rel); err != nil || body != "ONE-ONE" {
 			t.Fatalf("%q %v", body, err)
 		}
-		if len(f.objects()) != 1 {
-			t.Fatalf("%+v", f.objects())
+		if _, err := f.h.Space.RestoreAttachments(ctx, space.Author{Name: "Bo"}, []string{gone1.Rel}); !errors.Is(err, space.ErrExists) {
+			t.Fatalf("a path that has a file again: %v", err)
 		}
-		owed := func() int { n, _ := store.BucketDeletesOwed(ctx, st.Q()); return n }
-		// The sweeper may have tried already; whatever it did, the deletes are recorded until done.
+		if items, _ := f.h.Space.RemovedAttachments(ctx); len(items) != 1 {
+			t.Fatalf("%+v", items)
+		}
+		// After the 30 days the object is deleted, through the retried queue, and a restore is not_found.
+		f.clk.Advance(31 * 24 * time.Hour)
+		f.fake.FailDeletes(100)
 		f.m.RunBucketDeletes(ctx)
-		if owed() != 2 || !f.fake.Has(f.key(gone1.Rel)) {
-			t.Fatalf("%d owed, %v", owed(), f.fake.Keys())
+		if n, _ := store.BucketDeletesOwed(ctx, st.Q()); n != 1 || !f.fake.Has(f.key(gone2.Rel)) {
+			t.Fatalf("%d owed, %v", n, f.fake.Keys())
 		}
 		f.fake.FailDeletes(0)
 		f.waitDeleted()
-		if got := strings.Join(f.fake.Keys(), ","); got != f.key(kept.Rel) {
-			t.Fatalf("the bucket has %s", got)
+		if f.fake.Has(f.key(gone2.Rel)) || !f.fake.Has(f.key(gone1.Rel)) || !f.fake.Has(f.key(kept.Rel)) {
+			t.Fatalf("the bucket has %v", f.fake.Keys())
 		}
-		// The undo of a cleanup is not offered: the objects are gone.
-		if items, err := f.h.Space.RemovedAttachments(ctx); err != nil || len(items) != 0 {
-			t.Fatalf("%+v %v", items, err)
+		if _, err := f.h.Space.RestoreAttachments(ctx, space.Author{Name: "Bo"}, []string{gone2.Rel}); !errors.Is(err, space.ErrNotFound) {
+			t.Fatalf("a restore after the days: %v", err)
 		}
 	})
 }
@@ -685,7 +706,15 @@ func TestRecycleKeepsTheObjectsUntilThePurgeDeletesThem(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// An object a failed upload left, with no row: the purge deletes it too.
+		// An attachment a cleanup marked removed, and an object a failed upload left with no row: the purge deletes both.
+		marked, err := f.h.Space.PutAsset(space.Author{}, pageA, "marked.txt", []byte("MMM"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bk, _ := f.m.bucketBackendOf(ctx, f.in.ID)
+		if _, err := bk.Remove(ctx, []string{strings.TrimPrefix(marked.Rel, "assets/")}, "", gitstore.Identity{Name: "Bo"}, gitstore.Identity{}); err != nil {
+			t.Fatal(err)
+		}
 		f.fake.Set("pb/"+f.in.ID+"/orphan", []byte("x"))
 		f.fake.Set("pb/other-space/keep", []byte("x"))
 		f.h.Release()
@@ -693,7 +722,7 @@ func TestRecycleKeepsTheObjectsUntilThePurgeDeletesThem(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !f.fake.Has(f.key(as.Rel)) || len(f.fake.Keys()) != 3 {
+		if !f.fake.Has(f.key(as.Rel)) || len(f.fake.Keys()) != 4 {
 			t.Fatalf("the recycle bin did not keep the objects: %v", f.fake.Keys())
 		}
 		if f.m.AssetsMode(ctx, f.in.ID) == "bucket" {
