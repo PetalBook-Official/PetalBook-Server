@@ -120,9 +120,12 @@ type Service struct {
 	codes     map[string]*authCode    // by SHA-256 of the code
 	used      map[string]usedCode     // codes exchanged, to end the grant on a replay
 
-	refreshMu sync.Mutex // one refresh at a time
-	replayMu  sync.Mutex
-	replay    map[string]replayEntry // answers to recent refreshes, by hash of the replaced token
+	refreshLocks keyedLock // one refresh at a time per grant
+	// afterRefreshLock, when set (tests only), is called with the grant id once a
+	// refresh holds that grant's lock, before it reads anything.
+	afterRefreshLock func(gid string)
+	replayMu         sync.Mutex
+	replay           map[string]replayEntry // answers to recent refreshes, by hash of the replaced token
 
 	gmu      sync.Mutex
 	gen      uint64 // bumped by every revocation, so a slow read cannot put back what was revoked

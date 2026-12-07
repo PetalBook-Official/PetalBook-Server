@@ -230,8 +230,12 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := hashToken(sec)
-	s.refreshMu.Lock() // one refresh at a time: a second request with the same token sees the first one's answer
-	defer s.refreshMu.Unlock()
+	// One refresh at a time per grant: a second request with the same token
+	// waits, then sees the first one's answer. Other grants are not held up.
+	defer s.refreshLocks.lock(gid)()
+	if s.afterRefreshLock != nil {
+		s.afterRefreshLock(gid)
+	}
 	now := s.now()
 	s.pruneReplay(now)
 
