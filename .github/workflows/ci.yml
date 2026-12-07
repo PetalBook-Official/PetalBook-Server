@@ -275,8 +275,10 @@ jobs:
       - if: matrix.group == 'rest'
         run: make contract-postgres
 
-  # Where the code meets other platforms: the tests on a case-folding file
-  # system (as macOS and Windows have), and a build for a few release targets (release.yml builds them all).
+  # Where the code meets other platforms: a build for a few release targets
+  # (release.yml builds them all). The case-folding tests are not run here: on
+  # the runners fsync stalls on a loop-mounted case-folding ext4; they run
+  # locally (scripts/test-casefold.sh, Linux 6.13 or newer).
   compat:
     name: compat
     if: github.event_name == 'push'
