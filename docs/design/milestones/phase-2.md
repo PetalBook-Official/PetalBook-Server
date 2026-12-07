@@ -1231,9 +1231,10 @@ for now):
 - Refresh tokens that have been replaced are remembered only for the most recent 8;
   when an older old token comes again it cannot be recognized as reuse, and only
   answers `invalid_grant`, not ending the whole authorization.
-- Refresh uses one lock for all authorizations (only one refresh at a time). SQLite
-  has only one writer anyway, so there is no effect; on PostgreSQL the refreshes of
-  different authorizations could run in parallel, and this lock limits throughput.
+- ~~Refresh uses one lock for all authorizations.~~ Fixed: the lock is now one per
+  authorization (a map of mutexes with reference counts, an entry removed when its
+  last holder leaves), so a second request with the same token still waits and gets
+  the first one's answer, and refreshes of different authorizations run in parallel.
 - The same reply obtained by a resend within the 60-second grace period exists only
   in memory. When several processes run on PostgreSQL, a retry that lands on another
   process does not get it and answers `invalid_grant` (the client must authorize
