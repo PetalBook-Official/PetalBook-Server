@@ -99,6 +99,20 @@ docker run -d --name petalbook -p 8080:8080 -v petalbook-data:/data \
 要把宿主机目录挂到 `/data`，用 `--user` 指定能写它的用户。发布版本的二进制和镜像由 `v*` 标签触发
 （`.github/workflows/release.yml`）。
 
+**一个数据目录只能有一个进程 / One process per data directory.** `serve` 在运行期间锁住数据目录
+（单用户模式下是空间的 `.git` 目录），第二个进程最多等 `--lock-wait`（默认 60 秒），然后带着提示退出；
+进程退出或崩溃时系统自动释放锁。滚动重启时，新进程会等旧进程停下，这几秒里请求得到 503，
+容器编排里让旧容器先停再启新的（`docker run` 同一个卷时不要两个同时跑）。使用 PostgreSQL 时状态库是共享的，
+但空间仍在数据目录里，所以锁仍然是每个数据目录一个。`user`、`security reset`、`token`、`draft` 只读写状态库，
+设计上就是和服务器同时用，不加这把锁。
+Only one process may serve a data directory (in single-user mode, the space's `.git` folder). A second one
+waits up to `--lock-wait` (default 60 s) and then exits with a message; the system drops the lock when a process
+ends or crashes. In a rolling restart the new process waits for the old one to stop, which is a few seconds of
+503 for requests; stop the old container before starting the new one on the same volume. With PostgreSQL the
+state database is shared, but the spaces are in the data directory, so the lock is still one per directory.
+The `user`, `security reset`, `token` and `draft` commands use only the state database and are meant to run
+beside the server, so they do not take it.
+
 **开发 / Development.** API 和网页端分开启动，网页端的开发服务器会把 `/api` 转到 API。
 网页端的源码在 Core 的仓库里 / The web app's source is in Core's repository:
 

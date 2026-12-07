@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"petalbook.app/core/client/cmdenv"
+	"petalbook.app/core/client/datalock"
 	"petalbook.app/core/client/drafts"
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/client/webui"
@@ -55,6 +56,9 @@ type serveConfig struct {
 	// maxSpaces is how many spaces one user may own (0: no limit); spaceIdle
 	// and maxOpenSpaces decide when spaces that are not in use are closed.
 	maxSpaces, maxOpenSpaces int
+	// lockWait is how long to wait for another process that holds the data
+	// directory (--lock-wait).
+	lockWait time.Duration
 	// openSpacesMB is the memory budget of the open spaces (MiB), maxRebuilds
 	// how many big index syncs run at once.
 	openSpacesMB, maxRebuilds int
@@ -186,6 +190,7 @@ password, prefer PETALBOOK_DATABASE and note that the URL is never logged.`,
 	f.DurationVar(&c.spaceIdle, "space-idle", spaces.DefaultIdleAfter, "accounts mode: close a space that has not been used for this long (it reopens on the next request)")
 	f.IntVar(&c.maxOpenSpaces, "max-open-spaces", spaces.DefaultMaxOpen, "accounts mode: at most this many spaces open at once, whatever they cost; the least recently used are closed first")
 	f.IntVar(&c.openSpacesMB, "open-spaces-memory", spaces.DefaultMemoryBudget>>20, "accounts mode: the memory (MiB, estimated) the open spaces may hold together; past it the least recently used idle ones are closed")
+	f.DurationVar(&c.lockWait, "lock-wait", 60*time.Second, "how long to wait for another process that is using the data directory (or the space) to stop, before giving up")
 	f.IntVar(&c.maxRebuilds, "max-rebuilds", index.DefaultBigSyncs, "at most this many index rebuilds (and syncs that read over 1000 files) run at once; others wait their turn")
 	f.BoolVar(&c.insecure, "insecure-no-auth", false, "single-user mode: allow a non-loopback --listen address (anyone who can reach it can read and edit everything). The checks against requests from other web sites stay on, and without loopback-only mode there is no implicit own origin: a browser needs --allow-origin for the address it uses")
 	f.StringSliceVar(&c.allowOrigins, "allow-origin", nil, "an origin besides the server's own that may call the API, e.g. http://localhost:5173 for a dev server that proxies here (repeatable, or comma-separated)")
@@ -233,6 +238,9 @@ func (c serveConfig) check() (*checked, error) {
 	var err error
 	if out.origins, err = cmdenv.ParseOrigins(c.allowOrigins); err != nil {
 		return nil, err
+	}
+	if c.lockWait < 0 {
+		return nil, errors.New("--lock-wait must not be negative")
 	}
 	if c.maxSpaces < 0 || c.maxOpenSpaces < 0 || c.spaceIdle < 0 || c.openSpacesMB < 0 || c.maxRebuilds < 0 {
 		return nil, errors.New("--max-spaces, --max-open-spaces, --space-idle, --open-spaces-memory and --max-rebuilds must not be negative")
@@ -319,7 +327,37 @@ func runServe(ctx context.Context, c serveConfig) error {
 	if c.maxRebuilds > 0 {
 		index.SetBigSyncLimit(c.maxRebuilds)
 	}
-	// Listen first: a bad address or a refused exposure should fail before
+	// One process per directory, taken before anything is opened: the space
+	// locks are in-process only, and two processes running git on the same
+	// repositories can corrupt them. Even with PostgreSQL as the state
+	// database the spaces are in the data directory, so the lock is still per
+	// directory. A restart's new process waits here for the old one to stop.
+	var releaseLock func() error
+	if cfg.accounts {
+		if err := os.MkdirAll(c.data, 0o755); err != nil {
+			return err
+		}
+		if releaseLock, err = datalock.Acquire(ctx, c.data, c.lockWait, log); err != nil {
+			return err
+		}
+	} else {
+		dir, err := datalock.SpaceDir(c.space)
+		if err != nil {
+			return err
+		}
+		if dir != "" {
+			if releaseLock, err = datalock.Acquire(ctx, dir, c.lockWait, log); err != nil {
+				return err
+			}
+		}
+	}
+	// Released last: after the spaces are closed and the database too.
+	defer func() {
+		if releaseLock != nil {
+			releaseLock()
+		}
+	}()
+	// Listen next: a bad address or a refused exposure should fail before
 	// the (possibly long) index build.
 	ln, err := net.Listen("tcp", c.listen)
 	if err != nil {
@@ -429,6 +467,14 @@ func runServe(ctx context.Context, c serveConfig) error {
 			CommitIdle: c.commitIdle, CommitMax: c.commitMax, Logger: log,
 		}); err != nil {
 			return err
+		}
+		if releaseLock == nil {
+			// A new space: opening made its repository, which is what is
+			// locked. Two servers starting on one new folder at the same
+			// moment is the one case this cannot rule out.
+			if releaseLock, err = datalock.Acquire(ctx, filepath.Join(sp.Root(), ".git"), c.lockWait, log); err != nil {
+				return err
+			}
 		}
 		target := c.database
 		if target == "" {
