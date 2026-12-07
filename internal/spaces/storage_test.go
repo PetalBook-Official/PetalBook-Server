@@ -605,6 +605,17 @@ func TestARestoreWaitsThenAnswersRestoringAndGoesOn(t *testing.T) {
 		f.r.mu.Unlock()
 		_, err := f.m.Open(ctx, f.user, in.ID)
 		var rs *RestoringError
+		if errors.As(err, &rs) && rs.Phase == "waiting" {
+			// On a busy machine the first answer comes before the restore took
+			// its turn, which is right; once its fetch is under way (held) it is
+			// in the fetching phase.
+			select {
+			case <-f.r.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the restore never fetched")
+			}
+			_, err = f.m.Open(ctx, f.user, in.ID)
+		}
 		if !errors.As(err, &rs) || rs.Phase != "fetching" {
 			t.Fatalf("want restoring in the fetching phase, got %v", err)
 		}
