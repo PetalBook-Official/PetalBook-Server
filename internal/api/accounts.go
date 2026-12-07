@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -855,6 +857,17 @@ func (s *server) createSpace(c *call) {
 	if req.Storage != nil {
 		asked = req.Storage.Mode
 	}
+	// Where the attachments go when the site has a bucket (storage.assets "bucket"):
+	// asked for in storage.sync.assets, or the settings' default for a request that
+	// says nothing. The space is placed in the bucket once it is made.
+	bucket, err := s.bucketForNewSpace(c, req.Storage != nil && req.Storage.Sync != nil, func() json.RawMessage { return req.Storage.Sync.Assets })
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if bucket.asked {
+		req.Storage.Sync.Assets = json.RawMessage("false")
+	}
 	if r := req.Remote; r != nil {
 		in, err = s.spaces.CreateWithRemote(c.r.Context(), c.user().ID, req.Name, req.Inbox,
 			spaces.ConnectRequest{URL: r.URL, Branch: r.Branch, CredType: r.Credential.Type, Username: r.Credential.Username, Token: r.Credential.Token, Mode: asked})
@@ -875,6 +888,7 @@ func (s *server) createSpace(c *call) {
 			return
 		}
 		sc.Assets = assets
+		sc.Bucket = bucket.use
 		in, err = s.spaces.CreateWithSync(c.r.Context(), c.user().ID, req.Name, req.Inbox, sc)
 	} else {
 		in, err = s.spaces.CreateWithMode(c.r.Context(), c.user().ID, req.Name, req.Inbox, asked)
@@ -882,6 +896,16 @@ func (s *server) createSpace(c *call) {
 	if err != nil {
 		s.fail(c.w, err)
 		return
+	}
+	if bucket.use && (req.Remote != nil || sync) {
+		// A space that follows a remote: one with no remote keeps its attachments in the
+		// space, whatever the settings say.
+		if err := s.spaces.PlaceInBucket(context.WithoutCancel(c.r.Context()), in.ID); err != nil {
+			// The space is made and works; its attachments stay in the space.
+			s.log.Error("could not place a new space's attachments in the bucket", "space", in.ID, "error", err)
+		} else {
+			in.Assets = "bucket"
+		}
 	}
 	c.w.Header().Set("Location", "/api/spaces/"+url.PathEscape(in.ID))
 	writeJSON(c.w, http.StatusCreated, toSpaces([]spaces.Info{in})[0])
@@ -908,6 +932,51 @@ func (s *server) renameSpace(c *call) {
 		in = l[0]
 	}
 	writeJSON(c.w, http.StatusOK, toSpaces([]spaces.Info{in})[0])
+}
+
+// newSpaceBucket is whether a new space's attachments go to the site's bucket
+// (use), and whether the request asked for it by name (asked).
+type newSpaceBucket struct{ use, asked bool }
+
+// bucketForNewSpace works out where the attachments of a space about to be made
+// go, as far as the bucket is concerned: asked for in storage.sync.assets
+// ("bucket"), or the default of the settings when the request says nothing. A
+// request for it that the settings or the site do not allow is refused before
+// anything is made (409 setting_restricted, setting_locked), as one for a
+// repository is.
+func (s *server) bucketForNewSpace(c *call, sync bool, assets func() json.RawMessage) (newSpaceBucket, error) {
+	var out newSpaceBucket
+	if s.single || s.spaces == nil {
+		return out, nil
+	}
+	var raw json.RawMessage
+	if sync {
+		raw = bytes.TrimSpace(assets())
+	}
+	given := len(raw) > 0 && string(raw) != "null"
+	out.asked = given && string(raw) == `"bucket"`
+	if given && !out.asked {
+		return out, nil
+	}
+	ctx := c.r.Context()
+	rule, err := s.assetsRule(ctx, c.tenant())
+	if err != nil {
+		return out, err
+	}
+	if !out.asked && rule.Default != "bucket" {
+		return out, nil
+	}
+	has := s.spaces.HasBucket(ctx)
+	switch {
+	case out.asked && rule.LockedBy != "" && !rule.Allows("bucket"):
+		return out, &settings.Error{Code: settings.CodeLocked, Msg: "Where attachments go is set by the administrators (" + rule.Default + ")."}
+	case !has:
+		return out, &settings.Error{Code: settings.CodeRestricted, Msg: "The site has no bucket for attachments."}
+	case out.asked && !rule.Allows("bucket"):
+		return out, &settings.Error{Code: settings.CodeRestricted, Msg: "The administrators do not allow attachments in the bucket."}
+	}
+	out.use = true
+	return out, nil
 }
 
 // assetsAsked reads storage.sync.assets: absent (the administrator's default

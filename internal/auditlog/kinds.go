@@ -48,6 +48,8 @@ var registered = []Kind{
 	{Name: "storage_target_changed", Category: Security},
 	// The site's storage organisation (3.6): set, changed, checked or removed.
 	{Name: "site_storage_target_changed", Category: Security, Visibility: Site},
+	// The site's bucket for attachments (5.5): set, checked or removed. Never a key.
+	{Name: "storage_bucket_changed", Category: Security, Visibility: Site},
 	{Name: "provider_created", Sensitive: true, Category: Security, Visibility: Site},
 	{Name: "provider_changed", Sensitive: true, Category: Security, Visibility: Site},
 	{Name: "provider_deleted", Sensitive: true, Category: Security, Visibility: Site},

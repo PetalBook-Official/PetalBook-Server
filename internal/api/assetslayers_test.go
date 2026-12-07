@@ -44,7 +44,7 @@ func TestAttachmentsAreSeparateByDefaultAndTheLayeredRulesDecideOverTheAPI(t *te
 		// The administrators see the choice and the switch.
 		r := admin.do("GET", "/api/admin/settings", nil).want(t, 200, "")
 		s := settingOf(t, r, "storage.assets")
-		if s["site"].(map[string]any)["value"] != "repository" || strings.Join(strs(s["choices"]), ",") != "space,repository" {
+		if s["site"].(map[string]any)["value"] != "repository" || strings.Join(strs(s["choices"]), ",") != "space,repository,bucket" {
 			t.Fatal(s)
 		}
 		if x := settingOf(t, r, "storage.assets.ownStorageExempt"); x["site"].(map[string]any)["value"] != true || strings.Join(strs(x["layers"]), ",") != "site" {

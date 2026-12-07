@@ -218,9 +218,13 @@ func (m *Manager) AssetsMode(ctx context.Context, id string) string {
 			m.as.connected = set
 		}
 	}
-	defer m.as.mu.Unlock()
-	if _, ok := m.as.connected[id]; ok {
+	_, ok := m.as.connected[id]
+	m.as.mu.Unlock()
+	if ok {
 		return "repository"
+	}
+	if m.bucketPlaced(ctx, id) {
+		return "bucket"
 	}
 	return "space"
 }
@@ -471,6 +475,16 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 // Nothing here touches the network: the table is what the last refresh left,
 // and a refresh follows in the background.
 func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) {
+	if m.bucketActive(ctx, id) != nil {
+		bk, err := m.bucketBackendOf(ctx, id)
+		if err != nil {
+			m.log.Error("could not read the attachments of a space in the bucket; they are not available", "space", id, "error", err)
+			return
+		}
+		m.settleSwitch(ctx, id, sp)
+		sp.SetAssets(bk)
+		return
+	}
 	r, row, err := m.assetRepo(ctx, id)
 	if err != nil {
 		m.log.Error("could not open the attachment repository of a space; its attachments are not available", "space", id, "error", err)
@@ -560,6 +574,9 @@ func (m *Manager) AssetsRemote(ctx context.Context, h *Handle) (*AssetsView, err
 	}
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), h.Info.ID, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
+		if sb, berr := m.bucketPlacement(ctx, h.Info.ID); berr == nil && sb != nil {
+			return m.bucketView2(ctx, sb), nil // in the bucket (or moved back from it): the last move is shown
+		}
 		return nil, ErrNoAssets
 	}
 	if err != nil {
@@ -596,6 +613,9 @@ func (m *Manager) ConnectAssets(ctx context.Context, h *Handle, req ConnectReque
 	id := h.Info.ID
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, err
+	}
+	if m.bucketActive(ctx, id) != nil {
+		return nil, assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
 	}
 	spaceRow, err := m.needSpaceRemote(ctx, id)
 	if err != nil {
@@ -1018,6 +1038,17 @@ func (m *Manager) verifyAssets(ctx context.Context, id, root string) error {
 	if m.single != nil {
 		return nil
 	}
+	if sb := m.bucketActive(ctx, id); sb != nil {
+		// The bucket takes writes before it answers them: nothing is pending. A move
+		// under way, or a clone whose assets/ the bucket was to replace, is not let go.
+		if m.moveActive(ctx, bucketRow(sb)) {
+			return busyf("Its attachments are being moved into the bucket.")
+		}
+		if sb.Used == store.AssetsMoved && localAssetFiles(root, 1) > 0 {
+			return busyf("assets/ of the clone still has files that are not in the repository's history.")
+		}
+		return nil
+	}
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
 		return nil
@@ -1080,6 +1111,9 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 	}
 	if err := m.refuseWhileMoving(h.Info.ID); err != nil {
 		return nil, err
+	}
+	if m.bucketActive(ctx, h.Info.ID) != nil {
+		return nil, assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
 	}
 	spaceRemote, err := m.needSpaceRemote(ctx, h.Info.ID)
 	if err != nil {

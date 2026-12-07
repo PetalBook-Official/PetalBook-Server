@@ -64,11 +64,23 @@ const (
 // assetMoveParams are the Params of a move's job.
 type assetMoveParams struct {
 	Direction string `json:"direction"`
+	// Via is "bucket" for a move to or from the site's bucket (bucket_move.go);
+	// empty for an attachment repository.
+	Via string `json:"via,omitempty"`
 }
 
-func assetMoveParamsOf(direction string) json.RawMessage {
-	b, _ := json.Marshal(assetMoveParams{Direction: direction})
+func assetMoveParamsOf(direction string) json.RawMessage { return assetMoveParamsOfVia(direction, "") }
+
+func assetMoveParamsOfVia(direction, via string) json.RawMessage {
+	b, _ := json.Marshal(assetMoveParams{Direction: direction, Via: via})
 	return b
+}
+
+func paramsOf(j *store.Job) (p assetMoveParams) {
+	if len(j.Params) > 0 {
+		_ = json.Unmarshal(j.Params, &p)
+	}
+	return p
 }
 
 // directionOf is the direction of a move's job.
@@ -103,10 +115,10 @@ func (m *Manager) assetsHook(step string) error {
 	return nil
 }
 
-// StartMove starts moving the attachments of the space into its attachment
+// startMoveRepository starts moving the attachments of the space into its attachment
 // repository, as a job made by the given person. started is false (and nothing
 // is done) when assets/ has no files.
-func (m *Manager) StartMove(ctx context.Context, h *Handle, byID, byName string) (v *AssetsView, started bool, err error) {
+func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byName string) (v *AssetsView, started bool, err error) {
 	if m.single != nil {
 		return nil, false, ErrNotFound
 	}
@@ -378,8 +390,12 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 	switch {
 	case err != nil:
 		err = errCrash{err}
+	case back && viaBucket(j):
+		err = m.doMoveBackBucket(ctx, id, j, p)
 	case back:
 		err = m.doMoveBack(ctx, id, j, p)
+	case viaBucket(j):
+		err = m.doMoveBucket(ctx, id, j, p)
 	default:
 		err = m.doMove(ctx, id, j, p)
 	}

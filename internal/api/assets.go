@@ -140,7 +140,15 @@ func (s *server) deleteAssetsRemote(c *call) {
 }
 
 func (s *server) moveAssets(c *call) {
-	v, started, err := s.spaces.StartMove(c.r.Context(), c.sp, c.user().ID, c.user().Username)
+	// {"to": "repository" | "bucket"}: where the attachments go; "repository"
+	// when the body says nothing.
+	var req struct {
+		To string `json:"to"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
+		return
+	}
+	v, started, err := s.spaces.StartMoveTo(c.r.Context(), c.sp, req.To, c.user().ID, c.user().Username)
 	if errors.Is(err, jobs.ErrClosed) {
 		// The server is stopping: the move is not added (as a bulk action).
 		writeError(c.w, http.StatusServiceUnavailable, "unavailable", "The server is stopping: ask again once it has started.")

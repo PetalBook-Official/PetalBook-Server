@@ -337,7 +337,9 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, src store.Ex
 		}
 	}
 	var assetWarn []string
-	if src.Item == "" && assetsURL != "" {
+	if src.Item == "" && assetsURL == "" && m.bucketActive(ctx, spaceID) != nil {
+		assetWarn = m.zipBucketAssets(ctx, zw, spaceID, folder)
+	} else if src.Item == "" && assetsURL != "" {
 		assetWarn = m.zipAssets(ctx, zw, spaceID, folder)
 		for _, w := range assetWarn {
 			warnings = append(warnings, name+": "+w)

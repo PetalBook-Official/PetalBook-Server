@@ -61,9 +61,10 @@ const (
 	// another address belong to it.
 	AccountsMultipleEmails = "accounts.multipleEmails"
 
-	// StorageAssets is where the attachments of a new space on a provider go:
-	// "space" (its own repository) or "repository" (<name>-assets). Site and
-	// tenant; the space's owner chooses inside what is left (see AssetsRule).
+	// StorageAssets is where the attachments of a new space go: "space" (its own
+	// repository), "repository" (<name>-assets on a provider) or "bucket" (the
+	// site's S3-compatible bucket, available only while the site has one). Site
+	// and tenant; the space's owner chooses inside what is left (see AssetsRule).
 	StorageAssets = "storage.assets"
 	// StorageAssetsOwnExempt is whether a tenant that stores on its own target is
 	// left out of the site's StorageAssets default and lock. Site only; a site
@@ -309,7 +310,7 @@ func baseDefinitions() []*Def {
 		// Attachments are separate by default. The space layer is the owner's
 		// request when the space is made, read by AssetsRule, not a stored
 		// setting. A site administrator may also lock the value for one tenant.
-		{Key: StorageAssets, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "repository", Choices: []string{"space", "repository"}, Lower: Lower{Mode: Allow}},
+		{Key: StorageAssets, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "repository", Choices: []string{"space", "repository", "bucket"}, Lower: Lower{Mode: Allow}},
 		{Key: StorageAssetsOwnExempt, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 		// The same for every tenant: one purge job keeps every tenant's items on
 		// the server's disk for the same number of days.
