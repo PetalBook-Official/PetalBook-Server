@@ -97,3 +97,45 @@ func TestAnAddressOutsideASCIIFollowsTheSiteSetting(t *testing.T) {
 		two.do("PATCH", "/api/account", map[string]any{"email": "émile@example.test"}).want(t, 400, "email_not_ascii")
 	})
 }
+
+// An unverified holder and a registration race for one address: whoever
+// proves it first has it. The owner's registration proved first moves the
+// address, and the squatter's own link (sent to the owner's mailbox) no longer
+// gives it back; the squatter's link followed first makes the registration's
+// 409 email_taken (the mailbox's owner followed the squatter's link, which
+// names the account it is for).
+func TestAnUnverifiedClaimAndARegistrationWhoeverProvesFirst(t *testing.T) {
+	t.Parallel()
+	for _, squatFirst := range []bool{false, true} {
+		eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+			srv := fakeMail(t)
+			root := a.setup("root", pw)
+			openRegistration(t, root, srv)
+			ctx := context.Background()
+			squat := a.addUser("squat", pw, "member")
+			squat.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
+			squat.do("POST", "/api/account/email/verify", map[string]any{"lang": "en"}).want(t, 202, "")
+			squatLink := srv.Wait(1)[0].Token(t)
+			anon := a.newClient("")
+			reg(anon, map[string]any{}).want(t, 202, "")
+			regLink := srv.Wait(2)[1].Token(t)
+			if squatFirst {
+				a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": squatLink}).want(t, 204, "")
+				// A later link is email_taken (whoever proves it first has it).
+				anon.do("POST", "/api/register/confirm", map[string]any{"token": regLink}).want(t, 409, "email_taken")
+				if u, _, _ := store.UserByVerifiedEmail(ctx, a.st.Q(), "tang@example.test"); u == nil || u.Username != "squat" {
+					t.Fatalf("the first to prove it lost it: %v", u)
+				}
+				return
+			}
+			anon.do("POST", "/api/register/confirm", map[string]any{"token": regLink}).want(t, 201, "")
+			a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": squatLink}).want(t, 404, "not_found")
+			if u, _, _ := store.UserByVerifiedEmail(ctx, a.st.Q(), "tang@example.test"); u == nil || u.Username != "tang" {
+				t.Fatalf("the owner lost the address to an older link: %v", u)
+			}
+			if u := squat.do("GET", "/api/session", nil).user(); u["email"] != "" {
+				t.Fatalf("the squatter has %v", u["email"])
+			}
+		})
+	}
+}
