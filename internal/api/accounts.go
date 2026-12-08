@@ -362,6 +362,11 @@ func (s *server) getAccount(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	pending, err := s.auth.PendingPrimaryClaim(c.r.Context(), c.user())
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	// The organisations of which the person is the only ready emergency account while they require single sign-on:
 	// the security page warns before the last passkey that presents is deleted. The person is their administrator.
 	last, err := s.auth.LastEmergencyOf(c.r.Context(), c.user().ID)
@@ -378,7 +383,8 @@ func (s *server) getAccount(c *call) {
 		Methods       []methodResp            `json:"methods"`
 		CanUnlink     bool                    `json:"canUnlink"`
 		LastEmergency []store.UncoveredTenant `json:"lastEmergency"`
-	}{s.toUser(v.User), v.HasPassword, toPasskeys(v.Passkeys), toGroupRefs(groups), withClaims(toEmails(emails), claims), toMethods(v.Methods), v.CanUnlink, last})
+		EmailPending  string                  `json:"emailPending,omitempty"`
+	}{s.toUser(v.User), v.HasPassword, toPasskeys(v.Passkeys), toGroupRefs(groups), withClaims(toEmails(emails), claims), toMethods(v.Methods), v.CanUnlink, last, pending})
 }
 
 func (s *server) patchAccount(c *call) {
@@ -395,7 +401,7 @@ func (s *server) patchAccount(c *call) {
 	if req.Email != nil && !strings.EqualFold(strings.TrimSpace(*req.Email), old.Email) && !s.requireFresh(c) {
 		return
 	}
-	u, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, s.auth.ClientAddr(c.r))
+	u, pending, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, langOf(c, ""), s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -404,9 +410,12 @@ func (s *server) patchAccount(c *call) {
 		// The verified old address is told, with no link in the note.
 		s.auth.NoteEmailChange(old, langOf(c, ""), s.auth.ClientAddr(c.r))
 	}
+	// EmailPending is an address that waits for its link (another account holds
+	// it without having proved it); the account keeps its own until then.
 	writeJSON(c.w, http.StatusOK, struct {
-		User userResp `json:"user"`
-	}{s.toUser(*u)})
+		User         userResp `json:"user"`
+		EmailPending string   `json:"emailPending,omitempty"`
+	}{s.toUser(*u), pending})
 }
 
 func (s *server) changePassword(c *call) {

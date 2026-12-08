@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/store"
 )
@@ -132,38 +133,62 @@ func (s *Service) providerByID(id string) (name, slug, kind string) {
 
 // UpdateProfile changes the signed-in user's name, username and email; a nil
 // field is left alone. A change is audited with what it replaced.
-func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, username, email *string, ip string) (*store.User, error) {
+//
+// An address another account holds unverified is not refused: it is claimed.
+// The address stays as it was, a link goes to the new one (mail.KindEmailClaim),
+// and pending is that address; following the link moves it to this account as
+// its primary one (ConfirmEmail). Asking for the current address, or another
+// one, replaces or withdraws a claim not yet followed. With mail off nothing
+// can prove the address and it is 409 email_taken as before.
+func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, username, email *string, lang, ip string) (*store.User, string, error) {
 	n, e := u.Name, u.Email
 	un := u.Username
 	var err error
 	if username != nil {
 		if un, err = NormalizeUsername(*username); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if un != u.Username {
 			if barred, err := s.retiredName(ctx, s.st.Q(), un); err != nil {
-				return nil, err
+				return nil, "", err
 			} else if barred {
-				return nil, errf(Exists, "That username is taken.")
+				return nil, "", errf(Exists, "That username is taken.")
 			}
 		}
 	}
 	if name != nil {
 		if n, err = cleanDisplayName(*name); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 	verified := u.EmailVerified
+	claim := ""
 	if email != nil {
 		if e, err = s.cleanEmailFor(ctx, *email); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if e != u.Email {
 			verified = false // a person changing their own address clears the mark
 		}
+		if e != "" && e != u.Email {
+			ok, err := s.claimablePrimary(ctx, u.ID, e)
+			if err != nil {
+				return nil, "", err
+			}
+			if ok {
+				// The address waits for its link; the account keeps its own.
+				claim, e, verified = e, u.Email, u.EmailVerified
+				// The link goes to an address the person typed: held to the
+				// address's and the caller's caps, before anything is changed.
+				if wait, ok := s.mailSlot(claim, ip); !ok {
+					return nil, "", retryAfter(wait)
+				}
+			}
+		}
 	}
-	// Another account holding the address, verified or not, is 409
+	// Another account holding the address verified (or deleted) is 409
 	// email_taken: an address held unverified moves only to who proves it.
+	var tok string
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.UpdateProfile(ctx, q, u.ID, n, e, verified, s.now()); err != nil {
 			return emailErr(err)
@@ -175,10 +200,19 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 				return err
 			}
 		}
-		return nil
+		if email == nil {
+			return nil
+		}
+		if claim != "" {
+			var err error
+			tok, err = s.newEmailToken(ctx, q, store.TokenPrimaryClaim, u.ID, claim, verifyTTL)
+			return err
+		}
+		// Asking for the current address, or one set at once, ends a claim not yet followed.
+		return store.DeleteEmailTokens(ctx, q, u.ID, store.TokenPrimaryClaim)
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	old, changed := map[string]any{}, map[string]any{}
 	if n != u.Name {
@@ -197,13 +231,19 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	if e != u.Email {
 		// A link sent to the old address neither confirms the new one nor resets the password.
 		if err := store.DeleteEmailTokens(ctx, s.st.Q(), u.ID, ""); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 	s.dropUser(u.ID)
 	u.Name, u.Username, u.Email, u.EmailVerified = n, un, e, verified
 	s.cfg.Spaces.UserChanged(ctx, u)
-	return &u, nil
+	if claim != "" {
+		s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: un, IP: ip, Detail: map[string]any{"email": claim, "primary": true}})
+		if err := s.sendMail(store.DefaultTenantID, mail.KindEmailClaim, mail.PickLang(lang, ""), claim, mail.Vars{Name: u.Name, Username: u.Username, Email: claim, Link: s.link("/verify-email", tok), Hours: 24}); err != nil {
+			return nil, "", err
+		}
+	}
+	return &u, claim, nil
 }
 
 // ChangePassword sets the signed-in user's password. A user who has a password

@@ -530,12 +530,12 @@ Decided:
       (`store.EmailRow.Holds`): whoever proves the address takes it, it finds
       nobody for a reset, and the member may confirm it themself, which clears
       the mark. A site administrator's mark counts as verified.
-    - **Known issue after 3.6 part 5:** an existing account cannot claim an
-      address another account holds unverified just by setting it
-      (`PATCH /api/account` is `409 email_taken`, not a pending change); only a
-      new registration's confirmation or a trusted SSO sign-in takes it, or an
-      administrator clears it first. Follow-up, with the several-addresses PR:
-      "add email, then confirm" takes an unverified address.
+    - **Claiming an address another account holds unverified.**
+      `PATCH /api/account` to such an address is not refused: a link goes to it
+      (`email_claim`), the account keeps its address, and following the link
+      makes it the primary address, taken from the holder. Whoever proves an
+      address owns it. Held verified, or while mail is off, it is still `409
+      email_taken`.
   - Together with "ask for the email first" above: the first step of the sign-in
     page asks for an email or username, `discover` looks only at the domain, if
     there is SSO it goes to SSO, and otherwise the second step asks for the

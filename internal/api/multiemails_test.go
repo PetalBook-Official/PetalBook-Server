@@ -179,8 +179,8 @@ func TestAnotherAccountsAddressAndTheRaceToProveIt(t *testing.T) {
 				raceTok = m.Token(t)
 			}
 		}
-		// tang's row is unverified; lee cannot take an address another account holds, even unverified, by PATCH.
-		lee.do("PATCH", "/api/account", map[string]any{"email": "race@example.test"}).want(t, 409, "email_taken")
+		// tang's row is unverified; lee's PATCH to it is a claim that waits for its own link, not a refusal.
+		lee.do("PATCH", "/api/account", map[string]any{"email": "race@example.test"}).want(t, 200, "")
 		uid := mustUserID(t, a, "tang")
 		ctx := context.Background()
 		if err := store.RemoveEmail(ctx, a.st.Q(), uid, "race@example.test"); err != nil {

@@ -184,6 +184,11 @@ const (
 	// proves the address (a copied link proves nothing about it).
 	TokenWelcome     = "welcome"
 	TokenWelcomeMail = "welcome_mail"
+	// TokenPrimaryClaim is the link of an address another account holds
+	// unverified that the person asked to make their primary one (PATCH
+	// /api/account): it has no row until the link is followed, and an account
+	// has one at a time (a new one replaces the earlier).
+	TokenPrimaryClaim = "claim_primary"
 )
 
 // ReplaceEmailToken stores a token and removes the person's earlier tokens of
@@ -292,6 +297,18 @@ func PendingEmailClaims(ctx context.Context, q Q, userID string, now time.Time) 
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// PendingPrimaryClaim is the address the person's pending primary claim waits
+// on (TokenPrimaryClaim), "" when there is none.
+func PendingPrimaryClaim(ctx context.Context, q Q, userID string, now time.Time) (string, error) {
+	var email string
+	err := q.QueryRow(ctx, `SELECT email FROM email_tokens WHERE user_id = ? AND kind = ? AND used = 0 AND expires > ? ORDER BY created DESC LIMIT 1`,
+		userID, TokenPrimaryClaim, ms(now)).Scan(&email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return email, err
 }
 
 // DeleteOldEmailTokens is the background clean-up of tokens that expired before.
