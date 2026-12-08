@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -402,5 +403,174 @@ func TestBatchesAreBoundedBySize(t *testing.T) {
 	}
 	if got, what := run.total(); got < 15 {
 		t.Fatalf("30 files of a known 12 MiB made %d requests %s; want at least 15", got, what)
+	}
+}
+
+// Files fetched one at a time after a batch ran out of time are cached as
+// each arrives: when the batch's own limit is hit part way, what was fetched
+// stays.
+func TestFallbackCachesEachFileAsFetched(t *testing.T) {
+	old := batchLimit
+	batchLimit = 1500 * time.Millisecond
+	t.Cleanup(func() { batchLimit = old })
+	run := &slowRunner{per: 100 * time.Millisecond}
+	remote := remoteWith(t, 40)
+	r, err := Open(context.Background(), Options{Space: "fb", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 350 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if _, _, err := r.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	rels := relsOf(r)
+	openAll(r, rels)
+	r.fmu.Lock()
+	for len(r.flights) > 0 {
+		r.fmu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		r.fmu.Lock()
+	}
+	r.fmu.Unlock()
+	n := 0
+	for _, rel := range rels {
+		if r.Cached(rel) {
+			n++
+		}
+	}
+	if n == 0 || n == len(rels) {
+		t.Fatalf("%d of %d files cached; want some, not all", n, len(rels))
+	}
+}
+
+// Against a remote that does not answer, every file of the batch still waits
+// out its own timeout in the one-by-one fetch (one slow file says nothing of
+// the others); the cost is bounded by the batch limit. Each read fails with
+// not_cached and the state says offline.
+func TestDeadRemoteFailsEveryFile(t *testing.T) {
+	run := &slowRunner{per: time.Hour}
+	remote := remoteWith(t, 4)
+	r, err := Open(context.Background(), Options{Space: "dead", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if _, _, err := r.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	run.reset()
+	for i, err := range openAll(r, relsOf(r)) {
+		var nc *space.NotCachedError
+		if !errors.As(err, &nc) {
+			t.Fatalf("%d: %v", i, err)
+		}
+	}
+	if got, what := run.total(); got != 5 {
+		t.Fatalf("%d fetches %s; want the batch and one per file", got, what)
+	}
+	if st := r.Status(); st.State != space.RemoteOffline {
+		t.Fatalf("state %+v", st)
+	}
+}
+
+// One file too large for the time a request has (it shares its batch with
+// small ones) does not fail the small ones or mark the remote away.
+type oneSlowRunner struct {
+	netRunner
+	bigs []string
+}
+
+func (s *oneSlowRunner) stalls(stdin []byte) bool {
+	for _, b := range s.bigs {
+		if bytes.Contains(stdin, []byte(b)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *oneSlowRunner) Run(ctx context.Context, cmd gitstore.Cmd) (string, string, error) {
+	if sub, _ := gitstore.Subcommand(cmd.Args); sub == "fetch" && len(cmd.Stdin) > 0 && s.stalls(cmd.Stdin) {
+		select {
+		case <-time.After(time.Hour):
+		case <-ctx.Done():
+			return "", "fatal: stopped", ctx.Err()
+		}
+	}
+	return s.netRunner.Run(ctx, cmd)
+}
+
+func TestOneSlowFileDoesNotFailTheOthers(t *testing.T) {
+	old := batchWindow
+	batchWindow = 300 * time.Millisecond
+	t.Cleanup(func() { batchWindow = old })
+	run := &oneSlowRunner{}
+	remote := remoteWith(t, 10)
+	r, err := Open(context.Background(), Options{Space: "oneslow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if _, _, err := r.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	rels := relsOf(r)
+	e, _ := r.lookup(rels[0])
+	run.bigs = []string{e.id}
+	done := make(chan error, 1)
+	go func() { _, _, err := r.Open(context.Background(), rels[0]); done <- err }()
+	time.Sleep(50 * time.Millisecond)
+	errs := openAll(r, rels[1:])
+	<-done
+	var failed []string
+	for i, err := range errs {
+		if err != nil {
+			failed = append(failed, rels[i+1]+": "+err.Error())
+		}
+	}
+	if st := r.Status(); st.State != space.RemoteOK {
+		t.Fatalf("state %+v", st)
+	}
+	if len(failed) > 0 {
+		t.Fatalf("%d of %d small files failed because the big one timed out first:\n%s", len(failed), len(rels)-1, strings.Join(failed, "\n"))
+	}
+}
+
+// Two files too large for the time one request has, read first, do not fail
+// the small files after them in the same batch, and the state stays ok.
+func TestTwoSlowFilesDoNotFailTheOthers(t *testing.T) {
+	old := batchWindow
+	batchWindow = 300 * time.Millisecond
+	t.Cleanup(func() { batchWindow = old })
+	run := &oneSlowRunner{}
+	remote := remoteWith(t, 10)
+	r, err := Open(context.Background(), Options{Space: "twoslow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if _, _, err := r.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	rels := relsOf(r)
+	for _, rel := range rels[:2] {
+		e, _ := r.lookup(rel)
+		run.bigs = append(run.bigs, e.id)
+	}
+	done := make(chan struct{}, 2)
+	for _, rel := range rels[:2] {
+		go func() { r.Open(context.Background(), rel); done <- struct{}{} }()
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(30 * time.Millisecond)
+	for i, err := range openAll(r, rels[2:]) {
+		if err != nil {
+			t.Fatalf("%s: %v", rels[i+2], err)
+		}
+	}
+	<-done
+	<-done
+	if st := r.Status(); st.State != space.RemoteOK {
+		t.Fatalf("state %+v", st)
 	}
 }
