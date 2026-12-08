@@ -52,3 +52,18 @@ func (h serverHost) queueSize(sc *call) {
 		h.s.log.Warn("could not queue the measurement of a space after its attachments changed", "space", sc.sp.Info.ID, "error", err)
 	}
 }
+
+// freesRoom is the handler of a route that may remove files of the space (a
+// page or a folder deleted): afterwards, whatever the answer, what the uploads
+// know of the space's size is forgotten, so an upload refused for want of room
+// sees the room at once (spaces.Manager.RoomFreed).
+func freesRoom(h func(*server, *call)) func(*server, *call) {
+	return func(s *server, c *call) {
+		defer func() {
+			if c.sp != nil {
+				s.spaces.RoomFreed(c.sp.Info.ID)
+			}
+		}()
+		h(s, c)
+	}
+}
