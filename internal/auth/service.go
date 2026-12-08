@@ -402,6 +402,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		mo.Logger = cfg.Logger
 	}
 	s.mail = mail.New(mo)
+	s.mail.SetEnded(s.mailEnded)
 	s.initCaptcha()
 	if cfg.PublicURL != "" {
 		u, err := url.Parse(cfg.PublicURL)
@@ -419,6 +420,10 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		return set == nil || set.On(context.Background(), tenant, settings.MailOwnSender)
 	})
 	if err := s.loadTenantMail(ctx); err != nil {
+		return nil, err
+	}
+	// Once, with the senders in force: the notices that were waiting when the server stopped.
+	if err := s.restoreMail(ctx); err != nil {
 		return nil, err
 	}
 	if err := s.loadTenantCaptcha(ctx); err != nil {

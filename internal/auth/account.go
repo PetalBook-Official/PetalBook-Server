@@ -967,6 +967,7 @@ func (s *Service) Sweep(ctx context.Context) {
 	if _, err := store.DeleteOldEmailTokens(ctx, s.st.Q(), now.Add(-24*time.Hour)); err != nil {
 		s.log.Warn("could not delete old email tokens", "error", err)
 	}
+	s.sweepMailOutbox(ctx)
 }
 
 // PasskeyRequiredOf says whether the person must use a passkey, by themselves

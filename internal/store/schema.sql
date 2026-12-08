@@ -1573,3 +1573,26 @@ CREATE TABLE bucket_removed (
   PRIMARY KEY (space_id, path)
 );
 CREATE INDEX bucket_removed_at ON bucket_removed(removed_at);
+
+-- Notices that wait in the mail queue (internal/mail), kept so that a restart
+-- does not lose them: only the kinds that carry no link or token and cannot be
+-- asked for again (mailKinds in internal/auth/mailcfg.go). A row is written when
+-- the queue accepts the message and removed when it is delivered, given up or
+-- dropped; the queue's own bounds bound the table. At a start the rows queued
+-- less than 24 hours ago are queued again, the older ones are deleted. route is
+-- whose sender sends it ('' for the site's, else a tenant's id; no foreign key:
+-- a sender that is gone drops the row), owner the tenant whose allowance it was.
+CREATE TABLE mail_outbox (
+  id        TEXT COLLATE "C" PRIMARY KEY,
+  kind      TEXT COLLATE "C" NOT NULL,
+  route     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  owner     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  security  BIGINT NOT NULL DEFAULT 0,
+  to_addr   TEXT COLLATE "C" NOT NULL,
+  subject   TEXT COLLATE "C" NOT NULL,
+  body_text TEXT COLLATE "C" NOT NULL,
+  body_html TEXT COLLATE "C" NOT NULL,
+  from_name TEXT COLLATE "C" NOT NULL DEFAULT '',
+  queued    BIGINT NOT NULL
+);
+CREATE INDEX mail_outbox_queued ON mail_outbox(queued);
