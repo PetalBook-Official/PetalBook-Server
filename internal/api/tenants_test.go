@@ -204,8 +204,8 @@ func TestTenantAdministratorsSeeAndChangeOnlyTheirTenant(t *testing.T) {
 		// Demoting loses the flag too; the last site administrator stays.
 		f.root.do("PATCH", "/api/users/"+f.userB, map[string]any{"role": "member"}).want(t, 200, "")
 		f.memB.do("GET", "/api/admin/settings", nil).want(t, 403, "forbidden")
-		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "root"), map[string]any{"role": "member"}).want(t, 409, "conflict")
-		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "root"), map[string]any{"siteAdmin": false}).want(t, 409, "conflict")
+		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "root"), map[string]any{"role": "member"}).want(t, 409, "last_admin")
+		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "root"), map[string]any{"siteAdmin": false}).want(t, 409, "last_admin")
 		assertNoCrossTenantMemberships(t, a)
 	})
 }

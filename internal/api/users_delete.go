@@ -105,12 +105,11 @@ func (s *server) blockersOf(ctx context.Context, actor store.User, access authz.
 		blockers = append(blockers, map[string]any{"reason": "self", "message": "you cannot delete your own account"})
 	}
 	if target.IsSiteAdmin() && !target.Disabled {
-		n, err := store.CountEnabledAdmins(ctx, s.opt.Store.Q())
-		if err != nil {
+		var ae *auth.Error
+		if err := auth.KeepSiteAdmin(ctx, s.opt.Store.Q(), target); errors.As(err, &ae) && ae.Code == "last_admin" {
+			blockers = append(blockers, map[string]any{"reason": "last_admin", "message": ae.Msg})
+		} else if err != nil {
 			return nil, false, err
-		}
-		if n <= 1 {
-			blockers = append(blockers, map[string]any{"reason": "last_admin", "message": "there must be at least one enabled administrator"})
 		}
 	}
 	return blockers, false, nil
@@ -254,6 +253,9 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 		return nil, &auth.Error{Kind: auth.Forbidden, Msg: "Only a site administrator may delete a site administrator."}
 	}
 	if len(blockers) > 0 {
+		if blockers[0]["reason"] == "last_admin" {
+			return nil, &auth.Error{Kind: auth.Coded, Status: http.StatusConflict, Code: "last_admin", Msg: blockers[0]["message"].(string)}
+		}
 		return nil, &auth.Error{Kind: auth.Conflict, Msg: blockers[0]["message"].(string)}
 	}
 	plan, err := store.PlanUserDeletion(ctx, s.opt.Store.Q(), sc, id, in.Heir, in.Transfers)

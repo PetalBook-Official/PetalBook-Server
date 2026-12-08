@@ -520,7 +520,7 @@ func TestUsersAdministration(t *testing.T) {
 		}
 		// The only administrator can neither disable nor demote themself.
 		admin.do("PATCH", "/api/users/"+ids["kazuha"], map[string]any{"disabled": true}).want(t, 409, "conflict")
-		admin.do("PATCH", "/api/users/"+ids["kazuha"], map[string]any{"role": "member"}).want(t, 409, "conflict")
+		admin.do("PATCH", "/api/users/"+ids["kazuha"], map[string]any{"role": "member"}).want(t, 409, "last_admin")
 		admin.do("PATCH", "/api/users/nope", map[string]any{"disabled": true}).want(t, 404, "not_found")
 		admin.do("PATCH", "/api/users/"+ids["tang"], map[string]any{"role": "root"}).want(t, 400, "invalid")
 		admin.do("PATCH", "/api/users/"+ids["tang"], map[string]any{}).want(t, 200, "")
@@ -537,14 +537,14 @@ func TestUsersAdministration(t *testing.T) {
 		admin.do("PATCH", "/api/users/"+ids["kazuha"], map[string]any{"role": "member"}).want(t, 200, "")
 		admin.do("GET", "/api/users", nil).want(t, 403, "forbidden")
 		// tang is the last administrator now.
-		tang.do("PATCH", "/api/users/"+ids["tang"], map[string]any{"role": "member"}).want(t, 409, "conflict")
+		tang.do("PATCH", "/api/users/"+ids["tang"], map[string]any{"role": "member"}).want(t, 409, "last_admin")
 		tang.do("PATCH", "/api/users/"+ids["tang"], map[string]any{"disabled": true}).want(t, 409, "conflict")
 		// A disabled administrator does not count: tang cannot demote kazuha's replacement
 		// into nothing, and disabling the other admin first leaves tang alone.
 		tang.do("PATCH", "/api/users/"+ids["kazuha"], map[string]any{"role": "admin"}).want(t, 200, "")
 		tang.do("PATCH", "/api/users/"+ids["kazuha"], map[string]any{"disabled": true}).want(t, 200, "")
 		admin.do("GET", "/api/account", nil).want(t, 401, "unauthenticated") // disabling ends sessions at once
-		tang.do("PATCH", "/api/users/"+ids["tang"], map[string]any{"role": "member"}).want(t, 409, "conflict")
+		tang.do("PATCH", "/api/users/"+ids["tang"], map[string]any{"role": "member"}).want(t, 409, "last_admin")
 		c := a.newClient("")
 		c.do("POST", "/api/login", map[string]any{"identifier": "kazuha", "password": pw}).want(t, 401, "unauthenticated")
 		tang.do("PATCH", "/api/users/"+ids["kazuha"], map[string]any{"disabled": false}).want(t, 200, "")
