@@ -278,6 +278,12 @@ func TestForgotNeverRevealsWhetherAnAccountExists(t *testing.T) {
 				t.Fatalf("%q: %d %s (want %s)", login, r.code, r.raw, want)
 			}
 		}
+		// The work after each answer (the lookup, the token, queueing the mail) runs
+		// after the 202: wait for all of it, then for the one real message, then a
+		// little longer for any that should not be there. A fixed pause alone missed
+		// the real one on a loaded machine.
+		a.auth.WaitAfterAnswer()
+		srv.Wait(1)
 		settle()
 		if len(srv.Messages()) != 1 {
 			t.Fatalf("messages: %d (only the real one)", len(srv.Messages()))
@@ -348,6 +354,7 @@ func TestAResetByAddressFindsAVerifiedAddressOnly(t *testing.T) {
 		if m.To != "Mem@Example.test" || len(m.Tokens()) != 1 {
 			t.Fatalf("%s: %s", m.To, m.Text)
 		}
+		a.auth.WaitAfterAnswer() // the other request's work is done too, so a second message would be queued
 		settle()
 		if n := len(srv.Messages()); n != 1 {
 			t.Fatalf("%d messages", n)
@@ -435,6 +442,7 @@ func TestForgotHasItsOwnCaptchaContext(t *testing.T) {
 		if c := anon.do("GET", "/api/captcha?ctx=register", nil).want(t, 200, ""); c.body["required"] != false {
 			t.Fatal(c.raw)
 		}
+		a.auth.WaitAfterAnswer()
 		settle()
 		if len(srv.Messages()) != 0 {
 			t.Fatal("a message went out without the captcha")
