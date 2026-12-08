@@ -465,6 +465,9 @@ func runServe(ctx context.Context, c serveConfig) error {
 		if sp, err = space.Open(space.Options{
 			Root: c.space, Name: c.nameIfSet(), StateDir: c.stateDir, Committer: c.committer,
 			CommitIdle: c.commitIdle, CommitMax: c.commitMax, Logger: log,
+			// The server holds the space's lock: the locks Git left in a crash
+			// are stale, unless the person's own git is at work in the folder.
+			ClearStaleGitLocksIfNoGit: releaseLock != nil,
 		}); err != nil {
 			return err
 		}
@@ -518,7 +521,12 @@ func runServe(ctx context.Context, c serveConfig) error {
 		webOpts = append(webOpts, webui.WithCaptcha(func(r *http.Request) []string { return svc.CaptchaProviders(r.Context()) }))
 	}
 	webApp := webui.New(webFS(log), webOpts...)
+	// Requests still running when the shutdown's grace ends are cancelled,
+	// and the git commands they run (a clone, a push) with them.
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	srv := &http.Server{
+		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		// /api/, /mcp and the endpoints of the authorization server are the API's.
 		Handler:           localapi.WithWebApp(handler, webApp, api.HandlesPath),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -578,6 +586,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		serveErr = srv.Shutdown(shutCtx)
 		cancel()
+		cancelRequests()
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
 			serveErr = err
