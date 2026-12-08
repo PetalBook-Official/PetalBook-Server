@@ -443,11 +443,13 @@ func TestFallbackCachesEachFileAsFetched(t *testing.T) {
 	}
 }
 
-// Against a remote that does not answer, the one-by-one fetch stops at the
-// first file that runs out of time: the rest fail at once.
-func TestFallbackStopsAfterTwoSingleTimeouts(t *testing.T) {
+// Against a remote that does not answer, every file of the batch still waits
+// out its own timeout in the one-by-one fetch (one slow file says nothing of
+// the others); the cost is bounded by the batch limit. Each read fails with
+// not_cached and the state says offline.
+func TestDeadRemoteFailsEveryFile(t *testing.T) {
 	run := &slowRunner{per: time.Hour}
-	remote := remoteWith(t, 20)
+	remote := remoteWith(t, 4)
 	r, err := Open(context.Background(), Options{Space: "dead", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
@@ -457,19 +459,14 @@ func TestFallbackStopsAfterTwoSingleTimeouts(t *testing.T) {
 		t.Fatal(err)
 	}
 	run.reset()
-	start := time.Now()
-	errs := openAll(r, relsOf(r))
-	for i, err := range errs {
+	for i, err := range openAll(r, relsOf(r)) {
 		var nc *space.NotCachedError
 		if !errors.As(err, &nc) {
 			t.Fatalf("%d: %v", i, err)
 		}
 	}
-	if got, what := run.total(); got > 3 {
-		t.Fatalf("%d fetches %s; want the batch and two single files", got, what)
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Fatalf("took %v", d)
+	if got, what := run.total(); got != 5 {
+		t.Fatalf("%d fetches %s; want the batch and one per file", got, what)
 	}
 	if st := r.Status(); st.State != space.RemoteOffline {
 		t.Fatalf("state %+v", st)
@@ -480,11 +477,20 @@ func TestFallbackStopsAfterTwoSingleTimeouts(t *testing.T) {
 // small ones) does not fail the small ones or mark the remote away.
 type oneSlowRunner struct {
 	netRunner
-	big string
+	bigs []string
+}
+
+func (s *oneSlowRunner) stalls(stdin []byte) bool {
+	for _, b := range s.bigs {
+		if bytes.Contains(stdin, []byte(b)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *oneSlowRunner) Run(ctx context.Context, cmd gitstore.Cmd) (string, string, error) {
-	if sub, _ := gitstore.Subcommand(cmd.Args); sub == "fetch" && len(cmd.Stdin) > 0 && bytes.Contains(cmd.Stdin, []byte(s.big)) {
+	if sub, _ := gitstore.Subcommand(cmd.Args); sub == "fetch" && len(cmd.Stdin) > 0 && s.stalls(cmd.Stdin) {
 		select {
 		case <-time.After(time.Hour):
 		case <-ctx.Done():
@@ -510,7 +516,7 @@ func TestOneSlowFileDoesNotFailTheOthers(t *testing.T) {
 	}
 	rels := relsOf(r)
 	e, _ := r.lookup(rels[0])
-	run.big = e.id
+	run.bigs = []string{e.id}
 	done := make(chan error, 1)
 	go func() { _, _, err := r.Open(context.Background(), rels[0]); done <- err }()
 	time.Sleep(50 * time.Millisecond)
@@ -527,5 +533,44 @@ func TestOneSlowFileDoesNotFailTheOthers(t *testing.T) {
 	}
 	if len(failed) > 0 {
 		t.Fatalf("%d of %d small files failed because the big one timed out first:\n%s", len(failed), len(rels)-1, strings.Join(failed, "\n"))
+	}
+}
+
+// Two files too large for the time one request has, read first, do not fail
+// the small files after them in the same batch, and the state stays ok.
+func TestTwoSlowFilesDoNotFailTheOthers(t *testing.T) {
+	old := batchWindow
+	batchWindow = 300 * time.Millisecond
+	t.Cleanup(func() { batchWindow = old })
+	run := &oneSlowRunner{}
+	remote := remoteWith(t, 10)
+	r, err := Open(context.Background(), Options{Space: "twoslow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if _, _, err := r.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	rels := relsOf(r)
+	for _, rel := range rels[:2] {
+		e, _ := r.lookup(rel)
+		run.bigs = append(run.bigs, e.id)
+	}
+	done := make(chan struct{}, 2)
+	for _, rel := range rels[:2] {
+		go func() { r.Open(context.Background(), rel); done <- struct{}{} }()
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(30 * time.Millisecond)
+	for i, err := range openAll(r, rels[2:]) {
+		if err != nil {
+			t.Fatalf("%s: %v", rels[i+2], err)
+		}
+	}
+	<-done
+	<-done
+	if st := r.Status(); st.State != space.RemoteOK {
+		t.Fatalf("state %+v", st)
 	}
 }
