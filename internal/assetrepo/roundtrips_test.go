@@ -317,17 +317,27 @@ func TestUploadRequests(t *testing.T) {
 }
 
 // slowRunner makes a fetch by id take per for each id asked for, as a slow
-// remote sending large files does.
+// remote sending large files does. With stallBatches, a fetch of more than one
+// id never ends before its deadline and a fetch of one is not slowed at all:
+// the outcome then does not depend on how fast the machine runs git.
 type slowRunner struct {
 	netRunner
-	per time.Duration
+	per          time.Duration
+	stallBatches bool
 }
 
 func (s *slowRunner) Run(ctx context.Context, cmd gitstore.Cmd) (string, string, error) {
 	if sub, _ := gitstore.Subcommand(cmd.Args); sub == "fetch" && len(cmd.Stdin) > 0 {
 		n := bytes.Count(cmd.Stdin, []byte("\n"))
+		wait := time.Duration(n) * s.per
+		if s.stallBatches {
+			if n <= 1 {
+				return s.netRunner.Run(ctx, cmd)
+			}
+			wait = time.Hour
+		}
 		select {
-		case <-time.After(time.Duration(n) * s.per):
+		case <-time.After(wait):
 		case <-ctx.Done():
 			s.netRunner.Run(ctx, gitstore.Cmd{Args: []string{"fetch"}}) // counted
 			return "", "fatal: stopped", ctx.Err()
@@ -340,9 +350,11 @@ func (s *slowRunner) Run(ctx context.Context, cmd gitstore.Cmd) (string, string,
 // is not the remote being away: the files are fetched in smaller requests,
 // each read is served, and the state stays ok.
 func TestASlowBatchIsSplitNotFailed(t *testing.T) {
-	run := &slowRunner{per: 40 * time.Millisecond}
+	// A batch never ends before its deadline and a single file is not slowed,
+	// so a loaded machine cannot make a single fetch miss its time (it did, on CI).
+	run := &slowRunner{stallBatches: true}
 	remote := remoteWith(t, 30)
-	r, err := Open(context.Background(), Options{Space: "slow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 500 * time.Millisecond})
+	r, err := Open(context.Background(), Options{Space: "slow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +372,7 @@ func TestASlowBatchIsSplitNotFailed(t *testing.T) {
 		t.Fatalf("state %+v", st)
 	}
 	got, what := run.total()
-	t.Logf("30 reads at once, 40 ms a file, 500 ms a request: %d requests %s", got, what)
+	t.Logf("30 reads at once, batches stalled, 2 s a request: %d requests %s", got, what)
 }
 
 // A single file that runs out of time is the remote being slow or away: its
