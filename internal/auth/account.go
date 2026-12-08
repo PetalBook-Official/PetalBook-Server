@@ -553,21 +553,8 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 		// them loses no one.
 		losesAdmin := u.IsSiteAdmin() && !u.Disabled && (!site || disabled)
 		if losesAdmin {
-			if n, err := store.CountEnabledAdmins(ctx, q); err != nil {
+			if err := KeepSiteAdmin(ctx, q, u); err != nil {
 				return err
-			} else if n <= 1 {
-				return errf(Conflict, "There must be at least one enabled administrator.")
-			}
-			// Whenever ssoOnly is stored, not only while in effect: a provider
-			// enabled later, or the page leaving local_only, puts it in effect.
-			if st.Login.SSOOnly {
-				if _, err := store.GetPasswordHash(ctx, q, u.ID); err == nil {
-					if n, err := store.CountEnabledPasswordAdmins(ctx, q); err != nil {
-						return err
-					} else if n <= 1 {
-						return errf(Conflict, "Password sign-in is refused to everyone but administrators: keep at least one enabled administrator with a password.")
-					}
-				}
 			}
 		}
 		// Whether the person administers the server and their role are two writes
@@ -1260,4 +1247,31 @@ func (s *Service) AvatarSource(ctx context.Context, userID, linkID string) (subj
 	}
 	rt := s.provs.getID(l.ProviderID)
 	return l.Subject, rt != nil && rt.row.Kind == KindGitHub && isPublicGitHub(rt.cfg.BaseURL), nil
+}
+
+// KeepSiteAdmin refuses taking u, an enabled site administrator, out of use
+// (disabled, deleted, no longer one) when the server would be left without an
+// enabled site administrator, or, u having a password, without one who has a
+// password: the way in that needs no identity provider and no passkey of this
+// host, and that ssoOnly never refuses to an administrator. 409 last_admin.
+// q is the caller's transaction, under adminMu.
+func KeepSiteAdmin(ctx context.Context, q store.Q, u *store.User) error {
+	n, err := store.CountEnabledAdmins(ctx, q)
+	if err != nil {
+		return err
+	}
+	if n <= 1 {
+		return coded(409, "last_admin", "There must be at least one enabled administrator.")
+	}
+	if _, err := store.GetPasswordHash(ctx, q, u.ID); errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if n, err := store.CountEnabledPasswordAdmins(ctx, q); err != nil {
+		return err
+	} else if n <= 1 {
+		return coded(409, "last_admin", "Keep at least one enabled administrator who signs in with a password: it is the way in when single sign-on or passkeys fail.")
+	}
+	return nil
 }

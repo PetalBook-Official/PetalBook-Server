@@ -131,8 +131,8 @@ func TestSSOOnlyKeepsAPasswordAdminWhileNotInEffect(t *testing.T) {
 		c.putSetting("signin.ssoOnly", true).want(t, 200, "")
 		c.putSetting("signin.mode", "local_only").want(t, 200, "")
 		// Not in effect, but the only administrator with a password stays one.
-		boss.do("PATCH", "/api/users/"+bossID, map[string]any{"role": "member"}).want(t, 409, "conflict")
-		c.do("PATCH", "/api/users/"+bossID, map[string]any{"disabled": true}).want(t, 409, "conflict")
+		boss.do("PATCH", "/api/users/"+bossID, map[string]any{"role": "member"}).want(t, 409, "last_admin")
+		c.do("PATCH", "/api/users/"+bossID, map[string]any{"disabled": true}).want(t, 409, "last_admin")
 		// A database that has no such administrator anyway (made outside the API).
 		ctx := context.Background()
 		setRole := func(role string) {
@@ -202,8 +202,8 @@ func TestSSOOnlyIsCheckedWhenSavedAndAfterThePassword(t *testing.T) {
 		_ = aliceID
 		newAdmin := mustUserID(t, a, "newadmin")
 		boss.do("PATCH", "/api/users/"+newAdmin, map[string]any{"role": "member"}).want(t, 200, "") // boss is still one
-		boss.do("PATCH", "/api/users/"+bossID, map[string]any{"role": "member"}).want(t, 409, "conflict")
-		c.do("PATCH", "/api/users/"+bossID, map[string]any{"disabled": true}).want(t, 409, "conflict")
+		boss.do("PATCH", "/api/users/"+bossID, map[string]any{"role": "member"}).want(t, 409, "last_admin")
+		c.do("PATCH", "/api/users/"+bossID, map[string]any{"disabled": true}).want(t, 409, "last_admin")
 		// With the sign-in page not offering the provider the setting means nothing, so passwords work again.
 		boss.putSetting("signin.mode", "local_only").want(t, 200, "")
 		sec = boss.do("GET", "/api/admin/security", nil).want(t, 200, "")
