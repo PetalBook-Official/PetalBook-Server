@@ -892,6 +892,7 @@ func (s *Service) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			s.WaitAfterAnswer() // its audit rows are flushed below
 			s.FlushAudit(context.WithoutCancel(ctx))
 			return
 		case <-flush.C:

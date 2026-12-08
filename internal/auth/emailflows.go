@@ -853,6 +853,15 @@ func (s *Service) Forgot(ctx context.Context, p ForgotParams) error {
 	if login == "" || len(login) > 254 {
 		return errf(Invalid, "Login is a username or an email address.")
 	}
+	// Everything that depends on whether the login names an account (the
+	// lookup, the link, the audit row, the message) runs after the answer, so
+	// the time to answer is the same for a known address and an unknown one.
+	s.afterAnswer(ctx, "password reset", func(ctx context.Context) error { return s.forgotFor(ctx, p, login) })
+	return nil
+}
+
+// forgotFor is Forgot's work for the login, after the answer.
+func (s *Service) forgotFor(ctx context.Context, p ForgotParams, login string) error {
 	var accounts []store.User
 	if strings.Contains(login, "@") {
 		// By a verified address of an account, on the whole server (an

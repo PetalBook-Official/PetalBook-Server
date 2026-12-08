@@ -215,6 +215,8 @@ type Service struct {
 	emergencyLostHook atomic.Pointer[func(user string)]
 	// setupOpenHook, set by tests (OnSetupOpen), runs in Setup once it has found setup open, before the token is judged.
 	setupOpenHook atomic.Pointer[func()]
+	// later is the work afterAnswer runs after a request has been answered.
+	later laterQueue
 	// mailFault, set by tests (FailMail), refuses a message of a kind as the queue would.
 	mailFault atomic.Pointer[func(kind string) error]
 	settings  atomic.Pointer[settings.Service]
