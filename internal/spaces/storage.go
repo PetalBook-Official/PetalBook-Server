@@ -707,8 +707,7 @@ func (m *Manager) CheckRoom(ctx context.Context, h *Handle, extra int64) error {
 	for walked := false; !walked; {
 		wait, done := m.room.lead(id, m.opt.Now(), extra, *limit)
 		if done != nil {
-			n, _, werr := m.Resize(ctx, store.AllTenants(), id) // the space the caller has open
-			done()
+			n, werr := m.roomWalk(ctx, id, done)
 			if werr != nil {
 				break // the stored measurement decides, as it always did when a walk failed
 			}
@@ -737,6 +736,15 @@ func (m *Manager) CheckRoom(ctx context.Context, h *Handle, extra int64) error {
 		return full(size)
 	}
 	return nil
+}
+
+// roomWalk is the walk CheckRoom leads. done runs however it ends, a panic
+// included: the uploads waiting for it go on instead of waiting for good.
+func (m *Manager) roomWalk(ctx context.Context, id string, done func()) (int64, error) {
+	defer done()
+	m.at("room-walk")
+	n, _, err := m.Resize(ctx, store.AllTenants(), id) // the space the caller has open
+	return n, err
 }
 
 // --- when a space was used ---------------------------------------------------------

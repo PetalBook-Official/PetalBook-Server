@@ -130,7 +130,7 @@ func (m *Manager) measureNext(ctx context.Context, age time.Duration) bool {
 // the next turn measures it, which is where its size and the usage of its owner
 // and its organisation are counted.
 func (m *Manager) QueueSize(ctx context.Context, id string) error {
-	m.room.forget(id) // the uploads' next check measures it again
+	m.RoomFreed(id)
 	return store.QueueSizeNow(context.WithoutCancel(ctx), m.opt.Store.Q(), id)
 }
 
@@ -155,6 +155,12 @@ func (m *Manager) Resize(ctx context.Context, sc store.Scope, id string) (int64,
 	}
 	return n, at, err
 }
+
+// RoomFreed says files of the space were removed (a page or a folder deleted,
+// attachments cleaned up): what the uploads into it know of its size is
+// forgotten, so the next one near the limit measures it again and sees the
+// room. It costs nothing when no upload has asked about the space lately.
+func (m *Manager) RoomFreed(id string) { m.room.forget(id) }
 
 // walkSpace is Resize's walk and what it stores, with the turn held.
 func (m *Manager) walkSpace(ctx context.Context, sc store.Scope, id string) (int64, time.Time, error) {
