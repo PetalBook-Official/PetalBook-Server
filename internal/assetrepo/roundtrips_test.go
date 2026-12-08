@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -444,7 +445,7 @@ func TestFallbackCachesEachFileAsFetched(t *testing.T) {
 
 // Against a remote that does not answer, the one-by-one fetch stops at the
 // first file that runs out of time: the rest fail at once.
-func TestFallbackStopsAtFirstSingleTimeout(t *testing.T) {
+func TestFallbackStopsAfterTwoSingleTimeouts(t *testing.T) {
 	run := &slowRunner{per: time.Hour}
 	remote := remoteWith(t, 20)
 	r, err := Open(context.Background(), Options{Space: "dead", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 200 * time.Millisecond})
@@ -464,13 +465,67 @@ func TestFallbackStopsAtFirstSingleTimeout(t *testing.T) {
 			t.Fatalf("%d: %v", i, err)
 		}
 	}
-	if got, what := run.total(); got > 2 {
-		t.Fatalf("%d fetches %s; want the batch and one single file", got, what)
+	if got, what := run.total(); got > 3 {
+		t.Fatalf("%d fetches %s; want the batch and two single files", got, what)
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("took %v", d)
 	}
 	if st := r.Status(); st.State != space.RemoteOffline {
 		t.Fatalf("state %+v", st)
+	}
+}
+
+// One file too large for the time a request has (it shares its batch with
+// small ones) does not fail the small ones or mark the remote away.
+type oneSlowRunner struct {
+	netRunner
+	big string
+}
+
+func (s *oneSlowRunner) Run(ctx context.Context, cmd gitstore.Cmd) (string, string, error) {
+	if sub, _ := gitstore.Subcommand(cmd.Args); sub == "fetch" && len(cmd.Stdin) > 0 && bytes.Contains(cmd.Stdin, []byte(s.big)) {
+		select {
+		case <-time.After(time.Hour):
+		case <-ctx.Done():
+			return "", "fatal: stopped", ctx.Err()
+		}
+	}
+	return s.netRunner.Run(ctx, cmd)
+}
+
+func TestOneSlowFileDoesNotFailTheOthers(t *testing.T) {
+	old := batchWindow
+	batchWindow = 300 * time.Millisecond
+	t.Cleanup(func() { batchWindow = old })
+	run := &oneSlowRunner{}
+	remote := remoteWith(t, 10)
+	r, err := Open(context.Background(), Options{Space: "oneslow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if _, _, err := r.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	rels := relsOf(r)
+	e, _ := r.lookup(rels[0])
+	run.big = e.id
+	done := make(chan error, 1)
+	go func() { _, _, err := r.Open(context.Background(), rels[0]); done <- err }()
+	time.Sleep(50 * time.Millisecond)
+	errs := openAll(r, rels[1:])
+	<-done
+	var failed []string
+	for i, err := range errs {
+		if err != nil {
+			failed = append(failed, rels[i+1]+": "+err.Error())
+		}
+	}
+	if st := r.Status(); st.State != space.RemoteOK {
+		t.Fatalf("state %+v", st)
+	}
+	if len(failed) > 0 {
+		t.Fatalf("%d of %d small files failed because the big one timed out first:\n%s", len(failed), len(rels)-1, strings.Join(failed, "\n"))
 	}
 }

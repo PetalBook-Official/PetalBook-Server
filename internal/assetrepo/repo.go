@@ -374,15 +374,20 @@ func (r *Repo) markOK() {
 	})
 }
 
-// fail records what a failed network command says about the repository and
-// returns the error a caller passes on.
-func (r *Repo) fail(err error) error {
+// netMsg is what a failed network command says, safe to show.
+func netMsg(err error) string {
 	var ne *gitstore.NetError
 	msg := "could not reach the attachment repository"
 	if errors.As(err, &ne) {
 		msg = ne.Msg
 	}
-	msg = gitstore.Scrub(msg)
+	return gitstore.Scrub(msg)
+}
+
+// fail records what a failed network command says about the repository and
+// returns the error a caller passes on.
+func (r *Repo) fail(err error) error {
+	msg := netMsg(err)
 	var ce *gitstore.CredentialError
 	switch {
 	case errors.Is(err, context.Canceled):
@@ -708,8 +713,10 @@ func (r *Repo) fetchIDs(ctx context.Context, ids []string) error {
 // large or it is slow: they are asked for one at a time, each with that time
 // of its own. Each of those is cached as soon as it arrives, and finish (when
 // not nil) is told of it then, so that what was fetched is kept when the rest
-// is not; a single file that runs out of the time counts as the remote being
-// away and fails the files not yet fetched at once, not one wait each.
+// is not. One file that runs out of the time may only be too large for it, so
+// the others are still tried; two in a row (or the only file asked for) count
+// as the remote being away: the state says so, and the files not yet fetched
+// fail at once, not one wait each.
 func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id string, err error)) map[string]error {
 	errs := map[string]error{}
 	settled := map[string]bool{} // told to finish already
@@ -726,7 +733,8 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 		return all(err)
 	}
 	defer os.RemoveAll(dir)
-	ok := false
+	ok, away := false, false
+	streak := 0 // single files in a row that ran out of time
 	cache := func(id string) error {
 		pr, pw := io.Pipe()
 		go func() { pw.CloseWithError(s.CatBlob(ctx, id, pw)) }()
@@ -739,11 +747,15 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 	}
 	timedOut := func(err error) bool { return errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil }
 	oneByOne := false
+	all0 := ids
 	var get func(ids []string) error
 	get = func(ids []string) error {
 		err := s.FetchBlobs(ctx, ids)
 		switch {
 		case err == nil:
+			if len(ids) == 1 {
+				streak = 0
+			}
 			if oneByOne && len(ids) == 1 {
 				id := ids[0]
 				if err := cache(id); err != nil {
@@ -764,6 +776,13 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 			}
 			return nil
 		case len(ids) == 1 && timedOut(err):
+			streak++
+			if streak < 2 && len(all0) > 1 {
+				// Perhaps only too large for the time: the others are tried.
+				errs[ids[0]] = &space.UnavailableError{Msg: "The attachment repository: " + netMsg(err) + ".", Err: err}
+				return nil
+			}
+			away = true
 			err = r.fail(err)
 			errs[ids[0]] = err
 			return err // the remote is away: the others are not tried
@@ -790,7 +809,7 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 			errs[id] = err
 		}
 	}
-	if ok {
+	if ok && !away {
 		r.markOK()
 	}
 	return errs
