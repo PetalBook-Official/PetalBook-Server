@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"regexp"
+	"strings"
 	"time"
 
 	"petalbook.app/server/internal/mail"
@@ -14,8 +16,8 @@ import (
 // and cannot be asked for again, so the kinds marked durable in mailKinds are
 // also kept in the table mail_outbox while they wait. The row is written when
 // the queue accepts the message, before it can be delivered, and is deleted when
-// it was delivered, given up or dropped (mail.Service.SetEnded). At a start the
-// rows less than mailKeep old are queued again; older ones are deleted.
+// it was delivered, given up or dropped (mail.Service.SetEnded). At a start (RestoreMail)
+// the rows less than mailKeep old are queued again; older ones are deleted.
 
 // mailKeep is how long a notice that was not delivered is still sent after a restart.
 const mailKeep = 24 * time.Hour
@@ -33,12 +35,34 @@ func (s *Service) enqueueKept(route, sender, kind string, msg mail.Message) erro
 	if !mailKinds[kind].durable {
 		return s.mail.EnqueueVia(route, sender, securityMail(kind), msg)
 	}
+	if !s.keepable(msg) {
+		s.log.Warn("a notice of a durable kind carries a link other than the sign-in page; it is sent from memory only", "kind", kind)
+		return s.mail.EnqueueVia(route, sender, securityMail(kind), msg)
+	}
 	msg.ID = s.newID()
 	row := store.MailOutboxRow{ID: msg.ID, Kind: kind, Route: route, Owner: sender, Security: securityMail(kind),
 		To: msg.To, Subject: msg.Subject, Text: msg.Text, HTML: msg.HTML, FromName: msg.FromName, Queued: s.now()}
 	return s.mail.EnqueueDurable(route, sender, row.Security, msg, func() error {
 		return store.InsertMailOutbox(context.Background(), s.st.Q(), row)
 	})
+}
+
+var urlRE = regexp.MustCompile(`https?://[^\s<>"']+`)
+
+// keepable says whether a message may be written to the database: every address
+// in it is the site's sign-in page, plain (no query, no fragment). So a kind
+// that is marked durable and later is given a token link by a caller is sent from
+// memory only, as the token must never sit in the table.
+func (s *Service) keepable(m mail.Message) bool {
+	login := strings.TrimRight(s.cfg.PublicURL, "/") + "/login"
+	for _, text := range []string{m.Text, m.HTML} {
+		for _, u := range urlRE.FindAllString(text, -1) {
+			if strings.TrimRight(u, ".,;:)") != login {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // mailEnded removes the row of a notice the queue is finished with.
@@ -49,40 +73,47 @@ func (s *Service) mailEnded(id string) {
 	}
 }
 
-// restoreMail queues again, at a start and after the mail settings and the
-// tenants' senders are in force, the notices that were not delivered when the
-// server stopped. They are not charged to the tenant's day again (the charge was
-// made when they were first queued), their attempts start over, and they go by
-// the route they had. A notice whose sender is gone or whose mail is switched
-// off is dropped as the live queue drops it, its row with it.
-func (s *Service) restoreMail(ctx context.Context) error {
+// RestoreMail queues again the notices that were not delivered when the server
+// stopped. The serving process calls it once, after the mail settings and the
+// tenants' senders are in force and before RunMail; nothing else may (the
+// command line makes a service of its own with no public address, so with mail
+// off, and must leave the rows of the running server alone). Rows older than
+// mailKeep are deleted, with a warning. The others are queued again by the route
+// they had, not charged to the tenant's day a second time, their attempts
+// starting over. A row the queue does not take (mail is off, its sender is gone,
+// the queue is full) is left as it is: it is queued at a later start if it is
+// still less than a day old, and the hourly sweep deletes it when it is not.
+func (s *Service) RestoreMail(ctx context.Context) error {
 	q := s.st.Q()
 	old, err := store.DeleteMailOutboxBefore(ctx, q, s.now().Add(-mailKeep))
 	if err != nil {
 		return err
 	}
+	if old > 0 {
+		s.log.Warn("did not send notices that were queued more than a day before the restart", "count", old)
+	}
 	rows, err := store.ListMailOutbox(ctx, q)
 	if err != nil {
 		return err
 	}
-	restored, dropped := 0, 0
+	restored, left := 0, 0
 	for _, r := range rows {
 		m := mail.Message{ID: r.ID, To: r.To, Subject: r.Subject, Text: r.Text, HTML: r.HTML, FromName: r.FromName}
 		// A kind that is not durable has no business in the table.
-		if !mailKinds[r.Kind].durable || s.mail.EnqueueVia(r.Route, r.Owner, r.Security, m) != nil {
+		if !mailKinds[r.Kind].durable {
 			if err := store.DeleteMailOutbox(ctx, q, r.ID); err != nil {
 				return err
 			}
-			dropped++
+			continue
+		}
+		if s.mail.EnqueueVia(r.Route, r.Owner, r.Security, m) != nil {
+			left++
 			continue
 		}
 		restored++
 	}
-	if old > 0 {
-		s.log.Warn("did not send notices that were queued more than a day before the restart", "count", old)
-	}
-	if dropped > 0 {
-		s.log.Warn("dropped notices that could not be queued again after the restart (no sender, or mail is off)", "count", dropped)
+	if left > 0 {
+		s.log.Warn("left notices in the mail outbox that could not be queued (mail is off or their sender is gone); they go at a later start or are swept after a day", "count", left)
 	}
 	if restored > 0 {
 		s.log.Info("queued again the notices that were not delivered before the restart", "count", restored)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/settings"
 )
 
@@ -38,6 +39,12 @@ func CaptchaHeld(s *Service) int { return s.capStore.Len() }
 // SettingsComputes counts the times the layered settings are read from the
 // database (not from their cache) from now on.
 func SettingsComputes(s *Service) *atomic.Int64 { return settings.ComputeCounter(s.settings.Load()) }
+
+// QueueMail queues a rendered message of a kind for a tenant as the flows do (counted, kept in the
+// database when its kind is durable and its text is fit to be).
+func QueueMail(s *Service, tenant, kind string, m mail.Message) error {
+	return s.enqueueAs(tenant, tenant, kind, m)
+}
 
 // FailMail makes the messages of the kinds f refuses fail as the queue would refuse them (f returns
 // mail.ErrQueueFull, say), before they are queued; nil ends it.

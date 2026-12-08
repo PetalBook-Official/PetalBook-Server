@@ -30,7 +30,7 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	// only the one the join answer has (the callers give it the sign-in page).
 	const secret, linkSecret = "SECRET-TOKEN-0123456789", "LINK-TOKEN-0123456789"
 	for _, k := range got {
-		for _, lang := range []string{"en", "zh"} {
+		for _, lang := range mail.Langs {
 			m := mail.Render(k, lang, mail.Vars{Site: "notes.example.test", Org: "Acme", Username: "u", Name: "N", Email: "a@example.test", What: "x",
 				Code: secret, Links: []mail.Link{{Username: "u", URL: "https://x.test/#" + secret}}, Link: "https://x.test/login#" + linkSecret})
 			if strings.Contains(m.Text+m.HTML, secret) {

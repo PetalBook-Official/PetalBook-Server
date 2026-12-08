@@ -268,6 +268,9 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	t.Cleanup(stopMail)
 	// What a request left to run after its answer ends before the mail and the store.
 	t.Cleanup(svc.WaitAfterAnswer)
+	if err := svc.RestoreMail(ctx); err != nil {
+		t.Fatal(err)
+	}
 	go svc.RunMail(mailCtx)
 	// Nearly every test signs in from one address, many times: the allowance of
 	// a minute is lifted here, and the tests of the limits set it back.

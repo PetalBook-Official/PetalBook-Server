@@ -422,10 +422,6 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	if err := s.loadTenantMail(ctx); err != nil {
 		return nil, err
 	}
-	// Once, with the senders in force: the notices that were waiting when the server stopped.
-	if err := s.restoreMail(ctx); err != nil {
-		return nil, err
-	}
 	if err := s.loadTenantCaptcha(ctx); err != nil {
 		return nil, err
 	}
