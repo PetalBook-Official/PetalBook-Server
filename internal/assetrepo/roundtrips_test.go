@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
@@ -310,5 +312,95 @@ func TestUploadRequests(t *testing.T) {
 	t.Logf("one upload: %d requests %s", got, what)
 	if got > 3 {
 		t.Fatalf("one upload made %d requests %s", got, what)
+	}
+}
+
+// slowRunner makes a fetch by id take per for each id asked for, as a slow
+// remote sending large files does.
+type slowRunner struct {
+	netRunner
+	per time.Duration
+}
+
+func (s *slowRunner) Run(ctx context.Context, cmd gitstore.Cmd) (string, string, error) {
+	if sub, _ := gitstore.Subcommand(cmd.Args); sub == "fetch" && len(cmd.Stdin) > 0 {
+		n := bytes.Count(cmd.Stdin, []byte("\n"))
+		select {
+		case <-time.After(time.Duration(n) * s.per):
+		case <-ctx.Done():
+			s.netRunner.Run(ctx, gitstore.Cmd{Args: []string{"fetch"}}) // counted
+			return "", "fatal: stopped", ctx.Err()
+		}
+	}
+	return s.netRunner.Run(ctx, cmd)
+}
+
+// A request for many files that runs out of the time one request is allowed
+// is not the remote being away: the files are fetched in smaller requests,
+// each read is served, and the state stays ok.
+func TestASlowBatchIsSplitNotFailed(t *testing.T) {
+	run := &slowRunner{per: 40 * time.Millisecond}
+	remote := remoteWith(t, 30)
+	r, err := Open(context.Background(), Options{Space: "slow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 500 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if _, _, err := r.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	run.reset()
+	for i, err := range openAll(r, relsOf(r)) {
+		if err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+	}
+	if st := r.Status(); st.State != space.RemoteOK {
+		t.Fatalf("state %+v", st)
+	}
+	got, what := run.total()
+	t.Logf("30 reads at once, 40 ms a file, 500 ms a request: %d requests %s", got, what)
+}
+
+// A single file that runs out of time is the remote being slow or away: its
+// read fails and the state says so.
+func TestASlowSingleFileFails(t *testing.T) {
+	run := &slowRunner{per: 600 * time.Millisecond}
+	remote := remoteWith(t, 1)
+	r, err := Open(context.Background(), Options{Space: "slow1", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if _, _, err := r.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	var nc *space.NotCachedError
+	if errs := openAll(r, relsOf(r)); !errors.As(errs[0], &nc) {
+		t.Fatalf("%v", errs[0])
+	}
+	if st := r.Status(); st.State != space.RemoteOffline {
+		t.Fatalf("state %+v", st)
+	}
+}
+
+// Files whose size the table knows go in batches of at most readBatchBytes.
+func TestBatchesAreBoundedBySize(t *testing.T) {
+	run := &netRunner{}
+	r := openRepo(t, "sized", remoteWith(t, 30), newCache(t), run)
+	r.mu.Lock()
+	for p, e := range r.table {
+		e.size = 12 << 20 // two to a batch
+		r.table[p] = e
+	}
+	r.mu.Unlock()
+	run.reset()
+	for i, err := range openAll(r, relsOf(r)) {
+		if err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+	}
+	if got, what := run.total(); got < 15 {
+		t.Fatalf("30 files of a known 12 MiB made %d requests %s; want at least 15", got, what)
 	}
 }

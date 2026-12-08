@@ -123,7 +123,7 @@ func TestFetchesByIDAreBounded(t *testing.T) {
 	for _, r := range repos {
 		for _, id := range r.Files() {
 			wg.Add(1)
-			go func() { defer wg.Done(); r.fetchOne(id) }()
+			go func() { defer wg.Done(); r.fetchIDs(context.Background(), []string{id}) }()
 		}
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -139,7 +139,7 @@ func TestFetchesByIDAreBounded(t *testing.T) {
 	run.reset(hold)
 	for _, id := range r.Files() {
 		wg.Add(1)
-		go func() { defer wg.Done(); r.fetchOne(id) }()
+		go func() { defer wg.Done(); r.fetchIDs(context.Background(), []string{id}) }()
 	}
 	time.Sleep(500 * time.Millisecond)
 	_, most = run.counts()

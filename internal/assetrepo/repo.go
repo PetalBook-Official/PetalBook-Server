@@ -56,6 +56,14 @@ const fetchBatch = 1000
 // together) so that they are fetched in one request.
 var batchWindow = 10 * time.Millisecond
 
+// A batch of reads takes at most readBatch files, and stops adding files once
+// those whose size the table knows add up to readBatchBytes: one request has
+// one network timeout, and a page should not regularly run into it.
+const (
+	readBatch      = 100
+	readBatchBytes = 32 << 20
+)
+
 // Options configures Open.
 type Options struct {
 	Space  string // the id of the space: the cache's folder for it
@@ -109,7 +117,7 @@ type Repo struct {
 
 	fmu      sync.Mutex
 	flights  map[string]*flight
-	pending  []string      // ids of flights no request has taken yet
+	pending  []pendingFile // flights no request has taken yet
 	batching bool          // a batch is gathering pending
 	slots    chan struct{} // bounds the fetches by id of this space
 	alone    chan struct{} // one openAlone at a time
@@ -118,6 +126,11 @@ type Repo struct {
 	seq  atomic.Int64
 
 	drain sync.Once // CloseWait takes the fetch slots once
+}
+
+type pendingFile struct {
+	id   string
+	size int64 // -1 when not known
 }
 
 type flight struct {
@@ -484,7 +497,7 @@ func (r *Repo) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo,
 		info.Size = fi.Size()
 		return f, info, nil
 	}
-	shared, err := r.ensure(ctx, e.id)
+	shared, err := r.ensure(ctx, e.id, e.size)
 	if err != nil {
 		return nil, info, err
 	}
@@ -542,13 +555,13 @@ func (r *Repo) Cached(rel string) bool {
 // later readers of the same file share the fetch, and the files asked for
 // within batchWindow of each other (or while the space waits for a fetch slot)
 // are fetched in one request. shared says the request had other files too.
-func (r *Repo) ensure(ctx context.Context, id string) (shared bool, err error) {
+func (r *Repo) ensure(ctx context.Context, id string, size int64) (shared bool, err error) {
 	r.fmu.Lock()
 	f := r.flights[id]
 	if f == nil {
 		f = &flight{done: make(chan struct{})}
 		r.flights[id] = f
-		r.pending = append(r.pending, id)
+		r.pending = append(r.pending, pendingFile{id, size})
 		if !r.batching {
 			r.batching = true
 			go r.runBatch()
@@ -571,7 +584,8 @@ func (r *Repo) ensure(ctx context.Context, id string) (shared bool, err error) {
 }
 
 // runBatch waits batchWindow, then for a fetch slot, takes what is pending by
-// then and fetches it in one request. A later read starts the next batch.
+// then (up to readBatch files and readBatchBytes) and fetches it in one
+// request. What is left, or a later read, starts the next batch.
 func (r *Repo) runBatch() {
 	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Minute)
 	defer cancel()
@@ -583,8 +597,18 @@ func (r *Repo) runBatch() {
 	}
 	done, err := r.slot(ctx)
 	r.fmu.Lock()
-	n := min(len(r.pending), fetchBatch)
-	ids := append([]string(nil), r.pending[:n]...)
+	var ids []string
+	var bytes int64
+	n := 0
+	for ; n < len(r.pending) && n < readBatch; n++ {
+		if p := r.pending[n]; p.size > 0 {
+			if n > 0 && bytes+p.size > readBatchBytes {
+				break
+			}
+			bytes += p.size
+		}
+		ids = append(ids, r.pending[n].id)
+	}
 	r.pending = append(r.pending[:0:0], r.pending[n:]...)
 	if len(r.pending) > 0 {
 		go r.runBatch()
@@ -619,14 +643,6 @@ func (r *Repo) runBatch() {
 		}
 		close(fls[i].done)
 	}
-}
-
-// fetchOne fetches one file's contents into a scratch repository and copies
-// them into the cache.
-func (r *Repo) fetchOne(id string) error {
-	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Minute)
-	defer cancel()
-	return r.fetchIDs(ctx, []string{id})
 }
 
 // slot waits for a fetch to be allowed: one of the space's, then one of the
@@ -671,7 +687,12 @@ func (r *Repo) fetchIDs(ctx context.Context, ids []string) error {
 // refuses for a reason that is not the network (a file whose contents are no
 // longer on it) is split in two and each half asked again, so that one
 // missing file does not fail the others: k missing files of n cost about
-// 2k·log2(n) more requests, and none when nothing is missing.
+// 2k·log2(n) more requests, and none when nothing is missing. A request for
+// several files that runs out of the time one request has (Options.NetTimeout,
+// for all of them together) says nothing of the remote but that they are
+// large or it is slow: they are asked for one at a time, each with that time
+// of its own, and only a single file that runs out of it counts as the remote
+// being away.
 func (r *Repo) fetchHeld(ctx context.Context, ids []string) map[string]error {
 	errs := map[string]error{}
 	all := func(err error) map[string]error {
@@ -685,11 +706,22 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string) map[string]error {
 		return all(err)
 	}
 	defer os.RemoveAll(dir)
+	timedOut := func(err error) bool { return errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil }
 	var get func(ids []string) error
 	get = func(ids []string) error {
 		err := s.FetchBlobs(ctx, ids)
 		switch {
 		case err == nil:
+			return nil
+		case len(ids) > 1 && timedOut(err):
+			for _, id := range ids {
+				if err := get([]string{id}); err != nil {
+					return err
+				}
+			}
+			return nil
+		case len(ids) == 1 && timedOut(err):
+			errs[ids[0]] = r.fail(err) // the others may still come
 			return nil
 		case isNet(err):
 			return r.fail(err)
