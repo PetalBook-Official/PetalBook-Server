@@ -82,6 +82,10 @@ func TestARuleOlderThanTheGracePeriodDoesNotMakeSpacesOverdueAtStart(t *testing.
 	eachAccounts(t, storageOpts(&netSwitch{}, noRecount), func(t *testing.T, a *acc) {
 		admin := a.setup("kazuha", pw)
 		ctx := t.Context()
+		// The server is down while the rule is written: a running server that saw the
+		// change would settle the requirement now, 40 days before the restart (it did,
+		// on CI). restart closes it again, which is harmless.
+		a.h.Close()
 		if _, err := settings.Of(a.st).SetSite(ctx, "storage.mode", settings.Change{HasLower: true, Lower: &settings.Lower{Mode: settings.Restrict, Options: []any{"own", "tenant"}}}); err != nil {
 			t.Fatal(err)
 		}
