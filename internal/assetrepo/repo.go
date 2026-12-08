@@ -64,6 +64,10 @@ const (
 	readBatchBytes = 32 << 20
 )
 
+// batchLimit is how long one batch of reads may take in all, its fetches by
+// one file included.
+var batchLimit = 30 * time.Minute
+
 // Options configures Open.
 type Options struct {
 	Space  string // the id of the space: the cache's folder for it
@@ -587,7 +591,7 @@ func (r *Repo) ensure(ctx context.Context, id string, size int64) (shared bool, 
 // then (up to readBatch files and readBatchBytes) and fetches it in one
 // request. What is left, or a later read, starts the next batch.
 func (r *Repo) runBatch() {
-	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Minute)
+	ctx, cancel := context.WithTimeout(r.ctx, batchLimit)
 	defer cancel()
 	t := time.NewTimer(batchWindow)
 	select {
@@ -622,26 +626,37 @@ func (r *Repo) runBatch() {
 		}
 		return
 	}
+	// A flight is ended once: early by fetchHeld for a file it has cached
+	// already, or here when the request is over.
+	var endMu sync.Mutex
+	ended := map[string]bool{}
+	end := func(id string, err error) {
+		endMu.Lock()
+		if ended[id] {
+			endMu.Unlock()
+			return
+		}
+		ended[id] = true
+		endMu.Unlock()
+		r.fmu.Lock()
+		f := r.flights[id]
+		delete(r.flights, id)
+		r.fmu.Unlock()
+		f.shared = len(ids) > 1
+		f.err = err
+		close(f.done)
+	}
 	var errs map[string]error
 	if err == nil {
-		errs = r.fetchHeld(ctx, ids)
+		errs = r.fetchHeld(ctx, ids, end)
 		done()
 	}
-	r.fmu.Lock()
-	fls := make([]*flight, len(ids))
-	for i, id := range ids {
-		fls[i] = r.flights[id]
-		delete(r.flights, id)
-	}
-	r.fmu.Unlock()
-	for i, id := range ids {
-		fls[i].shared = len(ids) > 1
+	for _, id := range ids {
 		if err != nil {
-			fls[i].err = err
+			end(id, err)
 		} else {
-			fls[i].err = errs[id]
+			end(id, errs[id])
 		}
-		close(fls[i].done)
 	}
 }
 
@@ -673,7 +688,7 @@ func (r *Repo) fetchIDs(ctx context.Context, ids []string) error {
 		return err
 	}
 	defer done()
-	errs := r.fetchHeld(ctx, ids)
+	errs := r.fetchHeld(ctx, ids, nil)
 	for _, id := range ids {
 		if err := errs[id]; err != nil {
 			return err
@@ -691,13 +706,18 @@ func (r *Repo) fetchIDs(ctx context.Context, ids []string) error {
 // several files that runs out of the time one request has (Options.NetTimeout,
 // for all of them together) says nothing of the remote but that they are
 // large or it is slow: they are asked for one at a time, each with that time
-// of its own, and only a single file that runs out of it counts as the remote
-// being away.
-func (r *Repo) fetchHeld(ctx context.Context, ids []string) map[string]error {
+// of its own. Each of those is cached as soon as it arrives, and finish (when
+// not nil) is told of it then, so that what was fetched is kept when the rest
+// is not; a single file that runs out of the time counts as the remote being
+// away and fails the files not yet fetched at once, not one wait each.
+func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id string, err error)) map[string]error {
 	errs := map[string]error{}
+	settled := map[string]bool{} // told to finish already
 	all := func(err error) map[string]error {
 		for _, id := range ids {
-			errs[id] = err
+			if !settled[id] {
+				errs[id] = err
+			}
 		}
 		return errs
 	}
@@ -706,14 +726,37 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string) map[string]error {
 		return all(err)
 	}
 	defer os.RemoveAll(dir)
+	ok := false
+	cache := func(id string) error {
+		pr, pw := io.Pipe()
+		go func() { pw.CloseWithError(s.CatBlob(ctx, id, pw)) }()
+		_, err := r.o.Cache.Put(r.o.Space, id, pr)
+		pr.CloseWithError(err)
+		if err == nil {
+			ok = true
+		}
+		return err
+	}
 	timedOut := func(err error) bool { return errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil }
+	oneByOne := false
 	var get func(ids []string) error
 	get = func(ids []string) error {
 		err := s.FetchBlobs(ctx, ids)
 		switch {
 		case err == nil:
+			if oneByOne && len(ids) == 1 {
+				id := ids[0]
+				if err := cache(id); err != nil {
+					errs[id] = err
+				}
+				settled[id] = true
+				if finish != nil {
+					finish(id, errs[id])
+				}
+			}
 			return nil
 		case len(ids) > 1 && timedOut(err):
+			oneByOne = true
 			for _, id := range ids {
 				if err := get([]string{id}); err != nil {
 					return err
@@ -721,8 +764,9 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string) map[string]error {
 			}
 			return nil
 		case len(ids) == 1 && timedOut(err):
-			errs[ids[0]] = r.fail(err) // the others may still come
-			return nil
+			err = r.fail(err)
+			errs[ids[0]] = err
+			return err // the remote is away: the others are not tried
 		case isNet(err):
 			return r.fail(err)
 		case len(ids) == 1:
@@ -736,22 +780,15 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string) map[string]error {
 		return get(ids[h:])
 	}
 	if err := get(ids); err != nil {
-		return all(err)
+		all(err)
 	}
-	ok := false
 	for _, id := range ids {
-		if errs[id] != nil {
+		if settled[id] || errs[id] != nil {
 			continue
 		}
-		pr, pw := io.Pipe()
-		go func() { pw.CloseWithError(s.CatBlob(ctx, id, pw)) }()
-		_, err := r.o.Cache.Put(r.o.Space, id, pr)
-		pr.CloseWithError(err)
-		if err != nil {
+		if err := cache(id); err != nil {
 			errs[id] = err
-			continue
 		}
-		ok = true
 	}
 	if ok {
 		r.markOK()

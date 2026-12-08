@@ -404,3 +404,73 @@ func TestBatchesAreBoundedBySize(t *testing.T) {
 		t.Fatalf("30 files of a known 12 MiB made %d requests %s; want at least 15", got, what)
 	}
 }
+
+// Files fetched one at a time after a batch ran out of time are cached as
+// each arrives: when the batch's own limit is hit part way, what was fetched
+// stays.
+func TestFallbackCachesEachFileAsFetched(t *testing.T) {
+	old := batchLimit
+	batchLimit = 1500 * time.Millisecond
+	t.Cleanup(func() { batchLimit = old })
+	run := &slowRunner{per: 100 * time.Millisecond}
+	remote := remoteWith(t, 40)
+	r, err := Open(context.Background(), Options{Space: "fb", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 350 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if _, _, err := r.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	rels := relsOf(r)
+	openAll(r, rels)
+	r.fmu.Lock()
+	for len(r.flights) > 0 {
+		r.fmu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		r.fmu.Lock()
+	}
+	r.fmu.Unlock()
+	n := 0
+	for _, rel := range rels {
+		if r.Cached(rel) {
+			n++
+		}
+	}
+	if n == 0 || n == len(rels) {
+		t.Fatalf("%d of %d files cached; want some, not all", n, len(rels))
+	}
+}
+
+// Against a remote that does not answer, the one-by-one fetch stops at the
+// first file that runs out of time: the rest fail at once.
+func TestFallbackStopsAtFirstSingleTimeout(t *testing.T) {
+	run := &slowRunner{per: time.Hour}
+	remote := remoteWith(t, 20)
+	r, err := Open(context.Background(), Options{Space: "dead", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	if _, _, err := r.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	run.reset()
+	start := time.Now()
+	errs := openAll(r, relsOf(r))
+	for i, err := range errs {
+		var nc *space.NotCachedError
+		if !errors.As(err, &nc) {
+			t.Fatalf("%d: %v", i, err)
+		}
+	}
+	if got, what := run.total(); got > 2 {
+		t.Fatalf("%d fetches %s; want the batch and one single file", got, what)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	if st := r.Status(); st.State != space.RemoteOffline {
+		t.Fatalf("state %+v", st)
+	}
+}
