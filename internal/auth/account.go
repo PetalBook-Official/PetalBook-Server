@@ -888,10 +888,18 @@ func (s *Service) Run(ctx context.Context) {
 	s.Sweep(ctx)
 	s.SweepSessionEnds(ctx)
 	s.trimAudit(ctx)
-	go s.RunMail(ctx)
+	mailDone := make(chan struct{})
+	go func() { defer close(mailDone); s.RunMail(ctx) }()
 	for {
 		select {
 		case <-ctx.Done():
+			// A delivery that ends now deletes its notice's row, so the store must stay open until it has
+			// (a stuck one is given up on after a few seconds: the row stays and is sent at the next start).
+			select {
+			case <-mailDone:
+			case <-time.After(5 * time.Second):
+				s.log.Warn("the mail queue did not stop in time")
+			}
 			s.WaitAfterAnswer() // its audit rows are flushed below
 			s.FlushAudit(context.WithoutCancel(ctx))
 			return
@@ -967,6 +975,7 @@ func (s *Service) Sweep(ctx context.Context) {
 	if _, err := store.DeleteOldEmailTokens(ctx, s.st.Q(), now.Add(-24*time.Hour)); err != nil {
 		s.log.Warn("could not delete old email tokens", "error", err)
 	}
+	s.sweepMailOutbox(ctx)
 }
 
 // PasskeyRequiredOf says whether the person must use a passkey, by themselves

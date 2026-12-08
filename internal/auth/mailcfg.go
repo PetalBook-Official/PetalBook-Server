@@ -352,26 +352,35 @@ func (s *Service) UseUsage(m *usage.Meter) { s.meter.Store(m) }
 // may go by a tenant's own sender; mail.useSite governs only that. unheld: not
 // held to rate.mailPerDay (counted all the same), so that anonymous requests
 // cannot use up a tenant's allowance and lock its people out of their passwords.
-type mailClass struct{ security, unheld bool }
+// durable: the message is kept in the state database (mail_outbox) while it
+// waits, and queued again after a restart if it was not delivered and is less
+// than a day old. Only a notice that carries no token, code or one-time link
+// may be: a message with one is never written to the database (a token must not
+// sit readable there), and the person asks again if it is lost; a notice cannot
+// be asked for again. A kind that is not marked is memory-only, so a new kind
+// has to be opted in on purpose, after reading its template.
+type mailClass struct{ security, unheld, durable bool }
 
 var mailKinds = map[string]mailClass{
-	mail.KindVerify: {true, true}, mail.KindEmailClaim: {true, true}, mail.KindReset: {true, true}, mail.KindResetSSO: {true, true},
-	mail.KindRegister: {true, true}, mail.KindRegisterDup: {true, true}, mail.KindRegisterOrg: {true, true}, mail.KindRegisterOrgRefused: {true, true},
-	mail.KindRegisterJoin: {true, true}, mail.KindRegisterJoinRequest: {true, true},
-	mail.KindWelcome: {true, false}, mail.KindJoinApproved: {true, false}, mail.KindJoinDenied: {true, false},
+	mail.KindVerify: {true, true, false}, mail.KindEmailClaim: {true, true, false}, mail.KindReset: {true, true, false}, mail.KindResetSSO: {true, true, false},
+	mail.KindRegister: {true, true, false}, mail.KindRegisterDup: {true, true, false}, mail.KindRegisterOrg: {true, true, false}, mail.KindRegisterOrgRefused: {true, true, false},
+	mail.KindRegisterJoin: {true, true, false}, mail.KindRegisterJoinRequest: {true, true, false},
+	// The administrator's welcome carries the link that sets the password: memory-only. The answers to a
+	// request to join link to the sign-in page only.
+	mail.KindWelcome: {true, false, false}, mail.KindJoinApproved: {true, false, true}, mail.KindJoinDenied: {true, false, true},
 	// The notices of a change to an account's addresses are security mail too: a
 	// tenant's own server must not be able to hold back the alert that an address
 	// was changed. Held to the allowance as before.
 	// The notice that an emergency account entered an organisation: security mail, never held back by
 	// the organisation's own sender or its allowance, whatever it has set.
-	mail.KindEmergencySignin: {true, true}, mail.KindEmergencyUnready: {true, true}, mail.KindEmergencyAction: {true, true},
+	mail.KindEmergencySignin: {true, true, true}, mail.KindEmergencyUnready: {true, true, true}, mail.KindEmergencyAction: {true, true, true},
 	// The code that verifies a signed-in person again, and the notice that a high-risk action was done: the
-	// code is never held back (it is the person's own request); the notice is held to the allowance, as the
-	// address notices are.
-	mail.KindReverifyCode: {true, true}, mail.KindAccountNotice: {true, false},
+	// code is never held back (it is the person's own request, and it is a code: memory-only); the notice is
+	// held to the allowance, as the address notices are.
+	mail.KindReverifyCode: {true, true, false}, mail.KindAccountNotice: {true, false, true},
 	// The alert to the server's administrators that its storage is nearly full: the site's own sender, never held.
-	mail.KindStorageAlert: {true, true}, mail.KindStorageWaitsAlert: {true, true},
-	mail.KindEmailChanged: {true, false}, mail.KindEmailAdded: {true, false}, mail.KindEmailRemoved: {true, false}, mail.KindEmailPrimary: {true, false},
+	mail.KindStorageAlert: {true, true, true}, mail.KindStorageWaitsAlert: {true, true, true},
+	mail.KindEmailChanged: {true, false, true}, mail.KindEmailAdded: {true, false, true}, mail.KindEmailRemoved: {true, false, true}, mail.KindEmailPrimary: {true, false, true},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.
 	mail.KindInvite: {}, mail.KindTest: {},
@@ -472,7 +481,7 @@ func (s *Service) enqueueAs(sender, charged, kind string, msg mail.Message) erro
 	if viaSite && msg.FromName == "" {
 		msg.FromName = s.siteFromName(sender)
 	}
-	if err := s.mail.EnqueueVia(route, sender, securityMail(kind), msg); err != nil {
+	if err := s.enqueueKept(route, sender, kind, msg); err != nil {
 		release()
 		return err
 	}

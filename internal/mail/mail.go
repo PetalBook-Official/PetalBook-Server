@@ -1,7 +1,8 @@
 // Package mail is outgoing mail for verification, password reset and
 // registration (docs/api.md, "Mail"). It speaks SMTP with the standard library
 // only, always verifies the server's certificate, and keeps what waits to be
-// sent in a bounded queue in memory. It sends nothing until Configure has been
+// sent in a bounded queue in memory (a message with an ID is also kept by its
+// owner until the queue is finished with it, see Message.ID). It sends nothing until Configure has been
 // given settings that are enabled.
 package mail
 
@@ -89,6 +90,11 @@ type Settings struct {
 type Message struct {
 	To, Subject, Text, HTML string
 	FromName                string
+	// ID, when set, says the message is kept elsewhere (a row in the database)
+	// until the queue is finished with it: the function given to SetEnded is
+	// called with it once, when the message has been delivered, given up or
+	// dropped. It is never part of what is sent. Empty: nothing is kept.
+	ID string
 }
 
 // Status is the result of the last delivery or test.
@@ -127,6 +133,10 @@ type queued struct {
 	attempts     int
 	first        time.Time
 	next         time.Time
+	// held: the caller is still keeping the message elsewhere (EnqueueDurable);
+	// it counts against the bounds but is not picked. gone: it was dropped in
+	// that time, and the caller reports it when it is done.
+	held, gone bool
 }
 
 // Service is safe for concurrent use.
@@ -139,6 +149,8 @@ type Service struct {
 	// allowed says whether a tenant's own sender may still be used (the site
 	// may take the feature away): asked at each delivery.
 	allowed atomic.Pointer[func(tenant string) bool]
+	// ended is told the id of each message with one that has left the queue for good.
+	ended atomic.Pointer[func(id string)]
 	// roots, when set, replaces Options.RootCAs (tests that start their server later).
 	roots atomic.Pointer[x509.CertPool]
 
@@ -182,6 +194,38 @@ func (s *Service) rootCAs() *x509.CertPool {
 // SetRouteAllowed sets the check made before each delivery by a tenant's own
 // sender: a message whose tenant may no longer use it is dropped.
 func (s *Service) SetRouteAllowed(f func(tenant string) bool) { s.allowed.Store(&f) }
+
+// SetEnded sets what is told, with its id, that a message that has one is
+// finished with: delivered, given up after the last attempt or the longest wait,
+// or dropped (its sender is gone, mail was switched off). It is called once for
+// each such message, outside the queue's lock. A message that is lost because the
+// server stops is not finished with: it stays kept, to be queued again at the
+// next start.
+func (s *Service) SetEnded(f func(id string)) { s.ended.Store(&f) }
+
+// report tells the owner that the messages with these ids are finished with.
+func (s *Service) report(ids ...string) {
+	f := s.ended.Load()
+	if f == nil {
+		return
+	}
+	for _, id := range ids {
+		if id != "" {
+			(*f)(id)
+		}
+	}
+}
+
+// leaving says what to report of a message that leaves the queue for good (s.mu
+// held): its id, or "" when there is none or the one who keeps it is still at it
+// (it reports when it is done).
+func leaving(q *queued) string {
+	if q.held {
+		q.gone = true
+		return ""
+	}
+	return q.msg.ID
+}
 
 // SetTenant sets the sender of a tenant in force; nil, or settings that are
 // not enabled, remove it and drop what waits for it. Safe to call at any time.
@@ -235,14 +279,24 @@ func (s *Service) cfgOf(route string) *Settings {
 // drop removes what waits and matches, and counts again; it says how many went.
 func (s *Service) drop(match func(*queued) bool) int {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	n, ids := s.dropLocked(match)
+	s.mu.Unlock()
+	s.report(ids...)
+	return n
+}
+
+func (s *Service) dropLocked(match func(*queued) bool) (int, []string) {
 	dropped := 0
+	var ids []string
 	kept := s.queue[:0]
 	for _, q := range s.queue {
 		if !match(q) {
 			kept = append(kept, q)
 		} else {
 			dropped++
+			if id := leaving(q); id != "" {
+				ids = append(ids, id)
+			}
 		}
 	}
 	for i := len(kept); i < len(s.queue); i++ {
@@ -253,7 +307,7 @@ func (s *Service) drop(match func(*queued) bool) int {
 	for _, q := range s.queue {
 		s.count(q, 1)
 	}
-	return dropped
+	return dropped, ids
 }
 
 // count adds d to the counts of the message's route and owner (s.mu held).
@@ -305,6 +359,18 @@ func (s *Service) Enqueue(m Message) error { return s.EnqueueVia("", "", true, m
 // never take room from the site's; security mail (security true) may use the
 // last SecurityReserve places of the site's, the rest may not.
 func (s *Service) EnqueueVia(route, owner string, security bool, m Message) error {
+	return s.EnqueueDurable(route, owner, security, m, nil)
+}
+
+// EnqueueDurable is EnqueueVia for a message with an ID (see Message.ID) that
+// is kept elsewhere: keep is called once the queue has accepted the message
+// (so the place that keeps messages is bounded as the queue is) and before it
+// can be delivered, so that the call that removes it later never comes first.
+// The queue's lock is not held while it runs. If keep fails, the message is
+// sent all the same and is not kept: its ID is forgotten, and nothing is
+// reported for it. A nil keep means the message is kept already (queued again
+// after a restart).
+func (s *Service) EnqueueDurable(route, owner string, security bool, m Message, keep func() error) error {
 	if s.cfgOf(route) == nil {
 		return ErrNotEnabled
 	}
@@ -325,9 +391,28 @@ func (s *Service) EnqueueVia(route, owner string, security bool, m Message) erro
 	}
 	now := s.opt.Now()
 	q.first, q.next = now, now
+	q.held = keep != nil && m.ID != ""
 	s.queue = append(s.queue, q)
 	s.count(q, 1)
 	s.mu.Unlock()
+	if q.held {
+		err := keep()
+		s.mu.Lock()
+		q.held = false
+		gone := q.gone
+		if err != nil {
+			q.msg.ID = ""
+			s.log.Warn("a notice could not be kept in the database; it is sent, and lost if the server stops first", "error", err)
+		}
+		s.mu.Unlock()
+		if gone {
+			// Dropped while it was being kept: what was kept goes too.
+			if err == nil {
+				s.report(m.ID)
+			}
+			return nil
+		}
+	}
 	s.poke(route == "")
 	return nil
 }
@@ -472,12 +557,19 @@ func (s *Service) loop(ctx context.Context, site bool, slots chan struct{}) {
 // until the next one is due (0: nothing queued).
 func (s *Service) pick(site bool) (*queued, time.Duration) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	q, wait, ids := s.pickLocked(site)
+	s.mu.Unlock()
+	s.report(ids...)
+	return q, wait
+}
+
+func (s *Service) pickLocked(site bool) (*queued, time.Duration, []string) {
+	var ids []string
 	now := s.opt.Now()
 	var wait time.Duration
 	for i := 0; i < len(s.queue); {
 		q := s.queue[i]
-		if (q.route == "") != site || (!site && s.busy[q.route]) {
+		if (q.route == "") != site || (!site && s.busy[q.route]) || q.held {
 			i++
 			continue
 		}
@@ -485,6 +577,7 @@ func (s *Service) pick(site bool) (*queued, time.Duration) {
 			s.log.Warn("dropped a mail that could not be sent in time", "attempts", q.attempts)
 			s.queue = append(s.queue[:i], s.queue[i+1:]...)
 			s.count(q, -1)
+			ids = append(ids, q.msg.ID)
 			continue
 		}
 		if !q.next.After(now) {
@@ -493,14 +586,14 @@ func (s *Service) pick(site bool) (*queued, time.Duration) {
 			if !site {
 				s.busy[q.route] = true
 			}
-			return q, 0
+			return q, 0, ids
 		}
 		if d := q.next.Sub(now); wait == 0 || d < wait {
 			wait = d
 		}
 		i++
 	}
-	return nil, wait
+	return nil, wait, ids
 }
 
 func (s *Service) deliver(ctx context.Context, q *queued) {
@@ -508,6 +601,7 @@ func (s *Service) deliver(ctx context.Context, q *queued) {
 	// sender that is gone since drops the message.
 	c := s.cfgOf(q.route)
 	if c == nil {
+		s.report(q.msg.ID)
 		return
 	}
 	// The site may have taken the tenant's own sender away since the message was
@@ -515,6 +609,7 @@ func (s *Service) deliver(ctx context.Context, q *queued) {
 	if q.route != "" {
 		if f := s.allowed.Load(); f != nil && !(*f)(q.route) {
 			s.log.Warn("dropped a mail of a tenant whose own sender is no longer allowed", "tenant", q.route)
+			s.report(q.msg.ID)
 			return
 		}
 	}
@@ -523,22 +618,33 @@ func (s *Service) deliver(ctx context.Context, q *queued) {
 	cancel()
 	if err == nil {
 		s.note(q.route, true, nil, c)
+		s.report(q.msg.ID)
 		return
 	}
 	s.note(q.route, false, err, c)
+	if ctx.Err() != nil {
+		// The server is stopping: the attempt was cut short, not failed. A kept
+		// message stays kept and is queued again at the next start.
+		return
+	}
 	q.attempts++
 	if q.attempts >= MaxAttempts {
 		// The address and the text are not logged: they hold a link.
 		s.log.Warn("dropped a mail after the last attempt", "reason", Describe(err, c))
+		s.report(q.msg.ID)
 		return
 	}
 	q.next = s.opt.Now().Add(s.opt.Backoff[q.attempts-1])
 	s.mu.Lock()
-	if s.cfgOf(q.route) != nil {
+	requeued := s.cfgOf(q.route) != nil
+	if requeued {
 		s.queue = append(s.queue, q)
 		s.count(q, 1)
 	}
 	s.mu.Unlock()
+	if !requeued {
+		s.report(q.msg.ID)
+	}
 }
 
 // Test sends one message now with the given settings (enabled or not),

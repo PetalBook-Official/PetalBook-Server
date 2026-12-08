@@ -281,8 +281,14 @@ For the owner to decide (do the default in parentheses for now):
    without mail sending configured (yes).
 6. An SSO-only account cannot use password recovery to add a password (cannot;
    it only receives "please sign in with such-and-such").
-7. The mail queue is in memory and lost on restart (yes; all are links the
-   person can ask for again).
+7. The mail queue is in memory and lost on restart for a message that carries
+   a link or a token (yes; the person can ask for it again, and no token sits
+   readable in the database). A notice that carries none and cannot be asked
+   for again (an address changed, a security change, an answer to a request to
+   join, an emergency account's entry, the storage alerts) is also kept in the
+   table `mail_outbox` while it waits, and is sent after a restart if it was
+   queued less than 24 hours before and not delivered; older ones are deleted
+   unsent.
 8. SMTP does not offer skipping certificate verification (not offered; a
    self-signed relay is put on the local loopback address and uses `none`).
 9. Quotas only refuse the space count, and bytes, pages and headcount only warn
@@ -531,7 +537,14 @@ link clears it the same way. What was decided during implementation:
   is tried right away, again after 1 minute, and again after another 5 minutes,
   and is dropped when the third try fails or after 10 minutes (the log only
   writes the reason, not the address or body, because the body holds a link).
-  Turning off mail sending empties the queue. Error text in the status has
+  Turning off mail sending empties the queue. The kinds marked `durable` in
+  `mailKinds` (link-free notices only) are also written to `mail_outbox` when
+  the queue accepts them, before they can be delivered, and deleted when they
+  are delivered, given up or dropped; at a start the ones queued less than 24
+  hours ago are queued again (not charged to the tenant's day a second time,
+  attempts starting over, dropped if their sender is gone or mail is off) and
+  the older ones are deleted with a warning. A message with a link or token is
+  never written there. Error text in the status has
   control characters removed, is truncated, and has the password replaced with
   `***`. The password is sealed with `secret.key` (purpose `mail`), the read
   endpoint only gives `hasPassword`, and the audit only writes `"changed"`.

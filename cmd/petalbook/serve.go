@@ -549,6 +549,14 @@ func runServe(ctx context.Context, c serveConfig) error {
 			"browser origins", browserOrigins(loopback, cfg.origins))
 	}
 
+	// Once, with the mail settings in force and before the queue is delivered: the notices
+	// that were waiting when the server last stopped. (Only here: the user command makes a service of
+	// its own with mail off and must not touch them.)
+	if svc != nil {
+		if err := svc.RestoreMail(ctx); err != nil {
+			return err
+		}
+	}
 	// Background work stops with this context, before the spaces are closed.
 	bg, stopBg := context.WithCancel(context.Background())
 	var wg sync.WaitGroup

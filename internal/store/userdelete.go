@@ -762,7 +762,7 @@ func UserSpaceItems(ctx context.Context, q Q, itemID string) ([]RecycleItem, err
 
 // PurgeUserData deletes what a person's data is: their password, passkeys,
 // identities, sessions, tokens and grants, GitHub connection, favourites, space prefs, notifications,
-// drafts, links sent to their address, group memberships and usage row, and
+// drafts, links sent to their address, notices waiting for their addresses, group memberships and usage row, and
 // empties their row to a tombstone: the id, the tenant and the time of deletion
 // stay, the username becomes deleted-<id>, the name and address go. The username
 // is recorded as retired, folded. Nothing else is touched: audit rows, the
@@ -780,6 +780,11 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 	}
 	if !deleted.Valid || holder != itemID || itemID == "" {
 		return ErrUserNotDeleted
+	}
+	// The notices waiting to be sent to any address the person held (before their addresses go).
+	if _, err := q.Exec(ctx, `DELETE FROM mail_outbox WHERE lower(to_addr) IN (
+		SELECT lower(email) FROM user_emails WHERE user_id = ? UNION SELECT lower(email) FROM users WHERE id = ? AND email <> '')`, userID, userID); err != nil {
+		return err
 	}
 	for _, stmt := range []string{
 		`DELETE FROM passwords WHERE user_id = ?`,

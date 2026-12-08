@@ -627,6 +627,10 @@ func (s *Store) DeleteTenant(ctx context.Context, id string) error {
 				return err
 			}
 		}
+		// The notices waiting to be sent by its sender or charged to it.
+		if _, err := q.Exec(ctx, `DELETE FROM mail_outbox WHERE route = ? OR owner = ?`, id, id); err != nil {
+			return err
+		}
 		res, err := q.Exec(ctx, `DELETE FROM tenants WHERE id = ?`, id)
 		return oneRow(res, err)
 	})

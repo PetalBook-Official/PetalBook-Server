@@ -402,6 +402,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		mo.Logger = cfg.Logger
 	}
 	s.mail = mail.New(mo)
+	s.mail.SetEnded(s.mailEnded)
 	s.initCaptcha()
 	if cfg.PublicURL != "" {
 		u, err := url.Parse(cfg.PublicURL)
