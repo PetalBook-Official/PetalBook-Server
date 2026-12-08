@@ -383,6 +383,8 @@ type Manager struct {
 	disabled map[string]bool // ids of the disabled spaces, and of deleted ones, which stay refused (guarded by mu; nil until first needed)
 	adminMu  sync.Mutex      // one administrator action (disable, transfer, delete) at a time
 	sizeSem  chan struct{}   // one directory walk at a time (see Resize)
+	walks    atomic.Int64    // directory walks made (Resize), for the tests
+	room     roomState       // the uploads' view of the sizes of spaces near their limit (sizes.go)
 	remoteMu sync.Mutex      // one connect, disconnect or key change at a time
 	pullWake chan struct{}   // a space with a remote was just opened: pull it now
 

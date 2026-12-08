@@ -672,7 +672,9 @@ func (m *Manager) CheckCredential(ctx context.Context, id, cred, provider string
 // CheckRoom refuses an upload or import of extra bytes into a local space that
 // would take it over the limit (507 space_full). The size is the stored
 // measurement, up to hours old; within 10 % of the limit the space is measured
-// again first. A space that follows a remote is not limited: its copy is a cache.
+// again first. Such a walk is shared by the uploads into the space that wait for
+// it and decides them for roomFresh, counting the bytes allowed since (see
+// roomState). A space that follows a remote is not limited: its copy is a cache.
 func (m *Manager) CheckRoom(ctx context.Context, h *Handle, extra int64) error {
 	if m.single != nil {
 		return nil
@@ -682,7 +684,15 @@ func (m *Manager) CheckRoom(ctx context.Context, h *Handle, extra int64) error {
 	if limit == nil || h.Info.Sync != "local" {
 		return nil
 	}
-	row, err := store.GetAdminSpace(ctx, m.opt.Store.Q(), store.AllTenants(), h.Info.ID) // the space the caller has open
+	id := h.Info.ID
+	full := func(size int64) error { return &SpaceFullError{Limit: *limit, Size: size} }
+	switch v, size := m.room.try(id, m.opt.Now(), extra, *limit); v {
+	case roomFits:
+		return nil
+	case roomFull:
+		return full(size)
+	}
+	row, err := store.GetAdminSpace(ctx, m.opt.Store.Q(), store.AllTenants(), id) // the space the caller has open
 	if err != nil {
 		return err
 	}
@@ -690,13 +700,41 @@ func (m *Manager) CheckRoom(ctx context.Context, h *Handle, extra int64) error {
 	if row.SizeBytes != nil {
 		size = *row.SizeBytes
 	}
-	if row.SizeBytes == nil || size+extra > *limit || float64(size+extra) > 0.9*float64(*limit) {
-		if n, _, err := m.Resize(ctx, store.AllTenants(), h.Info.ID); err == nil { // the space the caller has open
-			size = n
+	if row.SizeBytes != nil && size+extra <= *limit && float64(size+extra) <= 0.9*float64(*limit) {
+		return nil
+	}
+	// Near the limit: a walk decides, this upload's or one already under way.
+	for walked := false; !walked; {
+		wait, done := m.room.lead(id, m.opt.Now(), extra, *limit)
+		if done != nil {
+			n, _, werr := m.Resize(ctx, store.AllTenants(), id) // the space the caller has open
+			done()
+			if werr != nil {
+				break // the stored measurement decides, as it always did when a walk failed
+			}
+			// Should the walk have outlasted roomFresh, what it found decides below.
+			size, walked = n, true
+		} else {
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		switch v, n := m.room.try(id, m.opt.Now(), extra, *limit); v {
+		case roomFits:
+			return nil
+		case roomFull:
+			return full(n)
+		case roomOver:
+			if walked {
+				// Uploads allowed while this walk ran may or may not be in it: they count.
+				return full(n)
+			}
 		}
 	}
 	if size+extra > *limit {
-		return &SpaceFullError{Limit: *limit, Size: size}
+		return full(size)
 	}
 	return nil
 }

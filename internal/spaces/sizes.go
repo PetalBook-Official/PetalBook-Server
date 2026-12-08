@@ -39,6 +39,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"petalbook.app/core/engine/index"
@@ -53,6 +54,9 @@ const (
 	// walkPause is how long a walk rests after each directory, so it does not
 	// compete with requests for the disk.
 	walkPause = time.Millisecond
+	// roomFresh is how long a walk decides the uploads into a space near its
+	// limit (CheckRoom), counting the bytes they were allowed since.
+	roomFresh = 30 * time.Second
 )
 
 // runSizer measures the stale spaces, one at a time and without waiting
@@ -126,6 +130,7 @@ func (m *Manager) measureNext(ctx context.Context, age time.Duration) bool {
 // the next turn measures it, which is where its size and the usage of its owner
 // and its organisation are counted.
 func (m *Manager) QueueSize(ctx context.Context, id string) error {
+	m.room.forget(id) // the uploads' next check measures it again
 	return store.QueueSizeNow(context.WithoutCancel(ctx), m.opt.Store.Q(), id)
 }
 
@@ -141,7 +146,20 @@ func (m *Manager) Resize(ctx context.Context, sc store.Scope, id string) (int64,
 	case <-ctx.Done():
 		return 0, time.Time{}, ctx.Err()
 	}
+	// What the uploads into the space know of its size follows every walk
+	// (CheckRoom), whoever asked for it.
+	tok := m.room.walkStarts(id, m.opt.Now())
+	n, at, err := m.walkSpace(ctx, sc, id)
+	if err == nil {
+		m.room.measured(tok, n)
+	}
+	return n, at, err
+}
+
+// walkSpace is Resize's walk and what it stores, with the turn held.
+func (m *Manager) walkSpace(ctx context.Context, sc store.Scope, id string) (int64, time.Time, error) {
 	root, _ := m.paths(id)
+	m.walks.Add(1)
 	n, err := dirSize(ctx, root)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) && m.loadEvicted(ctx) == nil && m.isEvicted(id) {
@@ -273,4 +291,162 @@ func dirSize(ctx context.Context, root string) (int64, error) {
 		return nil
 	})
 	return total, err
+}
+
+// roomState is what the uploads into local spaces under a limit know of each
+// space's size between two walks (CheckRoom). Within 10 % of the limit every
+// upload used to walk the whole space, one walk at a time for the whole server:
+// about half a second on a space of 50,000 files, and the uploads queued behind
+// each other's walks. Now an upload waits for a walk of its space that is
+// already running instead of making another, and a walk decides the uploads for
+// roomFresh after it started, counting the bytes allowed since (an upload that
+// failed is counted all the same: the error is on the safe side, and the next
+// walk puts it right). Removing attachments forgets the space's walk
+// (QueueSize), so their room is seen by the next upload.
+type roomState struct {
+	mu sync.Mutex
+	by map[string]*roomEntry
+}
+
+type roomEntry struct {
+	bytes int64     // what the last walk found
+	at    time.Time // when it started (zero: no walk to go by)
+	added int64     // bytes allowed since it started
+	gen   uint64    // moved by forget: a walk under way then is not kept
+	walk  chan struct{}
+}
+
+// roomToken is a walk under way, as walkStarts saw it.
+type roomToken struct {
+	e     *roomEntry
+	gen   uint64
+	at    time.Time
+	added int64
+}
+
+func (r *roomState) entry(id string) *roomEntry {
+	if r.by == nil {
+		r.by = map[string]*roomEntry{}
+	}
+	e := r.by[id]
+	if e == nil {
+		e = &roomEntry{}
+		r.by[id] = e
+	}
+	return e
+}
+
+// walkStarts notes that a walk of the space begins now. Only a space that
+// uploads near its limit have asked about is followed (an entry is made by lead):
+// the background measurement of every other space is not kept here.
+func (r *roomState) walkStarts(id string, now time.Time) roomToken {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.by[id]
+	if e == nil {
+		return roomToken{}
+	}
+	return roomToken{e: e, gen: e.gen, at: now, added: e.added}
+}
+
+// measured keeps what the walk found. The bytes allowed while it ran may or
+// may not be in it: they stay counted.
+func (r *roomState) measured(t roomToken, n int64) {
+	if t.e == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if t.e.gen != t.gen {
+		return
+	}
+	t.e.bytes, t.e.at, t.e.added = n, t.at, t.e.added-t.added
+}
+
+// forget drops what is known of the space's size.
+func (r *roomState) forget(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.by[id]
+	if e == nil {
+		return
+	}
+	if e.walk == nil {
+		delete(r.by, id)
+		return
+	}
+	e.gen++
+	e.at, e.bytes, e.added = time.Time{}, 0, 0
+}
+
+// roomVerdict is what a recent walk says of an upload.
+type roomVerdict int
+
+const (
+	roomUnknown roomVerdict = iota // no recent walk
+	roomFits                       // allowed, and counted
+	roomFull                       // refused by a walk that nothing was allowed after
+	roomOver                       // over with what was allowed since the walk: walk again to say no
+)
+
+// try decides an upload of extra bytes from the space's recent walk, if any.
+// It refuses only on what a walk found: when bytes were allowed since, it says
+// roomOver, and the space is walked again before the upload is refused.
+func (r *roomState) try(id string, now time.Time, extra, limit int64) (roomVerdict, int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.by[id]
+	if e == nil {
+		return roomUnknown, 0
+	}
+	if !e.fresh(now) {
+		if e.walk == nil {
+			delete(r.by, id) // stale: what is kept is only the spaces being written to
+		}
+		return roomUnknown, 0
+	}
+	size := e.bytes + e.added
+	switch {
+	case size+extra <= limit:
+		e.added += extra
+		return roomFits, size
+	case e.added == 0:
+		return roomFull, size
+	}
+	return roomOver, size
+}
+
+// closedCh is a channel that is closed: no walk to wait for.
+var closedCh = func() chan struct{} { c := make(chan struct{}); close(c); return c }()
+
+// fresh says whether a walk of e is recent enough to go by at now.
+func (e *roomEntry) fresh(now time.Time) bool {
+	return !e.at.IsZero() && !now.Before(e.at) && now.Sub(e.at) < roomFresh
+}
+
+// lead makes the caller the one to walk the space (done must be called after),
+// or returns a channel closed when the walk under way ends (already closed
+// when a walk that ended since the caller's last look decides the upload, so
+// try says yes or no without another).
+func (r *roomState) lead(id string, now time.Time, extra, limit int64) (wait <-chan struct{}, done func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.entry(id)
+	if e.walk != nil {
+		return e.walk, nil
+	}
+	if e.fresh(now) && (e.bytes+e.added+extra <= limit || e.added == 0) {
+		return closedCh, nil
+	}
+	ch := make(chan struct{})
+	e.walk = ch
+	return nil, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		e.walk = nil
+		close(ch)
+		if e.at.IsZero() && r.by[id] == e {
+			delete(r.by, id) // nothing to go by: not kept
+		}
+	}
 }
