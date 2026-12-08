@@ -836,11 +836,13 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 // followed: the audit of the change, the links to the old address stop (unless
 // it stays as another address), and the old address is told.
 func (s *Service) primaryClaimed(ctx context.Context, old store.User, email string, keptOld bool, ip string) {
-	s.Audit(AuditEvent{Kind: "user_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": map[string]any{"email": old.Email}}})
 	if keptOld {
+		// As MakePrimaryEmail audits it: the old address stays on the account.
+		s.Audit(AuditEvent{Kind: "email_primary_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": old.Email}})
 		s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailPrimary, mail.PickLang("", ""), email, email, old.Email)
 		return
 	}
+	s.Audit(AuditEvent{Kind: "user_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": map[string]any{"email": old.Email}}})
 	// A link sent to the old address neither confirms the new one nor resets the password.
 	if err := store.DeleteEmailTokens(ctx, s.st.Q(), old.ID, ""); err != nil {
 		s.log.Warn("could not drop the links of the old address", "error", err)

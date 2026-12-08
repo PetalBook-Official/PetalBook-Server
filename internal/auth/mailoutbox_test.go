@@ -42,7 +42,7 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 		}
 	}
 	// And the ones that carry a token are not.
-	for _, k := range []string{mail.KindVerify, mail.KindEmailClaim, mail.KindReset, mail.KindRegister, mail.KindRegisterDup, mail.KindInvite, mail.KindWelcome, mail.KindReverifyCode, mail.KindTest} {
+	for _, k := range []string{mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindReset, mail.KindRegister, mail.KindRegisterDup, mail.KindInvite, mail.KindWelcome, mail.KindReverifyCode, mail.KindTest} {
 		if mailKinds[k].durable {
 			t.Errorf("%s is kept in the database", k)
 		}

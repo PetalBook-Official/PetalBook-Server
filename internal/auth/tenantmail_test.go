@@ -54,7 +54,7 @@ func TestEveryKindOfMailIsClassifiedAndSecurityMailIsTheSites(t *testing.T) {
 	if len(mailKinds) != len(mail.Kinds) {
 		t.Errorf("mailKinds has %d kinds, mail.Kinds %d", len(mailKinds), len(mail.Kinds))
 	}
-	for _, k := range []string{mail.KindVerify, mail.KindEmailClaim, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterJoin,
+	for _, k := range []string{mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterJoin,
 		mail.KindReset, mail.KindResetSSO, mail.KindWelcome, mail.KindJoinApproved,
 		mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary} {
 		if !securityMail(k) {

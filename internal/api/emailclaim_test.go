@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/mail/mailtest"
 	"petalbook.app/server/internal/store"
 )
@@ -52,7 +54,8 @@ func TestPatchToAnAddressHeldUnverifiedWaitsForItsLink(t *testing.T) {
 				}
 				m := lastTo(t, srv, "x@example.test")
 				tok := m.Token(t)
-				if !strings.Contains(m.Subject, "Confirm") || !strings.Contains(m.Text, "bee") {
+				if !strings.Contains(m.Subject, "Confirm") || !strings.Contains(m.Text, "bee") || !strings.Contains(m.Text, "primary address") ||
+					strings.Contains(m.Text, "replaces the current") == multi {
 					t.Fatalf("%+v", m)
 				}
 				if acct := bee.do("GET", "/api/account", nil).want(t, 200, ""); acct.body["emailPending"] != "x@example.test" || acct.user()["email"] != "bee@example.test" {
@@ -90,8 +93,16 @@ func TestPatchToAnAddressHeldUnverifiedWaitsForItsLink(t *testing.T) {
 				if n := len(auditKinds(t, root, "email_released")); n != 1 {
 					t.Fatalf("email_released: %d", n)
 				}
-				if n := len(auditKinds(t, root, "user_changed")); n != 2 { // squat's own change of address, then bee's
+				// As each mode's ordinary change is audited: off, a change of the address; on, a change of the primary.
+				wantChanged, wantPrimary := 2, 0 // squat's own change of address, then bee's
+				if multi {
+					wantChanged, wantPrimary = 1, 1
+				}
+				if n := len(auditKinds(t, root, "user_changed")); n != wantChanged {
 					t.Fatalf("user_changed: %d", n)
+				}
+				if n := len(auditKinds(t, root, "email_primary_changed")); n != wantPrimary {
+					t.Fatalf("email_primary_changed: %d", n)
 				}
 				if n := len(auditKinds(t, root, "email_added")); n != 1 {
 					t.Fatalf("email_added: %d", n)
@@ -185,17 +196,59 @@ func TestAPendingPrimaryClaimIsReplacedWithdrawnOrLost(t *testing.T) {
 }
 
 // The link goes to an address someone typed: it is held to the address's cap,
-// and a refusal changes nothing.
+// the allowance is spent only once the rest of the request was stored, and a
+// request over the cap sends nothing and leaves no claim waiting.
 func TestAPrimaryClaimIsRateLimited(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		_, bee, _, _ := claimSetup(t, a, false)
+		a.addUser("taken", pw, "member")
+		// A request that fails on a taken username spends nothing.
+		for i := 0; i < 5; i++ {
+			bee.do("PATCH", "/api/account", map[string]any{"username": "taken", "email": "x@example.test"}).want(t, 409, "exists")
+		}
 		for _, nm := range []string{"One", "Two", "Three"} {
 			bee.do("PATCH", "/api/account", map[string]any{"name": nm, "email": "x@example.test"}).want(t, 200, "")
 		}
-		bee.do("PATCH", "/api/account", map[string]any{"name": "Four", "email": "x@example.test"}).want(t, 429, "rate_limited")
-		if u := bee.do("GET", "/api/account", nil).user(); u["name"] != "Three" {
-			t.Fatalf("a refused request changed the name: %v", u["name"])
+		bee.do("PATCH", "/api/account", map[string]any{"email": "x@example.test"}).want(t, 429, "rate_limited")
+		if got := bee.do("GET", "/api/account", nil).want(t, 200, ""); got.body["emailPending"] != nil {
+			t.Fatalf("a claim waits for a link that was not sent: %v", got.body)
 		}
+	})
+}
+
+// A link the queue refused is not waited for.
+func TestAPrimaryClaimWhoseMailFailedIsNotPending(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		_, bee, _, _ := claimSetup(t, a, false)
+		auth.FailMail(a.auth, func(kind string) error {
+			if kind == mail.KindEmailClaimPrimary {
+				return mail.ErrQueueFull
+			}
+			return nil
+		})
+		bee.do("PATCH", "/api/account", map[string]any{"email": "x@example.test"}).want(t, 503, "unavailable")
+		if got := bee.do("GET", "/api/account", nil).want(t, 200, ""); got.body["emailPending"] != nil || rowCount(t, a, `SELECT COUNT(*) FROM email_tokens WHERE kind = 'claim_primary'`) != 0 {
+			t.Fatalf("%v", got.body)
+		}
+		auth.FailMail(a.auth, nil)
+		bee.do("PATCH", "/api/account", map[string]any{"email": "x@example.test"}).want(t, 200, "")
+	})
+}
+
+// Any other way the primary changes withdraws a claim waiting for its link.
+func TestAnotherChangeOfThePrimaryWithdrawsAPendingClaim(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		_, bee, _, srv := claimSetup(t, a, true)
+		addAndConfirm(t, a, bee, srv, "second@example.test")
+		bee.do("PATCH", "/api/account", map[string]any{"email": "x@example.test"}).want(t, 200, "")
+		tok := lastTo(t, srv, "x@example.test").Token(t)
+		bee.do("POST", "/api/account/emails/primary", map[string]any{"email": "second@example.test"}).want(t, 200, "")
+		if got := bee.do("GET", "/api/account", nil).want(t, 200, ""); got.body["emailPending"] != nil {
+			t.Fatalf("%v", got.body)
+		}
+		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 404, "not_found")
 	})
 }

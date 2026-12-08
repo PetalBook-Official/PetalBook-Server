@@ -135,7 +135,7 @@ func (s *Service) providerByID(id string) (name, slug, kind string) {
 // field is left alone. A change is audited with what it replaced.
 //
 // An address another account holds unverified is not refused: it is claimed.
-// The address stays as it was, a link goes to the new one (mail.KindEmailClaim),
+// The address stays as it was, a link goes to the new one (mail.KindEmailClaimPrimary),
 // and pending is that address; following the link moves it to this account as
 // its primary one (ConfirmEmail). Asking for the current address, or another
 // one, replaces or withdraws a claim not yet followed. With mail off nothing
@@ -178,11 +178,6 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			if ok {
 				// The address waits for its link; the account keeps its own.
 				claim, e, verified = e, u.Email, u.EmailVerified
-				// The link goes to an address the person typed: held to the
-				// address's and the caller's caps, before anything is changed.
-				if wait, ok := s.mailSlot(claim, ip); !ok {
-					return nil, "", retryAfter(wait)
-				}
 			}
 		}
 	}
@@ -238,12 +233,30 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	u.Name, u.Username, u.Email, u.EmailVerified = n, un, e, verified
 	s.cfg.Spaces.UserChanged(ctx, u)
 	if claim != "" {
-		s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: un, IP: ip, Detail: map[string]any{"email": claim, "primary": true}})
-		if err := s.sendMail(store.DefaultTenantID, mail.KindEmailClaim, mail.PickLang(lang, ""), claim, mail.Vars{Name: u.Name, Username: u.Username, Email: claim, Link: s.link("/verify-email", tok), Hours: 24}); err != nil {
+		// The link goes to an address the person typed: held to the address's
+		// and the caller's caps. The slot is taken once the rest was stored (a
+		// request refused for another reason spends none); a request over the
+		// caps keeps what else it changed and sends nothing.
+		if wait, ok := s.mailSlot(claim, ip); !ok {
+			s.dropClaim(ctx, u.ID)
+			return nil, "", retryAfter(wait)
+		}
+		vars := mail.Vars{Name: u.Name, Username: u.Username, Email: claim, Link: s.link("/verify-email", tok), Hours: 24, Replaces: !s.MultipleEmails(ctx, store.DefaultTenantID)}
+		if err := s.sendMail(store.DefaultTenantID, mail.KindEmailClaimPrimary, mail.PickLang(lang, ""), claim, vars); err != nil {
+			// No link went: nothing may show as waiting for one.
+			s.dropClaim(ctx, u.ID)
 			return nil, "", err
 		}
+		s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: un, IP: ip, Detail: map[string]any{"email": claim, "primary": true}})
 	}
 	return &u, claim, nil
+}
+
+// dropClaim withdraws the account's pending primary claim (its link was not sent).
+func (s *Service) dropClaim(ctx context.Context, userID string) {
+	if err := store.DeleteEmailTokens(ctx, s.st.Q(), userID, store.TokenPrimaryClaim); err != nil {
+		s.log.Warn("could not drop a claim whose link was not sent", "error", err)
+	}
 }
 
 // ChangePassword sets the signed-in user's password. A user who has a password
