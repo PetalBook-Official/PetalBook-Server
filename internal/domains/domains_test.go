@@ -2,6 +2,8 @@ package domains_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -139,5 +141,43 @@ func TestTheRecheckTimerSleepsUntilTheNextDueDomain(t *testing.T) {
 		}
 		cancel()
 		<-done
+	})
+}
+
+// TestTheTenantCapHoldsUnderConcurrentClaims: with one place left under
+// MaxPerTenant, claims at the same moment take it once.
+func TestTheTenantCapHoldsUnderConcurrentClaims(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		clk := &fakeClock{t: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
+		now := clk.Now()
+		const tenant = "T000000002"
+		if err := st.CreateTenant(ctx, store.Tenant{ID: tenant, Slug: "acme", Name: "Acme", Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		svc := domains.New(domains.Options{Store: st, Resolver: domainstest.New(), Now: clk.Now})
+		for i := 0; i < domains.MaxPerTenant-1; i++ {
+			if _, err := svc.Claim(ctx, tenant, fmt.Sprintf("d%d.example", i), "U"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		errs := storetest.Race(t, st, 16, func(i int) error {
+			_, err := svc.Claim(ctx, tenant, fmt.Sprintf("r%d.example", i), "U")
+			return err
+		})
+		won := 0
+		for _, err := range errs {
+			switch {
+			case err == nil:
+				won++
+			case !errors.Is(err, domains.ErrTooMany):
+				t.Fatal(err)
+			}
+		}
+		n, err := store.CountTenantDomains(ctx, st.Q(), tenant)
+		if err != nil || won != 1 || n != domains.MaxPerTenant {
+			t.Fatalf("%d claims won, %d domains (cap %d): %v", won, n, domains.MaxPerTenant, err)
+		}
 	})
 }

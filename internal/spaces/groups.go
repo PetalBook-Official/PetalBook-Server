@@ -124,6 +124,11 @@ func (m *Manager) CreateGroup(ctx context.Context, tenantID, name, description, 
 	for try := 0; ; try++ {
 		g.ID = m.newGroupID(now)
 		err = m.opt.Store.Tx(ctx, func(q store.Q) error {
+			// The tenant is held to the commit, so creations at once are
+			// counted one after the other.
+			if err := store.LockTenant(ctx, q, tenantID); err != nil {
+				return err
+			}
 			n, err := store.CountGroups(ctx, q, store.InTenant(tenantID))
 			if err != nil {
 				return err
@@ -349,6 +354,12 @@ func (m *Manager) AddGroupPeople(ctx context.Context, sc store.Scope, id string,
 		}
 		if len(missing) > 0 {
 			return &MissingUsersError{Missing: missing}
+		}
+		// The people are held (after the group, the order AddLocalMembers
+		// takes) before their groups are counted: adds of one person to two
+		// groups at once are counted one after the other.
+		if err := store.LockPeople(ctx, q, want); err != nil {
+			return err
 		}
 		in, groupsOf, err := store.LocalMembers(ctx, q, id, want)
 		if err != nil {
@@ -838,6 +849,11 @@ func (m *Manager) SyncProviderGroups(ctx context.Context, userID, provider strin
 			touched = append(touched, c.GroupID)
 		}
 		if err := store.LockGroups(ctx, q, touched); err != nil {
+			return err
+		}
+		// Then the person, so that an add by hand at the same time is counted
+		// before or after this one (MaxUserGroups), never beside it.
+		if err := store.LockPeople(ctx, q, []string{userID}); err != nil {
 			return err
 		}
 		if err := store.ApplySynced(ctx, q, userID, provider, rem, nil, m.opt.Now()); err != nil {

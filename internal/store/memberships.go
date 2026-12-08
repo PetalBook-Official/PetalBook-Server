@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -99,6 +100,32 @@ type NewMembership struct {
 	// address): it never puts back a person who left (ErrJoinDeclined) and
 	// leaves join_declined as it is.
 	Automatic bool
+}
+
+// LockTenant is lockTenantRow for a count of something of a tenant that is
+// then added to in the same transaction (its groups, its domains): two such
+// changes at once are judged one after the other. ErrNotFound when the tenant
+// is gone.
+func LockTenant(ctx context.Context, q Q, tenant string) error {
+	return lockTenantRow(ctx, q, tenant)
+}
+
+// LockPeople locks the rows of several people, in the order of their ids so
+// that two transactions never wait for each other, for a count of what each
+// holds that is then added to (the groups a person is in). A person who does
+// not exist is skipped. Take it after any group's lock (LockGroup), as
+// AddLocalMembers does.
+func LockPeople(ctx context.Context, q Q, ids []string) error {
+	sorted := slices.Sorted(slices.Values(ids))
+	for i, id := range sorted {
+		if i > 0 && sorted[i-1] == id {
+			continue
+		}
+		if err := lockRow(ctx, q, "users", id); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	return nil
 }
 
 // lockTenantRow takes the lock that serialises what is counted in a tenant

@@ -75,6 +75,17 @@ func InsertAPIToken(ctx context.Context, q Q, t APIToken) error {
 	return nil
 }
 
+// LockedLiveAPITokenCount is CountLiveAPITokens under the owner's row lock
+// (lockRow), in the transaction that then adds one: two creations at once are
+// judged one after the other (PostgreSQL; SQLite has one writer), so the cap
+// holds. ErrNotFound when the owner is gone.
+func LockedLiveAPITokenCount(ctx context.Context, q Q, userID string, now time.Time) (n int, err error) {
+	if err := lockRow(ctx, q, "users", userID); err != nil {
+		return 0, err
+	}
+	return CountLiveAPITokens(ctx, q, userID, now)
+}
+
 // CountLiveAPITokens counts a user's tokens that are neither revoked nor expired at now.
 func CountLiveAPITokens(ctx context.Context, q Q, userID string, now time.Time) (n int, err error) {
 	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM api_tokens WHERE user_id = ? AND revoked = 0 AND (expires = 0 OR expires > ?)`,

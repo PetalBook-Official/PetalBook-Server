@@ -476,8 +476,15 @@ func (s *Store) TenantStateReload(ctx context.Context) error { return s.loadTena
 
 // InsertTenant adds a tenant in a transaction, refusing the 1,001st
 // (ErrTenantLimit); a taken slug is a unique violation. The caller calls
-// TenantStateReload after the commit.
+// TenantStateReload after the commit. Tenants are made one at a time: the
+// personal home's row is held (lockHomeFor, the first of the usage rows) from
+// before the count to the commit, so neither the server's cap nor a count the
+// caller makes after the insert (a person's own organisations) is passed by
+// two made at once.
 func InsertTenant(ctx context.Context, q Q, t Tenant) error {
+	if err := lockHomeFor(ctx, q, t.CreatedBy); err != nil {
+		return err
+	}
 	n, err := CountTenants(ctx, q)
 	if err != nil {
 		return err
