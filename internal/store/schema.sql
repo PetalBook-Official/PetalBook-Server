@@ -703,7 +703,10 @@ CREATE TABLE oauth_grants (
   resource     TEXT COLLATE "C" NOT NULL,
   created      BIGINT NOT NULL,
   last_used    BIGINT NOT NULL,
-  refresh_hash TEXT COLLATE "C" NOT NULL
+  refresh_hash TEXT COLLATE "C" NOT NULL,
+  -- refresh_gen counts the refreshes: the live token is of this generation, and
+  -- a token of an earlier one (its generation is signed) is a replaced token.
+  refresh_gen  BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX oauth_grants_user ON oauth_grants(user_id, created);
 CREATE INDEX oauth_grants_created ON oauth_grants(created, id);
@@ -716,12 +719,6 @@ CREATE TABLE oauth_grant_spaces (
   PRIMARY KEY (grant_id, space_id)
 );
 
-CREATE TABLE oauth_retired (
-  grant_id TEXT COLLATE "C" NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
-  hash     TEXT COLLATE "C" NOT NULL,
-  at       BIGINT NOT NULL,
-  PRIMARY KEY (grant_id, hash)
-);
 
 -- credential is the JSON of the WebAuthn credential; rp_id is the host the
 -- passkey was made for.

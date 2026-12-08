@@ -129,14 +129,9 @@ func TouchOAuthClient(ctx context.Context, q Q, id string, at time.Time) error {
 
 // --- grants --------------------------------------------------------------------
 
-// OAuthRetired is a refresh token (its hash) that was replaced at At.
-type OAuthRetired struct {
-	Hash string
-	At   time.Time
-}
-
 // OAuthGrant is one approval of one client by one person. RefreshHash is the
-// SHA-256 of the one refresh token that works now.
+// SHA-256 of the one refresh token that works now, and RefreshGen the number of
+// refreshes that made it: every earlier generation is a replaced token.
 type OAuthGrant struct {
 	ID     string
 	UserID string
@@ -152,8 +147,8 @@ type OAuthGrant struct {
 	Created     time.Time
 	LastUsed    time.Time
 	RefreshHash string
+	RefreshGen  int64
 	Spaces      []TokenSpace
-	Retired     []OAuthRetired // only when asked for
 }
 
 // OAuthGrantRow is a grant with its owner, as the listings give it.
@@ -169,8 +164,8 @@ func InsertOAuthGrant(ctx context.Context, q Q, g OAuthGrant) error {
 	if g.TenantID == "" {
 		return errors.New("store: a grant is bound to a tenant")
 	}
-	if _, err := q.Exec(ctx, `INSERT INTO oauth_grants(id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, resource, created, last_used, refresh_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.UserID, g.TenantID, g.Proof.Method, g.Proof.ProviderID, g.Proof.At, g.ClientID, g.ClientName, g.Access, g.Resource, ms(g.Created), ms(g.LastUsed), g.RefreshHash); err != nil {
+	if _, err := q.Exec(ctx, `INSERT INTO oauth_grants(id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, resource, created, last_used, refresh_hash, refresh_gen)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.UserID, g.TenantID, g.Proof.Method, g.Proof.ProviderID, g.Proof.At, g.ClientID, g.ClientName, g.Access, g.Resource, ms(g.Created), ms(g.LastUsed), g.RefreshHash, g.RefreshGen); err != nil {
 		return err
 	}
 	for _, s := range g.Spaces {
@@ -182,10 +177,9 @@ func InsertOAuthGrant(ctx context.Context, q Q, g OAuthGrant) error {
 }
 
 // GetOAuthGrant finds a grant with the ids of its spaces, in one query on the
-// primary key; ErrNotFound when there is none. withRetired adds the replaced
-// refresh tokens.
-func GetOAuthGrant(ctx context.Context, q Q, id string, withRetired bool) (*OAuthGrant, error) {
-	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.tenant_id, g.proof_method, g.proof_provider, g.proof_at, g.client_id, g.client_name, g.access, g.resource, g.created, g.last_used, g.refresh_hash, gs.space_id
+// primary key; ErrNotFound when there is none.
+func GetOAuthGrant(ctx context.Context, q Q, id string) (*OAuthGrant, error) {
+	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.tenant_id, g.proof_method, g.proof_provider, g.proof_at, g.client_id, g.client_name, g.access, g.resource, g.created, g.last_used, g.refresh_hash, g.refresh_gen, gs.space_id
 		FROM oauth_grants g LEFT JOIN oauth_grant_spaces gs ON gs.grant_id = g.id WHERE g.id = ?`, id)
 	if err != nil {
 		return nil, err
@@ -196,7 +190,7 @@ func GetOAuthGrant(ctx context.Context, q Q, id string, withRetired bool) (*OAut
 		var cur OAuthGrant
 		var created, used int64
 		var space sql.NullString
-		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.ClientID, &cur.ClientName, &cur.Access, &cur.Resource, &created, &used, &cur.RefreshHash, &space); err != nil {
+		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.ClientID, &cur.ClientName, &cur.Access, &cur.Resource, &created, &used, &cur.RefreshHash, &cur.RefreshGen, &space); err != nil {
 			return nil, err
 		}
 		if g == nil {
@@ -212,25 +206,6 @@ func GetOAuthGrant(ctx context.Context, q Q, id string, withRetired bool) (*OAut
 	}
 	if g == nil {
 		return nil, ErrNotFound
-	}
-	if withRetired {
-		r, err := q.Query(ctx, `SELECT hash, at FROM oauth_retired WHERE grant_id = ? ORDER BY at`, id)
-		if err != nil {
-			return nil, err
-		}
-		defer r.Close()
-		for r.Next() {
-			var x OAuthRetired
-			var at int64
-			if err := r.Scan(&x.Hash, &at); err != nil {
-				return nil, err
-			}
-			x.At = fromMS(at)
-			g.Retired = append(g.Retired, x)
-		}
-		if err := r.Err(); err != nil {
-			return nil, err
-		}
 	}
 	return g, nil
 }
@@ -314,31 +289,19 @@ func DeleteOAuthGrant(ctx context.Context, q Q, id string) (bool, error) {
 	return n > 0, err
 }
 
-// RotateOAuthRefresh replaces the live refresh token of a grant, but only while
-// it is still oldHash, so two requests with the same token cannot both win. It
-// keeps the last keep replaced hashes, and reports whether it replaced it. The
-// three steps are one transaction: a failure leaves the old token live.
-func RotateOAuthRefresh(ctx context.Context, s *Store, id, oldHash, newHash string, at time.Time, keep int) (bool, error) {
-	won := false
-	err := s.Tx(ctx, func(q Q) error {
-		res, err := q.Exec(ctx, `UPDATE oauth_grants SET refresh_hash = ?, last_used = ? WHERE id = ? AND refresh_hash = ?`, newHash, ms(at), id, oldHash)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return err
-		}
-		if _, err := q.Exec(ctx, `INSERT INTO oauth_retired(grant_id, hash, at) VALUES (?, ?, ?) ON CONFLICT (grant_id, hash) DO NOTHING`, id, oldHash, ms(at)); err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx, `DELETE FROM oauth_retired WHERE grant_id = ? AND hash NOT IN
-		(SELECT hash FROM (SELECT hash FROM oauth_retired WHERE grant_id = ? ORDER BY at DESC, hash DESC LIMIT `+strconv.Itoa(keep)+`) r)`, id, id); err != nil {
-			return err
-		}
-		won = true
-		return nil
-	})
-	return won && err == nil, err
+// RotateOAuthRefresh replaces the live refresh token of a grant, of generation
+// gen and hash oldHash, by the next generation's, and reports whether it did. It
+// is one conditional update: of two requests with the same token (in any
+// process, at any isolation level) exactly one wins, since the second sees the
+// row the first committed. at is when the token was replaced (last_used).
+func RotateOAuthRefresh(ctx context.Context, q Q, id string, gen int64, oldHash, newHash string, at time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE oauth_grants SET refresh_hash = ?, refresh_gen = refresh_gen + 1, last_used = ?
+		WHERE id = ? AND refresh_gen = ? AND refresh_hash = ?`, newHash, ms(at), id, gen, oldHash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // DeleteIdleOAuthGrants ends the grants not used since cutoff.

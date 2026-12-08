@@ -97,12 +97,24 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	s.prune(now)
 	c := s.codes[key]
 	delete(s.codes, key) // single use, whatever happens next
-	replay, wasUsed := s.used[key]
+	use, wasUsed := s.used[key]
+	var replayOf string
+	switch {
+	case c != nil:
+		use = &usedCode{expires: now.Add(codeTTL)}
+		s.used[key] = use
+	case wasUsed:
+		use.replayed = true
+		replayOf = use.gid // "" while the first exchange has not made its grant yet: it ends it itself
+	}
 	s.mu.Unlock()
-	if wasUsed {
+	if c != nil && s.afterCodeTaken != nil {
+		s.afterCodeTaken()
+	}
+	if replayOf != "" {
 		// A code presented twice: someone else may hold it. End the grant it made.
-		s.log.Warn("oauth authorization code replayed; revoking the grant", "grant", replay.gid)
-		if _, err := s.Revoke(r.Context(), replay.gid, "code replay"); err != nil {
+		s.log.Warn("oauth authorization code replayed; revoking the grant", "grant", replayOf)
+		if _, err := s.Revoke(r.Context(), replayOf, "code replay"); err != nil {
 			s.fail(w, "revoking after a code replay", err)
 			return
 		}
@@ -153,7 +165,11 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "refresh token", err)
 		return
 	}
-	refresh := RefreshPrefix + gid + "." + sec
+	refresh := s.newRefreshToken(gid, 0, sec)
+	// A replay from now on ends this grant; one before it is stored is seen below.
+	s.mu.Lock()
+	use.gid = gid
+	s.mu.Unlock()
 	g := store.OAuthGrant{ID: gid, UserID: c.userID, TenantID: tenant, Proof: c.proof, ClientID: c.client.ID, ClientName: c.client.Name, Access: c.access, Resource: c.resource,
 		Created: now, LastUsed: now, RefreshHash: hashToken(sec)}
 	for _, id := range c.spaces {
@@ -175,8 +191,19 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	s.used[key] = usedCode{gid: gid, expires: now.Add(codeTTL)}
+	replayed := use.replayed
 	s.mu.Unlock()
+	if replayed {
+		// The code was presented again while this exchange ran: the grant ends
+		// before any token leaves.
+		s.log.Warn("oauth authorization code replayed; revoking the grant", "grant", gid)
+		if _, err := s.Revoke(r.Context(), gid, "code replay"); err != nil {
+			s.fail(w, "revoking after a code replay", err)
+			return
+		}
+		oauthError(w, http.StatusBadRequest, "invalid_grant", "the authorization code is invalid, expired or already used")
+		return
+	}
 	s.log.Info("oauth grant created", "grant", gid, "user", c.userID, "client", c.client.ID)
 	if f := s.onGrant.Load(); f != nil {
 		(*f)(GrantCreated{ID: gid, UserID: c.userID, Tenant: tenant, ClientName: c.client.Name, Scopes: scopesOf(g.Access), Spaces: slices.Clone(c.spaces)})
@@ -209,27 +236,32 @@ type replayEntry struct {
 
 const maxReplay = 1000
 
-// refresh answers a refresh token. A grant has exactly one live refresh token.
-//   - The live token is replaced: a new access and refresh token are made, the
-//     new hash is stored, and the answer is remembered (in memory only) for the
-//     grace window under the token it replaced.
-//   - That replaced token, inside the grace window, gets exactly the
-//     remembered answer: a lost response and two simultaneous requests are the
-//     same thing. Nothing changes in the database. After a restart there is no
-//     remembered answer: refused, the grant stays.
-//   - A replaced token after the grace window ends the whole grant.
-//   - An unknown token is refused and changes nothing.
+// refresh answers a refresh token. A grant has exactly one live refresh token,
+// of the grant's current generation.
+//   - The live token is replaced: a new access and refresh token (of the next
+//     generation) are made, the new hash is stored, and the answer is
+//     remembered (in memory only) for the grace window under the token it
+//     replaced.
+//   - A replaced token (an earlier generation, its tag good) that this process
+//     answered within the grace window gets exactly the remembered answer: a
+//     lost response and two simultaneous requests are the same thing.
+//   - The token replaced last, within the grace window, without a remembered
+//     answer (another process answered it, or this one restarted) is refused
+//     and the grant stays.
+//   - Any other replaced token, however old, ends the whole grant.
+//   - An unknown token (no such grant, a bad tag, a later generation, a wrong
+//     secret) is refused and changes nothing.
 //
 // Everything that can refuse the request is checked before anything is stored.
 func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
 	ctx := r.Context()
-	gid, sec, ok := splitRefresh(f.Get("refresh_token"))
-	if !ok {
+	t, ok := splitRefresh(f.Get("refresh_token"))
+	if !ok || !s.tagOK(t) {
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is not valid")
 		return
 	}
-	h := hashToken(sec)
+	gid, h := t.gid, hashToken(t.secret)
 	// One refresh at a time per grant: a second request with the same token
 	// waits, then sees the first one's answer. Other grants are not held up.
 	defer s.refreshLocks.lock(gid)()
@@ -239,7 +271,7 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	s.pruneReplay(now)
 
-	g, err := store.GetOAuthGrant(ctx, s.st.Q(), gid, true)
+	g, err := store.GetOAuthGrant(ctx, s.st.Q(), gid)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && f.Get("client_id") != g.ClientID) {
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is not valid")
 		return
@@ -248,17 +280,16 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "reading the grant", err)
 		return
 	}
-	live := equalStrings(g.RefreshHash, h)
-	ri := -1
-	for i, rt := range g.Retired {
-		if equalStrings(rt.Hash, h) {
-			ri = i
-		}
-	}
-	if !live && ri < 0 {
+	live := t.gen == g.RefreshGen && equalStrings(g.RefreshHash, h)
+	if !live && t.gen >= g.RefreshGen {
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is not valid") // a guess must not end anyone's grant
 		return
 	}
+	var remembered []byte // this process's answer to the replaced token, in the grace window
+	if !live {
+		remembered = s.replayFor(h, gid, now)
+	}
+	graced := remembered != nil || (t.gen == g.RefreshGen-1 && now.Sub(g.LastUsed) <= RefreshGrace)
 	end := func(reason string) {
 		if _, err := s.Revoke(ctx, gid, reason); err != nil {
 			s.fail(w, "ending a grant", err)
@@ -267,8 +298,8 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the grant has ended; authorize again")
 	}
 	switch {
-	case !live && now.Sub(g.Retired[ri].At) > RefreshGrace:
-		s.log.Warn("oauth refresh token reused after the grace window; grant revoked", "grant", gid)
+	case !live && !graced:
+		s.log.Warn("oauth refresh token reused after the grace window; grant revoked", "grant", gid, "generation", t.gen, "current", g.RefreshGen)
 		end("refresh token reused")
 		return
 	case now.Sub(g.LastUsed) > IdleExpiry:
@@ -310,8 +341,8 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !live { // inside the grace window
-		if body := s.replayFor(h, gid, now); body != nil {
-			writeBytes(w, body)
+		if remembered != nil {
+			writeBytes(w, remembered)
 			return
 		}
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token was already used; authorize again if this keeps happening")
@@ -323,14 +354,14 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "refresh token", err)
 		return
 	}
-	body, err := s.tokenBody(g, scopes, RefreshPrefix+gid+"."+secNew)
+	body, err := s.tokenBody(g, scopes, s.newRefreshToken(gid, g.RefreshGen+1, secNew))
 	if err != nil {
 		s.fail(w, "signing", err)
 		return
 	}
 	// The new hash is stored before the answer leaves. The grant may have been
 	// revoked, or refreshed by another process, since it was read.
-	won, err := store.RotateOAuthRefresh(ctx, s.st, gid, h, hashToken(secNew), now, maxRetired)
+	won, err := store.RotateOAuthRefresh(ctx, s.st.Q(), gid, g.RefreshGen, h, hashToken(secNew), now)
 	if err != nil {
 		s.fail(w, "refreshing", err)
 		return

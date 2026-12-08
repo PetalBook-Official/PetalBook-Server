@@ -46,9 +46,13 @@ type authCode struct {
 	expires time.Time
 }
 
+// usedCode is a code that was taken by an exchange. It is marked used the
+// moment it is taken, before the exchange stores anything, so that a second
+// presentation is a replay however the two requests interleave.
 type usedCode struct {
-	gid     string
-	expires time.Time
+	gid      string // the grant the exchange makes; set before it is stored
+	replayed bool   // the code was presented again
+	expires  time.Time
 }
 
 var (

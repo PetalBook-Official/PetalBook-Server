@@ -50,26 +50,31 @@ func TestOAuthGrantsAndRefreshRotation(t *testing.T) {
 		mkGrant(t, st, "G1", "A", "h0", now, "S1", "S2")
 		mkGrant(t, st, "G2", "B", "k0", now.Add(time.Second), "S1")
 
-		g, err := store.GetOAuthGrant(ctx, st.Q(), "G1", false)
-		if err != nil || g.UserID != "A" || g.Access != "write" || len(g.Spaces) != 2 || g.RefreshHash != "h0" || g.Retired != nil {
+		g, err := store.GetOAuthGrant(ctx, st.Q(), "G1")
+		if err != nil || g.UserID != "A" || g.Access != "write" || len(g.Spaces) != 2 || g.RefreshHash != "h0" || g.RefreshGen != 0 {
 			t.Fatalf("%+v %v", g, err)
 		}
-		if _, err := store.GetOAuthGrant(ctx, st.Q(), "nope", false); err != store.ErrNotFound {
+		if _, err := store.GetOAuthGrant(ctx, st.Q(), "nope"); err != store.ErrNotFound {
 			t.Fatal(err)
 		}
 
-		// The token is replaced only while it is the one that was read.
+		// The token is replaced only while it is the one that was read: its
+		// generation and its hash.
 		for i := 0; i < 12; i++ {
 			old, next := fmt.Sprintf("h%d", i), fmt.Sprintf("h%d", i+1)
-			if won, err := store.RotateOAuthRefresh(ctx, st, "G1", old, next, now.Add(time.Duration(i+1)*time.Minute), 8); err != nil || !won {
+			gen := int64(i)
+			if won, err := store.RotateOAuthRefresh(ctx, st.Q(), "G1", gen+1, old, "other", now); err != nil || won {
+				t.Fatalf("%d: a later generation's token: %v %v", i, won, err)
+			}
+			if won, err := store.RotateOAuthRefresh(ctx, st.Q(), "G1", gen, old, next, now.Add(time.Duration(i+1)*time.Minute)); err != nil || !won {
 				t.Fatalf("%d: %v %v", i, won, err)
 			}
-			if won, err := store.RotateOAuthRefresh(ctx, st, "G1", old, "other", now, 8); err != nil || won {
+			if won, err := store.RotateOAuthRefresh(ctx, st.Q(), "G1", gen, old, "other", now); err != nil || won {
 				t.Fatalf("%d: the replaced token replaced again: %v %v", i, won, err)
 			}
 		}
-		g, err = store.GetOAuthGrant(ctx, st.Q(), "G1", true)
-		if err != nil || g.RefreshHash != "h12" || len(g.Retired) != 8 || g.Retired[0].Hash != "h4" || g.Retired[7].Hash != "h11" || !g.LastUsed.After(now) {
+		g, err = store.GetOAuthGrant(ctx, st.Q(), "G1")
+		if err != nil || g.RefreshHash != "h12" || g.RefreshGen != 12 || !g.LastUsed.Equal(now.Add(12*time.Minute)) {
 			t.Fatalf("%+v %v", g, err)
 		}
 
@@ -103,11 +108,6 @@ func TestOAuthGrantsAndRefreshRotation(t *testing.T) {
 		}
 		if ok, err := store.DeleteOAuthGrant(ctx, st.Q(), "G1"); err != nil || ok {
 			t.Fatalf("%v %v", ok, err)
-		}
-		var n int
-		st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM oauth_retired`).Scan(&n)
-		if n != 0 {
-			t.Fatalf("%d retired hashes outlived their grant", n)
 		}
 		// Idle ones end by themselves: G2 was last used at now+1s.
 		if n, err := store.DeleteIdleOAuthGrants(ctx, st.Q(), now); err != nil || n != 0 {
@@ -173,23 +173,43 @@ func TestOAuthClients(t *testing.T) {
 	})
 }
 
-// The update, the insert of the replaced hash and the trim are one transaction:
-// when a later step fails, the live token is still the old one.
-func TestRotateOAuthRefreshIsOneTransaction(t *testing.T) {
+// Rotations of one token at once, as from several processes: exactly one
+// wins, on both databases (PostgreSQL's READ COMMITTED included: the losers
+// re-check the row the winner committed).
+func TestRacingRotationsOfOneTokenHaveOneWinner(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		mkUser(t, st, "A", "a", "member")
 		now := time.UnixMilli(1_700_000_000_000)
 		mkGrant(t, st, "G1", "A", "h0", now)
-		if _, err := st.Q().Exec(ctx, `DROP TABLE oauth_retired`); err != nil {
-			t.Fatal(err)
+		const n = 8
+		won := make(chan string, n)
+		start := make(chan struct{})
+		for i := range n {
+			go func() {
+				<-start
+				next := fmt.Sprintf("n%d", i)
+				ok, err := store.RotateOAuthRefresh(ctx, st.Q(), "G1", 0, "h0", next, now.Add(time.Minute))
+				if err != nil {
+					t.Error(err)
+				}
+				if ok {
+					won <- next
+				} else {
+					won <- ""
+				}
+			}()
 		}
-		if won, err := store.RotateOAuthRefresh(ctx, st, "G1", "h0", "h1", now.Add(time.Minute), 8); err == nil || won {
-			t.Fatalf("rotation without oauth_retired succeeded: %v %v", won, err)
+		close(start)
+		var winners []string
+		for range n {
+			if w := <-won; w != "" {
+				winners = append(winners, w)
+			}
 		}
-		var hash string
-		if err := st.Q().QueryRow(ctx, `SELECT refresh_hash FROM oauth_grants WHERE id = ?`, "G1").Scan(&hash); err != nil || hash != "h0" {
-			t.Fatalf("the live token changed although the rotation failed: %q %v", hash, err)
+		g, err := store.GetOAuthGrant(ctx, st.Q(), "G1")
+		if err != nil || len(winners) != 1 || g.RefreshHash != winners[0] || g.RefreshGen != 1 {
+			t.Fatalf("winners %v, grant %+v %v", winners, g, err)
 		}
 	})
 }

@@ -411,8 +411,11 @@ func TestACodeUsedTwiceEndsTheGrant(t *testing.T) {
 		v, ch := pkcePair("a")
 		code := approve(t, tm.owner, params(cid, ch), "write", tm.sid)
 		first := exchange(t, a, cid, code, v).want(t, 200, "")
+		b := a.bearer(first.body["access_token"].(string), "")
+		b.tool("folders_list", map[string]any{"space": tm.sid}).ok(t)
 		exchange(t, a, cid, code, v).want(t, 400, "invalid_grant")
-		// The grant the first exchange made is gone, and so is its refresh token.
+		// The grant the first exchange made is gone, and so are its tokens.
+		b.tool("folders_list", map[string]any{"space": tm.sid}).http(t, 401, "token_revoked")
 		refreshWith(t, a, cid, first.body["refresh_token"].(string)).want(t, 400, "invalid_grant")
 		if l := tm.owner.do("GET", "/api/account/grants", nil).want(t, 200, "").body["grants"].([]any); len(l) != 0 {
 			t.Fatal(l)

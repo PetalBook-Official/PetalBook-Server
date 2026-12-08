@@ -192,7 +192,7 @@ func (s *Service) lookupGrant(ctx context.Context, gid string, now time.Time) (*
 	gen := s.gen
 	s.gmu.Unlock()
 
-	g, err := store.GetOAuthGrant(ctx, s.st.Q(), gid, false)
+	g, err := store.GetOAuthGrant(ctx, s.st.Q(), gid)
 	if errors.Is(err, store.ErrNotFound) {
 		s.gmu.Lock()
 		s.markGoneLocked(gid, now)
