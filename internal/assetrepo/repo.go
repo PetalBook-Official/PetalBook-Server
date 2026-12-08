@@ -51,6 +51,11 @@ var fetchSlots = make(chan struct{}, fetchesOverall)
 // scratch repository holds a batch at a time.
 const fetchBatch = 1000
 
+// batchWindow is how long the first read of a file that is not cached waits
+// for the reads that come with it (the images of a page are asked for
+// together) so that they are fetched in one request.
+var batchWindow = 10 * time.Millisecond
+
 // Options configures Open.
 type Options struct {
 	Space  string // the id of the space: the cache's folder for it
@@ -102,9 +107,12 @@ type Repo struct {
 	tip   string // the commit the table is of
 	st    space.RemoteStatus
 
-	fmu     sync.Mutex
-	flights map[string]*flight
-	slots   chan struct{} // bounds the fetches by id of this space
+	fmu      sync.Mutex
+	flights  map[string]*flight
+	pending  []string      // ids of flights no request has taken yet
+	batching bool          // a batch is gathering pending
+	slots    chan struct{} // bounds the fetches by id of this space
+	alone    chan struct{} // one openAlone at a time
 
 	used atomic.Bool
 	seq  atomic.Int64
@@ -115,6 +123,9 @@ type Repo struct {
 type flight struct {
 	done chan struct{}
 	err  error
+	// shared: fetched in a request with other files, whose contents may have
+	// pushed this one out of a small cache again before its reader opened it.
+	shared bool
 }
 
 // Open prepares the meta repository and reads the table from what it has.
@@ -168,7 +179,7 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 			return nil, err
 		}
 	}
-	r := &Repo{o: o, meta: meta, log: o.Logger, table: map[string]entry{}, flights: map[string]*flight{}, slots: make(chan struct{}, fetchesPerSpace), st: o.Status}
+	r := &Repo{o: o, meta: meta, log: o.Logger, table: map[string]entry{}, flights: map[string]*flight{}, slots: make(chan struct{}, fetchesPerSpace), alone: make(chan struct{}, 1), st: o.Status}
 	if r.st.State == "" {
 		r.st.State = space.RemoteOK
 	}
@@ -396,14 +407,16 @@ func (r *Repo) refreshLocked(ctx context.Context, force bool) (added, removed []
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
-	has, err := r.meta.HasBranch(ctx, r.o.Branch)
-	if err != nil {
-		if isNet(err) {
-			return nil, nil, r.fail(err)
+	// One request: the fetch itself says when the remote has no such branch,
+	// so the remote is not asked first (an ls-remote is a connection of its own).
+	old := r.Tip()
+	if err := r.meta.FetchFiltered(ctx, r.o.Branch, old == ""); err != nil {
+		if !gitstore.IsNoBranch(err) {
+			if isNet(err) {
+				return nil, nil, r.fail(err)
+			}
+			return nil, nil, err
 		}
-		return nil, nil, err
-	}
-	if !has {
 		// A new repository with nothing in it, or one whose branch is gone
 		// (deleted, or the repository made again, empty): it has no files, so
 		// the table has none either, whatever it had before.
@@ -417,13 +430,6 @@ func (r *Repo) refreshLocked(ctx context.Context, force bool) (added, removed []
 		r.lastFresh = time.Now()
 		r.markOK()
 		return nil, removed, nil
-	}
-	old := r.Tip()
-	if err := r.meta.FetchFiltered(ctx, r.o.Branch, old == ""); err != nil {
-		if isNet(err) {
-			return nil, nil, r.fail(err)
-		}
-		return nil, nil, err
 	}
 	tip := r.meta.RemoteTip(ctx, r.o.Branch)
 	r.lastFresh = time.Now()
@@ -478,16 +484,52 @@ func (r *Repo) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo,
 		info.Size = fi.Size()
 		return f, info, nil
 	}
-	if err := r.ensure(ctx, e.id); err != nil {
+	shared, err := r.ensure(ctx, e.id)
+	if err != nil {
 		return nil, info, err
 	}
 	f, fi, err := r.o.Cache.Open(r.o.Space, e.id)
+	if err != nil && shared {
+		// The other files of its request pushed it out of a cache smaller
+		// than them together: once more, on its own.
+		if f, fi, err = r.openAlone(ctx, e.id); err != nil {
+			return nil, info, err
+		}
+	}
 	if err != nil {
 		// Fetched and trimmed away at once: the budget is smaller than the file.
 		return nil, info, &space.NotCachedError{Err: err}
 	}
 	info.Size = fi.Size()
 	return f, info, nil
+}
+
+// openAlone fetches one file's contents on its own and opens them, one such
+// read of the space at a time, so that reads that push each other out of a
+// cache too small for them together are each served in turn.
+func (r *Repo) openAlone(ctx context.Context, id string) (*os.File, fs.FileInfo, error) {
+	select {
+	case r.alone <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	defer func() { <-r.alone }()
+	if f, fi, err := r.o.Cache.Open(r.o.Space, id); err == nil {
+		return f, fi, nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(r.ctx, cancel)
+	defer stop()
+	if err := r.fetchIDs(ctx, []string{id}); err != nil {
+		return nil, nil, &space.NotCachedError{Err: err}
+	}
+	f, fi, err := r.o.Cache.Open(r.o.Space, id)
+	if err != nil {
+		// Fetched and trimmed away at once: the budget is smaller than the file.
+		return nil, nil, &space.NotCachedError{Err: err}
+	}
+	return f, fi, nil
 }
 
 // Cached reports whether the contents of the file at rel are in the cache.
@@ -497,21 +539,20 @@ func (r *Repo) Cached(rel string) bool {
 }
 
 // ensure fetches the contents by id and waits for them, up to space.FetchWait;
-// later readers of the same file share the fetch.
-func (r *Repo) ensure(ctx context.Context, id string) error {
+// later readers of the same file share the fetch, and the files asked for
+// within batchWindow of each other (or while the space waits for a fetch slot)
+// are fetched in one request. shared says the request had other files too.
+func (r *Repo) ensure(ctx context.Context, id string) (shared bool, err error) {
 	r.fmu.Lock()
 	f := r.flights[id]
 	if f == nil {
 		f = &flight{done: make(chan struct{})}
 		r.flights[id] = f
-		go func() {
-			err := r.fetchOne(id)
-			f.err = err
-			r.fmu.Lock()
-			delete(r.flights, id)
-			r.fmu.Unlock()
-			close(f.done)
-		}()
+		r.pending = append(r.pending, id)
+		if !r.batching {
+			r.batching = true
+			go r.runBatch()
+		}
 	}
 	r.fmu.Unlock()
 	timer := time.NewTimer(space.FetchWait)
@@ -519,13 +560,64 @@ func (r *Repo) ensure(ctx context.Context, id string) error {
 	select {
 	case <-f.done:
 		if f.err != nil {
-			return &space.NotCachedError{Err: f.err}
+			return false, &space.NotCachedError{Err: f.err}
 		}
-		return nil
+		return f.shared, nil
 	case <-timer.C:
-		return &space.NotCachedError{Fetching: true}
+		return false, &space.NotCachedError{Fetching: true}
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
+	}
+}
+
+// runBatch waits batchWindow, then for a fetch slot, takes what is pending by
+// then and fetches it in one request. A later read starts the next batch.
+func (r *Repo) runBatch() {
+	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Minute)
+	defer cancel()
+	t := time.NewTimer(batchWindow)
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+		t.Stop()
+	}
+	done, err := r.slot(ctx)
+	r.fmu.Lock()
+	n := min(len(r.pending), fetchBatch)
+	ids := append([]string(nil), r.pending[:n]...)
+	r.pending = append(r.pending[:0:0], r.pending[n:]...)
+	if len(r.pending) > 0 {
+		go r.runBatch()
+	} else {
+		r.batching = false
+	}
+	r.fmu.Unlock()
+	if len(ids) == 0 {
+		if err == nil {
+			done()
+		}
+		return
+	}
+	var errs map[string]error
+	if err == nil {
+		errs = r.fetchHeld(ctx, ids)
+		done()
+	}
+	r.fmu.Lock()
+	fls := make([]*flight, len(ids))
+	for i, id := range ids {
+		fls[i] = r.flights[id]
+		delete(r.flights, id)
+	}
+	r.fmu.Unlock()
+	for i, id := range ids {
+		fls[i].shared = len(ids) > 1
+		if err != nil {
+			fls[i].err = err
+		} else {
+			fls[i].err = errs[id]
+		}
+		close(fls[i].done)
 	}
 }
 
@@ -557,35 +649,82 @@ func (r *Repo) slot(ctx context.Context) (func(), error) {
 }
 
 // fetchIDs fetches these contents in one request into a scratch repository
-// and copies them into the cache.
+// and copies them into the cache. The answer is the first file's error (in the
+// order of ids) when some could not be had; the others are cached.
 func (r *Repo) fetchIDs(ctx context.Context, ids []string) error {
 	done, err := r.slot(ctx)
 	if err != nil {
 		return err
 	}
 	defer done()
-	s, dir, err := r.newScratch(ctx)
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	if err := s.FetchBlobs(ctx, ids); err != nil {
-		if isNet(err) {
-			return r.fail(err)
-		}
-		return err
-	}
+	errs := r.fetchHeld(ctx, ids)
 	for _, id := range ids {
-		pr, pw := io.Pipe()
-		go func() { pw.CloseWithError(s.CatBlob(ctx, id, pw)) }()
-		_, err = r.o.Cache.Put(r.o.Space, id, pr)
-		pr.CloseWithError(err)
-		if err != nil {
+		if err := errs[id]; err != nil {
 			return err
 		}
 	}
-	r.markOK()
 	return nil
+}
+
+// fetchHeld is fetchIDs for a caller that holds a slot: the error of each file
+// that could not be had (none when the map is empty). A request the remote
+// refuses for a reason that is not the network (a file whose contents are no
+// longer on it) is split in two and each half asked again, so that one
+// missing file does not fail the others: k missing files of n cost about
+// 2k·log2(n) more requests, and none when nothing is missing.
+func (r *Repo) fetchHeld(ctx context.Context, ids []string) map[string]error {
+	errs := map[string]error{}
+	all := func(err error) map[string]error {
+		for _, id := range ids {
+			errs[id] = err
+		}
+		return errs
+	}
+	s, dir, err := r.newScratch(ctx)
+	if err != nil {
+		return all(err)
+	}
+	defer os.RemoveAll(dir)
+	var get func(ids []string) error
+	get = func(ids []string) error {
+		err := s.FetchBlobs(ctx, ids)
+		switch {
+		case err == nil:
+			return nil
+		case isNet(err):
+			return r.fail(err)
+		case len(ids) == 1:
+			errs[ids[0]] = err
+			return nil
+		}
+		h := len(ids) / 2
+		if err := get(ids[:h]); err != nil {
+			return err
+		}
+		return get(ids[h:])
+	}
+	if err := get(ids); err != nil {
+		return all(err)
+	}
+	ok := false
+	for _, id := range ids {
+		if errs[id] != nil {
+			continue
+		}
+		pr, pw := io.Pipe()
+		go func() { pw.CloseWithError(s.CatBlob(ctx, id, pw)) }()
+		_, err := r.o.Cache.Put(r.o.Space, id, pr)
+		pr.CloseWithError(err)
+		if err != nil {
+			errs[id] = err
+			continue
+		}
+		ok = true
+	}
+	if ok {
+		r.markOK()
+	}
+	return errs
 }
 
 // --- writing ------------------------------------------------------------------------

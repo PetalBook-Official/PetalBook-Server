@@ -704,8 +704,11 @@ Known issues, carried forward:
   checked-out content differ from the committed one), the move stops every time
   at "the asset repository has a different file". Nothing is lost, but it has to
   be handled by hand.
-- Every pull does `ls-remote` and then `fetch` on the asset repository, even
-  when nothing changed.
+- ~~Every pull does `ls-remote` and then `fetch` on the asset repository, even
+  when nothing changed.~~ Done: a pull is one filtered `fetch`, which itself
+  says when the branch is gone (`gitstore.IsNoBranch`); the reads of files not
+  in the cache that come together (the images of a page) are fetched in one
+  request.
 - After the move, an outside commit that adds tracked files back under
   `assets/` blocks evicting the space. Nothing is lost.
 - Noted in the second round of review:
