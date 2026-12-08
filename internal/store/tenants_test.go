@@ -366,3 +366,68 @@ func TestDeletingATenantEndsTheWaitOfItsRecycledPeople(t *testing.T) {
 		}
 	})
 }
+
+// raceTenants runs n creations at the same moment (storetest.Race) and
+// returns how many won; an error other than refused fails the test.
+func raceTenants(t *testing.T, st *store.Store, n int, create func(i int) error, refused func(error) bool) int {
+	t.Helper()
+	won := 0
+	for _, err := range storetest.Race(t, st, n, create) {
+		switch {
+		case err == nil:
+			won++
+		case !refused(err):
+			t.Fatal(err)
+		}
+	}
+	return won
+}
+
+// TestTenantLimitUnderConcurrentCreates: the last place under MaxTenants is
+// taken once by creations at the same moment.
+func TestTenantLimitUnderConcurrentCreates(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Now()
+		for i := 1; i < store.MaxTenants-1; i++ {
+			if _, err := st.Q().Exec(ctx, `INSERT INTO tenants(id, slug, name, name_key, created, updated) VALUES (?, ?, ?, ?, 0, 0)`, fmt.Sprintf("X%09d", i), fmt.Sprintf("x-%d", i), "x", "x"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		won := raceTenants(t, st, 16, func(i int) error {
+			return st.CreateTenant(ctx, store.Tenant{ID: fmt.Sprintf("R%09d", i), Slug: fmt.Sprintf("r-%d", i), Name: "r", Created: now, Updated: now})
+		}, func(err error) bool { return errors.Is(err, store.ErrTenantLimit) })
+		n, err := store.CountTenants(ctx, st.Q())
+		if err != nil || won != 1 || n != store.MaxTenants {
+			t.Fatalf("%d creations won, %d tenants (cap %d): %v", won, n, store.MaxTenants, err)
+		}
+	})
+}
+
+// TestTenantsPerPersonUnderConcurrentCreates: a person's cap of organisations
+// they make themselves, counted after the insert in the same transaction (as
+// auth's CreateOrganisation does), holds when they make several at once.
+func TestTenantsPerPersonUnderConcurrentCreates(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Now()
+		mkUser(t, st, "U", "u", "member")
+		const perPerson = 2
+		errCap := errors.New("over the person's cap")
+		won := raceTenants(t, st, 16, func(i int) error {
+			tn := store.Tenant{ID: fmt.Sprintf("P%09d", i), Slug: fmt.Sprintf("p-%d", i), Name: "p", Origin: store.OriginSelf, CreatedBy: "U", Created: now, Updated: now}
+			return st.CreateTenantWith(ctx, tn, func(q store.Q) error {
+				if n, err := store.CountTenantsCreatedBy(ctx, q, "U"); err != nil {
+					return err
+				} else if n > perPerson { // the tenant itself is counted
+					return errCap
+				}
+				return nil
+			})
+		}, func(err error) bool { return errors.Is(err, errCap) })
+		n, err := store.CountTenantsCreatedBy(ctx, st.Q(), "U")
+		if err != nil || won != perPerson || n != perPerson {
+			t.Fatalf("%d creations won, the person made %d (cap %d): %v", won, n, perPerson, err)
+		}
+	})
+}

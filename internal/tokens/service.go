@@ -369,7 +369,9 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (store.APIToken, s
 		t.Expires = now.Add(p.ExpiresIn)
 	}
 	err = s.st.Tx(ctx, func(q store.Q) error {
-		n, err := store.CountLiveAPITokens(ctx, q, p.UserID, now)
+		// The owner's row is held to the commit: creations at once are
+		// counted one after the other, so the cap holds (PostgreSQL too).
+		n, err := store.LockedLiveAPITokenCount(ctx, q, p.UserID, now)
 		if err != nil {
 			return err
 		}

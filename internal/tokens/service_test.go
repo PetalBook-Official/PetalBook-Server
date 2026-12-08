@@ -560,3 +560,31 @@ func TestSweepKeepsEndedTokensForNinetyDays(t *testing.T) {
 		}
 	})
 }
+
+// TestTheCapHoldsUnderConcurrentCreates: with one place left under MaxLive,
+// creates at the same moment take it once. On PostgreSQL the count and the
+// insert are not one decision unless the person's row is held between them.
+func TestTheCapHoldsUnderConcurrentCreates(t *testing.T) {
+	each(t, func(t *testing.T, f *fixture) {
+		for i := 0; i < tokens.MaxLive-1; i++ {
+			f.create("A", "read", 0, "S1")
+		}
+		errs := storetest.Race(t, f.st, 16, func(int) error {
+			_, _, err := f.svc.Create(ctx, tokens.CreateParams{UserID: "A", TenantID: store.DefaultTenantID, Name: "n", Access: "read", Spaces: []string{"S1"}})
+			return err
+		})
+		won := 0
+		for _, err := range errs {
+			switch {
+			case err == nil:
+				won++
+			case !errors.Is(err, tokens.ErrLimit):
+				t.Fatal(err)
+			}
+		}
+		n, err := store.CountLiveAPITokens(ctx, f.st.Q(), "A", f.clk.Now())
+		if err != nil || won != 1 || n != tokens.MaxLive {
+			t.Fatalf("%d creates won, %d live tokens (cap %d): %v", won, n, tokens.MaxLive, err)
+		}
+	})
+}

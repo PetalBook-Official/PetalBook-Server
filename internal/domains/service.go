@@ -323,21 +323,28 @@ func (s *Service) Claim(ctx context.Context, tenant, input, by string) (Claim, e
 	if Suffix(key) {
 		return Claim{}, ErrSuffix
 	}
-	q := s.opt.Store.Q()
-	if n, err := store.CountTenantDomains(ctx, q, tenant); err != nil {
-		return Claim{}, err
-	} else if n >= MaxPerTenant {
-		return Claim{}, ErrTooMany
-	}
 	now := s.opt.Now()
 	code := NewCode()
 	r := store.DomainRow{TenantID: tenant, Domain: key, CodeHash: HashCode(code), CodeExpires: now.Add(CodeTTL), CreatedBy: by, Created: now, Updated: now}
-	if err := store.InsertDomain(ctx, q, r); errors.Is(err, store.ErrExists) {
+	// The count and the insert are one decision: the tenant is held to the
+	// commit, so claims at once are counted one after the other.
+	err := s.opt.Store.Tx(ctx, func(q store.Q) error {
+		if err := store.LockTenant(ctx, q, tenant); err != nil {
+			return err
+		}
+		if n, err := store.CountTenantDomains(ctx, q, tenant); err != nil {
+			return err
+		} else if n >= MaxPerTenant {
+			return ErrTooMany
+		}
+		return store.InsertDomain(ctx, q, r)
+	})
+	if errors.Is(err, store.ErrExists) {
 		return Claim{}, ErrExists
 	} else if err != nil {
 		return Claim{}, err
 	}
-	r, err := store.GetDomain(ctx, q, tenant, key)
+	r, err = store.GetDomain(ctx, s.opt.Store.Q(), tenant, key)
 	return Claim{Row: r, Code: code}, err
 }
 

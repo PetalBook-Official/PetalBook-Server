@@ -1038,3 +1038,72 @@ SELECT 'g' || i, ?, 'g' || i, 'g' || i, '', 'local', ?, ? FROM n`, MaxGroups, te
 		}
 	})
 }
+
+// raceGroups runs n changes at the same moment (storetest.Race) and returns
+// how many won; an error other than ErrGroupLimit fails the test.
+func raceGroups(t *testing.T, st *store.Store, n int, change func(i int) error) int {
+	t.Helper()
+	won := 0
+	for _, err := range storetest.Race(t, st, n, change) {
+		switch {
+		case err == nil:
+			won++
+		case !errors.Is(err, ErrGroupLimit):
+			t.Fatal(err)
+		}
+	}
+	return won
+}
+
+// The last place under MaxGroups is taken once by creations at the same
+// moment, and the last under MaxUserGroups once by adds of the person to
+// different groups at the same moment.
+func TestGroupLimitsUnderConcurrentChanges(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newGfix(t, st)
+		now := time.Now()
+		const tenB = "T000000002"
+		if err := st.CreateTenant(ctx, store.Tenant{ID: tenB, Slug: "acme", Name: "Acme", Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Q().Exec(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+INSERT INTO groups(id, tenant_id, name, name_key, description, source, created, updated)
+SELECT 'g' || i, ?, 'g' || i, 'g' || i, '', 'local', ?, ? FROM n`, MaxGroups-1, tenB, now.UnixMilli(), now.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		t.Run("a tenant's groups", func(t *testing.T) {
+			won := raceGroups(t, st, 16, func(i int) error {
+				_, err := f.m.CreateGroup(ctx, tenB, fmt.Sprintf("Racer %d", i), "", store.GroupLocal)
+				return err
+			})
+			if n, err := store.CountGroups(ctx, st.Q(), store.InTenant(tenB)); err != nil || won != 1 || n != MaxGroups {
+				t.Fatalf("%d creations won, %d groups (cap %d): %v", won, n, MaxGroups, err)
+			}
+		})
+
+		t.Run("a person's groups", func(t *testing.T) {
+			u := f.user("many")
+			if _, err := st.Q().Exec(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+INSERT INTO groups(id, name, name_key, description, source, created, updated)
+SELECT 'x' || i, 'x' || i, 'x' || i, '', 'local', 0, 0 FROM n`, MaxUserGroups-1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Q().Exec(ctx, `INSERT INTO group_members(group_id, user_id, created) SELECT id, ?, 0 FROM groups WHERE id LIKE 'x%'`, u.ID); err != nil {
+				t.Fatal(err)
+			}
+			var racers []string
+			for i := 0; i < 16; i++ {
+				racers = append(racers, f.group(fmt.Sprintf("Join %d", i), store.GroupLocal))
+			}
+			won := raceGroups(t, st, len(racers), func(i int) error {
+				_, _, _, _, err := f.m.AddGroupPeople(ctx, store.AllTenants(), racers[i], []string{u.ID}, GroupJoin{})
+				return err
+			})
+			ids, err := store.UserGroupIDs(ctx, st.Q(), u.ID)
+			if err != nil || won != 1 || len(ids) != MaxUserGroups {
+				t.Fatalf("%d adds won, the person is in %d groups (cap %d): %v", won, len(ids), MaxUserGroups, err)
+			}
+		})
+	})
+}
