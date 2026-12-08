@@ -43,7 +43,7 @@ func refreshSetup(t *testing.T, st *store.Store, n int) (*Service, []string) {
 		if err := store.InsertOAuthGrant(ctx, st.Q(), g); err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, RefreshPrefix+gid+"."+sec)
+		out = append(out, s.newRefreshToken(gid, 0, sec))
 	}
 	return s, out
 }

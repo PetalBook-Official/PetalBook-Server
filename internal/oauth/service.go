@@ -13,6 +13,8 @@ package oauth
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -21,6 +23,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,7 +65,6 @@ const (
 	// maxPendingPerUser is the pending requests of one person, so that one
 	// signed-in account cannot fill the table for everyone.
 	maxPendingPerUser = 20
-	maxRetired        = 8
 	// cacheTTL is how long a grant read from the database is trusted in memory.
 	cacheTTL    = tokens.DefaultTTL
 	maxCached   = 10_000
@@ -109,6 +111,7 @@ type Service struct {
 	issuer   string
 	resource string
 	key      *signingKey
+	genKey   []byte // the MAC key of refresh token generations (genKeyFrom)
 	cimd     *cimdFetcher
 
 	regLimit  *tokens.Limiter // new registrations per client address
@@ -118,7 +121,10 @@ type Service struct {
 	pending   map[string]*pendingAuth // consent requests by id
 	pendingOf map[string]int          // the number of them per person
 	codes     map[string]*authCode    // by SHA-256 of the code
-	used      map[string]usedCode     // codes exchanged, to end the grant on a replay
+	used      map[string]*usedCode    // codes exchanged, to end the grant on a replay
+	// afterCodeTaken, when set (tests only), is called once an exchange has
+	// taken its code, before it checks or stores anything.
+	afterCodeTaken func()
 
 	refreshLocks keyedLock // one refresh at a time per grant
 	// afterRefreshLock, when set (tests only), is called with the grant id once a
@@ -176,8 +182,11 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		return nil, err
 	}
 	s := &Service{cfg: cfg, st: cfg.Store, log: cfg.Logger, now: cfg.Now, issuer: cfg.Issuer, resource: cfg.Issuer + ResourcePath, key: key,
-		pending: map[string]*pendingAuth{}, pendingOf: map[string]int{}, codes: map[string]*authCode{}, used: map[string]usedCode{}, replay: map[string]replayEntry{},
+		pending: map[string]*pendingAuth{}, pendingOf: map[string]int{}, codes: map[string]*authCode{}, used: map[string]*usedCode{}, replay: map[string]replayEntry{},
 		grants: map[string]*grantEntry{}, gone: map[string]time.Time{}, verified: map[[32]byte]verifiedToken{}}
+	if s.genKey, err = genKeyFrom(key); err != nil {
+		return nil, err
+	}
 	s.cimd = newCIMDFetcher(cfg.CIMDClient, s.now, s.log)
 	// Registrations make rows, so a full table of addresses (10,000) gives a
 	// new address the shared overflow bucket (about 100 registrations a
@@ -310,13 +319,58 @@ func scopesSupported() []string { return []string{scopeRead, scopeWrite} }
 // RefreshPrefix starts every refresh token.
 const RefreshPrefix = "pbr_"
 
-// refresh tokens are "pbr_<grant id>.<secret>": the id finds the grant, the
-// secret is checked against its stored hash.
-func splitRefresh(t string) (gid, secret string, ok bool) {
-	t, ok = strings.CutPrefix(t, RefreshPrefix)
+// A refresh token is "pbr_<grant id>.<generation>.<tag>.<secret>". The id finds
+// the grant; the secret is checked against the stored hash of the live token;
+// the generation counts the grant's refreshes, and the tag is the server's MAC
+// of the id and the generation. A token whose tag holds and whose generation is
+// below the grant's was issued by this server and replaced since, however long
+// ago: no list of replaced hashes is kept. A token whose tag does not hold is a
+// guess and changes nothing.
+type refreshToken struct {
+	gid    string
+	gen    int64
+	tag    string
+	secret string
+}
+
+func (s *Service) newRefreshToken(gid string, gen int64, secret string) string {
+	return RefreshPrefix + gid + "." + strconv.FormatInt(gen, 10) + "." + s.genTag(gid, gen) + "." + secret
+}
+
+// genTag is the MAC of a grant id and a generation: 128 bits, base64url.
+func (s *Service) genTag(gid string, gen int64) string {
+	m := hmac.New(sha256.New, s.genKey)
+	m.Write([]byte(gid + "." + strconv.FormatInt(gen, 10)))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil)[:16])
+}
+
+func (s *Service) tagOK(t refreshToken) bool {
+	return hmac.Equal([]byte(t.tag), []byte(s.genTag(t.gid, t.gen)))
+}
+
+func splitRefresh(raw string) (t refreshToken, ok bool) {
+	raw, ok = strings.CutPrefix(raw, RefreshPrefix)
 	if !ok {
-		return "", "", false
+		return t, false
 	}
-	gid, secret, ok = strings.Cut(t, ".")
-	return gid, secret, ok && gid != "" && secret != ""
+	parts := strings.Split(raw, ".")
+	if len(parts) != 4 || parts[0] == "" || parts[2] == "" || parts[3] == "" {
+		return t, false
+	}
+	gen, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || gen < 0 || strconv.FormatInt(gen, 10) != parts[1] {
+		return t, false
+	}
+	return refreshToken{gid: parts[0], gen: gen, tag: parts[2], secret: parts[3]}, true
+}
+
+// genKeyFrom derives the key of the generation tags from the signing key, so
+// that it is as secret as the key that signs access tokens and is the same in
+// every process. Nothing else is derived from it.
+func genKeyFrom(k *signingKey) ([]byte, error) {
+	raw, err := k.priv.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return hkdf.Key(sha256.New, raw, nil, "petalbook oauth refresh generation", 32)
 }
