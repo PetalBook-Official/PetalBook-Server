@@ -10,10 +10,13 @@ import (
 
 // The kinds of message the server sends.
 const (
-	KindVerify      = "verify"
-	KindEmailClaim  = "email_claim" // verify, for an address another account holds unverified
-	KindRegister    = "register"
-	KindRegisterDup = "register_exists"
+	KindVerify     = "verify"
+	KindEmailClaim = "email_claim" // verify, for an address another account holds unverified
+	// KindEmailClaimPrimary is the same for an address the person asked to make their primary one (the
+	// address they sign in with); Vars.Replaces says that it takes the place of the current one.
+	KindEmailClaimPrimary = "email_claim_primary"
+	KindRegister          = "register"
+	KindRegisterDup       = "register_exists"
 	// KindRegisterOrg confirms a registration that makes an organisation;
 	// KindRegisterOrgRefused says that none was made (a cap was reached).
 	KindRegisterOrg        = "register_org"
@@ -62,7 +65,7 @@ const (
 )
 
 // Kinds is every kind of message, for the code that classifies them.
-var Kinds = []string{KindVerify, KindEmailClaim, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
+var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
 	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert, KindStorageWaitsAlert}
@@ -78,6 +81,7 @@ type Vars struct {
 	Links    []Link // reset: one per account sharing the address
 	Provider string // "sign in with {provider}"
 	Hours    int
+	Replaces bool   // email_claim_primary: the address takes the place of the account's current one
 	What     string // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off; account_notice: see the notices below
 	Code     string // reverify_code: the six digits
 	Minutes  int    // reverify_code: how long it works
@@ -181,6 +185,12 @@ func en(kind string, v Vars) body {
 		return body{subject: "Confirm your email address", paras: []string{para}, link: v.Link, foot: ignore}
 	case KindEmailClaim:
 		return body{subject: "Confirm adding this address to an account", paras: []string{fmt.Sprintf("Someone asked to add %s to the account %s on %s. Follow this link to confirm that it is yours: it is then added to that account, and if another account has it without having confirmed it, it is moved away from that account. It works once and for %d hours.", v.Email, account(v), v.Site, v.Hours)}, link: v.Link, foot: ignore}
+	case KindEmailClaimPrimary:
+		what := "it becomes the address you sign in with and where notices go"
+		if v.Replaces {
+			what = "it replaces the current address of that account as the one you sign in with and where notices go"
+		}
+		return body{subject: "Confirm this as the address of an account", paras: []string{fmt.Sprintf("Someone asked to make %s the primary address of the account %s on %s. Follow this link to confirm that it is yours: %s, and if another account has it without having confirmed it, it is moved away from that account. It works once and for %d hours.", v.Email, account(v), v.Site, what, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegister:
 		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account %q on %s. It works once and for %d hours.", v.Username, v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterOrg:
@@ -253,6 +263,12 @@ func zh(kind string, v Vars) body {
 		return body{subject: "确认你的邮箱地址", paras: []string{para}, link: v.Link, foot: ignore}
 	case KindEmailClaim:
 		return body{subject: "确认把这个邮箱加到账号", paras: []string{fmt.Sprintf("有人要把 %s 加到 %s 上的账号 %s。点开下面的链接确认它是你的：它会加到该账号；如果另一个账号持有它但没有确认过，它会从那个账号移走。链接只能用一次，%d 小时内有效。", v.Email, v.Site, account(v), v.Hours)}, link: v.Link, foot: ignore}
+	case KindEmailClaimPrimary:
+		what := "它会成为你登录用的主邮箱，通知也发到这里"
+		if v.Replaces {
+			what = "它会取代该账号现在的邮箱，成为登录用的主邮箱，通知也发到这里"
+		}
+		return body{subject: "确认这个邮箱作为账号的主邮箱", paras: []string{fmt.Sprintf("有人要把 %s 设为 %s 上账号 %s 的主邮箱。点开下面的链接确认它是你的：%s；如果另一个账号持有它但没有确认过，它会从那个账号移走。链接只能用一次，%d 小时内有效。", v.Email, v.Site, account(v), what, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegister:
 		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号「%s」。链接只能用一次，%d 小时内有效。", v.Site, v.Username, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterOrg:

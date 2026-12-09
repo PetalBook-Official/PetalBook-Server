@@ -356,6 +356,7 @@ var deletedAllowlist = map[string]string{
 	"RecordFolderMove":        "",
 	"HasUsers":                "whether the server has any account at all (setup): a deleted person's row counts",
 	"UpdateProfile":           "reads the address of the account it was given, by id, to keep who vouched for it",
+	"SetPrimaryEmail":         "reads the address of the account it was given, by id, to tell a change of the address from a mark on it",
 	"GetPolicyFacts":          "whether an owner of a space is exempt: the owners of a live space are not deleted",
 	"PolicyCounts":            "the same, counted for the whole server",
 	"policyConds":             "the same, as a condition",

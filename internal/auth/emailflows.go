@@ -766,6 +766,12 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 	}
 	hash := hashToken(token)
 	t, err := store.FindEmailToken(ctx, s.st.Q(), store.TokenVerify, hash, s.now())
+	claimPrimary := false
+	if errors.Is(err, store.ErrNotFound) {
+		// The link of an address asked for as the primary one (PATCH /api/account).
+		t, err = store.FindEmailToken(ctx, s.st.Q(), store.TokenPrimaryClaim, hash, s.now())
+		claimPrimary = err == nil
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		return errBadLink()
 	} else if err != nil {
@@ -778,7 +784,18 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 		return err
 	}
 	primary := u.Email == t.Email
-	if primary {
+	if claimPrimary && primary {
+		return errBadLink()
+	}
+	var old store.User
+	var keptOld bool
+	if claimPrimary {
+		old = *u
+		var released *store.Released
+		if released, keptOld, err = s.confirmPrimaryClaim(ctx, *u, *t, hash); err == nil && released != nil {
+			defer s.emailReleased(ctx, *released, *u)
+		}
+	} else if primary {
 		err = s.st.Tx(ctx, func(q store.Q) error {
 			if ok, err := store.UseEmailToken(ctx, q, hash, s.now()); err != nil {
 				return err
@@ -800,7 +817,12 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 	}
 	s.refundIP(ip)
 	s.dropUser(u.ID)
-	if primary {
+	if claimPrimary {
+		s.primaryClaimed(ctx, old, t.Email, keptOld, ip)
+		u.Email, u.EmailVerified = t.Email, true
+		s.cfg.Spaces.UserChanged(ctx, *u)
+		primary = true
+	} else if primary {
 		u.EmailVerified = true
 		s.cfg.Spaces.UserChanged(ctx, *u)
 	}
@@ -808,6 +830,24 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 	// An address of a domain that joins people by itself puts the account in.
 	s.joinByDomain(ctx, u.ID, ip)
 	return nil
+}
+
+// primaryClaimed does what an address change does once a primary claim was
+// followed: the audit of the change, the links to the old address stop (unless
+// it stays as another address), and the old address is told.
+func (s *Service) primaryClaimed(ctx context.Context, old store.User, email string, keptOld bool, ip string) {
+	if keptOld {
+		// As MakePrimaryEmail audits it: the old address stays on the account.
+		s.Audit(AuditEvent{Kind: "email_primary_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": old.Email}})
+		s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailPrimary, mail.PickLang("", ""), email, email, old.Email)
+		return
+	}
+	s.Audit(AuditEvent{Kind: "user_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": map[string]any{"email": old.Email}}})
+	// A link sent to the old address neither confirms the new one nor resets the password.
+	if err := store.DeleteEmailTokens(ctx, s.st.Q(), old.ID, ""); err != nil {
+		s.log.Warn("could not drop the links of the old address", "error", err)
+	}
+	s.NoteEmailChange(old, "", ip)
 }
 
 // NoteEmailChange tells the old, verified address that the account's address

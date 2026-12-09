@@ -362,7 +362,7 @@ func (s *Service) UseUsage(m *usage.Meter) { s.meter.Store(m) }
 type mailClass struct{ security, unheld, durable bool }
 
 var mailKinds = map[string]mailClass{
-	mail.KindVerify: {true, true, false}, mail.KindEmailClaim: {true, true, false}, mail.KindReset: {true, true, false}, mail.KindResetSSO: {true, true, false},
+	mail.KindVerify: {true, true, false}, mail.KindEmailClaim: {true, true, false}, mail.KindEmailClaimPrimary: {true, true, false}, mail.KindReset: {true, true, false}, mail.KindResetSSO: {true, true, false},
 	mail.KindRegister: {true, true, false}, mail.KindRegisterDup: {true, true, false}, mail.KindRegisterOrg: {true, true, false}, mail.KindRegisterOrgRefused: {true, true, false},
 	mail.KindRegisterJoin: {true, true, false}, mail.KindRegisterJoinRequest: {true, true, false},
 	// The administrator's welcome carries the link that sets the password: memory-only. The answers to a

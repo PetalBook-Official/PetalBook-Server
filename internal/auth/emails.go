@@ -439,3 +439,65 @@ func (s *Service) confirmOtherEmail(ctx context.Context, u store.User, t store.E
 	})
 	return released, err
 }
+
+// claimablePrimary says whether e, an address the person typed as their new
+// primary one, is held by another account unverified (and no other way): the
+// case that waits for a link to it instead of being refused. False when mail
+// is off (nothing can prove the address), the address is not one a link can go
+// to, nobody else holds it (it is set at once), or another account holds it
+// verified or is deleted (409 email_taken). A holder that has it only in
+// another spelling is not displaced either (store.SetPrimaryEmail).
+func (s *Service) claimablePrimary(ctx context.Context, userID, e string) (bool, error) {
+	if !s.MailEnabled() || !plainAddress(e) || !s.mailable(ctx, e) {
+		return false, nil
+	}
+	row, err := store.EmailOwner(ctx, s.st.Q(), e)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	case row.UserID == userID || row.Holds() || row.UserDeleted:
+		return false, nil
+	}
+	a, ok := store.EmailExactKey(e)
+	b, ok2 := store.EmailExactKey(row.Email)
+	return ok && ok2 && a == b, nil
+}
+
+// PendingPrimaryClaim is the address the account asked to make its primary one
+// that another account held unverified, waiting for its link: "" when none.
+func (s *Service) PendingPrimaryClaim(ctx context.Context, u store.User) (string, error) {
+	return store.PendingPrimaryClaim(ctx, s.st.Q(), u.ID, s.now())
+}
+
+// confirmPrimaryClaim is ConfirmEmail for the link of a primary claim: the
+// address moves to the account, verified, as its primary one, from the account
+// that held it unverified. With accounts.multipleEmails on the old primary
+// stays as another address (as MakePrimaryEmail leaves it), else it is
+// removed (as an ordinary change of the address does). Another account that
+// proved the address first is 409 email_taken.
+func (s *Service) confirmPrimaryClaim(ctx context.Context, u store.User, t store.EmailToken, hash string) (released *store.Released, keptOld bool, err error) {
+	keptOld = s.MultipleEmails(ctx, store.DefaultTenantID)
+	err = s.st.Tx(ctx, func(q store.Q) error {
+		released = nil
+		if ok, err := store.UseEmailToken(ctx, q, hash, s.now()); err != nil {
+			return err
+		} else if !ok {
+			return errBadLink()
+		}
+		if keptOld {
+			rows, err := store.UserEmails(ctx, q, u.ID)
+			if err != nil {
+				return err
+			}
+			if ownEmail(rows, t.Email) == nil && len(rows) >= maxEmails {
+				return coded(409, "email_limit", "An account can have at most 10 email addresses.")
+			}
+		}
+		r, err := store.SetPrimaryEmail(ctx, q, u.ID, t.Email, true, "", store.PrimaryOpts{KeepOld: keptOld, TakeUnverified: true, Now: s.now()})
+		released = r
+		return emailErr(err)
+	})
+	return released, keptOld, err
+}

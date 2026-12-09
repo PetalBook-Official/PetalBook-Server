@@ -459,8 +459,18 @@ func SetPrimaryEmail(ctx context.Context, q Q, userID, email string, verified bo
 				return emailErr(err)
 			}
 		}
+		var was string
+		if err := q.QueryRow(ctx, `SELECT email FROM users WHERE id = ?`, userID).Scan(&was); err != nil {
+			return err
+		}
 		res, err := q.Exec(ctx, `UPDATE users SET email = ?, email_key = ?, email_verified = ?, email_verified_by = ? WHERE id = ?`, email, key, b2i(verified), by, userID)
-		return oneRow(res, err)
+		if err := oneRow(res, err); err != nil {
+			return err
+		}
+		if was != email {
+			return dropPrimaryClaims(ctx, q, userID)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -597,8 +607,19 @@ func MakePrimaryEmail(ctx context.Context, q Q, userID, email string) error {
 			return err
 		}
 		res, err := q.Exec(ctx, `UPDATE users SET email = ?, email_key = ?, email_verified = 1, email_verified_by = ? WHERE id = ?`, email, key, by, userID)
-		return oneRow(res, err)
+		if err := oneRow(res, err); err != nil {
+			return err
+		}
+		return dropPrimaryClaims(ctx, q, userID)
 	})
+}
+
+// dropPrimaryClaims withdraws the account's pending claim of an address as its
+// primary one (TokenPrimaryClaim): the primary changed another way, and a link
+// sent before must not move a third address in later.
+func dropPrimaryClaims(ctx context.Context, q Q, userID string) error {
+	_, err := q.Exec(ctx, `DELETE FROM email_tokens WHERE user_id = ? AND kind = ?`, userID, TokenPrimaryClaim)
+	return err
 }
 
 // RemoveEmail removes an address of an account that is not its primary one
