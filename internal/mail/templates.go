@@ -213,6 +213,10 @@ func en(kind string, v Vars) body {
 	case KindRegisterJoin:
 		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account %q on %s. Your address is on a domain of the organization %q, so the account joins it. It works once and for %d hours.", v.Username, v.Site, v.Org, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterJoinRequest:
+		if v.Org == "" {
+			// The site's own registration, held for its administrators' approval (5.14).
+			return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to confirm your address and your registration on %s with the account %q. Its administrators then approve or deny it, and you get a message either way; no account is made before. The link works once and for %d hours.", v.Site, v.Username, v.Hours)}, link: v.Link, foot: ignore}
+		}
 		return body{subject: "Confirm your request to join " + v.Org, paras: []string{fmt.Sprintf("Follow this link to confirm your address and ask to join the organization %q on %s with the account %q. Its administrators then approve or deny it, and you get a message either way. The link works once and for %d hours.", v.Org, v.Site, v.Username, v.Hours)}, link: v.Link, foot: ignore}
 	case KindJoinApproved:
 		return body{subject: "You joined " + v.Org, paras: []string{fmt.Sprintf("Your request to join the organization %q on %s was approved. Your account %q is ready: sign in with the password you chose.", v.Org, v.Site, v.Username)}, link: v.Link}
@@ -299,6 +303,9 @@ func zh(kind string, v Vars) body {
 	case KindRegisterJoin:
 		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号「%s」。你的邮箱属于组织「%s」的域名，账号会加入这个组织。链接只能用一次，%d 小时内有效。", v.Site, v.Username, v.Org, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterJoinRequest:
+		if v.Org == "" {
+			return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，确认你的邮箱，并以账号「%s」在 %s 上注册。站点的管理员会批准或拒绝，无论结果都会发邮件告诉你；批准之前不会创建账号。链接只能用一次，%d 小时内有效。", v.Username, v.Site, v.Hours)}, link: v.Link, foot: ignore}
+		}
 		return body{subject: "确认申请加入" + v.Org, paras: []string{fmt.Sprintf("点开下面的链接，确认你的邮箱，并以账号「%s」申请加入 %s 上的组织「%s」。组织的管理员会批准或拒绝，无论结果都会发邮件告诉你。链接只能用一次，%d 小时内有效。", v.Username, v.Site, v.Org, v.Hours)}, link: v.Link, foot: ignore}
 	case KindJoinApproved:
 		return body{subject: "你已加入" + v.Org, paras: []string{fmt.Sprintf("你申请加入 %s 上的组织「%s」已获批准。账号「%s」已经创建好，用你注册时设置的密码登录即可。", v.Site, v.Org, v.Username)}, link: v.Link}

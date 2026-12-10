@@ -1621,7 +1621,9 @@ CREATE INDEX session_handoffs_expires ON session_handoffs(expires);
 -- marks a request held for an organisation's single sign-on (5.14 part 2) whose
 -- provider did not vouch for the address (or gave none: email '', and email_key
 -- names the identity instead): the account the approval makes then has the
--- address unverified, or none.
+-- address unverified, or none. email_relay marks an address the provider vouched
+-- for that is a relay (Apple's): it never takes the address from an account that
+-- holds it unverified, as a sign-in that made the account at once would not.
 CREATE TABLE join_requests (
   id            TEXT COLLATE "C" PRIMARY KEY,
   tenant_id     TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -1645,7 +1647,8 @@ CREATE TABLE join_requests (
   provider_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
   subject       TEXT COLLATE "C" NOT NULL DEFAULT '',
   identity_label TEXT COLLATE "C" NOT NULL DEFAULT '',
-  email_unverified BIGINT NOT NULL DEFAULT 0
+  email_unverified BIGINT NOT NULL DEFAULT 0,
+  email_relay BIGINT NOT NULL DEFAULT 0
 );
 -- A pending request holds its username, and one person (address) has one
 -- pending request per tenant.
@@ -1654,6 +1657,8 @@ CREATE UNIQUE INDEX join_requests_person ON join_requests(tenant_id, email_key) 
 -- And an account (3.7: one that asks to join) has one per tenant.
 CREATE UNIQUE INDEX join_requests_account ON join_requests(tenant_id, user_id) WHERE state = 'pending' AND user_id <> '';
 -- Whether an account has asked before, in whatever state (the automatic join held for approval asks once).
+-- How many requests one identity of a provider has waiting, in every tenant (the cap on filling the queue).
+CREATE INDEX join_requests_identity ON join_requests(provider_id, subject) WHERE state = 'pending' AND provider_id <> '';
 CREATE INDEX join_requests_user ON join_requests(user_id, tenant_id) WHERE user_id <> '';
 -- The administrators' lists, newest first: a tenant's pending ones, and all of them.
 CREATE INDEX join_requests_list ON join_requests(tenant_id, state, created, id);
@@ -1695,8 +1700,13 @@ CREATE INDEX terms_acceptances_version ON terms_acceptances(layer, version);
 -- time, at the pace the mail queue takes them, and this is where it stands (the
 -- id of the last person told, by id order), so that a restart goes on from there
 -- instead of losing the rest. One row a layer; a new change starts it again.
+-- version is the layer's version the notice is about (it stops when the layer's
+-- version is another) and gen names this start of it, so that a notice that was
+-- started again is never moved on by the one it replaced.
 CREATE TABLE terms_notices (
   layer   TEXT COLLATE "C" PRIMARY KEY,
+  version TEXT COLLATE "C" NOT NULL,
+  gen     TEXT COLLATE "C" NOT NULL,
   cursor  TEXT COLLATE "C" NOT NULL DEFAULT '',
   started BIGINT NOT NULL
 );

@@ -30,8 +30,13 @@ const (
 	// JoinRequestsPerDay is how many requests one address may make in a day,
 	// in every tenant together; the address is counted without a +tag.
 	JoinRequestsPerDay = 3
-	// MaxPendingJoins is the most requests a tenant holds waiting.
-	MaxPendingJoins = 1000
+	// MaxPendingJoins is the most requests a tenant holds waiting; MaxPendingJoinsApproval while it holds every
+	// new member for approval (registration.approval), where the requests are its ordinary way in.
+	MaxPendingJoins         = 1000
+	MaxPendingJoinsApproval = 10000
+	// MaxPendingPerIdentity is how many requests one single sign-on identity (a subject of a provider, a social
+	// account) has waiting, in every tenant together.
+	MaxPendingPerIdentity = 3
 )
 
 // untagged is an address key without the +tag of its local part
@@ -73,6 +78,10 @@ func (s *Service) joinRole(ctx context.Context, tenant string) string {
 // approvalOn says whether every membership someone starts themselves in the
 // tenant is held for its administrators (registration.approval, 5.14). The
 // default tenant takes the site's own value. From the settings' cache: no query.
+func (s *Service) ApprovalOn(ctx context.Context, tenant string) bool {
+	return s.approvalOn(ctx, tenant)
+}
+
 func (s *Service) approvalOn(ctx context.Context, tenant string) bool {
 	st := s.settings.Load()
 	if st == nil {
@@ -189,10 +198,21 @@ func (s *Service) submitJoin(ctx context.Context, r store.JoinRequest, regID, ip
 	}
 	now := s.now().UTC()
 	r.ID, r.EmailKey, r.State, r.Created, r.Expires = s.newID(), key, store.JoinPending, now, now.Add(JoinRequestTTL)
+	limit := MaxPendingJoins
+	if s.approvalOn(ctx, r.TenantID) {
+		limit = MaxPendingJoinsApproval
+	}
 	if n, err := store.CountPendingJoins(ctx, s.st.Q(), r.TenantID, now); err != nil {
 		return nil, err
-	} else if n >= MaxPendingJoins {
+	} else if n >= limit {
 		return nil, errJoinLimit()
+	}
+	if r.ProviderID != "" {
+		if n, err := store.CountPendingJoinsOfIdentity(ctx, s.st.Q(), r.ProviderID, r.Subject, now); err != nil {
+			return nil, err
+		} else if n >= MaxPendingPerIdentity {
+			return nil, errJoinLimit()
+		}
 	}
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		if regID != "" {
@@ -300,7 +320,7 @@ func (s *Service) holdIdentity(ctx context.Context, rt *providerRT, c claimed, t
 			continue
 		}
 		r := store.JoinRequest{TenantID: tenant, Username: name, Name: nameFrom(c, base), Email: email, Domain: domain, Lang: mail.PickLang("", acceptLanguage(ctx)),
-			TokenHash: hashToken(tok), ProviderID: rt.row.ID, Subject: c.subject, IdentityLabel: c.label(), EmailUnverified: unverified}
+			TokenHash: hashToken(tok), ProviderID: rt.row.ID, Subject: c.subject, IdentityLabel: c.label(), EmailUnverified: unverified, EmailRelay: !matchesByAddress(c.src)}
 		_, err := s.submitJoin(ctx, r, "", ip)
 		var ae *Error
 		switch {
@@ -442,7 +462,7 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, acce
 		}
 	}
 	verified := !r.EmailUnverified && r.Email != ""
-	p := CreateParams{Username: r.Username, Name: r.Name, Email: r.Email, EmailVerified: verified, TakeUnverified: verified, DropTakenEmail: r.EmailUnverified, Role: role,
+	p := CreateParams{Username: r.Username, Name: r.Name, Email: r.Email, EmailVerified: verified, TakeUnverified: verified && !r.EmailRelay, DropTakenEmail: r.EmailUnverified, Role: role,
 		PasswordHash: r.PasswordHash, TenantID: tenant, Terms: r.Terms, JoinRequestID: r.ID, JoinDecidedBy: actor.ID, Via: store.ViaRequest}
 	if r.ProviderID != "" {
 		// Made with a social sign-in: the account is that identity's, with no password.

@@ -50,11 +50,18 @@ func TermsAcceptedBy(ctx context.Context, q Q, userID string) (map[string]string
 	return out, rows.Err()
 }
 
-// CountTermsAccepted is how many people have agreed to a version of a layer: one
-// count over terms_acceptances_version.
+// CountTermsAccepted is how many of the people a layer applies to now have agreed
+// to a version of it: for an organisation its active members, for the site every
+// live account (a person who left, or who is in the recycle bin, is not counted).
+// One count over terms_acceptances_version, joined by key.
 func CountTermsAccepted(ctx context.Context, q Q, layer, version string) (int64, error) {
 	var n int64
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM terms_acceptances WHERE layer = ? AND version = ?`, layer, version).Scan(&n)
+	query := `SELECT COUNT(*) FROM terms_acceptances t JOIN users u ON u.id = t.user_id AND u.deleted_at IS NULL`
+	args := []any{layer, version}
+	if layer != SiteLayer {
+		query += ` JOIN tenant_members m ON m.tenant_id = t.layer AND m.user_id = t.user_id AND m.state = 'active'`
+	}
+	err := q.QueryRow(ctx, query+` WHERE t.layer = ? AND t.version = ?`, args...).Scan(&n)
 	return n, err
 }
 
@@ -63,17 +70,18 @@ type Recipient struct{ ID, Username, Name, Email string }
 
 // TermsAudience is a page of the people a layer's terms apply to who can be
 // mailed (enabled, not deleted, with a verified address), by id after the given
-// one: everyone for the site, the active members for an organisation.
+// one: everyone for the site, the active members for an organisation (read from
+// tenant_members by its key, never by a scan of the accounts).
 func TermsAudience(ctx context.Context, q Q, layer, after string, limit int) ([]Recipient, error) {
-	query := `SELECT u.id, u.username, u.name, u.email FROM users u WHERE u.deleted_at IS NULL AND u.disabled = 0 AND u.email_verified = 1 AND u.email <> '' AND u.id > ?`
-	args := []any{after}
-	if layer != SiteLayer {
-		query += ` AND EXISTS (SELECT 1 FROM tenant_members m WHERE m.user_id = u.id AND m.tenant_id = ? AND m.state = 'active')`
-		args = append(args, layer)
+	const live = ` u.deleted_at IS NULL AND u.disabled = 0 AND u.email_verified = 1 AND u.email <> ''`
+	var rows *sql.Rows
+	var err error
+	if layer == SiteLayer {
+		rows, err = q.Query(ctx, `SELECT u.id, u.username, u.name, u.email FROM users u WHERE`+live+` AND u.id > ? ORDER BY u.id LIMIT ?`, after, limit)
+	} else {
+		rows, err = q.Query(ctx, `SELECT u.id, u.username, u.name, u.email FROM tenant_members m JOIN users u ON u.id = m.user_id
+			WHERE m.tenant_id = ? AND m.state = 'active' AND m.user_id > ? AND`+live+` ORDER BY m.user_id LIMIT ?`, layer, after, limit)
 	}
-	query += ` ORDER BY u.id LIMIT ?`
-	args = append(args, limit)
-	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -89,33 +97,44 @@ func TermsAudience(ctx context.Context, q Q, layer, after string, limit int) ([]
 	return out, rows.Err()
 }
 
-// StartTermsNotice records that the notice of a change of a layer's terms starts
-// again from the first person (the row says where it has got to).
-func StartTermsNotice(ctx context.Context, q Q, layer string, now time.Time) error {
-	_, err := q.Exec(ctx, `INSERT INTO terms_notices(layer, cursor, started) VALUES (?, '', ?)
-		ON CONFLICT (layer) DO UPDATE SET cursor = '', started = excluded.started`, layer, ms(now))
+// TermsNotice is where the notice of a change of a layer's terms stands.
+type TermsNotice struct {
+	Layer, Version, Gen, Cursor string
+}
+
+// StartTermsNotice records that the notice of a layer's terms at a version starts
+// again from the first person; gen names this start.
+func StartTermsNotice(ctx context.Context, q Q, layer, version, gen string, now time.Time) error {
+	_, err := q.Exec(ctx, `INSERT INTO terms_notices(layer, version, gen, cursor, started) VALUES (?, ?, ?, '', ?)
+		ON CONFLICT (layer) DO UPDATE SET version = excluded.version, gen = excluded.gen, cursor = '', started = excluded.started`, layer, version, gen, ms(now))
 	return err
 }
 
-// TermsNoticeCursor is where a layer's notice has got to (the id of the last
-// person it was queued for); false when there is none under way.
-func TermsNoticeCursor(ctx context.Context, q Q, layer string) (cursor string, ok bool, err error) {
-	err = q.QueryRow(ctx, `SELECT cursor FROM terms_notices WHERE layer = ?`, layer).Scan(&cursor)
+// GetTermsNotice is where a layer's notice has got to; false when there is none under way.
+func GetTermsNotice(ctx context.Context, q Q, layer string) (TermsNotice, bool, error) {
+	n := TermsNotice{Layer: layer}
+	err := q.QueryRow(ctx, `SELECT version, gen, cursor FROM terms_notices WHERE layer = ?`, layer).Scan(&n.Version, &n.Gen, &n.Cursor)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return n, false, nil
 	}
-	return cursor, err == nil, err
+	return n, err == nil, err
 }
 
-// AdvanceTermsNotice moves a layer's notice on to the person it was just queued for.
-func AdvanceTermsNotice(ctx context.Context, q Q, layer, cursor string) error {
-	_, err := q.Exec(ctx, `UPDATE terms_notices SET cursor = ? WHERE layer = ?`, cursor, layer)
-	return err
+// AdvanceTermsNotice moves a layer's notice on to the person it was just queued for,
+// only while it is still the start that gen names (false: it was started again or
+// ended, and the caller stops).
+func AdvanceTermsNotice(ctx context.Context, q Q, layer, gen, cursor string) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE terms_notices SET cursor = ? WHERE layer = ? AND gen = ?`, cursor, layer, gen)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
-// EndTermsNotice forgets a layer's notice: everyone has been told.
-func EndTermsNotice(ctx context.Context, q Q, layer string) error {
-	_, err := q.Exec(ctx, `DELETE FROM terms_notices WHERE layer = ?`, layer)
+// EndTermsNotice forgets the start of a layer's notice that gen names.
+func EndTermsNotice(ctx context.Context, q Q, layer, gen string) error {
+	_, err := q.Exec(ctx, `DELETE FROM terms_notices WHERE layer = ? AND gen = ?`, layer, gen)
 	return err
 }
 

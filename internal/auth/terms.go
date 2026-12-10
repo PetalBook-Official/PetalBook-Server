@@ -291,11 +291,11 @@ type termsNotices struct {
 // goes at and leaves room for the rest; where it has got to is kept in
 // terms_notices, so a restart goes on from there (ResumeTermsNotices). People the
 // queue refuses for any other reason (a tenant's daily allowance) are skipped.
-func (s *Service) NotifyTermsChanged(ctx context.Context, layer string) {
+func (s *Service) NotifyTermsChanged(ctx context.Context, layer, version string) {
 	if !s.MailEnabled() {
 		return
 	}
-	if err := store.StartTermsNotice(ctx, s.st.Q(), layer, s.now().UTC()); err != nil {
+	if err := store.StartTermsNotice(ctx, s.st.Q(), layer, version, s.newID(), s.now().UTC()); err != nil {
 		s.log.Warn("could not start the notice of changed terms", "layer", layer, "error", err)
 		return
 	}
@@ -365,9 +365,13 @@ func (s *Service) waitTermsNotices(d time.Duration) {
 
 // termsNoticeStep queues the notice for the next page of people of a layer, or
 // ends it: done when there is nothing more to do (it ended, or mail is off), else
-// how long to wait before the next step.
+// how long to wait before the next step. Each person's message and the notice's
+// place move on in one transaction (the row of the outbox and the cursor), and
+// only while the notice is still the start that was read: a notice that was
+// started again (another version) is read afresh, and one whose version is no
+// longer the layer's ends.
 func (s *Service) termsNoticeStep(ctx context.Context, layer string) (done bool, wait time.Duration) {
-	cursor, ok, err := store.TermsNoticeCursor(ctx, s.st.Q(), layer)
+	n, ok, err := store.GetTermsNotice(ctx, s.st.Q(), layer)
 	if err != nil {
 		s.log.Warn("could not read the notice of changed terms", "layer", layer, "error", err)
 		return false, termsNoticeBackoff
@@ -375,12 +379,13 @@ func (s *Service) termsNoticeStep(ctx context.Context, layer string) (done bool,
 	if !ok || !s.MailEnabled() {
 		return true, 0
 	}
-	// A layer that has no version now (it was cleared, or the organisation is gone) has nothing to tell.
-	if cur, err := s.layerTerms(ctx, layer); err == nil && cur.Version == "" {
-		_ = store.EndTermsNotice(ctx, s.st.Q(), layer)
+	// A layer whose version is not the one the notice is about (it changed again, or was cleared, or the
+	// organisation is gone) has nothing to tell: the notice of the new version, if one was asked for, is its own.
+	if cur, err := s.layerTerms(ctx, layer); err == nil && cur.Version != n.Version {
+		_ = store.EndTermsNotice(ctx, s.st.Q(), layer, n.Gen)
 		return true, 0
 	}
-	rows, err := store.TermsAudience(ctx, s.st.Q(), layer, cursor, termsNoticePage)
+	rows, err := store.TermsAudience(ctx, s.st.Q(), layer, n.Cursor, termsNoticePage)
 	if err != nil {
 		s.log.Warn("could not list the people to tell of changed terms", "layer", layer, "error", err)
 		return false, termsNoticeBackoff
@@ -397,10 +402,25 @@ func (s *Service) termsNoticeStep(ctx context.Context, layer string) (done bool,
 		if s.mail.Stats().Waiting >= termsQueueRoom {
 			return false, termsNoticeBackoff
 		}
+		if now, ok, err := store.GetTermsNotice(ctx, s.st.Q(), layer); err != nil || !ok || now.Gen != n.Gen {
+			return false, 0 // started again, or ended: read it afresh
+		}
+		advanced, superseded := false, false
+		advance := func(q store.Q) error {
+			ok, err := store.AdvanceTermsNotice(ctx, q, layer, n.Gen, r.ID)
+			if err == nil && !ok {
+				superseded = true
+				return errNoticeSuperseded
+			}
+			advanced = err == nil
+			return err
+		}
 		if s.mailable(ctx, r.Email) {
-			err := s.sendMail(sender, mail.KindTermsChanged, lang, r.Email, mail.Vars{Name: r.Name, Username: r.Username, Org: org})
+			err := s.sendMailWith(sender, mail.KindTermsChanged, lang, r.Email, mail.Vars{Name: r.Name, Username: r.Username, Org: org}, advance)
 			var ae *Error
 			switch {
+			case superseded:
+				return false, 0
 			case err == nil:
 			case errors.As(err, &ae) && ae.Code == "unavailable":
 				return false, termsNoticeBackoff // the queue is full: the same person again in a moment
@@ -410,16 +430,22 @@ func (s *Service) termsNoticeStep(ctx context.Context, layer string) (done bool,
 				s.log.Warn("could not queue a notice of changed terms", "layer", layer, "error", err)
 			}
 		}
-		if err := store.AdvanceTermsNotice(ctx, s.st.Q(), layer, r.ID); err != nil {
-			s.log.Warn("could not record how far the notice of changed terms has got", "layer", layer, "error", err)
-			return false, termsNoticeBackoff
+		if !advanced {
+			if ok, err := store.AdvanceTermsNotice(ctx, s.st.Q(), layer, n.Gen, r.ID); err != nil {
+				s.log.Warn("could not record how far the notice of changed terms has got", "layer", layer, "error", err)
+				return false, termsNoticeBackoff
+			} else if !ok {
+				return false, 0
+			}
 		}
 	}
 	if len(rows) < termsNoticePage {
-		if err := store.EndTermsNotice(ctx, s.st.Q(), layer); err != nil {
+		if err := store.EndTermsNotice(ctx, s.st.Q(), layer, n.Gen); err != nil {
 			s.log.Warn("could not end the notice of changed terms", "layer", layer, "error", err)
 		}
 		return true, 0
 	}
 	return false, 0
 }
+
+var errNoticeSuperseded = errors.New("the notice was started again")

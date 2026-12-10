@@ -435,6 +435,8 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		kind = mail.KindRegisterOrg
 	case joinMode == store.JoinModeRequest || p.TenantID != store.DefaultTenantID && s.approvalOn(ctx, p.TenantID):
 		kind, orgName = mail.KindRegisterJoinRequest, s.tenantName(p.TenantID)
+	case !org && s.approvalOn(ctx, p.TenantID):
+		kind = mail.KindRegisterJoinRequest // the site's own, held for its administrators: no organisation named
 	case joining:
 		kind, orgName = mail.KindRegisterJoin, s.tenantName(p.TenantID)
 	}

@@ -360,37 +360,83 @@ func TestAnInterruptedTermsNoticeGoesOnAfterARestart(t *testing.T) {
 		f.setSiteVersion(t, "s1").want(t, 200, "")
 		slices.Sort(ids)
 		// The server stopped after the first two were told: the row says where it was.
-		if err := store.StartTermsNotice(t.Context(), a.st.Q(), "site", a.clock.Now()); err != nil {
+		if err := store.StartTermsNotice(t.Context(), a.st.Q(), "site", "s1", "g1", a.clock.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.AdvanceTermsNotice(t.Context(), a.st.Q(), "site", ids[1]); err != nil {
-			t.Fatal(err)
+		if ok, err := store.AdvanceTermsNotice(t.Context(), a.st.Q(), "site", "g1", ids[1]); err != nil || !ok {
+			t.Fatal(ok, err)
 		}
 		if err := a.auth.RestoreMail(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		got := srv.Wait(4)
-		told := map[string]bool{}
-		for _, m := range got {
-			told[m.To] = true
+		srv.Wait(4)
+		// It ends: nothing is left to resume (and so nothing can be sent twice).
+		for end := time.Now().Add(5 * time.Second); rowCount(t, a, `SELECT COUNT(*) FROM terms_notices`) != 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the notice did not end")
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		told := map[string]int{}
+		for _, m := range srv.Messages() {
+			told[m.To]++
 		}
 		if len(told) != 4 {
-			t.Fatalf("the four left were told, once each: %v", told)
+			t.Fatalf("the four left were told: %v", told)
+		}
+		for who, n := range told {
+			if n != 1 {
+				t.Fatalf("%s was told %d times", who, n)
+			}
 		}
 		for _, id := range ids[:2] {
 			var email string
 			if err := a.st.Q().QueryRow(t.Context(), `SELECT email FROM users WHERE id = ?`, id).Scan(&email); err != nil {
 				t.Fatal(err)
 			}
-			if told[email] {
+			if told[email] != 0 {
 				t.Fatalf("%s was told before the restart", email)
 			}
 		}
-		// It ends: nothing is left to resume.
+	})
+}
+
+// A notice stops when the layer's version is no longer the one it is about:
+// the version changed again, and the notice of the new one (if asked for) is its own.
+func TestATermsNoticeEndsWhenTheVersionChanged(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		f := newTenFx(t, a)
+		enableMail(t, f.root, srv)
+		if _, err := a.st.Q().Exec(t.Context(), `UPDATE users SET email = username || '@example.test', email_key = username || '@example.test', email_verified = 1`); err != nil {
+			t.Fatal(err)
+		}
+		f.setSiteVersion(t, "s2").want(t, 200, "")
+		if err := store.StartTermsNotice(t.Context(), a.st.Q(), "site", "s1", "old", a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.auth.RestoreMail(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		for end := time.Now().Add(5 * time.Second); rowCount(t, a, `SELECT COUNT(*) FROM terms_notices`) != 0; time.Sleep(10 * time.Millisecond) {
 			if time.Now().After(end) {
 				t.Fatal("the notice did not end")
 			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		if n := len(srv.Messages()); n != 0 {
+			t.Fatalf("%d messages about a version that is gone", n)
+		}
+		// A start again replaces the one running: its place is its own.
+		if err := store.StartTermsNotice(t.Context(), a.st.Q(), "site", "s2", "g1", a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.StartTermsNotice(t.Context(), a.st.Q(), "site", "s2", "g2", a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := store.AdvanceTermsNotice(t.Context(), a.st.Q(), "site", "g1", "ZZZ"); err != nil || ok {
+			t.Fatalf("the replaced start moved the notice: %v %v", ok, err)
 		}
 	})
 }

@@ -418,9 +418,9 @@ var routeTable = []route{
 	{"POST", "/api/admin/domains/{domain}/assign", needs(authz.SiteTenantsManage).always(), true, false, false, (*server).adminAssignDomain},
 	// Requests to join a tenant by email domain (3.6 d5): its administrators list, approve and deny them.
 	{"GET", "/api/admin/terms", needs(authz.TenantSettingsRead).always(), true, false, false, (*server).adminTerms},
-	{"GET", "/api/admin/tenants/{tenant}/join-requests", needs(authz.TenantUsersManage).on(settings.FeatureDomains), true, false, false, (*server).adminListJoinRequests},
-	{"POST", "/api/admin/tenants/{tenant}/join-requests/{id}/approve", needs(authz.TenantUsersManage).on(settings.FeatureDomains), true, false, false, (*server).adminApproveJoinRequest},
-	{"POST", "/api/admin/tenants/{tenant}/join-requests/{id}/deny", needs(authz.TenantUsersManage).on(settings.FeatureDomains), true, false, false, (*server).adminDenyJoinRequest},
+	{"GET", "/api/admin/tenants/{tenant}/join-requests", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminListJoinRequests},
+	{"POST", "/api/admin/tenants/{tenant}/join-requests/{id}/approve", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminApproveJoinRequest},
+	{"POST", "/api/admin/tenants/{tenant}/join-requests/{id}/deny", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminDenyJoinRequest},
 	{"GET", "/api/admin/tenants/{tenant}/secrets", needs(authz.TenantSettingsRead).always(), true, false, false, (*server).adminListTenantSecrets},
 	{"PUT", "/api/admin/tenants/{tenant}/secrets/{name}", needs(authz.TenantSettingsWrite).always(), true, false, false, (*server).adminPutTenantSecret},
 	{"DELETE", "/api/admin/tenants/{tenant}/secrets/{name}", needs(authz.TenantSettingsWrite).always(), true, false, false, (*server).adminDeleteTenantSecret},
@@ -733,8 +733,11 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		c.termsFree = termsFree[rt.method+" "+rt.pattern]
 		if rt.access.kind != kindPublic && (proofFree[rt.method+" "+rt.pattern] || rt.access.kind == kindSpace) {
 			t := c.scope.tenant
-			if rt.access.kind == kindSpace {
-				t = "" // the site's terms now; the space's organisation's when the space is entered
+			if rt.access.kind == kindSpace || proofFree[rt.method+" "+rt.pattern] {
+				// The site's terms now. A space's organisation's are asked when the space is entered; a route that is
+				// free of every organisation's proof acts in none of them (it is how a person moves to a context
+				// whose terms are met), so what it names or has as current is not asked here.
+				t = ""
 			}
 			if !s.termsGate(c, t) {
 				return

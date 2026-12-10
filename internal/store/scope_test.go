@@ -94,6 +94,7 @@ var scopeAllowlist = map[string]string{
 	"UserEmails":              "a user already found in scope",
 	"EmailOwner":              "an address belongs to one account on the whole server (3.6): the lookup is site-wide by design",
 	"EmailsHeld":              "EmailOwner for many addresses at once (a batch of invites): site-wide by design, and it answers only whether each is held",
+	"CountTermsAccepted":      "the people a layer's terms apply to who agreed: the layer (the site, or one organisation) is the scope",
 	"TermsAudience":           "the people a layer's terms apply to, for the notice of a change: the layer (the site, or one organisation) is the scope",
 	"EmailVerifiedBy":         "a user already found in scope (by the address, in the provider's tenant)",
 	"SetPasskeyRequired":      "a user already found in scope",

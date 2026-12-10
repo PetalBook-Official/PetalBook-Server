@@ -148,5 +148,5 @@ func (s *server) termsChanged(c *call, layer, before, after string) {
 	if !c.notify || s.auth == nil || after == "" || after == before {
 		return
 	}
-	s.auth.NotifyTermsChanged(c.r.Context(), layer)
+	s.auth.NotifyTermsChanged(c.r.Context(), layer, after)
 }

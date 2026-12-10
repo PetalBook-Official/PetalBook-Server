@@ -214,6 +214,11 @@ func (s *server) ssoStartJSON(c *call, kind, slug string) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Unknown intent.")
 		return
 	}
+	// A start that acts for a signed-in person (linking a sign-in, verifying to an organisation) is theirs: the
+	// terms they have not agreed to in the context it acts in stop it (terms.go). A plain sign-in is not theirs yet.
+	if c.p != nil && req.Intent != "" && req.Intent != "login" && req.Intent != "invite" && req.Intent != "setup" && !s.termsGate(c, c.scope.tenant) {
+		return
+	}
 	bp := auth.BeginParams{Intent: req.Intent, Token: req.Token, Return: req.Return}
 	bp.Scoped = c.self != nil && auth.ScopedTo(c.self) != ""
 	if c.p != nil {

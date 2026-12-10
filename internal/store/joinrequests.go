@@ -56,6 +56,8 @@ type JoinRequest struct {
 	// address (5.14, approval of a single sign-in that would join), or gave none
 	// (Email is then "").
 	EmailUnverified bool
+	// EmailRelay: the address is a relay the provider vouched for: it takes the address from no one.
+	EmailRelay bool
 }
 
 // StateAt is the request's state at now: a pending one past its expiry is expired.
@@ -67,14 +69,14 @@ func (r JoinRequest) StateAt(now time.Time) string {
 }
 
 const joinCols = `id, tenant_id, user_id, username, name, email, email_key, domain, password_hash, terms, lang, token_hash, state,
-	created, expires, decided_at, decided_by, made_user, provider_id, subject, identity_label, email_unverified`
+	created, expires, decided_at, decided_by, made_user, provider_id, subject, identity_label, email_unverified, email_relay`
 
 func scanJoin(sc interface{ Scan(...any) error }) (JoinRequest, error) {
 	var r JoinRequest
-	var cr, ex, de, unv int64
+	var cr, ex, de, unv, rel int64
 	err := sc.Scan(&r.ID, &r.TenantID, &r.UserID, &r.Username, &r.Name, &r.Email, &r.EmailKey, &r.Domain, &r.PasswordHash, &r.Terms, &r.Lang,
-		&r.TokenHash, &r.State, &cr, &ex, &de, &r.DecidedBy, &r.MadeUser, &r.ProviderID, &r.Subject, &r.IdentityLabel, &unv)
-	r.EmailUnverified = unv != 0
+		&r.TokenHash, &r.State, &cr, &ex, &de, &r.DecidedBy, &r.MadeUser, &r.ProviderID, &r.Subject, &r.IdentityLabel, &unv, &rel)
+	r.EmailUnverified, r.EmailRelay = unv != 0, rel != 0
 	r.Created, r.Expires, r.DecidedAt = fromMS(cr), fromMS(ex), optFromMS(de)
 	return r, err
 }
@@ -106,9 +108,9 @@ func InsertJoinRequest(ctx context.Context, q Q, r JoinRequest, now time.Time) e
 		return err
 	}
 	return atomically(ctx, q, func(q Q) error {
-		_, err := q.Exec(ctx, `INSERT INTO join_requests(`+joinCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, '', '', ?, ?, ?, ?)`,
+		_, err := q.Exec(ctx, `INSERT INTO join_requests(`+joinCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, '', '', ?, ?, ?, ?, ?)`,
 			r.ID, r.TenantID, r.UserID, r.Username, r.Name, r.Email, r.EmailKey, r.Domain, r.PasswordHash, r.Terms, r.Lang, r.TokenHash,
-			ms(r.Created), ms(r.Expires), r.ProviderID, r.Subject, r.IdentityLabel, b2i(r.EmailUnverified))
+			ms(r.Created), ms(r.Expires), r.ProviderID, r.Subject, r.IdentityLabel, b2i(r.EmailUnverified), b2i(r.EmailRelay))
 		if on, ok := UniqueOn(err); ok {
 			if strings.Contains(on, "username") {
 				return ErrJoinUsername
@@ -285,4 +287,13 @@ func SweepJoinRequests(ctx context.Context, q Q, now time.Time) error {
 	cut := ms(now.Add(-JoinKeep))
 	_, err := q.Exec(ctx, `DELETE FROM join_requests WHERE state <> 'pending' AND (decided_at > 0 AND decided_at < ? OR decided_at = 0 AND expires < ?)`, cut, cut)
 	return err
+}
+
+// CountPendingJoinsOfIdentity is how many requests one identity of a provider (a
+// single sign-on subject, a social account) has waiting, in every tenant
+// (join_requests_identity).
+func CountPendingJoinsOfIdentity(ctx context.Context, q Q, providerID, subject string, now time.Time) (int, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM join_requests WHERE provider_id = ? AND subject = ? AND state = 'pending' AND expires > ?`, providerID, subject, ms(now)).Scan(&n)
+	return n, err
 }
