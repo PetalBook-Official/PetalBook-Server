@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
 	"petalbook.app/server/internal/spaces"
 )
@@ -27,6 +28,8 @@ import (
 // refusedOverQuota are the routes that write into the space's repository or add
 // attachments to it.
 var refusedOverQuota = map[string]bool{
+	"PATCH /api/spaces/{space}":                          true, // the name is committed into the repository
+	"PUT /api/spaces/{space}/icon":                       true, // every icon is committed into it (an image up to 1 MB); removing one is allowed
 	"PUT /api/spaces/{space}/views":                      true,
 	"POST /api/spaces/{space}/pages":                     true,
 	"PUT /api/spaces/{space}/pages/{id}":                 true,
@@ -59,10 +62,8 @@ var refusedOverQuota = map[string]bool{
 // allowedOverQuota are the routes of a space that change something and are not
 // refused while it is read only.
 var allowedOverQuota = map[string]bool{
-	"PATCH /api/spaces/{space}":                    true, // its name: the server's row
 	"PUT /api/spaces/{space}/pin":                  true,
 	"DELETE /api/spaces/{space}/pin":               true,
-	"PUT /api/spaces/{space}/icon":                 true,
 	"DELETE /api/spaces/{space}/icon":              true,
 	"DELETE /api/spaces/{space}/pages/{id}":        true,
 	"PUT /api/spaces/{space}/pages/{id}/draft":     true, // a draft is in the state database and counts nothing
@@ -145,10 +146,11 @@ func batchOnlyDeletes(r *http.Request) bool {
 func withinQuota(h func(*server, *call)) func(*server, *call) {
 	return func(s *server, c *call) {
 		if c.sp != nil && c.r.ContentLength > 0 {
-			if err := s.spaces.CheckQuotaRoom(c.r.Context(), c.sp, c.r.ContentLength); err != nil {
+			if err := s.spaces.CheckQuotaRoom(c.r.Context(), c.sp, c.r.ContentLength, strings.HasSuffix(c.r.URL.Path, "/assets")); err != nil {
 				s.fail(c.w, err)
 				return
 			}
+			c.quotaChecked = true // the declared size was judged: serverHost.Room does not again
 		}
 		h(s, c)
 	}

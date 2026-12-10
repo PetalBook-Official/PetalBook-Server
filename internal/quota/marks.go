@@ -22,12 +22,19 @@ import (
 // handed over) is made again though its stored marks did not change.
 type readOnlyMarks struct {
 	mu       sync.RWMutex
-	bySpace  map[string]spaces.ReadOnly // a space of a person who is over -> why
+	bySpace  map[string]spaceMark // a space of a person who is over -> why, and whose row says so
 	byPerson map[personKey]*personMark
 	byTenant map[string]spaces.ReadOnly
 }
 
 type personKey struct{ tenant, user string }
+
+// spaceMark is why a space is read only and the row that made the mark, so that a
+// row looked at later does not take away what another row has made since.
+type spaceMark struct {
+	ro  spaces.ReadOnly
+	key personKey
+}
 
 type personMark struct {
 	ro     spaces.ReadOnly
@@ -43,7 +50,8 @@ func (s *Service) ReadOnly(spaceID, tenant string) *spaces.ReadOnly {
 	m := &s.marks
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if r, ok := m.bySpace[spaceID]; ok {
+	if sm, ok := m.bySpace[spaceID]; ok {
+		r := sm.ro
 		return &r
 	}
 	if r, ok := m.byTenant[tenant]; ok {
@@ -114,7 +122,9 @@ func (s *Service) mark(ctx context.Context, u store.Usage, over []string, p Pers
 	defer m.mu.Unlock()
 	if old := m.byPerson[key]; old != nil {
 		for _, id := range old.spaces {
-			delete(m.bySpace, id)
+			if sm, ok := m.bySpace[id]; ok && sm.key == key {
+				delete(m.bySpace, id)
+			}
 		}
 		delete(m.byPerson, key)
 	}
@@ -122,11 +132,11 @@ func (s *Service) mark(ctx context.Context, u store.Usage, over []string, p Pers
 		return nil
 	}
 	if m.byPerson == nil {
-		m.byPerson, m.bySpace = map[personKey]*personMark{}, map[string]spaces.ReadOnly{}
+		m.byPerson, m.bySpace = map[personKey]*personMark{}, map[string]spaceMark{}
 	}
 	m.byPerson[key] = &personMark{ro: r, spaces: ids}
 	for _, id := range ids {
-		m.bySpace[id] = r
+		m.bySpace[id] = spaceMark{r, key}
 	}
 	return nil
 }
@@ -173,8 +183,17 @@ func (s *Service) LoadMarks(ctx context.Context) error {
 // limit, one row each (the space's own, then the person's and the tenant's).
 // It answers the one that would go over, the person's first; nil when there is
 // room or no limit. used is the stored bytes.
-func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64) (*spaces.ReadOnly, error) {
+func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64, attachment bool) (*spaces.ReadOnly, error) {
 	q := s.st.Q()
+	// What is stored where bytes are not counted (a space, or attachments, in storage of the person's own or the
+	// tenant's) adds nothing to a limit.
+	counts, err := store.SpaceStoresBytes(ctx, q, spaceID, attachment)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !counts {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	t, err := store.SpaceCountedFor(ctx, q, spaceID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

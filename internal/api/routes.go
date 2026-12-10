@@ -180,8 +180,10 @@ func inSpace(need perm.Perm) access {
 // call is a request after the middleware has decided it may proceed. Handlers
 // read who is asking and which space from here, and never decide either.
 type call struct {
-	w http.ResponseWriter
-	r *http.Request
+	// quotaChecked: the quota's room for the upload was judged already (withinQuota).
+	quotaChecked bool
+	w            http.ResponseWriter
+	r            *http.Request
 	// p is the signed-in user; nil only on public routes, where it is also nil
 	// for a visitor who is not signed in.
 	p *auth.Principal

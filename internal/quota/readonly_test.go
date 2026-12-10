@@ -291,3 +291,33 @@ func TestATenantsCrossingIsToldToItsAdministrators(t *testing.T) {
 		}
 	})
 }
+
+// A space handed from one person to another stays read only whichever of the two
+// rows is looked at first: the one it left must not take away what the new owner's
+// row has just made.
+func TestASpaceHandedOverStaysReadOnlyInEitherOrder(t *testing.T) {
+	for _, order := range [][]string{{"Up", "Ua"}, {"Ua", "Up"}} {
+		storetest.Each(t, func(t *testing.T, st *store.Store) {
+			w := newWorld(t, st)
+			w.setSite(t, settings.QuotaBytesPerPerson, 100)
+			w.measure(t, 500, 1)
+			if err := st.Tx(ctx, func(q store.Q) error {
+				if err := store.LockSpace(ctx, q, "Sp"); err != nil {
+					return err
+				}
+				_, err := store.TransferOwnership(ctx, q, "Sp", "Ua", w.now, false)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, u := range order {
+				if err := w.svc.Evaluate(ctx, []store.Touched{{UserID: u, TenantID: store.DefaultTenantID}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := ro(w.svc.ReadOnly("Sp", store.DefaultTenantID)); got != "bytes/person 500/100" {
+				t.Fatalf("order %v: %s", order, got)
+			}
+		})
+	}
+}

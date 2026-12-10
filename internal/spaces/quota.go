@@ -74,7 +74,7 @@ type ReadOnly struct {
 type ReadOnlyHooks struct {
 	OfSpace  func(spaceID, tenant string) *ReadOnly
 	OfPerson func(tenant, userID string) *ReadOnly
-	Room     func(ctx context.Context, spaceID, tenant string, extra int64) (*ReadOnly, error)
+	Room     func(ctx context.Context, spaceID, tenant string, extra int64, attachment bool) (*ReadOnly, error)
 }
 
 // SetReadOnly installs them; nil functions mean none is refused. Call it before
@@ -84,11 +84,11 @@ func (m *Manager) SetReadOnly(h ReadOnlyHooks) { m.readOnlyHooks = h }
 // CheckQuotaRoom refuses (507 quota_exceeded) bytes about to be added to a
 // space that would take the person it counts for, or its tenant, over a byte
 // limit. Not for the engine of one space.
-func (m *Manager) CheckQuotaRoom(ctx context.Context, h *Handle, extra int64) error {
+func (m *Manager) CheckQuotaRoom(ctx context.Context, h *Handle, extra int64, attachment bool) error {
 	if m.single != nil || m.readOnlyHooks.Room == nil || extra <= 0 {
 		return nil
 	}
-	ro, err := m.readOnlyHooks.Room(ctx, h.Info.ID, h.Info.TenantID, extra)
+	ro, err := m.readOnlyHooks.Room(ctx, h.Info.ID, h.Info.TenantID, extra, attachment)
 	if err != nil || ro == nil {
 		return err
 	}

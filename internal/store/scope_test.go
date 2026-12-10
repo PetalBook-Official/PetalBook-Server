@@ -28,6 +28,7 @@ var scopeAllowlist = map[string]string{
 	// --- the daily usage: the caller names the tenant it counts for ---
 	"ListTenantTotals":   "the daily recount sets the totals of every tenant, the server's own job",
 	"PinnedBytes":        "the pin check names the tenant of the space it has already found in the caller's scope",
+	"SpaceStoresBytes":   "the quota service asks whether what is put into one space counts; the space is the one the caller has open",
 	"SpaceIDsCountedFor": "the quota service reads the spaces one row of the usage table counts (the person and tenant are the row's own) to know which a limit makes read only",
 	"PinSpaceWithin":     "the pin names a space the caller has already found in its scope, and that space's tenant",
 	"SpaceDiskBytes":     "the pin check reads the size of a space it has already found in the caller's scope",

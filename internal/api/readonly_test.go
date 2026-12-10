@@ -91,7 +91,7 @@ func TestASpaceOverItsOwnersBytesIsReadOnly(t *testing.T) {
 		olive.do("GET", base+"/pages", nil).want(t, 200, "")
 		olive.draft(url, rev, "Doc", "typed while read only\n").want(t, 200, "")
 		refused(olive, "POST", url+"/commit", map[string]any{"version": olive.versions[url]})
-		olive.do("PATCH", base, map[string]any{"name": "Team 2"}).want(t, 200, "")
+		olive.do("PATCH", base, map[string]any{"name": "Team 2"}).want(t, 507, "quota_exceeded") // the name is in the repository
 		olive.do("POST", base+"/members", map[string]any{"username": "root", "role": "viewer"}).want(t, 201, "")
 		olive.do("POST", base+"/pages/batch", map[string]any{"op": "delete", "ids": []string{keep}}).want(t, 200, "")
 		olive.do("DELETE", url+"/draft", nil).want(t, 204, "")
@@ -284,8 +284,12 @@ func TestComingNearAndGoingOverAreNotifications(t *testing.T) {
 		if got := kinds(); got != "" {
 			t.Fatal(got)
 		}
-		set(used * 10 / 9) // 90 %: near
-		if got := kinds(); got != fmt.Sprintf("quota_near bytes/person %d", used*10/9) {
+		set(used * 13 / 10) // 77 %: not near yet
+		if got := kinds(); got != "" {
+			t.Fatal(got)
+		}
+		set(used * 10 / 8) // 80 %: near
+		if got := kinds(); got != fmt.Sprintf("quota_near bytes/person %d", used*10/8) {
 			t.Fatal(got)
 		}
 		set(used * 11 / 10) // still near: nothing new
@@ -367,5 +371,94 @@ func TestDeletingASpaceEndsReadOnlyForTheOthers(t *testing.T) {
 		olive.do("POST", "/api/spaces/"+two+"/pages", map[string]any{"meta": map[string]any{"title": "x"}}).want(t, 507, "quota_exceeded")
 		root.do("DELETE", "/api/admin/spaces/"+one, nil).want(t, 200, "")
 		olive.do("POST", "/api/spaces/"+two+"/pages", map[string]any{"meta": map[string]any{"title": "x"}}).want(t, 201, "")
+	})
+}
+
+// A limit that moves with a rule window or a plan (not a write of its own) makes
+// the spaces of the people it reaches read only, or not, at once.
+func TestARuleWindowAndAPlanMoveThePersonalLimitsAtOnce(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		mine := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Work"}).want(t, 201, "").body["id"].(string)
+		f.measure(t, f.root, mine)
+		write := func(code int) {
+			t.Helper()
+			r := f.memA.do("POST", "/api/spaces/"+mine+"/pages", map[string]any{"meta": map[string]any{"title": "x"}})
+			if r.code != code {
+				t.Fatalf("want %d, got %d %s", code, r.code, r.raw)
+			}
+		}
+		write(201)
+		// A window that starts later.
+		path := "/api/admin/tenants/" + f.tenA + "/settings/quota.bytesPerPerson"
+		from, until := a.clock.Now().Add(time.Hour), a.clock.Now().Add(2*time.Hour)
+		f.root.do("PUT", path, map[string]any{"siteRule": map[string]any{"value": 1, "from": from.Format(time.RFC3339), "until": until.Format(time.RFC3339)}}).want(t, 200, "")
+		a.h.CheckBoundaries()
+		write(201)
+		a.clock.Advance(time.Hour)
+		a.h.CheckBoundaries()
+		write(507)
+		a.clock.Advance(time.Hour)
+		a.h.CheckBoundaries()
+		write(201)
+		f.root.do("PUT", path, map[string]any{"siteRule": nil}).want(t, 200, "")
+		// A plan whose rule lowers it, and a change of plan back.
+		f.root.do("POST", "/api/admin/plans", map[string]any{"slug": "tight", "name": "Tight", "rules": map[string]any{"quota.bytesPerPerson": map[string]any{"value": 1, "lower": map[string]any{"mode": "lock"}}}}).want(t, 201, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/plan", map[string]any{"plan": "tight"}).want(t, 200, "")
+		write(507)
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/plan", map[string]any{"plan": nil}).want(t, 200, "")
+		write(201)
+		// Editing the plan's rule, with the tenant on it, moves it too.
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/plan", map[string]any{"plan": "tight"}).want(t, 200, "")
+		write(507)
+		f.root.do("PATCH", "/api/admin/plans/tight", map[string]any{"rules": map[string]any{"quota.bytesPerPerson": map[string]any{"value": 1000000000, "lower": map[string]any{"mode": "lock"}}}}).want(t, 200, "")
+		write(201)
+	})
+}
+
+// Setting an icon and renaming commit into the space's repository, so they are
+// refused while the space is read only; removing the icon is not.
+func TestAnIconAndANameAreWritesOfTheSpace(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		olive := a.addUser("olive", pw, "member")
+		sid := olive.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		olive.do("PUT", base+"/icon", map[string]any{"emoji": "🌸"}).want(t, 200, "")
+		root.do("PUT", "/api/admin/settings/quota.bytesPerPerson", map[string]any{"value": 1}).want(t, 200, "")
+		root.do("POST", "/api/admin/spaces/"+sid+"/size", nil).want(t, 200, "")
+		olive.do("PUT", base+"/icon", map[string]any{"emoji": "🌼"}).want(t, 507, "quota_exceeded")
+		olive.do("PUT", base+"/icon", pngBytesString(), "Content-Type", "image/png").want(t, 507, "quota_exceeded")
+		olive.do("PATCH", base, map[string]any{"name": "Renamed"}).want(t, 507, "quota_exceeded")
+		olive.do("DELETE", base+"/icon", nil).want(t, 204, "")
+	})
+}
+
+func pngBytesString() string { return string(pngBytes) }
+
+// Bytes put into a space that is stored where bytes are not counted (the person's
+// own remote) add to no limit: the upload is not judged against it.
+func TestAnUploadIntoUncountedStorageIsNotJudgedAgainstTheLimit(t *testing.T) {
+	t.Parallel()
+	n := &pushFails{}
+	o := accOpts{spaces: func(o *spaces.Options) {
+		o.RemotePolicy = gitstore.Policy{Hosts: []string{"*"}, AllowUnsafe: true}
+		o.RemoteRunner = n
+		o.FetchFresh, o.FailFast = time.Nanosecond, time.Nanosecond
+	}}
+	eachAccounts(t, o, func(t *testing.T, a *acc) {
+		n.set(false)
+		n.fail = false
+		root := a.setup("root", pw)
+		olive := a.addUser("olive", pw, "member")
+		sid := olive.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		olive.do("PUT", base+"/remote", connectBody(bareRemote(t))).want(t, 200, "")
+		id := olive.do("POST", base+"/pages", map[string]any{"meta": map[string]any{"title": "Doc"}, "body": "v1\n"}).want(t, 201, "").body["id"].(string)
+		root.do("POST", "/api/admin/spaces/"+sid+"/size", nil).want(t, 200, "")
+		root.do("PUT", "/api/admin/settings/quota.bytesPerPerson", map[string]any{"value": 1}).want(t, 200, "")
+		olive.upload(base, id, "a.png", pngBytes).want(t, 201, "")
 	})
 }

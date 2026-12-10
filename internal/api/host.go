@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/client/userstate"
@@ -51,7 +52,10 @@ func (h serverHost) Room(c *localapi.Call, extra int64) error {
 	if err := h.s.spaces.CheckRoom(sc.r.Context(), sc.sp, extra); err != nil {
 		return err
 	}
-	return h.s.spaces.CheckQuotaRoom(sc.r.Context(), sc.sp, extra)
+	if sc.quotaChecked {
+		return nil // judged from the declared length before the body was read (withinQuota)
+	}
+	return h.s.spaces.CheckQuotaRoom(sc.r.Context(), sc.sp, extra, strings.HasSuffix(sc.r.URL.Path, "/assets"))
 }
 
 // Opened is the audit of what the caller opened: the row of an administrator's

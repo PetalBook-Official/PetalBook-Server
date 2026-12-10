@@ -490,3 +490,23 @@ func settleSpaceFacts(ctx context.Context, q Q) (int, error) {
 	m, _ := res.RowsAffected()
 	return int(n + m), nil
 }
+
+// SpaceStoresBytes says whether what is put into a space counts toward the quotas
+// (docs/api.md, "Quotas"): its content lives where bytes are counted and, for an
+// attachment, so do the attachments (an attachment repository of the person's own or
+// the tenant's is not counted). One row of the space and its two remotes.
+func SpaceStoresBytes(ctx context.Context, q Q, spaceID string, attachment bool) (bool, error) {
+	var loc string
+	var assets, site int
+	err := q.QueryRow(ctx, `SELECT s.location,
+		COALESCE((SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'assets' AND r.url <> ''), 0),
+		COALESCE((SELECT 1 FROM remotes r JOIN storage_targets t ON t.id = r.target_id WHERE r.space_id = s.id AND r.role = 'assets' AND r.url <> '' AND t.owner = 'site'), 0)
+		FROM spaces s WHERE s.id = ?`, spaceID).Scan(&loc, &assets, &site)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	return LocationCounts(loc) && (!attachment || assets == 0 || site != 0), nil
+}
