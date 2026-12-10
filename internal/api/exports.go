@@ -324,15 +324,18 @@ func (s *server) adminDownloadExport(c *call) {
 
 // exportUserSources adds what an export of a person holds: their personal space
 // and the spaces nobody else is in (rules 1 and 2 of deleting them), or, for a
-// person who is in the recycle bin, the items recycled with them. A personal
-// space is left out for a tenant administrator, who never sees one. It answers
-// and reports false for a person who is not in the caller's scope.
+// person who is in the recycle bin, the items recycled with them. In an
+// organisation's scope only that organisation's spaces are held, never another's
+// (the person may be in more than one); a personal space is left out for a
+// tenant administrator, who never sees one. It answers and reports false for a
+// person who is not in the caller's scope (a member of the organisation, in any
+// state).
 func (s *server) exportUserSources(c *call, spaceIDs, itemIDs *[]string, user string) bool {
 	ctx := c.r.Context()
 	q := s.opt.Store.Q()
 	sc := c.adminReach()
-	st, err := store.GetUserState(ctx, q, user)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && !sc.All() && sc.Tenant() != st.Tenant) {
+	st, err := store.GetUserState(ctx, q, sc, user)
+	if errors.Is(err, store.ErrNotFound) {
 		writeError(c.w, http.StatusNotFound, "user_not_found", "There is no such user.")
 		return false
 	}
@@ -347,7 +350,7 @@ func (s *server) exportUserSources(c *call, spaceIDs, itemIDs *[]string, user st
 			return false
 		}
 		for _, ch := range children {
-			if ch.State == store.RecycleReady && (!ch.Personal || c.can(authz.SiteSpacesPersonalContent)) {
+			if ch.State == store.RecycleReady && sc.Covers(ch.TenantID) && (!ch.Personal || c.can(authz.SiteSpacesPersonalContent)) {
 				*itemIDs = append(*itemIDs, ch.ID)
 			}
 		}
@@ -359,7 +362,7 @@ func (s *server) exportUserSources(c *call, spaceIDs, itemIDs *[]string, user st
 		return false
 	}
 	for _, r := range plan.Recycle {
-		if !r.Personal || c.can(authz.SiteSpacesPersonalContent) {
+		if sc.Covers(r.Tenant()) && (!r.Personal || c.can(authz.SiteSpacesPersonalContent)) {
 			*spaceIDs = append(*spaceIDs, r.ID)
 		}
 	}
