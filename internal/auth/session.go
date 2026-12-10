@@ -216,24 +216,41 @@ func (s *Service) cachedUser(ctx context.Context, id string) (*store.User, error
 // cachedEntry is cachedUser with what the person holds outside spaces, which
 // is built only when the entry is loaded: a request reads both from memory.
 func (s *Service) cachedEntry(ctx context.Context, id string) (*store.User, authz.Subject, error) {
+	c, err := s.entry(ctx, id)
+	if err != nil {
+		return nil, authz.Subject{}, err
+	}
+	return &c.u, c.access, nil
+}
+
+// entry is the cached copy of a person: the account, what they hold outside
+// spaces, and the terms they agreed to. All three are read when the entry is
+// loaded (one extra read by primary key, for the terms), never by a request
+// that finds it.
+func (s *Service) entry(ctx context.Context, id string) (cachedUser, error) {
 	now := s.now()
 	s.cmu.Lock()
 	if c := s.users[id]; c != nil && now.Sub(c.loaded) <= s.cfg.CacheTTL {
-		u, access := c.u, c.access
+		out := *c
 		s.cmu.Unlock()
-		return &u, access, nil
+		return out, nil
 	}
 	gen := s.gen
 	s.cmu.Unlock()
 	s.st.RefreshCustomRoles(ctx, now)                              // a role made by another process on the same database
 	u, err := store.GetUser(ctx, s.st.Q(), store.AllTenants(), id) // by session or token: the account decides the tenant
 	if err != nil {
-		return nil, authz.Subject{}, err
+		return cachedUser{}, err
 	}
 	access, err := s.SubjectOf(ctx, *u)
 	if err != nil {
-		return nil, authz.Subject{}, err
+		return cachedUser{}, err
 	}
+	terms, err := store.TermsAcceptedBy(ctx, s.st.Q(), id)
+	if err != nil {
+		return cachedUser{}, err
+	}
+	c := cachedUser{u: *u, access: access, terms: terms, loaded: now}
 	s.cmu.Lock()
 	// If the user changed while we read, what we read may be the old row:
 	// use it for this request only.
@@ -244,10 +261,11 @@ func (s *Service) cachedEntry(ctx context.Context, id string) (*store.User, auth
 				break
 			}
 		}
-		s.users[id] = &cachedUser{u: *u, access: access, loaded: now}
+		keep := c
+		s.users[id] = &keep
 	}
 	s.cmu.Unlock()
-	return u, access, nil
+	return c, nil
 }
 
 // AccessOf is what an account holds outside spaces by its role in its own

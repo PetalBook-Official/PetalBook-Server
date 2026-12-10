@@ -383,6 +383,8 @@ var mailKinds = map[string]mailClass{
 	// The notice that usage came near a limit or went over it: ordinary mail (by the organisation's own sender if
 	// it has one, held to its allowance), with no link, so it is kept across a restart.
 	mail.KindQuotaNear: {false, false, true}, mail.KindQuotaOver: {false, false, true},
+	// The notice that terms changed (5.14): ordinary mail with no link, so it is kept across a restart.
+	mail.KindTermsChanged: {false, false, true},
 	mail.KindEmailChanged: {true, false, true}, mail.KindEmailAdded: {true, false, true}, mail.KindEmailRemoved: {true, false, true}, mail.KindEmailPrimary: {true, false, true},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.

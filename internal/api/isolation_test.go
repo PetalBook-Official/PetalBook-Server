@@ -503,6 +503,8 @@ var isolationRoutes = map[string]isoEntry{
 	// 3.7 PR 8: joining as an account.
 	"POST /api/account/invites/accept":       {kind: isoExempt, reason: "the secret token of an invite is the capability, in any tenant"},
 	"GET /api/account/joinable":              {kind: isoExempt, reason: "the caller's own verified addresses and the organisations their domains join"},
+	"POST /api/account/terms":                {kind: isoExempt, reason: "the caller's own agreement, to the site's terms or to those of an organisation they are a member of"},
+	"GET /api/admin/terms":                   {kind: isoExempt, reason: "the counts of the one layer the request acts in: the site's, or the acting organisation's"},
 	"POST /api/join-requests":                {kind: isoExempt, reason: "names a tenant the caller asks to join by a verified address of theirs: the same answer for one that does not exist"},
 	"POST /api/tenants":                      {kind: isoExempt, reason: "the caller makes an organization of their own: no id of another is named"},
 	"DELETE /api/account/join-requests/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.joinB} }},

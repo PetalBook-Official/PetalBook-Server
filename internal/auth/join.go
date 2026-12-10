@@ -70,6 +70,25 @@ func (s *Service) joinRole(ctx context.Context, tenant string) string {
 	return store.DefaultJoinRole
 }
 
+// approvalOn says whether every membership someone starts themselves in the
+// tenant is held for its administrators (registration.approval, 5.14). The
+// default tenant takes the site's own value. From the settings' cache: no query.
+func (s *Service) approvalOn(ctx context.Context, tenant string) bool {
+	st := s.settings.Load()
+	if st == nil {
+		return false
+	}
+	if tenant == store.DefaultTenantID {
+		tenant = ""
+	}
+	e, err := st.Get(ctx, tenant, settings.RegistrationApproval)
+	if err != nil {
+		return false
+	}
+	on, _ := e.Value.(bool)
+	return on
+}
+
 // joinOf is how the domain of an address joins a tenant (Config.JoinDomain):
 // ok false when it does not.
 func (s *Service) joinOf(ctx context.Context, email string) (tenant, domain, mode string, ok bool) {
@@ -157,6 +176,10 @@ func (s *Service) requestJoin(ctx context.Context, reg *store.Registration, lang
 // the administrators' notice.
 func (s *Service) submitJoin(ctx context.Context, r store.JoinRequest, regID, ip string) (*JoinStatus, error) {
 	key, ok := store.EmailKey(r.Email)
+	if r.Email == "" && r.ProviderID != "" {
+		// A single sign-in that gave no address (held for approval): the identity is the person.
+		key, ok = "~sso:"+r.ProviderID+":"+r.Subject, true
+	}
 	if !ok {
 		return nil, errBadLink()
 	}
@@ -238,7 +261,7 @@ func (s *Service) socialJoin(ctx context.Context, rt *providerRT, c claimed, ema
 	if !s.tenantMayUse(ctx, rt, tenant) {
 		return nil, false, ssoErr("not_allowed")
 	}
-	if mode != store.JoinModeRequest {
+	if mode != store.JoinModeRequest && !s.approvalOn(ctx, tenant) {
 		u, err := s.createFromClaims(ctx, c, s.joinRole(ctx, tenant), "", false, tenant, false, store.ViaDomain)
 		if err != nil {
 			return nil, false, err
@@ -250,6 +273,20 @@ func (s *Service) socialJoin(ctx context.Context, rt *providerRT, c claimed, ema
 		}
 		return u, true, nil
 	}
+	return nil, false, s.holdIdentity(ctx, rt, c, tenant, domain, ip)
+}
+
+// holdIdentity keeps a single sign-in that would join the tenant as a pending
+// request (a domain that asks, or the tenant holding every new member for
+// approval): the identity is kept, no account is made and nobody is signed in;
+// the error is ssoWaiting with the token of the waiting page, or the refusal.
+// The address is the provider's when it gave one the site accepts; the request
+// says whether the provider vouched for it.
+func (s *Service) holdIdentity(ctx context.Context, rt *providerRT, c claimed, tenant, domain, ip string) error {
+	email, unverified := "", true
+	if e, err := s.cleanEmailFor(ctx, c.email); err == nil && e != "" {
+		email, unverified = e, !c.emailVerified
+	}
 	tok := randomToken()
 	base := usernameFrom(c)
 	for attempt := 0; ; attempt++ {
@@ -258,25 +295,25 @@ func (s *Service) socialJoin(ctx context.Context, rt *providerRT, c claimed, ema
 			name = suffixed(base, attempt-1)
 		}
 		if taken, err := s.usernameHeld(ctx, name); err != nil {
-			return nil, false, err
+			return err
 		} else if taken && attempt < 20 {
 			continue
 		}
 		r := store.JoinRequest{TenantID: tenant, Username: name, Name: nameFrom(c, base), Email: email, Domain: domain, Lang: mail.PickLang("", acceptLanguage(ctx)),
-			TokenHash: hashToken(tok), ProviderID: rt.row.ID, Subject: c.subject, IdentityLabel: c.label()}
+			TokenHash: hashToken(tok), ProviderID: rt.row.ID, Subject: c.subject, IdentityLabel: c.label(), EmailUnverified: unverified}
 		_, err := s.submitJoin(ctx, r, "", ip)
 		var ae *Error
 		switch {
 		case err == nil:
-			return nil, false, &ssoWaiting{token: tok}
+			return &ssoWaiting{token: tok}
 		case errors.As(err, &ae) && ae.Kind == Exists && attempt < 20:
 			continue // the name was taken since it was looked at
 		case errors.As(err, &ae) && ae.Code == "join_pending":
-			return nil, false, ssoErr("join_pending")
+			return ssoErr("join_pending")
 		case errors.As(err, &ae) && (ae.Code == "join_limit" || ae.Kind == RateLimited):
-			return nil, false, ssoErr("join_limit")
+			return ssoErr("join_limit")
 		}
-		return nil, false, err
+		return err
 	}
 }
 
@@ -404,16 +441,19 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, acce
 			return r, nil, s.ssoRequiredOf(ctx, r.Email)
 		}
 	}
-	p := CreateParams{Username: r.Username, Name: r.Name, Email: r.Email, EmailVerified: true, TakeUnverified: true, Role: role,
+	verified := !r.EmailUnverified && r.Email != ""
+	p := CreateParams{Username: r.Username, Name: r.Name, Email: r.Email, EmailVerified: verified, TakeUnverified: verified, DropTakenEmail: r.EmailUnverified, Role: role,
 		PasswordHash: r.PasswordHash, TenantID: tenant, Terms: r.Terms, JoinRequestID: r.ID, JoinDecidedBy: actor.ID, Via: store.ViaRequest}
 	if r.ProviderID != "" {
 		// Made with a social sign-in: the account is that identity's, with no password.
-		p.Identity = &IdentityParams{ProviderID: r.ProviderID, Subject: r.Subject, Label: r.IdentityLabel, Email: r.Email, EmailTrusted: true}
+		p.Identity = &IdentityParams{ProviderID: r.ProviderID, Subject: r.Subject, Label: r.IdentityLabel, Email: r.Email, EmailTrusted: verified}
 		rt := s.provs.getID(r.ProviderID)
 		if rt == nil || !s.tenantMayUse(ctx, rt, tenant) {
 			return r, nil, coded(409, "provider_unavailable", "The sign-in this request was made with is not available to this organization any more.")
 		}
-		p.VerifiedBy = store.VerifiedByProvider(rt.row.Slug)
+		if verified {
+			p.VerifiedBy = store.VerifiedByProvider(rt.row.Slug)
+		}
 		p.RetryUsername = true
 	}
 	u, err := s.CreateUser(ctx, p)
@@ -430,8 +470,10 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, acce
 	if err != nil {
 		s.log.Warn("could not write a notification", "error", err)
 	}
-	if err := s.sendMail(tenant, mail.KindJoinApproved, r.Lang, r.Email, mail.Vars{Username: u.Username, Org: ref.Name, Link: s.BaseFor(tenant) + "/login"}); err != nil {
-		s.log.Warn("could not queue a message", "reason", err.Error())
+	if r.Email != "" && !r.EmailUnverified {
+		if err := s.sendMail(tenant, mail.KindJoinApproved, r.Lang, r.Email, mail.Vars{Username: u.Username, Org: ref.Name, Link: s.BaseFor(tenant) + "/login"}); err != nil {
+			s.log.Warn("could not queue a message", "reason", err.Error())
+		}
 	}
 	r.State, r.DecidedAt, r.DecidedBy, r.MadeUser, r.PasswordHash = store.JoinApproved, now, actor.ID, u.ID, ""
 	return r, u, nil
@@ -458,8 +500,10 @@ func (s *Service) DenyJoinRequest(ctx context.Context, actor store.User, tenant,
 		return r, err
 	}
 	ref, _ := s.st.TenantRefOf(tenant)
-	if err := s.sendMail(tenant, mail.KindJoinDenied, r.Lang, r.Email, mail.Vars{Username: r.Username, Org: ref.Name}); err != nil {
-		s.log.Warn("could not queue a message", "reason", err.Error())
+	if r.Email != "" && !r.EmailUnverified {
+		if err := s.sendMail(tenant, mail.KindJoinDenied, r.Lang, r.Email, mail.Vars{Username: r.Username, Org: ref.Name}); err != nil {
+			s.log.Warn("could not queue a message", "reason", err.Error())
+		}
 	}
 	r.State, r.DecidedAt, r.DecidedBy, r.PasswordHash = store.JoinDenied, now, actor.ID, ""
 	return r, nil

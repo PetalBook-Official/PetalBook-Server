@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -64,11 +63,12 @@ func TestRegistrationStartsToEndWithTheLinkInTheMail(t *testing.T) {
 		anon.do("GET", "/api/account", nil).want(t, 200, "")
 		anon.personalSpace()
 		anon.do("POST", "/api/register/confirm", map[string]any{"token": tok}).want(t, 404, "not_found")
-		// The acceptance is recorded: when, and which addresses.
-		var terms struct{ At, TermsURL, PrivacyURL string }
-		raw, err := store.GetTermsAccepted(context.Background(), a.st.Q(), mustUserID(t, a, "tang"))
-		if err != nil || json.Unmarshal([]byte(raw), &terms) != nil || terms.TermsURL != "https://notes.example.test/terms" || terms.At == "" {
-			t.Fatalf("%q %v", raw, err)
+		// The acceptance is recorded: the layer, when, and which addresses.
+		var layer, termsURL string
+		var at int64
+		if err := a.st.Q().QueryRow(context.Background(), `SELECT layer, terms_url, accepted FROM terms_acceptances WHERE user_id = ?`, mustUserID(t, a, "tang")).Scan(&layer, &termsURL, &at); err != nil ||
+			layer != "site" || termsURL != "https://notes.example.test/terms" || at == 0 {
+			t.Fatalf("%q %q %d %v", layer, termsURL, at, err)
 		}
 		if rowCount(t, a, `SELECT COUNT(*) FROM registrations`) != 0 {
 			t.Fatal("a used registration stays")

@@ -53,3 +53,14 @@ func WithdrawAccountJoin(ctx context.Context, q Q, userID, id string, now time.T
 	n, err := res.RowsAffected()
 	return r, n > 0, err
 }
+
+// JoinAskedBy reports whether an account has any request to join the tenant on
+// record, whatever became of it (join_requests_user).
+func JoinAskedBy(ctx context.Context, q Q, tenantID, userID string) (bool, error) {
+	var one int
+	err := q.QueryRow(ctx, `SELECT 1 FROM join_requests WHERE user_id = ? AND tenant_id = ? LIMIT 1`, userID, tenantID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}

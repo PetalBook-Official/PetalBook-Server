@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -86,6 +87,11 @@ func (s *Service) autoLink(ctx context.Context, rt *providerRT, c claimed, email
 		default:
 			return nil, nil, ssoErr("registration_closed")
 		}
+		// A tenant that holds every new member for approval keeps the person waiting: no membership, no link,
+		// no session (a person who left it is not asked again: asking is theirs to do).
+		if s.approvalOn(ctx, tenant) {
+			return nil, nil, s.holdAccount(ctx, *u, email, tenant, ip)
+		}
 		if peopleCap, err = s.PeopleCap(ctx, tenant); err != nil {
 			return nil, nil, err
 		}
@@ -142,4 +148,45 @@ func (s *Service) autoLink(ctx context.Context, rt *providerRT, c claimed, email
 	s.Audit(AuditEvent{Kind: "identity_linked", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip,
 		Detail: map[string]any{"provider": rt.row.Slug, "by": "sso_domain", "tenant": tenant}})
 	return u, &link, nil
+}
+
+// holdAccount keeps an existing account's sign-in that would put it in the tenant
+// as a pending request (the tenant holds every new member for approval): the
+// error is ssoWaiting with the token of the waiting page, once: nothing is held again for a person
+// who asked before. Nothing is held for a
+// person who left the tenant or was taken out of it (nil: the sign-in goes on as
+// if the rule had not applied, which is no way in).
+func (s *Service) holdAccount(ctx context.Context, u store.User, email, tenant, ip string) error {
+	declined, err := store.DeclinedTenants(ctx, s.st.Q(), u.ID)
+	if err != nil {
+		return err
+	}
+	if declined[tenant] {
+		return nil
+	}
+	// One who asked before, and was answered, is not asked for again by every sign-in: a request that waits is
+	// said to wait, one that ended leaves the sign-in as it would be without the rule (asking is theirs to do).
+	if asked, err := store.JoinAskedBy(ctx, s.st.Q(), tenant, u.ID); err != nil {
+		return err
+	} else if asked {
+		if _, err := store.PendingJoinOf(ctx, s.st.Q(), tenant, u.ID, s.now()); err == nil {
+			return ssoErr("join_pending")
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		return nil
+	}
+	tok := randomToken()
+	r := store.JoinRequest{TenantID: tenant, UserID: u.ID, Username: u.Username, Name: u.Name, Email: email, Lang: mail.PickLang("", acceptLanguage(ctx)), TokenHash: hashToken(tok)}
+	_, err = s.submitJoin(ctx, r, "", ip)
+	var ae *Error
+	switch {
+	case err == nil:
+		return &ssoWaiting{token: tok}
+	case errors.As(err, &ae) && ae.Code == "join_pending":
+		return ssoErr("join_pending")
+	case errors.As(err, &ae) && (ae.Code == "join_limit" || ae.Kind == RateLimited):
+		return ssoErr("join_limit")
+	}
+	return err
 }

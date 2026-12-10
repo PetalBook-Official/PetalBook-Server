@@ -226,6 +226,10 @@ type Service struct {
 	setupOpenHook atomic.Pointer[func()]
 	// later is the work afterAnswer runs after a request has been answered.
 	later laterQueue
+	// closing is set when Run stops, so that work that waits to start again does not.
+	closing atomic.Bool
+	// terms are the notices of changed terms under way (terms.go).
+	terms termsNotices
 	// mailFault, set by tests (FailMail), refuses a message of a kind as the queue would.
 	mailFault atomic.Pointer[func(kind string) error]
 	settings  atomic.Pointer[settings.Service]
@@ -255,6 +259,9 @@ type cachedUser struct {
 	u store.User
 	// access is what the person holds outside spaces, built with the entry.
 	access authz.Subject
+	// terms is what the person agreed to, by layer (version), read when the entry is
+	// loaded (store.TermsAcceptedBy); the map is shared and never changed.
+	terms  map[string]string
 	loaded time.Time
 }
 
@@ -1033,8 +1040,9 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 					return err
 				}
 			}
-			if p.Terms != "" {
-				if err := store.SetTermsAccepted(ctx, q, cand.ID, p.Terms); err != nil {
+			for _, a := range decodeTerms(p.Terms) {
+				a.UserID = cand.ID
+				if err := store.PutTermsAcceptance(ctx, q, a); err != nil {
 					return err
 				}
 			}

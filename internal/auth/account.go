@@ -946,6 +946,7 @@ func (s *Service) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			s.closing.Store(true)
 			// A delivery that ends now deletes its notice's row, so the store must stay open until it has
 			// (a stuck one is given up on after a few seconds: the row stays and is sent at the next start).
 			select {
@@ -953,6 +954,7 @@ func (s *Service) Run(ctx context.Context) {
 			case <-time.After(5 * time.Second):
 				s.log.Warn("the mail queue did not stop in time")
 			}
+			s.waitTermsNotices(5 * time.Second)
 			s.WaitAfterAnswer() // its audit rows are flushed below
 			s.FlushAudit(context.WithoutCancel(ctx))
 			return

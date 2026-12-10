@@ -106,6 +106,8 @@ var registered = []Kind{
 	{Name: "tenant_deleted", Category: Admin},
 	{Name: "tenant_console_opened", Category: Admin},
 	{Name: "registered", Category: Admin, AddressFields: []string{"email"}},
+	// A person agreed to the terms of the site or of an organisation at a version (5.14).
+	{Name: "terms_accepted", Category: Admin},
 	// Joining by email domain at sign-up (3.6 d5): an account made at once
 	// (auto), a request, its approval or denial by an administrator, the
 	// person withdrawing it, and the domain going (it is cancelled). The

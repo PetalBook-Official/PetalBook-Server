@@ -133,6 +133,8 @@ func (s *Service) RestoreMail(ctx context.Context) error {
 	if restored > 0 {
 		s.log.Info("queued again the notices that were not delivered before the restart", "count", restored)
 	}
+	// The notices of changed terms that were still going out go on from where they were.
+	s.ResumeTermsNotices(ctx)
 	return nil
 }
 

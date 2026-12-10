@@ -67,13 +67,17 @@ const (
 	// one (Vars.Quota, Scope, Limit, Used, Org). Notices without a link.
 	KindQuotaNear = "quota_near"
 	KindQuotaOver = "quota_over"
+	// KindTermsChanged tells a person that the terms of the site, or of an
+	// organisation they are in (Vars.Org), changed and must be agreed to again
+	// (5.14). A notice with no link.
+	KindTermsChanged = "terms_changed"
 )
 
 // Kinds is every kind of message, for the code that classifies them.
 var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -250,6 +254,12 @@ func en(kind string, v Vars) body {
 		return body{subject: "People wait for spaces to be restored on " + v.Site, paras: []string{fmt.Sprintf("On %s, %d%% of the spaces opened in the last 30 days had to be restored first, and the slowest 5%% of those waited %d seconds or more. The server has slowed its reclaiming (it evicts and archives after twice the days, and does not archive below the high band) until the waits fall back. Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the waits. This message is sent at most once a day.", v.Site, v.Percent, v.Seconds)}}
 	case KindQuotaNear, KindQuotaOver:
 		return quotaEN(kind, v)
+	case KindTermsChanged:
+		of := "the terms of " + v.Site
+		if v.Org != "" {
+			of = "the terms of the organization " + v.Org + " on " + v.Site
+		}
+		return body{subject: "The terms changed on " + v.Site, paras: []string{fmt.Sprintf("%s changed. The next time you open %s you will be asked to read them and agree again before you go on. Nothing else is needed now.", capitalize(of), v.Site)}}
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
@@ -330,6 +340,12 @@ func zh(kind string, v Vars) body {
 		return body{subject: v.Site + " 上有人在等空间恢复", paras: []string{fmt.Sprintf("在 %s 上，最近 30 天打开的空间里有 %d%% 要先恢复，其中最慢的 5%% 等了 %d 秒或更久。服务器已放慢回收（闲置天数加倍后才驱逐和归档，高位以下不归档），等待降下来后恢复。请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页显示等待情况。这封信一天最多发一次。", v.Site, v.Percent, v.Seconds)}}
 	case KindQuotaNear, KindQuotaOver:
 		return quotaZH(kind, v)
+	case KindTermsChanged:
+		of := v.Site + " 的服务条款"
+		if v.Org != "" {
+			of = v.Site + " 上组织「" + v.Org + "」的服务条款"
+		}
+		return body{subject: v.Site + " 的条款有变更", paras: []string{fmt.Sprintf("%s有变更。下次打开 %s 时，需要先阅读并重新同意才能继续使用。现在不需要做别的。", of, v.Site)}}
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:
@@ -417,4 +433,12 @@ func quotaZH(kind string, v Vars) body {
 		return body{subject: v.Site + " 上的" + what + "快到上限了", paras: []string{fmt.Sprintf("在 %s 上，%s已用 %s，上限是 %s（已到 80%% 以上）。", v.Site, who, used, limit), next}}
 	}
 	return body{subject: v.Site + " 上的" + what + "超过上限了", paras: []string{fmt.Sprintf("在 %s 上，%s已用 %s，超过了上限 %s。", v.Site, who, used, limit), next}}
+}
+
+// capitalize makes the first letter of a sentence a capital.
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }

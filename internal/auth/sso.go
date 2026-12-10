@@ -1244,6 +1244,10 @@ func (s *Service) ssoLogin(ctx context.Context, rt *providerRT, c claimed, ip st
 	default:
 		return nil, false, nil, ssoErr("registration_closed")
 	}
+	// A tenant that holds every new member for approval keeps the identity in a request instead of making the account.
+	if s.approvalOn(ctx, tenant) {
+		return nil, false, nil, s.holdIdentity(ctx, rt, c, tenant, "", ip)
+	}
 	u, err := s.createFromClaims(ctx, c, "member", "", false, tenant, false, store.ViaSSO)
 	return u, true, nil, err
 }

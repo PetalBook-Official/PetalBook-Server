@@ -52,6 +52,10 @@ type JoinRequest struct {
 	// ProviderID, Subject and IdentityLabel are the identity of the site social
 	// provider a request was made with ("" for a password sign-up).
 	ProviderID, Subject, IdentityLabel string
+	// EmailUnverified: the provider that made the request did not vouch for the
+	// address (5.14, approval of a single sign-in that would join), or gave none
+	// (Email is then "").
+	EmailUnverified bool
 }
 
 // StateAt is the request's state at now: a pending one past its expiry is expired.
@@ -63,13 +67,14 @@ func (r JoinRequest) StateAt(now time.Time) string {
 }
 
 const joinCols = `id, tenant_id, user_id, username, name, email, email_key, domain, password_hash, terms, lang, token_hash, state,
-	created, expires, decided_at, decided_by, made_user, provider_id, subject, identity_label`
+	created, expires, decided_at, decided_by, made_user, provider_id, subject, identity_label, email_unverified`
 
 func scanJoin(sc interface{ Scan(...any) error }) (JoinRequest, error) {
 	var r JoinRequest
-	var cr, ex, de int64
+	var cr, ex, de, unv int64
 	err := sc.Scan(&r.ID, &r.TenantID, &r.UserID, &r.Username, &r.Name, &r.Email, &r.EmailKey, &r.Domain, &r.PasswordHash, &r.Terms, &r.Lang,
-		&r.TokenHash, &r.State, &cr, &ex, &de, &r.DecidedBy, &r.MadeUser, &r.ProviderID, &r.Subject, &r.IdentityLabel)
+		&r.TokenHash, &r.State, &cr, &ex, &de, &r.DecidedBy, &r.MadeUser, &r.ProviderID, &r.Subject, &r.IdentityLabel, &unv)
+	r.EmailUnverified = unv != 0
 	r.Created, r.Expires, r.DecidedAt = fromMS(cr), fromMS(ex), optFromMS(de)
 	return r, err
 }
@@ -101,9 +106,9 @@ func InsertJoinRequest(ctx context.Context, q Q, r JoinRequest, now time.Time) e
 		return err
 	}
 	return atomically(ctx, q, func(q Q) error {
-		_, err := q.Exec(ctx, `INSERT INTO join_requests(`+joinCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, '', '', ?, ?, ?)`,
+		_, err := q.Exec(ctx, `INSERT INTO join_requests(`+joinCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, '', '', ?, ?, ?, ?)`,
 			r.ID, r.TenantID, r.UserID, r.Username, r.Name, r.Email, r.EmailKey, r.Domain, r.PasswordHash, r.Terms, r.Lang, r.TokenHash,
-			ms(r.Created), ms(r.Expires), r.ProviderID, r.Subject, r.IdentityLabel)
+			ms(r.Created), ms(r.Expires), r.ProviderID, r.Subject, r.IdentityLabel, b2i(r.EmailUnverified))
 		if on, ok := UniqueOn(err); ok {
 			if strings.Contains(on, "username") {
 				return ErrJoinUsername

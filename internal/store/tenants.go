@@ -607,8 +607,14 @@ func (s *Store) DeleteTenant(ctx context.Context, id string) error {
 		if _, err := q.Exec(ctx, `DELETE FROM roles WHERE tenant_id = ?`, id); err != nil {
 			return err
 		}
-		// Pending registrations are deleted with it.
+		// Pending registrations are deleted with it, and what people agreed to of its terms.
 		if _, err := q.Exec(ctx, `DELETE FROM registrations WHERE tenant_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM terms_acceptances WHERE layer = ?`, id); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM terms_notices WHERE layer = ?`, id); err != nil {
 			return err
 		}
 		// The providers the tenant owns go (their linked accounts with them); one that

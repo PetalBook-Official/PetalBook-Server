@@ -66,6 +66,10 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// Agreeing again to changed terms (5.14): the person's own agreement (a token cannot agree for them), and the count of who has agreed,
+	// which the acting organisation's settings readers see.
+	"POST /api/account/terms": {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/admin/terms":    {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// An organisation's own address (5.14): its hosts are the organisation's settings (read, write); the proxy's ask and the page that
 	// receives a handoff ticket are public (the ticket decides); making a ticket is the session's own; no token does any of it.
 	"GET /api/admin/tenant/hosts":               {"ok", "ok", "403 forbidden", "403 token_scope"},
