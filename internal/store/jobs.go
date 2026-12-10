@@ -345,3 +345,26 @@ func ListJobs(ctx context.Context, q Q, sc Scope, f JobFilter) (out []*Job, next
 	}
 	return out, next, nil
 }
+
+// LastJobCreated is when the newest job of a kind that belongs to the tenant was
+// made, whatever became of it (false when there is none): one read of
+// jobs_tenant. The daily pass of a kind that runs once a day asks it.
+func LastJobCreated(ctx context.Context, q Q, tenant, kind string) (time.Time, bool, error) {
+	var at int64
+	err := q.QueryRow(ctx, `SELECT created FROM jobs WHERE tenant_id = ? AND kind = ? ORDER BY created DESC, id DESC LIMIT 1`, tenant, kind).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	return fromMS(at), err == nil, err
+}
+
+// JobLockHeld says whether a queued or running job holds the lock key: one read
+// of jobs_lock.
+func JobLockHeld(ctx context.Context, q Q, key string) (bool, error) {
+	var one int
+	err := q.QueryRow(ctx, `SELECT 1 FROM jobs WHERE lock_key = ? AND state IN ('queued', 'running') LIMIT 1`, key).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}

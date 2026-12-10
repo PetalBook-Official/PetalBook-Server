@@ -243,8 +243,12 @@ type Options struct {
 	// ("recycle:rows", "recycle:moved-space", "restore:marked", "purge:marked",
 	// ...); an error it returns stops there as a crash would (tests).
 	RecycleEvery time.Duration
-	PurgePause   time.Duration
-	RecycleHook  func(step string) error
+	// AutoCleanEvery is how often the daily cleanup of attachments no page
+	// refers to looks whether a day has passed since the last run (default an
+	// hour; negative turns it off).
+	AutoCleanEvery time.Duration
+	PurgePause     time.Duration
+	RecycleHook    func(step string) error
 	// Rename replaces os.Rename for the moves of the recycle bin (tests: a
 	// rename that answers EXDEV, as one across filesystems does).
 	Rename func(oldpath, newpath string) error
@@ -388,19 +392,20 @@ type Manager struct {
 	remoteMu sync.Mutex      // one connect, disconnect or key change at a time
 	pullWake chan struct{}   // a space with a remote was just opened: pull it now
 
-	st      storageState  // the storage policy (storage.go) and its caches
-	ev      evictState    // eviction and restoring (evict.go)
-	cs      cacheStates   // cache states in memory (partial.go)
-	hc      hostChecks    // the hosts that could not be asked lately (hosts.go)
-	as      assetState    // attachment repositories and their cache (assets.go)
-	bk      bucketState   // the site's bucket for attachments (bucket.go)
-	sm      storageMoves  // the moves between storage modes under way here (storagemove.go)
-	recycle recycleState  // the recycle bin (recycle.go)
-	exp     exportState   // exports (export.go)
-	pr      pressureState // the storage pressure controller (pressure.go)
-	pf      prefetchState // the prefetch of what people come back to (prefetch.go)
-	wt      waitStats     // the waits people see (waits.go)
-	vs      visitState    // the visits noted and not written yet (prefs.go)
+	st      storageState   // the storage policy (storage.go) and its caches
+	ev      evictState     // eviction and restoring (evict.go)
+	cs      cacheStates    // cache states in memory (partial.go)
+	hc      hostChecks     // the hosts that could not be asked lately (hosts.go)
+	as      assetState     // attachment repositories and their cache (assets.go)
+	bk      bucketState    // the site's bucket for attachments (bucket.go)
+	sm      storageMoves   // the moves between storage modes under way here (storagemove.go)
+	recycle recycleState   // the recycle bin (recycle.go)
+	auto    autoCleanState // the daily cleanup of attachments no page refers to (autoclean.go)
+	exp     exportState    // exports (export.go)
+	pr      pressureState  // the storage pressure controller (pressure.go)
+	pf      prefetchState  // the prefetch of what people come back to (prefetch.go)
+	wt      waitStats      // the waits people see (waits.go)
+	vs      visitState     // the visits noted and not written yet (prefs.go)
 	// jobs is the runner of the exports, the recycle actions and the moves of
 	// attachments (jobs.go).
 	jobsMu   sync.Mutex
@@ -815,6 +820,27 @@ func (m *Manager) Acquire(ctx context.Context, id string) (*space.Space, func(),
 
 // acquire is Acquire; admin lets the administration reach a disabled space.
 func (m *Manager) acquire(ctx context.Context, id string, admin bool) (*space.Space, func(), error) {
+	return m.acquireAs(ctx, id, admin, false)
+}
+
+// AcquireQuiet is Acquire for background work that is no use of the space: it
+// leaves the space's recency (what the idle close and the least recently used
+// order read) as it was, so a pass over many spaces does not push out the ones
+// people are using. A space it had to open is the first to be closed again.
+func (m *Manager) AcquireQuiet(ctx context.Context, id string) (*space.Space, func(), error) {
+	if m.single != nil {
+		return m.Acquire(ctx, id)
+	}
+	if !page.ValidID(id) {
+		return nil, nil, ErrNotFound
+	}
+	if err := m.loadDisabled(ctx); err != nil {
+		return nil, nil, err
+	}
+	return m.acquireAs(ctx, id, false, true)
+}
+
+func (m *Manager) acquireAs(ctx context.Context, id string, admin, quiet bool) (*space.Space, func(), error) {
 	noClone := false // the space was found without its clone once: restored, and tried once more
 	for {
 		// An evicted space has no files: they are restored first, outside the
@@ -863,7 +889,9 @@ func (m *Manager) acquire(ctx context.Context, id string, admin bool) (*space.Sp
 			opener = true
 		}
 		e.refs++
-		e.last = m.opt.Now()
+		if !quiet {
+			e.last = m.opt.Now()
+		}
 		m.mu.Unlock()
 		if opener {
 			// Opening can take as long as an index rebuild, and wait for a
@@ -895,6 +923,9 @@ func (m *Manager) acquire(ctx context.Context, id string, admin bool) (*space.Sp
 			return nil, nil, e.err
 		}
 		var once sync.Once
+		if quiet {
+			return e.sp, func() { once.Do(func() { m.unrefQuiet(e) }) }, nil
+		}
 		return e.sp, func() { once.Do(func() { m.unref(e) }) }, nil
 	}
 }
@@ -998,6 +1029,13 @@ func (m *Manager) unref(e *opening) {
 	m.mu.Lock()
 	e.refs--
 	e.last = m.opt.Now()
+	m.mu.Unlock()
+}
+
+// unrefQuiet lets go of a space held by AcquireQuiet, leaving its recency alone.
+func (m *Manager) unrefQuiet(e *opening) {
+	m.mu.Lock()
+	e.refs--
 	m.mu.Unlock()
 }
 
@@ -1631,6 +1669,10 @@ func (m *Manager) Run(ctx context.Context) {
 	visited := make(chan struct{})
 	go func() { defer close(visited); m.RunVisits(ctx) }()
 	defer func() { <-visited }()
+	// The daily cleanup of attachments no page refers to also serves the one space of single-user mode.
+	cleaned := make(chan struct{})
+	go func() { defer close(cleaned); m.RunAutoClean(ctx) }()
+	defer func() { <-cleaned }()
 	if m.single != nil {
 		<-ctx.Done()
 		return
@@ -1648,6 +1690,7 @@ func (m *Manager) Run(ctx context.Context) {
 	hosted := make(chan struct{})
 	go func() { defer close(hosted); m.RunHostChecks(ctx) }()
 	defer func() { <-hosted }()
+
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {

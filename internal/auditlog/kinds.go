@@ -187,6 +187,8 @@ var registered = []Kind{
 	// commit), and put back within the 30 days they are offered for.
 	{Name: "attachments_removed", Category: Data},
 	{Name: "attachments_restored", Category: Data},
+	// A space's own values of the automatic cleanup of those files were changed.
+	{Name: "attachments_auto_cleanup_changed", Category: Admin},
 	// A space's icon was set or removed (3.9).
 	{Name: "space_icon_changed", Category: Admin},
 	{Name: "space_viewed", Sensitive: true, Category: Data},

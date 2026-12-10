@@ -66,6 +66,10 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// The space's own values of the automatic cleanup of attachments: read by whoever reads the space (a token too),
+	// changed by those who manage it; a token cannot change it.
+	"GET /api/spaces/{space}/attachments/auto-cleanup": {"403 no_permission", "403 no_permission", "ok", "ok"},
+	"PUT /api/spaces/{space}/attachments/auto-cleanup": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	// The headings of a page, for links to a heading (5.8): as the page's links.
 	"GET /api/spaces/{space}/pages/{id}/headings": {"403 no_permission", "403 no_permission", "ok", "ok"},
 	// The site's bucket for attachments (5.5): the site's storage administrators; never a token's.

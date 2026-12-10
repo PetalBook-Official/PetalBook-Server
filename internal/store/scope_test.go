@@ -235,6 +235,7 @@ var scopeAllowlist = map[string]string{
 	"SpaceTenantAny":    "the tenant of a space the server records, live or recycled, by its id (the audit of a deletion in the site's organisation)",
 	"SpaceKnown":        "whether the server has a space, by an id read from a repository of the site's organisation (the rebuild)",
 	"QueueSizeNow":      "puts a space the server just moved or rebuilt first in the queue of the background measurement, by its id",
+	"AutoCleanSpaces":   "background job: the daily cleanup of attachments no page refers to goes through one tenant's spaces at a time, by the tenant id the server lists itself",
 	"PersonInTenant":    "whether the administrator who runs a rebuild is in the tenant a repository names, by ids",
 }
 
