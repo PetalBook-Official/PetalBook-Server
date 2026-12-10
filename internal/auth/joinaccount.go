@@ -105,7 +105,12 @@ func (s *Service) Joinable(ctx context.Context, u store.User) ([]Joinable, error
 	for _, c := range cands {
 		j := Joinable{Domain: c.domain, Join: c.mode}
 		j.Tenant, _ = s.st.TenantRefOf(c.tenant)
-		if c.mode == store.JoinModeRequest {
+		// A domain that joins at once, in an organisation that holds its new members for approval, is a request.
+		held := c.mode == store.JoinModeAuto && s.approvalOn(ctx, c.tenant)
+		if held {
+			j.Join = store.JoinModeRequest
+		}
+		if c.mode == store.JoinModeRequest || held {
 			if r, err := store.PendingJoinOf(ctx, s.st.Q(), c.tenant, u.ID, s.now()); err == nil {
 				j.Request = s.joinStatus(ctx, r)
 			} else if !errors.Is(err, store.ErrNotFound) {
@@ -153,7 +158,7 @@ func (s *Service) RequestJoinAs(ctx context.Context, u store.User, tenant, ip st
 	c := cands[i]
 	out := &JoinOutcome{}
 	out.Tenant, _ = s.st.TenantRefOf(tenant)
-	if c.mode == store.JoinModeAuto {
+	if c.mode == store.JoinModeAuto && !s.approvalOn(ctx, tenant) {
 		if _, err := s.joinAccountNow(ctx, u, c, false, ip); err != nil {
 			return nil, err
 		}
@@ -264,8 +269,31 @@ func (s *Service) joinByDomain(ctx context.Context, userID, ip string) {
 		if declined[c.tenant] {
 			continue
 		}
+		if s.approvalOn(ctx, c.tenant) {
+			s.holdAutomatic(ctx, *u, c, ip)
+			continue
+		}
 		if _, err := s.joinAccountNow(ctx, *u, c, true, ip); err != nil {
 			s.log.Info("a domain did not join a person", "user", userID, "tenant", c.tenant, "error", err)
 		}
+	}
+}
+
+// holdAutomatic is a domain's automatic join, at the person's sign-in, in an
+// organisation that holds its new members for approval: it becomes a pending
+// request, once. A person who asked before (whatever became of it) is not asked
+// again at every sign-in: asking again is theirs to do (RequestJoinAs). A failure
+// is logged and never stops the sign-in.
+func (s *Service) holdAutomatic(ctx context.Context, u store.User, c joinCandidate, ip string) {
+	if asked, err := store.JoinAskedBy(ctx, s.st.Q(), c.tenant, u.ID); err != nil {
+		s.log.Warn("could not look for the requests of a person", "user", u.ID, "error", err)
+		return
+	} else if asked {
+		return
+	}
+	r := store.JoinRequest{TenantID: c.tenant, UserID: u.ID, Username: u.Username, Name: u.Name, Email: c.row.Email, Domain: c.domain,
+		Lang: mail.PickLang("", acceptLanguage(ctx)), TokenHash: hashToken(randomToken())}
+	if _, err := s.submitJoin(ctx, r, "", ip); err != nil {
+		s.log.Info("a domain did not ask for a person to join", "user", u.ID, "tenant", c.tenant, "error", err)
 	}
 }

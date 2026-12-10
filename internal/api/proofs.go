@@ -29,6 +29,8 @@ var proofFree = map[string]bool{
 	"PUT /api/session/tenant": true,
 	// Carrying the session to another host (5.14) is the session's own; what an organisation asks is asked on the other side.
 	"POST /api/session/handoff": true,
+	// Agreeing to changed terms needs no organisation's proof, whichever the request acts in (terms.go).
+	"POST /api/account/terms": true,
 	// Leaving an organisation needs none of its proofs: nobody is kept in by what they cannot verify.
 	"GET /api/account/tenants/{tenant}/leave": true,
 	"POST /api/account/invites/accept":        true,
@@ -70,6 +72,8 @@ var proofFree = map[string]bool{
 // reaches none of them.
 var scopedRoutes = map[string]bool{
 	"GET /api/meta": true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
+	// A session on the organisation's host agrees to its terms there.
+	"POST /api/account/terms": true,
 	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/search": true,
 	"GET /api/groups": true, "GET /api/people": true, "GET /api/settings": true,
 	"GET /api/notifications": true, "GET /api/notifications/unread": true, "POST /api/notifications/read": true,
@@ -154,7 +158,17 @@ func (s *server) proofFor(c *call, tenant string) store.Proof {
 }
 
 // closed reports that the request's session may not act in the tenant now.
-func (s *server) closed(c *call, tenant string) bool { return !s.gateOf(c, tenant).Open() }
+func (s *server) closed(c *call, tenant string) bool {
+	if !s.gateOf(c, tenant).Open() {
+		return true
+	}
+	// A context whose terms the person has not agreed to lists nothing either (terms.go).
+	if s.single || s.auth == nil || c.self == nil {
+		return false
+	}
+	due, err := s.auth.TermsDue(c.r.Context(), c.self.User.ID, tenant)
+	return err != nil || due != nil
+}
 
 // enter reports whether the request's session may act in the tenant; it
 // answers the refusal otherwise: 403 tenant_sso_required with start, 403
@@ -163,12 +177,14 @@ func (s *server) closed(c *call, tenant string) bool { return !s.gateOf(c, tenan
 func (s *server) enter(c *call, tenant string) bool {
 	g := s.gateOf(c, tenant)
 	if g.Open() {
-		return true
+		// Open to the session: then to the person, who has agreed to its terms (terms.go).
+		return s.termsGate(c, tenant)
 	}
 	// An emergency proof reaches the routes emergencyRoutes lists, and no other.
 	if g.Code == auth.GateEmergency && c.emergencyOK {
 		c.emergencyIn = tenant
-		return true
+		// An emergency proof is a way into the organisation, not out of its terms (terms.go).
+		return s.termsGate(c, tenant)
 	}
 	e := g.Error()
 	body := errorBody{Error: e.Code, Message: e.Msg, Tenant: g.Tenant, Start: g.Start}

@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"petalbook.app/server/internal/store"
 )
@@ -17,11 +19,18 @@ const (
 	RegistrationMode    = "registration.mode"
 	RegistrationDomains = "registration.domains"
 	RegistrationPerHour = "registration.perHour"
-	LegalTermsURL       = "legal.termsUrl"
-	LegalPrivacyURL     = "legal.privacyUrl"
-	DailyOwn            = "daily.own"
-	DailyAPI            = "daily.api"
-	DailyDefault        = "daily.default"
+	// RegistrationApproval holds every new membership that someone starts themselves
+	// (a registration, a single sign-on that would join, a domain's automatic join,
+	// an account joining by domain) as a request its administrators decide (5.14).
+	RegistrationApproval = "registration.approval"
+	LegalTermsURL        = "legal.termsUrl"
+	LegalPrivacyURL      = "legal.privacyUrl"
+	// LegalVersion names the version of a layer's terms: when it changes, everyone
+	// the layer applies to agrees again (5.14). At most MaxLegalVersion characters.
+	LegalVersion = "legal.version"
+	DailyOwn     = "daily.own"
+	DailyAPI     = "daily.api"
+	DailyDefault = "daily.default"
 
 	// AttachmentsAutoCleanup is whether the server removes, once a day, the
 	// attachments of a space that no page refers to, and AttachmentsAutoCleanupDays
@@ -316,8 +325,10 @@ func baseDefinitions() []*Def {
 		{Key: RegistrationDomains, Kind: List, Layers: []Layer{Site, Tenant}, Default: []string{}, Lower: Lower{Mode: Allow}, Check: checkDomains},
 		{Key: RegistrationPerHour, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(50), Min: 1, Max: 10000,
 			Lower: Lower{Mode: Restrict, Max: i64(50)}, Strict: StrictLower},
+		{Key: RegistrationApproval, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}, Strict: StrictHigher},
 		{Key: LegalTermsURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
 		{Key: LegalPrivacyURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
+		{Key: LegalVersion, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkLegalVersion},
 		// What a space may do with the daily text (2.3's allow switches).
 		{Key: DailyOwn, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: DailyAPI, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: true, Lower: Lower{Mode: Allow}},
@@ -533,6 +544,24 @@ func checkHTTPS(v any) (any, error) {
 	u, err := url.Parse(s)
 	if err != nil || u.Scheme != "https" || u.Host == "" || len(s) > 500 || u.User != nil {
 		return nil, bad("an https address, or \"\"")
+	}
+	return s, nil
+}
+
+// MaxLegalVersion is the longest legal.version.
+const MaxLegalVersion = 40
+
+// checkLegalVersion is a version of a layer's terms: 0 to MaxLegalVersion
+// characters, no control characters; surrounding spaces are dropped.
+func checkLegalVersion(v any) (any, error) {
+	s := strings.TrimSpace(v.(string))
+	if utf8.RuneCountInString(s) > MaxLegalVersion {
+		return nil, bad("at most 40 characters")
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return nil, bad("no control characters")
+		}
 	}
 	return s, nil
 }

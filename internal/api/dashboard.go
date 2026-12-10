@@ -599,7 +599,7 @@ func (d *dashCall) attention() (dashAttention, error) {
 		add(d.item(attOrgOver, store.Capped{Items: refs[:min(len(refs), dashSample)], Count: len(refs)}))
 	}
 	// Requests to join, waiting (an organisation's).
-	if !d.site && s.dashCan(c, authz.TenantUsersManage, d.tenant) && s.dashFeature(d.ctx, d.tenant, settings.FeatureDomains) {
+	if !d.site && s.dashCan(c, authz.TenantUsersManage, d.tenant) && (s.dashFeature(d.ctx, d.tenant, settings.FeatureDomains) || s.auth != nil && s.auth.ApprovalOn(d.ctx, d.tenant)) {
 		jr, err := store.PendingJoins(d.ctx, d.q, d.tenant, d.now, dashSample)
 		if err != nil {
 			return out, err

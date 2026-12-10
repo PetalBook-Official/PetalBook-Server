@@ -143,7 +143,7 @@ func (s *server) readChange(c *call, tenantLayer bool) (settings.Change, string,
 	}
 	var ch settings.Change
 	for k := range req {
-		if k != "value" && k != "lower" && k != "confirm" && !(tenantLayer && (k == "siteLock" || k == "siteRule")) {
+		if k != "value" && k != "lower" && k != "confirm" && k != "notify" && !(tenantLayer && (k == "siteLock" || k == "siteRule")) {
 			writeError(c.w, http.StatusBadRequest, "invalid", "Unknown field "+k+".")
 			return ch, "", false
 		}
@@ -153,6 +153,13 @@ func (s *server) readChange(c *call, tenantLayer bool) (settings.Change, string,
 	if raw, ok := req["confirm"]; ok && json.Unmarshal(raw, &tok) != nil {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Confirm is the token of POST /api/admin/confirm.")
 		return ch, "", false
+	}
+	// notify asks for a mail to everyone a changed legal.version applies to (terms.go).
+	if raw, ok := req["notify"]; ok {
+		if json.Unmarshal(raw, &c.notify) != nil {
+			writeError(c.w, http.StatusBadRequest, "invalid", "Notify is true or false.")
+			return ch, "", false
+		}
 	}
 	if raw, ok := req["value"]; ok {
 		ch.HasValue = true
@@ -186,6 +193,10 @@ func (s *server) readChange(c *call, tenantLayer bool) (settings.Change, string,
 	}
 	if !ch.HasValue && !ch.HasLower && !ch.HasSiteLock && !ch.HasSiteRule {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Give value, lower, siteLock, siteRule or any of them.")
+		return ch, "", false
+	}
+	if c.notify && c.r.PathValue("key") != settings.LegalVersion {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Notify is for "+settings.LegalVersion+" only.")
 		return ch, "", false
 	}
 	return ch, tok, true
@@ -289,6 +300,7 @@ func (s *server) adminPutSetting(c *call) {
 		s.failSetting(c, err)
 		return
 	}
+	s.termsChanged(c, store.SiteLayer, termsVersionOf(before, false), termsVersionOf(after, false))
 	kind := "setting_changed"
 	if key == settings.StorageSiteBudget || key == settings.StorageAdvanced {
 		// The storage budget and its advanced section have a kind of their own.
@@ -407,6 +419,7 @@ func (s *server) adminPutTenantSetting(c *call) {
 		s.failSetting(c, err)
 		return
 	}
+	s.termsChanged(c, t.ID, termsVersionOf(before, true), termsVersionOf(after, true))
 	detail := map[string]any{"key": key, "layer": "tenant", "from": before.Tenant, "to": after.Tenant}
 	if ch.HasSiteRule {
 		// A rule for the tenant: its source and window.

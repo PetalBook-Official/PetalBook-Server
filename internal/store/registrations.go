@@ -320,22 +320,6 @@ func DeleteOldEmailTokens(ctx context.Context, q Q, before time.Time) (int64, er
 	return res.RowsAffected()
 }
 
-// SetTermsAccepted records what a person accepted when they registered.
-func SetTermsAccepted(ctx context.Context, q Q, userID, terms string) error {
-	res, err := q.Exec(ctx, `UPDATE users SET terms_accepted = ? WHERE id = ?`, terms, userID)
-	return oneRow(res, err)
-}
-
-// GetTermsAccepted is the JSON recorded by SetTermsAccepted ("" for none).
-func GetTermsAccepted(ctx context.Context, q Q, userID string) (string, error) {
-	var t string
-	err := q.QueryRow(ctx, `SELECT terms_accepted FROM users WHERE id = ?`, userID).Scan(&t)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return t, err
-}
-
 // AnyLayeredValue reports whether a record of the layer holds exactly this
 // JSON value for the key (any layer id): used to ask whether any tenant has
 // stored "true" for a setting.

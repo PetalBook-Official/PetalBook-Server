@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -395,11 +394,12 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		}
 		return nil
 	}
-	var terms string
-	if rules.TermsURL != "" || rules.PrivacyURL != "" {
-		b, _ := json.Marshal(map[string]string{"at": rfc3339(s.now()), "termsUrl": rules.TermsURL, "privacyUrl": rules.PrivacyURL})
-		terms = string(b)
+	// What the person agrees to by registering: the versions in force of every layer that applies to them.
+	inForce, err := s.TermsInForce(ctx, p.TenantID)
+	if err != nil {
+		return err
 	}
+	terms := encodeTerms(inForce)
 	tok := randomToken()
 	now := s.now().UTC()
 	r := store.Registration{TenantID: p.TenantID, Username: username, Name: name, Email: email, PasswordHash: hash, TokenHash: hashToken(tok),
@@ -433,8 +433,10 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	switch {
 	case org:
 		kind = mail.KindRegisterOrg
-	case joinMode == store.JoinModeRequest:
+	case joinMode == store.JoinModeRequest || p.TenantID != store.DefaultTenantID && s.approvalOn(ctx, p.TenantID):
 		kind, orgName = mail.KindRegisterJoinRequest, s.tenantName(p.TenantID)
+	case !org && s.approvalOn(ctx, p.TenantID):
+		kind = mail.KindRegisterJoinRequest // the site's own, held for its administrators: no organisation named
 	case joining:
 		kind, orgName = mail.KindRegisterJoin, s.tenantName(p.TenantID)
 	}
@@ -662,7 +664,9 @@ func (s *Service) RegisterConfirm(ctx context.Context, token, lang, ip string) (
 	if err := s.ssoRequired(ctx, reg.Email); err != nil {
 		return nil, err
 	}
-	if joinMode == store.JoinModeRequest {
+	// A registration the tenant holds for approval (registration.approval), like a domain that asks, waits for its
+	// administrators instead of making the account (an organisation of the person's own is no one's to approve).
+	if joinMode == store.JoinModeRequest || !org && s.approvalOn(ctx, reg.TenantID) {
 		req, err := s.requestJoin(ctx, reg, mail.PickLang(lang, ""), ip)
 		if err != nil {
 			return nil, err

@@ -389,7 +389,7 @@ func calledFrom(suffix string) bool {
 // or a verification. Every other one answers 403 session_scoped, a new one too.
 var scopedAllowed = map[string]bool{
 	"GET /api/meta": true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
-	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/search": true,
+	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/search": true, "POST /api/account/terms": true,
 	"GET /api/groups": true, "GET /api/people": true, "GET /api/settings": true,
 	"GET /api/notifications": true, "GET /api/notifications/unread": true, "POST /api/notifications/read": true,
 	"GET /api/auth/providers": true, "POST /api/auth/discover": true, "GET /api/captcha": true,

@@ -33,18 +33,44 @@ const mailKeep = 24 * time.Hour
 // start, since it was not delivered. A failed insert does not stop the send: the
 // notice then goes without being kept, and the failure is logged by the queue.
 func (s *Service) enqueueKept(route, sender, kind string, msg mail.Message) error {
+	return s.enqueueKeptWith(route, sender, kind, msg, nil)
+}
+
+// enqueueKeptWith is enqueueKept with also: work that must stand or fall with the
+// message's row, run in the same transaction that writes it (the notice of
+// changed terms moves its place on there, so a restart never sends one twice
+// nor skips one). An error from it refuses the message. A message that is not
+// kept in the table runs it on its own, after the queue took the message.
+func (s *Service) enqueueKeptWith(route, sender, kind string, msg mail.Message, also func(q store.Q) error) error {
+	plain := func() error {
+		if err := s.mail.EnqueueVia(route, sender, securityMail(kind), msg); err != nil {
+			return err
+		}
+		if also != nil {
+			return also(s.st.Q())
+		}
+		return nil
+	}
 	if !mailKinds[kind].durable {
-		return s.mail.EnqueueVia(route, sender, securityMail(kind), msg)
+		return plain()
 	}
 	if !s.keepable(msg) {
 		s.log.Warn("a notice of a durable kind carries a link other than the sign-in page; it is sent from memory only", "kind", kind)
-		return s.mail.EnqueueVia(route, sender, securityMail(kind), msg)
+		return plain()
 	}
 	msg.ID = s.newID()
 	row := store.MailOutboxRow{ID: msg.ID, Kind: kind, Route: route, Owner: sender, Security: securityMail(kind),
 		To: msg.To, Subject: msg.Subject, Text: msg.Text, HTML: msg.HTML, FromName: msg.FromName, Queued: s.now()}
 	return s.mail.EnqueueDurable(route, sender, row.Security, msg, func() error {
-		return store.InsertMailOutbox(context.Background(), s.st.Q(), row)
+		if also == nil {
+			return store.InsertMailOutbox(context.Background(), s.st.Q(), row)
+		}
+		return s.st.Tx(context.Background(), func(q store.Q) error {
+			if err := store.InsertMailOutbox(context.Background(), q, row); err != nil {
+				return err
+			}
+			return also(q)
+		})
 	})
 }
 
@@ -133,6 +159,8 @@ func (s *Service) RestoreMail(ctx context.Context) error {
 	if restored > 0 {
 		s.log.Info("queued again the notices that were not delivered before the restart", "count", restored)
 	}
+	// The notices of changed terms that were still going out go on from where they were.
+	s.ResumeTermsNotices(ctx)
 	return nil
 }
 

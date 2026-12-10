@@ -383,6 +383,8 @@ var mailKinds = map[string]mailClass{
 	// The notice that usage came near a limit or went over it: ordinary mail (by the organisation's own sender if
 	// it has one, held to its allowance), with no link, so it is kept across a restart.
 	mail.KindQuotaNear: {false, false, true}, mail.KindQuotaOver: {false, false, true},
+	// The notice that terms changed (5.14): ordinary mail with no link, so it is kept across a restart.
+	mail.KindTermsChanged: {false, false, true},
 	mail.KindEmailChanged: {true, false, true}, mail.KindEmailAdded: {true, false, true}, mail.KindEmailRemoved: {true, false, true}, mail.KindEmailPrimary: {true, false, true},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.
@@ -465,6 +467,11 @@ func (s *Service) enqueueFor(tenant, kind string, msg mail.Message) error {
 // never on an account or an address. The queue remembers the route, so a retry
 // uses the same sender.
 func (s *Service) enqueueAs(sender, charged, kind string, msg mail.Message) error {
+	return s.enqueueAsWith(sender, charged, kind, msg, nil)
+}
+
+// enqueueAsWith is enqueueAs with also (see enqueueKeptWith).
+func (s *Service) enqueueAsWith(sender, charged, kind string, msg mail.Message, also func(q store.Q) error) error {
 	var route string
 	var ok bool
 	if securityMail(kind) {
@@ -484,7 +491,7 @@ func (s *Service) enqueueAs(sender, charged, kind string, msg mail.Message) erro
 	if viaSite && msg.FromName == "" {
 		msg.FromName = s.siteFromName(sender)
 	}
-	if err := s.enqueueKept(route, sender, kind, msg); err != nil {
+	if err := s.enqueueKeptWith(route, sender, kind, msg, also); err != nil {
 		release()
 		return err
 	}
@@ -503,6 +510,11 @@ func (s *Service) OverLimit(tenant, key string, limit int64) {
 // sendMail renders a message and queues it, for a tenant ("" for none): the
 // tenant's mail is held to rate.mailPerDay and counted (see enqueueFor).
 func (s *Service) sendMail(tenant, kind, lang, to string, v mail.Vars) error {
+	return s.sendMailWith(tenant, kind, lang, to, v, nil)
+}
+
+// sendMailWith is sendMail with also: see enqueueKeptWith.
+func (s *Service) sendMailWith(tenant, kind, lang, to string, v mail.Vars, also func(q store.Q) error) error {
 	v.Site = s.siteName()
 	m := mail.Render(kind, lang, v)
 	m.To = to
@@ -511,7 +523,7 @@ func (s *Service) sendMail(tenant, kind, lang, to string, v mail.Vars) error {
 		err = (*f)(kind)
 	}
 	if err == nil {
-		err = s.enqueueAs(tenant, tenant, kind, m)
+		err = s.enqueueAsWith(tenant, tenant, kind, m, also)
 	}
 	switch {
 	case err == nil:

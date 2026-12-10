@@ -65,8 +65,8 @@ CREATE INDEX tenants_created_by ON tenants(created_by) WHERE created_by <> '';
 -- alone, which does not count for merging a sign-in by address).
 -- The person's role and who gave it are the membership's (tenant_members): the
 -- account has none of its own.
--- terms_accepted is JSON (at, termsUrl, privacyUrl; '' when never asked), quota
--- a person's own limits (JSON; '' follows the tenant and the site).
+-- quota is a person's own limits (JSON; '' follows the tenant and the site). What
+-- a person agreed to is terms_acceptances (below).
 -- deleted_at is when the person was deleted (NULL for everyone else) and
 -- recycle_item the item that holds what was taken from them; delete_pending is
 -- a deletion under way (JSON, '' when none is). last_active (a session or a
@@ -86,7 +86,6 @@ CREATE TABLE users (
   passkey_required  BIGINT NOT NULL DEFAULT 0,
   remote_exempt     BIGINT NOT NULL DEFAULT 0,
   site_admin        BIGINT NOT NULL DEFAULT 0,
-  terms_accepted    TEXT COLLATE "C" NOT NULL DEFAULT '',
   quota             TEXT COLLATE "C" NOT NULL DEFAULT '',
   deleted_at        BIGINT,
   recycle_item      TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -1618,7 +1617,13 @@ CREATE INDEX session_handoffs_expires ON session_handoffs(expires);
 -- the administrator who approved or denied it ('' otherwise). A request made by
 -- a site social provider's sign-in has no password; it holds the identity
 -- (provider_id, subject, identity_label) the approval links to the account,
--- cleared with the password hash when the request is decided.
+-- cleared with the password hash when the request is decided. email_unverified
+-- marks a request held for an organisation's single sign-on (5.14 part 2) whose
+-- provider did not vouch for the address (or gave none: email '', and email_key
+-- names the identity instead): the account the approval makes then has the
+-- address unverified, or none. email_relay marks an address the provider vouched
+-- for that is a relay (Apple's): it never takes the address from an account that
+-- holds it unverified, as a sign-in that made the account at once would not.
 CREATE TABLE join_requests (
   id            TEXT COLLATE "C" PRIMARY KEY,
   tenant_id     TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -1641,7 +1646,9 @@ CREATE TABLE join_requests (
   made_user     TEXT COLLATE "C" NOT NULL DEFAULT '',
   provider_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
   subject       TEXT COLLATE "C" NOT NULL DEFAULT '',
-  identity_label TEXT COLLATE "C" NOT NULL DEFAULT ''
+  identity_label TEXT COLLATE "C" NOT NULL DEFAULT '',
+  email_unverified BIGINT NOT NULL DEFAULT 0,
+  email_relay BIGINT NOT NULL DEFAULT 0
 );
 -- A pending request holds its username, and one person (address) has one
 -- pending request per tenant.
@@ -1649,6 +1656,10 @@ CREATE UNIQUE INDEX join_requests_username ON join_requests(username) WHERE stat
 CREATE UNIQUE INDEX join_requests_person ON join_requests(tenant_id, email_key) WHERE state = 'pending';
 -- And an account (3.7: one that asks to join) has one per tenant.
 CREATE UNIQUE INDEX join_requests_account ON join_requests(tenant_id, user_id) WHERE state = 'pending' AND user_id <> '';
+-- Whether an account has asked before, in whatever state (the automatic join held for approval asks once).
+-- How many requests one identity of a provider has waiting, in every tenant (the cap on filling the queue).
+CREATE INDEX join_requests_identity ON join_requests(provider_id, subject) WHERE state = 'pending' AND provider_id <> '';
+CREATE INDEX join_requests_user ON join_requests(user_id, tenant_id) WHERE user_id <> '';
 -- The administrators' lists, newest first: a tenant's pending ones, and all of them.
 CREATE INDEX join_requests_list ON join_requests(tenant_id, state, created, id);
 CREATE INDEX join_requests_all ON join_requests(tenant_id, created, id);
@@ -1667,6 +1678,37 @@ CREATE TABLE join_declined (
   tenant_id TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   at        BIGINT NOT NULL,
   PRIMARY KEY (user_id, tenant_id)
+);
+
+-- What a person agreed to (5.14, part 2): one row for each layer whose terms
+-- apply to them, replaced when they agree again. layer is 'site' or the id of an
+-- organisation; version is the layer's legal.version when they agreed ('' when it
+-- had none); the two addresses are what the terms and privacy links were then.
+-- The count of who has agreed to a version reads terms_acceptances_version.
+CREATE TABLE terms_acceptances (
+  user_id     TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  layer       TEXT COLLATE "C" NOT NULL,
+  version     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  terms_url   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  privacy_url TEXT COLLATE "C" NOT NULL DEFAULT '',
+  accepted    BIGINT NOT NULL,
+  PRIMARY KEY (user_id, layer)
+);
+CREATE INDEX terms_acceptances_version ON terms_acceptances(layer, version);
+
+-- The notice that a layer's terms changed (5.14) goes to its people a few at a
+-- time, at the pace the mail queue takes them, and this is where it stands (the
+-- id of the last person told, by id order), so that a restart goes on from there
+-- instead of losing the rest. One row a layer; a new change starts it again.
+-- version is the layer's version the notice is about (it stops when the layer's
+-- version is another) and gen names this start of it, so that a notice that was
+-- started again is never moved on by the one it replaced.
+CREATE TABLE terms_notices (
+  layer   TEXT COLLATE "C" PRIMARY KEY,
+  version TEXT COLLATE "C" NOT NULL,
+  gen     TEXT COLLATE "C" NOT NULL,
+  cursor  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  started BIGINT NOT NULL
 );
 
 -- Background work, one row per job whatever its kind (internal/jobs): a bulk

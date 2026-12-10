@@ -214,6 +214,10 @@ type call struct {
 	// emergencyOK is set for a route an emergency proof reaches (emergencyRoutes): for it, and no other, a
 	// gate closed with auth.GateEmergency lets the request in.
 	emergencyOK bool
+	// termsFree is set for a route a person who has not agreed to changed terms may still use (termsFree).
+	termsFree bool
+	// notify: the change of a setting asked to tell the people it concerns (a new legal.version, terms.go).
+	notify bool
 }
 
 func (c *call) user() store.User { return c.p.User }
@@ -273,6 +277,7 @@ var routeTable = []route{
 	{"GET", "/api/account/joinable", signedIn.always(), true, false, false, (*server).joinable},
 	{"POST", "/api/join-requests", signedIn.always(), true, false, false, (*server).requestJoin},
 	{"POST", "/api/tenants", signedIn.always(), true, false, false, (*server).createOrganisation},
+	{"POST", "/api/account/terms", signedIn.always(), true, false, false, (*server).acceptTerms},
 	{"DELETE", "/api/account/join-requests/{id}", signedIn.always(), true, false, false, (*server).withdrawJoin},
 	{"GET", "/api/account/tenants/{tenant}/leave", signedIn.always(), true, false, false, (*server).leavePlan},
 	{"DELETE", "/api/account/tenants/{tenant}", signedIn.always(), true, false, false, (*server).leaveTenant},
@@ -412,9 +417,10 @@ var routeTable = []route{
 	{"GET", "/api/admin/domains", needs(authz.SiteTenantsManage).always(), true, false, false, (*server).adminSiteDomains},
 	{"POST", "/api/admin/domains/{domain}/assign", needs(authz.SiteTenantsManage).always(), true, false, false, (*server).adminAssignDomain},
 	// Requests to join a tenant by email domain (3.6 d5): its administrators list, approve and deny them.
-	{"GET", "/api/admin/tenants/{tenant}/join-requests", needs(authz.TenantUsersManage).on(settings.FeatureDomains), true, false, false, (*server).adminListJoinRequests},
-	{"POST", "/api/admin/tenants/{tenant}/join-requests/{id}/approve", needs(authz.TenantUsersManage).on(settings.FeatureDomains), true, false, false, (*server).adminApproveJoinRequest},
-	{"POST", "/api/admin/tenants/{tenant}/join-requests/{id}/deny", needs(authz.TenantUsersManage).on(settings.FeatureDomains), true, false, false, (*server).adminDenyJoinRequest},
+	{"GET", "/api/admin/terms", needs(authz.TenantSettingsRead).always(), true, false, false, (*server).adminTerms},
+	{"GET", "/api/admin/tenants/{tenant}/join-requests", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminListJoinRequests},
+	{"POST", "/api/admin/tenants/{tenant}/join-requests/{id}/approve", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminApproveJoinRequest},
+	{"POST", "/api/admin/tenants/{tenant}/join-requests/{id}/deny", needs(authz.TenantUsersManage).always(), true, false, false, (*server).adminDenyJoinRequest},
 	{"GET", "/api/admin/tenants/{tenant}/secrets", needs(authz.TenantSettingsRead).always(), true, false, false, (*server).adminListTenantSecrets},
 	{"PUT", "/api/admin/tenants/{tenant}/secrets/{name}", needs(authz.TenantSettingsWrite).always(), true, false, false, (*server).adminPutTenantSecret},
 	{"DELETE", "/api/admin/tenants/{tenant}/secrets/{name}", needs(authz.TenantSettingsWrite).always(), true, false, false, (*server).adminDeleteTenantSecret},
@@ -720,6 +726,22 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		}
 		if !s.enterScope(c, rt) {
 			return
+		}
+		// A person who has not agreed to the terms in force in the context they act in goes no further (terms.go):
+		// the site's terms in every context, an organisation's in its own. The ones that are checked by entering
+		// the organisation (below) are not asked twice; a space asks its own organisation when it is entered.
+		c.termsFree = termsFree[rt.method+" "+rt.pattern]
+		if rt.access.kind != kindPublic && (proofFree[rt.method+" "+rt.pattern] || rt.access.kind == kindSpace) {
+			t := c.scope.tenant
+			if rt.access.kind == kindSpace || proofFree[rt.method+" "+rt.pattern] {
+				// The site's terms now. A space's organisation's are asked when the space is entered; a route that is
+				// free of every organisation's proof acts in none of them (it is how a person moves to a context
+				// whose terms are met), so what it names or has as current is not asked here.
+				t = ""
+			}
+			if !s.termsGate(c, t) {
+				return
+			}
 		}
 		// An organisation is entered only by a session that proved itself to it (3.7): the one the request acts
 		// in, and the one its path names. A space route is judged by the space's tenant, below. It comes before

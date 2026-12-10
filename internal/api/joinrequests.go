@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -63,6 +64,19 @@ func (s *server) joinTenant(c *call) (string, bool) {
 	if !c.p.Access.Can(authz.TenantUsersManage, id) || !s.knownTenant(id) {
 		tenantNotFound(c)
 		return "", false
+	}
+	// Requests are decided while the organisation's domains feature is on, or while it holds its new members for
+	// approval (5.14): a request that is held must always be possible to decide.
+	if !s.single && s.settings != nil && !s.auth.ApprovalOn(c.r.Context(), id) {
+		on, err := s.featureOn(c.r.Context(), id, settings.FeatureDomains)
+		if err != nil {
+			s.fail(c.w, err)
+			return "", false
+		}
+		if !on {
+			s.refuse(c.w, featureOffError(settings.FeatureDomains, ""))
+			return "", false
+		}
 	}
 	return id, true
 }

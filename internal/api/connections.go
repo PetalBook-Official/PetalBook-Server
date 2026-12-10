@@ -155,6 +155,10 @@ func toProvider(d connections.Descriptor, in *connections.Info) providerResp {
 // cookie and the session is the user's who started it.
 func (s *server) connectCallback(c *call) {
 	c.w.Header().Set("Cache-Control", "no-store")
+	// What connects an account to a forge is the person's: the terms they have not agreed to stop it (terms.go).
+	if c.p != nil && !s.termsGate(c, c.scope.tenant) {
+		return
+	}
 	p, ok := s.registry().Get(c.r.PathValue("provider"))
 	if !ok {
 		http.Redirect(c.w, c.r, "/settings?connection_error=provider_error", http.StatusSeeOther)

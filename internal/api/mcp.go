@@ -155,6 +155,9 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request, sdk http.Handl
 		s.fail(w, err)
 		return
 	}
+	if !s.termsGateMCP(w, r, p) {
+		return
+	}
 	if on, err := s.mcpOnFor(r.Context(), boundTenant(p)); err != nil {
 		s.fail(w, err)
 		return

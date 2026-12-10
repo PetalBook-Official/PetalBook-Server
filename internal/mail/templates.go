@@ -67,13 +67,17 @@ const (
 	// one (Vars.Quota, Scope, Limit, Used, Org). Notices without a link.
 	KindQuotaNear = "quota_near"
 	KindQuotaOver = "quota_over"
+	// KindTermsChanged tells a person that the terms of the site, or of an
+	// organisation they are in (Vars.Org), changed and must be agreed to again
+	// (5.14). A notice with no link.
+	KindTermsChanged = "terms_changed"
 )
 
 // Kinds is every kind of message, for the code that classifies them.
 var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -209,6 +213,10 @@ func en(kind string, v Vars) body {
 	case KindRegisterJoin:
 		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account %q on %s. Your address is on a domain of the organization %q, so the account joins it. It works once and for %d hours.", v.Username, v.Site, v.Org, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterJoinRequest:
+		if v.Org == "" {
+			// The site's own registration, held for its administrators' approval (5.14).
+			return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to confirm your address and your registration on %s with the account %q. Its administrators then approve or deny it, and you get a message either way; no account is made before. The link works once and for %d hours.", v.Site, v.Username, v.Hours)}, link: v.Link, foot: ignore}
+		}
 		return body{subject: "Confirm your request to join " + v.Org, paras: []string{fmt.Sprintf("Follow this link to confirm your address and ask to join the organization %q on %s with the account %q. Its administrators then approve or deny it, and you get a message either way. The link works once and for %d hours.", v.Org, v.Site, v.Username, v.Hours)}, link: v.Link, foot: ignore}
 	case KindJoinApproved:
 		return body{subject: "You joined " + v.Org, paras: []string{fmt.Sprintf("Your request to join the organization %q on %s was approved. Your account %q is ready: sign in with the password you chose.", v.Org, v.Site, v.Username)}, link: v.Link}
@@ -250,6 +258,12 @@ func en(kind string, v Vars) body {
 		return body{subject: "People wait for spaces to be restored on " + v.Site, paras: []string{fmt.Sprintf("On %s, %d%% of the spaces opened in the last 30 days had to be restored first, and the slowest 5%% of those waited %d seconds or more. The server has slowed its reclaiming (it evicts and archives after twice the days, and does not archive below the high band) until the waits fall back. Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the waits. This message is sent at most once a day.", v.Site, v.Percent, v.Seconds)}}
 	case KindQuotaNear, KindQuotaOver:
 		return quotaEN(kind, v)
+	case KindTermsChanged:
+		of := "the terms of " + v.Site
+		if v.Org != "" {
+			of = "the terms of the organization " + v.Org + " on " + v.Site
+		}
+		return body{subject: "The terms changed on " + v.Site, paras: []string{fmt.Sprintf("%s changed. The next time you open %s you will be asked to read them and agree again before you go on. Nothing else is needed now.", capitalize(of), v.Site)}}
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
@@ -289,6 +303,9 @@ func zh(kind string, v Vars) body {
 	case KindRegisterJoin:
 		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号「%s」。你的邮箱属于组织「%s」的域名，账号会加入这个组织。链接只能用一次，%d 小时内有效。", v.Site, v.Username, v.Org, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterJoinRequest:
+		if v.Org == "" {
+			return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，确认你的邮箱，并以账号「%s」在 %s 上注册。站点的管理员会批准或拒绝，无论结果都会发邮件告诉你；批准之前不会创建账号。链接只能用一次，%d 小时内有效。", v.Username, v.Site, v.Hours)}, link: v.Link, foot: ignore}
+		}
 		return body{subject: "确认申请加入" + v.Org, paras: []string{fmt.Sprintf("点开下面的链接，确认你的邮箱，并以账号「%s」申请加入 %s 上的组织「%s」。组织的管理员会批准或拒绝，无论结果都会发邮件告诉你。链接只能用一次，%d 小时内有效。", v.Username, v.Site, v.Org, v.Hours)}, link: v.Link, foot: ignore}
 	case KindJoinApproved:
 		return body{subject: "你已加入" + v.Org, paras: []string{fmt.Sprintf("你申请加入 %s 上的组织「%s」已获批准。账号「%s」已经创建好，用你注册时设置的密码登录即可。", v.Site, v.Org, v.Username)}, link: v.Link}
@@ -330,6 +347,12 @@ func zh(kind string, v Vars) body {
 		return body{subject: v.Site + " 上有人在等空间恢复", paras: []string{fmt.Sprintf("在 %s 上，最近 30 天打开的空间里有 %d%% 要先恢复，其中最慢的 5%% 等了 %d 秒或更久。服务器已放慢回收（闲置天数加倍后才驱逐和归档，高位以下不归档），等待降下来后恢复。请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页显示等待情况。这封信一天最多发一次。", v.Site, v.Percent, v.Seconds)}}
 	case KindQuotaNear, KindQuotaOver:
 		return quotaZH(kind, v)
+	case KindTermsChanged:
+		of := v.Site + " 的服务条款"
+		if v.Org != "" {
+			of = v.Site + " 上组织「" + v.Org + "」的服务条款"
+		}
+		return body{subject: v.Site + " 的条款有变更", paras: []string{fmt.Sprintf("%s有变更。下次打开 %s 时，需要先阅读并重新同意才能继续使用。现在不需要做别的。", of, v.Site)}}
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:
@@ -417,4 +440,12 @@ func quotaZH(kind string, v Vars) body {
 		return body{subject: v.Site + " 上的" + what + "快到上限了", paras: []string{fmt.Sprintf("在 %s 上，%s已用 %s，上限是 %s（已到 80%% 以上）。", v.Site, who, used, limit), next}}
 	}
 	return body{subject: v.Site + " 上的" + what + "超过上限了", paras: []string{fmt.Sprintf("在 %s 上，%s已用 %s，超过了上限 %s。", v.Site, who, used, limit), next}}
+}
+
+// capitalize makes the first letter of a sentence a capital.
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
