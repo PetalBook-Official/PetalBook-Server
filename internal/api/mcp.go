@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -293,6 +294,11 @@ func (s *server) toolError(err error) *mcpError {
 		}
 		return &mcpError{Code: "file_too_large", Message: ftl.Error(), Details: d}
 	}
+	var qe *spaces.QuotaError
+	if errors.As(err, &qe) && qe.ReadOnly {
+		return &mcpError{Code: "quota_exceeded", Message: sentence.End(strings.TrimPrefix(qe.Error(), spaces.ErrLimit.Error()+": ")),
+			Details: map[string]any{"quota": qe.Quota, "scope": qe.Scope(), "limit": qe.Limit, "used": qe.Used}}
+	}
 	var tch *space.TagChangedError
 	if errors.As(err, &tch) {
 		return &mcpError{Code: "tag_changed", Message: "The tag is on another number of pages than you were told; check the number and call again.",
@@ -375,6 +381,13 @@ func (c *mcpCall) open(id string, write bool) (*spaces.Handle, error) {
 	if !h.Info.Perms.Has(need) {
 		h.Release()
 		return nil, mcpErr("no_permission", "your role in this space does not allow that; it needs the "+need.String()+" permission")
+	}
+	// The write tools are the writes of a space over a quota too: refused here, with the API's answer, before any work.
+	if write {
+		if ro := c.s.spaces.ReadOnlyOf(h.Info.ID, h.Info.TenantID); ro != nil {
+			h.Release()
+			return nil, spaces.ReadOnlyError(ro)
+		}
 	}
 	return h, nil
 }

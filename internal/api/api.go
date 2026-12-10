@@ -672,8 +672,14 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, spaces.ErrConnected):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.As(err, &qe):
-		writeJSON(w, http.StatusForbidden, errorBody{Error: "quota_exceeded", Message: strings.TrimPrefix(qe.Error(), spaces.ErrLimit.Error()+": "),
-			Quota: qe.Quota, Limit: &qe.Limit, Used: &qe.Used})
+		// 403 for the number of spaces; 507 for bytes or pages, with whose they are.
+		status, withScope := qe.Refusal()
+		body := errorBody{Error: "quota_exceeded", Message: strings.TrimPrefix(qe.Error(), spaces.ErrLimit.Error()+": "),
+			Quota: qe.Quota, Limit: &qe.Limit, Used: &qe.Used}
+		if withScope {
+			body.Scope = qe.Scope()
+		}
+		writeJSON(w, status, body)
 	case errors.Is(err, spaces.ErrLimit):
 		writeError(w, http.StatusForbidden, "forbidden", strings.TrimPrefix(err.Error(), spaces.ErrLimit.Error()+": "))
 	case s.failGroup(w, err):

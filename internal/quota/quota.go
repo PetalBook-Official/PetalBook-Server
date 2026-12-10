@@ -1,8 +1,11 @@
-// Package quota is what limits mean in 3.3 (docs/api.md "Quotas"): which limit
+// Package quota is what limits mean (docs/api.md "Quotas"): which limit
 // applies to a person or a tenant, whether a row of the usage table is over it,
-// and noticing, once per crossing, that one is. Only the number of spaces is
-// ever refused (by the space manager, with the limits from here); bytes and
-// pages and the tenant's people only warn.
+// and noticing, once per crossing, that one is. A new space is refused over the
+// person's or the tenant's number of spaces, bytes or pages (by the space
+// manager, with the limits from here), and a space is read only while the
+// person it counts for, or its tenant, is over bytes or pages: the service keeps
+// those marks in memory, set in the step that stores the row's own, so a request
+// reads them with no query (ReadOnly). The tenant's people only warn.
 //
 // Costs: the limits of a person are the tenant's effective settings (cached by
 // the settings service, one map read) and the person's own JSON; whether a row
@@ -16,7 +19,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sort"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
@@ -114,15 +120,40 @@ func TenantFrom(eff map[string]*settings.Effective) Tenant {
 // ("" for a tenant's total), and the detail (quota, limit, used, scope).
 type Audit func(tenant, user string, detail map[string]any)
 
+// Notice is a crossing told to people: Kind is store.NotifyQuotaNear or
+// store.NotifyQuotaOver, To the people told (the person, or the tenant's
+// enabled administrators), Tenant the organisation's id and Org its name.
+type Notice struct {
+	Kind, Quota, Scope string
+	Limit, Used        int64
+	Tenant, Org        string
+	To                 []string
+}
+
+// Mailer sends a Notice by mail once its notifications are stored.
+type Mailer func(ctx context.Context, n Notice)
+
 // Service answers which limits apply and notices crossings.
 type Service struct {
 	st    *store.Store
 	set   *settings.Service
 	audit Audit
 	log   *slog.Logger
+	now   func() time.Time
 	// evalMu is one evaluation at a time, so two measurements of one person do
 	// not both report the same crossing.
 	evalMu sync.Mutex
+	marks  readOnlyMarks
+	mailer atomic.Pointer[Mailer]
+}
+
+// SetMailer sets what sends the mail of a crossing (nil: none).
+func (s *Service) SetMailer(m Mailer) {
+	if m == nil {
+		s.mailer.Store(nil)
+		return
+	}
+	s.mailer.Store(&m)
 }
 
 // New returns the service; audit and log may be nil.
@@ -130,7 +161,7 @@ func New(st *store.Store, set *settings.Service, audit Audit, log *slog.Logger) 
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{st: st, set: set, audit: audit, log: log}
+	return &Service{st: st, set: set, audit: audit, log: log, now: time.Now}
 }
 
 // Totals is what a tenant may use in all: its quota.* settings, from the
@@ -237,10 +268,10 @@ func (s *Service) SpaceLimits(ctx context.Context, u store.User, tenant string) 
 
 func over(used int64, limit *int64) bool { return limit != nil && used > *limit }
 
-// near says a row is at 90 % of a limit or more without being over it. A limit
+// near says a row is at 80 % of a limit or more without being over it. A limit
 // of 0 is "none or nothing allowed": it has no near.
 func near(used int64, limit *int64) bool {
-	return limit != nil && *limit > 0 && used <= *limit && used*10 >= *limit*9
+	return limit != nil && *limit > 0 && used <= *limit && used*10 >= *limit*8
 }
 
 // OverPerson lists the quotas a person's row is over.
@@ -366,16 +397,50 @@ func contains(l []string, s string) bool {
 	return false
 }
 
-// settle stores which quotas a row is over and which it is near, and audits each
-// one it was not over before: once per crossing, however often it is looked at.
-// Coming near a limit is stored for the home to list and is not audited.
+// settle stores which quotas a row is over and which it is near, keeps the marks
+// that make spaces read only in memory, and audits and tells each quota it was
+// not over before: once per crossing, however often it is looked at. Coming near
+// a limit is stored for the home to list and told, and is not audited.
 func (s *Service) settle(ctx context.Context, u store.Usage, now, nearNow []string, p Person, t Tenant, tenant bool) error {
+	// The marks in memory are made from the row as it is, whether or not the
+	// stored ones change: a row that stays over may still have changed whose
+	// spaces it makes read only (an owner added) or by how much it is over.
+	if err := s.mark(ctx, u, now, p, t, tenant); err != nil {
+		return err
+	}
 	if sameSet(u.Over, now) && sameSet(u.Near, nearNow) {
 		return nil // nothing to store: looking at everyone writes only what changed
 	}
-	changed, err := store.SetUsageMarks(ctx, s.st.Q(), u.Kind, u.ID, u.TenantID, now, nearNow)
-	if err != nil || !changed || s.audit == nil {
+	var told []Notice
+	var changed bool
+	err := s.st.Tx(ctx, func(q store.Q) error {
+		var err error
+		told = told[:0]
+		if changed, err = store.SetUsageMarks(ctx, q, u.Kind, u.ID, u.TenantID, now, nearNow); err != nil || !changed {
+			return err
+		}
+		for _, q2 := range told2(u, now, nearNow) {
+			n := Notice{Kind: q2.kind, Quota: q2.quota, Scope: "person", Limit: limitOf(q2.quota, p, t, tenant), Used: used(u, q2.quota), Tenant: u.TenantID, To: []string{u.ID}}
+			if tenant {
+				n.Scope, n.Tenant = "tenant", u.ID
+			}
+			if err := s.tell(ctx, q, &n); err != nil {
+				return err
+			}
+			told = append(told, n)
+		}
+		return nil
+	})
+	if err != nil || !changed {
 		return err
+	}
+	if m := s.mailer.Load(); m != nil {
+		for _, n := range told {
+			(*m)(context.WithoutCancel(ctx), n)
+		}
+	}
+	if s.audit == nil {
+		return nil
 	}
 	for _, q := range now {
 		if contains(u.Over, q) {
@@ -388,6 +453,54 @@ func (s *Service) settle(ctx context.Context, u store.Usage, now, nearNow []stri
 		} else {
 			detail["scope"] = "person"
 			s.audit(u.TenantID, u.ID, detail)
+		}
+	}
+	return nil
+}
+
+type crossing struct{ kind, quota string }
+
+// told2 lists the crossings of a row that are told: each of spaces, bytes and
+// pages (not the tenant's people) that is over now and was not before
+// (quota_over), or is near now and was neither near nor over (quota_near). A
+// quota that went from below 80 % to over is told as over alone.
+func told2(u store.Usage, now, nearNow []string) []crossing {
+	var out []crossing
+	for _, q := range []string{Spaces, Bytes, Pages} {
+		switch {
+		case contains(now, q) && !contains(u.Over, q):
+			out = append(out, crossing{store.NotifyQuotaOver, q})
+		case contains(nearNow, q) && !contains(u.Near, q) && !contains(u.Over, q):
+			out = append(out, crossing{store.NotifyQuotaNear, q})
+		}
+	}
+	return out
+}
+
+// tell stores the notification of a crossing for each person it is for, in the
+// transaction that stores the row's marks, and names the organisation in n.
+// A tenant's is told to its enabled administrators.
+func (s *Service) tell(ctx context.Context, q store.Q, n *Notice) error {
+	if ref, ok := s.st.TenantRefOf(n.Tenant); ok {
+		n.Org = ref.Name
+	}
+	if n.Scope == "tenant" {
+		admins, _, err := store.TenantAdmins(ctx, q, store.InTenant(n.Tenant), 200)
+		if err != nil {
+			return err
+		}
+		n.To = n.To[:0]
+		for _, a := range admins {
+			if !a.Disabled {
+				n.To = append(n.To, a.ID)
+			}
+		}
+		sort.Strings(n.To)
+	}
+	payload := map[string]any{"quota": n.Quota, "scope": n.Scope, "limit": n.Limit, "used": n.Used, "tenant": n.Org}
+	for _, to := range n.To {
+		if err := store.NotifyUserIn(ctx, q, n.Tenant, to, n.Kind, n.Tenant, payload, s.now()); err != nil {
+			return err
 		}
 	}
 	return nil

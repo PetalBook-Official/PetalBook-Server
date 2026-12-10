@@ -418,6 +418,9 @@ type Manager struct {
 	reservedT map[string]int   // the same, by tenant (guarded by createMu)
 
 	quota quotaHooks // see SetQuota
+	// readOnlyHooks say which quota makes a space, or a person's new spaces,
+	// read only (see SetReadOnly); empty: none.
+	readOnlyHooks ReadOnlyHooks
 
 	tgate targetGates // the caps of making a space at a storage target (target.go)
 

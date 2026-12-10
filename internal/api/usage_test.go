@@ -262,8 +262,11 @@ func TestBytesAndPagesWarnOncePerCrossing(t *testing.T) {
 		if got["pages"]["scope"] != "person" || got["pages"]["limit"] != float64(3) || got["pages"]["used"] != float64(4) || got["bytes"]["limit"] != float64(1) {
 			t.Fatalf("%v", notices)
 		}
-		// Nothing was refused: the person goes on writing.
-		addPages(t, f.memA, mine, 1)
+		// Over bytes or pages, the space is read only (readonly_test.go): the writes are refused, with the quota.
+		r := f.memA.do("POST", "/api/spaces/"+mine+"/pages", map[string]any{"folder": "F", "meta": map[string]any{"title": "late"}}).want(t, 507, "quota_exceeded")
+		if r.body["scope"] != "person" || (r.body["quota"] != "bytes" && r.body["quota"] != "pages") {
+			t.Fatalf("%s", r.raw)
+		}
 		// One audit row per quota crossed, however often it is measured.
 		rows := f.root.audit(t, "quota_exceeded")
 		if len(rows) != 2 {
@@ -286,7 +289,7 @@ func TestBytesAndPagesWarnOncePerCrossing(t *testing.T) {
 			t.Fatalf("another organisation's log has %d rows", len(got))
 		}
 		// The administrators see who is over.
-		r := f.admA.do("GET", "/api/admin/usage?over=1", nil).want(t, 200, "")
+		r = f.admA.do("GET", "/api/admin/usage?over=1", nil).want(t, 200, "")
 		items := r.body["items"].([]any)
 		if len(items) != 1 || items[0].(map[string]any)["user"].(map[string]any)["id"] != f.userA ||
 			strings.Join(strs(items[0].(map[string]any)["over"]), ",") != "pages,bytes" && strings.Join(strs(items[0].(map[string]any)["over"]), ",") != "bytes,pages" {
@@ -371,7 +374,8 @@ func TestTenantUsageAndItsTotals(t *testing.T) {
 		if len(over) != 3 {
 			t.Fatalf("%v", over)
 		}
-		// The tenant's people are told in their notices; nobody is refused.
+		// The tenant's people are told in their notices; the tenant's people (its accounts) are never refused for
+		// the total, while its spaces are read only over bytes and pages (readonly_test.go).
 		var tenantNotices int
 		for _, n := range usageOf(t, f.memB)["notices"].([]any) {
 			if n.(map[string]any)["scope"] == "tenant" {
@@ -382,7 +386,7 @@ func TestTenantUsageAndItsTotals(t *testing.T) {
 			t.Fatalf("%d notices of the tenant", tenantNotices)
 		}
 		f.admB.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
-		addPages(t, f.admB, spaceB, 1)
+		f.admB.do("POST", "/api/spaces/"+spaceB+"/pages", map[string]any{"folder": "F", "meta": map[string]any{"title": "late"}}).want(t, 507, "quota_exceeded")
 		// Saving the same quota again is not a new crossing.
 		setTotals(t, f.root, f.tenB, map[string]any{"people": 1})
 		a.auth.FlushAudit(context.Background())

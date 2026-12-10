@@ -253,3 +253,28 @@ func TestRenderAndPickLang(t *testing.T) {
 		t.Fatal("HTML is not escaped")
 	}
 }
+
+// The notices of a limit say which limit, whose and how much, in both languages,
+// and carry no link: they are kept across a restart.
+func TestTheNoticesOfALimitSayWhatAndHaveNoLink(t *testing.T) {
+	for _, lang := range mail.Langs {
+		for _, kind := range []string{mail.KindQuotaNear, mail.KindQuotaOver} {
+			for _, v := range []mail.Vars{
+				{Site: "notes.example.test", Quota: "bytes", Scope: "person", Limit: 5 << 20, Used: 4 << 20, Org: "Globex"},
+				{Site: "notes.example.test", Quota: "pages", Scope: "tenant", Limit: 1000, Used: 1200, Org: "Globex"},
+				{Site: "notes.example.test", Quota: "spaces", Scope: "person", Limit: 3, Used: 3, Org: "Globex"},
+			} {
+				m := mail.Render(kind, lang, v)
+				if m.Subject == "" || strings.Contains(m.Text, "https://") || strings.Contains(m.Text, "%!") {
+					t.Fatalf("%s %s %+v: %q %q", kind, lang, v, m.Subject, m.Text)
+				}
+				if v.Quota == "bytes" && !strings.Contains(m.Text, "5.0 MiB") {
+					t.Fatalf("%s %s: the limit is not in %q", kind, lang, m.Text)
+				}
+				if v.Scope == "tenant" && !strings.Contains(m.Text, "Globex") {
+					t.Fatalf("%s %s: the organization is not named in %q", kind, lang, m.Text)
+				}
+			}
+		}
+	}
+}

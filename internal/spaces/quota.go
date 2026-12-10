@@ -47,6 +47,61 @@ type quotaHooks struct {
 // (usage); either may be nil. Call it before serving.
 func (m *Manager) SetQuota(limits func(ctx context.Context, u store.User, tenant string) (SpaceLimits, error), usage func(ctx context.Context, ev UsageEvent)) {
 	m.quota = quotaHooks{limits: limits, usage: usage}
+	if usage != nil {
+		// A space that moves to storage that is not counted (or back) changes its owner's and its tenant's rows
+		// in the transaction that does it: they are looked at again when it commits.
+		m.opt.Store.OnUsageSettled(func(ctx context.Context, touched []store.Touched) {
+			usage(ctx, UsageEvent{Touched: touched})
+		})
+	}
+}
+
+// ReadOnly says a space is read only because a byte or page quota it counts
+// toward is over: which quota ("bytes" or "pages"), whose ("person": the first
+// owner's own limit; "tenant": the organisation's total), the limit and what is
+// used.
+type ReadOnly struct {
+	Quota, Scope string
+	Limit, Used  int64
+}
+
+// ReadOnlyHooks are what the manager asks the quota service about read only
+// spaces, all from memory or one row each: OfSpace says whether a space (by its
+// id and its tenant) is read only; OfPerson whether a person's new spaces in a
+// tenant are refused (the person's own limit, then the tenant's total); Room
+// whether bytes about to be added to a space would take its first owner or its
+// tenant over a byte limit (the stored bytes plus extra; one row each).
+type ReadOnlyHooks struct {
+	OfSpace  func(spaceID, tenant string) *ReadOnly
+	OfPerson func(tenant, userID string) *ReadOnly
+	Room     func(ctx context.Context, spaceID, tenant string, extra int64) (*ReadOnly, error)
+}
+
+// SetReadOnly installs them; nil functions mean none is refused. Call it before
+// serving.
+func (m *Manager) SetReadOnly(h ReadOnlyHooks) { m.readOnlyHooks = h }
+
+// CheckQuotaRoom refuses (507 quota_exceeded) bytes about to be added to a
+// space that would take the person it counts for, or its tenant, over a byte
+// limit. Not for the engine of one space.
+func (m *Manager) CheckQuotaRoom(ctx context.Context, h *Handle, extra int64) error {
+	if m.single != nil || m.readOnlyHooks.Room == nil || extra <= 0 {
+		return nil
+	}
+	ro, err := m.readOnlyHooks.Room(ctx, h.Info.ID, h.Info.TenantID, extra)
+	if err != nil || ro == nil {
+		return err
+	}
+	return ReadOnlyError(ro)
+}
+
+// ReadOnlyOf says whether a space is read only over a quota, from the marks in
+// memory: no query, no file.
+func (m *Manager) ReadOnlyOf(spaceID, tenant string) *ReadOnly {
+	if m.readOnlyHooks.OfSpace == nil || m.single != nil {
+		return nil
+	}
+	return m.readOnlyHooks.OfSpace(spaceID, tenant)
 }
 
 // QuotaError is the refusal of a space over a limit. It is an ErrLimit.
@@ -56,9 +111,43 @@ type QuotaError struct {
 	Limit, Used int64
 	// Tenant is true when it is the tenant's total, not the person's.
 	Tenant bool
+	// ReadOnly: the space or the person is over a byte or page limit, so the
+	// write is refused.
+	ReadOnly bool
+}
+
+// Scope is whose limit it is, "person" or "tenant".
+func (e *QuotaError) Scope() string {
+	if e.Tenant {
+		return "tenant"
+	}
+	return "person"
+}
+
+// Refusal is the status of the answer, and whether it says whose limit it is:
+// 507 for a write into a read only space, or a new space while bytes or pages
+// are over (ReadOnly); 403 for the number of spaces, and for what moving a space
+// would add to an organisation's bytes.
+func (e *QuotaError) Refusal() (status int, withScope bool) {
+	if e.ReadOnly {
+		return 507, true
+	}
+	return 403, false
+}
+
+// ReadOnlyError is the QuotaError of a space that is read only.
+func ReadOnlyError(r *ReadOnly) *QuotaError {
+	return &QuotaError{Quota: r.Quota, Limit: r.Limit, Used: r.Used, Tenant: r.Scope == "tenant", ReadOnly: true}
 }
 
 func (e *QuotaError) Error() string {
+	if e.ReadOnly {
+		who := "you are"
+		if e.Tenant {
+			who = "this organization is"
+		}
+		return fmt.Sprintf("%v: %s over the limit of %d %s (%d used), so spaces cannot be written to or made until some is freed", ErrLimit, who, e.Limit, e.Quota, e.Used)
+	}
 	if e.Quota == "bytes" {
 		return fmt.Sprintf("%v: this organization holds %d bytes of the %d it may, and the space would be counted", ErrLimit, e.Used, e.Limit)
 	}
@@ -81,6 +170,13 @@ func (m *Manager) checkSpaceQuota(ctx context.Context, u store.User, tenant stri
 		var err error
 		if lim, err = m.quota.limits(ctx, u, tenant); err != nil {
 			return err
+		}
+	}
+	// Over bytes or pages, a person makes no new space either (the marks in
+	// memory, which say it with the limit and what is used).
+	if m.readOnlyHooks.OfPerson != nil && m.single == nil {
+		if r := m.readOnlyHooks.OfPerson(tenant, u.ID); r != nil {
+			return ReadOnlyError(r)
 		}
 	}
 	q := m.opt.Store.Q()

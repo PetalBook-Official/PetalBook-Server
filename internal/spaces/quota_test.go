@@ -333,3 +333,85 @@ func TestMeasuringCostsOfALargeSpace(t *testing.T) {
 	c, ok = m.pageCount(ctx, info.ID)
 	t.Logf("PERF page count of an open space (%d, %v)%s%v", c, ok, "                              ", time.Since(start).Round(time.Microsecond))
 }
+
+// The bytes of a space are what the server keeps for it: its directory, its
+// attachment repository and its bucket objects, and the attachments' part (the
+// space's attachment folder, the repository and the objects) is stored apart,
+// in the space and in the rows it counts in.
+func TestAMeasurementKeepsTheAttachmentsPartApart(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := testManager(t, st)
+		owner := addUser(t, st, "U1", "owner")
+		info, err := m.Create(ctx, owner.ID, "Team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, _ := m.paths(info.ID)
+		write := func(path string, n int) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, make([]byte, n), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, _, err = m.Resize(ctx, store.AllTenants(), info.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base, _ := store.GetUserUsage(ctx, st.Q(), store.DefaultTenantID, owner.ID)
+		if base.Assets != 0 {
+			t.Fatalf("a space with no attachments has %d bytes of them", base.Assets)
+		}
+		write(filepath.Join(root, "assets", "ab", "pic.png"), 1000)
+		write(filepath.Join(m.assetsDir(info.ID), "meta.json"), 300)
+		write(filepath.Join(root, "notes.txt"), 50)
+		n, _, err := m.Resize(ctx, store.AllTenants(), info.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := store.GetUserUsage(ctx, st.Q(), store.DefaultTenantID, owner.ID)
+		if u.Assets != 1300 || u.Bytes != n || u.Bytes < base.Bytes+1350 {
+			t.Fatalf("assets %d, bytes %d (measured %d, before %d)", u.Assets, u.Bytes, n, base.Bytes)
+		}
+		tn, _ := store.GetUsage(ctx, st.Q(), store.UsageTenant, store.DefaultTenantID)
+		if tn.Assets != 1300 {
+			t.Fatalf("tenant assets %d", tn.Assets)
+		}
+	})
+}
+
+// A draft is committed by the sweeper only where its person may write: not into
+// a space that is read only over a quota. The draft is kept, and goes in once the
+// space is not read only.
+func TestTheSweeperMayNotWriteIntoAReadOnlySpace(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := testManager(t, st)
+		owner := addUser(t, st, "U1", "owner")
+		info, err := m.Create(ctx, owner.ID, "Team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := m.MayWrite(ctx, owner.ID, info.ID); err != nil || !ok {
+			t.Fatalf("%v %v", ok, err)
+		}
+		var over *ReadOnly
+		m.SetReadOnly(ReadOnlyHooks{OfSpace: func(id, tenant string) *ReadOnly {
+			if id == info.ID && tenant == store.DefaultTenantID {
+				return over
+			}
+			return nil
+		}})
+		over = &ReadOnly{Quota: "bytes", Scope: "person", Limit: 1, Used: 2}
+		if ok, err := m.MayWrite(ctx, owner.ID, info.ID); err != nil || ok {
+			t.Fatalf("a read only space is written into by the sweeper: %v %v", ok, err)
+		}
+		over = nil
+		if ok, err := m.MayWrite(ctx, owner.ID, info.ID); err != nil || !ok {
+			t.Fatalf("%v %v", ok, err)
+		}
+	})
+}

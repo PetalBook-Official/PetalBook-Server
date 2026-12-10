@@ -40,6 +40,8 @@ const (
 	NotifyEmergencySignin  = userstate.NotifyEmergencySignin
 	NotifyEmergencyUnready = userstate.NotifyEmergencyUnready
 	NotifyEmergencyAction  = userstate.NotifyEmergencyAction
+	NotifyQuotaNear        = userstate.NotifyQuotaNear
+	NotifyQuotaOver        = userstate.NotifyQuotaOver
 )
 
 // NotifyKind is one entry of the registry.
@@ -72,6 +74,8 @@ var NotifyKinds = []NotifyKind{
 	{NotifyEmergencySignin, false, "an emergency account entering an organisation"},
 	{NotifyEmergencyUnready, false, "an organisation's only ready emergency account losing its passkey or being disabled"},
 	{NotifyEmergencyAction, false, "emergency access turning single sign-on off or removing a sign-in provider"},
+	{NotifyQuotaNear, false, "a person's or an organisation's usage first coming to 80 % of a limit"},
+	{NotifyQuotaOver, false, "a person's or an organisation's usage first going over a limit"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.
