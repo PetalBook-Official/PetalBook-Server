@@ -55,6 +55,9 @@ type tenantJobParams struct {
 	// SrcDisabled: a merge's source was switched off already when it was asked
 	// (a merge that fails at its start leaves it as it was).
 	SrcDisabled bool `json:"srcDisabled,omitempty"`
+	// FollowUp: a single move asked again only to finish what followed it. It
+	// never moves the space: a space no longer in To (moved on since) ends it.
+	FollowUp bool `json:"followUp,omitempty"`
 }
 
 // moveConflict is why a move or a merge cannot be made as things are now: the
@@ -297,7 +300,7 @@ func (s *server) adminMoveSpaceTenant(c *call) {
 			return
 		}
 		if ok {
-			s.enqueueSpaceMove(c, row.ID, tenantJobParams{Space: row.ID, From: left, To: to, IP: s.auth.ClientAddr(c.r)})
+			s.enqueueSpaceMove(c, row.ID, tenantJobParams{Space: row.ID, From: left, To: to, IP: s.auth.ClientAddr(c.r), FollowUp: true})
 			return
 		}
 	}
@@ -339,6 +342,20 @@ func (s *server) enqueueSpaceMove(c *call, space string, mp tenantJobParams) {
 	job, _, err := s.jobs.EnqueueWait(ctx, store.Job{ID: id, TenantID: mp.From, Kind: store.JobTenantMove, Subject: space, LockKey: spaces.SpaceLock(space),
 		MadeBy: c.user().ID, MadeByName: c.user().Username, Capacity: c.scope.capacity, SiteOnly: c.siteWide(authz.TenantSpacesManage), Params: params, Total: tenantMoveSteps},
 		func(q store.Q) error {
+			if mp.FollowUp {
+				// Looked at again with the job's lock taken: the space may have moved on
+				// since the request read it.
+				if t, err := store.SpaceTenantAny(ctx, q, space); err != nil {
+					return err
+				} else if t != mp.To {
+					return &moveConflict{"The space has moved since: ask again."}
+				}
+				if _, ok, err := store.AfterMoveOf(ctx, q, space); err != nil {
+					return err
+				} else if !ok {
+					return &moveConflict{"The space has moved since: ask again."}
+				}
+			}
 			return lockedCheck(ctx, q, mp.From, mp.To, func() error { return targetProblem(ctx, q, mp.To, id) })
 		})
 	if err != nil {
@@ -524,6 +541,9 @@ func (s *server) runSpaceMove(ctx context.Context, j *store.Job, p *jobs.Progres
 	// taken up again after the rows moved, or a move asked again to finish what
 	// follows it: that is still done).
 	if t, err := store.SpaceTenantAny(ctx, s.opt.Store.Q(), mp.Space); err == nil && t != mp.To {
+		if mp.FollowUp {
+			return errors.New("the space has moved since this was asked: nothing was changed")
+		}
 		if err := s.checkTargetNow(ctx, j, mp); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
