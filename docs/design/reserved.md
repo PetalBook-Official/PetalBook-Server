@@ -5,6 +5,34 @@
 Planned whole on 2026-12-10 (5.11): the contract is "Public pages" in Core's
 `docs/api.md`. The conventions below still hold.
 
+Part A (the pages this server serves) is built, in `internal/pubsite`:
+
+- **Which pages are public** is the page's own header (`publish`, `slug`),
+  changed only by `Space.SetPublic` (Core); a save keeps what the file has, and
+  a creation and an import drop `publish`. The server keeps the order they were made public in
+  (`public_pages`, which also holds each page's slug in effect, and
+  `public_redirects` for slugs given up) and the space's public name
+  (`space_publish`, unique on the site, with an administrator's takedown). The
+  settings are the `publish` section of the space's `space.yml`.
+- **The publish store** (`DATA/published/<space>/`) holds HTML only, one file
+  per page named by the hash of its slug, the index (the home page or the list),
+  a `sitemap.xml` while the space asks to be indexed, an empty marker file for
+  each attachment a public page refers to, and a manifest of what was
+  rendered from which revision. It is derived: delete it and the next pass makes
+  it again. A commit of the space (the committer's, and the pushed commits of a
+  space that follows a remote, through `Space.OnCommitted`) and any change a
+  route makes queue the space; the pass renders only what changed (the page's
+  revision, the pages it links to by ID, the settings), after a short wait that
+  merges a burst of saves. Making a page public renders it before the call
+  answers.
+- **A reader opens no space.** The row of the public name, one stored file, and
+  for an attachment `Manager.OpenPublicAsset` (the bucket, the attachment
+  repository or the directory on the disk, never `Acquire`). A space with public
+  pages is never evicted.
+- **Addresses** are made from the tenant's public URL in one place
+  (`Service.BaseURL`), so a tenant with a host of its own (§16) changes that
+  place only. The pages' own links are rooted paths, which work on either host.
+
 Originally not being done. The goal is to publish chosen pages publicly, with a
 choice of publishing targets:
 

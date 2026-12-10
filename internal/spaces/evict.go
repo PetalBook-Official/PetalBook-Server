@@ -1086,6 +1086,12 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 		}
 		return err
 	}
+	// Its public pages are read from the files on this server: never evicted (5.11).
+	if has, err := m.hasPublicPages(ctx, id); err != nil {
+		return err
+	} else if has {
+		return fmt.Errorf("%w: it has public pages", ErrNotEvictable)
+	}
 	st, err := store.GetSpaceStorage(ctx, q, id)
 	if err != nil {
 		return err

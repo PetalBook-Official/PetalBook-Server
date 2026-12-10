@@ -43,6 +43,8 @@ const (
 	NotifyQuotaNear              = userstate.NotifyQuotaNear
 	NotifyQuotaOver              = userstate.NotifyQuotaOver
 	NotifyAttachmentsAutoRemoved = userstate.NotifyAttachmentsAutoRemoved
+	NotifyPublishingTakenDown    = userstate.NotifyPublishingTakenDown
+	NotifyPublishingFailed       = userstate.NotifyPublishingFailed
 )
 
 // NotifyKind is one entry of the registry.
@@ -78,6 +80,8 @@ var NotifyKinds = []NotifyKind{
 	{NotifyQuotaNear, false, "a person's or an organisation's usage first coming to 80 % of a limit"},
 	{NotifyQuotaOver, false, "a person's or an organisation's usage first going over a limit"},
 	{NotifyAttachmentsAutoRemoved, false, "the daily automatic cleanup of a space removing attachments no page refers to"},
+	{NotifyPublishingTakenDown, false, "an administrator taking a space's publishing down"},
+	{NotifyPublishingFailed, false, "pushing a space's public pages to GitHub Pages failing for a day"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.
@@ -159,7 +163,7 @@ func InsertNotification(ctx context.Context, q Q, n Notification) (string, error
 
 // spaceNotifications are the kinds whose ref is a space: what they say is the
 // space's (its name, who acted in it), so the row is the space's tenant's.
-var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true, NotifySpaceRefetched: true, NotifyAttachmentsAutoRemoved: true}
+var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true, NotifySpaceRefetched: true, NotifyAttachmentsAutoRemoved: true, NotifyPublishingTakenDown: true, NotifyPublishingFailed: true}
 
 // NotifyUser adds a row for a person. A row about a space (spaceNotifications)
 // is written under the space's tenant, so it is listed where the space is and

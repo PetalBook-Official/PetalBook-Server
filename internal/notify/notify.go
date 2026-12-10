@@ -30,11 +30,15 @@ var (
 	// AttachmentsAutoRemoved: the daily automatic cleanup of a space removed
 	// files no page refers to; its active owners are told.
 	AttachmentsAutoRemoved = Event{store.NotifyAttachmentsAutoRemoved, "attachments_removed"}
-	AccountChanged         = Event{store.NotifyAccountChanged, "user_changed"}
-	PasswordSet            = Event{store.NotifyPasswordSet, "password_set_by_admin"}
-	EmailReleased          = Event{store.NotifyEmailReleased, "email_released"}
-	ViewedAs               = Event{store.NotifyViewedAs, "view_as_started"}
-	DomainLapsed           = Event{store.NotifyDomainLapsed, "domain_lapsed"}
+	// PublishingTakenDown: an administrator took a space's publishing down (5.11);
+	// its owners are told. PublishingFailed is for GitHub Pages (part B).
+	PublishingTakenDown = Event{store.NotifyPublishingTakenDown, "publishing_taken_down"}
+	PublishingFailed    = Event{store.NotifyPublishingFailed, "publishing_failed"}
+	AccountChanged      = Event{store.NotifyAccountChanged, "user_changed"}
+	PasswordSet         = Event{store.NotifyPasswordSet, "password_set_by_admin"}
+	EmailReleased       = Event{store.NotifyEmailReleased, "email_released"}
+	ViewedAs            = Event{store.NotifyViewedAs, "view_as_started"}
+	DomainLapsed        = Event{store.NotifyDomainLapsed, "domain_lapsed"}
 	// JoinRequested: someone whose address is on a verified domain asks to
 	// join the tenant (3.6 d5); its administrators are told.
 	JoinRequested = Event{store.NotifyJoinRequested, "join_requested"}

@@ -1,0 +1,98 @@
+package spaces
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"strings"
+
+	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/store"
+)
+
+// What public pages (5.11, Core's docs/api.md, "Public pages") ask of the
+// manager: to be told what a space commits, to read an attachment for a reader
+// without opening the space, and to leave a space with public pages where it is.
+
+// SetOnCommit sets what is told the paths of each commit of every space the
+// manager opens (the paths are the commit's, relative to the space root). The
+// callback must return quickly.
+func (m *Manager) SetOnCommit(f func(spaceID string, paths []string)) {
+	if f == nil {
+		m.commitHook.Store(nil)
+		return
+	}
+	m.commitHook.Store(&f)
+}
+
+// watchCommits gives a space just opened the observer of its commits.
+func (m *Manager) watchCommits(id string, sp *space.Space) {
+	sp.OnCommitted(func(paths []string) {
+		if f := m.commitHook.Load(); f != nil {
+			(*f)(id, paths)
+		}
+	})
+}
+
+// OpenPublicAsset opens a file of a space for a reader of its public pages
+// without the space being opened (a reader must not cost a space's memory, nor
+// restore one): a file of the bucket or the attachment repository is read from
+// there, any other from the space's directory on the disk, by the rules of
+// space.OpenFile. A space with public pages is never evicted, so its files are
+// here. The caller has decided that rel is one a public page refers to.
+func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.File, size int64, tag string, err error) {
+	if m.single != nil {
+		return nil, 0, "", ErrNotFound
+	}
+	below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/")
+	if isAsset {
+		if m.bucketActive(ctx, id) != nil {
+			b, err := m.bucketBackendOf(ctx, id)
+			if err != nil {
+				return nil, 0, "", err
+			}
+			if _, ok := b.Lookup(below); ok {
+				return openFrom(b, ctx, below)
+			}
+		} else if r, row, err := m.assetRepo(ctx, id); err != nil {
+			return nil, 0, "", err
+		} else if r != nil && !row.MovedBack() {
+			if _, ok := r.Lookup(below); ok {
+				return openFrom(backend{m, id, r}, ctx, below)
+			}
+		}
+	}
+	root, _ := m.paths(id)
+	f, st, err := space.OpenFileIn(root, rel)
+	if err != nil {
+		if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+			return nil, 0, "", ErrNotFound
+		}
+		return nil, 0, "", err
+	}
+	return f, st.Size(), "", nil
+}
+
+func openFrom(b space.AssetBackend, ctx context.Context, below string) (*os.File, int64, string, error) {
+	f, info, err := b.Open(ctx, below)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, 0, "", err
+	}
+	return f, st.Size(), info.ID, nil
+}
+
+// hasPublicPages says whether the space has made a page public: it is then not
+// evicted, so what its public pages show stays on the server.
+func (m *Manager) hasPublicPages(ctx context.Context, id string) (bool, error) {
+	return store.HasPublicPages(ctx, m.opt.Store.Q(), id)
+}
+
+// CloseSpace flushes and closes the space if it is open and nobody holds it
+// (ErrBusy when requests still do): what the idle close does for one space.
+func (m *Manager) CloseSpace(ctx context.Context, id string) error { return m.evict(ctx, id) }

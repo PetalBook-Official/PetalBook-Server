@@ -1,0 +1,331 @@
+// Package pubsite serves a space's public pages (5.11, part A; Core's docs/api.md,
+// "Public pages"): the rows of which pages are public and under which names
+// (internal/store/publish.go), the rendering of those pages to HTML in the
+// background after a commit that touches them, the publish store the
+// rendering is kept in (DATA/published/<space>/), and the routes /p/{space}/…
+// that read it. No space is opened for a reader: a request reads one stored
+// file, and an attachment from the space's storage.
+//
+// The settings of a space are the publish section of its space.yml; the rows
+// here are the index the server looks a public name up by, and the order the
+// pages were made public in. The publish store is derived from the space and the
+// rows, and can be deleted at any time: the next pass makes it again.
+package pubsite
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"petalbook.app/server/internal/ratelimit"
+	"petalbook.app/server/internal/settings"
+	"petalbook.app/server/internal/spaces"
+	"petalbook.app/server/internal/store"
+)
+
+const (
+	// MaxPages and MaxBytes are what a space's publish store may hold: more is
+	// 409 publish_too_large when a page is made public.
+	MaxPages = 10000
+	MaxBytes = 200 << 20
+	// ReadersPerMinute is the most requests a minute one address makes of public pages.
+	ReadersPerMinute = 300
+	// maxReaderKeys bounds the table of addresses.
+	maxReaderKeys = 100000
+	// defaultDelay is how long a commit waits for more before the pages are rendered.
+	defaultDelay = 400 * time.Millisecond
+	// siteTTL is how long a lookup of a public name is kept.
+	siteTTL = 2 * time.Second
+)
+
+// ErrTooLarge: making the page public would take the space's publish store past its limits.
+var ErrTooLarge = errors.New("the space's public pages are too large")
+
+// ErrOff: the space has no target that serves its pages.
+var ErrOff = errors.New("publishing is off for the space")
+
+// ErrSlugTaken: a page of the space is public under that name already.
+var ErrSlugTaken = errors.New("another public page has that slug")
+
+// Options configure New.
+type Options struct {
+	Store    *store.Store
+	Spaces   *spaces.Manager
+	Settings *settings.Service
+	DataDir  string
+	// PublicURL is the address of the app (what a public address is made from
+	// without PublishURL), PublishURL the address that serves public pages alone.
+	PublicURL, PublishURL string
+	// Addr says which address a request is from (the server's, with its trusted proxies).
+	Addr func(*http.Request) string
+	// MaxPages and MaxBytes are the limits of a space's publish store (the
+	// package's constants when 0): tests lower them.
+	MaxPages int
+	MaxBytes int64
+	// Delay is how long a commit waits for more before its pages are rendered
+	// (0: 400 ms; negative: at once).
+	Delay time.Duration
+	Now   func() time.Time
+	Log   *slog.Logger
+}
+
+// Service is the public pages of a server.
+type Service struct {
+	opt     Options
+	log     *slog.Logger
+	pubHost string // the host (with its port) that serves public pages alone, "" for none
+	pubBase string // PublishURL without a trailing slash
+	appBase string // PublicURL without a trailing slash
+	readers *ratelimit.Bucket
+
+	mu      sync.Mutex
+	active  map[string]bool // spaces that have a publish row with the site target on
+	loaded  bool
+	pending map[string]struct{}
+	timer   *time.Timer
+	running int
+	idle    *sync.Cond
+	closed  bool
+	sites   map[string]siteEntry
+	locks   map[string]*sync.Mutex
+	wg      sync.WaitGroup
+}
+
+type siteEntry struct {
+	site store.PublishSite
+	ok   bool
+	at   time.Time
+}
+
+// New makes the service. Nothing runs until Start.
+func New(opt Options) *Service {
+	if opt.Now == nil {
+		opt.Now = time.Now
+	}
+	if opt.Log == nil {
+		opt.Log = slog.New(slog.NewTextHandler(discard{}, nil))
+	}
+	if opt.MaxPages == 0 {
+		opt.MaxPages = MaxPages
+	}
+	if opt.MaxBytes == 0 {
+		opt.MaxBytes = MaxBytes
+	}
+	if opt.Delay == 0 {
+		opt.Delay = defaultDelay
+	}
+	s := &Service{opt: opt, log: opt.Log, pending: map[string]struct{}{}, sites: map[string]siteEntry{}, locks: map[string]*sync.Mutex{}}
+	s.idle = sync.NewCond(&s.mu)
+	s.appBase = strings.TrimRight(opt.PublicURL, "/")
+	if opt.PublishURL != "" {
+		s.pubBase = strings.TrimRight(opt.PublishURL, "/")
+		if u, err := url.Parse(s.pubBase); err == nil {
+			s.pubHost = strings.ToLower(u.Host)
+		}
+	}
+	now := func() time.Time { return opt.Now() }
+	s.readers = ratelimit.NewBucket(maxReaderKeys, ReadersPerMinute, ReadersPerMinute, now).OnFull(ratelimit.Overflow)
+	return s
+}
+
+type discard struct{}
+
+func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+// Close waits for the rendering under way and refuses more.
+func (s *Service) Close() {
+	s.mu.Lock()
+	s.closed = true
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+// storeDir is the publish store of a space.
+func (s *Service) storeDir(spaceID string) string {
+	return filepath.Join(s.opt.DataDir, "published", spaceID)
+}
+
+func (s *Service) spaceLock(id string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.locks[id]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.locks[id] = l
+	}
+	return l
+}
+
+// load reads which spaces have the site target on, once.
+func (s *Service) load(ctx context.Context) {
+	s.mu.Lock()
+	if s.loaded {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	ids, err := store.PublicSpaceIDs(ctx, s.opt.Store.Q())
+	if err != nil {
+		s.log.Warn("could not read which spaces have public pages", "error", err)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loaded {
+		return
+	}
+	s.active = map[string]bool{}
+	for _, id := range ids {
+		s.active[id] = true
+	}
+	s.loaded = true
+}
+
+// Active says whether the space has publishing on, from memory (after the first call).
+func (s *Service) Active(ctx context.Context, spaceID string) bool {
+	s.load(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active[spaceID]
+}
+
+func (s *Service) setActive(spaceID string, on bool) {
+	s.mu.Lock()
+	if s.active == nil {
+		s.active = map[string]bool{}
+	}
+	if on {
+		s.active[spaceID] = true
+	} else {
+		delete(s.active, spaceID)
+	}
+	s.sites = map[string]siteEntry{}
+	s.mu.Unlock()
+}
+
+// forgetSites drops what was learned of public names (a setting changed).
+func (s *Service) forgetSites() {
+	s.mu.Lock()
+	s.sites = map[string]siteEntry{}
+	s.mu.Unlock()
+}
+
+// Start renders again, in the background, the spaces that serve pages, so that a
+// store that was lost, or a Core that renders differently, is made good.
+func (s *Service) Start(ctx context.Context) {
+	s.load(ctx)
+	s.sweep(ctx)
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.active))
+	for id := range s.active {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	for _, id := range ids {
+		s.Touch(id)
+	}
+}
+
+// Touch says the space changed: its public pages are rendered again soon, if it
+// has any. It is what a commit calls, so it is cheap.
+func (s *Service) Touch(spaceID string) {
+	s.mu.Lock()
+	if s.closed || !s.loaded || !s.active[spaceID] {
+		s.mu.Unlock()
+		return
+	}
+	s.queueLocked(spaceID)
+	s.mu.Unlock()
+}
+
+// Request is Touch for a space whose rows were just changed: it is queued
+// whether or not it was known to serve.
+func (s *Service) Request(spaceID string) {
+	s.mu.Lock()
+	if !s.closed {
+		s.queueLocked(spaceID)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) queueLocked(spaceID string) {
+	s.pending[spaceID] = struct{}{}
+	if s.timer != nil {
+		return
+	}
+	d := s.opt.Delay
+	if d < 0 {
+		d = 0
+	}
+	s.timer = time.AfterFunc(d, s.runPending)
+}
+
+func (s *Service) runPending() {
+	s.mu.Lock()
+	s.timer = nil
+	batch := s.pending
+	s.pending = map[string]struct{}{}
+	if s.closed {
+		s.idle.Broadcast()
+		s.mu.Unlock()
+		return
+	}
+	s.running += len(batch)
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer s.wg.Done()
+	for id := range batch {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		if err := s.Render(ctx, id); err != nil && !errors.Is(err, context.Canceled) {
+			s.log.Warn("could not render the public pages of a space", "space", id, "error", err)
+		}
+		cancel()
+		s.mu.Lock()
+		s.running--
+		s.idle.Broadcast()
+		s.mu.Unlock()
+	}
+}
+
+// Wait returns when no rendering is queued or running (for tests, and for what
+// must see the store settled).
+func (s *Service) Wait() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for len(s.pending) > 0 || s.running > 0 || s.timer != nil {
+		s.idle.Wait()
+	}
+}
+
+// removeStore deletes a space's publish store.
+func (s *Service) removeStore(spaceID string) {
+	if err := os.RemoveAll(s.storeDir(spaceID)); err != nil {
+		s.log.Warn("could not remove the publish store of a space", "space", spaceID, "error", err)
+	}
+}
+
+// sweep removes the publish stores of spaces that are gone.
+func (s *Service) sweep(ctx context.Context) {
+	ents, err := os.ReadDir(filepath.Join(s.opt.DataDir, "published"))
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := store.PublishOfSpace(ctx, s.opt.Store.Q(), e.Name()); errors.Is(err, store.ErrNotFound) {
+			s.removeStore(e.Name())
+		}
+	}
+}

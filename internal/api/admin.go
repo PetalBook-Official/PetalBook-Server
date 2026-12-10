@@ -26,6 +26,12 @@ type adminOwner struct {
 	Name     string `json:"name"`
 }
 
+type adminPublishingResp struct {
+	Slug      string `json:"slug"`
+	Site      bool   `json:"site"`
+	TakenDown bool   `json:"takenDown"`
+}
+
 type adminSpaceResp struct {
 	ID       string      `json:"id"`
 	Name     string      `json:"name"`
@@ -50,6 +56,9 @@ type adminSpaceResp struct {
 	// count them (server and site, never own and tenant).
 	Location string `json:"location"`
 	Counted  bool   `json:"counted"`
+	// Publishing is the space's public name and whether an administrator took its
+	// publishing down; null for a space that has no public name (5.11).
+	Publishing *adminPublishingResp `json:"publishing"`
 	// View is the audited view of the space the caller's session has open, null
 	// when there is none (docs/api.md, "Viewing a space").
 	View *adminViewResp `json:"view"`
@@ -66,11 +75,18 @@ func (s *server) adminSpaceItems(c *call, rows []store.AdminSpace) []adminSpaceR
 	if c.p != nil && c.p.Grant == nil {
 		views = s.views.openIn(c.p.SessionID, ids, s.now())
 	}
+	pubs, err := store.PublishRowsOf(c.r.Context(), s.opt.Store.Q(), ids)
+	if err != nil {
+		s.log.Warn("could not read the publishing of spaces for the administration's list", "error", err)
+	}
 	items := make([]adminSpaceResp, len(rows))
 	for i, r := range rows {
 		it := adminSpaceResp{ID: r.ID, Name: r.Name, Personal: r.Personal, Inbox: r.Inbox, Created: rfc3339(r.Created), Disabled: r.Disabled,
 			Members: r.Members, SizeBytes: r.SizeBytes, Sync: syncs[i], Tenant: r.TenantID, Storage: s.adminStorageOf(c.r.Context(), r),
 			Location: r.Location, Counted: r.Counted()}
+		if p, ok := pubs[r.ID]; ok {
+			it.Publishing = &adminPublishingResp{Slug: p.Slug, Site: p.Site, TakenDown: p.DownAt != 0}
+		}
 		if end, ok := views[r.ID]; ok {
 			it.View = &adminViewResp{Since: rfc3339(end.Add(-viewTTL)), Until: rfc3339(end)}
 		}

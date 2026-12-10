@@ -189,6 +189,15 @@ var registered = []Kind{
 	{Name: "attachments_restored", Category: Data},
 	// A space's own values of the automatic cleanup of those files were changed.
 	{Name: "attachments_auto_cleanup_changed", Category: Admin},
+	// Public pages (5.11): a page was made public or not (the page, its slug), the
+	// space's publishing settings were changed, and an administrator took a space's
+	// publishing down or lifted that.
+	{Name: "page_published", Category: Data},
+	{Name: "page_unpublished", Category: Data},
+	{Name: "publishing_changed", Category: Admin},
+	{Name: "publishing_taken_down", Sensitive: true, Category: Admin},
+	{Name: "publishing_takedown_lifted", Category: Admin},
+	{Name: "publishing_failed", Category: Admin},
 	// A space's icon was set or removed (3.9).
 	{Name: "space_icon_changed", Category: Admin},
 	{Name: "space_viewed", Sensitive: true, Category: Data},
