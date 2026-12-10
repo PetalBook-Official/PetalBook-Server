@@ -43,15 +43,24 @@ func TestTheSpacesTheDailyPassMayCleanAreFoundByTheirOwnRowsAndTheLayersDefault(
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Now()
-		for _, id := range []string{"S1", "S2", "S3", "S4", "S5", "S6", "S7"} {
+		for _, id := range []string{"S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"} {
 			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", now); err != nil {
 				t.Fatal(err)
 			}
-			if id != "S7" { // S7 has no attachments
+			if id == "S8" {
+				continue // never measured
+			}
+			if _, err := st.Q().Exec(ctx, `UPDATE space_measure SET size_at = ?, measured_at = ? WHERE space_id = ?`, now.UnixMilli(), now.UnixMilli(), id); err != nil {
+				t.Fatal(err)
+			}
+			if id != "S7" && id != "S9" { // S7 was measured with no attachments; S9 is a partial clone, measured at none
 				if _, err := st.Q().Exec(ctx, `UPDATE spaces SET asset_size = 10 WHERE id = ?`, id); err != nil {
 					t.Fatal(err)
 				}
 			}
+		}
+		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET cache_state = 'partial' WHERE id = 'S9'`); err != nil {
+			t.Fatal(err)
 		}
 		yes, no, d := true, false, 90
 		set := func(id string, on *bool, days *int) {
@@ -64,6 +73,8 @@ func TestTheSpacesTheDailyPassMayCleanAreFoundByTheirOwnRowsAndTheLayersDefault(
 		set("S2", &no, nil) // off
 		set("S3", &yes, nil)
 		set("S7", &yes, nil)
+		set("S8", &yes, nil)
+		set("S9", &yes, nil)
 		set("S4", &yes, nil) // evicted
 		set("S5", &yes, nil) // remote needs attention
 		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET cache_state = 'evicted' WHERE id = 'S4'`); err != nil {
@@ -95,9 +106,9 @@ func TestTheSpacesTheDailyPassMayCleanAreFoundByTheirOwnRowsAndTheLayersDefault(
 				}
 			}
 		}
-		eq(ids(store.AutoCleanOwnOn, "", 10), "S1", "S3")
-		eq(ids(store.AutoCleanUnlessOff, "", 10), "S1", "S3", "S6")
-		eq(ids(store.AutoCleanAll, "", 10), "S1", "S2", "S3", "S6")
+		eq(ids(store.AutoCleanOwnOn, "", 10), "S1", "S3", "S8", "S9")
+		eq(ids(store.AutoCleanUnlessOff, "", 10), "S1", "S3", "S6", "S8", "S9")
+		eq(ids(store.AutoCleanAll, "", 10), "S1", "S2", "S3", "S6", "S8", "S9")
 		// By id, a page at a time.
 		eq(ids(store.AutoCleanAll, "", 2), "S1", "S2")
 		eq(ids(store.AutoCleanAll, "S2", 2), "S3", "S6")

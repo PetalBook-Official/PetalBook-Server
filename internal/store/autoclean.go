@@ -108,14 +108,16 @@ type AutoCleanSpace struct {
 
 // AutoCleanSpaces returns, after the id given, at most limit spaces of the
 // tenant that the pass may clean, by id: not disabled, evicted, archived, and
-// with no remote that needs attention, and whose attachments' part (the
-// background measurement's asset_size) is not empty: a space with no
-// attachments has nothing to clean and is never opened for it. (A space over a quota is judged by the
+// with no remote that needs attention, and that may have attachments: the
+// background measurement found some (asset_size), it is a partial clone (whose
+// measurement writes only its size, never that part) or it has not been
+// measured as a whole yet. A space measured whole at none is never opened.
 // caller from the marks in memory.) It reads the spaces' own rows through the
 // partial index when only the spaces that turned it on count.
 func AutoCleanSpaces(ctx context.Context, q Q, tenant, mode, after string, limit int) ([]AutoCleanSpace, error) {
 	cond := `s.tenant_id = ? AND s.id > ? AND s.disabled = 0 AND s.cache_state NOT IN ('evicted', 'evicting', 'archived', 'archiving')
-		AND s.remote_state NOT IN ('error', 'rewritten') AND s.asset_size > 0`
+		AND s.remote_state NOT IN ('error', 'rewritten') AND (s.asset_size > 0 OR s.cache_state = 'partial'
+		OR NOT EXISTS (SELECT 1 FROM space_measure sm WHERE sm.space_id = s.id AND sm.measured_at IS NOT NULL))`
 	var query string
 	switch mode {
 	case AutoCleanOwnOn:

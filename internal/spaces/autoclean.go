@@ -281,19 +281,13 @@ func (m *Manager) autoCleanSpace(ctx context.Context, tenant, id string, days in
 	// Without the space's lock: is there anything old enough that no page or draft
 	// refers to? (A listing that fails, drafts that cannot be read included, is an
 	// error: nothing is removed.)
-	items, _, err := sp.UnreferencedAttachments(ctx, nil, space.MaxCleanupPaths)
+	// Asked for the space's own days, so files that are younger and sort first
+	// cannot fill the listing and hide the old ones.
+	items, _, err := sp.UnreferencedAttachmentsOlderThan(ctx, nil, 1, space.AutoCleanupAge(days))
 	if err != nil {
 		return 0, 0, err
 	}
-	old := false
-	cutoff := m.opt.Now().Add(-space.AutoCleanupAge(days))
-	for _, it := range items {
-		if !it.Since.After(cutoff) {
-			old = true
-			break
-		}
-	}
-	if !old {
+	if len(items) == 0 {
 		return 0, 0, nil
 	}
 	m.autoStep("remove")

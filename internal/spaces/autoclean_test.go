@@ -92,17 +92,7 @@ func (f *autoFx) space(name string) (id, root string) {
 	seedAged(f.t, root, 60*autoDay, map[string]string{"assets/a/used.png": "used", "assets/a/old.png": "old one"})
 	seedAged(f.t, root, 20*autoDay, map[string]string{"assets/a/mid.png": "middle"})
 	seedAged(f.t, root, 3*autoDay, map[string]string{"assets/a/young.png": "young"})
-	f.measured(info.ID)
 	return info.ID, root
-}
-
-// measured says the space's attachments have been measured as not empty (the
-// background measurement does it: the pass looks only at spaces that have some).
-func (f *autoFx) measured(id string) {
-	f.t.Helper()
-	if _, err := f.st.Q().Exec(ctx, `UPDATE spaces SET asset_size = 100 WHERE id = ?`, id); err != nil {
-		f.t.Fatal(err)
-	}
 }
 
 func (f *autoFx) turnOn(id string, days int) {
@@ -445,7 +435,6 @@ func TestAnAutoCleanPassOnASpaceThatFollowsARemoteKeepsWhatAPageSincePulledNames
 		in, h := f.connected("Notes", remote)
 		h.Release()
 		a := &autoFx{t: t, st: st, m: f.m}
-		a.measured(in.ID)
 		a.turnOn(in.ID, 30)
 		// Somebody else's page, not pulled yet, comes to name one of the two files.
 		push(t, remote, "Uses.md", pageFile("USES000001", "Uses", "![x](assets/a/old.png)\n"))
@@ -480,7 +469,6 @@ func TestTheAutoCleanPassServesTheOneSpaceOfSingleUserMode(t *testing.T) {
 	}
 	seedAged(t, sp.Root(), 60*autoDay, map[string]string{"assets/a/old.png": "old"})
 	f := &autoFx{t: t, st: st, m: m}
-	f.measured(SingleID)
 	f.turnOn(SingleID, 30)
 	res, err := m.AutoCleanPass(ctx, nil)
 	if err != nil || res.Cleaned != 1 || has(sp.Root(), "assets/a/old.png") {
@@ -488,19 +476,62 @@ func TestTheAutoCleanPassServesTheOneSpaceOfSingleUserMode(t *testing.T) {
 	}
 }
 
-func TestASpaceWithNoAttachmentsIsNotOpenedByTheDailyPass(t *testing.T) {
+func TestASpaceMeasuredAsHavingNoAttachmentsIsNotOpenedByTheDailyPass(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := newAutoFx(t, st)
-		id, _ := f.space("Docs")
-		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET asset_size = 0 WHERE id = ?`, id); err != nil {
+		info, err := f.m.Create(ctx, f.owner.ID, "Bare")
+		if err != nil {
 			t.Fatal(err)
 		}
-		f.turnOn(id, 30)
+		// The background measurement has walked the whole space: no attachments.
+		if _, _, err := f.m.Resize(ctx, store.AllTenants(), info.ID); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, st, `SELECT COUNT(*) FROM space_measure WHERE space_id = ? AND measured_at IS NOT NULL AND (SELECT asset_size FROM spaces WHERE id = ?) = 0`, info.ID, info.ID); n != 1 {
+			t.Fatal("the space was not measured")
+		}
+		f.turnOn(info.ID, 30)
 		var looked atomic.Int64
 		f.m.auto.hook = func(string) { looked.Add(1) }
 		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Spaces != 0 || looked.Load() != 0 {
 			t.Fatalf("%+v %v looked %d", res, err, looked.Load())
+		}
+	})
+}
+
+// A space nobody has measured yet is looked at: its attachments' part is not known.
+func TestANeverMeasuredSpaceIsCleaned(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newAutoFx(t, st)
+		id, root := f.space("Docs")
+		if n := count(t, st, `SELECT COUNT(*) FROM space_measure WHERE space_id = ? AND measured_at IS NOT NULL`, id); n != 0 {
+			t.Fatal("the space was measured")
+		}
+		f.turnOn(id, 30)
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Cleaned != 1 || has(root, "assets/a/old.png") {
+			t.Fatalf("%+v %v", res, err)
+		}
+	})
+}
+
+// A partial clone's measurement writes only its size, never the attachments' part, so
+// it is looked at whatever that says.
+func TestAPartialSpaceIsCleanedWhateverItsMeasurementSays(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newAutoFx(t, st)
+		id, root := f.space("Docs")
+		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET cache_state = 'partial' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Q().Exec(ctx, `UPDATE space_measure SET measured_at = ? WHERE space_id = ?`, time.Now().UnixMilli(), id); err != nil {
+			t.Fatal(err)
+		}
+		f.turnOn(id, 30)
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Cleaned != 1 || has(root, "assets/a/old.png") {
+			t.Fatalf("%+v %v", res, err)
 		}
 	})
 }
