@@ -122,8 +122,29 @@ func (s *server) readOnlyGate(c *call, rt route) bool {
 	if rt.method == http.MethodPost && rt.pattern == "/api/spaces/{space}/pages/batch" && batchOnlyDeletes(c.r) {
 		return true
 	}
+	if rt.method == http.MethodPatch && rt.pattern == "/api/spaces/{space}" && onlyInbox(c.r) {
+		return true // the inbox folder is a row of the server's, not committed into the repository
+	}
 	s.fail(c.w, spaces.ReadOnlyError(ro))
 	return false
+}
+
+// onlyInbox says whether the body of a PATCH of a space changes the inbox folder
+// and nothing else (the name is committed into the repository). The body is put
+// back for the handler.
+func onlyInbox(r *http.Request) bool {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), r.Body))
+	var req map[string]json.RawMessage
+	if err != nil || json.Unmarshal(raw, &req) != nil || len(req) == 0 {
+		return false
+	}
+	for k := range req {
+		if k != "inbox" {
+			return false
+		}
+	}
+	return true
 }
 
 // batchOnlyDeletes says whether the body of a batch change is a delete, which a

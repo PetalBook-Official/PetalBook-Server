@@ -1,6 +1,8 @@
 package api_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -460,5 +462,50 @@ func TestAnUploadIntoUncountedStorageIsNotJudgedAgainstTheLimit(t *testing.T) {
 		root.do("POST", "/api/admin/spaces/"+sid+"/size", nil).want(t, 200, "")
 		root.do("PUT", "/api/admin/settings/quota.bytesPerPerson", map[string]any{"value": 1}).want(t, 200, "")
 		olive.upload(base, id, "a.png", pngBytes).want(t, 201, "")
+	})
+}
+
+// An import is judged by what it unpacks to, not by the size of the zip.
+func TestAZipThatUnpacksOverTheLimitIsRefused(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		olive := a.addUser("olive", pw, "member")
+		sid := olive.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		root.do("POST", "/api/admin/spaces/"+sid+"/size", nil).want(t, 200, "")
+		used := int64(usedOf(t, usageOf(t, olive), "bytes"))
+		root.do("PUT", "/api/admin/settings/quota.bytesPerPerson", map[string]any{"value": used + 2000}).want(t, 200, "")
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		w, _ := zw.Create("big.md")
+		w.Write([]byte("# Big\n\n" + strings.Repeat("y", 200000)))
+		zw.Close()
+		if buf.Len() > 1000 {
+			t.Fatalf("the zip is %d bytes: not small", buf.Len())
+		}
+		r := olive.do("POST", base+"/import?name=a.zip", buf.String(), "Content-Type", "application/octet-stream")
+		if r.code != 507 || r.body["error"] != "quota_exceeded" {
+			t.Fatalf("%d %s", r.code, r.raw)
+		}
+	})
+}
+
+// The inbox folder is a row of the server's: it may be set in a read only space;
+// the name, which is committed into the repository, may not.
+func TestTheInboxMayBeSetInAReadOnlySpaceButNotTheName(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		olive := a.addUser("olive", pw, "member")
+		sid := olive.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
+		root.do("PUT", "/api/admin/settings/quota.bytesPerPerson", map[string]any{"value": 1}).want(t, 200, "")
+		root.do("POST", "/api/admin/spaces/"+sid+"/size", nil).want(t, 200, "")
+		olive.do("PATCH", "/api/spaces/"+sid, map[string]any{"name": "New"}).want(t, 507, "quota_exceeded")
+		olive.do("PATCH", "/api/spaces/"+sid, map[string]any{"name": "New", "inbox": "Notes"}).want(t, 507, "quota_exceeded")
+		r := olive.do("PATCH", "/api/spaces/"+sid, map[string]any{"inbox": "Notes"}).want(t, 200, "")
+		if r.body["inbox"] != "Notes" || r.body["name"] != "Team" {
+			t.Fatal(r.raw)
+		}
 	})
 }

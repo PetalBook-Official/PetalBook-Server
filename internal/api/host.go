@@ -52,8 +52,8 @@ func (h serverHost) Room(c *localapi.Call, extra int64) error {
 	if err := h.s.spaces.CheckRoom(sc.r.Context(), sc.sp, extra); err != nil {
 		return err
 	}
-	if sc.quotaChecked {
-		return nil // judged from the declared length before the body was read (withinQuota)
+	if sc.quotaChecked && strings.HasSuffix(sc.r.URL.Path, "/assets") {
+		return nil // an upload's declared length was judged before the body was read (withinQuota); an import still asks with what it unpacks to
 	}
 	return h.s.spaces.CheckQuotaRoom(sc.r.Context(), sc.sp, extra, strings.HasSuffix(sc.r.URL.Path, "/assets"))
 }
