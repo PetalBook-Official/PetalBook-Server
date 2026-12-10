@@ -829,7 +829,7 @@ func (s *server) gateExport(c *call, user, key, body string) (*store.AccessReque
 		// Asked in another scope than this call is made in: it is not this call's approval.
 		approvalPending(c.w, r.ID)
 		return nil, false
-	case err == nil && r.State == store.AccessReady && now.Before(r.Expires):
+	case err == nil && r.State == store.AccessReady && now.Before(r.Expires) && r.Body == body:
 		ok, err := store.MoveAccessRequest(ctx, q, r.ID, []string{store.AccessReady}, store.AccessStarted, now, store.AccessChange{Started: now})
 		if err != nil {
 			s.fail(c.w, err)
@@ -844,7 +844,8 @@ func (s *server) gateExport(c *call, user, key, body string) (*store.AccessReque
 		s.fail(c.w, err)
 		return nil, false
 	case err == nil:
-		// Over: expired by time.
+		// Over: expired by time, or an approval of an export that would now hold
+		// something else than the approver saw (the person made a space since).
 		if _, err := store.MoveAccessRequest(ctx, q, r.ID, []string{r.State}, store.AccessExpired, time.Time{}, store.AccessChange{}); err != nil {
 			s.fail(c.w, err)
 			return nil, false

@@ -629,3 +629,21 @@ func TestAnApprovedExportIsForTheScopeItWasAskedIn(t *testing.T) {
 		f.root.do("POST", "/api/admin/exports", body).want(t, 202, "")
 	})
 }
+
+// An approval is for the export the approver saw: if what the export would hold
+// changed since (the person made a space), the same request asks anew.
+func TestAnApprovedExportThatWouldHoldMoreAsksAnew(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSafeFx(t, a)
+		f.tenantSetting(t, "admin.viewAs.approval", true)
+		body := map[string]any{"user": f.userA}
+		ap := f.root.do("POST", "/api/admin/exports", body).want(t, 409, "approval_pending").body["approval"].(string)
+		f.root2.do("POST", "/api/admin/approvals/"+ap, map[string]any{"approve": true}).want(t, 200, "")
+		f.memA.do("POST", "/api/spaces", map[string]any{"name": "Made later"}).want(t, 201, "")
+		r := f.root.do("POST", "/api/admin/exports", body).want(t, 409, "approval_pending")
+		if r.body["approval"] == ap {
+			t.Fatal("the old approval was offered again")
+		}
+	})
+}
