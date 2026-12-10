@@ -7,11 +7,15 @@ package api
 // with the audit row and the notices in it; what follows (publishing turned off,
 // the webhook made again, a move of the files to a place the target allows) is
 // decided from the rows as they are, so a job taken up again after a crash does
-// what was left and nothing twice. A merge goes in phases that each look at what
-// is left to do: memberships are copied, groups moved, spaces moved, the source's
-// people taken out one by one (each with their notice), and last one transaction
-// writes the audit row, tells the target's administrators and puts the source in
-// the recycle bin.
+// what was left and nothing twice (that a moved space still has those steps to do
+// is itself a row, tenant_move_after, written with the move and deleted when they
+// are done, so a merge taken up or asked again finds the spaces it moved already).
+// A job looks at its target again when it runs, and no merge is asked into or
+// out of an organisation another merge is under way for. A merge goes in phases
+// that each look at what is left to do: memberships are copied, groups moved,
+// spaces moved, the source's people taken out one by one (each with their
+// notice), and last one transaction writes the audit row, tells the target's
+// administrators and puts the source in the recycle bin.
 
 import (
 	"context"
@@ -48,6 +52,118 @@ type tenantJobParams struct {
 	To    string `json:"to"`
 	Owner string `json:"owner,omitempty"`
 	IP    string `json:"ip,omitempty"`
+	// SrcDisabled: a merge's source was switched off already when it was asked
+	// (a merge that fails at its start leaves it as it was).
+	SrcDisabled bool `json:"srcDisabled,omitempty"`
+}
+
+// moveConflict is why a move or a merge cannot be made as things are now: the
+// request is answered 409 conflict with it, and a job ends failed with it
+// before it changes anything.
+type moveConflict struct{ msg string }
+
+func (e *moveConflict) Error() string { return e.msg }
+
+// answerMoveErr answers the error of a move's or a merge's enqueue.
+func (s *server) answerMoveErr(c *call, err error) {
+	if mc := (*moveConflict)(nil); errors.As(err, &mc) {
+		writeError(c.w, http.StatusConflict, "conflict", mc.msg)
+		return
+	}
+	s.fail(c.w, err)
+}
+
+// activeMerges is what the merges queued or running other than the job self were asked.
+func activeMerges(ctx context.Context, q store.Q, self string) ([]tenantJobParams, error) {
+	act, err := store.ActiveJobs(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	var out []tenantJobParams
+	for _, j := range act {
+		if j.Kind == store.JobTenantMerge && j.ID != self {
+			out = append(out, tenantParamsOf(j))
+		}
+	}
+	return out, nil
+}
+
+// targetProblem is why nothing can go into the tenant now (nil: it can): it is
+// gone, merged into another, switched off, or the source of a merge under way
+// (other than the job self). It reads the rows, not the caches, through q.
+func targetProblem(ctx context.Context, q store.Q, to, self string) error {
+	if to == store.DefaultTenantID {
+		return nil
+	}
+	disabled, err := store.TenantDisabledRow(ctx, q, to)
+	if errors.Is(err, store.ErrNotFound) {
+		return &moveConflict{"The organization it would go to no longer exists."}
+	}
+	if err != nil {
+		return err
+	}
+	if merged, err := store.HasMergedTenantItem(ctx, q, to); err != nil {
+		return err
+	} else if merged {
+		return &moveConflict{"The organization it would go to was merged into another."}
+	}
+	if disabled {
+		return &moveConflict{"The organization it would go to is disabled."}
+	}
+	merges, err := activeMerges(ctx, q, self)
+	if err != nil {
+		return err
+	}
+	for _, m := range merges {
+		if m.From == to {
+			return &moveConflict{"The organization it would go to is being merged into another."}
+		}
+	}
+	return nil
+}
+
+// mergeProblem is why the source cannot be merged into the target now (nil: it
+// can): the target as targetProblem says, or the source being the target of a
+// merge under way (no chains, no cycles).
+func mergeProblem(ctx context.Context, q store.Q, src, dst, self string) error {
+	if err := targetProblem(ctx, q, dst, self); err != nil {
+		return err
+	}
+	merges, err := activeMerges(ctx, q, self)
+	if err != nil {
+		return err
+	}
+	for _, m := range merges {
+		if m.To == src {
+			return &moveConflict{"Another organization is being merged into this one: wait for that merge to end."}
+		}
+	}
+	return nil
+}
+
+// lockedCheck runs check in the transaction q holding the rows of both
+// tenants: the enqueue of a move or a merge and the start of its job take them
+// around what they read of the other jobs, so two of them never both decide on
+// what the other has not written yet.
+func lockedCheck(ctx context.Context, q store.Q, from, to string, check func() error) error {
+	if err := store.LockTenants(ctx, q, from, to); errors.Is(err, store.ErrNotFound) {
+		return &moveConflict{"An organization of the move no longer exists."}
+	} else if err != nil {
+		return err
+	}
+	return check()
+}
+
+// checkTargetNow is the look a job takes at its target when it runs, in the
+// same locking as the requests take: the target may have been switched off,
+// merged away or put in a merge since the job was asked. (Of two merges asked
+// one after the other into each other's organisations before either ran, the
+// one that runs first goes on when its target is free, and the other then
+// finds its target gone.)
+func (s *server) checkTargetNow(ctx context.Context, j *store.Job, mp tenantJobParams) error {
+	return s.opt.Store.Tx(ctx, func(q store.Q) error {
+		return lockedCheck(ctx, q, mp.From, mp.To, func() error { return targetProblem(ctx, q, mp.To, j.ID) })
+	})
 }
 
 func tenantParamsOf(j *store.Job) (p tenantJobParams) {
@@ -168,9 +284,22 @@ func (s *server) adminMoveSpaceTenant(c *call) {
 		writeError(c.w, http.StatusForbidden, "forbidden", "Moving a space to another organization is for the site's administrators, or for someone who administers both organizations.")
 		return
 	}
-	if s.opt.Store.TenantDisabled(to) {
-		writeError(c.w, http.StatusConflict, "conflict", "The organization the space would go to is disabled.")
+	if err := targetProblem(ctx, s.opt.Store.Q(), to, ""); err != nil {
+		s.answerMoveErr(c, err)
 		return
+	}
+	// A space moved already whose follow-up steps failed (publishing could not be
+	// turned off, say): the same move asked again is a job that does only those.
+	if row.TenantID == to && !req.DryRun {
+		left, ok, err := store.AfterMoveOf(ctx, s.opt.Store.Q(), row.ID)
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		if ok {
+			s.enqueueSpaceMove(c, row.ID, tenantJobParams{Space: row.ID, From: left, To: to, IP: s.auth.ClientAddr(c.r)})
+			return
+		}
 	}
 	if req.Owner != "" {
 		if ok, err := store.IsTenantPerson(ctx, s.opt.Store.Q(), to, req.Owner); err != nil {
@@ -198,11 +327,22 @@ func (s *server) adminMoveSpaceTenant(c *call) {
 		s.answerQuota(c, pl.Quota)
 		return
 	}
-	params, _ := json.Marshal(tenantJobParams{Space: row.ID, From: from, To: to, Owner: req.Owner, IP: s.auth.ClientAddr(c.r)})
-	job, err := s.jobs.Enqueue(ctx, store.Job{ID: page.NewID(s.now()), TenantID: from, Kind: store.JobTenantMove, Subject: row.ID, LockKey: spaces.SpaceLock(row.ID),
-		MadeBy: c.user().ID, MadeByName: c.user().Username, Capacity: c.scope.capacity, SiteOnly: c.siteWide(authz.TenantSpacesManage), Params: params, Total: tenantMoveSteps})
+	s.enqueueSpaceMove(c, row.ID, tenantJobParams{Space: row.ID, From: from, To: to, Owner: req.Owner, IP: s.auth.ClientAddr(c.r)})
+}
+
+// enqueueSpaceMove makes the job of a space's move, its target looked at again
+// in the transaction that writes it (lockedCheck), and answers 202 with it.
+func (s *server) enqueueSpaceMove(c *call, space string, mp tenantJobParams) {
+	ctx := c.r.Context()
+	params, _ := json.Marshal(mp)
+	id := page.NewID(s.now())
+	job, _, err := s.jobs.EnqueueWait(ctx, store.Job{ID: id, TenantID: mp.From, Kind: store.JobTenantMove, Subject: space, LockKey: spaces.SpaceLock(space),
+		MadeBy: c.user().ID, MadeByName: c.user().Username, Capacity: c.scope.capacity, SiteOnly: c.siteWide(authz.TenantSpacesManage), Params: params, Total: tenantMoveSteps},
+		func(q store.Q) error {
+			return lockedCheck(ctx, q, mp.From, mp.To, func() error { return targetProblem(ctx, q, mp.To, id) })
+		})
 	if err != nil {
-		s.fail(c.w, err)
+		s.answerMoveErr(c, err)
 		return
 	}
 	writeJSON(c.w, http.StatusAccepted, struct {
@@ -239,7 +379,7 @@ func (s *server) movePlanResp(pl *spaces.TenantMovePlan) map[string]any {
 // (a single move; a merge writes its own).
 func (s *server) moveOne(ctx context.Context, j *store.Job, p *jobs.Progress, mp tenantJobParams, space string, audit bool) error {
 	now := s.now()
-	mv := spaces.TenantMove{SpaceID: space, From: mp.From, To: mp.To, Owner: mp.Owner, KeepGroups: !audit}
+	mv := spaces.TenantMove{SpaceID: space, From: mp.From, To: mp.To, Owner: mp.Owner, KeepGroups: !audit, Job: j.ID}
 	if audit {
 		mv.InTx = func(ctx context.Context, q store.Q, moved *store.SpaceMoved) error {
 			return s.tellSpaceMoved(ctx, q, j, mp, space, moved, now)
@@ -254,8 +394,7 @@ func (s *server) moveOne(ctx context.Context, j *store.Job, p *jobs.Progress, mp
 	if _, err := s.spaces.MoveToTenant(ctx, mv); err != nil {
 		return err
 	}
-	s.afterSpaceMoved(ctx, j, p, space, audit)
-	return nil
+	return s.afterSpaceMoved(ctx, j, p, space, audit)
 }
 
 // tellSpaceMoved writes the audit row of a space's move and tells its people, in
@@ -295,48 +434,78 @@ func (s *server) tellSpaceMoved(ctx context.Context, q store.Q, j *store.Job, mp
 }
 
 // afterSpaceMoved does what follows a space's move, each part from the rows as
-// they are (so a job taken up again does what is left): publishing is turned off
-// (its files taken away by the revocation and the sweep that already do that), the
-// webhook is made again for the new organisation's address, and the files move to
-// a place the target allows. What cannot be done is listed with the job; the
-// space is moved all the same and keeps working where it is.
-func (s *server) afterSpaceMoved(ctx context.Context, j *store.Job, p *jobs.Progress, space string, steps bool) {
+// they are (so a job taken up again does what is left, and doing a part again
+// changes nothing): publishing is turned off (its files taken away by the
+// revocation and the sweep that already do that), the webhook is made again for
+// the new organisation's address, and the files move to a place the target
+// allows. When all is done the space's tenant_move_after row goes.
+//
+// single says a single move's: it reports its own steps, and a storage move that
+// cannot be made is listed with the job, which ends done (the space has moved
+// and keeps working where it is). Publishing that could not be turned off is an
+// error for both: the job ends failed and the row stays, so the move asked again
+// (or the merge) does it. For a merge, a storage move that cannot be made is an
+// error too: the source, whose storage target the files may be at, must not be
+// merged away before they have left it.
+func (s *server) afterSpaceMoved(ctx context.Context, j *store.Job, p *jobs.Progress, space string, single bool) error {
 	step := func() {
-		if steps {
+		if single {
 			p.Step(1, 0)
 		}
 	}
 	step() // the rows
-	fail := func(code string, err error) {
-		if ctx.Err() == nil {
-			p.Fail(store.JobFailure{ID: space, Error: errText(err), Code: code})
-		}
+	if err := s.spaces.MoveStep(ctx, space, "tenant:publishing"); err != nil {
+		return fmt.Errorf("publishing could not be turned off: %w", err)
 	}
 	if s.pub != nil {
-		by := s.moveAuthor(ctx, j)
-		if _, err := s.pub.TurnOff(ctx, space, by); err != nil {
-			fail(codeOf(s, err), err)
+		if _, err := s.pub.TurnOff(ctx, space, s.moveAuthor(ctx, j)); err != nil {
+			return fmt.Errorf("publishing could not be turned off: %w", err)
 		}
 	}
 	step()
 	s.spaces.RefreshPush(ctx, space)
 	step()
 	if err := s.spaces.MoveStep(ctx, space, "tenant:after"); err != nil {
-		fail(codeOf(s, err), err)
-		return
+		return err
 	}
+	var serr error
 	need, err := s.spaces.StoragePlanAfter(ctx, space)
 	switch {
 	case err != nil:
-		fail(codeOf(s, err), err)
+		serr = err
 	case need.Needed && need.To == "":
-		fail("no_storage_target", errors.New("the organization allows no storage place the space could go to; it stays where it is and keeps working"))
+		serr = &jobError{"no_storage_target", errors.New("the organization allows no storage place the space could go to; it stays where it is and keeps working")}
 	case need.Needed:
-		if err := s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: space, To: need.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, j.ID, nil); err != nil {
-			fail(codeOf(s, err), err)
+		serr = s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: space, To: need.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, j.ID, nil)
+	}
+	if serr != nil {
+		if !single || ctx.Err() != nil {
+			return serr
 		}
+		p.Fail(store.JobFailure{ID: space, Error: errText(serr), Code: jobCode(s, serr)})
+	}
+	if err := store.AfterMoveDone(ctx, s.opt.Store.Q(), space); err != nil {
+		return err
 	}
 	step()
+	return nil
+}
+
+// jobError is an error a job lists with a code of its own.
+type jobError struct {
+	code string
+	err  error
+}
+
+func (e *jobError) Error() string { return e.err.Error() }
+func (e *jobError) Unwrap() error { return e.err }
+
+// jobCode is the code a job lists an error with.
+func jobCode(s *server, err error) string {
+	if ce := (*jobError)(nil); errors.As(err, &ce) {
+		return ce.code
+	}
+	return codeOf(s, err)
 }
 
 // moveAuthor is who the commit that turns publishing off is credited to: the person who asked.
@@ -351,6 +520,17 @@ func (s *server) moveAuthor(ctx context.Context, j *store.Job) space.Author {
 func (s *server) runSpaceMove(ctx context.Context, j *store.Job, p *jobs.Progress) error {
 	mp := tenantParamsOf(j)
 	p.Item(mp.Space)
+	// The target is looked at again, unless the space is in it already (a job
+	// taken up again after the rows moved, or a move asked again to finish what
+	// follows it: that is still done).
+	if t, err := store.SpaceTenantAny(ctx, s.opt.Store.Q(), mp.Space); err == nil && t != mp.To {
+		if err := s.checkTargetNow(ctx, j, mp); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.New(errText(err))
+		}
+	}
 	if err := s.moveOne(ctx, j, p, mp, mp.Space, true); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -388,8 +568,8 @@ func (s *server) adminMergeTenant(c *call) {
 	}
 	ctx := c.r.Context()
 	q := s.opt.Store.Q()
-	if s.opt.Store.TenantDisabled(req.Target) {
-		writeError(c.w, http.StatusConflict, "conflict", "The organization to merge into is disabled.")
+	if err := mergeProblem(ctx, q, src, req.Target, ""); err != nil {
+		s.answerMoveErr(c, err)
 		return
 	}
 	if done, err := store.HasMergedTenantItem(ctx, q, src); err != nil {
@@ -436,11 +616,15 @@ func (s *server) adminMergeTenant(c *call) {
 		s.answerQuota(c, quota)
 		return
 	}
-	params, _ := json.Marshal(tenantJobParams{From: src, To: req.Target, IP: s.auth.ClientAddr(c.r)})
-	job, err := s.jobs.Enqueue(ctx, store.Job{ID: page.NewID(s.now()), TenantID: src, Kind: store.JobTenantMerge, Subject: src, LockKey: "merge:" + src,
-		MadeBy: c.user().ID, MadeByName: c.user().Username, Capacity: c.scope.capacity, SiteOnly: true, Params: params, Total: int64(2*counts.Members) + nsp})
+	params, _ := json.Marshal(tenantJobParams{From: src, To: req.Target, IP: s.auth.ClientAddr(c.r), SrcDisabled: s.opt.Store.TenantDisabled(src)})
+	id := page.NewID(s.now())
+	job, _, err := s.jobs.EnqueueWait(ctx, store.Job{ID: id, TenantID: src, Kind: store.JobTenantMerge, Subject: src, LockKey: "merge:" + src,
+		MadeBy: c.user().ID, MadeByName: c.user().Username, Capacity: c.scope.capacity, SiteOnly: true, Params: params, Total: int64(2*counts.Members) + nsp},
+		func(q store.Q) error {
+			return lockedCheck(ctx, q, src, req.Target, func() error { return mergeProblem(ctx, q, src, req.Target, id) })
+		})
 	if err != nil {
-		s.fail(c.w, err)
+		s.answerMoveErr(c, err)
 		return
 	}
 	writeJSON(c.w, http.StatusAccepted, struct {
@@ -460,6 +644,23 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 		return err // the last transaction of an earlier run committed: nothing is left
 	}
 	now := s.now()
+	// The target is looked at again: it may have been switched off, merged away
+	// or put in a merge of its own since this one was asked. Then nothing more is
+	// done, and the source is given back as it was: switched on again when an
+	// earlier run of this merge (it is taken up again) switched it off.
+	if err := s.checkTargetNow(ctx, j, mp); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if mc := (*moveConflict)(nil); errors.As(err, &mc) && !mp.SrcDisabled && j.Attempt > 1 {
+			if off, derr := store.TenantDisabledRow(ctx, q, src); derr == nil && off {
+				if derr := st.SetTenantDisabled(ctx, src, false, now); derr != nil {
+					return errors.Join(err, derr)
+				}
+			}
+		}
+		return errors.New(errText(err) + " The merge was not made.")
+	}
 	// Nothing new arrives while it is merged: invitations and requests end, the
 	// organisation is switched off, and its emergency marks (which it will never
 	// need) go.
@@ -515,6 +716,12 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 			break
 		}
 	}
+	// Spaces that left the source already (this merge cut short after their rows
+	// moved, or an earlier run that failed) have what follows them done first:
+	// the list of the source's spaces no longer has them.
+	if err := s.finishAfterMoves(ctx, j, p, src); err != nil {
+		return err
+	}
 	// Spaces move as a single move does, their groups with them.
 	moveParams := tenantJobParams{From: src, To: dst, IP: mp.IP}
 	for after := ""; ; {
@@ -539,8 +746,7 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 				if errors.Is(err, spaces.ErrMoveSameTenant) || errors.Is(err, store.ErrMoveStale) {
 					continue
 				}
-				code, _ := errorCodeOf(s, err)
-				p.Fail(store.JobFailure{ID: id, Error: errText(err), Code: code})
+				p.Fail(store.JobFailure{ID: id, Error: errText(err), Code: jobCode(s, err)})
 				continue
 			}
 			if err := step("merge:space"); err != nil {
@@ -555,6 +761,11 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 		return err
 	} else if len(left) > 0 {
 		return errors.New("some spaces could not be moved; the organization is not merged away yet: ask again once they are dealt with (see the failed list)")
+	}
+	if left, err := store.AfterMovesOf(ctx, q, src, "", 1); err != nil {
+		return err
+	} else if len(left) > 0 {
+		return errors.New("some spaces moved, but what follows their move (publishing turned off, their files moved) could not all be done; the organization is not merged away yet: ask again once they are dealt with (see the failed list)")
 	}
 	// The people leave the source, each told in the transaction that takes them out.
 	moved := 0
@@ -635,6 +846,34 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 		}
 	}
 	return nil
+}
+
+// finishAfterMoves does what follows the move of each space that left the source
+// and still has it to do (tenant_move_after). One that fails is listed; the
+// merge then ends failed before the source is merged away.
+func (s *server) finishAfterMoves(ctx context.Context, j *store.Job, p *jobs.Progress, src string) error {
+	for after := ""; ; {
+		ids, err := store.AfterMovesOf(ctx, s.opt.Store.Q(), src, after, mergeBatch)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			after = id
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			p.Item(id)
+			if err := s.afterSpaceMoved(ctx, j, p, id, false); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				p.Fail(store.JobFailure{ID: id, Error: errText(err), Code: jobCode(s, err)})
+			}
+		}
+		if len(ids) < mergeBatch {
+			return nil
+		}
+	}
 }
 
 func (s *server) tenantSlug(id string) string {

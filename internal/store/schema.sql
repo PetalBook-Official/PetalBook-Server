@@ -609,6 +609,19 @@ CREATE TABLE space_autoclean (
 );
 CREATE INDEX space_autoclean_on ON space_autoclean(space_id) WHERE enabled = 1;
 
+-- A space moved to another organisation (5.14 part 3) whose follow-up steps
+-- (publishing turned off, the webhook made again, a storage move) are not all
+-- done: written in the transaction that moves the space, deleted when they are.
+-- source is the organisation the space left (a merge of it finishes these before
+-- it ends, a merge asked again included), job_id the job that moved it.
+CREATE TABLE tenant_move_after (
+  space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  source   TEXT COLLATE "C" NOT NULL,
+  job_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created  BIGINT NOT NULL
+);
+CREATE INDEX tenant_move_after_source ON tenant_move_after(source);
+
 -- A space's public name and whether it is served (5.11, Core's docs/api.md,
 -- "Public pages"). The settings themselves are the publish section of the
 -- space's space.yml; this row is the copy the server looks the space up by

@@ -78,6 +78,22 @@ func inTarget(u, tenant string) (string, error) {
 	return inTenantSQL(u, "'"+tenant+"'"), nil
 }
 
+// staysIn is the condition that the person of the users row u keeps their place
+// in a space moved into the tenant. For a move, that they are a person of it
+// (inTarget). For a merge, that they have a membership of it in any state: the
+// merge carried them in, a suspended member as suspended (the suspension already
+// keeps them from signing in), and they keep their spaces as they would have in
+// the source.
+func staysIn(u, tenant string, merge bool) (string, error) {
+	if !merge {
+		return inTarget(u, tenant)
+	}
+	if !safeTenantID.MatchString(tenant) {
+		return "", fmt.Errorf("store: not a tenant id: %q", tenant)
+	}
+	return `EXISTS (SELECT 1 FROM tenant_members tm WHERE tm.tenant_id = '` + tenant + `' AND tm.user_id = ` + u + `.id)`, nil
+}
+
 // IsTenantPerson says whether a person is one of the tenant's: an active member,
 // or, for the personal home, one of its people.
 func IsTenantPerson(ctx context.Context, q Q, tenant, user string) (bool, error) {
@@ -92,8 +108,9 @@ func IsTenantPerson(ctx context.Context, q Q, tenant, user string) (bool, error)
 
 // PreviewSpaceMove lists whom a move of the space into the tenant would take out
 // of it and which group grants it would drop, and whether it needs an owner
-// named. It writes nothing. keepGroups says the groups move too (a merge): their
-// grants stay.
+// named. It writes nothing. keepGroups says the move is a merge's: the groups
+// moved too, so their grants stay, and the people the merge carried into the
+// target stay whatever the state of their membership (staysIn).
 func PreviewSpaceMove(ctx context.Context, q Q, spaceID, to, owner string, keepGroups bool) (SpaceMovePreview, error) {
 	var p SpaceMovePreview
 	var personal sql.NullString
@@ -107,7 +124,7 @@ func PreviewSpaceMove(ctx context.Context, q Q, spaceID, to, owner string, keepG
 	if personal.Valid {
 		return p, ErrMovePersonal
 	}
-	cond, err := inTarget("u", to)
+	cond, err := staysIn("u", to, keepGroups)
 	if err != nil {
 		return p, err
 	}
@@ -178,10 +195,14 @@ type SpaceMove struct {
 	Space, From, To string
 	// Owner, when set, becomes an owner of the space (a person of the target).
 	Owner string
-	// KeepGroups: the groups moved with the spaces (a merge), so their grants
-	// stay where the group is now in the target.
+	// KeepGroups: the move is a merge's. The groups moved with the spaces, so
+	// their grants stay where the group is now in the target, and the people the
+	// merge carried in stay, a suspended member too (staysIn).
 	KeepGroups bool
-	Now        time.Time
+	// Job, when set, is the job that moves the space: the move records that its
+	// follow-up steps are still to do (tenant_move_after) in its transaction.
+	Job string
+	Now time.Time
 }
 
 // SpaceMoved is what a move did.
@@ -257,7 +278,7 @@ func MoveSpaceTenant(ctx context.Context, q Q, mv SpaceMove) (SpaceMoved, error)
 		}
 		// The people: those outside the target lose their place (the lists are
 		// the whole, not the preview's cut).
-		cond, err := inTarget("u", mv.To)
+		cond, err := staysIn("u", mv.To, mv.KeepGroups)
 		if err != nil {
 			return err
 		}
@@ -386,9 +407,64 @@ func MoveSpaceTenant(ctx context.Context, q Q, mv SpaceMove) (SpaceMoved, error)
 		if err := addUsage(ctx, q, after.deltas(1)...); err != nil {
 			return err
 		}
+		if mv.Job != "" {
+			if _, err := q.Exec(ctx, `INSERT INTO tenant_move_after(space_id, source, job_id, created) VALUES (?, ?, ?, ?)
+				ON CONFLICT (space_id) DO UPDATE SET source = excluded.source, job_id = excluded.job_id, created = excluded.created`, mv.Space, mv.From, mv.Job, ms(mv.Now)); err != nil {
+				return err
+			}
+		}
 		return noteTouched(ctx, q, mv.Space)
 	})
 	return out, err
+}
+
+// AfterMovesOf lists up to limit spaces that left the tenant and whose
+// follow-up steps are not all done (tenant_move_after), in id order after the id.
+func AfterMovesOf(ctx context.Context, q Q, source, after string, limit int) ([]string, error) {
+	return strCol(ctx, q, `SELECT space_id FROM tenant_move_after WHERE source = ? AND space_id > ? ORDER BY space_id LIMIT `+fmt.Sprint(limit), source, after)
+}
+
+// AfterMoveOf is the tenant a space left when its follow-up steps are still to
+// do (ok false when there are none).
+func AfterMoveOf(ctx context.Context, q Q, space string) (source string, ok bool, err error) {
+	err = q.QueryRow(ctx, `SELECT source FROM tenant_move_after WHERE space_id = ?`, space).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return source, err == nil, err
+}
+
+// AfterMoveDone says a moved space's follow-up steps are done.
+func AfterMoveDone(ctx context.Context, q Q, space string) error {
+	_, err := q.Exec(ctx, `DELETE FROM tenant_move_after WHERE space_id = ?`, space)
+	return err
+}
+
+// LockTenants takes the rows of the tenants for the rest of the transaction q,
+// in id order (so two transactions that lock the same two take turns and never
+// wait for each other), or reports ErrNotFound for one that does not exist. The
+// requests and the jobs of the moves between tenants take them around what they
+// check of each other, so that what one decides the other sees.
+func LockTenants(ctx context.Context, q Q, ids ...string) error {
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	for _, id := range slices.Compact(ids) {
+		if err := lockRow(ctx, q, "tenants", id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TenantDisabledRow says whether the tenant is switched off, from its row (not
+// the cache, which another process may not have read again yet).
+func TenantDisabledRow(ctx context.Context, q Q, id string) (bool, error) {
+	var d int
+	err := q.QueryRow(ctx, `SELECT disabled FROM tenants WHERE id = ?`, id).Scan(&d)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return d != 0, err
 }
 
 // TenantSpaceIDs lists up to limit ids of the spaces of a tenant after the id

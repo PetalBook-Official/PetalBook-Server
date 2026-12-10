@@ -161,6 +161,9 @@ type TenantMove struct {
 	SpaceID, From, To string
 	Owner             string
 	KeepGroups        bool
+	// Job is the job that moves the space: the move records in its transaction
+	// that the follow-up steps are still to do (store.AfterMoveDone ends that).
+	Job string
 	// InTx, when set, runs in the transaction of the move once the space has moved
 	// (not for one that was in the target already): the audit row and the notices
 	// that tell of it are written there, so they exist exactly when the move does.
@@ -193,7 +196,7 @@ func (m *Manager) MoveToTenant(ctx context.Context, mv TenantMove) (*store.Space
 	var moved store.SpaceMoved
 	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
 		var err error
-		moved, err = store.MoveSpaceTenant(ctx, q, store.SpaceMove{Space: mv.SpaceID, From: mv.From, To: mv.To, Owner: mv.Owner, KeepGroups: mv.KeepGroups, Now: m.opt.Now()})
+		moved, err = store.MoveSpaceTenant(ctx, q, store.SpaceMove{Space: mv.SpaceID, From: mv.From, To: mv.To, Owner: mv.Owner, KeepGroups: mv.KeepGroups, Job: mv.Job, Now: m.opt.Now()})
 		if err != nil || moved.Already || mv.InTx == nil {
 			return err
 		}

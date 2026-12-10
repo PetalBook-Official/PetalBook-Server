@@ -2,10 +2,12 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/auth"
@@ -712,4 +714,388 @@ func TestAMergeCutShortWhilePeopleLeaveTheSourceTellsNobodyTwice(t *testing.T) {
 	})
 }
 
-var _ = errors.New
+// --- a target that changed before the job ran (review of 5.14 part 3) ---------------------
+
+// hold makes the probe wait at step until release is closed (or the server is).
+func (p *moveProbe) hold(step string) (entered, release chan struct{}) {
+	entered, release = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	p.set(func(ctx context.Context, space, s string) error {
+		if s != step {
+			return nil
+		}
+		once.Do(func() { close(entered) })
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	return entered, release
+}
+
+// failAt makes the probe answer an error (not a crash) at step.
+func (p *moveProbe) failAt(step string) {
+	p.set(func(ctx context.Context, space, s string) error {
+		if s == step {
+			return errors.New("it broke at " + step)
+		}
+		return nil
+	})
+}
+
+// tenantC makes a third organisation, Initech, with nobody in it yet.
+func (f *mvFx) tenantC(t *testing.T) string {
+	t.Helper()
+	return f.root.do("POST", "/api/admin/tenants", map[string]any{"slug": "initech", "name": "Initech", "admin": map[string]any{"username": "adm-c"}}).want(t, 201, "").body["id"].(string)
+}
+
+// queueJobs writes jobs of the moves straight into the jobs table, in the order
+// given, as two requests accepted before either ran would have left them (the
+// runner takes them up at the next start).
+func (f *mvFx) queueJobs(t *testing.T, a *acc, jobs ...store.Job) {
+	t.Helper()
+	root := mustUserID(t, a, "root")
+	at := a.clock.Now()
+	for i, j := range jobs {
+		j.MadeBy, j.MadeByName, j.Capacity, j.SiteOnly, j.Created = root, "root", "site_admin", true, at.Add(time.Duration(i)*time.Millisecond)
+		if err := store.InsertJob(context.Background(), a.st.Q(), j); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func mergeJob(id, from, to string) store.Job {
+	p, _ := json.Marshal(map[string]string{"from": from, "to": to})
+	return store.Job{ID: id, TenantID: from, Kind: store.JobTenantMerge, Subject: from, LockKey: "merge:" + from, Params: p, Total: 1}
+}
+
+func moveJob(id, space, from, to, owner string) store.Job {
+	p, _ := json.Marshal(map[string]string{"space": space, "from": from, "to": to, "owner": owner})
+	return store.Job{ID: id, TenantID: from, Kind: store.JobTenantMove, Subject: space, LockKey: spaces.SpaceLock(space), Params: p, Total: 4}
+}
+
+// wantUntouched says the organisation is as it was before a merge of it was asked:
+// switched on, not in the recycle bin, its people and its space still its own.
+func (f *mvFx) wantUntouched(t *testing.T, a *acc, tenant string, people int, space string) {
+	t.Helper()
+	if n := rowCount(t, a, `SELECT COUNT(*) FROM tenants WHERE id = ? AND disabled = 0`, tenant); n != 1 {
+		t.Error("the source is left disabled")
+	}
+	if n := rowCount(t, a, `SELECT COUNT(*) FROM recycle_items WHERE kind = 'tenant' AND tenant_id = ?`, tenant); n != 0 {
+		t.Error("the source is in the recycle bin")
+	}
+	if n := rowCount(t, a, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ?`, tenant); n != people {
+		t.Errorf("the source has %d people, not %d", n, people)
+	}
+	if got := tenantOfSpace(t, a, space); got != tenant {
+		t.Errorf("the source's space is in %s", got)
+	}
+}
+
+// While A merges into B, B cannot merge away (into C, or into A: no chains, no
+// cycles), nothing merges into A, and no space moves into A.
+func TestAMergeIsRefusedWhileItsOrganisationsAreInAnotherMerge(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, mvOpts(p), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		tenC := f.tenantC(t)
+		entered, release := p.hold("merge:opened")
+		id := f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)
+		<-entered
+		f.merge(f.root, f.tenB, tenC, false).want(t, 409, "conflict")
+		f.merge(f.root, f.tenB, tenC, true).want(t, 409, "conflict")
+		f.merge(f.root, f.tenB, f.tenA, false).want(t, 409, "conflict")
+		f.merge(f.root, tenC, f.tenA, false).want(t, 409, "conflict")
+		f.move(f.root, f.spaceB, f.tenA, map[string]any{"owner": f.userDual}).want(t, 409, "conflict")
+		close(release)
+		if j := waitJob(t, f.root, id); j["state"] != "done" {
+			t.Fatalf("%v", j)
+		}
+		// Once it is over, B may merge on into C.
+		id = f.merge(f.root, f.tenB, tenC, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)
+		if j := waitJob(t, f.root, id); j["state"] != "done" {
+			t.Fatalf("%v", j)
+		}
+	})
+}
+
+// A→B and B→C both accepted (two requests before either ran): whichever runs
+// second finds what it was asked of gone and fails before it changes anything.
+func TestAMergeIntoAnOrganisationThatMergesAwayFailsAndLeavesTheSourceAlone(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		tenC := f.tenantC(t)
+		// B→C first: B is merged away into C, and A→B then finds B gone.
+		f.queueJobs(t, a, mergeJob("MERGEBC001", f.tenB, tenC), mergeJob("MERGEAB001", f.tenA, f.tenB))
+		a.restart(t)
+		if j := waitJob(t, f.root, "MERGEBC001"); j["state"] != "done" {
+			t.Fatalf("B into C: %v", j)
+		}
+		j := waitJob(t, f.root, "MERGEAB001")
+		if j["state"] != "failed" || !strings.Contains(j["error"].(string), "merged") {
+			t.Fatalf("A into a merged B: %v", j)
+		}
+		f.wantUntouched(t, a, f.tenA, 4, f.spaceX)
+	})
+}
+
+func TestAMergeChainedAheadOfItsTargetsOwnMergeFails(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		tenC := f.tenantC(t)
+		// A→B first: B is still to merge into C, so A→B would land in an
+		// organisation about to go; it fails and B→C goes on.
+		f.queueJobs(t, a, mergeJob("MERGEAB002", f.tenA, f.tenB), mergeJob("MERGEBC002", f.tenB, tenC))
+		a.restart(t)
+		j := waitJob(t, f.root, "MERGEAB002")
+		if j["state"] != "failed" {
+			t.Fatalf("A into B while B merges away: %v", j)
+		}
+		if j := waitJob(t, f.root, "MERGEBC002"); j["state"] != "done" {
+			t.Fatalf("B into C: %v", j)
+		}
+		f.wantUntouched(t, a, f.tenA, 4, f.spaceX)
+	})
+}
+
+// A→B and B→A both accepted: one of them runs, the other fails.
+func TestTwoMergesTheOtherWayRoundEndWithOneDone(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		f.queueJobs(t, a, mergeJob("MERGEAB003", f.tenA, f.tenB), mergeJob("MERGEBA003", f.tenB, f.tenA))
+		a.restart(t)
+		ab, ba := waitJob(t, f.root, "MERGEAB003"), waitJob(t, f.root, "MERGEBA003")
+		if ab["state"] != "failed" || ba["state"] != "done" {
+			t.Fatalf("A into B: %v\nB into A: %v", ab, ba)
+		}
+		// B went into A, which is switched on and holds both spaces.
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM tenants WHERE id = ? AND disabled = 0`, f.tenA); n != 1 {
+			t.Error("A, the target, is disabled")
+		}
+		if got := tenantOfSpace(t, a, f.spaceB); got != f.tenA {
+			t.Errorf("B's space is in %s", got)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM recycle_items WHERE kind = 'tenant' AND tenant_id = ?`, f.tenA); n != 0 {
+			t.Error("A is in the recycle bin")
+		}
+	})
+}
+
+// A move queued into an organisation that is merged away before it runs fails,
+// and the space stays where it was with its people.
+func TestAMoveIntoAnOrganisationMergedAwayBeforeItRanFails(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f := newMvFx(t, a)
+		tenC := f.tenantC(t)
+		f.queueJobs(t, a, mergeJob("MERGEBC004", f.tenB, tenC), moveJob("MOVEXB0004", f.spaceX, f.tenA, f.tenB, f.userDual))
+		a.restart(t)
+		if j := waitJob(t, f.root, "MERGEBC004"); j["state"] != "done" {
+			t.Fatalf("%v", j)
+		}
+		if j := waitJob(t, f.root, "MOVEXB0004"); j["state"] != "failed" || !strings.Contains(j["error"].(string), "merged") {
+			t.Fatalf("%v", j)
+		}
+		if got := tenantOfSpace(t, a, f.spaceX); got != f.tenA {
+			t.Fatalf("the space went to %s", got)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_members WHERE space_id = ?`, f.spaceX); n != 3 {
+			t.Errorf("%d members", n)
+		}
+	})
+}
+
+// The same for an organisation disabled before the move ran.
+func TestAMoveIntoAnOrganisationDisabledBeforeItRanFails(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f := newMvFx(t, a)
+		f.queueJobs(t, a, moveJob("MOVEXB0005", f.spaceX, f.tenA, f.tenB, f.userDual))
+		if err := a.st.SetTenantDisabled(context.Background(), f.tenB, true, a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		a.restart(t)
+		if j := waitJob(t, f.root, "MOVEXB0005"); j["state"] != "failed" || !strings.Contains(j["error"].(string), "disabled") {
+			t.Fatalf("%v", j)
+		}
+		if got := tenantOfSpace(t, a, f.spaceX); got != f.tenA {
+			t.Fatalf("the space went to %s", got)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_members WHERE space_id = ?`, f.spaceX); n != 3 {
+			t.Errorf("%d members", n)
+		}
+	})
+}
+
+// A merge taken up again after its target was disabled meanwhile fails, and
+// gives the source back: switched on again, nothing of it binned.
+func TestAMergeTakenUpAgainIntoADisabledTargetGivesTheSourceBack(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, mvOpts(p), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		entered := p.block("merge:groups")
+		id := f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)
+		<-entered
+		if err := a.st.SetTenantDisabled(context.Background(), f.tenB, true, a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		p.set(nil)
+		a.restart(t)
+		if j := waitJob(t, f.root, id); j["state"] != "failed" {
+			t.Fatalf("%v", j)
+		}
+		f.wantUntouched(t, a, f.tenA, 4, f.spaceX)
+	})
+}
+
+// --- what follows a space's move, done once it is moved --------------------------------------
+
+// A merge cut short after a space's rows moved, before what follows them, does
+// what follows when it is taken up again: the space is no longer in the source,
+// so the list of the source's spaces does not find it; the record of the move does.
+func TestAMergeCutShortAfterASpaceMovedFinishesWhatFollowsIt(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, mvOpts(p), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		goPublic(t, f.admA, f.spaceX, "handbook", nil)
+		entered := p.block("tenant:switched")
+		id := f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)
+		<-entered
+		if got := tenantOfSpace(t, a, f.spaceX); got != f.tenB {
+			t.Fatalf("the rows did not change: %s", got)
+		}
+		p.set(nil)
+		a.restart(t)
+		if j := waitJob(t, f.root, id); j["state"] != "done" {
+			t.Fatalf("%v", j)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_publish WHERE space_id = ?`, f.spaceX); n != 0 {
+			t.Fatal("publishing was not turned off by the merge taken up again")
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM tenant_move_after`); n != 0 {
+			t.Fatalf("%d moves are left with steps to do", n)
+		}
+	})
+}
+
+// Publishing that could not be turned off ends a merge failed, with the source
+// not merged away; asked again, the merge finishes it.
+func TestAMergeWhosePublishingCouldNotBeTurnedOffFails(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, mvOpts(p), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		goPublic(t, f.admA, f.spaceX, "handbook", nil)
+		p.failAt("tenant:publishing")
+		j := waitJob(t, f.root, f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string))
+		if j["state"] != "failed" || len(j["failed"].([]any)) == 0 {
+			t.Fatalf("%v", j)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM recycle_items WHERE kind = 'tenant' AND tenant_id = ?`, f.tenA); n != 0 {
+			t.Fatal("the source was merged away with publishing still on")
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_publish WHERE space_id = ?`, f.spaceX); n != 1 {
+			t.Fatal("publishing is off")
+		}
+		p.set(nil)
+		if j := waitJob(t, f.root, f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)); j["state"] != "done" {
+			t.Fatalf("asked again: %v", j)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_publish WHERE space_id = ?`, f.spaceX); n != 0 {
+			t.Fatal("publishing was not turned off by the merge asked again")
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM recycle_items WHERE kind = 'tenant' AND tenant_id = ?`, f.tenA); n != 1 {
+			t.Fatal("the source is not in the recycle bin")
+		}
+	})
+}
+
+// The files of a space that could not be moved where the target allows end a
+// merge failed too: the source, whose storage they may be on, is not merged away.
+func TestAMergeWhoseFilesCouldNotMoveFails(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, mvOpts(p), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		p.failAt("tenant:after")
+		j := waitJob(t, f.root, f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string))
+		if j["state"] != "failed" {
+			t.Fatalf("%v", j)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM recycle_items WHERE kind = 'tenant' AND tenant_id = ?`, f.tenA); n != 0 {
+			t.Fatal("the source was merged away")
+		}
+		p.set(nil)
+		if j := waitJob(t, f.root, f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)); j["state"] != "done" {
+			t.Fatalf("asked again: %v", j)
+		}
+	})
+}
+
+// A single move whose publishing could not be turned off ends failed with the
+// space moved (publishing still on, said so); asked again, the move finishes it.
+func TestAMoveWhosePublishingCouldNotBeTurnedOffFailsAndIsFinishedWhenAskedAgain(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, mvOpts(p), func(t *testing.T, a *acc) {
+		f := newMvFx(t, a)
+		goPublic(t, f.admA, f.spaceX, "handbook", nil)
+		p.failAt("tenant:publishing")
+		j := f.moved(t, f.root, f.spaceX, f.tenB, map[string]any{"owner": f.userDual})
+		if j["state"] != "failed" {
+			t.Fatalf("%v", j)
+		}
+		if got := tenantOfSpace(t, a, f.spaceX); got != f.tenB {
+			t.Fatalf("%s", got)
+		}
+		p.set(nil)
+		if j := f.moved(t, f.root, f.spaceX, f.tenB, nil); j["state"] != "done" {
+			t.Fatalf("asked again: %v", j)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_publish WHERE space_id = ?`, f.spaceX); n != 0 {
+			t.Fatal("publishing is still on")
+		}
+		// Done: the same move again is the usual conflict.
+		f.move(f.root, f.spaceX, f.tenB, nil).want(t, 409, "conflict")
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM audit_log WHERE kind = 'space_moved_tenant'`); n != 1 {
+			t.Fatalf("%d audit rows", n)
+		}
+	})
+}
+
+// A suspended member carried into the target keeps their place in the spaces
+// that move with them, and a space they alone own moves.
+func TestAMergeKeepsTheSpacesOfASuspendedMember(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		spaceY := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Space Y"}).want(t, 201, "").body["id"].(string)
+		if err := store.SetMembershipState(context.Background(), a.st.Q(), f.tenA, f.userA, store.MemberSuspended); err != nil {
+			t.Fatal(err)
+		}
+		j := waitJob(t, f.root, f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string))
+		if j["state"] != "done" || len(j["failed"].([]any)) != 0 {
+			t.Fatalf("%v", j)
+		}
+		if got := tenantOfSpace(t, a, spaceY); got != f.tenB {
+			t.Fatalf("the suspended member's own space is in %s", got)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_members WHERE space_id = ? AND user_id = ? AND role = 'owner'`, spaceY, f.userA); n != 1 {
+			t.Error("the suspended member does not own their space any more")
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_members WHERE space_id = ? AND user_id = ? AND role = 'editor'`, f.spaceX, f.userA); n != 1 {
+			t.Error("the suspended member lost their place in Space A")
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND state = 'suspended'`, f.tenB, f.userA); n != 1 {
+			t.Error("the member is not suspended in the target")
+		}
+	})
+}
