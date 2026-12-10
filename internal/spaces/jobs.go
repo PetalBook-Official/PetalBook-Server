@@ -28,6 +28,7 @@ func (m *Manager) registerKinds(r *jobs.Runner) {
 		r.Register(StorageMoveKind, storageMoveKind{m}) // the moves between storage modes (storagemove.go)
 		r.Register(RebuildKind, rebuildKind{m})         // the rebuild from the site's storage organisation (siterebuild.go)
 	}
+	r.Register(AutoCleanKind, autoCleanKind{m}) // the daily cleanup of attachments no page refers to (autoclean.go)
 	r.Register(store.JobExport, exportKind{m})
 	for _, kind := range []string{store.JobRecycleMove, store.JobRecycleRestore, store.JobRecyclePurge} {
 		r.Register(kind, recycleKind{m, kind})

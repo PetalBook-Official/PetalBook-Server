@@ -1,7 +1,7 @@
 github.com/KazuhaHub/authcore v0.6.3-0.20261127233907-038409e5436a h1:qDxMJsHBy/eMDdv0NV+jkA3TN8OzEZbcj2NG2FLBxtc=
 github.com/KazuhaHub/authcore v0.6.3-0.20261127233907-038409e5436a/go.mod h1:y6LOGK3EuDJngMjLMegakIi9uhJfhIpFlm+Ivlw1ENc=
-github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261210033141-353f82b977c1 h1:uQ+6FjFbnyIEpilfQLYgrSZ0Wj3Kej0bYiFPc7iIhSk=
-github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261210033141-353f82b977c1/go.mod h1:H6O3umOkhe1hhzsQ9yQ5Q34IzRwQTuamstmRnYw/iNs=
+github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261210041418-cb656e487a0c h1:i/KejZDKIpTryAV/0jzSN2qyqHD3JviNL0r2WScTLZs=
+github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261210041418-cb656e487a0c/go.mod h1:H6O3umOkhe1hhzsQ9yQ5Q34IzRwQTuamstmRnYw/iNs=
 github.com/aws/aws-sdk-go-v2 v1.49.0 h1:nfIScsXPSCz+vXIKz49IjNPHmC4oT72SLPVc8P0OBbU=
 github.com/aws/aws-sdk-go-v2 v1.49.0/go.mod h1:XwfdWCjuiyYPbYF4ObLoa5I25KjV0ry6d105smVjNKY=
 github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.29 h1:LfdRwpJ0Dfh+vpqHevmmnFnMoc3/lfB4pdHOfWpLfH4=

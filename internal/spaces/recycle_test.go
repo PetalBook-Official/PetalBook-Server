@@ -174,6 +174,9 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if err := store.PlaceSpaceBucket(ctx, q, info.ID, f.clock()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := q.Exec(ctx, `INSERT INTO space_autoclean(space_id, enabled, days) VALUES (?, 1, 14)`, info.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := q.Exec(ctx, `INSERT INTO space_daily(space_id, inherit, apis) VALUES (?, 0, '["a"]')`, info.ID); err != nil {
 		t.Fatal(err)
 	}

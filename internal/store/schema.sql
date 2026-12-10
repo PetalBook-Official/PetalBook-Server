@@ -558,6 +558,18 @@ CREATE TABLE space_daily (
   apis     TEXT COLLATE "C" NOT NULL DEFAULT '[]'
 );
 
+-- A space's own values of the automatic cleanup of attachments no page refers to
+-- (the space layer of attachments.autoCleanup and attachments.autoCleanupDays):
+-- NULL follows the layers above. The daily pass reads the rows with enabled = 1
+-- through the partial index, so finding the spaces that have it on is one
+-- indexed read, with no space opened.
+CREATE TABLE space_autoclean (
+  space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  enabled  BIGINT,
+  days     BIGINT
+);
+CREATE INDEX space_autoclean_on ON space_autoclean(space_id) WHERE enabled = 1;
+
 CREATE TABLE daily_cache (
   api_key TEXT COLLATE "C" NOT NULL,
   lang    TEXT COLLATE "C" NOT NULL,

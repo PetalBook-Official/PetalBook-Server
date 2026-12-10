@@ -62,36 +62,37 @@ var refusedOverQuota = map[string]bool{
 // allowedOverQuota are the routes of a space that change something and are not
 // refused while it is read only.
 var allowedOverQuota = map[string]bool{
-	"PUT /api/spaces/{space}/pin":                  true,
-	"DELETE /api/spaces/{space}/pin":               true,
-	"DELETE /api/spaces/{space}/icon":              true,
-	"DELETE /api/spaces/{space}/pages/{id}":        true,
-	"PUT /api/spaces/{space}/pages/{id}/draft":     true, // a draft is in the state database and counts nothing
-	"DELETE /api/spaces/{space}/pages/{id}/draft":  true,
-	"DELETE /api/spaces/{space}/folders":           true,
-	"DELETE /api/spaces/{space}/tags":              true,
-	"DELETE /api/spaces/{space}/templates/{name}":  true,
-	"PUT /api/spaces/{space}/daily/prefs":          true,
-	"POST /api/spaces/{space}/favorites":           true,
-	"DELETE /api/spaces/{space}/favorites":         true,
-	"PUT /api/spaces/{space}/favorites/order":      true,
-	"POST /api/spaces/{space}/reindex":             true, // the index is a cache
-	"POST /api/spaces/{space}/attachments/cleanup": true,
-	"POST /api/spaces/{space}/groups":              true,
-	"PATCH /api/spaces/{space}/groups/{group}":     true,
-	"DELETE /api/spaces/{space}/groups/{group}":    true,
-	"POST /api/spaces/{space}/members":             true,
-	"POST /api/spaces/{space}/members/batch":       true,
-	"PATCH /api/spaces/{space}/members/{user}":     true,
-	"DELETE /api/spaces/{space}/members/{user}":    true,
-	"POST /api/spaces/{space}/remote/key":          true,
-	"PUT /api/spaces/{space}/remote":               true, // to storage that is not counted is a way out
-	"DELETE /api/spaces/{space}/remote":            true,
-	"POST /api/spaces/{space}/remote/sync":         true, // what arrives from outside is kept: the copy does not drift from its remote
-	"POST /api/spaces/{space}/remote/accept":       true,
-	"PUT /api/spaces/{space}/remote/assets":        true,
-	"DELETE /api/spaces/{space}/remote/assets":     true,
-	"POST /api/spaces/{space}/remote/assets/move":  true,
+	"PUT /api/spaces/{space}/pin":                      true,
+	"DELETE /api/spaces/{space}/pin":                   true,
+	"DELETE /api/spaces/{space}/icon":                  true,
+	"DELETE /api/spaces/{space}/pages/{id}":            true,
+	"PUT /api/spaces/{space}/pages/{id}/draft":         true, // a draft is in the state database and counts nothing
+	"DELETE /api/spaces/{space}/pages/{id}/draft":      true,
+	"DELETE /api/spaces/{space}/folders":               true,
+	"DELETE /api/spaces/{space}/tags":                  true,
+	"DELETE /api/spaces/{space}/templates/{name}":      true,
+	"PUT /api/spaces/{space}/daily/prefs":              true,
+	"POST /api/spaces/{space}/favorites":               true,
+	"DELETE /api/spaces/{space}/favorites":             true,
+	"PUT /api/spaces/{space}/favorites/order":          true,
+	"POST /api/spaces/{space}/reindex":                 true, // the index is a cache
+	"POST /api/spaces/{space}/attachments/cleanup":     true,
+	"PUT /api/spaces/{space}/attachments/auto-cleanup": true, // the space's own values are a row of the state database
+	"POST /api/spaces/{space}/groups":                  true,
+	"PATCH /api/spaces/{space}/groups/{group}":         true,
+	"DELETE /api/spaces/{space}/groups/{group}":        true,
+	"POST /api/spaces/{space}/members":                 true,
+	"POST /api/spaces/{space}/members/batch":           true,
+	"PATCH /api/spaces/{space}/members/{user}":         true,
+	"DELETE /api/spaces/{space}/members/{user}":        true,
+	"POST /api/spaces/{space}/remote/key":              true,
+	"PUT /api/spaces/{space}/remote":                   true, // to storage that is not counted is a way out
+	"DELETE /api/spaces/{space}/remote":                true,
+	"POST /api/spaces/{space}/remote/sync":             true, // what arrives from outside is kept: the copy does not drift from its remote
+	"POST /api/spaces/{space}/remote/accept":           true,
+	"PUT /api/spaces/{space}/remote/assets":            true,
+	"DELETE /api/spaces/{space}/remote/assets":         true,
+	"POST /api/spaces/{space}/remote/assets/move":      true,
 }
 
 // overQuotaClass says how a route of a space that writes is treated while the

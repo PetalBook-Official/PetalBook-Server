@@ -495,6 +495,9 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/attachments/cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).CleanupAttachments)},
 	{"GET", "/api/spaces/{space}/attachments/removed", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).GetRemovedAttachments)},
 	{"POST", "/api/spaces/{space}/attachments/restore", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).RestoreAttachments)},
+	// The space's own values of the automatic cleanup of those files: anyone who reads the space sees them, those who manage it change them.
+	{"GET", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetAutoCleanup)},
+	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
 
 	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset)))},
 	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetFile)},

@@ -243,8 +243,12 @@ type Options struct {
 	// ("recycle:rows", "recycle:moved-space", "restore:marked", "purge:marked",
 	// ...); an error it returns stops there as a crash would (tests).
 	RecycleEvery time.Duration
-	PurgePause   time.Duration
-	RecycleHook  func(step string) error
+	// AutoCleanEvery is how often the daily cleanup of attachments no page
+	// refers to looks whether a day has passed since the last run (default an
+	// hour; negative turns it off).
+	AutoCleanEvery time.Duration
+	PurgePause     time.Duration
+	RecycleHook    func(step string) error
 	// Rename replaces os.Rename for the moves of the recycle bin (tests: a
 	// rename that answers EXDEV, as one across filesystems does).
 	Rename func(oldpath, newpath string) error
@@ -388,19 +392,20 @@ type Manager struct {
 	remoteMu sync.Mutex      // one connect, disconnect or key change at a time
 	pullWake chan struct{}   // a space with a remote was just opened: pull it now
 
-	st      storageState  // the storage policy (storage.go) and its caches
-	ev      evictState    // eviction and restoring (evict.go)
-	cs      cacheStates   // cache states in memory (partial.go)
-	hc      hostChecks    // the hosts that could not be asked lately (hosts.go)
-	as      assetState    // attachment repositories and their cache (assets.go)
-	bk      bucketState   // the site's bucket for attachments (bucket.go)
-	sm      storageMoves  // the moves between storage modes under way here (storagemove.go)
-	recycle recycleState  // the recycle bin (recycle.go)
-	exp     exportState   // exports (export.go)
-	pr      pressureState // the storage pressure controller (pressure.go)
-	pf      prefetchState // the prefetch of what people come back to (prefetch.go)
-	wt      waitStats     // the waits people see (waits.go)
-	vs      visitState    // the visits noted and not written yet (prefs.go)
+	st      storageState   // the storage policy (storage.go) and its caches
+	ev      evictState     // eviction and restoring (evict.go)
+	cs      cacheStates    // cache states in memory (partial.go)
+	hc      hostChecks     // the hosts that could not be asked lately (hosts.go)
+	as      assetState     // attachment repositories and their cache (assets.go)
+	bk      bucketState    // the site's bucket for attachments (bucket.go)
+	sm      storageMoves   // the moves between storage modes under way here (storagemove.go)
+	recycle recycleState   // the recycle bin (recycle.go)
+	auto    autoCleanState // the daily cleanup of attachments no page refers to (autoclean.go)
+	exp     exportState    // exports (export.go)
+	pr      pressureState  // the storage pressure controller (pressure.go)
+	pf      prefetchState  // the prefetch of what people come back to (prefetch.go)
+	wt      waitStats      // the waits people see (waits.go)
+	vs      visitState     // the visits noted and not written yet (prefs.go)
 	// jobs is the runner of the exports, the recycle actions and the moves of
 	// attachments (jobs.go).
 	jobsMu   sync.Mutex
@@ -1631,6 +1636,10 @@ func (m *Manager) Run(ctx context.Context) {
 	visited := make(chan struct{})
 	go func() { defer close(visited); m.RunVisits(ctx) }()
 	defer func() { <-visited }()
+	// The daily cleanup of attachments no page refers to also serves the one space of single-user mode.
+	cleaned := make(chan struct{})
+	go func() { defer close(cleaned); m.RunAutoClean(ctx) }()
+	defer func() { <-cleaned }()
 	if m.single != nil {
 		<-ctx.Done()
 		return
@@ -1648,6 +1657,7 @@ func (m *Manager) Run(ctx context.Context) {
 	hosted := make(chan struct{})
 	go func() { defer close(hosted); m.RunHostChecks(ctx) }()
 	defer func() { <-hosted }()
+
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {

@@ -404,6 +404,8 @@ func New(opt Options) *Handler {
 		// attachments run on the same runner.
 		opt.Spaces.UseJobs(s.jobs)
 		opt.Spaces.SetRecycleEnded(s.purgeEnded)
+		// The daily cleanup of attachments no page refers to asks what the layers above a tenant's spaces decide.
+		opt.Spaces.SetAutoCleanRule(s.autoCleanRule)
 	}
 	s.jobs.Start()
 	s.bindDailySettings()

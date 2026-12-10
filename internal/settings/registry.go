@@ -23,6 +23,15 @@ const (
 	DailyAPI            = "daily.api"
 	DailyDefault        = "daily.default"
 
+	// AttachmentsAutoCleanup is whether the server removes, once a day, the
+	// attachments of a space that no page refers to, and AttachmentsAutoCleanupDays
+	// how old a file must be (since it came into the space) before it goes: site,
+	// tenant and space, off and 30 days by default. A layer sets the default for
+	// the ones below or locks it. The space layer is the space's own row
+	// (store.GetAutoClean), read by internal/spaces' daily pass.
+	AttachmentsAutoCleanup     = "attachments.autoCleanup"
+	AttachmentsAutoCleanupDays = "attachments.autoCleanupDays"
+
 	// FilesMaxBytes is the largest file a write may create or replace (3.5):
 	// site and tenant. The site's value is --max-upload and its lower rule
 	// restricts a tenant to at most that (see Service.SetFileCeiling).
@@ -303,6 +312,11 @@ func baseDefinitions() []*Def {
 		// What a space may do with the daily text (2.3's allow switches).
 		{Key: DailyOwn, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: DailyAPI, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: true, Lower: Lower{Mode: Allow}},
+		// The automatic cleanup of attachments no page refers to (Core's docs/api.md,
+		// "Attachments no page refers to"): the days are never fewer than 7, the
+		// least old a file may be to be listed at all.
+		{Key: AttachmentsAutoCleanup, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
+		{Key: AttachmentsAutoCleanupDays, Kind: Limit, Layers: []Layer{Site, Tenant, Space}, Default: int64(30), Min: 7, Max: 365, Lower: Lower{Mode: Allow}},
 		// The default of the daily text: the shape of /api/admin/daily's default;
 		// the tenant's comes between the space's and the site's. Validated by
 		// the daily text's code (see Service.Bind, Check).

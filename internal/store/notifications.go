@@ -21,27 +21,28 @@ import (
 // written there). The registry below says who makes each: a kind is reserved
 // here before any code makes one, so the web app and the filters know its name.
 const (
-	NotifyProblems         = userstate.NotifyProblems
-	NotifyInvite           = userstate.NotifyInvite
-	NotifyMention          = userstate.NotifyMention
-	NotifySync             = userstate.NotifySync
-	NotifyTodo             = userstate.NotifyTodo
-	NotifySpaceTakenOver   = userstate.NotifySpaceTakenOver
-	NotifySpaceTransferred = userstate.NotifySpaceTransferred
-	NotifySpaceRefetched   = userstate.NotifySpaceRefetched
-	NotifyAccountChanged   = userstate.NotifyAccountChanged
-	NotifyPasswordSet      = userstate.NotifyPasswordSet
-	NotifyEmailReleased    = userstate.NotifyEmailReleased
-	NotifyViewedAs         = userstate.NotifyViewedAs
-	NotifyLinkReauth       = userstate.NotifyLinkReauth
-	NotifyDomainLapsed     = userstate.NotifyDomainLapsed
-	NotifyJoinRequested    = userstate.NotifyJoinRequested
-	NotifyJoinApproved     = userstate.NotifyJoinApproved
-	NotifyEmergencySignin  = userstate.NotifyEmergencySignin
-	NotifyEmergencyUnready = userstate.NotifyEmergencyUnready
-	NotifyEmergencyAction  = userstate.NotifyEmergencyAction
-	NotifyQuotaNear        = userstate.NotifyQuotaNear
-	NotifyQuotaOver        = userstate.NotifyQuotaOver
+	NotifyProblems               = userstate.NotifyProblems
+	NotifyInvite                 = userstate.NotifyInvite
+	NotifyMention                = userstate.NotifyMention
+	NotifySync                   = userstate.NotifySync
+	NotifyTodo                   = userstate.NotifyTodo
+	NotifySpaceTakenOver         = userstate.NotifySpaceTakenOver
+	NotifySpaceTransferred       = userstate.NotifySpaceTransferred
+	NotifySpaceRefetched         = userstate.NotifySpaceRefetched
+	NotifyAccountChanged         = userstate.NotifyAccountChanged
+	NotifyPasswordSet            = userstate.NotifyPasswordSet
+	NotifyEmailReleased          = userstate.NotifyEmailReleased
+	NotifyViewedAs               = userstate.NotifyViewedAs
+	NotifyLinkReauth             = userstate.NotifyLinkReauth
+	NotifyDomainLapsed           = userstate.NotifyDomainLapsed
+	NotifyJoinRequested          = userstate.NotifyJoinRequested
+	NotifyJoinApproved           = userstate.NotifyJoinApproved
+	NotifyEmergencySignin        = userstate.NotifyEmergencySignin
+	NotifyEmergencyUnready       = userstate.NotifyEmergencyUnready
+	NotifyEmergencyAction        = userstate.NotifyEmergencyAction
+	NotifyQuotaNear              = userstate.NotifyQuotaNear
+	NotifyQuotaOver              = userstate.NotifyQuotaOver
+	NotifyAttachmentsAutoRemoved = userstate.NotifyAttachmentsAutoRemoved
 )
 
 // NotifyKind is one entry of the registry.
@@ -76,6 +77,7 @@ var NotifyKinds = []NotifyKind{
 	{NotifyEmergencyAction, false, "emergency access turning single sign-on off or removing a sign-in provider"},
 	{NotifyQuotaNear, false, "a person's or an organisation's usage first coming to 80 % of a limit"},
 	{NotifyQuotaOver, false, "a person's or an organisation's usage first going over a limit"},
+	{NotifyAttachmentsAutoRemoved, false, "the daily automatic cleanup of a space removing attachments no page refers to"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.
@@ -157,7 +159,7 @@ func InsertNotification(ctx context.Context, q Q, n Notification) (string, error
 
 // spaceNotifications are the kinds whose ref is a space: what they say is the
 // space's (its name, who acted in it), so the row is the space's tenant's.
-var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true, NotifySpaceRefetched: true}
+var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true, NotifySpaceRefetched: true, NotifyAttachmentsAutoRemoved: true}
 
 // NotifyUser adds a row for a person. A row about a space (spaceNotifications)
 // is written under the space's tenant, so it is listed where the space is and
