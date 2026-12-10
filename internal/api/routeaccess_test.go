@@ -76,6 +76,10 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/admin/terms":    {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// An organisation's own address (5.14): its hosts are the organisation's settings (read, write); the proxy's ask and the page that
 	// receives a handoff ticket are public (the ticket decides); making a ticket is the session's own; no token does any of it.
+	// SCIM provisioning (5.10): an organisation's tokens are its settings (read, write); no API token does any of it.
+	"GET /api/admin/tenant/scim":                {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/tenant/scim/tokens":        {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/tenant/scim/tokens/{id}": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"GET /api/admin/tenant/hosts":               {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/tenant/hosts":              {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/tenant/hosts/{host}/check": {"ok", "ok", "403 forbidden", "403 token_scope"},

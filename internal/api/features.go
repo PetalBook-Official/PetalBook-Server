@@ -31,6 +31,7 @@ var featureNames = map[string]string{
 	settings.FeatureOwnDaily:        "own daily text",
 	settings.FeatureGitHubConnect:   "GitHub connections",
 	settings.FeatureCustomRoles:     "custom roles",
+	settings.FeatureSCIM:            "SCIM provisioning",
 	settings.FeaturePasskeys:        "passkeys",
 	settings.MailOwnSender:          "own mail sender",
 	settings.AccountsMultipleEmails: "multiple email addresses",

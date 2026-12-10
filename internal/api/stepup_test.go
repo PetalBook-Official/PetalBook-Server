@@ -25,6 +25,7 @@ import (
 // fails until it is added here, and then until a test shows that a stale session is refused on it.
 var highRisk = map[string]string{
 	"POST /api/account/password":                       "always",
+	"POST /api/admin/tenant/scim/tokens":               "always",
 	"PUT /api/admin/mail":                              "always",
 	"POST /api/admin/providers":                        "always",
 	"PUT /api/admin/providers/{id}":                    "always",

@@ -129,7 +129,7 @@ CREATE TABLE tenant_members (
   user_id     TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   role        TEXT COLLATE "C" NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
   role_source TEXT COLLATE "C" NOT NULL DEFAULT '',
-  via         TEXT COLLATE "C" NOT NULL CHECK (via IN ('invite', 'open', 'domain', 'request', 'sso', 'created', 'admin')),
+  via         TEXT COLLATE "C" NOT NULL CHECK (via IN ('invite', 'open', 'domain', 'request', 'sso', 'created', 'admin', 'scim')),
   state       TEXT COLLATE "C" NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'suspended')),
   emergency   BIGINT NOT NULL DEFAULT 0 CHECK (emergency IN (0, 1)),
   joined      BIGINT NOT NULL,
@@ -1587,6 +1587,52 @@ CREATE INDEX tenant_domains_trouble ON tenant_domains(tenant_id, domain) WHERE l
 -- are the latest check; missing_since is when the recheck first did not find
 -- the record (0: found); next_check_at is when the recheck looks again (0: not
 -- verified).
+-- SCIM 2.0 provisioning (5.10): an organisation's tokens for its identity
+-- provider's client. Only the SHA-256 of a secret is kept, with its first
+-- characters (prefix) to tell tokens apart; a token reaches its own
+-- organisation and nothing else. last_used is written at most once a minute.
+-- Revoking a token deletes its row.
+CREATE TABLE scim_tokens (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  tenant_id  TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name       TEXT COLLATE "C" NOT NULL,
+  prefix     TEXT COLLATE "C" NOT NULL,
+  hash       TEXT COLLATE "C" NOT NULL,
+  created_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created    BIGINT NOT NULL,
+  last_used  BIGINT NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX scim_tokens_hash ON scim_tokens(hash);
+CREATE INDEX scim_tokens_tenant ON scim_tokens(tenant_id, created, id);
+
+-- What the identity provider's client knows of a person of an organisation:
+-- the externalId it keeps, the address it named (user_name, as sent) and the
+-- display name SCIM last wrote to the account (name_set: the account's name
+-- follows SCIM only while it is still that one). The membership is the
+-- person's place; this row is only the client's handle on it, and goes with it.
+CREATE TABLE scim_users (
+  tenant_id   TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id     TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  external_id TEXT COLLATE "C" NOT NULL DEFAULT '',
+  user_name   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name_set    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created     BIGINT NOT NULL,
+  updated     BIGINT NOT NULL,
+  PRIMARY KEY (tenant_id, user_id)
+);
+CREATE UNIQUE INDEX scim_users_external ON scim_users(tenant_id, external_id) WHERE external_id <> '';
+
+-- The synced groups an identity provider's client feeds (a group is fed by
+-- SCIM or by a sign-in claim, never both). created is 1 for a group SCIM made
+-- (it is deleted with its SCIM resource when nothing else uses it).
+CREATE TABLE scim_groups (
+  group_id    TEXT COLLATE "C" PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+  external_id TEXT COLLATE "C" NOT NULL DEFAULT '',
+  made        BIGINT NOT NULL DEFAULT 0,
+  created     BIGINT NOT NULL,
+  updated     BIGINT NOT NULL
+);
+
 CREATE TABLE tenant_hosts (
   tenant_id     TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   host          TEXT COLLATE "C" NOT NULL,

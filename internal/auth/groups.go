@@ -178,6 +178,16 @@ func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput, ca
 				return coded(409, "group_not_synced", "Only a synced group can be mapped; %s is local.", e.GroupID)
 			}
 		}
+		// A group is fed by SCIM or by a sign-in claim, never both.
+		fed, err := store.SCIMFedGroups(ctx, s.st.Q(), ids)
+		if err != nil {
+			return err
+		}
+		for _, e := range list {
+			if fed[e.GroupID] && !slices.ContainsFunc(g.Map, func(o GroupMapEntry) bool { return o.GroupID == e.GroupID }) {
+				return coded(409, "group_source_conflict", "Group %s is fed by SCIM: a group is fed by SCIM or by a sign-in claim, not both.", e.GroupID)
+			}
+		}
 		if caller != nil && b.row.Owner != store.ProviderSite {
 			// The groups newly mapped: the roles they hold would reach whoever the provider puts in them.
 			var added []string
