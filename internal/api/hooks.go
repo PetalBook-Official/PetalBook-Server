@@ -31,9 +31,13 @@ const (
 	// lookup.
 	hookPerMinute     = 60
 	hookAddrPerMinute = 1200
-	// hookReaders is how many bodies are read at once; beyond that a delivery is
-	// answered 503 with Retry-After (the forge sends it again).
+	// hookReaders is how many bodies of hooks are read at once, appReaders how
+	// many of the App's push events: beyond that a delivery is answered 503 with
+	// Retry-After (a space whose delivery was refused is caught by the next one
+	// or by the safety net's poll, which marks it silent). The pools are apart so
+	// that neither starves the other.
 	hookReaders = 8
+	appReaders  = 4
 )
 
 var hookRoutes = []route{
@@ -69,10 +73,10 @@ func (s *server) hookDelivery(c *call) {
 		writeError(c.w, http.StatusUnauthorized, "unauthenticated", "The delivery's token does not match the hook's secret.")
 		return
 	}
-	if !s.takeReader(c) {
+	if !takeReader(c, s.hookPool) {
 		return
 	}
-	defer s.dropReader()
+	defer dropReader(s.hookPool)
 	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, hookBodyLimit))
 	if err != nil {
 		var mbe *http.MaxBytesError
@@ -135,16 +139,17 @@ func hookSigned(kind string, secret []byte, h http.Header, body []byte) bool {
 	return false
 }
 
-// takeReader lets one more body be read at once, or answers 503 with Retry-After.
-func (s *server) takeReader(c *call) bool {
+// takeReader lets one more body be read at once from the pool, or answers 503
+// with Retry-After.
+func takeReader(c *call, pool chan struct{}) bool {
 	select {
-	case s.hookReaders <- struct{}{}:
+	case pool <- struct{}{}:
 		return true
 	default:
 		c.w.Header().Set("Retry-After", "2")
-		writeError(c.w, http.StatusServiceUnavailable, "unavailable", "Too many deliveries are being read; the forge sends it again.")
+		writeError(c.w, http.StatusServiceUnavailable, "unavailable", "Too many deliveries are being read just now. A push that is missed is found by the next delivery or by the safety net's poll.")
 		return false
 	}
 }
 
-func (s *server) dropReader() { <-s.hookReaders }
+func dropReader(pool chan struct{}) { <-pool }

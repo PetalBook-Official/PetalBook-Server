@@ -466,19 +466,23 @@ func (m *Manager) ensureHook(ctx context.Context, r *store.Remote, held bool) {
 	default:
 		return
 	}
-	if !held {
-		m.remoteMu.Lock()
-		defer m.remoteMu.Unlock()
-		cur, err := store.GetRemote(ctx, q, r.SpaceID, store.RoleContent)
-		if err != nil || !cur.Connected() || !sameRemote(cur, r) {
-			if forgeID != "" {
-				m.deleteAtForge(ctx, hk, r, forgeID)
+	// The remote's lock is held only to read it again and store what was made, not
+	// over the forge's answers (a test delivery that hangs holds up nothing).
+	stored, err := func() (bool, error) {
+		if !held {
+			m.remoteMu.Lock()
+			defer m.remoteMu.Unlock()
+			cur, err := store.GetRemote(ctx, q, r.SpaceID, store.RoleContent)
+			if err != nil || !cur.Connected() || !sameRemote(cur, r) {
+				return false, nil
 			}
-			return
 		}
-	}
-	if err := store.PutRemotePush(ctx, q, row); err != nil {
-		m.log.Warn("could not store a space's webhook", "space", r.SpaceID, "error", err)
+		return true, store.PutRemotePush(ctx, q, row)
+	}()
+	if !stored || err != nil {
+		if err != nil {
+			m.log.Warn("could not store a space's webhook", "space", r.SpaceID, "error", err)
+		}
 		if forgeID != "" {
 			m.deleteAtForge(ctx, hk, r, forgeID)
 		}

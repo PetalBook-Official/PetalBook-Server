@@ -13,7 +13,8 @@ import (
 func deliverGitHub(t *testing.T, a *acc, e githubapptest.Event) result {
 	t.Helper()
 	c := a.newClient("")
-	return c.do("POST", "/api/github/webhook", string(e.Body), "X-GitHub-Event", e.Name, "X-Hub-Signature-256", e.Signature)
+	return c.do("POST", "/api/github/webhook", string(e.Body), "X-GitHub-Event", e.Name, "X-Hub-Signature-256", e.Signature,
+		"X-GitHub-Hook-Installation-Target-ID", strconv.FormatInt(a.fake.AppID, 10))
 }
 
 func installerRows(t *testing.T, a *acc) int {

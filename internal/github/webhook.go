@@ -34,6 +34,16 @@ const MaxWebhookBody = 2 << 20
 // MaxPushBody bounds the body of a push event (GitHub sends up to 25 MiB).
 const MaxPushBody = 25 << 20
 
+// AppID is the id of the App the server keeps, "" when there is none: GitHub
+// names it in X-GitHub-Hook-Installation-Target-ID of every delivery.
+func (s *Service) AppID(ctx context.Context) (string, error) {
+	st, err := s.state(ctx)
+	if err != nil || st == nil {
+		return "", err
+	}
+	return st.rec.AppID, nil
+}
+
 // WebhookURL is where GitHub sends the App's events; "" without a public URL.
 func (s *Service) WebhookURL() string {
 	if s.opt.PublicURL == "" {

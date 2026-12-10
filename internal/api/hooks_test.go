@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,7 +37,12 @@ type hookFx struct {
 
 func newHookFx(t *testing.T, a *acc, kind string) *hookFx {
 	t.Helper()
-	c := a.setup("kazuha", pw)
+	return newHookFxFor(t, a, kind, a.setup("kazuha", pw))
+}
+
+// newHookFxFor is newHookFx for a person who is signed in already.
+func newHookFxFor(t *testing.T, a *acc, kind string, c *client) *hookFx {
+	t.Helper()
 	sid := c.personalSpace()
 	c.do("PUT", "/api/spaces/"+sid+"/remote", connectBody(bareRemote(t))).want(t, 200, "")
 	sealed, err := a.mgr.Secrets().Seal(sid, "hook-secret", []byte(hookSecret))
@@ -209,6 +215,7 @@ func TestOnlyEightHookBodiesAreReadAtOnce(t *testing.T) {
 			wg.Add(1)
 			go func() { defer wg.Done(); a.h.ServeHTTP(httptest.NewRecorder(), req) }()
 		}
+		time.Sleep(300 * time.Millisecond)
 		// Another hook probes until the readers are all in (it has its own limit to spend).
 		g := newHookFx2(t, a, "gitlab", f.c)
 		deadline := time.Now().Add(10 * time.Second)
@@ -291,7 +298,7 @@ func TestAnAppPushForAnUnfollowedRepositoryIsAnsweredAndIgnored(t *testing.T) {
 		bigBody := []byte(`{"ref":"refs/heads/main","after":"abc","repository":{"id":424242424},"pad":"` + strings.Repeat("a", 3<<20) + `"}`)
 		deliverGitHub(t, a, githubapptest.Event{Name: "push", Body: bigBody, Signature: githubapp.Sign(a.fake.WebhookSecret, bigBody)}).want(t, 204, "")
 		huge := []byte(`{"pad":"` + strings.Repeat("a", 25<<20) + `"}`)
-		deliverGitHub(t, a, githubapptest.Event{Name: "push", Body: huge, Signature: "x"}).want(t, 413, "too_large")
+		deliverGitHub(t, a, githubapptest.Event{Name: "push", Body: huge, Signature: githubapp.Sign("x", []byte("x"))}).want(t, 413, "too_large")
 		e.Signature = githubapp.Sign("another", body)
 		deliverGitHub(t, a, e).want(t, 401, "unauthenticated")
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM remote_pushes WHERE last_delivery <> 0`); n != 0 {
@@ -310,5 +317,144 @@ func TestAnAppPushForAnUnfollowedRepositoryIsAnsweredAndIgnored(t *testing.T) {
 		if g.body["pushEvents"] != false {
 			t.Fatal(g.raw)
 		}
+	})
+}
+
+// blockedAppPush starts a push event of the App with a body that blocks until it is written.
+func blockedAppPush(a *acc, wg *sync.WaitGroup, headers map[string]string) *io.PipeWriter {
+	pr, pw := io.Pipe()
+	req := httptest.NewRequest("POST", "/api/github/webhook", pr)
+	req.Host = strings.TrimPrefix(a.public, "https://")
+	req.RemoteAddr = "192.0.2.77:4000"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-GitHub-Event", "push")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		rec := httptest.NewRecorder()
+		a.h.ServeHTTP(rec, req)
+		_ = rec
+	}()
+	return pw
+}
+
+func appHeaders(a *acc, body string) map[string]string {
+	return map[string]string{"X-Hub-Signature-256": githubapp.Sign(a.fake.WebhookSecret, []byte(body)),
+		"X-GitHub-Hook-Installation-Target-ID": strconv.FormatInt(a.fake.AppID, 10)}
+}
+
+// An unauthenticated push event costs no read: without a well-formed signature
+// header and the App's own id in X-GitHub-Hook-Installation-Target-ID it is
+// refused 401 before a byte of the body is taken (a 25 MiB body would be 413
+// were it read), and the address is held to its limit here too.
+func TestAnAppPushIsRefusedBeforeItsBodyIsReadWithoutTheAppsHeaders(t *testing.T) {
+	t.Parallel()
+	o := pushOpts()
+	o.github = true
+	eachAccounts(t, o, func(t *testing.T, a *acc) {
+		ghTenFx(t, a)
+		big := `{"pad":"` + strings.Repeat("a", 25<<20) + `"}`
+		good := appHeaders(a, "x")
+		send := func(h map[string]string) result {
+			var kv []string
+			kv = append(kv, "X-GitHub-Event", "push")
+			for k, v := range h {
+				kv = append(kv, k, v)
+			}
+			return a.newClient("").do("POST", "/api/github/webhook", big, kv...)
+		}
+		wrong := map[string]string{"X-Hub-Signature-256": good["X-Hub-Signature-256"], "X-GitHub-Hook-Installation-Target-ID": "1"}
+		for name, h := range map[string]map[string]string{
+			"no headers":      {},
+			"no signature":    {"X-GitHub-Hook-Installation-Target-ID": good["X-GitHub-Hook-Installation-Target-ID"]},
+			"short signature": {"X-Hub-Signature-256": "sha256=00", "X-GitHub-Hook-Installation-Target-ID": good["X-GitHub-Hook-Installation-Target-ID"]},
+			"not hex":         {"X-Hub-Signature-256": "sha256=" + strings.Repeat("zz", 32), "X-GitHub-Hook-Installation-Target-ID": good["X-GitHub-Hook-Installation-Target-ID"]},
+			"no target":       {"X-Hub-Signature-256": good["X-Hub-Signature-256"]},
+			"another App":     wrong,
+		} {
+			if r := send(h); r.code != 401 {
+				t.Fatalf("%s: %d %s", name, r.code, r.raw)
+			}
+		}
+		// The right headers are read (and a body too big is refused for its size).
+		send(good).want(t, 413, "too_large")
+		// The address gate applies here too.
+		c := a.newClient("198.51.100.99")
+		for i := 0; i < 1200; i++ {
+			c.do("POST", "/api/github/webhook", "{}", "X-GitHub-Event", "push").want(t, 401, "unauthenticated")
+		}
+		c.do("POST", "/api/github/webhook", "{}", "X-GitHub-Event", "push").want(t, 429, "rate_limited")
+	})
+}
+
+// The App's webhook has four readers of its own and the hooks eight: neither
+// pool can starve the other.
+func TestTheAppsPushReadersAndTheHooksReadersAreIndependent(t *testing.T) {
+	t.Parallel()
+	o := pushOpts()
+	o.github = true
+	eachAccounts(t, o, func(t *testing.T, a *acc) {
+		f := ghTenFx(t, a)
+		hk := newHookFxFor(t, a, "gitlab", f.root)
+		var wg sync.WaitGroup
+		var open []*io.PipeWriter
+		hdr := appHeaders(a, "{}")
+		for i := 0; i < 4; i++ {
+			open = append(open, blockedAppPush(a, &wg, hdr))
+		}
+		time.Sleep(300 * time.Millisecond) // the four are in before anything else asks for a slot
+		// The fifth push of the App waits for no one: 503 with Retry-After (polled until the four are in).
+		var r result
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			r = a.newClient("").do("POST", "/api/github/webhook", "{}", "X-GitHub-Event", "push",
+				"X-Hub-Signature-256", hdr["X-Hub-Signature-256"], "X-GitHub-Hook-Installation-Target-ID", hdr["X-GitHub-Hook-Installation-Target-ID"])
+			if r.code == 503 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		r.want(t, 503, "unavailable")
+		// The hooks are not starved by them.
+		hk.deliver(a, pushBody, "X-Gitlab-Token", hookSecret).want(t, 204, "")
+		for _, pw := range open {
+			pw.Write([]byte("{}"))
+			pw.Close()
+		}
+		wg.Wait()
+		// And the other way: eight hook readers do not stop the App's push.
+		open = nil
+		for i := 0; i < 8; i++ {
+			pr, pw := io.Pipe()
+			open = append(open, pw)
+			req := httptest.NewRequest("POST", "/api/hooks/"+hk.id, pr)
+			req.Host = strings.TrimPrefix(a.public, "https://")
+			req.RemoteAddr = "192.0.2.1:4000"
+			req.Header.Set("X-Gitlab-Token", hookSecret)
+			req.Header.Set("Content-Type", "application/json")
+			wg.Add(1)
+			go func() { defer wg.Done(); a.h.ServeHTTP(httptest.NewRecorder(), req) }()
+		}
+		time.Sleep(300 * time.Millisecond)
+		g := newHookFx2(t, a, "gitlab", hk.c)
+		deadline = time.Now().Add(10 * time.Second)
+		for i := 0; i < 50 && time.Now().Before(deadline); i++ {
+			if g.deliver(a, pushBody, "X-Gitlab-Token", hookSecret).code == 503 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		body := `{"ref":"refs/heads/main","after":"abc","repository":{"id":424242424}}`
+		e := githubapptest.Event{Name: "push", Body: []byte(body), Signature: githubapp.Sign(a.fake.WebhookSecret, []byte(body))}
+		deliverGitHub(t, a, e).want(t, 204, "")
+		for _, pw := range open {
+			pw.Write([]byte(pushBody))
+			pw.Close()
+		}
+		wg.Wait()
+		_ = f
 	})
 }

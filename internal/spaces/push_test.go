@@ -30,6 +30,9 @@ type hookForge struct {
 	// block, when set, is waited on inside CreateHook; entered is told it arrived.
 	block   chan struct{}
 	entered chan struct{}
+	// testBlock, when set, is waited on inside TestHook; testEntered is told it arrived.
+	testBlock   chan struct{}
+	testEntered chan struct{}
 }
 
 func newHookForge(id string) *hookForge {
@@ -40,8 +43,15 @@ func (h *hookForge) HookKind() string { return "gitlab" }
 
 func (h *hookForge) TestHook(context.Context, *store.Remote, string) error {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.tests++
+	block, entered := h.testBlock, h.testEntered
+	h.mu.Unlock()
+	if entered != nil {
+		entered <- struct{}{}
+	}
+	if block != nil {
+		<-block
+	}
 	return nil
 }
 
@@ -800,5 +810,41 @@ func TestUpdatesSaysHowASpaceLearnsOfChanges(t *testing.T) {
 		if u := view(); u.Mode != UpdatesPush || u.Via != "hook" || u.LastDelivery.IsZero() {
 			t.Fatalf("a hook: %+v", u)
 		}
+	})
+}
+
+// Making a hook holds the remote's lock only to read it again and store the
+// hook: a test delivery that hangs at the forge does not hold up connecting,
+// replacing or removing the remote.
+func TestATestDeliveryThatHangsDoesNotBlockConnectingOrDisconnecting(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newPushWorld(t, st, "hook")
+		w.forge.testBlock, w.forge.testEntered = make(chan struct{}), make(chan struct{}, 1)
+		defer func() {
+			select {
+			case <-w.forge.testBlock:
+			default:
+				close(w.forge.testBlock)
+			}
+		}()
+		w.m.pullIntervalOf(ctx, w.in.ID) // the hook is made in the background
+		select {
+		case <-w.forge.testEntered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the test delivery was never asked for")
+		}
+		done := make(chan error, 1)
+		go func() { _, err := w.m.Connect(ctx, w.h, tokenReq(w.bare)); done <- err }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("connecting waited for a test delivery that hangs")
+		}
+		close(w.forge.testBlock)
+		w.m.WaitHooks()
 	})
 }
