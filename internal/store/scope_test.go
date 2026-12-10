@@ -22,6 +22,17 @@ import (
 // that gains a Scope, or is removed, must leave the list (the test says so), so
 // the list cannot grow stale.
 var scopeAllowlist = map[string]string{
+	// --- moving spaces and merging organisations (5.14 part 3): the two tenants are named by the job, which the route
+	// let a site administrator or the administrator of both start ---
+	"MoveSpaceTenant":   "the space and the two tenants are named by the move, whose route judged who may ask for it; it is stale (not done) unless the space is in the tenant it names",
+	"PreviewSpaceMove":  "reads what a move would do for the caller that found the space in its own scope",
+	"IsTenantPerson":    "the caller names the tenant and the person, having judged both",
+	"TenantSpaceIDs":    "the merge job lists the spaces of the source organisation it was started for",
+	"MoveGroupsOf":      "the merge job moves the groups of the source organisation it was started for",
+	"EndTenantArrivals": "the merge job ends the invitations and requests of the source organisation it was started for",
+	"MergeMembers":      "a site administrator's dry run of a merge counts the two organisations it names",
+	"TenantNotCarried":  "a site administrator's dry run of a merge lists what the organisation it names would leave behind",
+	"TenantCounted":     "a site administrator's merge counts what the organisation it names would add to the other",
 	// --- pictures (3.9): the caller has already found the person in its scope ---
 	"NextUserAvatar":  "the caller is the person themself, or has found the person in its scope",
 	"ClearUserAvatar": "the caller is the person themself",

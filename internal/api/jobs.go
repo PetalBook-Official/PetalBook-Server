@@ -72,12 +72,14 @@ func jobKeyOf(kind string) authz.Key {
 		return authz.SiteAuditPurge
 	case store.JobSiteRebuild:
 		return authz.SiteStorageManage
+	case store.JobTenantMerge:
+		return authz.SiteTenantsManage
 	}
 	return authz.TenantBulkRun
 }
 
 // jobKinds are the kinds a person may follow, in a list.
-var jobKinds = []string{bulkKindName, store.JobExport, store.JobRecycleMove, store.JobRecycleRestore, store.JobRecyclePurge, store.JobAuditPurge, store.JobStorageMove, store.JobSiteRebuild}
+var jobKinds = []string{bulkKindName, store.JobExport, store.JobRecycleMove, store.JobRecycleRestore, store.JobRecyclePurge, store.JobAuditPurge, store.JobStorageMove, store.JobSiteRebuild, store.JobTenantMove, store.JobTenantMerge}
 
 func (s *server) adminGetJob(c *call) {
 	j, err := s.jobs.Get(c.r.Context(), c.reach(), c.r.PathValue("id"))
@@ -128,7 +130,7 @@ func (s *server) adminListJobs(c *call) {
 			known = known || kk == k
 		}
 		if !known {
-			writeError(c.w, http.StatusBadRequest, "invalid", "Kind is bulk, export, recycle.move, recycle.restore, recycle.purge, audit.purge, storage.move or storage.rebuild.")
+			writeError(c.w, http.StatusBadRequest, "invalid", "Kind is bulk, export, recycle.move, recycle.restore, recycle.purge, audit.purge, storage.move, storage.rebuild, tenant.move or tenant.merge.")
 			return
 		}
 		kinds = []string{k}

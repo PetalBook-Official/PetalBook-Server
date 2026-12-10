@@ -357,6 +357,9 @@ func (m *Manager) Problems(it *store.RecycleItem) []string {
 	if it.State != store.RecycleReady {
 		return []string{"the item is not at rest (" + it.State + ")"}
 	}
+	if it.Kind == store.RecycleTenant {
+		return []string{"an organization that was merged into another is not restored: its people and spaces are in the other now"}
+	}
 	return m.dirProblems(it)
 }
 
@@ -735,6 +738,15 @@ func (m *Manager) finishPurge(ctx context.Context, it *store.RecycleItem) error 
 	}
 	if err := m.recycleStep("purge:dirs"); err != nil {
 		return err
+	}
+	if it.Kind == store.RecycleTenant {
+		// The organization goes with its item, in one transaction (not while anything
+		// else of it is left: the next look finds it again).
+		if err := m.opt.Store.PurgeMergedTenant(ctx, it.ID, it.TenantID); err != nil {
+			return err
+		}
+		m.log.Info("a merged organization was deleted", "item", it.ID, "tenant", it.TenantID)
+		return nil
 	}
 	if it.Kind == store.RecycleUser {
 		if err := m.purgeUserItem(ctx, it); err != nil {

@@ -114,6 +114,9 @@ type QuotaError struct {
 	// ReadOnly: the space or the person is over a byte or page limit, so the
 	// write is refused.
 	ReadOnly bool
+	// Incoming: what a move into the organisation would add takes it over its
+	// total (5.14 part 3); refused with 507 as the read only ones are.
+	Incoming bool
 }
 
 // Scope is whose limit it is, "person" or "tenant".
@@ -129,7 +132,7 @@ func (e *QuotaError) Scope() string {
 // are over (ReadOnly); 403 for the number of spaces, and for what moving a space
 // would add to an organisation's bytes.
 func (e *QuotaError) Refusal() (status int, withScope bool) {
-	if e.ReadOnly {
+	if e.ReadOnly || e.Incoming {
 		return 507, true
 	}
 	return 403, false
@@ -147,6 +150,9 @@ func (e *QuotaError) Error() string {
 			who = "this organization is"
 		}
 		return fmt.Sprintf("%v: %s over the limit of %d %s (%d used), so spaces cannot be written to or made until some is freed", ErrLimit, who, e.Limit, e.Quota, e.Used)
+	}
+	if e.Incoming {
+		return fmt.Sprintf("%v: the organization already has %d of the %d %s it may have, and the move would take it over", ErrLimit, e.Used, e.Limit, e.Quota)
 	}
 	if e.Quota == "bytes" {
 		return fmt.Sprintf("%v: this organization holds %d bytes of the %d it may, and the space would be counted", ErrLimit, e.Used, e.Limit)

@@ -164,5 +164,15 @@ shape of the data:
 - **Moving a tenant between regions is a planned action, not replication**: it
   reuses the moves between tenants of 5.14 and the storage moves of 3.5, so
   those keep working on whole tenants, not only single spaces.
+  As built (5.14 part 3): a space's move between tenants is one transaction on
+  the state database (`store.MoveSpaceTenant`: the row, what is counted, the
+  people, the audit row and the notices), and everything that follows it (public
+  pages off, the webhook for the new address, a storage move to a place the
+  target allows, files outside the database) is decided from the rows as they are
+  and may be done again, so a job taken up after a crash, or by another region's
+  runner, does what is left and nothing twice. A merge is the same move run for
+  every space of a tenant in phases that each read what is left. Anything a
+  region move adds that lives outside the state database goes behind the same
+  lease check as the other writes of this section.
 
 Related: 5.17 in [milestones/phase-5.md](milestones/phase-5.md).
