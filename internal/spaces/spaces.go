@@ -319,7 +319,10 @@ type Options struct {
 	// only when it is https (push.go). AppPush says the GitHub App's push events
 	// reach the server. PushSafety is how often a space told of pushes is polled
 	// anyway (default DefaultPushSafety).
-	PushURL    string
+	PushURL string
+	// PushURLFor, when set, is the address a space's hooks are made for: its
+	// organisation's host when it has one (5.14); "" for PushURL.
+	PushURLFor func(ctx context.Context, spaceID string) string
 	AppPush    func(ctx context.Context) bool
 	PushSafety time.Duration
 }

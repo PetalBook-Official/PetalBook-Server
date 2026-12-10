@@ -69,7 +69,16 @@ type Config struct {
 	// PublicURL is the address people use, e.g. https://notes.example.com. Its
 	// scheme decides whether cookies are Secure. May be empty (plain http,
 	// loopback or testing) unless a provider is configured.
-	PublicURL      string
+	PublicURL string
+	// URLFor is the address (scheme://host, no trailing slash) an organisation
+	// is served at: its slug host or a host of its own (5.14). Nil: PublicURL
+	// for everyone. Mail links, callbacks and webhooks of an organisation ask
+	// it through BaseFor.
+	URLFor func(tenant string) string
+	// ServesHost says whether a host (name[:port]) is one of the server's: the
+	// app's or an organisation's. A notice kept in the database may carry a
+	// sign-in page of such a host (and no other address).
+	ServesHost     func(host string) bool
 	TrustedProxies []netip.Prefix
 	Password       PasswordParams // zero: DefaultPasswordParams
 	// HashConcurrency is how many password hashes may run at once (default 4).

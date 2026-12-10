@@ -438,7 +438,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	case joining:
 		kind, orgName = mail.KindRegisterJoin, s.tenantName(p.TenantID)
 	}
-	if err := s.sendMail("", kind, lang, email, mail.Vars{Username: username, Org: orgName, Link: s.link("/register/confirm", tok), Hours: 24}); err != nil {
+	if err := s.sendMail("", kind, lang, email, mail.Vars{Username: username, Org: orgName, Link: s.linkIn(p.TenantID, "/register/confirm", tok), Hours: 24}); err != nil {
 		s.log.Warn("could not queue a registration message", "reason", err.Error())
 	}
 	return nil

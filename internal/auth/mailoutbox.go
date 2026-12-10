@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -54,15 +55,29 @@ var urlRE = regexp.MustCompile(`https?://[^\s<>"']+`)
 // that is marked durable and later is given a token link by a caller is sent from
 // memory only, as the token must never sit in the table.
 func (s *Service) keepable(m mail.Message) bool {
-	login := strings.TrimRight(s.cfg.PublicURL, "/") + "/login"
 	for _, text := range []string{m.Text, m.HTML} {
-		for _, u := range urlRE.FindAllString(text, -1) {
-			if strings.TrimRight(u, ".,;:)") != login {
+		for _, raw := range urlRE.FindAllString(text, -1) {
+			// A sign-in page of the site or of one of its organisations' hosts.
+			u, err := url.Parse(strings.TrimRight(raw, ".,;:)"))
+			if err != nil || u.Path != "/login" || u.RawQuery != "" || u.Fragment != "" || !s.servesHost(u) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// servesHost says whether an address is on the site's own host or an
+// organisation's (Config.ServesHost); the scheme must be the site's.
+func (s *Service) servesHost(u *url.URL) bool {
+	base, err := url.Parse(s.cfg.PublicURL)
+	if err != nil || base.Host == "" {
+		return false
+	}
+	if u.Scheme == base.Scheme && strings.EqualFold(u.Host, base.Host) {
+		return true
+	}
+	return u.Scheme == base.Scheme && s.cfg.ServesHost != nil && s.cfg.ServesHost(u.Host)
 }
 
 // mailEnded removes the row of a notice the queue is finished with.

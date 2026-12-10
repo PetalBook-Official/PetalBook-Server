@@ -229,8 +229,17 @@ type isoEntry struct {
 // A route added to the API without an entry here fails
 // TestEveryRouteIsInTheIsolationTable.
 var isolationRoutes = map[string]isoEntry{
-	"GET /api/meta":                             {kind: isoList},
-	"GET /api/session":                          {kind: isoExempt, reason: "the caller's own user"},
+	"GET /api/meta":    {kind: isoList},
+	"GET /api/session": {kind: isoExempt, reason: "the caller's own user"},
+	// An organisation's own address (5.14): the hosts are the request's tenant's; a host of another is not found (tenanthosts_test.go).
+	"GET /api/admin/tenant/hosts":               {kind: isoExempt, reason: "lists the acting tenant's own hosts and no other's (rows by tenant_id); it takes no ?tenant=: tenanthosts_test.go"},
+	"POST /api/admin/tenant/hosts":              {kind: isoExempt, reason: "adds a host to the acting tenant; what another organisation holds verified is refused as taken (tenanthosts_test.go)"},
+	"POST /api/admin/tenant/hosts/{host}/check": {kind: isoExempt, reason: "names a host of the acting tenant: another's is not found (tenanthosts_test.go)"},
+	"DELETE /api/admin/tenant/hosts/{host}":     {kind: isoExempt, reason: "names a host of the acting tenant: another's is not found (tenanthosts_test.go)"},
+	"GET /api/tls/allowed":                      {kind: isoExempt, reason: "public, from memory: says whether the server serves a name, nothing of any tenant's rows"},
+	"POST /api/session/handoff":                 {kind: isoExempt, reason: "the caller's own session, for a host the server serves (the address is made from the server's record of it)"},
+	"POST /auth/handoff":                        {kind: isoExempt, reason: "public: the person's own confirmation of a ticket; it makes a session for the account of the session the ticket was made in"},
+	"GET /auth/handoff":                         {kind: isoExempt, reason: "public: only asks the person to confirm a ticket; it makes nothing"},
 	"PUT /api/session/tenant":                   {kind: isoExempt, reason: "names a tenant the caller must be a member of (else 404 as for one that does not exist): tested in currenttenant_test.go"},
 	"POST /api/session/verify/passkey/begin":    {kind: isoExempt, reason: "the caller's own passkeys and session; the tenant it names must be one they are an active member of (else 404 as for one that does not exist): tested in orgproofs_test.go"},
 	"POST /api/session/verify/passkey/finish":   {kind: isoExempt, reason: "ends the ceremony the same session began, for the tenant that begin checked"},

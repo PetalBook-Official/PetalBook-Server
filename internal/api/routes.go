@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -623,6 +624,11 @@ func (s *server) handle(rt route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// A view as a person reads, through the viewable routes only; every
 		// other route refuses it before anything else (viewas.go).
+		// Every WebAuthn ceremony happens on the app's host, where the passkeys were made (5.14).
+		if passkeyCeremony[rt.pattern] && rt.method == http.MethodPost && hostTenantOf(r.Context()) != "" {
+			s.passkeyAppHost(w)
+			return
+		}
 		viewing := viewAsRequested(r)
 		if viewing && !viewable {
 			writeError(w, http.StatusForbidden, "view_as_read_only", "A view as a person is read only.")
@@ -969,7 +975,35 @@ func (s *server) principal(r *http.Request) (*auth.Principal, error) {
 	if err != nil {
 		return nil, &auth.Error{Kind: auth.Unauthenticated, Msg: "Sign in to continue."}
 	}
-	return s.auth.Authenticate(r.Context(), ck.Value)
+	p, err := s.auth.Authenticate(r.Context(), ck.Value)
+	if err == nil {
+		scopeToHost(r.Context(), p)
+	}
+	return p, err
+}
+
+// scopeToHost makes a session used on an organisation's host a session for that
+// organisation only (5.14): it acts in it and nowhere else, whatever the session
+// holds, exactly as a session made by the organisation's own single sign-on by
+// the domain rule does (auth.ScopedTo). The stored session is not changed.
+func scopeToHost(ctx context.Context, p *auth.Principal) {
+	t := hostTenantOf(ctx)
+	if t == "" || p == nil || p.Grant != nil {
+		return
+	}
+	p.Proofs = onlyIn(p.Proofs, t)
+}
+
+// onlyIn is the proofs with the sign-in marked as for one organisation only.
+func onlyIn(proofs map[string]store.Proof, tenant string) map[string]store.Proof {
+	out := make(map[string]store.Proof, len(proofs)+1)
+	for k, v := range proofs {
+		out[k] = v
+	}
+	home := out[store.DefaultTenantID]
+	home.Only = tenant
+	out[store.DefaultTenantID] = home
+	return out
 }
 
 // pageID returns the {id} of the request, answering 404 for anything that

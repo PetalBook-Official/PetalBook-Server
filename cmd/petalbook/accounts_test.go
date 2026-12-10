@@ -166,6 +166,14 @@ func TestServeConfigurationIsCheckedBeforeAnythingIsCreated(t *testing.T) {
 		{"trusted proxy in single mode", []string{"serve", "--space", space, "--trusted-proxy", "10.0.0.0/8"}, "accounts mode"},
 		{"public url with a path", []string{"serve", "--data", data, "--public-url", "https://x.example/notes"}, "--public-url"},
 		{"public url not a url", []string{"serve", "--data", data, "--public-url", "x.example"}, "--public-url"},
+		{"tenant host base in single mode", []string{"serve", "--space", space, "--tenant-host-base", "orgs.example.com"}, "accounts mode"},
+		{"tenant host base without a public url", []string{"serve", "--data", data, "--tenant-host-base", "orgs.example.com"}, "--tenant-host-base needs --public-url"},
+		{"tenant host base with a scheme", []string{"serve", "--data", data, "--public-url", "https://x.example", "--tenant-host-base", "https://orgs.example.com"}, "--tenant-host-base"},
+		{"tenant host base with a path", []string{"serve", "--data", data, "--public-url", "https://x.example", "--tenant-host-base", "orgs.example.com/x"}, "--tenant-host-base"},
+		{"tenant host base a wildcard", []string{"serve", "--data", data, "--public-url", "https://x.example", "--tenant-host-base", "*.orgs.example.com"}, "--tenant-host-base"},
+		{"tenant host base is the app's host", []string{"serve", "--data", data, "--public-url", "https://x.example", "--tenant-host-base", "X.example."}, "another host"},
+		{"app under the tenant host base", []string{"serve", "--data", data, "--public-url", "https://app.orgs.example.com", "--tenant-host-base", "orgs.example.com"}, "must not be under"},
+		{"publish host under the tenant host base", []string{"serve", "--data", data, "--public-url", "https://x.example", "--publish-url", "https://pub.orgs.example.com", "--tenant-host-base", "orgs.example.com"}, "must not be under"},
 		{"bad trusted proxy", []string{"serve", "--data", data, "--trusted-proxy", "banana"}, "--trusted-proxy"},
 		{"draft max below idle", []string{"serve", "--data", data, "--draft-idle", "5m", "--draft-max", "1m"}, "--draft-max"},
 		{"negative upload limit", []string{"serve", "--space", space, "--max-upload", "-1"}, "--max-upload"},
@@ -572,5 +580,18 @@ func TestGitHubFlagsAndTheAppThroughTheServer(t *testing.T) {
 	}
 	if strings.Contains(srv.log.String(), "PRIVATE KEY") {
 		t.Fatal("the key reached the log")
+	}
+}
+
+func TestTenantHostBaseIsNormalised(t *testing.T) {
+	data := filepath.Join(tempDir(t), "data")
+	for in, want := range map[string]string{"Orgs.Example.com": "orgs.example.com", "orgs.example.com.": "orgs.example.com", "orgs.example.com:443": "orgs.example.com", "orgs.localhost:8080": "orgs.localhost:8080"} {
+		got, err := (serveConfig{data: data, publicURL: "https://notes.example.com", tenantHostBase: in}).check()
+		if err != nil || got.tenantHostBase != want {
+			t.Errorf("%q: %v, %v (want %q)", in, got, err, want)
+		}
+	}
+	if got, err := (serveConfig{data: data}).check(); err != nil || got.tenantHostBase != "" {
+		t.Errorf("without it: %v %v", got, err)
 	}
 }

@@ -22,7 +22,7 @@ const oidcFormPostPattern = "/api/auth/oidc/{slug}/callback"
 // formRoute says whether a route ("METHOD pattern") takes a form an identity
 // provider posts, not JSON.
 func formRoute(route string) bool {
-	return route == "POST "+samlACSPattern || route == "POST "+oidcFormPostPattern
+	return route == "POST "+samlACSPattern || route == "POST "+oidcFormPostPattern || route == "POST "+handoffPath
 }
 
 // heldAllowed are the routes a held session may still use, by what it waits
@@ -116,8 +116,12 @@ func (s *server) getAuthProviders(c *call) {
 	// With it, what that tenant's people may use (3.6 d3): the social ones it
 	// allows, the site's SSO offered to it, and its own.
 	info := s.auth.PublicInfo(c.r.Context())
-	if c.r.URL.Query().Has("tenant") {
+	if c.r.URL.Query().Has("tenant") || hostTenantOf(c.r.Context()) != "" {
 		info = s.auth.PublicInfoFor(c.r.Context(), tenant)
+	}
+	if hostTenantOf(c.r.Context()) != "" {
+		// A passkey belongs to the host it was made on (its relying party is the app's host): not offered on another.
+		info.Passkey = false
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Providers []auth.PublicProvider `json:"providers"`
@@ -163,7 +167,11 @@ func (s *server) getCaptcha(c *call) {
 	q := c.r.URL.Query()
 	// ?tenant={slug} scopes the form to a tenant (absent: the site's settings).
 	tenant := ""
-	if slug := q.Get("tenant"); slug != "" {
+	slug := q.Get("tenant")
+	if slug == "" {
+		slug = s.hostSlug(c.r.Context()) // on an organisation's host, its own
+	}
+	if slug != "" {
 		var ok bool
 		if tenant, ok = s.scopedTenant(c, slug); !ok {
 			return

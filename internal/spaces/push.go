@@ -183,7 +183,7 @@ func (m *Manager) isGitHub(r *store.Remote) bool {
 // needsCover says the push state of the remote should be made (again) now: a
 // hook or coverage nobody has made, a refusal a day old, or a hook made for a
 // public address that has changed since.
-func (m *Manager) needsCover(r *store.Remote, p *store.RemotePush) bool {
+func (m *Manager) needsCover(ctx context.Context, r *store.Remote, p *store.RemotePush) bool {
 	hk, cv := m.hooker(r), m.coverer(r)
 	if hk == nil && cv == nil {
 		return false
@@ -192,7 +192,7 @@ func (m *Manager) needsCover(r *store.Remote, p *store.RemotePush) bool {
 		return true
 	}
 	if hk != nil && p.HookID != "" {
-		return p.HookURL != m.HookURL(p.HookID)
+		return p.HookURL != m.HookURL(ctx, r.SpaceID, p.HookID)
 	}
 	if hk != nil || p.Kind != store.PushKindApp {
 		return p.Reason == "" || m.opt.Now().Sub(p.Created) >= refusalRetryEvery
@@ -216,7 +216,7 @@ func (m *Manager) pullIntervalOf(ctx context.Context, id string) time.Duration {
 	if err != nil {
 		p = nil
 	}
-	if m.needsCover(r, p) {
+	if m.needsCover(ctx, r, p) {
 		m.ensureAsync(r)
 	}
 	if m.updatesOf(ctx, r, p).Mode == UpdatesPush {
@@ -362,9 +362,16 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// HookURL is where a forge posts the deliveries of a hook.
-func (m *Manager) HookURL(hookID string) string {
-	return strings.TrimRight(m.opt.PushURL, "/") + HookPathPrefix + hookID
+// HookURL is where a forge posts the deliveries of a space's hook: on its
+// organisation's host when it has one (5.14), else the server's public address.
+func (m *Manager) HookURL(ctx context.Context, spaceID, hookID string) string {
+	base := m.opt.PushURL
+	if m.opt.PushURLFor != nil {
+		if u := m.opt.PushURLFor(ctx, spaceID); u != "" {
+			base = u
+		}
+	}
+	return strings.TrimRight(base, "/") + HookPathPrefix + hookID
 }
 
 // ensureAsync makes the space's hook (or finds out the App covers it) in a step
@@ -419,7 +426,7 @@ func (m *Manager) ensureHook(ctx context.Context, r *store.Remote, held bool) {
 	if errors.Is(err, store.ErrNotFound) {
 		p, err = nil, nil
 	}
-	if err != nil || !m.needsCover(r, p) {
+	if err != nil || !m.needsCover(ctx, r, p) {
 		return
 	}
 	hk, cv := m.hooker(r), m.coverer(r)
@@ -435,7 +442,7 @@ func (m *Manager) ensureHook(ctx context.Context, r *store.Remote, held bool) {
 			return
 		}
 		hookID, secret := randomToken(24), randomHex(32)
-		url := m.HookURL(hookID)
+		url := m.HookURL(ctx, r.SpaceID, hookID)
 		cctx, cancel := context.WithTimeout(ctx, hookCallTimeout)
 		forgeID, err = hk.CreateHook(cctx, r, connections.HookRequest{URL: url, Secret: secret, Branch: r.Branch})
 		cancel()

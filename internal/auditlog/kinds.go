@@ -83,6 +83,12 @@ var registered = []Kind{
 	{Name: "domain_lapsed", Category: Security},
 	{Name: "domain_assigned", Category: Security},
 	{Name: "domain_unassigned", Category: Security},
+	// The hosts an organisation is served at (5.14): added, verified by the
+	// record found, and removed (by an administrator, or by the recheck once
+	// the record was missing for a week).
+	{Name: "tenant_host_added", Category: Security},
+	{Name: "tenant_host_verified", Category: Security},
+	{Name: "tenant_host_removed", Category: Security},
 
 	// admin: settings, rules, plans, people, invites, groups, roles, tenants,
 	// tokens and grants.

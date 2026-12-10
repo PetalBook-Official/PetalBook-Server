@@ -51,6 +51,10 @@ func langOf(c *call, body string) string {
 // tenant when none); an unknown or disabled one is answered as not found.
 func (s *server) tenantOfRequest(c *call, slug string) (string, bool) {
 	if slug == "" {
+		// On an organisation's host the page is that organisation's.
+		if t := hostTenantOf(c.r.Context()); t != "" {
+			return t, true
+		}
 		return store.DefaultTenantID, true
 	}
 	r, ok := s.publicTenant(c, slug)
@@ -262,6 +266,9 @@ func (s *server) registerConfirm(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	if !s.tokenOnHost(c, auth.LinkRegister, req.Token) {
+		return
+	}
 	res, err := s.auth.RegisterConfirm(c.r.Context(), req.Token, langOf(c, ""), s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
@@ -458,6 +465,9 @@ func (s *server) emailConfirm(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	if !s.tokenOnHost(c, "", req.Token) {
+		return
+	}
 	if err := s.auth.ConfirmEmail(c.r.Context(), req.Token, s.auth.ClientAddr(c.r)); err != nil {
 		s.fail(c.w, err)
 		return
@@ -493,6 +503,9 @@ func (s *server) passwordResetCheck(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	if !s.tokenOnHost(c, "", req.Token) {
+		return
+	}
 	username, expires, err := s.auth.ResetCheck(c.r.Context(), req.Token, s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
@@ -507,6 +520,9 @@ func (s *server) passwordReset(c *call) {
 		Password string `json:"password"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if !s.tokenOnHost(c, "", req.Token) {
 		return
 	}
 	if err := s.auth.ResetPassword(c.r.Context(), req.Token, req.Password, s.auth.ClientAddr(c.r)); err != nil {

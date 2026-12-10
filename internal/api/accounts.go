@@ -132,7 +132,14 @@ func (s *server) session(c *call) (any, error) {
 			Access string   `json:"access"`
 			Spaces []string `json:"spaces"`
 		} `json:"token"`
+		// Host is set on an organisation's host (5.14): the organisation it is
+		// for and the app's host, which a context switch away from it goes to.
+		Host *sessionHostResp `json:"host,omitempty"`
 	}{Mode: "single"}
+	if t := hostTenantOf(c.r.Context()); t != "" {
+		ref, _ := s.opt.Store.TenantRefOf(t)
+		out.Host = &sessionHostResp{Tenant: t, Slug: ref.Slug, Name: ref.Name, App: s.hosts.AppHost()}
+	}
 	if c.p != nil {
 		su := s.newSessionUser(c.user(), c.p.Access, c.tenant(), permissionsOf(c), func(tenant string) auth.Gate { return s.gateOf(c, tenant) })
 		if only := auth.ScopedTo(c.p); only != "" {
@@ -218,6 +225,9 @@ func (s *server) login(c *call) {
 		return
 	}
 	tenant := ""
+	if req.Tenant == "" {
+		req.Tenant = s.hostSlug(c.r.Context()) // on an organisation's host, its own
+	}
 	if req.Tenant != "" {
 		var ok bool
 		if tenant, ok = s.scopedTenant(c, req.Tenant); !ok {
@@ -250,6 +260,9 @@ func (s *server) checkInvite(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	if !s.tokenOnHost(c, auth.LinkInvite, req.Token) {
+		return
+	}
 	inv, err := s.auth.CheckInvite(c.r.Context(), req.Token, s.auth.ClientAddr(c.r), req.Captcha)
 	if err != nil {
 		s.fail(c.w, err)
@@ -269,6 +282,9 @@ func (s *server) checkInvite(c *call) {
 func (s *server) acceptInvite(c *call) {
 	var req credentials
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if !s.tokenOnHost(c, auth.LinkInvite, req.Token) {
 		return
 	}
 	res, err := s.auth.AcceptInvite(c.r.Context(), req.Token, req.Username, req.Name, req.Password, s.auth.ClientAddr(c.r), req.Captcha)

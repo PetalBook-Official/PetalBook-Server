@@ -487,13 +487,40 @@ type GitHubView struct {
 
 func (s *Service) publicBase() string { return strings.TrimRight(s.cfg.PublicURL, "/") }
 
-func (s *Service) redirectURL(rt *providerRT) string {
-	return s.publicBase() + redirectPath(rt.row)
+// BaseFor is the address (scheme://host, no trailing slash) everything the
+// server builds for an organisation starts from: its host when it has one
+// (5.14), else the site's --public-url. "" and the personal home are the site's.
+// This and the function the services are given (Config.URLFor) are the only
+// places such an address is made.
+func (s *Service) BaseFor(tenant string) string {
+	if tenant != "" && tenant != store.DefaultTenantID && s.cfg.URLFor != nil {
+		if u := strings.TrimRight(s.cfg.URLFor(tenant), "/"); u != "" {
+			return u
+		}
+	}
+	return s.publicBase()
 }
 
-func (s *Service) samlURLs(slug string) (entity, acs, metaPath string) {
-	metaPath = "/api/auth/saml/" + slug + "/metadata"
-	return s.publicBase() + metaPath, s.publicBase() + "/api/auth/saml/" + slug + "/acs", metaPath
+// providerBase is the address a provider's callbacks are on: its organisation's
+// for a provider the organisation owns, the site's for the site's own.
+func (s *Service) providerBase(row store.ProviderRow) string {
+	if row.Owner != store.ProviderSite {
+		return s.BaseFor(row.Owner)
+	}
+	return s.publicBase()
+}
+
+func (s *Service) redirectURL(rt *providerRT) string {
+	return s.providerBase(rt.row) + redirectPath(rt.row)
+}
+
+// samlURLs are a provider's entity ID and metadata path (the site's address,
+// which stays the same whatever hosts an organisation gets) and its ACS (on the
+// organisation's host for a provider it owns: the browser comes back to the host
+// that began the sign-in).
+func (s *Service) samlURLs(row store.ProviderRow) (entity, acs, metaPath string) {
+	metaPath = "/api/auth/saml/" + row.Slug + "/metadata"
+	return s.publicBase() + metaPath, s.providerBase(row) + "/api/auth/saml/" + row.Slug + "/acs", metaPath
 }
 
 func (s *Service) viewOf(rt *providerRT, people int, routes map[string][]string) ProviderView {
@@ -532,7 +559,7 @@ func (s *Service) viewOf(rt *providerRT, people int, routes map[string][]string)
 				Scopes: append([]string{}, o.Scopes...), AuthMethod: o.AuthMethod, Fields: o.Fields, ClientID: o.ClientID, HasSecret: row.SecretEnc != "", RedirectURL: s.redirectURL(rt)}
 		}
 	case KindSAML:
-		entity, acs, metaPath := s.samlURLs(row.Slug)
+		entity, acs, metaPath := s.samlURLs(row)
 		if rt.cfg.EntityID != "" {
 			entity = rt.cfg.EntityID
 		}
@@ -1292,7 +1319,7 @@ func (s *Service) applyInput(ctx context.Context, cur *providerRT, in ProviderIn
 			if !fromTemplate {
 				return nil, coded(400, "oidc_issuer_invalid", "oidc.issuer must be an https address.")
 			}
-		} else if _, err := authoidc.New(canceled(), authoidc.Config{IssuerURL: b.cfg.Issuer, ClientID: b.cfg.ClientID, RedirectURL: s.publicBase() + redirectPath(b.row), Scopes: b.cfg.Scopes}); errors.Is(err, authoidc.ErrInvalidConfig) {
+		} else if _, err := authoidc.New(canceled(), authoidc.Config{IssuerURL: b.cfg.Issuer, ClientID: b.cfg.ClientID, RedirectURL: s.providerBase(b.row) + redirectPath(b.row), Scopes: b.cfg.Scopes}); errors.Is(err, authoidc.ErrInvalidConfig) {
 			return nil, providerInvalid("The OpenID Connect settings are not valid (issuer, client id or scopes).")
 		}
 	case KindGitHub:
@@ -1896,7 +1923,7 @@ func (s *Service) fetchInto(ctx context.Context, b *built) *providerRT {
 				if b.row.Template == TemplateApple {
 					secret = s.appleSecretNow(b)
 				}
-				if _, _, err := s.buildOIDC(ctx, b.row.Owner, b.cfg, secret, s.publicBase()+redirectPath(b.row), doc); err != nil {
+				if _, _, err := s.buildOIDC(ctx, b.row.Owner, b.cfg, secret, s.providerBase(b.row)+redirectPath(b.row), doc); err != nil {
 					rt.statusMessage = oidcReason(err)
 					b.metaErr = providerInvalid("The provider's settings are not valid: %s.", oidcReason(err))
 					b.setStatus(rt)
@@ -1907,7 +1934,7 @@ func (s *Service) fetchInto(ctx context.Context, b *built) *providerRT {
 			rt.statusOK = true
 			break
 		}
-		doc, err := s.discover(ctx, b.row.Owner, b.cfg, b.secretFor(), s.publicBase()+redirectPath(b.row))
+		doc, err := s.discover(ctx, b.row.Owner, b.cfg, b.secretFor(), s.providerBase(b.row)+redirectPath(b.row))
 		if err != nil {
 			rt.statusMessage = oidcReason(err)
 			b.metaErr = errUnreachable

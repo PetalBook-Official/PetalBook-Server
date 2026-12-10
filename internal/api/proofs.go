@@ -27,6 +27,8 @@ import (
 // GET /api/meta lists no space of an organisation that is closed.)
 var proofFree = map[string]bool{
 	"PUT /api/session/tenant": true,
+	// Carrying the session to another host (5.14) is the session's own; what an organisation asks is asked on the other side.
+	"POST /api/session/handoff": true,
 	// Leaving an organisation needs none of its proofs: nobody is kept in by what they cannot verify.
 	"GET /api/account/tenants/{tenant}/leave": true,
 	"POST /api/account/invites/accept":        true,

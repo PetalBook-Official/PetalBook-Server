@@ -34,7 +34,7 @@ func oauthPath(p string) bool {
 // endpoints of the authorization server, as opposed to the pages of the web app
 // (the consent page, /oauth/consent, among them).
 func HandlesPath(p string) bool {
-	return localapi.HandlesPath(p) || oauthPath(p)
+	return localapi.HandlesPath(p) || oauthPath(p) || p == handoffPath
 }
 
 // oauthNoCORS are the paths that a page of another site may call, or send the

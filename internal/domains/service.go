@@ -572,6 +572,17 @@ func (s *Service) Assign(ctx context.Context, input, to, by string) (string, sto
 // outbound share (rate.outboundPerMinute), all or none of the minute's. The
 // hour is spent last, so a refusal of a minute does not cost one of its 20.
 func (s *Service) takeManual(ctx context.Context, tenant, domain string) error {
+	return s.take(ctx, tenant, "d:"+domain, "t:"+tenant, "domains")
+}
+
+// TakeCheck spends one check by hand of a host an organisation proves (5.14)
+// from the same limits as a domain's: the host's minute, the tenant's hour (its
+// own, apart from the domains'), the site's minute and the tenant's outbound share.
+func (s *Service) TakeCheck(ctx context.Context, tenant, host string) error {
+	return s.take(ctx, tenant, "h:"+host, "th:"+tenant, "hosts")
+}
+
+func (s *Service) take(ctx context.Context, tenant, nameKey, hourKey, what string) error {
 	site := int64(60)
 	if s.opt.Settings != nil {
 		if e, err := s.opt.Settings.Get(ctx, "", settings.DomainsChecksPerMinute); err == nil {
@@ -582,7 +593,7 @@ func (s *Service) takeManual(ctx context.Context, tenant, domain string) error {
 	}
 	// The domain's minute is the domain's, whichever tenant asks: DNS is asked
 	// about the name, not about the claim.
-	costs := []ratelimit.Cost{{Key: "d:" + domain, Limit: PerDomainMinute}, {Key: "site", Limit: int(site)}}
+	costs := []ratelimit.Cost{{Key: nameKey, Limit: PerDomainMinute}, {Key: "site", Limit: int(site)}}
 	if c, ok, err := s.outboundCost(ctx, tenant); err != nil {
 		return err
 	} else if ok {
@@ -591,20 +602,20 @@ func (s *Service) takeManual(ctx context.Context, tenant, domain string) error {
 		}
 		costs = append(costs, c)
 	}
-	hour := ratelimit.Cost{Key: "t:" + tenant, Limit: PerTenantHour}
+	hour := ratelimit.Cost{Key: hourKey, Limit: PerTenantHour}
 	// Every limit is asked before any is spent, under one lock over both
 	// tables: a refused check spends nothing anywhere.
 	s.takeMu.Lock()
 	defer s.takeMu.Unlock()
 	if wait, ok := s.hour.Allows(hour); !ok {
-		return &Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "This organization has checked its domains 20 times this hour: try again later.", RetryAfter: wait}
+		return &Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "This organization has checked its " + what + " 20 times this hour: try again later.", RetryAfter: wait}
 	}
 	if wait, ok := s.minute.TakeAll(costs...); !ok {
 		return &Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "Checked a moment ago: try again shortly.", RetryAfter: wait}
 	}
 	if wait, ok := s.hour.TakeAll(hour); !ok {
 		// Not reached: the hour was asked under the same lock.
-		return &Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "This organization has checked its domains 20 times this hour: try again later.", RetryAfter: wait}
+		return &Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "This organization has checked its " + what + " 20 times this hour: try again later.", RetryAfter: wait}
 	}
 	return nil
 }

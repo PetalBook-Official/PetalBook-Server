@@ -115,6 +115,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
+	// An organisation's host serves that organisation's pages and no other's.
+	if s.opt.HostTenant != nil && !onHost {
+		if t := s.opt.HostTenant(ctx); t != "" && t != site.Tenant {
+			notFound(w)
+			return
+		}
+	}
 	switch {
 	case rest == "":
 		s.serveFile(w, r, filepath.Join(s.storeDir(site.SpaceID), "index.html"))

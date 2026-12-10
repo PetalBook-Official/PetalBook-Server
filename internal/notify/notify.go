@@ -63,6 +63,9 @@ var (
 var (
 	// DomainMissing: the daily recheck no longer finds a verified domain's record.
 	DomainMissing = Event{"", "domain_missing"}
+	// TenantHostRemoved: the daily recheck no longer found a verified host's
+	// record for a week (5.14): the host stops being served.
+	TenantHostRemoved = Event{"", "tenant_host_removed"}
 	// The other ends of a request to join (3.6 d5): an account made by
 	// joining automatically, a denial (the person, who has no account, is
 	// mailed), the person withdrawing, and the domain going (removed, lapsed,
