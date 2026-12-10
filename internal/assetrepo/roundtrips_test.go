@@ -552,14 +552,16 @@ func TestOneSlowFileDoesNotFailTheOthers(t *testing.T) {
 }
 
 // Two files too large for the time one request has, read first, do not fail
-// the small files after them in the same batch, and the state stays ok.
+// the small files after them in the same batch, and the state stays ok. (The
+// big ones never answer, so any request time shows it; 2 s leaves a loaded
+// runner room to fetch the small ones for real.)
 func TestTwoSlowFilesDoNotFailTheOthers(t *testing.T) {
 	old := batchWindow
 	batchWindow = 300 * time.Millisecond
 	t.Cleanup(func() { batchWindow = old })
 	run := &oneSlowRunner{}
 	remote := remoteWith(t, 10)
-	r, err := Open(context.Background(), Options{Space: "twoslow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 300 * time.Millisecond})
+	r, err := Open(context.Background(), Options{Space: "twoslow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
