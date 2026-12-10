@@ -621,9 +621,19 @@ CREATE TABLE space_publish (
   site        BIGINT NOT NULL DEFAULT 0,
   down_at     BIGINT NOT NULL DEFAULT 0,
   down_by     TEXT COLLATE "C" NOT NULL DEFAULT '',
-  down_reason TEXT COLLATE "C" NOT NULL DEFAULT ''
+  down_reason TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The GitHub Pages target (5.11 part B), the copy the server pushes by: the
+  -- repository ("owner/name", '' for none), branch, how it is reached ("app" or
+  -- "user") and the custom domain ('' for none); gh_user is the person whose
+  -- GitHub credential reaches it (the one who saved the target).
+  gh_repo     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  gh_branch   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  gh_via      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  gh_domain   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  gh_user     TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
--- A row with no slug is a takedown of a space that has no public name (it holds until lifted).
+-- A row with no slug is a takedown of a space that has no public name (it holds until lifted),
+-- or a space that publishes to GitHub Pages alone.
 CREATE UNIQUE INDEX space_publish_slug ON space_publish(slug) WHERE slug <> '';
 
 -- The pages a space has made public, in the order they were made public (seq):
@@ -647,6 +657,35 @@ CREATE TABLE public_redirects (
   -- Counts up in the space: the oldest redirects go first when there are too many.
   n        BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (space_id, slug)
+);
+
+-- The state of a space's pushes to GitHub Pages: where the files it wrote are
+-- now (repo, branch, via, user: empty when none), a fingerprint of what was
+-- pushed last (so an unchanged space is not pushed again), the last push and
+-- the last error with when it began (a failure that lasts a day tells the
+-- owners), and when the next try is due. pages_state is GitHub's own Pages
+-- setting as the last push saw it: on, off, unknown.
+CREATE TABLE pages_push (
+  space_id      TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  repo          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  branch        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  via           TEXT COLLATE "C" NOT NULL DEFAULT '',
+  user_id       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  fp            TEXT COLLATE "C" NOT NULL DEFAULT '',
+  pushed_at     BIGINT NOT NULL DEFAULT 0,
+  commit_sha    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  files         BIGINT NOT NULL DEFAULT 0,
+  bytes         BIGINT NOT NULL DEFAULT 0,
+  err_code      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  err_msg       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  err_at        BIGINT NOT NULL DEFAULT 0,
+  failing_since BIGINT NOT NULL DEFAULT 0,
+  told          BIGINT NOT NULL DEFAULT 0,
+  attempts      BIGINT NOT NULL DEFAULT 0,
+  next_at       BIGINT NOT NULL DEFAULT 0,
+  pages_state   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  site_url      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  pages_branch  TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 
 CREATE TABLE daily_cache (

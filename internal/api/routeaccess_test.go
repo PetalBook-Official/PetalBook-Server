@@ -68,11 +68,12 @@ func init() {
 var routeAccessAdded = map[string][4]string{
 	// Public pages (5.11): making a page public and setting how a space is published are the manage role's (publish.page);
 	// whoever reads the space sees the settings; the administrators' takedown asks tenant.spaces.manage; no token does any of it.
-	"PUT /api/spaces/{space}/pages/{id}/publish":           {"ok", "ok", "403 no_permission", "403 token_scope"},
-	"GET /api/spaces/{space}/publishing":                   {"403 no_permission", "403 no_permission", "ok", "ok"},
-	"PUT /api/spaces/{space}/publishing":                   {"ok", "ok", "403 no_permission", "403 token_scope"},
-	"POST /api/admin/spaces/{space}/publishing/takedown":   {"ok", "ok", "403 forbidden", "403 token_scope"},
-	"DELETE /api/admin/spaces/{space}/publishing/takedown": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"PUT /api/spaces/{space}/pages/{id}/publish":               {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"GET /api/spaces/{space}/publishing":                       {"403 no_permission", "403 no_permission", "ok", "ok"},
+	"PUT /api/spaces/{space}/publishing":                       {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"POST /api/spaces/{space}/publishing/github-pages/publish": {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"POST /api/admin/spaces/{space}/publishing/takedown":       {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/spaces/{space}/publishing/takedown":     {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// A forge's webhook of a space's remote (5.6): public, signed; no session or token matters.
 	"POST /api/hooks/{hook}": {"ok", "ok", "ok", "403 token_scope"},
 	// The space's own values of the automatic cleanup of attachments: read by whoever reads the space (a token too),

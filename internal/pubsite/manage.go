@@ -3,6 +3,7 @@ package pubsite
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 
 	"petalbook.app/core/engine/space"
@@ -112,8 +113,9 @@ func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author
 	}
 	cfg := sp.Publish()
 	serving := hasRow && cfg != nil && cfg.Slug == site.Slug && s.serves(ctx, tenant, site.PublishRow, site.Off)
+	pushing := hasRow && cfg != nil && s.pushes(ctx, tenant, site.PublishRow, site.Off)
 	if on {
-		if !serving {
+		if !serving && !pushing {
 			return PageState{}, ErrOff
 		}
 		rows, err := store.PublicPages(ctx, q, spaceID)
@@ -134,7 +136,7 @@ func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author
 				return PageState{}, err
 			}
 			want := strings.ToLower(*slug)
-			if reserved[want] {
+			if reserved(want) {
 				return PageState{}, ErrSlugTaken
 			}
 			for _, r := range rows {
@@ -165,6 +167,7 @@ func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author
 				return PageState{}, err
 			}
 		}
+		s.PagesTouch(ctx, spaceID)
 		return out, nil
 	}
 	if _, err := store.AddPublicPage(ctx, q, spaceID, id, "\x01"+id); err != nil {
@@ -180,25 +183,92 @@ func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author
 	if strings.HasPrefix(eff, "\x01") {
 		return PageState{}, errors.New("the page could not be given a public address")
 	}
-	return PageState{Publish: true, Slug: eff, URL: s.PageURL(tenant, site.Slug, eff)}, nil
+	s.PagesTouch(ctx, spaceID)
+	return PageState{Publish: true, Slug: eff, URL: s.pageAddress(ctx, tenant, site.PublishRow, serving, eff)}, nil
+}
+
+// pageAddress is where a page is public: on this server when the space serves
+// its pages, else on GitHub Pages (the address GitHub gave the site, "" until a
+// push has seen it).
+func (s *Service) pageAddress(ctx context.Context, tenant string, row store.PublishRow, serving bool, slug string) string {
+	if serving {
+		return s.PageURL(tenant, row.Slug, slug)
+	}
+	base := s.pagesBase(ctx, row)
+	if base == "" {
+		return ""
+	}
+	return strings.TrimRight(base, "/") + "/" + (&url.URL{Path: slug}).EscapedPath() + "/"
+}
+
+// pagesBase is the address of the space's site on GitHub Pages ("" until known).
+func (s *Service) pagesBase(ctx context.Context, row store.PublishRow) string {
+	if !row.Github.On() {
+		return ""
+	}
+	if row.Github.Domain != "" {
+		return "https://" + row.Github.Domain + "/"
+	}
+	st, err := store.GetPagesPush(ctx, s.opt.Store.Q(), row.SpaceID)
+	if err != nil || !samePlace(row.Github, st) || st.PagesState != "on" {
+		return ""
+	}
+	return st.SiteURL
 }
 
 // SetSection stores the space's publishing settings: the layers above are asked
 // (409 setting_locked, setting_restricted), the name must be free on the site
-// (store.ErrSlugTaken), the section is committed to space.yml, and the rows follow.
-// The pages are rendered, or removed, in the background.
-func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Author, c space.PublishConfig) (*space.PublishConfig, error) {
+// (store.ErrSlugTaken), a new GitHub Pages target must be one userID's
+// credential can push to (*TargetError), the section is committed to space.yml,
+// and the rows follow. The pages are rendered, or removed, in the background; a
+// new target, or none, is pushed at once.
+func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Author, userID string, c space.PublishConfig) (*space.PublishConfig, error) {
 	spaceID, tenant := h.Info.ID, h.Info.TenantID
-	if c.GithubPages != nil {
-		return nil, &space.InvalidError{Msg: "githubPages is not available yet: send null."}
-	}
 	if err := space.CheckPublish(c.Normalised()); err != nil {
 		return nil, err
+	}
+	gp, err := space.ParseGithubPages(c.GithubPages)
+	if err != nil {
+		return nil, err
+	}
+	c.GithubPages = nil
+	if gp != nil {
+		c.GithubPages = gp.Map()
 	}
 	if err := s.checkSite(ctx, tenant, c.Site && h.Space.Publish() == nil || c.Site && !h.Space.Publish().Site); err != nil {
 		return nil, err
 	}
 	q := s.opt.Store.Q()
+	was, werr := store.GetPublish(ctx, q, spaceID)
+	if werr != nil && !errors.Is(werr, store.ErrNotFound) {
+		return nil, werr
+	}
+	row := store.GithubTarget{}
+	if gp != nil {
+		dom := ""
+		if gp.Domain != nil {
+			dom = *gp.Domain
+		}
+		row = store.GithubTarget{Repo: gp.Repository, Branch: gp.Branch, Via: gp.Via, Domain: dom, User: userID}
+		if werr == nil && was.Github.On() && strings.EqualFold(was.Github.Repo, row.Repo) && was.Github.Branch == row.Branch && was.Github.Via == row.Via && was.Github.User != "" {
+			row.User = was.Github.User // the same target keeps the credential it was checked with
+		}
+		cur := h.Space.Publish()
+		if cur == nil || cur.GithubPages == nil {
+			if err := s.checkPagesLayer(ctx, tenant); err != nil {
+				return nil, err
+			}
+		}
+		if werr == nil && was.DownAt != 0 {
+			return nil, ErrOff
+		}
+		if row != was.Github {
+			// Checked when saved: a target that cannot be pushed to is not kept.
+			if err := s.CheckTarget(ctx, spaceID, userID, *gp); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if c.Slug != "" {
 		other, err := store.PublishBySlug(ctx, q, c.Slug)
 		if err == nil && other.SpaceID != spaceID {
@@ -213,23 +283,19 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 	defer l.Unlock()
 	// The name is claimed in the database (unique, in one transaction) before anything is
 	// committed; if the commit fails the old row is put back and nothing is left.
-	was, werr := store.GetPublish(ctx, q, spaceID)
 	if werr == nil && was.DownAt != 0 && c.Site {
 		return nil, ErrOff
 	}
-	if werr != nil && !errors.Is(werr, store.ErrNotFound) {
-		return nil, werr
-	}
-	if err := store.PutPublish(ctx, q, spaceID, c.Slug, c.Site); err != nil {
+	if err := store.PutPublishGithub(ctx, q, spaceID, c.Slug, c.Site, row); err != nil {
 		return nil, err
 	}
 	got, err := h.Space.SetPublish(by, &c)
 	if err != nil {
 		var back error
 		if werr == nil {
-			back = store.PutPublish(ctx, q, spaceID, was.Slug, was.Site)
+			back = store.PutPublishGithub(ctx, q, spaceID, was.Slug, was.Site, was.Github)
 		} else {
-			back = store.PutPublish(ctx, q, spaceID, "", false)
+			back = store.PutPublishGithub(ctx, q, spaceID, "", false, store.GithubTarget{})
 		}
 		if back != nil {
 			// The old row could not be put back: serve less, not what may no longer be true.
@@ -242,8 +308,34 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 		s.removeStore(spaceID) // off: nothing stays to be served
 	}
 	s.setActive(spaceID, got.Slug != "" && got.Site)
+	changed := werr != nil && row.On() || werr == nil && row != was.Github
+	if row.On() || werr == nil && was.Github.On() {
+		// A target taken away leaves its files to remove: the row says where they are.
+		s.setGH(spaceID, true)
+	}
 	s.Request(spaceID)
+	if changed {
+		s.PagesNow(ctx, spaceID)
+	} else if row.On() {
+		s.PagesTouch(ctx, spaceID)
+	}
 	return got, nil
+}
+
+// checkPagesLayer refuses turning the GitHub Pages target on where a layer
+// above locks it off or restricts it to off.
+func (s *Service) checkPagesLayer(ctx context.Context, tenant string) error {
+	rule, err := s.opt.Settings.PublishingRule(ctx, tenant, settings.PublishingGithubPages)
+	if err != nil {
+		return err
+	}
+	switch {
+	case rule.Locked && !rule.Default:
+		return &settings.Error{Code: settings.CodeLocked, Msg: "Publishing to GitHub Pages is turned off by the administrators."}
+	case !rule.Locked && rule.OnlyOff:
+		return &settings.Error{Code: settings.CodeRestricted, Msg: "The administrators do not allow publishing to GitHub Pages in this space."}
+	}
+	return nil
 }
 
 // SectionOf is the space's section as the API shows it: the default one for a space with none.
@@ -264,6 +356,7 @@ func (s *Service) Takedown(ctx context.Context, spaceID, by, reason string) (boo
 	s.forgetSites()
 	s.removeStore(spaceID) // unreachable now, and nothing stays to be served
 	s.Request(spaceID)
+	s.PagesNow(ctx, spaceID) // and what was pushed is taken away at once
 	return true, nil
 }
 
@@ -275,6 +368,7 @@ func (s *Service) Lift(ctx context.Context, spaceID string) (bool, error) {
 	}
 	s.forgetSites()
 	s.Request(spaceID)
+	s.PagesTouch(ctx, spaceID)
 	return true, nil
 }
 
@@ -320,9 +414,10 @@ func (s *Service) List(ctx context.Context, h *spaces.Handle, after string) ([]L
 		return nil, "", err
 	}
 	base, _ := store.PublishOfSpace(ctx, q, h.Info.ID)
+	serving := s.serves(ctx, h.Info.TenantID, base.PublishRow, base.Off)
 	out := make([]Listed, 0, len(rows))
 	for _, r := range rows {
-		it := Listed{ID: r.PageID, Slug: r.Slug, URL: s.PageURL(h.Info.TenantID, base.Slug, r.Slug)}
+		it := Listed{ID: r.PageID, Slug: r.Slug, URL: s.pageAddress(ctx, h.Info.TenantID, base.PublishRow, serving, r.Slug)}
 		if sm, ok := sums[r.PageID]; ok {
 			it.Title = sm.Label
 		}
@@ -334,12 +429,16 @@ func (s *Service) List(ctx context.Context, h *spaces.Handle, after string) ([]L
 // Lookup says where each page of the space is public, for the answers that mark
 // public pages; nil when none is. It reads memory, and the rows of a space that serves.
 func (s *Service) Lookup(ctx context.Context, tenant, spaceID string) func(id string) (string, bool) {
-	if !s.Active(ctx, spaceID) {
+	if !s.Active(ctx, spaceID) && !s.pagesKnown(ctx, spaceID) {
 		return nil
 	}
 	q := s.opt.Store.Q()
 	site, err := store.PublishOfSpace(ctx, q, spaceID)
-	if err != nil || !s.serves(ctx, tenant, site.PublishRow, site.Off) {
+	if err != nil {
+		return nil
+	}
+	serving := s.serves(ctx, tenant, site.PublishRow, site.Off)
+	if !serving && !s.pushes(ctx, tenant, site.PublishRow, site.Off) {
 		return nil
 	}
 	rows, err := store.PublicPages(ctx, q, spaceID)
@@ -350,12 +449,22 @@ func (s *Service) Lookup(ctx context.Context, tenant, spaceID string) func(id st
 	for _, r := range rows {
 		by[r.PageID] = r.Slug
 	}
+	base := ""
+	if !serving {
+		base = s.pagesBase(ctx, site.PublishRow)
+	}
 	return func(id string) (string, bool) {
 		slug, ok := by[id]
 		if !ok || strings.HasPrefix(slug, "\x01") {
 			return "", false
 		}
-		return s.PageURL(tenant, site.Slug, slug), true
+		if serving {
+			return s.PageURL(tenant, site.Slug, slug), true
+		}
+		if base == "" {
+			return "", true
+		}
+		return strings.TrimRight(base, "/") + "/" + (&url.URL{Path: slug}).EscapedPath() + "/", true
 	}
 }
 
@@ -363,9 +472,10 @@ func (s *Service) Lookup(ctx context.Context, tenant, spaceID string) func(id st
 // revoked some (a page deleted): what is not public any more is gone before the
 // call that deleted it answers.
 func (s *Service) Reconcile(ctx context.Context, spaceID string) {
-	if !s.Active(ctx, spaceID) {
+	if !s.Active(ctx, spaceID) && !s.pagesKnown(ctx, spaceID) {
 		return
 	}
+	defer s.PagesTouch(ctx, spaceID)
 	if err := s.Render(ctx, spaceID); err != nil {
 		// Fail closed: what was revoked must not be served for a moment; the next pass rebuilds the store.
 		s.log.Warn("could not render the public pages of a space after a revocation; its publish store is removed", "space", spaceID, "error", err)

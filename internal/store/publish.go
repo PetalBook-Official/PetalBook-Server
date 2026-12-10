@@ -20,6 +20,17 @@ const (
 // ErrSlugTaken: another space has the slug.
 var ErrSlugTaken = errors.New("another space is public under that name")
 
+// GithubTarget is the GitHub Pages target of a space as the server holds it;
+// the zero value is none.
+type GithubTarget struct {
+	Repo, Branch, Via, Domain string
+	// User is the person whose GitHub credential reaches the repository.
+	User string
+}
+
+// On says there is a target.
+func (g GithubTarget) On() bool { return g.Repo != "" }
+
 // PublishRow is a space's row.
 type PublishRow struct {
 	SpaceID    string
@@ -28,7 +39,10 @@ type PublishRow struct {
 	DownAt     int64 // ms; 0 when publishing is not taken down
 	DownBy     string
 	DownReason string
+	Github     GithubTarget
 }
+
+const publishCols = `p.space_id, p.slug, p.site, p.down_at, p.down_by, p.down_reason, p.gh_repo, p.gh_branch, p.gh_via, p.gh_domain, p.gh_user`
 
 // PublishSite is a row with what a request needs to judge whether to answer.
 type PublishSite struct {
@@ -42,8 +56,8 @@ type PublishSite struct {
 func GetPublish(ctx context.Context, q Q, spaceID string) (PublishRow, error) {
 	var r PublishRow
 	var site int64
-	err := q.QueryRow(ctx, `SELECT space_id, slug, site, down_at, down_by, down_reason FROM space_publish WHERE space_id = ?`, spaceID).
-		Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason)
+	err := q.QueryRow(ctx, `SELECT `+publishCols+` FROM space_publish p WHERE p.space_id = ?`, spaceID).
+		Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -54,20 +68,20 @@ func GetPublish(ctx context.Context, q Q, spaceID string) (PublishRow, error) {
 // PublishBySlug finds the space that is public under slug: the lookup of every
 // request for a public page.
 func PublishBySlug(ctx context.Context, q Q, slug string) (PublishSite, error) {
-	return scanSite(q.QueryRow(ctx, `SELECT p.space_id, p.slug, p.site, p.down_at, p.down_by, p.down_reason, s.tenant_id, s.disabled, s.archived_at
+	return scanSite(q.QueryRow(ctx, `SELECT `+publishCols+`, s.tenant_id, s.disabled, s.archived_at
 		FROM space_publish p JOIN spaces s ON s.id = p.space_id WHERE p.slug = ?`, slug))
 }
 
 // PublishOfSpace is PublishBySlug for a space by its id.
 func PublishOfSpace(ctx context.Context, q Q, spaceID string) (PublishSite, error) {
-	return scanSite(q.QueryRow(ctx, `SELECT p.space_id, p.slug, p.site, p.down_at, p.down_by, p.down_reason, s.tenant_id, s.disabled, s.archived_at
+	return scanSite(q.QueryRow(ctx, `SELECT `+publishCols+`, s.tenant_id, s.disabled, s.archived_at
 		FROM space_publish p JOIN spaces s ON s.id = p.space_id WHERE p.space_id = ?`, spaceID))
 }
 
 func scanSite(row *sql.Row) (PublishSite, error) {
 	var r PublishSite
 	var site, disabled, archived int64
-	err := row.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.Tenant, &disabled, &archived)
+	err := row.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.Tenant, &disabled, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -77,23 +91,40 @@ func scanSite(row *sql.Row) (PublishSite, error) {
 }
 
 // PutPublish stores the space's slug and whether it is served, keeping what an
-// administrator set. A slug another space has is ErrSlugTaken. An empty slug
-// removes the row and the public pages' rows, unless a takedown holds (the row
-// stays, with no slug, until it is lifted).
+// administrator set and the GitHub Pages target. A slug another space has is
+// ErrSlugTaken. An empty slug with no GitHub Pages target removes the row and
+// the public pages' rows, unless a takedown holds (the row stays, with no slug,
+// until it is lifted).
 func PutPublish(ctx context.Context, q Q, spaceID, slug string, site bool) error {
 	return Atomically(ctx, q, func(q Q) error {
-		if slug == "" {
-			for _, stmt := range []string{`DELETE FROM public_redirects WHERE space_id = ?`, `DELETE FROM public_pages WHERE space_id = ?`} {
-				if _, err := q.Exec(ctx, stmt, spaceID); err != nil {
-					return err
-				}
-			}
-			if _, err := q.Exec(ctx, `UPDATE space_publish SET slug = '', site = 0 WHERE space_id = ? AND down_at <> 0`, spaceID); err != nil {
-				return err
-			}
-			_, err := q.Exec(ctx, `DELETE FROM space_publish WHERE space_id = ? AND down_at = 0`, spaceID)
+		cur, err := GetPublish(ctx, q, spaceID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
+		return putPublish(ctx, q, spaceID, slug, site, cur.Github)
+	})
+}
+
+// PutPublishGithub is PutPublish that also sets the GitHub Pages target (the
+// zero GithubTarget for none).
+func PutPublishGithub(ctx context.Context, q Q, spaceID, slug string, site bool, gh GithubTarget) error {
+	return Atomically(ctx, q, func(q Q) error { return putPublish(ctx, q, spaceID, slug, site, gh) })
+}
+
+func putPublish(ctx context.Context, q Q, spaceID, slug string, site bool, gh GithubTarget) error {
+	if slug == "" && !gh.On() {
+		for _, stmt := range []string{`DELETE FROM public_redirects WHERE space_id = ?`, `DELETE FROM public_pages WHERE space_id = ?`} {
+			if _, err := q.Exec(ctx, stmt, spaceID); err != nil {
+				return err
+			}
+		}
+		if _, err := q.Exec(ctx, `UPDATE space_publish SET slug = '', site = 0, gh_repo = '', gh_branch = '', gh_via = '', gh_domain = '', gh_user = '' WHERE space_id = ? AND down_at <> 0`, spaceID); err != nil {
+			return err
+		}
+		_, err := q.Exec(ctx, `DELETE FROM space_publish WHERE space_id = ? AND down_at = 0`, spaceID)
+		return err
+	}
+	if slug != "" {
 		var other string
 		err := q.QueryRow(ctx, `SELECT space_id FROM space_publish WHERE slug = ?`, slug).Scan(&other)
 		if err == nil && other != spaceID {
@@ -102,13 +133,14 @@ func PutPublish(ctx context.Context, q Q, spaceID, slug string, site bool) error
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		_, err = q.Exec(ctx, `INSERT INTO space_publish(space_id, slug, site) VALUES (?, ?, ?)
-			ON CONFLICT (space_id) DO UPDATE SET slug = excluded.slug, site = excluded.site`, spaceID, slug, b2i(site))
-		if IsUnique(err) {
-			return ErrSlugTaken
-		}
-		return err
-	})
+	}
+	_, err := q.Exec(ctx, `INSERT INTO space_publish(space_id, slug, site, gh_repo, gh_branch, gh_via, gh_domain, gh_user) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (space_id) DO UPDATE SET slug = excluded.slug, site = excluded.site, gh_repo = excluded.gh_repo, gh_branch = excluded.gh_branch,
+		gh_via = excluded.gh_via, gh_domain = excluded.gh_domain, gh_user = excluded.gh_user`, spaceID, slug, b2i(site), gh.Repo, gh.Branch, gh.Via, gh.Domain, gh.User)
+	if IsUnique(err) {
+		return ErrSlugTaken
+	}
+	return err
 }
 
 // SetTakedown records an administrator's takedown, also for a space with no
@@ -133,7 +165,7 @@ func SetTakedown(ctx context.Context, q Q, spaceID string, at int64, by, reason 
 			return err
 		}
 		ok = n > 0
-		_, err = q.Exec(ctx, `DELETE FROM space_publish WHERE space_id = ? AND slug = ''`, spaceID)
+		_, err = q.Exec(ctx, `DELETE FROM space_publish WHERE space_id = ? AND slug = '' AND gh_repo = ''`, spaceID)
 		return err
 	})
 	return ok, err
@@ -311,6 +343,26 @@ func PublicSpaceIDs(ctx context.Context, q Q) ([]string, error) {
 	return out, rows.Err()
 }
 
+// PagesSpaceIDs lists the spaces that have a GitHub Pages target, or that still
+// have files pushed somewhere (a target taken away leaves a removal to make):
+// the ones a background pass looks at after a start.
+func PagesSpaceIDs(ctx context.Context, q Q) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT space_id FROM space_publish WHERE gh_repo <> '' UNION SELECT space_id FROM pages_push WHERE repo <> '' OR next_at <> 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // PublishRowsOf returns the rows of some spaces, by space id: what the
 // administration's list of spaces shows of their publishing.
 func PublishRowsOf(ctx context.Context, q Q, ids []string) (map[string]PublishRow, error) {
@@ -323,7 +375,7 @@ func PublishRowsOf(ctx context.Context, q Q, ids []string) (map[string]PublishRo
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := q.Query(ctx, `SELECT space_id, slug, site, down_at, down_by, down_reason FROM space_publish WHERE space_id IN (`+marks+`)`, args...)
+	rows, err := q.Query(ctx, `SELECT `+publishCols+` FROM space_publish p WHERE p.space_id IN (`+marks+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +383,7 @@ func PublishRowsOf(ctx context.Context, q Q, ids []string) (map[string]PublishRo
 	for rows.Next() {
 		var r PublishRow
 		var site int64
-		if err := rows.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason); err != nil {
+		if err := rows.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User); err != nil {
 			return nil, err
 		}
 		r.Site = site != 0

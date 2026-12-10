@@ -504,6 +504,7 @@ var routeTable = []route{
 	{"PUT", "/api/spaces/{space}/pages/{id}/publish", inSpace(perm.Manage).always(), true, false, false, (*server).putPagePublish},
 	{"GET", "/api/spaces/{space}/publishing", inSpace(perm.Read).always(), true, false, false, (*server).getPublishing},
 	{"PUT", "/api/spaces/{space}/publishing", inSpace(perm.Manage).always(), true, false, false, (*server).putPublishing},
+	{"POST", "/api/spaces/{space}/publishing/github-pages/publish", inSpace(perm.Manage).always(), true, false, false, (*server).postGithubPagesPublish},
 	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
 
 	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset)))},
