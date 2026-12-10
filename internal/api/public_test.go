@@ -2,9 +2,11 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -843,5 +845,38 @@ func TestAPageTooLargeToStoreIsNotServedAndSaysSo(t *testing.T) {
 		if items, _ := notes.body["items"].([]any); len(items) != 1 {
 			t.Fatalf("%s", notes.raw)
 		}
+	})
+}
+
+func TestAFailedReconcileAfterADeleteFailsClosed(t *testing.T) {
+	t.Parallel()
+	var fail atomic.Bool
+	eachAccounts(t, pubOpts(func(o *api.Options) {
+		o.PublishFault = func() error {
+			if fail.Load() {
+				return errors.New("injected: the space cannot be acquired")
+			}
+			return nil
+		}
+	}), func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		id := mkPage(t, tm.owner, tm.sid, "Welcome", "words", nil)
+		other := mkPage(t, tm.owner, tm.sid, "Other", "more", nil)
+		publishPage(t, a, tm.owner, tm.sid, id, "")
+		publishPage(t, a, tm.owner, tm.sid, other, "")
+		a.wantPage(t, "/p/handbook/welcome", 200)
+		fail.Store(true)
+		tm.owner.do("DELETE", "/api/spaces/"+tm.sid+"/pages/"+id, nil).want(t, 204, "")
+		a.wantPage(t, "/p/handbook/welcome", 404)
+		// The whole store went with it: the background render rebuilds it.
+		a.wantPage(t, "/p/handbook/other", 404)
+		fail.Store(false)
+		a.h.WaitPublic()
+		tm.owner.do("PUT", "/api/spaces/"+tm.sid+"/pages/"+other, map[string]any{"meta": map[string]any{"title": "Other"}, "body": "again", "baseRev": tm.owner.do("GET", "/api/spaces/"+tm.sid+"/pages/"+other, nil).body["rev"]}).want(t, 200, "")
+		a.h.WaitPublic()
+		a.wantPage(t, "/p/handbook/other", 200)
+		a.wantPage(t, "/p/handbook/welcome", 404)
 	})
 }

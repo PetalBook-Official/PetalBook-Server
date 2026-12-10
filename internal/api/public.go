@@ -25,7 +25,7 @@ func (s *server) startPublic() {
 		return
 	}
 	s.pub = pubsite.New(pubsite.Options{Store: s.opt.Store, Spaces: s.opt.Spaces, Settings: s.settings, DataDir: s.opt.Spaces.DataDir(),
-		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, Addr: s.clientAddr, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Now: s.now, Log: s.log})
+		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, Addr: s.clientAddr, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Fault: s.opt.PublishFault, Now: s.now, Log: s.log})
 	s.opt.Spaces.SetOnCommit(func(id string, _ []string) { s.pub.Touch(id) })
 	s.pub.Start(s.bgCtx)
 }

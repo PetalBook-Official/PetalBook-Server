@@ -85,6 +85,8 @@ type Options struct {
 	// store (10,000 pages and 200 MiB when 0), for tests.
 	PublishMaxPages int
 	PublishMaxBytes int64
+	// PublishFault, for tests, fails a rendering pass before it begins when it returns an error.
+	PublishFault func() error
 	// RestrictHost is loopback-only mode: it refuses requests whose Host header
 	// is not a loopback name (or the host of an allowed origin), which stops a
 	// web page on another site from reaching the server through DNS rebinding,

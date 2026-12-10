@@ -159,6 +159,9 @@ func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author
 		out.Slug = p.Meta.String("slug")
 		if hasRow {
 			if err := s.render(ctx, spaceID, ""); err != nil {
+				s.log.Warn("could not render the public pages of a space after a page was unpublished; its publish store is removed", "space", spaceID, "error", err)
+				s.removeStore(spaceID)
+				s.Request(spaceID)
 				return PageState{}, err
 			}
 		}
@@ -222,10 +225,16 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 	}
 	got, err := h.Space.SetPublish(by, &c)
 	if err != nil {
+		var back error
 		if werr == nil {
-			_ = store.PutPublish(ctx, q, spaceID, was.Slug, was.Site)
+			back = store.PutPublish(ctx, q, spaceID, was.Slug, was.Site)
 		} else {
-			_ = store.PutPublish(ctx, q, spaceID, "", false)
+			back = store.PutPublish(ctx, q, spaceID, "", false)
+		}
+		if back != nil {
+			// The old row could not be put back: serve less, not what may no longer be true.
+			s.log.Warn("could not put a space's public name back after its settings failed to commit; its publish store is removed", "space", spaceID, "error", back)
+			s.removeStore(spaceID)
 		}
 		return nil, err
 	}
@@ -358,6 +367,9 @@ func (s *Service) Reconcile(ctx context.Context, spaceID string) {
 		return
 	}
 	if err := s.Render(ctx, spaceID); err != nil {
-		s.log.Warn("could not render the public pages of a space", "space", spaceID, "error", err)
+		// Fail closed: what was revoked must not be served for a moment; the next pass rebuilds the store.
+		s.log.Warn("could not render the public pages of a space after a revocation; its publish store is removed", "space", spaceID, "error", err)
+		s.removeStore(spaceID)
+		s.Request(spaceID)
 	}
 }

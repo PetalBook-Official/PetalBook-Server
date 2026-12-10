@@ -205,6 +205,11 @@ func (s *Service) Render(ctx context.Context, spaceID string) error {
 // measured (see Measure), not written.
 func (s *Service) render(ctx context.Context, spaceID, probe string) error {
 	q := s.opt.Store.Q()
+	if s.opt.Fault != nil {
+		if err := s.opt.Fault(); err != nil {
+			return err
+		}
+	}
 	site, err := store.PublishOfSpace(ctx, q, spaceID)
 	if errors.Is(err, store.ErrNotFound) {
 		s.setActive(spaceID, false)

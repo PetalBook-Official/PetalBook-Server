@@ -69,6 +69,8 @@ type Options struct {
 	// package's constants when 0): tests lower them.
 	MaxPages int
 	MaxBytes int64
+	// Fault, for tests, fails a rendering pass before it begins when it returns an error.
+	Fault func() error
 	// Delay is how long a commit waits for more before its pages are rendered
 	// (0: 400 ms; negative: at once).
 	Delay time.Duration
