@@ -44,16 +44,18 @@ type AccessRequest struct {
 	Consent            string
 	Created, Expires   time.Time
 	Decided, Started   time.Time
+	// Body is what an export would export, as JSON (the approver is shown it).
+	Body string
 }
 
-const accessCols = `id, tenant_id, kind, requester, subject, key, reason, session_id, scope, capacity, scope_wide, notify, state, approver, consent, created, expires, decided, started`
+const accessCols = `id, tenant_id, kind, requester, subject, key, reason, session_id, scope, capacity, scope_wide, notify, state, approver, consent, created, expires, decided, started, body`
 
 func scanAccess(sc interface{ Scan(...any) error }) (AccessRequest, error) {
 	var r AccessRequest
 	var wide, created, expires int64
 	var decided, started sql.NullInt64
 	err := sc.Scan(&r.ID, &r.Tenant, &r.Kind, &r.Requester, &r.Subject, &r.Key, &r.Reason, &r.Session, &r.Scope, &r.Capacity, &wide, &r.Notify, &r.State,
-		&r.Approver, &r.Consent, &created, &expires, &decided, &started)
+		&r.Approver, &r.Consent, &created, &expires, &decided, &started, &r.Body)
 	if err != nil {
 		return r, err
 	}
@@ -70,9 +72,9 @@ func scanAccess(sc interface{ Scan(...any) error }) (AccessRequest, error) {
 
 // InsertAccessRequest stores a new request.
 func InsertAccessRequest(ctx context.Context, q Q, r AccessRequest) error {
-	_, err := q.Exec(ctx, `INSERT INTO access_requests(`+accessCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+	_, err := q.Exec(ctx, `INSERT INTO access_requests(`+accessCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
 		r.ID, r.Tenant, r.Kind, r.Requester, r.Subject, r.Key, r.Reason, r.Session, r.Scope, r.Capacity, b2i(r.SiteWide), r.Notify, r.State,
-		r.Approver, r.Consent, ms(r.Created), ms(r.Expires))
+		r.Approver, r.Consent, ms(r.Created), ms(r.Expires), r.Body)
 	return err
 }
 

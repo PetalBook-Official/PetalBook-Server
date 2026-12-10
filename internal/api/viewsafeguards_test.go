@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"petalbook.app/server/internal/store"
 )
 
 // The safeguards of administrators' views of people and of exports (5.14, part
@@ -391,6 +393,77 @@ func TestAnExportOfAPersonsDataNeedsApproval(t *testing.T) {
 	})
 }
 
+// An approval is used up by an export that starts: one that is refused (the exports are over
+// their room) gives it back.
+func TestARefusedExportKeepsItsApproval(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSafeFx(t, a)
+		f.tenantSetting(t, "admin.viewAs.approval", true)
+		body := map[string]any{"user": f.userA}
+		ap := f.root.do("POST", "/api/admin/exports", body).want(t, 409, "approval_pending").body["approval"].(string)
+		f.root2.do("POST", "/api/admin/approvals/"+ap, map[string]any{"approve": true}).want(t, 200, "")
+		ctx := context.Background()
+		if _, err := a.st.Q().Exec(ctx, `INSERT INTO jobs(id, tenant_id, kind, made_by, state, bytes_done, result, created, updated, expires) VALUES ('EX00000001', ?, 'export', 'x', 'done', ?, '{"path":"exports/EX00000001.zip"}', 1, 1, 99999999999999)`, store.DefaultTenantID, int64(21)<<30); err != nil {
+			t.Fatal(err)
+		}
+		f.root.do("POST", "/api/admin/exports", body).want(t, 507, "exports_full")
+		if _, err := a.st.Q().Exec(ctx, `DELETE FROM jobs WHERE id = 'EX00000001'`); err != nil {
+			t.Fatal(err)
+		}
+		// The approval is still there for the next try, and then used.
+		f.root.do("POST", "/api/admin/exports", body).want(t, 202, "")
+		f.root.do("POST", "/api/admin/exports", body).want(t, 409, "approval_pending")
+	})
+}
+
+// What an approver is shown of an export is what it would export: the spaces by name, the recycled
+// items, and whether the history goes too. A view carries none of it.
+func TestAnApprovalShowsWhatTheExportHolds(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSafeFx(t, a)
+		f.tenantSetting(t, "admin.viewAs.approval", true)
+		view := f.ask(f.root).want(t, 409, "approval_pending").body["approval"].(string)
+		ap := f.root.do("POST", "/api/admin/exports", map[string]any{"user": f.userA, "history": true}).want(t, 409, "approval_pending").body["approval"].(string)
+		check := func(r map[string]any) {
+			t.Helper()
+			switch r["id"] {
+			case view:
+				if _, ok := r["export"]; ok {
+					t.Fatalf("a view lists an export: %v", r)
+				}
+			case ap:
+				e, _ := r["export"].(map[string]any)
+				sp, _ := e["spaces"].([]any)
+				if e == nil || len(sp) == 0 || e["history"] != true {
+					t.Fatalf("the export of the approval: %v", r)
+				}
+				if _, ok := e["items"].([]any); !ok {
+					t.Fatalf("items is a list: %v", e)
+				}
+				for _, x := range sp {
+					if m := x.(map[string]any); m["id"] == "" || m["name"] == "" {
+						t.Fatalf("a space of the export has an id and a name: %v", m)
+					}
+				}
+			default:
+				t.Fatalf("unknown approval %v", r)
+			}
+		}
+		l := f.root2.do("GET", "/api/admin/approvals", nil).want(t, 200, "").body["approvals"].([]any)
+		if len(l) != 2 {
+			t.Fatalf("%v", l)
+		}
+		for _, x := range l {
+			check(x.(map[string]any))
+		}
+		check(f.root2.do("GET", "/api/admin/approvals/"+ap, nil).want(t, 200, "").body)
+		check(f.root.do("GET", "/api/admin/approvals/"+ap, nil).want(t, 200, "").body)
+		check(f.root.do("GET", "/api/admin/approvals/"+view, nil).want(t, 200, "").body)
+	})
+}
+
 func TestApprovalIsHeldByTheTenantLayering(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -427,6 +500,22 @@ func TestAViewIsAuditedForTheOrganisationOfThePerson(t *testing.T) {
 }
 
 // A session on one organisation's host acts in that organisation only: it never decides another's request.
+// The row that ends a view belongs to the same organisation as the row that began it, so a
+// per-organisation retention keeps the two together.
+func TestAnEndedViewIsAuditedForTheOrganisationOfTheView(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSafeFx(t, a)
+		f.start(t, f.root, f.userA)
+		f.root.do("DELETE", f.viewPath(), nil).want(t, 204, "")
+		a.auth.FlushAudit(context.Background())
+		var tenant string
+		if err := a.st.Q().QueryRow(context.Background(), `SELECT tenant_id FROM audit_log WHERE kind = 'view_as_ended'`).Scan(&tenant); err != nil || tenant != f.tenA {
+			t.Fatalf("the end of a view of A's person belongs to A: %q (%v)", tenant, err)
+		}
+	})
+}
+
 func TestASessionOnAnotherOrganisationsHostDecidesNothing(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, hostsOpts(), func(t *testing.T, a *acc) {
@@ -497,5 +586,46 @@ func TestAnApproverActingInAnotherScopeDecidesNothing(t *testing.T) {
 		f.root2.do("POST", "/api/admin/approvals/"+ap, map[string]any{"approve": true}, inB...).want(t, 404, "not_found")
 		f.root2.do("GET", "/api/admin/approvals/"+ap, nil, inB...).want(t, 404, "not_found")
 		f.root2.do("POST", "/api/admin/approvals/"+ap, map[string]any{"approve": true}, scopeHeader, "tenant:"+f.tenA).want(t, 404, "not_found")
+	})
+}
+
+// An approved export is for the scope it was asked in: a site administrator who asked inside one
+// organisation's scope (approved by an administrator of the person's organisation) cannot run it
+// again across the site, and the other way round. (An export of a person is found in the scope of
+// the default organisation only: the person's own tenant is the default's, see GetUserState.)
+// The person here is one of the default organisation's.
+func TestAnApprovedExportIsForTheScopeItWasAskedIn(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSafeFx(t, a)
+		f.root.do("PUT", "/api/admin/settings/admin.viewAs.approval", map[string]any{"value": true}).want(t, 200, "")
+		count := func() int {
+			return len(f.root.do("GET", "/api/admin/exports", nil).want(t, 200, "").body["items"].([]any))
+		}
+		scope := []string{scopeHeader, "tenant:" + store.DefaultTenantID}
+		person := a.addUser("plain", pw, "member")
+		person.do("POST", "/api/spaces", map[string]any{"name": "Notes"}).want(t, 201, "")
+		body := map[string]any{"user": person.do("GET", "/api/session", nil).want(t, 200, "").body["user"].(map[string]any)["id"]}
+		ap := f.root.do("POST", "/api/admin/exports", body, scope...).want(t, 409, "approval_pending").body["approval"].(string)
+		f.root2.do("POST", "/api/admin/approvals/"+ap, map[string]any{"approve": true}).want(t, 200, "")
+		before := count()
+		// Across the site, the approval does not hold: a new one is asked.
+		again := f.root.do("POST", "/api/admin/exports", body).want(t, 409, "approval_pending").body["approval"].(string)
+		if again == ap {
+			t.Fatal("the approval of one organisation's scope was used across the site")
+		}
+		if count() != before {
+			t.Fatal("an export ran across the site on an approval of the organisation's scope")
+		}
+		// The one for its scope is still there, and used once there.
+		f.root.do("POST", "/api/admin/exports", body, scope...).want(t, 202, "")
+		// The other way: an approval across the site holds only across the site.
+		f.root2.do("POST", "/api/admin/approvals/"+again, map[string]any{"approve": true}).want(t, 200, "")
+		before = count()
+		f.root.do("POST", "/api/admin/exports", body, scope...).want(t, 409, "approval_pending")
+		if count() != before {
+			t.Fatal("an export ran in the organisation's scope on a site-wide approval")
+		}
+		f.root.do("POST", "/api/admin/exports", body).want(t, 202, "")
 	})
 }

@@ -55,6 +55,8 @@ type viewAs struct {
 	// scope is the tenant the administrator acted in when they opened it ("" for
 	// their own scope): their keys are narrowed to it on every request.
 	scope string
+	// tenant is the organisation the view belongs to: its rows (started, ended) carry it.
+	tenant string
 	// capacity is what the administrator acted as (auditlog.Capacity*).
 	capacity string
 	until    time.Time
@@ -382,7 +384,7 @@ func (s *server) adminStartViewAs(c *call) {
 		}
 		v = started
 	} else {
-		v = s.viewsAs.open(viewAs{session: c.p.SessionID, viewer: c.user().ID, viewerName: c.user().Name, target: *u,
+		v = s.viewsAs.open(viewAs{session: c.p.SessionID, viewer: c.user().ID, viewerName: c.user().Name, target: *u, tenant: pol.tenant,
 			scope: scope, capacity: c.scope.capacity, until: s.now().Add(viewAsTTL)}, s.now())
 		if err := s.viewAsStarted(c, v, reason, pol); err != nil {
 			s.viewsAs.drop(v.id)
@@ -424,7 +426,7 @@ func (s *server) adminEndViewAs(c *call) {
 		}
 	}
 	if v, ok := s.viewsAs.end(c.p.SessionID, u.ID); ok && c.p.SessionID != "" {
-		s.audit(c, auth.AuditEvent{Kind: "view_as_ended", Actor: v.viewer, User: v.target.ID, Tenant: store.DefaultTenantID,
+		s.audit(c, auth.AuditEvent{Kind: "view_as_ended", Actor: v.viewer, User: v.target.ID, Tenant: v.tenant,
 			Capacity: v.capacity, Detail: map[string]any{"viewAs": v.id}})
 	}
 	c.w.WriteHeader(http.StatusNoContent)

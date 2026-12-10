@@ -133,7 +133,7 @@ func (s *server) adminCreateExport(c *call) {
 	// is found again by what was asked, before the person's spaces are added to it.
 	person, personKey := "", ""
 	if req.User != nil && *req.User != "" {
-		person, personKey = *req.User, exportKey(*req.User, req.Spaces, req.Items, req.History)
+		person, personKey = *req.User, exportKey(c, *req.User, req.Spaces, req.Items, req.History)
 	}
 	if req.User != nil && *req.User != "" && !s.exportUserSources(c, &req.Spaces, &req.Items, *req.User) {
 		return
@@ -183,13 +183,17 @@ func (s *server) adminCreateExport(c *call) {
 	var approved *store.AccessRequest
 	if person != "" {
 		var ok bool
-		if approved, ok = s.gateExport(c, person, personKey); !ok {
+		if approved, ok = s.gateExport(c, person, personKey, exportBodyOf(sources, req.History)); !ok {
 			return
 		}
 	}
 	e, err := s.spaces.StartExport(c.r.Context(), spaces.ExportRequest{TenantID: tenant, By: c.user().ID, ByName: c.user().Username, Capacity: c.scope.capacity, Sources: sources, History: req.History,
 		SiteOnly: exportSiteOnly(c.siteWide(authz.TenantDataExport), req.History, personal, len(tenants))})
 	if err != nil {
+		if approved != nil {
+			// The export did not start: the approval was not used.
+			s.giveBackApproval(c, *approved)
+		}
 		s.fail(c.w, err)
 		return
 	}

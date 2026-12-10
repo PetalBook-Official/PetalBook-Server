@@ -143,11 +143,20 @@ func (s *server) pruneAccess(ctx context.Context) {
 // export by the digest of its body.
 func accessViewKey(session, person string) string { return session + ":" + person }
 
-func exportKey(user string, spaces, items []string, history bool) string {
+// exportScopeOf is the scope an export is asked in: across the site, or one organisation's. An approval
+// holds only for a call made in the same scope.
+func exportScopeOf(c *call) string {
+	if c.siteWide(authz.TenantDataExport) {
+		return "site"
+	}
+	return "tenant:" + c.tenant()
+}
+
+func exportKey(c *call, user string, spaces, items []string, history bool) string {
 	sp, it := slices.Clone(spaces), slices.Clone(items)
 	slices.Sort(sp)
 	slices.Sort(it)
-	b, _ := json.Marshal([]any{user, sp, it, history})
+	b, _ := json.Marshal([]any{user, sp, it, history, exportScopeOf(c)})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
@@ -175,6 +184,16 @@ func (s *server) newAccess(c *call, r store.AccessRequest) error {
 		}
 		return s.askPerson(ctx, q, c.r, &r, now)
 	})
+}
+
+// sameScope reports whether the request was made in the scope the call acts in (across the site, or
+// the same organisation's).
+func sameScope(c *call, r store.AccessRequest) bool {
+	scope := ""
+	if c.scope.narrowed {
+		scope = c.scope.tenant
+	}
+	return r.SiteWide == c.siteWide(accessKey(r.Kind)) && r.Scope == scope
 }
 
 func accessKey(kind string) authz.Key {
@@ -236,7 +255,7 @@ func (s *server) startViewFrom(ctx context.Context, req *http.Request, r store.A
 		return nil, false, err
 	}
 	viewer := s.userRef(ctx, r.Requester)
-	v := viewAs{id: r.ID, session: r.Session, viewer: r.Requester, viewerName: viewer["name"].(string), target: *target, scope: r.Scope, capacity: r.Capacity, until: at.Add(viewAsTTL)}
+	v := viewAs{id: r.ID, session: r.Session, viewer: r.Requester, viewerName: viewer["name"].(string), target: *target, tenant: r.Tenant, scope: r.Scope, capacity: r.Capacity, until: at.Add(viewAsTTL)}
 	ctx = auditlog.WithCapacity(ctx, r.Capacity)
 	var won bool
 	err = store.Atomically(ctx, s.opt.Store.Q(), func(q store.Q) error {
@@ -555,12 +574,46 @@ type approvalResp struct {
 	Expires   string         `json:"expires"`
 	State     string         `json:"state,omitempty"`
 	DecidedBy map[string]any `json:"decidedBy,omitempty"`
+	// Export is what an export would export (kind export only).
+	Export *approvalExport `json:"export,omitempty"`
+}
+
+// approvalExport is what the approver of an export is shown of it: the spaces (by name) and the
+// recycled spaces it holds, and whether the history goes too. It is kept in the request's body.
+type approvalExport struct {
+	Spaces  []approvalSource `json:"spaces"`
+	Items   []approvalSource `json:"items"`
+	History bool             `json:"history"`
+}
+
+type approvalSource struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func exportBodyOf(sources []store.ExportSource, history bool) string {
+	e := approvalExport{Spaces: []approvalSource{}, Items: []approvalSource{}, History: history}
+	for _, src := range sources {
+		if src.Space != "" {
+			e.Spaces = append(e.Spaces, approvalSource{src.Space, src.Name})
+		} else {
+			e.Items = append(e.Items, approvalSource{src.Item, src.Name})
+		}
+	}
+	b, _ := json.Marshal(e)
+	return string(b)
 }
 
 func (s *server) approvalOf(ctx context.Context, r store.AccessRequest, now time.Time) approvalResp {
 	a := approvalResp{ID: r.ID, Kind: r.Kind, Requester: s.userRef(ctx, r.Requester), Subject: s.userRef(ctx, r.Subject), Reason: r.Reason,
 		Created: rfc3339(r.Created), Expires: rfc3339(r.Expires)}
 	a.Tenant.ID = r.Tenant
+	if r.Kind == store.AccessExport && r.Body != "" {
+		var e approvalExport
+		if json.Unmarshal([]byte(r.Body), &e) == nil {
+			a.Export = &e
+		}
+	}
 	if ref, ok := s.opt.Store.TenantRefOf(r.Tenant); ok {
 		a.Tenant.Name = ref.Name
 	}
@@ -755,7 +808,7 @@ func (s *server) decideApproval(c *call) {
 // gateExport holds an export of a person's data for approval when the settings ask. It returns the
 // approval to name in the row of the export once it may go on (nil: nothing was needed), and false
 // after answering 409 approval_pending. Calling it again with the same body uses an approval up.
-func (s *server) gateExport(c *call, user, key string) (*store.AccessRequest, bool) {
+func (s *server) gateExport(c *call, user, key, body string) (*store.AccessRequest, bool) {
 	pol, err := s.viewPolicyOf(c, user)
 	if err != nil {
 		s.fail(c.w, err)
@@ -770,6 +823,10 @@ func (s *server) gateExport(c *call, user, key string) (*store.AccessRequest, bo
 	r, err := store.FindAccessRequest(ctx, q, c.user().ID, store.AccessExport, key)
 	switch {
 	case err == nil && r.State == store.AccessApproval && now.Before(r.Expires):
+		approvalPending(c.w, r.ID)
+		return nil, false
+	case err == nil && r.State == store.AccessReady && now.Before(r.Expires) && !sameScope(c, r):
+		// Asked in another scope than this call is made in: it is not this call's approval.
 		approvalPending(c.w, r.ID)
 		return nil, false
 	case err == nil && r.State == store.AccessReady && now.Before(r.Expires):
@@ -793,6 +850,16 @@ func (s *server) gateExport(c *call, user, key string) (*store.AccessRequest, bo
 			return nil, false
 		}
 	}
-	s.newAccessAnswer(c, store.AccessRequest{Tenant: pol.tenant, Kind: store.AccessExport, Subject: user, Key: key, State: store.AccessApproval, Notify: settings.ViewAsNone})
+	s.newAccessAnswer(c, store.AccessRequest{Tenant: pol.tenant, Kind: store.AccessExport, Subject: user, Key: key, Body: body, State: store.AccessApproval, Notify: settings.ViewAsNone})
 	return nil, false
+}
+
+// giveBackApproval makes an approval that gateExport marked used ready again, for an export that
+// did not start (a compare-and-set: only a request still marked used moves). A failure to do so is
+// logged; the error of the export is what the caller is told.
+func (s *server) giveBackApproval(c *call, r store.AccessRequest) {
+	ctx := context.WithoutCancel(c.r.Context())
+	if _, err := store.MoveAccessRequest(ctx, s.opt.Store.Q(), r.ID, []string{store.AccessStarted}, store.AccessReady, time.Time{}, store.AccessChange{}); err != nil {
+		s.log.Error("an approval was not given back", "approval", r.ID, "error", err)
+	}
 }

@@ -40,3 +40,14 @@ func TestTheViewAsTableKeepsOnePerSession(t *testing.T) {
 		t.Fatalf("an ended view is kept: %d %d", len(tb.byID), len(tb.bySession))
 	}
 }
+
+// The key of an export holds the scope it is asked in: the same body in two organisations' scopes
+// is two requests, so one organisation's approval is not another's.
+func TestExportKeyHoldsTheScope(t *testing.T) {
+	t.Parallel()
+	in := func(tenant string) *call { return &call{scope: actingScope{tenant: tenant, narrowed: true}} }
+	a, b := exportKey(in("A"), "u", []string{"s"}, nil, false), exportKey(in("B"), "u", []string{"s"}, nil, false)
+	if a == b || a != exportKey(in("A"), "u", []string{"s"}, nil, false) {
+		t.Fatalf("%s %s", a, b)
+	}
+}
