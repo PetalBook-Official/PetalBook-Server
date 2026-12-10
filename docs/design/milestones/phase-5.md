@@ -60,6 +60,10 @@ can be finished entirely inside this repository.
   ("rebuild from the storage organization" in 3.6). Spaces that exist only on
   the server and have no remote rely on the standby's mirror or the daily backup.
 - The owner already has a failover script; look at it first when doing this item.
+- **Later, several regions** (the owner, 2026-12-10): start with one server and a
+  daily off-site backup, but keep room for a standby in another region and for
+  organisations whose data stays in one region. The conventions that keep that
+  open are in [reserved.md §16](../reserved.md#16-reserved-redundancy-across-regions).
 
 There are also a few verifications that need no code and that the owner has to
 do by hand. They will be requested together with the related milestone:
