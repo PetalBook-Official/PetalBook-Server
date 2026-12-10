@@ -1,4 +1,4 @@
-# Reserved: public publishing and tables
+# Reserved: public publishing, tables and multi-region redundancy
 
 ## 14. Reserved: public publishing
 
@@ -79,3 +79,59 @@ The conventions to be kept from now on for this:
   machine itself (version number, `prev`, commit, conflict) does not depend on
   it, and should be reusable when content of another shape comes along.
 - The name `tables/` under `.petalbook/` is reserved.
+
+## 16. Reserved: redundancy across regions
+
+Not being done for now. The first deployment is one server with a daily
+off-site backup (owner, 2026-12-10); the primary and standby of 5.17 come
+later. Beyond that the owner wants room for **several regions**: a standby in
+another region, and organisations whose data stays in one region (for
+example one region in mainland China and one outside it). Each region is
+still one primary at a time ([overview.md §1](overview.md#1-goals-and-non-goals)):
+regions are not active-active over the same data.
+
+The conventions to be kept from now on, so that this needs no change to the
+shape of the data:
+
+- **Every key is a random text ID, never a counter.** Two regions, or a
+  primary and a standby after a split, must be able to create rows without
+  asking each other. No new table uses `AUTOINCREMENT`, `SERIAL` or an
+  identity column; IDs from outside (GitHub installation numbers) stay
+  attributes, not keys.
+- **Time is stored as UTC milliseconds**, and ordering never relies on two
+  machines' clocks agreeing: anything that must be ordered across machines
+  carries its own sequence (a version number, a `prev`), as drafts and
+  commits already do.
+- **A server process has a node name**, and work that one process does for
+  everyone (jobs, timers, sweeps, the mail outbox) records which node holds it
+  and until when, as jobs already do with `runner` and `lease_until`. New
+  background work takes the same lease shape rather than assuming it is the
+  only process.
+- **Writes outside the state database are fenced.** A push to a remote, a
+  write to a bucket or a mail send that follows a state change happens only
+  while the process still holds its lease, so a fenced-off old primary cannot
+  act after failover. New code that writes outside the state database is
+  written so that one lease check can later be put in front of it (one
+  place per kind of write, not writes scattered through handlers).
+- **A tenant has one home region.** Everything a tenant owns (its rows, spaces,
+  attachments, bucket objects, mail) lives in that region. Today every tenant's
+  home is the only region; a `home_region` attribute is added when a second
+  region exists. Until then no feature may join one tenant's content with
+  another tenant's on a hot path, and site-wide views (the admin overview,
+  site search) read per-tenant summaries, so that they can later be gathered
+  from several regions.
+- **Site-wide singletons are per region.** Settings that describe the machine
+  (the site bucket, storage pressure, the data directory, the public URL) are
+  kept apart from settings that describe the site's policy, so that a second
+  region gets its own copy of the first kind and shares the second.
+- **Addresses come from the tenant's public URL**, never from a site-wide
+  constant, so that a tenant can later be served from its own region's host.
+  Links in mail, webhooks, OAuth callbacks and published pages follow this.
+- **Tokens and cookies name nothing about the machine that issued them.** A
+  session, API token or OAuth grant is checked against the state database
+  only, so that it keeps working on the standby after failover.
+- **Moving a tenant between regions is a planned action, not replication**: it
+  reuses the moves between tenants of 5.14 and the storage moves of 3.5, so
+  those keep working on whole tenants, not only single spaces.
+
+Related: 5.17 in [milestones/phase-5.md](milestones/phase-5.md).

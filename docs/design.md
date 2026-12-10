@@ -59,6 +59,7 @@ and the known issues together.
 - [reserved.md](design/reserved.md): reserved features
   - [§14 Reserved: public publishing](design/reserved.md#14-reserved-public-publishing)
   - [§15 Reserved: tables](design/reserved.md#15-reserved-tables)
+  - [§16 Reserved: redundancy across regions](design/reserved.md#16-reserved-redundancy-across-regions)
 - [decisions-2026-11-24.md](design/decisions-2026-11-24.md): owner decisions of 2026-11-24
   - [§17 Owner decisions of 2026-11-24 (collected, placed by milestone)](design/decisions-2026-11-24.md#17-owner-decisions-of-2026-11-24-collected-placed-by-milestone): includes the 3.10 interface rework
 - [decisions-2026-11-27.md](design/decisions-2026-11-27.md): owner decisions of 2026-11-27
