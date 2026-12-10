@@ -25,8 +25,15 @@ import (
 const (
 	// hookBodyLimit caps a delivery's body (a forge's push payload is far smaller).
 	hookBodyLimit = 25 << 20
-	// hookPerMinute is the deliveries an address may make in a minute.
-	hookPerMinute = 60
+	// hookPerMinute is the deliveries one hook takes in a minute; hookAddrPerMinute
+	// what an address may send in a minute, high enough for the shared senders of
+	// a big forge (GitLab.com, GitHub.com) and only there to keep a flood off the
+	// lookup.
+	hookPerMinute     = 60
+	hookAddrPerMinute = 1200
+	// hookReaders is how many bodies are read at once; beyond that a delivery is
+	// answered 503 with Retry-After (the forge sends it again).
+	hookReaders = 8
 )
 
 var hookRoutes = []route{
@@ -36,15 +43,14 @@ var hookRoutes = []route{
 func init() { routeTable = append(routeTable, hookRoutes...) }
 
 func (s *server) hookDelivery(c *call) {
-	if s.hookGate != nil {
-		if wait, ok := s.hookGate.Take(s.auth.ClientAddr(c.r)); !ok {
-			c.w.Header().Set("Retry-After", retrySeconds(wait))
-			writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Too many deliveries from this address; wait a moment.")
-			return
-		}
+	if wait, ok := s.hookAddrGate.Take(s.auth.ClientAddr(c.r)); !ok {
+		c.w.Header().Set("Retry-After", retrySeconds(wait))
+		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Too many deliveries from this address; wait a moment.")
+		return
 	}
 	ctx := c.r.Context()
-	info, err := s.spaces.Hook(ctx, c.r.PathValue("hook"))
+	hookID := c.r.PathValue("hook")
+	info, err := s.spaces.Hook(ctx, hookID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(c.w, http.StatusNotFound, "not_found", "There is no such hook.")
 		return
@@ -53,6 +59,20 @@ func (s *server) hookDelivery(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	if wait, ok := s.hookGate.Take(hookID); !ok {
+		c.w.Header().Set("Retry-After", retrySeconds(wait))
+		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Too many deliveries for this hook; wait a moment.")
+		return
+	}
+	// GitLab sends the secret itself: it is checked before the body is read.
+	if info.Kind == "gitlab" && !hookSigned(info.Kind, info.Secret, c.r.Header, nil) {
+		writeError(c.w, http.StatusUnauthorized, "unauthenticated", "The delivery's token does not match the hook's secret.")
+		return
+	}
+	if !s.takeReader(c) {
+		return
+	}
+	defer s.dropReader()
 	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, hookBodyLimit))
 	if err != nil {
 		var mbe *http.MaxBytesError
@@ -114,3 +134,17 @@ func hookSigned(kind string, secret []byte, h http.Header, body []byte) bool {
 	}
 	return false
 }
+
+// takeReader lets one more body be read at once, or answers 503 with Retry-After.
+func (s *server) takeReader(c *call) bool {
+	select {
+	case s.hookReaders <- struct{}{}:
+		return true
+	default:
+		c.w.Header().Set("Retry-After", "2")
+		writeError(c.w, http.StatusServiceUnavailable, "unavailable", "Too many deliveries are being read; the forge sends it again.")
+		return false
+	}
+}
+
+func (s *server) dropReader() { <-s.hookReaders }

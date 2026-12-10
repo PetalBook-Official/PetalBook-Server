@@ -2,12 +2,11 @@ package github_test
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"petalbook.app/server/internal/connections"
-	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/githubapp"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
@@ -75,53 +74,57 @@ func TestAPushEventIsReadOnlyAfterItsSignatureIsChecked(t *testing.T) {
 	})
 }
 
-// A person's own token puts a webhook on their repository, and takes it off;
-// someone who cannot push there gets none, and says so.
-func TestAPersonalTokenMakesAndDeletesARepositoryWebhook(t *testing.T) {
+// GitHub has no webhook a person's token can make: the App's user-to-server
+// token has only the App's permissions, which do not include webhooks, so GitHub
+// answers 403 whoever the person is on the repository. The fake says the same.
+func TestGitHubRefusesAWebhookMadeWithTheAppsUserToken(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		w := newWorld(t, st)
-		repo := w.f.AddRepo("tang", "notes", true)
-		w.space("S1", store.Remote{Provider: "github", Via: "user", CredUserID: "U1", RepoID: repo.ID})
-		if err := store.AddMember(ctx, st.Q(), "S1", "U1", "owner", w.now); err != nil {
+		w.f.AddRepo("tang", "notes", true)
+		tok := w.f.AccessTokenOf("tang")
+		req, _ := http.NewRequest("POST", w.f.URL+"/repos/tang/notes/hooks", strings.NewReader(`{"name":"web","config":{"url":"https://x.example.test/h"},"events":["push"]}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
 			t.Fatal(err)
 		}
+		resp.Body.Close()
+		if resp.StatusCode != 403 || w.f.HookAttempts() != 1 {
+			t.Fatalf("%d, %d attempts", resp.StatusCode, w.f.HookAttempts())
+		}
+		if _, ok := any(w.svc).(connections.Hooker); ok {
+			t.Fatal("the GitHub provider offers per-space webhooks")
+		}
+	})
+}
+
+// A GitHub remote of a person's connection is covered by the App's push events
+// where the App is installed on the repository, and not elsewhere; a remote
+// through the App always is.
+func TestAPersonsGitHubRemoteIsCoveredWhereTheAppIsInstalled(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newWorld(t, st)
+		w.f.AddRepo("tang", "mine", true)
+		repo := w.f.AddRepo("kazuhahub", "notes", true)
+		w.space("S1", store.Remote{Provider: "github", Via: "user", CredUserID: "U1", RepoID: repo.ID})
 		r, err := store.GetRemote(ctx, st.Q(), "S1", store.RoleContent)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.URL = "https://github.com/tang/notes.git"
-		var hk connections.Hooker = w.svc
-		if hk.HookKind() != "github" {
-			t.Fatal(hk.HookKind())
+		var pc connections.PushCoverer = w.svc
+		// kazuhahub has the App installed (all repositories).
+		r.URL = "https://github.com/kazuhahub/notes.git"
+		if ok, err := pc.PushCovered(ctx, r); err != nil || !ok {
+			t.Fatalf("installed: %v %v", ok, err)
 		}
-		id, err := hk.CreateHook(ctx, r, connections.HookRequest{URL: publicURL + "/api/hooks/abc", Secret: "s3cret", Branch: "main"})
-		if err != nil || id == "" {
-			t.Fatalf("%q %v", id, err)
+		// tang has not.
+		r.URL = "https://github.com/tang/mine.git"
+		if ok, err := pc.PushCovered(ctx, r); err != nil || ok {
+			t.Fatalf("not installed: %v %v", ok, err)
 		}
-		got := w.f.Hooks("tang/notes")
-		if len(got) != 1 || got[0].URL != publicURL+"/api/hooks/abc" || got[0].Secret != "s3cret" || got[0].ContentType != "json" || len(got[0].Events) != 1 || got[0].Events[0] != "push" {
-			t.Fatalf("%+v", got)
+		r.Via = "app"
+		if ok, err := pc.PushCovered(ctx, r); err != nil || !ok {
+			t.Fatalf("through the App: %v %v", ok, err)
 		}
-		if err := hk.DeleteHook(ctx, r, id); err != nil || len(w.f.Hooks("tang/notes")) != 0 {
-			t.Fatalf("%v", err)
-		}
-		if err := hk.DeleteHook(ctx, r, id); err != nil {
-			t.Fatalf("a hook that is gone: %v", err)
-		}
-		// A repository the person cannot push to: no hook, and the reason.
-		w.f.AddUser("other")
-		other := w.f.AddRepo("other", "private", true)
-		r2 := *r
-		r2.URL, r2.RepoID = "https://github.com/other/private.git", other.ID
-		if _, err := hk.CreateHook(ctx, &r2, connections.HookRequest{URL: publicURL + "/api/hooks/abd", Secret: "x"}); !errors.Is(err, connections.ErrNoHookPermission) {
-			t.Fatalf("%v", err)
-		}
-		// The App's own token (via app) makes none: its webhook tells of pushes.
-		r3 := *r
-		r3.Via = "app"
-		if _, err := hk.CreateHook(ctx, &r3, connections.HookRequest{URL: publicURL + "/api/hooks/abe", Secret: "x"}); !errors.Is(err, connections.ErrNoHookPermission) {
-			t.Fatalf("%v", err)
-		}
-		_ = github.ProviderID
 	})
 }

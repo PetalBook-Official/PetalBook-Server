@@ -7,10 +7,8 @@ package github
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -113,12 +111,35 @@ func (s *Service) RefreshEvents(ctx context.Context) error {
 	return nil
 }
 
-// --- a person's own token: a webhook on the repository ----------------------------
+// --- remotes the App's push events cover -----------------------------------------
 
-var _ connections.Hooker = (*Service)(nil)
+var _ connections.PushCoverer = (*Service)(nil)
 
-// HookKind is the signature a GitHub hook's deliveries carry.
-func (s *Service) HookKind() string { return "github" }
+// PushCovered says the App's push events reach this remote's repository: the
+// App is installed on it (a remote through the App always is). GitHub has no
+// per-repository hook for a person's token: the App's user-to-server token has
+// only the App's permissions, which do not include webhooks, so a repository
+// the App is not installed on is polled.
+func (s *Service) PushCovered(ctx context.Context, r *store.Remote) (bool, error) {
+	if r.Via == ViaApp {
+		return true, nil
+	}
+	owner, name, ok := ownerNameOf(r.URL)
+	if !ok {
+		return false, nil
+	}
+	st, err := s.state(ctx)
+	if err != nil || st == nil {
+		return false, err
+	}
+	if _, err := st.app.RepoInstallation(ctx, owner, name); err != nil {
+		if githubapp.IsStatus(err, http.StatusNotFound) && !limited(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
 
 func ownerNameOf(remoteURL string) (owner, name string, ok bool) {
 	u := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(remoteURL, "https://"), "http://"), ".git")
@@ -128,46 +149,3 @@ func ownerNameOf(remoteURL string) (owner, name string, ok bool) {
 	}
 	return parts[1], parts[2], true
 }
-
-// hookAllowed: only a person's own token makes a hook. A space that syncs
-// through the App is told by the App's webhook.
-func hookAllowed(r *store.Remote) bool { return r.Via == ViaUser && r.CredUserID != "" }
-
-// CreateHook puts a push webhook on the repository with the token of the user
-// the remote names. A refusal for lack of right is ErrNoHookPermission.
-func (s *Service) CreateHook(ctx context.Context, r *store.Remote, h connections.HookRequest) (string, error) {
-	owner, name, ok := ownerNameOf(r.URL)
-	if !ok || !hookAllowed(r) {
-		return "", connections.ErrNoHookPermission
-	}
-	tok, err := s.GitToken(ctx, r, false)
-	if err != nil {
-		return "", err
-	}
-	id, err := s.c.CreateRepoHook(ctx, tok, owner, name, h.URL, h.Secret)
-	if err != nil {
-		if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden, http.StatusUnauthorized, http.StatusUnprocessableEntity) && !limited(err) {
-			return "", connections.ErrNoHookPermission
-		}
-		return "", err
-	}
-	return itoa(id), nil
-}
-
-// DeleteHook deletes the hook, best effort.
-func (s *Service) DeleteHook(ctx context.Context, r *store.Remote, id string) error {
-	owner, name, ok := ownerNameOf(r.URL)
-	n := atoi(id)
-	if !ok || !hookAllowed(r) || n <= 0 {
-		return errors.New("github: no hook to delete")
-	}
-	tok, err := s.GitToken(ctx, r, false)
-	if err != nil {
-		return err
-	}
-	return s.c.DeleteRepoHook(ctx, tok, owner, name, n)
-}
-
-func itoa(n int64) string { return strconv.FormatInt(n, 10) }
-
-func atoi(s string) int64 { n, _ := strconv.ParseInt(s, 10, 64); return n }

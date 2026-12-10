@@ -139,6 +139,10 @@ func (f *Fake) serveGitea(w http.ResponseWriter, r *http.Request, path string) {
 			return
 		}
 		writeJSON(w, 200, f.gtRepo(repo, me.Login))
+	case len(seg) == 6 && seg[0] == "repos" && seg[3] == "hooks" && seg[5] == "tests" && r.Method == http.MethodPost:
+		o, _ := url.PathUnescape(seg[1])
+		n, _ := url.PathUnescape(seg[2])
+		f.hookTest(w, me, f.repos[strings.ToLower(o+"/"+n)], seg[4])
 	case len(seg) >= 4 && seg[0] == "repos" && seg[3] == "hooks" && (len(seg) == 4 && r.Method == http.MethodPost || len(seg) == 5 && r.Method == http.MethodDelete):
 		o, _ := url.PathUnescape(seg[1])
 		n, _ := url.PathUnescape(seg[2])

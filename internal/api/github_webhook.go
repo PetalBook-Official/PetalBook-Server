@@ -33,7 +33,16 @@ func (s *server) githubWebhook(c *call) {
 	if !ok {
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, github.MaxWebhookBody))
+	// A push event may be larger than the others (up to 25 MiB, GitHub's own cap).
+	limit := int64(github.MaxWebhookBody)
+	if c.r.Header.Get("X-GitHub-Event") == "push" {
+		limit = github.MaxPushBody
+		if !s.takeReader(c) {
+			return
+		}
+		defer s.dropReader()
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, limit))
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {

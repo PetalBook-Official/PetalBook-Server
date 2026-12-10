@@ -275,26 +275,26 @@ type Fake struct {
 	// refuses to touch.
 	ReachAll bool
 
-	mu       sync.Mutex
-	nextID   int64
-	accounts map[string]*Account // lower login
-	installs map[int64]*Install
-	repos    map[string]*Repo // lower "owner/name"
-	hooks    map[int64]*Hook
-	inst     map[string]*instToken
-	users    map[string]*userToken
-	refresh  map[string]*refreshToken
-	codes    map[string]*code
-	mcodes   map[string]*manifestCode
-	manifest []map[string]any // every manifest posted, newest last
-	events   []Event          // webhook events not delivered yet, oldest first
-	limitTo  time.Time
-	reqs     []Request
-	gitRoot  string
-	gitUsed  []string
-	hidden   int         // Git requests answered "not found" because a repository was new
-	created  []time.Time // when repositories were created by an installation's token
-	git      *cgi.Handler
+	mu        sync.Mutex
+	nextID    int64
+	accounts  map[string]*Account // lower login
+	installs  map[int64]*Install
+	repos     map[string]*Repo // lower "owner/name"
+	hookTries int
+	inst      map[string]*instToken
+	users     map[string]*userToken
+	refresh   map[string]*refreshToken
+	codes     map[string]*code
+	mcodes    map[string]*manifestCode
+	manifest  []map[string]any // every manifest posted, newest last
+	events    []Event          // webhook events not delivered yet, oldest first
+	limitTo   time.Time
+	reqs      []Request
+	gitRoot   string
+	gitUsed   []string
+	hidden    int         // Git requests answered "not found" because a repository was new
+	created   []time.Time // when repositories were created by an installation's token
+	git       *cgi.Handler
 }
 
 // New starts the fake. Git must be installed for the Git side; tests that use it skip otherwise.
@@ -307,7 +307,7 @@ func New(t testing.TB, clock Clocker) *Fake {
 	f := &Fake{t: t, Clock: clock, Public: &yes, AppID: 424242, Slug: "petalbook-notes", Name: "PetalBook Notes",
 		ClientID: "Iv23liFakeClientId", ClientSecret: "fake-client-secret-0123456789", Key: sharedKey(), nextID: 1000,
 		AppPerms:      map[string]string{"administration": "write", "contents": "write", "metadata": "read"},
-		WebhookSecret: "fake-webhook-secret-0123456789", AppEvents: []string{"push"}, hooks: map[int64]*Hook{},
+		WebhookSecret: "fake-webhook-secret-0123456789", AppEvents: []string{"push"},
 		accounts: map[string]*Account{}, installs: map[int64]*Install{}, repos: map[string]*Repo{},
 		inst: map[string]*instToken{}, users: map[string]*userToken{}, refresh: map[string]*refreshToken{}, codes: map[string]*code{}, mcodes: map[string]*manifestCode{},
 		gitRoot: t.TempDir()}

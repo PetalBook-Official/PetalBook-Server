@@ -336,15 +336,26 @@ type HookRequest struct {
 }
 
 // Hooker is a provider that can put a webhook on a repository with the
-// credential of a space's remote (5.6, "Push notifications"). CreateHook
+// credential of a space's remote (5.6, "Push notifications"): GitLab and
+// Gitea. GitHub cannot, for a person's token has only the App's permissions. CreateHook
 // returns the forge's id of the hook; a credential that may not make one
 // answers ErrNoHookPermission. DeleteHook is best effort: a hook that is gone
 // is not an error.
 type Hooker interface {
-	// HookKind is "github", "gitlab" or "gitea": which signature its deliveries carry.
+	// HookKind is "gitlab" or "gitea": which signature its deliveries carry.
 	HookKind() string
 	CreateHook(ctx context.Context, r *store.Remote, h HookRequest) (id string, err error)
 	DeleteHook(ctx context.Context, r *store.Remote, id string) error
+	// TestHook asks the forge to send a test delivery of the hook, so that the
+	// server sees it work; best effort.
+	TestHook(ctx context.Context, r *store.Remote, id string) error
+}
+
+// PushCoverer is a provider whose own push events can cover a remote that has
+// no hook of its own (GitHub: the App's, for a repository it is installed on).
+// A remote it does not cover is polled.
+type PushCoverer interface {
+	PushCovered(ctx context.Context, r *store.Remote) (bool, error)
 }
 
 // Plan says where a repository will be created and with whose token.

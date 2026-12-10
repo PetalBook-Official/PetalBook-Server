@@ -186,7 +186,9 @@ type server struct {
 	// avatarGate limits the changes of pictures and logos per person (avatars.go).
 	avatarGate *ratelimit.Bucket
 	// hookGate limits the deliveries of the webhooks of spaces' remotes per address (hooks.go).
-	hookGate *ratelimit.Bucket
+	hookGate, hookAddrGate *ratelimit.Bucket
+	// hookReaders bounds the bodies of the hooks read at once (hooks.go).
+	hookReaders chan struct{}
 	// credGate holds each API token and OAuth grant to limits.credentialPerMinute (limits.go).
 	credGate *ratelimit.Bucket
 	// Background work (the bulk jobs) is started with goBg: it runs with bgCtx,
@@ -352,6 +354,8 @@ func New(opt Options) *Handler {
 	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
+	s.hookAddrGate = ratelimit.NewBucket(maxGateKeys, hookAddrPerMinute, hookAddrPerMinute, now).OnFull(ratelimit.Overflow)
+	s.hookReaders = make(chan struct{}, hookReaders)
 	if opt.OAuth != nil && opt.Auth != nil {
 		// The audit row of a grant: its id exists only when the client exchanges the code the person approved.
 		opt.OAuth.OnGrantCreated(func(g oauth.GrantCreated) {

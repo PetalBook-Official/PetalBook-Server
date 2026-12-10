@@ -643,7 +643,7 @@ func (m *Manager) Connect(ctx context.Context, h *Handle, req ConnectRequest) (*
 	m.schedulePull(id)
 	// The hook of the remote it followed goes, and the new one gets its own.
 	m.dropHook(ctx, old)
-	m.ensureHook(ctx, &row)
+	m.ensureHook(ctx, &row, true)
 	return m.viewOf(h, &row), nil
 }
 
@@ -786,6 +786,7 @@ func (m *Manager) pullDue(ctx context.Context) {
 	now := m.opt.Now()
 	var due []*opening
 	ids := map[*opening]string{}
+	sched := map[*opening]bool{}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -809,6 +810,8 @@ func (m *Manager) pullDue(ctx context.Context) {
 		}
 		e.nextPull = now.Add(jittered(m.opt.PullInterval)) // until this pull says when the next is due
 		e.pushed = false
+		sched[e] = e.scheduled
+		e.scheduled = false
 		e.refs++
 		due = append(due, e)
 		ids[e] = id
@@ -834,8 +837,14 @@ func (m *Manager) pullDue(ctx context.Context) {
 				return
 			}
 			var ue *space.UnavailableError
+			before, _ := e.sp.Remote()
 			if err := e.sp.Pull(ctx, false); err != nil && !errors.As(err, &ue) && ctx.Err() == nil && !errors.Is(err, space.ErrClosed) {
 				m.log.Warn("pulling a remote failed", "error", err)
+			}
+			// A pull the interval asked for that finds commits no delivery had
+			// announced: the notifications of this space cannot be trusted.
+			if after, ok := e.sp.Remote(); ok && sched[e] && after.LastGood != "" && after.LastGood != before.LastGood && !m.ownPush(ids[e], after.LastGood) {
+				m.noteMissed(ctx, ids[e])
 			}
 			m.refreshIcon(ctx, ids[e], e.sp)
 			m.refreshName(ctx, ids[e], e.sp)
@@ -846,7 +855,7 @@ func (m *Manager) pullDue(ctx context.Context) {
 			iv := m.pullIntervalOf(ctx, ids[e])
 			m.mu.Lock()
 			if !e.pushed {
-				e.nextPull = m.opt.Now().Add(jittered(iv))
+				e.nextPull, e.scheduled = m.opt.Now().Add(jittered(iv)), true
 			}
 			m.mu.Unlock()
 			// A space whose connection does not work is looked at again

@@ -566,3 +566,16 @@ func (p *Provider) DeleteHook(ctx context.Context, r *store.Remote, id string) e
 	}
 	return p.d.deleteHook(ctx, p.c, tok, r.RepoID, owner, name, id)
 }
+
+// TestHook asks the host to send a test delivery of the hook, best effort.
+func (p *Provider) TestHook(ctx context.Context, r *store.Remote, id string) error {
+	owner, name, ok := p.ParseRepoURL(r.URL)
+	if !ok {
+		return errors.New("forge: no hook to test")
+	}
+	tok, err := p.GitToken(ctx, r, false)
+	if err != nil {
+		return err
+	}
+	return p.d.testHook(ctx, p.c, tok, r.RepoID, owner, name, id)
+}

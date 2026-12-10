@@ -31,6 +31,9 @@ const WebhookPath = "/api/github/webhook"
 // repositories it reaches; 2 MiB is some 15,000 of them.
 const MaxWebhookBody = 2 << 20
 
+// MaxPushBody bounds the body of a push event (GitHub sends up to 25 MiB).
+const MaxPushBody = 25 << 20
+
 // WebhookURL is where GitHub sends the App's events; "" without a public URL.
 func (s *Service) WebhookURL() string {
 	if s.opt.PublicURL == "" {

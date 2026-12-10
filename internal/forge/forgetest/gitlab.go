@@ -139,6 +139,8 @@ func (f *Fake) serveGitLab(w http.ResponseWriter, r *http.Request, path string) 
 		switch {
 		case tail == "" && r.Method == http.MethodPost:
 			f.hookCreate(w, r, me, repo, true)
+		case strings.HasPrefix(tail, "/") && strings.HasSuffix(tail, "/test/push_events") && r.Method == http.MethodPost:
+			f.hookTest(w, me, repo, strings.TrimSuffix(strings.TrimPrefix(tail, "/"), "/test/push_events"))
 		case strings.HasPrefix(tail, "/") && r.Method == http.MethodDelete:
 			f.hookDelete(w, me, repo, strings.TrimPrefix(tail, "/"))
 		default:

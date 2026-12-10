@@ -159,6 +159,9 @@ type Fake struct {
 	admins map[string]bool
 	hook   func(method, path string)
 	hooks  map[int64]*Hook
+	// HookLimit makes a repository refuse more hooks than this (422), as GitHub and GitLab do at their limits; 0: none.
+	HookLimit int
+	hookTests int
 }
 
 // NewGitLab starts a fake GitLab.

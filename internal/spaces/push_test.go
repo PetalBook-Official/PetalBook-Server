@@ -26,6 +26,10 @@ type hookForge struct {
 	broken  bool
 	creates int
 	deletes []string
+	tests   int
+	// block, when set, is waited on inside CreateHook; entered is told it arrived.
+	block   chan struct{}
+	entered chan struct{}
 }
 
 func newHookForge(id string) *hookForge {
@@ -34,7 +38,23 @@ func newHookForge(id string) *hookForge {
 
 func (h *hookForge) HookKind() string { return "gitlab" }
 
+func (h *hookForge) TestHook(context.Context, *store.Remote, string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tests++
+	return nil
+}
+
 func (h *hookForge) CreateHook(_ context.Context, _ *store.Remote, req connections.HookRequest) (string, error) {
+	h.mu.Lock()
+	block, entered := h.block, h.entered
+	h.mu.Unlock()
+	if entered != nil {
+		entered <- struct{}{}
+	}
+	if block != nil {
+		<-block
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.creates++
@@ -64,6 +84,30 @@ func (h *hookForge) count() (int, int) {
 	return len(h.hooks), h.creates
 }
 
+// coverForge is the provider GitHub is: it makes no hooks, and says whether the
+// App's push events cover a repository.
+type coverForge struct {
+	*conntest.Fake
+	mu      sync.Mutex
+	covered bool
+	err     error
+	asked   int
+}
+
+func (c *coverForge) PushCovered(context.Context, *store.Remote) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.asked++
+	return c.covered, c.err
+}
+
+func (c *coverForge) set(covered bool, err error) {
+	c.mu.Lock()
+	c.covered, c.err = covered, err
+	c.mu.Unlock()
+}
+func (c *coverForge) count() int { c.mu.Lock(); defer c.mu.Unlock(); return c.asked }
+
 const pushURL = "https://notes.example.test"
 
 // pushWorld is a manager that has a public address, a provider that makes
@@ -71,6 +115,7 @@ const pushURL = "https://notes.example.test"
 type pushWorld struct {
 	*rm
 	forge *hookForge
+	gh    *coverForge
 	in    Info
 	h     *Handle
 	bare  string
@@ -82,8 +127,9 @@ type pushWorld struct {
 func newPushWorld(t *testing.T, st *store.Store, follow string, mod ...func(*Options)) *pushWorld {
 	t.Helper()
 	forge := newHookForge("forge")
-	reg := connections.NewRegistry(forge)
-	w := &pushWorld{forge: forge}
+	gh := &coverForge{Fake: conntest.NewFake("github"), covered: true}
+	reg := connections.NewRegistry(forge, gh)
+	w := &pushWorld{forge: forge, gh: gh}
 	w.rm = remoteManager(t, st, append([]func(*Options){func(o *Options) {
 		o.Connections, o.PushURL, o.IdleAfter = reg, pushURL, 10*time.Minute
 		o.AppPush = func(context.Context) bool { return true }
@@ -98,6 +144,8 @@ func newPushWorld(t *testing.T, st *store.Store, follow string, mod ...func(*Opt
 		w.rewrite(t, `cred_type = 'connection', provider = 'forge', via = 'user', cred_user_id = 'U1', repo_id = 5`)
 	case "app":
 		w.rewrite(t, `cred_type = 'connection', provider = 'github', via = 'app', installation_id = 9, repo_id = 77`)
+	case "ghuser":
+		w.rewrite(t, `cred_type = 'connection', provider = 'github', via = 'user', cred_user_id = 'U1', repo_id = 77`)
 	}
 	return w
 }
@@ -136,6 +184,22 @@ func (w *pushWorld) remoteRow() *store.Remote {
 		w.t.Fatal(err)
 	}
 	return r
+}
+
+// confirm plays the first good delivery of the space.
+func (w *pushWorld) confirm() {
+	w.t.Helper()
+	if err := w.m.HookPush(ctx, w.in.ID, "refs/heads/other", "x"); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// made makes the hook (or the finding of coverage) the way a pull asks for it,
+// and waits for it.
+func (w *pushWorld) made() {
+	w.t.Helper()
+	w.m.pullIntervalOf(ctx, w.in.ID)
+	w.m.WaitHooks()
 }
 
 // A burst of pushes is one pull of an open space; one that comes while the pull
@@ -278,31 +342,68 @@ func TestTheAppsPushWakesTheSpacesOfThatBranchOnly(t *testing.T) {
 	})
 }
 
-// A hook is made when a space starts following a remote that can have one, with
-// a secret of its own kept sealed; the space is polled every 30 minutes instead
-// of every interval; and the hook goes at the forge when the remote is replaced
-// or removed.
-func TestAHookIsMadeForASpaceAndDeletedWithItsRemote(t *testing.T) {
+// A push that arrives while a pull runs is not lost: exactly one more pull
+// follows it, however many such pushes there were.
+func TestAPushArrivingDuringAPullQueuesExactlyOneMorePull(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newPushWorld(t, st, "")
+		w.clk.Advance(2 * time.Minute)
+		hold, entered := make(chan struct{}), make(chan struct{}, 4)
+		w.r.mu.Lock()
+		w.r.hold, w.r.entered = hold, entered
+		w.r.mu.Unlock()
+		n := w.r.fetchCount()
+		done := make(chan struct{})
+		go func() { w.m.pullDue(ctx); close(done) }()
+		<-entered // the pull is under way
+		for i := 0; i < 5; i++ {
+			if err := w.m.HookPush(ctx, w.in.ID, "refs/heads/main", "during"+string(rune('a'+i))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		close(hold)
+		<-done
+		w.r.mu.Lock()
+		w.r.hold, w.r.entered = nil, nil
+		w.r.mu.Unlock()
+		if got := w.r.fetchCount() - n; got != 1 {
+			t.Fatalf("%d fetches in the first round", got)
+		}
+		w.m.pullDue(ctx)
+		if got := w.r.fetchCount() - n; got != 2 {
+			t.Fatalf("five pushes during a pull queued %d more pulls, want exactly 1", got-1)
+		}
+		w.m.pullDue(ctx)
+		if got := w.r.fetchCount() - n; got != 2 {
+			t.Fatalf("a third pull: %d", got)
+		}
+	})
+}
+
+// A hook is made in the background when a pull finds the space has none, with a
+// secret of its own kept sealed, and the forge is asked for a test delivery. Until a good
+// delivery has been seen the space is not trusted: it polls at the interval and says so.
+func TestAHookIsMadeAndTrustedOnlyAfterADeliveryIsSeen(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		w := newPushWorld(t, st, "hook")
-		r := w.remoteRow()
-		if n, _ := w.forge.count(); n != 0 {
+		if n, c := w.forge.count(); n != 0 || c != 0 {
 			t.Fatal("a hook before anything asked for one")
 		}
-		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != DefaultPushSafety {
-			t.Fatalf("a covered space is polled every %v", iv)
+		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != time.Minute {
+			t.Fatalf("a hook nobody has seen work: %v", iv)
 		}
-		n, creates := w.forge.count()
-		if n != 1 || creates != 1 {
-			t.Fatalf("%d hooks, %d tries", n, creates)
+		w.m.WaitHooks()
+		if n, c := w.forge.count(); n != 1 || c != 1 || w.forge.tests != 1 {
+			t.Fatalf("%d hooks, %d tries, %d test deliveries asked", n, c, w.forge.tests)
 		}
 		p := w.push("")
-		if p == nil || p.HookID == "" || p.Kind != "gitlab" || p.ForgeHook != "1" || p.SecretEnc == "" || p.Reason != "" {
+		if p == nil || p.HookID == "" || p.Kind != "gitlab" || p.ForgeHook != "1" || p.SecretEnc == "" || p.Reason != "" || p.HookURL != pushURL+HookPathPrefix+p.HookID {
 			t.Fatalf("%+v", p)
 		}
 		req := w.forge.hooks["1"]
-		if req.URL != pushURL+HookPathPrefix+p.HookID || req.Branch != "main" || len(req.Secret) != 64 || strings.Contains(p.SecretEnc, req.Secret) {
+		if req.URL != p.HookURL || req.Branch != "main" || len(req.Secret) != 64 || strings.Contains(p.SecretEnc, req.Secret) {
 			t.Fatalf("%+v / %+v", req, p)
 		}
 		info, err := w.m.Hook(ctx, p.HookID)
@@ -312,68 +413,134 @@ func TestAHookIsMadeForASpaceAndDeletedWithItsRemote(t *testing.T) {
 		if _, err := w.m.Hook(ctx, "nobody"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
+		// Unconfirmed: the interval, and the reason.
+		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != time.Minute {
+			t.Fatalf("%v", iv)
+		}
+		if u := w.m.updatesOf(ctx, w.remoteRow(), w.push("")); u.Mode != UpdatesPoll || u.Reason != ReasonHookUnconfirm {
+			t.Fatalf("%+v", u)
+		}
+		// The test delivery arrives: trusted, and polled every 30 minutes.
+		w.confirm()
+		u := w.m.updatesOf(ctx, w.remoteRow(), w.push(""))
+		if u.Mode != UpdatesPush || u.Via != "hook" || u.LastDelivery.IsZero() {
+			t.Fatalf("%+v", u)
+		}
+		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != DefaultPushSafety {
+			t.Fatalf("%v", iv)
+		}
 		// Not made again.
-		w.m.ensureHook(ctx, r)
-		if _, creates := w.forge.count(); creates != 1 {
-			t.Fatalf("%d tries", creates)
-		}
-		// Replacing the remote deletes the hook at the forge, and the space has
-		// the new remote's (a plain token one: none).
-		if _, err := w.m.Connect(ctx, w.h, tokenReq(w.bare)); err != nil {
-			t.Fatal(err)
-		}
-		if n, _ := w.forge.count(); n != 0 || len(w.forge.deletes) != 1 {
-			t.Fatalf("%d hooks left, deleted %v", n, w.forge.deletes)
-		}
-		if p := w.push(""); p != nil && p.HookID != "" {
-			t.Fatalf("%+v", p)
+		w.made()
+		if _, c := w.forge.count(); c != 1 {
+			t.Fatalf("%d tries", c)
 		}
 	})
 }
 
-// Removing the remote deletes the hook, best effort.
-func TestDisconnectingDeletesTheHookAtTheForge(t *testing.T) {
+// A poll the interval asked for that finds commits no delivery announced marks
+// the space silent: it polls at the interval, and says so, until the next good delivery.
+func TestAPollThatFindsACommitNoDeliveryAnnouncedMakesTheSpaceSilent(t *testing.T) {
+	t.Parallel()
+	for _, follow := range []string{"hook", "app"} {
+		t.Run(follow, func(t *testing.T) {
+			storetest.Each(t, func(t *testing.T, st *store.Store) { silentCase(t, st, follow) })
+		})
+	}
+}
+
+func silentCase(t *testing.T, st *store.Store, follow string) {
+	{
+		{
+			w := newPushWorld(t, st, follow)
+			w.made()
+			if follow == "app" {
+				if n, err := w.m.AppPush(ctx, 77, "refs/heads/main", "x"); err != nil || n != 1 {
+					t.Fatalf("%d %v", n, err)
+				}
+			} else {
+				w.confirm()
+			}
+			w.clk.Advance(2 * time.Minute)
+			w.m.pullDue(ctx) // the first pull; nothing new
+			if u := w.m.updatesOf(ctx, w.remoteRow(), w.push("")); u.Mode != UpdatesPush {
+				t.Fatalf("%s: %+v", follow, u)
+			}
+			next := func() time.Duration {
+				e := w.opening()
+				w.m.mu.Lock()
+				defer w.m.mu.Unlock()
+				return e.nextPull.Sub(w.clk.Now())
+			}
+			if d := next(); d < 24*time.Minute || d > 36*time.Minute {
+				t.Fatalf("%s: next pull in %v", follow, d)
+			}
+			// Somebody pushes and the forge says nothing.
+			push(t, w.bare, "Quiet.md", pageFile("01Q", "Quiet", "x\n"))
+			w.clk.Advance(40 * time.Minute)
+			w.m.pullDue(ctx)
+			u := w.m.updatesOf(ctx, w.remoteRow(), w.push(""))
+			if u.Mode != UpdatesPoll || u.Reason != ReasonHookSilent {
+				t.Fatalf("%s: %+v", follow, u)
+			}
+			if d := next(); d < 48*time.Second || d > 72*time.Second {
+				t.Fatalf("%s: a silent space is next pulled in %v", follow, d)
+			}
+			// A good delivery trusts it again.
+			if follow == "app" {
+				w.m.AppPush(ctx, 77, "refs/heads/main", "y")
+			} else {
+				w.confirm()
+			}
+			if u := w.m.updatesOf(ctx, w.remoteRow(), w.push("")); u.Mode != UpdatesPush {
+				t.Fatalf("%s: after a delivery: %+v", follow, u)
+			}
+			if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != DefaultPushSafety {
+				t.Fatalf("%s: %v", follow, iv)
+			}
+		}
+	}
+}
+
+// A commit a pull finds because it was asked for (the space was opened, a push
+// was announced) is no sign of a missed delivery.
+func TestAPullThatWasNotScheduledNeverMakesASpaceSilent(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		w := newPushWorld(t, st, "hook")
-		w.m.pullIntervalOf(ctx, w.in.ID)
-		if n, _ := w.forge.count(); n != 1 {
-			t.Fatalf("%d hooks", n)
-		}
-		if err := w.m.Disconnect(ctx, w.h); err != nil {
+		w.made()
+		w.confirm()
+		push(t, w.bare, "Told.md", pageFile("01T", "Told", "x\n"))
+		if err := w.m.HookPush(ctx, w.in.ID, "refs/heads/main", "told"); err != nil {
 			t.Fatal(err)
 		}
-		if n, _ := w.forge.count(); n != 0 || len(w.forge.deletes) != 1 || w.push("") != nil {
-			t.Fatalf("%d hooks, deleted %v, row %+v", n, w.forge.deletes, w.push(""))
+		w.m.pullDue(ctx)
+		if u := w.m.updatesOf(ctx, w.remoteRow(), w.push("")); u.Mode != UpdatesPush {
+			t.Fatalf("%+v", u)
 		}
 	})
 }
 
-// A credential that may not make hooks leaves the space polling, says why, and
-// is not asked again; a forge that could not be reached is asked again later.
-func TestWithoutPermissionForAHookTheSpacePollsAndSaysWhy(t *testing.T) {
+// A hook that could not be made for lack of right leaves the space polling and
+// says why; a forge that could not be reached is asked again soon, a refusal after a day.
+func TestWithoutPermissionForAHookTheSpacePollsAndIsAskedAgainADayLater(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		w := newPushWorld(t, st, "hook")
 		w.forge.broken = true
-		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != time.Minute {
-			t.Fatalf("%v", iv)
-		}
+		w.made()
 		if p := w.push(""); p != nil && (p.HookID != "" || p.Reason != "") {
 			t.Fatal("a failure of the forge was taken for a refusal")
 		}
-		if _, creates := w.forge.count(); creates != 1 {
-			t.Fatalf("%d", creates)
+		if _, c := w.forge.count(); c != 1 {
+			t.Fatalf("%d", c)
 		}
-		w.m.pullIntervalOf(ctx, w.in.ID)
-		if _, creates := w.forge.count(); creates != 1 {
+		w.made()
+		if _, c := w.forge.count(); c != 1 {
 			t.Fatal("tried again at once")
 		}
 		w.clk.Advance(11 * time.Minute)
 		w.forge.broken, w.forge.noPerm = false, true
-		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != time.Minute {
-			t.Fatalf("%v", iv)
-		}
+		w.made()
 		p := w.push("")
 		if p == nil || p.HookID != "" || p.Reason != store.PushNoPermission {
 			t.Fatalf("%+v", p)
@@ -381,89 +548,197 @@ func TestWithoutPermissionForAHookTheSpacePollsAndSaysWhy(t *testing.T) {
 		if u := w.m.updatesOf(ctx, w.remoteRow(), p); u.Mode != UpdatesPoll || u.Reason != ReasonNoPerm {
 			t.Fatalf("%+v", u)
 		}
-		w.clk.Advance(time.Hour)
-		w.m.pullIntervalOf(ctx, w.in.ID)
-		if _, creates := w.forge.count(); creates != 2 {
-			t.Fatalf("asked %d times", creates)
-		}
-	})
-}
-
-// A hook that has had no good delivery for seven days while the server pushed
-// to the space is not trusted until a delivery arrives.
-func TestASilentHookFallsBackToTheIntervalUntilADeliveryArrives(t *testing.T) {
-	t.Parallel()
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		w := newPushWorld(t, st, "hook")
-		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != DefaultPushSafety {
-			t.Fatalf("%v", iv)
-		}
-		// Seven quiet days in which the server pushed nothing prove nothing.
-		w.clk.Advance(8 * 24 * time.Hour)
-		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != DefaultPushSafety {
-			t.Fatalf("a quiet hook with nothing pushed: %v", iv)
-		}
-		// The server pushes after those quiet days: a delivery should follow; until
-		// one does the hook is not trusted.
-		w.m.notePush(w.in.ID, "c1")
-		u := w.m.updatesOf(ctx, w.remoteRow(), w.push(""))
-		if u.Mode != UpdatesPoll || u.Reason != ReasonHookSilent {
-			t.Fatalf("%+v", u)
-		}
 		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != time.Minute {
 			t.Fatalf("%v", iv)
 		}
-		// A good delivery trusts it again.
-		if err := w.m.HookPush(ctx, w.in.ID, "refs/heads/main", "elsewhere"); err != nil {
-			t.Fatal(err)
+		// Within the day it is not asked again.
+		w.clk.Advance(23 * time.Hour)
+		w.made()
+		if _, c := w.forge.count(); c != 2 {
+			t.Fatalf("asked %d times within a day", c)
 		}
-		u = w.m.updatesOf(ctx, w.remoteRow(), w.push(""))
-		if u.Mode != UpdatesPush || u.LastDelivery.IsZero() || w.clk.Now().Sub(u.LastDelivery) != 0 {
-			t.Fatalf("%+v", u)
+		// A day on it is, and the reason goes when the hook is made.
+		w.clk.Advance(2 * time.Hour)
+		w.forge.mu.Lock()
+		w.forge.noPerm = false
+		w.forge.mu.Unlock()
+		w.made()
+		p = w.push("")
+		if n, c := w.forge.count(); c != 3 || n != 1 || p == nil || p.HookID == "" || p.Reason != "" {
+			t.Fatalf("%d hooks, %d tries, %+v", n, c, p)
 		}
-		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != DefaultPushSafety {
-			t.Fatalf("%v", iv)
+	})
+}
+
+// A hook made for a public address that has changed since is made again, and
+// the old one is deleted at the forge.
+func TestAHookMadeForAnOlderPublicAddressIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newPushWorld(t, st, "hook")
+		w.made()
+		w.confirm()
+		old := w.push("")
+		w.m.opt.PushURL = "https://other.example.test"
+		w.made()
+		now := w.push("")
+		n, c := w.forge.count()
+		if now == nil || now.HookID == old.HookID || now.HookURL != "https://other.example.test"+HookPathPrefix+now.HookID || n != 1 || c != 2 || len(w.forge.deletes) != 1 || w.forge.deletes[0] != old.ForgeHook {
+			t.Fatalf("%d hooks, %d tries, deleted %v, %+v", n, c, w.forge.deletes, now)
 		}
-		// The server pushes three days later, and then no delivery comes for a
-		// week: trusted just under seven days after the delivery, not after.
-		w.clk.Advance(3 * 24 * time.Hour)
-		w.m.notePush(w.in.ID, "c2")
-		w.clk.Advance(4*24*time.Hour - time.Minute)
-		if u := w.m.updatesOf(ctx, w.remoteRow(), w.push("")); u.Mode != UpdatesPush {
-			t.Fatalf("%+v", u)
-		}
-		w.clk.Advance(2 * time.Minute)
-		if u := w.m.updatesOf(ctx, w.remoteRow(), w.push("")); u.Mode != UpdatesPoll || u.Reason != ReasonHookSilent {
+		// The new hook is a new one: unconfirmed until its own delivery.
+		if u := w.m.updatesOf(ctx, w.remoteRow(), now); u.Mode != UpdatesPoll || u.Reason != ReasonHookUnconfirm {
 			t.Fatalf("%+v", u)
 		}
 	})
 }
 
-// A space told of pushes is next pulled about 30 minutes after a pull, not
-// after the interval; a space that is not is as it was.
-func TestACoveredSpaceIsPulledEveryThirtyMinutes(t *testing.T) {
+// Coverage by the App: a space through an installation, or through a person's
+// own connection to a repository the App is installed on, is trusted once a
+// push of its repository has been announced; one where the App is not installed polls and says so.
+func TestAGitHubSpaceIsCoveredOnlyWhereTheAppIsInstalledAndAfterAPushIsSeen(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		w := newPushWorld(t, st, "app")
-		w.clk.Advance(2 * time.Minute)
-		w.m.pullDue(ctx)
-		next := func() time.Duration {
-			e := w.opening()
-			w.m.mu.Lock()
-			defer w.m.mu.Unlock()
-			return e.nextPull.Sub(w.clk.Now())
+		view := func() Updates { return w.m.updatesOf(ctx, w.remoteRow(), w.push("")) }
+		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonHookUnconfirm {
+			t.Fatalf("an installation nobody has heard from: %+v", u)
 		}
-		if d := next(); d < 24*time.Minute || d > 36*time.Minute {
-			t.Fatalf("next pull in %v", d)
+		if _, err := w.m.AppPush(ctx, 77, "refs/heads/main", "x"); err != nil {
+			t.Fatal(err)
 		}
-		// The App stops sending pushes: back to the interval.
+		if u := view(); u.Mode != UpdatesPush || u.Via != "app" {
+			t.Fatalf("%+v", u)
+		}
 		w.m.opt.AppPush = func(context.Context) bool { return false }
-		w.clk.Advance(40 * time.Minute)
-		w.m.pullDue(ctx)
-		if d := next(); d < 48*time.Second || d > 72*time.Second {
-			t.Fatalf("next pull in %v", d)
+		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonAppPushOff {
+			t.Fatalf("%+v", u)
+		}
+		w.m.opt.AppPush = func(context.Context) bool { return true }
+
+		// A person's own connection.
+		w.rewrite(t, `via = 'user', cred_user_id = 'U1', installation_id = 0`)
+		if err := store.DeleteRemotePush(ctx, w.st.Q(), w.in.ID); err != nil {
+			t.Fatal(err)
+		}
+		w.gh.set(false, nil)
+		w.made()
+		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonAppNotInstall {
+			t.Fatalf("the App is not installed there: %+v", u)
+		}
+		if w.gh.count() != 1 || w.forge.creates != 0 {
+			t.Fatal("GitHub makes no hooks, and the App was asked once")
+		}
+		// Within the day it is not asked again; a day on it is, and installed now.
+		w.made()
+		if w.gh.count() != 1 {
+			t.Fatal("asked again at once")
+		}
+		w.clk.Advance(25 * time.Hour)
+		w.gh.set(true, nil)
+		w.made()
+		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonHookUnconfirm {
+			t.Fatalf("installed, no push seen yet: %+v", u)
+		}
+		if _, err := w.m.AppPush(ctx, 77, "refs/heads/main", "y"); err != nil {
+			t.Fatal(err)
+		}
+		if u := view(); u.Mode != UpdatesPush || u.Via != "app" {
+			t.Fatalf("%+v", u)
+		}
+		if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != DefaultPushSafety {
+			t.Fatalf("%v", iv)
 		}
 	})
+}
+
+// Making a hook is a step of its own: a forge that is down delays no pull.
+func TestAHookIsMadeInTheBackgroundAndNeverInThePullsWay(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newPushWorld(t, st, "hook")
+		w.forge.block, w.forge.entered = make(chan struct{}), make(chan struct{}, 1)
+		w.clk.Advance(2 * time.Minute)
+		n := w.r.fetchCount()
+		done := make(chan struct{})
+		go func() { w.m.pullDue(ctx); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the pull waited for the forge")
+		}
+		if w.r.fetchCount() != n+1 {
+			t.Fatalf("%d fetches", w.r.fetchCount()-n)
+		}
+		<-w.forge.entered // the hook is being made, in the background
+		close(w.forge.block)
+		w.m.WaitHooks()
+		if n, _ := w.forge.count(); n != 1 || w.push("") == nil || w.push("").HookID == "" {
+			t.Fatalf("%d hooks", n)
+		}
+	})
+}
+
+// A hook being made while the remote is removed or replaced does not survive
+// that: it is deleted at the forge and no row is kept.
+func TestAHookMadeWhileTheRemoteIsRemovedDoesNotSurvive(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newPushWorld(t, st, "hook")
+		w.forge.block, w.forge.entered = make(chan struct{}), make(chan struct{}, 1)
+		w.m.pullIntervalOf(ctx, w.in.ID) // starts the hook
+		<-w.forge.entered
+		if err := w.m.Disconnect(ctx, w.h); err != nil {
+			t.Fatal(err)
+		}
+		close(w.forge.block)
+		w.m.WaitHooks()
+		if n, _ := w.forge.count(); n != 0 || len(w.forge.deletes) != 1 || w.push("") != nil {
+			t.Fatalf("%d hooks left, deleted %v, row %+v", n, w.forge.deletes, w.push(""))
+		}
+	})
+}
+
+// Removing the remote, replacing it, and deleting the space delete the hook at
+// the forge, best effort.
+func TestTheHookGoesWithTheRemoteReplacedRemovedOrTheSpaceDeleted(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(t *testing.T, w *pushWorld){
+		"replaced": func(t *testing.T, w *pushWorld) {
+			if _, err := w.m.Connect(ctx, w.h, tokenReq(w.bare)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"removed": func(t *testing.T, w *pushWorld) {
+			if err := w.m.Disconnect(ctx, w.h); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"space deleted": func(t *testing.T, w *pushWorld) {
+			w.h.Release()
+			if _, err := w.m.RecycleSpace(ctx, store.AllTenants(), w.in.ID, RecycleOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, act := range cases {
+		t.Run(name, func(t *testing.T) {
+			storetest.Each(t, func(t *testing.T, st *store.Store) {
+				w := newPushWorld(t, st, "hook")
+				w.made()
+				if n, _ := w.forge.count(); n != 1 {
+					t.Fatalf("%d hooks made", n)
+				}
+				act(t, w)
+				if n, _ := w.forge.count(); n != 0 || len(w.forge.deletes) != 1 {
+					t.Fatalf("%d hooks left, deleted %v", n, w.forge.deletes)
+				}
+				if p := w.push(""); p != nil && p.HookID != "" {
+					t.Fatalf("%+v", p)
+				}
+			})
+		})
+	}
 }
 
 // Without a public https address nothing is set up: every space polls, and no
@@ -479,6 +754,7 @@ func TestWithoutAPublicHTTPSAddressNothingChanges(t *testing.T) {
 			if iv := w.m.pullIntervalOf(ctx, w.in.ID); iv != time.Minute {
 				t.Fatalf("%v", iv)
 			}
+			w.m.WaitHooks()
 			if _, creates := w.forge.count(); creates != 0 || w.push("") != nil {
 				t.Fatal("a hook was made")
 			}
@@ -505,8 +781,8 @@ func TestUpdatesSaysHowASpaceLearnsOfChanges(t *testing.T) {
 			t.Fatalf("a plain remote: %+v", u)
 		}
 		w.rewrite(t, `cred_type = 'connection', provider = 'github', via = 'app', installation_id = 9, repo_id = 77`)
-		if u := view(); u.Mode != UpdatesPush || u.Via != "app" {
-			t.Fatalf("the App: %+v", u)
+		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonHookUnconfirm {
+			t.Fatalf("the App, no push seen: %+v", u)
 		}
 		w.m.opt.AppPush = func(context.Context) bool { return false }
 		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonAppPushOff {
@@ -516,8 +792,12 @@ func TestUpdatesSaysHowASpaceLearnsOfChanges(t *testing.T) {
 		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonNoPerm {
 			t.Fatalf("no hook yet: %+v", u)
 		}
-		w.m.pullIntervalOf(ctx, w.in.ID)
-		if u := view(); u.Mode != UpdatesPush || u.Via != "hook" || !u.LastDelivery.IsZero() {
+		w.made()
+		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonHookUnconfirm {
+			t.Fatalf("a hook, no delivery: %+v", u)
+		}
+		w.confirm()
+		if u := view(); u.Mode != UpdatesPush || u.Via != "hook" || u.LastDelivery.IsZero() {
 			t.Fatalf("a hook: %+v", u)
 		}
 	})

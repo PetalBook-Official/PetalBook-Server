@@ -395,35 +395,3 @@ func (c *Client) ManifestURL(org, state string) string {
 	}
 	return base + "?state=" + url.QueryEscape(state)
 }
-
-// CreateRepoHook makes a repository webhook for push events, with the secret
-// GitHub signs its deliveries with, and returns its id.
-func (c *Client) CreateRepoHook(ctx context.Context, token, owner, name, hookURL, secret string) (int64, error) {
-	if !validName(owner) || !validName(name) {
-		return 0, errors.New("github: unusable repository name")
-	}
-	body := map[string]any{"name": "web", "active": true, "events": []string{"push"},
-		"config": map[string]any{"url": hookURL, "content_type": "json", "secret": secret, "insecure_ssl": "0"}}
-	var out struct {
-		ID int64 `json:"id"`
-	}
-	if _, err := c.bearer(ctx, token, http.MethodPost, "/repos/"+owner+"/"+name+"/hooks", nil, body, &out); err != nil {
-		return 0, err
-	}
-	if out.ID == 0 {
-		return 0, errors.New("github: the hook answer is incomplete")
-	}
-	return out.ID, nil
-}
-
-// DeleteRepoHook deletes a repository webhook; one that is gone is not an error.
-func (c *Client) DeleteRepoHook(ctx context.Context, token, owner, name string, id int64) error {
-	if !validName(owner) || !validName(name) || id <= 0 {
-		return errors.New("github: unusable repository hook")
-	}
-	_, err := c.bearer(ctx, token, http.MethodDelete, "/repos/"+owner+"/"+name+"/hooks/"+strconv.FormatInt(id, 10), nil, nil, nil)
-	if IsStatus(err, http.StatusNotFound) {
-		return nil
-	}
-	return err
-}

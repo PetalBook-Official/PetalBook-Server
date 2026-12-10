@@ -19,6 +19,9 @@ type Hook struct {
 	SSL bool
 }
 
+// HookTests is how many test deliveries were asked for.
+func (f *Fake) HookTests() int { f.mu.Lock(); defer f.mu.Unlock(); return f.hookTests }
+
 // Hooks lists the hooks of a repository ("owner/name").
 func (f *Fake) Hooks(full string) []Hook {
 	f.mu.Lock()
@@ -61,6 +64,10 @@ func (f *Fake) hookCreate(w http.ResponseWriter, r *http.Request, me *User, repo
 		writeJSON(w, 403, map[string]any{"message": "You do not have permission to manage hooks"})
 		return
 	}
+	if f.HookLimit > 0 && f.countHooksLocked(repo) >= f.HookLimit {
+		writeJSON(w, 422, map[string]any{"message": "Validation Failed: too many hooks"})
+		return
+	}
 	h := &Hook{ID: f.id(), Repo: strings.ToLower(repo.Owner + "/" + repo.Name)}
 	if gitlab {
 		var b struct {
@@ -97,5 +104,27 @@ func (f *Fake) hookDelete(w http.ResponseWriter, me *User, repo *Repo, id string
 		return
 	}
 	delete(f.hooks, n)
+	w.WriteHeader(204)
+}
+
+func (f *Fake) countHooksLocked(repo *Repo) int {
+	n := 0
+	for _, h := range f.hooks {
+		if h.Repo == strings.ToLower(repo.Owner+"/"+repo.Name) {
+			n++
+		}
+	}
+	return n
+}
+
+// hookTest serves the request for a test delivery of a hook.
+func (f *Fake) hookTest(w http.ResponseWriter, me *User, repo *Repo, id string) {
+	n, _ := strconv.ParseInt(id, 10, 64)
+	h := f.hooks[n]
+	if repo == nil || h == nil || f.levelLocked(me.Login, repo) < hookLevel {
+		writeJSON(w, 404, map[string]any{"message": "404 Not Found"})
+		return
+	}
+	f.hookTests++
 	w.WriteHeader(204)
 }

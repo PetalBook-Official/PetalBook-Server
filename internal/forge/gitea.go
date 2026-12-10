@@ -256,3 +256,8 @@ func (gitea) deleteHook(ctx context.Context, c *client, tok string, _ int64, own
 	}
 	return err
 }
+
+func (gitea) testHook(ctx context.Context, c *client, tok string, _ int64, owner, name, id string) error {
+	_, err := c.do(ctx, request{method: http.MethodPost, path: "/api/v1/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/hooks/" + url.PathEscape(id) + "/tests", bearer: tok, kind: "test_hook"}, nil)
+	return err
+}

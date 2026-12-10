@@ -85,6 +85,9 @@ type driver interface {
 	createHook(ctx context.Context, c *client, tok string, repoID int64, owner, name, hookURL, secret, branch string) (string, error)
 	deleteHook(ctx context.Context, c *client, tok string, repoID int64, owner, name, id string) error
 
+	// testHook asks the platform to send a test delivery of a hook.
+	testHook(ctx context.Context, c *client, tok string, repoID int64, owner, name, id string) error
+
 	validOwner(s string) bool
 	validName(s string) bool
 	// maxOwnerDepth is how many path segments an owner may have (1 on a platform

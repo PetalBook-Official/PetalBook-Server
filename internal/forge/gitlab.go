@@ -282,3 +282,8 @@ func (gitlab) deleteHook(ctx context.Context, c *client, tok string, repoID int6
 	}
 	return err
 }
+
+func (gitlab) testHook(ctx context.Context, c *client, tok string, repoID int64, _, _, id string) error {
+	_, err := c.do(ctx, request{method: http.MethodPost, path: "/api/v4/projects/" + idString(repoID) + "/hooks/" + url.PathEscape(id) + "/test/push_events", bearer: tok, kind: "test_hook"}, nil)
+	return err
+}

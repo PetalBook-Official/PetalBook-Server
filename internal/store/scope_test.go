@@ -192,7 +192,6 @@ var scopeAllowlist = map[string]string{
 	"PutRemote":               "the remote of a space already opened, or one being made in the caller's tenant",
 	"UpdateRemoteStatus":      "the remote of an open space, by its id",
 	"DeleteRemote":            "the remote of a space already opened by the caller",
-	"AppFollowers":            "a GitHub push event names a repository, not a tenant: the spaces that follow it through an installation, found by its id (5.6)",
 	"RemoteStates":            "the server's map of sync states, read by space id",
 	"MarkAssetsUsed":          "the attachment repository of an open space, by its id",
 	"MarkAssetsMoved":         "the attachment repository of a space whose move the server runs, by its id",
