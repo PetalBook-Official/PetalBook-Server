@@ -434,9 +434,11 @@ func TestASessionOnAnotherOrganisationsHostDecidesNothing(t *testing.T) {
 		f.tenantSetting(t, "admin.viewAs.approval", true)
 		ap := f.ask(f.root).want(t, 409, "approval_pending").body["approval"].(string)
 		onB := a.signedInOn(t, acmeHost, "root2")
-		onB.do("GET", "/api/admin/approvals", nil).want(t, 403, "session_scoped")
-		onB.do("POST", "/api/admin/approvals/"+ap, map[string]any{"approve": true}).want(t, 403, "session_scoped")
-		onB.do("GET", "/api/admin/approvals/"+ap, nil).want(t, 403, "session_scoped")
+		if l := onB.do("GET", "/api/admin/approvals", nil).want(t, 200, "").body["approvals"].([]any); len(l) != 0 {
+			t.Fatalf("a session of B's host lists A's request: %v", l)
+		}
+		onB.do("POST", "/api/admin/approvals/"+ap, map[string]any{"approve": true}).want(t, 404, "not_found")
+		onB.do("GET", "/api/admin/approvals/"+ap, nil).want(t, 404, "not_found")
 		f.root2.do("POST", "/api/admin/approvals/"+ap, map[string]any{"approve": true}).want(t, 200, "")
 	})
 }
