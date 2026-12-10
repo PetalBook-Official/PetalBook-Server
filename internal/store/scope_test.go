@@ -148,7 +148,6 @@ var scopeAllowlist = map[string]string{
 	"RestoreSpaceRows":   "INSERT ... SELECT joining the space and each person and group on tenant_id; the item was found in scope by the caller",
 	"RecycledView":       "reads the records of an item already found in scope, and a person's name by id",
 	"GetUserAny":         "the recycle bin and the audit log name a person who is deleted; the caller found them through an item in scope",
-	"GetUserState":       "whether a person is deleted, for the recycle bin's own steps, by the id of an item already found in scope",
 	"PurgeUserData":      "the purge of a person's item, which the caller found in scope; or the server's own job",
 	"RestoreUserRows":    "the restore of a person's item, which the caller found in scope",
 	"TenantsOf":          "the tenant of each id a bulk job works on, for its queue; the ids were checked in the caller's scope when the job was confirmed",

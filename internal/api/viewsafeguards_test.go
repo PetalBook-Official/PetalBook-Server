@@ -591,9 +591,8 @@ func TestAnApproverActingInAnotherScopeDecidesNothing(t *testing.T) {
 
 // An approved export is for the scope it was asked in: a site administrator who asked inside one
 // organisation's scope (approved by an administrator of the person's organisation) cannot run it
-// again across the site, and the other way round. (An export of a person is found in the scope of
-// the default organisation only: the person's own tenant is the default's, see GetUserState.)
-// The person here is one of the default organisation's.
+// again across the site, and the other way round. The person here is one of the default
+// organisation's (one of an organisation is in exports_person_test.go).
 func TestAnApprovedExportIsForTheScopeItWasAskedIn(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
