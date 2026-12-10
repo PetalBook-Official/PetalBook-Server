@@ -64,6 +64,13 @@ func (s *server) githubWebhook(c *call) {
 		s.refuse(c.w, err)
 		return
 	}
+	if p := res.Push; p != nil && s.spaces != nil && !s.single && s.spaces.PushEnabled() {
+		// A push: the spaces that follow that branch through an installation are told.
+		if _, err := s.spaces.AppPush(c.r.Context(), p.RepoID, p.Ref, p.After); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
 	for _, cl := range res.Claimed {
 		s.audit(c, auth.AuditEvent{Kind: "github_installation_connected", Actor: cl.ClaimedBy, User: cl.Owner.UserID, Tenant: cl.Owner.TenantID,
 			Detail: map[string]any{"installation": cl.ID, "account": cl.Account, "via": "webhook"}})

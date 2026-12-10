@@ -230,3 +230,29 @@ func (gitea) validOwner(s string) bool { return gtOwnerRe.MatchString(s) }
 func (gitea) validName(s string) bool {
 	return commonName(s) && !strings.HasSuffix(strings.ToLower(s), ".wiki")
 }
+
+// createHook: a repository hook of type gitea for push events of one branch
+// (POST /repos/{owner}/{repo}/hooks); Gitea signs the body with the secret in
+// X-Gitea-Signature.
+func (gitea) createHook(ctx context.Context, c *client, tok string, _ int64, owner, name, hookURL, secret, branch string) (string, error) {
+	body := map[string]any{"type": "gitea", "active": true, "events": []string{"push"}, "branch_filter": branch,
+		"config": map[string]string{"url": hookURL, "content_type": "json", "secret": secret}}
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if _, err := c.do(ctx, request{method: http.MethodPost, path: "/api/v1/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/hooks", bearer: tok, body: body, kind: "create_hook"}, &out); err != nil {
+		return "", err
+	}
+	if out.ID == 0 {
+		return "", errNotThisPlatform
+	}
+	return idString(out.ID), nil
+}
+
+func (gitea) deleteHook(ctx context.Context, c *client, tok string, _ int64, owner, name, id string) error {
+	_, err := c.do(ctx, request{method: http.MethodDelete, path: "/api/v1/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/hooks/" + url.PathEscape(id), bearer: tok, kind: "delete_hook"}, nil)
+	if isStatus(err, http.StatusNotFound) {
+		return nil
+	}
+	return err
+}

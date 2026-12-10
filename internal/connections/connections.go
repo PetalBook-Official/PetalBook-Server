@@ -13,6 +13,7 @@ package connections
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -320,6 +321,30 @@ type NewRepoSpec struct {
 // while the repository has no commit (deleted false, no error, when it has).
 type RepoRemover interface {
 	DeleteEmptyRepo(ctx context.Context, p *Plan, repo *Repo) (deleted bool, err error)
+}
+
+// ErrNoHookPermission: the credential may not make or delete webhooks on the
+// repository (no administration right, a token without the scope, a forge
+// that does not let a person's token do it).
+var ErrNoHookPermission = errors.New("the credential may not manage webhooks on the repository")
+
+// HookRequest is a webhook for a repository's pushes: where the forge posts,
+// the secret it signs with (or sends), and the branch it is about (a forge that
+// cannot filter by branch ignores it).
+type HookRequest struct {
+	URL, Secret, Branch string
+}
+
+// Hooker is a provider that can put a webhook on a repository with the
+// credential of a space's remote (5.6, "Push notifications"). CreateHook
+// returns the forge's id of the hook; a credential that may not make one
+// answers ErrNoHookPermission. DeleteHook is best effort: a hook that is gone
+// is not an error.
+type Hooker interface {
+	// HookKind is "github", "gitlab" or "gitea": which signature its deliveries carry.
+	HookKind() string
+	CreateHook(ctx context.Context, r *store.Remote, h HookRequest) (id string, err error)
+	DeleteHook(ctx context.Context, r *store.Remote, id string) error
 }
 
 // Plan says where a repository will be created and with whose token.

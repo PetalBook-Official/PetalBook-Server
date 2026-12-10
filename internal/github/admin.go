@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,10 @@ type AppView struct {
 	// AnyAccount: the App can be installed on any account (nil: not known). A
 	// person can only install it on their own account when it can.
 	AnyAccount *bool
+	// Events are the webhook events the App subscribes to (GitHub's answer when
+	// it was saved, and of the daily look). PushEvents says "push" is among them.
+	Events     []string
+	PushEvents bool
 }
 
 // Gap is an installation that lacks permissions the App needs.
@@ -98,6 +103,7 @@ func (s *Service) View(ctx context.Context) (*AppView, error) {
 		v.Gaps = append(v.Gaps, Gap{ID: g.ID, Account: g.Account, Missing: g.Missing})
 	}
 	v.AnyAccount = r.AnyAccount
+	v.Events, v.PushEvents = r.Events, slices.Contains(r.Events, "push")
 	return v, nil
 }
 
@@ -237,7 +243,8 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (*AppView, error) {
 		}
 	}
 	rec := appRecord{AppID: appID, ClientID: clientID, Fingerprint: githubapp.Fingerprint(key), Slug: info.Slug, Name: info.Name,
-		Owner: info.Owner.Login, HTMLURL: info.HTMLURL, Permissions: info.Permissions, Checked: s.opt.Now().UTC(), AnyAccount: info.Public}
+		Owner: info.Owner.Login, HTMLURL: info.HTMLURL, Permissions: info.Permissions, Checked: s.opt.Now().UTC(), AnyAccount: info.Public,
+		Events: info.Events}
 	if old != nil && old.rec.AppID == appID && rec.AnyAccount == nil {
 		rec.AnyAccount = old.rec.AnyAccount
 	}
@@ -483,7 +490,7 @@ func (s *Service) refresh(ctx context.Context, st *appState) error {
 		return nil // saved again or removed meanwhile: that is newer than this
 	}
 	rec.Slug, rec.Name, rec.Owner, rec.HTMLURL = info.Slug, info.Name, info.Owner.Login, info.HTMLURL
-	rec.Permissions, rec.Checked, rec.Gaps = info.Permissions, s.opt.Now().UTC(), gaps
+	rec.Permissions, rec.Checked, rec.Gaps, rec.Events = info.Permissions, s.opt.Now().UTC(), gaps, info.Events
 	switch {
 	case info.Public != nil:
 		rec.AnyAccount = info.Public

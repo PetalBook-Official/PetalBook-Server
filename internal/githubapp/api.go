@@ -30,6 +30,8 @@ type AppInfo struct {
 	// Public says whether the App can be installed on any account (nil: GitHub
 	// did not say).
 	Public *bool `json:"public"`
+	// Events are the webhook events the App subscribes to ("push", ...).
+	Events []string `json:"events"`
 }
 
 // Installation is one place the App is installed.
@@ -374,6 +376,8 @@ type Manifest struct {
 	Public             bool              `json:"public"`
 	RequestOAuthOnInst bool              `json:"request_oauth_on_install"`
 	DefaultPermissions map[string]string `json:"default_permissions"`
+	// DefaultEvents are the webhook events the App asks for ("push": 5.6).
+	DefaultEvents []string `json:"default_events,omitempty"`
 }
 
 // ManifestHook is the manifest's webhook: where GitHub sends its events.
@@ -390,4 +394,36 @@ func (c *Client) ManifestURL(org, state string) string {
 		base = c.web + "/organizations/" + org + "/settings/apps/new"
 	}
 	return base + "?state=" + url.QueryEscape(state)
+}
+
+// CreateRepoHook makes a repository webhook for push events, with the secret
+// GitHub signs its deliveries with, and returns its id.
+func (c *Client) CreateRepoHook(ctx context.Context, token, owner, name, hookURL, secret string) (int64, error) {
+	if !validName(owner) || !validName(name) {
+		return 0, errors.New("github: unusable repository name")
+	}
+	body := map[string]any{"name": "web", "active": true, "events": []string{"push"},
+		"config": map[string]any{"url": hookURL, "content_type": "json", "secret": secret, "insecure_ssl": "0"}}
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if _, err := c.bearer(ctx, token, http.MethodPost, "/repos/"+owner+"/"+name+"/hooks", nil, body, &out); err != nil {
+		return 0, err
+	}
+	if out.ID == 0 {
+		return 0, errors.New("github: the hook answer is incomplete")
+	}
+	return out.ID, nil
+}
+
+// DeleteRepoHook deletes a repository webhook; one that is gone is not an error.
+func (c *Client) DeleteRepoHook(ctx context.Context, token, owner, name string, id int64) error {
+	if !validName(owner) || !validName(name) || id <= 0 {
+		return errors.New("github: unusable repository hook")
+	}
+	_, err := c.bearer(ctx, token, http.MethodDelete, "/repos/"+owner+"/"+name+"/hooks/"+strconv.FormatInt(id, 10), nil, nil, nil)
+	if IsStatus(err, http.StatusNotFound) {
+		return nil
+	}
+	return err
 }

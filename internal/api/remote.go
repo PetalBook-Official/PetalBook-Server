@@ -48,6 +48,17 @@ type remoteResp struct {
 	ErrorCode  string         `json:"errorCode"`
 	HostKey    string         `json:"hostKey,omitempty"`
 	Rewritten  *rewrittenResp `json:"rewritten"`
+	// Updates says how the space learns of changes made on the remote (5.6).
+	Updates updatesResp `json:"updates"`
+}
+
+// updatesResp: mode "push" (told of each push: via "app" or "hook", the time
+// of the last good delivery) or "poll" (reason says why).
+type updatesResp struct {
+	Mode         string `json:"mode"`
+	Via          string `json:"via,omitempty"`
+	LastDelivery string `json:"lastDelivery,omitempty"`
+	Reason       string `json:"reason,omitempty"`
 }
 
 func toRemote(v *spaces.RemoteView) remoteResp {
@@ -71,6 +82,10 @@ func toRemote(v *spaces.RemoteView) remoteResp {
 				c.Via = "site" // the site's storage organisation, not the tenant's target
 			}
 		}
+	}
+	r.Updates = updatesResp{Mode: v.Updates.Mode, Via: v.Updates.Via, Reason: v.Updates.Reason}
+	if !v.Updates.LastDelivery.IsZero() {
+		r.Updates.LastDelivery = rfc3339(v.Updates.LastDelivery)
 	}
 	if !v.LastSync.IsZero() {
 		r.LastSync = rfc3339(v.LastSync)

@@ -469,6 +469,38 @@ CREATE TABLE remote_hosts (
   checked BIGINT NOT NULL DEFAULT 0
 );
 
+-- Push notifications (5.6, docs/api.md "Push notifications"): what a space
+-- that follows a remote knows of being told about pushes. One row at most for
+-- a space (its content remote), made when there is something to say:
+--   hook_id        the public part of POST /api/hooks/{hook}; '' when no hook
+--                  is kept (the row then only records why, in reason);
+--   kind           'github', 'gitlab' or 'gitea': which signature a delivery
+--                  must carry;
+--   forge_hook     the hook's id at the forge, for deleting it;
+--   secret_enc     the hook's secret (32 random bytes, sealed like the other
+--                  secrets);
+--   reason         why there is no hook: 'no_permission';
+--   last_delivery  the last good delivery, ms (0: none yet); pushed_at the last
+--                  push told while the space was closed or evicted (0: none);
+--   server_pushed  the last time the server itself pushed to the space (kept
+--                  at most once an hour).
+-- A GitHub App's pushes are matched through remotes_repo, not here; the row of
+-- a space that follows through the App only keeps last_delivery and pushed_at.
+CREATE TABLE remote_pushes (
+  space_id      TEXT COLLATE "C" NOT NULL PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  hook_id       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  kind          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  forge_hook    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  secret_enc    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  reason        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created       BIGINT NOT NULL DEFAULT 0,
+  last_delivery BIGINT NOT NULL DEFAULT 0,
+  pushed_at     BIGINT NOT NULL DEFAULT 0,
+  server_pushed BIGINT NOT NULL DEFAULT 0
+);
+-- A delivery names its hook: one indexed read.
+CREATE UNIQUE INDEX remote_pushes_hook ON remote_pushes(hook_id) WHERE hook_id <> '';
+
 -- Server-wide records as text by key (most are JSON): what is not a setting.
 -- The daily text's interfaces and providers, the captcha's site key, the
 -- storage policy's 'since', the mail sender, the

@@ -527,3 +527,42 @@ func (c *client) getRaw(ctx context.Context, path string, q url.Values, user, pw
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return b, resp.StatusCode, nil
 }
+
+// --- webhooks on a space's repository (5.6) ---------------------------------------
+
+var _ connections.Hooker = (*Provider)(nil)
+
+// HookKind is the signature the hooks of this platform carry.
+func (p *Provider) HookKind() string { return p.d.typ() }
+
+// CreateHook puts a push webhook on the repository the remote follows, with
+// the token of the user the remote names. A refusal for lack of right is
+// ErrNoHookPermission.
+func (p *Provider) CreateHook(ctx context.Context, r *store.Remote, h connections.HookRequest) (string, error) {
+	owner, name, ok := p.ParseRepoURL(r.URL)
+	if !ok || r.RepoID == 0 {
+		return "", connections.ErrNoHookPermission
+	}
+	tok, err := p.GitToken(ctx, r, false)
+	if err != nil {
+		return "", err
+	}
+	id, err := p.d.createHook(ctx, p.c, tok, r.RepoID, owner, name, h.URL, h.Secret, h.Branch)
+	if isStatus(err, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity) && !isLimited(err) {
+		return "", connections.ErrNoHookPermission
+	}
+	return id, err
+}
+
+// DeleteHook deletes the hook, best effort.
+func (p *Provider) DeleteHook(ctx context.Context, r *store.Remote, id string) error {
+	owner, name, ok := p.ParseRepoURL(r.URL)
+	if !ok {
+		return errors.New("forge: no hook to delete")
+	}
+	tok, err := p.GitToken(ctx, r, false)
+	if err != nil {
+		return err
+	}
+	return p.d.deleteHook(ctx, p.c, tok, r.RepoID, owner, name, id)
+}

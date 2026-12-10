@@ -107,6 +107,11 @@ type adminView struct {
 	Gaps []adminGap `json:"gaps"`
 	// Whether the App can be installed on any account; null when GitHub did not say.
 	AnyAccount *bool `json:"anyAccount"`
+	// Events are the events the App subscribes to, read from GitHub when the
+	// App is saved and once a day; PushEvents is false when "push" is not one
+	// of them (the App's owner ticks it in GitHub's settings): spaces then poll.
+	Events     []string `json:"events"`
+	PushEvents bool     `json:"pushEvents"`
 }
 
 type adminGap struct {
@@ -123,6 +128,10 @@ func toAdminView(v *AppView) any {
 		HTMLURL: v.HTMLURL, InstallURL: v.InstallURL, CallbackURL: v.CallbackURL, SigninCallbackURL: v.SigninCallbackURL, Permissions: v.Permissions, Missing: v.Missing,
 		UserAuthorization: v.UserAuthorizaton, Checked: v.Checked.UTC().Format("2006-01-02T15:04:05Z"), Spaces: v.Spaces, Authorizations: v.Authorizations}
 	r.AnyAccount = v.AnyAccount
+	r.Events, r.PushEvents = v.Events, v.PushEvents
+	if r.Events == nil {
+		r.Events = []string{}
+	}
 	r.Gaps = make([]adminGap, len(v.Gaps))
 	for i, g := range v.Gaps {
 		r.Gaps[i] = adminGap{g.ID, g.Account, g.Missing}

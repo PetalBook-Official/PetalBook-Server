@@ -1,0 +1,222 @@
+package api_test
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+	"testing"
+	"time"
+
+	"petalbook.app/server/internal/githubapp"
+	"petalbook.app/server/internal/githubapp/githubapptest"
+	"petalbook.app/server/internal/spaces"
+	"petalbook.app/server/internal/store"
+)
+
+var hookSecret = strings.Repeat("ab12", 16)
+
+func pushOpts() accOpts {
+	o := remoteOpts(&netSwitch{}, []string{"*"}, true)
+	prev := o.spaces
+	o.spaces = func(so *spaces.Options) { prev(so); so.PushURL = "https://notes.example.test" }
+	return o
+}
+
+// hookFx is a space that follows a bare repository, and a hook of a forge for it.
+type hookFx struct {
+	c   *client
+	sid string
+	id  string // the hook's id
+}
+
+func newHookFx(t *testing.T, a *acc, kind string) *hookFx {
+	t.Helper()
+	c := a.setup("kazuha", pw)
+	sid := c.personalSpace()
+	c.do("PUT", "/api/spaces/"+sid+"/remote", connectBody(bareRemote(t))).want(t, 200, "")
+	sealed, err := a.mgr.Secrets().Seal(sid, "hook-secret", []byte(hookSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &hookFx{c: c, sid: sid, id: "hook-" + kind + "-0123456789abcdef"}
+	err = store.PutRemotePush(context.Background(), a.st.Q(), store.RemotePush{SpaceID: sid, HookID: f.id, Kind: kind, ForgeHook: "7", SecretEnc: sealed, Created: a.clock.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *hookFx) deliver(a *acc, body string, headers ...string) result {
+	return a.newClient("").do("POST", "/api/hooks/"+f.id, body, headers...)
+}
+
+func (f *hookFx) lastDelivery(t *testing.T, a *acc) time.Time {
+	t.Helper()
+	p, err := store.GetRemotePush(context.Background(), a.st.Q(), f.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.LastDelivery
+}
+
+func hmacHex(body string) string {
+	m := hmac.New(sha256.New, []byte(hookSecret))
+	m.Write([]byte(body))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+const pushBody = `{"ref":"refs/heads/main","after":"0123456789012345678901234567890123456789"}`
+
+// Each forge's signature is checked before the body is looked at: the right one
+// makes a delivery (204); a wrong, a missing and another forge's one is 401 and
+// records nothing.
+func TestHookDeliveriesAreCheckedByEachForgesSignature(t *testing.T) {
+	t.Parallel()
+	good := map[string][]string{
+		"github": {"X-Hub-Signature-256", githubapp.Sign(hookSecret, []byte(pushBody)), "X-GitHub-Event", "push"},
+		"gitea":  {"X-Gitea-Signature", hmacHex(pushBody), "X-Gitea-Event", "push"},
+		"gitlab": {"X-Gitlab-Token", hookSecret, "X-Gitlab-Event", "Push Hook"},
+	}
+	bad := map[string][][]string{
+		"github": {{"X-Hub-Signature-256", githubapp.Sign("another", []byte(pushBody))}, {"X-Hub-Signature-256", "sha256=zz"}, {"X-Gitea-Signature", hmacHex(pushBody)}, {}},
+		"gitea":  {{"X-Gitea-Signature", strings.Repeat("0", 64)}, {"X-Gitea-Signature", "nothex"}, {"X-Hub-Signature-256", githubapp.Sign(hookSecret, []byte(pushBody))}, {}},
+		"gitlab": {{"X-Gitlab-Token", "nope"}, {"X-Gitlab-Token", hookSecret + "x"}, {"X-Gitea-Signature", hmacHex(pushBody)}, {}},
+	}
+	for kind := range good {
+		t.Run(kind, func(t *testing.T) {
+			eachAccounts(t, pushOpts(), func(t *testing.T, a *acc) {
+				f := newHookFx(t, a, kind)
+				for _, h := range bad[kind] {
+					f.deliver(a, pushBody, h...).want(t, 401, "unauthenticated")
+				}
+				if d := f.lastDelivery(t, a); !d.IsZero() {
+					t.Fatalf("a refused delivery was recorded: %v", d)
+				}
+				// A body that is not JSON is refused for its signature first, never parsed.
+				f.deliver(a, "{", bad[kind][0]...).want(t, 401, "unauthenticated")
+				f.deliver(a, pushBody, good[kind]...).want(t, 204, "")
+				if d := f.lastDelivery(t, a); d.IsZero() {
+					t.Fatal("a good delivery was not recorded")
+				}
+			})
+		})
+	}
+}
+
+// An unknown hook is 404 and nothing is written; a body over 25 MiB is 413
+// (a good signature or not, nothing of it is parsed).
+func TestHookDeliveriesToAnUnknownHookOrWithATooBigBodyAreRefused(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pushOpts(), func(t *testing.T, a *acc) {
+		f := newHookFx(t, a, "gitlab")
+		a.newClient("").do("POST", "/api/hooks/no-such-hook", pushBody, "X-Gitlab-Token", hookSecret).want(t, 404, "not_found")
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM remote_pushes WHERE last_delivery <> 0 OR pushed_at <> 0`); n != 0 {
+			t.Fatalf("%d rows were written", n)
+		}
+		big := `{"ref":"` + strings.Repeat("a", 25<<20) + `"}`
+		f.deliver(a, big, "X-Gitlab-Token", hookSecret).want(t, 413, "too_large")
+		if d := f.lastDelivery(t, a); !d.IsZero() {
+			t.Fatal("recorded")
+		}
+		// Just under the cap is read (and refused or taken on its signature).
+		f.deliver(a, `{"ref":"`+strings.Repeat("a", 1<<20)+`"}`, "X-Gitlab-Token", "nope").want(t, 401, "unauthenticated")
+	})
+}
+
+// At most 60 deliveries a minute from an address; the next is 429 and the
+// window passes.
+func TestHookDeliveriesAreLimitedPerAddress(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pushOpts(), func(t *testing.T, a *acc) {
+		f := newHookFx(t, a, "gitlab")
+		c := a.newClient("203.0.113.9")
+		for i := 0; i < 60; i++ {
+			c.do("POST", "/api/hooks/"+f.id, pushBody, "X-Gitlab-Token", hookSecret).want(t, 204, "")
+		}
+		r := c.do("POST", "/api/hooks/"+f.id, pushBody, "X-Gitlab-Token", hookSecret).want(t, 429, "rate_limited")
+		if r.resp.Header.Get("Retry-After") == "" {
+			t.Fatal("no Retry-After")
+		}
+		// Another address is not held back by it, and the first one is let in again later.
+		a.newClient("203.0.113.10").do("POST", "/api/hooks/"+f.id, pushBody, "X-Gitlab-Token", hookSecret).want(t, 204, "")
+		a.clock.Advance(2 * time.Minute)
+		c.do("POST", "/api/hooks/"+f.id, pushBody, "X-Gitlab-Token", hookSecret).want(t, 204, "")
+	})
+}
+
+// The body is used only to skip other branches; a ping (no ref) is a delivery.
+func TestAHookDeliveryForAnotherBranchOrAPingOnlyCounts(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pushOpts(), func(t *testing.T, a *acc) {
+		f := newHookFx(t, a, "gitlab")
+		for _, body := range []string{`{"ref":"refs/heads/other","after":"x"}`, `{"zen":"keep it logically awesome"}`, `[]`} {
+			f.deliver(a, body, "X-Gitlab-Token", hookSecret).want(t, 204, "")
+		}
+		if d := f.lastDelivery(t, a); d.IsZero() {
+			t.Fatal("not counted")
+		}
+		p, _ := store.GetRemotePush(context.Background(), a.st.Q(), f.sid)
+		if !p.PushedAt.IsZero() {
+			t.Fatalf("another branch marked the space: %+v", p)
+		}
+	})
+}
+
+// The remote says how the space learns of changes.
+func TestTheRemoteSaysHowItLearnsOfChanges(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pushOpts(), func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		sid := c.personalSpace()
+		r := c.do("PUT", "/api/spaces/"+sid+"/remote", connectBody(bareRemote(t))).want(t, 200, "")
+		u, _ := r.body["updates"].(map[string]any)
+		if u["mode"] != "poll" || u["reason"] != "plain_git" || u["via"] != nil || u["lastDelivery"] != nil {
+			t.Fatal(r.raw)
+		}
+		if g := c.do("GET", "/api/spaces/"+sid+"/remote", nil).want(t, 200, ""); g.raw != r.raw {
+			t.Fatal(g.raw)
+		}
+	})
+	eachAccounts(t, remoteOpts(&netSwitch{}, []string{"*"}, true), func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		sid := c.personalSpace()
+		r := c.do("PUT", "/api/spaces/"+sid+"/remote", connectBody(bareRemote(t))).want(t, 200, "")
+		if u, _ := r.body["updates"].(map[string]any); u["mode"] != "poll" || u["reason"] != "no_public_url" {
+			t.Fatal(r.raw)
+		}
+	})
+}
+
+// The App's push for a repository no space follows is answered 204 and
+// nothing is done; the signature is checked first.
+func TestAnAppPushForAnUnfollowedRepositoryIsAnsweredAndIgnored(t *testing.T) {
+	t.Parallel()
+	o := pushOpts()
+	o.github = true
+	eachAccounts(t, o, func(t *testing.T, a *acc) {
+		f := ghTenFx(t, a)
+		body := []byte(`{"ref":"refs/heads/main","after":"abc","repository":{"id":424242424}}`)
+		e := githubapptest.Event{Name: "push", Body: body, Signature: githubapp.Sign(a.fake.WebhookSecret, body)}
+		deliverGitHub(t, a, e).want(t, 204, "")
+		e.Signature = githubapp.Sign("another", body)
+		deliverGitHub(t, a, e).want(t, 401, "unauthenticated")
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM remote_pushes WHERE last_delivery <> 0`); n != 0 {
+			t.Fatalf("%d rows", n)
+		}
+		// GET /api/admin/providers/github says which events the App has.
+		g := f.root.do("GET", "/api/admin/providers/github", nil).want(t, 200, "")
+		if ev, _ := g.body["events"].([]any); len(ev) != 1 || ev[0] != "push" || g.body["pushEvents"] != true {
+			t.Fatal(g.raw)
+		}
+		a.fake.AppEvents = []string{"installation"}
+		if err := a.ghsvc.RefreshEvents(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		g = f.root.do("GET", "/api/admin/providers/github", nil).want(t, 200, "")
+		if g.body["pushEvents"] != false {
+			t.Fatal(g.raw)
+		}
+	})
+}

@@ -222,6 +222,11 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 		m.markDisabled(id, was)
 		return nil, err
 	}
+	// Its hook at the forge goes with it (best effort, while the credential
+	// that made it can still be had); a restored space makes another when it is next pulled.
+	if old, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); err == nil && old.Connected() {
+		m.dropHook(ctx, old)
+	}
 	root, state := m.paths(id)
 	var dirs []string
 	if pathExists(root) {

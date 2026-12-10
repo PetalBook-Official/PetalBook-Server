@@ -66,6 +66,8 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// A forge's webhook of a space's remote (5.6): public, signed; no session or token matters.
+	"POST /api/hooks/{hook}": {"ok", "ok", "ok", "403 token_scope"},
 	// The space's own values of the automatic cleanup of attachments: read by whoever reads the space (a token too),
 	// changed by those who manage it; a token cannot change it.
 	"GET /api/spaces/{space}/attachments/auto-cleanup": {"403 no_permission", "403 no_permission", "ok", "ok"},

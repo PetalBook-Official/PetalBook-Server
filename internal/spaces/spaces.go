@@ -314,6 +314,15 @@ type Options struct {
 	// TargetSweepEvery is how often the repositories made at storage targets that
 	// no space took are looked at while serving (5 minutes when 0).
 	TargetSweepEvery time.Duration
+
+	// PushURL is the server's public address; push notifications are set up
+	// only when it is https (push.go). AppPush says the GitHub App's push events
+	// reach the server. PushSafety is how often a space told of pushes is polled
+	// anyway (default DefaultPushSafety), PushSilent how long a hook may be
+	// silent while the server pushes (default DefaultPushSilent).
+	PushURL                string
+	AppPush                func(ctx context.Context) bool
+	PushSafety, PushSilent time.Duration
 }
 
 // Defaults for closing spaces that are not in use.
@@ -343,8 +352,12 @@ type opening struct {
 	last     time.Time     // when it was last acquired or released
 	closing  chan struct{} // set while it is being closed; closed when that is done
 	nextPull time.Time     // when the remote is pulled next; zero for a local space
-	cost     int64         // its memory as last estimated (see refreshCosts)
-	phase    string        // while it is opened: the phase of its index rebuild, if one is needed ("" if not)
+	pushed   bool          // a push notification made it due since the pull loop last took it (push.go)
+	own      []string      // the last commits the server pushed itself (push.go)
+	// serverNoted is when the server's own push was last written down (push.go).
+	serverNoted time.Time
+	cost        int64  // its memory as last estimated (see refreshCosts)
+	phase       string // while it is opened: the phase of its index rebuild, if one is needed ("" if not)
 }
 
 // Manager is safe for concurrent use.
@@ -391,6 +404,8 @@ type Manager struct {
 	room     roomState       // the uploads' view of the sizes of spaces near their limit (sizes.go)
 	remoteMu sync.Mutex      // one connect, disconnect or key change at a time
 	pullWake chan struct{}   // a space with a remote was just opened: pull it now
+	// hookTried is when a space's hook was last tried (push.go; guarded by mu).
+	hookTried map[string]time.Time
 
 	st      storageState   // the storage policy (storage.go) and its caches
 	ev      evictState     // eviction and restoring (evict.go)

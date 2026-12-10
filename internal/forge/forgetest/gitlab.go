@@ -132,6 +132,18 @@ func (f *Fake) serveGitLab(w http.ResponseWriter, r *http.Request, path string) 
 			return
 		}
 		writeJSON(w, 200, f.glProject(repo, me.Login))
+	case strings.HasPrefix(path, "/projects/") && strings.Contains(path, "/hooks"):
+		rest := strings.TrimPrefix(path, "/projects/")
+		key, tail, _ := strings.Cut(rest, "/hooks")
+		repo := f.repoByKeyLocked(key)
+		switch {
+		case tail == "" && r.Method == http.MethodPost:
+			f.hookCreate(w, r, me, repo, true)
+		case strings.HasPrefix(tail, "/") && r.Method == http.MethodDelete:
+			f.hookDelete(w, me, repo, strings.TrimPrefix(tail, "/"))
+		default:
+			glJSONError(w, 404, "404 Not Found")
+		}
 	default:
 		glJSONError(w, 404, "404 Not Found")
 	}

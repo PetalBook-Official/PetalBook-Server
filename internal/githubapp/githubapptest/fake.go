@@ -221,6 +221,9 @@ type Fake struct {
 	// AppPerms is what the App has: GET /app says so and installation tokens
 	// may not ask for more.
 	AppPerms map[string]string
+	// AppEvents are the webhook events the App subscribes to, as GET /app says
+	// (default: push).
+	AppEvents []string
 	// Public is whether the App can be installed on any account, as GET /app
 	// says; nil leaves it out (GitHub does not always say).
 	Public *bool
@@ -277,6 +280,7 @@ type Fake struct {
 	accounts map[string]*Account // lower login
 	installs map[int64]*Install
 	repos    map[string]*Repo // lower "owner/name"
+	hooks    map[int64]*Hook
 	inst     map[string]*instToken
 	users    map[string]*userToken
 	refresh  map[string]*refreshToken
@@ -303,8 +307,8 @@ func New(t testing.TB, clock Clocker) *Fake {
 	f := &Fake{t: t, Clock: clock, Public: &yes, AppID: 424242, Slug: "petalbook-notes", Name: "PetalBook Notes",
 		ClientID: "Iv23liFakeClientId", ClientSecret: "fake-client-secret-0123456789", Key: sharedKey(), nextID: 1000,
 		AppPerms:      map[string]string{"administration": "write", "contents": "write", "metadata": "read"},
-		WebhookSecret: "fake-webhook-secret-0123456789",
-		accounts:      map[string]*Account{}, installs: map[int64]*Install{}, repos: map[string]*Repo{},
+		WebhookSecret: "fake-webhook-secret-0123456789", AppEvents: []string{"push"}, hooks: map[int64]*Hook{},
+		accounts: map[string]*Account{}, installs: map[int64]*Install{}, repos: map[string]*Repo{},
 		inst: map[string]*instToken{}, users: map[string]*userToken{}, refresh: map[string]*refreshToken{}, codes: map[string]*code{}, mcodes: map[string]*manifestCode{},
 		gitRoot: t.TempDir()}
 	if gitBin, err := gitstore.Path(); err == nil {
@@ -576,7 +580,7 @@ func (f *Fake) convertManifest(w http.ResponseWriter, c string) {
 	writeJSON(w, 201, map[string]any{"id": f.AppID, "slug": f.Slug, "name": name, "client_id": f.ClientID,
 		"client_secret": f.ClientSecret, "webhook_secret": f.WebhookSecret, "pem": f.KeyPEM(),
 		"html_url": "https://github.com/apps/" + f.Slug, "owner": map[string]any{"login": "kazuhahub", "id": 1, "type": "Organization"},
-		"permissions": f.AppPerms})
+		"permissions": f.AppPerms, "events": f.AppEvents})
 }
 
 // Deny is the redirect when the user cancels.
@@ -969,7 +973,7 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		body := map[string]any{"id": f.AppID, "slug": f.Slug, "name": f.Name, "client_id": f.ClientID,
 			"html_url": "https://github.com/apps/" + f.Slug, "owner": map[string]any{"login": "kazuhahub", "id": 1, "type": "Organization"},
-			"permissions": f.AppPerms}
+			"permissions": f.AppPerms, "events": f.AppEvents}
 		if f.Public != nil {
 			body["public"] = *f.Public
 		}
@@ -1018,6 +1022,8 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 		f.getRepoByID(w, p, seg[1])
 	case r.Method == "GET" && len(seg) >= 5 && seg[0] == "repos" && seg[3] == "contents":
 		f.getContents(w, p, seg[1], seg[2], strings.Join(seg[4:], "/"))
+	case len(seg) >= 4 && seg[0] == "repos" && seg[3] == "hooks" && (r.Method == "POST" && len(seg) == 4 || r.Method == "DELETE" && len(seg) == 5):
+		f.serveHook(w, r, p, seg)
 	case r.Method == "DELETE" && len(seg) == 3 && seg[0] == "repos":
 		f.deleteRepo(w, p, seg[1], seg[2])
 	case r.Method == "PUT" && len(seg) == 4 && seg[0] == "repos" && seg[3] == "topics":
