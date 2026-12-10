@@ -210,7 +210,7 @@ func SetPublicSlugs(ctx context.Context, q Q, spaceID string, slugs map[string]s
 		for _, p := range cur {
 			if want, ok := slugs[p.PageID]; ok && want != p.Slug {
 				moving[p.PageID] = p.Slug
-				if _, err := q.Exec(ctx, `UPDATE public_pages SET slug = ? WHERE space_id = ? AND page_id = ?`, "\x00"+p.PageID, spaceID, p.PageID); err != nil {
+				if _, err := q.Exec(ctx, `UPDATE public_pages SET slug = ? WHERE space_id = ? AND page_id = ?`, "\x01"+p.PageID, spaceID, p.PageID); err != nil {
 					return err
 				}
 			}
