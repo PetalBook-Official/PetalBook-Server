@@ -563,87 +563,108 @@ func (s *Store) UpdateTenant(ctx context.Context, t Tenant) error {
 // expire and are pruned as any other. The audit log keeps its rows:
 // its tenant_id is not a foreign key.
 func (s *Store) DeleteTenant(ctx context.Context, id string) error {
+	err := s.Tx(ctx, func(q Q) error { return deleteTenantRows(ctx, q, id) })
+	if err != nil {
+		return err
+	}
+	return s.loadTenantState(ctx)
+}
+
+// PurgeMergedTenant deletes the item of an organisation that was merged away and
+// the organisation with it, in one transaction: ErrTenantNotEmpty (nothing
+// changed) while anything else of it is left, other items of the recycle bin
+// included.
+func (s *Store) PurgeMergedTenant(ctx context.Context, item, tenant string) error {
 	err := s.Tx(ctx, func(q Q) error {
-		c, err := CountTenantRows(ctx, q, id)
-		if err != nil {
+		if err := DeleteRecycleItem(ctx, q, item); err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if c.Users+c.Spaces+c.Groups+c.Invites+c.Recycle > 0 {
-			return &ErrTenantNotEmpty{c.Users, c.Spaces, c.Groups, c.Invites, c.Recycle}
-		}
-		if _, err := q.Exec(ctx, `DELETE FROM layered_settings WHERE layer IN ('tenant', 'site') AND layer_id = ?`, id); err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx, `DELETE FROM secrets WHERE scope = 'tenant' AND tenant_id = ?`, id); err != nil {
-			return err
-		}
-		if _, err := BumpSettingsRev(ctx, q); err != nil {
-			return err
-		}
-		// Providers shared with it are not any more, and the GitHub
-		// installations it connected are no one's.
-		if _, err := q.Exec(ctx, `DELETE FROM provider_shares WHERE tenant_id = ?`, id); err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx, `DELETE FROM provider_installations WHERE owner_tenant = ?`, id); err != nil {
-			return err
-		}
-		// Its own storage targets (no foreign key on the owner; their sharing goes
-		// with them), unless a remote still names one.
-		var used int
-		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM remotes WHERE target_id IN (SELECT id FROM storage_targets WHERE owner = ?) LIMIT 1) r`, id).Scan(&used); err != nil {
-			return err
-		}
-		if used > 0 {
-			return ErrTenantTargetInUse
-		}
-		if _, err := q.Exec(ctx, `DELETE FROM storage_targets WHERE owner = ?`, id); err != nil {
-			return err
-		}
-		// Its custom roles, and the grants of any role held in it, go with it.
-		if _, err := q.Exec(ctx, `DELETE FROM role_grants WHERE tenant_id = ?`, id); err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx, `DELETE FROM roles WHERE tenant_id = ?`, id); err != nil {
-			return err
-		}
-		// Pending registrations are deleted with it, and what people agreed to of its terms.
-		if _, err := q.Exec(ctx, `DELETE FROM registrations WHERE tenant_id = ?`, id); err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx, `DELETE FROM terms_acceptances WHERE layer = ?`, id); err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx, `DELETE FROM terms_notices WHERE layer = ?`, id); err != nil {
-			return err
-		}
-		// The providers the tenant owns go (their linked accounts with them); one that
-		// put new accounts here goes back to the default tenant.
-		if err := deleteProviderRows(ctx, q, `owner = ?`, id); err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx, `UPDATE providers SET jit_tenant = ? WHERE jit_tenant = ?`, DefaultTenantID, id); err != nil {
-			return err
-		}
-		for _, st := range []string{
-			`UPDATE jobs SET tenant_id = '` + DefaultTenantID + `', site_only = 1 WHERE tenant_id = ?`,
-			`DELETE FROM usage WHERE tenant_id = ?`,
-		} {
-			if _, err := q.Exec(ctx, st, id); err != nil {
-				return err
-			}
-		}
-		// The notices waiting to be sent by its sender or charged to it.
-		if _, err := q.Exec(ctx, `DELETE FROM mail_outbox WHERE route = ? OR owner = ?`, id, id); err != nil {
-			return err
-		}
-		res, err := q.Exec(ctx, `DELETE FROM tenants WHERE id = ?`, id)
-		return oneRow(res, err)
+		return deleteTenantRows(ctx, q, tenant)
 	})
 	if err != nil {
 		return err
 	}
 	return s.loadTenantState(ctx)
+}
+
+// deleteTenantRows is DeleteTenant's work, in the transaction q is.
+func deleteTenantRows(ctx context.Context, q Q, id string) error {
+	c, err := CountTenantRows(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	if c.Users+c.Spaces+c.Groups+c.Invites+c.Recycle > 0 {
+		return &ErrTenantNotEmpty{c.Users, c.Spaces, c.Groups, c.Invites, c.Recycle}
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM layered_settings WHERE layer IN ('tenant', 'site') AND layer_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM secrets WHERE scope = 'tenant' AND tenant_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := BumpSettingsRev(ctx, q); err != nil {
+		return err
+	}
+	// Providers shared with it are not any more, and the GitHub
+	// installations it connected are no one's.
+	if _, err := q.Exec(ctx, `DELETE FROM provider_shares WHERE tenant_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM provider_installations WHERE owner_tenant = ?`, id); err != nil {
+		return err
+	}
+	// Its own storage targets (no foreign key on the owner; their sharing goes
+	// with them), unless a remote still names one.
+	var used int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM remotes WHERE target_id IN (SELECT id FROM storage_targets WHERE owner = ?) LIMIT 1) r`, id).Scan(&used); err != nil {
+		return err
+	}
+	if used > 0 {
+		return ErrTenantTargetInUse
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM storage_targets WHERE owner = ?`, id); err != nil {
+		return err
+	}
+	// Its custom roles, and the grants of any role held in it, go with it.
+	if _, err := q.Exec(ctx, `DELETE FROM role_grants WHERE tenant_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM roles WHERE tenant_id = ?`, id); err != nil {
+		return err
+	}
+	// Pending registrations are deleted with it, and what people agreed to of its terms.
+	if _, err := q.Exec(ctx, `DELETE FROM registrations WHERE tenant_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM terms_acceptances WHERE layer = ?`, id); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM terms_notices WHERE layer = ?`, id); err != nil {
+		return err
+	}
+	// The providers the tenant owns go (their linked accounts with them); one that
+	// put new accounts here goes back to the default tenant.
+	if err := deleteProviderRows(ctx, q, `owner = ?`, id); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `UPDATE providers SET jit_tenant = ? WHERE jit_tenant = ?`, DefaultTenantID, id); err != nil {
+		return err
+	}
+	for _, st := range []string{
+		`UPDATE jobs SET tenant_id = '` + DefaultTenantID + `', site_only = 1 WHERE tenant_id = ?`,
+		`DELETE FROM notifications WHERE tenant_id = ?`,
+		`DELETE FROM usage WHERE tenant_id = ?`,
+	} {
+		if _, err := q.Exec(ctx, st, id); err != nil {
+			return err
+		}
+	}
+	// The notices waiting to be sent by its sender or charged to it.
+	if _, err := q.Exec(ctx, `DELETE FROM mail_outbox WHERE route = ? OR owner = ?`, id, id); err != nil {
+		return err
+	}
+	res, err := q.Exec(ctx, `DELETE FROM tenants WHERE id = ?`, id)
+	return oneRow(res, err)
 }
 
 func tenantOrDefault(id string) string {

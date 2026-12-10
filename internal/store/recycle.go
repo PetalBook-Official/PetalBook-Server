@@ -62,6 +62,9 @@ func recycleStateOf(jobID, kind string) string {
 const (
 	RecycleSpace = "space"
 	RecycleUser  = "user"
+	// RecycleTenant is an organisation that was merged into another (5.14 part 3):
+	// disabled, empty, and deleted with its settings when its days are over.
+	RecycleTenant = "tenant"
 )
 
 var (
@@ -245,7 +248,7 @@ func RecycleStuck(ctx context.Context, q Q) ([]RecycleItem, error) {
 // user's own item waits for the spaces recycled with them to go first (they
 // are older or equal, and purged first, as they are found first).
 func NextExpiredRecycle(ctx context.Context, q Q, before time.Time) (it *RecycleItem, ok bool, err error) {
-	it, err = scanRecycle(q.QueryRow(ctx, `SELECT `+recycleCols+` FROM recycle_items WHERE deleted_at < ? AND job_id = '' ORDER BY deleted_at, CASE kind WHEN 'space' THEN 0 ELSE 1 END, id LIMIT 1`, ms(before)), false)
+	it, err = scanRecycle(q.QueryRow(ctx, `SELECT `+recycleCols+` FROM recycle_items WHERE deleted_at < ? AND job_id = '' AND (kind <> 'tenant' OR NOT EXISTS (SELECT 1 FROM recycle_items o WHERE o.tenant_id = recycle_items.tenant_id AND o.id <> recycle_items.id)) ORDER BY deleted_at, CASE kind WHEN 'space' THEN 0 WHEN 'user' THEN 1 ELSE 2 END, id LIMIT 1`, ms(before)), false)
 	if errors.Is(err, ErrNotFound) {
 		return nil, false, nil
 	}
@@ -957,4 +960,31 @@ func row0(t tableRows, i int) any {
 func RecycleBytes(ctx context.Context, q Q) (n int64, err error) {
 	err = q.QueryRow(ctx, `SELECT COALESCE(SUM(bytes), 0) FROM recycle_items`).Scan(&n)
 	return
+}
+
+// RecycleMergedTenant puts the organisation that was merged away in the recycle
+// bin: one item, kind tenant, that holds nothing but its name (the organisation's
+// own rows stay where they are, disabled). It is deleted, with the organisation,
+// after recycle.days. It does nothing when the organisation has its item already
+// (a merge taken up again), and reports whether it made one.
+func RecycleMergedTenant(ctx context.Context, q Q, id, tenant, name, by, byName, reason string, now time.Time) (made bool, err error) {
+	err = atomically(ctx, q, func(q Q) error {
+		var n int
+		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM recycle_items WHERE tenant_id = ? AND kind = 'tenant'`, tenant).Scan(&n); err != nil || n > 0 {
+			return err
+		}
+		_, err := q.Exec(ctx, `INSERT INTO recycle_items(id, tenant_id, kind, name, name_key, deleted_at, deleted_by, deleted_by_name, reason) VALUES (?, ?, 'tenant', ?, ?, ?, ?, ?, ?)`,
+			id, tenant, name, FoldName(name), ms(now), by, byName, reason)
+		made = err == nil
+		return err
+	})
+	return made, err
+}
+
+// HasMergedTenantItem says whether the organisation has been put in the recycle
+// bin by a merge.
+func HasMergedTenantItem(ctx context.Context, q Q, tenant string) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM recycle_items WHERE tenant_id = ? AND kind = 'tenant'`, tenant).Scan(&n)
+	return n > 0, err
 }

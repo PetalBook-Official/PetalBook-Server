@@ -506,3 +506,37 @@ func (s *Service) Reconcile(ctx context.Context, spaceID string) {
 		s.Request(spaceID)
 	}
 }
+
+// TurnOff turns the space's public pages off for good, as a person saving a
+// section with no name and no target would: the section is committed to the
+// space (by is credited), the rows go, what is served stops at once, and what was
+// pushed to GitHub Pages is taken away by the sweep that does that for a target
+// no space holds. It reports whether anything was on. An administrator's takedown
+// is not touched. A space that publishes nowhere is left alone.
+func (s *Service) TurnOff(ctx context.Context, spaceID string, by space.Author) (bool, error) {
+	row, err := store.GetPublish(ctx, s.opt.Store.Q(), spaceID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if row.Slug == "" && !row.Site && !row.Github.On() {
+		return false, nil
+	}
+	sp, release, err := s.opt.Spaces.AcquireQuiet(ctx, spaceID)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	tenant, err := store.SpaceTenantAny(ctx, s.opt.Store.Q(), spaceID)
+	if err != nil {
+		return false, err
+	}
+	cfg := SectionOf(sp)
+	cfg.Site, cfg.Slug, cfg.GithubPages = false, "", nil
+	if _, err := s.SetSection(ctx, &spaces.Handle{Space: sp, Info: spaces.Info{ID: spaceID, TenantID: tenant}}, by, "", cfg); err != nil {
+		return false, err
+	}
+	return true, nil
+}
