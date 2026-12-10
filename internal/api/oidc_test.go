@@ -79,7 +79,11 @@ func (f *fakeIDP) beginAt(t *testing.T, c *client, startPath, callbackPath, who 
 		t.Fatalf("the provider answered %d", resp.StatusCode)
 	}
 	loc, err := url.Parse(resp.Header.Get("Location"))
-	if err != nil || loc.Scheme+"://"+loc.Host != testPublic || loc.Path != callbackPath {
+	back := testPublic
+	if c.host != "" {
+		back = "https://" + c.host // a client on an organisation's host is called back there (5.14)
+	}
+	if err != nil || loc.Scheme+"://"+loc.Host != back || loc.Path != callbackPath {
 		t.Fatalf("redirect back to %v", resp.Header.Get("Location"))
 	}
 	return attempt{start: r, cb: loc.RequestURI(), state: loc.Query().Get("state")}

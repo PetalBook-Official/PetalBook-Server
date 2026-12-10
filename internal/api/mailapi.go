@@ -51,6 +51,10 @@ func langOf(c *call, body string) string {
 // tenant when none); an unknown or disabled one is answered as not found.
 func (s *server) tenantOfRequest(c *call, slug string) (string, bool) {
 	if slug == "" {
+		// On an organisation's host the page is that organisation's.
+		if t := hostTenantOf(c.r.Context()); t != "" {
+			return t, true
+		}
 		return store.DefaultTenantID, true
 	}
 	r, ok := s.publicTenant(c, slug)

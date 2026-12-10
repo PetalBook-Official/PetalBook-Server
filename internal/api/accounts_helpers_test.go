@@ -36,6 +36,7 @@ import (
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
+	"petalbook.app/server/internal/tenanthosts"
 	"petalbook.app/server/internal/tokens"
 )
 
@@ -87,6 +88,8 @@ type acc struct {
 	// recheck is run by the tests, RecheckDue).
 	dns     *domainstest.Fake
 	domains *domains.Service
+	// hosts is the organisations' hosts (accOpts.hostBase, accOpts.hosts); nil without.
+	hosts *tenanthosts.Service
 	// noAutoEmergency turns off the emergency account a request that turns an organisation's
 	// signin.ssoOnly on is given when it has none (emergency_helpers_test.go).
 	noAutoEmergency bool
@@ -126,6 +129,13 @@ type accOpts struct {
 	avatars *avatar.Fetcher
 	// api adjusts the handler's options.
 	api func(*api.Options)
+	// hostBase gives the server --tenant-host-base (and the service of the
+	// organisations' hosts, as the command makes it); hosts gives it that
+	// service without a base (organisations may prove hosts of their own).
+	hostBase string
+	hosts    bool
+	// publish is --publish-url.
+	publish string
 }
 
 func needGit(t *testing.T) {
@@ -230,6 +240,13 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	if o.spaces != nil {
 		o.spaces(&sopt)
 	}
+	var hosts *tenanthosts.Service
+	if o.hostBase != "" || o.hosts {
+		// The hooks of a space are made for its organisation's host (the service is made below, once the
+		// domains are).
+		sopt.PushURL = o.public
+		sopt.PushURLFor = func(ctx context.Context, id string) string { return hosts.URLForSpace(ctx, id) }
+	}
 	mgr, err := spaces.NewAccounts(sopt)
 	if err != nil {
 		t.Fatal(err)
@@ -242,9 +259,18 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	log := slog.New(slog.NewTextHandler(testWriter{t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	dns := domainstest.New()
 	dom := domains.New(domains.Options{Store: st, Resolver: dns, SiteHost: api.SiteHostOf(o.public), Now: clk.Now, Logger: log})
+	if o.hostBase != "" || o.hosts {
+		hosts = tenanthosts.New(tenanthosts.Options{Store: st, Domains: dom, Resolver: dns, AppURL: o.public, PublishURL: o.publish, Base: o.hostBase, Now: clk.Now, Logger: log})
+		if err := hosts.Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cfg := auth.Config{Logger: log, Store: st, Spaces: mgr, PublicURL: o.public, TrustedProxies: trusted, HTTPClient: o.httpc,
 		Password: fastPasswords, Now: clk.Now, OrgDomains: dom.OfTenant, ManagedDomain: dom.Managed,
 		RouteDomain: dom.Route, RoutedProviders: dom.RoutedProviders, JoinDomain: dom.Join, JoiningTenants: dom.JoiningTenants}
+	if hosts != nil {
+		cfg.URLFor, cfg.ServesHost = hosts.URLFor, hosts.Serves
+	}
 	if o.mod != nil {
 		o.mod(&cfg)
 	}
@@ -312,7 +338,7 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 		}
 	}
 	opts := api.Options{Logger: log, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tok, OAuth: oa, PublicURL: o.public, Version: "test-1", DailyFetch: o.dailyFetch, Connections: reg, Now: clk.Now, PrefsQuiet: o.prefsQuiet,
-		Domains: dom, Avatars: o.avatars}
+		Domains: dom, Avatars: o.avatars, Hosts: hosts, PublishURL: o.publish}
 	if o.maxSpaces > 0 {
 		n := o.maxSpaces // --max-spaces given: the site's quota.spacesPerPerson
 		opts.MaxSpaces = &n
@@ -324,12 +350,14 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	// Registered after the manager's: cleanups run last first, so the handler's
 	// background work has ended before the spaces under it are closed.
 	t.Cleanup(h.Close)
-	return &acc{apiOpts: opts, t: t, dir: dir, st: st, mgr: mgr, auth: svc, drafts: drf, tokens: tok, oauth: oa, clock: clk, h: h, public: o.public, fake: fake, ghsvc: ghsvc, linkTokens: linkTokens, gl: gl, gt: gt, fm: fm, dns: dns, domains: dom}
+	return &acc{apiOpts: opts, t: t, dir: dir, st: st, mgr: mgr, auth: svc, drafts: drf, tokens: tok, oauth: oa, clock: clk, h: h, public: o.public, fake: fake, ghsvc: ghsvc, linkTokens: linkTokens, gl: gl, gt: gt, fm: fm, dns: dns, domains: dom, hosts: hosts}
 }
 
 // client is a browser: it keeps cookies and has an address.
 type client struct {
-	a       *acc
+	a *acc
+	// host is the Host the client addresses (the app's when empty).
+	host    string
 	cookies map[string]*http.Cookie
 	ip      string
 	headers map[string]string
@@ -370,6 +398,9 @@ func (c *client) do(method, path string, body any, extra ...string) result {
 	}
 	req := httptest.NewRequest(method, path, rdr)
 	req.Host = strings.TrimPrefix(strings.TrimPrefix(c.a.public, "https://"), "http://")
+	if c.host != "" {
+		req.Host = c.host
+	}
 	req.RemoteAddr = c.ip + ":4321"
 	if method != "GET" && method != "HEAD" {
 		req.Header.Set("Content-Type", "application/json")

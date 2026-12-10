@@ -213,6 +213,10 @@ func (s *server) currentTenant(c *call) (string, bool) {
 	if only := auth.ScopedTo(c.p); only != "" {
 		return only, true
 	}
+	// On an organisation's host the app opens in that organisation, unless the request names another.
+	if t := hostTenantOf(c.r.Context()); t != "" && mayAct(c.p, t) && s.knownTenant(t) {
+		return t, true
+	}
 	if t := c.p.CurrentTenant; t != "" && mayAct(c.p, t) && s.knownTenant(t) {
 		return t, true
 	}

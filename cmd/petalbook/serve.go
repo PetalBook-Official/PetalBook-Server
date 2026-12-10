@@ -35,11 +35,13 @@ import (
 	"petalbook.app/server/internal/forge"
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/githubapp"
+	"petalbook.app/server/internal/hostname"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/tenanthosts"
 	"petalbook.app/server/internal/tokens"
 )
 
@@ -52,7 +54,9 @@ type serveConfig struct {
 	profile   string
 	publicURL string
 	// publishURL is --publish-url: the address that serves public pages alone.
-	publishURL                                 string
+	publishURL string
+	// tenantHostBase is --tenant-host-base: {slug}.<base> serves each organisation.
+	tenantHostBase                             string
 	trustedProxies                             []string
 	commitIdle, commitMax, draftIdle, draftMax time.Duration
 	// maxSpaces is how many spaces one user may own (0: no limit); spaceIdle
@@ -170,6 +174,7 @@ password, prefer PETALBOOK_DATABASE and note that the URL is never logged.`,
 	f.StringVar(&c.profile, "profile", "", "accounts mode: site defaults to seed on the first start, when the database is empty ("+strings.Join(settings.ProfileNames(), " or ")+"); later starts ignore the same profile and refuse a different one")
 	f.StringVar(&c.publicURL, "public-url", "", "accounts mode: the address people use, e.g. https://notes.example.com (decides whether cookies are Secure, and is accepted as the server's own origin; required for providers)")
 	f.StringVar(&c.publishURL, "publish-url", "", "accounts mode: serve public pages only on this host, e.g. https://pub.example.com (the app's host then sends /p/ there, and the app's cookies never go with a public page; needs --public-url)")
+	f.StringVar(&c.tenantHostBase, "tenant-host-base", "", "accounts mode: serve every organisation also at {slug}.<this host>, e.g. notes.example.com (a wildcard DNS name and certificate the operator provides; needs --public-url); an organisation's administrators may add hosts of their own, which a reverse proxy asks GET /api/tls/allowed?domain= about")
 	f.StringSliceVar(&c.trustedProxies, "trusted-proxy", nil, "address or CIDR of a reverse proxy whose X-Forwarded-For is believed when limiting sign-in attempts (repeatable, or comma-separated)")
 	f.StringVar(&c.name, "name", space.DefaultName, "single-user mode: display name; used when the space is created, otherwise space.yml decides unless this is given")
 	f.StringVar(&c.stateDir, "state-dir", "", "single-user mode: where the index and state database are kept (default: <space>/.git/petalbook-state)")
@@ -217,8 +222,10 @@ type checked struct {
 	publicURL string // normalised, no trailing slash; "" if none
 	// publishURL is the address of --publish-url, normalised; "" if none.
 	publishURL string
-	proxies    []netip.Prefix
-	accounts   bool
+	// tenantHostBase is --tenant-host-base, normalised (host[:port]); "" if none.
+	tenantHostBase string
+	proxies        []netip.Prefix
+	accounts       bool
 }
 
 // check validates the configuration without touching the disk or the network,
@@ -291,8 +298,8 @@ func (c serveConfig) check() (*checked, error) {
 		if c.githubAPI != "" || c.githubWeb != "" {
 			return nil, errors.New("--github-api-url and --github-url are for accounts mode (--data)")
 		}
-		if c.publicURL != "" || len(c.trustedProxies) > 0 || c.publishURL != "" {
-			return nil, errors.New("--public-url, --publish-url and --trusted-proxy are for accounts mode (--data)")
+		if c.publicURL != "" || len(c.trustedProxies) > 0 || c.publishURL != "" || c.tenantHostBase != "" {
+			return nil, errors.New("--public-url, --publish-url, --tenant-host-base and --trusted-proxy are for accounts mode (--data)")
 		}
 		return &out, nil
 	}
@@ -312,10 +319,44 @@ func (c serveConfig) check() (*checked, error) {
 			return nil, errors.New("--publish-url must be another host than --public-url: on the same one the app's cookies would be sent with public pages")
 		}
 	}
+	if c.tenantHostBase != "" {
+		if out.publicURL == "" {
+			return nil, errors.New("--tenant-host-base needs --public-url")
+		}
+		if out.tenantHostBase, err = parseHostBase(c.tenantHostBase); err != nil {
+			return nil, err
+		}
+		pu, _ := url.Parse(out.publicURL)
+		if out.tenantHostBase == hostname.Norm(pu.Host) {
+			return nil, errors.New("--tenant-host-base must be another host than --public-url: the organisations are served at {slug}.<base>")
+		}
+		if out.publishURL != "" {
+			if pb, _ := url.Parse(out.publishURL); pb != nil && strings.HasSuffix(hostname.Norm(pb.Host), "."+out.tenantHostBase) {
+				return nil, errors.New("--publish-url must not be under --tenant-host-base: {slug}.<base> is the organisations'")
+			}
+		}
+		if strings.HasSuffix(hostname.Norm(pu.Host), "."+out.tenantHostBase) {
+			return nil, errors.New("--public-url must not be under --tenant-host-base: {slug}.<base> is the organisations'")
+		}
+	}
 	if out.proxies, err = auth.ParseTrustedProxies(c.trustedProxies); err != nil {
 		return nil, fmt.Errorf("--trusted-proxy: %w", err)
 	}
 	return &out, nil
+}
+
+// parseHostBase accepts host[:port] (a name, not an address with a scheme or a
+// path) and returns it normalised.
+func parseHostBase(raw string) (string, error) {
+	h := hostname.Norm(raw)
+	if h == "" || strings.ContainsAny(h, "/\\@?# ") || strings.Contains(h, "://") || strings.HasPrefix(h, ".") || strings.HasPrefix(h, "*") {
+		return "", fmt.Errorf("--tenant-host-base %q must be a host name such as notes.example.com (no scheme, no path)", raw)
+	}
+	name := hostname.NoPort(h)
+	if _, ok := domains.Key(name); !ok && name != "localhost" && !strings.HasSuffix(name, ".localhost") {
+		return "", fmt.Errorf("--tenant-host-base %q must be a host name such as notes.example.com", raw)
+	}
+	return h, nil
 }
 
 // parsePublicURL accepts scheme://host[:port] and returns it without a trailing slash.
@@ -412,6 +453,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		conns      *connections.Registry
 		linkTokens *connections.Tokens
 		dom        *domains.Service
+		hosts      *tenanthosts.Service
 		spClosed   bool
 	)
 	defer func() {
@@ -461,19 +503,24 @@ func runServe(ctx context.Context, c serveConfig) error {
 		if fgs, err = forge.NewManager(ctx, forge.Options{Store: st, Secrets: box, Registry: conns, PublicURL: cfg.publicURL, Logger: log, Unsafe: c.remoteUnsafe, Tokens: linkTokens}); err != nil {
 			return err
 		}
+		// The tenants' verified email domains, in memory: sign-in and registration ask them.
+		dom = domains.New(domains.Options{Store: st, SiteHost: api.SiteHostOf(cfg.publicURL), Logger: log})
+		// Where each organisation is served (5.14): the one place an organisation's address is made.
+		hosts = tenanthosts.New(tenanthosts.Options{Store: st, Domains: dom, AppURL: cfg.publicURL, PublishURL: cfg.publishURL, Base: cfg.tenantHostBase, Logger: log})
+		if err := hosts.Load(ctx); err != nil {
+			return err
+		}
 		if mgr, err = spaces.NewAccounts(spaces.Options{Store: st, DataDir: c.data, Serve: true, Committer: c.committer,
 			CommitIdle: c.commitIdle, CommitMax: c.commitMax, Logger: log,
 			MaxSpaces: c.maxSpaces, IdleAfter: c.spaceIdle, MaxOpen: c.maxOpenSpaces, MemoryBudget: int64(c.openSpacesMB) << 20,
 			PullInterval: c.pullInterval, NetTimeout: c.remoteTimeout, Secrets: box, Connections: conns,
 			RemotePolicy: gitstore.Policy{Hosts: c.remoteHosts, AllowUnsafe: c.remoteUnsafe}, HostsFromFlag: c.hostsSet,
-			PushURL: cfg.publicURL, AppPush: ghs.PushOn}); err != nil {
+			PushURL: cfg.publicURL, PushURLFor: hosts.URLForSpace, AppPush: ghs.PushOn}); err != nil {
 			return err
 		}
 		fgs.SetHostAllowed(mgr.HostAllowed)
 		conns.OnChange(func(_, userID string) { mgr.ConnectionFixed(userID) })
-		// The tenants' verified email domains, in memory: sign-in and registration ask them.
-		dom = domains.New(domains.Options{Store: st, SiteHost: api.SiteHostOf(cfg.publicURL), Logger: log})
-		if svc, err = auth.New(ctx, auth.Config{Store: st, Spaces: mgr, PublicURL: cfg.publicURL, TrustedProxies: cfg.proxies,
+		if svc, err = auth.New(ctx, auth.Config{Store: st, Spaces: mgr, PublicURL: cfg.publicURL, URLFor: hosts.URLFor, ServesHost: hosts.Serves, TrustedProxies: cfg.proxies,
 			HTTPClient: c.oidcHTTPClient, Password: passwordParams, Logger: log, OrgDomains: dom.OfTenant, ManagedDomain: dom.Managed,
 			RouteDomain: dom.Route, RoutedProviders: dom.RoutedProviders, JoinDomain: dom.Join, JoiningTenants: dom.JoiningTenants}); err != nil {
 			return err
@@ -530,7 +577,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 			return fmt.Errorf("the authorization server: %w", err)
 		}
 	}
-	handler := api.New(api.Options{Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, PublishURL: cfg.publishURL, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
+	handler := api.New(api.Options{Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
 		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom, Avatars: avatar.NewFetcher(c.remoteUnsafe)})
 	var webOpts []webui.Option
 	if svc != nil {
@@ -591,6 +638,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		run(mgr.RunPull)
 		run(linkTokens.Run)
 		run(dom.Run)
+		run(hosts.Run)
 		run(fgs.RunReload)
 		if mgr.PushEnabled() {
 			run(func(ctx context.Context) { ghs.RunEvents(ctx, 0) })
@@ -700,6 +748,10 @@ func noOriginWarning(allowed []string) string {
 // a session: the web app does not.
 func withPublicPages(h *api.Handler, rest http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The host of a disabled organisation answers a 404 page, for the web app's files as well.
+		if h.HostRefused(w, r) {
+			return
+		}
 		if h.ServesPublic(r) {
 			h.ServeHTTP(w, r)
 			return

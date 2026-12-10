@@ -89,13 +89,18 @@ func (s *Service) staticRoot() string {
 }
 
 // BaseURL is the public address of a space's pages, with no trailing slash, made
-// from the public URL of the tenant (the app's, until a tenant has a host of its
-// own): the address in the answers of the API.
+// from the public URL of the tenant (the app's, or the host the tenant has): the address in the answers of the API.
 func (s *Service) BaseURL(tenant, spaceSlug string) string {
 	if s.pubBase != "" {
 		return s.pubBase + "/" + spaceSlug
 	}
-	return s.appBase + "/p/" + spaceSlug
+	base := s.appBase
+	if s.opt.URLFor != nil {
+		if u := s.opt.URLFor(tenant); u != "" {
+			base = strings.TrimRight(u, "/")
+		}
+	}
+	return base + "/p/" + spaceSlug
 }
 
 // PageURL is the public address of a page.

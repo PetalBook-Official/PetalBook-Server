@@ -1562,6 +1562,49 @@ CREATE INDEX tenant_domains_provider ON tenant_domains(provider_id, domain) WHER
 -- few, and the home's list across tenants.
 CREATE INDEX tenant_domains_trouble ON tenant_domains(tenant_id, domain) WHERE lapsed_at > 0 OR missing_since > 0;
 
+-- The hosts an organisation is served at besides its slug host (5.14): a name
+-- the organisation's administrators point at the server and prove with a DNS
+-- TXT record (_petalbook-host.<host>), as an email domain is proved. host is the
+-- IDNA form in punycode, lower case, without a port. Many tenants may claim a
+-- host; only one holds it verified (tenant_hosts_verified). code_hash is the
+-- SHA-256 of the verification code (shown once), valid until code_expires.
+-- verified_at is 0 for a claim not verified; checked_at and last_check (JSON)
+-- are the latest check; missing_since is when the recheck first did not find
+-- the record (0: found); next_check_at is when the recheck looks again (0: not
+-- verified).
+CREATE TABLE tenant_hosts (
+  tenant_id     TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  host          TEXT COLLATE "C" NOT NULL,
+  code_hash     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  code_expires  BIGINT NOT NULL DEFAULT 0,
+  verified_at   BIGINT NOT NULL DEFAULT 0,
+  checked_at    BIGINT NOT NULL DEFAULT 0,
+  missing_since BIGINT NOT NULL DEFAULT 0,
+  last_check    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  next_check_at BIGINT NOT NULL DEFAULT 0,
+  created_by    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created       BIGINT NOT NULL,
+  updated       BIGINT NOT NULL,
+  PRIMARY KEY (tenant_id, host)
+);
+-- One verified holder of a host; the in-memory map is read from it at start, and
+-- the TLS ask endpoint's answer is one lookup by it.
+CREATE UNIQUE INDEX tenant_hosts_verified ON tenant_hosts(host) WHERE verified_at > 0;
+-- The recheck's timer: the next one due, and those due now.
+CREATE INDEX tenant_hosts_due ON tenant_hosts(next_check_at, tenant_id, host) WHERE verified_at > 0;
+
+-- The one-time tickets that carry a session to another of the server's hosts
+-- (5.14): id is the SHA-256 of the ticket (the ticket itself is shown once, in
+-- the address the browser goes to), bound to the session and to the host it is
+-- for, good until expires (epoch milliseconds, 60 seconds), used once.
+CREATE TABLE session_handoffs (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  session_id TEXT COLLATE "C" NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  host       TEXT COLLATE "C" NOT NULL,
+  expires    BIGINT NOT NULL
+);
+CREATE INDEX session_handoffs_expires ON session_handoffs(expires);
+
 -- Requests to join a tenant by the domain of an address (3.6 d5): a sign-up
 -- whose address is on a domain the tenant holds verified with join_mode
 -- 'request' becomes one when its link is followed, and waits for the tenant's

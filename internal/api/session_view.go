@@ -67,6 +67,20 @@ type userTenantResp struct {
 	// Verify is what the organisation asks of this session before it is entered (3.7): absent when the session
 	// may act there, and for a suspended membership (which reaches nothing).
 	Verify *verifyResp `json:"verify,omitempty"`
+	// Host is the host the organisation is served at (5.14), absent when it has
+	// none: a context switch to it goes there (POST /api/session/handoff).
+	Host string `json:"host,omitempty"`
+}
+
+// sessionHostResp is GET /api/session's "host": present only on an
+// organisation's host.
+type sessionHostResp struct {
+	Tenant string `json:"tenant"`
+	Slug   string `json:"slug"`
+	Name   string `json:"name"`
+	// App is the app's host (the personal home's, and where an organisation
+	// without a host of its own is).
+	App string `json:"app"`
 }
 
 // newSessionUser is the session's user: the account, the keys they hold where they act and their memberships. A
@@ -81,6 +95,9 @@ func (s *server) newSessionUser(u store.User, access authz.Subject, current stri
 		}
 		if ref := s.toTenantRef(id); ref != nil {
 			e := userTenantResp{ID: ref.ID, Slug: ref.Slug, Name: ref.Name, Role: m.Role, State: m.State, Logo: ref.Logo}
+			if s.hosts != nil {
+				e.Host = s.hosts.HostOf(id)
+			}
 			if gate != nil {
 				e.Verify = toVerify(gate(id))
 			}

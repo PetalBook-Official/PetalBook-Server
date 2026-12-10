@@ -200,7 +200,7 @@ func (s *Service) samlFor(rt *providerRT) (*authsaml.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	entity, acs, _ := s.samlURLs(rt.row.Slug)
+	entity, acs, _ := s.samlURLs(rt.row)
 	if rt.cfg.EntityID != "" {
 		entity = rt.cfg.EntityID
 	}
@@ -809,7 +809,7 @@ func (s *Service) SAMLComplete(ctx context.Context, slug string, r *http.Request
 		return s.ssoFail(KindSAML, slug, "", "provider_unavailable", ip, clear...)
 	}
 	fail := func(code string) Outcome { return s.ssoFail(KindSAML, slug, e.intent, code, ip, clear...) }
-	_, acs, _ := s.samlURLs(slug)
+	_, acs, _ := s.samlURLs(rt.row)
 	acsURL, _ := url.Parse(acs)
 	r2 := r.Clone(ctx)
 	r2.URL = acsURL

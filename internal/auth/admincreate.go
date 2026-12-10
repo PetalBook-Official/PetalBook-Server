@@ -124,7 +124,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor store.User, access 
 		out.SignIn = SignInSSO
 		return out, nil
 	}
-	out.Link, out.Expires = s.link("/reset-password", tok), s.now().Add(welcomeTTL).UTC()
+	out.Link, out.Expires = s.linkIn(tenantID, "/reset-password", tok), s.now().Add(welcomeTTL).UTC()
 	if u.Email != "" && s.MailEnabled() {
 		out.Mail = s.mailWelcome(ctx, *u, tenantID, p.Lang)
 	}
@@ -159,7 +159,7 @@ func (s *Service) mailWelcome(ctx context.Context, u store.User, tenant, lang st
 		s.log.Warn("could not make the mailed link of a new account", "error", err)
 		return MailNone
 	}
-	err := s.sendMail(tenant, mail.KindWelcome, mail.PickLang(lang, ""), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Link: s.link("/reset-password", tok), Hours: int(welcomeTTL.Hours())})
+	err := s.sendMail(tenant, mail.KindWelcome, mail.PickLang(lang, ""), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Link: s.linkIn(tenant, "/reset-password", tok), Hours: int(welcomeTTL.Hours())})
 	if err == nil {
 		return MailSent
 	}

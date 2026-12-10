@@ -526,6 +526,9 @@ func (s *Service) sendMail(tenant, kind, lang, to string, v mail.Vars) error {
 }
 
 // link is an address in the web app that carries a token in its fragment.
-func (s *Service) link(path, token string) string {
-	return strings.TrimRight(s.cfg.PublicURL, "/") + path + "#" + token
+func (s *Service) link(path, token string) string { return s.linkIn("", path, token) }
+
+// linkIn is link on an organisation's own host when it has one.
+func (s *Service) linkIn(tenant, path, token string) string {
+	return s.BaseFor(tenant) + path + "#" + token
 }

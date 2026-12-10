@@ -430,7 +430,7 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, acce
 	if err != nil {
 		s.log.Warn("could not write a notification", "error", err)
 	}
-	if err := s.sendMail(tenant, mail.KindJoinApproved, r.Lang, r.Email, mail.Vars{Username: u.Username, Org: ref.Name, Link: strings.TrimRight(s.cfg.PublicURL, "/") + "/login"}); err != nil {
+	if err := s.sendMail(tenant, mail.KindJoinApproved, r.Lang, r.Email, mail.Vars{Username: u.Username, Org: ref.Name, Link: s.BaseFor(tenant) + "/login"}); err != nil {
 		s.log.Warn("could not queue a message", "reason", err.Error())
 	}
 	r.State, r.DecidedAt, r.DecidedBy, r.MadeUser, r.PasswordHash = store.JoinApproved, now, actor.ID, u.ID, ""

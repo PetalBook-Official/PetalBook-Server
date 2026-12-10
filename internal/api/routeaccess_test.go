@@ -66,6 +66,15 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// An organisation's own address (5.14): its hosts are the organisation's settings (read, write); the proxy's ask and the page that
+	// receives a handoff ticket are public (the ticket decides); making a ticket is the session's own; no token does any of it.
+	"GET /api/admin/tenant/hosts":               {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/tenant/hosts":              {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/tenant/hosts/{host}/check": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/tenant/hosts/{host}":     {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/tls/allowed":                      {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/session/handoff":                 {"ok", "ok", "ok", "403 token_scope"},
+	"GET /auth/handoff":                         {"ok", "ok", "ok", "403 token_scope"},
 	// Public pages (5.11): making a page public and setting how a space is published are the manage role's (publish.page);
 	// whoever reads the space sees the settings; the administrators' takedown asks tenant.spaces.manage; no token does any of it.
 	"PUT /api/spaces/{space}/pages/{id}/publish":               {"ok", "ok", "403 no_permission", "403 token_scope"},

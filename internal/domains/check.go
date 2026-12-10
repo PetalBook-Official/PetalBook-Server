@@ -197,3 +197,37 @@ func lookup(ctx context.Context, r Resolver, domain, codeHash, siteHost string, 
 	c.Result = Missing
 	return c
 }
+
+// Refusal makes a refusal of another service that answers as this one does
+// (failDomain reads it): its status and code, and its message.
+func Refusal(status int, code, msg string) *Error { return refuse(status, code, msg) }
+
+// LookupTXT asks DNS for the TXT record at name and compares what it finds with
+// the claim's code, as a domain's check does, without the CNAME form: the check
+// of the hosts an organisation proves (5.14).
+func LookupTXT(ctx context.Context, r Resolver, name, codeHash string, at time.Time) Check {
+	c := Check{At: at}
+	txts, err := r.LookupTXT(ctx, name)
+	if err == nil {
+		for _, v := range txts {
+			code, ok := strings.CutPrefix(strings.TrimSpace(v), TXTPrefix)
+			if !ok {
+				continue
+			}
+			if HashCode(code) == codeHash {
+				c.Result, c.Via, c.Seen = Found, "txt", nil
+				return c
+			}
+			c.see(v)
+		}
+	}
+	switch {
+	case len(c.Seen) > 0:
+		c.Result = Wrong
+	case err != nil && !errors.Is(err, ErrNoRecord):
+		c.Result, c.Error = Failed, err.Error()
+	default:
+		c.Result = Missing
+	}
+	return c
+}

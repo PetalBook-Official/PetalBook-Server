@@ -11,6 +11,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/store"
 )
 
 const samlACSPattern = "/api/auth/saml/{slug}/acs"
@@ -116,8 +117,12 @@ func (s *server) getAuthProviders(c *call) {
 	// With it, what that tenant's people may use (3.6 d3): the social ones it
 	// allows, the site's SSO offered to it, and its own.
 	info := s.auth.PublicInfo(c.r.Context())
-	if c.r.URL.Query().Has("tenant") {
+	if c.r.URL.Query().Has("tenant") || hostTenantOf(c.r.Context()) != "" {
 		info = s.auth.PublicInfoFor(c.r.Context(), tenant)
+	}
+	if hostTenantOf(c.r.Context()) != "" {
+		// A passkey belongs to the host it was made on (its relying party is the app's host): not offered on another.
+		info.Passkey = false
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Providers []auth.PublicProvider `json:"providers"`
@@ -134,8 +139,23 @@ func (s *server) getAuthProviders(c *call) {
 		// "Sign in with SSO" entry (/login/sso) is offered (3.6 d4).
 		IdentifierFirst bool `json:"identifierFirst"`
 		SSOEntry        bool `json:"ssoEntry"`
+		// Host is the address of the organisation's own host (5.14) when the page is
+		// for an organisation that has one and this request is not on it: its sign-in
+		// belongs there (its callbacks and cookies are that host's).
+		Host string `json:"host,omitempty"`
 	}{info.Providers, info.Mode, info.Local, info.SSO, info.Passkey, rules.PasswordOpen || s.auth.DomainJoinOpen(c.r.Context()), s.auth.MailEnabled(), s.auth.OrgCreation(c.r.Context()).Open,
-		info.IdentifierFirst, info.SSOEntry})
+		info.IdentifierFirst, info.SSOEntry, s.signinHost(c, tenant)})
+}
+
+// signinHost is the address of a tenant's host for a sign-in page that is not on it.
+func (s *server) signinHost(c *call, tenant string) string {
+	if s.hosts == nil || tenant == "" || tenant == store.DefaultTenantID || hostTenantOf(c.r.Context()) == tenant {
+		return ""
+	}
+	if h := s.hosts.HostOf(tenant); h != "" {
+		return s.hosts.URLOfHost(h)
+	}
+	return ""
 }
 
 // discoverSSO is POST /api/auth/discover {"email"}: where the domain of the
@@ -163,7 +183,11 @@ func (s *server) getCaptcha(c *call) {
 	q := c.r.URL.Query()
 	// ?tenant={slug} scopes the form to a tenant (absent: the site's settings).
 	tenant := ""
-	if slug := q.Get("tenant"); slug != "" {
+	slug := q.Get("tenant")
+	if slug == "" {
+		slug = s.hostSlug(c.r.Context()) // on an organisation's host, its own
+	}
+	if slug != "" {
 		var ok bool
 		if tenant, ok = s.scopedTenant(c, slug); !ok {
 			return

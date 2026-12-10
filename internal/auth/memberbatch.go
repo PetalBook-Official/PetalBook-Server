@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"petalbook.app/server/internal/authz"
@@ -113,7 +112,7 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 		token := randomToken()
 		invs[i] = store.Invite{ID: s.newID(), TokenHash: hashToken(token), Role: role, CreatedBy: actor.ID, Created: now, TenantID: tenantID,
 			Expires: now.Add(inviteDays * 24 * time.Hour), Name: f.Name, Email: f.Email, Groups: sp.Groups}
-		out[i] = InviteOutcome{ID: invs[i].ID, Token: token, Link: s.inviteLink(token)}
+		out[i] = InviteOutcome{ID: invs[i].ID, Token: token, Link: s.inviteLink(tenantID, token)}
 		made = append(made, i)
 	}
 	// An address an account holds is invited like any other (3.7): the person
@@ -214,6 +213,6 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 }
 
 // inviteLink is the address that accepts an invite.
-func (s *Service) inviteLink(token string) string {
-	return strings.TrimRight(s.cfg.PublicURL, "/") + "/invite#" + token
+func (s *Service) inviteLink(tenant, token string) string {
+	return s.BaseFor(tenant) + "/invite#" + token
 }

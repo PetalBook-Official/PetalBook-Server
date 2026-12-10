@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"petalbook.app/server/internal/hostname"
 	"sort"
 	"strings"
 	"sync"
@@ -64,6 +65,13 @@ type Options struct {
 	// PublicURL is the address of the app (what a public address is made from
 	// without PublishURL), PublishURL the address that serves public pages alone.
 	PublicURL, PublishURL string
+	// URLFor is the address (scheme://host, no trailing slash) an organisation's
+	// public pages are made from when they are served by the app's host: its own
+	// host when it has one (5.14), else PublicURL. Nil: PublicURL.
+	URLFor func(tenant string) string
+	// HostTenant is the organisation whose host a request came to ("" for the
+	// app's host): on an organisation's host only its own pages are served.
+	HostTenant func(ctx context.Context) string
 	// Addr says which address a request is from (the server's, with its trusted proxies).
 	Addr func(*http.Request) string
 	// MaxPages and MaxBytes are the limits of a space's publish store (the
@@ -289,15 +297,8 @@ func (s *Service) forgetSites() {
 	s.mu.Unlock()
 }
 
-// normHost is a Host header as hosts are compared: lower case, no trailing dot,
-// no default port.
-func normHost(h string) string {
-	h = strings.ToLower(strings.TrimSpace(h))
-	for _, d := range []string{":443", ":80"} {
-		h = strings.TrimSuffix(h, d)
-	}
-	return strings.TrimSuffix(h, ".")
-}
+// normHost is a Host header as hosts are compared (internal/hostname).
+func normHost(h string) string { return hostname.Norm(h) }
 
 // Start renders again, in the background, the spaces that serve pages, so that a
 // store that was lost, or a Core that renders differently, is made good.

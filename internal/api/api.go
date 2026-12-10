@@ -33,6 +33,7 @@ import (
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/tenanthosts"
 	"petalbook.app/server/internal/tokens"
 )
 
@@ -78,6 +79,11 @@ type Options struct {
 	// so the app's cookies are never sent with a public page. Without it they are
 	// served on the app's host under /p/.
 	PublishURL string
+	// Hosts is where each organisation is served (5.14): its slug host under
+	// --tenant-host-base and the hosts of its own. The one function that makes
+	// an organisation's address (URLFor) is its. Made with no slug hosts and
+	// none verified (nothing changes) when nil.
+	Hosts *tenanthosts.Service
 	// PublishDelay is how long a commit waits for more before the public pages
 	// it touches are rendered (400 ms when 0; negative: at once).
 	PublishDelay time.Duration
@@ -233,6 +239,10 @@ type server struct {
 	bg       sync.WaitGroup
 	// pub is the public pages (public.go); nil in single-user mode.
 	pub *pubsite.Service
+	// hosts is the organisations' hosts (tenanthosts.go); nil in single-user mode.
+	hosts *tenanthosts.Service
+	// tlsGate limits the proxy's ask for a certificate, per address.
+	tlsGate *ratelimit.Bucket
 	// now is the clock of what has an end (confirmations, views).
 	now func() time.Time
 	// originHosts are the hosts of the allowed origins: a request addressed to
@@ -251,6 +261,12 @@ type Handler struct {
 // rebuilt answers restoring after a short wait (spaces.WithRestoringAnswer);
 // work started in the background does not carry the mark and waits.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// A request to an organisation's host is that organisation's: its tenant is
+	// in the context (hostTenantOf), a disabled organisation's host is a 404.
+	r, ok := h.s.hostRoute(w, r)
+	if !ok {
+		return
+	}
 	// A reader of public pages has no session and gets no cookie: its requests
 	// go no further than the public pages' own handler (pubsite).
 	if h.ServesPublic(r) {
@@ -399,6 +415,7 @@ func New(opt Options) *Handler {
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
 	s.hookAddrGate = ratelimit.NewBucket(maxGateKeys, hookAddrPerMinute, hookAddrPerMinute, now).OnFull(ratelimit.Overflow)
+	s.tlsGate = ratelimit.NewBucket(maxGateKeys, tlsAskPerMinute, tlsAskPerMinute, now).OnFull(ratelimit.Overflow)
 	s.hookPool, s.appPool = make(chan struct{}, hookReaders), make(chan struct{}, appReaders)
 	if opt.OAuth != nil && opt.Auth != nil {
 		// The audit row of a grant: its id exists only when the client exchanges the code the person approved.
@@ -440,6 +457,19 @@ func New(opt Options) *Handler {
 		if err := s.domains.Load(context.Background()); err != nil {
 			s.log.Error("could not read the verified email domains", "error", err)
 		}
+		s.hosts = opt.Hosts
+		if s.hosts == nil {
+			s.hosts = tenanthosts.New(tenanthosts.Options{Store: opt.Store, Domains: s.domains, AppURL: opt.PublicURL, PublishURL: opt.PublishURL, Now: now, Logger: s.log})
+		}
+		if err := s.hosts.Load(context.Background()); err != nil {
+			s.log.Error("could not read the verified hosts of the organisations", "error", err)
+		}
+		// A sign-in provider's callback is on its organisation's host: made again when the hosts change.
+		s.hosts.SetOnChange(func(ctx context.Context) {
+			if err := s.auth.ReloadProviders(ctx); err != nil {
+				s.log.Error("could not read the sign-in providers again", "error", err)
+			}
+		})
 	}
 	s.vault = secrets.Of(opt.Store, boxOf(opt))
 	s.settings.SetFileCeiling(opt.MaxUpload)
@@ -523,7 +553,10 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 		// sent to them, by other sites by design (see oauthCrossSite), and so are
 		// the sign-in endpoints an identity provider sends the browser to, and
 		// A platform's return from connecting an account for repos (connectionReturn).
-		CrossSiteExempt: func(r *http.Request) bool { return fromIdentityProvider(r) || connectionReturn(r) || oauthCrossSite(r) },
+		CrossSiteExempt: func(r *http.Request) bool {
+			return fromIdentityProvider(r) || connectionReturn(r) || oauthCrossSite(r) || handoffArrival(r)
+		},
+		OwnHost: s.ownHost, OwnOrigin: s.ownOrigin,
 		// The token endpoint takes a form, as RFC 6749 says; it checks the type itself.
 		RawBody: func(r *http.Request) bool { return oauthForm(r) || avatarUpload(r) || spaceIconUpload(r) },
 		// A refusal of a request for /oauth/* is in the OAuth error shape.

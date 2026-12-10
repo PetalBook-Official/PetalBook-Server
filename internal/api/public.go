@@ -37,7 +37,7 @@ func (s *server) startPublic() {
 		}
 	}
 	s.pub = pubsite.New(pubsite.Options{Store: s.opt.Store, Spaces: s.opt.Spaces, Settings: s.settings, DataDir: s.opt.Spaces.DataDir(),
-		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, Addr: s.clientAddr, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Fault: s.opt.PublishFault, Now: s.now, Log: s.log,
+		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, URLFor: s.hosts.URLFor, HostTenant: hostTenantOf, Addr: s.clientAddr, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Fault: s.opt.PublishFault, Now: s.now, Log: s.log,
 		Pages: pages, PagesDelay: s.opt.PagesDelay, PagesBackoff: s.opt.PagesBackoff, PagesMaxBytes: s.opt.PagesMaxBytes, PagesSweepEvery: s.opt.PagesSweep, PagesMaxFile: s.opt.PagesMaxFile, PagesConcurrent: s.opt.PagesConcurrent, PagesRecordFault: s.opt.PagesRecordFault})
 	s.opt.Spaces.SetOnCommit(func(id string, _ []string) { s.pub.Touch(id) })
 	s.pub.Start(s.bgCtx)
