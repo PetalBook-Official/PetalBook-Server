@@ -343,3 +343,104 @@ func TestACaptchaSolvedOnAHostTheServerServesCounts(t *testing.T) {
 		login("notes.example.test", "on-globex").want(t, 400, "captcha_failed")
 	})
 }
+
+// replayOnTheApp takes the session cookie a sign-in made on an organisation's host and uses it on the app's
+// host, as anyone holding the cookie could: it is the organisation's and nothing more, in the stored row and
+// in what it may do.
+func replayOnTheApp(t *testing.T, a *acc, c *client, tenant string, others ...string) {
+	t.Helper()
+	name := a.auth.SessionCookieName()
+	ck := c.cookies[name]
+	if ck == nil {
+		t.Fatal("the sign-in made no session")
+	}
+	// The stored row.
+	var cur, raw string
+	if err := a.st.Q().QueryRow(context.Background(), `SELECT current_tenant, proofs FROM sessions WHERE id = ?`, sessionID(a, c)).Scan(&cur, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var proofs map[string]store.Proof
+	if err := json.Unmarshal([]byte(raw), &proofs); err != nil || proofs[store.DefaultTenantID].Only != tenant || cur != tenant {
+		t.Fatalf("the stored session is not for %s only: current %q, proofs %s (%v)", tenant, cur, raw, err)
+	}
+	app := a.newClient("")
+	app.cookies[name] = ck
+	u := app.do("GET", "/api/session", nil).want(t, 200, "").user()
+	if u == nil || u["scoped"] != tenant || len(u["tenants"].([]any)) > 1 {
+		t.Fatalf("on the app's host the session says %v", u)
+	}
+	refused := func(what string, r result) {
+		t.Helper()
+		if r.code != 403 && r.code != 404 {
+			t.Errorf("%s on the app's host: %d %s", what, r.code, r.raw)
+		}
+	}
+	refused("the account", app.do("GET", "/api/account", nil))
+	refused("a token", app.do("POST", "/api/account/tokens", map[string]any{"name": "t", "access": "read"}))
+	refused("the passkeys", app.do("GET", "/api/account/passkeys", nil))
+	refused("leaving the organisation", app.do("DELETE", "/api/account/tenants/"+tenant, nil))
+	for _, o := range others {
+		refused("another organisation", app.do("GET", "/api/spaces", nil, tenantHeader, o))
+		refused("leaving another organisation", app.do("DELETE", "/api/account/tenants/"+o, nil))
+	}
+	refused("the personal home", app.do("GET", "/api/spaces", nil, tenantHeader, store.DefaultTenantID))
+	refused("the choice of another place", app.do("PUT", "/api/session/tenant", map[string]any{"tenant": store.DefaultTenantID}))
+}
+
+func TestEverySignInMadeOnAnOrganisationsHostIsStoredAsThatOrganisationsOnly(t *testing.T) {
+	t.Parallel()
+	idp := ssoIDP(t)
+	o := providersOpts()
+	o.hostBase = orgBase
+	eachAccounts(t, o, func(t *testing.T, a *acc) {
+		f := newSSOFx(t, a, idp)
+		// A person of two organisations with a space at home signs in by password on acme's host.
+		f.member(t, f.admB, "duo")
+		if _, err := store.AddMembership(context.Background(), a.st.Q(), store.NewMembership{Tenant: f.tenC, User: mustUserID(t, a, "duo"), Role: "member", Via: store.ViaAdmin, Now: a.clock.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		a.auth.Forget(mustUserID(t, a, "duo"))
+		home := a.signedInOn(t, "", "duo").do("GET", "/api/spaces", nil, tenantHeader, store.DefaultTenantID).want(t, 200, "").body["spaces"].([]any)[0].(map[string]any)["id"].(string)
+
+		// 1. the password.
+		pw1 := a.signedInOn(t, "beta."+orgBase, "duo")
+		replayOnTheApp(t, a, pw1, f.tenC, f.tenB, store.DefaultTenantID)
+		app := a.newClient("")
+		app.cookies[a.auth.SessionCookieName()] = pw1.cookies[a.auth.SessionCookieName()]
+		if r := app.do("GET", "/api/spaces/"+home+"/tree", nil); r.code != 403 && r.code != 404 {
+			t.Errorf("the personal space on the app's host: %d %s", r.code, r.raw)
+		}
+
+		// 2. an invitation.
+		inv := f.admB.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
+		byInvite := a.on(acmeHost)
+		byInvite.do("POST", "/api/invites/accept", map[string]any{"token": inv.body["token"], "username": "inv-user", "name": "I", "password": pw}, "Origin", "https://"+acmeHost).want(t, 201, "")
+		replayOnTheApp(t, a, byInvite, f.tenB, f.tenC)
+
+		// 3. a confirmed registration.
+		srv := fakeMail(t)
+		openRegistration(t, f.root, srv)
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/registration.mode", map[string]any{"value": "open"}).want(t, 200, "")
+		onB := a.on(acmeHost)
+		reg(onB, map[string]any{"tenant": "acme", "username": "bee", "email": "bee@example.test", "acceptTerms": true}).want(t, 202, "")
+		srv.Wait(1)
+		tok := lastTo(t, srv, "bee@example.test").Token(t)
+		byReg := a.on(acmeHost)
+		byReg.do("POST", "/api/register/confirm", map[string]any{"token": tok}, "Origin", "https://"+acmeHost).want(t, 201, "")
+		replayOnTheApp(t, a, byReg, f.tenB, f.tenC)
+
+		// 4. the organisation's own single sign-on.
+		f.orgProvider(t, f.admB, f.tenB, "acme-sso", map[string]any{"_open": true})
+		idp.idp.RedirectURIs = append(idp.idp.RedirectURIs, "https://"+acmeHost+"/api/auth/oidc/acme-sso/callback")
+		bySSO := a.on(acmeHost)
+		if loc := idp.signIn2(t, bySSO, "acme-sso", "alice", nil); loc != "/" {
+			t.Fatal(loc)
+		}
+		replayOnTheApp(t, a, bySSO, f.tenB, f.tenC)
+
+		// 5. an own host is an organisation's host too.
+		key := verifyHost(t, a, f.admB, "docs.acme.example")
+		byOwn := a.signedInOn(t, key, "inv-user")
+		replayOnTheApp(t, a, byOwn, f.tenB, f.tenC)
+	})
+}

@@ -424,6 +424,14 @@ func TestTheProxysAskForACertificate(t *testing.T) {
 		if over == 0 {
 			t.Error("no cap over all the names")
 		}
+		// The names the server serves are never limited, whatever has been asked: made-up names cannot use up what they need.
+		for i := 0; i < 200; i++ {
+			for _, d := range []string{"notes.example.test", acmeHost, own} {
+				if r := c.do("GET", "/api/tls/allowed?domain="+d, nil); r.code != 200 {
+					t.Fatalf("a name the server serves, asked for the %dth time after a flood: %d", i, r.code)
+				}
+			}
+		}
 	})
 }
 

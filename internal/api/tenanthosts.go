@@ -77,7 +77,7 @@ func (s *server) hostRoute(w http.ResponseWriter, r *http.Request) (*http.Reques
 		}
 		return r, true
 	}
-	return r.WithContext(withHostTenant(r.Context(), m.Tenant)), true
+	return r.WithContext(auth.WithSessionScope(withHostTenant(r.Context(), m.Tenant), m.Tenant)), true
 }
 
 func hostNotFound(w http.ResponseWriter) {
@@ -331,8 +331,13 @@ const (
 func (s *server) tlsAllowed(c *call) {
 	c.w.Header().Set("Cache-Control", "no-store")
 	domain := c.r.URL.Query().Get("domain")
-	// Limited by the name asked (the proxy is one address and asks for every name), and by a high cap over all
-	// of them, so that a flood of made-up names cannot be answered without end.
+	// A name the server serves is answered at once and never limited (one lookup in memory). The rest are
+	// limited by the name asked (the proxy is one address and asks for every name) and by a high cap over all of
+	// them, so that made-up names can neither be answered without end nor use up what the real ones need.
+	if s.hosts != nil && domain != "" && len(domain) <= 253 && s.hosts.Allowed(domain) {
+		c.w.WriteHeader(http.StatusOK)
+		return
+	}
 	name := hostname.NoPort(domain)
 	if len(name) > 253 {
 		name = name[:253]
@@ -346,11 +351,7 @@ func (s *server) tlsAllowed(c *call) {
 		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Too many requests.")
 		return
 	}
-	if s.hosts == nil || domain == "" || len(domain) > 253 || !s.hosts.Allowed(domain) {
-		writeError(c.w, http.StatusNotFound, "not_found", "Not a name this server serves.")
-		return
-	}
-	c.w.WriteHeader(http.StatusOK)
+	writeError(c.w, http.StatusNotFound, "not_found", "Not a name this server serves.")
 }
 
 // --- carrying a session to another host ----------------------------------------------

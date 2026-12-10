@@ -145,3 +145,17 @@ func (s *Service) TokenTenant(ctx context.Context, kind, token string) (tenant s
 	}
 	return "", false
 }
+
+type sessionScopeKey struct{}
+
+// WithSessionScope marks the sign-ins made under ctx as an organisation's host's:
+// every session they make is for that organisation only (Proof.Only), the one
+// place the request's resolved host decides it, so that no sign-in path can forget.
+func WithSessionScope(ctx context.Context, tenant string) context.Context {
+	return context.WithValue(ctx, sessionScopeKey{}, tenant)
+}
+
+func sessionScopeOf(ctx context.Context) string {
+	t, _ := ctx.Value(sessionScopeKey{}).(string)
+	return t
+}

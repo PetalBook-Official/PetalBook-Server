@@ -475,10 +475,15 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 	// The sign-in is the proof of the personal home, and what every
 	// organisation's gate reads (GateOf).
 	proof := s.signInProof(method, passkey, now)
-	proof.Only = only
+	// A sign-in made on an organisation's host is for that organisation only, whichever way it came.
+	scope := only
+	if scope == "" {
+		scope = sessionScopeOf(ctx)
+	}
+	proof.Only = scope
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.InsertSession(ctx, q, store.Session{ID: hashToken(token), UserID: userID, Created: now, LastUsed: now, Held: held, UserAgent: ua, Method: method,
-			Client: client, CurrentTenant: only, Proofs: map[string]store.Proof{store.DefaultTenantID: proof}}); err != nil {
+			Client: client, CurrentTenant: scope, Proofs: map[string]store.Proof{store.DefaultTenantID: proof}}); err != nil {
 			return err
 		}
 		return store.TrimSessions(ctx, q, userID, maxSessionsPerUser)
