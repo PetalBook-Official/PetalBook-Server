@@ -423,7 +423,10 @@ func TestBatchesAreBoundedBySize(t *testing.T) {
 // stays.
 func TestFallbackCachesEachFileAsFetched(t *testing.T) {
 	old := batchLimit
-	batchLimit = 1500 * time.Millisecond
+	// 40 files at 100 ms each take 4 s one by one, so a 3 s limit is hit part
+	// way; the margin left after the batch's own timeout keeps a slow runner
+	// (process start-up under load) from fetching none.
+	batchLimit = 3 * time.Second
 	t.Cleanup(func() { batchLimit = old })
 	run := &slowRunner{per: 100 * time.Millisecond}
 	remote := remoteWith(t, 40)
