@@ -38,8 +38,9 @@ func (s *server) startPublic() {
 	}
 	s.pub = pubsite.New(pubsite.Options{Store: s.opt.Store, Spaces: s.opt.Spaces, Settings: s.settings, DataDir: s.opt.Spaces.DataDir(),
 		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, Addr: s.clientAddr, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Fault: s.opt.PublishFault, Now: s.now, Log: s.log,
-		Pages: pages, PagesDelay: s.opt.PagesDelay, PagesBackoff: s.opt.PagesBackoff, PagesMaxBytes: s.opt.PagesMaxBytes, PagesSweepEvery: s.opt.PagesSweep})
+		Pages: pages, PagesDelay: s.opt.PagesDelay, PagesBackoff: s.opt.PagesBackoff, PagesMaxBytes: s.opt.PagesMaxBytes, PagesSweepEvery: s.opt.PagesSweep, PagesMaxFile: s.opt.PagesMaxFile, PagesConcurrent: s.opt.PagesConcurrent})
 	s.opt.Spaces.SetOnCommit(func(id string, _ []string) { s.pub.Touch(id) })
+	s.opt.Spaces.SetOnRestored(func(id string) { s.pub.Restored(s.bgCtx, id) })
 	s.pub.Start(s.bgCtx)
 }
 
@@ -95,6 +96,10 @@ func (h serverHost) PublicPages(c *localapi.Call) func(id string) *localapi.Publ
 
 // touchPublic tells the public pages that a request changed the space.
 func (s *server) touchPublic(c *call, rt route) {
+	// What deletes a space, an account or a target leaves GitHub files that nobody holds now: they go.
+	if s.pub != nil && rt.method == http.MethodDelete {
+		s.pub.KickOrphans()
+	}
 	if s.pub == nil || c.sp == nil || rt.method == http.MethodGet || rt.method == http.MethodHead {
 		return
 	}
@@ -122,6 +127,8 @@ func (s *server) failPublic(c *call, err error) bool {
 		writeError(c.w, http.StatusConflict, "publishing_off", "Publishing is off for this space: turn on a target in its publishing settings first.")
 	case errors.Is(err, pubsite.ErrSlugTaken):
 		writeError(c.w, http.StatusConflict, "slug_taken", "Another public page of this space has that slug.")
+	case errors.Is(err, store.ErrTargetTaken):
+		writeError(c.w, http.StatusConflict, "target_taken", "Another space publishes to that repository and branch.")
 	case errors.Is(err, store.ErrSlugTaken):
 		writeError(c.w, http.StatusConflict, "slug_taken", "Another space is public under that name.")
 	case errors.Is(err, pubsite.ErrTooLarge), errors.Is(err, ghpages.ErrTooLarge):
@@ -216,6 +223,17 @@ type githubPagesResp struct {
 	LastPush  *lastPushResp          `json:"lastPush"`
 	LastError *lastErrorResp         `json:"lastError"`
 	Pages     githubPagesSettingResp `json:"pages"`
+	// NotPublished are the paths the last push left out and why (taken: the branch has a
+	// file there that is not the server's; changed: the server wrote it and someone
+	// changed it; too_large), with the page each is of when it is one.
+	NotPublished []notPublishedResp `json:"notPublished"`
+}
+
+type notPublishedResp struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+	ID     string `json:"id"`
+	Title  string `json:"title"`
 }
 
 type lastPushResp struct {
@@ -248,6 +266,10 @@ func githubPagesOf(p *pubsite.PagesStatus) *githubPagesResp {
 		return nil
 	}
 	out := &githubPagesResp{Repository: p.Repository, Branch: p.Branch, State: p.State, Pages: githubPagesSettingResp{State: p.Pages.State, URL: p.Pages.URL, Branch: p.Pages.Branch}}
+	out.NotPublished = []notPublishedResp{}
+	for _, n := range p.NotPublished {
+		out.NotPublished = append(out.NotPublished, notPublishedResp{Path: n.Path, Reason: n.Reason, ID: n.PageID, Title: n.Title})
+	}
 	if p.LastPush != nil {
 		out.LastPush = &lastPushResp{At: rfc3339(p.LastPush.At), Commit: p.LastPush.Commit, Files: p.LastPush.Files, Bytes: p.LastPush.Bytes}
 	}

@@ -2,10 +2,12 @@ package pubsite
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
 
+	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
@@ -249,9 +251,12 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 		if gp.Domain != nil {
 			dom = *gp.Domain
 		}
+		// The target is the saver's: every save checks it with their credential and hands it to them.
 		row = store.GithubTarget{Repo: gp.Repository, Branch: gp.Branch, Via: gp.Via, Domain: dom, User: userID}
-		if werr == nil && was.Github.On() && strings.EqualFold(was.Github.Repo, row.Repo) && was.Github.Branch == row.Branch && was.Github.Via == row.Via && was.Github.User != "" {
-			row.User = was.Github.User // the same target keeps the credential it was checked with
+		if holder, err := store.PagesTargetHolder(ctx, q, row.Repo, row.Branch); err != nil {
+			return nil, err
+		} else if holder != "" && holder != spaceID {
+			return nil, store.ErrTargetTaken
 		}
 		cur := h.Space.Publish()
 		if cur == nil || cur.GithubPages == nil {
@@ -262,11 +267,8 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 		if werr == nil && was.DownAt != 0 {
 			return nil, ErrOff
 		}
-		if row != was.Github {
-			// Checked when saved: a target that cannot be pushed to is not kept.
-			if err := s.CheckTarget(ctx, spaceID, userID, *gp); err != nil {
-				return nil, err
-			}
+		if err := s.CheckTarget(ctx, spaceID, userID, *gp); err != nil {
+			return nil, err
 		}
 	}
 	if c.Slug != "" {
@@ -308,16 +310,19 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 		s.removeStore(spaceID) // off: nothing stays to be served
 	}
 	s.setActive(spaceID, got.Slug != "" && got.Site)
-	changed := werr != nil && row.On() || werr == nil && row != was.Github
-	if row.On() || werr == nil && was.Github.On() {
-		// A target taken away leaves its files to remove: the row says where they are.
+	changed := werr != nil && row.On() || werr == nil && !strings.EqualFold(row.Repo, was.Github.Repo) || werr == nil && row.Branch != was.Github.Branch
+	if row.On() {
 		s.setGH(spaceID, true)
 	}
 	s.Request(spaceID)
-	if changed {
+	if werr == nil && was.Github.On() && changed {
+		// What was pushed to the old target is taken away by the sweep, which does not wait for the new one.
+		s.KickOrphans()
+	}
+	if changed && row.On() {
 		s.PagesNow(ctx, spaceID)
 	} else if row.On() {
-		s.PagesTouch(ctx, spaceID)
+		s.PagesForce(ctx, spaceID)
 	}
 	return got, nil
 }
@@ -466,6 +471,69 @@ func (s *Service) Lookup(ctx context.Context, tenant, spaceID string) func(id st
 		}
 		return strings.TrimRight(base, "/") + "/" + (&url.URL{Path: slug}).EscapedPath() + "/", true
 	}
+}
+
+// Restored is told that a space came back from the bin: its GitHub Pages target
+// (kept in its space.yml) and the pages marked public in their headers are made
+// public again, so that the files that were taken away at recycle time are pushed
+// again. A target another space holds now is left alone.
+func (s *Service) Restored(ctx context.Context, spaceID string) {
+	if s.opt.Pages == nil {
+		return
+	}
+	sp, release, err := s.opt.Spaces.AcquireQuiet(ctx, spaceID)
+	if err != nil {
+		return
+	}
+	defer release()
+	cfg := sp.Publish()
+	if cfg == nil {
+		return
+	}
+	gp, err := space.ParseGithubPages(cfg.GithubPages)
+	if err != nil || gp == nil {
+		return
+	}
+	q := s.opt.Store.Q()
+	if holder, err := store.PagesTargetHolder(ctx, q, gp.Repository, gp.Branch); err != nil || holder != "" && holder != spaceID {
+		return
+	}
+	saver := ""
+	if t, err := store.GetPagesTarget(ctx, q, gp.Repository, gp.Branch); err == nil && len(t.Users) > 0 {
+		saver = t.Users[0]
+	}
+	dom := ""
+	if gp.Domain != nil {
+		dom = *gp.Domain
+	}
+	if err := store.PutPublishGithub(ctx, q, spaceID, "", false, store.GithubTarget{Repo: gp.Repository, Branch: gp.Branch, Via: gp.Via, Domain: dom, User: saver}); err != nil {
+		s.log.Warn("could not make a restored space's GitHub Pages target public again", "space", spaceID, "error", err)
+		return
+	}
+	folder, cursor := "", ""
+	for {
+		res, err := sp.List(index.Query{Folder: &folder, Recursive: true, Limit: 200, Cursor: cursor, Props: true})
+		if err != nil {
+			break
+		}
+		for _, it := range res.Items {
+			var props struct {
+				Publish bool `json:"publish"`
+			}
+			if json.Unmarshal(it.Props, &props) == nil && props.Publish {
+				if _, err := store.AddPublicPage(ctx, q, spaceID, it.ID, "\x01"+it.ID); err != nil {
+					s.log.Warn("could not make a restored page public again", "space", spaceID, "error", err)
+				}
+			}
+		}
+		if res.Next == "" {
+			break
+		}
+		cursor = res.Next
+	}
+	s.setGH(spaceID, true)
+	s.Request(spaceID)
+	s.PagesForce(ctx, spaceID)
 }
 
 // Reconcile renders the space's public pages now, for a change that may have

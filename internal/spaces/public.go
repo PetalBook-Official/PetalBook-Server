@@ -26,6 +26,16 @@ func (m *Manager) SetOnCommit(f func(spaceID string, paths []string)) {
 	m.commitHook.Store(&f)
 }
 
+// SetOnRestored sets what is told that a space came back from the recycle bin
+// (after its rows are back); it may start work in the background.
+func (m *Manager) SetOnRestored(f func(spaceID string)) {
+	if f == nil {
+		m.restoredHook.Store(nil)
+		return
+	}
+	m.restoredHook.Store(&f)
+}
+
 // watchCommits gives a space just opened the observer of its commits.
 func (m *Manager) watchCommits(id string, sp *space.Space) {
 	sp.OnCommitted(func(paths []string) {

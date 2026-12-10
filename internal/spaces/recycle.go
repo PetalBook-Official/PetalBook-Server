@@ -561,6 +561,9 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 	m.forgetBucketPlaced(it.SpaceID)
 	m.restoreCacheState(it.SpaceID, out.Cache)
 	m.usageAdded(ctx, out.Counted)
+	if f := m.restoredHook.Load(); f != nil {
+		(*f)(it.SpaceID)
+	}
 	m.log.Info("space restored", "space", it.SpaceID, "item", it.ID)
 	p.Return(&RestoreResult{SpaceID: it.SpaceID, Name: it.Name, Skipped: out.Skipped})
 	p.Step(1, it.Bytes)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 // PagesPush is the state of a space's pushes to GitHub Pages (schema.sql:
@@ -32,13 +33,15 @@ type PagesPush struct {
 	// PagesState is on, off or unknown ("" before any push); SiteURL is the
 	// address GitHub gave; PagesBranch the branch it serves.
 	PagesState, SiteURL, PagesBranch string
+	// LeftOut is what the last push left out, as JSON: a list of {path, reason}.
+	LeftOut string
 }
 
-const pagesPushCols = `space_id, repo, branch, via, user_id, fp, pushed_at, commit_sha, files, bytes, err_code, err_msg, err_at, failing_since, told, attempts, next_at, pages_state, site_url, pages_branch`
+const pagesPushCols = `space_id, repo, branch, via, user_id, fp, pushed_at, commit_sha, files, bytes, err_code, err_msg, err_at, failing_since, told, attempts, next_at, pages_state, site_url, pages_branch, left_out`
 
 func (p *PagesPush) fields() []any {
 	return []any{&p.SpaceID, &p.Repo, &p.Branch, &p.Via, &p.User, &p.Fingerprint, &p.PushedAt, &p.Commit, &p.Files, &p.Bytes, &p.ErrCode, &p.ErrMsg, &p.ErrAt,
-		&p.FailingSince, &p.Told, &p.Attempts, &p.NextAt, &p.PagesState, &p.SiteURL, &p.PagesBranch}
+		&p.FailingSince, &p.Told, &p.Attempts, &p.NextAt, &p.PagesState, &p.SiteURL, &p.PagesBranch, &p.LeftOut}
 }
 
 // GetPagesPush returns the space's state; the zero state (with the id) when it has none.
@@ -53,12 +56,145 @@ func GetPagesPush(ctx context.Context, q Q, spaceID string) (PagesPush, error) {
 
 // PutPagesPush stores the state whole.
 func PutPagesPush(ctx context.Context, q Q, p PagesPush) error {
-	_, err := q.Exec(ctx, `INSERT INTO pages_push(`+pagesPushCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := q.Exec(ctx, `INSERT INTO pages_push(`+pagesPushCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (space_id) DO UPDATE SET repo = excluded.repo, branch = excluded.branch, via = excluded.via, user_id = excluded.user_id, fp = excluded.fp,
 		pushed_at = excluded.pushed_at, commit_sha = excluded.commit_sha, files = excluded.files, bytes = excluded.bytes, err_code = excluded.err_code,
 		err_msg = excluded.err_msg, err_at = excluded.err_at, failing_since = excluded.failing_since, told = excluded.told, attempts = excluded.attempts,
-		next_at = excluded.next_at, pages_state = excluded.pages_state, site_url = excluded.site_url, pages_branch = excluded.pages_branch`,
+		next_at = excluded.next_at, pages_state = excluded.pages_state, site_url = excluded.site_url, pages_branch = excluded.pages_branch, left_out = excluded.left_out`,
 		p.SpaceID, p.Repo, p.Branch, p.Via, p.User, p.Fingerprint, p.PushedAt, p.Commit, p.Files, p.Bytes, p.ErrCode, p.ErrMsg, p.ErrAt,
-		p.FailingSince, p.Told, p.Attempts, p.NextAt, p.PagesState, p.SiteURL, p.PagesBranch)
+		p.FailingSince, p.Told, p.Attempts, p.NextAt, p.PagesState, p.SiteURL, p.PagesBranch, p.LeftOut)
 	return err
+}
+
+// PagesFiles is what the server wrote to a target, by path (the name of the
+// content of each): its own record, kept here and never read from the branch.
+func PagesFiles(ctx context.Context, q Q, repo, branch string) (map[string]string, error) {
+	rows, err := q.Query(ctx, `SELECT path, sha FROM pages_files WHERE repo = ? AND branch = ?`, strings.ToLower(repo), branch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var p, s string
+		if err := rows.Scan(&p, &s); err != nil {
+			return nil, err
+		}
+		out[p] = s
+	}
+	return out, rows.Err()
+}
+
+// SetPagesFiles makes the record of a target what now is: the paths that went
+// are removed, the ones that changed or came are written. old is what PagesFiles gave.
+func SetPagesFiles(ctx context.Context, q Q, repo, branch string, old, now map[string]string) error {
+	repo = strings.ToLower(repo)
+	return Atomically(ctx, q, func(q Q) error {
+		for p := range old {
+			if _, ok := now[p]; !ok {
+				if _, err := q.Exec(ctx, `DELETE FROM pages_files WHERE repo = ? AND branch = ? AND path = ?`, repo, branch, p); err != nil {
+					return err
+				}
+			}
+		}
+		for p, sha := range now {
+			if old[p] == sha {
+				continue
+			}
+			if _, err := q.Exec(ctx, `INSERT INTO pages_files(repo, branch, path, sha) VALUES (?, ?, ?, ?) ON CONFLICT (repo, branch, path) DO UPDATE SET sha = excluded.sha`, repo, branch, p, sha); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// PagesTarget is what the server keeps of a target besides its files (schema.sql: pages_targets).
+type PagesTarget struct {
+	Repo, Branch, SpaceID, Name, Tenant string
+	// Users are the people whose GitHub connections may be tried, in order; Owners are those to tell.
+	Users, Owners []string
+	Attempts      int64
+	NextAt        int64
+	ErrMsg        string
+	Told          int64
+}
+
+func join(l []string) string { return strings.Join(l, ",") }
+func split(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
+}
+
+const pagesTargetCols = `repo, branch, space_id, name, tenant, users, owners, attempts, next_at, err_msg, told`
+
+func scanPagesTarget(sc interface{ Scan(...any) error }) (PagesTarget, error) {
+	var t PagesTarget
+	var users, owners string
+	err := sc.Scan(&t.Repo, &t.Branch, &t.SpaceID, &t.Name, &t.Tenant, &users, &owners, &t.Attempts, &t.NextAt, &t.ErrMsg, &t.Told)
+	t.Users, t.Owners = split(users), split(owners)
+	return t, err
+}
+
+// GetPagesTarget returns a target's record; ErrNotFound for none.
+func GetPagesTarget(ctx context.Context, q Q, repo, branch string) (PagesTarget, error) {
+	t, err := scanPagesTarget(q.QueryRow(ctx, `SELECT `+pagesTargetCols+` FROM pages_targets WHERE repo = ? AND branch = ?`, strings.ToLower(repo), branch))
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	return t, err
+}
+
+// PutPagesTarget stores a target's record (the state of a removal included).
+func PutPagesTarget(ctx context.Context, q Q, t PagesTarget) error {
+	_, err := q.Exec(ctx, `INSERT INTO pages_targets(`+pagesTargetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (repo, branch) DO UPDATE SET space_id = excluded.space_id, name = excluded.name, tenant = excluded.tenant, users = excluded.users,
+		owners = excluded.owners, attempts = excluded.attempts, next_at = excluded.next_at, err_msg = excluded.err_msg, told = excluded.told`,
+		strings.ToLower(t.Repo), t.Branch, t.SpaceID, t.Name, t.Tenant, join(t.Users), join(t.Owners), t.Attempts, t.NextAt, t.ErrMsg, t.Told)
+	return err
+}
+
+// DeletePagesTarget forgets a target and what was written there.
+func DeletePagesTarget(ctx context.Context, q Q, repo, branch string) error {
+	repo = strings.ToLower(repo)
+	return Atomically(ctx, q, func(q Q) error {
+		if _, err := q.Exec(ctx, `DELETE FROM pages_files WHERE repo = ? AND branch = ?`, repo, branch); err != nil {
+			return err
+		}
+		_, err := q.Exec(ctx, `DELETE FROM pages_targets WHERE repo = ? AND branch = ?`, repo, branch)
+		return err
+	})
+}
+
+// OrphanPagesTargets are the targets no space holds any more (it was recycled,
+// purged, deleted, or its target changed or turned off): their files are to be removed.
+func OrphanPagesTargets(ctx context.Context, q Q) ([]PagesTarget, error) {
+	rows, err := q.Query(ctx, `SELECT `+pagesTargetCols+` FROM pages_targets t WHERE NOT EXISTS
+		(SELECT 1 FROM space_publish p WHERE lower(p.gh_repo) = t.repo AND p.gh_branch = t.branch) ORDER BY repo, branch`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PagesTarget
+	for rows.Next() {
+		t, err := scanPagesTarget(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// PagesTargetHolder is the space that has the repository and branch as its
+// target ("" for none).
+func PagesTargetHolder(ctx context.Context, q Q, repo, branch string) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `SELECT space_id FROM space_publish WHERE lower(gh_repo) = ? AND gh_branch = ?`, strings.ToLower(repo), branch).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }

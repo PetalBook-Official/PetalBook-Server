@@ -635,6 +635,8 @@ CREATE TABLE space_publish (
 -- A row with no slug is a takedown of a space that has no public name (it holds until lifted),
 -- or a space that publishes to GitHub Pages alone.
 CREATE UNIQUE INDEX space_publish_slug ON space_publish(slug) WHERE slug <> '';
+-- A repository and branch are the target of one space, on the whole server.
+CREATE UNIQUE INDEX space_publish_gh_target ON space_publish(lower(gh_repo), gh_branch) WHERE gh_repo <> '';
 
 -- The pages a space has made public, in the order they were made public (seq):
 -- the order that decides which of two pages with one slug keeps it, and the
@@ -685,7 +687,42 @@ CREATE TABLE pages_push (
   next_at       BIGINT NOT NULL DEFAULT 0,
   pages_state   TEXT COLLATE "C" NOT NULL DEFAULT '',
   site_url      TEXT COLLATE "C" NOT NULL DEFAULT '',
-  pages_branch  TEXT COLLATE "C" NOT NULL DEFAULT ''
+  pages_branch  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- What the last push left out: a JSON list of {path, reason}.
+  left_out      TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+
+-- What the server wrote to GitHub, by target: each path with the name of the
+-- content it wrote (Git's blob name). This is the only record: a push replaces or
+-- removes a path only if it is here and the branch still holds this very content.
+-- It has no foreign key, so that it outlives the space: a deleted, purged or
+-- recycled space's files are still removed by the sweep. repo is lower case.
+CREATE TABLE pages_files (
+  repo   TEXT COLLATE "C" NOT NULL,
+  branch TEXT COLLATE "C" NOT NULL,
+  path   TEXT COLLATE "C" NOT NULL,
+  sha    TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (repo, branch, path)
+);
+
+-- Who a target belongs to and how to reach it, kept with the files above and
+-- also past the space: the people whose connections may push there (the saver
+-- first, then the owners), the owners to tell when what is left on GitHub cannot
+-- be removed, and the state of the removal. A target with no space that holds it
+-- in space_publish is an orphan, and its files are removed.
+CREATE TABLE pages_targets (
+  repo     TEXT COLLATE "C" NOT NULL,
+  branch   TEXT COLLATE "C" NOT NULL,
+  space_id TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  tenant   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  users    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  owners   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  attempts BIGINT NOT NULL DEFAULT 0,
+  next_at  BIGINT NOT NULL DEFAULT 0,
+  err_msg  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  told     BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (repo, branch)
 );
 
 CREATE TABLE daily_cache (

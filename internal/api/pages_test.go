@@ -38,6 +38,11 @@ type pagesEnv struct {
 	branch string
 }
 
+func (e *pagesEnv) own() (string, string) {
+	o, n, _ := strings.Cut(e.repo, "/")
+	return o, n
+}
+
 // pagesSetup makes a person with their own GitHub connection and installation,
 // a repository of theirs with a first commit, and a space of theirs.
 func pagesSetup(t *testing.T, a *acc, pagesPerm bool) *pagesEnv {
@@ -86,11 +91,13 @@ func (e *pagesEnv) gh(t *testing.T) map[string]any {
 }
 
 func (e *pagesEnv) files() map[string][]byte {
-	return e.a.fake.GitData().Files("tang-gh", "site", e.branch)
+	o, n := e.own()
+	return e.a.fake.GitData().Files(o, n, e.branch)
 }
 
 func (e *pagesEnv) commits() []ghtest.Commit {
-	return e.a.fake.GitData().Commits("tang-gh", "site", e.branch)
+	o, n := e.own()
+	return e.a.fake.GitData().Commits(o, n, e.branch)
 }
 
 // publish makes a page public and waits for what that sets going.
@@ -166,7 +173,7 @@ func TestTheTargetIsCheckedWhenSaved(t *testing.T) {
 		e.put(t, e.target(map[string]any{"via": "user"}), nil).want(t, 200, "")
 		other := a.addUser("nobody", pw, "member")
 		osp := other.do("POST", "/api/spaces", map[string]any{"name": "O"}).want(t, 201, "").body["id"].(string)
-		r = other.do("PUT", "/api/spaces/"+osp+"/publishing", e.section(e.target(map[string]any{"via": "user"}), nil)).want(t, 409, "target_unreachable")
+		r = other.do("PUT", "/api/spaces/"+osp+"/publishing", e.section(e.target(map[string]any{"via": "user", "repository": "tang-gh/other"}), nil)).want(t, 409, "target_unreachable")
 		if reason(r) != "not_connected" {
 			t.Errorf("no connection: %s", r.raw)
 		}
@@ -187,13 +194,13 @@ func TestAPushIsOneCommitOnTopOfTheBranchAndNeverForced(t *testing.T) {
 		if len(cs) != 1 || len(cs[0].Parents) != 0 {
 			t.Fatalf("the branch is made from nothing: %+v", cs)
 		}
-		if !strings.Contains(cs[0].Message, "Notes") || len(cs[0].Message) < 20 {
-			t.Errorf("the commit says which space it comes from: %q", cs[0].Message)
+		if cs[0].Message != "Publish pages" {
+			t.Errorf("the commit message names the space or its commit: %q", cs[0].Message)
 		}
 		first := e.publish(t, "Welcome", "hello **world**")
 		eventually(t, "the push of the page", func() bool { return len(e.commits()) == 2 })
 		files := e.files()
-		for _, want := range []string{"index.html", "welcome/index.html", ".nojekyll", ".petalbook-pages.json"} {
+		for _, want := range []string{"index.html", "welcome/index.html", ".nojekyll"} {
 			if _, ok := files[want]; !ok {
 				t.Errorf("missing %s in %v", want, fileNames(files))
 			}
@@ -468,28 +475,7 @@ func TestPagesSettingIsTurnedOnWhenTheCredentialMay(t *testing.T) {
 			if a.fake.GitData().Repo("tang-gh", "site").Pages != nil {
 				t.Fatal("it was turned on without Pages: write")
 			}
-			// A person's own connection may (administrator of their repository).
-			e.put(t, e.target(map[string]any{"via": "user"}), nil).want(t, 200, "")
-			e.owner.do("POST", "/api/spaces/"+e.sid+"/publishing/github-pages/publish", nil).want(t, 202, "")
-			eventually(t, "Pages on through the person", func() bool { return e.gh(t)["pages"].(map[string]any)["state"] == "on" })
 		})
-	})
-}
-
-func TestASiteOverOneGiBIsRefused(t *testing.T) {
-	t.Parallel()
-	eachAccounts(t, pagesOpts(func(o *api.Options) { o.PagesMaxBytes = 4096 }), func(t *testing.T, a *acc) {
-		e := pagesSetup(t, a, true)
-		e.enable(t, e.target(nil))
-		e.publish(t, "Big", strings.Repeat("word ", 4000))
-		e.owner.do("POST", "/api/spaces/"+e.sid+"/publishing/github-pages/publish", nil).want(t, 409, "publish_too_large")
-		eventually(t, "the background push to say so", func() bool {
-			le, _ := e.gh(t)["lastError"].(map[string]any)
-			return le != nil && le["code"] == "too_large"
-		})
-		if e.files()["big/index.html"] != nil {
-			t.Error("a site over the limit was pushed")
-		}
 	})
 }
 

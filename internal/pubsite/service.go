@@ -92,6 +92,9 @@ type Options struct {
 	PagesMaxBytes int64
 	// PagesSweepEvery is how often spaces whose target was turned off above are looked for (a minute when 0).
 	PagesSweepEvery time.Duration
+	// PagesMaxFile is the largest file pushed (100 MiB when 0), PagesConcurrent how many pushes run at once on the server (2 when 0).
+	PagesMaxFile    int64
+	PagesConcurrent int
 	// PagesHTTP is the client that talks to GitHub's API (a default with a timeout when nil).
 	PagesHTTP *http.Client
 }
@@ -109,17 +112,22 @@ type Service struct {
 	active  map[string]bool // spaces that have a publish row with the site target on
 	gh      map[string]bool // spaces that have a GitHub Pages target, or files pushed somewhere
 	ctl     map[string]*pushCtl
-	loaded  bool
-	pending map[string]struct{}
-	timer   *time.Timer
-	running int
-	idle    *sync.Cond
-	closed  bool
-	sites   map[string]siteEntry
-	gen     uint64 // counts the times what was learned of public names was dropped
-	locks   map[string]*sync.Mutex
-	wg      sync.WaitGroup
-	stop    chan struct{}
+	tlocks  map[string]*sync.Mutex // one push at a time per target
+	sem     chan struct{}          // how many pushes run at once
+	orphans bool
+	// orphanMu makes the removal of orphaned targets one run at a time.
+	orphanMu sync.Mutex
+	loaded   bool
+	pending  map[string]struct{}
+	timer    *time.Timer
+	running  int
+	idle     *sync.Cond
+	closed   bool
+	sites    map[string]siteEntry
+	gen      uint64 // counts the times what was learned of public names was dropped
+	locks    map[string]*sync.Mutex
+	wg       sync.WaitGroup
+	stop     chan struct{}
 	// afterQuery is a test hook, run between a lookup's query and its caching.
 	afterQuery func()
 }
@@ -147,7 +155,12 @@ func New(opt Options) *Service {
 	if opt.Delay == 0 {
 		opt.Delay = defaultDelay
 	}
-	s := &Service{opt: opt, log: opt.Log, pending: map[string]struct{}{}, sites: map[string]siteEntry{}, locks: map[string]*sync.Mutex{}, ctl: map[string]*pushCtl{}, stop: make(chan struct{})}
+	s := &Service{opt: opt, log: opt.Log, pending: map[string]struct{}{}, sites: map[string]siteEntry{}, locks: map[string]*sync.Mutex{}, ctl: map[string]*pushCtl{}, stop: make(chan struct{}), tlocks: map[string]*sync.Mutex{}}
+	n := opt.PagesConcurrent
+	if n <= 0 {
+		n = 2
+	}
+	s.sem = make(chan struct{}, n)
 	s.idle = sync.NewCond(&s.mu)
 	s.appBase = strings.TrimRight(opt.PublicURL, "/")
 	if opt.PublishURL != "" {
@@ -407,7 +420,7 @@ func (s *Service) runPending() {
 func (s *Service) Wait() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for len(s.pending) > 0 || s.running > 0 || s.timer != nil || s.pagesBusyLocked() {
+	for len(s.pending) > 0 || s.running > 0 || s.timer != nil || s.pagesBusyLocked() || s.orphans {
 		s.idle.Wait()
 	}
 }

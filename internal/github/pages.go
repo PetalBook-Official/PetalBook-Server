@@ -93,3 +93,93 @@ func (s *Service) appTokenError(ctx context.Context, st *appState, inst int64, e
 	}
 	return offlineErr(s.wrap(err))
 }
+
+// PushToken is the token a push or a removal at owner/name is given: the first
+// credential that can push there. First the App's installation on the
+// repository, when this server has it connected (it is the server's own, and
+// does not leave with a person); then the connection of each of users in order
+// (the one who saved the target, then the owners). With live set, a person
+// must still manage the space (spaceID) and a personal token serves only a
+// personal space; without it (the space is gone) any of them that still works
+// is tried. The error is the first reason none could be had.
+func (s *Service) PushToken(ctx context.Context, spaceID string, live bool, users []string, owner, name string) (string, error) {
+	var first error
+	note := func(err error) {
+		if first == nil {
+			first = err
+		}
+	}
+	if st, err := s.state(ctx); err != nil {
+		note(offlineErr(err))
+	} else if st == nil {
+		note(credErr(CodeNotConfigured, "the server's GitHub App is not set up any more; an administrator must set it up again", nil))
+	} else if inst, err := st.app.RepoInstallation(ctx, owner, name); err == nil {
+		if _, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), inst); err == nil {
+			if tok, err := s.appRepoToken(ctx, st, inst, owner, name, true); err == nil {
+				return tok, nil
+			} else {
+				note(err)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, u := range users {
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		tok, err := s.gitToken(ctx, &store.Remote{SpaceID: spaceID, Via: ViaUser, CredUserID: u}, live)
+		if err != nil {
+			note(err)
+			continue
+		}
+		repo, err := s.c.GetRepo(ctx, tok, owner, name)
+		if err != nil {
+			if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
+				note(credErr(CodeAccessLost, "that connection does not reach the repository", err))
+			} else {
+				note(offlineErr(s.wrap(err)))
+			}
+			continue
+		}
+		if !repo.Permissions.Push && !repo.Permissions.Admin {
+			note(credErr(CodeAccessLost, "that connection may not write to the repository", nil))
+			continue
+		}
+		return tok, nil
+	}
+	if first == nil {
+		first = credErr(CodeConnectionMissing, "no one who can write to the repository has a GitHub connection here", nil)
+	}
+	return "", first
+}
+
+// appRepoToken is an installation token narrowed to the repository, with Pages
+// besides Contents when the installation has it.
+func (s *Service) appRepoToken(ctx context.Context, st *appState, inst int64, owner, name string, withPages bool) (string, error) {
+	probe, err := st.app.Token(ctx, githubapp.TokenSpec{Installation: inst, Perms: metadataRead, Once: true})
+	if err != nil {
+		return "", s.appTokenError(ctx, st, inst, err)
+	}
+	repo, err := s.c.GetRepo(ctx, probe, owner, name)
+	if err != nil {
+		if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
+			return "", credErr(CodeInstallationGone, "the App's installation does not reach that repository; add it to the installation", err)
+		}
+		return "", offlineErr(s.wrap(err))
+	}
+	if withPages {
+		tok, err := st.app.Token(ctx, githubapp.TokenSpec{Installation: inst, RepoIDs: []int64{repo.ID}, Perms: contentsAndPages})
+		if err == nil {
+			return tok, nil
+		}
+		if !githubapp.IsPermissionRefusal(err) {
+			return "", s.appTokenError(ctx, st, inst, err)
+		}
+	}
+	tok, err := st.app.Token(ctx, githubapp.TokenSpec{Installation: inst, RepoIDs: []int64{repo.ID}, Perms: contentsWrite})
+	if err != nil {
+		return "", s.appTokenError(ctx, st, inst, err)
+	}
+	return tok, nil
+}

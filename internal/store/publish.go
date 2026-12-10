@@ -17,6 +17,9 @@ const (
 	MaxRedirectsPerSpace = 1000
 )
 
+// ErrTargetTaken: another space has the GitHub Pages repository and branch as its target.
+var ErrTargetTaken = errors.New("another space publishes to that repository and branch")
+
 // ErrSlugTaken: another space has the slug.
 var ErrSlugTaken = errors.New("another space is public under that name")
 
@@ -134,10 +137,24 @@ func putPublish(ctx context.Context, q Q, spaceID, slug string, site bool, gh Gi
 			return err
 		}
 	}
+	if gh.On() {
+		holder, err := PagesTargetHolder(ctx, q, gh.Repo, gh.Branch)
+		if err != nil {
+			return err
+		}
+		if holder != "" && holder != spaceID {
+			return ErrTargetTaken
+		}
+	}
 	_, err := q.Exec(ctx, `INSERT INTO space_publish(space_id, slug, site, gh_repo, gh_branch, gh_via, gh_domain, gh_user) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (space_id) DO UPDATE SET slug = excluded.slug, site = excluded.site, gh_repo = excluded.gh_repo, gh_branch = excluded.gh_branch,
 		gh_via = excluded.gh_via, gh_domain = excluded.gh_domain, gh_user = excluded.gh_user`, spaceID, slug, b2i(site), gh.Repo, gh.Branch, gh.Via, gh.Domain, gh.User)
 	if IsUnique(err) {
+		if gh.On() {
+			if holder, herr := PagesTargetHolder(ctx, q, gh.Repo, gh.Branch); herr == nil && holder != "" && holder != spaceID {
+				return ErrTargetTaken
+			}
+		}
 		return ErrSlugTaken
 	}
 	return err

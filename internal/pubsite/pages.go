@@ -13,12 +13,14 @@ package pubsite
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"runtime/debug"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"petalbook.app/core/client/ghpages"
@@ -45,6 +47,9 @@ type PagesBackend interface {
 	// PagesToken is the token for owner/name, as via ("app" or "user") reaches
 	// it for userID, who must still manage the space. Every error is a *gitstore.CredentialError.
 	PagesToken(ctx context.Context, spaceID, userID, owner, name, via string) (string, error)
+	// PushToken is the token of the first credential that can push to owner/name: the App's
+	// installation on it, then each of users in turn (while live, only those who still manage spaceID).
+	PushToken(ctx context.Context, spaceID string, live bool, users []string, owner, name string) (string, error)
 }
 
 // ErrNoTarget: the space has no GitHub Pages target on.
@@ -67,6 +72,8 @@ type pushCtl struct {
 	retry   *time.Timer
 	running bool
 	again   bool
+	// force: the next push is made whatever the fingerprint says (a request by hand).
+	force bool
 }
 
 func (s *Service) pagesDelay() time.Duration {
@@ -144,8 +151,13 @@ func (s *Service) PagesTouch(ctx context.Context, id string) {
 	}
 }
 
-// PagesNow pushes at once (after a takedown, a change of the target, a request).
-func (s *Service) PagesNow(ctx context.Context, id string) {
+// PagesNow pushes at once (after a takedown, a change of the target).
+func (s *Service) PagesNow(ctx context.Context, id string) { s.pagesNow(ctx, id, false) }
+
+// PagesForce is PagesNow for a request by hand: what is there is compared again, whatever was pushed last.
+func (s *Service) PagesForce(ctx context.Context, id string) { s.pagesNow(ctx, id, true) }
+
+func (s *Service) pagesNow(ctx context.Context, id string, force bool) {
 	if !s.pagesKnown(ctx, id) {
 		return
 	}
@@ -155,6 +167,9 @@ func (s *Service) PagesNow(ctx context.Context, id string) {
 		return
 	}
 	c := s.pagesCtl(id)
+	if force {
+		c.force = true
+	}
 	if c.timer != nil {
 		c.timer.Stop()
 		c.timer = nil
@@ -189,7 +204,11 @@ func (s *Service) pagesKickLocked(id string) {
 func (s *Service) pagesLoop(id string) {
 	defer s.wg.Done()
 	for {
-		s.pushOnce(id)
+		s.mu.Lock()
+		force := s.pagesCtl(id).force
+		s.pagesCtl(id).force = false
+		s.mu.Unlock()
+		s.pushOnce(id, force)
 		s.mu.Lock()
 		c := s.pagesCtl(id)
 		if c.again && !s.closed {
@@ -225,9 +244,12 @@ func (s *Service) scheduleRetry(id string, d time.Duration) {
 	})
 }
 
-// SweepPages asks the spaces that have files pushed, or a target, whether
-// anything must go: a layer above that turned the target off removes them.
+// SweepPages looks, now, for what must go: the files of targets no space holds
+// any more (a space that was recycled, purged or deleted, or whose target changed
+// or was turned off), and the files of spaces whose target a layer above turned
+// off. What failed waits for its backoff.
 func (s *Service) SweepPages(ctx context.Context) {
+	s.sweepOrphans(ctx)
 	s.load(ctx)
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.gh))
@@ -236,16 +258,98 @@ func (s *Service) SweepPages(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	sort.Strings(ids)
+	q := s.opt.Store.Q()
+	now := s.opt.Now().UnixMilli()
 	for _, id := range ids {
-		q := s.opt.Store.Q()
-		st, err := store.GetPagesPush(ctx, q, id)
-		if err != nil || st.Repo == "" {
+		site, err := store.PublishOfSpace(ctx, q, id)
+		if err != nil || !site.Github.On() || s.pushes(ctx, site.Tenant, site.PublishRow, site.Off) {
 			continue
 		}
-		site, err := store.PublishOfSpace(ctx, q, id)
-		if errors.Is(err, store.ErrNotFound) || err == nil && !s.pushes(ctx, site.Tenant, site.PublishRow, site.Off) {
-			s.PagesNow(ctx, id)
+		st, err := store.GetPagesPush(ctx, q, id)
+		if err != nil || st.Repo == "" || st.NextAt > now {
+			continue
 		}
+		s.PagesNow(ctx, id)
+	}
+}
+
+// KickOrphans removes, in the background, the files of targets no space holds
+// any more. What deletes a space asks for it, so that a binned space publishes nothing at once.
+func (s *Service) KickOrphans() {
+	s.mu.Lock()
+	if s.closed || s.orphans {
+		s.mu.Unlock()
+		return
+	}
+	s.orphans = true
+	s.wg.Add(1)
+	s.mu.Unlock()
+	go func() {
+		defer s.wg.Done()
+		s.sweepOrphans(context.Background())
+	}()
+}
+
+// sweepOrphans removes the files of the targets nobody holds, one at a time.
+func (s *Service) sweepOrphans(ctx context.Context) {
+	s.orphanMu.Lock()
+	defer s.orphanMu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.orphans = false
+		s.idle.Broadcast()
+		s.mu.Unlock()
+	}()
+	q := s.opt.Store.Q()
+	list, err := store.OrphanPagesTargets(ctx, q)
+	if err != nil {
+		s.log.Warn("could not look for GitHub Pages targets no space holds", "error", err)
+		return
+	}
+	now := s.opt.Now().UnixMilli()
+	for _, t := range list {
+		if t.NextAt > now {
+			continue
+		}
+		err := s.removeFiles(ctx, t.Repo, t.Branch, t.SpaceID, false, t.Users)
+		if err == nil {
+			if err := store.DeletePagesTarget(ctx, q, t.Repo, t.Branch); err != nil {
+				s.log.Warn("could not forget a GitHub Pages target", "repo", t.Repo, "error", err)
+			}
+			continue
+		}
+		code, msg, wait := failure(err)
+		t.Attempts++
+		d := s.backoff(int(t.Attempts))
+		if wait > d {
+			d = wait
+		}
+		t.NextAt, t.ErrMsg = now+d.Milliseconds(), msg
+		s.log.Warn("could not remove the files a space published to GitHub Pages", "repo", t.Repo, "branch", t.Branch, "code", code, "attempt", t.Attempts, "error", err)
+		if t.Told == 0 {
+			t.Told = now
+			s.toldLeftOnGitHub(ctx, t, msg)
+		}
+		if err := store.PutPagesTarget(ctx, q, t); err != nil {
+			s.log.Warn("could not store the state of a GitHub Pages removal", "repo", t.Repo, "error", err)
+		}
+	}
+}
+
+// toldLeftOnGitHub tells the owners, once, what is left on GitHub because no credential could remove it.
+func (s *Service) toldLeftOnGitHub(ctx context.Context, t store.PagesTarget, msg string) {
+	what := fmt.Sprintf("The pages published to %s (branch %s) could not be removed: %s", t.Repo, t.Branch, msg)
+	name := t.Name
+	if name == "" {
+		name = t.SpaceID
+	}
+	err := notify.WithAudit(context.WithoutCancel(ctx), s.opt.Store.Q(), notify.PublishingFailed, notify.Entry{
+		Tenant: t.Tenant, Ref: t.SpaceID, To: t.Owners, Now: s.opt.Now(),
+		Detail:  map[string]any{"space": t.SpaceID, "target": "githubPages", "error": what},
+		Payload: map[string]any{"space": name, "target": "githubPages", "error": what},
+	})
+	if err != nil {
+		s.log.Warn("could not tell the owners what is left on GitHub", "space", t.SpaceID, "error", err)
 	}
 }
 
@@ -255,16 +359,49 @@ func samePlace(t store.GithubTarget, st store.PagesPush) bool {
 	return strings.EqualFold(t.Repo, st.Repo) && t.Branch == st.Branch && t.Via == st.Via && t.User == st.User
 }
 
-func shortSHA(s string) string {
-	if len(s) > 7 {
-		return s[:7]
+func targetKey(repo, branch string) string { return strings.ToLower(repo) + "@" + branch }
+
+func (s *Service) maxFile() int64 {
+	if s.opt.PagesMaxFile > 0 {
+		return s.opt.PagesMaxFile
 	}
-	return s
+	return ghpages.MaxFileBytes
 }
 
-// pushOnce brings the target to what the space says: removes the files from a
-// place the space no longer publishes to, then pushes the site to the one it does.
-func (s *Service) pushOnce(id string) {
+// begin takes the target (one push at a time per target) and a place among the
+// few pushes that run at once on the server; the returned func gives both back.
+func (s *Service) begin(ctx context.Context, repo, branch string) (func(), error) {
+	key := targetKey(repo, branch)
+	s.mu.Lock()
+	l := s.tlocks[key]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.tlocks[key] = l
+	}
+	s.mu.Unlock()
+	l.Lock()
+	select {
+	case s.sem <- struct{}{}:
+	case <-ctx.Done():
+		l.Unlock()
+		return nil, ctx.Err()
+	}
+	return func() { <-s.sem; l.Unlock() }, nil
+}
+
+// usersOf are the people whose connections may push for a space: the one who saved the target, then its owners.
+func (s *Service) usersOf(ctx context.Context, id, saver string) []string {
+	out := []string{saver}
+	if owners, err := store.ActiveOwners(ctx, s.opt.Store.Q(), id); err == nil {
+		out = append(out, owners...)
+	}
+	return out
+}
+
+// pushOnce brings the target to what the space says: the files go when the
+// space does not publish now (a takedown, a layer above, a disabled space), else
+// the site is pushed. What a space no longer holds is the sweep's.
+func (s *Service) pushOnce(id string, force bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	q := s.opt.Store.Q()
@@ -274,69 +411,101 @@ func (s *Service) pushOnce(id string) {
 		return
 	}
 	site, err := store.PublishOfSpace(ctx, q, id)
-	hasRow := err == nil
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Warn("could not read the publishing row of a space", "space", id, "error", err)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			s.log.Warn("could not read the publishing row of a space", "space", id, "error", err)
+		}
 		return
 	}
-	var want *store.GithubTarget
-	if hasRow && s.pushes(ctx, site.Tenant, site.PublishRow, site.Off) {
-		g := site.Github
-		want = &g
+	if !site.Github.On() {
+		return
 	}
+	g := site.Github
 	save := func() {
 		if err := store.PutPagesPush(ctx, q, st); err != nil {
 			s.log.Warn("could not store the state of a space's GitHub Pages pushes", "space", id, "error", err)
 		}
 	}
-	if st.Repo != "" && (want == nil || !samePlace(*want, st)) {
-		// The files are somewhere the space no longer publishes to: they go.
-		res, err := s.pagesPush(ctx, id, st.Repo, st.Branch, st.Via, st.User, nil, "Remove the pages PetalBook published", false)
-		if err != nil {
+	if !s.pushes(ctx, site.Tenant, site.PublishRow, site.Off) {
+		if err := s.removeFiles(ctx, g.Repo, g.Branch, id, true, s.usersOf(ctx, id, g.User)); err != nil {
 			s.pagesFailed(ctx, id, &st, err)
 			save()
 			return
 		}
-		st.Repo, st.Branch, st.Via, st.User, st.Fingerprint = "", "", "", "", ""
-		st.PushedAt, st.Commit, st.Files, st.Bytes = s.opt.Now().UnixMilli(), res.Commit, 0, 0
+		st.Repo, st.Branch, st.Via, st.User, st.Fingerprint, st.LeftOut = "", "", "", "", "", ""
+		st.Files, st.Bytes = 0, 0
 		st.PagesState, st.SiteURL, st.PagesBranch = "", "", ""
 		clearFailure(&st)
 		save()
-	}
-	if want == nil {
-		if st.NextAt != 0 || st.ErrCode != "" {
-			clearFailure(&st)
-			save()
-		}
-		if !hasRow || !site.Github.On() {
-			s.setGH(id, st.Repo != "")
-		}
 		return
 	}
-	plan, err := s.pagesPlan(ctx, id, site, *want, st)
+	plan, err := s.pagesPlan(ctx, id, site, g, st)
 	if err != nil {
 		s.pagesFailed(ctx, id, &st, err)
 		save()
 		return
 	}
-	if st.Fingerprint == plan.fp && samePlace(*want, st) && st.ErrCode == "" {
+	if !force && st.Fingerprint == plan.fp && samePlace(g, st) && st.ErrCode == "" {
 		return
 	}
-	built := publish.BuildSite(plan.spec)
-	res, err := s.pagesPush(ctx, id, want.Repo, want.Branch, want.Via, want.User, built, plan.message, true)
+	built, left := s.fit(plan.spec)
+	done, err := s.begin(ctx, g.Repo, g.Branch)
+	if err != nil {
+		return
+	}
+	defer done()
+	rec, err := store.PagesFiles(ctx, q, g.Repo, g.Branch)
 	if err != nil {
 		s.pagesFailed(ctx, id, &st, err)
 		save()
 		return
 	}
-	st.Repo, st.Branch, st.Via, st.User = want.Repo, want.Branch, want.Via, want.User
+	users := s.usersOf(ctx, id, g.User)
+	res, info, err := s.pushTo(ctx, id, true, users, g.Repo, g.Branch, built, rec, true)
+	if err != nil {
+		s.pagesFailed(ctx, id, &st, err)
+		save()
+		return
+	}
+	if err := store.SetPagesFiles(ctx, q, g.Repo, g.Branch, rec, res.Written); err != nil {
+		s.log.Warn("could not store what was written to GitHub Pages", "space", id, "error", err)
+	}
+	tg := store.PagesTarget{Repo: g.Repo, Branch: g.Branch, SpaceID: id, Tenant: site.Tenant, Users: users}
+	tg.Name = s.spaceName(ctx, id)
+	tg.Owners, _ = store.ActiveOwners(ctx, q, id)
+	if err := store.PutPagesTarget(ctx, q, tg); err != nil {
+		s.log.Warn("could not store a GitHub Pages target", "space", id, "error", err)
+	}
+	for _, c := range res.Conflicts {
+		left = append(left, leftItem{Path: c.Path, Reason: c.Reason})
+	}
+	lb, _ := json.Marshal(left)
+	st.Repo, st.Branch, st.Via, st.User = g.Repo, g.Branch, g.Via, g.User
 	st.Fingerprint = plan.fp
 	st.PushedAt, st.Commit, st.Files, st.Bytes = s.opt.Now().UnixMilli(), res.Commit, int64(res.Files), res.Bytes
-	if res.info != nil {
-		st.PagesState, st.SiteURL, st.PagesBranch = res.info.State, res.info.URL, res.info.Branch
+	st.LeftOut = ""
+	if len(left) > 0 {
+		st.LeftOut = string(lb)
+	}
+	if info != nil {
+		st.PagesState, st.SiteURL, st.PagesBranch = info.State, info.URL, info.Branch
 	}
 	clearFailure(&st)
 	save()
+}
+
+func (s *Service) spaceName(ctx context.Context, id string) string {
+	if sp, release, err := s.opt.Spaces.AcquireQuiet(ctx, id); err == nil {
+		defer release()
+		return sp.Name()
+	}
+	return id
+}
+
+// leftItem is a path a push left out, and why.
+type leftItem struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 func clearFailure(st *store.PagesPush) {
@@ -346,14 +515,8 @@ func clearFailure(st *store.PagesPush) {
 // pagesPlan is what a push of the space would be: the spec of its static site and
 // a fingerprint of everything the site is made from (not rendered yet).
 type pagesPlan struct {
-	spec    publish.SiteSpec
-	fp      string
-	message string
-}
-
-type pushResult struct {
-	ghpages.Result
-	info *ghpages.PagesInfo
+	spec publish.SiteSpec
+	fp   string
 }
 
 // renderVersion changes when the rendering does: the version of Core the server was built with.
@@ -399,7 +562,7 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	if title == "" {
 		_, title, _ = strings.Cut(want.Repo, "/") // never the space's own name: it is not public
 	}
-	plan := &pagesPlan{message: fmt.Sprintf("Publish %s (%s) from PetalBook at %s", sp.Name(), id, shortSHA(sp.HeadCommit(ctx)))}
+	plan := &pagesPlan{}
 	agree := cfg != nil && perr == nil && gp != nil && gp.Equal(space.GithubPagesConfig{Repository: want.Repo, Branch: want.Branch, Via: want.Via, Domain: domainPtr(want.Domain)})
 	if !agree {
 		// The settings are not the row's (a pull rewrote them): nothing is published until they agree.
@@ -418,7 +581,8 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	if cfg.Home != nil {
 		spec.Home = *cfg.Home
 	}
-	parts := []string{renderVersion, cfg.Title, want.Repo, want.Branch, want.Via, want.Domain, baseURL, fmt.Sprint(cfg.Index, cfg.ShowFolders, cfg.Fields), spec.Home}
+	parts := []string{renderVersion, cfg.Title, want.Repo, want.Branch, want.Via, want.Domain, baseURL, fmt.Sprint(cfg.Index, cfg.ShowFolders, cfg.Fields), spec.Home,
+		fmt.Sprint(s.pagesMax(), s.maxFile())}
 	for _, p := range pages {
 		upd := p.page.Updated
 		if p.page.LastEditor != nil {
@@ -446,17 +610,85 @@ func domainPtr(d string) *string {
 	return &d
 }
 
-// pagesPush pushes built (nil removes what an earlier push wrote) to the
-// repository with the credential of user, and, for a site, reads (and turns on) GitHub's Pages setting.
-func (s *Service) pagesPush(ctx context.Context, id, repo, branch, via, user string, built *publish.Built, message string, settings bool) (*pushResult, error) {
+// fit builds the site so that it fits what GitHub takes: an attachment larger
+// than a file may be, or that would take the site past its limit, is left out
+// (the pages that refer to it show its name as text), and when pages alone are
+// too many the latest made public are left out. What is left out is said. A
+// removal never goes through here: it is not blocked by size.
+func (s *Service) fit(spec publish.SiteSpec) (*publish.Built, []leftItem) {
+	var left []leftItem
+	maxFile, limit := s.maxFile(), s.pagesMax()
+	size := spec.AssetSize
+	excluded := map[string]bool{}
+	tooBig := map[string]bool{}
+	spec.AssetSize = func(rel string) (int64, bool) {
+		if excluded[rel] {
+			return 0, false
+		}
+		n, ok := size(rel)
+		if ok && n > maxFile {
+			tooBig[rel] = true
+			return 0, false
+		}
+		return n, ok
+	}
+	built := publish.BuildSite(spec)
+	if built.Bytes > limit {
+		var assets []publish.File
+		for _, f := range built.Files {
+			if f.Asset != "" {
+				assets = append(assets, f)
+			}
+		}
+		sort.Slice(assets, func(i, j int) bool { return assets[i].Size > assets[j].Size })
+		total := built.Bytes
+		for _, a := range assets {
+			if total <= limit {
+				break
+			}
+			excluded[a.Asset] = true
+			total -= a.Size
+			left = append(left, leftItem{Path: a.Path, Reason: "too_large"})
+		}
+		if len(excluded) > 0 {
+			built = publish.BuildSite(spec)
+		}
+		for built.Bytes > limit && len(spec.Pages) > 0 {
+			keep := len(spec.Pages) / 2
+			for _, p := range spec.Pages[keep:] {
+				left = append(left, leftItem{Path: p.Slug + "/index.html", Reason: "too_large"})
+			}
+			spec.Pages = spec.Pages[:keep]
+			built = publish.BuildSite(spec)
+		}
+	}
+	for rel := range tooBig {
+		left = append(left, leftItem{Path: assetSitePath(rel), Reason: "too_large"})
+	}
+	sort.Slice(left, func(i, j int) bool { return left[i].Path < left[j].Path })
+	return built, left
+}
+
+// assetSitePath is where an attachment would be in a pushed site.
+func assetSitePath(rel string) string {
+	if rest, ok := strings.CutPrefix(rel, "assets/"); ok {
+		return "assets/" + rest
+	}
+	return "assets/~/" + rel
+}
+
+// pushTo pushes built (nil removes what rec lists) to the repository with the
+// first credential that can write there, and, for a site, reads (and turns on)
+// GitHub's Pages setting. A repository that is gone has nothing left to remove.
+func (s *Service) pushTo(ctx context.Context, id string, live bool, users []string, repo, branch string, built *publish.Built, rec map[string]string, settings bool) (ghpages.Result, *ghpages.PagesInfo, error) {
 	owner, name, _ := strings.Cut(repo, "/")
-	tok, err := s.opt.Pages.PagesToken(ctx, id, user, owner, name, via)
+	tok, err := s.opt.Pages.PushToken(ctx, id, live, users, owner, name)
 	if err != nil {
-		return nil, err
+		return ghpages.Result{}, nil, err
 	}
 	c := &ghpages.Client{API: s.opt.Pages.APIBase(), Token: tok, HTTP: s.opt.PagesHTTP, UserAgent: "PetalBook"}
 	t := ghpages.Target{Owner: owner, Repo: name, Branch: branch}
-	res, err := ghpages.Push(ctx, c, t, built, ghpages.Options{Message: message, MaxBytes: s.opt.PagesMaxBytes,
+	res, err := ghpages.Push(ctx, c, t, built, ghpages.Options{Message: "Publish pages", Record: rec, MaxFile: s.maxFile(),
 		OpenAsset: func(rel string) (io.ReadCloser, error) {
 			f, _, _, err := s.opt.Spaces.OpenPublicAsset(ctx, id, rel)
 			if err != nil {
@@ -465,19 +697,42 @@ func (s *Service) pagesPush(ctx context.Context, id, repo, branch, via, user str
 			return f, nil
 		}})
 	if err != nil {
-		return nil, err
+		return ghpages.Result{}, nil, err
 	}
-	out := &pushResult{Result: res}
-	if settings {
-		info, err := ghpages.EnsurePages(ctx, c, t)
-		if err != nil {
-			// The site is pushed; the setting could not be read now.
-			s.log.Warn("could not read GitHub's Pages setting after a push", "space", id, "error", err)
-			info = ghpages.PagesInfo{State: ghpages.PagesUnknown}
+	if !settings {
+		return res, nil, nil
+	}
+	info, err := ghpages.EnsurePages(ctx, c, t)
+	if err != nil {
+		// The site is pushed; the setting could not be read now.
+		s.log.Warn("could not read GitHub's Pages setting after a push", "space", id, "error", err)
+		info = ghpages.PagesInfo{State: ghpages.PagesUnknown}
+	}
+	return res, &info, nil
+}
+
+// removeFiles takes from a target what the record says the server wrote, and
+// only that, only while the branch still holds it. A repository or branch that
+// is gone has nothing left.
+func (s *Service) removeFiles(ctx context.Context, repo, branch, spaceID string, live bool, users []string) error {
+	q := s.opt.Store.Q()
+	rec, err := store.PagesFiles(ctx, q, repo, branch)
+	if err != nil || len(rec) == 0 {
+		return err
+	}
+	done, err := s.begin(ctx, repo, branch)
+	if err != nil {
+		return err
+	}
+	defer done()
+	res, _, err := s.pushTo(ctx, spaceID, live, users, repo, branch, nil, rec, false)
+	if err != nil {
+		if ghpages.IsStatus(err, 404) {
+			return store.SetPagesFiles(ctx, q, repo, branch, rec, nil)
 		}
-		out.info = &info
+		return err
 	}
-	return out, nil
+	return store.SetPagesFiles(ctx, q, repo, branch, rec, res.Written)
 }
 
 // --- failures ---------------------------------------------------------------------------
@@ -598,6 +853,17 @@ type PagesStatus struct {
 	LastPush  *PagesLastPush
 	LastError *PagesLastError
 	Pages     PagesSetting
+	// NotPublished are the paths the last push left out (a path that is not the
+	// server's, one changed since it wrote it, one too large), with the page
+	// each is of when it is one.
+	NotPublished []PagesLeftOut
+}
+
+// PagesLeftOut is a path left out of a push.
+type PagesLeftOut struct {
+	Path, Reason string
+	// PageID and Title name the page it is the page of ("" for none).
+	PageID, Title string
 }
 
 // PagesLastPush is the last push that landed.
@@ -659,6 +925,23 @@ func (s *Service) PagesState(ctx context.Context, id string) (*PagesStatus, erro
 		}
 		out.LastError = e
 	}
+	if st.LeftOut != "" {
+		var items []leftItem
+		if json.Unmarshal([]byte(st.LeftOut), &items) == nil {
+			slugs := map[string]PagesLeftOut{}
+			if rows, err := store.PublicPages(ctx, q, id); err == nil {
+				for _, r := range rows {
+					slugs[r.Slug+"/index.html"] = PagesLeftOut{PageID: r.PageID}
+				}
+			}
+			for _, it := range items {
+				lo := slugs[it.Path]
+				lo.Path, lo.Reason = it.Path, it.Reason
+				out.NotPublished = append(out.NotPublished, lo)
+			}
+			s.titlesOf(ctx, id, out.NotPublished)
+		}
+	}
 	s.mu.Lock()
 	if c := s.ctl[id]; c != nil {
 		switch {
@@ -670,6 +953,33 @@ func (s *Service) PagesState(ctx context.Context, id string) (*PagesStatus, erro
 	}
 	s.mu.Unlock()
 	return out, nil
+}
+
+// titlesOf fills in the titles of the pages a list names.
+func (s *Service) titlesOf(ctx context.Context, id string, l []PagesLeftOut) {
+	var ids []string
+	for _, it := range l {
+		if it.PageID != "" {
+			ids = append(ids, it.PageID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	sp, release, err := s.opt.Spaces.AcquireQuiet(ctx, id)
+	if err != nil {
+		return
+	}
+	defer release()
+	sums, err := sp.Summaries(ids)
+	if err != nil {
+		return
+	}
+	for i := range l {
+		if sm, ok := sums[l[i].PageID]; ok {
+			l[i].Title = sm.Label
+		}
+	}
 }
 
 // --- the target -----------------------------------------------------------------------------
@@ -717,29 +1027,17 @@ func credentialTargetError(err error) error {
 	return &TargetError{Reason: reason, Msg: ce.Msg}
 }
 
-// PublishNow asks for a push now, after measuring the site: ErrNoTarget for a
-// space that has none on, ErrTooLarge when the site is over the limit.
+// PublishNow asks for a push now, whatever was pushed last: ErrNoTarget for a
+// space that has none on. What does not fit is left out and said, not refused.
 func (s *Service) PublishNow(ctx context.Context, id string) error {
-	q := s.opt.Store.Q()
-	site, err := store.PublishOfSpace(ctx, q, id)
+	site, err := store.PublishOfSpace(ctx, s.opt.Store.Q(), id)
 	if errors.Is(err, store.ErrNotFound) || err == nil && !s.pushes(ctx, site.Tenant, site.PublishRow, site.Off) {
 		return ErrNoTarget
 	}
 	if err != nil {
 		return err
 	}
-	st, err := store.GetPagesPush(ctx, q, id)
-	if err != nil {
-		return err
-	}
-	plan, err := s.pagesPlan(ctx, id, site, site.Github, st)
-	if err != nil {
-		return err
-	}
-	if b := publish.BuildSite(plan.spec); b.Bytes > s.pagesMax() {
-		return ErrTooLarge
-	}
-	s.PagesNow(ctx, id)
+	s.PagesForce(ctx, id)
 	return nil
 }
 
