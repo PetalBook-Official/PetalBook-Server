@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,6 +57,10 @@ func TestServerHasNoForcePush(t *testing.T) {
 	}
 }
 
+// eventLine is a line about webhook events (Event, events), not a word that
+// only contains the letters, such as "prevent".
+var eventLine = regexp.MustCompile(`Event|\bevents?\b`)
+
 func TestServerRunsNoGitAndBuildsNoPush(t *testing.T) {
 	t.Parallel()
 	for _, f := range serverSources(t) {
@@ -72,7 +77,13 @@ func TestServerRunsNoGitAndBuildsNoPush(t *testing.T) {
 			}
 		}
 		for i, line := range strings.Split(string(src), "\n") {
-			// (A field of GitHub's repository answer, `json:"push"`, is not a command.)
+			// Not a command: a field of GitHub's repository answer (`json:"push"`),
+			// a comment, a webhook event's name (a line about events), and the
+			// mode of a space's updates in the API (spaces.UpdatesPush).
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "//") || eventLine.MatchString(line) || trimmed == `UpdatesPush = "push"` {
+				continue
+			}
 			if strings.Contains(strings.ReplaceAll(line, "`json:\"push\"`", ""), `"push"`) {
 				t.Errorf("%s:%d: a push command line must be built by pushArgs in Core's engine/gitstore/safegit.go", f, i+1)
 			}
