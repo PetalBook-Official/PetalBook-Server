@@ -43,9 +43,14 @@ func TestTheSpacesTheDailyPassMayCleanAreFoundByTheirOwnRowsAndTheLayersDefault(
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Now()
-		for _, id := range []string{"S1", "S2", "S3", "S4", "S5", "S6"} {
+		for _, id := range []string{"S1", "S2", "S3", "S4", "S5", "S6", "S7"} {
 			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", now); err != nil {
 				t.Fatal(err)
+			}
+			if id != "S7" { // S7 has no attachments
+				if _, err := st.Q().Exec(ctx, `UPDATE spaces SET asset_size = 10 WHERE id = ?`, id); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		yes, no, d := true, false, 90
@@ -58,6 +63,7 @@ func TestTheSpacesTheDailyPassMayCleanAreFoundByTheirOwnRowsAndTheLayersDefault(
 		set("S1", &yes, &d) // on, 90 days
 		set("S2", &no, nil) // off
 		set("S3", &yes, nil)
+		set("S7", &yes, nil)
 		set("S4", &yes, nil) // evicted
 		set("S5", &yes, nil) // remote needs attention
 		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET cache_state = 'evicted' WHERE id = 'S4'`); err != nil {

@@ -53,7 +53,11 @@ const (
 
 // autoCleanState is what the manager keeps for the cleanup.
 type autoCleanState struct {
-	mu   sync.Mutex
+	mu sync.Mutex
+	// hook, when set (tests), is called at steps of the pass: "space" just before
+	// a space is looked at, "remove" before its removal is entered and "removed"
+	// right after the commit.
+	hook func(step string)
 	rule func(ctx context.Context, tenant string) (space.AutoCleanupRule, error)
 }
 
@@ -65,6 +69,12 @@ func (m *Manager) SetAutoCleanRule(f func(ctx context.Context, tenant string) (s
 	m.auto.mu.Lock()
 	m.auto.rule = f
 	m.auto.mu.Unlock()
+}
+
+func (m *Manager) autoStep(step string) {
+	if m.auto.hook != nil {
+		m.auto.hook(step)
+	}
 }
 
 func (m *Manager) autoCleanRule(ctx context.Context, tenant string) (space.AutoCleanupRule, error) {
@@ -219,9 +229,13 @@ func (m *Manager) AutoCleanPass(ctx context.Context, p *jobs.Progress) (AutoClea
 }
 
 // autoCleanSpace cleans one space: nothing when it is read only over a quota,
-// evicted, disabled or held by a job that moves its files, and no space is opened
-// then. It reports how many files and bytes were removed.
+// evicted, archived, disabled or held by a job that moves its files, and no space
+// is opened then. It reports how many files and bytes were removed. The space is
+// held without refreshing its recency (a pass is no use of it), the files that
+// are old enough and unreferenced are listed without the space's lock, and only
+// when there are some is the removal entered, which looks again under the lock.
 func (m *Manager) autoCleanSpace(ctx context.Context, tenant, id string, days int) (int, int64, error) {
+	m.autoStep("space")
 	if m.ReadOnlyOf(id, tenant) != nil {
 		return 0, 0, nil
 	}
@@ -238,12 +252,25 @@ func (m *Manager) autoCleanSpace(ctx context.Context, tenant, id string, days in
 		if disabled || m.isEvicted(id) {
 			return 0, 0, nil
 		}
+		// Archived or evicted since the list was read: the row is the truth, and
+		// Acquire would restore the space.
+		stg, err := store.GetSpaceStorage(ctx, m.opt.Store.Q(), id)
+		if errors.Is(err, store.ErrNotFound) {
+			return 0, 0, nil
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+		switch stg.Cache {
+		case store.CacheEvicted, store.CacheEvicting, store.CacheArchived, store.CacheArchiving:
+			return 0, 0, nil
+		}
 		// A move of the space's files under way is left to finish.
 		if held, err := store.JobLockHeld(ctx, m.opt.Store.Q(), spaceLock(id)); err != nil || held {
 			return 0, 0, err
 		}
 	}
-	sp, release, err := m.Acquire(ctx, id)
+	sp, release, err := m.AcquireQuiet(ctx, id)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDisabled) {
 		return 0, 0, nil
 	}
@@ -251,12 +278,35 @@ func (m *Manager) autoCleanSpace(ctx context.Context, tenant, id string, days in
 		return 0, 0, err
 	}
 	defer release()
-	// The space's own author: its first owner, as for the other commits the
-	// server makes on a space's behalf.
-	r, err := sp.RemoveUnreferencedAttachments(ctx, space.Author{}, space.CleanupInput{All: true, MinAge: space.AutoCleanupAge(days), Auto: true})
+	// Without the space's lock: is there anything old enough that no page or draft
+	// refers to? (A listing that fails, drafts that cannot be read included, is an
+	// error: nothing is removed.)
+	items, _, err := sp.UnreferencedAttachments(ctx, nil, space.MaxCleanupPaths)
+	if err != nil {
+		return 0, 0, err
+	}
+	old := false
+	cutoff := m.opt.Now().Add(-space.AutoCleanupAge(days))
+	for _, it := range items {
+		if !it.Since.After(cutoff) {
+			old = true
+			break
+		}
+	}
+	if !old {
+		return 0, 0, nil
+	}
+	m.autoStep("remove")
+	// Once the removal is entered it is finished whatever becomes of the job: a
+	// commit that was made is never left without its audit row and notices. The
+	// space's own author is the first owner, as for the other commits the server
+	// makes on a space's behalf.
+	r, err := sp.RemoveUnreferencedAttachments(context.WithoutCancel(ctx), space.Author{}, space.CleanupInput{All: true, MinAge: space.AutoCleanupAge(days), Auto: true})
 	if err != nil || len(r.Removed) == 0 {
 		return 0, 0, err
 	}
+	m.autoStep("removed")
+	ctx = context.WithoutCancel(ctx) // what follows the commit is written whatever the job's fate
 	var bytes int64
 	for _, f := range r.Removed {
 		bytes += f.Bytes

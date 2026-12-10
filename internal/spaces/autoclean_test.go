@@ -92,7 +92,17 @@ func (f *autoFx) space(name string) (id, root string) {
 	seedAged(f.t, root, 60*autoDay, map[string]string{"assets/a/used.png": "used", "assets/a/old.png": "old one"})
 	seedAged(f.t, root, 20*autoDay, map[string]string{"assets/a/mid.png": "middle"})
 	seedAged(f.t, root, 3*autoDay, map[string]string{"assets/a/young.png": "young"})
+	f.measured(info.ID)
 	return info.ID, root
+}
+
+// measured says the space's attachments have been measured as not empty (the
+// background measurement does it: the pass looks only at spaces that have some).
+func (f *autoFx) measured(id string) {
+	f.t.Helper()
+	if _, err := f.st.Q().Exec(ctx, `UPDATE spaces SET asset_size = 100 WHERE id = ?`, id); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *autoFx) turnOn(id string, days int) {
@@ -352,6 +362,16 @@ func TestARunIsOneJobADayThatRecordsItsRunner(t *testing.T) {
 		f := newAutoFx(t, st)
 		id, root := f.space("Docs")
 		f.turnOn(id, 30)
+		var runner atomic.Value
+		f.m.auto.hook = func(step string) {
+			if step != "space" {
+				return
+			}
+			var r string
+			var lease int64
+			_ = st.Q().QueryRow(ctx, `SELECT runner, lease_until FROM jobs WHERE kind = ? AND state = 'running'`, AutoCleanKind).Scan(&r, &lease)
+			runner.Store(r)
+		}
 		j, err := f.m.StartAutoCleanIfDue(ctx)
 		if err != nil || j == nil || j.Kind != AutoCleanKind {
 			t.Fatalf("%+v %v", j, err)
@@ -372,10 +392,206 @@ func TestARunIsOneJobADayThatRecordsItsRunner(t *testing.T) {
 		if has(root, "assets/a/old.png") {
 			t.Fatal("the job did not clean the space")
 		}
+		if r, _ := runner.Load().(string); r == "" {
+			t.Fatal("the running job's row names no runner")
+		}
+		if got.Runner != "" {
+			t.Fatalf("the ended job still names a runner: %q", got.Runner)
+		}
 		// A day later it is due again.
 		f.m.opt.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
 		if next, err := f.m.StartAutoCleanIfDue(ctx); err != nil || next == nil {
 			t.Fatalf("due again: %+v %v", next, err)
 		}
+	})
+}
+
+func TestAnAutoCleanPassKeepsAFileASavedDraftNames(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newAutoFx(t, st)
+		id, root := f.space("Docs")
+		f.turnOn(id, 30)
+		f.m.SetDraftRefs(func(context.Context, string) ([]string, error) { return []string{"assets/a/old.png"}, nil })
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Cleaned != 0 || !has(root, "assets/a/old.png") {
+			t.Fatalf("%+v %v", res, err)
+		}
+	})
+}
+
+func TestAnAutoCleanPassRemovesNothingWhenTheDraftsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newAutoFx(t, st)
+		id, root := f.space("Docs")
+		f.turnOn(id, 30)
+		f.m.SetDraftRefs(nil) // errNoDraftSource
+		head := headOf(t, root)
+		res, err := f.m.AutoCleanPass(ctx, nil)
+		if err != nil || res.Cleaned != 0 || !has(root, "assets/a/old.png") || headOf(t, root) != head {
+			t.Fatalf("%+v %v", res, err)
+		}
+	})
+}
+
+func TestAnAutoCleanPassOnASpaceThatFollowsARemoteKeepsWhatAPageSincePulledNames(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st)
+		f.m.SetDraftRefs(noDrafts)
+		remote := filterBare(t)
+		seedRemote(t, remote, 1)
+		pushAt(t, remote, 60*autoDay, map[string]string{"assets/a/old.png": "old", "assets/a/loose.png": "loose"})
+		in, h := f.connected("Notes", remote)
+		h.Release()
+		a := &autoFx{t: t, st: st, m: f.m}
+		a.measured(in.ID)
+		a.turnOn(in.ID, 30)
+		// Somebody else's page, not pulled yet, comes to name one of the two files.
+		push(t, remote, "Uses.md", pageFile("USES000001", "Uses", "![x](assets/a/old.png)\n"))
+		res, err := f.m.AutoCleanPass(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := f.root(in.ID)
+		if !has(root, "assets/a/old.png") || has(root, "assets/a/loose.png") || res.Files != 1 {
+			t.Fatalf("%+v: old kept %v, loose kept %v", res, has(root, "assets/a/old.png"), has(root, "assets/a/loose.png"))
+		}
+	})
+}
+
+func TestTheAutoCleanPassServesTheOneSpaceOfSingleUserMode(t *testing.T) {
+	t.Parallel()
+	needGit(t)
+	st := storetest.Open(t, "sqlite")
+	sp, err := space.Open(space.Options{Root: filepath.Join(t.TempDir(), "s"), Name: "Mine", CommitIdle: time.Hour, CommitMax: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+	m, err := NewSingle(ctx, st, sp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	m.SetDraftRefs(noDrafts)
+	if err := sp.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	seedAged(t, sp.Root(), 60*autoDay, map[string]string{"assets/a/old.png": "old"})
+	f := &autoFx{t: t, st: st, m: m}
+	f.measured(SingleID)
+	f.turnOn(SingleID, 30)
+	res, err := m.AutoCleanPass(ctx, nil)
+	if err != nil || res.Cleaned != 1 || has(sp.Root(), "assets/a/old.png") {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestASpaceWithNoAttachmentsIsNotOpenedByTheDailyPass(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newAutoFx(t, st)
+		id, _ := f.space("Docs")
+		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET asset_size = 0 WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		f.turnOn(id, 30)
+		var looked atomic.Int64
+		f.m.auto.hook = func(string) { looked.Add(1) }
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Spaces != 0 || looked.Load() != 0 {
+			t.Fatalf("%+v %v looked %d", res, err, looked.Load())
+		}
+	})
+}
+
+func TestTheDailyPassMakesNoCommitWhereNothingIsOldAndUnreferenced(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newAutoFx(t, st)
+		id, root := f.space("Docs")
+		f.turnOn(id, 90) // the oldest file is 60 days old
+		var removed atomic.Int64
+		f.m.auto.hook = func(step string) {
+			if step == "remove" {
+				removed.Add(1)
+			}
+		}
+		head := headOf(t, root)
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Cleaned != 0 || headOf(t, root) != head || removed.Load() != 0 {
+			t.Fatalf("%+v %v: the removal was entered %d times", res, err, removed.Load())
+		}
+	})
+}
+
+func TestTheDailyPassDoesNotRefreshTheRecencyOfTheSpacesItGoesThrough(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newAutoFx(t, st)
+		id, root := f.space("Docs")
+		f.turnOn(id, 30)
+		lastOf := func() time.Time {
+			f.m.mu.Lock()
+			defer f.m.mu.Unlock()
+			if e := f.m.open[id]; e != nil {
+				return e.last
+			}
+			return time.Time{}
+		}
+		before := lastOf()
+		time.Sleep(5 * time.Millisecond)
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Cleaned != 1 || has(root, "assets/a/old.png") {
+			t.Fatalf("%+v %v", res, err)
+		}
+		if after := lastOf(); !after.Equal(before) {
+			t.Fatalf("the pass refreshed the recency: %v then %v", before, after)
+		}
+	})
+}
+
+func TestASpaceArchivedJustBeforeItsTurnIsNotOpened(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newAutoFx(t, st)
+		id, root := f.space("Docs")
+		f.turnOn(id, 30)
+		f.m.auto.hook = func(step string) {
+			if step == "space" {
+				if _, err := st.Q().Exec(ctx, `UPDATE spaces SET cache_state = 'archived' WHERE id = ?`, id); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		head := headOf(t, root)
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Cleaned != 0 || headOf(t, root) != head {
+			t.Fatalf("%+v %v", res, err)
+		}
+	})
+}
+
+func TestARemovalThatWasCommittedIsAuditedAndToldEvenIfTheJobIsCancelledAfterIt(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newAutoFx(t, st)
+		id, root := f.space("Docs")
+		f.turnOn(id, 30)
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		f.m.auto.hook = func(step string) {
+			if step == "removed" {
+				cancel()
+			}
+		}
+		_, _ = f.m.AutoCleanPass(cctx, nil)
+		if has(root, "assets/a/old.png") {
+			t.Fatal("the commit was not made")
+		}
+		if n := count(t, st, `SELECT COUNT(*) FROM audit_log WHERE kind = 'attachments_removed'`); n != 1 {
+			t.Fatalf("%d audit rows", n)
+		}
+		if n := f.notices(f.owner.ID); len(n) != 1 || !strings.Contains(n[0], `"space":"Docs"`) {
+			t.Fatalf("notices: %v", n)
+		}
+		_ = id
 	})
 }

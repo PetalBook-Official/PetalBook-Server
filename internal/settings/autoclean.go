@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"reflect"
 
 	"petalbook.app/core/engine/space"
 )
@@ -22,16 +23,26 @@ func (s *Service) AutoCleanupRule(ctx context.Context, tenant string) (space.Aut
 	}
 	var r space.AutoCleanupRule
 	r.Enabled, _ = on.Value.(bool)
-	r.EnabledBy = string(on.Source)
+	r.EnabledBy = layerOf(on)
 	r.EnabledLocked = on.Below.Mode == Lock
 	r.EnabledOnlyOff = on.Below.Mode == Restrict && len(on.Below.Options) == 1 && on.Below.Options[0] == false
 	if n, ok := toInt(days.Value); ok {
 		r.Days = int(n)
 	}
-	r.DaysBy = string(days.Source)
+	r.DaysBy = layerOf(days)
 	r.DaysLocked = days.Below.Mode == Lock
 	if days.Below.Mode == Restrict && days.Below.Max != nil {
 		r.DaysMax = int(*days.Below.Max)
 	}
 	return r, nil
+}
+
+// layerOf names the layer a value comes from, "site" or "tenant", or "" when it
+// is the built-in default: the site's layer with nothing stored (its value is the
+// definition's and it makes no rule for the layers below).
+func layerOf(e *Effective) string {
+	if e.Source == Site && e.Below.Mode == Allow && reflect.DeepEqual(e.Value, e.Def.Default) {
+		return ""
+	}
+	return string(e.Source)
 }

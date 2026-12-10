@@ -21,7 +21,8 @@ func TestTheAutomaticCleanupOfASpaceIsSetByThoseWhoManageItUnlessALayerAboveLock
 		// Everyone who reads sees the default: off, 30 days, nothing locked.
 		r := tm.viewer.do("GET", url, nil).want(t, 200, "")
 		if r.body["enabled"] != nil || r.body["days"] != nil || r.body["effective"].(map[string]any)["enabled"] != false ||
-			r.body["effective"].(map[string]any)["days"] != float64(30) || r.body["enabledLocked"] != false || r.body["daysMax"] != float64(365) {
+			r.body["effective"].(map[string]any)["days"] != float64(30) || r.body["enabledLocked"] != false || r.body["daysMax"] != float64(365) ||
+			r.body["enabledBy"] != "default" || r.body["daysBy"] != "default" {
 			t.Fatal(r.raw)
 		}
 		tm.outsider.do("GET", url, nil).want(t, 404, "not_found")
@@ -65,7 +66,7 @@ func TestTheAutomaticCleanupOfASpaceIsSetByThoseWhoManageItUnlessALayerAboveLock
 		if r.body["enabledLocked"] != true || r.body["enabledBy"] != "site" || r.body["daysLocked"] != false || r.body["daysMax"] != float64(60) {
 			t.Fatal(r.raw)
 		}
-		// The space's own off is kept but not in effect; writing a value is refused, clearing is not.
+		// The lock decides the switch; the space's own days count while they are within the maximum. Writing a locked value is refused, clearing is not.
 		if eff := r.body["effective"].(map[string]any); eff["enabled"] != true || eff["days"] != float64(14) {
 			t.Fatal(r.raw)
 		}

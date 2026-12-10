@@ -15,7 +15,7 @@ func TestAutoCleanupRuleFollowsTheLayersAbove(t *testing.T) {
 		s := setup(t, st)
 		tenant := store.DefaultTenantID
 		r, err := s.AutoCleanupRule(ctx, tenant)
-		if err != nil || r.Enabled || r.EnabledLocked || r.Days != 30 || r.DaysLocked || r.Max() != 365 {
+		if err != nil || r.Enabled || r.EnabledLocked || r.Days != 30 || r.DaysLocked || r.Max() != 365 || r.EnabledBy != "" || r.DaysBy != "" {
 			t.Fatalf("default: %+v %v", r, err)
 		}
 		// The site's default flows down unless the tenant says otherwise.
