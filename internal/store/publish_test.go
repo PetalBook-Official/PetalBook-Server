@@ -50,8 +50,22 @@ func TestAPublicNameIsUniqueOnTheSiteAndGoesWithItsSpace(t *testing.T) {
 		if row, _ := store.GetPublish(ctx, st.Q(), "S1"); row.DownAt != 5 || row.DownReason != "why" || row.DownBy != "ADMIN" {
 			t.Fatalf("%+v", row)
 		}
-		if ok, _ := store.SetTakedown(ctx, st.Q(), "S9", 5, "A", "x"); ok {
-			t.Fatal("a space with no name was taken down")
+		// A takedown is a record of its own: a space with no public name can be taken down, and it holds
+		// whatever becomes of the space's row.
+		if ok, _ := store.SetTakedown(ctx, st.Q(), "S9", 5, "A", "x"); !ok {
+			t.Fatal("a space with no name could not be taken down")
+		}
+		if td, _ := store.GetTakedown(ctx, st.Q(), "S9"); td == nil || td.Reason != "x" {
+			t.Fatalf("%+v", td)
+		}
+		if err := store.PutPublish(ctx, st.Q(), "S1", "", false); err != nil {
+			t.Fatal(err)
+		}
+		if td, _ := store.GetTakedown(ctx, st.Q(), "S1"); td == nil || td.At != 5 {
+			t.Fatalf("a takedown went with the row: %+v", td)
+		}
+		if ok, _ := store.SetTakedown(ctx, st.Q(), "S9", 0, "", ""); !ok {
+			t.Fatal("not lifted")
 		}
 	})
 }

@@ -368,9 +368,7 @@ type ownerKey struct{ tenant, user string }
 type Manager struct {
 	// commitHook is told the paths of the commits of every space (SetOnCommit).
 	commitHook atomic.Pointer[func(spaceID string, paths []string)]
-	// restoredHook is told that a space came back from the bin (SetOnRestored).
-	restoredHook atomic.Pointer[func(spaceID string)]
-	opt          Options
+	opt        Options
 	// onMembers is told of MembershipChanged (see OnMembershipChanged).
 	onMembers func(userIDs ...string)
 	single    *space.Space

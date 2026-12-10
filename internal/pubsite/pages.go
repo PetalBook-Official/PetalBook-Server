@@ -49,7 +49,17 @@ type PagesBackend interface {
 	PagesToken(ctx context.Context, spaceID, userID, owner, name, via string) (string, error)
 	// PushToken is the token of the first credential that can push to owner/name: the App's
 	// installation on it, then each of users in turn (while live, only those who still manage spaceID).
-	PushToken(ctx context.Context, spaceID string, live bool, users []string, owner, name string) (string, error)
+	PushToken(ctx context.Context, spaceID string, live bool, inst store.InstallOwner, users []string, owner, name string) (string, error)
+	// HasInstallation says whether the App has an installation on owner/name that belongs to io.
+	HasInstallation(ctx context.Context, inst store.InstallOwner, owner, name string) bool
+	// SealCredential seals a copy of a person's connection for a removal made after their account is gone;
+	// SealedPushToken is the token such a copy gives (and the copy sealed again, when it had to be renewed).
+	SealCredential(ctx context.Context, userID string) (string, error)
+	SealedPushToken(ctx context.Context, userID, sealed, owner, name string) (token, resealed string, err error)
+	// DeferRevoke keeps the person's grant alive at GitHub when their account goes, for a sealed
+	// copy to use; RevokeSealed ends it once the copy goes.
+	DeferRevoke(userID string)
+	RevokeSealed(ctx context.Context, userID, sealed string)
 }
 
 // ErrNoTarget: the space has no GitHub Pages target on.
@@ -308,15 +318,32 @@ func (s *Service) sweepOrphans(ctx context.Context) {
 	}
 	now := s.opt.Now().UnixMilli()
 	for _, t := range list {
+		// A sealed copy is for a removal soon after the account went: it is wiped after thirty days, whatever became of the removal.
+		if t.Sealed != "" && time.Duration(now-t.SealedAt)*time.Millisecond >= sealedFor {
+			s.dropSealed(ctx, t.Sealed)
+			t.Sealed, t.SealedAt = "", 0
+			if err := store.PutPagesTarget(ctx, q, t); err != nil {
+				s.log.Warn("could not wipe a sealed copy of a connection", "repo", t.Repo, "error", err)
+			}
+		}
 		if t.NextAt > now {
 			continue
 		}
-		err := s.removeFiles(ctx, t.Repo, t.Branch, t.SpaceID, false, t.Users)
+		inst := store.InstallOwner{TenantID: t.InstallTenant, UserID: t.InstallUser}
+		err := s.removeFiles(ctx, t.Repo, t.Branch, t.SpaceID, false, inst, t.Users)
 		if err == nil {
+			// The target and the sealed copy go together; the grant the copy held ends.
+			if cur, gerr := store.GetPagesTarget(ctx, q, t.Repo, t.Branch); gerr == nil {
+				s.dropSealed(ctx, cur.Sealed)
+			}
 			if err := store.DeletePagesTarget(ctx, q, t.Repo, t.Branch); err != nil {
 				s.log.Warn("could not forget a GitHub Pages target", "repo", t.Repo, "error", err)
 			}
 			continue
+		}
+		// removeFiles may have renewed and kept the sealed copy: read the row as it is now.
+		if cur, gerr := store.GetPagesTarget(ctx, q, t.Repo, t.Branch); gerr == nil {
+			t.Sealed, t.SealedAt = cur.Sealed, cur.SealedAt
 		}
 		code, msg, wait := failure(err)
 		t.Attempts++
@@ -325,14 +352,99 @@ func (s *Service) sweepOrphans(ctx context.Context) {
 			d = wait
 		}
 		t.NextAt, t.ErrMsg = now+d.Milliseconds(), msg
+		if t.FailingSince == 0 {
+			t.FailingSince = now
+		}
 		s.log.Warn("could not remove the files a space published to GitHub Pages", "repo", t.Repo, "branch", t.Branch, "code", code, "attempt", t.Attempts, "error", err)
 		if t.Told == 0 {
 			t.Told = now
 			s.toldLeftOnGitHub(ctx, t, msg)
 		}
+		if t.AdminTold == 0 && time.Duration(now-t.FailingSince)*time.Millisecond >= adminAfter {
+			t.AdminTold = now
+			s.toldSiteAdmins(ctx, t, msg)
+		}
 		if err := store.PutPagesTarget(ctx, q, t); err != nil {
 			s.log.Warn("could not store the state of a GitHub Pages removal", "repo", t.Repo, "error", err)
 		}
+	}
+}
+
+// dropSealed ends at GitHub the grant a sealed copy held, as the copy goes.
+func (s *Service) dropSealed(ctx context.Context, sealedCopy string) {
+	if sealedCopy == "" || s.opt.Pages == nil {
+		return
+	}
+	if uid, copy, ok := strings.Cut(sealedCopy, ":"); ok {
+		s.opt.Pages.RevokeSealed(ctx, uid, copy)
+	}
+}
+
+const (
+	// sealedFor is how long a sealed copy of a deleted person's connection is kept.
+	sealedFor = 30 * 24 * time.Hour
+	// adminAfter is how long a removal may fail before the site's administrators are told.
+	adminAfter = 7 * 24 * time.Hour
+)
+
+// toldSiteAdmins tells the site's administrators (not the owners, who may be gone)
+// that files a space published to GitHub could not be removed for a week.
+func (s *Service) toldSiteAdmins(ctx context.Context, t store.PagesTarget, msg string) {
+	q := s.opt.Store.Q()
+	admins, err := store.SiteAdminIDs(ctx, q)
+	if err != nil {
+		s.log.Warn("could not list the site's administrators", "error", err)
+		return
+	}
+	err = notify.WithAudit(context.WithoutCancel(ctx), q, notify.PagesLeftOnGitHub, notify.Entry{
+		Tenant: store.DefaultTenantID, Ref: t.SpaceID, To: admins, Now: s.opt.Now(),
+		Detail:  map[string]any{"space": t.SpaceID, "repository": t.Repo, "branch": t.Branch, "error": msg},
+		Payload: map[string]any{"repository": t.Repo, "branch": t.Branch, "error": msg},
+	})
+	if err != nil {
+		s.log.Warn("could not tell the site's administrators what is left on GitHub", "repo", t.Repo, "error", err)
+	}
+}
+
+// SealCredentialsOf is called before a person's account goes: for each target
+// whose only credential is that person's own connection (no installation of the
+// App that is the space's, no one else who could push), a sealed copy of the
+// connection is kept on the target, for the removal of its files after the
+// space has gone. It is used by the sweep alone, and wiped when the removal is
+// made or after thirty days.
+func (s *Service) SealCredentialsOf(ctx context.Context, userID string) {
+	if s.opt.Pages == nil {
+		return
+	}
+	q := s.opt.Store.Q()
+	list, err := store.PagesTargetsOfUser(ctx, q, userID)
+	if err != nil {
+		s.log.Warn("could not look for the GitHub Pages targets of a person", "user", userID, "error", err)
+		return
+	}
+	for _, t := range list {
+		owner, name, _ := strings.Cut(t.Repo, "/")
+		others := false
+		for _, u := range t.Users {
+			if u != "" && u != userID {
+				others = true
+			}
+		}
+		if others || s.opt.Pages.HasInstallation(ctx, store.InstallOwner{TenantID: t.InstallTenant, UserID: t.InstallUser}, owner, name) {
+			continue
+		}
+		copy, err := s.opt.Pages.SealCredential(ctx, userID)
+		if err != nil {
+			s.log.Warn("could not seal a copy of a connection for a removal", "user", userID, "repo", t.Repo, "error", err)
+			continue
+		}
+		t.Sealed, t.SealedAt = userID+":"+copy, s.opt.Now().UnixMilli()
+		if err := store.PutPagesTarget(ctx, q, t); err != nil {
+			s.log.Warn("could not keep a sealed copy of a connection", "repo", t.Repo, "error", err)
+			continue
+		}
+		// The grant is not revoked with the account while the copy waits for its removal.
+		s.opt.Pages.DeferRevoke(userID)
 	}
 }
 
@@ -398,6 +510,19 @@ func (s *Service) usersOf(ctx context.Context, id, saver string) []string {
 	return out
 }
 
+// installOwnerOf is whose installation of the App may push for the space: the
+// tenant's for an organisation's space, the person's (the saver's) for a personal one.
+func (s *Service) installOwnerOf(ctx context.Context, id, saver string) store.InstallOwner {
+	tenant, personal, err := store.SpaceOwnership(ctx, s.opt.Store.Q(), id)
+	if err != nil {
+		return store.InstallOwner{}
+	}
+	if connections.ScopeOfSpace(tenant, personal).Personal {
+		return store.InstallOwner{UserID: saver}
+	}
+	return store.InstallOwner{TenantID: tenant}
+}
+
 // pushOnce brings the target to what the space says: the files go when the
 // space does not publish now (a takedown, a layer above, a disabled space), else
 // the site is pushed. What a space no longer holds is the sweep's.
@@ -427,7 +552,7 @@ func (s *Service) pushOnce(id string, force bool) {
 		}
 	}
 	if !s.pushes(ctx, site.Tenant, site.PublishRow, site.Off) {
-		if err := s.removeFiles(ctx, g.Repo, g.Branch, id, true, s.usersOf(ctx, id, g.User)); err != nil {
+		if err := s.removeFiles(ctx, g.Repo, g.Branch, id, true, s.installOwnerOf(ctx, id, g.User), s.usersOf(ctx, id, g.User)); err != nil {
 			s.pagesFailed(ctx, id, &st, err)
 			save()
 			return
@@ -461,20 +586,38 @@ func (s *Service) pushOnce(id string, force bool) {
 		return
 	}
 	users := s.usersOf(ctx, id, g.User)
-	res, info, err := s.pushTo(ctx, id, true, users, g.Repo, g.Branch, built, rec, true)
+	inst := s.installOwnerOf(ctx, id, g.User)
+	// Who the target is for is kept before anything is pushed: a removal needs it whatever becomes of the space.
+	tg := store.PagesTarget{Repo: g.Repo, Branch: g.Branch, SpaceID: id, Tenant: site.Tenant, Users: users, InstallTenant: inst.TenantID, InstallUser: inst.UserID}
+	if old, err := store.GetPagesTarget(ctx, q, g.Repo, g.Branch); err == nil {
+		tg.Sealed, tg.SealedAt = old.Sealed, old.SealedAt
+	}
+	tg.Name = s.spaceName(ctx, id)
+	tg.Owners, _ = store.ActiveOwners(ctx, q, id)
+	if err := store.PutPagesTarget(ctx, q, tg); err != nil {
+		s.log.Warn("could not store a GitHub Pages target", "space", id, "error", err)
+	}
+	// The record is kept twice: as it will be if the push lands, before the branch moves (a crash
+	// after the move leaves a record that may list files not there yet, never files that cannot be
+	// removed), and as it is, after.
+	pending := func(intended map[string]ghpages.Recorded) error {
+		return store.SetPagesFiles(ctx, q, g.Repo, g.Branch, rec, toFiles(intended))
+	}
+	res, info, err := s.pushTo(ctx, id, true, inst, users, g.Repo, g.Branch, built, fromFiles(rec), true, pending, nil)
 	if err != nil {
 		s.pagesFailed(ctx, id, &st, err)
 		save()
 		return
 	}
-	if err := store.SetPagesFiles(ctx, q, g.Repo, g.Branch, rec, res.Written); err != nil {
-		s.log.Warn("could not store what was written to GitHub Pages", "space", id, "error", err)
+	if s.opt.PagesRecordFault != nil {
+		if err := s.opt.PagesRecordFault("final"); err != nil {
+			s.pagesFailed(ctx, id, &st, err)
+			save()
+			return
+		}
 	}
-	tg := store.PagesTarget{Repo: g.Repo, Branch: g.Branch, SpaceID: id, Tenant: site.Tenant, Users: users}
-	tg.Name = s.spaceName(ctx, id)
-	tg.Owners, _ = store.ActiveOwners(ctx, q, id)
-	if err := store.PutPagesTarget(ctx, q, tg); err != nil {
-		s.log.Warn("could not store a GitHub Pages target", "space", id, "error", err)
+	if err := store.SetPagesFiles(ctx, q, g.Repo, g.Branch, mergeFiles(rec, res.Written), toFiles(res.Written)); err != nil {
+		s.log.Warn("could not store what was written to GitHub Pages", "space", id, "error", err)
 	}
 	for _, c := range res.Conflicts {
 		left = append(left, leftItem{Path: c.Path, Reason: c.Reason})
@@ -492,6 +635,34 @@ func (s *Service) pushOnce(id string, force bool) {
 	}
 	clearFailure(&st)
 	save()
+}
+
+func toFiles(m map[string]ghpages.Recorded) map[string]store.PagesFile {
+	out := make(map[string]store.PagesFile, len(m))
+	for p, r := range m {
+		out[p] = store.PagesFile{SHA: r.SHA, Adopted: r.Adopted}
+	}
+	return out
+}
+
+func fromFiles(m map[string]store.PagesFile) map[string]ghpages.Recorded {
+	out := make(map[string]ghpages.Recorded, len(m))
+	for p, r := range m {
+		out[p] = ghpages.Recorded{SHA: r.SHA, Adopted: r.Adopted}
+	}
+	return out
+}
+
+// mergeFiles is what the record holds after the pending write: what it was and what the push wrote.
+func mergeFiles(old map[string]store.PagesFile, written map[string]ghpages.Recorded) map[string]store.PagesFile {
+	out := make(map[string]store.PagesFile, len(old)+len(written))
+	for p, f := range old {
+		out[p] = f
+	}
+	for p, r := range written {
+		out[p] = store.PagesFile{SHA: r.SHA, Adopted: r.Adopted}
+	}
+	return out
 }
 
 func (s *Service) spaceName(ctx context.Context, id string) string {
@@ -679,16 +850,33 @@ func assetSitePath(rel string) string {
 
 // pushTo pushes built (nil removes what rec lists) to the repository with the
 // first credential that can write there, and, for a site, reads (and turns on)
-// GitHub's Pages setting. A repository that is gone has nothing left to remove.
-func (s *Service) pushTo(ctx context.Context, id string, live bool, users []string, repo, branch string, built *publish.Built, rec map[string]string, settings bool) (ghpages.Result, *ghpages.PagesInfo, error) {
+// GitHub's Pages setting. A removal after the space is gone may use the sealed
+// copy of a deleted person's connection that the target holds (tg), after the
+// ordinary credentials failed. pending is given the record as it will be before the branch moves.
+func (s *Service) pushTo(ctx context.Context, id string, live bool, inst store.InstallOwner, users []string, repo, branch string, built *publish.Built, rec map[string]ghpages.Recorded, settings bool, pending func(map[string]ghpages.Recorded) error, tg *store.PagesTarget) (ghpages.Result, *ghpages.PagesInfo, error) {
 	owner, name, _ := strings.Cut(repo, "/")
-	tok, err := s.opt.Pages.PushToken(ctx, id, live, users, owner, name)
+	tok, err := s.opt.Pages.PushToken(ctx, id, live, inst, users, owner, name)
+	if err != nil && tg != nil && tg.Sealed != "" {
+		if uid, copy, ok := strings.Cut(tg.Sealed, ":"); ok {
+			t2, resealed, serr := s.opt.Pages.SealedPushToken(ctx, uid, copy, owner, name)
+			if resealed != "" {
+				// The renewed pair replaces the copy: the old refresh token is dead.
+				tg.Sealed = uid + ":" + resealed
+				_ = store.PutPagesTarget(ctx, s.opt.Store.Q(), *tg)
+			}
+			if serr == nil {
+				tok, err = t2, nil
+			} else {
+				s.log.Warn("the sealed copy of a connection could not be used", "repo", repo, "error", serr, "cause", errors.Unwrap(serr))
+			}
+		}
+	}
 	if err != nil {
 		return ghpages.Result{}, nil, err
 	}
 	c := &ghpages.Client{API: s.opt.Pages.APIBase(), Token: tok, HTTP: s.opt.PagesHTTP, UserAgent: "PetalBook"}
 	t := ghpages.Target{Owner: owner, Repo: name, Branch: branch}
-	res, err := ghpages.Push(ctx, c, t, built, ghpages.Options{Message: "Publish pages", Record: rec, MaxFile: s.maxFile(),
+	res, err := ghpages.Push(ctx, c, t, built, ghpages.Options{Message: "Publish pages", Record: rec, MaxFile: s.maxFile(), Pending: pending,
 		OpenAsset: func(rel string) (io.ReadCloser, error) {
 			f, _, _, err := s.opt.Spaces.OpenPublicAsset(ctx, id, rel)
 			if err != nil {
@@ -714,7 +902,7 @@ func (s *Service) pushTo(ctx context.Context, id string, live bool, users []stri
 // removeFiles takes from a target what the record says the server wrote, and
 // only that, only while the branch still holds it. A repository or branch that
 // is gone has nothing left.
-func (s *Service) removeFiles(ctx context.Context, repo, branch, spaceID string, live bool, users []string) error {
+func (s *Service) removeFiles(ctx context.Context, repo, branch, spaceID string, live bool, inst store.InstallOwner, users []string) error {
 	q := s.opt.Store.Q()
 	rec, err := store.PagesFiles(ctx, q, repo, branch)
 	if err != nil || len(rec) == 0 {
@@ -725,14 +913,19 @@ func (s *Service) removeFiles(ctx context.Context, repo, branch, spaceID string,
 		return err
 	}
 	defer done()
-	res, _, err := s.pushTo(ctx, spaceID, live, users, repo, branch, nil, rec, false)
+	var tg *store.PagesTarget
+	if t, err := store.GetPagesTarget(ctx, q, repo, branch); err == nil && !live {
+		tg = &t
+	}
+	pending := func(intended map[string]ghpages.Recorded) error { return nil }
+	res, _, err := s.pushTo(ctx, spaceID, live, inst, users, repo, branch, nil, fromFiles(rec), false, pending, tg)
 	if err != nil {
 		if ghpages.IsStatus(err, 404) {
 			return store.SetPagesFiles(ctx, q, repo, branch, rec, nil)
 		}
 		return err
 	}
-	return store.SetPagesFiles(ctx, q, repo, branch, rec, res.Written)
+	return store.SetPagesFiles(ctx, q, repo, branch, rec, toFiles(res.Written))
 }
 
 // --- failures ---------------------------------------------------------------------------

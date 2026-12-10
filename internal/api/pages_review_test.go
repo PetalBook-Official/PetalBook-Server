@@ -52,7 +52,7 @@ func (e *pagesEnv) notPublished(t *testing.T) []any {
 	return l
 }
 
-func TestRecyclingASpaceRemovesItsFilesAndRestoringItPublishesAgain(t *testing.T) {
+func TestRecyclingASpaceRemovesItsFilesAndRestoringItDoesNotPublishAgain(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pagesOpts(), func(t *testing.T, a *acc) {
 		e := pagesSetup(t, a, true)
@@ -67,7 +67,10 @@ func TestRecyclingASpaceRemovesItsFilesAndRestoringItPublishesAgain(t *testing.T
 		}
 		e.admin.do("POST", "/api/admin/recycle/"+item+"/restore", map[string]any{}).want(t, 200, "")
 		a.h.WaitPublic()
-		eventually(t, "the files to come back", func() bool { return e.files()["welcome/index.html"] != nil })
+		time.Sleep(100 * time.Millisecond)
+		if e.files()["welcome/index.html"] != nil || e.publishing(t)["githubPages"] != nil {
+			t.Error("a restored space published again by itself")
+		}
 	})
 }
 

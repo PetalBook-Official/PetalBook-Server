@@ -34,11 +34,13 @@ var (
 	// its owners are told. PublishingFailed is for GitHub Pages (part B).
 	PublishingTakenDown = Event{store.NotifyPublishingTakenDown, "publishing_taken_down"}
 	PublishingFailed    = Event{store.NotifyPublishingFailed, "publishing_failed"}
-	AccountChanged      = Event{store.NotifyAccountChanged, "user_changed"}
-	PasswordSet         = Event{store.NotifyPasswordSet, "password_set_by_admin"}
-	EmailReleased       = Event{store.NotifyEmailReleased, "email_released"}
-	ViewedAs            = Event{store.NotifyViewedAs, "view_as_started"}
-	DomainLapsed        = Event{store.NotifyDomainLapsed, "domain_lapsed"}
+	// PagesLeftOnGitHub: files a deleted space pushed to GitHub Pages could not be removed for a week; the site's administrators are told.
+	PagesLeftOnGitHub = Event{store.NotifyPagesLeftOnGitHub, "pages_left_on_github"}
+	AccountChanged    = Event{store.NotifyAccountChanged, "user_changed"}
+	PasswordSet       = Event{store.NotifyPasswordSet, "password_set_by_admin"}
+	EmailReleased     = Event{store.NotifyEmailReleased, "email_released"}
+	ViewedAs          = Event{store.NotifyViewedAs, "view_as_started"}
+	DomainLapsed      = Event{store.NotifyDomainLapsed, "domain_lapsed"}
 	// JoinRequested: someone whose address is on a verified domain asks to
 	// join the tenant (3.6 d5); its administrators are told.
 	JoinRequested = Event{store.NotifyJoinRequested, "join_requested"}

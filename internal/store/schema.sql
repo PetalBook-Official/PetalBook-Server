@@ -612,16 +612,13 @@ CREATE INDEX space_autoclean_on ON space_autoclean(space_id) WHERE enabled = 1;
 -- A space's public name and whether it is served (5.11, Core's docs/api.md,
 -- "Public pages"). The settings themselves are the publish section of the
 -- space's space.yml; this row is the copy the server looks the space up by
--- (the slug is unique on the site), with what only the server knows: an
--- administrator's takedown (down_at, in ms, 0 when none, and why). A row exists
--- while the space's section has a slug, or while an administrator's takedown holds.
+-- (the slug is unique on the site). A row exists while the space's section has a
+-- slug or a GitHub Pages target. An administrator's takedown is not here but in
+-- publish_takedowns: it must outlive the row.
 CREATE TABLE space_publish (
   space_id    TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
   slug        TEXT COLLATE "C" NOT NULL DEFAULT '',
   site        BIGINT NOT NULL DEFAULT 0,
-  down_at     BIGINT NOT NULL DEFAULT 0,
-  down_by     TEXT COLLATE "C" NOT NULL DEFAULT '',
-  down_reason TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- The GitHub Pages target (5.11 part B), the copy the server pushes by: the
   -- repository ("owner/name", '' for none), branch, how it is reached ("app" or
   -- "user") and the custom domain ('' for none); gh_user is the person whose
@@ -641,6 +638,17 @@ CREATE UNIQUE INDEX space_publish_gh_target ON space_publish(lower(gh_repo), gh_
 -- The pages a space has made public, in the order they were made public (seq):
 -- the order that decides which of two pages with one slug keeps it, and the
 -- slug each has now (unique within the space).
+-- An administrator's takedown of a space's publishing (down_at in ms). It has no
+-- foreign key to the space and is kept apart from space_publish, which goes with
+-- the space into the recycle bin: a takedown is lifted only by the administrator
+-- who lifts it, never by a space leaving the bin or by publishing settings.
+CREATE TABLE publish_takedowns (
+  space_id    TEXT COLLATE "C" PRIMARY KEY,
+  down_at     BIGINT NOT NULL,
+  down_by     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  down_reason TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+
 CREATE TABLE public_pages (
   space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   page_id  TEXT COLLATE "C" NOT NULL,
@@ -702,6 +710,8 @@ CREATE TABLE pages_files (
   branch TEXT COLLATE "C" NOT NULL,
   path   TEXT COLLATE "C" NOT NULL,
   sha    TEXT COLLATE "C" NOT NULL,
+  -- 1: the file was in the branch already with this very content; it is never removed.
+  adopted BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, branch, path)
 );
 
@@ -722,6 +732,19 @@ CREATE TABLE pages_targets (
   next_at  BIGINT NOT NULL DEFAULT 0,
   err_msg  TEXT COLLATE "C" NOT NULL DEFAULT '',
   told     BIGINT NOT NULL DEFAULT 0,
+  -- Whose installation of the App may push there: the tenant's, or the person's
+  -- (the saver's), as when the target was saved; none of another's ever.
+  install_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
+  install_user   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- A sealed copy of what a removal needs of the connection of a person whose
+  -- account is deleted (the only credential that could remove the files), used by
+  -- the sweep alone and wiped when the removal is done or after thirty days
+  -- (sealed_at, ms). failing_since is when the removal first failed; admin_told
+  -- when the site's administrators were told (after a week).
+  sealed        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  sealed_at     BIGINT NOT NULL DEFAULT 0,
+  failing_since BIGINT NOT NULL DEFAULT 0,
+  admin_told    BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, branch)
 );
 

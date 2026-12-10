@@ -95,6 +95,8 @@ type Options struct {
 	// PagesMaxFile is the largest file pushed (100 MiB when 0), PagesConcurrent how many pushes run at once on the server (2 when 0).
 	PagesMaxFile    int64
 	PagesConcurrent int
+	// PagesRecordFault, for tests, fails the write of what a push wrote, at the stage named ("final").
+	PagesRecordFault func(stage string) error
 	// PagesHTTP is the client that talks to GitHub's API (a default with a timeout when nil).
 	PagesHTTP *http.Client
 }

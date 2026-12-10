@@ -100,8 +100,10 @@ type Options struct {
 	PagesSweep    time.Duration
 	// PagesMaxFile is the largest file pushed (100 MiB when 0) and PagesConcurrent
 	// how many pushes run at once on the server (2 when 0); for tests.
-	PagesMaxFile    int64
-	PagesConcurrent int
+	PagesMaxFile int64
+	// PagesRecordFault, for tests, fails the write of the record of what a push wrote, at the stage named ("final").
+	PagesRecordFault func(stage string) error
+	PagesConcurrent  int
 	// RestrictHost is loopback-only mode: it refuses requests whose Host header
 	// is not a loopback name (or the host of an allowed origin), which stops a
 	// web page on another site from reaching the server through DNS rebinding,

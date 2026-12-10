@@ -158,6 +158,7 @@ type Repo struct {
 	// SizeKB is the size GitHub reports for the repository, in kilobytes.
 	SizeKB int64
 	hide   int // Git requests still answered "not found"
+	collab map[string]bool
 }
 
 // repoPerms is the "permissions" of a repository in GitHub's answers.
@@ -944,8 +945,29 @@ func (f *Fake) canPush(login string, repo *Repo) bool {
 	if strings.EqualFold(login, repo.Owner) {
 		return true
 	}
+	if repo.collab[strings.ToLower(login)] {
+		return true
+	}
 	a := f.accounts[strings.ToLower(repo.Owner)]
 	return a != nil && a.Org && a.Members[strings.ToLower(login)]
+}
+
+// AddCollaborator lets a user write to a repository that is not theirs.
+func (f *Fake) AddCollaborator(full, login string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rp := f.repos[strings.ToLower(full)]
+	if rp.collab == nil {
+		rp.collab = map[string]bool{}
+	}
+	rp.collab[strings.ToLower(login)] = true
+}
+
+// RemoveCollaborator takes it away again.
+func (f *Fake) RemoveCollaborator(full, login string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.repos[strings.ToLower(full)].collab, strings.ToLower(login))
 }
 
 func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {

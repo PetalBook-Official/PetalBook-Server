@@ -100,11 +100,13 @@ type Options struct {
 
 // Service is safe for concurrent use.
 type Service struct {
-	opt   Options
-	vault *secrets.Service
-	log   *slog.Logger
-	c     *githubapp.Client
-	tok   *connections.Tokens
+	// deferred are the people whose grant is not revoked at GitHub when their link goes (DeferRevoke).
+	deferred sync.Map
+	opt      Options
+	vault    *secrets.Service
+	log      *slog.Logger
+	c        *githubapp.Client
+	tok      *connections.Tokens
 
 	mu         sync.Mutex
 	cur        *appState // nil: not loaded

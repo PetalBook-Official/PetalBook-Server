@@ -45,6 +45,7 @@ const (
 	NotifyAttachmentsAutoRemoved = userstate.NotifyAttachmentsAutoRemoved
 	NotifyPublishingTakenDown    = userstate.NotifyPublishingTakenDown
 	NotifyPublishingFailed       = userstate.NotifyPublishingFailed
+	NotifyPagesLeftOnGitHub      = userstate.NotifyPagesLeftOnGitHub
 )
 
 // NotifyKind is one entry of the registry.
@@ -82,6 +83,7 @@ var NotifyKinds = []NotifyKind{
 	{NotifyAttachmentsAutoRemoved, false, "the daily automatic cleanup of a space removing attachments no page refers to"},
 	{NotifyPublishingTakenDown, false, "an administrator taking a space's publishing down"},
 	{NotifyPublishingFailed, false, "pushing a space's public pages to GitHub Pages failing for a day"},
+	{NotifyPagesLeftOnGitHub, false, "the files a deleted space published to GitHub Pages not being removable for a week"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.

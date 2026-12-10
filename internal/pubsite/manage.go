@@ -2,12 +2,10 @@ package pubsite
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
 
-	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
@@ -73,7 +71,12 @@ type Takedown struct {
 func (s *Service) StateOf(ctx context.Context, tenant, spaceID string) (State, error) {
 	site, err := store.PublishOfSpace(ctx, s.opt.Store.Q(), spaceID)
 	if errors.Is(err, store.ErrNotFound) {
-		return State{}, nil
+		// A space that publishes nowhere may still be taken down: that outlives its settings.
+		td, terr := store.GetTakedown(ctx, s.opt.Store.Q(), spaceID)
+		if terr != nil || td == nil {
+			return State{}, terr
+		}
+		return State{TakenDown: &Takedown{At: td.At, By: td.By, Reason: td.Reason}}, nil
 	}
 	if err != nil {
 		return State{}, err
@@ -264,8 +267,8 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 				return nil, err
 			}
 		}
-		if werr == nil && was.DownAt != 0 {
-			return nil, ErrOff
+		if err := s.checkNotTakenDown(ctx, spaceID); err != nil {
+			return nil, err
 		}
 		if err := s.CheckTarget(ctx, spaceID, userID, *gp); err != nil {
 			return nil, err
@@ -285,8 +288,10 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 	defer l.Unlock()
 	// The name is claimed in the database (unique, in one transaction) before anything is
 	// committed; if the commit fails the old row is put back and nothing is left.
-	if werr == nil && was.DownAt != 0 && c.Site {
-		return nil, ErrOff
+	if c.Site {
+		if err := s.checkNotTakenDown(ctx, spaceID); err != nil {
+			return nil, err
+		}
 	}
 	if err := store.PutPublishGithub(ctx, q, spaceID, c.Slug, c.Site, row); err != nil {
 		return nil, err
@@ -325,6 +330,19 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 		s.PagesForce(ctx, spaceID)
 	}
 	return got, nil
+}
+
+// checkNotTakenDown refuses turning a target on while an administrator's takedown
+// holds. The takedown is its own record, which a recycled and restored space keeps.
+func (s *Service) checkNotTakenDown(ctx context.Context, spaceID string) error {
+	td, err := store.GetTakedown(ctx, s.opt.Store.Q(), spaceID)
+	if err != nil {
+		return err
+	}
+	if td != nil {
+		return ErrOff
+	}
+	return nil
 }
 
 // checkPagesLayer refuses turning the GitHub Pages target on where a layer
@@ -471,69 +489,6 @@ func (s *Service) Lookup(ctx context.Context, tenant, spaceID string) func(id st
 		}
 		return strings.TrimRight(base, "/") + "/" + (&url.URL{Path: slug}).EscapedPath() + "/", true
 	}
-}
-
-// Restored is told that a space came back from the bin: its GitHub Pages target
-// (kept in its space.yml) and the pages marked public in their headers are made
-// public again, so that the files that were taken away at recycle time are pushed
-// again. A target another space holds now is left alone.
-func (s *Service) Restored(ctx context.Context, spaceID string) {
-	if s.opt.Pages == nil {
-		return
-	}
-	sp, release, err := s.opt.Spaces.AcquireQuiet(ctx, spaceID)
-	if err != nil {
-		return
-	}
-	defer release()
-	cfg := sp.Publish()
-	if cfg == nil {
-		return
-	}
-	gp, err := space.ParseGithubPages(cfg.GithubPages)
-	if err != nil || gp == nil {
-		return
-	}
-	q := s.opt.Store.Q()
-	if holder, err := store.PagesTargetHolder(ctx, q, gp.Repository, gp.Branch); err != nil || holder != "" && holder != spaceID {
-		return
-	}
-	saver := ""
-	if t, err := store.GetPagesTarget(ctx, q, gp.Repository, gp.Branch); err == nil && len(t.Users) > 0 {
-		saver = t.Users[0]
-	}
-	dom := ""
-	if gp.Domain != nil {
-		dom = *gp.Domain
-	}
-	if err := store.PutPublishGithub(ctx, q, spaceID, "", false, store.GithubTarget{Repo: gp.Repository, Branch: gp.Branch, Via: gp.Via, Domain: dom, User: saver}); err != nil {
-		s.log.Warn("could not make a restored space's GitHub Pages target public again", "space", spaceID, "error", err)
-		return
-	}
-	folder, cursor := "", ""
-	for {
-		res, err := sp.List(index.Query{Folder: &folder, Recursive: true, Limit: 200, Cursor: cursor, Props: true})
-		if err != nil {
-			break
-		}
-		for _, it := range res.Items {
-			var props struct {
-				Publish bool `json:"publish"`
-			}
-			if json.Unmarshal(it.Props, &props) == nil && props.Publish {
-				if _, err := store.AddPublicPage(ctx, q, spaceID, it.ID, "\x01"+it.ID); err != nil {
-					s.log.Warn("could not make a restored page public again", "space", spaceID, "error", err)
-				}
-			}
-		}
-		if res.Next == "" {
-			break
-		}
-		cursor = res.Next
-	}
-	s.setGH(spaceID, true)
-	s.Request(spaceID)
-	s.PagesForce(ctx, spaceID)
 }
 
 // Reconcile renders the space's public pages now, for a change that may have

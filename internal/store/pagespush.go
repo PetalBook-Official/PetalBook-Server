@@ -66,28 +66,39 @@ func PutPagesPush(ctx context.Context, q Q, p PagesPush) error {
 	return err
 }
 
-// PagesFiles is what the server wrote to a target, by path (the name of the
-// content of each): its own record, kept here and never read from the branch.
-func PagesFiles(ctx context.Context, q Q, repo, branch string) (map[string]string, error) {
-	rows, err := q.Query(ctx, `SELECT path, sha FROM pages_files WHERE repo = ? AND branch = ?`, strings.ToLower(repo), branch)
+// PagesFile is what the server keeps of one path it wrote: the name of the
+// content (Git's blob name), and whether the file was in the branch already (it
+// is never removed then).
+type PagesFile struct {
+	SHA     string
+	Adopted bool
+}
+
+// PagesFiles is what the server wrote to a target, by path: its own record, kept
+// here and never read from the branch.
+func PagesFiles(ctx context.Context, q Q, repo, branch string) (map[string]PagesFile, error) {
+	rows, err := q.Query(ctx, `SELECT path, sha, adopted FROM pages_files WHERE repo = ? AND branch = ?`, strings.ToLower(repo), branch)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]string{}
+	out := map[string]PagesFile{}
 	for rows.Next() {
-		var p, s string
-		if err := rows.Scan(&p, &s); err != nil {
+		var p string
+		var f PagesFile
+		var ad int64
+		if err := rows.Scan(&p, &f.SHA, &ad); err != nil {
 			return nil, err
 		}
-		out[p] = s
+		f.Adopted = ad != 0
+		out[p] = f
 	}
 	return out, rows.Err()
 }
 
 // SetPagesFiles makes the record of a target what now is: the paths that went
 // are removed, the ones that changed or came are written. old is what PagesFiles gave.
-func SetPagesFiles(ctx context.Context, q Q, repo, branch string, old, now map[string]string) error {
+func SetPagesFiles(ctx context.Context, q Q, repo, branch string, old, now map[string]PagesFile) error {
 	repo = strings.ToLower(repo)
 	return Atomically(ctx, q, func(q Q) error {
 		for p := range old {
@@ -97,11 +108,12 @@ func SetPagesFiles(ctx context.Context, q Q, repo, branch string, old, now map[s
 				}
 			}
 		}
-		for p, sha := range now {
-			if old[p] == sha {
+		for p, f := range now {
+			if old[p] == f {
 				continue
 			}
-			if _, err := q.Exec(ctx, `INSERT INTO pages_files(repo, branch, path, sha) VALUES (?, ?, ?, ?) ON CONFLICT (repo, branch, path) DO UPDATE SET sha = excluded.sha`, repo, branch, p, sha); err != nil {
+			if _, err := q.Exec(ctx, `INSERT INTO pages_files(repo, branch, path, sha, adopted) VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT (repo, branch, path) DO UPDATE SET sha = excluded.sha, adopted = excluded.adopted`, repo, branch, p, f.SHA, b2i(f.Adopted)); err != nil {
 				return err
 			}
 		}
@@ -118,6 +130,13 @@ type PagesTarget struct {
 	NextAt        int64
 	ErrMsg        string
 	Told          int64
+	// InstallTenant and InstallUser say whose installation of the App may push there.
+	InstallTenant, InstallUser string
+	// Sealed is the sealed copy of a deleted person's connection, SealedAt (ms) when it was made.
+	Sealed       string
+	SealedAt     int64
+	FailingSince int64
+	AdminTold    int64
 }
 
 func join(l []string) string { return strings.Join(l, ",") }
@@ -128,12 +147,12 @@ func split(s string) []string {
 	return strings.Split(s, ",")
 }
 
-const pagesTargetCols = `repo, branch, space_id, name, tenant, users, owners, attempts, next_at, err_msg, told`
+const pagesTargetCols = `repo, branch, space_id, name, tenant, users, owners, attempts, next_at, err_msg, told, install_tenant, install_user, sealed, sealed_at, failing_since, admin_told`
 
 func scanPagesTarget(sc interface{ Scan(...any) error }) (PagesTarget, error) {
 	var t PagesTarget
 	var users, owners string
-	err := sc.Scan(&t.Repo, &t.Branch, &t.SpaceID, &t.Name, &t.Tenant, &users, &owners, &t.Attempts, &t.NextAt, &t.ErrMsg, &t.Told)
+	err := sc.Scan(&t.Repo, &t.Branch, &t.SpaceID, &t.Name, &t.Tenant, &users, &owners, &t.Attempts, &t.NextAt, &t.ErrMsg, &t.Told, &t.InstallTenant, &t.InstallUser, &t.Sealed, &t.SealedAt, &t.FailingSince, &t.AdminTold)
 	t.Users, t.Owners = split(users), split(owners)
 	return t, err
 }
@@ -149,10 +168,12 @@ func GetPagesTarget(ctx context.Context, q Q, repo, branch string) (PagesTarget,
 
 // PutPagesTarget stores a target's record (the state of a removal included).
 func PutPagesTarget(ctx context.Context, q Q, t PagesTarget) error {
-	_, err := q.Exec(ctx, `INSERT INTO pages_targets(`+pagesTargetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := q.Exec(ctx, `INSERT INTO pages_targets(`+pagesTargetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (repo, branch) DO UPDATE SET space_id = excluded.space_id, name = excluded.name, tenant = excluded.tenant, users = excluded.users,
-		owners = excluded.owners, attempts = excluded.attempts, next_at = excluded.next_at, err_msg = excluded.err_msg, told = excluded.told`,
-		strings.ToLower(t.Repo), t.Branch, t.SpaceID, t.Name, t.Tenant, join(t.Users), join(t.Owners), t.Attempts, t.NextAt, t.ErrMsg, t.Told)
+		owners = excluded.owners, attempts = excluded.attempts, next_at = excluded.next_at, err_msg = excluded.err_msg, told = excluded.told,
+		install_tenant = excluded.install_tenant, install_user = excluded.install_user, sealed = excluded.sealed, sealed_at = excluded.sealed_at,
+		failing_since = excluded.failing_since, admin_told = excluded.admin_told`,
+		strings.ToLower(t.Repo), t.Branch, t.SpaceID, t.Name, t.Tenant, join(t.Users), join(t.Owners), t.Attempts, t.NextAt, t.ErrMsg, t.Told, t.InstallTenant, t.InstallUser, t.Sealed, t.SealedAt, t.FailingSince, t.AdminTold)
 	return err
 }
 
@@ -197,4 +218,40 @@ func PagesTargetHolder(ctx context.Context, q Q, repo, branch string) (string, e
 		return "", nil
 	}
 	return id, err
+}
+
+// PagesTargetsOfUser are the targets whose credentials include the person's connection.
+func PagesTargetsOfUser(ctx context.Context, q Q, userID string) ([]PagesTarget, error) {
+	rows, err := q.Query(ctx, `SELECT `+pagesTargetCols+` FROM pages_targets WHERE (',' || users || ',') LIKE ?`, "%,"+userID+",%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PagesTarget
+	for rows.Next() {
+		t, err := scanPagesTarget(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// SiteAdminIDs are the administrators of the whole server.
+func SiteAdminIDs(ctx context.Context, q Q) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT id FROM users WHERE site_admin = 1 AND deleted_at IS NULL ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
