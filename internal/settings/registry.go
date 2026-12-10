@@ -32,6 +32,15 @@ const (
 	AttachmentsAutoCleanup     = "attachments.autoCleanup"
 	AttachmentsAutoCleanupDays = "attachments.autoCleanupDays"
 
+	// PublishingSite is whether a space's public pages may be served by this
+	// server, and PublishingGithubPages whether they may be pushed to GitHub
+	// Pages (5.11, Core's docs/api.md, "Public pages"): site, tenant and space,
+	// off by default. A layer sets the default for the ones below or locks it. The
+	// space layer is the publish section of the space's space.yml (its copy in
+	// the state database is store.GetPublish).
+	PublishingSite        = "publishing.site"
+	PublishingGithubPages = "publishing.githubPages"
+
 	// FilesMaxBytes is the largest file a write may create or replace (3.5):
 	// site and tenant. The site's value is --max-upload and its lower rule
 	// restricts a tenant to at most that (see Service.SetFileCeiling).
@@ -315,6 +324,9 @@ func baseDefinitions() []*Def {
 		// The automatic cleanup of attachments no page refers to (Core's docs/api.md,
 		// "Attachments no page refers to"): the days are never fewer than 7, the
 		// least old a file may be to be listed at all.
+		// Publishing (Core's docs/api.md, "Public pages"): both off at the site means nothing is offered below.
+		{Key: PublishingSite, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
+		{Key: PublishingGithubPages, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: AttachmentsAutoCleanup, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: AttachmentsAutoCleanupDays, Kind: Limit, Layers: []Layer{Site, Tenant, Space}, Default: int64(30), Min: 7, Max: 365, Lower: Lower{Mode: Allow}},
 		// The default of the daily text: the shape of /api/admin/daily's default;

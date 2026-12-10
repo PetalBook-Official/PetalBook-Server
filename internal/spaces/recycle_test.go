@@ -436,6 +436,9 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 			"space_measure":        "the measurement's queue: a restored space is queued again (RestoreSpaceRows)",
 			"storage_target_repos": "the record of a repository made at a target, no foreign key: it stays while the space is in the bin and goes to released at the purge",
 			"remote_pushes":        "a space's push webhook is deleted at the forge when the space is recycled, and made again when the restored space is next pulled",
+			"space_publish":        "a space's public name and takedown: the name is free for others while the space is in the bin, so a restored space is made public again by its owners",
+			"public_pages":         "the pages a space made public: gone with its public name (see space_publish)",
+			"public_redirects":     "the retired slugs of public pages: gone with them",
 			"role_grants":          "a custom role held in a space names it with no foreign key, and is kept while the space is in the bin"}
 		for rows.Next() {
 			var n string

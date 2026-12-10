@@ -25,6 +25,7 @@ import (
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/oauth"
+	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/quota"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"
@@ -72,6 +73,20 @@ type Options struct {
 	// PublicURL is the address people use in accounts mode; its origin is
 	// accepted as the server's own on any listen address.
 	PublicURL string
+	// PublishURL, when set, is the address that serves public pages alone (5.11):
+	// pages are served on its host, and /p/ on the app's host sends readers there,
+	// so the app's cookies are never sent with a public page. Without it they are
+	// served on the app's host under /p/.
+	PublishURL string
+	// PublishDelay is how long a commit waits for more before the public pages
+	// it touches are rendered (400 ms when 0; negative: at once).
+	PublishDelay time.Duration
+	// PublishMaxPages and PublishMaxBytes lower the limits of a space's publish
+	// store (10,000 pages and 200 MiB when 0), for tests.
+	PublishMaxPages int
+	PublishMaxBytes int64
+	// PublishFault, for tests, fails a rendering pass before it begins when it returns an error.
+	PublishFault func() error
 	// RestrictHost is loopback-only mode: it refuses requests whose Host header
 	// is not a loopback name (or the host of an allowed origin), which stops a
 	// web page on another site from reaching the server through DNS rebinding,
@@ -199,6 +214,8 @@ type server struct {
 	bgMu     sync.Mutex // guards bgClosed and the Adds to bg
 	bgClosed bool       // Close has begun: no background work starts any more
 	bg       sync.WaitGroup
+	// pub is the public pages (public.go); nil in single-user mode.
+	pub *pubsite.Service
 	// now is the clock of what has an end (confirmations, views).
 	now func() time.Time
 	// originHosts are the hosts of the allowed origins: a request addressed to
@@ -217,6 +234,12 @@ type Handler struct {
 // rebuilt answers restoring after a short wait (spaces.WithRestoringAnswer);
 // work started in the background does not carry the mark and waits.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// A reader of public pages has no session and gets no cookie: its requests
+	// go no further than the public pages' own handler (pubsite).
+	if h.ServesPublic(r) {
+		h.s.pub.ServeHTTP(w, r)
+		return
+	}
 	h.h.ServeHTTP(w, r.WithContext(spaces.WithRestoringAnswer(r.Context())))
 }
 
@@ -245,6 +268,9 @@ func (s *server) goBg(f func(ctx context.Context)) bool {
 }
 
 func (s *server) close() {
+	if s.pub != nil {
+		s.pub.Close()
+	}
 	s.settings.Close()
 	// The shared handlers commit the preferences written and not committed yet.
 	s.shared.Close()
@@ -416,6 +442,7 @@ func New(opt Options) *Handler {
 		opt.Spaces.SetAutoCleanRule(s.autoCleanRule)
 	}
 	s.jobs.Start()
+	s.startPublic()
 	s.bindDailySettings()
 	if s.auth != nil && opt.Spaces != nil && opt.Store != nil {
 		// The critical band of the storage pressure alerts the site's administrators by mail.

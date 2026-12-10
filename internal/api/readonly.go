@@ -29,6 +29,8 @@ import (
 // attachments to it.
 var refusedOverQuota = map[string]bool{
 	"PATCH /api/spaces/{space}":                          true, // the name is committed into the repository
+	"PUT /api/spaces/{space}/pages/{id}/publish":         true, // a commit of the page's header
+	"PUT /api/spaces/{space}/publishing":                 true, // a commit of space.yml
 	"PUT /api/spaces/{space}/icon":                       true, // every icon is committed into it (an image up to 1 MB); removing one is allowed
 	"PUT /api/spaces/{space}/views":                      true,
 	"POST /api/spaces/{space}/pages":                     true,

@@ -323,6 +323,8 @@ var routeTable = []route{
 	{"GET", "/api/admin/storage/people/{user}", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminGetPerson},
 	{"POST", "/api/admin/spaces/{space}/transfer", needs(authz.TenantSpacesTakeover).always(), true, false, false, (*server).adminTransferSpace},
 	{"POST", "/api/admin/spaces/{space}/takeover", needs(authz.TenantSpacesTakeover).always(), true, false, false, (*server).adminTakeOverSpace},
+	{"POST", "/api/admin/spaces/{space}/publishing/takedown", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminTakedown},
+	{"DELETE", "/api/admin/spaces/{space}/publishing/takedown", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminLiftTakedown},
 	{"POST", "/api/admin/spaces/{space}/disable", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminDisableSpace},
 	{"POST", "/api/admin/spaces/{space}/enable", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminEnableSpace},
 	{"DELETE", "/api/admin/spaces/{space}", needs(authz.TenantSpacesDelete).always(), true, false, false, (*server).adminDeleteSpace},
@@ -497,6 +499,11 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/attachments/restore", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).RestoreAttachments)},
 	// The space's own values of the automatic cleanup of those files: anyone who reads the space sees them, those who manage it change them.
 	{"GET", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetAutoCleanup)},
+	// Public pages (5.11): making a page public is its own call, by those who manage the space (publish.page);
+	// whoever reads the space sees how it is published.
+	{"PUT", "/api/spaces/{space}/pages/{id}/publish", inSpace(perm.Manage).always(), true, false, false, (*server).putPagePublish},
+	{"GET", "/api/spaces/{space}/publishing", inSpace(perm.Read).always(), true, false, false, (*server).getPublishing},
+	{"PUT", "/api/spaces/{space}/publishing", inSpace(perm.Manage).always(), true, false, false, (*server).putPublishing},
 	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
 
 	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset)))},
@@ -780,6 +787,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		}
 		s.noteActiveIn(c)
 		rt.h(s, c)
+		s.touchPublic(c, rt)
 		s.countRouteEdit(c, rt)
 		s.emergencyEnded(c)
 	}

@@ -49,8 +49,10 @@ type serveConfig struct {
 	listen, name, stateDir, committer string
 	database                          string
 	// profile is --profile: the site values to seed when the database is empty.
-	profile                                    string
-	publicURL                                  string
+	profile   string
+	publicURL string
+	// publishURL is --publish-url: the address that serves public pages alone.
+	publishURL                                 string
 	trustedProxies                             []string
 	commitIdle, commitMax, draftIdle, draftMax time.Duration
 	// maxSpaces is how many spaces one user may own (0: no limit); spaceIdle
@@ -167,6 +169,7 @@ password, prefer PETALBOOK_DATABASE and note that the URL is never logged.`,
 	f.StringVar(&c.database, "database", "", "state database: a SQLite file path or a postgres:// URL (default: DATA/petalbook.db, or state.db in the state directory)")
 	f.StringVar(&c.profile, "profile", "", "accounts mode: site defaults to seed on the first start, when the database is empty ("+strings.Join(settings.ProfileNames(), " or ")+"); later starts ignore the same profile and refuse a different one")
 	f.StringVar(&c.publicURL, "public-url", "", "accounts mode: the address people use, e.g. https://notes.example.com (decides whether cookies are Secure, and is accepted as the server's own origin; required for providers)")
+	f.StringVar(&c.publishURL, "publish-url", "", "accounts mode: serve public pages only on this host, e.g. https://pub.example.com (the app's host then sends /p/ there, and the app's cookies never go with a public page; needs --public-url)")
 	f.StringSliceVar(&c.trustedProxies, "trusted-proxy", nil, "address or CIDR of a reverse proxy whose X-Forwarded-For is believed when limiting sign-in attempts (repeatable, or comma-separated)")
 	f.StringVar(&c.name, "name", space.DefaultName, "single-user mode: display name; used when the space is created, otherwise space.yml decides unless this is given")
 	f.StringVar(&c.stateDir, "state-dir", "", "single-user mode: where the index and state database are kept (default: <space>/.git/petalbook-state)")
@@ -212,8 +215,10 @@ func checkListen(addr net.Addr, insecure bool) error {
 type checked struct {
 	origins   []string
 	publicURL string // normalised, no trailing slash; "" if none
-	proxies   []netip.Prefix
-	accounts  bool
+	// publishURL is the address of --publish-url, normalised; "" if none.
+	publishURL string
+	proxies    []netip.Prefix
+	accounts   bool
 }
 
 // check validates the configuration without touching the disk or the network,
@@ -286,14 +291,25 @@ func (c serveConfig) check() (*checked, error) {
 		if c.githubAPI != "" || c.githubWeb != "" {
 			return nil, errors.New("--github-api-url and --github-url are for accounts mode (--data)")
 		}
-		if c.publicURL != "" || len(c.trustedProxies) > 0 {
-			return nil, errors.New("--public-url and --trusted-proxy are for accounts mode (--data)")
+		if c.publicURL != "" || len(c.trustedProxies) > 0 || c.publishURL != "" {
+			return nil, errors.New("--public-url, --publish-url and --trusted-proxy are for accounts mode (--data)")
 		}
 		return &out, nil
 	}
 	if c.publicURL != "" {
 		if out.publicURL, err = parsePublicURL(c.publicURL); err != nil {
 			return nil, err
+		}
+	}
+	if c.publishURL != "" {
+		if out.publishURL, err = parsePublicURL(c.publishURL); err != nil {
+			return nil, fmt.Errorf("--publish-url: %w", err)
+		}
+		if out.publicURL == "" {
+			return nil, errors.New("--publish-url needs --public-url")
+		}
+		if out.publishURL == out.publicURL {
+			return nil, errors.New("--publish-url must be another host than --public-url: on the same one the app's cookies would be sent with public pages")
 		}
 	}
 	if out.proxies, err = auth.ParseTrustedProxies(c.trustedProxies); err != nil {
@@ -514,7 +530,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 			return fmt.Errorf("the authorization server: %w", err)
 		}
 	}
-	handler := api.New(api.Options{Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
+	handler := api.New(api.Options{Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, PublishURL: cfg.publishURL, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
 		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom, Avatars: avatar.NewFetcher(c.remoteUnsafe)})
 	var webOpts []webui.Option
 	if svc != nil {
@@ -529,7 +545,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	srv := &http.Server{
 		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		// /api/, /mcp and the endpoints of the authorization server are the API's.
-		Handler:           localapi.WithWebApp(handler, webApp, api.HandlesPath),
+		Handler:           withPublicPages(handler, localapi.WithWebApp(handler, webApp, api.HandlesPath)),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      5 * time.Minute, // a reindex of a large space is slow
@@ -677,4 +693,17 @@ func noOriginWarning(allowed []string) string {
 		return ""
 	}
 	return "no --allow-origin is set: a browser cannot use this server, because with --insecure-no-auth there is no implicit own origin; add --allow-origin http://<address you open in the browser>"
+}
+
+// withPublicPages sends the requests for public pages (on the host of
+// --publish-url, or under /p/) to the API's handler, which answers them without
+// a session: the web app does not.
+func withPublicPages(h *api.Handler, rest http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.ServesPublic(r) {
+			h.ServeHTTP(w, r)
+			return
+		}
+		rest.ServeHTTP(w, r)
+	})
 }

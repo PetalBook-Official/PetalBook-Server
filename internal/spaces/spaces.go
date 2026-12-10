@@ -366,7 +366,9 @@ type opening struct {
 type ownerKey struct{ tenant, user string }
 
 type Manager struct {
-	opt Options
+	// commitHook is told the paths of the commits of every space (SetOnCommit).
+	commitHook atomic.Pointer[func(spaceID string, paths []string)]
+	opt        Options
 	// onMembers is told of MembershipChanged (see OnMembershipChanged).
 	onMembers func(userIDs ...string)
 	single    *space.Space
@@ -1123,6 +1125,7 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 		m.testOpened(sp)
 	}
 	m.bindDraftRefs(id, sp)
+	m.watchCommits(id, sp)
 	if rem != nil {
 		m.markCache(id, sp)
 		m.attachAssets(ctx, id, sp)
@@ -1284,6 +1287,7 @@ func (s *Staged) Commit(ownerID string) {
 	m.dropListsLocked(ownerID)
 	m.mu.Unlock()
 	m.bindDraftRefs(s.id, s.sp)
+	m.watchCommits(s.id, s.sp)
 	if closed {
 		s.sp.Close()
 		return

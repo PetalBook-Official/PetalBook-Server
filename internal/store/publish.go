@@ -1,0 +1,367 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+)
+
+// The rows of public pages (schema.sql: space_publish, public_pages,
+// public_redirects). The space's settings are in its repository; these are the
+// index the server looks a public address up by, and what only it knows.
+
+// The redirects kept for retired slugs: of one page, and of one space.
+const (
+	MaxRedirectsPerPage  = 5
+	MaxRedirectsPerSpace = 1000
+)
+
+// ErrSlugTaken: another space has the slug.
+var ErrSlugTaken = errors.New("another space is public under that name")
+
+// PublishRow is a space's row.
+type PublishRow struct {
+	SpaceID    string
+	Slug       string
+	Site       bool
+	DownAt     int64 // ms; 0 when publishing is not taken down
+	DownBy     string
+	DownReason string
+}
+
+// PublishSite is a row with what a request needs to judge whether to answer.
+type PublishSite struct {
+	PublishRow
+	Tenant string
+	// Off says the space is disabled or archived.
+	Off bool
+}
+
+// GetPublish returns the space's row; ErrNotFound for none.
+func GetPublish(ctx context.Context, q Q, spaceID string) (PublishRow, error) {
+	var r PublishRow
+	var site int64
+	err := q.QueryRow(ctx, `SELECT space_id, slug, site, down_at, down_by, down_reason FROM space_publish WHERE space_id = ?`, spaceID).
+		Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	r.Site = site != 0
+	return r, err
+}
+
+// PublishBySlug finds the space that is public under slug: the lookup of every
+// request for a public page.
+func PublishBySlug(ctx context.Context, q Q, slug string) (PublishSite, error) {
+	return scanSite(q.QueryRow(ctx, `SELECT p.space_id, p.slug, p.site, p.down_at, p.down_by, p.down_reason, s.tenant_id, s.disabled, s.archived_at
+		FROM space_publish p JOIN spaces s ON s.id = p.space_id WHERE p.slug = ?`, slug))
+}
+
+// PublishOfSpace is PublishBySlug for a space by its id.
+func PublishOfSpace(ctx context.Context, q Q, spaceID string) (PublishSite, error) {
+	return scanSite(q.QueryRow(ctx, `SELECT p.space_id, p.slug, p.site, p.down_at, p.down_by, p.down_reason, s.tenant_id, s.disabled, s.archived_at
+		FROM space_publish p JOIN spaces s ON s.id = p.space_id WHERE p.space_id = ?`, spaceID))
+}
+
+func scanSite(row *sql.Row) (PublishSite, error) {
+	var r PublishSite
+	var site, disabled, archived int64
+	err := row.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.Tenant, &disabled, &archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	r.Site = site != 0
+	r.Off = disabled != 0 || archived != 0
+	return r, err
+}
+
+// PutPublish stores the space's slug and whether it is served, keeping what an
+// administrator set. A slug another space has is ErrSlugTaken. An empty slug
+// removes the row and the public pages' rows, unless a takedown holds (the row
+// stays, with no slug, until it is lifted).
+func PutPublish(ctx context.Context, q Q, spaceID, slug string, site bool) error {
+	return Atomically(ctx, q, func(q Q) error {
+		if slug == "" {
+			for _, stmt := range []string{`DELETE FROM public_redirects WHERE space_id = ?`, `DELETE FROM public_pages WHERE space_id = ?`} {
+				if _, err := q.Exec(ctx, stmt, spaceID); err != nil {
+					return err
+				}
+			}
+			if _, err := q.Exec(ctx, `UPDATE space_publish SET slug = '', site = 0 WHERE space_id = ? AND down_at <> 0`, spaceID); err != nil {
+				return err
+			}
+			_, err := q.Exec(ctx, `DELETE FROM space_publish WHERE space_id = ? AND down_at = 0`, spaceID)
+			return err
+		}
+		var other string
+		err := q.QueryRow(ctx, `SELECT space_id FROM space_publish WHERE slug = ?`, slug).Scan(&other)
+		if err == nil && other != spaceID {
+			return ErrSlugTaken
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = q.Exec(ctx, `INSERT INTO space_publish(space_id, slug, site) VALUES (?, ?, ?)
+			ON CONFLICT (space_id) DO UPDATE SET slug = excluded.slug, site = excluded.site`, spaceID, slug, b2i(site))
+		if IsUnique(err) {
+			return ErrSlugTaken
+		}
+		return err
+	})
+}
+
+// SetTakedown records an administrator's takedown, also for a space with no
+// public name (the row then has no slug and holds until it is lifted). With at
+// 0 it lifts one, and a row with no slug goes. Lifting reports false for a
+// space that has no takedown.
+func SetTakedown(ctx context.Context, q Q, spaceID string, at int64, by, reason string) (bool, error) {
+	ok := false
+	err := Atomically(ctx, q, func(q Q) error {
+		if at != 0 {
+			_, err := q.Exec(ctx, `INSERT INTO space_publish(space_id, slug, site, down_at, down_by, down_reason) VALUES (?, '', 0, ?, ?, ?)
+				ON CONFLICT (space_id) DO UPDATE SET down_at = excluded.down_at, down_by = excluded.down_by, down_reason = excluded.down_reason`, spaceID, at, by, reason)
+			ok = err == nil
+			return err
+		}
+		res, err := q.Exec(ctx, `UPDATE space_publish SET down_at = 0, down_by = '', down_reason = '' WHERE space_id = ? AND down_at <> 0`, spaceID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		ok = n > 0
+		_, err = q.Exec(ctx, `DELETE FROM space_publish WHERE space_id = ? AND slug = ''`, spaceID)
+		return err
+	})
+	return ok, err
+}
+
+// PublicPage is a public page's row.
+type PublicPage struct {
+	PageID string
+	Seq    int64
+	Slug   string
+}
+
+// PublicPages lists a space's public pages in the order they were made public.
+func PublicPages(ctx context.Context, q Q, spaceID string) ([]PublicPage, error) {
+	rows, err := q.Query(ctx, `SELECT page_id, seq, slug FROM public_pages WHERE space_id = ? ORDER BY seq, page_id`, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PublicPage
+	for rows.Next() {
+		var p PublicPage
+		if err := rows.Scan(&p.PageID, &p.Seq, &p.Slug); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// CountPublicPages is how many pages the space has made public.
+func CountPublicPages(ctx context.Context, q Q, spaceID string) (int, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM public_pages WHERE space_id = ?`, spaceID).Scan(&n)
+	return n, err
+}
+
+// HasPublicPages says whether the space has made a page public: such a space is
+// never evicted.
+func HasPublicPages(ctx context.Context, q Q, spaceID string) (bool, error) {
+	var one int
+	err := q.QueryRow(ctx, `SELECT 1 FROM public_pages WHERE space_id = ? LIMIT 1`, spaceID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// AddPublicPage records a page made public, last in the order (seq counts up, never from a clock), under slug; the
+// page already being public changes nothing. It returns the row as it is.
+func AddPublicPage(ctx context.Context, q Q, spaceID, pageID, slug string) (PublicPage, error) {
+	var out PublicPage
+	err := Atomically(ctx, q, func(q Q) error {
+		err := q.QueryRow(ctx, `SELECT page_id, seq, slug FROM public_pages WHERE space_id = ? AND page_id = ?`, spaceID, pageID).Scan(&out.PageID, &out.Seq, &out.Slug)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var seq int64
+		if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM public_pages WHERE space_id = ?`, spaceID).Scan(&seq); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `INSERT INTO public_pages(space_id, page_id, seq, slug) VALUES (?, ?, ?, ?)`, spaceID, pageID, seq, slug); err != nil {
+			return err
+		}
+		// A slug taken again is no longer an address to send somewhere else.
+		if _, err := q.Exec(ctx, `DELETE FROM public_redirects WHERE space_id = ? AND slug = ?`, spaceID, slug); err != nil {
+			return err
+		}
+		out = PublicPage{PageID: pageID, Seq: seq, Slug: slug}
+		return nil
+	})
+	return out, err
+}
+
+// DropPublicPage removes a page from the public ones (it was turned off, moved
+// out or deleted), with the redirects that led to it.
+func DropPublicPage(ctx context.Context, q Q, spaceID, pageID string) error {
+	return Atomically(ctx, q, func(q Q) error {
+		if _, err := q.Exec(ctx, `DELETE FROM public_pages WHERE space_id = ? AND page_id = ?`, spaceID, pageID); err != nil {
+			return err
+		}
+		_, err := q.Exec(ctx, `DELETE FROM public_redirects WHERE space_id = ? AND page_id = ?`, spaceID, pageID)
+		return err
+	})
+}
+
+// SetPublicSlugs gives the pages the slugs worked out for them, in one
+// transaction: a slug that a page gave up becomes a redirect to it unless
+// another page has it now, and a redirect whose slug a page has again is gone.
+func SetPublicSlugs(ctx context.Context, q Q, spaceID string, slugs map[string]string) error {
+	return Atomically(ctx, q, func(q Q) error {
+		cur, err := PublicPages(ctx, q, spaceID)
+		if err != nil {
+			return err
+		}
+		// Slugs are unique in the space: free every one that moves first, so a
+		// swap of two does not meet its own constraint.
+		moving := map[string]string{}
+		for _, p := range cur {
+			if want, ok := slugs[p.PageID]; ok && want != p.Slug {
+				moving[p.PageID] = p.Slug
+				if _, err := q.Exec(ctx, `UPDATE public_pages SET slug = ? WHERE space_id = ? AND page_id = ?`, "\x01"+p.PageID, spaceID, p.PageID); err != nil {
+					return err
+				}
+			}
+		}
+		for id, old := range moving {
+			if _, err := q.Exec(ctx, `UPDATE public_pages SET slug = ? WHERE space_id = ? AND page_id = ?`, slugs[id], spaceID, id); err != nil {
+				return err
+			}
+			// The placeholder of a page not yet given a slug is no address.
+			if strings.HasPrefix(old, "\x01") {
+				continue
+			}
+			var n int64
+			if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(n), 0) + 1 FROM public_redirects WHERE space_id = ?`, spaceID).Scan(&n); err != nil {
+				return err
+			}
+			if _, err := q.Exec(ctx, `INSERT INTO public_redirects(space_id, slug, page_id, n) VALUES (?, ?, ?, ?)
+				ON CONFLICT (space_id, slug) DO UPDATE SET page_id = excluded.page_id, n = excluded.n`, spaceID, old, id, n); err != nil {
+				return err
+			}
+		}
+		// A page keeps its last few retired slugs, a space a bounded number.
+		if _, err := q.Exec(ctx, `DELETE FROM public_redirects WHERE space_id = ? AND n <= (SELECT COALESCE(MAX(n), 0) FROM public_redirects r2 WHERE r2.space_id = ? AND r2.page_id = public_redirects.page_id) - ?`, spaceID, spaceID, MaxRedirectsPerPage); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM public_redirects WHERE space_id = ? AND n <= (SELECT COALESCE(MAX(n), 0) FROM public_redirects r2 WHERE r2.space_id = ?) - ?`, spaceID, spaceID, MaxRedirectsPerSpace); err != nil {
+			return err
+		}
+		_, err = q.Exec(ctx, `DELETE FROM public_redirects WHERE space_id = ? AND slug IN (SELECT slug FROM public_pages WHERE space_id = ?)`, spaceID, spaceID)
+		return err
+	})
+}
+
+// PublicRedirect is the page a retired slug led to; ErrNotFound for none.
+func PublicRedirect(ctx context.Context, q Q, spaceID, slug string) (string, error) {
+	var pageID string
+	err := q.QueryRow(ctx, `SELECT page_id FROM public_redirects WHERE space_id = ? AND slug = ?`, spaceID, slug).Scan(&pageID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return pageID, err
+}
+
+// PublicSlugOf is the slug a page has now; ErrNotFound when it is not public.
+func PublicSlugOf(ctx context.Context, q Q, spaceID, pageID string) (string, error) {
+	var slug string
+	err := q.QueryRow(ctx, `SELECT slug FROM public_pages WHERE space_id = ? AND page_id = ?`, spaceID, pageID).Scan(&slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return slug, err
+}
+
+// PublicSpaceIDs lists the spaces that serve pages: the ones a background pass
+// looks at after a start.
+func PublicSpaceIDs(ctx context.Context, q Q) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT space_id FROM space_publish WHERE site = 1 AND down_at = 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// PublishRowsOf returns the rows of some spaces, by space id: what the
+// administration's list of spaces shows of their publishing.
+func PublishRowsOf(ctx context.Context, q Q, ids []string) (map[string]PublishRow, error) {
+	out := map[string]PublishRow{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := q.Query(ctx, `SELECT space_id, slug, site, down_at, down_by, down_reason FROM space_publish WHERE space_id IN (`+marks+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r PublishRow
+		var site int64
+		if err := rows.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason); err != nil {
+			return nil, err
+		}
+		r.Site = site != 0
+		out[r.SpaceID] = r
+	}
+	return out, rows.Err()
+}
+
+// PublicPageBySlug is the page that has the slug now; ErrNotFound for none. A
+// request for a page is served only when this finds it.
+func PublicPageBySlug(ctx context.Context, q Q, spaceID, slug string) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `SELECT page_id FROM public_pages WHERE space_id = ? AND slug = ?`, spaceID, slug).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
+// AnyPublicPage says whether one of the pages is public in the space.
+func AnyPublicPage(ctx context.Context, q Q, spaceID string, ids []string) (bool, error) {
+	for _, id := range ids {
+		var one int
+		err := q.QueryRow(ctx, `SELECT 1 FROM public_pages WHERE space_id = ? AND page_id = ?`, spaceID, id).Scan(&one)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+	}
+	return false, nil
+}
