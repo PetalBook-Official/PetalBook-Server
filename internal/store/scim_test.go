@@ -114,3 +114,61 @@ func TestSCIMRenamesOnlyAnAccountWhoseNameItWrote(t *testing.T) {
 		}
 	})
 }
+
+// SCIM puts in a group only people it can see: a member with no verified
+// address is not one, even when named by id.
+func TestSCIMGroupsTakeOnlyPeopleWithAVerifiedAddress(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkOrg(t, st, "ORG1")
+		now := time.Now().UTC()
+		for _, u := range []struct{ id, email string }{{"held", "held@corp.test"}, {"claim", "claim@corp.test"}} {
+			if err := store.InsertUser(ctx, st.Q(), store.User{ID: u.id, Username: u.id, Name: u.id, Role: "member", Created: now}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.AddMembership(ctx, st.Q(), store.NewMembership{Tenant: "ORG1", User: u.id, Role: "member", Via: store.ViaAdmin, Now: now}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.AddEmail(ctx, st.Q(), u.id, u.email, u.id == "held", "", false, now); err != nil {
+				t.Fatal(err)
+			}
+			// Both have it as the account's address on file.
+			if _, err := st.Q().Exec(ctx, `UPDATE users SET email = ? WHERE id = ?`, u.email, u.id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := store.SCIMMembersOf(ctx, st.Q(), "ORG1", []string{"held", "claim"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got["held"] || got["claim"] {
+			t.Fatalf("%v", got)
+		}
+	})
+}
+
+// SCIM's mark on a suspension is written only while the membership is still
+// suspended: one made active again in between (by an administrator) is not
+// left marked, so a later suspension by an administrator is not taken as SCIM's.
+func TestASuspensionIsMarkedSCIMsOnlyWhileItLasts(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkOrg(t, st, "ORG1")
+		mkUser(t, st, "u1", "ada", "member")
+		now := time.Now().UTC()
+		if _, err := store.AddMembership(ctx, st.Q(), store.NewMembership{Tenant: "ORG1", User: "u1", Role: "member", Via: store.ViaAdmin, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		// Active: the mark is not written.
+		if err := store.MarkSCIMSuspended(ctx, st.Q(), "ORG1", "u1", now); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM scim_users WHERE tenant_id = 'ORG1' AND user_id = 'u1' AND suspended = 1`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatal("an active membership was marked as suspended by SCIM")
+		}
+	})
+}

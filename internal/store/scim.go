@@ -266,8 +266,11 @@ func SaveSCIMUser(ctx context.Context, q Q, tenant, user, external, userName, na
 // when there is none): SCIM may lift this suspension. Any change of the
 // membership to active clears it.
 func MarkSCIMSuspended(ctx context.Context, q Q, tenant, user string, now time.Time) error {
-	_, err := q.Exec(ctx, `INSERT INTO scim_users(tenant_id, user_id, suspended, created, updated) VALUES (?, ?, 1, ?, ?)
-		ON CONFLICT (tenant_id, user_id) DO UPDATE SET suspended = 1`, tenant, user, ms(now), ms(now))
+	// Only while the membership is still suspended: one made active again since
+	// (by an administrator, between SCIM's suspension and this) is left unmarked.
+	_, err := q.Exec(ctx, `INSERT INTO scim_users(tenant_id, user_id, suspended, created, updated)
+		SELECT ?, ?, 1, ?, ? WHERE EXISTS (SELECT 1 FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND state = '`+MemberSuspended+`')
+		ON CONFLICT (tenant_id, user_id) DO UPDATE SET suspended = 1`, tenant, user, ms(now), ms(now), tenant, user)
 	return err
 }
 
@@ -522,8 +525,9 @@ func SCIMMembersOf(ctx context.Context, q Q, tenant string, ids []string) (map[s
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		got, err := strCol(ctx, q, `SELECT m.user_id FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.site_admin = 0 AND u.email <> ''
-			WHERE m.tenant_id = ? AND m.user_id IN (`+ph+`)`, args...)
+		got, err := strCol(ctx, q, `SELECT m.user_id FROM tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.site_admin = 0
+			WHERE m.tenant_id = ? AND m.user_id IN (`+ph+`)
+			AND EXISTS (SELECT 1 FROM user_emails e WHERE e.user_id = u.id AND `+scimHeld+`)`, args...)
 		if err != nil {
 			return nil, err
 		}
