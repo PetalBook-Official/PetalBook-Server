@@ -114,6 +114,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          check-latest: true
       # setup-go installs the go line of go.mod; fail if any other Go is on PATH.
       - name: Go version matches go.mod
         shell: bash
@@ -143,6 +144,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          check-latest: true
       - name: Go version matches go.mod
         shell: bash
         run: |
@@ -189,6 +191,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          check-latest: true
       - name: Go version matches go.mod
         shell: bash
         run: |
