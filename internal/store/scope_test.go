@@ -64,6 +64,7 @@ var scopeAllowlist = map[string]string{
 	"AuditDetailsHolding":        "the server's own lookup of the rows it wrote about a space it names by id (whether it told about a tree set aside for it)",
 	"CountAuditPurgeUpTo":        "the cap given: the site administrator's purge of the audit log of every tenant (site.audit.purge)",
 	"DisabledSpaces":             "the server's set of disabled space ids, which is checked by id",
+	"SiteAdminIDs":               "who administers the whole server, to tell them what is left on GitHub when nobody else can be told",
 	"SpaceIcons":                 "the server's in-memory table of the spaces' icons, which a list reads for the spaces it has already found in scope",
 	"SetSpaceIcon":               "the icon of a space already opened by the caller, by id",
 	"PinSpace":                   "the pin of a space the caller reaches (the manager checked it from their list), for the caller themselves",

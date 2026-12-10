@@ -198,6 +198,7 @@ var registered = []Kind{
 	{Name: "publishing_taken_down", Sensitive: true, Category: Admin},
 	{Name: "publishing_takedown_lifted", Category: Admin},
 	{Name: "publishing_failed", Category: Admin},
+	{Name: "pages_left_on_github", Category: Admin},
 	// A space's icon was set or removed (3.9).
 	{Name: "space_icon_changed", Category: Admin},
 	{Name: "space_viewed", Sensitive: true, Category: Data},

@@ -50,8 +50,22 @@ func TestAPublicNameIsUniqueOnTheSiteAndGoesWithItsSpace(t *testing.T) {
 		if row, _ := store.GetPublish(ctx, st.Q(), "S1"); row.DownAt != 5 || row.DownReason != "why" || row.DownBy != "ADMIN" {
 			t.Fatalf("%+v", row)
 		}
-		if ok, _ := store.SetTakedown(ctx, st.Q(), "S9", 5, "A", "x"); ok {
-			t.Fatal("a space with no name was taken down")
+		// A takedown is a record of its own: a space with no public name can be taken down, and it holds
+		// whatever becomes of the space's row.
+		if ok, _ := store.SetTakedown(ctx, st.Q(), "S9", 5, "A", "x"); !ok {
+			t.Fatal("a space with no name could not be taken down")
+		}
+		if td, _ := store.GetTakedown(ctx, st.Q(), "S9"); td == nil || td.Reason != "x" {
+			t.Fatalf("%+v", td)
+		}
+		if err := store.PutPublish(ctx, st.Q(), "S1", "", false); err != nil {
+			t.Fatal(err)
+		}
+		if td, _ := store.GetTakedown(ctx, st.Q(), "S1"); td == nil || td.At != 5 {
+			t.Fatalf("a takedown went with the row: %+v", td)
+		}
+		if ok, _ := store.SetTakedown(ctx, st.Q(), "S9", 0, "", ""); !ok {
+			t.Fatal("not lifted")
 		}
 	})
 }
@@ -122,6 +136,57 @@ func TestPublicPagesKeepTheirOrderSlugsAndRedirects(t *testing.T) {
 		}
 		if n, _ := store.CountPublicPages(ctx, st.Q(), "S1"); n != 0 {
 			t.Fatalf("%d", n)
+		}
+	})
+}
+
+func TestAGitHubPagesTargetIsKeptWithTheRowAndTheStateOfItsPushes(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		gh := store.GithubTarget{Repo: "tang/site", Branch: "gh-pages", Via: "app", Domain: "docs.example.com", User: "U1"}
+		// A target with no slug is a row of its own: the space is public on GitHub Pages alone.
+		if err := store.PutPublishGithub(ctx, st.Q(), "S1", "", false, gh); err != nil {
+			t.Fatal(err)
+		}
+		row, err := store.GetPublish(ctx, st.Q(), "S1")
+		if err != nil || row.Github != gh || row.Slug != "" || row.Site {
+			t.Fatalf("%+v %v", row, err)
+		}
+		if _, err := store.AddPublicPage(ctx, st.Q(), "S1", "P1", "\x01P1"); err != nil {
+			t.Fatal(err)
+		}
+		// Saving the name again keeps the target; the target removed with no name removes the row and the pages.
+		if err := store.PutPublish(ctx, st.Q(), "S1", "h", true); err != nil {
+			t.Fatal(err)
+		}
+		if row, _ := store.GetPublish(ctx, st.Q(), "S1"); row.Github != gh || row.Slug != "h" {
+			t.Fatalf("%+v", row)
+		}
+		ids, _ := store.PagesSpaceIDs(ctx, st.Q())
+		if len(ids) != 1 || ids[0] != "S1" {
+			t.Fatalf("%v", ids)
+		}
+		if err := store.PutPagesPush(ctx, st.Q(), store.PagesPush{SpaceID: "S1", Repo: gh.Repo, Branch: "gh-pages", Via: "app", User: "U1", Fingerprint: "fp", PushedAt: 5, Commit: "abc", Files: 3, Bytes: 9, ErrCode: "unavailable", ErrMsg: "x", FailingSince: 4, Attempts: 2, NextAt: 9, PagesState: "on", SiteURL: "https://tang.github.io/site/"}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.GetPagesPush(ctx, st.Q(), "S1")
+		if err != nil || got.Commit != "abc" || got.Attempts != 2 || got.SiteURL != "https://tang.github.io/site/" || got.NextAt != 9 {
+			t.Fatalf("%+v %v", got, err)
+		}
+		if zero, _ := store.GetPagesPush(ctx, st.Q(), "S2"); zero.SpaceID != "S2" || zero.Repo != "" {
+			t.Fatalf("%+v", zero)
+		}
+		if err := store.PutPublishGithub(ctx, st.Q(), "S1", "", false, store.GithubTarget{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.GetPublish(ctx, st.Q(), "S1"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%v", err)
+		}
+		if n, _ := store.CountPublicPages(ctx, st.Q(), "S1"); n != 0 {
+			t.Fatalf("%d pages kept", n)
 		}
 	})
 }

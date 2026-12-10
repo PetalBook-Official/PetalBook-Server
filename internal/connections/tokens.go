@@ -274,6 +274,32 @@ func (t *Tokens) OpenAccess(l *store.RepoLink) (string, error) {
 	return string(b), err
 }
 
+// Export is the pair of tokens a person's link holds now, as stored (the access
+// token may have ended): for a copy that is sealed for later use.
+func (t *Tokens) Export(ctx context.Context, providerID, userID string) (Pair, error) {
+	row, err := store.GetRepoLink(ctx, t.opt.Store.Q(), providerID, userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return Pair{}, ErrNoAuthorization
+	}
+	if err != nil {
+		return Pair{}, err
+	}
+	bind := Key(providerID, userID)
+	access, err := t.opt.Secrets.Open(bind, purposeAccess, row.AccessEnc)
+	if err != nil {
+		return Pair{}, err
+	}
+	p := Pair{Access: string(access), AccessExpires: row.AccessExpires, RefreshExpires: row.RefreshExpires}
+	if row.RefreshEnc != "" {
+		r, err := t.opt.Secrets.Open(bind, purposeRefresh, row.RefreshEnc)
+		if err != nil {
+			return Pair{}, err
+		}
+		p.Refresh = string(r)
+	}
+	return p, nil
+}
+
 // DropProvider forgets every cached token of a provider (its application
 // changed, or it went away); what a renewal read before is not cached.
 func (t *Tokens) DropProvider(providerID string) {

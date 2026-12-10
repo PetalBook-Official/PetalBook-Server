@@ -612,23 +612,43 @@ CREATE INDEX space_autoclean_on ON space_autoclean(space_id) WHERE enabled = 1;
 -- A space's public name and whether it is served (5.11, Core's docs/api.md,
 -- "Public pages"). The settings themselves are the publish section of the
 -- space's space.yml; this row is the copy the server looks the space up by
--- (the slug is unique on the site), with what only the server knows: an
--- administrator's takedown (down_at, in ms, 0 when none, and why). A row exists
--- while the space's section has a slug, or while an administrator's takedown holds.
+-- (the slug is unique on the site). A row exists while the space's section has a
+-- slug or a GitHub Pages target. An administrator's takedown is not here but in
+-- publish_takedowns: it must outlive the row.
 CREATE TABLE space_publish (
   space_id    TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
   slug        TEXT COLLATE "C" NOT NULL DEFAULT '',
   site        BIGINT NOT NULL DEFAULT 0,
-  down_at     BIGINT NOT NULL DEFAULT 0,
-  down_by     TEXT COLLATE "C" NOT NULL DEFAULT '',
-  down_reason TEXT COLLATE "C" NOT NULL DEFAULT ''
+  -- The GitHub Pages target (5.11 part B), the copy the server pushes by: the
+  -- repository ("owner/name", '' for none), branch, how it is reached ("app" or
+  -- "user") and the custom domain ('' for none); gh_user is the person whose
+  -- GitHub credential reaches it (the one who saved the target).
+  gh_repo     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  gh_branch   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  gh_via      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  gh_domain   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  gh_user     TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
--- A row with no slug is a takedown of a space that has no public name (it holds until lifted).
+-- A row with no slug is a takedown of a space that has no public name (it holds until lifted),
+-- or a space that publishes to GitHub Pages alone.
 CREATE UNIQUE INDEX space_publish_slug ON space_publish(slug) WHERE slug <> '';
+-- A repository and branch are the target of one space, on the whole server.
+CREATE UNIQUE INDEX space_publish_gh_target ON space_publish(lower(gh_repo), gh_branch) WHERE gh_repo <> '';
 
 -- The pages a space has made public, in the order they were made public (seq):
 -- the order that decides which of two pages with one slug keeps it, and the
 -- slug each has now (unique within the space).
+-- An administrator's takedown of a space's publishing (down_at in ms). It has no
+-- foreign key to the space and is kept apart from space_publish, which goes with
+-- the space into the recycle bin: a takedown is lifted only by the administrator
+-- who lifts it, never by a space leaving the bin or by publishing settings.
+CREATE TABLE publish_takedowns (
+  space_id    TEXT COLLATE "C" PRIMARY KEY,
+  down_at     BIGINT NOT NULL,
+  down_by     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  down_reason TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+
 CREATE TABLE public_pages (
   space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   page_id  TEXT COLLATE "C" NOT NULL,
@@ -647,6 +667,85 @@ CREATE TABLE public_redirects (
   -- Counts up in the space: the oldest redirects go first when there are too many.
   n        BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (space_id, slug)
+);
+
+-- The state of a space's pushes to GitHub Pages: where the files it wrote are
+-- now (repo, branch, via, user: empty when none), a fingerprint of what was
+-- pushed last (so an unchanged space is not pushed again), the last push and
+-- the last error with when it began (a failure that lasts a day tells the
+-- owners), and when the next try is due. pages_state is GitHub's own Pages
+-- setting as the last push saw it: on, off, unknown.
+CREATE TABLE pages_push (
+  space_id      TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  repo          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  branch        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  via           TEXT COLLATE "C" NOT NULL DEFAULT '',
+  user_id       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  fp            TEXT COLLATE "C" NOT NULL DEFAULT '',
+  pushed_at     BIGINT NOT NULL DEFAULT 0,
+  commit_sha    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  files         BIGINT NOT NULL DEFAULT 0,
+  bytes         BIGINT NOT NULL DEFAULT 0,
+  err_code      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  err_msg       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  err_at        BIGINT NOT NULL DEFAULT 0,
+  failing_since BIGINT NOT NULL DEFAULT 0,
+  told          BIGINT NOT NULL DEFAULT 0,
+  attempts      BIGINT NOT NULL DEFAULT 0,
+  next_at       BIGINT NOT NULL DEFAULT 0,
+  pages_state   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  site_url      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  pages_branch  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- What the last push left out: a JSON list of {path, reason}.
+  left_out      TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+
+-- What the server wrote to GitHub, by target: each path with the name of the
+-- content it wrote (Git's blob name). This is the only record: a push replaces or
+-- removes a path only if it is here and the branch still holds this very content.
+-- It has no foreign key, so that it outlives the space: a deleted, purged or
+-- recycled space's files are still removed by the sweep. repo is lower case.
+CREATE TABLE pages_files (
+  repo   TEXT COLLATE "C" NOT NULL,
+  branch TEXT COLLATE "C" NOT NULL,
+  path   TEXT COLLATE "C" NOT NULL,
+  sha    TEXT COLLATE "C" NOT NULL,
+  -- 1: the file was in the branch already with this very content; it is never removed.
+  adopted BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (repo, branch, path)
+);
+
+-- Who a target belongs to and how to reach it, kept with the files above and
+-- also past the space: the people whose connections may push there (the saver
+-- first, then the owners), the owners to tell when what is left on GitHub cannot
+-- be removed, and the state of the removal. A target with no space that holds it
+-- in space_publish is an orphan, and its files are removed.
+CREATE TABLE pages_targets (
+  repo     TEXT COLLATE "C" NOT NULL,
+  branch   TEXT COLLATE "C" NOT NULL,
+  space_id TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  tenant   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  users    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  owners   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  attempts BIGINT NOT NULL DEFAULT 0,
+  next_at  BIGINT NOT NULL DEFAULT 0,
+  err_msg  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  told     BIGINT NOT NULL DEFAULT 0,
+  -- Whose installation of the App may push there: the tenant's, or the person's
+  -- (the saver's), as when the target was saved; none of another's ever.
+  install_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
+  install_user   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- A sealed copy of what a removal needs of the connection of a person whose
+  -- account is deleted (the only credential that could remove the files), used by
+  -- the sweep alone and wiped when the removal is done or after thirty days
+  -- (sealed_at, ms). failing_since is when the removal first failed; admin_told
+  -- when the site's administrators were told (after a week).
+  sealed        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  sealed_at     BIGINT NOT NULL DEFAULT 0,
+  failing_since BIGINT NOT NULL DEFAULT 0,
+  admin_told    BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (repo, branch)
 );
 
 CREATE TABLE daily_cache (

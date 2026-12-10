@@ -6,14 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode"
 
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/publish"
@@ -63,62 +60,18 @@ func hashOf(parts ...string) string {
 // fileKey names the file of a slug or of an attachment path.
 func fileKey(s string) string { return hashOf(s)[:24] }
 
-// reserved are the names a page may not have: they are routes of the space.
-var reserved = map[string]bool{"assets": true, "sitemap.xml": true, "_static": true, "index.html": true}
+// reserved says whether a name is one a page may not have: a route of the
+// space, or a file of a pushed site.
+func reserved(name string) bool { return publish.ReservedSlug(name) }
 
-// MakeSlug is the slug a title gives: lower case, spaces and underscores to
-// "-", other scripts kept, nothing an address cannot carry, no run of "-".
-func MakeSlug(title string) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.TrimSpace(title) {
-		switch {
-		case unicode.IsSpace(r) || r == '_' || r == '-':
-			dash = true
-		case unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || r == '.':
-			if dash && b.Len() > 0 {
-				b.WriteByte('-')
-			}
-			dash = false
-			b.WriteRune(unicode.ToLower(r))
-		}
-	}
-	out := strings.Trim(b.String(), "-.")
-	if utf8Len(out) > 80 {
-		out = string([]rune(out)[:80])
-	}
-	return out
-}
-
-func utf8Len(s string) int { return len([]rune(s)) }
+// MakeSlug is the slug a title gives (Core's publish.MakeSlug).
+func MakeSlug(title string) string { return publish.MakeSlug(title) }
 
 // baseSlug is the slug a page asks for: its header's, else its title's.
-func baseSlug(meta page.Meta) string {
-	if v := strings.TrimSpace(meta.String("slug")); v != "" && space.CheckPageSlug(v) == nil {
-		return v
-	}
-	if t := MakeSlug(meta.Title()); t != "" {
-		return t
-	}
-	return "page"
-}
+func baseSlug(meta page.Meta) string { return publish.BaseSlug(meta) }
 
-// assign gives each page, in the order given, its slug: the one it asks for, or
-// that with -2, -3 when an earlier page has it (or it is a name of the space's
-// routes).
-func assign(asks []string) []string {
-	used := map[string]bool{}
-	out := make([]string, len(asks))
-	for i, base := range asks {
-		slug := base
-		for n := 2; used[strings.ToLower(slug)] || reserved[strings.ToLower(slug)]; n++ {
-			slug = fmt.Sprintf("%s-%d", base, n)
-		}
-		used[strings.ToLower(slug)] = true
-		out[i] = slug
-	}
-	return out
-}
+// assign gives each page, in the order given, its slug.
+func assign(asks []string) []string { return publish.AssignSlugs(asks) }
 
 // root is where the pages are, as a path: /p/<space> on the app's host, /<space> on its own.
 func (s *Service) root(spaceSlug string) string {
@@ -182,6 +135,21 @@ func (s *Service) serves(ctx context.Context, tenant string, row store.PublishRo
 	return rule.On(&row.Site)
 }
 
+// pushes says whether the space's pages are pushed to GitHub Pages now: it has
+// a target, the layers above it allow one, and an administrator has not taken
+// publishing down.
+func (s *Service) pushes(ctx context.Context, tenant string, row store.PublishRow, off bool) bool {
+	if off || row.DownAt != 0 || !row.Github.On() || s.opt.Pages == nil {
+		return false
+	}
+	rule, err := s.opt.Settings.PublishingRule(ctx, tenant, settings.PublishingGithubPages)
+	if err != nil {
+		return false
+	}
+	on := true
+	return rule.On(&on)
+}
+
 type rendered struct {
 	row    store.PublicPage
 	page   *space.Page
@@ -219,8 +187,12 @@ func (s *Service) render(ctx context.Context, spaceID, probe string) error {
 	if err != nil {
 		return err
 	}
-	if !s.serves(ctx, site.Tenant, site.PublishRow, site.Off) {
+	serve := s.serves(ctx, site.Tenant, site.PublishRow, site.Off)
+	push := s.pushes(ctx, site.Tenant, site.PublishRow, site.Off)
+	if !serve {
 		s.removeStore(spaceID)
+	}
+	if !serve && !push {
 		return nil
 	}
 	sp, release, err := s.opt.Spaces.AcquireQuiet(ctx, spaceID)
@@ -229,33 +201,52 @@ func (s *Service) render(ctx context.Context, spaceID, probe string) error {
 	}
 	defer release()
 	cfg := sp.Publish()
-	if cfg == nil || cfg.Slug != site.Slug {
+	if serve && (cfg == nil || cfg.Slug != site.Slug) {
 		// The settings are not the row's (a pull rewrote them, a repair fell back): nothing is
 		// served from a store that cannot be told to be current.
 		s.log.Warn("the publish section of a space is not the public name the server holds; its public pages are taken down until they agree", "space", spaceID)
 		s.removeStore(spaceID)
-		return nil
+		serve = false
+		if !push {
+			return nil
+		}
 	}
-	rows, err := store.PublicPages(ctx, q, spaceID)
+	pages, err := s.collect(ctx, sp, spaceID)
 	if err != nil {
 		return err
+	}
+	if !serve || cfg == nil {
+		return nil
+	}
+	return s.write(ctx, sp, site, *cfg, pages, probe)
+}
+
+// collect is the public pages of the space in the order they were made public,
+// each with the slug it has now: a row whose page is gone or is not marked
+// public any more is dropped (the database is authoritative, and the header
+// must agree), and slugs that changed are stored.
+func (s *Service) collect(ctx context.Context, sp *space.Space, spaceID string) ([]rendered, error) {
+	q := s.opt.Store.Q()
+	rows, err := store.PublicPages(ctx, q, spaceID)
+	if err != nil {
+		return nil, err
 	}
 	var pages []rendered
 	for _, r := range rows {
 		p, err := sp.Get(r.PageID)
 		if errors.Is(err, space.ErrNotFound) {
 			if err := store.DropPublicPage(ctx, q, spaceID, r.PageID); err != nil {
-				return err
+				return nil, err
 			}
 			s.revokeFiles(spaceID, r.Slug)
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if on, _ := space.Public(p.Meta); !on {
 			if err := store.DropPublicPage(ctx, q, spaceID, r.PageID); err != nil {
-				return err
+				return nil, err
 			}
 			s.revokeFiles(spaceID, r.Slug)
 			continue
@@ -267,23 +258,23 @@ func (s *Service) render(ctx context.Context, spaceID, probe string) error {
 		asks[i] = baseSlug(p.page.Meta)
 	}
 	slugs := assign(asks)
-	changed := map[string]string{}
+	changed := false
 	for i := range pages {
 		pages[i].slug = slugs[i]
 		if pages[i].row.Slug != slugs[i] {
-			changed[pages[i].row.PageID] = slugs[i]
+			changed = true
 		}
 	}
-	if len(changed) > 0 {
+	if changed {
 		all := map[string]string{}
 		for _, p := range pages {
 			all[p.row.PageID] = p.slug
 		}
 		if err := store.SetPublicSlugs(ctx, q, spaceID, all); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return s.write(ctx, sp, site, *cfg, pages, probe)
+	return pages, nil
 }
 
 // write brings the files to what pages and cfg say.
@@ -464,53 +455,13 @@ func homeOf(cfg space.PublishConfig, pages []rendered) *rendered {
 	return nil
 }
 
-// spaceLang is the language of a space's pages. A space has no language of its
-// own yet: it is Chinese when its title or its first page's is written in Han
-// characters, and English otherwise.
+// spaceLang is the language of a space's pages (Core's publish.Lang).
 func spaceLang(title string, pages []rendered) string {
-	check := title
-	if check == "" && len(pages) > 0 {
-		check = pages[0].title
+	first := ""
+	if len(pages) > 0 {
+		first = pages[0].title
 	}
-	for _, r := range check {
-		if unicode.Is(unicode.Han, r) {
-			return "zh-CN"
-		}
-	}
-	return "en"
-}
-
-// fieldsOf are the header fields the space lists, as the page has them.
-func fieldsOf(meta page.Meta, names []string) []publish.Field {
-	var out []publish.Field
-	for _, n := range names {
-		v, ok := meta.Get(n)
-		if !ok {
-			continue
-		}
-		var vals []string
-		switch t := v.(type) {
-		case string:
-			vals = []string{t}
-		case bool:
-			vals = []string{fmt.Sprint(t)}
-		case int, int64, float64:
-			vals = []string{fmt.Sprint(t)}
-		case []any:
-			for _, e := range t {
-				switch x := e.(type) {
-				case string:
-					vals = append(vals, x)
-				case int, int64, float64, bool:
-					vals = append(vals, fmt.Sprint(x))
-				}
-			}
-		}
-		if len(vals) > 0 {
-			out = append(out, publish.Field{Name: n, Values: vals})
-		}
-	}
-	return out
+	return publish.Lang(title, first)
 }
 
 func (s *Service) optionsFor(p rendered, root string, byID map[string]string) publish.Options {
@@ -532,27 +483,14 @@ func (s *Service) optionsFor(p rendered, root string, byID map[string]string) pu
 	}
 }
 
-// coverRel is the page's cover as a path of the space, "" for none or an outside address.
-func coverRel(p *space.Page) string {
-	c := strings.TrimSpace(p.Meta.Cover())
-	if c == "" || strings.Contains(c, "://") {
-		return ""
-	}
-	c = strings.TrimLeft(c, "/")
-	if !publish.ServableAsset(c) {
-		return ""
-	}
-	return path.Clean(c)
-}
-
 func (s *Service) renderPage(sp *space.Space, p rendered, site publish.Site, cfg space.PublishConfig, root string, byID map[string]string) (html []byte, refs []string, linked map[string]string) {
 	body := publish.Body(p.page.Body, s.optionsFor(p, root, byID))
-	v := publish.View{Title: p.title, Updated: p.page.Updated, Fields: fieldsOf(p.page.Meta, cfg.Fields), Body: body}
+	v := publish.View{Title: p.title, Updated: p.page.Updated, Fields: publish.FieldsOf(p.page.Meta, cfg.Fields), Body: body}
 	if p.page.LastEditor != nil {
 		v.Updated = p.page.LastEditor.At
 	}
 	refs = body.Assets
-	if c := coverRel(p.page); c != "" {
+	if c := publish.CoverRel(p.page.Meta); c != "" {
 		v.Cover = assetURL(root, c)
 		refs = append(refs, c)
 	}
@@ -575,36 +513,7 @@ func linksHold(links map[string]string, byID map[string]string) bool {
 	return true
 }
 
-func sitemapXML(urls []string) []byte {
-	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` + "\n")
-	for _, u := range urls {
-		b.WriteString("<url><loc>")
-		xmlEscape(&b, u)
-		b.WriteString("</loc></url>\n")
-	}
-	b.WriteString("</urlset>\n")
-	return []byte(b.String())
-}
-
-func xmlEscape(b *strings.Builder, s string) {
-	for _, r := range s {
-		switch r {
-		case '&':
-			b.WriteString("&amp;")
-		case '<':
-			b.WriteString("&lt;")
-		case '>':
-			b.WriteString("&gt;")
-		case '"':
-			b.WriteString("&quot;")
-		case '\'':
-			b.WriteString("&apos;")
-		default:
-			b.WriteRune(r)
-		}
-	}
-}
+func sitemapXML(urls []string) []byte { return publish.SitemapXML(urls) }
 
 func fileExists(p string) bool {
 	_, err := os.Stat(p)

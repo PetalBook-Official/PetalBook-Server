@@ -40,6 +40,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/client/ghpages/ghtest"
 	"petalbook.app/core/engine/gitstore"
 )
 
@@ -157,6 +158,7 @@ type Repo struct {
 	// SizeKB is the size GitHub reports for the repository, in kilobytes.
 	SizeKB int64
 	hide   int // Git requests still answered "not found"
+	collab map[string]bool
 }
 
 // repoPerms is the "permissions" of a repository in GitHub's answers.
@@ -295,6 +297,7 @@ type Fake struct {
 	hidden    int         // Git requests answered "not found" because a repository was new
 	created   []time.Time // when repositories were created by an installation's token
 	git       *cgi.Handler
+	gd        *ghtest.Fake
 }
 
 // New starts the fake. Git must be installed for the Git side; tests that use it skip otherwise.
@@ -315,6 +318,7 @@ func New(t testing.TB, clock Clocker) *Fake {
 		f.git = &cgi.Handler{Path: gitBin, Args: []string{"http-backend"}, Root: "/", InheritEnv: []string{"PATH"},
 			Env: []string{"GIT_PROJECT_ROOT=" + f.gitRoot, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}}
 	}
+	f.gd = ghtest.New(ghtest.Hooks{Authorize: f.authorizeGitData, Now: clock.Now})
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Server.Close)
 	return f
@@ -941,8 +945,29 @@ func (f *Fake) canPush(login string, repo *Repo) bool {
 	if strings.EqualFold(login, repo.Owner) {
 		return true
 	}
+	if repo.collab[strings.ToLower(login)] {
+		return true
+	}
 	a := f.accounts[strings.ToLower(repo.Owner)]
 	return a != nil && a.Org && a.Members[strings.ToLower(login)]
+}
+
+// AddCollaborator lets a user write to a repository that is not theirs.
+func (f *Fake) AddCollaborator(full, login string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rp := f.repos[strings.ToLower(full)]
+	if rp.collab == nil {
+		rp.collab = map[string]bool{}
+	}
+	rp.collab[strings.ToLower(login)] = true
+}
+
+// RemoveCollaborator takes it away again.
+func (f *Fake) RemoveCollaborator(full, login string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.repos[strings.ToLower(full)].collab, strings.ToLower(login))
 }
 
 func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
@@ -1016,6 +1041,8 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 		f.createRepo(w, r, p, seg[1])
 	case r.Method == "POST" && path == "/user/repos" && p.kind == "user":
 		f.createRepo(w, r, p, "")
+	case len(seg) >= 4 && seg[0] == "repos" && (seg[3] == "git" || seg[3] == "pages"):
+		f.gd.Handle(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)), seg)
 	case r.Method == "GET" && len(seg) == 3 && seg[0] == "repos":
 		f.getRepo(w, p, seg[1], seg[2])
 	case r.Method == "GET" && len(seg) == 2 && seg[0] == "repositories":

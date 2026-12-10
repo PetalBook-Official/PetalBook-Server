@@ -87,6 +87,23 @@ type Options struct {
 	PublishMaxBytes int64
 	// PublishFault, for tests, fails a rendering pass before it begins when it returns an error.
 	PublishFault func() error
+	// PagesDelay is the quiet time after the last commit that changes what is
+	// public before the pages are pushed to GitHub Pages (a minute when 0;
+	// negative: at once); PagesBackoff how long a failed push waits for its
+	// attempt-th retry (a minute doubling to an hour when nil); PagesMaxBytes
+	// the size limit of a pushed site (1 GiB when 0); PagesSweep how often
+	// spaces whose target a layer above turned off are looked for (a minute
+	// when 0). All but the first are for tests.
+	PagesDelay    time.Duration
+	PagesBackoff  func(attempt int) time.Duration
+	PagesMaxBytes int64
+	PagesSweep    time.Duration
+	// PagesMaxFile is the largest file pushed (100 MiB when 0) and PagesConcurrent
+	// how many pushes run at once on the server (2 when 0); for tests.
+	PagesMaxFile int64
+	// PagesRecordFault, for tests, fails the write of the record of what a push wrote, at the stage named ("final").
+	PagesRecordFault func(stage string) error
+	PagesConcurrent  int
 	// RestrictHost is loopback-only mode: it refuses requests whose Host header
 	// is not a loopback name (or the host of an allowed origin), which stops a
 	// web page on another site from reaching the server through DNS rebinding,

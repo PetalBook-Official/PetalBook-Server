@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,28 @@ type Options struct {
 	Delay time.Duration
 	Now   func() time.Time
 	Log   *slog.Logger
+
+	// Pages is what pushing to GitHub Pages needs of GitHub; nil: no space can.
+	Pages PagesBackend
+	// PagesDelay is the quiet time after the last commit that changes what is
+	// public before a push (a minute when 0; negative: at once).
+	PagesDelay time.Duration
+	// PagesBackoff is how long a failed push waits for its attempt-th retry (a
+	// minute doubling to an hour when nil); PagesFailAfter how long failures last
+	// before the owners are told (a day when 0).
+	PagesBackoff   func(attempt int) time.Duration
+	PagesFailAfter time.Duration
+	// PagesMaxBytes is the size limit of a pushed site (1 GiB when 0): tests lower it.
+	PagesMaxBytes int64
+	// PagesSweepEvery is how often spaces whose target was turned off above are looked for (a minute when 0).
+	PagesSweepEvery time.Duration
+	// PagesMaxFile is the largest file pushed (100 MiB when 0), PagesConcurrent how many pushes run at once on the server (2 when 0).
+	PagesMaxFile    int64
+	PagesConcurrent int
+	// PagesRecordFault, for tests, fails the write of what a push wrote, at the stage named ("final").
+	PagesRecordFault func(stage string) error
+	// PagesHTTP is the client that talks to GitHub's API (a default with a timeout when nil).
+	PagesHTTP *http.Client
 }
 
 // Service is the public pages of a server.
@@ -89,16 +112,24 @@ type Service struct {
 
 	mu      sync.Mutex
 	active  map[string]bool // spaces that have a publish row with the site target on
-	loaded  bool
-	pending map[string]struct{}
-	timer   *time.Timer
-	running int
-	idle    *sync.Cond
-	closed  bool
-	sites   map[string]siteEntry
-	gen     uint64 // counts the times what was learned of public names was dropped
-	locks   map[string]*sync.Mutex
-	wg      sync.WaitGroup
+	gh      map[string]bool // spaces that have a GitHub Pages target, or files pushed somewhere
+	ctl     map[string]*pushCtl
+	tlocks  map[string]*sync.Mutex // one push at a time per target
+	sem     chan struct{}          // how many pushes run at once
+	orphans bool
+	// orphanMu makes the removal of orphaned targets one run at a time.
+	orphanMu sync.Mutex
+	loaded   bool
+	pending  map[string]struct{}
+	timer    *time.Timer
+	running  int
+	idle     *sync.Cond
+	closed   bool
+	sites    map[string]siteEntry
+	gen      uint64 // counts the times what was learned of public names was dropped
+	locks    map[string]*sync.Mutex
+	wg       sync.WaitGroup
+	stop     chan struct{}
 	// afterQuery is a test hook, run between a lookup's query and its caching.
 	afterQuery func()
 }
@@ -126,7 +157,12 @@ func New(opt Options) *Service {
 	if opt.Delay == 0 {
 		opt.Delay = defaultDelay
 	}
-	s := &Service{opt: opt, log: opt.Log, pending: map[string]struct{}{}, sites: map[string]siteEntry{}, locks: map[string]*sync.Mutex{}}
+	s := &Service{opt: opt, log: opt.Log, pending: map[string]struct{}{}, sites: map[string]siteEntry{}, locks: map[string]*sync.Mutex{}, ctl: map[string]*pushCtl{}, stop: make(chan struct{}), tlocks: map[string]*sync.Mutex{}}
+	n := opt.PagesConcurrent
+	if n <= 0 {
+		n = 2
+	}
+	s.sem = make(chan struct{}, n)
 	s.idle = sync.NewCond(&s.mu)
 	s.appBase = strings.TrimRight(opt.PublicURL, "/")
 	if opt.PublishURL != "" {
@@ -147,10 +183,24 @@ func (discard) Write(p []byte) (int, error) { return len(p), nil }
 // Close waits for the rendering under way and refuses more.
 func (s *Service) Close() {
 	s.mu.Lock()
+	if !s.closed {
+		close(s.stop)
+	}
 	s.closed = true
 	if s.timer != nil {
 		s.timer.Stop()
 	}
+	for _, c := range s.ctl {
+		if c.timer != nil {
+			c.timer.Stop()
+			c.timer = nil
+		}
+		if c.retry != nil {
+			c.retry.Stop()
+			c.retry = nil
+		}
+	}
+	s.idle.Broadcast()
 	s.mu.Unlock()
 	s.wg.Wait()
 }
@@ -184,6 +234,11 @@ func (s *Service) load(ctx context.Context) {
 		s.log.Warn("could not read which spaces have public pages", "error", err)
 		return
 	}
+	ghIDs, err := store.PagesSpaceIDs(ctx, s.opt.Store.Q())
+	if err != nil {
+		s.log.Warn("could not read which spaces publish to GitHub Pages", "error", err)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.loaded {
@@ -192,6 +247,12 @@ func (s *Service) load(ctx context.Context) {
 	s.active = map[string]bool{}
 	for _, id := range ids {
 		s.active[id] = true
+	}
+	if s.gh == nil {
+		s.gh = map[string]bool{}
+	}
+	for _, id := range ghIDs {
+		s.gh[id] = true
 	}
 	s.loaded = true
 }
@@ -252,18 +313,59 @@ func (s *Service) Start(ctx context.Context) {
 	for _, id := range ids {
 		s.Touch(id)
 	}
+	if s.opt.Pages != nil {
+		s.mu.Lock()
+		ghIDs := make([]string, 0, len(s.gh))
+		for id := range s.gh {
+			ghIDs = append(ghIDs, id)
+		}
+		s.mu.Unlock()
+		sort.Strings(ghIDs)
+		// A push that was due, or a removal not yet made, goes on after a restart; the
+		// spaces are not all asked in the same instant.
+		for i, id := range ghIDs {
+			id := id
+			time.AfterFunc(time.Duration(i)*20*time.Millisecond, func() { s.PagesNow(context.Background(), id) })
+		}
+		go s.sweepPagesEvery(ctx)
+	}
+}
+
+// sweepPagesEvery looks, once in a while, for spaces whose target a layer above
+// has turned off, so that their files are removed.
+func (s *Service) sweepPagesEvery(ctx context.Context) {
+	every := s.opt.PagesSweepEvery
+	if every <= 0 {
+		every = time.Minute
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.stop:
+			return
+		case <-t.C:
+			s.SweepPages(ctx)
+		}
+	}
 }
 
 // Touch says the space changed: its public pages are rendered again soon, if it
 // has any. It is what a commit calls, so it is cheap.
 func (s *Service) Touch(spaceID string) {
 	s.mu.Lock()
-	if s.closed || !s.loaded || !s.active[spaceID] {
+	if s.closed || !s.loaded || !s.active[spaceID] && !s.gh[spaceID] {
 		s.mu.Unlock()
 		return
 	}
 	s.queueLocked(spaceID)
+	gh := s.gh[spaceID]
 	s.mu.Unlock()
+	if gh {
+		s.PagesTouch(context.Background(), spaceID)
+	}
 }
 
 // Request is Touch for a space whose rows were just changed: it is queued
@@ -320,7 +422,7 @@ func (s *Service) runPending() {
 func (s *Service) Wait() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for len(s.pending) > 0 || s.running > 0 || s.timer != nil {
+	for len(s.pending) > 0 || s.running > 0 || s.timer != nil || s.pagesBusyLocked() || s.orphans {
 		s.idle.Wait()
 	}
 }

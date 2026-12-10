@@ -401,16 +401,27 @@ func TestReadersOpenNoSpace(t *testing.T) {
 		if err := a.mgr.CloseSpace(context.Background(), tm.sid); err != nil {
 			t.Fatal(err)
 		}
+		// Closing commits what was waiting, and that commit has its pages rendered, which opens the space
+		// again: let that end, and close it once more, so that what follows is the readers' alone.
+		a.h.WaitPublic()
+		if err := a.mgr.CloseSpace(context.Background(), tm.sid); err != nil {
+			t.Fatal(err)
+		}
 		open0 := a.mgr.OpenCount()
+		<-mu
 		before := opens[tm.sid]
+		mu <- struct{}{}
 		for i := 0; i < 5; i++ {
 			a.wantPage(t, "/p/handbook/welcome", 200)
 			a.wantPage(t, "/p/handbook/", 200)
 			a.wantPage(t, "/p/handbook/assets/"+strings.TrimPrefix(up, "/assets/"), 200)
 			a.wantPage(t, "/p/handbook/nothing", 404)
 		}
-		if a.mgr.OpenCount() != open0 || opens[tm.sid] != before {
-			t.Fatalf("a reader opened the space: %d open, %d opens (was %d)", a.mgr.OpenCount(), opens[tm.sid], before)
+		<-mu
+		after := opens[tm.sid]
+		mu <- struct{}{}
+		if a.mgr.OpenCount() != open0 || after != before {
+			t.Fatalf("a reader opened the space: %d open, %d opens (was %d)", a.mgr.OpenCount(), after, before)
 		}
 	})
 }

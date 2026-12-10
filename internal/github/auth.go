@@ -411,6 +411,10 @@ func (s *Service) RevokeRemoved(ctx context.Context, l *store.RepoLink) {
 
 // revoke asks GitHub to revoke a grant, quickly and without caring how it ends.
 func (s *Service) revoke(ctx context.Context, st *appState, a *store.RepoLink) {
+	if _, kept := s.deferred.LoadAndDelete(a.UserID); kept {
+		// A sealed copy of this connection waits for a removal of files; the grant ends with it.
+		return
+	}
 	if a.AccessEnc == "" || st.rec.ClientID == "" || st.secret == "" {
 		return
 	}

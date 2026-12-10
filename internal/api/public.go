@@ -1,14 +1,18 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"petalbook.app/core/client/ghpages"
 	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/engine/sentence"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/store"
@@ -24,8 +28,17 @@ func (s *server) startPublic() {
 	if s.single || s.opt.Store == nil || s.opt.Spaces == nil {
 		return
 	}
+	var pages pubsite.PagesBackend
+	if s.opt.Connections != nil {
+		if p, ok := s.opt.Connections.Get(github.ProviderID); ok {
+			if svc, ok := p.(*github.Service); ok {
+				pages = svc
+			}
+		}
+	}
 	s.pub = pubsite.New(pubsite.Options{Store: s.opt.Store, Spaces: s.opt.Spaces, Settings: s.settings, DataDir: s.opt.Spaces.DataDir(),
-		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, Addr: s.clientAddr, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Fault: s.opt.PublishFault, Now: s.now, Log: s.log})
+		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, Addr: s.clientAddr, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Fault: s.opt.PublishFault, Now: s.now, Log: s.log,
+		Pages: pages, PagesDelay: s.opt.PagesDelay, PagesBackoff: s.opt.PagesBackoff, PagesMaxBytes: s.opt.PagesMaxBytes, PagesSweepEvery: s.opt.PagesSweep, PagesMaxFile: s.opt.PagesMaxFile, PagesConcurrent: s.opt.PagesConcurrent, PagesRecordFault: s.opt.PagesRecordFault})
 	s.opt.Spaces.SetOnCommit(func(id string, _ []string) { s.pub.Touch(id) })
 	s.pub.Start(s.bgCtx)
 }
@@ -44,9 +57,20 @@ func (h *Handler) ServesPublic(r *http.Request) bool {
 	return h.s.pub != nil && h.s.pub.ServesRequest(r)
 }
 
-// WaitPublic returns when the public pages queued for rendering are done.
+// WaitPublic returns when the public pages queued for rendering are done, and
+// the pushes to GitHub Pages that wait for their quiet time or are under way
+// (not a retry that waits for its backoff).
 func (h *Handler) WaitPublic() {
 	if h.s.pub != nil {
+		h.s.pub.Wait()
+	}
+}
+
+// SweepPages looks now for spaces whose GitHub Pages target a layer above turned
+// off, and removes their files (what the server does once a minute).
+func (h *Handler) SweepPages() {
+	if h.s.pub != nil {
+		h.s.pub.SweepPages(context.Background())
 		h.s.pub.Wait()
 	}
 }
@@ -71,6 +95,10 @@ func (h serverHost) PublicPages(c *localapi.Call) func(id string) *localapi.Publ
 
 // touchPublic tells the public pages that a request changed the space.
 func (s *server) touchPublic(c *call, rt route) {
+	// What deletes a space, an account or a target leaves GitHub files that nobody holds now: they go.
+	if s.pub != nil && rt.method == http.MethodDelete {
+		s.pub.KickOrphans()
+	}
 	if s.pub == nil || c.sp == nil || rt.method == http.MethodGet || rt.method == http.MethodHead {
 		return
 	}
@@ -98,11 +126,18 @@ func (s *server) failPublic(c *call, err error) bool {
 		writeError(c.w, http.StatusConflict, "publishing_off", "Publishing is off for this space: turn on a target in its publishing settings first.")
 	case errors.Is(err, pubsite.ErrSlugTaken):
 		writeError(c.w, http.StatusConflict, "slug_taken", "Another public page of this space has that slug.")
+	case errors.Is(err, store.ErrTargetTaken):
+		writeError(c.w, http.StatusConflict, "target_taken", "Another space publishes to that repository and branch.")
 	case errors.Is(err, store.ErrSlugTaken):
 		writeError(c.w, http.StatusConflict, "slug_taken", "Another space is public under that name.")
-	case errors.Is(err, pubsite.ErrTooLarge):
+	case errors.Is(err, pubsite.ErrTooLarge), errors.Is(err, ghpages.ErrTooLarge):
 		writeError(c.w, http.StatusConflict, "publish_too_large", "The space's public pages are as many or as large as they may be.")
 	default:
+		var te *pubsite.TargetError
+		if errors.As(err, &te) {
+			writeJSON(c.w, http.StatusConflict, localapi.ErrorBody{Error: "target_unreachable", Message: sentence.End(te.Msg), Reason: te.Reason})
+			return true
+		}
 		return false
 	}
 	return true
@@ -170,13 +205,82 @@ type publishingResp struct {
 	Next      string           `json:"next"`
 	// NotPublished is how many public pages could not be stored (too large) and are not served.
 	NotPublished int `json:"notPublished"`
-	// GithubPages is the state of the GitHub Pages target (part B): null.
-	GithubPages any `json:"githubPages"`
+	// GithubPages is the state of the GitHub Pages target: null for a space with none.
+	GithubPages *githubPagesResp `json:"githubPages"`
 }
 
 type takedownResp struct {
 	At     string `json:"at"`
 	Reason string `json:"reason"`
+}
+
+type githubPagesResp struct {
+	Repository string `json:"repository"`
+	Branch     string `json:"branch"`
+	// State is idle, waiting (a push is due, or a retry) or pushing.
+	State     string                 `json:"state"`
+	LastPush  *lastPushResp          `json:"lastPush"`
+	LastError *lastErrorResp         `json:"lastError"`
+	Pages     githubPagesSettingResp `json:"pages"`
+	// NotPublished are the paths the last push left out and why (taken: the branch has a
+	// file there that is not the server's; changed: the server wrote it and someone
+	// changed it; too_large), with the page each is of when it is one.
+	NotPublished []notPublishedResp `json:"notPublished"`
+}
+
+type notPublishedResp struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+}
+
+type lastPushResp struct {
+	At     string `json:"at"`
+	Commit string `json:"commit"`
+	Files  int64  `json:"files"`
+	Bytes  int64  `json:"bytes"`
+}
+
+type lastErrorResp struct {
+	At       string  `json:"at"`
+	Code     string  `json:"code"`
+	Message  string  `json:"message"`
+	Since    string  `json:"since"`
+	Attempts int64   `json:"attempts"`
+	Next     *string `json:"next"`
+}
+
+// githubPagesSettingResp is GitHub's own Pages setting as the last push saw it.
+type githubPagesSettingResp struct {
+	// State is on, off (the credential could not turn it on), unknown (it may
+	// not read it) or "" before a push.
+	State  string `json:"state"`
+	URL    string `json:"url"`
+	Branch string `json:"branch"`
+}
+
+func githubPagesOf(p *pubsite.PagesStatus) *githubPagesResp {
+	if p == nil {
+		return nil
+	}
+	out := &githubPagesResp{Repository: p.Repository, Branch: p.Branch, State: p.State, Pages: githubPagesSettingResp{State: p.Pages.State, URL: p.Pages.URL, Branch: p.Pages.Branch}}
+	out.NotPublished = []notPublishedResp{}
+	for _, n := range p.NotPublished {
+		out.NotPublished = append(out.NotPublished, notPublishedResp{Path: n.Path, Reason: n.Reason, ID: n.PageID, Title: n.Title})
+	}
+	if p.LastPush != nil {
+		out.LastPush = &lastPushResp{At: rfc3339(p.LastPush.At), Commit: p.LastPush.Commit, Files: p.LastPush.Files, Bytes: p.LastPush.Bytes}
+	}
+	if e := p.LastError; e != nil {
+		le := &lastErrorResp{At: rfc3339(e.At), Code: e.Code, Message: e.Message, Since: rfc3339(e.Since), Attempts: e.Attempts}
+		if e.Next != nil {
+			n := rfc3339(*e.Next)
+			le.Next = &n
+		}
+		out.LastError = le
+	}
+	return out
 }
 
 func (s *server) answerPublishing(c *call, after string) {
@@ -194,13 +298,19 @@ func (s *server) answerPublishing(c *call, after string) {
 	}
 	sec := pubsite.SectionOf(c.sp.Space)
 	out := publishingResp{Publish: sec, Targets: targets, Serving: st.Serving, Pages: []pubsite.Listed{}, NotPublished: s.pub.NotPublished(c.sp.Info.ID)}
+	gp, err := s.pub.PagesState(ctx, c.sp.Info.ID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	out.GithubPages = githubPagesOf(gp)
 	if sec.Slug != "" {
 		out.URL = s.pub.BaseURL(tenant, sec.Slug) + "/"
 	}
 	if st.TakenDown != nil {
 		out.TakenDown = &takedownResp{At: rfc3339(time.UnixMilli(st.TakenDown.At).UTC()), Reason: st.TakenDown.Reason}
 	}
-	if sec.Slug != "" {
+	if sec.Slug != "" || out.GithubPages != nil {
 		pages, next, err := s.pub.List(ctx, c.sp, after)
 		if err != nil {
 			s.fail(c.w, err)
@@ -249,7 +359,7 @@ func (s *server) putPublishing(c *call) {
 		cfg.Fields = *req.Fields
 	}
 	was := pubsite.SectionOf(c.sp.Space)
-	got, err := s.pub.SetSection(c.r.Context(), c.sp, s.author(c), cfg)
+	got, err := s.pub.SetSection(c.r.Context(), c.sp, s.author(c), c.user().ID, cfg)
 	if err != nil {
 		if !s.failPublic(c, err) {
 			s.fail(c.w, err)
@@ -265,6 +375,29 @@ func (s *server) putPublishing(c *call) {
 	}
 	s.audit(c, auth.AuditEvent{Kind: "publishing_changed", Actor: c.user().ID, Tenant: c.sp.Info.TenantID, Detail: detail})
 	s.answerPublishing(c, "")
+}
+
+// postGithubPagesPublish is POST …/publishing/github-pages/publish: push the
+// pages to GitHub Pages now (202; the push runs in the background). It needs manage.
+func (s *server) postGithubPagesPublish(c *call) {
+	if s.publicOff(c) {
+		return
+	}
+	if err := s.pub.PublishNow(c.r.Context(), c.sp.Info.ID); err != nil {
+		switch {
+		case errors.Is(err, pubsite.ErrNoTarget):
+			writeError(c.w, http.StatusConflict, "publishing_off", "Publishing is off for this space: turn on a target in its publishing settings first.")
+		case !s.failPublic(c, err):
+			s.fail(c.w, err)
+		}
+		return
+	}
+	gp, err := s.pub.PagesState(c.r.Context(), c.sp.Info.ID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusAccepted, githubPagesOf(gp))
 }
 
 // adminTakedown is POST /api/admin/spaces/{space}/publishing/takedown {"reason"}:
