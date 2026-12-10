@@ -448,7 +448,8 @@ func (s *server) scimApply(c *scimCall, u *store.SCIMUser, ch scimUserChange) {
 			return
 		}
 	}
-	if ch.active != nil && *ch.active != (u.State == store.MemberActive) {
+	// SCIM lifts only the suspensions it made: an administrator's stays until an administrator lifts it, and the person is reported suspended meanwhile.
+	if ch.active != nil && *ch.active != (u.State == store.MemberActive) && (!*ch.active || u.Suspended) {
 		if !s.scimSetActive(c, u.UserID, u.Username, *ch.active) {
 			return
 		}

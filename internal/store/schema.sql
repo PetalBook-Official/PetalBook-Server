@@ -1577,16 +1577,6 @@ CREATE INDEX tenant_domains_provider ON tenant_domains(provider_id, domain) WHER
 -- few, and the home's list across tenants.
 CREATE INDEX tenant_domains_trouble ON tenant_domains(tenant_id, domain) WHERE lapsed_at > 0 OR missing_since > 0;
 
--- The hosts an organisation is served at besides its slug host (5.14): a name
--- the organisation's administrators point at the server and prove with a DNS
--- TXT record (_petalbook-host.<host>), as an email domain is proved. host is the
--- IDNA form in punycode, lower case, without a port. Many tenants may claim a
--- host; only one holds it verified (tenant_hosts_verified). code_hash is the
--- SHA-256 of the verification code (shown once), valid until code_expires.
--- verified_at is 0 for a claim not verified; checked_at and last_check (JSON)
--- are the latest check; missing_since is when the recheck first did not find
--- the record (0: found); next_check_at is when the recheck looks again (0: not
--- verified).
 -- SCIM 2.0 provisioning (5.10): an organisation's tokens for its identity
 -- provider's client. Only the SHA-256 of a secret is kept, with its first
 -- characters (prefix) to tell tokens apart; a token reaches its own
@@ -1608,14 +1598,19 @@ CREATE INDEX scim_tokens_tenant ON scim_tokens(tenant_id, created, id);
 -- What the identity provider's client knows of a person of an organisation:
 -- the externalId it keeps, the address it named (user_name, as sent) and the
 -- display name SCIM last wrote to the account (name_set: the account's name
--- follows SCIM only while it is still that one). The membership is the
--- person's place; this row is only the client's handle on it, and goes with it.
+-- follows SCIM only while it is still that one). suspended is 1 while the
+-- membership is suspended by SCIM (active: false): SCIM lifts only those, so an
+-- administrator's own suspension stays until an administrator lifts it; any
+-- change of the membership to active clears it (SetMembershipState). The
+-- membership is the person's place; this row is only the client's handle on
+-- it, and goes with it.
 CREATE TABLE scim_users (
   tenant_id   TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   user_id     TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   external_id TEXT COLLATE "C" NOT NULL DEFAULT '',
   user_name   TEXT COLLATE "C" NOT NULL DEFAULT '',
   name_set    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  suspended   BIGINT NOT NULL DEFAULT 0 CHECK (suspended IN (0, 1)),
   created     BIGINT NOT NULL,
   updated     BIGINT NOT NULL,
   PRIMARY KEY (tenant_id, user_id)
@@ -1633,6 +1628,16 @@ CREATE TABLE scim_groups (
   updated     BIGINT NOT NULL
 );
 
+-- The hosts an organisation is served at besides its slug host (5.14): a name
+-- the organisation's administrators point at the server and prove with a DNS
+-- TXT record (_petalbook-host.<host>), as an email domain is proved. host is the
+-- IDNA form in punycode, lower case, without a port. Many tenants may claim a
+-- host; only one holds it verified (tenant_hosts_verified). code_hash is the
+-- SHA-256 of the verification code (shown once), valid until code_expires.
+-- verified_at is 0 for a claim not verified; checked_at and last_check (JSON)
+-- are the latest check; missing_since is when the recheck first did not find
+-- the record (0: found); next_check_at is when the recheck looks again (0: not
+-- verified).
 CREATE TABLE tenant_hosts (
   tenant_id     TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   host          TEXT COLLATE "C" NOT NULL,

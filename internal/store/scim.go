@@ -132,9 +132,13 @@ type SCIMUser struct {
 	// NameSet is the display name SCIM last wrote to the account ("" when it
 	// never did): the account's name follows SCIM only while it still is this.
 	NameSet string
+	// Suspended: SCIM suspended the membership (State is suspended), so SCIM
+	// may lift it; a suspension an administrator made is not SCIM's to lift.
+	Suspended bool
 }
 
-// Address is the userName a client sees: the one it named, else the account's.
+// Address is the userName a client sees: the one it named, else the account's
+// first verified address (Email: SCIM never reaches a person with none).
 func (u SCIMUser) Address() string {
 	if u.UserName != "" {
 		return u.UserName
@@ -142,28 +146,39 @@ func (u SCIMUser) Address() string {
 	return u.Email
 }
 
+// scimHeld is what makes an address one SCIM may match or show: the account
+// holds it verified (EmailRow.Holds). An unverified row is only a claim that
+// anyone may add for a free address, and an address only a tenant administrator
+// marked verified does not hold against others either.
+const scimHeld = `e.verified = 1 AND e.verified_by <> '` + VerifiedByTenantAdmin + `'`
+
 const scimUserFrom = `FROM tenant_members m
-	JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.site_admin = 0 AND u.email <> ''
+	JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.site_admin = 0
+		AND EXISTS (SELECT 1 FROM user_emails e WHERE e.user_id = u.id AND ` + scimHeld + `)
 	LEFT JOIN scim_users su ON su.tenant_id = m.tenant_id AND su.user_id = m.user_id`
 
-const scimUserCols = `m.user_id, u.username, u.name, u.email, m.role, m.state, m.joined,
-	COALESCE(su.external_id, ''), COALESCE(su.user_name, ''), COALESCE(su.name_set, ''), COALESCE(su.updated, m.joined)`
+// The address a person is shown as when the client named none: their primary
+// one if it is held, else the earliest they hold.
+const scimUserCols = `m.user_id, u.username, u.name,
+	COALESCE((SELECT e.email FROM user_emails e WHERE e.user_id = u.id AND ` + scimHeld + ` ORDER BY e.is_primary DESC, e.created, e.email LIMIT 1), ''),
+	m.role, m.state, m.joined,
+	COALESCE(su.external_id, ''), COALESCE(su.user_name, ''), COALESCE(su.name_set, ''), COALESCE(su.suspended, 0), COALESCE(su.updated, m.joined)`
 
 func scanSCIMUser(sc interface{ Scan(...any) error }) (*SCIMUser, error) {
 	var u SCIMUser
-	var joined, updated int64
-	if err := sc.Scan(&u.UserID, &u.Username, &u.Name, &u.Email, &u.Role, &u.State, &joined, &u.ExternalID, &u.UserName, &u.NameSet, &updated); err != nil {
+	var joined, updated, suspended int64
+	if err := sc.Scan(&u.UserID, &u.Username, &u.Name, &u.Email, &u.Role, &u.State, &joined, &u.ExternalID, &u.UserName, &u.NameSet, &suspended, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	u.Joined, u.Updated = fromMS(joined), fromMS(updated)
+	u.Joined, u.Updated, u.Suspended = fromMS(joined), fromMS(updated), suspended != 0
 	return &u, nil
 }
 
 // GetSCIMUser reads one person of the tenant. ErrNotFound for anyone who is
-// not in it, who was deleted, who has no address, or who administers the
+// not in it, who was deleted, who holds no verified address, or who administers the
 // server: a token never reaches them.
 func GetSCIMUser(ctx context.Context, q Q, tenant, user string) (*SCIMUser, error) {
 	return scanSCIMUser(q.QueryRow(ctx, `SELECT `+scimUserCols+` `+scimUserFrom+` WHERE m.tenant_id = ? AND m.user_id = ?`, tenant, user))
@@ -171,7 +186,7 @@ func GetSCIMUser(ctx context.Context, q Q, tenant, user string) (*SCIMUser, erro
 
 // SCIMUserFilter picks the people of a list: one of the keys at most.
 type SCIMUserFilter struct {
-	// EmailKey: the person who has the address (EmailKey form), any of theirs.
+	// EmailKey: the person who holds the address verified (EmailKey form), any of theirs.
 	EmailKey string
 	// ExternalID: the person the client keeps under this id.
 	ExternalID string
@@ -185,7 +200,7 @@ func ListSCIMUsers(ctx context.Context, q Q, tenant string, f SCIMUserFilter, st
 	where, args := `m.tenant_id = ?`, []any{tenant}
 	switch {
 	case f.EmailKey != "":
-		where += ` AND m.user_id IN (SELECT user_id FROM user_emails WHERE email_key = ?)`
+		where += ` AND m.user_id IN (SELECT e.user_id FROM user_emails e WHERE e.email_key = ? AND ` + scimHeld + `)`
 		args = append(args, f.EmailKey)
 	case f.ExternalID != "":
 		where += ` AND su.external_id = ?`
@@ -214,8 +229,8 @@ func ListSCIMUsers(ctx context.Context, q Q, tenant string, f SCIMUserFilter, st
 	return out, total, rows.Err()
 }
 
-// SCIMUserOfAddress finds the person of the tenant who has the address (any of
-// their addresses, by its key); ErrNotFound when there is none.
+// SCIMUserOfAddress finds the person of the tenant who holds the address
+// verified (any of their addresses, by its key); ErrNotFound when there is none.
 func SCIMUserOfAddress(ctx context.Context, q Q, tenant, key string) (*SCIMUser, error) {
 	l, _, err := ListSCIMUsers(ctx, q, tenant, SCIMUserFilter{EmailKey: key}, 1, 1)
 	if err != nil {
@@ -244,6 +259,15 @@ func SaveSCIMUser(ctx context.Context, q Q, tenant, user, external, userName, na
 	_, err := q.Exec(ctx, `INSERT INTO scim_users(tenant_id, user_id, external_id, user_name, name_set, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (tenant_id, user_id) DO UPDATE SET external_id = excluded.external_id, user_name = excluded.user_name, name_set = excluded.name_set, updated = excluded.updated`,
 		tenant, user, external, userName, nameSet, ms(now), ms(now))
+	return err
+}
+
+// MarkSCIMSuspended records that SCIM suspended the membership (its row is made
+// when there is none): SCIM may lift this suspension. Any change of the
+// membership to active clears it.
+func MarkSCIMSuspended(ctx context.Context, q Q, tenant, user string, now time.Time) error {
+	_, err := q.Exec(ctx, `INSERT INTO scim_users(tenant_id, user_id, suspended, created, updated) VALUES (?, ?, 1, ?, ?)
+		ON CONFLICT (tenant_id, user_id) DO UPDATE SET suspended = 1`, tenant, user, ms(now), ms(now))
 	return err
 }
 

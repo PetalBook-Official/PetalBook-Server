@@ -93,6 +93,10 @@ func (s *Service) SCIMSuspend(ctx context.Context, tenant, user string) (store.R
 	if err := s.ChangeMember(ctx, tenant, user, store.MembershipChange{State: &state, KeepAdmin: true}); err != nil {
 		return store.Removed{}, err
 	}
+	// Recorded as SCIM's: only a suspension made here is lifted by SCIM.
+	if err := store.MarkSCIMSuspended(ctx, s.st.Q(), tenant, user, s.now()); err != nil {
+		return store.Removed{}, err
+	}
 	ended, err := store.EndSCIMCredentials(ctx, s.st.Q(), tenant, user, s.now())
 	if err != nil {
 		return ended, err
@@ -101,8 +105,8 @@ func (s *Service) SCIMSuspend(ctx context.Context, tenant, user string) (store.R
 	return ended, nil
 }
 
-// SCIMReinstate lifts the suspension of a membership. What the suspension
-// ended stays ended.
+// SCIMReinstate lifts the suspension of a membership (the caller has checked
+// that SCIM made it). What the suspension ended stays ended.
 func (s *Service) SCIMReinstate(ctx context.Context, tenant, user string) error {
 	state := store.MemberActive
 	return s.ChangeMember(ctx, tenant, user, store.MembershipChange{State: &state})

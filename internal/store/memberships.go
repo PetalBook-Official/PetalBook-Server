@@ -532,6 +532,13 @@ func SetMembershipState(ctx context.Context, q Q, tenant, user, state string) er
 		if err := oneRow(res, err); err != nil {
 			return err
 		}
+		// A suspension SCIM made is SCIM's to lift; once the membership is active
+		// again, a later suspension is whoever makes it.
+		if state == MemberActive {
+			if _, err := q.Exec(ctx, `UPDATE scim_users SET suspended = 0 WHERE tenant_id = ? AND user_id = ? AND suspended = 1`, tenant, user); err != nil {
+				return err
+			}
+		}
 		// What their sessions proved to the tenant goes with a suspension, as
 		// with a removal: once reinstated, a session verifies again.
 		if state == MemberSuspended {

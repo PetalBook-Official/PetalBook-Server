@@ -354,12 +354,12 @@ func (s *server) scimCreateGroup(c *scimCall) {
 		s.scimErr(c.w, http.StatusConflict, "uniqueness", "A group with that displayName exists already.", "exists")
 		return
 	case err == nil:
-		// A synced group nothing feeds yet: adopted, unless a sign-in claim feeds it.
-		if s.auth.GroupMappings(cur.ID) > 0 {
-			s.scimErr(c.w, http.StatusConflict, "", "That group is fed by a sign-in claim: a group is fed by SCIM or by a sign-in claim, not both.", "group_source_conflict")
-			return
-		}
-		if err := store.LinkSCIMGroup(ctx, q, cur.ID, external, false, s.now()); err != nil {
+		// A synced group nothing feeds yet: adopted, unless a sign-in claim feeds it (checked and written as one step).
+		if err := s.auth.SCIMLinkGroup(ctx, cur.ID, external, false); err != nil {
+			if errors.Is(err, auth.ErrGroupFedByClaim) {
+				s.scimErr(c.w, http.StatusConflict, "", "That group is fed by a sign-in claim: a group is fed by SCIM or by a sign-in claim, not both.", "group_source_conflict")
+				return
+			}
 			if store.IsUnique(err) {
 				s.scimErr(c.w, http.StatusConflict, "uniqueness", "A group with that displayName exists already.", "exists")
 				return
@@ -374,8 +374,13 @@ func (s *server) scimCreateGroup(c *scimCall) {
 			s.scimGroupFailed(c, err)
 			return
 		}
-		if err := store.LinkSCIMGroup(ctx, q, made.ID, external, true, s.now()); err != nil {
+		if err := s.auth.SCIMLinkGroup(ctx, made.ID, external, true); err != nil {
+			// A claim mapped the group in the moment since it was made: it is theirs, not SCIM's.
 			_, _ = s.spaces.DeleteGroup(ctx, store.InTenant(c.tenant), made.ID, true, 0)
+			if errors.Is(err, auth.ErrGroupFedByClaim) {
+				s.scimErr(c.w, http.StatusConflict, "", "That group is fed by a sign-in claim: a group is fed by SCIM or by a sign-in claim, not both.", "group_source_conflict")
+				return
+			}
 			s.scimFail(c.w, err)
 			return
 		}
