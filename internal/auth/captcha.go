@@ -186,7 +186,7 @@ func (s *Service) checkCaptcha(ctx context.Context, st *secState, tenant, ctxNam
 	if tc == nil || tc.provider != provider || ans.Token == "" || len(ans.Token) > 4096 {
 		return errCaptcha()
 	}
-	res, err := tc.v.Verify(ctx, ans.Token, ip)
+	res, err := s.verifyToken(ctx, tc.v, ans.Token, ip)
 	if err != nil {
 		// The check could not be made: the form is not let through.
 		s.log.Warn("the captcha provider could not be asked", "provider", tc.provider, "reason", captchaReason(err))

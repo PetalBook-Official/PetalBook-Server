@@ -87,6 +87,21 @@ type TenantCaptchaView struct {
 	Ready     bool
 }
 
+// verifyToken checks a token with the provider. The provider names the host the
+// challenge was solved on; the verifier pins it to the app's host, and a token
+// solved on any other host the server serves (an organisation's slug host or
+// verified host, 5.14) counts too: the set of those changes while the server
+// runs, so it is asked here, not fixed when the verifier is made. A host the
+// server does not serve still fails.
+func (s *Service) verifyToken(ctx context.Context, v *captcha.TokenVerifier, token, ip string) (captcha.Result, error) {
+	r, err := v.Verify(ctx, token, ip)
+	if err == nil && r.HostnameMismatch && s.cfg.ServesHost != nil && s.cfg.ServesHost(r.Hostname) {
+		// The mismatch is only reported when the provider accepted the token.
+		r.Success, r.HostnameMismatch = true, false
+	}
+	return r, err
+}
+
 // newVerifier builds the check of a third party's answers. The page the widget
 // is on is the server's, so the host the provider reports is the public one.
 func (s *Service) newVerifier(provider, secret string) (*captcha.TokenVerifier, error) {
@@ -490,7 +505,7 @@ func (s *Service) TestTenantCaptcha(ctx context.Context, actorID, ip, tenant, to
 		return &TenantCaptchaTestResult{false, "the check could not be set up"}, nil
 	}
 	res := &TenantCaptchaTestResult{}
-	r, err := v.Verify(ctx, token, ip)
+	r, err := s.verifyToken(ctx, v, token, ip)
 	switch {
 	case err != nil:
 		res.Message = "the provider could not be asked (" + captchaReason(err) + ")"

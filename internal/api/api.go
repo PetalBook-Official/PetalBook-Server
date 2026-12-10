@@ -242,7 +242,7 @@ type server struct {
 	// hosts is the organisations' hosts (tenanthosts.go); nil in single-user mode.
 	hosts *tenanthosts.Service
 	// tlsGate limits the proxy's ask for a certificate, per address.
-	tlsGate *ratelimit.Bucket
+	tlsGate, tlsNameGate *ratelimit.Bucket
 	// now is the clock of what has an end (confirmations, views).
 	now func() time.Time
 	// originHosts are the hosts of the allowed origins: a request addressed to
@@ -415,7 +415,8 @@ func New(opt Options) *Handler {
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
 	s.hookAddrGate = ratelimit.NewBucket(maxGateKeys, hookAddrPerMinute, hookAddrPerMinute, now).OnFull(ratelimit.Overflow)
-	s.tlsGate = ratelimit.NewBucket(maxGateKeys, tlsAskPerMinute, tlsAskPerMinute, now).OnFull(ratelimit.Overflow)
+	s.tlsGate = ratelimit.NewBucket(4, tlsAskAll, tlsAskAll, now).OnFull(ratelimit.Overflow)
+	s.tlsNameGate = ratelimit.NewBucket(maxGateKeys, tlsAskPerName, tlsAskPerName, now).OnFull(ratelimit.Overflow)
 	s.hookPool, s.appPool = make(chan struct{}, hookReaders), make(chan struct{}, appReaders)
 	if opt.OAuth != nil && opt.Auth != nil {
 		// The audit row of a grant: its id exists only when the client exchanges the code the person approved.

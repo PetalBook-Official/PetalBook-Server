@@ -255,3 +255,16 @@ func TakeHandoff(ctx context.Context, q Q, id, host string, now time.Time) (sess
 	}
 	return sessionID, nil
 }
+
+// PeekHandoff is the session a ticket is bound to, without using the ticket up:
+// the confirmation page asks whom it would sign in. ErrHandoffGone when there is
+// no such ticket, it is for another host, or it has expired.
+func PeekHandoff(ctx context.Context, q Q, id, host string, now time.Time) (string, error) {
+	var sid, h string
+	var exp int64
+	err := q.QueryRow(ctx, `SELECT session_id, host, expires FROM session_handoffs WHERE id = ?`, id).Scan(&sid, &h, &exp)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (h != host || exp <= ms(now))) {
+		return "", ErrHandoffGone
+	}
+	return sid, err
+}

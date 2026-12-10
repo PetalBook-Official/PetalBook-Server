@@ -260,6 +260,9 @@ func (s *server) checkInvite(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	if !s.tokenOnHost(c, auth.LinkInvite, req.Token) {
+		return
+	}
 	inv, err := s.auth.CheckInvite(c.r.Context(), req.Token, s.auth.ClientAddr(c.r), req.Captcha)
 	if err != nil {
 		s.fail(c.w, err)
@@ -279,6 +282,9 @@ func (s *server) checkInvite(c *call) {
 func (s *server) acceptInvite(c *call) {
 	var req credentials
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if !s.tokenOnHost(c, auth.LinkInvite, req.Token) {
 		return
 	}
 	res, err := s.auth.AcceptInvite(c.r.Context(), req.Token, req.Username, req.Name, req.Password, s.auth.ClientAddr(c.r), req.Captcha)

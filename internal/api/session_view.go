@@ -154,5 +154,13 @@ func (s *server) signedIn(c *call, u store.User, held bool, by string) (sessionU
 			gate = func(tenant string) auth.Gate { return s.auth.GateOf(c.r.Context(), p, tenant) }
 		}
 	}
-	return s.newSessionUser(u, access, here, access.In(here).Names(), gate), holdName(held, by), true
+	su := s.newSessionUser(u, access, here, access.In(here).Names(), gate)
+	if t := hostTenantOf(c.r.Context()); t != "" {
+		// A session made on an organisation's host is for that organisation only.
+		su.scopedTo(t)
+		if access.Active(t) {
+			su.Current = t
+		}
+	}
+	return su, holdName(held, by), true
 }

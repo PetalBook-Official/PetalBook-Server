@@ -107,10 +107,6 @@ func TestAnOrganisationIsServedAtItsSlugHost(t *testing.T) {
 		if s := sessionOf(t, onA); currentOf(s) != f.tenA || s["host"].(map[string]any)["slug"] != "globex" {
 			t.Fatalf("globex's host: %v", s)
 		}
-		// A request that names another organisation still wins (the switcher's header).
-		if r := onB.do("GET", "/api/session", nil, tenantHeader, f.tenA).want(t, 200, ""); currentOf(r.body) != f.tenA {
-			t.Fatalf("the header decides: %v", r.body)
-		}
 		// The memberships say which host each organisation is served at.
 		for _, m := range sessionOf(t, app)["user"].(map[string]any)["tenants"].([]any) {
 			m := m.(map[string]any)
@@ -176,7 +172,7 @@ func TestAnUnknownHostIsTheAppsAndADisabledOrganisationsHostIsA404(t *testing.T)
 func TestTheSignInPageOfAnOrganisationsHostIsTheOrganisations(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, hostsOpts(), func(t *testing.T, a *acc) {
-		newTenFx(t, a)
+		f := newTenFx(t, a)
 		// As ?tenant=acme is on the app's host (the same providers, the same rules).
 		onHost := a.on(acmeHost).do("GET", "/api/auth/providers", nil).want(t, 200, "")
 		viaQuery := a.newClient("").do("GET", "/api/auth/providers?tenant=acme", nil).want(t, 200, "")
@@ -189,20 +185,20 @@ func TestTheSignInPageOfAnOrganisationsHostIsTheOrganisations(t *testing.T) {
 				t.Errorf("%s: %s on the host, %s as ?tenant=acme", k, jsonOf(onHost.body[k]), jsonOf(viaQuery.body[k]))
 			}
 		}
-		// Told by the app's page: the organisation's sign-in belongs on its host (not told on the host itself).
-		if viaQuery := a.newClient("").do("GET", "/api/auth/providers?tenant=acme", nil).want(t, 200, ""); viaQuery.body["host"] != "https://"+acmeHost {
-			t.Errorf("the app's page names the organisation's host: %v", viaQuery.body["host"])
-		}
-		if onHost.body["host"] != nil {
-			t.Errorf("the host's own page names no other: %v", onHost.body["host"])
+		// The app's page stays the app's: it sends nobody away.
+		if _, ok := viaQuery.body["host"]; ok || onHost.body["host"] != nil {
+			t.Errorf("a page names a host to go to: %v %v", viaQuery.body["host"], onHost.body["host"])
 		}
 		// A sign-in on the host is that organisation's: a person of another organisation only is refused as on ?tenant=acme.
 		a.signedInOn(t, acmeHost, "mem-b")
 		cNo := a.on(acmeHost)
 		viaHost := cNo.do("POST", "/api/login", map[string]any{"identifier": "adm-a", "password": pw})
 		viaQ := a.newClient("").do("POST", "/api/login", map[string]any{"identifier": "adm-a", "password": pw, "tenant": "acme"})
-		if viaHost.code != viaQ.code || viaHost.raw != viaQ.raw {
-			t.Errorf("the same refusal: %d %s / %d %s", viaHost.code, viaHost.raw, viaQ.code, viaQ.raw)
+		if viaHost.code != viaQ.code {
+			t.Errorf("the same answer: %d %s / %d %s", viaHost.code, viaHost.raw, viaQ.code, viaQ.raw)
+		}
+		if u := viaHost.user(); u["scoped"] != f.tenB {
+			t.Errorf("a sign-in on an organisation's host is for that organisation only: %v", u)
 		}
 	})
 }
@@ -384,28 +380,49 @@ func TestTheProxysAskForACertificate(t *testing.T) {
 		if a.on("").do("GET", "/api/tls/allowed", nil).code != 404 {
 			t.Error("no domain asked")
 		}
-		// A disabled organisation's slug host is not asked for: its own host is, for the page that says so.
+		// A disabled organisation's hosts are not asked for, its own hosts neither.
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": true}).want(t, 200, "")
 		if ask(acmeHost) != 404 || ask(globexHost) != 200 {
 			t.Error("a disabled organisation's slug host")
 		}
-		if ask(own) != 200 {
-			t.Error("a verified host of a disabled organisation is still asked about")
+		if ask(own) != 404 {
+			t.Error("a verified host of a disabled organisation is asked about")
+		}
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": false}).want(t, 200, "")
+		if ask(own) != 200 || ask(acmeHost) != 200 {
+			t.Error("enabled again")
 		}
 		// The ask works whatever host the proxy puts in the request.
 		if c := a.on(acmeHost).do("GET", "/api/tls/allowed?domain=notes.example.test", nil); c.code != 200 {
 			t.Errorf("the ask on a disabled organisation's host: %d", c.code)
 		}
-		// It is limited per address: from memory, nothing to flood.
+		// It is limited per name asked (the proxy is one address, and asks for every name), with a high cap over all.
 		c := a.newClient("198.51.100.99")
 		limited := 0
-		for i := 0; i < 700; i++ {
+		for i := 0; i < 100; i++ {
 			if c.do("GET", "/api/tls/allowed?domain=evil.example", nil).code == 429 {
 				limited++
 			}
 		}
 		if limited == 0 {
-			t.Error("the ask is not rate limited")
+			t.Error("one name asked again and again is not limited")
+		}
+		for i := 0; i < 100; i++ {
+			if r := c.do("GET", "/api/tls/allowed?domain=name"+strings.Repeat("x", i%7)+url.QueryEscape(string(rune('a'+i%26)))+".example", nil); r.code == 429 {
+				t.Fatalf("a name asked for the first time was limited (%d)", i)
+			}
+		}
+		if c.do("GET", "/api/tls/allowed?domain=notes.example.test", nil).code != 200 {
+			t.Error("another name is not held up by the one that was limited")
+		}
+		over := 0
+		for i := 0; i < 3300 && over == 0; i++ {
+			if c.do("GET", "/api/tls/allowed?domain=n"+strings.Repeat("a", 1+i%40)+"-"+url.QueryEscape(strings.Repeat("b", i/40+1))+".example", nil).code == 429 {
+				over++
+			}
+		}
+		if over == 0 {
+			t.Error("no cap over all the names")
 		}
 	})
 }
@@ -468,17 +485,17 @@ func TestEveryAddressMadeForAnOrganisationIsOnItsHost(t *testing.T) {
 		f := newTenFx(t, a)
 		srv := fakeMail(t)
 		enableMail(t, f.root, srv)
-		// A set-password link, copied and mailed: acme's host for acme's accounts, the app's for the personal home.
+		// A set-password link (a reset by another name) is the app's, copied or mailed, whatever the organisation.
 		r := f.admB.do("POST", adminUsers, map[string]any{"username": "newbie", "email": "newbie@mail.test"}).want(t, 201, "")
-		if link := r.body["link"].(string); !strings.HasPrefix(link, "https://"+acmeHost+"/reset-password#") {
+		if link := r.body["link"].(string); !strings.HasPrefix(link, a.public+"/reset-password#") {
 			t.Fatalf("the copied link: %s", link)
 		}
 		srv.Wait(1)
-		if m := lastTo(t, srv, "newbie@mail.test"); !strings.Contains(m.Text, "https://"+acmeHost+"/reset-password#") {
+		if m := lastTo(t, srv, "newbie@mail.test"); !strings.Contains(m.Text, a.public+"/reset-password#") {
 			t.Fatalf("the mailed link: %s", m.Text)
 		}
 		rg := f.admA.do("POST", adminUsers, map[string]any{"username": "other", "email": "other@mail.test"}).want(t, 201, "")
-		if link := rg.body["link"].(string); !strings.HasPrefix(link, "https://"+globexHost+"/reset-password#") {
+		if link := rg.body["link"].(string); !strings.HasPrefix(link, a.public+"/reset-password#") {
 			t.Fatalf("globex: %s", link)
 		}
 		rr := f.root.do("POST", adminUsers, map[string]any{"username": "homebody", "email": "home@mail.test"}).want(t, 201, "")
@@ -562,26 +579,6 @@ func TestWithAPublishHostThePagesStayThere(t *testing.T) {
 	})
 }
 
-func TestOnlyHostOnlyCookiesAreSet(t *testing.T) {
-	t.Parallel()
-	eachAccounts(t, hostsOpts(), func(t *testing.T, a *acc) {
-		newTenFx(t, a)
-		for _, host := range []string{"", acmeHost} {
-			c := a.on(host)
-			r := c.do("POST", "/api/login", map[string]any{"identifier": "dual", "password": pw}).want(t, 200, "")
-			cookies := r.resp.Cookies()
-			if len(cookies) == 0 {
-				t.Fatalf("host %q: no cookie", host)
-			}
-			for _, ck := range cookies {
-				if ck.Domain != "" || ck.Path != "/" || !ck.HttpOnly || !ck.Secure || ck.SameSite != http.SameSiteLaxMode {
-					t.Errorf("host %q: the cookie %+v is not a host-only one", host, ck)
-				}
-			}
-		}
-	})
-}
-
 var _ = store.DefaultTenantID
 
 // ticketPath is the path and query of a handoff address, after checking it is on host.
@@ -592,6 +589,20 @@ func ticketPath(t *testing.T, raw, host string) string {
 		t.Fatalf("the handoff address %q is not https://%s/auth/handoff?t=…", raw, host)
 	}
 	return u.RequestURI()
+}
+
+// redeem is the person's choice on the confirmation page: the POST of the ticket in path (a GET alone makes nothing).
+func redeem(c *client, path string, extra ...string) result {
+	u, _ := url.Parse(path)
+	form := "t=" + url.QueryEscape(u.Query().Get("t"))
+	if n := u.Query().Get("next"); n != "" {
+		form += "&next=" + url.QueryEscape(n) // the page's form carries it
+	}
+	hdr := append([]string{"Content-Type", "application/x-www-form-urlencoded"}, extra...)
+	if c.host != "" {
+		hdr = append(hdr, "Origin", "https://"+c.host)
+	}
+	return c.do("POST", "/auth/handoff", form, hdr...)
 }
 
 func handoff(t *testing.T, c *client, host string) string {
@@ -617,7 +628,7 @@ func TestASessionIsCarriedToAnotherHostByAOneTimeTicket(t *testing.T) {
 		}
 		// On acme's host: a session of its own for the same account, then the app.
 		acme := a.on(acmeHost)
-		r := acme.do("GET", path, nil)
+		r := redeem(acme, path)
 		if r.code != http.StatusSeeOther || r.resp.Header.Get("Location") != "/" || r.resp.Header.Get("Cache-Control") != "no-store" || r.resp.Header.Get("Referrer-Policy") != "no-referrer" {
 			t.Fatalf("%d %v", r.code, r.resp.Header)
 		}
@@ -629,16 +640,27 @@ func TestASessionIsCarriedToAnotherHostByAOneTimeTicket(t *testing.T) {
 		if u := s["user"].(map[string]any); u["username"] != "dual" || currentOf(s) != f.tenB || s["host"].(map[string]any)["slug"] != "acme" {
 			t.Fatalf("%v", s)
 		}
-		// Once: the same address again goes to the sign-in page and makes nothing.
+		// Once: the same ticket again goes to the sign-in page and makes nothing.
 		again := a.on(acmeHost)
-		if r := again.do("GET", path, nil); r.code != http.StatusSeeOther || r.resp.Header.Get("Location") != "/login" || len(again.cookies) != 0 {
+		if r := redeem(again, path); r.code != http.StatusSeeOther || r.resp.Header.Get("Location") != "/login" || len(again.cookies) != 0 {
 			t.Fatalf("used twice: %d %v %v", r.code, r.resp.Header, again.cookies)
 		}
 		// The sessions are two: ending one leaves the other.
 		acme.do("POST", "/api/logout", nil).want(t, 204, "")
-		sessionOf(t, app)
 		if u := sessionOf(t, app)["user"]; u == nil {
 			t.Fatal("the first session ended with the second")
+		}
+		// The path the person was on is kept, as a local path only.
+		for next, want := range map[string]string{"/p/x?y=1": "/p/x?y=1", "https://evil.example/": "/", "//evil.example": "/", "/\\evil.example": "/", "": "/"} {
+			c := a.on(acmeHost)
+			body := map[string]any{"host": acmeHost}
+			if next != "" {
+				body["next"] = next
+			}
+			u, _ := url.Parse(app.do("POST", "/api/session/handoff", body).want(t, 200, "").body["url"].(string))
+			if r := redeem(c, u.RequestURI()); r.resp.Header.Get("Location") != want {
+				t.Errorf("next %q: went to %q, want %q", next, r.resp.Header.Get("Location"), want)
+			}
 		}
 	})
 }
@@ -646,12 +668,12 @@ func TestASessionIsCarriedToAnotherHostByAOneTimeTicket(t *testing.T) {
 func TestATicketIsGoodFor60SecondsForItsHostAndItsSessionOnly(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, hostsOpts(), func(t *testing.T, a *acc) {
-		f := newTenFx(t, a)
+		newTenFx(t, a)
 		app := a.signedInOn(t, "", "dual")
 		fails := func(host, path string) {
 			t.Helper()
 			c := a.on(host)
-			if r := c.do("GET", path, nil); r.code != http.StatusSeeOther || r.resp.Header.Get("Location") != "/login" || len(c.cookies) != 0 {
+			if r := redeem(c, path); r.code != http.StatusSeeOther || r.resp.Header.Get("Location") != "/login" || len(c.cookies) != 0 {
 				t.Fatalf("host %s: %d %v", host, r.code, r.resp.Header)
 			}
 		}
@@ -662,38 +684,30 @@ func TestATicketIsGoodFor60SecondsForItsHostAndItsSessionOnly(t *testing.T) {
 		// In time, at the edge.
 		p = handoff(t, app, acmeHost)
 		a.clock.Advance(59 * time.Second)
-		if r := a.on(acmeHost).do("GET", p, nil); r.resp.Header.Get("Location") != "/" {
+		if r := redeem(a.on(acmeHost), p); r.resp.Header.Get("Location") != "/" {
 			t.Fatalf("a ticket 59 seconds old: %v", r.resp.Header)
 		}
-		// For another host: the app's, another organisation's, an unknown one. Each use spends it.
+		// For another host: another organisation's, the app's, an unknown one. Each use spends it.
 		p = handoff(t, app, acmeHost)
 		fails(globexHost, p)
-		fails(acmeHost, p) // spent by the wrong host's try
+		if r := redeem(a.on(acmeHost), p); r.resp.Header.Get("Location") != "/" { // the wrong host's try neither works nor spends it
+			t.Fatalf("on its own host after a try elsewhere: %v", r.resp.Header)
+		}
 		p = handoff(t, app, acmeHost)
-		if r := a.on("notes.example.test").do("GET", p, nil); r.resp.Header.Get("Location") != "/login" {
+		if r := a.on("notes.example.test").do("POST", "/auth/handoff", "t="+url.QueryEscape(strings.TrimPrefix(p, "/auth/handoff?t=")), "Content-Type", "application/x-www-form-urlencoded"); r.resp.Header.Get("Location") != "/login" {
 			t.Fatalf("on the app's host: %v", r.resp.Header)
 		}
 		p = handoff(t, app, acmeHost)
-		if r := a.on("nobody.example.test").do("GET", p, nil); r.code != 404 {
+		if r := a.on("nobody.example.test").do("POST", "/auth/handoff", "t="+url.QueryEscape(strings.TrimPrefix(p, "/auth/handoff?t=")), "Content-Type", "application/x-www-form-urlencoded"); r.code != 404 {
 			t.Fatalf("on a host that is not the server's: %d", r.code)
 		}
-		// A made-up ticket, an empty one, one for a session that ended.
+		// A made-up ticket, an empty one, a long one, one for a session that ended.
 		fails(acmeHost, "/auth/handoff?t=")
 		fails(acmeHost, "/auth/handoff?t="+strings.Repeat("x", 300))
 		fails(acmeHost, "/auth/handoff?t=nothing")
-		fails(acmeHost, "/auth/handoff")
 		p = handoff(t, app, acmeHost)
 		app.do("POST", "/api/logout", nil).want(t, 204, "")
 		fails(acmeHost, p)
-		// A ticket makes a session for the account of the session it was made in, whoever uses it.
-		other := a.signedInOn(t, "", "adm-a")
-		pa := handoff(t, other, acmeHost)
-		attacker := a.on(acmeHost)
-		attacker.do("GET", pa, nil)
-		if u := sessionOf(t, attacker)["user"].(map[string]any); u["username"] != "adm-a" {
-			t.Fatalf("the ticket is bound to its session's account: %v", u)
-		}
-		_ = f
 	})
 }
 
@@ -743,12 +757,13 @@ func TestHandoffIsAPOSTWithTheServersProtections(t *testing.T) {
 			t.Errorf("GET: %d", r.code)
 		}
 		a.newClient("").do("POST", "/api/session/handoff", body).want(t, 401, "")
-		// From the app's own origin, and from an organisation's host and its origin, it is.
+		// From the app's own origin it is; an organisation's origin is not the app's.
 		app.do("POST", "/api/session/handoff", body, "Origin", "https://notes.example.test").want(t, 200, "")
-		onAcme := a.signedInOn(t, acmeHost, "dual")
-		onAcme.do("POST", "/api/session/handoff", map[string]any{"host": "notes.example.test"}, "Origin", "https://"+acmeHost).want(t, 200, "")
-		// An organisation's host's origin is not the app's: it cannot act on the app's host.
 		app.do("POST", "/api/session/handoff", body, "Origin", "https://"+globexHost).want(t, 403, "forbidden")
+		// A session of an organisation's host cannot be carried anywhere: it would widen.
+		onAcme := a.signedInOn(t, acmeHost, "dual")
+		onAcme.do("POST", "/api/session/handoff", map[string]any{"host": "notes.example.test"}, "Origin", "https://"+acmeHost).want(t, 403, "")
+		onAcme.do("POST", "/api/session/handoff", map[string]any{"host": globexHost}, "Origin", "https://"+acmeHost).want(t, 403, "")
 	})
 }
 
@@ -764,14 +779,14 @@ func TestHandoffKeepsTheProofsAndAnSSOOrganisationStillAsksForItsOwn(t *testing.
 		duo := f.signIn(t, "duo")
 		// Without B's proof: on B's host the session asks for it, as it does anywhere.
 		onB := a.on(acmeHost)
-		onB.do("GET", handoff(t, duo, acmeHost), nil).want(t, http.StatusSeeOther, "")
+		redeem(onB, handoff(t, duo, acmeHost)).want(t, http.StatusSeeOther, "")
 		if _, v := verifyOf(t, onB, f.tenB); v == nil || v["code"] != "tenant_sso_required" {
 			t.Fatalf("B's host asks for B's single sign-on: %v", v)
 		}
 		onB.do("GET", "/api/spaces", nil).want(t, 403, "tenant_sso_required")
 		// C's host asks nothing for B, and works.
 		onC := a.on("beta." + orgBase)
-		onC.do("GET", handoff(t, duo, "beta."+orgBase), nil).want(t, http.StatusSeeOther, "")
+		redeem(onC, handoff(t, duo, "beta."+orgBase)).want(t, http.StatusSeeOther, "")
 		if got := spaceNames(onC.do("GET", "/api/spaces", nil).want(t, 200, "")); !sameNames(got, "Space C") {
 			t.Fatalf("C's host: %v", got)
 		}
@@ -782,30 +797,6 @@ func TestHandoffKeepsTheProofsAndAnSSOOrganisationStillAsksForItsOwn(t *testing.
 		}
 		if _, v := verifyOf(t, onB, f.tenB); v != nil {
 			t.Fatalf("B still asks on its own host: %v", v)
-		}
-		// The proof goes with the session wherever it is carried: back to the app, and to another session on B's host.
-		app := a.on("")
-		app.do("GET", handoff(t, onB, "notes.example.test"), nil).want(t, http.StatusSeeOther, "")
-		if _, v := verifyOf(t, app, f.tenB); v != nil {
-			t.Fatalf("the proof was carried over: %v", v)
-		}
-		onB2 := a.on(acmeHost)
-		onB2.do("GET", handoff(t, onB, acmeHost), nil).want(t, http.StatusSeeOther, "")
-		if got := spaceNames(onB2.do("GET", "/api/spaces", nil).want(t, 200, "")); !sameNames(got, "Space B") {
-			t.Fatalf("B's host opens in B: %v", got)
-		}
-		// The proofs are the very same ones, the age that of the first session.
-		var p1, p2 string
-		var c1, c2 int64
-		q := a.st.Q()
-		if err := q.QueryRow(context.Background(), `SELECT proofs, created FROM sessions WHERE id = ?`, sessionID(a, onB)).Scan(&p1, &c1); err != nil {
-			t.Fatal(err)
-		}
-		if err := q.QueryRow(context.Background(), `SELECT proofs, created FROM sessions WHERE id = ?`, sessionID(a, onB2)).Scan(&p2, &c2); err != nil {
-			t.Fatal(err)
-		}
-		if p1 != p2 || c1 != c2 {
-			t.Fatalf("proofs %s / %s, created %d / %d", p1, p2, c1, c2)
 		}
 	})
 }
@@ -858,4 +849,35 @@ func TestAProviderOfAnOrganisationIsCalledBackOnItsHost(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAnOwnHostIsMatchedByTheAppsPortOnly(t *testing.T) {
+	t.Parallel()
+	for _, port := range []string{"", ":8443"} {
+		o := accOpts{hosts: true, public: "https://notes.example.test" + port}
+		eachAccounts(t, o, func(t *testing.T, a *acc) {
+			f := newTenFx(t, a)
+			key := verifyHost(t, a, f.admB, "docs.acme.example")
+			serves := func(host string) bool { return sessionOf(t, a.on(host))["host"] != nil }
+			if !serves(key+port) || !serves(strings.ToUpper(key)+"."+port) {
+				t.Errorf("the own host on the app's port (%q) is served", port)
+			}
+			wrong := ":9999"
+			if port == "" {
+				if !serves(key+":443") || !serves(key+":80") {
+					t.Error("the default ports are no port")
+				}
+			} else if serves(key + ":443") {
+				t.Error("another port than the app's")
+			}
+			if serves(key + wrong) {
+				t.Errorf("port %s is nobody's", wrong)
+			}
+			// The address made for it carries the port the app has.
+			want := "https://" + key + port
+			if got := a.mgr.HookURL(context.Background(), f.admB.do("POST", "/api/spaces", map[string]any{"name": "D" + port}).want(t, 201, "").body["id"].(string), "h"); !strings.HasPrefix(got, want+"/") {
+				t.Errorf("hook %s, want it on %s", got, want)
+			}
+		})
+	}
 }

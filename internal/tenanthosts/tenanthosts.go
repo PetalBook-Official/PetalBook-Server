@@ -112,9 +112,12 @@ type Service struct {
 	// Host header carries it); the NoPort forms answer a proxy's ask.
 	appHost, pubHost, base string
 	scheme                 string
-	reloadMu               sync.Mutex
-	dueFault               func() error
-	onChange               atomic.Pointer[func(context.Context)]
+	// port is the port the app's address has ("" for the default one): an own
+	// host is served on it and nowhere else.
+	port     string
+	reloadMu sync.Mutex
+	dueFault func() error
+	onChange atomic.Pointer[func(context.Context)]
 }
 
 // SetOnChange sets what runs after the set of verified hosts changed (a host
@@ -151,6 +154,9 @@ func New(opt Options) *Service {
 		if u.Scheme != "" {
 			s.scheme = u.Scheme
 		}
+	}
+	if i := strings.LastIndexByte(s.appHost, ':'); i >= 0 && !strings.HasSuffix(s.appHost, "]") {
+		s.port = s.appHost[i+1:]
 	}
 	if u, err := url.Parse(opt.PublishURL); err == nil && u.Host != "" {
 		s.pubHost = hostname.Norm(u.Host)
@@ -211,7 +217,7 @@ func (s *Service) Resolve(host string) (Match, bool) {
 	if h == "" || h == s.appHost || (s.pubHost != "" && h == s.pubHost) {
 		return Match{}, false
 	}
-	if t, ok := s.book.Load().byHost[h]; ok {
+	if t, ok := s.ownTenant(h); ok {
 		return Match{Tenant: t, Kind: KindOwn, Disabled: s.opt.Store.TenantDisabled(t)}, true
 	}
 	if s.base != "" {
@@ -222,6 +228,27 @@ func (s *Service) Resolve(host string) (Match, bool) {
 		}
 	}
 	return Match{}, false
+}
+
+// ownTenant is the organisation that holds a Host header's name verified, when
+// the header carries the port the app is on (none for the default one) and no
+// other: an own host is served where the app is.
+func (s *Service) ownTenant(h string) (string, bool) {
+	name := hostname.NoPort(h)
+	if strings.TrimPrefix(strings.TrimPrefix(h, name), ":") != s.port {
+		return "", false
+	}
+	t, ok := s.book.Load().byHost[name]
+	return t, ok
+}
+
+// PortSuffix is ":port" when the app is on a port that is not the default, else
+// "": what an own host's address carries.
+func (s *Service) PortSuffix() string {
+	if s.port == "" {
+		return ""
+	}
+	return ":" + s.port
 }
 
 // Allowed answers the ask of a proxy that gets certificates on demand: the
@@ -235,8 +262,8 @@ func (s *Service) Allowed(domain string) bool {
 	if d == hostname.NoPort(s.appHost) || (s.pubHost != "" && d == hostname.NoPort(s.pubHost)) {
 		return true
 	}
-	if _, ok := s.book.Load().byHost[d]; ok {
-		return true
+	if t, ok := s.book.Load().byHost[d]; ok {
+		return !s.opt.Store.TenantDisabled(t)
 	}
 	if base := hostname.NoPort(s.base); base != "" {
 		if slug, ok := strings.CutSuffix(d, "."+base); ok && slug != "" && !strings.Contains(slug, ".") {
@@ -255,7 +282,7 @@ func (s *Service) HostOf(tenant string) string {
 		return ""
 	}
 	if hs := s.book.Load().byTenant[tenant]; len(hs) > 0 {
-		return hs[0]
+		return hs[0] + s.PortSuffix()
 	}
 	if s.base != "" {
 		if r, ok := s.opt.Store.TenantRefOf(tenant); ok && r.Slug != "" {

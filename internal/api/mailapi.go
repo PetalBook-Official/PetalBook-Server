@@ -266,6 +266,9 @@ func (s *server) registerConfirm(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	if !s.tokenOnHost(c, auth.LinkRegister, req.Token) {
+		return
+	}
 	res, err := s.auth.RegisterConfirm(c.r.Context(), req.Token, langOf(c, ""), s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
@@ -462,6 +465,9 @@ func (s *server) emailConfirm(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	if !s.tokenOnHost(c, "", req.Token) {
+		return
+	}
 	if err := s.auth.ConfirmEmail(c.r.Context(), req.Token, s.auth.ClientAddr(c.r)); err != nil {
 		s.fail(c.w, err)
 		return
@@ -497,6 +503,9 @@ func (s *server) passwordResetCheck(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	if !s.tokenOnHost(c, "", req.Token) {
+		return
+	}
 	username, expires, err := s.auth.ResetCheck(c.r.Context(), req.Token, s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
@@ -511,6 +520,9 @@ func (s *server) passwordReset(c *call) {
 		Password string `json:"password"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if !s.tokenOnHost(c, "", req.Token) {
 		return
 	}
 	if err := s.auth.ResetPassword(c.r.Context(), req.Token, req.Password, s.auth.ClientAddr(c.r)); err != nil {

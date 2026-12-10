@@ -11,7 +11,6 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
-	"petalbook.app/server/internal/store"
 )
 
 const samlACSPattern = "/api/auth/saml/{slug}/acs"
@@ -23,7 +22,7 @@ const oidcFormPostPattern = "/api/auth/oidc/{slug}/callback"
 // formRoute says whether a route ("METHOD pattern") takes a form an identity
 // provider posts, not JSON.
 func formRoute(route string) bool {
-	return route == "POST "+samlACSPattern || route == "POST "+oidcFormPostPattern
+	return route == "POST "+samlACSPattern || route == "POST "+oidcFormPostPattern || route == "POST "+handoffPath
 }
 
 // heldAllowed are the routes a held session may still use, by what it waits
@@ -139,23 +138,8 @@ func (s *server) getAuthProviders(c *call) {
 		// "Sign in with SSO" entry (/login/sso) is offered (3.6 d4).
 		IdentifierFirst bool `json:"identifierFirst"`
 		SSOEntry        bool `json:"ssoEntry"`
-		// Host is the address of the organisation's own host (5.14) when the page is
-		// for an organisation that has one and this request is not on it: its sign-in
-		// belongs there (its callbacks and cookies are that host's).
-		Host string `json:"host,omitempty"`
 	}{info.Providers, info.Mode, info.Local, info.SSO, info.Passkey, rules.PasswordOpen || s.auth.DomainJoinOpen(c.r.Context()), s.auth.MailEnabled(), s.auth.OrgCreation(c.r.Context()).Open,
-		info.IdentifierFirst, info.SSOEntry, s.signinHost(c, tenant)})
-}
-
-// signinHost is the address of a tenant's host for a sign-in page that is not on it.
-func (s *server) signinHost(c *call, tenant string) string {
-	if s.hosts == nil || tenant == "" || tenant == store.DefaultTenantID || hostTenantOf(c.r.Context()) == tenant {
-		return ""
-	}
-	if h := s.hosts.HostOf(tenant); h != "" {
-		return s.hosts.URLOfHost(h)
-	}
-	return ""
+		info.IdentifierFirst, info.SSOEntry})
 }
 
 // discoverSSO is POST /api/auth/discover {"email"}: where the domain of the
