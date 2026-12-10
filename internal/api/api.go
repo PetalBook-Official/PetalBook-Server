@@ -481,6 +481,8 @@ func New(opt Options) *Handler {
 		PerTenant:  func(tenant string) int { return s.jobLimit(tenant, settings.JobsPerTenant, 1) }})
 	s.jobs.Register(bulkKindName, bulkKind{s})
 	s.jobs.Register(store.JobAuditPurge, auditPurgeKind{s})
+	s.jobs.Register(store.JobTenantMove, tenantMoveKind{s: s})
+	s.jobs.Register(store.JobTenantMerge, tenantMoveKind{s: s, merge: true})
 	if opt.Spaces != nil && opt.Store != nil {
 		// The exports, the actions of the recycle bin and the moves of
 		// attachments run on the same runner.
@@ -781,8 +783,14 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 			msg = "The space is not evicted: " + why + "."
 		}
 		writeJSON(w, http.StatusConflict, errorBody{Error: "busy", Message: msg, Reason: spaces.BusyMessage(err)})
-	case errors.Is(err, spaces.ErrPersonalSpace):
-		writeError(w, http.StatusConflict, "personal_space", "A personal space belongs to one person and cannot be transferred or deleted.")
+	case errors.Is(err, spaces.ErrPersonalSpace), errors.Is(err, store.ErrMovePersonal):
+		writeError(w, http.StatusConflict, "personal_space", "A personal space belongs to one person and cannot be transferred, moved or deleted.")
+	case errors.Is(err, store.ErrMoveOwnerRequired):
+		writeError(w, http.StatusBadRequest, "invalid", "No owner of the space would be left in the target: name one with owner, a member of the target.")
+	case errors.Is(err, store.ErrMoveOwnerNotMember):
+		writeError(w, http.StatusBadRequest, "invalid", "The owner is not a member of the target.")
+	case errors.Is(err, spaces.ErrMoveSameTenant), errors.Is(err, store.ErrMoveStale):
+		writeError(w, http.StatusConflict, "conflict", "The space is not where the move started from, or is in the target already.")
 	case errors.Is(err, spaces.ErrUserDisabled):
 		writeError(w, http.StatusConflict, "user_disabled", "That user is disabled and cannot own a space.")
 	case errors.Is(err, store.ErrViewerOwner):

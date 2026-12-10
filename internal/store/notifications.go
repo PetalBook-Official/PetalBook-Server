@@ -46,6 +46,8 @@ const (
 	NotifyPublishingTakenDown    = userstate.NotifyPublishingTakenDown
 	NotifyPublishingFailed       = userstate.NotifyPublishingFailed
 	NotifyPagesLeftOnGitHub      = userstate.NotifyPagesLeftOnGitHub
+	NotifySpaceMovedTenant       = userstate.NotifySpaceMovedTenant
+	NotifyTenantMerged           = userstate.NotifyTenantMerged
 )
 
 // NotifyKind is one entry of the registry.
@@ -84,6 +86,8 @@ var NotifyKinds = []NotifyKind{
 	{NotifyPublishingTakenDown, false, "an administrator taking a space's publishing down"},
 	{NotifyPublishingFailed, false, "pushing a space's public pages to GitHub Pages failing for a day"},
 	{NotifyPagesLeftOnGitHub, false, "the files a deleted space published to GitHub Pages not being removable for a week"},
+	{NotifySpaceMovedTenant, false, "an administrator moving a space to another organisation, or to or from the personal home"},
+	{NotifyTenantMerged, false, "an organisation being merged into another"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.

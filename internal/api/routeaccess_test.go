@@ -66,6 +66,10 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// Moving a space to another organisation and merging one into another (5.14 part 3): the key opens the route, the handler asks for
+	// both organisations (an administrator of one alone is refused there); a merge is the site's alone.
+	"POST /api/admin/spaces/{space}/move-tenant": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/tenants/{id}/merge-into":    {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	// Agreeing again to changed terms (5.14): the person's own agreement (a token cannot agree for them), and the count of who has agreed,
 	// which the acting organisation's settings readers see.
 	"POST /api/account/terms": {"ok", "ok", "ok", "403 token_scope"},

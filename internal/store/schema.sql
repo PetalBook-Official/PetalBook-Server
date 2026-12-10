@@ -362,7 +362,8 @@ CREATE INDEX spaces_storage ON spaces(tenant_id, storage_mode, storage_target, i
 -- size_at is when the space was last measured or tried (a failing space goes
 -- to the back of the queue). measured_at is when it was last measured, set only
 -- by a success (NULL: never), and is what the tenant's measuredAt shows.
--- tenant_id is the space's (spaces do not move between tenants), so that when
+-- tenant_id is the space's (it follows the space when an administrator moves it to
+-- another organisation, 5.14), so that when
 -- a tenant was last measured is one index lookup (its newest measured_at).
 CREATE TABLE space_measure (
   space_id  TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
@@ -607,6 +608,19 @@ CREATE TABLE space_autoclean (
   days     BIGINT
 );
 CREATE INDEX space_autoclean_on ON space_autoclean(space_id) WHERE enabled = 1;
+
+-- A space moved to another organisation (5.14 part 3) whose follow-up steps
+-- (publishing turned off, the webhook made again, a storage move) are not all
+-- done: written in the transaction that moves the space, deleted when they are.
+-- source is the organisation the space left (a merge of it finishes these before
+-- it ends, a merge asked again included), job_id the job that moved it.
+CREATE TABLE tenant_move_after (
+  space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  source   TEXT COLLATE "C" NOT NULL,
+  job_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created  BIGINT NOT NULL
+);
+CREATE INDEX tenant_move_after_source ON tenant_move_after(source);
 
 -- A space's public name and whether it is served (5.11, Core's docs/api.md,
 -- "Public pages"). The settings themselves are the publish section of the
@@ -1477,7 +1491,9 @@ CREATE TABLE repo_leftovers (
 );
 CREATE INDEX repo_leftovers_user ON repo_leftovers(user_id);
 
--- The recycle bin (3.5): one row per space or person that went into it. A
+-- The recycle bin (3.5): one row per space, person or merged organisation (kind
+-- 'tenant', 5.14: it holds only its name; the organisation's own rows stay, disabled,
+-- until the item is purged) that went into it. A
 -- space's rows are kept whole in records (JSON) and are gone from the live
 -- tables; dirs lists the directories that were moved; job_id is the job that
 -- holds the item (recycle.move, recycle.restore or recycle.purge: what the

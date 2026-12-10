@@ -36,10 +36,15 @@ var (
 	PublishingFailed    = Event{store.NotifyPublishingFailed, "publishing_failed"}
 	// PagesLeftOnGitHub: files a deleted space pushed to GitHub Pages could not be removed for a week; the site's administrators are told.
 	PagesLeftOnGitHub = Event{store.NotifyPagesLeftOnGitHub, "pages_left_on_github"}
-	AccountChanged    = Event{store.NotifyAccountChanged, "user_changed"}
-	PasswordSet       = Event{store.NotifyPasswordSet, "password_set_by_admin"}
-	EmailReleased     = Event{store.NotifyEmailReleased, "email_released"}
-	ViewedAs          = Event{store.NotifyViewedAs, "view_as_started"}
+	// SpaceMovedTenant: a space moved to another organisation (5.14 part 3): its owners
+	// and the people who lost their place in it are told. TenantMerged: an organisation
+	// was merged into another: its moved people and the target's administrators are told.
+	SpaceMovedTenant = Event{store.NotifySpaceMovedTenant, "space_moved_tenant"}
+	TenantMerged     = Event{store.NotifyTenantMerged, "tenant_merged"}
+	AccountChanged   = Event{store.NotifyAccountChanged, "user_changed"}
+	PasswordSet      = Event{store.NotifyPasswordSet, "password_set_by_admin"}
+	EmailReleased    = Event{store.NotifyEmailReleased, "email_released"}
+	ViewedAs         = Event{store.NotifyViewedAs, "view_as_started"}
 	// ViewAsRequested: a view as the person waits for their consent (admin.viewAs.notify "before").
 	ViewAsRequested = Event{store.NotifyViewedAs, "view_as_requested"}
 	DomainLapsed    = Event{store.NotifyDomainLapsed, "domain_lapsed"}

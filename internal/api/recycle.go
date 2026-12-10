@@ -31,11 +31,13 @@ type recycleUserRef struct {
 }
 
 type recycleItemResp struct {
-	ID        string           `json:"id"`
-	Kind      string           `json:"kind"`
-	Tenant    string           `json:"tenant"`
-	Space     *recycleSpaceRef `json:"space"`
-	User      *recycleUserRef  `json:"user"`
+	ID     string           `json:"id"`
+	Kind   string           `json:"kind"`
+	Tenant string           `json:"tenant"`
+	Space  *recycleSpaceRef `json:"space"`
+	User   *recycleUserRef  `json:"user"`
+	// Name is the name of an organization merged into another (kind tenant).
+	Name      string           `json:"name,omitempty"`
 	With      []recycleItemRef `json:"with"`
 	Bytes     int64            `json:"bytes"`
 	DeletedAt string           `json:"deletedAt"`
@@ -69,9 +71,13 @@ func (s *server) recycleItemOf(it store.RecycleItem, days int, with []store.Recy
 	if it.JobID != "" {
 		out.Job = &it.JobID
 	}
-	if it.Kind == store.RecycleUser {
+	switch it.Kind {
+	case store.RecycleUser:
 		out.User = &recycleUserRef{it.UserID, it.Name}
-	} else {
+	case store.RecycleTenant:
+		// An organization merged away holds nothing but its name.
+		out.Name = it.Name
+	default:
 		out.Space = &recycleSpaceRef{it.SpaceID, it.Name, it.Personal}
 	}
 	for _, w := range with {
@@ -131,8 +137,8 @@ func (s *server) adminListRecycle(c *call) {
 		limit = n
 	}
 	kind := q.Get("kind")
-	if kind != "" && kind != store.RecycleSpace && kind != store.RecycleUser {
-		writeError(c.w, http.StatusBadRequest, "invalid", "Kind is space or user.")
+	if kind != "" && kind != store.RecycleSpace && kind != store.RecycleUser && kind != store.RecycleTenant {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Kind is space, user or tenant.")
 		return
 	}
 	sc, ok := s.adminScope(c)
@@ -175,6 +181,10 @@ func (s *server) adminRestoreItem(c *call) {
 		Owner string `json:"owner"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
+		return
+	}
+	if it.Kind == store.RecycleTenant {
+		writeError(c.w, http.StatusConflict, "conflict", "An organization that was merged into another is not restored: its people and spaces are in the other now.")
 		return
 	}
 	if it.Kind != store.RecycleSpace {
@@ -256,6 +266,9 @@ func (s *server) auditPurged(actor, ip, capacity string, it *store.RecycleItem, 
 		Detail: map[string]any{"item": it.ID, "space": it.SpaceID, "name": it.Name, "bytes": it.Bytes, "reason": it.Reason, "bulk": bulk}}
 	if it.Kind == store.RecycleUser {
 		ev.Kind, ev.Detail = "user_purged", map[string]any{"item": it.ID, "user": it.UserID, "username": it.Name, "bulk": bulk}
+	}
+	if it.Kind == store.RecycleTenant {
+		ev.Kind, ev.Detail = "tenant_deleted", map[string]any{"item": it.ID, "tenant": it.TenantID, "name": it.Name, "reason": "recycle", "bulk": bulk}
 	}
 	s.auth.Audit(ev)
 }

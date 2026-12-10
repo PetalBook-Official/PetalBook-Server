@@ -174,6 +174,10 @@ var registered = []Kind{
 	{Name: "space_unarchived", Category: Admin},
 	// A space moved between storage modes or targets (3.6): its tenant sees it.
 	{Name: "space_storage_moved", Category: Admin},
+	// A space moved to another organisation, or to or from the personal home, and an
+	// organisation merged into another (5.14 part 3).
+	{Name: "space_moved_tenant", Category: Admin},
+	{Name: "tenant_merged", Category: Admin},
 	// A repository in the site's storage organisation deleted (3.6): a purge of its
 	// space, or a move out of "site" after recycle.days.
 	{Name: "space_repo_deleted", Category: Admin},
