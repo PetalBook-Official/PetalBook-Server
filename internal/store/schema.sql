@@ -614,15 +614,17 @@ CREATE INDEX space_autoclean_on ON space_autoclean(space_id) WHERE enabled = 1;
 -- space's space.yml; this row is the copy the server looks the space up by
 -- (the slug is unique on the site), with what only the server knows: an
 -- administrator's takedown (down_at, in ms, 0 when none, and why). A row exists
--- while the space's section has a slug.
+-- while the space's section has a slug, or while an administrator's takedown holds.
 CREATE TABLE space_publish (
   space_id    TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
-  slug        TEXT COLLATE "C" NOT NULL UNIQUE,
+  slug        TEXT COLLATE "C" NOT NULL DEFAULT '',
   site        BIGINT NOT NULL DEFAULT 0,
   down_at     BIGINT NOT NULL DEFAULT 0,
   down_by     TEXT COLLATE "C" NOT NULL DEFAULT '',
   down_reason TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
+-- A row with no slug is a takedown of a space that has no public name (it holds until lifted).
+CREATE UNIQUE INDEX space_publish_slug ON space_publish(slug) WHERE slug <> '';
 
 -- The pages a space has made public, in the order they were made public (seq):
 -- the order that decides which of two pages with one slug keeps it, and the
@@ -642,6 +644,8 @@ CREATE TABLE public_redirects (
   space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   slug     TEXT COLLATE "C" NOT NULL,
   page_id  TEXT COLLATE "C" NOT NULL,
+  -- Counts up in the space: the oldest redirects go first when there are too many.
+  n        BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (space_id, slug)
 );
 

@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/settings"
@@ -111,7 +113,10 @@ func TestOnlyMarkedPagesAreServedAndDraftsNever(t *testing.T) {
 		}
 		_ = hidden
 		// What a draft says is not public: the page is what was committed.
-		tm.owner.do("PUT", "/api/spaces/"+tm.sid+"/pages/"+shown+"/draft", map[string]any{"meta": map[string]any{"title": "Welcome"}, "body": "DRAFT TEXT", "baseRev": "x"})
+		dr := tm.owner.do("PUT", "/api/spaces/"+tm.sid+"/pages/"+shown+"/draft", map[string]any{"meta": map[string]any{"title": "Welcome"}, "body": "DRAFT TEXT", "baseRev": "x"})
+		if dr.code != 200 && dr.code != 201 {
+			t.Fatalf("the draft was not accepted: %d %s", dr.code, dr.raw)
+		}
 		a.h.WaitPublic()
 		if got := a.wantPage(t, "/p/handbook/welcome", 200); strings.Contains(got, "DRAFT TEXT") {
 			t.Fatalf("a draft is public: %s", got)
@@ -667,5 +672,176 @@ func TestThePublishStoreIsMadeAgainFromTheSpace(t *testing.T) {
 			t.Fatal("not made again")
 		}
 		_ = http.StatusOK
+	})
+}
+
+func TestRevocationDeletesTheStoredPageEvenWhenTheSettingsDisagree(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		id := mkPage(t, tm.owner, tm.sid, "Welcome", "words", nil)
+		publishPage(t, a, tm.owner, tm.sid, id, "")
+		a.wantPage(t, "/p/handbook/welcome", 200)
+		// A pull rewrote space.yml: its slug is not the row's.
+		sp, release, err := a.mgr.Acquire(context.Background(), tm.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		cfg := *sp.Publish()
+		cfg.Slug = "other"
+		if _, err := sp.SetPublish(space.Author{}, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		tm.owner.do("PUT", "/api/spaces/"+tm.sid+"/pages/"+id+"/publish", map[string]any{"publish": false}).want(t, 200, "")
+		a.wantPage(t, "/p/handbook/welcome", 404)
+		a.wantPage(t, "/p/handbook/", 404)
+	})
+}
+
+func TestServingFollowsTheRowsNotTheStoredFiles(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		id := mkPage(t, tm.owner, tm.sid, "Welcome", "words", nil)
+		publishPage(t, a, tm.owner, tm.sid, id, "")
+		a.wantPage(t, "/p/handbook/welcome", 200)
+		// The row goes (a failed render after a revocation leaves the file): the page is not served.
+		if err := store.DropPublicPage(context.Background(), a.st.Q(), tm.sid, id); err != nil {
+			t.Fatal(err)
+		}
+		a.wantPage(t, "/p/handbook/welcome", 404)
+	})
+}
+
+func TestDeletingAPublicPageRevokesItAtOnce(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(func(o *api.Options) { o.PublishDelay = time.Hour }), func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		id := mkPage(t, tm.owner, tm.sid, "Welcome", "words", nil)
+		tm.owner.do("PUT", "/api/spaces/"+tm.sid+"/pages/"+id+"/publish", map[string]any{"publish": true}).want(t, 200, "")
+		a.wantPage(t, "/p/handbook/welcome", 200)
+		tm.owner.do("DELETE", "/api/spaces/"+tm.sid+"/pages/"+id, nil).want(t, 204, "")
+		a.wantPage(t, "/p/handbook/welcome", 404)
+	})
+}
+
+func TestAPullThatChangesThePublishSectionTakesTheStoreDown(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		id := mkPage(t, tm.owner, tm.sid, "Welcome", "words", nil)
+		publishPage(t, a, tm.owner, tm.sid, id, "")
+		sp, release, err := a.mgr.Acquire(context.Background(), tm.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		cfg := *sp.Publish()
+		cfg.Slug = "moved"
+		if _, err := sp.SetPublish(space.Author{}, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		a.h.WaitPublic()
+		a.wantPage(t, "/p/handbook/welcome", 404)
+	})
+}
+
+func TestTheHostIsComparedAsAHostIs(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(func(o *api.Options) { o.PublishURL = "https://" + pubHost }), func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		id := mkPage(t, tm.owner, tm.sid, "Welcome", "words", nil)
+		publishPage(t, a, tm.owner, tm.sid, id, "")
+		for _, h := range []string{pubHost + ".", "PUB.example.test:443", pubHost + ":80"} {
+			if rec := a.read(h, "/handbook/welcome", "203.0.113.9"); rec.Code != 200 {
+				t.Errorf("%s: %d", h, rec.Code)
+			}
+			if rec := a.read(h, "/api/meta", "203.0.113.9"); rec.Code != 404 {
+				t.Errorf("%s /api/meta: %d", h, rec.Code)
+			}
+		}
+		req := httptest.NewRequest("POST", "/handbook/welcome", strings.NewReader("x"))
+		req.Host = pubHost
+		w := httptest.NewRecorder()
+		a.h.ServeHTTP(w, req)
+		if w.Code != 404 {
+			t.Errorf("POST on the public host: %d", w.Code)
+		}
+	})
+}
+
+func TestATakedownNeedsNoPublicNameAndHoldsUntilLifted(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		down := "/api/admin/spaces/" + tm.sid + "/publishing/takedown"
+		admin.do("POST", down, map[string]any{"reason": "preemptive"}).want(t, 204, "")
+		tm.owner.do("PUT", "/api/spaces/"+tm.sid+"/publishing", map[string]any{"site": true, "slug": "handbook", "fields": []string{}}).want(t, 409, "publishing_off")
+		admin.do("DELETE", down, nil).want(t, 204, "")
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+	})
+}
+
+func TestARetiredSlugsLeaveFewRedirectsAndNeverThePlaceholder(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		id := mkPage(t, tm.owner, tm.sid, "Welcome", "words", nil)
+		publishPage(t, a, tm.owner, tm.sid, id, "")
+		for i := 0; i < 8; i++ {
+			publishPage(t, a, tm.owner, tm.sid, id, "name-"+string(rune('a'+i)))
+		}
+		var n int
+		if err := a.st.Q().QueryRow(context.Background(), `SELECT COUNT(*) FROM public_redirects WHERE space_id = ?`, tm.sid).Scan(&n); err != nil || n != 5 {
+			t.Fatalf("%d redirects, %v", n, err)
+		}
+		if err := a.st.Q().QueryRow(context.Background(), `SELECT COUNT(*) FROM public_redirects WHERE slug LIKE ?`, "\x01%").Scan(&n); err != nil || n != 0 {
+			t.Fatalf("%d placeholder redirects", n)
+		}
+	})
+}
+
+func TestAPageTooLargeToStoreIsNotServedAndSaysSo(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(func(o *api.Options) { o.PublishMaxBytes = 9000 }), func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		id := mkPage(t, tm.owner, tm.sid, "Welcome", "small", nil)
+		publishPage(t, a, tm.owner, tm.sid, id, "")
+		a.wantPage(t, "/p/handbook/welcome", 200)
+		pg := tm.owner.do("GET", "/api/spaces/"+tm.sid+"/pages/"+id, nil).want(t, 200, "")
+		tm.owner.do("PUT", "/api/spaces/"+tm.sid+"/pages/"+id, map[string]any{"meta": pg.body["meta"], "body": strings.Repeat("words words words\n\n", 2000), "baseRev": pg.body["rev"]}).want(t, 200, "")
+		a.h.WaitPublic()
+		// The older rendering is not kept: the page answers 404 and the list does not name it.
+		a.wantPage(t, "/p/handbook/welcome", 404)
+		if strings.Contains(a.wantPage(t, "/p/handbook/", 200), "Welcome") {
+			t.Error("the list names a page that is not stored")
+		}
+		g := tm.owner.do("GET", "/api/spaces/"+tm.sid+"/publishing", nil).want(t, 200, "")
+		if g.body["notPublished"] != float64(1) {
+			t.Fatalf("%s", g.raw)
+		}
+		notes := tm.owner.do("GET", "/api/notifications?kind=publishing_failed", nil).want(t, 200, "")
+		if items, _ := notes.body["items"].([]any); len(items) != 1 {
+			t.Fatalf("%s", notes.raw)
+		}
 	})
 }

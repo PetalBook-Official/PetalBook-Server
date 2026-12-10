@@ -38,7 +38,7 @@ const (
 // ServesRequest says whether the public handler answers r: its own host (when
 // there is one), or the /p/ paths of the app's.
 func (s *Service) ServesRequest(r *http.Request) bool {
-	if s.pubHost != "" && strings.ToLower(r.Host) == s.pubHost {
+	if s.pubHost != "" && normHost(r.Host) == s.pubHost {
 		return true
 	}
 	return r.URL.Path == "/p" || strings.HasPrefix(r.URL.Path, "/p/")
@@ -61,7 +61,7 @@ func notFound(w http.ResponseWriter) {
 
 // ServeHTTP answers a request ServesRequest accepted.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	onHost := s.pubHost != "" && strings.ToLower(r.Host) == s.pubHost
+	onHost := s.pubHost != "" && normHost(r.Host) == s.pubHost
 	p := r.URL.Path
 	if !onHost {
 		if s.pubHost != "" {
@@ -81,6 +81,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p = strings.TrimPrefix(p, "/p")
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if onHost {
+			notFound(w) // nothing but public pages is on that host
+			return
+		}
 		w.Header().Set("Allow", "GET, HEAD")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -124,9 +128,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			notFound(w)
 			return
 		}
-		f := filepath.Join(s.storeDir(site.SpaceID), "pages", fileKey(slug)+".html")
-		if _, err := os.Stat(f); err == nil {
-			s.serveFile(w, r, f)
+		// The rows say which page is public; the stored file is only its rendering.
+		if _, err := store.PublicPageBySlug(ctx, s.opt.Store.Q(), site.SpaceID, slug); err == nil {
+			f := filepath.Join(s.storeDir(site.SpaceID), "pages", fileKey(slug)+".html")
+			if _, err := os.Stat(f); err == nil {
+				s.serveFile(w, r, f)
+				return
+			}
+			notFound(w)
 			return
 		}
 		// A slug a page gave up leads to the page, for as long as no other has it.
@@ -151,16 +160,24 @@ func (s *Service) siteOf(ctx context.Context, name string) (store.PublishSite, b
 	e, ok := s.sites[name]
 	s.mu.Unlock()
 	if !ok || now.Sub(e.at) > siteTTL {
+		s.mu.Lock()
+		gen := s.gen
+		s.mu.Unlock()
 		site, err := store.PublishBySlug(ctx, s.opt.Store.Q(), name)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return store.PublishSite{}, false
 		}
 		e = siteEntry{site: site, ok: err == nil, at: now}
-		s.mu.Lock()
-		if len(s.sites) > 4096 {
-			s.sites = map[string]siteEntry{}
+		if s.afterQuery != nil {
+			s.afterQuery()
 		}
-		s.sites[name] = e
+		s.mu.Lock()
+		if s.gen == gen {
+			if len(s.sites) > 4096 {
+				s.sites = map[string]siteEntry{}
+			}
+			s.sites[name] = e
+		}
 		s.mu.Unlock()
 	}
 	if !e.ok || !s.serves(ctx, e.site.Tenant, e.site.PublishRow, e.site.Off) {
@@ -251,7 +268,13 @@ func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request, site store.
 		return
 	}
 	rel := relOfAsset(rest)
-	if !fileExists(filepath.Join(s.storeDir(site.SpaceID), "refs", fileKey(rel))) {
+	// An attachment is public while a public page refers to it: the marker names the pages.
+	marker, err := os.ReadFile(filepath.Join(s.storeDir(site.SpaceID), "refs", fileKey(rel)))
+	if err != nil {
+		notFound(w)
+		return
+	}
+	if ok, err := store.AnyPublicPage(r.Context(), s.opt.Store.Q(), site.SpaceID, strings.Fields(string(marker))); err != nil || !ok {
 		notFound(w)
 		return
 	}

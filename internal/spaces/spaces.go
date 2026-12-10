@@ -1287,6 +1287,7 @@ func (s *Staged) Commit(ownerID string) {
 	m.dropListsLocked(ownerID)
 	m.mu.Unlock()
 	m.bindDraftRefs(s.id, s.sp)
+	m.watchCommits(s.id, s.sp)
 	if closed {
 		s.sp.Close()
 		return

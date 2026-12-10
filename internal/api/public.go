@@ -71,9 +71,16 @@ func (h serverHost) PublicPages(c *localapi.Call) func(id string) *localapi.Publ
 
 // touchPublic tells the public pages that a request changed the space.
 func (s *server) touchPublic(c *call, rt route) {
-	if s.pub != nil && c.sp != nil && rt.method != http.MethodGet && rt.method != http.MethodHead {
-		s.pub.Touch(c.sp.Info.ID)
+	if s.pub == nil || c.sp == nil || rt.method == http.MethodGet || rt.method == http.MethodHead {
+		return
 	}
+	// What deletes pages revokes the public ones among them before the call answers.
+	switch rt.method + " " + rt.pattern {
+	case "DELETE /api/spaces/{space}/pages/{id}", "POST /api/spaces/{space}/pages/batch", "DELETE /api/spaces/{space}/folders":
+		s.pub.Reconcile(c.r.Context(), c.sp.Info.ID)
+		return
+	}
+	s.pub.Touch(c.sp.Info.ID)
 }
 
 func (s *server) publicOff(c *call) bool {
@@ -161,6 +168,8 @@ type publishingResp struct {
 	TakenDown *takedownResp    `json:"takenDown"`
 	Pages     []pubsite.Listed `json:"pages"`
 	Next      string           `json:"next"`
+	// NotPublished is how many public pages could not be stored (too large) and are not served.
+	NotPublished int `json:"notPublished"`
 	// GithubPages is the state of the GitHub Pages target (part B): null.
 	GithubPages any `json:"githubPages"`
 }
@@ -184,7 +193,7 @@ func (s *server) answerPublishing(c *call, after string) {
 		return
 	}
 	sec := pubsite.SectionOf(c.sp.Space)
-	out := publishingResp{Publish: sec, Targets: targets, Serving: st.Serving, Pages: []pubsite.Listed{}}
+	out := publishingResp{Publish: sec, Targets: targets, Serving: st.Serving, Pages: []pubsite.Listed{}, NotPublished: s.pub.NotPublished(c.sp.Info.ID)}
 	if sec.Slug != "" {
 		out.URL = s.pub.BaseURL(tenant, sec.Slug) + "/"
 	}
@@ -291,10 +300,7 @@ func (s *server) adminTakedown(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	if !ok {
-		writeError(c.w, http.StatusNotFound, "not_found", "That space has no public pages.")
-		return
-	}
+	_ = ok // a space with no public name is taken down too: the takedown holds until lifted
 	owners, err := store.ActiveOwners(ctx, s.opt.Store.Q(), row.ID)
 	if err != nil {
 		s.log.Warn("could not list the owners of a space whose publishing was taken down", "space", row.ID, "error", err)

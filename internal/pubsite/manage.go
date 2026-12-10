@@ -150,9 +150,12 @@ func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author
 	}
 	out := PageState{}
 	if !on {
+		old, _ := store.PublicSlugOf(ctx, q, spaceID, id)
 		if err := store.DropPublicPage(ctx, q, spaceID, id); err != nil {
 			return PageState{}, err
 		}
+		// Revoked: its file goes now, whatever becomes of the pass that follows.
+		s.revokeFiles(spaceID, old)
 		out.Slug = p.Meta.String("slug")
 		if hasRow {
 			if err := s.render(ctx, spaceID, ""); err != nil {
@@ -170,6 +173,9 @@ func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author
 	eff, err := store.PublicSlugOf(ctx, q, spaceID, id)
 	if err != nil {
 		return PageState{}, err
+	}
+	if strings.HasPrefix(eff, "\x01") {
+		return PageState{}, errors.New("the page could not be given a public address")
 	}
 	return PageState{Publish: true, Slug: eff, URL: s.PageURL(tenant, site.Slug, eff)}, nil
 }
@@ -202,12 +208,29 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 	l := s.spaceLock(spaceID)
 	l.Lock()
 	defer l.Unlock()
-	got, err := h.Space.SetPublish(by, &c)
-	if err != nil {
+	// The name is claimed in the database (unique, in one transaction) before anything is
+	// committed; if the commit fails the old row is put back and nothing is left.
+	was, werr := store.GetPublish(ctx, q, spaceID)
+	if werr == nil && was.DownAt != 0 && c.Site {
+		return nil, ErrOff
+	}
+	if werr != nil && !errors.Is(werr, store.ErrNotFound) {
+		return nil, werr
+	}
+	if err := store.PutPublish(ctx, q, spaceID, c.Slug, c.Site); err != nil {
 		return nil, err
 	}
-	if err := store.PutPublish(ctx, q, spaceID, got.Slug, got.Site); err != nil {
+	got, err := h.Space.SetPublish(by, &c)
+	if err != nil {
+		if werr == nil {
+			_ = store.PutPublish(ctx, q, spaceID, was.Slug, was.Site)
+		} else {
+			_ = store.PutPublish(ctx, q, spaceID, "", false)
+		}
 		return nil, err
+	}
+	if !got.Site || got.Slug == "" {
+		s.removeStore(spaceID) // off: nothing stays to be served
 	}
 	s.setActive(spaceID, got.Slug != "" && got.Site)
 	s.Request(spaceID)
@@ -230,6 +253,7 @@ func (s *Service) Takedown(ctx context.Context, spaceID, by, reason string) (boo
 		return ok, err
 	}
 	s.forgetSites()
+	s.removeStore(spaceID) // unreachable now, and nothing stays to be served
 	s.Request(spaceID)
 	return true, nil
 }
@@ -323,5 +347,17 @@ func (s *Service) Lookup(ctx context.Context, tenant, spaceID string) func(id st
 			return "", false
 		}
 		return s.PageURL(tenant, site.Slug, slug), true
+	}
+}
+
+// Reconcile renders the space's public pages now, for a change that may have
+// revoked some (a page deleted): what is not public any more is gone before the
+// call that deleted it answers.
+func (s *Service) Reconcile(ctx context.Context, spaceID string) {
+	if !s.Active(ctx, spaceID) {
+		return
+	}
+	if err := s.Render(ctx, spaceID); err != nil {
+		s.log.Warn("could not render the public pages of a space", "space", spaceID, "error", err)
 	}
 }

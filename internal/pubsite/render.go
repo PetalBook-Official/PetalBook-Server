@@ -18,6 +18,7 @@ import (
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/publish"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -36,6 +37,8 @@ type manifest struct {
 	Index string               `json:"index"`
 	Pages map[string]pageEntry `json:"pages"`
 	Bytes int64                `json:"bytes"`
+	// Failed are the public pages that could not be stored (too large): they are not served.
+	Failed []string `json:"failed,omitempty"`
 }
 
 type pageEntry struct {
@@ -222,7 +225,11 @@ func (s *Service) render(ctx context.Context, spaceID, probe string) error {
 	defer release()
 	cfg := sp.Publish()
 	if cfg == nil || cfg.Slug != site.Slug {
-		return nil // the settings are not the row's (yet): the change that makes them so renders
+		// The settings are not the row's (a pull rewrote them, a repair fell back): nothing is
+		// served from a store that cannot be told to be current.
+		s.log.Warn("the publish section of a space is not the public name the server holds; its public pages are taken down until they agree", "space", spaceID)
+		s.removeStore(spaceID)
+		return nil
 	}
 	rows, err := store.PublicPages(ctx, q, spaceID)
 	if err != nil {
@@ -235,6 +242,7 @@ func (s *Service) render(ctx context.Context, spaceID, probe string) error {
 			if err := store.DropPublicPage(ctx, q, spaceID, r.PageID); err != nil {
 				return err
 			}
+			s.revokeFiles(spaceID, r.Slug)
 			continue
 		}
 		if err != nil {
@@ -244,6 +252,7 @@ func (s *Service) render(ctx context.Context, spaceID, probe string) error {
 			if err := store.DropPublicPage(ctx, q, spaceID, r.PageID); err != nil {
 				return err
 			}
+			s.revokeFiles(spaceID, r.Slug)
 			continue
 		}
 		pages = append(pages, rendered{row: r, page: p, title: p.Meta.Title(), folder: p.Folder})
@@ -294,7 +303,7 @@ func (s *Service) write(ctx context.Context, sp *space.Space, site store.Publish
 	root := s.root(site.Slug)
 	siteView := publish.Site{Title: cfg.Title, Lang: spaceLang(cfg.Title, pages), Index: cfg.Index, ShowFolders: cfg.ShowFolders, Home: root + "/", Static: s.staticRoot()}
 	if siteView.Title == "" {
-		siteView.Title = sp.Name()
+		siteView.Title = site.Slug // never the space's own name: it is not public
 	}
 
 	if err := os.MkdirAll(filepath.Join(dir, "pages"), 0o750); err != nil {
@@ -304,7 +313,16 @@ func (s *Service) write(ctx context.Context, sp *space.Space, site store.Publish
 		return err
 	}
 	next := manifest{Cfg: cfgHash, Slugs: slugHash, Pages: map[string]pageEntry{}}
-	assets := map[string]bool{}
+	assets := map[string]map[string]bool{} // attachment path -> the public pages that refer to it
+	stored := map[string]bool{}            // the pages that have a stored file
+	noteAssets := func(id string, rels []string) {
+		for _, rel := range rels {
+			if assets[rel] == nil {
+				assets[rel] = map[string]bool{}
+			}
+			assets[rel][id] = true
+		}
+	}
 	for _, p := range pages {
 		e := pageEntry{Rev: p.page.Rev, Slug: p.slug}
 		prev, had := old.Pages[p.row.PageID]
@@ -313,21 +331,16 @@ func (s *Service) write(ctx context.Context, sp *space.Space, site store.Publish
 			e = prev
 			next.Pages[p.row.PageID] = e
 			next.Bytes += e.Bytes
-			for _, rel := range e.Assets {
-				assets[rel] = true
-			}
+			noteAssets(p.row.PageID, e.Assets)
+			stored[p.row.PageID] = true
 			continue
 		}
 		html, refs, linked := s.renderPage(sp, p, siteView, cfg, root, byID)
 		if next.Bytes+int64(len(html)) > s.opt.MaxBytes {
-			s.log.Warn("the public pages of a space are past their size limit; a page keeps its earlier rendering", "space", site.SpaceID, "page", p.row.PageID)
-			if had && fileExists(pageFile) {
-				next.Pages[p.row.PageID] = prev
-				next.Bytes += prev.Bytes
-				for _, rel := range prev.Assets {
-					assets[rel] = true
-				}
-			}
+			// An older rendering of newer content is not kept: the page is not served until it fits.
+			s.log.Warn("a public page does not fit the space's size limit and is not served", "space", site.SpaceID, "page", p.row.PageID)
+			_ = os.Remove(pageFile)
+			next.Failed = append(next.Failed, p.row.PageID)
 			continue
 		}
 		if err := writeFileAtomic(pageFile, html); err != nil {
@@ -338,13 +351,15 @@ func (s *Service) write(ctx context.Context, sp *space.Space, site store.Publish
 		e.Links = linked
 		next.Pages[p.row.PageID] = e
 		next.Bytes += e.Bytes
-		for _, rel := range refs {
-			assets[rel] = true
-		}
+		noteAssets(p.row.PageID, refs)
+		stored[p.row.PageID] = true
 	}
 	// The index (the home page or the list) and the sitemap.
 	entries := make([]publish.Entry, 0, len(pages))
 	for _, p := range pages {
+		if !stored[p.row.PageID] {
+			continue
+		}
 		entries = append(entries, publish.Entry{Title: p.title, URL: s.pagePath(site.Slug, p.slug), Folder: p.folder})
 	}
 	indexHash := hashOf(append(append([]string{string(cfgJSON), cfgHash}, slugList...), titlesOf(pages)...)...)
@@ -355,11 +370,22 @@ func (s *Service) write(ctx context.Context, sp *space.Space, site store.Publish
 			}
 		}
 	}
+	{
+		var st []string
+		for id := range stored {
+			st = append(st, id)
+		}
+		sort.Strings(st)
+		indexHash = hashOf(indexHash, strings.Join(st, ","), strings.Join(next.Failed, ","))
+	}
 	next.Index = indexHash
 	indexFile := filepath.Join(dir, "index.html")
 	if old.Index != indexHash || !fileExists(indexFile) {
 		var html []byte
 		home := homeOf(cfg, pages)
+		if home != nil && !stored[home.row.PageID] {
+			home = nil
+		}
 		if home != nil {
 			html, _, _ = s.renderPage(sp, *home, siteView, cfg, root, byID)
 		} else {
@@ -373,7 +399,9 @@ func (s *Service) write(ctx context.Context, sp *space.Space, site store.Publish
 	if cfg.Index {
 		urls := []string{s.BaseURL(site.Tenant, site.Slug) + "/"}
 		for _, p := range pages {
-			urls = append(urls, s.PageURL(site.Tenant, site.Slug, p.slug))
+			if stored[p.row.PageID] {
+				urls = append(urls, s.PageURL(site.Tenant, site.Slug, p.slug))
+			}
 		}
 		if err := writeFileAtomic(sitemap, sitemapXML(urls)); err != nil {
 			return err
@@ -389,16 +417,25 @@ func (s *Service) write(ctx context.Context, sp *space.Space, site store.Publish
 	removeExcept(filepath.Join(dir, "pages"), keep)
 	// The attachments the pages refer to.
 	keepRefs := map[string]bool{}
-	for rel := range assets {
+	for rel, ids := range assets {
 		k := fileKey(rel)
 		keepRefs[k] = true
-		if err := writeFileAtomic(filepath.Join(dir, "refs", k), nil); err != nil {
+		var list []string
+		for id := range ids {
+			list = append(list, id)
+		}
+		sort.Strings(list)
+		if err := writeFileAtomic(filepath.Join(dir, "refs", k), []byte(strings.Join(list, "\n"))); err != nil {
 			return err
 		}
 	}
 	removeExcept(filepath.Join(dir, "refs"), keepRefs)
 	mb, _ := json.Marshal(next)
-	return writeFileAtomic(filepath.Join(dir, "manifest.json"), mb)
+	if err := writeFileAtomic(filepath.Join(dir, "manifest.json"), mb); err != nil {
+		return err
+	}
+	s.toldFailed(ctx, sp, site, old.Failed, next.Failed)
+	return nil
 }
 
 func titlesOf(pages []rendered) []string {
@@ -618,4 +655,48 @@ func (s *Service) storeBytes(spaceID string) int64 {
 		return 0
 	}
 	return m.Bytes
+}
+
+// NotPublished is how many public pages the last pass could not store (too large).
+func (s *Service) NotPublished(spaceID string) int {
+	b, err := os.ReadFile(filepath.Join(s.storeDir(spaceID), "manifest.json"))
+	if err != nil {
+		return 0
+	}
+	var m manifest
+	if json.Unmarshal(b, &m) != nil {
+		return 0
+	}
+	return len(m.Failed)
+}
+
+// toldFailed tells the owners of pages that newly could not be stored.
+func (s *Service) toldFailed(ctx context.Context, sp *space.Space, site store.PublishSite, was, now []string) {
+	had := map[string]bool{}
+	for _, id := range was {
+		had[id] = true
+	}
+	n := 0
+	for _, id := range now {
+		if !had[id] {
+			n++
+		}
+	}
+	if n == 0 {
+		return
+	}
+	q := s.opt.Store.Q()
+	owners, err := store.ActiveOwners(ctx, q, site.SpaceID)
+	if err != nil {
+		s.log.Warn("could not list the owners of a space whose pages were not published", "space", site.SpaceID, "error", err)
+		return
+	}
+	err = notify.WithAudit(context.WithoutCancel(ctx), q, notify.PublishingFailed, notify.Entry{
+		Tenant: site.Tenant, Ref: site.SpaceID, To: owners, Now: s.opt.Now(),
+		Detail:  map[string]any{"space": site.SpaceID, "target": "site", "error": "too_large", "pages": n},
+		Payload: map[string]any{"space": sp.Name(), "target": "site", "error": "too large"},
+	})
+	if err != nil {
+		s.log.Warn("could not tell the owners that pages were not published", "space", site.SpaceID, "error", err)
+	}
 }

@@ -94,8 +94,11 @@ type Service struct {
 	idle    *sync.Cond
 	closed  bool
 	sites   map[string]siteEntry
+	gen     uint64 // counts the times what was learned of public names was dropped
 	locks   map[string]*sync.Mutex
 	wg      sync.WaitGroup
+	// afterQuery is a test hook, run between a lookup's query and its caching.
+	afterQuery func()
 }
 
 type siteEntry struct {
@@ -127,7 +130,7 @@ func New(opt Options) *Service {
 	if opt.PublishURL != "" {
 		s.pubBase = strings.TrimRight(opt.PublishURL, "/")
 		if u, err := url.Parse(s.pubBase); err == nil {
-			s.pubHost = strings.ToLower(u.Host)
+			s.pubHost = normHost(u.Host)
 		}
 	}
 	now := func() time.Time { return opt.Now() }
@@ -210,14 +213,27 @@ func (s *Service) setActive(spaceID string, on bool) {
 		delete(s.active, spaceID)
 	}
 	s.sites = map[string]siteEntry{}
+	s.gen++
 	s.mu.Unlock()
 }
 
-// forgetSites drops what was learned of public names (a setting changed).
+// forgetSites drops what was learned of public names (a setting changed); a
+// lookup that began before it does not put what it read back.
 func (s *Service) forgetSites() {
 	s.mu.Lock()
 	s.sites = map[string]siteEntry{}
+	s.gen++
 	s.mu.Unlock()
+}
+
+// normHost is a Host header as hosts are compared: lower case, no trailing dot,
+// no default port.
+func normHost(h string) string {
+	h = strings.ToLower(strings.TrimSpace(h))
+	for _, d := range []string{":443", ":80"} {
+		h = strings.TrimSuffix(h, d)
+	}
+	return strings.TrimSuffix(h, ".")
 }
 
 // Start renders again, in the background, the spaces that serve pages, so that a
@@ -305,6 +321,20 @@ func (s *Service) Wait() {
 	for len(s.pending) > 0 || s.running > 0 || s.timer != nil {
 		s.idle.Wait()
 	}
+}
+
+// revokeFiles deletes at once what a revoked page left in the store: its file, and
+// what names it or the pages around it (the index, the sitemap, the attachment
+// markers and the manifest, which the next pass makes again).
+func (s *Service) revokeFiles(spaceID, slug string) {
+	dir := s.storeDir(spaceID)
+	if slug != "" {
+		_ = os.Remove(filepath.Join(dir, "pages", fileKey(slug)+".html"))
+	}
+	for _, f := range []string{"index.html", "sitemap.xml", "manifest.json"} {
+		_ = os.Remove(filepath.Join(dir, f))
+	}
+	_ = os.RemoveAll(filepath.Join(dir, "refs"))
 }
 
 // removeStore deletes a space's publish store.
