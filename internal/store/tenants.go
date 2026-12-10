@@ -46,6 +46,10 @@ func (sc Scope) All() bool { return sc.all }
 // Tenant is the tenant of a one-tenant scope ("" for AllTenants).
 func (sc Scope) Tenant() string { return sc.tenant }
 
+// Covers reports whether a row of tenant is in the scope: any for AllTenants,
+// else the scope's own tenant.
+func (sc Scope) Covers(tenant string) bool { return sc.all || sc.tenant == tenant }
+
 // Narrow is sc, cut to tenant id when id is not empty and sc allows it: a
 // site administrator's ?tenant= filter. A one-tenant scope stays as it is.
 func (sc Scope) Narrow(id string) Scope {

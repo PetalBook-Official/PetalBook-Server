@@ -24,17 +24,20 @@ var ErrUserDeleted = errors.New("the person is deleted")
 type UserState struct {
 	Deleted bool
 	Item    string
-	Tenant  string
 	// Tombstone: the personal data is purged; only the row is left.
 	Tombstone bool
 }
 
 // GetUserState reads whether a person is deleted, whoever they are (a deleted
-// person is invisible to GetUser).
-func GetUserState(ctx context.Context, q Q, id string) (UserState, error) {
-	st := UserState{Tenant: DefaultTenantID}
+// person is invisible to GetUser), when they are in the scope: a member of its
+// tenant in any state (a person belongs to no tenant; memberships link them to
+// organisations), or anyone for the scope of the whole site. ErrNotFound
+// otherwise.
+func GetUserState(ctx context.Context, q Q, sc Scope, id string) (UserState, error) {
+	st := UserState{}
+	cond, args := sc.person("id")
 	var deleted sql.NullInt64
-	err := q.QueryRow(ctx, `SELECT deleted_at, recycle_item FROM users WHERE id = ?`, id).Scan(&deleted, &st.Item)
+	err := q.QueryRow(ctx, `SELECT deleted_at, recycle_item FROM users WHERE id = ? AND `+cond, append([]any{id}, args...)...).Scan(&deleted, &st.Item)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, ErrNotFound
 	}
@@ -59,6 +62,9 @@ type PlanSpace struct {
 	// tenant is the space's tenant: an heir is a member of it.
 	tenant string
 }
+
+// Tenant is the space's tenant.
+func (s PlanSpace) Tenant() string { return s.tenant }
 
 // PlanTransfer is a space handed to someone else.
 type PlanTransfer struct {
