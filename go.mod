@@ -25,7 +25,7 @@ require (
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/text v0.44.0
 	modernc.org/sqlite v1.63.0
-	petalbook.app/core v0.0.0-20261210215340-ca6d6c6384c7
+	petalbook.app/core v0.0.0-20261210225251-81c430c8b291
 )
 
 require (
@@ -82,4 +82,4 @@ replace github.com/crewjam/saml => github.com/openctemio/saml v0.5.2-0.202611060
 // go-import meta yet, so the module is fetched by its GitHub path; Go accepts
 // it because its go.mod declares the required path. Change both lines
 // together, only with "make core-bump V=<version>".
-replace petalbook.app/core => github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261210215340-ca6d6c6384c7
+replace petalbook.app/core => github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261210225251-81c430c8b291
