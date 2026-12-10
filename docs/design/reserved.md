@@ -2,7 +2,10 @@
 
 ## 14. Reserved: public publishing
 
-Not being done for now. The goal is to publish chosen pages publicly, with a
+Planned whole on 2026-12-10 (5.11): the contract is "Public pages" in Core's
+`docs/api.md`. The conventions below still hold.
+
+Originally not being done. The goal is to publish chosen pages publicly, with a
 choice of publishing targets:
 
 - **Served directly by this service**: read-only pages, no sign-in needed, with
