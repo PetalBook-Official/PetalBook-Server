@@ -326,8 +326,8 @@ func mustUsage(t *testing.T, st *store.Store, kind, id string) store.Usage {
 		// have in all (the rows in one tenant are asked for with GetUserUsage).
 		u := store.Usage{Kind: kind, ID: id}
 		var measured int64
-		if err := st.Q().QueryRow(ctx, `SELECT COALESCE(SUM(spaces), 0), COALESCE(SUM(bytes), 0), COALESCE(SUM(pages), 0), COALESCE(MAX(measured), 0) FROM usage WHERE kind = 'user' AND id = ?`, id).
-			Scan(&u.Spaces, &u.Bytes, &u.Pages, &measured); err != nil {
+		if err := st.Q().QueryRow(ctx, `SELECT COALESCE(SUM(spaces), 0), COALESCE(SUM(bytes), 0), COALESCE(SUM(pages), 0), COALESCE(SUM(assets), 0), COALESCE(MAX(measured), 0) FROM usage WHERE kind = 'user' AND id = ?`, id).
+			Scan(&u.Spaces, &u.Bytes, &u.Pages, &u.Assets, &measured); err != nil {
 			t.Fatal(err)
 		}
 		if measured > 0 {
@@ -581,5 +581,82 @@ func TestASiteAdministratorOwningAnotherTenantsSpaceKeepsOneUsageRow(t *testing.
 			t.Fatalf("listed %d times", seen)
 		}
 		consistent(t, st)
+	})
+}
+
+// The attachments' part of the bytes is kept beside them, in the space and in
+// the rows it is counted in: a measurement carries it, a space that stops
+// counting takes it out with the rest and one that counts again puts it back,
+// and the recount finds nothing to correct.
+func TestUsageKeepsTheAttachmentsPartOfTheBytes(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		twoTenants(t, st)
+		now := time.Now()
+		q := st.Q()
+		if err := store.AddMember(ctx, q, "Sa", "Ua", "owner", now); err != nil {
+			t.Fatal(err)
+		}
+		m := func(bytes, assets int64) {
+			t.Helper()
+			if _, err := st.RecordMeasurement(ctx, "Sa", store.Measurement{Bytes: bytes, AssetBytes: assets, Pages: 1, HavePages: true, At: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assets := func(kind, id string) int64 {
+			t.Helper()
+			u := mustUsage(t, st, kind, id)
+			return u.Assets
+		}
+		m(1000, 400)
+		if a, b := assets(store.UsageUser, "Ua"), assets(store.UsageTenant, tenA); a != 400 || b != 400 {
+			t.Fatalf("assets: person %d tenant %d", a, b)
+		}
+		usageIs(t, st, store.UsageUser, "Ua", 1, 1000, 1)
+		m(900, 100) // only the difference moves
+		if a, b := assets(store.UsageUser, "Ua"), assets(store.UsageTenant, tenA); a != 100 || b != 100 {
+			t.Fatalf("assets: person %d tenant %d", a, b)
+		}
+		// A measurement that only moved the part between the two is stored.
+		m(900, 300)
+		if a := assets(store.UsageUser, "Ua"); a != 300 {
+			t.Fatalf("assets %d", a)
+		}
+		consistent(t, st)
+		// The space moves to the person's own storage: it counts nothing, the
+		// attachments' part with it; back on the server it counts what it was.
+		put := func(url string) {
+			t.Helper()
+			if url == "" {
+				if err := store.DeleteRemote(ctx, q, "Sa", store.RoleContent); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "Sa", URL: url, Branch: "main", State: "ok", Updated: now, CredType: "token"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		put("https://example.org/a.git")
+		usageIs(t, st, store.UsageUser, "Ua", 1, 0, 1)
+		if a := assets(store.UsageUser, "Ua"); a != 0 {
+			t.Fatalf("assets of a space that counts nothing: %d", a)
+		}
+		put("")
+		usageIs(t, st, store.UsageUser, "Ua", 1, 900, 1)
+		if a, b := assets(store.UsageUser, "Ua"), assets(store.UsageTenant, tenA); a != 300 || b != 300 {
+			t.Fatalf("assets back on the server: person %d tenant %d", a, b)
+		}
+		consistent(t, st)
+		// Drift of the part is corrected from the spaces.
+		if _, err := q.Exec(ctx, `UPDATE usage SET assets = 7 WHERE kind = 'user' AND id = 'Ua' AND tenant_id = ?`, tenA); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := st.RecountUsage(ctx); err != nil || n != 1 {
+			t.Fatalf("recount: %d %v", n, err)
+		}
+		if a := assets(store.UsageUser, "Ua"); a != 300 {
+			t.Fatalf("assets after the recount: %d", a)
+		}
 	})
 }

@@ -113,30 +113,39 @@ func remoteStateSQL(id string) string {
 // space that counts, nothing for one that does not. It writes only what changed.
 func settleDerived(ctx context.Context, q Q, id string) error {
 	var oldLoc, oldVia, oldState, via, state, oldMode, oldTarget, target string
-	var oldBytes int64
+	var oldBytes, oldAssets, assetSize int64
 	var site int
 	var size sql.NullInt64
-	err := q.QueryRow(ctx, `SELECT location, remote_via, remote_state, usage_bytes, size_bytes, storage_mode, storage_target, `+remoteViaSQL("spaces.id")+`, `+remoteStateSQL("spaces.id")+`, `+remoteTargetSQL("spaces.id")+`, `+remoteSiteSQL("spaces.id")+` FROM spaces WHERE id = ?`, id).
-		Scan(&oldLoc, &oldVia, &oldState, &oldBytes, &size, &oldMode, &oldTarget, &via, &state, &target, &site)
+	err := q.QueryRow(ctx, `SELECT location, remote_via, remote_state, usage_bytes, usage_assets, asset_size, size_bytes, storage_mode, storage_target, `+remoteViaSQL("spaces.id")+`, `+remoteStateSQL("spaces.id")+`, `+remoteTargetSQL("spaces.id")+`, `+remoteSiteSQL("spaces.id")+` FROM spaces WHERE id = ?`, id).
+		Scan(&oldLoc, &oldVia, &oldState, &oldBytes, &oldAssets, &assetSize, &size, &oldMode, &oldTarget, &via, &state, &target, &site)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	loc, bytes := locationOf(via, site != 0), oldBytes
+	loc, bytes, assets := locationOf(via, site != 0), oldBytes, oldAssets
 	if LocationCounts(loc) != LocationCounts(oldLoc) {
-		bytes = 0
+		bytes, assets = 0, 0
 		if LocationCounts(loc) {
 			bytes = size.Int64
+			if loc == LocationServer {
+				assets = assetSize
+			}
 		}
 	}
 	mode := modeOf(via, target, site != 0)
-	if loc == oldLoc && via == oldVia && state == oldState && bytes == oldBytes && mode == oldMode && target == oldTarget {
+	if loc == oldLoc && via == oldVia && state == oldState && bytes == oldBytes && assets == oldAssets && mode == oldMode && target == oldTarget {
 		return nil
 	}
-	_, err = q.Exec(ctx, `UPDATE spaces SET location = ?, remote_via = ?, remote_state = ?, usage_bytes = ?, storage_mode = ?, storage_target = ? WHERE id = ?`, loc, via, state, bytes, mode, target, id)
-	return err
+	if _, err = q.Exec(ctx, `UPDATE spaces SET location = ?, remote_via = ?, remote_state = ?, usage_bytes = ?, usage_assets = ?, storage_mode = ?, storage_target = ? WHERE id = ?`, loc, via, state, bytes, assets, mode, target, id); err != nil {
+		return err
+	}
+	if bytes != oldBytes {
+		// The space started or stopped counting: the quotas look at its owner and tenant again once this commits.
+		return noteTouched(ctx, q, id)
+	}
+	return nil
 }
 
 // --- what a person is -----------------------------------------------------------
@@ -467,16 +476,37 @@ func settleSpaceFacts(ctx context.Context, q Q) (int, error) {
 	// columns as they were.
 	res, err := q.Exec(ctx, `UPDATE spaces SET remote_via = `+via+`, remote_state = `+state+`, location = `+loc+`,
 		storage_mode = `+mode+`, storage_target = `+target+`,
-		usage_bytes = CASE WHEN `+loc+` IN ('`+LocationServer+`', '`+LocationSite+`') AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`') THEN COALESCE(size_bytes, 0) ELSE usage_bytes END
+		usage_bytes = CASE WHEN `+loc+` IN ('`+LocationServer+`', '`+LocationSite+`') AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`') THEN COALESCE(size_bytes, 0) ELSE usage_bytes END,
+		usage_assets = CASE WHEN `+loc+` = '`+LocationServer+`' AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`') THEN asset_size ELSE usage_assets END
 		WHERE remote_via <> `+via+` OR remote_state <> `+state+` OR location <> `+loc+` OR storage_mode <> `+mode+` OR storage_target <> `+target)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
-	res, err = q.Exec(ctx, `UPDATE spaces SET usage_bytes = 0 WHERE usage_bytes <> 0 AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`')`)
+	res, err = q.Exec(ctx, `UPDATE spaces SET usage_bytes = 0, usage_assets = 0 WHERE (usage_bytes <> 0 OR usage_assets <> 0) AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`')`)
 	if err != nil {
 		return 0, err
 	}
 	m, _ := res.RowsAffected()
 	return int(n + m), nil
+}
+
+// SpaceStoresBytes says whether what is put into a space counts toward the quotas
+// (docs/api.md, "Quotas"): its content lives where bytes are counted and, for an
+// attachment, so do the attachments (an attachment repository of the person's own or
+// the tenant's is not counted). One row of the space and its two remotes.
+func SpaceStoresBytes(ctx context.Context, q Q, spaceID string, attachment bool) (bool, error) {
+	var loc string
+	var assets, site int
+	err := q.QueryRow(ctx, `SELECT s.location,
+		COALESCE((SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'assets' AND r.url <> ''), 0),
+		COALESCE((SELECT 1 FROM remotes r JOIN storage_targets t ON t.id = r.target_id WHERE r.space_id = s.id AND r.role = 'assets' AND r.url <> '' AND t.owner = 'site'), 0)
+		FROM spaces s WHERE s.id = ?`, spaceID).Scan(&loc, &assets, &site)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	return LocationCounts(loc) && (!attachment || assets == 0 || site != 0), nil
 }

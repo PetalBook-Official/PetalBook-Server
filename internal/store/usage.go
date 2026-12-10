@@ -45,9 +45,11 @@ const (
 type Usage struct {
 	Kind, ID, TenantID string
 	Spaces, Bytes      int64
-	Pages, People      int64
+	// Assets is the attachments' part of Bytes.
+	Assets        int64
+	Pages, People int64
 	// Over lists the quotas the row was last found to be over, Near those it is
-	// at 90 % of or more and not over.
+	// at 80 % of or more and not over.
 	Over, Near []string
 	// Measured is when a measurement last changed the row (zero: never).
 	Measured time.Time
@@ -56,6 +58,7 @@ type Usage struct {
 type usageDelta struct {
 	kind, id, tenant             string
 	spaces, bytes, pages, people int64
+	assets                       int64
 	// orgPeople and orgDormant are the default tenant's row's count of the
 	// accounts in an organisation (see the schema).
 	orgPeople, orgDormant int64
@@ -97,6 +100,7 @@ func lessRow(a, b usageDelta) bool {
 // merge adds the counters of o to d (the same row).
 func (d *usageDelta) merge(o usageDelta) {
 	d.spaces, d.bytes, d.pages, d.people = d.spaces+o.spaces, d.bytes+o.bytes, d.pages+o.pages, d.people+o.people
+	d.assets += o.assets
 	d.orgPeople, d.orgDormant, d.created = d.orgPeople+o.orgPeople, d.orgDormant+o.orgDormant, max(d.created, o.created)
 	d.held, d.remote, d.partial, d.evicted = d.held+o.held, d.remote+o.remote, d.partial+o.partial, d.evicted+o.evicted
 	d.archived, d.pinned, d.connected = d.archived+o.archived, d.pinned+o.pinned, d.connected+o.connected
@@ -171,10 +175,10 @@ func addUsage(ctx context.Context, q Q, ds ...usageDelta) error {
 				}
 			}
 		}
-		args := []any{d.kind, d.id, d.tenant, d.spaces, d.bytes, d.pages, d.people, d.orgPeople, d.orgDormant, d.measured, d.held, d.remote, d.partial, d.evicted, d.archived, d.pinned, connected, dormant, d.created}
-		if _, err := q.Exec(ctx, `INSERT INTO usage(kind, id, tenant_id, spaces, bytes, pages, people, org_people, org_dormant, measured, held_bytes, remote_spaces, partial_spaces, evicted_spaces, archived_spaces, pinned_spaces, connected, dormant, created)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (kind, id, tenant_id) DO UPDATE SET spaces = usage.spaces + excluded.spaces, bytes = usage.bytes + excluded.bytes,
+		args := []any{d.kind, d.id, d.tenant, d.spaces, d.bytes, d.assets, d.pages, d.people, d.orgPeople, d.orgDormant, d.measured, d.held, d.remote, d.partial, d.evicted, d.archived, d.pinned, connected, dormant, d.created}
+		if _, err := q.Exec(ctx, `INSERT INTO usage(kind, id, tenant_id, spaces, bytes, assets, pages, people, org_people, org_dormant, measured, held_bytes, remote_spaces, partial_spaces, evicted_spaces, archived_spaces, pinned_spaces, connected, dormant, created)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (kind, id, tenant_id) DO UPDATE SET spaces = usage.spaces + excluded.spaces, bytes = usage.bytes + excluded.bytes, assets = usage.assets + excluded.assets,
 				pages = usage.pages + excluded.pages, people = usage.people + excluded.people,
 				org_people = usage.org_people + excluded.org_people, org_dormant = usage.org_dormant + excluded.org_dormant,
 				held_bytes = usage.held_bytes + excluded.held_bytes, remote_spaces = usage.remote_spaces + excluded.remote_spaces,
@@ -304,6 +308,8 @@ func usageOfNewSpace(ctx context.Context, q Q, tenant string) error {
 type spaceUsageRow struct {
 	tenant, user  string
 	bytes, pages  int64
+	assets        int64 // the attachments' part of bytes
+	assetSize     int64 // the attachments' part of what the last measurement found
 	held          int64
 	remote        int64 // 1: it follows a remote
 	partial       int64 // 1: a remote space whose clone is partial
@@ -339,9 +345,9 @@ func flagSQL(alias, what string) string {
 
 func readSpaceUsage(ctx context.Context, q Q, id string) (spaceUsageRow, error) {
 	var r spaceUsageRow
-	err := q.QueryRow(ctx, `SELECT tenant_id, usage_user, usage_bytes, page_count, `+heldSQL("")+`, `+flagSQL("", "remote")+`, `+flagSQL("", "partial")+`,
+	err := q.QueryRow(ctx, `SELECT tenant_id, usage_user, usage_bytes, usage_assets, asset_size, page_count, `+heldSQL("")+`, `+flagSQL("", "remote")+`, `+flagSQL("", "partial")+`,
 		`+flagSQL("", "evicted")+`, `+flagSQL("", "archived")+`, `+flagSQL("", "pinned")+`, location FROM spaces WHERE id = ?`, id).
-		Scan(&r.tenant, &r.user, &r.bytes, &r.pages, &r.held, &r.remote, &r.partial, &r.evicted, &r.archived, &r.pinned, &r.location)
+		Scan(&r.tenant, &r.user, &r.bytes, &r.assets, &r.assetSize, &r.pages, &r.held, &r.remote, &r.partial, &r.evicted, &r.archived, &r.pinned, &r.location)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -351,7 +357,7 @@ func readSpaceUsage(ctx context.Context, q Q, id string) (spaceUsageRow, error) 
 // delta is the space's contribution to the row of kind and id, times sign (1
 // adds the space, -1 takes it out).
 func (r spaceUsageRow) delta(kind, id string, sign int64) usageDelta {
-	return usageDelta{kind: kind, id: id, tenant: r.tenant, spaces: sign, bytes: sign * r.bytes, pages: sign * r.pages,
+	return usageDelta{kind: kind, id: id, tenant: r.tenant, spaces: sign, bytes: sign * r.bytes, assets: sign * r.assets, pages: sign * r.pages,
 		held: sign * r.held, remote: sign * r.remote, partial: sign * r.partial, evicted: sign * r.evicted, archived: sign * r.archived, pinned: sign * r.pinned}
 }
 
@@ -372,9 +378,9 @@ func (r spaceUsageRow) changed(before spaceUsageRow) []usageDelta {
 	for _, d := range r.deltas(1) {
 		o := before.delta(d.kind, d.id, 1)
 		d.spaces = 0
-		d.bytes, d.pages, d.held, d.remote = d.bytes-o.bytes, d.pages-o.pages, d.held-o.held, d.remote-o.remote
+		d.bytes, d.assets, d.pages, d.held, d.remote = d.bytes-o.bytes, d.assets-o.assets, d.pages-o.pages, d.held-o.held, d.remote-o.remote
 		d.partial, d.evicted, d.archived, d.pinned = d.partial-o.partial, d.evicted-o.evicted, d.archived-o.archived, d.pinned-o.pinned
-		if d.bytes|d.pages|d.held|d.remote|d.partial|d.evicted|d.archived|d.pinned != 0 {
+		if d.bytes|d.assets|d.pages|d.held|d.remote|d.partial|d.evicted|d.archived|d.pinned != 0 {
 			ds = append(ds, d)
 		}
 	}
@@ -475,8 +481,11 @@ func forgetSpaceUsage(ctx context.Context, q Q, spaceID string) error {
 
 // Measurement is what the background measurement found in one space.
 type Measurement struct {
-	// Bytes is the size of the files of the space's directory.
+	// Bytes is the size of what the server keeps for the space: the files of
+	// its directory, its attachment repository and its bucket objects.
 	Bytes int64
+	// AssetBytes is the attachments' part of Bytes.
+	AssetBytes int64
 	// Pages is the number of pages in its index; HavePages is false when the
 	// index could not be read (a space never opened), and then the space keeps
 	// the page count it had.
@@ -526,18 +535,18 @@ func (s *Store) RecordMeasurement(ctx context.Context, spaceID string, m Measure
 		if m.HavePages {
 			pages = m.Pages
 		}
-		counted := int64(0)
+		counted, countedAssets := int64(0), int64(0)
 		switch before.location {
 		case LocationServer:
-			counted = m.Bytes
+			counted, countedAssets = m.Bytes, m.AssetBytes
 		case LocationSite:
 			// What the provider reports for the repositories (SetSiteSpaceSize), not
-			// what the server's clone weighs.
-			counted = before.bytes
+			// what the server's clone weighs; it does not say which part is attachments.
+			counted, countedAssets = before.bytes, before.assets
 		}
-		res, err := q.Exec(ctx, `UPDATE spaces SET size_bytes = ?, usage_bytes = ?, page_count = ?
-			WHERE id = ? AND (size_bytes IS NULL OR size_bytes <> ? OR usage_bytes <> ? OR page_count <> ?)`,
-			m.Bytes, counted, pages, spaceID, m.Bytes, counted, pages)
+		res, err := q.Exec(ctx, `UPDATE spaces SET size_bytes = ?, asset_size = ?, usage_bytes = ?, usage_assets = ?, page_count = ?
+			WHERE id = ? AND (size_bytes IS NULL OR size_bytes <> ? OR asset_size <> ? OR usage_bytes <> ? OR usage_assets <> ? OR page_count <> ?)`,
+			m.Bytes, m.AssetBytes, counted, countedAssets, pages, spaceID, m.Bytes, m.AssetBytes, counted, countedAssets, pages)
 		if err != nil {
 			return err
 		}
@@ -599,8 +608,8 @@ func getUsage(ctx context.Context, q Q, kind, id, tenant string) (Usage, error) 
 	u := Usage{Kind: kind, ID: id, TenantID: tenant}
 	var over, near string
 	var measured int64
-	err := q.QueryRow(ctx, `SELECT spaces, bytes, pages, people, over, near, `+measuredSQL+` FROM usage WHERE kind = ? AND id = ? AND tenant_id = ?`, kind, id, tenant).
-		Scan(&u.Spaces, &u.Bytes, &u.Pages, &u.People, &over, &near, &measured)
+	err := q.QueryRow(ctx, `SELECT spaces, bytes, assets, pages, people, over, near, `+measuredSQL+` FROM usage WHERE kind = ? AND id = ? AND tenant_id = ?`, kind, id, tenant).
+		Scan(&u.Spaces, &u.Bytes, &u.Assets, &u.Pages, &u.People, &over, &near, &measured)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return u, err
 	}
@@ -623,7 +632,7 @@ func UsageOfTenants(ctx context.Context, q Q, ids []string) (map[string]Usage, e
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := q.Query(ctx, `SELECT id, tenant_id, spaces, bytes, pages, people, over, near, `+measuredSQL+` FROM usage WHERE kind = 'tenant' AND id IN (`+marks+`)`, args...)
+	rows, err := q.Query(ctx, `SELECT id, tenant_id, spaces, bytes, assets, pages, people, over, near, `+measuredSQL+` FROM usage WHERE kind = 'tenant' AND id IN (`+marks+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -632,7 +641,7 @@ func UsageOfTenants(ctx context.Context, q Q, ids []string) (map[string]Usage, e
 		u := Usage{Kind: UsageTenant}
 		var over, near string
 		var measured int64
-		if err := rows.Scan(&u.ID, &u.TenantID, &u.Spaces, &u.Bytes, &u.Pages, &u.People, &over, &near, &measured); err != nil {
+		if err := rows.Scan(&u.ID, &u.TenantID, &u.Spaces, &u.Bytes, &u.Assets, &u.Pages, &u.People, &over, &near, &measured); err != nil {
 			return nil, err
 		}
 		u.Over, u.Near = splitOver(over), splitOver(near)
@@ -651,7 +660,7 @@ func splitOver(s string) []string {
 	return strings.Split(s, ",")
 }
 
-// SetUsageMarks records which quotas a row is over and which it is near (at 90 %
+// SetUsageMarks records which quotas a row is over and which it is near (at 80 %
 // of the limit or more, and not over), and reports whether either changed (so a
 // crossing is noticed once). It writes only a row that differs.
 func SetUsageMarks(ctx context.Context, q Q, kind, id, tenant string, over, near []string) (changed bool, err error) {
@@ -662,6 +671,38 @@ func SetUsageMarks(ctx context.Context, q Q, kind, id, tenant string, over, near
 	}
 	rows, _ := res.RowsAffected()
 	return rows > 0, nil
+}
+
+// MarkedUsageRows lists the rows that are over a limit: every person's row that
+// holds a mark (the partial index usage_marks_all holds exactly those, near
+// ones with them) and every tenant's. A starting server reads them once, to
+// know which spaces are read only before the first request.
+func MarkedUsageRows(ctx context.Context, q Q) ([]Usage, error) {
+	rows, err := q.Query(ctx, `SELECT kind, id, tenant_id, spaces, bytes, assets, pages, people, over, near FROM usage
+		WHERE kind = 'user' AND (over <> '' OR near <> '')
+		UNION ALL
+		SELECT kind, id, tenant_id, spaces, bytes, assets, pages, people, over, near FROM usage WHERE kind = 'tenant' AND over <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Usage
+	for rows.Next() {
+		var u Usage
+		var over, near string
+		if err := rows.Scan(&u.Kind, &u.ID, &u.TenantID, &u.Spaces, &u.Bytes, &u.Assets, &u.Pages, &u.People, &over, &near); err != nil {
+			return nil, err
+		}
+		u.Over, u.Near = splitOver(over), splitOver(near)
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// SpaceIDsCountedFor lists the spaces a person's row of a tenant counts: the
+// ones whose first owner they are (the index spaces_owner).
+func SpaceIDsCountedFor(ctx context.Context, q Q, tenant, userID string) ([]string, error) {
+	return strCol(ctx, q, `SELECT id FROM spaces WHERE usage_user = ? AND tenant_id = ?`, userID, tenant)
 }
 
 // UsageEntry is one person in the administrators' list.
@@ -936,6 +977,7 @@ func settleUsageUsers(ctx context.Context, q Q) (int, error) {
 // sums is what one usage row adds up: the columns the recount compares.
 type sums struct {
 	spaces, bytes, pages, people                     int64
+	assets                                           int64
 	orgPeople, orgDormant                            int64
 	held, remote, partial, evicted, archived, pinned int64
 	connected, dormant                               int64
@@ -943,7 +985,7 @@ type sums struct {
 }
 
 func (a sums) delta(kind, id, tenant string, from sums) usageDelta {
-	return usageDelta{kind: kind, id: id, tenant: tenant, spaces: a.spaces - from.spaces, bytes: a.bytes - from.bytes, pages: a.pages - from.pages,
+	return usageDelta{kind: kind, id: id, tenant: tenant, spaces: a.spaces - from.spaces, bytes: a.bytes - from.bytes, assets: a.assets - from.assets, pages: a.pages - from.pages,
 		people: a.people - from.people, orgPeople: a.orgPeople - from.orgPeople, orgDormant: a.orgDormant - from.orgDormant,
 		held: a.held - from.held, remote: a.remote - from.remote, partial: a.partial - from.partial,
 		evicted: a.evicted - from.evicted, archived: a.archived - from.archived, pinned: a.pinned - from.pinned,
@@ -952,7 +994,7 @@ func (a sums) delta(kind, id, tenant string, from sums) usageDelta {
 
 // spaceSums is the SQL that adds up what spaces contribute to a usage row, in
 // the order scanSpaceSums reads it.
-const spaceSums = `COUNT(*), COALESCE(SUM(usage_bytes), 0), COALESCE(SUM(page_count), 0), COALESCE(SUM(` + "%HELD%" + `), 0),
+const spaceSums = `COUNT(*), COALESCE(SUM(usage_bytes), 0), COALESCE(SUM(page_count), 0), COALESCE(SUM(usage_assets), 0), COALESCE(SUM(` + "%HELD%" + `), 0),
 	COALESCE(SUM(%remote%), 0), COALESCE(SUM(%partial%), 0), COALESCE(SUM(%evicted%), 0), COALESCE(SUM(%archived%), 0), COALESCE(SUM(%pinned%), 0)`
 
 func spaceSumsSQL() string {
@@ -981,7 +1023,7 @@ func recountUsage(ctx context.Context, q Q) (int, error) {
 	}
 	tenantKey := func(id string) string { return UsageTenant + "\x00" + id }
 	scan := func(rows *sql.Rows, s *sums, extra ...any) error {
-		return rows.Scan(append(extra, &s.spaces, &s.bytes, &s.pages, &s.held, &s.remote, &s.partial, &s.evicted, &s.archived, &s.pinned)...)
+		return rows.Scan(append(extra, &s.spaces, &s.bytes, &s.pages, &s.assets, &s.held, &s.remote, &s.partial, &s.evicted, &s.archived, &s.pinned)...)
 	}
 	// What each person's spaces hold in each tenant.
 	rows, err := q.Query(ctx, `SELECT usage_user, tenant_id, `+spaceSumsSQL()+` FROM spaces WHERE usage_user <> '' GROUP BY usage_user, tenant_id`)
@@ -1123,14 +1165,14 @@ func recountUsage(ctx context.Context, q Q) (int, error) {
 	}
 	// What the table says.
 	have := map[string]*sums{}
-	rows, err = q.Query(ctx, `SELECT kind, id, tenant_id, spaces, bytes, pages, people, org_people, org_dormant, held_bytes, remote_spaces, partial_spaces, evicted_spaces, archived_spaces, pinned_spaces, connected, dormant, created, last_active FROM usage`)
+	rows, err = q.Query(ctx, `SELECT kind, id, tenant_id, spaces, bytes, assets, pages, people, org_people, org_dormant, held_bytes, remote_spaces, partial_spaces, evicted_spaces, archived_spaces, pinned_spaces, connected, dormant, created, last_active FROM usage`)
 	if err != nil {
 		return 0, err
 	}
 	for rows.Next() {
 		var kind, id, tenant string
 		var s sums
-		if err := rows.Scan(&kind, &id, &tenant, &s.spaces, &s.bytes, &s.pages, &s.people, &s.orgPeople, &s.orgDormant, &s.held, &s.remote, &s.partial, &s.evicted, &s.archived, &s.pinned, &s.connected, &s.dormant, &s.created, &s.lastActive); err != nil {
+		if err := rows.Scan(&kind, &id, &tenant, &s.spaces, &s.bytes, &s.assets, &s.pages, &s.people, &s.orgPeople, &s.orgDormant, &s.held, &s.remote, &s.partial, &s.evicted, &s.archived, &s.pinned, &s.connected, &s.dormant, &s.created, &s.lastActive); err != nil {
 			rows.Close()
 			return 0, err
 		}

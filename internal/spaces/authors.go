@@ -108,14 +108,27 @@ func (m *Manager) MayWrite(ctx context.Context, userID, spaceID string) (bool, e
 	if err != nil || c.disabled {
 		return false, err
 	}
-	if c.admin {
-		return true, nil
+	if !c.admin {
+		ps, ok, err := m.permsOf(ctx, userID, spaceID)
+		if err != nil || !ok || !ps.Has(perm.Write) {
+			return false, err
+		}
 	}
-	ps, ok, err := m.permsOf(ctx, userID, spaceID)
-	if err != nil || !ok {
-		return false, err
+	// A space that is read only over a quota takes no commit of a draft (docs/api.md, "Read-only over a quota"):
+	// the draft is kept, and goes in once the space is not read only.
+	if m.readOnlyHooks.OfSpace != nil {
+		mt, err := m.metaFor(ctx, spaceID)
+		if errors.Is(err, ErrNotFound) {
+			return true, nil // Acquire says there is no such space
+		}
+		if err != nil {
+			return false, err
+		}
+		if m.ReadOnlyOf(spaceID, mt.tenant) != nil {
+			return false, nil
+		}
 	}
-	return ps.Has(perm.Write), nil
+	return true, nil
 }
 
 func (m *Manager) forgetAuthor(userID string) {

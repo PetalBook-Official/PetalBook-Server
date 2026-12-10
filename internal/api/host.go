@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/client/userstate"
@@ -48,7 +49,13 @@ func (h serverHost) FileLimit(c *localapi.Call) int64 { return h.s.fileLimit(cal
 
 func (h serverHost) Room(c *localapi.Call, extra int64) error {
 	sc := callOf(c)
-	return h.s.spaces.CheckRoom(sc.r.Context(), sc.sp, extra)
+	if err := h.s.spaces.CheckRoom(sc.r.Context(), sc.sp, extra); err != nil {
+		return err
+	}
+	if sc.quotaChecked && strings.HasSuffix(sc.r.URL.Path, "/assets") {
+		return nil // an upload's declared length was judged before the body was read (withinQuota); an import still asks with what it unpacks to
+	}
+	return h.s.spaces.CheckQuotaRoom(sc.r.Context(), sc.sp, extra, strings.HasSuffix(sc.r.URL.Path, "/assets"))
 }
 
 // Opened is the audit of what the caller opened: the row of an administrator's
@@ -154,7 +161,7 @@ func (h serverHost) Spaces(c *localapi.Call) ([]localapi.Space, error) {
 	if err != nil {
 		return nil, err
 	}
-	return toSpaces(l), nil
+	return h.s.toSpaces(l), nil
 }
 
 func (h serverHost) Fail(w http.ResponseWriter, err error) bool { return h.s.failServer(w, err) }

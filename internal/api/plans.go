@@ -71,17 +71,20 @@ func (s *server) planRef(ctx context.Context, tenant string, idx planIndex) (*pl
 	return idx.refOf(ref.PlanID), nil
 }
 
-// evaluateQuotas looks again at the totals of tenants whose limits moved, so an
-// over-quota notice (and its audit row) does not wait for the next write.
+// evaluateQuotas looks again at the tenants whose limits moved: their totals, so
+// an over-quota notice (and its audit row) does not wait for the next write, and
+// every person of each (their own limits are layered on the tenant's rules and
+// plan), so that a space becomes read only, or stops being, at once. One read of
+// the usage rows in pages of 500 for each tenant.
 func (s *server) evaluateQuotas(ctx context.Context, tenants []string) {
-	if s.quota == nil || len(tenants) == 0 {
+	if s.quota == nil {
 		return
 	}
-	t := make([]store.Touched, len(tenants))
-	for i, id := range tenants {
-		t[i] = store.Touched{TenantID: id}
+	for _, id := range tenants {
+		if err := s.quota.EvaluateScope(ctx, store.InTenant(id)); err != nil {
+			s.log.Warn("could not look at the quotas of a tenant again", "tenant", id, "error", err)
+		}
 	}
-	_ = s.quota.Evaluate(ctx, t)
 }
 
 // ruleBoundaries is told by the settings' timer that the window of a rule

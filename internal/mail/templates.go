@@ -62,13 +62,18 @@ const (
 	// longer than the target and reclaiming was slowed (Vars.Percent is the share
 	// of opens that needed a restore, Vars.Seconds the p95 of the waits).
 	KindStorageWaitsAlert = "storage_waits_alert"
+	// KindQuotaNear tells a person, or an organisation's administrators, that
+	// usage first came to 80 % of a limit; KindQuotaOver that it first went over
+	// one (Vars.Quota, Scope, Limit, Used, Org). Notices without a link.
+	KindQuotaNear = "quota_near"
+	KindQuotaOver = "quota_over"
 )
 
 // Kinds is every kind of message, for the code that classifies them.
 var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert, KindStorageWaitsAlert}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -87,6 +92,10 @@ type Vars struct {
 	Minutes  int    // reverify_code: how long it works
 	Percent  int    // storage_alert: how full the storage is; storage_waits_alert: the share of opens that needed a restore
 	Seconds  int    // storage_waits_alert: the p95 of the restore waits
+	Quota    string // quota_near, quota_over: spaces, bytes or pages
+	Scope    string // quota_near, quota_over: person (the person's own limit) or tenant (the organisation's total)
+	Limit    int64  // quota_near, quota_over: the limit and what is used (bytes for bytes)
+	Used     int64
 }
 
 // The Vars.What of KindAccountNotice, one per high-risk action of an account.
@@ -239,6 +248,8 @@ func en(kind string, v Vars) body {
 		return body{subject: "The storage of " + v.Site + " is nearly full", paras: []string{fmt.Sprintf("The storage of %s is %d%% used. New attachments and new spaces are paused until it falls again, and the server is reclaiming what idle spaces and caches hold; saving text still works. Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the top tenants and spaces by size. This message is sent at most once a day.", v.Site, v.Percent)}}
 	case KindStorageWaitsAlert:
 		return body{subject: "People wait for spaces to be restored on " + v.Site, paras: []string{fmt.Sprintf("On %s, %d%% of the spaces opened in the last 30 days had to be restored first, and the slowest 5%% of those waited %d seconds or more. The server has slowed its reclaiming (it evicts and archives after twice the days, and does not archive below the high band) until the waits fall back. Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the waits. This message is sent at most once a day.", v.Site, v.Percent, v.Seconds)}}
+	case KindQuotaNear, KindQuotaOver:
+		return quotaEN(kind, v)
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
@@ -317,6 +328,8 @@ func zh(kind string, v Vars) body {
 		return body{subject: v.Site + " 的存储快满了", paras: []string{fmt.Sprintf("%s 的存储已用 %d%%。在它降下来之前，新附件和新空间暂停，服务器正在回收闲置空间和缓存占用的部分；保存文字不受影响。请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页列出占用最多的组织和空间。这封信一天最多发一次。", v.Site, v.Percent)}}
 	case KindStorageWaitsAlert:
 		return body{subject: v.Site + " 上有人在等空间恢复", paras: []string{fmt.Sprintf("在 %s 上，最近 30 天打开的空间里有 %d%% 要先恢复，其中最慢的 5%% 等了 %d 秒或更久。服务器已放慢回收（闲置天数加倍后才驱逐和归档，高位以下不归档），等待降下来后恢复。请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页显示等待情况。这封信一天最多发一次。", v.Site, v.Percent, v.Seconds)}}
+	case KindQuotaNear, KindQuotaOver:
+		return quotaZH(kind, v)
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:
@@ -328,4 +341,80 @@ func zh(kind string, v Vars) body {
 	default:
 		return body{subject: "测试邮件", paras: []string{fmt.Sprintf("这是来自 %s 的测试邮件，发信正常。", v.Site)}}
 	}
+}
+
+// size is a number of bytes as people read it.
+func size(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	f, i := float64(n), -1
+	for f >= unit && i < 4 {
+		f /= unit
+		i++
+	}
+	return fmt.Sprintf("%.1f %s", f, []string{"KiB", "MiB", "GiB", "TiB", "PiB"}[i])
+}
+
+func quotaAmount(quota string, n int64, zhCN bool) string {
+	switch quota {
+	case "bytes":
+		return size(n)
+	case "pages":
+		if zhCN {
+			return fmt.Sprintf("%d 页", n)
+		}
+		return fmt.Sprintf("%d pages", n)
+	}
+	if zhCN {
+		return fmt.Sprintf("%d 个空间", n)
+	}
+	return fmt.Sprintf("%d spaces", n)
+}
+
+func quotaEN(kind string, v Vars) body {
+	what := map[string]string{"bytes": "storage", "pages": "pages", "spaces": "spaces"}[v.Quota]
+	used, limit := quotaAmount(v.Quota, v.Used, false), quotaAmount(v.Quota, v.Limit, false)
+	who, whose := "you", "your"
+	if v.Scope == "tenant" {
+		who, whose = "the organization "+v.Org, "its"
+	}
+	var line, next string
+	switch {
+	case v.Quota == "spaces":
+		next = "No new space can be made until some is deleted or the limit is raised."
+	case kind == KindQuotaNear:
+		next = "Over the limit, " + whose + " spaces become read only: they can be read, and pages and attachments deleted, but nothing can be saved or added. Free some room, or ask an administrator for more."
+	default:
+		next = "Until it is under the limit again, the spaces that count toward it are read only: they can be read, and pages and attachments deleted, but nothing can be saved or added. Delete what is not needed, move a space to your own storage, or ask an administrator for more room."
+	}
+	if kind == KindQuotaNear {
+		line = fmt.Sprintf("On %s, %s use %s of the %s of %s allowed (80 %% or more).", v.Site, who, used, limit, what)
+		return body{subject: "Close to the limit of " + what + " on " + v.Site, paras: []string{line, next}}
+	}
+	line = fmt.Sprintf("On %s, %s use %s, over the %s of %s allowed.", v.Site, who, used, limit, what)
+	return body{subject: "Over the limit of " + what + " on " + v.Site, paras: []string{line, next}}
+}
+
+func quotaZH(kind string, v Vars) body {
+	what := map[string]string{"bytes": "存储", "pages": "页数", "spaces": "空间数"}[v.Quota]
+	used, limit := quotaAmount(v.Quota, v.Used, true), quotaAmount(v.Quota, v.Limit, true)
+	who := "你"
+	if v.Scope == "tenant" {
+		who = "组织 " + v.Org
+	}
+	var next string
+	switch {
+	case v.Quota == "spaces":
+		next = "删除一些空间或调高上限之前，不能再新建空间。"
+	case kind == KindQuotaNear:
+		next = "超过上限后，计入它的空间会变成只读：可以阅读，也可以删除页面和附件，但不能保存或添加。请腾出一些空间，或请管理员调高。"
+	default:
+		next = "回到上限以内之前，计入它的空间都是只读：可以阅读，也可以删除页面和附件，但不能保存或添加。请删除不需要的内容，把空间移到自己的存储，或请管理员增加额度。"
+	}
+	if kind == KindQuotaNear {
+		return body{subject: v.Site + " 上的" + what + "快到上限了", paras: []string{fmt.Sprintf("在 %s 上，%s已用 %s，上限是 %s（已到 80%% 以上）。", v.Site, who, used, limit), next}}
+	}
+	return body{subject: v.Site + " 上的" + what + "超过上限了", paras: []string{fmt.Sprintf("在 %s 上，%s已用 %s，超过了上限 %s。", v.Site, who, used, limit), next}}
 }

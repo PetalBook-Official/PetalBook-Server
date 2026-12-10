@@ -10,6 +10,7 @@ import (
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/quota"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
@@ -29,6 +30,19 @@ func (s *server) bindQuota() {
 		s.auth.Audit(auth.AuditEvent{Kind: "quota_exceeded", User: user, Tenant: tenant, Detail: detail})
 	}, s.log)
 	s.spaces.SetQuota(s.quota.SpaceLimits, s.quota.Handle)
+	// A space is read only while its owner or its tenant is over bytes or pages:
+	// the marks are in memory, read from the stored ones before anything is served.
+	s.spaces.SetReadOnly(spaces.ReadOnlyHooks{OfSpace: s.quota.ReadOnly, OfPerson: s.quota.ReadOnlyPerson, Room: s.quota.Room})
+	if err := s.quota.LoadMarks(context.Background()); err != nil {
+		s.log.Error("could not read which spaces are over a quota", "error", err)
+	}
+	s.quota.SetMailer(func(ctx context.Context, n quota.Notice) {
+		kind := mail.KindQuotaNear
+		if n.Kind == store.NotifyQuotaOver {
+			kind = mail.KindQuotaOver
+		}
+		s.auth.QuotaNotice(ctx, n.Tenant, kind, n.To, mail.Vars{Quota: n.Quota, Scope: n.Scope, Limit: n.Limit, Used: n.Used, Org: n.Org})
+	})
 	s.auth.OnNewUser(func(ctx context.Context, touched []store.Touched) {
 		s.quota.Handle(ctx, spaces.UsageEvent{Touched: touched})
 	})
@@ -48,6 +62,13 @@ type limitJSON = *int64
 type usageOfResp struct {
 	Used  int64     `json:"used"`
 	Limit limitJSON `json:"limit"`
+}
+
+type bytesUsageResp struct {
+	Used int64 `json:"used"`
+	// Assets is the part of Used that is attachments.
+	Assets int64     `json:"assets"`
+	Limit  limitJSON `json:"limit"`
 }
 
 type noticeResp struct {
@@ -112,12 +133,12 @@ func (s *server) accountUsage(c *call) {
 		notices = append(notices, noticeResp{k, "tenant", l, usedOf(trow, k)})
 	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Spaces     usageOfResp  `json:"spaces"`
-		Bytes      usageOfResp  `json:"bytes"`
-		Pages      usageOfResp  `json:"pages"`
-		MeasuredAt *string      `json:"measuredAt"`
-		Notices    []noticeResp `json:"notices"`
-	}{usageOfResp{row.Spaces, lim.Spaces}, usageOfResp{row.Bytes, lim.Bytes}, usageOfResp{row.Pages, lim.Pages}, measuredAt(row.Measured), notices})
+		Spaces     usageOfResp    `json:"spaces"`
+		Bytes      bytesUsageResp `json:"bytes"`
+		Pages      usageOfResp    `json:"pages"`
+		MeasuredAt *string        `json:"measuredAt"`
+		Notices    []noticeResp   `json:"notices"`
+	}{usageOfResp{row.Spaces, lim.Spaces}, bytesUsageResp{row.Bytes, row.Assets, lim.Bytes}, usageOfResp{row.Pages, lim.Pages}, measuredAt(row.Measured), notices})
 }
 
 func usedOf(u store.Usage, k string) int64 {

@@ -74,13 +74,15 @@ func toNote(n *spaces.RemoteNotice) *remoteNote {
 	return &remoteNote{Required: n.Required, Deadline: rfc3339(n.Deadline), Overdue: n.Overdue}
 }
 
-// toSpaces are the spaces as the API lists them.
-func toSpaces(in []spaces.Info) []spaceResp {
+// toSpaces are the spaces as the API lists them. readOnly is the quota a space
+// is read only over, from the marks in memory (null for none).
+func (srv *server) toSpaces(in []spaces.Info) []spaceResp {
 	out := make([]spaceResp, len(in))
 	for i, s := range in {
 		out[i] = spaceResp{ID: s.ID, Name: s.Name, Role: s.Role, Permissions: s.Perms.Names(), Personal: s.Personal, Sync: s.Sync, Inbox: s.Inbox, Disabled: s.Disabled,
 			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName,
-			Icon: localapi.SpaceIconOf(s.ID, s.Icon), Pinned: !s.PinnedAt.IsZero(), PinnedAt: pinnedAtOf(s.PinnedAt), VisitedAt: timeOrNil(s.VisitedAt)}
+			Icon: localapi.SpaceIconOf(s.ID, s.Icon), Pinned: !s.PinnedAt.IsZero(), PinnedAt: pinnedAtOf(s.PinnedAt), VisitedAt: timeOrNil(s.VisitedAt),
+			ReadOnly: readOnlyJSON(srv.spaces.ReadOnlyOf(s.ID, s.TenantID))}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {
@@ -921,7 +923,7 @@ func (s *server) createSpace(c *call) {
 		}
 	}
 	c.w.Header().Set("Location", "/api/spaces/"+url.PathEscape(in.ID))
-	writeJSON(c.w, http.StatusCreated, toSpaces([]spaces.Info{in})[0])
+	writeJSON(c.w, http.StatusCreated, s.toSpaces([]spaces.Info{in})[0])
 }
 
 func (s *server) renameSpace(c *call) {
@@ -944,7 +946,7 @@ func (s *server) renameSpace(c *call) {
 	if l, err := s.spaces.WithPrefs(c.r.Context(), c.user().ID, []spaces.Info{in}); err == nil {
 		in = l[0]
 	}
-	writeJSON(c.w, http.StatusOK, toSpaces([]spaces.Info{in})[0])
+	writeJSON(c.w, http.StatusOK, s.toSpaces([]spaces.Info{in})[0])
 }
 
 // newSpaceBucket is whether a new space's attachments go to the site's bucket
@@ -1013,4 +1015,12 @@ func assetsAsked(raw json.RawMessage) (*spaces.SyncAssets, error) {
 		return nil, fmt.Errorf("%w: storage.sync.assets is true, false or {\"name\": \"…\"}", spaces.ErrInvalid)
 	}
 	return &spaces.SyncAssets{Name: o.Name}, nil
+}
+
+// readOnlyJSON is the readOnly of a space object: null, or the quota it is over.
+func readOnlyJSON(r *spaces.ReadOnly) *localapi.ReadOnly {
+	if r == nil {
+		return nil
+	}
+	return &localapi.ReadOnly{Quota: r.Quota, Scope: r.Scope, Limit: r.Limit, Used: r.Used}
 }

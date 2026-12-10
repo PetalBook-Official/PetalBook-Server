@@ -271,7 +271,9 @@ CREATE INDEX invites_created_by ON invites(created_by);
 -- is the background measurement (NULL until the first one; when it was made is
 -- in space_measure).
 -- last_used, cache_state, pinned, exempt and index_bytes are the server storage
--- of 3.1. page_count and usage_bytes are what the quotas count, usage_user the
+-- of 3.1. page_count and usage_bytes are what the quotas count (usage_assets is
+-- the attachments' part of usage_bytes, and asset_size the attachments' part of
+-- what the last measurement found, counted or not), usage_user the
 -- person the space is counted for (its first owner, '' when none). location
 -- says where the bytes live (server, own, tenant, site), remote_via is '' without
 -- a remote, the provider of a connection or 'git', remote_state the remote's
@@ -305,6 +307,8 @@ CREATE TABLE spaces (
   index_bytes  BIGINT NOT NULL DEFAULT 0,
   page_count   BIGINT NOT NULL DEFAULT 0,
   usage_bytes  BIGINT NOT NULL DEFAULT 0,
+  asset_size   BIGINT NOT NULL DEFAULT 0,
+  usage_assets BIGINT NOT NULL DEFAULT 0,
   usage_user   TEXT COLLATE "C" NOT NULL DEFAULT '',
   location     TEXT COLLATE "C" NOT NULL DEFAULT 'server',
   remote_via   TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -917,6 +921,8 @@ CREATE TABLE usage (
   tenant_id       TEXT COLLATE "C" NOT NULL REFERENCES tenants(id),
   spaces          BIGINT NOT NULL DEFAULT 0,
   bytes           BIGINT NOT NULL DEFAULT 0,
+  -- The attachments' part of bytes.
+  assets          BIGINT NOT NULL DEFAULT 0,
   pages           BIGINT NOT NULL DEFAULT 0,
   people          BIGINT NOT NULL DEFAULT 0,
   -- The default tenant's row only: the live accounts that have an active
@@ -926,7 +932,7 @@ CREATE TABLE usage (
   org_people      BIGINT NOT NULL DEFAULT 0,
   org_dormant     BIGINT NOT NULL DEFAULT 0,
   over            TEXT COLLATE "C" NOT NULL DEFAULT '',
-  -- The quotas the row is at 90 % of or more and not over: set beside over by
+  -- The quotas the row is at 80 % of or more and not over: set beside over by
   -- the quota service, and listed by the home with the rows that are over.
   near            TEXT COLLATE "C" NOT NULL DEFAULT '',
   measured        BIGINT NOT NULL DEFAULT 0,

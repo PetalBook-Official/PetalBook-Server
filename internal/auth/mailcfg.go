@@ -380,6 +380,9 @@ var mailKinds = map[string]mailClass{
 	mail.KindReverifyCode: {true, true, false}, mail.KindAccountNotice: {true, false, true},
 	// The alert to the server's administrators that its storage is nearly full: the site's own sender, never held.
 	mail.KindStorageAlert: {true, true, true}, mail.KindStorageWaitsAlert: {true, true, true},
+	// The notice that usage came near a limit or went over it: ordinary mail (by the organisation's own sender if
+	// it has one, held to its allowance), with no link, so it is kept across a restart.
+	mail.KindQuotaNear: {false, false, true}, mail.KindQuotaOver: {false, false, true},
 	mail.KindEmailChanged: {true, false, true}, mail.KindEmailAdded: {true, false, true}, mail.KindEmailRemoved: {true, false, true}, mail.KindEmailPrimary: {true, false, true},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.

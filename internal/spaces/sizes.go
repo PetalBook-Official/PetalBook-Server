@@ -20,7 +20,10 @@ package spaces
 // round lasts does. Once nothing is stale it looks again every SizeEvery (one
 // minute): a lookup of two index queries. The size is the sum of the sizes of
 // the files (hard links counted each time); the cache directory with the index
-// is not counted, it can be rebuilt.
+// is not counted, it can be rebuilt. What the server keeps of the attachments is
+// in it too and is also stored apart (the attachments' part: the space's
+// attachment folder, the clone of its attachment repository, and the objects it
+// has in the bucket), in the same walk, so that the usage can show it on its own.
 //
 // A space whose copy on the server is partial or evicted (milestone 3.1) is
 // measured for the listing only (SetSpaceSize): the quotas keep its last full
@@ -39,6 +42,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -166,7 +170,7 @@ func (m *Manager) RoomFreed(id string) { m.room.forget(id) }
 func (m *Manager) walkSpace(ctx context.Context, sc store.Scope, id string) (int64, time.Time, error) {
 	root, _ := m.paths(id)
 	m.walks.Add(1)
-	n, err := dirSize(ctx, root)
+	n, assets, err := dirSizes(ctx, root, space.AssetsDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) && m.loadEvicted(ctx) == nil && m.isEvicted(id) {
 			// An evicted or archived space has no clone: it weighs nothing here.
@@ -194,7 +198,15 @@ func (m *Manager) walkSpace(ctx context.Context, sc store.Scope, id string) (int
 	if err != nil {
 		return 0, time.Time{}, err
 	}
-	n += inBucket
+	// The attachment repository's clone on the server is the space's too (it
+	// is missing for a space that has none); with the bucket's objects and the
+	// space's attachment folder it is the attachments' part.
+	repo, err := dirSize(ctx, m.assetsDir(id))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, time.Time{}, err
+	}
+	assets += repo + inBucket
+	n += repo + inBucket
 	at := m.opt.Now()
 	if !m.holdsWhole(id) {
 		// A partial clone or an evicted space (milestone 3.1): what the server
@@ -212,7 +224,7 @@ func (m *Manager) walkSpace(ctx context.Context, sc store.Scope, id string) (int
 	pages, havePages := m.pageCount(ctx, id)
 	// Not the request's context: a measurement that was made is kept. One
 	// transaction stores the size and adds the difference to the usage rows.
-	touched, err := m.opt.Store.RecordMeasurement(context.WithoutCancel(ctx), id, store.Measurement{Bytes: n, Pages: pages, HavePages: havePages, At: at})
+	touched, err := m.opt.Store.RecordMeasurement(context.WithoutCancel(ctx), id, store.Measurement{Bytes: n, AssetBytes: assets, Pages: pages, HavePages: havePages, At: at})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return 0, time.Time{}, ErrNotFound
@@ -267,8 +279,18 @@ func (m *Manager) pageCount(ctx context.Context, id string) (n int64, ok bool) {
 // dirSize adds up the sizes of the files under root. A file that disappears
 // during the walk (a commit rewrites Git's files all the time) is skipped.
 func dirSize(ctx context.Context, root string) (int64, error) {
-	var total int64
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	total, _, err := dirSizes(ctx, root, "")
+	return total, err
+}
+
+// dirSizes is dirSize that also says how much of the total lies under the
+// folder part of root (a path relative to it; "" for none), in the same walk.
+func dirSizes(ctx context.Context, root, part string) (total, inPart int64, err error) {
+	var partRoot string
+	if part != "" {
+		partRoot = filepath.Join(root, part) + string(filepath.Separator)
+	}
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p != root && errors.Is(err, fs.ErrNotExist) {
 				return nil
@@ -294,9 +316,12 @@ func dirSize(ctx context.Context, root string) (int64, error) {
 			return err
 		}
 		total += info.Size()
+		if partRoot != "" && strings.HasPrefix(p, partRoot) {
+			inPart += info.Size()
+		}
 		return nil
 	})
-	return total, err
+	return total, inPart, err
 }
 
 // roomState is what the uploads into local spaces under a limit know of each

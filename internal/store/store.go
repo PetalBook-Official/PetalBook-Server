@@ -48,6 +48,8 @@ type Store struct {
 	rebinds sync.Map // query -> rewritten query (PostgreSQL only)
 	// people is what NoteActive and NoteWrite remember of who was written lately.
 	people noted
+	// settled is told what a committed transaction changed in what spaces count (OnUsageSettled).
+	settled func(ctx context.Context, touched []Touched)
 	// tenantState is which tenants are disabled (see TenantDisabled).
 	tenantState atomic.Pointer[tenantState]
 	// customRoles is whether any custom role may exist (see CustomRoles).
@@ -91,6 +93,34 @@ type bound struct {
 	r runner
 	// reads, when set, runs the plain SELECTs (see Q).
 	reads runner
+	// tx, set on the handle of a transaction of Tx, collects what is told after it commits.
+	tx *txFacts
+}
+
+// txFacts is what a transaction says to the code that owns the quotas once it has
+// committed: whose usage a change of where a space lives (and so of what it counts)
+// reached (see Store.OnUsageSettled).
+type txFacts struct{ touched []Touched }
+
+// OnUsageSettled sets what is told, after the transaction that made it commits, that a
+// space started or stopped counting its bytes (it moved to storage of the person's own,
+// or back): the people and tenants whose rows the change reached. The quota service
+// looks at them again, so that a space is read only no longer than its row is over.
+// Set it before serving; nil for none.
+func (s *Store) OnUsageSettled(f func(ctx context.Context, touched []Touched)) { s.settled = f }
+
+// noteTouched remembers, in the transaction q is, that the space's counted bytes changed.
+func noteTouched(ctx context.Context, q Q, spaceID string) error {
+	b, ok := q.(bound)
+	if !ok || b.tx == nil {
+		return nil
+	}
+	r, err := readSpaceUsage(ctx, q, spaceID)
+	if err != nil {
+		return err
+	}
+	b.tx.touched = append(b.tx.touched, Touched{UserID: r.user, TenantID: r.tenant})
+	return nil
 }
 
 func (b bound) Exec(ctx context.Context, q string, a ...any) (sql.Result, error) {
@@ -162,11 +192,18 @@ func (s *Store) Tx(ctx context.Context, fn func(Q) error) error {
 	if err != nil {
 		return err
 	}
-	if err := fn(bound{s: s, r: tx}); err != nil {
+	facts := &txFacts{}
+	if err := fn(bound{s: s, r: tx, tx: facts}); err != nil {
 		tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if len(facts.touched) > 0 && s.settled != nil {
+		s.settled(context.WithoutCancel(ctx), facts.touched)
+	}
+	return nil
 }
 
 // atomically runs fn in one transaction: a new one when q is the database

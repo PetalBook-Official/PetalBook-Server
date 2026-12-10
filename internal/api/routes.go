@@ -180,8 +180,10 @@ func inSpace(need perm.Perm) access {
 // call is a request after the middleware has decided it may proceed. Handlers
 // read who is asking and which space from here, and never decide either.
 type call struct {
-	w http.ResponseWriter
-	r *http.Request
+	// quotaChecked: the quota's room for the upload was judged already (withinQuota).
+	quotaChecked bool
+	w            http.ResponseWriter
+	r            *http.Request
 	// p is the signed-in user; nil only on public routes, where it is also nil
 	// for a visitor who is not signed in.
 	p *auth.Principal
@@ -494,9 +496,9 @@ var routeTable = []route{
 	{"GET", "/api/spaces/{space}/attachments/removed", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).GetRemovedAttachments)},
 	{"POST", "/api/spaces/{space}/attachments/restore", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).RestoreAttachments)},
 
-	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", shared((*localapi.Handlers).PutAsset))},
+	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset)))},
 	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetFile)},
-	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(shared((*localapi.Handlers).ImportMarkdown))},
+	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(withinQuota(shared((*localapi.Handlers).ImportMarkdown)))},
 
 	{"GET", "/api/spaces/{space}/pages/{id}/history", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetHistory)},
 	{"GET", "/api/spaces/{space}/pages/{id}/versions/{commit}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetVersion)},
@@ -563,6 +565,9 @@ type RouteInfo struct {
 	Session bool
 	// StepUp: the route asks for a fresh session (stepup.go): "always", or the condition the handler asks it under.
 	StepUp string
+	// OverQuota: for a route of a space that is not a read, how it is treated while the space is read only over a
+	// quota (readonly.go): "refused" or "allowed"; "" for a read.
+	OverQuota string
 }
 
 // Routes lists every endpoint with its access.
@@ -573,6 +578,9 @@ func Routes() []RouteInfo {
 		out[i] = RouteInfo{Method: r.method, Pattern: r.pattern, Feature: a.feature, AlsoFeature: a.also, AlwaysOn: a.alwaysOn, Public: a.kind == kindPublic, Space: a.kind == kindSpace, Perm: a.need, OrSelf: a.orSelf,
 			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern], Emergency: emergencyRoutes[r.method+" "+r.pattern],
 			Session: a.kind != kindPublic || r.optionalUser}
+		if a.kind == kindSpace {
+			out[i].OverQuota = overQuotaClass(r.method, r.pattern)
+		}
 		if highRiskRoutes[r.method+" "+r.pattern] {
 			out[i].StepUp = "always"
 		} else if when, ok := highRiskInHandler[r.method+" "+r.pattern]; ok {
@@ -757,6 +765,11 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				}
 			}
 			s.withFileLimit(c)
+			// While the space is read only over a quota, the writes into it are refused here, in
+			// one place, before any work (readonly.go).
+			if !s.readOnlyGate(c, rt) {
+				return
+			}
 		}
 		// A high-risk route asks the session to be fresh (stepup.go), after it was found allowed to use the route.
 		if !s.highRiskGate(c, rt) {

@@ -322,13 +322,13 @@ func TestADualMembersQuotaIsFoundAndAuditedInTheSpacesTenant(t *testing.T) {
 	})
 }
 
-func TestNearMeansNinetyPercentWithoutBeingOver(t *testing.T) {
-	u := store.Usage{Spaces: 9, Bytes: 90, Pages: 100, People: 1}
+func TestNearMeansEightyPercentWithoutBeingOver(t *testing.T) {
+	u := store.Usage{Spaces: 8, Bytes: 80, Pages: 100, People: 1}
 	if got := NearPerson(u, Person{Spaces: n(10), Bytes: n(100), Pages: n(100)}); fmt.Sprint(got) != "[spaces bytes pages]" {
-		t.Fatalf("at 90 %% and at the limit are near: %v", got)
+		t.Fatalf("at 80 %% and at the limit are near: %v", got)
 	}
-	if got := NearPerson(store.Usage{Bytes: 89}, Person{Bytes: n(100)}); got != nil {
-		t.Fatalf("89 %% is not near: %v", got)
+	if got := NearPerson(store.Usage{Bytes: 79}, Person{Bytes: n(100)}); got != nil {
+		t.Fatalf("79 %% is not near: %v", got)
 	}
 	if got := NearPerson(store.Usage{Bytes: 101}, Person{Bytes: n(100)}); got != nil {
 		t.Fatalf("over is not near: %v", got)
@@ -336,7 +336,7 @@ func TestNearMeansNinetyPercentWithoutBeingOver(t *testing.T) {
 	if got := NearPerson(store.Usage{}, Person{Spaces: n(0), Bytes: nil}); got != nil {
 		t.Fatalf("a limit of 0 or none has no near: %v", got)
 	}
-	if got := NearTenant(store.Usage{People: 9}, Tenant{People: n(10)}); fmt.Sprint(got) != "[people]" {
+	if got := NearTenant(store.Usage{People: 8}, Tenant{People: n(10)}); fmt.Sprint(got) != "[people]" {
 		t.Fatalf("%v", got)
 	}
 }
@@ -377,9 +377,9 @@ func TestNearIsStoredAndClearedWithoutAuditing(t *testing.T) {
 			}
 			return fmt.Sprint(u.Over), fmt.Sprint(u.Near)
 		}
-		measure(95)
+		measure(85)
 		if o, nr := marks(); o != "[]" || nr != "[bytes]" {
-			t.Fatalf("at 95: over %s near %s", o, nr)
+			t.Fatalf("at 85: over %s near %s", o, nr)
 		}
 		mu.Lock()
 		got := len(*rows)
