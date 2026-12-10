@@ -233,6 +233,9 @@ type appRecord struct {
 	// AnyAccount says whether the App can be installed on any account; nil when
 	// GitHub did not say and nothing shows it.
 	AnyAccount *bool `json:"anyAccount,omitempty"`
+	// Events are the webhook events the App subscribes to, as GitHub said when
+	// the App was saved and in the daily look (nil: not known).
+	Events []string `json:"events,omitempty"`
 }
 
 type gapRec struct {

@@ -31,6 +31,19 @@ const WebhookPath = "/api/github/webhook"
 // repositories it reaches; 2 MiB is some 15,000 of them.
 const MaxWebhookBody = 2 << 20
 
+// MaxPushBody bounds the body of a push event (GitHub sends up to 25 MiB).
+const MaxPushBody = 25 << 20
+
+// AppID is the id of the App the server keeps, "" when there is none: GitHub
+// names it in X-GitHub-Hook-Installation-Target-ID of every delivery.
+func (s *Service) AppID(ctx context.Context) (string, error) {
+	st, err := s.state(ctx)
+	if err != nil || st == nil {
+		return "", err
+	}
+	return st.rec.AppID, nil
+}
+
 // WebhookURL is where GitHub sends the App's events; "" without a public URL.
 func (s *Service) WebhookURL() string {
 	if s.opt.PublicURL == "" {
@@ -59,12 +72,15 @@ type Uninstalled struct {
 type WebhookResult struct {
 	Claimed     []Claimed
 	Uninstalled *Uninstalled
+	// Push is a push to a branch (5.6): the caller wakes the spaces that follow
+	// it. Nothing else of a push event is read.
+	Push *PushEvent
 }
 
 // Webhook takes one delivery of GitHub's webhook: its X-GitHub-Event, its
 // X-Hub-Signature-256 and its body. The signature is checked, with the App's
 // webhook secret and in constant time, before anything of the body is read.
-// Events other than installation's created, deleted, suspend, unsuspend
+// Events other than `push` (see ParsePush) and installation's created, deleted, suspend, unsuspend
 // and new_permissions_accepted do nothing. A created
 // event is taken only when the caller's NewInstalls hook says so (the site's
 // switch); a deleted one always is. A pending claim it completes is asked of
@@ -82,6 +98,12 @@ func (s *Service) Webhook(ctx context.Context, event, signature string, body []b
 		return nil, errf(http.StatusUnauthorized, "unauthenticated", "The delivery's signature does not match the App's webhook secret.")
 	}
 	res := &WebhookResult{}
+	if event == "push" {
+		if ref, after, repo, ok := ParsePush(body); ok && repo > 0 {
+			res.Push = &PushEvent{RepoID: repo, Ref: ref, After: after}
+		}
+		return res, nil
+	}
 	if event != "installation" {
 		return res, nil
 	}

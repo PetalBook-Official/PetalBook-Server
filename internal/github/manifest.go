@@ -98,6 +98,7 @@ func (s *Service) StartManifest(ctx context.Context, userID string, req connecti
 		Public:             true,
 		RequestOAuthOnInst: true,
 		DefaultPermissions: map[string]string{"administration": "write", "contents": "write", "metadata": "read"},
+		DefaultEvents:      []string{"push"},
 	}
 	return &connections.ManifestStart{URL: s.c.ManifestURL(org, state), Manifest: m, Binding: binding}, nil
 }

@@ -158,6 +158,10 @@ type Fake struct {
 	// admins are the accounts that are administrators of the host.
 	admins map[string]bool
 	hook   func(method, path string)
+	hooks  map[int64]*Hook
+	// HookLimit makes a repository refuse more hooks than this (422), as GitHub and GitLab do at their limits; 0: none.
+	HookLimit int
+	hookTests int
 }
 
 // NewGitLab starts a fake GitLab.
@@ -172,7 +176,7 @@ func newFake(t testing.TB, clock Clocker, kind string) *Fake {
 		clock = SystemClock()
 	}
 	f := &Fake{t: t, Clock: clock, Kind: kind, ClientID: "fake-client-id-" + kind, ClientSecret: "fake-client-secret-" + kind + "-0123456789", nextID: 100,
-		users: map[string]*User{}, groups: map[string]*Group{}, repos: map[string]*Repo{}, access: map[string]*accessToken{}, refresh: map[string]*refreshToken{},
+		users: map[string]*User{}, hooks: map[int64]*Hook{}, groups: map[string]*Group{}, repos: map[string]*Repo{}, access: map[string]*accessToken{}, refresh: map[string]*refreshToken{},
 		codes: map[string]*code{}, gone: map[string]bool{}, admins: map[string]bool{}, gitRoot: t.TempDir()}
 	switch kind {
 	case "gitlab":

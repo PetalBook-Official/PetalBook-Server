@@ -33,7 +33,37 @@ func (s *server) githubWebhook(c *call) {
 	if !ok {
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, github.MaxWebhookBody))
+	// A push event may be larger than the others (up to 25 MiB, GitHub's own cap).
+	limit := int64(github.MaxWebhookBody)
+	if c.r.Header.Get("X-GitHub-Event") == "push" {
+		// Nothing unauthenticated is read before it looks like GitHub's: the address
+		// is held to its limit, the signature header is well formed and the delivery
+		// is for this App (a push body may be 25 MiB, and the HMAC needs all of it).
+		if wait, ok := s.hookAddrGate.Take(s.auth.ClientAddr(c.r)); !ok {
+			c.w.Header().Set("Retry-After", retrySeconds(wait))
+			writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Too many deliveries from this address; wait a moment.")
+			return
+		}
+		appID, err := svc.AppID(c.r.Context())
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		if appID == "" {
+			writeError(c.w, http.StatusConflict, "provider_not_configured", "This server keeps no GitHub App: no delivery is believed.")
+			return
+		}
+		if !githubapp.WellFormedSignature(c.r.Header.Get(githubapp.SignatureHeader)) || c.r.Header.Get("X-GitHub-Hook-Installation-Target-ID") != appID {
+			writeError(c.w, http.StatusUnauthorized, "unauthenticated", "The delivery is not signed for this App.")
+			return
+		}
+		limit = github.MaxPushBody
+		if !takeReader(c, s.appPool) {
+			return
+		}
+		defer dropReader(s.appPool)
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, limit))
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
@@ -63,6 +93,13 @@ func (s *server) githubWebhook(c *call) {
 	if err != nil {
 		s.refuse(c.w, err)
 		return
+	}
+	if p := res.Push; p != nil && s.spaces != nil && !s.single && s.spaces.PushEnabled() {
+		// A push: the spaces that follow that branch through an installation are told.
+		if _, err := s.spaces.AppPush(c.r.Context(), p.RepoID, p.Ref, p.After); err != nil {
+			s.fail(c.w, err)
+			return
+		}
 	}
 	for _, cl := range res.Claimed {
 		s.audit(c, auth.AuditEvent{Kind: "github_installation_connected", Actor: cl.ClaimedBy, User: cl.Owner.UserID, Tenant: cl.Owner.TenantID,

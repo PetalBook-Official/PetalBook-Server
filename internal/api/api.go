@@ -185,6 +185,11 @@ type server struct {
 	peopleGate, batchGate *ratelimit.Bucket
 	// avatarGate limits the changes of pictures and logos per person (avatars.go).
 	avatarGate *ratelimit.Bucket
+	// hookGate limits the deliveries of the webhooks of spaces' remotes per address (hooks.go).
+	hookGate, hookAddrGate *ratelimit.Bucket
+	// hookPool and appPool bound the bodies of the hooks and of the App's push
+	// events read at once (hooks.go).
+	hookPool, appPool chan struct{}
 	// credGate holds each API token and OAuth grant to limits.credentialPerMinute (limits.go).
 	credGate *ratelimit.Bucket
 	// Background work (the bulk jobs) is started with goBg: it runs with bgCtx,
@@ -349,6 +354,9 @@ func New(opt Options) *Handler {
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
+	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
+	s.hookAddrGate = ratelimit.NewBucket(maxGateKeys, hookAddrPerMinute, hookAddrPerMinute, now).OnFull(ratelimit.Overflow)
+	s.hookPool, s.appPool = make(chan struct{}, hookReaders), make(chan struct{}, appReaders)
 	if opt.OAuth != nil && opt.Auth != nil {
 		// The audit row of a grant: its id exists only when the client exchanges the code the person approved.
 		opt.OAuth.OnGrantCreated(func(g oauth.GrantCreated) {

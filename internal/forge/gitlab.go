@@ -257,3 +257,33 @@ func commonName(s string) bool {
 }
 
 var errNotThisPlatform = errors.New("the host does not answer as this kind of platform")
+
+// createHook: a project hook for push events of one branch (REST API v4,
+// POST /projects/:id/hooks). GitLab sends the secret as it is in X-Gitlab-Token.
+func (gitlab) createHook(ctx context.Context, c *client, tok string, repoID int64, _, _, hookURL, secret, branch string) (string, error) {
+	body := map[string]any{"url": hookURL, "token": secret, "push_events": true, "push_events_branch_filter": branch,
+		"enable_ssl_verification": true, "issues_events": false, "merge_requests_events": false, "tag_push_events": false}
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if _, err := c.do(ctx, request{method: http.MethodPost, path: "/api/v4/projects/" + idString(repoID) + "/hooks", bearer: tok, body: body, kind: "create_hook"}, &out); err != nil {
+		return "", err
+	}
+	if out.ID == 0 {
+		return "", errNotThisPlatform
+	}
+	return idString(out.ID), nil
+}
+
+func (gitlab) deleteHook(ctx context.Context, c *client, tok string, repoID int64, _, _, id string) error {
+	_, err := c.do(ctx, request{method: http.MethodDelete, path: "/api/v4/projects/" + idString(repoID) + "/hooks/" + url.PathEscape(id), bearer: tok, kind: "delete_hook"}, nil)
+	if isStatus(err, http.StatusNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (gitlab) testHook(ctx context.Context, c *client, tok string, repoID int64, _, _, id string) error {
+	_, err := c.do(ctx, request{method: http.MethodPost, path: "/api/v4/projects/" + idString(repoID) + "/hooks/" + url.PathEscape(id) + "/test/push_events", bearer: tok, kind: "test_hook"}, nil)
+	return err
+}

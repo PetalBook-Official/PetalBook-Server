@@ -449,7 +449,8 @@ func runServe(ctx context.Context, c serveConfig) error {
 			CommitIdle: c.commitIdle, CommitMax: c.commitMax, Logger: log,
 			MaxSpaces: c.maxSpaces, IdleAfter: c.spaceIdle, MaxOpen: c.maxOpenSpaces, MemoryBudget: int64(c.openSpacesMB) << 20,
 			PullInterval: c.pullInterval, NetTimeout: c.remoteTimeout, Secrets: box, Connections: conns,
-			RemotePolicy: gitstore.Policy{Hosts: c.remoteHosts, AllowUnsafe: c.remoteUnsafe}, HostsFromFlag: c.hostsSet}); err != nil {
+			RemotePolicy: gitstore.Policy{Hosts: c.remoteHosts, AllowUnsafe: c.remoteUnsafe}, HostsFromFlag: c.hostsSet,
+			PushURL: cfg.publicURL, AppPush: ghs.PushOn}); err != nil {
 			return err
 		}
 		fgs.SetHostAllowed(mgr.HostAllowed)
@@ -575,6 +576,9 @@ func runServe(ctx context.Context, c serveConfig) error {
 		run(linkTokens.Run)
 		run(dom.Run)
 		run(fgs.RunReload)
+		if mgr.PushEnabled() {
+			run(func(ctx context.Context) { ghs.RunEvents(ctx, 0) })
+		}
 	}
 	if svc != nil {
 		run(svc.Run)

@@ -47,3 +47,14 @@ type InstallationEvent struct {
 	} `json:"installation"`
 	Sender Account `json:"sender"`
 }
+
+// WellFormedSignature reports whether header looks like SignatureHeader's value
+// ("sha256=" and 64 hex digits), whatever it signs: a cheap check before a body is read.
+func WellFormedSignature(header string) bool {
+	hexSig, ok := strings.CutPrefix(header, "sha256=")
+	if !ok || len(hexSig) != 2*sha256.Size {
+		return false
+	}
+	_, err := hex.DecodeString(hexSig)
+	return err == nil
+}

@@ -67,6 +67,9 @@ type RemoteView struct {
 	Rewritten   *Rewritten
 	Provider    string          // the provider the remote goes through; "git" for a plain address
 	Connection  *ConnectionView // CredType "connection"
+	// Updates says how the space learns of changes made on the remote: told of
+	// each push, or polling (and why).
+	Updates Updates
 }
 
 // ConnectionView is the connection credential of a remote, as the API shows it.
@@ -184,6 +187,7 @@ func (m *Manager) remoteOptions(id string, r *store.Remote) *space.RemoteOptions
 		OnStatus:   m.persistStatus(id),
 		NetTimeout: m.opt.NetTimeout, FetchFresh: m.opt.FetchFresh, FailFast: m.opt.FailFast,
 		Runner: m.watchFilter(r.URL, m.opt.RemoteRunner), AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe,
+		OnPush: func(commit string) { m.notePush(id, commit) },
 		// What is known of the host, from memory; a connection asks the host
 		// first when it has not been asked (connectRemote).
 		Partial: m.partialCached(r.URL),
@@ -315,6 +319,17 @@ func (m *Manager) viewOf(h *Handle, r *store.Remote) *RemoteView {
 	}
 	if r.CredType == CredConnection {
 		v.Connection = m.connectionView(r)
+	}
+	if !m.PushEnabled() {
+		v.Updates = Updates{Mode: UpdatesPoll, Reason: ReasonNoPublicURL}
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		p, err := store.GetRemotePush(ctx, m.opt.Store.Q(), r.SpaceID)
+		if err != nil {
+			p = nil
+		}
+		v.Updates = m.updatesOf(ctx, r, p)
+		cancel()
 	}
 	if r.CredType == CredSSH {
 		v.PublicKey = r.PubKey
@@ -626,6 +641,9 @@ func (m *Manager) Connect(ctx context.Context, h *Handle, req ConnectRequest) (*
 	m.dropFacts(id) // it follows a remote now: the requirement may be met
 	m.markCache(id, h.Space)
 	m.schedulePull(id)
+	// The hook of the remote it followed goes, and the new one gets its own.
+	m.dropHook(ctx, old)
+	m.ensureHook(ctx, &row, true)
 	return m.viewOf(h, &row), nil
 }
 
@@ -670,6 +688,9 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	}
 	if err := h.Space.Disconnect(); err != nil {
 		return err
+	}
+	if old, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); err == nil {
+		m.dropHook(ctx, old)
 	}
 	if err := store.DeleteRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); err != nil {
 		return err
@@ -765,6 +786,7 @@ func (m *Manager) pullDue(ctx context.Context) {
 	now := m.opt.Now()
 	var due []*opening
 	ids := map[*opening]string{}
+	sched := map[*opening]bool{}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -786,7 +808,10 @@ func (m *Manager) pullDue(ctx context.Context) {
 			e.nextPull = time.Time{}
 			continue
 		}
-		e.nextPull = now.Add(jittered(m.opt.PullInterval))
+		e.nextPull = now.Add(jittered(m.opt.PullInterval)) // until this pull says when the next is due
+		e.pushed = false
+		sched[e] = e.scheduled
+		e.scheduled = false
 		e.refs++
 		due = append(due, e)
 		ids[e] = id
@@ -812,19 +837,34 @@ func (m *Manager) pullDue(ctx context.Context) {
 				return
 			}
 			var ue *space.UnavailableError
+			before, _ := e.sp.Remote()
 			if err := e.sp.Pull(ctx, false); err != nil && !errors.As(err, &ue) && ctx.Err() == nil && !errors.Is(err, space.ErrClosed) {
 				m.log.Warn("pulling a remote failed", "error", err)
+			}
+			// A pull the interval asked for that finds commits no delivery had
+			// announced: the notifications of this space cannot be trusted.
+			if after, ok := e.sp.Remote(); ok && sched[e] && after.LastGood != "" && after.LastGood != before.LastGood && !m.ownPush(ids[e], after.LastGood) {
+				m.noteMissed(ctx, ids[e])
 			}
 			m.refreshIcon(ctx, ids[e], e.sp)
 			m.refreshName(ctx, ids[e], e.sp)
 			if e.sp.Assets() != nil {
 				m.refreshAssets(ids[e], e.sp)
 			}
+			// A space told of pushes is pulled again only as a safety net.
+			iv := m.pullIntervalOf(ctx, ids[e])
+			m.mu.Lock()
+			if !e.pushed {
+				e.nextPull, e.scheduled = m.opt.Now().Add(jittered(iv)), true
+			}
+			m.mu.Unlock()
 			// A space whose connection does not work is looked at again
 			// only now and then; fixing the cause wakes it (ConnectionFixed).
 			if st, ok := e.sp.Remote(); ok && st.State == space.RemoteError && space.IsConnectionKind(st.Kind) {
 				m.mu.Lock()
-				e.nextPull = m.opt.Now().Add(jittered(m.opt.ConnectionRetry))
+				if !e.pushed {
+					e.nextPull = m.opt.Now().Add(jittered(m.opt.ConnectionRetry))
+				}
 				m.mu.Unlock()
 			}
 		}()

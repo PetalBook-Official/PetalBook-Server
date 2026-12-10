@@ -30,6 +30,8 @@ type AppInfo struct {
 	// Public says whether the App can be installed on any account (nil: GitHub
 	// did not say).
 	Public *bool `json:"public"`
+	// Events are the webhook events the App subscribes to ("push", ...).
+	Events []string `json:"events"`
 }
 
 // Installation is one place the App is installed.
@@ -374,6 +376,8 @@ type Manifest struct {
 	Public             bool              `json:"public"`
 	RequestOAuthOnInst bool              `json:"request_oauth_on_install"`
 	DefaultPermissions map[string]string `json:"default_permissions"`
+	// DefaultEvents are the webhook events the App asks for ("push": 5.6).
+	DefaultEvents []string `json:"default_events,omitempty"`
 }
 
 // ManifestHook is the manifest's webhook: where GitHub sends its events.

@@ -78,6 +78,16 @@ type driver interface {
 	repos(ctx context.Context, c *client, tok string, page int, q string) ([]repoInfo, int, error)
 	getRepo(ctx context.Context, c *client, tok, owner, name string) (*repoInfo, error)
 
+	// createHook makes a push webhook on a repository (repoID is the platform's
+	// id, owner and name its path) and returns the platform's id of it;
+	// deleteHook deletes it. A platform that does not let the credential do it
+	// answers with a StatusError of 401, 403 or 404.
+	createHook(ctx context.Context, c *client, tok string, repoID int64, owner, name, hookURL, secret, branch string) (string, error)
+	deleteHook(ctx context.Context, c *client, tok string, repoID int64, owner, name, id string) error
+
+	// testHook asks the platform to send a test delivery of a hook.
+	testHook(ctx context.Context, c *client, tok string, repoID int64, owner, name, id string) error
+
 	validOwner(s string) bool
 	validName(s string) bool
 	// maxOwnerDepth is how many path segments an owner may have (1 on a platform
