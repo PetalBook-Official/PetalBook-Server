@@ -28,9 +28,17 @@ const (
 	// LegalVersion names the version of a layer's terms: when it changes, everyone
 	// the layer applies to agrees again (5.14). At most MaxLegalVersion characters.
 	LegalVersion = "legal.version"
-	DailyOwn     = "daily.own"
-	DailyAPI     = "daily.api"
-	DailyDefault = "daily.default"
+
+	// AdminViewAsNotify is whether the person is told that an administrator views
+	// the app as them: "none", "after" (told when the view starts) or "before"
+	// (asked first). AdminViewAsApproval is whether a view as a person, and an
+	// administrator's export of a person's data, needs a second administrator's
+	// approval (5.14, part 4). Site and tenant.
+	AdminViewAsNotify   = "admin.viewAs.notify"
+	AdminViewAsApproval = "admin.viewAs.approval"
+	DailyOwn            = "daily.own"
+	DailyAPI            = "daily.api"
+	DailyDefault        = "daily.default"
 
 	// AttachmentsAutoCleanup is whether the server removes, once a day, the
 	// attachments of a space that no page refers to, and AttachmentsAutoCleanupDays
@@ -300,6 +308,13 @@ const (
 	QuotaPagesPerPerson  = "quota.pagesPerPerson"
 )
 
+// The values of AdminViewAsNotify, loosest first.
+const (
+	ViewAsNone   = "none"
+	ViewAsAfter  = "after"
+	ViewAsBefore = "before"
+)
+
 // The values of RegistrationMode, loosest first. open: any way of making an
 // account works. invite: only a holder of an invite link makes one (an
 // organisation's own email-domain join keeps working: its administrators chose
@@ -329,6 +344,11 @@ func baseDefinitions() []*Def {
 		{Key: LegalTermsURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
 		{Key: LegalPrivacyURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
 		{Key: LegalVersion, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkLegalVersion},
+		// The safeguards of administrators' views of people (5.14, part 4): a tenant may
+		// only tighten the site's notice, and the site decides whether it may turn the
+		// approval off.
+		{Key: AdminViewAsNotify, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: ViewAsNone, Choices: []string{ViewAsNone, ViewAsAfter, ViewAsBefore}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: AdminViewAsApproval, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}, Strict: StrictHigher},
 		// What a space may do with the daily text (2.3's allow switches).
 		{Key: DailyOwn, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: DailyAPI, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: true, Lower: Lower{Mode: Allow}},

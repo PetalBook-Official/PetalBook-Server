@@ -13,8 +13,8 @@ import (
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
-	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -42,13 +42,6 @@ const (
 	maxViewsAs = 10000
 )
 
-// notifyViewedPerson says whether the person is told that an administrator
-// viewed the app as them. OWNER DECISION PENDING (docs/design/3-6-c.md
-// section 11, question 3; recommended: no). The notification kind
-// (store.NotifyViewedAs, notify.ViewedAs) and its texts exist, so telling the
-// person is this one line.
-const notifyViewedPerson = false
-
 // viewAs is one open view.
 type viewAs struct {
 	id      string
@@ -62,6 +55,8 @@ type viewAs struct {
 	// scope is the tenant the administrator acted in when they opened it ("" for
 	// their own scope): their keys are narrowed to it on every request.
 	scope string
+	// tenant is the organisation the view belongs to: its rows (started, ended) carry it.
+	tenant string
 	// capacity is what the administrator acted as (auditlog.Capacity*).
 	capacity string
 	until    time.Time
@@ -80,11 +75,13 @@ func newViewAsTable() *viewAsTable {
 
 // open stores v under a new id, in place of the view its session had open.
 func (t *viewAsTable) open(v viewAs, now time.Time) *viewAs {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic("api: no randomness: " + err.Error())
+	if v.id == "" {
+		var b [16]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			panic("api: no randomness: " + err.Error())
+		}
+		v.id = "va_" + hex.EncodeToString(b[:])
 	}
-	v.id = "va_" + hex.EncodeToString(b[:])
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if old, ok := t.bySession[v.session]; ok {
@@ -128,6 +125,17 @@ func (t *viewAsTable) get(id, session string, now time.Time) (*viewAs, bool) {
 		return nil, false
 	}
 	return v, v.session == session
+}
+
+// ofSession is the view session has open if it is about target and has not ended.
+func (t *viewAsTable) ofSession(session, target string, now time.Time) (*viewAs, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	v, ok := t.byID[t.bySession[session]]
+	if !ok || v.target.ID != target || !v.until.After(now) {
+		return nil, false
+	}
+	return v, true
 }
 
 // end ends the view of session, if it is about target; it returns it.
@@ -357,12 +365,32 @@ func (s *server) adminStartViewAs(c *call) {
 	if c.scope.narrowed {
 		scope = c.scope.tenant
 	}
-	v := s.viewsAs.open(viewAs{session: c.p.SessionID, viewer: c.user().ID, viewerName: c.user().Name, target: *u,
-		scope: scope, capacity: c.scope.capacity, until: s.now().Add(viewAsTTL)}, s.now())
-	if err := s.viewAsStarted(c, v, reason); err != nil {
-		s.viewsAs.drop(v.id)
-		s.fail(c.w, err)
+	// The safeguards: a second administrator's approval, the person's consent (viewrequests.go). A
+	// request that waits answers here; one that goes on is the approved request, or none.
+	held, pol, ok := s.gateViewAs(c, u, reason)
+	if !ok {
 		return
+	}
+	var v *viewAs
+	if held != nil {
+		started, _, err := s.startViewFrom(c.r.Context(), c.r, *held, []string{store.AccessReady}, "", s.now())
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		if started == nil {
+			approvalPending(c.w, held.ID)
+			return
+		}
+		v = started
+	} else {
+		v = s.viewsAs.open(viewAs{session: c.p.SessionID, viewer: c.user().ID, viewerName: c.user().Name, target: *u, tenant: pol.tenant,
+			scope: scope, capacity: c.scope.capacity, until: s.now().Add(viewAsTTL)}, s.now())
+		if err := s.viewAsStarted(c, v, reason, pol); err != nil {
+			s.viewsAs.drop(v.id)
+			s.fail(c.w, err)
+			return
+		}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		ID    string `json:"id"`
@@ -370,24 +398,13 @@ func (s *server) adminStartViewAs(c *call) {
 	}{v.id, rfc3339(v.until)})
 }
 
-// viewAsStarted writes the row of a view that opened, and tells the person
-// when notifyViewedPerson says so (one transaction for both).
-func (s *server) viewAsStarted(c *call, v *viewAs, reason string) error {
+// viewAsStarted writes the row of a view that opened with no request waiting (none of the
+// safeguards held it), and tells the person when the notice is "after" (one transaction for both).
+func (s *server) viewAsStarted(c *call, v *viewAs, reason string, pol viewPolicy) error {
 	if s.auth == nil {
 		return nil
 	}
-	var to []string
-	if notifyViewedPerson {
-		to = []string{v.target.ID}
-	}
-	return notify.WithAudit(c.r.Context(), s.opt.Store.Q(), notify.ViewedAs, notify.Entry{
-		Actor: v.viewer, User: v.target.ID, IP: s.auth.ClientAddr(c.r), Tenant: store.DefaultTenantID,
-		Detail:  map[string]any{"viewAs": v.id, "reason": reason, "until": rfc3339(v.until)},
-		To:      to,
-		Ref:     v.id,
-		Payload: map[string]string{"by": v.viewerName, "reason": reason, "until": rfc3339(v.until)},
-		Now:     s.now(),
-	})
+	return s.viewAsRows(c.r.Context(), s.opt.Store.Q(), c.r, v, reason, pol.tenant, pol.notify == settings.ViewAsAfter, nil)
 }
 
 // adminEndViewAs ends the session's view of the person.
@@ -396,8 +413,20 @@ func (s *server) adminEndViewAs(c *call) {
 	if !ok {
 		return
 	}
+	// A request that is waiting (for an approval, for the person) is withdrawn.
+	if c.p.SessionID != "" {
+		if r, ok, err := s.viewRequestFor(c, u.ID); err != nil {
+			s.fail(c.w, err)
+			return
+		} else if ok {
+			if _, err := store.MoveAccessRequest(c.r.Context(), s.opt.Store.Q(), r.ID, []string{store.AccessApproval, store.AccessConsent, store.AccessReady}, store.AccessExpired, time.Time{}, store.AccessChange{}); err != nil {
+				s.fail(c.w, err)
+				return
+			}
+		}
+	}
 	if v, ok := s.viewsAs.end(c.p.SessionID, u.ID); ok && c.p.SessionID != "" {
-		s.audit(c, auth.AuditEvent{Kind: "view_as_ended", Actor: v.viewer, User: v.target.ID, Tenant: store.DefaultTenantID,
+		s.audit(c, auth.AuditEvent{Kind: "view_as_ended", Actor: v.viewer, User: v.target.ID, Tenant: v.tenant,
 			Capacity: v.capacity, Detail: map[string]any{"viewAs": v.id}})
 	}
 	c.w.WriteHeader(http.StatusNoContent)

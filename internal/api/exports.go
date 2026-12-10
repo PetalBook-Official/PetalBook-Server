@@ -129,6 +129,12 @@ func (s *server) adminCreateExport(c *call) {
 	if !s.readJSON(c.w, c.r, &req, false) {
 		return
 	}
+	// An export of a person's data may wait for a second administrator (viewrequests.go); the request
+	// is found again by what was asked, before the person's spaces are added to it.
+	person, personKey := "", ""
+	if req.User != nil && *req.User != "" {
+		person, personKey = *req.User, exportKey(c, *req.User, req.Spaces, req.Items, req.History)
+	}
 	if req.User != nil && *req.User != "" && !s.exportUserSources(c, &req.Spaces, &req.Items, *req.User) {
 		return
 	}
@@ -174,9 +180,20 @@ func (s *server) adminCreateExport(c *call) {
 			tenant = t
 		}
 	}
+	var approved *store.AccessRequest
+	if person != "" {
+		var ok bool
+		if approved, ok = s.gateExport(c, person, personKey, exportBodyOf(sources, req.History)); !ok {
+			return
+		}
+	}
 	e, err := s.spaces.StartExport(c.r.Context(), spaces.ExportRequest{TenantID: tenant, By: c.user().ID, ByName: c.user().Username, Capacity: c.scope.capacity, Sources: sources, History: req.History,
 		SiteOnly: exportSiteOnly(c.siteWide(authz.TenantDataExport), req.History, personal, len(tenants))})
 	if err != nil {
+		if approved != nil {
+			// The export did not start: the approval was not used.
+			s.giveBackApproval(c, *approved)
+		}
 		s.fail(c.w, err)
 		return
 	}
@@ -188,7 +205,11 @@ func (s *server) adminCreateExport(c *call) {
 			ids = append(ids, src.Item)
 		}
 	}
-	s.auditRow(c, "export_created", tenant, map[string]any{"export": e.ID, "spaces": ids, "history": req.History})
+	detail := map[string]any{"export": e.ID, "spaces": ids, "history": req.History}
+	if approved != nil {
+		detail["approvedBy"], detail["approval"] = s.userRef(c.r.Context(), approved.Approver), approved.ID
+	}
+	s.auditRow(c, "export_created", tenant, detail)
 	writeJSON(c.w, http.StatusAccepted, struct {
 		Job jobResp `json:"job"`
 	}{jobOf(e)})

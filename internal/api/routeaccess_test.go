@@ -84,6 +84,15 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/session/handoff":                 {"ok", "ok", "ok", "403 token_scope"},
 	"GET /auth/handoff":                         {"ok", "ok", "ok", "403 token_scope"},
 	"POST /auth/handoff":                        {"ok", "ok", "ok", "403 token_scope"},
+	// Safeguards of views and exports (5.14, part 4): the approvals are for those who hold a key of a view or of an export (the
+	// handler decides who may see or decide each request: nobody sees another's), the person's answers are a session's own; the state of one's own view
+	// asks the same key as starting it; no token does any of it.
+	"GET /api/admin/approvals":          {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/approvals/{id}":     {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/approvals/{id}":    {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/me/view-requests":         {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/me/view-requests/{id}":   {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/admin/users/{id}/view-as": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// Public pages (5.11): making a page public and setting how a space is published are the manage role's (publish.page);
 	// whoever reads the space sees the settings; the administrators' takedown asks tenant.spaces.manage; no token does any of it.
 	"PUT /api/spaces/{space}/pages/{id}/publish":               {"ok", "ok", "403 no_permission", "403 token_scope"},

@@ -1893,3 +1893,45 @@ CREATE TABLE mail_outbox (
   queued    BIGINT NOT NULL
 );
 CREATE INDEX mail_outbox_queued ON mail_outbox(queued);
+
+-- A view as a person or an administrator's export of a person's data that waits
+-- for a second administrator's approval, for the person's consent, or for the
+-- requester to go on (5.14, part 4; Core's docs/api.md "Administrators' views of
+-- people"). The id of a view is the id of its request (va_..); an approval's is
+-- ap_.. (kind export). state is approval (waits for an
+-- administrator), consent (a view waits for the person), ready (approved: the
+-- requester's same request goes on), started (the view started, or the export was
+-- made: the request is used up), denied, declined or expired. expires is the
+-- deadline of the stage the request is in (24 hours); a consent that is not
+-- answered by it starts the view. key says which request it is (the person for a
+-- view, a hash of the body and the scope it was asked in for an export) so that the same request finds it again.
+-- scope_wide: the requester held the key across the site (the approver must too).
+-- notify is admin.viewAs.notify when the request was made (none, after, before).
+-- body (an export): what it would export, as JSON ({"spaces": [{"id", "name"}], "items": [..],
+-- "history"}), for the approver to see.
+CREATE TABLE access_requests (
+  id           TEXT COLLATE "C" PRIMARY KEY,
+  tenant_id    TEXT COLLATE "C" NOT NULL,
+  kind         TEXT COLLATE "C" NOT NULL CHECK (kind IN ('view_as', 'export')),
+  requester    TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subject      TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key          TEXT COLLATE "C" NOT NULL,
+  reason       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  session_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  scope        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  capacity     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  scope_wide   BIGINT NOT NULL DEFAULT 0,
+  notify       TEXT COLLATE "C" NOT NULL DEFAULT 'none',
+  state        TEXT COLLATE "C" NOT NULL CHECK (state IN ('approval', 'consent', 'ready', 'started', 'denied', 'declined', 'expired')),
+  approver     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  consent      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created      BIGINT NOT NULL,
+  expires      BIGINT NOT NULL,
+  decided      BIGINT,
+  started      BIGINT,
+  body         TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+CREATE INDEX access_requests_requester ON access_requests(requester, kind, key, created DESC);
+CREATE INDEX access_requests_subject ON access_requests(subject, state);
+CREATE INDEX access_requests_tenant ON access_requests(tenant_id, state, created);
+CREATE INDEX access_requests_created ON access_requests(created);

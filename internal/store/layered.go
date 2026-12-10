@@ -285,3 +285,23 @@ func RuleBoundaries(ctx context.Context, q Q, after, upTo time.Time) ([]RuleBoun
 	}
 	return out, nil
 }
+
+// LayerIDsWithKey lists the ids of a layer that have a record of key (any
+// source): the tenants that set audit.retentionDays, say. Read by a daily job,
+// so a scan of the table is enough.
+func LayerIDsWithKey(ctx context.Context, q Q, layer, key string) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT DISTINCT layer_id FROM layered_settings WHERE layer = ? AND key = ?`, layer, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
