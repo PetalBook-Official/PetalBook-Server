@@ -617,6 +617,9 @@ func (s *Store) DeleteTenant(ctx context.Context, id string) error {
 		if _, err := q.Exec(ctx, `DELETE FROM terms_notices WHERE layer = ?`, id); err != nil {
 			return err
 		}
+		if _, err := q.Exec(ctx, `DELETE FROM access_requests WHERE tenant_id = ?`, id); err != nil {
+			return err
+		}
 		// The providers the tenant owns go (their linked accounts with them); one that
 		// put new accounts here goes back to the default tenant.
 		if err := deleteProviderRows(ctx, q, `owner = ?`, id); err != nil {

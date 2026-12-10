@@ -213,6 +213,12 @@ var registered = []Kind{
 	{Name: "page_viewed", Category: Data},
 	{Name: "view_as_started", Sensitive: true, Category: Data},
 	{Name: "view_as_ended", Category: Data},
+	// A view that waits for the person's consent was asked, and the person declined it; a view or an
+	// export of a person's data that waits for a second administrator, and the answer (5.14).
+	{Name: "view_as_requested", Sensitive: true, Category: Data},
+	{Name: "view_as_declined", Category: Data},
+	{Name: "approval_requested", Category: Data},
+	{Name: "approval_decided", Sensitive: true, Category: Data},
 	{Name: "export_created", Category: Data},
 	{Name: "export_deleted", Category: Data},
 	{Name: "export_downloaded", Category: Data},

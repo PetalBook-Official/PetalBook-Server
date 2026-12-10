@@ -129,6 +129,14 @@ func needsAny(k authz.Key, more ...authz.Key) access {
 	return a
 }
 
+// needsOneOf is needsAny for keys of different features, for a route that belongs to none: any one of the keys admits the
+// caller (each with its own feature, which allow checks), and the handler narrows what each shows (the approvals).
+func needsOneOf(k authz.Key, more ...authz.Key) access {
+	a := needs(k)
+	a.feature, a.alwaysOn, a.orKeys = "", true, more
+	return a
+}
+
 // orSite adds a site key that admits the caller too, for a route a site role
 // may follow (the jobs: a role that holds only site.audit.purge follows its
 // purge). The key must be of no feature; the handler narrows what it shows.
@@ -336,7 +344,15 @@ var routeTable = []route{
 	{"DELETE", "/api/admin/spaces/{space}", needs(authz.TenantSpacesDelete).always(), true, false, false, (*server).adminDeleteSpace},
 	{"GET", "/api/admin/spaces/{space}/deletion", needs(authz.TenantSpacesDelete).always(), true, false, false, (*server).adminSpaceDeletion},
 	{"POST", "/api/admin/users/{id}/view-as", needs(authz.TenantUsersViewAs), true, false, false, (*server).adminStartViewAs},
+	{"GET", "/api/admin/users/{id}/view-as", needs(authz.TenantUsersViewAs), true, false, false, (*server).adminViewAsState},
 	{"DELETE", "/api/admin/users/{id}/view-as", needs(authz.TenantUsersViewAs), true, false, false, (*server).adminEndViewAs},
+	// The safeguards of views and exports (5.14, part 4): either key admits, and the handlers ask the key of the
+	// request's kind in the organisation it belongs to.
+	{"GET", "/api/admin/approvals", needsOneOf(authz.TenantUsersViewAs, authz.TenantDataExport), true, false, false, (*server).listApprovals},
+	{"GET", "/api/admin/approvals/{id}", needsOneOf(authz.TenantUsersViewAs, authz.TenantDataExport), true, false, false, (*server).getApproval},
+	{"POST", "/api/admin/approvals/{id}", needsOneOf(authz.TenantUsersViewAs, authz.TenantDataExport), true, false, false, (*server).decideApproval},
+	{"GET", "/api/me/view-requests", signedIn.always(), true, false, false, (*server).listViewRequests},
+	{"POST", "/api/me/view-requests/{id}", signedIn.always(), true, false, false, (*server).answerViewRequest},
 	{"POST", "/api/admin/spaces/{space}/view", needs(authz.TenantDataView), true, false, false, (*server).adminOpenView},
 	{"DELETE", "/api/admin/spaces/{space}/view", needs(authz.TenantDataView), true, false, false, (*server).adminEndView},
 	{"GET", "/api/admin/recycle", needs(authz.TenantRecycleRead).always(), true, false, false, (*server).adminListRecycle},

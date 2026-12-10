@@ -350,8 +350,16 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/search":   {kind: isoList},
 	"POST /api/spaces":  {kind: isoExempt, reason: "makes a space of the caller's own tenant"},
 
-	"GET /api/users":                       {kind: isoList},
-	"POST /api/admin/users/{id}/view-as":   {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }, body: func(f *tenFx, id string) any { return map[string]any{"reason": "looking"} }},
+	"GET /api/users":                     {kind: isoList},
+	"POST /api/admin/users/{id}/view-as": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }, body: func(f *tenFx, id string) any { return map[string]any{"reason": "looking"} }},
+	"GET /api/admin/users/{id}/view-as":  {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }},
+	// Safeguards of views and exports (5.14, part 4): a request is judged by the key of its kind in the organisation it belongs
+	// to, held by someone else than its requester, and a session of one organisation's host decides nothing (viewsafeguards_test.go).
+	"GET /api/admin/approvals":             {kind: isoExempt, reason: "lists the waiting requests the caller may decide, each judged by the key of its kind in its own organisation (viewsafeguards_test.go)"},
+	"GET /api/admin/approvals/{id}":        {kind: isoExempt, reason: "a request is shown to its requester, or to someone who may decide it in its organisation; another's is not found (viewsafeguards_test.go)"},
+	"POST /api/admin/approvals/{id}":       {kind: isoExempt, reason: "decided only by someone holding the key of its kind in its organisation: another's is not found (viewsafeguards_test.go)"},
+	"GET /api/me/view-requests":            {kind: isoExempt, reason: "the views about the caller's own account"},
+	"POST /api/me/view-requests/{id}":      {kind: isoExempt, reason: "answered only by the person the view is about: another's is not found (viewsafeguards_test.go)"},
 	"DELETE /api/admin/users/{id}/view-as": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }},
 	"POST /api/users/{id}/password":        {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }, body: func(f *tenFx, id string) any { return map[string]any{"password": "a-new-password"} }},
 	"POST /api/users/{id}/password-reset":  {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }, body: func(f *tenFx, id string) any { return map[string]any{} }},

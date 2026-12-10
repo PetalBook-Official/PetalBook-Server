@@ -224,6 +224,21 @@ func (s *Service) AuditRetention(ctx context.Context) store.AuditRetention {
 			p.Mode = m
 		}
 	}
+	num(settings.AuditRetentionDays, &p.ViewDays)
+	// An organisation's own, longer days for the rows of views and exports: the value in
+	// effect of each organisation that has a record (a looser one than the site's is not).
+	if ids, err := store.LayerIDsWithKey(ctx, s.st.Q(), string(settings.Tenant), settings.AuditRetentionDays); err == nil {
+		for _, id := range ids {
+			if e, err := st.Get(ctx, id, settings.AuditRetentionDays); err == nil {
+				if n, ok := e.Value.(int64); ok && int(n) > p.ViewDays {
+					if p.ViewTenantDays == nil {
+						p.ViewTenantDays = map[string]int{}
+					}
+					p.ViewTenantDays[id] = int(n)
+				}
+			}
+		}
+	}
 	for _, c := range auditlog.Categories() {
 		if e, err := st.Get(ctx, "", settings.AuditCategoryKeepDays(c.ID)); err == nil {
 			if n, ok := e.Value.(int64); ok {

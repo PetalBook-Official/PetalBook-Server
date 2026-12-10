@@ -15,6 +15,11 @@ const (
 	AuditKeepMode         = "audit.keepMode"
 	AuditOptionalKeepDays = "audit.optionalKeepDays"
 
+	// AuditRetentionDays is how many days at least the rows of views and exports
+	// are kept (5.14, part 4): site and tenant, 0 leaves them to the general rules.
+	// A tenant may only lengthen the site's.
+	AuditRetentionDays = "audit.retentionDays"
+
 	// AuditDefaultKeepDays is the default of AuditKeepDays.
 	AuditDefaultKeepDays = 90
 	// AuditMaxKeepDays is the most any of the days settings takes (ten years).
@@ -40,6 +45,7 @@ func Definitions() []*Def {
 		defs = append(defs, &Def{Key: c.Setting, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: c.Default, Lower: Lower{Mode: Allow}})
 	}
 	defs = append(defs,
+		&Def{Key: AuditRetentionDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(0), Min: 0, Max: AuditMaxKeepDays, Lower: Lower{Mode: Tighten}, Strict: StrictHigher},
 		&Def{Key: AuditKeepDays, Kind: Limit, Layers: []Layer{Site}, Default: int64(AuditDefaultKeepDays), Min: 0, Max: AuditMaxKeepDays, Lower: Lower{Mode: Allow}, ServerWide: auditWhy},
 		&Def{Key: AuditKeepRows, Kind: Limit, Layers: []Layer{Site}, Default: int64(100_000), Min: 1000, Max: 1_000_000_000, Lower: Lower{Mode: Allow}, ServerWide: auditWhy},
 		&Def{Key: AuditKeepMode, Kind: Choice, Layers: []Layer{Site}, Default: "or", Choices: []string{"or", "and"}, Lower: Lower{Mode: Allow}, ServerWide: auditWhy},

@@ -40,7 +40,9 @@ var (
 	PasswordSet       = Event{store.NotifyPasswordSet, "password_set_by_admin"}
 	EmailReleased     = Event{store.NotifyEmailReleased, "email_released"}
 	ViewedAs          = Event{store.NotifyViewedAs, "view_as_started"}
-	DomainLapsed      = Event{store.NotifyDomainLapsed, "domain_lapsed"}
+	// ViewAsRequested: a view as the person waits for their consent (admin.viewAs.notify "before").
+	ViewAsRequested = Event{store.NotifyViewedAs, "view_as_requested"}
+	DomainLapsed    = Event{store.NotifyDomainLapsed, "domain_lapsed"}
 	// JoinRequested: someone whose address is on a verified domain asks to
 	// join the tenant (3.6 d5); its administrators are told.
 	JoinRequested = Event{store.NotifyJoinRequested, "join_requested"}
@@ -74,6 +76,11 @@ var (
 	JoinDenied    = Event{"", "join_denied"}
 	JoinWithdrawn = Event{"", "join_withdrawn"}
 	JoinCancelled = Event{"", "join_cancelled"}
+	// The safeguards of views and exports (5.14): a request that waits for a second administrator, the answer to it,
+	// and the person declining a view (the other end of ViewAsRequested).
+	ApprovalRequested = Event{"", "approval_requested"}
+	ApprovalDecided   = Event{"", "approval_decided"}
+	ViewDeclined      = Event{"", "view_as_declined"}
 )
 
 // Entry is what happened.

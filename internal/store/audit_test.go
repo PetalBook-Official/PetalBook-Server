@@ -540,3 +540,85 @@ func TestInsertAuditFlagsSensitiveActions(t *testing.T) {
 		}
 	})
 }
+
+// The rows of views and exports are kept for the days of the site, or an
+// organisation's own when they are longer, whatever the general rules say
+// (audit.retentionDays); other rows and other organisations' follow the general
+// rules.
+func TestTrimAuditKeepsViewRowsForTheirOwnDays(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		day := 24 * hour
+		put := func(tenant, kind string, age time.Duration) {
+			at := trimNow.Add(-age)
+			if _, err := st.Q().Exec(ctx, `INSERT INTO audit_log(id, tenant_id, at, kind, category) VALUES (?, ?, ?, ?, 'data')`,
+				auditID(at, int(putSeq.Add(1))), tenant, at.UnixMilli(), kind); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tenant := range []string{"tenA", "tenB"} {
+			for _, kind := range []string{"view_as_started", "export_created", "approval_decided", "space_deleted"} {
+				put(tenant, kind, 5*day)
+				put(tenant, kind, 50*day)
+				put(tenant, kind, 500*day)
+			}
+		}
+		p := store.AuditRetention{Days: 10, Rows: 1_000_000, Mode: "and", OptionalDays: 30, ViewDays: 0, ViewTenantDays: map[string]int{"tenA": 100}}
+		if _, err := store.TrimAudit(ctx, st.Q(), trimNow, p); err != nil {
+			t.Fatal(err)
+		}
+		left := func() map[string]int {
+			rows, err := st.Q().Query(ctx, `SELECT tenant_id, kind, at FROM audit_log`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			out := map[string]int{}
+			for rows.Next() {
+				var tenant, kind string
+				var at int64
+				if err := rows.Scan(&tenant, &kind, &at); err != nil {
+					t.Fatal(err)
+				}
+				out[fmt.Sprintf("%s %s %d", tenant, kind, int(trimNow.Sub(time.UnixMilli(at))/day))]++
+			}
+			return out
+		}
+		got := left()
+		// A: the three view kinds keep the 5 and 50 days rows; B and the other kind keep only the 5 day row.
+		for _, kind := range []string{"view_as_started", "export_created", "approval_decided"} {
+			for _, k := range []string{"tenA %s 5", "tenA %s 50", "tenB %s 5"} {
+				if got[fmt.Sprintf(k, kind)] != 1 {
+					t.Errorf("%s is gone: %v", fmt.Sprintf(k, kind), got)
+				}
+			}
+			for _, k := range []string{"tenA %s 500", "tenB %s 50", "tenB %s 500"} {
+				if got[fmt.Sprintf(k, kind)] != 0 {
+					t.Errorf("%s is kept: %v", fmt.Sprintf(k, kind), got)
+				}
+			}
+		}
+		if got["tenA space_deleted 50"] != 0 || got["tenA space_deleted 5"] != 1 {
+			t.Errorf("another kind follows the general rules: %v", got)
+		}
+		// The site's own days keep every organisation's rows, and the organisation's longer value still wins.
+		p.ViewDays = 60
+		if _, err := store.TrimAudit(ctx, st.Q(), trimNow, p); err != nil {
+			t.Fatal(err)
+		}
+		putAfter := left()
+		if putAfter["tenA view_as_started 50"] != 1 {
+			t.Errorf("A lost a row it keeps: %v", putAfter)
+		}
+		_ = putAfter
+		put("tenB", "view_as_started", 50*day)
+		put("tenB", "view_as_started", 70*day)
+		if _, err := store.TrimAudit(ctx, st.Q(), trimNow, p); err != nil {
+			t.Fatal(err)
+		}
+		got = left()
+		if got["tenB view_as_started 50"] != 1 || got["tenB view_as_started 70"] != 0 {
+			t.Errorf("the site's days do not keep B's rows: %v", got)
+		}
+	})
+}

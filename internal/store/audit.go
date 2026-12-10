@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -301,6 +302,63 @@ type AuditRetention struct {
 	// instead of all of the above: 0 keeps them forever, n deletes them after n
 	// days, whatever Rows says. A category not in it follows the rules above.
 	CategoryDays map[string]int
+	// ViewDays and ViewTenantDays are audit.retentionDays (5.14, part 4): the rows of
+	// AuditViewKinds are kept at least ViewDays days (every organisation's), and an
+	// organisation's own longer number (by tenant id) for its rows, whatever the
+	// rules above delete. 0 leaves them to those rules.
+	ViewDays       int
+	ViewTenantDays map[string]int
+}
+
+// AuditViewKinds are the kinds of the rows of views and exports that
+// audit.retentionDays keeps longer: a view of a space or of a person, the
+// approvals and the notice of it, and an export.
+var AuditViewKinds = []string{"space_viewed", "page_viewed", "view_as_started", "view_as_ended", "view_as_requested", "view_as_declined",
+	"approval_requested", "approval_decided", "export_created", "export_downloaded", "export_deleted"}
+
+// keepViewRows is the condition that spares the rows audit.retentionDays keeps,
+// with its arguments: a row of a view kind written after the site's days, or after
+// its organisation's own (one group of organisations for each number of days).
+// "" when nothing is kept so.
+func keepViewRows(now time.Time, p AuditRetention) (string, []any) {
+	site := p.ViewDays
+	if site < 0 {
+		site = 0
+	}
+	byDays := map[int][]string{}
+	for tenant, d := range p.ViewTenantDays {
+		if d > site {
+			byDays[d] = append(byDays[d], tenant)
+		}
+	}
+	if site == 0 && len(byDays) == 0 {
+		return "", nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(AuditViewKinds)), ", ")
+	args := make([]any, 0, len(AuditViewKinds)+4)
+	for _, k := range AuditViewKinds {
+		args = append(args, k)
+	}
+	var ors []string
+	if site > 0 {
+		ors = append(ors, "id >= ?")
+		args = append(args, AuditIDBefore(now.Add(-time.Duration(site)*24*time.Hour)))
+	}
+	days := make([]int, 0, len(byDays))
+	for d := range byDays {
+		days = append(days, d)
+	}
+	slices.Sort(days)
+	for _, d := range days {
+		ts := byDays[d]
+		slices.Sort(ts)
+		ors = append(ors, "(tenant_id IN ("+strings.TrimSuffix(strings.Repeat("?, ", len(ts)), ", ")+") AND id >= ?)")
+		for _, t := range ts {
+			args = append(args, t)
+		}
+		args = append(args, AuditIDBefore(now.Add(-time.Duration(d)*24*time.Hour)))
+	}
+	return ` AND NOT (kind IN (` + marks + `) AND (` + strings.Join(ors, " OR ") + `))`, args
 }
 
 // auditTrimBounds works out what a trim deletes: for every category the id
@@ -370,6 +428,7 @@ func TrimAudit(ctx context.Context, q Q, now time.Time, p AuditRetention) (int64
 		return 0, err
 	}
 	bounds := auditTrimBounds(now, p, oldestKept)
+	keep, keepArgs := keepViewRows(now, p)
 	var total int64
 	// The record of purges is never trimmed: it is the only trace of a deletion.
 	for _, c := range auditlog.Categories() {
@@ -377,7 +436,7 @@ func TrimAudit(ctx context.Context, q Q, now time.Time, p AuditRetention) (int64
 		if b == "" {
 			continue
 		}
-		n, err := trimAuditWhere(ctx, q, nil, `category = ? AND kind <> ? AND id < ?`, string(c.ID), AuditPurgedKind, b)
+		n, err := trimAuditWhere(ctx, q, nil, `category = ? AND kind <> ? AND id < ?`+keep, append([]any{string(c.ID), AuditPurgedKind, b}, keepArgs...)...)
 		total += n
 		if err != nil {
 			return total, err
@@ -391,7 +450,8 @@ func TrimAudit(ctx context.Context, q Q, now time.Time, p AuditRetention) (int64
 			args = append(args, string(c.ID))
 		}
 		args = append(args, AuditPurgedKind, b)
-		n, err := trimAuditWhere(ctx, q, nil, `category NOT IN (`+marks+`) AND kind <> ? AND id < ?`, args...)
+		args = append(args, keepArgs...)
+		n, err := trimAuditWhere(ctx, q, nil, `category NOT IN (`+marks+`) AND kind <> ? AND id < ?`+keep, args...)
 		total += n
 		if err != nil {
 			return total, err

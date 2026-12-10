@@ -205,7 +205,7 @@ func TestViewAsAPersonReadsTheirOrganisationsSpacesOnly(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("page_viewed in the view: %d", n)
 		}
-		// The person is not told (owner decision pending).
+		// The person is not told by default (admin.viewAs.notify is none).
 		if got := f.memA.do("GET", "/api/notifications", nil).want(t, 200, "").raw; strings.Contains(got, "viewed_as") {
 			t.Fatalf("the person was notified: %s", got)
 		}
