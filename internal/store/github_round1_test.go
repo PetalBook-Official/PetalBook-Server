@@ -27,7 +27,7 @@ func TestAGitHubAppNeverTakesOverARowLinkedOnAnotherHost(t *testing.T) {
 		if err := store.InsertLink(ctx, q, store.Link{ID: "L1", ProviderID: store.ProviderGitHub, UserID: "U1", Subject: "42", SignIn: true, Created: now}); err != nil {
 			t.Fatal(err)
 		}
-		app := store.GitHubApp{App: `{"appId":"1"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}
+		app := store.GitHubApp{ID: "github", App: `{"appId":"1"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}
 		var he *store.GitHubHostError
 		if err := store.PutGitHubApp(ctx, q, app, now); !errors.As(err, &he) || he.Links != 1 || he.Have != "https://ghe.example.test" {
 			t.Fatalf("%v", err)
@@ -37,11 +37,11 @@ func TestAGitHubAppNeverTakesOverARowLinkedOnAnotherHost(t *testing.T) {
 			t.Fatalf("a refused takeover changed the row: %+v", got)
 		}
 		// The same host, written differently, is the same GitHub.
-		if err := store.PutGitHubApp(ctx, q, store.GitHubApp{App: `{"appId":"1"}`, ClientID: "Iv1.x", BaseURL: "https://GHE.example.test"}, now); err != nil {
+		if err := store.PutGitHubApp(ctx, q, store.GitHubApp{ID: "github", App: `{"appId":"1"}`, ClientID: "Iv1.x", BaseURL: "https://GHE.example.test"}, now); err != nil {
 			t.Fatal(err)
 		}
 		// Without links, another host's App takes the row.
-		if err := store.DeleteGitHubProvider(ctx, q); err != nil {
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.InsertProvider(ctx, q, ghe); err != nil {
@@ -91,7 +91,7 @@ func TestAProviderWithASpaceOnItIsNeverDeleted(t *testing.T) {
 			t.Fatal(err)
 		}
 		var iu *store.ProviderInUseError
-		if err := store.DeleteGitHubProvider(ctx, q); !errors.As(err, &iu) || iu.Spaces != 1 {
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); !errors.As(err, &iu) || iu.Spaces != 1 {
 			t.Fatalf("%v", err)
 		}
 		if err := store.DeleteProvider(ctx, q, store.ProviderGitHub); !errors.As(err, &iu) || iu.Spaces != 1 {
@@ -206,6 +206,38 @@ func TestAHostInUseIsNeverDeleted(t *testing.T) {
 		}
 		if err := store.DeleteUnusedConnProviderRow(ctx, q, "gl"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%v", err)
+		}
+	})
+}
+
+// A storage target made at a provider keeps it too, counted in the deleting
+// transaction: the targets cascade with the row, so one made after an earlier
+// count would be deleted silently.
+func TestAProviderWithAStorageTargetIsNeverDeleted(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+		mkGitHubRow(t, st, now)
+		if err := store.PutStorageTarget(ctx, q, store.StorageTarget{ID: "T1", Owner: store.SiteOwner, ProviderID: "github", InstallationID: 7, Namespace: "acme",
+			App: "site", State: store.TargetOK, InUse: true, Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		var iu *store.ProviderInUseError
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); !errors.As(err, &iu) || iu.StorageTargets != 1 {
+			t.Fatalf("%v", err)
+		}
+		if err := store.DeleteProvider(ctx, q, "github"); !errors.As(err, &iu) || iu.StorageTargets != 1 {
+			t.Fatalf("%v", err)
+		}
+		if _, err := store.GetStorageTarget(ctx, q, "T1"); err != nil {
+			t.Fatalf("the target went: %v", err)
+		}
+		if err := store.DeleteStorageTarget(ctx, q, "T1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

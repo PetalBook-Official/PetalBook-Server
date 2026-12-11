@@ -176,7 +176,7 @@ func SiteRepoPointedTo(ctx context.Context, q Q, repo SiteRepo, url, exceptSpace
 		sql  string
 		args []any
 	}{
-		{`SELECT 1 FROM remotes WHERE repo_id = ? AND provider = ? AND space_id <> ? LIMIT 1`, []any{repo.RepoID, ProviderGitHub, exceptSpace}},
+		{`SELECT 1 FROM remotes WHERE repo_id = ? AND provider = (SELECT provider_id FROM storage_targets WHERE id = ?) AND space_id <> ? LIMIT 1`, []any{repo.RepoID, repo.TargetID, exceptSpace}},
 		{`SELECT 1 FROM storage_target_repos WHERE repo_id = ? AND target_id = ? AND state = ? AND space_id <> ? AND space_id <> '' LIMIT 1`,
 			[]any{repo.RepoID, repo.TargetID, TargetRepoUsed, exceptSpace}},
 	} {

@@ -30,18 +30,21 @@ func (s *Service) Owners(ctx context.Context, userID, cur string) ([]connections
 	if err != nil {
 		return nil, "", err
 	}
-	c, err := decodeCursor(cur)
+	if err := s.scopeAllowed(sc); err != nil {
+		return nil, "", err
+	}
+	c, err := s.decodeCursor(cur)
 	if err != nil {
 		return nil, "", err
 	}
 	if c.Kind != "" && c.Kind != "p" {
-		return nil, "", errf(http.StatusBadRequest, CodeInvalid, "The cursor is not one this server made.")
+		return nil, "", s.errf(http.StatusBadRequest, CodeInvalid, "The cursor is not one this server made.")
 	}
 	if !sc.personal {
 		if cur != "" {
 			return nil, "", nil
 		}
-		rows, err := store.ListGitHubInstallationsOwned(ctx, s.opt.Store.Q(), sc.owner())
+		rows, err := store.ListGitHubInstallationsOwned(ctx, s.opt.Store.Q(), s.id, sc.owner())
 		if err != nil {
 			return nil, "", err
 		}
@@ -98,26 +101,29 @@ func (s *Service) Repos(ctx context.Context, userID string, q connections.RepoQu
 	if err != nil {
 		return nil, "", err
 	}
-	c, err := decodeCursor(q.Cursor)
+	if err := s.scopeAllowed(sc); err != nil {
+		return nil, "", err
+	}
+	c, err := s.decodeCursor(q.Cursor)
 	if err != nil {
 		return nil, "", err
 	}
 	if c.Kind != "" && c.Kind != "p" {
-		return nil, "", errf(http.StatusBadRequest, CodeInvalid, "The cursor is not one this server made.")
+		return nil, "", s.errf(http.StatusBadRequest, CodeInvalid, "The cursor is not one this server made.")
 	}
 	var list []githubapp.Repo
 	var next int
 	switch {
 	case q.Mine:
 		if !sc.personal {
-			return nil, "", orgOnly()
+			return nil, "", s.orgOnly()
 		}
 		_, tok, err := s.connected(ctx, userID)
 		if err != nil {
 			return nil, "", err
 		}
 		if tok == "" {
-			return nil, "", notConnected()
+			return nil, "", s.notConnected()
 		}
 		if list, next, err = s.c.UserRepos(ctx, tok, c.Page); err != nil {
 			return nil, "", s.userFailed(ctx, userID, err)
@@ -131,23 +137,23 @@ func (s *Service) Repos(ctx context.Context, userID string, q connections.RepoQu
 			return s.installationRepos(ctx, st, q.Installation, c.Page)
 		}
 		if !sc.personal {
-			return nil, "", errf(http.StatusNotFound, CodeNotFound, "No such installation.")
+			return nil, "", s.errf(http.StatusNotFound, CodeNotFound, "No such installation.")
 		}
 		_, tok, err := s.connected(ctx, userID)
 		if err != nil {
 			return nil, "", err
 		}
 		if tok == "" {
-			return nil, "", errf(http.StatusNotFound, CodeNotFound, "No such installation.")
+			return nil, "", s.errf(http.StatusNotFound, CodeNotFound, "No such installation.")
 		}
 		if list, next, err = s.c.UserInstallationRepos(ctx, tok, q.Installation, c.Page); err != nil {
 			if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
-				return nil, "", errf(http.StatusNotFound, CodeNotFound, "No such installation.")
+				return nil, "", s.errf(http.StatusNotFound, CodeNotFound, "No such installation.")
 			}
 			return nil, "", s.userFailed(ctx, userID, err)
 		}
 	default:
-		return nil, "", errf(http.StatusBadRequest, CodeInvalid, "Give installation or mine=true.")
+		return nil, "", s.errf(http.StatusBadRequest, CodeInvalid, "Give installation or mine=true.")
 	}
 	out := make([]connections.RepoItem, len(list))
 	for i, r := range list {
@@ -186,20 +192,23 @@ func (s *Service) PlanCreateFor(ctx context.Context, sc connections.SpaceScope, 
 }
 
 func (s *Service) planCreate(ctx context.Context, sc spaceCtx, owner string) (*connections.Plan, error) {
+	if err := s.scopeAllowed(sc); err != nil {
+		return nil, err
+	}
 	owner = strings.TrimSpace(owner)
 	if !validOwner(owner) {
-		return nil, errf(http.StatusBadRequest, CodeInvalid, "Owner is not a GitHub account name.")
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "Owner is not a GitHub account name.")
 	}
 	userID := sc.userID
 	if !sc.personal {
-		in, err := store.GitHubInstallationOwnedOn(ctx, s.opt.Store.Q(), sc.owner(), owner)
+		in, err := store.GitHubInstallationOwnedOn(ctx, s.opt.Store.Q(), s.id, sc.owner(), owner)
 		if err == nil && in.AccountType == "Organization" {
 			return &connections.Plan{Owner: in.Account, Org: in.Account, Via: ViaApp, UserID: userID, InstallationID: in.ID}, nil
 		}
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
-		return nil, errf(http.StatusForbidden, CodeOwnerNotAllowed, "%s is not a GitHub organisation your organisation has connected on this server.", owner)
+		return nil, s.errf(http.StatusForbidden, CodeOwnerNotAllowed, "%s is not a GitHub organisation your organisation has connected on this server.", owner)
 	}
 	row, tok, err := s.connected(ctx, userID)
 	if err != nil {
@@ -207,12 +216,12 @@ func (s *Service) planCreate(ctx context.Context, sc spaceCtx, owner string) (*c
 	}
 	if row != nil && strings.EqualFold(row.Login, owner) {
 		if tok == "" {
-			return nil, notConnected()
+			return nil, s.notConnected()
 		}
 		return &connections.Plan{Owner: row.Login, Via: ViaUser, UserID: userID}, nil
 	}
 	if tok == "" {
-		return nil, notConnected()
+		return nil, s.notConnected()
 	}
 	for page := 1; page > 0 && page <= maxOwnerPages; {
 		list, next, err := s.c.UserInstallations(ctx, tok, page)
@@ -226,7 +235,7 @@ func (s *Service) planCreate(ctx context.Context, sc spaceCtx, owner string) (*c
 		}
 		page = next
 	}
-	return nil, errf(http.StatusForbidden, CodeOwnerNotAllowed, "You cannot create a repository for %s.", owner)
+	return nil, s.errf(http.StatusForbidden, CodeOwnerNotAllowed, "You cannot create a repository for %s.", owner)
 }
 
 // ChooseCredential picks and checks how a space syncs with a repository the
@@ -246,14 +255,14 @@ func (s *Service) ChooseCredential(ctx context.Context, p *connections.Plan, rep
 			return nil, err
 		}
 		if !ok {
-			e := errf(http.StatusConflict, CodeRepoNotInInstall, "The App's installation on %s does not reach the new repository %s; add it in the installation's settings on GitHub.", p.Owner, repo.FullName)
+			e := s.errf(http.StatusConflict, CodeRepoNotInInstall, "The App's installation on %s does not reach the new repository %s; add it in the installation's settings on GitHub.", p.Owner, repo.FullName)
 			e.Repo = repo.Ref()
 			return nil, e
 		}
-		return &connections.Cred{Provider: ProviderID, Via: ViaApp, InstallationID: p.InstallationID, RepoID: repo.ID}, nil
+		return &connections.Cred{Provider: s.id, Via: ViaApp, InstallationID: p.InstallationID, RepoID: repo.ID}, nil
 	}
 	if p.Org == "" {
-		in, err := store.GitHubInstallationOwnedOn(ctx, s.opt.Store.Q(), store.InstallOwner{UserID: p.UserID}, p.Owner)
+		in, err := store.GitHubInstallationOwnedOn(ctx, s.opt.Store.Q(), s.id, store.InstallOwner{UserID: p.UserID}, p.Owner)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
@@ -274,11 +283,11 @@ func (s *Service) ChooseCredential(ctx context.Context, p *connections.Plan, rep
 				}
 			}
 			if ok {
-				return &connections.Cred{Provider: ProviderID, Via: ViaApp, InstallationID: in.ID, UserID: p.UserID, RepoID: repo.ID}, nil
+				return &connections.Cred{Provider: s.id, Via: ViaApp, InstallationID: in.ID, UserID: p.UserID, RepoID: repo.ID}, nil
 			}
 		}
 	}
-	return &connections.Cred{Provider: ProviderID, Via: ViaUser, UserID: p.UserID, RepoID: repo.ID}, nil
+	return &connections.Cred{Provider: s.id, Via: ViaUser, UserID: p.UserID, RepoID: repo.ID}, nil
 }
 
 // ResolveExisting decides how a space the caller makes syncs with a
@@ -308,13 +317,16 @@ func (s *Service) ResolveExistingFor(ctx context.Context, sc connections.SpaceSc
 }
 
 func (s *Service) resolveExisting(ctx context.Context, sc spaceCtx, owner, name, via string) (*connections.Cred, *connections.Repo, error) {
+	if err := s.scopeAllowed(sc); err != nil {
+		return nil, nil, err
+	}
 	st, err := s.need(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !sc.personal {
 		if via == ViaUser {
-			return nil, nil, orgOnly()
+			return nil, nil, s.orgOnly()
 		}
 		return s.existingApp(ctx, st, sc, owner, name)
 	}
@@ -348,19 +360,19 @@ func (s *Service) existingUser(ctx context.Context, userID, owner, name string) 
 		return nil, nil, err
 	}
 	if tok == "" {
-		return nil, nil, notConnected()
+		return nil, nil, s.notConnected()
 	}
 	r, err := s.c.GetRepo(ctx, tok, owner, name)
 	if err != nil {
 		if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
-			return nil, nil, errf(http.StatusForbidden, CodeOwnerNotAllowed, "Your GitHub connection cannot push to %s/%s.", owner, name)
+			return nil, nil, s.errf(http.StatusForbidden, CodeOwnerNotAllowed, "Your GitHub connection cannot push to %s/%s.", owner, name)
 		}
 		return nil, nil, s.userFailed(ctx, userID, err)
 	}
 	if !r.Permissions.Push {
-		return nil, nil, errf(http.StatusForbidden, CodeOwnerNotAllowed, "Your GitHub connection cannot push to %s.", r.FullName)
+		return nil, nil, s.errf(http.StatusForbidden, CodeOwnerNotAllowed, "Your GitHub connection cannot push to %s.", r.FullName)
 	}
-	return &connections.Cred{Provider: ProviderID, Via: ViaUser, UserID: userID, RepoID: r.ID}, repoOf(r), nil
+	return &connections.Cred{Provider: s.id, Via: ViaUser, UserID: userID, RepoID: r.ID}, repoOf(r), nil
 }
 
 // existingApp is the repository through the installation that reaches it,
@@ -369,7 +381,7 @@ func (s *Service) existingApp(ctx context.Context, st *appState, sc spaceCtx, ow
 	inst, err := st.app.RepoInstallation(ctx, owner, name)
 	if err != nil {
 		if githubapp.IsStatus(err, http.StatusNotFound) {
-			return nil, nil, errf(http.StatusConflict, CodeRepoNotInInstall, "The App is not installed on %s/%s, or its installation does not reach that repository.", owner, name)
+			return nil, nil, s.errf(http.StatusConflict, CodeRepoNotInInstall, "The App is not installed on %s/%s, or its installation does not reach that repository.", owner, name)
 		}
 		return nil, nil, s.listError(err)
 	}
@@ -379,9 +391,9 @@ func (s *Service) existingApp(ctx context.Context, st *appState, sc spaceCtx, ow
 	}
 	if claim == nil {
 		if sc.personal {
-			return nil, nil, errf(http.StatusForbidden, CodeOwnerNotAllowed, "The App's installation that reaches %s/%s is not yours on this server: install the App on your own account from your settings.", owner, name)
+			return nil, nil, s.errf(http.StatusForbidden, CodeOwnerNotAllowed, "The App's installation that reaches %s/%s is not yours on this server: install the App on your own account from your settings.", owner, name)
 		}
-		return nil, nil, errf(http.StatusForbidden, CodeOwnerNotAllowed, "The App's installation that reaches %s/%s is not your organisation's on this server: an administrator of the organisation connects it in its settings.", owner, name)
+		return nil, nil, s.errf(http.StatusForbidden, CodeOwnerNotAllowed, "The App's installation that reaches %s/%s is not your organisation's on this server: an administrator of the organisation connects it in its settings.", owner, name)
 	}
 	tok, err := st.app.Token(ctx, githubapp.TokenSpec{Installation: inst, Perms: map[string]string{"metadata": "read"}})
 	if err != nil {
@@ -390,7 +402,7 @@ func (s *Service) existingApp(ctx context.Context, st *appState, sc spaceCtx, ow
 	repo, err := s.c.GetRepo(ctx, tok, owner, name)
 	if err != nil {
 		if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
-			return nil, nil, errf(http.StatusConflict, CodeRepoNotInInstall, "The App's installation does not reach %s/%s.", owner, name)
+			return nil, nil, s.errf(http.StatusConflict, CodeRepoNotInInstall, "The App's installation does not reach %s/%s.", owner, name)
 		}
 		return nil, nil, s.wrap(err)
 	}
@@ -400,9 +412,9 @@ func (s *Service) existingApp(ctx context.Context, st *appState, sc spaceCtx, ow
 	}
 	if !ok {
 		st.app.ForgetLookup("repo", owner+"/"+name) // it may have moved: look again next time
-		return nil, nil, errf(http.StatusConflict, CodeRepoNotInInstall, "The App's installation does not reach %s.", repo.FullName)
+		return nil, nil, s.errf(http.StatusConflict, CodeRepoNotInInstall, "The App's installation does not reach %s.", repo.FullName)
 	}
-	cred := &connections.Cred{Provider: ProviderID, Via: ViaApp, InstallationID: inst, RepoID: repo.ID}
+	cred := &connections.Cred{Provider: s.id, Via: ViaApp, InstallationID: inst, RepoID: repo.ID}
 	if sc.personal {
 		cred.UserID = sc.userID // a person's installation syncs while they may manage the space
 	}

@@ -160,7 +160,7 @@ func (s *Service) StartAuthorization(ctx context.Context, userID, ret string) (a
 		return "", "", err
 	}
 	login := ""
-	if a, err := store.GetRepoLink(ctx, s.opt.Store.Q(), ProviderID, userID); err == nil {
+	if a, err := store.GetRepoLink(ctx, s.opt.Store.Q(), s.id, userID); err == nil {
 		login = a.Login
 	}
 	state := githubapp.RandomState()
@@ -175,7 +175,7 @@ func (s *Service) needUserAuth(ctx context.Context) (*appState, error) {
 		return nil, err
 	}
 	if !st.userAuth(s.opt.PublicURL) {
-		return nil, errf(http.StatusConflict, CodeNotConfigured, "Users cannot connect GitHub accounts: the App's client id and secret and the server's --public-url are needed.")
+		return nil, s.errf(http.StatusConflict, CodeNotConfigured, "Users cannot connect GitHub accounts: the App's client id and secret and the server's --public-url are needed.")
 	}
 	return st, nil
 }
@@ -283,11 +283,11 @@ func (s *Service) storeLink(ctx context.Context, userID string, tok *githubapp.T
 	subject := strconv.FormatInt(acct.ID, 10)
 	// Their link at GitHub, whatever it is for: a sign-in that holds no tokens is
 	// moved to the other account just the same.
-	if prev, err := store.FindUserLink(ctx, db, ProviderID, userID); err == nil && prev.Subject != subject {
+	if prev, err := store.FindUserLink(ctx, db, s.id, userID); err == nil && prev.Subject != subject {
 		// Another GitHub account takes the link over: what syncs through the old
 		// one would be left without a credential, and a sign-in the link gave
 		// (and the address it brought) belongs to the old account.
-		n, err := store.CountUserProviderSpaces(ctx, db, ProviderID, userID)
+		n, err := store.CountUserProviderSpaces(ctx, db, s.id, userID)
 		if err != nil {
 			s.log.Error("could not count the spaces of a GitHub connection", "error", err)
 			return cbError
@@ -299,9 +299,9 @@ func (s *Service) storeLink(ctx context.Context, userID string, tok *githubapp.T
 	// Whether a sign-in may move with the link to the other account is asked in
 	// the write's transaction, the link locked: another request that removes
 	// the person's other ways in meanwhile cannot leave them without one.
-	s.mu.Lock()
-	guard := s.guard
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	guard := s.h.guard
+	s.h.mu.Unlock()
 	move := func(ctx context.Context, q store.Q, prev *store.Link) error {
 		if guard == nil {
 			return errNoGuard
@@ -315,7 +315,7 @@ func (s *Service) storeLink(ctx context.Context, userID string, tok *githubapp.T
 		}
 		return nil
 	}
-	switch err := s.tok.Put(ctx, connections.Account{ProviderID: ProviderID, UserID: userID, Subject: subject, Login: acct.Login, SigninMove: move},
+	switch err := s.tok.Put(ctx, connections.Account{ProviderID: s.id, UserID: userID, Subject: subject, Login: acct.Login, SigninMove: move},
 		connections.Pair{Access: tok.Access, Refresh: tok.Refresh, AccessExpires: tok.AccessExpires, RefreshExpires: tok.RefreshExpires}); {
 	case errors.Is(err, store.ErrExists):
 		return cbInUse
@@ -366,14 +366,14 @@ func sanitize(s string) string {
 // Connection returns the user's connection, or nil.
 func (s *Service) Connection(ctx context.Context, userID string) (*connections.Connection, error) {
 	db := s.opt.Store.Q()
-	a, err := store.GetRepoLink(ctx, db, ProviderID, userID)
+	a, err := store.GetRepoLink(ctx, db, s.id, userID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	n, err := store.CountUserProviderSpaces(ctx, db, ProviderID, userID)
+	n, err := store.CountUserProviderSpaces(ctx, db, s.id, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +384,7 @@ func (s *Service) Connection(ctx context.Context, userID string) (*connections.C
 // stays, without tokens). GitHub is asked to revoke the grant (best effort);
 // the tokens are deleted from the database and memory whatever it answers.
 func (s *Service) Disconnect(ctx context.Context, userID string) error {
-	a, err := store.GetRepoLink(ctx, s.opt.Store.Q(), ProviderID, userID)
+	a, err := store.GetRepoLink(ctx, s.opt.Store.Q(), s.id, userID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
@@ -392,7 +392,7 @@ func (s *Service) Disconnect(ctx context.Context, userID string) error {
 		return err
 	}
 	// The tokens go first; GitHub is asked to revoke the grant once they are.
-	if err := s.tok.Remove(ctx, ProviderID, userID); err != nil {
+	if err := s.tok.Remove(ctx, s.id, userID); err != nil {
 		return err
 	}
 	if st, err := s.state(ctx); err == nil && st != nil {
@@ -403,7 +403,7 @@ func (s *Service) Disconnect(ctx context.Context, userID string) error {
 
 // RevokeRemoved is told that a link went with its row (connections.Revoker).
 func (s *Service) RevokeRemoved(ctx context.Context, l *store.RepoLink) {
-	s.tok.Forget(ProviderID, l.UserID)
+	s.tok.Forget(s.id, l.UserID)
 	if st, err := s.state(ctx); err == nil && st != nil {
 		s.revoke(ctx, st, l)
 	}
@@ -436,7 +436,7 @@ func (s *Service) revoke(ctx context.Context, st *appState, a *store.RepoLink) {
 // ErrAuthorizationExpired when there is nothing to use; an *Error when GitHub
 // cannot be asked.
 func (s *Service) UserToken(ctx context.Context, userID string) (string, error) {
-	return s.tok.Token(ctx, ProviderID, userID)
+	return s.tok.Token(ctx, s.id, userID)
 }
 
 // RefreshTokens trades a refresh token for a new pair at GitHub: it is what the
@@ -447,7 +447,7 @@ func (s *Service) RefreshTokens(ctx context.Context, refresh string) (*connectio
 		return nil, err
 	}
 	if st == nil || st.rec.ClientID == "" || st.secret == "" {
-		return nil, notConfigured()
+		return nil, s.notConfigured()
 	}
 	tok, err := s.c.Refresh(ctx, st.rec.ClientID, st.secret, refresh)
 	if err != nil {
@@ -458,7 +458,7 @@ func (s *Service) RefreshTokens(ctx context.Context, refresh string) (*connectio
 		if errors.As(err, &oe) {
 			// Another refusal (the client credentials changed): the App needs attention.
 			s.log.Warn("GitHub refused to renew a token", "reason", oe.Code)
-			return nil, notConfigured()
+			return nil, s.notConfigured()
 		}
 		return nil, s.wrap(err)
 	}
@@ -494,7 +494,7 @@ func (s *Service) Info(ctx context.Context, userID string) (*connections.Info, e
 
 // Leftovers lists a user's reminders, newest first.
 func (s *Service) Leftovers(ctx context.Context, userID string) ([]connections.Leftover, error) {
-	rows, err := store.ListRepoLeftovers(ctx, s.opt.Store.Q(), ProviderID, userID)
+	rows, err := store.ListRepoLeftovers(ctx, s.opt.Store.Q(), s.id, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -514,13 +514,13 @@ const leftoverTimeout = 10 * time.Second
 func (s *Service) RecordLeftover(ctx context.Context, userID string, repo *connections.Repo, spaceName string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leftoverTimeout)
 	defer cancel()
-	return store.PutRepoLeftover(ctx, s.opt.Store.Q(), store.RepoLeftover{ProviderID: ProviderID, UserID: userID, RepoID: repo.ID, FullName: repo.FullName,
+	return store.PutRepoLeftover(ctx, s.opt.Store.Q(), store.RepoLeftover{ProviderID: s.id, UserID: userID, RepoID: repo.ID, FullName: repo.FullName,
 		HTMLURL: repo.HTMLURL, SpaceName: spaceName, Created: s.opt.Now()})
 }
 
 // DismissLeftover forgets the user's reminder of a repository; there being none is fine.
 func (s *Service) DismissLeftover(ctx context.Context, userID string, repoID int64) error {
-	_, err := store.DeleteRepoLeftover(ctx, s.opt.Store.Q(), ProviderID, userID, repoID)
+	_, err := store.DeleteRepoLeftover(ctx, s.opt.Store.Q(), s.id, userID, repoID)
 	return err
 }
 

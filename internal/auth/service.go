@@ -92,6 +92,10 @@ type Config struct {
 	// HTTPClient reaches the identity providers, the SAML metadata, GitHub and
 	// the captcha providers; a default client when nil (tests give their own).
 	HTTPClient *http.Client
+	// RemoteUnsafe is the server's --remote-unsafe: a GitHub Enterprise Server
+	// may then be on a private or loopback address (the GitHub App's client
+	// is held the same way).
+	RemoteUnsafe bool
 	// OAuth2RequestTimeout and OAuth2FlowTimeout replace the limits of a custom
 	// OAuth 2.0 provider's calls, 10s each and 20s for a callback (tests).
 	OAuth2RequestTimeout, OAuth2FlowTimeout time.Duration
@@ -138,6 +142,11 @@ type Service struct {
 	now    func() time.Time
 	hasher *hasher
 	secure bool
+
+	// ghGuarded is the client of a GitHub Enterprise Server's sign-in
+	// (githubHTTPClient).
+	ghGuarded     *http.Client
+	ghGuardedOnce sync.Once
 
 	usersExist atomic.Bool
 	setupMu    sync.Mutex

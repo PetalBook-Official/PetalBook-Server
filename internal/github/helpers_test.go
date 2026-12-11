@@ -249,7 +249,7 @@ func (h *harness) installOrg(admin, tenant, org, login string) int64 {
 
 func (h *harness) claimed(o store.InstallOwner, account string) int64 {
 	h.t.Helper()
-	in, err := store.GitHubInstallationOwnedOn(ctx, h.st.Q(), o, account)
+	in, err := store.GitHubInstallationOwnedOn(ctx, h.st.Q(), "github", o, account)
 	if err != nil {
 		h.t.Fatalf("no installation of %+v on %s: %v", o, account, err)
 	}

@@ -171,7 +171,12 @@ func IsStatus(err error, codes ...int) bool {
 }
 
 // OAuthError is a refusal in the body of an OAuth answer (GitHub answers 200).
-type OAuthError struct{ Code, Description string }
+// Interval is the wait GitHub asks for between polls of a device flow, when it
+// says so (a slow_down names the new one).
+type OAuthError struct {
+	Code, Description string
+	Interval          int
+}
 
 func (e *OAuthError) Error() string {
 	if e.Description != "" {

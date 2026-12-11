@@ -62,17 +62,17 @@ func StorageTargetSpaceCounts(ctx context.Context, q Q, ids []string) (map[strin
 
 // StorageTargetsOnInstallation lists the targets of tenants that are made
 // through a GitHub installation.
-func StorageTargetsOnInstallation(ctx context.Context, q Q, installation int64) ([]StorageTarget, error) {
+func StorageTargetsOnInstallation(ctx context.Context, q Q, provider string, installation int64) ([]StorageTarget, error) {
 	return queryTargets(ctx, q, `SELECT `+targetCols+` FROM storage_targets WHERE provider_id = ? AND installation_id = ? AND installation_id <> 0 AND owner <> 'site' ORDER BY created, id`,
-		ProviderGitHub, installation)
+		provider, installation)
 }
 
 // SiteTargetsOnInstallation lists the targets of the site that are made through a
 // GitHub installation (the site's own installation is connected to the default
 // tenant).
-func SiteTargetsOnInstallation(ctx context.Context, q Q, installation int64) ([]StorageTarget, error) {
+func SiteTargetsOnInstallation(ctx context.Context, q Q, provider string, installation int64) ([]StorageTarget, error) {
 	return queryTargets(ctx, q, `SELECT `+targetCols+` FROM storage_targets WHERE provider_id = ? AND installation_id = ? AND installation_id <> 0 AND owner = ? ORDER BY created, id`,
-		ProviderGitHub, installation, SiteOwner)
+		provider, installation, SiteOwner)
 }
 
 // RebindStorageTargets points the broken GitHub targets of a tenant that are
@@ -80,7 +80,7 @@ func SiteTargetsOnInstallation(ctx context.Context, q Q, installation int64) ([]
 // the App on the same organisation again. Their remotes follow, and the
 // targets are left "checking" for the caller to check. It reports the ids of
 // the targets it rebound.
-func RebindStorageTargets(ctx context.Context, q Q, tenant, accountID string, installation int64, now time.Time) ([]string, error) {
+func RebindStorageTargets(ctx context.Context, q Q, provider, tenant, accountID string, installation int64, now time.Time) ([]string, error) {
 	if tenant == "" || accountID == "" || installation <= 0 {
 		return nil, nil
 	}
@@ -90,7 +90,7 @@ func RebindStorageTargets(ctx context.Context, q Q, tenant, accountID string, in
 		olds := map[string]int64{}
 		rows, err := q.Query(ctx, `SELECT id, installation_id FROM storage_targets
 			WHERE owner = ? AND provider_id = ? AND namespace_id = ? AND state IN (?, ?) AND installation_id <> ? ORDER BY id`,
-			tenant, ProviderGitHub, accountID, TargetBroken, TargetChecking, installation)
+			tenant, provider, accountID, TargetBroken, TargetChecking, installation)
 		if err != nil {
 			return err
 		}
@@ -127,12 +127,12 @@ func RebindStorageTargets(ctx context.Context, q Q, tenant, accountID string, in
 // BreakStorageTargets marks a tenant's GitHub targets on an installation as
 // broken, with the reason, and reports which changed (those that were not
 // broken for that reason already).
-func BreakStorageTargets(ctx context.Context, q Q, tenant string, installation int64, reason string, now time.Time) ([]string, error) {
+func BreakStorageTargets(ctx context.Context, q Q, provider, tenant string, installation int64, reason string, now time.Time) ([]string, error) {
 	var ids []string
 	err := atomically(ctx, q, func(q Q) error {
 		ids = nil
 		rows, err := q.Query(ctx, `SELECT id FROM storage_targets WHERE owner = ? AND provider_id = ? AND installation_id = ? AND installation_id <> 0
-			AND (state <> ? OR state_error <> ?) ORDER BY id`, tenant, ProviderGitHub, installation, TargetBroken, reason)
+			AND (state <> ? OR state_error <> ?) ORDER BY id`, tenant, provider, installation, TargetBroken, reason)
 		if err != nil {
 			return err
 		}

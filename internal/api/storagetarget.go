@@ -252,6 +252,18 @@ func (s *server) targetHostAllowed(svc *github.Service) bool {
 	return s.spaces == nil || s.spaces.HostAllowed(svc.Client().Host()) == nil
 }
 
+// targetProvider is the GitHub provider a target's kind names, among those the
+// caller's tenant may use; anything else is a 400.
+func (s *server) targetProvider(c *call, kind string) (*github.Service, bool) {
+	if p, ok := s.registry().GetFor(kind, c.tenant()); ok {
+		if svc, ok := p.(*github.Service); ok {
+			return svc, true
+		}
+	}
+	writeError(c.w, http.StatusBadRequest, "invalid", "Kind is the id of a GitHub provider.")
+	return nil, false
+}
+
 func (s *server) tenantPutStorageTarget(c *call) {
 	tenant, ok := s.storageTenant(c)
 	if !ok || !s.targetFeature(c, tenant) || !s.targetGitHub(c, tenant) {
@@ -266,15 +278,12 @@ func (s *server) tenantPutStorageTarget(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	if req.Kind == "" {
+		req.Kind = github.ProviderID
+	}
 	switch {
-	case req.Kind != github.ProviderID:
-		writeError(c.w, http.StatusBadRequest, "invalid", "Kind is github.")
-		return
-	case req.App == "tenant":
-		writeError(c.w, http.StatusNotImplemented, "not_implemented", "An organization's own GitHub App is not available yet: use the site's.")
-		return
-	case req.App != "" && req.App != "site":
-		writeError(c.w, http.StatusBadRequest, "invalid", "App is site.")
+	case req.App != "" && req.App != "site" && req.App != "tenant":
+		writeError(c.w, http.StatusBadRequest, "invalid", "App is site or tenant.")
 		return
 	case req.Installation <= 0:
 		writeError(c.w, http.StatusBadRequest, "invalid", "Installation is the id of one of the organization's GitHub installations.")
@@ -288,14 +297,23 @@ func (s *server) tenantPutStorageTarget(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Prefix is lowercase letters, digits and dashes, up to 20 characters, starting with a letter or a digit.")
 		return
 	}
-	svc, ok := s.githubService(c)
+	// Kind is the id of the GitHub provider: the site's, or the organization's own.
+	svc, ok := s.targetProvider(c, req.Kind)
 	if !ok {
+		return
+	}
+	app := "site"
+	if svc.Owner() != store.ConnProviderSite {
+		app = "tenant"
+	}
+	if req.App != "" && req.App != app {
+		writeError(c.w, http.StatusBadRequest, "invalid", "App is "+app+" for the provider "+svc.ID()+".")
 		return
 	}
 	ctx := c.r.Context()
 	// The host is held to storage.hosts first: it says nothing of any installation, and costs GitHub nothing.
 	if !s.targetHostAllowed(svc) {
-		s.fail(c.w, &connections.Error{Provider: github.ProviderID, Code: connections.CodeInvalid, Status: http.StatusBadRequest, Reason: store.TargetHostNotAllowed,
+		s.fail(c.w, &connections.Error{Provider: svc.ID(), Code: connections.CodeInvalid, Status: http.StatusBadRequest, Reason: store.TargetHostNotAllowed,
 			Msg: "This server does not allow storing spaces on that GitHub host: an administrator of the server adds it to storage.hosts."})
 		return
 	}
@@ -316,12 +334,12 @@ func (s *server) tenantPutStorageTarget(c *call) {
 		case err != nil:
 			return err
 		}
-		row = store.StorageTarget{Owner: tenant, ProviderID: github.ProviderID, InstallationID: req.Installation, Namespace: res.Account, NamespaceID: res.AccountID,
-			App: "site", Prefix: prefix, State: res.State(), StateError: res.Error, CheckedAt: now, InUse: true, UpdatedBy: c.user().ID, Created: now, Updated: now}
+		row = store.StorageTarget{Owner: tenant, ProviderID: svc.ID(), InstallationID: req.Installation, Namespace: res.Account, NamespaceID: res.AccountID,
+			App: app, Prefix: prefix, State: res.State(), StateError: res.Error, CheckedAt: now, InUse: true, UpdatedBy: c.user().ID, Created: now, Updated: now}
 		// What landed since the check (GitHub suspended the installation, it was
 		// disconnected here) is not written over with "ok".
 		if row.State == store.TargetOK {
-			gone, err := s.targetBrokenSince(ctx, q, tenant, req.Installation, started)
+			gone, err := s.targetBrokenSince(ctx, q, svc.ID(), tenant, req.Installation, started)
 			if err != nil {
 				return err
 			}
@@ -374,15 +392,15 @@ func (s *server) tenantPutStorageTarget(c *call) {
 // a moment, inside the transaction that is about to say it works: the claim is
 // gone, or a target of the tenant on it was broken since then. "" when nothing
 // did.
-func (s *server) targetBrokenSince(ctx context.Context, q store.Q, tenant string, installation int64, since time.Time) (string, error) {
-	claim, err := store.GetGitHubInstallation(ctx, q, installation)
+func (s *server) targetBrokenSince(ctx context.Context, q store.Q, provider, tenant string, installation int64, since time.Time) (string, error) {
+	claim, err := store.GetGitHubInstallation(ctx, q, provider, installation)
 	switch {
 	case errors.Is(err, store.ErrNotFound) || (err == nil && claim.OwnerTenant != tenant):
 		return store.TargetNotInstalled, nil
 	case err != nil:
 		return "", err
 	}
-	on, err := store.StorageTargetsOnInstallation(ctx, q, installation)
+	on, err := store.StorageTargetsOnInstallation(ctx, q, provider, installation)
 	if err != nil {
 		return "", err
 	}
@@ -451,10 +469,6 @@ func (s *server) tenantCheckStorageTarget(c *call) {
 	if !ok || !s.targetFeature(c, tenant) || !s.targetGitHub(c, tenant) {
 		return
 	}
-	svc, ok := s.githubService(c)
-	if !ok {
-		return
-	}
 	ctx := c.r.Context()
 	cur, err := store.InUseStorageTarget(ctx, s.opt.Store.Q(), tenant)
 	if errors.Is(err, store.ErrNotFound) {
@@ -463,6 +477,10 @@ func (s *server) tenantCheckStorageTarget(c *call) {
 	}
 	if err != nil {
 		s.fail(c.w, err)
+		return
+	}
+	svc, ok := s.githubServiceFor(c, cur.ProviderID)
+	if !ok {
 		return
 	}
 	if wait, ok := s.targetCheckAllowed(tenant); !ok {

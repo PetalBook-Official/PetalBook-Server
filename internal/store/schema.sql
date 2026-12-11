@@ -1318,13 +1318,15 @@ CREATE INDEX provider_installations_tenant ON provider_installations(owner_tenan
 -- user. Written again, the same, when GitHub redelivers; deleted with the
 -- installation (action deleted).
 CREATE TABLE github_installers (
-  installation_id BIGINT PRIMARY KEY,
+  provider_id     TEXT COLLATE "C" NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+  installation_id BIGINT NOT NULL,
   account_id      BIGINT NOT NULL,
   account         TEXT COLLATE "C" NOT NULL,
   account_type    TEXT COLLATE "C" NOT NULL,
   sender_id       BIGINT NOT NULL,
   sender          TEXT COLLATE "C" NOT NULL,
-  created         BIGINT NOT NULL
+  created         BIGINT NOT NULL,
+  PRIMARY KEY (provider_id, installation_id)
 );
 
 -- An organisation's claim of an installation made on the setup callback before
@@ -1333,6 +1335,7 @@ CREATE TABLE github_installers (
 -- waits, 'claiming' while one request completes it, else the code it failed
 -- with (shown until it expires). One per installation and claimer.
 CREATE TABLE github_pending_claims (
+  provider_id     TEXT COLLATE "C" NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
   installation_id BIGINT NOT NULL,
   user_id         TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   owner_user      TEXT COLLATE "C" REFERENCES users(id) ON DELETE CASCADE,
@@ -1344,7 +1347,7 @@ CREATE TABLE github_pending_claims (
   state           TEXT COLLATE "C" NOT NULL DEFAULT '',
   created         BIGINT NOT NULL,
   expires         BIGINT NOT NULL,
-  PRIMARY KEY (installation_id, user_id),
+  PRIMARY KEY (provider_id, installation_id, user_id),
   CHECK ((owner_user IS NULL AND owner_tenant IS NOT NULL) OR (owner_user IS NOT NULL AND owner_tenant IS NULL))
 );
 CREATE INDEX github_pending_claims_tenant ON github_pending_claims(owner_tenant) WHERE owner_tenant IS NOT NULL;

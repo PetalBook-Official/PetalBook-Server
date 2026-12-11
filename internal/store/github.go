@@ -26,8 +26,8 @@ const ProviderGitHub = "github"
 // CountGitHubSpaces is how many spaces sync through GitHub, for their own
 // repository or their attachment repository (milestone 3.1): the counts below
 // read both roles of remotes in one scan, a space counted once.
-func CountGitHubSpaces(ctx context.Context, q Q) (n int, err error) {
-	err = q.QueryRow(ctx, `SELECT COUNT(DISTINCT space_id) FROM remotes WHERE url <> '' AND cred_type = 'connection' AND provider = 'github'`).Scan(&n)
+func CountGitHubSpaces(ctx context.Context, q Q, provider string) (n int, err error) {
+	err = q.QueryRow(ctx, `SELECT COUNT(DISTINCT space_id) FROM remotes WHERE url <> '' AND cred_type = 'connection' AND provider = ?`, provider).Scan(&n)
 	return
 }
 
@@ -40,16 +40,16 @@ func CountGitSpaces(ctx context.Context, q Q) (n int, err error) {
 }
 
 // CountUserGitHubSpaces is how many spaces sync through a user's authorisation.
-func CountUserGitHubSpaces(ctx context.Context, q Q, userID string) (n int, err error) {
+func CountUserGitHubSpaces(ctx context.Context, q Q, provider, userID string) (n int, err error) {
 	err = q.QueryRow(ctx, `SELECT COUNT(DISTINCT space_id) FROM remotes
-		WHERE cred_user_id = ? AND cred_user_id <> '' AND url <> '' AND cred_type = 'connection' AND provider = 'github' AND via = 'user'`, userID).Scan(&n)
+		WHERE cred_user_id = ? AND cred_user_id <> '' AND url <> '' AND cred_type = 'connection' AND provider = ? AND via = 'user'`, userID, provider).Scan(&n)
 	return
 }
 
 // GitHubSpaceCounts is how many of the owner's spaces sync through each of
 // the installations. A space of another owner that still names an installation
 // (it synced through it before the installation changed hands) is not counted.
-func GitHubSpaceCounts(ctx context.Context, q Q, o InstallOwner, ids []int64) (map[int64]int, error) {
+func GitHubSpaceCounts(ctx context.Context, q Q, provider string, o InstallOwner, ids []int64) (map[int64]int, error) {
 	out := map[int64]int{}
 	if len(ids) == 0 || !o.Valid() {
 		return out, nil
@@ -61,9 +61,9 @@ func GitHubSpaceCounts(ctx context.Context, q Q, o InstallOwner, ids []int64) (m
 	}
 	oc, oa := ownersSpace(o)
 	rows, err := q.Query(ctx, `SELECT r.installation_id, COUNT(DISTINCT r.space_id) FROM remotes r JOIN spaces s ON s.id = r.space_id
-		WHERE r.installation_id IN (`+strings.Join(marks, ",")+`) AND r.installation_id <> 0 AND r.url <> '' AND r.cred_type = 'connection' AND r.provider = 'github' AND r.via = 'app'
+		WHERE r.installation_id IN (`+strings.Join(marks, ",")+`) AND r.installation_id <> 0 AND r.url <> '' AND r.cred_type = 'connection' AND r.provider = ? AND r.via = 'app'
 		AND `+oc+`
-		GROUP BY r.installation_id`, append(args, oa...)...)
+		GROUP BY r.installation_id`, append(append(args, provider), oa...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -82,6 +82,9 @@ func GitHubSpaceCounts(ctx context.Context, q Q, o InstallOwner, ids []int64) (m
 // GitHubInstallation is an installation of the App connected to its one owner
 // on this server: a person (OwnerUser) or a tenant (OwnerTenant).
 type GitHubInstallation struct {
+	// Provider is the GitHub provider (an App) the installation is of: the ids
+	// of installations are unique on one GitHub only.
+	Provider    string
 	ID          int64
 	Account     string
 	AccountID   int64
@@ -110,12 +113,12 @@ func (i *GitHubInstallation) Owner() InstallOwner {
 // ErrInstallationTaken: the installation is connected to another owner on this server.
 var ErrInstallationTaken = errors.New("the installation belongs to another owner on this server")
 
-const ghInstCols = `i.id, i.account, i.account_id, i.account_type, COALESCE(i.owner_user, ''), COALESCE(i.owner_tenant, ''), i.claimed_by, i.created, i.updated`
+const ghInstCols = `i.provider_id, i.id, i.account, i.account_id, i.account_type, COALESCE(i.owner_user, ''), COALESCE(i.owner_tenant, ''), i.claimed_by, i.created, i.updated`
 
 func scanGitHubInstallation(row interface{ Scan(...any) error }) (*GitHubInstallation, error) {
 	var i GitHubInstallation
 	var cr, up int64
-	if err := row.Scan(&i.ID, &i.Account, &i.AccountID, &i.AccountType, &i.OwnerUser, &i.OwnerTenant, &i.ClaimedBy, &cr, &up); err != nil {
+	if err := row.Scan(&i.Provider, &i.ID, &i.Account, &i.AccountID, &i.AccountType, &i.OwnerUser, &i.OwnerTenant, &i.ClaimedBy, &cr, &up); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -134,8 +137,8 @@ func nullIfEmpty(s string) any {
 
 // GetGitHubInstallation returns the installation's claim, or ErrNotFound when
 // no one on this server has connected it.
-func GetGitHubInstallation(ctx context.Context, q Q, id int64) (*GitHubInstallation, error) {
-	return scanGitHubInstallation(q.QueryRow(ctx, `SELECT `+ghInstCols+` FROM provider_installations i WHERE i.provider_id = ? AND i.id = ?`, ProviderGitHub, id))
+func GetGitHubInstallation(ctx context.Context, q Q, provider string, id int64) (*GitHubInstallation, error) {
+	return scanGitHubInstallation(q.QueryRow(ctx, `SELECT `+ghInstCols+` FROM provider_installations i WHERE i.provider_id = ? AND i.id = ?`, provider, id))
 }
 
 // ClaimGitHubInstallation connects an installation to its owner (i.OwnerUser
@@ -143,7 +146,7 @@ func GetGitHubInstallation(ctx context.Context, q Q, id int64) (*GitHubInstallat
 // already. It is one statement: of two owners claiming at once, one wins and
 // the other gets ErrInstallationTaken, as does any owner while another has it.
 func ClaimGitHubInstallation(ctx context.Context, q Q, i GitHubInstallation) error {
-	if !i.Owner().Valid() || i.ID <= 0 {
+	if !i.Owner().Valid() || i.ID <= 0 || i.Provider == "" {
 		return errors.New("store: an installation is claimed by exactly one owner")
 	}
 	res, err := q.Exec(ctx, `INSERT INTO provider_installations(provider_id, id, account, account_id, account_type, owner_user, owner_tenant, claimed_by, created, updated)
@@ -151,7 +154,7 @@ func ClaimGitHubInstallation(ctx context.Context, q Q, i GitHubInstallation) err
 		ON CONFLICT (provider_id, id) DO UPDATE SET account = excluded.account, account_id = excluded.account_id, account_type = excluded.account_type, updated = excluded.updated
 		WHERE COALESCE(provider_installations.owner_user, '') = COALESCE(excluded.owner_user, '')
 			AND COALESCE(provider_installations.owner_tenant, '') = COALESCE(excluded.owner_tenant, '')`,
-		ProviderGitHub, i.ID, i.Account, i.AccountID, i.AccountType, nullIfEmpty(i.OwnerUser), nullIfEmpty(i.OwnerTenant), i.ClaimedBy, ms(i.Created), ms(i.Updated))
+		i.Provider, i.ID, i.Account, i.AccountID, i.AccountType, nullIfEmpty(i.OwnerUser), nullIfEmpty(i.OwnerTenant), i.ClaimedBy, ms(i.Created), ms(i.Updated))
 	if err != nil {
 		return err
 	}
@@ -173,14 +176,21 @@ func ownerCond(p string, o InstallOwner) (string, []any) {
 // maxOwnedInstallations bounds the installations one owner's lists read.
 const maxOwnedInstallations = 100
 
-// ListGitHubInstallationsOwned lists an owner's installations by id (at most 100).
-func ListGitHubInstallationsOwned(ctx context.Context, q Q, o InstallOwner) ([]GitHubInstallation, error) {
+// ListGitHubInstallationsOwned lists an owner's installations by provider and id
+// (at most 100): those of one GitHub provider, or of every provider when
+// provider is "".
+func ListGitHubInstallationsOwned(ctx context.Context, q Q, provider string, o InstallOwner) ([]GitHubInstallation, error) {
 	if !o.Valid() {
 		return nil, nil
 	}
 	c, a := ownerCond("i.", o)
-	rows, err := q.Query(ctx, `SELECT `+ghInstCols+` FROM provider_installations i WHERE i.provider_id = ? AND `+c+` ORDER BY i.id LIMIT ?`,
-		append(append([]any{ProviderGitHub}, a...), maxOwnedInstallations)...)
+	where := c
+	if provider != "" {
+		where = `i.provider_id = ? AND ` + c
+		a = append([]any{provider}, a...)
+	}
+	rows, err := q.Query(ctx, `SELECT `+ghInstCols+` FROM provider_installations i WHERE `+where+` ORDER BY i.provider_id, i.id LIMIT ?`,
+		append(a, maxOwnedInstallations)...)
 	if err != nil {
 		return nil, err
 	}
@@ -198,13 +208,13 @@ func ListGitHubInstallationsOwned(ctx context.Context, q Q, o InstallOwner) ([]G
 
 // GitHubInstallationOwnedOn returns the owner's installation on an account (by
 // login, case ignored), or ErrNotFound.
-func GitHubInstallationOwnedOn(ctx context.Context, q Q, o InstallOwner, login string) (*GitHubInstallation, error) {
+func GitHubInstallationOwnedOn(ctx context.Context, q Q, provider string, o InstallOwner, login string) (*GitHubInstallation, error) {
 	if !o.Valid() {
 		return nil, ErrNotFound
 	}
 	c, a := ownerCond("i.", o)
 	return scanGitHubInstallation(q.QueryRow(ctx, `SELECT `+ghInstCols+` FROM provider_installations i
-		WHERE i.provider_id = ? AND lower(i.account) = ? AND `+c+` ORDER BY i.id LIMIT 1`, append([]any{ProviderGitHub, strings.ToLower(login)}, a...)...))
+		WHERE i.provider_id = ? AND lower(i.account) = ? AND `+c+` ORDER BY i.id LIMIT 1`, append([]any{provider, strings.ToLower(login)}, a...)...))
 }
 
 // SpaceRef names a space in a list of those something affects.
@@ -232,26 +242,26 @@ func ownersSpace(o InstallOwner) (string, []any) {
 }
 
 // onInstallation is the condition that a remote r syncs through installation ?.
-const onInstallation = `r.installation_id = ? AND r.installation_id <> 0 AND r.url <> '' AND r.cred_type = 'connection' AND r.provider = 'github' AND r.via = 'app'`
+const onInstallation = `r.installation_id = ? AND r.installation_id <> 0 AND r.url <> '' AND r.cred_type = 'connection' AND r.provider = ? AND r.via = 'app'`
 
 // SpacesOnGitHubInstallation lists the owner's spaces that sync through an
 // installation (their own repository or their attachment repository), by name,
 // at most 200, with how many there are in all: each one scan of
 // remotes_installation. Another owner's spaces that still name the
 // installation (from before it changed hands) are not the owner's to see.
-func SpacesOnGitHubInstallation(ctx context.Context, q Q, o InstallOwner, id int64) ([]SpaceRef, int, error) {
+func SpacesOnGitHubInstallation(ctx context.Context, q Q, provider string, o InstallOwner, id int64) ([]SpaceRef, int, error) {
 	if !o.Valid() {
 		return nil, 0, nil
 	}
 	oc, oa := ownersSpace(o)
 	var n int
 	if err := q.QueryRow(ctx, `SELECT COUNT(DISTINCT r.space_id) FROM remotes r JOIN spaces s ON s.id = r.space_id WHERE `+onInstallation+` AND `+oc,
-		append([]any{id}, oa...)...).Scan(&n); err != nil {
+		append([]any{id, provider}, oa...)...).Scan(&n); err != nil {
 		return nil, 0, err
 	}
 	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.tenant_id FROM spaces s
 		WHERE s.id IN (SELECT r.space_id FROM remotes r WHERE `+onInstallation+` AND `+oc+`) ORDER BY s.name_key, s.id LIMIT ?`,
-		append(append([]any{id}, oa...), maxAffectedSpaces)...)
+		append(append([]any{id, provider}, oa...), maxAffectedSpaces)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -276,14 +286,14 @@ const AccessLost = "access_lost"
 // spaces and their notes stay; the remote rows stay too, so the same
 // installation connected again by that owner restores them). It reports the
 // ids of the spaces marked; ErrNotFound when the owner has no such installation.
-func DisconnectGitHubInstallation(ctx context.Context, q Q, id int64, o InstallOwner, msg, require string, now time.Time) ([]string, error) {
+func DisconnectGitHubInstallation(ctx context.Context, q Q, provider string, id int64, o InstallOwner, msg, require string, now time.Time) ([]string, error) {
 	if !o.Valid() {
 		return nil, ErrNotFound
 	}
 	var ids []string
 	err := atomically(ctx, q, func(q Q) error {
 		c, a := ownerCond("", o)
-		res, err := q.Exec(ctx, `DELETE FROM provider_installations WHERE provider_id = ? AND id = ? AND `+c, append([]any{ProviderGitHub, id}, a...)...)
+		res, err := q.Exec(ctx, `DELETE FROM provider_installations WHERE provider_id = ? AND id = ? AND `+c, append([]any{provider, id}, a...)...)
 		if err != nil {
 			return err
 		}
@@ -293,16 +303,16 @@ func DisconnectGitHubInstallation(ctx context.Context, q Q, id int64, o InstallO
 		// The organisation's storage target made through it cannot make
 		// repositories until the App is installed there again.
 		if o.TenantID != "" {
-			if _, err := BreakStorageTargets(ctx, q, o.TenantID, id, TargetNotInstalled, now); err != nil {
+			if _, err := BreakStorageTargets(ctx, q, provider, o.TenantID, id, TargetNotInstalled, now); err != nil {
 				return err
 			}
 			if o.TenantID == DefaultTenantID {
-				if _, err := BreakStorageTargets(ctx, q, SiteOwner, id, TargetNotInstalled, now); err != nil {
+				if _, err := BreakStorageTargets(ctx, q, provider, SiteOwner, id, TargetNotInstalled, now); err != nil {
 					return err
 				}
 			}
 		}
-		ids, err = markAccessLost(ctx, q, id, o, msg, require, now)
+		ids, err = markAccessLost(ctx, q, provider, id, o, msg, require, now)
 		return err
 	})
 	return ids, err
@@ -312,13 +322,13 @@ func DisconnectGitHubInstallation(ctx context.Context, q Q, id int64, o InstallO
 // through an installation as having lost GitHub access, as disconnecting it
 // does, but keeps the owner's claim of it (the installation is suspended on
 // GitHub). It reports the ids of the spaces marked.
-func MarkInstallationAccessLost(ctx context.Context, q Q, id int64, o InstallOwner, msg, require string, now time.Time) ([]string, error) {
+func MarkInstallationAccessLost(ctx context.Context, q Q, provider string, id int64, o InstallOwner, msg, require string, now time.Time) ([]string, error) {
 	if !o.Valid() {
 		return nil, nil
 	}
 	var ids []string
 	err := atomically(ctx, q, func(q Q) (err error) {
-		ids, err = markAccessLost(ctx, q, id, o, msg, require, now)
+		ids, err = markAccessLost(ctx, q, provider, id, o, msg, require, now)
 		return err
 	})
 	return ids, err
@@ -326,11 +336,11 @@ func MarkInstallationAccessLost(ctx context.Context, q Q, id int64, o InstallOwn
 
 // markAccessLost is what the two share: the owner's spaces on the installation
 // and their remotes.
-func markAccessLost(ctx context.Context, q Q, id int64, o InstallOwner, msg, require string, now time.Time) ([]string, error) {
+func markAccessLost(ctx context.Context, q Q, provider string, id int64, o InstallOwner, msg, require string, now time.Time) ([]string, error) {
 	var ids []string
 	oc, oa := ownersSpace(o)
 	rows, err := q.Query(ctx, `SELECT DISTINCT r.space_id FROM remotes r JOIN spaces s ON s.id = r.space_id WHERE `+onInstallation+` AND `+oc,
-		append([]any{id}, oa...)...)
+		append([]any{id, provider}, oa...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -350,12 +360,12 @@ func markAccessLost(ctx context.Context, q Q, id int64, o InstallOwner, msg, req
 	for rest := ids; len(rest) > 0; {
 		n := min(len(rest), 500)
 		marks := strings.Repeat(",?", n-1)
-		args := []any{RemoteError, AccessLost, msg, ms(now), id}
+		args := []any{RemoteError, AccessLost, msg, ms(now), id, provider}
 		for _, sid := range rest[:n] {
 			args = append(args, sid)
 		}
 		if _, err := q.Exec(ctx, `UPDATE remotes SET state = ?, error_kind = ?, last_error = ?, updated = ?
-			WHERE installation_id = ? AND installation_id <> 0 AND url <> '' AND cred_type = 'connection' AND provider = 'github' AND via = 'app'
+			WHERE installation_id = ? AND installation_id <> 0 AND url <> '' AND cred_type = 'connection' AND provider = ? AND via = 'app'
 			AND space_id IN (?`+marks+`)`, args...); err != nil {
 			return nil, err
 		}
@@ -364,7 +374,7 @@ func markAccessLost(ctx context.Context, q Q, id int64, o InstallOwner, msg, req
 			sargs = append(sargs, sid)
 		}
 		if _, err := q.Exec(ctx, `UPDATE spaces SET remote_state = ? WHERE remote_state <> ? AND id IN (?`+marks+`)
-			AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.role = 'content' AND `+onInstallation+`)`, append(sargs, id)...); err != nil {
+			AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.role = 'content' AND `+onInstallation+`)`, append(sargs, id, provider)...); err != nil {
 			return nil, err
 		}
 		// Their grace period under the storage requirement starts again now:
@@ -382,10 +392,10 @@ func markAccessLost(ctx context.Context, q Q, id int64, o InstallOwner, msg, req
 		}
 		// (Only when the requirement accepts a GitHub remote: losing one
 		// that did not count gives no new time.)
-		if AcceptsProvider(require, ProviderGitHub) {
+		if AcceptsProvider(require, provider) {
 			if _, err := q.Exec(ctx, `UPDATE spaces SET remote_lost_at = ? WHERE id IN (?`+marks+`)
 				AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.role = 'content' AND `+onInstallation+`
-					AND (spaces.remote_lost_at = 0 OR r.last_sync > spaces.remote_lost_at))`, append(largs, id)...); err != nil {
+					AND (spaces.remote_lost_at = 0 OR r.last_sync > spaces.remote_lost_at))`, append(largs, id, provider)...); err != nil {
 				return nil, err
 			}
 		}
@@ -398,7 +408,7 @@ func markAccessLost(ctx context.Context, q Q, id int64, o InstallOwner, msg, req
 // installation the space's owner holds on this server: an organisation's
 // space (s.tenant_id) through the tenant's own, a person's through the one of
 // the person the remote names (r.cred_user_id).
-const ClaimedBySpaceOwner = `EXISTS (SELECT 1 FROM provider_installations pi WHERE pi.provider_id = 'github' AND pi.id = r.installation_id
+const ClaimedBySpaceOwner = `EXISTS (SELECT 1 FROM provider_installations pi WHERE pi.provider_id = r.provider AND pi.id = r.installation_id
 	AND (pi.owner_tenant = s.tenant_id OR (pi.owner_user IS NOT NULL AND pi.owner_user = r.cred_user_id)
 		OR (pi.owner_tenant = '` + DefaultTenantID + `' AND r.target_id IN (SELECT id FROM storage_targets WHERE owner = 'site'))))`
 
@@ -412,7 +422,7 @@ const holdsTokens = `EXISTS (SELECT 1 FROM linked_accounts la WHERE la.provider_
 // installation still connected to the space's owner, and a remote through a
 // person's own link (via 'user') needs the person to still hold tokens at its
 // provider; else it lost access.
-const usableRemote = `(NOT (r.provider = 'github' AND r.via = 'app' AND NOT ` + ClaimedBySpaceOwner + `)
+const usableRemote = `(NOT (r.via = 'app' AND NOT ` + ClaimedBySpaceOwner + `)
 	AND NOT (r.via = 'user' AND r.cred_type = 'connection' AND NOT ` + holdsTokens + `))`
 
 // UserLinkLostMessage is what a remote says that synced through a person's own
@@ -563,23 +573,30 @@ func MemberStanding(ctx context.Context, q Q, spaceID, userID string) (perms per
 	return perms, disabled, nil
 }
 
-// --- the GitHub App's record ----------------------------------------------------------
+// --- the GitHub Apps' records -----------------------------------------------------------
 
-// The GitHub row of providers (id "github") is both what people may sign in
-// with and where repositories are connected. Its App is the JSON under the
-// key "app" of its config (id, key fingerprint, slug and what GitHub last said
-// of it); the App's client id is "clientId" there, as a sign-in provider keeps
-// it. These keys belong to whoever sets the App up (PutGitHubApp,
+// A GitHub provider is a row of providers (kind "github"): the site's own
+// (owner "site") or an organisation's (owner is its tenant's id). The row is
+// both what people may sign in with and where repositories are connected, and
+// holds one App: the JSON under the key "app" of its config (id, key
+// fingerprint, slug and what GitHub last said of it); the App's client id is
+// "clientId" there, as a sign-in provider keeps it, and "baseUrl" is the web
+// address of its GitHub (github.com, or a GitHub Enterprise Server). These
+// keys belong to whoever sets the App up (PutGitHubApp,
 // CompareAndSetGitHubApp), and UpdateProvider keeps them as they are stored.
-// The key, the client secret and the webhook secret are in secrets.
+// The key, the client secret and the webhook secret are in secrets, under the
+// provider's id.
 const (
 	githubAppKey      = "app"
 	githubClientIDKey = "clientId"
 	githubBaseURLKey  = "baseUrl"
 )
 
-// GitHubApp is the App's own writes to the GitHub row.
+// GitHubApp is the App's own writes to a GitHub row.
 type GitHubApp struct {
+	// ID is the provider's id (its slug); Owner is "site" or a tenant's id and
+	// Name what it is called: all three only when the row is made.
+	ID, Owner, Name string
 	// App is the App's record as JSON.
 	App string
 	// ClientID is the App's OAuth client id ("" when the App has none: people
@@ -587,6 +604,22 @@ type GitHubApp struct {
 	ClientID string
 	// BaseURL is GitHub's web address, which sign-in goes to.
 	BaseURL string
+}
+
+// GitHubProviderRow is a GitHub provider as stored: its config is still raw.
+type GitHubProviderRow struct {
+	ID, Owner, Name string
+	Config          string
+	Created         time.Time
+}
+
+// BaseURL is the web address of the provider's GitHub ("" for github.com).
+func (r GitHubProviderRow) BaseURL() string {
+	m, err := configMap(r.Config)
+	if err != nil {
+		return ""
+	}
+	return baseURLOf(m)
 }
 
 func configMap(raw string) (map[string]json.RawMessage, error) {
@@ -628,11 +661,44 @@ func keepAppConfig(cur, next string) (string, error) {
 	return string(b), err
 }
 
-// GetGitHubApp returns the App's record, or false when there is no GitHub row
-// or it holds no App.
-func GetGitHubApp(ctx context.Context, q Q) (app string, ok bool, err error) {
+// MaxGitHubProviders is the most GitHub providers a server may have, and an organisation.
+const (
+	MaxGitHubProviders       = 20
+	MaxTenantGitHubProviders = 3
+)
+
+// ListGitHubProviders returns every GitHub provider the database has: the site's
+// and the organisations' (those with an App or made to get one), by id.
+func ListGitHubProviders(ctx context.Context, q Q) ([]GitHubProviderRow, error) {
+	rows, err := q.Query(ctx, `SELECT id, owner, name, config, created FROM providers WHERE kind = 'github' AND repos = 1 ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []GitHubProviderRow
+	for rows.Next() {
+		var r GitHubProviderRow
+		var cr int64
+		if err := rows.Scan(&r.ID, &r.Owner, &r.Name, &r.Config, &cr); err != nil {
+			return nil, err
+		}
+		r.Created = fromMS(cr)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// CountGitHubProviders is how many GitHub providers an owner ("site" or a tenant's id) has.
+func CountGitHubProviders(ctx context.Context, q Q, owner string) (n int, err error) {
+	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM providers WHERE kind = 'github' AND repos = 1 AND owner = ?`, owner).Scan(&n)
+	return
+}
+
+// GetGitHubApp returns the App's record of a provider, or false when there is
+// no such GitHub row or it holds no App.
+func GetGitHubApp(ctx context.Context, q Q, id string) (app string, ok bool, err error) {
 	var cfg string
-	err = q.QueryRow(ctx, `SELECT config FROM providers WHERE id = ? AND kind = 'github'`, ProviderGitHub).Scan(&cfg)
+	err = q.QueryRow(ctx, `SELECT config FROM providers WHERE id = ? AND kind = 'github'`, id).Scan(&cfg)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -650,18 +716,53 @@ func GetGitHubApp(ctx context.Context, q Q) (app string, ok bool, err error) {
 	return string(raw), true, nil
 }
 
-// PutGitHubApp stores the App on the GitHub row, making the row when there is
+// GetGitHubProviderRow returns a GitHub provider's row, or ErrNotFound.
+func GetGitHubProviderRow(ctx context.Context, q Q, id string) (*GitHubProviderRow, error) {
+	var r GitHubProviderRow
+	var cr int64
+	err := q.QueryRow(ctx, `SELECT id, owner, name, config, created FROM providers WHERE id = ? AND kind = 'github'`, id).Scan(&r.ID, &r.Owner, &r.Name, &r.Config, &cr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.Created = fromMS(cr)
+	return &r, nil
+}
+
+// InsertGitHubProvider makes a GitHub provider that has no App yet: a row that
+// holds repositories and, for the site's, is a sign-in provider that is off.
+// ErrExists when the id (the slug) is taken.
+func InsertGitHubProvider(ctx context.Context, q Q, id, owner, name, baseURL string, now time.Time) error {
+	m := map[string]json.RawMessage{}
+	m[githubBaseURLKey], _ = json.Marshal(baseURL)
+	b, _ := json.Marshal(m)
+	signin, class, jit := int64(1), "social", DefaultTenantID
+	if owner != ConnProviderSite {
+		signin, class, jit = 0, "", owner
+	}
+	_, err := q.Exec(ctx, `INSERT INTO providers(id, owner, slug, kind, class, name, enabled, signin, repos, config, status_ok, jit_tenant, created, updated)
+		VALUES (?, ?, ?, 'github', ?, ?, 0, ?, 1, ?, 1, ?, ?, ?)`,
+		id, owner, id, class, name, signin, string(b), jit, ms(now), ms(now))
+	if _, ok := UniqueOn(err); ok {
+		return ErrExists
+	}
+	return err
+}
+
+// PutGitHubApp stores the App on its GitHub row, making the row when there is
 // none (a sign-in provider that is off at first, which the administrator may
 // turn on). A row an administrator made for signing in with GitHub keeps its
 // settings and takes the App's client: its own sealed secret is dropped, the
 // App's is in secrets. The row is marked as one that holds repositories.
 func PutGitHubApp(ctx context.Context, q Q, a GitHubApp, now time.Time) error {
 	return atomically(ctx, q, func(q Q) error {
-		if _, err := q.Exec(ctx, `UPDATE providers SET id = id WHERE id = ?`, ProviderGitHub); err != nil {
+		if _, err := q.Exec(ctx, `UPDATE providers SET id = id WHERE id = ?`, a.ID); err != nil {
 			return err
 		}
 		var cfg string
-		err := q.QueryRow(ctx, `SELECT config FROM providers WHERE id = ? AND kind = 'github'`, ProviderGitHub).Scan(&cfg)
+		err := q.QueryRow(ctx, `SELECT config FROM providers WHERE id = ? AND kind = 'github'`, a.ID).Scan(&cfg)
 		missing := errors.Is(err, sql.ErrNoRows)
 		if err != nil && !missing {
 			return err
@@ -672,7 +773,7 @@ func PutGitHubApp(ctx context.Context, q Q, a GitHubApp, now time.Time) error {
 		}
 		if !missing {
 			// A row people signed in with on one GitHub never takes another's App.
-			if err := refuseGitHubRehost(ctx, q, ProviderGitHub, baseURLOf(m), a.BaseURL); err != nil {
+			if err := refuseGitHubRehost(ctx, q, a.ID, baseURLOf(m), a.BaseURL); err != nil {
 				return err
 			}
 		}
@@ -684,13 +785,25 @@ func PutGitHubApp(ctx context.Context, q Q, a GitHubApp, now time.Time) error {
 			return err
 		}
 		if missing {
+			owner, name := a.Owner, a.Name
+			if owner == "" {
+				owner = ConnProviderSite
+			}
+			if name == "" {
+				name = "GitHub"
+			}
+			signin, class, jit := int64(1), "social", DefaultTenantID
+			if owner != ConnProviderSite {
+				signin, class, jit = 0, "", owner
+			}
 			_, err := q.Exec(ctx, `INSERT INTO providers(id, owner, slug, kind, class, name, enabled, signin, repos, config, status_ok, jit_tenant, created, updated)
-				VALUES (?, 'site', ?, 'github', 'social', 'GitHub', 0, 1, 1, ?, 1, ?, ?, ?)`,
-				ProviderGitHub, ProviderGitHub, string(b), DefaultTenantID, ms(now), ms(now))
+				VALUES (?, ?, ?, 'github', ?, ?, 0, ?, 1, ?, 1, ?, ?, ?)`,
+				a.ID, owner, a.ID, class, name, signin, string(b), jit, ms(now), ms(now))
 			return err
 		}
-		_, err = q.Exec(ctx, `UPDATE providers SET config = ?, secret_enc = '', signin = 1, repos = 1, class = CASE WHEN class = '' THEN 'social' ELSE class END, updated = ?, groups_version = groups_version + 1 WHERE id = ?`,
-			string(b), ms(now), ProviderGitHub)
+		_, err = q.Exec(ctx, `UPDATE providers SET config = ?, secret_enc = '', repos = 1, signin = CASE WHEN owner = 'site' THEN 1 ELSE signin END,
+			class = CASE WHEN class = '' AND owner = 'site' THEN 'social' ELSE class END, updated = ?, groups_version = groups_version + 1 WHERE id = ?`,
+			string(b), ms(now), a.ID)
 		return err
 	})
 }
@@ -756,17 +869,17 @@ func SameGitHubHost(a, b string) bool {
 	return norm(a) == norm(b)
 }
 
-// CompareAndSetGitHubApp replaces the App's record by next only if it still is
-// old (what the caller read): the row is locked, so an App saved meanwhile is
-// never overwritten. It reports whether it wrote.
-func CompareAndSetGitHubApp(ctx context.Context, q Q, old, next string, now time.Time) (bool, error) {
+// CompareAndSetGitHubApp replaces the App's record of a provider by next only
+// if it still is old (what the caller read): the row is locked, so an App saved
+// meanwhile is never overwritten. It reports whether it wrote.
+func CompareAndSetGitHubApp(ctx context.Context, q Q, id, old, next string, now time.Time) (bool, error) {
 	var wrote bool
 	err := atomically(ctx, q, func(q Q) error {
-		if _, err := q.Exec(ctx, `UPDATE providers SET id = id WHERE id = ?`, ProviderGitHub); err != nil {
+		if _, err := q.Exec(ctx, `UPDATE providers SET id = id WHERE id = ?`, id); err != nil {
 			return err
 		}
 		var cfg string
-		if err := q.QueryRow(ctx, `SELECT config FROM providers WHERE id = ? AND kind = 'github'`, ProviderGitHub).Scan(&cfg); err != nil {
+		if err := q.QueryRow(ctx, `SELECT config FROM providers WHERE id = ? AND kind = 'github'`, id).Scan(&cfg); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -784,7 +897,7 @@ func CompareAndSetGitHubApp(ctx context.Context, q Q, old, next string, now time
 		if err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, `UPDATE providers SET config = ?, updated = ? WHERE id = ?`, string(b), ms(now), ProviderGitHub); err != nil {
+		if _, err := q.Exec(ctx, `UPDATE providers SET config = ?, updated = ? WHERE id = ?`, string(b), ms(now), id); err != nil {
 			return err
 		}
 		wrote = true
@@ -793,15 +906,15 @@ func CompareAndSetGitHubApp(ctx context.Context, q Q, old, next string, now time
 	return wrote, err
 }
 
-// DeleteGitHubProvider removes the GitHub row: its links (what people signed in
+// DeleteGitHubProvider removes a GitHub row: its links (what people signed in
 // with and what they connected), installations, shares and reminders go with it.
 // A ProviderInUseError while a space syncs through it.
-func DeleteGitHubProvider(ctx context.Context, q Q) error {
+func DeleteGitHubProvider(ctx context.Context, q Q, id string) error {
 	return atomically(ctx, q, func(q Q) error {
-		if err := lockUnusedProvider(ctx, q, ProviderGitHub); err != nil {
+		if err := lockUnusedProvider(ctx, q, id); err != nil {
 			return err
 		}
-		return deleteProviderRows(ctx, q, `id = ?`, ProviderGitHub)
+		return deleteProviderRows(ctx, q, `id = ? AND kind = 'github'`, id)
 	})
 }
 

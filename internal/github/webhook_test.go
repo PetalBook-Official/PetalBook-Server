@@ -30,7 +30,7 @@ func (h *harness) startOrg(userID, tenant, org, login string) (url.Values, strin
 
 func installerOf(t *testing.T, st *store.Store, id int64) *store.GitHubInstaller {
 	t.Helper()
-	in, err := store.GetGitHubInstaller(ctx, st.Q(), id)
+	in, err := store.GetGitHubInstaller(ctx, st.Q(), "github", id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
@@ -110,7 +110,7 @@ func TestAnOrgMemberWhoDidNotInstallItCannotClaimIt(t *testing.T) {
 			if to := o.installFor("A2", t1, "petal-team", "plain-member", "petal-team", authorize); to != "/back?connection_error=not_installer" {
 				t.Fatalf("authorize=%v: %q", authorize, to)
 			}
-			if _, err := store.GetGitHubInstallation(ctx, st.Q(), inst); !errors.Is(err, store.ErrNotFound) {
+			if _, err := store.GetGitHubInstallation(ctx, st.Q(), "github", inst); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("a member who did not install it claimed it: %v", err)
 			}
 		}
@@ -118,7 +118,7 @@ func TestAnOrgMemberWhoDidNotInstallItCannotClaimIt(t *testing.T) {
 		if id := o.installOrg("A1", "T1", "petal-team", "kaz-admin"); id != inst {
 			t.Fatalf("%d", id)
 		}
-		if in, _ := store.GetGitHubInstallation(ctx, st.Q(), inst); in.OwnerTenant != "T1" || in.ClaimedBy != "A1" {
+		if in, _ := store.GetGitHubInstallation(ctx, st.Q(), "github", inst); in.OwnerTenant != "T1" || in.ClaimedBy != "A1" {
 			t.Fatalf("%+v", in)
 		}
 	})
@@ -292,7 +292,7 @@ func TestAnInstallationWithoutAnInstallerRecordIsRefused(t *testing.T) {
 		if to != "/back?connection_error=not_installer" {
 			t.Fatalf("%q", to)
 		}
-		if _, err := store.GetGitHubInstallation(ctx, st.Q(), inst); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.GetGitHubInstallation(ctx, st.Q(), "github", inst); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
 		if p, _ := o.svc.PendingClaims(ctx, store.InstallOwner{TenantID: "T1"}); len(p) != 0 {
@@ -375,7 +375,7 @@ func TestAPendingClaimIsCompletedOnlyWhileTheClaimerMayStill(t *testing.T) {
 		if err != nil || len(r.Claimed) != 0 || len(asked) != 1 || asked[0] != "T1/A1" {
 			t.Fatalf("%+v %v %v", r, err, asked)
 		}
-		if _, err := store.GetGitHubInstallation(ctx, st.Q(), inst); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.GetGitHubInstallation(ctx, st.Q(), "github", inst); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("connected for a claimer who may no longer: %v", err)
 		}
 		if p, _ := o.svc.PendingClaims(ctx, t1); len(p) != 1 || p[0].Error != "forbidden" {
@@ -393,7 +393,7 @@ func TestAPendingClaimIsCompletedOnlyWhileTheClaimerMayStill(t *testing.T) {
 		if r, err := o.svc.Webhook(noRecheck, ev[0].Name, ev[0].Signature, ev[0].Body); err != nil || len(r.Claimed) != 0 {
 			t.Fatalf("%+v %v", r, err)
 		}
-		if _, err := store.GetGitHubInstallation(ctx, st.Q(), second); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.GetGitHubInstallation(ctx, st.Q(), "github", second); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
 	})
@@ -480,12 +480,12 @@ func TestARepeatedCallbackDoesNotResetAClaimBeingCompleted(t *testing.T) {
 		o := newOrg(t, st)
 		t1 := store.InstallOwner{TenantID: "T1"}
 		now := o.clk.Now()
-		p := store.GitHubPendingClaim{InstallationID: 77, UserID: "A1", Owner: t1, ClaimerGitHub: 5, AccountID: 9, Account: "petal-team",
+		p := store.GitHubPendingClaim{Provider: "github", InstallationID: 77, UserID: "A1", Owner: t1, ClaimerGitHub: 5, AccountID: 9, Account: "petal-team",
 			AccountType: "Organization", Created: now, Expires: now.Add(10 * time.Minute)}
 		if err := store.PutGitHubPendingClaim(ctx, st.Q(), p); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.TakeGitHubPendingClaim(ctx, st.Q(), 77, "A1", now); err != nil {
+		if _, err := store.TakeGitHubPendingClaim(ctx, st.Q(), "github", 77, "A1", now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutGitHubPendingClaim(ctx, st.Q(), p); err != nil {
@@ -495,11 +495,11 @@ func TestARepeatedCallbackDoesNotResetAClaimBeingCompleted(t *testing.T) {
 		if len(rows) != 1 || rows[0].State != store.PendingClaiming {
 			t.Fatalf("%+v", rows)
 		}
-		if _, err := store.TakeGitHubPendingClaim(ctx, st.Q(), 77, "A1", now); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.TakeGitHubPendingClaim(ctx, st.Q(), "github", 77, "A1", now); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("taken twice: %v", err)
 		}
 		// Failed, it may be made again.
-		if err := store.EndGitHubPendingClaim(ctx, st.Q(), 77, "A1", "not_installer"); err != nil {
+		if err := store.EndGitHubPendingClaim(ctx, st.Q(), "github", 77, "A1", "not_installer"); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutGitHubPendingClaim(ctx, st.Q(), p); err != nil {

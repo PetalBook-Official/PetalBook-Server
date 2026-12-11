@@ -34,11 +34,11 @@ func TestGitHubInstallationsAndSpaces(t *testing.T) {
 		put("S1", store.Remote{Via: "app", InstallationID: 10, RepoID: 1, CredUserID: "A"})
 		put("S2", store.Remote{Via: "app", InstallationID: 10, RepoID: 2, CredUserID: "A"})
 		put("S3", store.Remote{Via: "user", CredUserID: "A", RepoID: 3})
-		counts, err := store.GitHubSpaceCounts(ctx, q, store.InstallOwner{UserID: "A"}, []int64{10, 20})
+		counts, err := store.GitHubSpaceCounts(ctx, q, "github", store.InstallOwner{UserID: "A"}, []int64{10, 20})
 		if err != nil || counts[10] != 2 || counts[20] != 0 {
 			t.Fatalf("%v %v", counts, err)
 		}
-		if n, _ := store.CountGitHubSpaces(ctx, q); n != 3 {
+		if n, _ := store.CountGitHubSpaces(ctx, q, "github"); n != 3 {
 			t.Fatal(n)
 		}
 		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S4", "S4", "", "", now); err != nil {
@@ -50,7 +50,7 @@ func TestGitHubInstallationsAndSpaces(t *testing.T) {
 		if n, err := store.CountGitSpaces(ctx, q); err != nil || n != 1 {
 			t.Fatal(n, err)
 		}
-		if n, _ := store.CountUserGitHubSpaces(ctx, q, "A"); n != 1 {
+		if n, _ := store.CountUserGitHubSpaces(ctx, q, "github", "A"); n != 1 {
 			t.Fatal(n)
 		}
 		r, _ := store.GetRemote(ctx, q, "S3", store.RoleContent)
@@ -133,13 +133,13 @@ func TestGitHubSpaceCountsIncludeAttachmentRepositories(t *testing.T) {
 		if err := store.PutRemote(ctx, q, rem("S3", store.Remote{Role: store.RoleAssets, Via: "user", CredUserID: "A", RepoID: 31})); err != nil {
 			t.Fatal(err)
 		}
-		if counts, err := store.GitHubSpaceCounts(ctx, q, store.InstallOwner{UserID: "A"}, []int64{10}); err != nil || counts[10] != 2 {
+		if counts, err := store.GitHubSpaceCounts(ctx, q, "github", store.InstallOwner{UserID: "A"}, []int64{10}); err != nil || counts[10] != 2 {
 			t.Fatalf("%v %v", counts, err)
 		}
-		if n, err := store.CountGitHubSpaces(ctx, q); err != nil || n != 3 {
+		if n, err := store.CountGitHubSpaces(ctx, q, "github"); err != nil || n != 3 {
 			t.Fatalf("%d %v", n, err)
 		}
-		if n, err := store.CountUserGitHubSpaces(ctx, q, "A"); err != nil || n != 1 {
+		if n, err := store.CountUserGitHubSpaces(ctx, q, "github", "A"); err != nil || n != 1 {
 			t.Fatalf("%d %v", n, err)
 		}
 	})
@@ -162,7 +162,7 @@ func TestAGitHubInstallationHasOneOwner(t *testing.T) {
 			}
 		}
 		claim := func(id int64, o store.InstallOwner, account string) error {
-			return store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{ID: id, Account: account, AccountID: id * 10, AccountType: "Organization",
+			return store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{Provider: "github", ID: id, Account: account, AccountID: id * 10, AccountType: "Organization",
 				OwnerUser: o.UserID, OwnerTenant: o.TenantID, ClaimedBy: "A", Created: now, Updated: now})
 		}
 		t1, t2, a, b := store.InstallOwner{TenantID: "T1"}, store.InstallOwner{TenantID: "T2"}, store.InstallOwner{UserID: "A"}, store.InstallOwner{UserID: "B"}
@@ -189,7 +189,7 @@ func TestAGitHubInstallationHasOneOwner(t *testing.T) {
 		if err := claim(1, t1, "Org1-renamed"); err != nil {
 			t.Fatal(err)
 		}
-		in, err := store.GetGitHubInstallation(ctx, q, 1)
+		in, err := store.GetGitHubInstallation(ctx, q, "github", 1)
 		if err != nil || in.OwnerTenant != "T1" || in.OwnerUser != "" || in.Account != "Org1-renamed" || in.AccountID != 10 {
 			t.Fatalf("%+v %v", in, err)
 		}
@@ -218,41 +218,41 @@ func TestAGitHubInstallationHasOneOwner(t *testing.T) {
 			}()
 		}
 		wg.Wait()
-		in, _ = store.GetGitHubInstallation(ctx, q, 7)
+		in, _ = store.GetGitHubInstallation(ctx, q, "github", 7)
 		if in == nil || len(got) != 1 || got[in.OwnerTenant] != 4 {
 			t.Fatalf("racing owners: %v, stored %+v", got, in)
 		}
 		// Each owner lists its own; by account, case ignored.
-		if l, _ := store.ListGitHubInstallationsOwned(ctx, q, t1); len(l) == 0 || l[0].ID != 1 {
+		if l, _ := store.ListGitHubInstallationsOwned(ctx, q, "github", t1); len(l) == 0 || l[0].ID != 1 {
 			t.Fatalf("%+v", l)
 		}
-		if l, _ := store.ListGitHubInstallationsOwned(ctx, q, b); len(l) != 0 {
+		if l, _ := store.ListGitHubInstallationsOwned(ctx, q, "github", b); len(l) != 0 {
 			t.Fatalf("%+v", l)
 		}
-		if i, err := store.GitHubInstallationOwnedOn(ctx, q, a, "A-GH"); err != nil || i.ID != 2 {
+		if i, err := store.GitHubInstallationOwnedOn(ctx, q, "github", a, "A-GH"); err != nil || i.ID != 2 {
 			t.Fatal(i, err)
 		}
-		if _, err := store.GitHubInstallationOwnedOn(ctx, q, b, "a-gh"); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.GitHubInstallationOwnedOn(ctx, q, "github", b, "a-gh"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatal(err)
 		}
 		// Only the owner disconnects it.
-		if _, err := store.DisconnectGitHubInstallation(ctx, q, 2, b, "gone", "any", now); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.DisconnectGitHubInstallation(ctx, q, "github", 2, b, "gone", "any", now); !errors.Is(err, store.ErrNotFound) {
 			t.Fatal(err)
 		}
 		// It goes with its owner: a deleted tenant, a deleted person.
 		if err := st.DeleteTenant(ctx, "T1"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.GetGitHubInstallation(ctx, q, 1); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.GetGitHubInstallation(ctx, q, "github", 1); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a deleted tenant's installation stayed: %v", err)
 		}
 		if _, err := q.Exec(ctx, `DELETE FROM users WHERE id = 'A'`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.GetGitHubInstallation(ctx, q, 2); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.GetGitHubInstallation(ctx, q, "github", 2); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a deleted person's installation stayed: %v", err)
 		}
-		if err := store.DeleteGitHubProvider(ctx, q); err != nil {
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); err != nil {
 			t.Fatal(err)
 		}
 		if n := count(t, st, `SELECT COUNT(*) FROM provider_installations`); n != 0 {
@@ -276,7 +276,7 @@ func TestDisconnectingAnInstallationLosesItsSpacesAccess(t *testing.T) {
 		t1 := store.InstallOwner{TenantID: "T1"}
 		claim := func(tenant string) {
 			t.Helper()
-			if err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{ID: 5, Account: "Org", AccountType: "Organization", OwnerTenant: tenant, Created: now, Updated: now}); err != nil {
+			if err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{Provider: "github", ID: 5, Account: "Org", AccountType: "Organization", OwnerTenant: tenant, Created: now, Updated: now}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -296,7 +296,7 @@ func TestDisconnectingAnInstallationLosesItsSpacesAccess(t *testing.T) {
 		put("SB", store.Remote{Via: "app", InstallationID: 5, RepoID: 2})
 		put("SB", store.Remote{Role: store.RoleAssets, Via: "app", InstallationID: 5, RepoID: 3})
 		put("SC", store.Remote{Via: "app", InstallationID: 6, RepoID: 4})
-		list, n, err := store.SpacesOnGitHubInstallation(ctx, q, t1, 5)
+		list, n, err := store.SpacesOnGitHubInstallation(ctx, q, "github", t1, 5)
 		if err != nil || n != 2 || len(list) != 2 || list[0].ID != "SA" || list[1].ID != "SB" || list[0].Name != "name SA" {
 			t.Fatalf("%+v %d %v", list, n, err)
 		}
@@ -306,7 +306,7 @@ func TestDisconnectingAnInstallationLosesItsSpacesAccess(t *testing.T) {
 		if err != nil || g != 1 || o != 0 {
 			t.Fatalf("grace %d overdue %d %v", g, o, err)
 		}
-		ids, err := store.DisconnectGitHubInstallation(ctx, q, 5, t1, "lost", "any", now)
+		ids, err := store.DisconnectGitHubInstallation(ctx, q, "github", 5, t1, "lost", "any", now)
 		if err != nil || len(ids) != 2 {
 			t.Fatalf("%v %v", ids, err)
 		}
@@ -323,7 +323,7 @@ func TestDisconnectingAnInstallationLosesItsSpacesAccess(t *testing.T) {
 		if err != nil || f.CredType != "" {
 			t.Fatalf("%+v %v", f, err)
 		}
-		if _, err := store.DisconnectGitHubInstallation(ctx, q, 5, t1, "lost", "any", now); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.DisconnectGitHubInstallation(ctx, q, "github", 5, t1, "lost", "any", now); !errors.Is(err, store.ErrNotFound) {
 			t.Fatal(err)
 		}
 		// Connected again by its owner: the spaces have it again.
@@ -332,7 +332,7 @@ func TestDisconnectingAnInstallationLosesItsSpacesAccess(t *testing.T) {
 			t.Fatalf("%d spaces in their grace period, want 1", g)
 		}
 		// Claimed by another tenant: not the space's owner's, still lost.
-		if _, err := store.DisconnectGitHubInstallation(ctx, q, 5, t1, "lost", "any", now); err != nil {
+		if _, err := store.DisconnectGitHubInstallation(ctx, q, "github", 5, t1, "lost", "any", now); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.CreateTenant(ctx, store.Tenant{ID: "T2", Slug: "t2", Name: "T2", Created: now}); err != nil {
@@ -348,7 +348,7 @@ func TestDisconnectingAnInstallationLosesItsSpacesAccess(t *testing.T) {
 // mkGitHubRow sets an App up on the GitHub row, which makes the row.
 func mkGitHubRow(t *testing.T, st *store.Store, now time.Time) {
 	t.Helper()
-	if err := store.PutGitHubApp(ctx, st.Q(), store.GitHubApp{App: `{"appId":"1","fingerprint":"f"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}, now); err != nil {
+	if err := store.PutGitHubApp(ctx, st.Q(), store.GitHubApp{ID: "github", App: `{"appId":"1","fingerprint":"f"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}, now); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -361,7 +361,7 @@ func TestTheGitHubAppIsTheConfigOfTheGitHubRow(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		q := st.Q()
 		now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
-		if _, ok, err := store.GetGitHubApp(ctx, q); err != nil || ok {
+		if _, ok, err := store.GetGitHubApp(ctx, q, "github"); err != nil || ok {
 			t.Fatalf("an App from nothing: %v %v", ok, err)
 		}
 		mkGitHubRow(t, st, now)
@@ -369,7 +369,7 @@ func TestTheGitHubAppIsTheConfigOfTheGitHubRow(t *testing.T) {
 		if err != nil || row.Kind != "github" || row.Enabled || !row.Repos || row.Owner != store.ProviderSite {
 			t.Fatalf("%+v %v", row, err)
 		}
-		app, ok, err := store.GetGitHubApp(ctx, q)
+		app, ok, err := store.GetGitHubApp(ctx, q, "github")
 		if err != nil || !ok || app != `{"appId":"1","fingerprint":"f"}` {
 			t.Fatalf("%q %v %v", app, ok, err)
 		}
@@ -386,23 +386,23 @@ func TestTheGitHubAppIsTheConfigOfTheGitHubRow(t *testing.T) {
 			t.Fatalf("%s", again.Config)
 		}
 		// A change made on what an older read saw is not written over a newer App.
-		if ok, err := store.CompareAndSetGitHubApp(ctx, q, `{"appId":"0"}`, `{"appId":"9"}`, now); err != nil || ok {
+		if ok, err := store.CompareAndSetGitHubApp(ctx, q, "github", `{"appId":"0"}`, `{"appId":"9"}`, now); err != nil || ok {
 			t.Fatalf("an old read wrote: %v %v", ok, err)
 		}
-		if ok, err := store.CompareAndSetGitHubApp(ctx, q, app, `{"appId":"1","slug":"s"}`, now); err != nil || !ok {
+		if ok, err := store.CompareAndSetGitHubApp(ctx, q, "github", app, `{"appId":"1","slug":"s"}`, now); err != nil || !ok {
 			t.Fatalf("%v %v", ok, err)
 		}
-		if got, _, _ := store.GetGitHubApp(ctx, q); got != `{"appId":"1","slug":"s"}` {
+		if got, _, _ := store.GetGitHubApp(ctx, q, "github"); got != `{"appId":"1","slug":"s"}` {
 			t.Fatalf("%q", got)
 		}
 		if again, _ = store.GetProvider(ctx, q, store.ProviderGitHub); !strings.Contains(again.Config, `"organizations":["acme"]`) {
 			t.Fatalf("the sign-in settings were lost: %s", again.Config)
 		}
 		// A row an administrator made for signing in takes the App's client.
-		if err := store.DeleteGitHubProvider(ctx, q); err != nil {
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok, _ := store.GetGitHubApp(ctx, q); ok {
+		if _, ok, _ := store.GetGitHubApp(ctx, q, "github"); ok {
 			t.Fatal("the App outlived its row")
 		}
 		own := store.ProviderRow{ID: store.ProviderGitHub, Owner: store.ProviderSite, Slug: "github", Kind: "github", Name: "GitHub", Enabled: true,
@@ -439,7 +439,7 @@ func TestAReclaimedInstallationShowsOnlyTheNewOwnersSpaces(t *testing.T) {
 		a, b := store.InstallOwner{TenantID: "TA"}, store.InstallOwner{TenantID: "TB"}
 		claim := func(o store.InstallOwner) {
 			t.Helper()
-			if err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{ID: 5, Account: "Org", AccountType: "Organization", OwnerTenant: o.TenantID, Created: now, Updated: now}); err != nil {
+			if err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{Provider: "github", ID: 5, Account: "Org", AccountType: "Organization", OwnerTenant: o.TenantID, Created: now, Updated: now}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -451,19 +451,19 @@ func TestAReclaimedInstallationShowsOnlyTheNewOwnersSpaces(t *testing.T) {
 			CredType: "connection", Provider: "github", Via: "app", InstallationID: 5, RepoID: 1}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.DisconnectGitHubInstallation(ctx, q, 5, a, "lost by A", "any", now); err != nil {
+		if _, err := store.DisconnectGitHubInstallation(ctx, q, "github", 5, a, "lost by A", "any", now); err != nil {
 			t.Fatal(err)
 		}
 		claim(b)
-		list, n, err := store.SpacesOnGitHubInstallation(ctx, q, b, 5)
+		list, n, err := store.SpacesOnGitHubInstallation(ctx, q, "github", b, 5)
 		if err != nil || n != 0 || len(list) != 0 {
 			t.Fatalf("B sees %d space(s): %+v %v", n, list, err)
 		}
-		counts, err := store.GitHubSpaceCounts(ctx, q, b, []int64{5})
+		counts, err := store.GitHubSpaceCounts(ctx, q, "github", b, []int64{5})
 		if err != nil || counts[5] != 0 {
 			t.Fatalf("B counts %v %v", counts, err)
 		}
-		ids, err := store.DisconnectGitHubInstallation(ctx, q, 5, b, "lost by B", "any", now)
+		ids, err := store.DisconnectGitHubInstallation(ctx, q, "github", 5, b, "lost by B", "any", now)
 		if err != nil || len(ids) != 0 {
 			t.Fatalf("B's disconnect reached %v %v", ids, err)
 		}
@@ -486,7 +486,7 @@ func TestDisconnectingMarksASpaceOnlyWhenItsOwnRepositoryWasOnIt(t *testing.T) {
 		if err := st.CreateTenant(ctx, store.Tenant{ID: "T1", Slug: "t1", Name: "T1", Created: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{ID: 5, Account: "Org", AccountType: "Organization", OwnerTenant: "T1", Created: now, Updated: now}); err != nil {
+		if err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{Provider: "github", ID: 5, Account: "Org", AccountType: "Organization", OwnerTenant: "T1", Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.InsertSpace(ctx, q, "T1", "SX", "x", "", "", now); err != nil {
@@ -499,7 +499,7 @@ func TestDisconnectingMarksASpaceOnlyWhenItsOwnRepositoryWasOnIt(t *testing.T) {
 			CredType: "connection", Provider: "github", Via: "app", InstallationID: 5, RepoID: 9}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.DisconnectGitHubInstallation(ctx, q, 5, store.InstallOwner{TenantID: "T1"}, "lost", "any", now); err != nil {
+		if _, err := store.DisconnectGitHubInstallation(ctx, q, "github", 5, store.InstallOwner{TenantID: "T1"}, "lost", "any", now); err != nil {
 			t.Fatal(err)
 		}
 		if n := count(t, st, `SELECT COUNT(*) FROM spaces WHERE id = 'SX' AND remote_state = 'error'`); n != 0 {

@@ -76,6 +76,21 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/admin/terms":    {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// An organisation's own address (5.14): its hosts are the organisation's settings (read, write); the proxy's ask and the page that
 	// receives a handoff ticket are public (the ticket decides); making a ticket is the session's own; no token does any of it.
+	// GitHub providers (5.10, part 2): an organisation's own providers are its settings (the writes need
+	// features.ownGithub, which is off by default); a provider's webhook and manifest return are public (the
+	// signature and the attempt decide); a device flow is the person's own; no token does any of it.
+	"GET /api/admin/github/providers":                      {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/github/providers":                     {"403 feature_off", "403 feature_off", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/github/providers/{id}":                 {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/github/providers/{id}":                 {"403 feature_off", "403 feature_off", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/github/providers/{id}":              {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/github/providers/{id}/check":          {"403 feature_off", "403 feature_off", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/github/providers/{id}/manifest":       {"403 feature_off", "403 feature_off", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/github/providers/{id}/manifest/retry": {"403 feature_off", "403 feature_off", "403 forbidden", "403 token_scope"},
+	"GET /api/providers/{provider}/manifest/callback":      {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/github/{provider}/webhook":                  {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/connections/{provider}/device":              {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/connections/{provider}/device/poll":         {"ok", "ok", "ok", "403 token_scope"},
 	// SCIM provisioning (5.10): an organisation's tokens are its settings (read, write); no API token does any of it.
 	"GET /api/admin/tenant/scim":                {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/tenant/scim/tokens":        {"ok", "ok", "403 forbidden", "403 token_scope"},

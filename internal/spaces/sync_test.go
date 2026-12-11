@@ -659,7 +659,7 @@ func (e *ghEnv) claimOrg(tenant, org string) int64 {
 	if to, _ := e.svc.CompleteAuthorization(hc, binding, e.user.ID, back.Query()); to != "/back" {
 		e.t.Fatalf("installing on %s: %s", org, to)
 	}
-	in, err := store.GitHubInstallationOwnedOn(ctx, e.st.Q(), o, org)
+	in, err := store.GitHubInstallationOwnedOn(ctx, e.st.Q(), "github", o, org)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -678,7 +678,7 @@ func (e *ghEnv) claimMine() int64 {
 	if to, _ := e.svc.CompleteAuthorization(hc, binding, e.user.ID, back.Query()); to != "/back" {
 		e.t.Fatalf("installing on tang: %s", to)
 	}
-	in, err := store.GitHubInstallationOwnedOn(ctx, e.st.Q(), store.InstallOwner{UserID: e.user.ID}, "tang")
+	in, err := store.GitHubInstallationOwnedOn(ctx, e.st.Q(), "github", store.InstallOwner{UserID: e.user.ID}, "tang")
 	if err != nil {
 		e.t.Fatal(err)
 	}

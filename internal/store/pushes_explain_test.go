@@ -19,7 +19,7 @@ func TestADeliveryIsServedByItsPartialIndex(t *testing.T) {
 		want string
 	}{
 		"the hook of a delivery":  {store.PushByHookSQL, []any{"x"}, "remote_pushes_hook"},
-		"the followers of a push": {store.AppFollowersSQL, []any{int64(7), "main"}, "remotes_repo"},
+		"the followers of a push": {store.AppFollowersSQL, []any{int64(7), "github", "main"}, "remotes_repo"},
 	} {
 		plan := explain(t, st, st.Q(), c.sql, c.args...)
 		if !strings.Contains(plan, "USING INDEX "+c.want) && !strings.Contains(plan, "USING COVERING INDEX "+c.want) {

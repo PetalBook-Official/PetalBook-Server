@@ -29,3 +29,8 @@ paths = ['''^internal/api/signin_providers_test\.go$''']
 description = "A made-up JWT in the test that checks host errors never carry a token (an earlier commit on the 3.8 branch held it as one literal)"
 targetRules = ["jwt"]
 paths = ['''^internal/forge/client_internal_test\.go$''']
+
+[[allowlists]]
+description = "Made-up webhook secrets and signatures the several-providers tests send to check that each is held to its own"
+targetRules = ["generic-api-key"]
+paths = ['''^internal/api/github_multi_test\.go$''']

@@ -305,8 +305,13 @@ func (s *Service) newRT(ctx context.Context, row store.ProviderRow) *providerRT 
 		return rt
 	}
 	if row.Kind == KindGitHub && len(rt.cfg.App) > 0 {
-		// The row of the GitHub App: its client secret is a secret of the site.
-		v, ok, err := secrets.Of(s.st, s.rawBox()).Open(ctx, s.st.Q(), "", secrets.GitHubClientSecret)
+		// The row of a GitHub App: its client secret is the provider's own,
+		// of the site or of the organisation that owns the row.
+		scope := row.Owner
+		if scope == store.ProviderSite {
+			scope = ""
+		}
+		v, ok, err := secrets.Of(s.st, s.rawBox()).Open(ctx, s.st.Q(), scope, secrets.GitHubName(secrets.GitHubClientSecret, row.ID))
 		switch {
 		case err != nil:
 			rt.secretErr = err

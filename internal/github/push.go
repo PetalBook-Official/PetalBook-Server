@@ -92,7 +92,7 @@ func (s *Service) RefreshEvents(ctx context.Context) error {
 	if slices.Equal(info.Events, st.rec.Events) {
 		return nil
 	}
-	raw, ok, err := store.GetGitHubApp(ctx, s.opt.Store.Q())
+	raw, ok, err := store.GetGitHubApp(ctx, s.opt.Store.Q(), s.id)
 	if err != nil || !ok {
 		return err
 	}
@@ -102,7 +102,7 @@ func (s *Service) RefreshEvents(ctx context.Context) error {
 	}
 	rec.Events = info.Events
 	b, _ := json.Marshal(rec)
-	if _, err := store.CompareAndSetGitHubApp(ctx, s.opt.Store.Q(), raw, string(b), s.opt.Now()); err != nil {
+	if _, err := store.CompareAndSetGitHubApp(ctx, s.opt.Store.Q(), s.id, raw, string(b), s.opt.Now()); err != nil {
 		return err
 	}
 	s.forget()

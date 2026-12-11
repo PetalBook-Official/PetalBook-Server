@@ -248,7 +248,7 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		if err != nil {
 			return nil, err
 		}
-		if t.ProviderID != store.ProviderGitHub {
+		if !m.githubProvider(t.ProviderID) {
 			return nil, &TargetError{Reason: "unsupported_provider", Err: errors.New("this server cannot make repositories at a " + t.ProviderID + " target")}
 		}
 		if from == ModeTenant && fromTarget == t.ID {

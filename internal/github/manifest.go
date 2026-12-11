@@ -16,25 +16,52 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// ManifestCallbackPath is where GitHub sends the browser back after the App is
-// made from a manifest.
-const ManifestCallbackPath = "/api/providers/github/manifest/callback"
+// ManifestCallbackPathFor is where GitHub sends the browser back after the App
+// of a provider is made from a manifest (for the first provider, as always,
+// /api/providers/github/manifest/callback).
+func ManifestCallbackPathFor(provider string) string {
+	return "/api/providers/" + provider + "/manifest/callback"
+}
 
 const (
 	manifestKind = "manifest"
 	// maxAppName is GitHub's limit for an App's name.
 	maxAppName = 34
-	// Where the browser goes when it is over: the administration's GitHub section.
-	manifestDone = "/admin/storage/connections?connection_app=created"
-	manifestFail = "/admin/storage/connections?connection_app_error="
 )
+
+// manifestPage is where the browser goes when the flow is over: the
+// administration's GitHub section (the organisation's own for an organisation's
+// provider), naming the provider unless it is the first.
+func (s *Service) manifestPage() string {
+	page := "/admin/storage/connections"
+	if s.owner != store.ConnProviderSite {
+		page = "/admin/storage/github"
+	}
+	return page
+}
+
+func (s *Service) manifestDone() string {
+	to := s.manifestPage() + "?connection_app=created"
+	if s.id != ProviderID {
+		to += "&provider=" + url.QueryEscape(s.id)
+	}
+	return to
+}
+
+func (s *Service) manifestFail(code string) string {
+	to := s.manifestPage() + "?connection_app_error=" + code
+	if s.id != ProviderID {
+		to += "&provider=" + url.QueryEscape(s.id)
+	}
+	return to
+}
 
 // manifestReturn is where GitHub sends the browser back to; "" without a public URL.
 func (s *Service) manifestReturn() string {
 	if s.opt.PublicURL == "" {
 		return ""
 	}
-	return s.opt.PublicURL + ManifestCallbackPath
+	return s.opt.PublicURL + ManifestCallbackPathFor(s.id)
 }
 
 func defaultAppName(publicURL string) string {
@@ -56,33 +83,33 @@ func defaultAppName(publicURL string) string {
 func (s *Service) StartManifest(ctx context.Context, userID string, req connections.ManifestRequest) (*connections.ManifestStart, error) {
 	org, name := req.Organization, req.Name
 	if s.opt.PublicURL == "" {
-		return nil, errf(http.StatusConflict, CodePublicURLNeeded, "Making the App needs the server's public address (--public-url): GitHub sends the browser back to it.")
+		return nil, s.errf(http.StatusConflict, CodePublicURLNeeded, "Making the App needs the server's public address (--public-url): GitHub sends the browser back to it.")
 	}
 	org, name = strings.TrimSpace(org), strings.TrimSpace(name)
 	if org != "" && !validOwner(org) {
-		return nil, errf(http.StatusBadRequest, CodeInvalid, "Organization is not a GitHub account name.")
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "Organization is not a GitHub account name.")
 	}
 	if name == "" {
 		name = defaultAppName(s.opt.PublicURL)
 	}
 	if utf8.RuneCountInString(name) > maxAppName || strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-		return nil, errf(http.StatusBadRequest, CodeInvalid, "Name is at most %d characters on one line.", maxAppName)
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "Name is at most %d characters on one line.", maxAppName)
 	}
 	// An App in use is not replaced: stop before anything is made on GitHub.
 	if st, err := s.state(ctx); err != nil {
 		return nil, err
 	} else if st != nil {
 		q := s.opt.Store.Q()
-		spaces, err := store.CountGitHubSpaces(ctx, q)
+		spaces, err := store.CountGitHubSpaces(ctx, q, s.id)
 		if err != nil {
 			return nil, err
 		}
-		auths, err := store.CountProviderLinks(ctx, q, ProviderID)
+		auths, err := store.CountProviderLinks(ctx, q, s.id)
 		if err != nil {
 			return nil, err
 		}
 		if spaces > 0 || auths > 0 {
-			return nil, appInUse(spaces, auths)
+			return nil, s.appInUse(spaces, auths)
 		}
 	}
 	state := githubapp.RandomState()
@@ -91,7 +118,7 @@ func (s *Service) StartManifest(ctx context.Context, userID string, req connecti
 	m := githubapp.Manifest{
 		Name:               name,
 		URL:                s.opt.PublicURL,
-		HookAttributes:     githubapp.ManifestHook{URL: s.opt.PublicURL + WebhookPath, Active: true},
+		HookAttributes:     githubapp.ManifestHook{URL: s.WebhookURL(), Active: true},
 		RedirectURL:        ret,
 		CallbackURLs:       []string{s.CallbackURL(), s.SigninCallbackURL()},
 		SetupURL:           ret,
@@ -121,13 +148,13 @@ func (s *Service) CompleteManifest(ctx context.Context, binding, userID string, 
 		// this address for it too): nothing to do here, show their account.
 		return "/settings/connections", false
 	}
-	fail := func(c string) (string, bool) { return manifestFail + c, true }
+	fail := func(c string) (string, bool) { return s.manifestFail(c), true }
 	if binding == "" || state == "" || len(q["code"]) > 1 || len(q["state"]) > 1 {
-		return manifestFail + "expired", false
+		return s.manifestFail("expired"), false
 	}
 	_, res := s.manifests.take(binding, state, userID, manifestKind)
 	if res != takeOK {
-		return manifestFail + "expired", res == takeUnknown
+		return s.manifestFail("expired"), res == takeUnknown
 	}
 	if code == "" {
 		return fail("provider_error")
@@ -146,7 +173,7 @@ func (s *Service) CompleteManifest(ctx context.Context, binding, userID string, 
 		case errors.As(err, &he) && he.Code == CodeUnavailable:
 			// GitHub made the App but could not be asked about it: it exists there
 			// and what it gave is kept, sealed, for a retry.
-			to := manifestFail + "unavailable"
+			to := s.manifestFail("unavailable")
 			if s.keepPending(userID, creds) {
 				to += "&pending=1"
 			}
@@ -155,7 +182,7 @@ func (s *Service) CompleteManifest(ctx context.Context, binding, userID string, 
 		s.log.Warn("the App GitHub made could not be saved", "reason", reason(err))
 		return fail("provider_error")
 	}
-	return manifestDone, true
+	return s.manifestDone(), true
 }
 
 // saveMade saves the App GitHub made, as one entered by hand.
@@ -219,7 +246,7 @@ func (s *Service) RetryManifest(ctx context.Context, userID string) (any, error)
 	delete(s.pending, userID)
 	s.mu.Unlock()
 	if p == nil || !now.Before(p.expires) {
-		return nil, errf(http.StatusNotFound, CodeNotFound, "No App is waiting to be saved.")
+		return nil, s.errf(http.StatusNotFound, CodeNotFound, "No App is waiting to be saved.")
 	}
 	raw, err := s.opt.Secrets.Open(userID, pendingPurpose, p.sealed)
 	var creds githubapp.AppCredentials
@@ -227,7 +254,7 @@ func (s *Service) RetryManifest(ctx context.Context, userID string) (any, error)
 		err = json.Unmarshal(raw, &creds)
 	}
 	if err != nil {
-		return nil, errf(http.StatusNotFound, CodeNotFound, "No App is waiting to be saved.")
+		return nil, s.errf(http.StatusNotFound, CodeNotFound, "No App is waiting to be saved.")
 	}
 	v, err := s.saveMade(ctx, &creds)
 	var he *connections.Error

@@ -126,7 +126,7 @@ func (s *Service) canManage(ctx context.Context, spaceID, userID string) (bool, 
 func (s *Service) lostAccess(ctx context.Context, r *store.Remote, checkMember bool) (*gitstore.CredentialError, error) {
 	lost := credErr(CodeAccessLost, lostMessage, nil)
 	q := s.opt.Store.Q()
-	claim, err := store.GetGitHubInstallation(ctx, q, r.InstallationID)
+	claim, err := store.GetGitHubInstallation(ctx, q, s.id, r.InstallationID)
 	if errors.Is(err, store.ErrNotFound) {
 		return lost, nil
 	}

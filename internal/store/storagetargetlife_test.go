@@ -86,7 +86,7 @@ func TestStorageTargetsFollowTheirInstallation(t *testing.T) {
 		o := store.InstallOwner{TenantID: "T1"}
 		claim := func(id int64) {
 			t.Helper()
-			if err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{ID: id, Account: "acme", AccountID: 50, AccountType: "Organization", OwnerTenant: "T1", Created: now, Updated: now}); err != nil {
+			if err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{Provider: "github", ID: id, Account: "acme", AccountID: 50, AccountType: "Organization", OwnerTenant: "T1", Created: now, Updated: now}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -103,28 +103,28 @@ func TestStorageTargetsFollowTheirInstallation(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Suspended: the spaces lose access, the claim stays.
-		ids, err := store.MarkInstallationAccessLost(ctx, q, 5, o, "suspended", "any", now)
+		ids, err := store.MarkInstallationAccessLost(ctx, q, "github", 5, o, "suspended", "any", now)
 		if err != nil || len(ids) != 1 {
 			t.Fatalf("%v %v", ids, err)
 		}
 		if r, _ := store.GetRemote(ctx, q, "S1", store.RoleContent); r.State != store.RemoteError || r.ErrorKind != store.AccessLost {
 			t.Fatalf("%+v", r)
 		}
-		if _, err := store.GetGitHubInstallation(ctx, q, 5); err != nil {
+		if _, err := store.GetGitHubInstallation(ctx, q, "github", 5); err != nil {
 			t.Fatalf("the claim went: %v", err)
 		}
-		changed, err := store.BreakStorageTargets(ctx, q, "T1", 5, store.TargetSuspended, now)
+		changed, err := store.BreakStorageTargets(ctx, q, "github", "T1", 5, store.TargetSuspended, now)
 		if err != nil || len(changed) != 1 {
 			t.Fatalf("%v %v", changed, err)
 		}
-		if changed, _ = store.BreakStorageTargets(ctx, q, "T1", 5, store.TargetSuspended, now); len(changed) != 0 {
+		if changed, _ = store.BreakStorageTargets(ctx, q, "github", "T1", 5, store.TargetSuspended, now); len(changed) != 0 {
 			t.Fatalf("broken twice for the same reason: %v", changed)
 		}
 		if g, _ := store.GetStorageTarget(ctx, q, "TG1"); g.State != store.TargetBroken || g.StateError != "suspended" {
 			t.Fatalf("%+v", g)
 		}
 		// Disconnected: not installed.
-		if _, err := store.DisconnectGitHubInstallation(ctx, q, 5, o, "lost", "any", now); err != nil {
+		if _, err := store.DisconnectGitHubInstallation(ctx, q, "github", 5, o, "lost", "any", now); err != nil {
 			t.Fatal(err)
 		}
 		if g, _ := store.GetStorageTarget(ctx, q, "TG1"); g.State != store.TargetBroken || g.StateError != "not_installed" {
@@ -132,7 +132,7 @@ func TestStorageTargetsFollowTheirInstallation(t *testing.T) {
 		}
 		// Installed again on the same organisation: another installation id.
 		claim(9)
-		rb, err := store.RebindStorageTargets(ctx, q, "T1", "50", 9, now)
+		rb, err := store.RebindStorageTargets(ctx, q, "github", "T1", "50", 9, now)
 		if err != nil || len(rb) != 1 || rb[0] != "TG1" {
 			t.Fatalf("%v %v", rb, err)
 		}
@@ -147,10 +147,10 @@ func TestStorageTargetsFollowTheirInstallation(t *testing.T) {
 		if err := store.RecordStorageTargetCheck(ctx, q, "TG1", store.TargetOK, "", "", now); err != nil {
 			t.Fatal(err)
 		}
-		if rb, _ = store.RebindStorageTargets(ctx, q, "T1", "51", 10, now); len(rb) != 0 {
+		if rb, _ = store.RebindStorageTargets(ctx, q, "github", "T1", "51", 10, now); len(rb) != 0 {
 			t.Fatalf("%v", rb)
 		}
-		if rb, _ = store.RebindStorageTargets(ctx, q, "T1", "50", 10, now); len(rb) != 0 {
+		if rb, _ = store.RebindStorageTargets(ctx, q, "github", "T1", "50", 10, now); len(rb) != 0 {
 			t.Fatalf("a target that is not broken was rebound: %v", rb)
 		}
 	})

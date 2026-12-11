@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"hash/fnv"
 	"html"
 	"math/big"
 	"net/http"
@@ -66,8 +67,10 @@ type fakeGitHub struct {
 	toks  map[string]string // token -> key
 	// seen is what the server was asked, for tests of what the user token is used for.
 	seen []string
-	// failOrgsFrom, when set, makes /user/orgs fail from that page on.
+	// failOrgsFrom, when set, makes /user/orgs fail from that page on; failTeams
+	// makes /user/teams answer 502.
 	failOrgsFrom int
+	failTeams    bool
 }
 
 type ghFake struct {
@@ -76,7 +79,37 @@ type ghFake struct {
 	Name     string
 	Email    string
 	Verified bool
-	Orgs     []string
+	Orgs     []ghOrg
+	Teams    []ghTeam
+}
+
+// ghOrg and ghTeam are what GitHub says of an organisation and a team: the ids
+// stay, the logins and names can change.
+type ghOrg struct {
+	ID    int64
+	Login string
+}
+
+// orgID is the id the fake gives an organisation of that login: stable, so a
+// test can name it, and the same whatever the case of the login.
+func orgID(login string) int64 {
+	h := fnv.New32a()
+	h.Write([]byte(strings.ToLower(login)))
+	return int64(h.Sum32()%100000) + 1000
+}
+
+func orgsOf(logins ...string) []ghOrg {
+	out := make([]ghOrg, len(logins))
+	for i, l := range logins {
+		out[i] = ghOrg{ID: orgID(l), Login: l}
+	}
+	return out
+}
+
+type ghTeam struct {
+	ID         int64
+	Slug, Name string
+	Org        ghOrg
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -150,9 +183,29 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 				http.Error(w, "server error", 502)
 				return
 			}
-			out := []map[string]string{}
+			out := []map[string]any{}
 			for i := (page - 1) * per; i < min(page*per, len(u.Orgs)); i++ {
-				out = append(out, map[string]string{"login": u.Orgs[i]})
+				out = append(out, map[string]any{"id": u.Orgs[i].ID, "login": u.Orgs[i].Login})
+			}
+			json.NewEncoder(w).Encode(out)
+		}
+	})
+	mux.HandleFunc("GET /api/v3/user/teams", func(w http.ResponseWriter, r *http.Request) {
+		if u, ok := user(w, r); ok {
+			g.mu.Lock()
+			fail := g.failTeams
+			g.mu.Unlock()
+			if fail {
+				http.Error(w, "server error", 502)
+				return
+			}
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+			page, per = max(page, 1), cmp.Or(per, 30)
+			out := []map[string]any{}
+			for i := (page - 1) * per; i < min(page*per, len(u.Teams)); i++ {
+				t := u.Teams[i]
+				out = append(out, map[string]any{"id": t.ID, "slug": t.Slug, "name": t.Name, "organization": map[string]any{"id": t.Org.ID, "login": t.Org.Login}})
 			}
 			json.NewEncoder(w).Encode(out)
 		}

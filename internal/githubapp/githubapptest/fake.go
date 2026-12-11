@@ -197,6 +197,24 @@ type code struct {
 	login, challenge, redirect string
 }
 
+// device is one device flow the fake has started (RFC 8628).
+type device struct {
+	deviceCode, userCode string
+	login                string
+	approved, denied     bool
+	expires              time.Time
+	interval             int
+	lastPoll             time.Time
+	polls                int
+}
+
+type team struct {
+	id         int64
+	org        string // lower login of the organisation
+	slug, name string
+	members    map[string]bool // lower logins
+}
+
 type manifestCode struct {
 	state string
 	m     map[string]any
@@ -272,6 +290,24 @@ type Fake struct {
 	// RejectRepo, when set, is asked for every Git request with a repository's
 	// lowercase "owner/name"; true answers it as a refused credential.
 	RejectRepo func(full string) bool
+	// AppHTMLBase is the address the App's page and installation pages are
+	// under ("https://github.com" when empty); a GitHub Enterprise Server's is its own.
+	AppHTMLBase string
+	// DeviceDisabled makes the App refuse a device flow, as GitHub does while
+	// the App's "Enable Device Flow" switch is off.
+	DeviceDisabled bool
+	// DeviceVerificationURI is the verification_uri a device flow answers
+	// (default: https://<host>/login/device).
+	DeviceVerificationURI string
+	// DeviceInterval is the seconds GitHub asks between two polls (default 5);
+	// a poll sooner than that, by the fake's clock, answers slow_down and the
+	// interval grows by 5, as GitHub's does.
+	DeviceInterval int
+	// DeviceSlowDownOnce makes the next poll of a device flow answer slow_down
+	// (GitHub does when polled sooner than it said), whatever the clock says.
+	DeviceSlowDownOnce bool
+	// DeviceLife is how long a device flow's codes live (default 15 minutes).
+	DeviceLife time.Duration
 	// ReachAll makes every installation reach every repository, in any account
 	// (what an over-broad grant would do): for tests of what the server itself
 	// refuses to touch.
@@ -288,6 +324,8 @@ type Fake struct {
 	refresh   map[string]*refreshToken
 	codes     map[string]*code
 	mcodes    map[string]*manifestCode
+	devices   map[string]*device // by device code
+	teams     []*team
 	manifest  []map[string]any // every manifest posted, newest last
 	events    []Event          // webhook events not delivered yet, oldest first
 	limitTo   time.Time
@@ -312,7 +350,7 @@ func New(t testing.TB, clock Clocker) *Fake {
 		AppPerms:      map[string]string{"administration": "write", "contents": "write", "metadata": "read"},
 		WebhookSecret: "fake-webhook-secret-0123456789", AppEvents: []string{"push"},
 		accounts: map[string]*Account{}, installs: map[int64]*Install{}, repos: map[string]*Repo{},
-		inst: map[string]*instToken{}, users: map[string]*userToken{}, refresh: map[string]*refreshToken{}, codes: map[string]*code{}, mcodes: map[string]*manifestCode{},
+		inst: map[string]*instToken{}, users: map[string]*userToken{}, refresh: map[string]*refreshToken{}, codes: map[string]*code{}, mcodes: map[string]*manifestCode{}, devices: map[string]*device{},
 		gitRoot: t.TempDir()}
 	if gitBin, err := gitstore.Path(); err == nil {
 		f.git = &cgi.Handler{Path: gitBin, Args: []string{"http-backend"}, Root: "/", InheritEnv: []string{"PATH"},
@@ -322,6 +360,13 @@ func New(t testing.TB, clock Clocker) *Fake {
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Server.Close)
 	return f
+}
+
+func (f *Fake) appHTMLBase() string {
+	if f.AppHTMLBase != "" {
+		return f.AppHTMLBase
+	}
+	return "https://github.com"
 }
 
 // KeyPEM is the App's private key.
@@ -583,7 +628,7 @@ func (f *Fake) convertManifest(w http.ResponseWriter, c string) {
 	}
 	writeJSON(w, 201, map[string]any{"id": f.AppID, "slug": f.Slug, "name": name, "client_id": f.ClientID,
 		"client_secret": f.ClientSecret, "webhook_secret": f.WebhookSecret, "pem": f.KeyPEM(),
-		"html_url": "https://github.com/apps/" + f.Slug, "owner": map[string]any{"login": "kazuhahub", "id": 1, "type": "Organization"},
+		"html_url": f.appHTMLBase() + "/apps/" + f.Slug, "owner": map[string]any{"login": "kazuhahub", "id": 1, "type": "Organization"},
 		"permissions": f.AppPerms, "events": f.AppEvents})
 }
 
@@ -741,7 +786,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.Contains(path, ".git/"):
 		auth = "git"
-	case strings.HasPrefix(path, "/login/oauth/"):
+	case strings.HasPrefix(path, "/login/oauth/"), strings.HasPrefix(path, "/login/device/"):
 		auth = "web"
 	case strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "):
 		auth = "bearer"
@@ -997,7 +1042,7 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body := map[string]any{"id": f.AppID, "slug": f.Slug, "name": f.Name, "client_id": f.ClientID,
-			"html_url": "https://github.com/apps/" + f.Slug, "owner": map[string]any{"login": "kazuhahub", "id": 1, "type": "Organization"},
+			"html_url": f.appHTMLBase() + "/apps/" + f.Slug, "owner": map[string]any{"login": "kazuhahub", "id": 1, "type": "Organization"},
 			"permissions": f.AppPerms, "events": f.AppEvents}
 		if f.Public != nil {
 			body["public"] = *f.Public
@@ -1102,11 +1147,29 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 		out := []map[string]any{}
 		for _, o := range f.accounts {
 			if o.Org && o.Members[strings.ToLower(p.login)] {
-				out = append(out, map[string]any{"login": o.Login})
+				out = append(out, map[string]any{"login": o.Login, "id": o.ID})
 			}
 		}
 		f.mu.Unlock()
 		sort.Slice(out, func(i, j int) bool { return out[i]["login"].(string) < out[j]["login"].(string) })
+		writeJSON(w, 200, out)
+	case r.Method == "GET" && path == "/user/teams" && p.kind == "user":
+		f.mu.Lock()
+		var all []map[string]any
+		for _, t := range f.teams {
+			if !t.members[strings.ToLower(p.login)] {
+				continue
+			}
+			o := f.accounts[t.org]
+			all = append(all, map[string]any{"id": t.id, "slug": t.slug, "name": t.name, "organization": map[string]any{"id": o.ID, "login": o.Login}})
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i]["id"].(int64) < all[j]["id"].(int64) })
+		lo, hi := page(r, w, len(all))
+		out := all[lo:hi]
+		f.mu.Unlock()
+		if out == nil {
+			out = []map[string]any{}
+		}
 		writeJSON(w, 200, out)
 	case r.Method == "GET" && path == "/user/installations" && p.kind == "user":
 		f.mu.Lock()
@@ -1650,6 +1713,10 @@ func (f *Fake) createRepo(w http.ResponseWriter, r *http.Request, p principal, o
 // --- OAuth ---------------------------------------------------------------------------
 
 func (f *Fake) serveWeb(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "POST" && r.URL.Path == "/login/device/code" {
+		f.serveDeviceCode(w, r)
+		return
+	}
 	if r.URL.Path != "/login/oauth/access_token" || r.Method != "POST" {
 		http.NotFound(w, r)
 		return
@@ -1660,6 +1727,10 @@ func (f *Fake) serveWeb(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
 	reply := func(v map[string]any) { writeJSON(w, 200, v) }
 	fail := func(code, desc string) { reply(map[string]any{"error": code, "error_description": desc}) }
+	if r.Form.Get("grant_type") == "urn:ietf:params:oauth:grant-type:device_code" {
+		f.serveDevicePoll(w, r)
+		return
+	}
 	if r.Form.Get("client_id") != f.ClientID || subtle.ConstantTimeCompare([]byte(r.Form.Get("client_secret")), []byte(f.ClientSecret)) != 1 {
 		fail("incorrect_client_credentials", "The client_id and/or client_secret passed are incorrect.")
 		return
@@ -1898,4 +1969,194 @@ func (f *Fake) Events() []Event {
 	out := f.events
 	f.events = nil
 	return out
+}
+
+// --- the device flow, the teams ---------------------------------------------------------
+
+func (f *Fake) deviceInterval() int {
+	if f.DeviceInterval > 0 {
+		return f.DeviceInterval
+	}
+	return 5
+}
+
+func (f *Fake) serveDeviceCode(w http.ResponseWriter, r *http.Request) {
+	r.ParseForm()
+	if r.Form.Get("client_id") != f.ClientID {
+		writeJSON(w, 200, map[string]any{"error": "incorrect_client_credentials", "error_description": "The client_id passed is incorrect."})
+		return
+	}
+	if f.DeviceDisabled {
+		writeJSON(w, 200, map[string]any{"error": "device_flow_disabled", "error_description": "Device Flow must be explicitly enabled for this App"})
+		return
+	}
+	life := f.DeviceLife
+	if life <= 0 {
+		life = 15 * time.Minute
+	}
+	f.mu.Lock()
+	d := &device{deviceCode: randHex(20), userCode: strings.ToUpper(randHex(2)) + "-" + strings.ToUpper(randHex(2)),
+		expires: f.Clock.Now().Add(life), interval: f.deviceInterval()}
+	f.devices[d.deviceCode] = d
+	f.mu.Unlock()
+	verify := f.DeviceVerificationURI
+	if verify == "" {
+		verify = "https://" + r.Host + "/login/device"
+	}
+	writeJSON(w, 200, map[string]any{"device_code": d.deviceCode, "user_code": d.userCode, "verification_uri": verify,
+		"expires_in": int(life.Seconds()), "interval": d.interval})
+}
+
+func (f *Fake) serveDevicePoll(w http.ResponseWriter, r *http.Request) {
+	reply := func(v map[string]any) { writeJSON(w, 200, v) }
+	fail := func(code string, extra ...any) {
+		v := map[string]any{"error": code, "error_description": code}
+		for i := 0; i+1 < len(extra); i += 2 {
+			v[extra[i].(string)] = extra[i+1]
+		}
+		reply(v)
+	}
+	if r.Form.Get("client_id") != f.ClientID {
+		fail("incorrect_client_credentials")
+		return
+	}
+	now := f.Clock.Now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d := f.devices[r.Form.Get("device_code")]
+	if d == nil {
+		fail("incorrect_device_code")
+		return
+	}
+	d.polls++
+	slow := f.DeviceSlowDownOnce
+	f.DeviceSlowDownOnce = false
+	switch {
+	case !now.Before(d.expires):
+		delete(f.devices, d.deviceCode)
+		fail("expired_token")
+		return
+	case slow || (!d.lastPoll.IsZero() && now.Sub(d.lastPoll) < time.Duration(d.interval)*time.Second):
+		d.interval += 5
+		d.lastPoll = now
+		fail("slow_down", "interval", d.interval)
+		return
+	}
+	d.lastPoll = now
+	switch {
+	case d.denied:
+		delete(f.devices, d.deviceCode)
+		fail("access_denied")
+		return
+	case !d.approved:
+		fail("authorization_pending")
+		return
+	}
+	delete(f.devices, d.deviceCode)
+	access := "ghu_" + randHex(18)
+	out := map[string]any{"access_token": access, "token_type": "bearer", "scope": ""}
+	ut := &userToken{seq: f.id(), access: access, login: d.login}
+	if !f.NoRefresh {
+		ut.expires = now.Add(8 * time.Hour)
+		out["expires_in"] = 8 * 3600
+		ref := "ghr_" + randHex(24)
+		f.refresh[ref] = &refreshToken{seq: f.id(), token: ref, login: d.login, expires: now.Add(180 * 24 * time.Hour)}
+		out["refresh_token"] = ref
+		out["refresh_token_expires_in"] = 180 * 24 * 3600
+	}
+	f.users[access] = ut
+	reply(out)
+}
+
+// DeviceApprove is a person entering the user code on GitHub's device page and
+// approving as login: the next poll gets their tokens. It reports whether the
+// code was known.
+func (f *Fake) DeviceApprove(userCode, login string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, d := range f.devices {
+		if d.userCode == userCode {
+			d.approved, d.login = true, login
+			return true
+		}
+	}
+	return false
+}
+
+// DeviceDeny is the person refusing on the device page.
+func (f *Fake) DeviceDeny(userCode string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, d := range f.devices {
+		if d.userCode == userCode {
+			d.denied = true
+			return true
+		}
+	}
+	return false
+}
+
+// DevicePolls is how many times the device flow with the user code was polled
+// (including the polls answered slow_down).
+func (f *Fake) DevicePolls(userCode string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, d := range f.devices {
+		if d.userCode == userCode {
+			return d.polls
+		}
+	}
+	return 0
+}
+
+// DeviceCodes is the user codes of the device flows still open.
+func (f *Fake) DeviceCodes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, d := range f.devices {
+		out = append(out, d.userCode)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// AddTeam makes a team of an organisation with the given members, and returns
+// its id (GitHub's, which is never reused).
+func (f *Fake) AddTeam(org, slug, name string, members ...string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t := &team{id: f.id(), org: strings.ToLower(org), slug: slug, name: name, members: map[string]bool{}}
+	for _, m := range members {
+		t.members[strings.ToLower(m)] = true
+	}
+	f.teams = append(f.teams, t)
+	return t.id
+}
+
+// RenameAccount changes an account's login: its id stays.
+func (f *Fake) RenameAccount(oldLogin, newLogin string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a := f.accounts[strings.ToLower(oldLogin)]
+	delete(f.accounts, strings.ToLower(oldLogin))
+	a.Login = newLogin
+	f.accounts[strings.ToLower(newLogin)] = a
+	for _, t := range f.teams {
+		if t.org == strings.ToLower(oldLogin) {
+			t.org = strings.ToLower(newLogin)
+		}
+	}
+	for _, o := range f.accounts {
+		if m := o.Members; m != nil && m[strings.ToLower(oldLogin)] {
+			delete(m, strings.ToLower(oldLogin))
+			m[strings.ToLower(newLogin)] = true
+		}
+	}
+	for _, t := range f.teams {
+		if t.members[strings.ToLower(oldLogin)] {
+			delete(t.members, strings.ToLower(oldLogin))
+			t.members[strings.ToLower(newLogin)] = true
+		}
+	}
 }

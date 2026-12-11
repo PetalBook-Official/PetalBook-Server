@@ -407,7 +407,7 @@ func (m *Manager) createAtTarget(ctx context.Context, userID, tenantID, name, in
 	if err != nil {
 		return Info{}, err
 	}
-	if t.ProviderID != store.ProviderGitHub {
+	if !m.githubProvider(t.ProviderID) {
 		return Info{}, &TargetError{Reason: "unsupported_provider", Err: errors.New("this server cannot make repositories at a " + t.ProviderID + " target")}
 	}
 	gh, err := m.provider(t.ProviderID)

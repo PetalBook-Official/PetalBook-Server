@@ -129,10 +129,10 @@ func (s *server) sitePutStorageTarget(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
+	if req.Kind == "" {
+		req.Kind = github.ProviderID
+	}
 	switch {
-	case req.Kind != github.ProviderID:
-		writeError(c.w, http.StatusBadRequest, "invalid", "Kind is github.")
-		return
 	case req.App != "" && req.App != "site":
 		writeError(c.w, http.StatusBadRequest, "invalid", "App is site.")
 		return
@@ -143,13 +143,17 @@ func (s *server) sitePutStorageTarget(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "The site's storage organization has no prefix: repositories are named after their tenant and space.")
 		return
 	}
-	svc, ok := s.githubService(c)
+	svc, ok := s.targetProvider(c, req.Kind)
 	if !ok {
+		return
+	}
+	if svc.Owner() != store.ConnProviderSite {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Kind is the id of one of the site's GitHub providers.")
 		return
 	}
 	ctx := c.r.Context()
 	if !s.targetHostAllowed(svc) {
-		s.fail(c.w, &connections.Error{Provider: github.ProviderID, Code: connections.CodeInvalid, Status: http.StatusBadRequest, Reason: store.TargetHostNotAllowed,
+		s.fail(c.w, &connections.Error{Provider: svc.ID(), Code: connections.CodeInvalid, Status: http.StatusBadRequest, Reason: store.TargetHostNotAllowed,
 			Msg: "This server does not allow storing spaces on that GitHub host: an administrator of the server adds it to storage.hosts."})
 		return
 	}
@@ -166,7 +170,7 @@ func (s *server) sitePutStorageTarget(c *call) {
 		if claim {
 			// Nobody held it: the site takes it, with the target.
 			acct, _ := strconv.ParseInt(res.AccountID, 10, 64)
-			err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{ID: req.Installation, Account: res.Account, AccountID: acct, AccountType: "Organization",
+			err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{Provider: svc.ID(), ID: req.Installation, Account: res.Account, AccountID: acct, AccountType: "Organization",
 				OwnerTenant: store.DefaultTenantID, ClaimedBy: c.user().ID, Created: now, Updated: now})
 			if errors.Is(err, store.ErrInstallationTaken) {
 				return errNotSite
@@ -182,10 +186,10 @@ func (s *server) sitePutStorageTarget(c *call) {
 		case err != nil:
 			return err
 		}
-		row = store.StorageTarget{Owner: store.SiteOwner, ProviderID: github.ProviderID, InstallationID: req.Installation, Namespace: res.Account, NamespaceID: res.AccountID,
+		row = store.StorageTarget{Owner: store.SiteOwner, ProviderID: svc.ID(), InstallationID: req.Installation, Namespace: res.Account, NamespaceID: res.AccountID,
 			App: "site", State: res.State(), StateError: res.Error, CheckedAt: now, InUse: true, UpdatedBy: c.user().ID, Created: now, Updated: now}
 		if row.State == store.TargetOK {
-			gone, err := s.targetBrokenSince(ctx, q, store.DefaultTenantID, req.Installation, started)
+			gone, err := s.targetBrokenSince(ctx, q, svc.ID(), store.DefaultTenantID, req.Installation, started)
 			if err != nil {
 				return err
 			}
@@ -219,7 +223,7 @@ func (s *server) sitePutStorageTarget(c *call) {
 		return store.PutStorageTarget(ctx, q, row)
 	})
 	if errors.Is(err, errNotSite) { // held by someone meanwhile
-		s.fail(c.w, &connections.Error{Provider: github.ProviderID, Code: connections.CodeInvalid, Status: http.StatusBadRequest, Reason: github.ReasonNotSite,
+		s.fail(c.w, &connections.Error{Provider: svc.ID(), Code: connections.CodeInvalid, Status: http.StatusBadRequest, Reason: github.ReasonNotSite,
 			Msg: "That installation is not the site's: another owner on this server has it."})
 		return
 	}
@@ -276,10 +280,6 @@ func (s *server) siteDeleteStorageTarget(c *call) {
 const siteCheckKey = "\x00site"
 
 func (s *server) siteCheckStorageTarget(c *call) {
-	svc, ok := s.githubService(c)
-	if !ok {
-		return
-	}
 	ctx := c.r.Context()
 	cur, err := store.InUseStorageTarget(ctx, s.opt.Store.Q(), store.SiteOwner)
 	if errors.Is(err, store.ErrNotFound) {
@@ -288,6 +288,10 @@ func (s *server) siteCheckStorageTarget(c *call) {
 	}
 	if err != nil {
 		s.fail(c.w, err)
+		return
+	}
+	svc, ok := s.githubServiceFor(c, cur.ProviderID)
+	if !ok {
 		return
 	}
 	if wait, ok := s.targetCheckAllowed(siteCheckKey); !ok {

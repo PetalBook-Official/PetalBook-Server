@@ -24,13 +24,25 @@ var (
 
 // Descriptor says what this provider is.
 func (s *Service) Descriptor() connections.Descriptor {
-	return connections.Descriptor{ID: ProviderID, Type: "github", Host: s.c.Host(), Name: "GitHub", Owner: "site",
+	d := connections.Descriptor{ID: s.id, Type: "github", Host: s.c.Host(), Name: s.name, Owner: "site",
 		Capabilities: connections.Capabilities{CreateRepo: true, Installations: true, ConnectAccount: true, StorageTarget: true, PartialSync: "yes"}}
+	if s.owner != store.ConnProviderSite {
+		// An organisation's own provider: its people's only, and only the
+		// organisation connects installations of it (no person's own account).
+		d.Owner, d.TenantID = "tenant", s.owner
+		d.Capabilities.ConnectAccount, d.Capabilities.StorageTarget = false, true
+	}
+	return d
 }
 
 // StartConnect begins connecting a person's GitHub account: through the App's
 // installation page (which authorises them as well) or the authorisation page alone.
 func (s *Service) StartConnect(ctx context.Context, userID string, req connections.StartRequest) (*connections.Start, error) {
+	if s.owner != store.ConnProviderSite {
+		// An organisation's own provider: its administrators connect installations;
+		// no person connects their own account at it.
+		return nil, s.errf(http.StatusForbidden, CodeOwnerNotAllowed, "People do not connect their own accounts at an organisation's GitHub provider.")
+	}
 	var u, binding string
 	var err error
 	if req.Install {
@@ -63,7 +75,19 @@ func (s *Service) Check(ctx context.Context) error {
 
 // --- what an administrator sees -----------------------------------------------------
 
+// adminWho says which provider an administrator is looking at.
+type adminWho struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	// BaseURL is the web address of the provider's GitHub (https://github.com, or a GitHub Enterprise Server).
+	BaseURL string `json:"baseUrl"`
+	// Scope is "site", or "organization" for an organisation's own provider, whose tenant is OwnerTenant.
+	Scope       string `json:"scope"`
+	OwnerTenant string `json:"ownerTenant,omitempty"`
+}
+
 type adminOff struct {
+	adminWho
 	Configured  bool   `json:"configured"`
 	CallbackURL string `json:"callbackUrl"`
 	// SigninCallbackURL is where GitHub sends people who sign in with the App's client.
@@ -73,6 +97,7 @@ type adminOff struct {
 }
 
 type adminView struct {
+	adminWho
 	Configured bool   `json:"configured"`
 	AppID      string `json:"appId"`
 	ClientID   string `json:"clientId"`
@@ -121,10 +146,11 @@ type adminGap struct {
 }
 
 func toAdminView(v *AppView) any {
+	who := adminWho{ID: v.ID, Label: v.Label, BaseURL: v.BaseURL, Scope: v.Scope, OwnerTenant: v.OwnerTenant}
 	if !v.Configured {
-		return adminOff{CallbackURL: v.CallbackURL, SigninCallbackURL: v.SigninCallbackURL, WebhookURL: v.WebhookURL}
+		return adminOff{adminWho: who, CallbackURL: v.CallbackURL, SigninCallbackURL: v.SigninCallbackURL, WebhookURL: v.WebhookURL}
 	}
-	r := adminView{Configured: true, AppID: v.AppID, ClientID: v.ClientID, Slug: v.Slug, Name: v.Name, Owner: v.Owner,
+	r := adminView{adminWho: who, Configured: true, AppID: v.AppID, ClientID: v.ClientID, Slug: v.Slug, Name: v.Name, Owner: v.Owner,
 		HTMLURL: v.HTMLURL, InstallURL: v.InstallURL, CallbackURL: v.CallbackURL, SigninCallbackURL: v.SigninCallbackURL, Permissions: v.Permissions, Missing: v.Missing,
 		UserAuthorization: v.UserAuthorizaton, Checked: v.Checked.UTC().Format("2006-01-02T15:04:05Z"), Spaces: v.Spaces, Authorizations: v.Authorizations}
 	r.AnyAccount = v.AnyAccount
@@ -168,7 +194,7 @@ func (s *Service) AdminSave(ctx context.Context, body []byte) (any, error) {
 		WebhookSecret string `json:"webhookSecret"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, errf(http.StatusBadRequest, CodeInvalid, "The body is not what this takes: %s.", err.Error())
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "The body is not what this takes: %s.", err.Error())
 	}
 	v, err := s.Save(ctx, SaveRequest{AppID: req.AppID, PrivateKey: req.PrivateKey, ClientID: req.ClientID, ClientSecret: req.ClientSecret, WebhookSecret: req.WebhookSecret})
 	if err != nil {
@@ -192,10 +218,10 @@ func (s *Service) AdminDelete(ctx context.Context) error { return s.Delete(ctx) 
 // AdminCounts is how many people are connected and spaces sync through the App.
 func (s *Service) AdminCounts(ctx context.Context) (int, int, error) {
 	q := s.opt.Store.Q()
-	auths, err := store.CountProviderLinks(ctx, q, ProviderID)
+	auths, err := store.CountProviderLinks(ctx, q, s.id)
 	if err != nil {
 		return 0, 0, err
 	}
-	spaces, err := store.CountGitHubSpaces(ctx, q)
+	spaces, err := store.CountGitHubSpaces(ctx, q, s.id)
 	return auths, spaces, err
 }

@@ -36,15 +36,39 @@ var githubInstallRoutes = []route{
 
 func init() { routeTable = append(routeTable, githubInstallRoutes...) }
 
-// githubService is the GitHub provider, or a 409 provider_not_configured.
-func (s *server) githubService(c *call) (*github.Service, bool) {
-	if p, ok := s.registry().Get(github.ProviderID); ok {
+// githubServiceFor is the GitHub provider with the id, when the caller's tenant
+// may see it (the site's, or its own): else a 404. A provider of another
+// tenant is as good as not there.
+func (s *server) githubServiceFor(c *call, id string) (*github.Service, bool) {
+	if p, ok := s.registry().GetFor(id, c.tenant()); ok {
 		if svc, ok := p.(*github.Service); ok {
 			return svc, true
 		}
 	}
-	s.connError(c, github.ProviderID, http.StatusConflict, connections.CodeNotConfigured, "This server has no GitHub App set up.")
+	s.connError(c, id, http.StatusNotFound, connections.CodeNotFound, "No such GitHub provider.")
 	return nil, false
+}
+
+// githubQueryProvider is the provider a route names with ?provider= (the first
+// one without).
+func (s *server) githubQueryProvider(c *call) (*github.Service, bool) {
+	id := c.r.URL.Query().Get("provider")
+	if id == "" {
+		id = github.ProviderID
+	}
+	return s.githubServiceFor(c, id)
+}
+
+// githubServices are the GitHub providers the caller's tenant may see, in the
+// registry's order.
+func (s *server) githubServices(c *call) []*github.Service {
+	var out []*github.Service
+	for _, p := range s.registry().ListFor(c.tenant()) {
+		if svc, ok := p.(*github.Service); ok {
+			out = append(out, svc)
+		}
+	}
+	return out
 }
 
 // githubHooks are what the GitHub service is lent for an installation's start
@@ -92,17 +116,23 @@ func (s *server) githubHooks(c *call) connections.InstallHooks {
 }
 
 type installStartReq struct {
-	Account string `json:"account"`
-	Return  string `json:"return"`
+	// Provider is the GitHub provider to install the App of ("github", the
+	// first, when left out).
+	Provider string `json:"provider"`
+	Account  string `json:"account"`
+	Return   string `json:"return"`
 }
 
 func (s *server) githubInstallStart(c *call, o store.InstallOwner, ret string) {
-	svc, ok := s.githubService(c)
-	if !ok {
-		return
-	}
 	var req installStartReq
 	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
+		return
+	}
+	if req.Provider == "" {
+		req.Provider = github.ProviderID
+	}
+	svc, ok := s.githubServiceFor(c, req.Provider)
+	if !ok {
 		return
 	}
 	if req.Return == "" {
@@ -114,7 +144,7 @@ func (s *server) githubInstallStart(c *call, o store.InstallOwner, ret string) {
 		s.refuse(c.w, err)
 		return
 	}
-	http.SetCookie(c.w, s.auth.FlowCookie(connCookieBase+github.ProviderID, binding, connAttemptTTL))
+	http.SetCookie(c.w, s.auth.FlowCookie(connCookieBase+svc.ID(), binding, connAttemptTTL))
 	writeJSON(c.w, http.StatusOK, struct {
 		URL string `json:"url"`
 	}{u})
@@ -143,6 +173,8 @@ func (s *server) githubInstallOrg(c *call) {
 }
 
 type installationResp struct {
+	// Provider is the GitHub provider the installation is of.
+	Provider    string `json:"provider"`
 	ID          int64  `json:"id"`
 	Account     string `json:"account"`
 	AccountType string `json:"accountType"`
@@ -160,6 +192,7 @@ type installationResp struct {
 // to say who installed the installation (error ""), or that failed when it
 // came (error not_installer or installation_taken), until it expires.
 type pendingClaimResp struct {
+	Provider  string `json:"provider"`
 	ID        int64  `json:"id"`
 	Account   string `json:"account"`
 	ClaimedBy string `json:"claimedBy"`
@@ -169,18 +202,15 @@ type pendingClaimResp struct {
 }
 
 func (s *server) githubList(c *call, o store.InstallOwner) {
-	svc, ok := s.githubService(c)
-	if !ok {
-		return
-	}
-	items, err := svc.Installations(c.r.Context(), o)
+	svcs := s.githubServices(c)
+	items, err := github.InstallationsAcross(c.r.Context(), s.opt.Store, svcs, o)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	out := make([]installationResp, len(items))
 	for i, it := range items {
-		r := installationResp{ID: it.ID, Account: it.Account, AccountType: it.AccountType, ClaimedBy: it.ClaimedBy, Connected: it.Connected,
+		r := installationResp{Provider: it.Provider, ID: it.ID, Account: it.Account, AccountType: it.AccountType, ClaimedBy: it.ClaimedBy, Connected: it.Connected,
 			Spaces: it.Spaces, ManageURL: it.ManageURL}
 		if it.Owner.UserID != "" {
 			r.Owner.Kind, r.Owner.ID = "person", it.Owner.UserID
@@ -189,7 +219,7 @@ func (s *server) githubList(c *call, o store.InstallOwner) {
 		}
 		out[i] = r
 	}
-	pend, err := svc.PendingClaims(c.r.Context(), o)
+	pend, err := github.PendingClaimsAcross(c.r.Context(), s.opt.Store, svcs, o, s.now())
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -227,7 +257,7 @@ type affectedSpace struct {
 }
 
 func (s *server) githubSpaces(c *call, o store.InstallOwner) {
-	svc, ok := s.githubService(c)
+	svc, ok := s.githubQueryProvider(c)
 	if !ok {
 		return
 	}
@@ -261,7 +291,7 @@ func (s *server) githubSpacesOrg(c *call) {
 }
 
 func (s *server) githubRepos(c *call, o store.InstallOwner) {
-	svc, ok := s.githubService(c)
+	svc, ok := s.githubQueryProvider(c)
 	if !ok {
 		return
 	}
@@ -293,7 +323,7 @@ func (s *server) githubReposOrg(c *call) {
 }
 
 func (s *server) githubDisconnect(c *call, o store.InstallOwner) {
-	svc, ok := s.githubService(c)
+	svc, ok := s.githubQueryProvider(c)
 	if !ok {
 		return
 	}
@@ -307,7 +337,7 @@ func (s *server) githubDisconnect(c *call, o store.InstallOwner) {
 		return
 	}
 	s.audit(c, auth.AuditEvent{Kind: "github_installation_disconnected", Actor: c.user().ID, User: o.UserID, Tenant: o.TenantID,
-		Detail: map[string]any{"installation": id, "spaces": len(ids)}})
+		Detail: map[string]any{"installation": id, "provider": svc.ID(), "spaces": len(ids)}})
 	writeJSON(c.w, http.StatusOK, struct {
 		Spaces int `json:"spaces"`
 	}{len(ids)})

@@ -352,17 +352,17 @@ func planUser(ctx context.Context, q Q, sc Scope, userID, heir string, transfers
 			return nil, err
 		}
 	}
-	rows, err = q.Query(ctx, `SELECT provider_id FROM linked_accounts WHERE user_id = ? AND `+repoLinkSQL+` ORDER BY provider_id`, userID)
+	rows, err = q.Query(ctx, `SELECT la.provider_id, p.kind FROM linked_accounts la JOIN providers p ON p.id = la.provider_id WHERE la.user_id = ? AND `+repoLinkSQL+` ORDER BY la.provider_id`, userID)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var id, kind string
+		if err := rows.Scan(&id, &kind); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		if id == ProviderGitHub {
+		if kind == "github" {
 			p.GitHub = true // GitHub is told apart from the hosts people connect to
 			continue
 		}

@@ -170,6 +170,9 @@ func (m *Manager) connectionGitUser(prov string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if _, err := store.GetGitHubProviderRow(ctx, m.opt.Store.Q(), prov); err == nil {
+		return connections.GitUsernameForType("github")
+	}
 	if row, err := store.GetConnProviderRow(ctx, m.opt.Store.Q(), prov); err == nil {
 		return connections.GitUsernameForType(row.Type)
 	}
@@ -364,8 +367,12 @@ func (m *Manager) connectionView(r *store.Remote) *ConnectionView {
 		if sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), r.SpaceID); err == nil { // the space being viewed, by id
 			if u, err := store.GetUser(ctx, m.opt.Store.Q(), store.InTenant(sp.TenantID), r.CredUserID); err == nil {
 				g.Username = u.Username
-				if r.Provider == store.ProviderGitHub || r.Provider == "" {
-					if a, err := store.GetRepoLink(ctx, m.opt.Store.Q(), store.ProviderGitHub, r.CredUserID); err == nil {
+				if m.githubProvider(r.Provider) || r.Provider == "" {
+					prov := r.Provider
+					if prov == "" {
+						prov = store.ProviderGitHub
+					}
+					if a, err := store.GetRepoLink(ctx, m.opt.Store.Q(), prov, r.CredUserID); err == nil {
 						g.Login = a.Login
 					}
 				} else if p, ok := m.opt.Connections.Get(r.Provider); ok {

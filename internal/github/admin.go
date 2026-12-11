@@ -22,16 +22,21 @@ var RequiredPermissions = map[string]string{"administration": "write", "contents
 
 // AppView is the App's settings as an administrator sees them. No secret is in it.
 type AppView struct {
-	Configured  bool
-	AppID       string
-	ClientID    string
-	Slug, Name  string
-	Owner       string
-	HTMLURL     string
-	InstallURL  string
-	KeySet      bool
-	Fingerprint string
-	SecretSet   bool
+	// ID, Label and BaseURL say which provider it is: its id (slug), what it is
+	// called, and the web address of its GitHub. Scope is "site" or "organization"
+	// (an organisation's own, whose id is OwnerTenant).
+	ID, Label, BaseURL string
+	Scope, OwnerTenant string
+	Configured         bool
+	AppID              string
+	ClientID           string
+	Slug, Name         string
+	Owner              string
+	HTMLURL            string
+	InstallURL         string
+	KeySet             bool
+	Fingerprint        string
+	SecretSet          bool
 	// HookSet: the webhook secret is kept; WebhookURL is where GitHub sends the events.
 	HookSet     bool
 	WebhookURL  string
@@ -79,16 +84,20 @@ func (s *Service) View(ctx context.Context) (*AppView, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &AppView{CallbackURL: s.CallbackURL(), SigninCallbackURL: s.SigninCallbackURL(), WebhookURL: s.WebhookURL()}
+	v := &AppView{CallbackURL: s.CallbackURL(), SigninCallbackURL: s.SigninCallbackURL(), WebhookURL: s.WebhookURL(),
+		ID: s.id, Label: s.name, BaseURL: s.c.Web(), Scope: "site"}
+	if s.owner != store.ConnProviderSite {
+		v.Scope, v.OwnerTenant = "organization", s.owner
+	}
 	if st == nil {
 		return v, nil
 	}
 	q := s.opt.Store.Q()
-	spaces, err := store.CountGitHubSpaces(ctx, q)
+	spaces, err := store.CountGitHubSpaces(ctx, q, s.id)
 	if err != nil {
 		return nil, err
 	}
-	auths, err := store.CountProviderLinks(ctx, q, ProviderID)
+	auths, err := store.CountProviderLinks(ctx, q, s.id)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +136,7 @@ type SaveRequest struct {
 	By string
 }
 
-func appInUse(spaces, auths int) *connections.Error {
+func (s *Service) appInUse(spaces, auths int) *connections.Error {
 	var parts []string
 	if spaces > 0 {
 		parts = append(parts, strconv.Itoa(spaces)+" space(s) sync through the App")
@@ -135,7 +144,7 @@ func appInUse(spaces, auths int) *connections.Error {
 	if auths > 0 {
 		parts = append(parts, strconv.Itoa(auths)+" user(s) are connected")
 	}
-	return errf(http.StatusConflict, CodeInUse, "Another GitHub App cannot be set while %s: switch or disconnect those first.", strings.Join(parts, " and "))
+	return s.errf(http.StatusConflict, CodeInUse, "Another GitHub App cannot be set while %s: switch or disconnect those first.", strings.Join(parts, " and "))
 }
 
 // Save checks the App with GitHub and stores it. It saves nothing when a check
@@ -162,35 +171,35 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (*AppView, error) {
 		secret = secretNew
 	}
 	if old == nil && (appID == "" || keyPEM == "") {
-		return nil, errf(http.StatusBadRequest, CodeInvalid, "The first save needs appId and privateKey.")
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "The first save needs appId and privateKey.")
 	}
 	if appID == "" || strings.ContainsAny(appID, " \t\r\n/") {
-		return nil, errf(http.StatusBadRequest, CodeInvalid, "appId is missing or malformed.")
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "appId is missing or malformed.")
 	}
 	if clientID == "" {
 		secret = ""
 	} else if secret == "" || (old != nil && clientID != old.rec.ClientID && secretNew == "") {
-		return nil, errf(http.StatusBadRequest, CodeInvalid, "clientId and clientSecret go together.")
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "clientId and clientSecret go together.")
 	}
 	var pemBytes []byte
 	if keyPEM != "" {
 		pemBytes = []byte(keyPEM)
 	} else if old != nil {
-		pem, ok, err := s.vault.Open(ctx, s.opt.Store.Q(), "", secrets.GitHubAppKey)
+		pem, ok, err := s.vault.Open(ctx, s.opt.Store.Q(), s.scope(), s.secretName(secrets.GitHubAppKey))
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
-			return nil, errf(http.StatusBadRequest, CodeInvalid, "The App has no private key; give privateKey.")
+			return nil, s.errf(http.StatusBadRequest, CodeInvalid, "The App has no private key; give privateKey.")
 		}
 		pemBytes = []byte(pem)
 	}
 	key, err := githubapp.ParseKey(pemBytes)
 	if err != nil {
-		return nil, errf(http.StatusBadRequest, CodeKeyInvalid, "The private key must be an RSA key in PEM form (PKCS#1 or PKCS#8): %s.", err.Error())
+		return nil, s.errf(http.StatusBadRequest, CodeKeyInvalid, "The private key must be an RSA key in PEM form (PKCS#1 or PKCS#8): %s.", err.Error())
 	}
 	if len(keyPEM) > 16<<10 || len(secret) > 1024 || len(clientID) > 256 {
-		return nil, errf(http.StatusBadRequest, CodeInvalid, "A value is too long.")
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "A value is too long.")
 	}
 	// Another App strands everything made with this one. Another (or no)
 	// client id only strands the users' connections: spaces syncing through an
@@ -201,45 +210,45 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (*AppView, error) {
 		q := s.opt.Store.Q()
 		spaces := 0
 		if appChanged {
-			if spaces, err = store.CountGitHubSpaces(ctx, q); err != nil {
+			if spaces, err = store.CountGitHubSpaces(ctx, q, s.id); err != nil {
 				return nil, err
 			}
 		}
-		auths, err := store.CountProviderLinks(ctx, q, ProviderID)
+		auths, err := store.CountProviderLinks(ctx, q, s.id)
 		if err != nil {
 			return nil, err
 		}
 		if spaces > 0 || auths > 0 {
 			if !appChanged {
-				return nil, errf(http.StatusConflict, CodeInUse, "The client id cannot be changed or removed while %d user(s) are connected: they disconnect first.", auths)
+				return nil, s.errf(http.StatusConflict, CodeInUse, "The client id cannot be changed or removed while %d user(s) are connected: they disconnect first.", auths)
 			}
-			return nil, appInUse(spaces, auths)
+			return nil, s.appInUse(spaces, auths)
 		}
 	}
 	app, err := s.c.NewApp(appID, key)
 	if err != nil {
-		return nil, errf(http.StatusBadRequest, CodeInvalid, "%s.", err.Error())
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "%s.", err.Error())
 	}
 	info, err := app.AppInfo(ctx)
 	if err != nil {
 		if githubapp.IsStatus(err, http.StatusUnauthorized, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
-			return nil, errf(http.StatusBadRequest, CodeAppRejected, "GitHub does not accept this private key for App %s.", appID)
+			return nil, s.errf(http.StatusBadRequest, CodeAppRejected, "GitHub does not accept this private key for App %s.", appID)
 		}
 		return nil, s.unreachable(err)
 	}
 	if strconv.FormatInt(info.ID, 10) != appID && info.ClientID != appID {
-		return nil, errf(http.StatusBadRequest, CodeAppRejected, "The key belongs to App %d, not %s.", info.ID, appID)
+		return nil, s.errf(http.StatusBadRequest, CodeAppRejected, "The key belongs to App %d, not %s.", info.ID, appID)
 	}
 	if clientID != "" {
 		if info.ClientID != clientID {
-			return nil, errf(http.StatusBadRequest, CodeClientRejected, "%s is not the client id of this App.", clientID)
+			return nil, s.errf(http.StatusBadRequest, CodeClientRejected, "%s is not the client id of this App.", clientID)
 		}
 		ok, err := s.c.CheckClient(ctx, clientID, secret)
 		if err != nil {
 			return nil, s.unreachable(err)
 		}
 		if !ok {
-			return nil, errf(http.StatusBadRequest, CodeClientRejected, "GitHub does not accept this client id and secret.")
+			return nil, s.errf(http.StatusBadRequest, CodeClientRejected, "GitHub does not accept this client id and secret.")
 		}
 	}
 	rec := appRecord{AppID: appID, ClientID: clientID, Fingerprint: githubapp.Fingerprint(key), Slug: info.Slug, Name: info.Name,
@@ -251,30 +260,30 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (*AppView, error) {
 	raw, _ := json.Marshal(rec)
 	// The row's App and its secrets are written together.
 	err = s.opt.Store.Tx(ctx, func(q store.Q) error {
-		if err := store.PutGitHubApp(ctx, q, store.GitHubApp{App: string(raw), ClientID: clientID, BaseURL: s.c.Web()}, s.opt.Now()); err != nil {
+		if err := store.PutGitHubApp(ctx, q, store.GitHubApp{ID: s.id, Owner: s.owner, Name: s.name, App: string(raw), ClientID: clientID, BaseURL: s.c.Web()}, s.opt.Now()); err != nil {
 			return err
 		}
-		if err := s.vault.Set(ctx, q, "", secrets.GitHubAppKey, string(pemBytes), req.By); err != nil {
+		if err := s.vault.Set(ctx, q, s.scope(), s.secretName(secrets.GitHubAppKey), string(pemBytes), req.By); err != nil {
 			return err
 		}
 		if secret == "" {
-			if err := s.vault.Clear(ctx, q, "", secrets.GitHubClientSecret); err != nil {
+			if err := s.vault.Clear(ctx, q, s.scope(), s.secretName(secrets.GitHubClientSecret)); err != nil {
 				return err
 			}
-		} else if err := s.vault.Set(ctx, q, "", secrets.GitHubClientSecret, secret, req.By); err != nil {
+		} else if err := s.vault.Set(ctx, q, s.scope(), s.secretName(secrets.GitHubClientSecret), secret, req.By); err != nil {
 			return err
 		}
 		switch {
 		case req.WebhookSecret != "":
-			return s.vault.Set(ctx, q, "", secrets.GitHubWebhookSecret, req.WebhookSecret, req.By)
+			return s.vault.Set(ctx, q, s.scope(), s.secretName(secrets.GitHubWebhookSecret), req.WebhookSecret, req.By)
 		case old == nil || old.rec.AppID != appID:
-			return s.vault.Clear(ctx, q, "", secrets.GitHubWebhookSecret)
+			return s.vault.Clear(ctx, q, s.scope(), s.secretName(secrets.GitHubWebhookSecret))
 		}
 		return nil
 	})
 	var he *store.GitHubHostError
 	if errors.As(err, &he) {
-		return nil, errf(http.StatusConflict, CodeHostMismatch,
+		return nil, s.errf(http.StatusConflict, CodeHostMismatch,
 			"The GitHub sign-in provider is set up for %s and %d account(s) are linked to it; this App is on %s. Delete that provider, or remove its linked accounts, before setting the App up here.",
 			he.Have, he.Links, he.Want)
 	}
@@ -282,7 +291,7 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (*AppView, error) {
 		return nil, err
 	}
 	s.forget()
-	s.tok.DropProvider(ProviderID)
+	s.tok.DropProvider(s.id)
 	s.rowChanged(ctx)
 	s.changed("")
 	return s.View(ctx)
@@ -295,13 +304,18 @@ func limited(err error) bool {
 
 // unreachable answers for a check that could not be made.
 func (s *Service) unreachable(err error) error {
+	if strings.Contains(err.Error(), "is not a public address") {
+		e := s.errf(http.StatusBadRequest, CodeInvalid, "The GitHub is not on a public address: the server never connects to one.")
+		e.Reason = ReasonPublicHost
+		return e
+	}
 	if e := s.wrap(err); e != nil {
 		var he *connections.Error
 		if errors.As(e, &he) {
 			return he
 		}
 	}
-	return errf(http.StatusServiceUnavailable, CodeUnavailable, "GitHub could not be asked right now; nothing was saved.")
+	return s.errf(http.StatusServiceUnavailable, CodeUnavailable, "GitHub could not be asked right now; nothing was saved.")
 }
 
 // PrepareDelete is the first half of removing the GitHub provider: it refuses
@@ -316,29 +330,36 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 	if err != nil {
 		return nil, err
 	}
-	if st == nil {
-		return nil, nil
+	if st == nil && s.id == ProviderID {
+		return nil, nil // the first provider, never set up: there is nothing to remove
 	}
 	q := s.opt.Store.Q()
-	n, err := store.CountGitHubSpaces(ctx, q)
+	n, err := store.CountGitHubSpaces(ctx, q, s.id)
 	if err != nil {
 		return nil, err
 	}
 	if n > 0 {
-		return nil, errf(http.StatusConflict, CodeInUse, "%d space(s) sync through the App: switch or disconnect those first.", n)
+		return nil, s.errf(http.StatusConflict, CodeInUse, "%d space(s) sync through the App: switch or disconnect those first.", n)
 	}
-	links, err := store.ListProviderRepoLinks(ctx, q, ProviderID)
-	if err != nil {
+	if t, err := store.CountProviderStorageTargets(ctx, q, s.id); err != nil {
 		return nil, err
+	} else if t > 0 {
+		return nil, s.errf(http.StatusConflict, CodeInUse, "%d storage target(s) are made through the App: remove those first.", t)
 	}
 	var grants []string
-	for i := range links {
-		if access, err := s.tok.OpenAccess(&links[i]); err == nil && access != "" {
-			grants = append(grants, access)
+	if st != nil {
+		links, err := store.ListProviderRepoLinks(ctx, q, s.id)
+		if err != nil {
+			return nil, err
+		}
+		for i := range links {
+			if access, err := s.tok.OpenAccess(&links[i]); err == nil && access != "" {
+				grants = append(grants, access)
+			}
 		}
 	}
 	return func(ctx context.Context) {
-		if st.rec.ClientID != "" && st.secret != "" {
+		if st != nil && st.rec.ClientID != "" && st.secret != "" {
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			for _, g := range grants {
 				if err := s.c.RevokeGrant(rctx, st.rec.ClientID, st.secret, g); err != nil {
@@ -349,7 +370,7 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 		}
 		err := s.opt.Store.Tx(ctx, func(q store.Q) error {
 			for _, name := range []string{secrets.GitHubAppKey, secrets.GitHubClientSecret, secrets.GitHubWebhookSecret} {
-				if err := s.vault.Clear(ctx, q, "", name); err != nil {
+				if err := s.vault.Clear(ctx, q, s.scope(), s.secretName(name)); err != nil {
 					return err
 				}
 			}
@@ -359,8 +380,11 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 			s.log.Error("could not remove the GitHub App's secrets", "error", err)
 		}
 		s.forget()
-		s.tok.DropProvider(ProviderID)
+		s.tok.DropProvider(s.id)
 		s.rowChanged(ctx)
+		if s.onRemoved != nil && s.id != ProviderID {
+			s.onRemoved(s.id)
+		}
 	}, nil
 }
 
@@ -371,7 +395,7 @@ func (s *Service) Delete(ctx context.Context) error {
 	if err != nil || finish == nil {
 		return err
 	}
-	if err := store.DeleteGitHubProvider(ctx, s.opt.Store.Q()); err != nil {
+	if err := store.DeleteGitHubProvider(ctx, s.opt.Store.Q(), s.id); err != nil {
 		return err
 	}
 	finish(ctx)
@@ -391,21 +415,21 @@ func encodeCursor(c cursor) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func decodeCursor(s string) (cursor, error) {
-	if s == "" {
+func (s *Service) decodeCursor(in string) (cursor, error) {
+	if in == "" {
 		return cursor{}, nil
 	}
-	b, err := base64.RawURLEncoding.DecodeString(s)
+	b, err := base64.RawURLEncoding.DecodeString(in)
 	var c cursor
 	if err != nil || json.Unmarshal(b, &c) != nil || c.Page < 0 {
-		return cursor{}, errf(http.StatusBadRequest, CodeInvalid, "The cursor is not one this server made.")
+		return cursor{}, s.errf(http.StatusBadRequest, CodeInvalid, "The cursor is not one this server made.")
 	}
 	return c, nil
 }
 
 func (s *Service) listError(err error) error {
 	if githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err) {
-		return errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
+		return s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 	}
 	return s.unreachable(err)
 }
@@ -481,7 +505,7 @@ func (s *Service) refresh(ctx context.Context, st *appState) error {
 		page = next
 	}
 	// Write onto what is stored now, and only if it is still this App.
-	raw, ok, err := store.GetGitHubApp(ctx, s.opt.Store.Q())
+	raw, ok, err := store.GetGitHubApp(ctx, s.opt.Store.Q(), s.id)
 	if err != nil {
 		return err
 	}
@@ -504,7 +528,7 @@ func (s *Service) refresh(ctx context.Context, st *appState) error {
 	}
 	// Written only if the setting is still the one read above: an App saved in
 	// the meantime is newer than this check and stays.
-	if _, err := store.CompareAndSetGitHubApp(ctx, s.opt.Store.Q(), raw, string(b), s.opt.Now()); err != nil {
+	if _, err := store.CompareAndSetGitHubApp(ctx, s.opt.Store.Q(), s.id, raw, string(b), s.opt.Now()); err != nil {
 		return err
 	}
 	s.forget()

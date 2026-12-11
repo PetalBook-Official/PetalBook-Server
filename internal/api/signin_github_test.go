@@ -38,9 +38,9 @@ func TestGitHubSignInCreatesAccountsByTheRegistrationMode(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		gh := newFakeGitHub(t) // one per database: the test changes what GitHub says
-		gh.users["member"] = ghFake{ID: 4711, Login: "Octo-Cat", Name: "Octo Cat", Email: "octo@example.test", Verified: true, Orgs: []string{"kazuhahub", "other"}}
-		gh.users["anyone"] = ghFake{ID: 99, Login: "anyone", Orgs: []string{"somewhere"}}
-		gh.users["unverified"] = ghFake{ID: 100, Login: "newbie", Email: "n@example.test", Verified: false, Orgs: []string{"KazuhaHub"}}
+		gh.users["member"] = ghFake{ID: 4711, Login: "Octo-Cat", Name: "Octo Cat", Email: "octo@example.test", Verified: true, Orgs: orgsOf("kazuhahub", "other")}
+		gh.users["anyone"] = ghFake{ID: 99, Login: "anyone", Orgs: orgsOf("somewhere")}
+		gh.users["unverified"] = ghFake{ID: 100, Login: "newbie", Email: "n@example.test", Verified: false, Orgs: orgsOf("KazuhaHub")}
 		admin := a.setup("kazuha", pw)
 		// The fake is not github.com (an Enterprise server, to the server): its
 		// verified addresses count only with the provider's trust switch.
@@ -104,7 +104,7 @@ func TestGitHubSignInCreatesAccountsByTheRegistrationMode(t *testing.T) {
 		}
 		// The Enterprise server's verified flag without the trust switch: not trusted.
 		admin.do("PATCH", "/api/admin/providers/gh", map[string]any{"mergeVerifiedEmail": false}).want(t, 200, "")
-		gh.users["ghe"] = ghFake{ID: 101, Login: "ghe-user", Email: "ghe@example.test", Verified: true, Orgs: []string{"KazuhaHub"}}
+		gh.users["ghe"] = ghFake{ID: 101, Login: "ghe-user", Email: "ghe@example.test", Verified: true, Orgs: orgsOf("KazuhaHub")}
 		g2 := a.newClient("")
 		gh.signIn(t, g2, "gh", "ghe", map[string]any{})
 		if u := g2.do("GET", "/api/session", nil).user(); u["emailVerified"] != false || u["email"] != "ghe@example.test" {
@@ -118,7 +118,7 @@ func TestGitHubSignInCreatesAccountsByTheRegistrationMode(t *testing.T) {
 		}
 		// Links from the account page.
 		tang := a.addUser("tang", pw, "member")
-		gh.users["tang-gh"] = ghFake{ID: 7, Login: "tang", Orgs: []string{"KazuhaHub"}}
+		gh.users["tang-gh"] = ghFake{ID: 7, Login: "tang", Orgs: orgsOf("KazuhaHub")}
 		if end, _ := gh.signIn(t, tang, "gh", "tang-gh", map[string]any{"intent": "link", "return": "/settings"}); end != "/settings" {
 			t.Fatal(end)
 		}
@@ -127,7 +127,7 @@ func TestGitHubSignInCreatesAccountsByTheRegistrationMode(t *testing.T) {
 		}
 		// Turned to invitations only again: someone nobody has is refused, and one who has an account signs in.
 		admin.putSetting("registration.mode", "invite").want(t, 200, "")
-		gh.users["fresh"] = ghFake{ID: 8, Login: "fresh", Orgs: []string{"KazuhaHub"}}
+		gh.users["fresh"] = ghFake{ID: 8, Login: "fresh", Orgs: orgsOf("KazuhaHub")}
 		if end, _ := gh.signIn(t, a.newClient(""), "gh", "fresh", map[string]any{}); end != "/login?sso_error=invite_required" {
 			t.Fatal(end)
 		}
@@ -151,4 +151,33 @@ func TestGitHubRefusedCodeAndBadSecret(t *testing.T) {
 			t.Fatal(end)
 		}
 	})
+}
+
+// testSignIn plays an administrator's test sign-in at the provider as the
+// fake GitHub's user, and returns what the server found.
+func (g *fakeGitHub) testSignIn(t *testing.T, admin *client, slug, who string) map[string]any {
+	t.Helper()
+	r := admin.do("POST", "/api/admin/providers/"+slug+"/test", map[string]any{}).want(t, 200, "")
+	authURL := r.body["url"].(string)
+	hc := anyTLSClient()
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := hc.Get(authURL + "&user=" + url.QueryEscape(who))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil || loc.Path != "/api/auth/github/"+slug+"/callback" {
+		t.Fatalf("redirect back to %v", resp.Header.Get("Location"))
+	}
+	finish(t, admin, loc.RequestURI())
+	q, _ := url.Parse(authURL)
+	if !strings.Contains(q.Query().Get("scope"), "read:org") {
+		t.Fatalf("the test asked for %q: it reads the groups, so it needs read:org", q.Query().Get("scope"))
+	}
+	res := admin.do("GET", "/api/admin/providers/"+slug+"/test", nil).want(t, 200, "").body["result"]
+	if res == nil {
+		t.Fatal("no result")
+	}
+	return res.(map[string]any)
 }

@@ -52,31 +52,31 @@ type TargetChange struct {
 // for each check, with the tenant, and says whether the tenant's share of
 // outgoing requests has one left.
 func (s *Service) SetOutboundGate(f func(ctx context.Context, tenant string) bool) {
-	s.mu.Lock()
-	s.gate = f
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	s.h.gate = f
+	s.h.mu.Unlock()
 }
 
 // OnTargetChange registers what is told a target changed by itself.
 func (s *Service) OnTargetChange(f func(ctx context.Context, c TargetChange)) {
-	s.mu.Lock()
-	s.onTarget = f
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	s.h.onTarget = f
+	s.h.mu.Unlock()
 }
 
 func (s *Service) targetChanged(ctx context.Context, t store.StorageTarget, by string) {
-	s.mu.Lock()
-	f := s.onTarget
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	f := s.h.onTarget
+	s.h.mu.Unlock()
 	if f != nil {
 		f(ctx, TargetChange{Tenant: t.Owner, Target: t.ID, Installation: t.InstallationID, State: t.State, Error: t.StateError, By: by})
 	}
 }
 
 func (s *Service) takeOutbound(ctx context.Context, tenant string) bool {
-	s.mu.Lock()
-	f := s.gate
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	f := s.h.gate
+	s.h.mu.Unlock()
 	return f == nil || f(ctx, tenant)
 }
 
@@ -100,8 +100,8 @@ func (c *TargetCheck) State() string {
 	return store.TargetOK
 }
 
-func reasonErr(reason, format string, a ...any) *connections.Error {
-	e := errf(http.StatusBadRequest, CodeInvalid, format, a...)
+func (s *Service) reasonErr(reason, format string, a ...any) *connections.Error {
+	e := s.errf(http.StatusBadRequest, CodeInvalid, format, a...)
 	e.Reason = reason
 	return e
 }
@@ -183,15 +183,15 @@ func (s *Service) verifyTarget(ctx context.Context, tenant string, id int64) (*T
 	if err != nil {
 		return nil, err
 	}
-	in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), id)
+	in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), s.id, id)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && in.OwnerTenant != tenant) {
-		return nil, reasonErr(ReasonNotYours, "That installation is not one of this organization's.")
+		return nil, s.reasonErr(ReasonNotYours, "That installation is not one of this organization's.")
 	}
 	if err != nil {
 		return nil, err
 	}
 	if in.AccountType != "Organization" {
-		return nil, reasonErr(ReasonNotOrganization, "A storage target is a GitHub organization: %s is a person's account.", in.Account)
+		return nil, s.reasonErr(ReasonNotOrganization, "A storage target is a GitHub organization: %s is a person's account.", in.Account)
 	}
 	return s.verifyInstalled(ctx, st, tenant, id, in.Account, strconv.FormatInt(in.AccountID, 10))
 }
@@ -208,16 +208,16 @@ func (s *Service) VerifySiteTarget(ctx context.Context, id int64) (res *TargetCh
 		return nil, false, err
 	}
 	notSite := func() error {
-		return reasonErr(ReasonNotSite, "That installation is not the site's: the site's storage organization is an installation of the site's App on a GitHub organization that no tenant or person has connected.")
+		return s.reasonErr(ReasonNotSite, "That installation is not the site's: the site's storage organization is an installation of the site's App on a GitHub organization that no tenant or person has connected.")
 	}
-	in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), id)
+	in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), s.id, id)
 	switch {
 	case err == nil:
 		if in.OwnerTenant != store.DefaultTenantID {
 			return nil, false, notSite()
 		}
 		if in.AccountType != "Organization" {
-			return nil, false, reasonErr(ReasonNotOrganization, "A storage target is a GitHub organization: %s is a person's account.", in.Account)
+			return nil, false, s.reasonErr(ReasonNotOrganization, "A storage target is a GitHub organization: %s is a person's account.", in.Account)
 		}
 		res, err = s.verifyInstalled(ctx, st, store.DefaultTenantID, id, in.Account, strconv.FormatInt(in.AccountID, 10))
 		return res, false, err
@@ -226,7 +226,7 @@ func (s *Service) VerifySiteTarget(ctx context.Context, id int64) (res *TargetCh
 	}
 	// Nobody holds it: GitHub says whether it is the App's and what it is on.
 	if !s.takeOutbound(ctx, store.DefaultTenantID) {
-		e := errf(http.StatusTooManyRequests, CodeRateLimited, "The requests this server may make out this minute are used: try again in a moment.")
+		e := s.errf(http.StatusTooManyRequests, CodeRateLimited, "The requests this server may make out this minute are used: try again in a moment.")
 		e.RetryAfter = time.Minute
 		return nil, false, e
 	}
@@ -235,12 +235,12 @@ func (s *Service) VerifySiteTarget(ctx context.Context, id int64) (res *TargetCh
 	case githubapp.IsStatus(err, http.StatusNotFound) && !limited(err):
 		return nil, false, notSite()
 	case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
-		return nil, false, errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
+		return nil, false, s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 	case err != nil:
 		return nil, false, s.wrap(err)
 	}
 	if live.Account.Type != "Organization" {
-		return nil, false, reasonErr(ReasonNotOrganization, "A storage target is a GitHub organization: %s is a person's account.", live.Account.Login)
+		return nil, false, s.reasonErr(ReasonNotOrganization, "A storage target is a GitHub organization: %s is a person's account.", live.Account.Login)
 	}
 	res, err = s.verifyInstalled(ctx, st, store.DefaultTenantID, id, live.Account.Login, strconv.FormatInt(live.Account.ID, 10))
 	return res, true, err
@@ -250,7 +250,7 @@ func (s *Service) VerifySiteTarget(ctx context.Context, id int64) (res *TargetCh
 // settled: the live checks.
 func (s *Service) verifyInstalled(ctx context.Context, st *appState, tenant string, id int64, account, accountID string) (*TargetCheck, error) {
 	if !s.takeOutbound(ctx, tenant) {
-		e := errf(http.StatusTooManyRequests, CodeRateLimited, "This organization has used the requests it may make out this minute: try again in a moment.")
+		e := s.errf(http.StatusTooManyRequests, CodeRateLimited, "This organization has used the requests it may make out this minute: try again in a moment.")
 		e.RetryAfter = time.Minute
 		return nil, e
 	}
@@ -261,7 +261,7 @@ func (s *Service) verifyInstalled(ctx context.Context, st *appState, tenant stri
 		res.Error = store.TargetNotInstalled
 		return res, nil
 	case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
-		return nil, errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
+		return nil, s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 	case err != nil:
 		return nil, s.wrap(err)
 	}
@@ -299,7 +299,7 @@ func (s *Service) verifyInstalled(ctx context.Context, st *appState, tenant stri
 			res.Error = store.TargetNotInstalled
 			return res, nil
 		case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
-			return nil, errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
+			return nil, s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 		case githubapp.IsStatus(err, http.StatusForbidden, http.StatusUnprocessableEntity) && !limited(err):
 			res.Error = store.TargetSuspended
 			return res, nil
@@ -350,7 +350,7 @@ func (s *Service) targetEvent(ctx context.Context, action string, id int64) erro
 	if err := s.siteTargetEvent(ctx, action, id); err != nil {
 		return err
 	}
-	targets, err := store.StorageTargetsOnInstallation(ctx, q, id)
+	targets, err := store.StorageTargetsOnInstallation(ctx, q, s.id, id)
 	if err != nil || len(targets) == 0 {
 		return err
 	}
@@ -358,13 +358,13 @@ func (s *Service) targetEvent(ctx context.Context, action string, id int64) erro
 	switch action {
 	case "suspend":
 		for _, t := range targets {
-			changed, err := store.BreakStorageTargets(ctx, q, t.Owner, id, store.TargetSuspended, now)
+			changed, err := store.BreakStorageTargets(ctx, q, s.id, t.Owner, id, store.TargetSuspended, now)
 			if err != nil {
 				return err
 			}
 			// Its spaces lose GitHub access at once, and keep their notes; the
 			// claim stays (the installation is suspended, not gone).
-			ids, err := store.MarkInstallationAccessLost(ctx, q, id, store.InstallOwner{TenantID: t.Owner}, suspendedMessage, s.tok.Require(), now)
+			ids, err := store.MarkInstallationAccessLost(ctx, q, s.id, id, store.InstallOwner{TenantID: t.Owner}, suspendedMessage, s.tok.Require(), now)
 			if err != nil {
 				return err
 			}
@@ -405,7 +405,7 @@ func (s *Service) targetEvent(ctx context.Context, action string, id int64) erro
 // is connected to the default tenant, so the check is made as its owner.
 func (s *Service) siteTargetEvent(ctx context.Context, action string, id int64) error {
 	q := s.opt.Store.Q()
-	targets, err := store.SiteTargetsOnInstallation(ctx, q, id)
+	targets, err := store.SiteTargetsOnInstallation(ctx, q, s.id, id)
 	if err != nil || len(targets) == 0 {
 		return err
 	}
@@ -413,7 +413,7 @@ func (s *Service) siteTargetEvent(ctx context.Context, action string, id int64) 
 	for _, t := range targets {
 		switch action {
 		case "suspend":
-			changed, err := store.BreakStorageTargets(ctx, q, store.SiteOwner, id, store.TargetSuspended, now)
+			changed, err := store.BreakStorageTargets(ctx, q, s.id, store.SiteOwner, id, store.TargetSuspended, now)
 			if err != nil {
 				return err
 			}
@@ -442,7 +442,7 @@ func (s *Service) siteTargetEvent(ctx context.Context, action string, id int64) 
 // an installation it has just connected again, and checks them.
 func (s *Service) rebindTargets(ctx context.Context, tenant string, acct githubapp.Account, id int64) {
 	q := s.opt.Store.Q()
-	ids, err := store.RebindStorageTargets(ctx, q, tenant, strconv.FormatInt(acct.ID, 10), id, s.opt.Now())
+	ids, err := store.RebindStorageTargets(ctx, q, s.id, tenant, strconv.FormatInt(acct.ID, 10), id, s.opt.Now())
 	if err != nil {
 		s.log.Error("could not take a storage target over to a new installation", "error", err)
 		return
@@ -471,15 +471,15 @@ const suspendedMessage = "this space lost GitHub access: the installation it syn
 // restoreSpaces gives the spaces of a target that works again the access they
 // lost when its installation was suspended or went away.
 func (s *Service) restoreSpaces(ctx context.Context, t store.StorageTarget) {
-	if _, err := store.RestoreInstallationAccessLost(ctx, s.opt.Store.Q(), t.InstallationID, store.InstallOwner{TenantID: t.Owner}, s.opt.Now()); err != nil {
+	if _, err := store.RestoreInstallationAccessLost(ctx, s.opt.Store.Q(), s.id, t.InstallationID, store.InstallOwner{TenantID: t.Owner}, s.opt.Now()); err != nil {
 		s.log.Error("could not give a storage target's spaces their access back", "error", err)
 	}
 }
 
 func (s *Service) lost(ids []string) {
-	s.mu.Lock()
-	f := s.onLost
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	f := s.h.onLost
+	s.h.mu.Unlock()
 	if f != nil && len(ids) > 0 {
 		f(ids)
 	}
