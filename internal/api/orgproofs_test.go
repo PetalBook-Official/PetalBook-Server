@@ -835,6 +835,9 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			"POST /api/session/reverify/passkey/finish": true,
 			"POST /api/session/reverify/email/begin":    true,
 			"POST /api/session/reverify/email/finish":   true,
+			// The drop area is the person's own, in no organisation: no organisation's proof is asked for it.
+			"GET /api/drop": true, "POST /api/drop": true, "POST /api/drop/files": true, "GET /api/drop/events": true, "PUT /api/drop/expiry": true,
+			"PATCH /api/drop/{id}": true, "DELETE /api/drop/{id}": true, "GET /api/drop/{id}/file": true, "POST /api/drop/{id}/inbox": true,
 		}
 		b := f.bIDs()
 		checked := 0
@@ -848,6 +851,9 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			}
 			if key == "DELETE /api/account/tenants/{tenant}" {
 				continue // it is open without the proof and does what it says: the person leaves B (leave_test.go)
+			}
+			if key == "GET /api/drop/events" {
+				continue // a stream: it stays open for ten minutes by design (drop_test.go opens one on a real server)
 			}
 			entry := isolationRoutes[key]
 			entry.ids = nil // B's own ids, not the ones an entry makes for its own check
