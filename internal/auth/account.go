@@ -974,24 +974,21 @@ func (s *Service) Run(ctx context.Context) {
 // refreshSAMLMetadata fetches the metadata given by address again, every 24 hours.
 func (s *Service) refreshSAMLMetadata(ctx context.Context) {
 	providerMu.Lock()
-	defer providerMu.Unlock()
-	changed := false
+	var ids, slugs []string
 	for _, rt := range s.provs.all() {
-		if rt.row.Kind != KindSAML || rt.cfg.MetadataURL == "" {
-			continue
+		if rt.row.Kind == KindSAML && rt.cfg.MetadataURL != "" {
+			ids, slugs = append(ids, rt.row.ID), append(slugs, rt.row.Slug)
 		}
-		if err := s.refresh(ctx, rt); err != nil && !errors.Is(err, errUnreachable) {
-			s.log.Warn("the SAML metadata could not be used", "provider", rt.row.Slug, "reason", sanitizeLog(err.Error()))
-		}
-		changed = true
 	}
-	if changed {
-		var slugs []string
-		for _, rt := range s.provs.all() {
-			slugs = append(slugs, rt.row.ID)
-		}
-		if err := s.reloadProviders(ctx, slugs...); err != nil {
-			s.log.Warn("could not reload the providers", "error", err)
+	providerMu.Unlock()
+	// One at a time, each outside the lock that serialises changes while it is on the network.
+	for i, id := range ids {
+		if _, err := s.RefreshProvider(ctx, id); err != nil {
+			var ae *Error
+			if errors.As(err, &ae) && ae.Kind == NotFound {
+				continue // deleted meanwhile
+			}
+			s.log.Warn("the SAML metadata could not be used", "provider", slugs[i], "reason", sanitizeLog(err.Error()))
 		}
 	}
 }

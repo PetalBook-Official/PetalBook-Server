@@ -1918,15 +1918,28 @@ func (s *Service) DeleteProvider(ctx context.Context, actorID, ip, id string, fo
 	return nil
 }
 
-// RefreshProvider fetches the discovery document or the metadata now.
+// RefreshProvider fetches the discovery document or the metadata now. The
+// fetch is a network call of up to ten seconds, so it runs outside the lock
+// that serialises changes (anyone can make a sign-in ask for one); the lock is
+// taken to write the result, and only when the provider is still the one that
+// was read. A provider that changed meanwhile keeps its change: the fetched
+// document is dropped.
 func (s *Service) RefreshProvider(ctx context.Context, id string) (*ProviderView, error) {
 	providerMu.Lock()
-	defer providerMu.Unlock()
 	cur := s.provs.getID(id)
+	providerMu.Unlock()
 	if cur == nil {
 		return nil, errf(NotFound, "No such provider.")
 	}
-	if err := s.refresh(ctx, cur); err != nil && !errors.Is(err, errUnreachable) {
+	f := s.fetchRefresh(ctx, cur)
+	providerMu.Lock()
+	defer providerMu.Unlock()
+	if now := s.provs.getID(id); now == nil {
+		return nil, errf(NotFound, "No such provider.")
+	} else if now != cur {
+		return s.Provider(ctx, id)
+	}
+	if err := s.applyRefresh(ctx, cur, f); err != nil && !errors.Is(err, errUnreachable) {
 		return nil, err
 	}
 	if err := s.reloadProviders(ctx, id); err != nil {
@@ -1935,32 +1948,42 @@ func (s *Service) RefreshProvider(ctx context.Context, id string) (*ProviderView
 	return s.Provider(ctx, id)
 }
 
-// refresh fetches the document of a stored provider and records how it went.
-func (s *Service) refresh(ctx context.Context, cur *providerRT) error {
+// refreshed is what a fetch of a stored provider's document found.
+type refreshed struct {
+	b     *built
+	rt    *providerRT
+	cache string
+}
+
+// fetchRefresh fetches the document of a stored provider. It reads cur and
+// changes nothing that is shared (cur is never written: a changed provider is
+// a new value that replaces it).
+func (s *Service) fetchRefresh(ctx context.Context, cur *providerRT) *refreshed {
 	b := &built{row: cur.row, cfg: cur.cfg, curSecret: cur.secret}
 	b.row.Cache = ""
 	rt := s.fetchInto(ctx, b)
-	err := b.metaErr
-	if err != nil && !errors.Is(err, errUnreachable) {
+	if b.metaErr != nil && !errors.Is(b.metaErr, errUnreachable) {
 		rt.statusOK, rt.statusMessage = false, "the metadata is not valid"
 	}
 	cache := b.row.Cache
 	if !rt.statusOK && cur.row.Cache != "" {
 		cache = cur.row.Cache // keep the last good document
 	}
+	return &refreshed{b: b, rt: rt, cache: cache}
+}
+
+// applyRefresh records how a fetch went; the caller reloads the provider.
+func (s *Service) applyRefresh(ctx context.Context, cur *providerRT, f *refreshed) error {
+	b, rt := f.b, f.rt
 	if err := s.writeBuilt(b, false); err != nil {
 		return err
 	}
-	cur.row.Cache = cache
 	if rt.statusOK {
 		b.row.Updated = s.now().UTC()
 		b.row.SecretEnc = cur.row.SecretEnc
-		b.row.Cache = cache
+		b.row.Cache = f.cache
 		b.row.Enabled = cur.row.Enabled
-		if e := store.UpdateProvider(ctx, s.st.Q(), b.row); e != nil {
-			return e
-		}
-		return nil
+		return store.UpdateProvider(ctx, s.st.Q(), b.row)
 	}
 	return store.SetProviderStatus(ctx, s.st.Q(), cur.row.ID, false, rt.statusChecked, rt.statusMessage, "", true)
 }

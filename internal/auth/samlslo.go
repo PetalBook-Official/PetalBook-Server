@@ -325,12 +325,17 @@ func (s *Service) SAMLSLO(ctx context.Context, slug string, r *http.Request, ip 
 		s.log.Error("could not end the sessions of a logout request", "provider", slug, "error", err)
 		return SLOAnswer{Err: errf(Unavailable, "Try again in a moment.")}
 	}
+	// An organisation's provider is audited in that organisation's log.
+	tenant := store.DefaultTenantID
+	if rt.row.Owner != store.ProviderSite {
+		tenant = rt.row.Owner
+	}
 	for _, u := range users {
 		s.evictUser(u, "")
-		s.Audit(AuditEvent{Kind: "saml_logout", Tenant: store.DefaultTenantID, User: u, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "sessions": n, "by": "identity_provider"}})
+		s.Audit(AuditEvent{Kind: "saml_logout", Tenant: tenant, User: u, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "sessions": n, "by": "identity_provider"}})
 	}
 	if len(users) == 0 {
-		s.Audit(AuditEvent{Kind: "saml_logout", Tenant: store.DefaultTenantID, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "sessions": 0, "by": "identity_provider"}})
+		s.Audit(AuditEvent{Kind: "saml_logout", Tenant: tenant, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "sessions": 0, "by": "identity_provider"}})
 	}
 	return s.sloResponse(rt, lr.ID, relay, post)
 }

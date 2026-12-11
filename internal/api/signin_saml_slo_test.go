@@ -547,3 +547,33 @@ func TestSAMLSingleLogoutRepliesWithoutSigningAfterRotation(t *testing.T) {
 		}
 	})
 }
+
+// A logout an organisation's identity provider asks for is in that
+// organisation's audit log, not the default tenant's.
+func TestSAMLSingleLogoutOfAnOrganisationsProviderIsAuditedInIt(t *testing.T) {
+	t.Parallel()
+	idp := newFakeSAML(t, false)
+	idp.setSLO(t, "redirect")
+	eachAccounts(t, sloOpts(), func(t *testing.T, a *acc) {
+		f := newSSOFx(t, a, ssoIDP(t))
+		const slug = "acme-campus"
+		b := idp.body(slug, map[string]any{"enabled": true})
+		f.admB.do("POST", providersPath(f.tenB), b).want(t, 201, "")
+		idp.learn(t, f.admB, slug)
+		a.clock.Advance(time.Since(a.clock.Now())) // the request is stamped with the real time
+		browser := a.newClient("")
+		req := idp.logout("nobody-here")
+		req.dest = testPublic + "/api/auth/saml/" + slug + "/slo"
+		q := redirectBinding(t, "SAMLRequest", xmlBytes(t, req.element()), "", idp.key(), dsig.RSASHA256SignatureMethod, nil)
+		r := browser.do("GET", "/api/auth/saml/"+slug+"/slo?"+q, nil, "Sec-Fetch-Site", "cross-site", "Origin", "https://idp.example.test")
+		if r.code != 302 && r.code != 303 {
+			t.Fatalf("%d %s", r.code, r.raw)
+		}
+		if rows := f.admB.audit(t, "saml_logout"); len(rows) != 1 || rows[0]["detail"].(map[string]any)["provider"] != slug {
+			t.Fatalf("the organisation's log: %v", rows)
+		}
+		if rows := f.admC.audit(t, "saml_logout"); len(rows) != 0 {
+			t.Fatalf("another organisation's log: %v", rows)
+		}
+	})
+}

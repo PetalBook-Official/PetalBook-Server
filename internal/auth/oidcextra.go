@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"petalbook.app/server/internal/store"
 )
 
 // What an OpenID Connect sign-in reads beyond the ID token (5.10): the claims
@@ -204,7 +206,20 @@ func (s *Service) oidcEnrich(ctx context.Context, rt *providerRT, c *claimed, su
 			for k, v := range raw {
 				merged[k] = v
 			}
+			// email_verified speaks for the address it comes with: the userinfo's
+			// counts only for the address the sign-in uses, never for another one
+			// the token named.
+			sameEmail := false
+			var uiEmail, usedEmail string
+			if json.Unmarshal(doc["email"], &uiEmail) == nil && json.Unmarshal(merged["email"], &usedEmail) == nil {
+				a, okA := store.EmailKey(strings.TrimSpace(uiEmail))
+				b, okB := store.EmailKey(strings.TrimSpace(usedEmail))
+				sameEmail = okA && okB && a == b
+			}
 			for _, k := range userinfoKeys(rt) {
+				if k == "email_verified" && !sameEmail {
+					continue
+				}
 				if v, ok := doc[k]; ok && string(v) != "null" {
 					if cur, have := merged[k]; !have || string(cur) == "null" {
 						merged[k] = v

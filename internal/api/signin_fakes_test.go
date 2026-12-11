@@ -237,6 +237,14 @@ type fakeSAML struct {
 	session crewjamsaml.Session
 	// acs, when set, is the ACS address the identity provider addresses responses to (to test a wrong Destination).
 	acs string
+	// onMetadata, when set, runs as the metadata is asked for, before it answers.
+	onMetadata func()
+}
+
+func (s *fakeSAML) setOnMetadata(f func()) {
+	s.mu.Lock()
+	s.onMetadata = f
+	s.mu.Unlock()
 }
 
 func newFakeSAML(t *testing.T, sha1 bool) *fakeSAML {
@@ -259,8 +267,11 @@ func newFakeSAML(t *testing.T, sha1 bool) *fakeSAML {
 		if r.URL.Path == "/metadata" {
 			w.Header().Set("Content-Type", "application/samlmetadata+xml")
 			s.mu.Lock()
-			m := s.metadata
+			m, hook := s.metadata, s.onMetadata
 			s.mu.Unlock()
+			if hook != nil {
+				hook()
+			}
 			w.Write([]byte(m))
 			return
 		}

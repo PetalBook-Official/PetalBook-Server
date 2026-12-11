@@ -312,12 +312,11 @@ func (s *Service) refetchedSAML(ctx context.Context, rt *providerRT) (*providerR
 	}
 	s.refetched[rt.row.ID] = now
 	s.refetchMu.Unlock()
-	before := rt.row.Cache // refresh writes the new document into the provider it was given
 	if _, err := s.RefreshProvider(ctx, rt.row.ID); err != nil {
 		return nil, nil
 	}
 	cur := s.provs.getID(rt.row.ID)
-	if cur == nil || cur.row.Cache == before {
+	if cur == nil || cur.row.Cache == rt.row.Cache {
 		return nil, nil
 	}
 	prov, err := s.samlFor(cur)

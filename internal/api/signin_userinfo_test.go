@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -418,5 +419,43 @@ func TestEntraGroupsOverageNeedsTheSetting(t *testing.T) {
 		admin.do("POST", "/api/admin/providers", h.providerBody("two", map[string]any{"groups": map[string]any{"enabled": true, "overage": "graph"}})).want(t, 400, "invalid")
 		gh := newFakeGitHub(t)
 		admin.do("POST", "/api/admin/providers", gh.body("gh", map[string]any{"groups": map[string]any{"enabled": true, "overage": "graph"}})).want(t, 400, "invalid")
+	})
+}
+
+// The userinfo's email_verified speaks for the userinfo's own email: when the
+// token's address differs, the token's stays unverified and cannot merge into
+// an account; when it is the same address (in any case), the answer counts.
+func TestOIDCUserinfoVerifiedFlagBelongsToItsOwnEmail(t *testing.T) {
+	t.Parallel()
+	f := newIDPFor(t, "m")
+	bare(f, "email")
+	f.addUser("mal", testidp.Claims{"sub": "sub-mal", "preferred_username": "mal", "email": "victim@example.test"})
+	f.addUser("ann", testidp.Claims{"sub": "sub-ann", "preferred_username": "ann", "email": "ann@example.test"})
+	f.idp.Userinfo = func(u testidp.Claims) (int, map[string]any) {
+		if u["sub"] == "sub-ann" {
+			return 200, map[string]any{"sub": "sub-ann", "email": "ANN@example.test", "email_verified": true}
+		}
+		return 200, map[string]any{"sub": u["sub"], "email": "mine@evil.test", "email_verified": true}
+	}
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		admin.do("POST", "/api/admin/providers", f.providerBody("m", map[string]any{"mergeVerifiedEmail": true})).want(t, 201, "")
+		ctx := context.Background()
+		for _, p := range [][2]string{{"victim", "victim@example.test"}, {"ann-local", "ann@example.test"}} {
+			if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: p[0], Role: "member", Password: pw, Email: p[1], EmailVerified: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// An address a sign-in vouches for that another account holds verified sends the
+		// person to that account (email_in_use); one it does not vouch for is just an
+		// address nobody has proved.
+		c := a.newClient("")
+		if loc := f.signIn2(t, c, "m", "mal", map[string]any{}); loc == "/login?sso_error=email_in_use" || signedInAs(t, c) != "" {
+			t.Fatalf("the userinfo's verified flag of another address vouched for the token's: %s (signed in as %q)", loc, signedInAs(t, c))
+		}
+		c = a.newClient("")
+		if loc := f.signIn2(t, c, "m", "ann", map[string]any{}); loc != "/login?sso_error=email_in_use" {
+			t.Fatalf("the same address (another case) verified by userinfo did not count: %s", loc)
+		}
 	})
 }
