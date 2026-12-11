@@ -488,14 +488,10 @@ func FeedbackReaders(ctx context.Context, q Q, to, tenant, sender string) ([]str
 			return nil, err
 		}
 	} else {
-		admins, _, err := TenantAdmins(ctx, q, InTenant(tenant), FeedbackMaxReaders+1)
-		if err != nil {
+		// The query cuts at the limit, after the disabled and the sender are left out.
+		var err error
+		if ids, err = EnabledTenantAdminIDs(ctx, q, InTenant(tenant), sender, FeedbackMaxReaders); err != nil {
 			return nil, err
-		}
-		for _, a := range admins {
-			if !a.Disabled {
-				ids = append(ids, a.ID)
-			}
 		}
 	}
 	out := make([]string, 0, min(len(ids), FeedbackMaxReaders))

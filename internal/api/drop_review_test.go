@@ -351,3 +351,39 @@ func TestAStreamThatTheServerEvictsIsToldSoBeforeItEnds(t *testing.T) {
 		waitEvent(t, streams[1], "added")
 	})
 }
+
+func TestAddingReadsTheExpiryUnderTheLockOfTheChangeOfExpiry(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		c.do("PUT", "/api/drop/expiry", map[string]any{"days": 7}).want(t, 200, "")
+		reached, release := make(chan struct{}), make(chan struct{})
+		defer api.SetDropHook(mustUserID(t, a, "kazuha"), func(point string) error {
+			// The addition has read the choice (7 days) and is about to write.
+			if point == "add" {
+				close(reached)
+				<-release
+			}
+			return nil
+		})()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			c.do("POST", "/api/drop", map[string]any{"kind": "text", "text": "new"}).want(t, 201, "")
+		}()
+		<-reached
+		go func() {
+			defer wg.Done()
+			c.do("PUT", "/api/drop/expiry", map[string]any{"days": 1}).want(t, 200, "")
+		}()
+		time.Sleep(300 * time.Millisecond) // the change of the choice runs, or waits for the lock of the addition
+		close(release)
+		wg.Wait()
+		got := dropList(t, c, "").body["items"].([]any)[0].(map[string]any)["expires"].(string)
+		want := a.clock.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+		if got != want {
+			t.Fatalf("the item expires %s; the choice is one day, so %s", got, want)
+		}
+	})
+}

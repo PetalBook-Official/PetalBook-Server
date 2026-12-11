@@ -241,3 +241,43 @@ func TestAProviderWithAStorageTargetIsNeverDeleted(t *testing.T) {
 		}
 	})
 }
+
+// A storage target written while its provider is being deleted is never
+// cascaded away after the write said it was made: the write locks the
+// provider's row first, so one of the two waits for the other and the loser
+// is told (the deletion: in use; the write: the provider is gone).
+func TestAStorageTargetIsNeverCascadedAwayAfterItWasWritten(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		now := time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC)
+		for i := 0; i < 40; i++ {
+			mkGitHubRow(t, st, now)
+			errs := storetest.Race(t, st, 2, func(n int) error {
+				if n == 0 {
+					return store.PutStorageTarget(ctx, st.Q(), store.StorageTarget{ID: "T1", Owner: store.SiteOwner, ProviderID: "github", InstallationID: 7, Namespace: "acme",
+						App: "site", State: store.TargetOK, InUse: true, Created: now, Updated: now})
+				}
+				return store.DeleteGitHubProvider(ctx, st.Q(), "github")
+			})
+			_, terr := store.GetStorageTarget(ctx, q, "T1")
+			var iu *store.ProviderInUseError
+			switch {
+			case errs[0] == nil && terr != nil:
+				t.Fatalf("round %d: the write said it made the target and it is gone: %v (deletion: %v)", i, terr, errs[1])
+			case errs[0] != nil && !errors.Is(errs[0], store.ErrProviderGone):
+				t.Fatalf("round %d: write: %v", i, errs[0])
+			case errs[1] != nil && !errors.As(errs[1], &iu) && !errors.Is(errs[1], store.ErrNotFound):
+				t.Fatalf("round %d: deletion: %v", i, errs[1])
+			}
+			if terr == nil {
+				if err := store.DeleteStorageTarget(ctx, q, "T1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.DeleteGitHubProvider(ctx, q, "github"); err != nil && !errors.Is(err, store.ErrNotFound) {
+				t.Fatal(err)
+			}
+		}
+	})
+}

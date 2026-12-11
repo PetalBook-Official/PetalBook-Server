@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -52,6 +53,9 @@ var (
 	ErrViaGroup = errors.New("you are in this space through a group")
 	// ErrGroupAdminViewer: a viewer of the organisation is not made the administrator of a group.
 	ErrGroupAdminViewer = errors.New("a viewer of the organisation cannot administer a group")
+	// ErrGroupAdminInactive: a person whose membership of the organisation is suspended (or is not one) is not made the
+	// administrator of a group.
+	ErrGroupAdminInactive = errors.New("only an active member of the organisation can administer a group")
 	// ErrGroupRestricted: who is in the group is for the organisation's administrators.
 	ErrGroupRestricted = errors.New("only the organisation's administrators add people to a group that holds custom roles of the organisation or the right to manage a space or its members")
 	// ErrNotGroupAdmin: the person acting as the group's administrator is not one (any more).
@@ -586,7 +590,8 @@ func (m *Manager) groupAdminMayChange(ctx context.Context, q store.Q, groupID st
 
 // SetGroupAdmin makes a person of a group its administrator, or takes that from them, in a group of the scope. It
 // reports whether anything changed. ErrNotInGroup for someone who is not in it (a synced group's people included:
-// they are marked too), ErrGroupAdminViewer for a viewer of the organisation.
+// they are marked too), ErrGroupAdminViewer for a viewer of the organisation, ErrGroupAdminInactive for someone whose
+// membership of it is suspended.
 func (m *Manager) SetGroupAdmin(ctx context.Context, sc store.Scope, id, userID string, admin bool) (bool, error) {
 	if err := m.needAccounts(); err != nil {
 		return false, err
@@ -601,11 +606,17 @@ func (m *Manager) SetGroupAdmin(ctx context.Context, sc store.Scope, id, userID 
 			return err
 		}
 		if admin {
-			var viewers int
-			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND role = 'viewer'`, g.TenantID, userID).Scan(&viewers); err != nil {
+			var role, state string
+			err := q.QueryRow(ctx, `SELECT role, state FROM tenant_members WHERE tenant_id = ? AND user_id = ?`, g.TenantID, userID).Scan(&role, &state)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				// No row: a plain member of the default tenant (active), or no member at all, who is not in the
+				// group either (ErrNotInGroup below).
+			case err != nil:
 				return err
-			}
-			if viewers > 0 {
+			case state != store.MemberActive:
+				return ErrGroupAdminInactive
+			case role == "viewer":
 				return ErrGroupAdminViewer
 			}
 		}

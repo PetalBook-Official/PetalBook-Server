@@ -84,7 +84,7 @@ func SetGroupAdminHook(userID string, f func()) func() {
 }
 
 // SetDropHook calls f at named points of the drop-area requests of the person: "unpin" (after an unpin has read the
-// person's expiry, before it writes) and "body" (a move of a file, after the file is stored and before the body that
+// person's expiry, before it writes), "add" (the same for an addition) and "body" (a move of a file, after the file is stored and before the body that
 // links it is written); an error that f returns fails the request there. It returns what undoes it.
 func SetDropHook(userID string, f func(point string) error) func() {
 	dropHooks.Store(userID, f)

@@ -699,6 +699,30 @@ type TenantAdmin struct {
 	Disabled           bool
 }
 
+// tenantAdminsFrom is the FROM and WHERE of the active administrators of a
+// one-tenant scope (reading u, the account), their order of service and the
+// arguments. The memberships' administrators; the default tenant's are its
+// site administrators, and those who have a row there. Only active
+// administrators count: a suspended one administers nothing.
+func tenantAdminsFrom(sc Scope) (from, order string, args []any) {
+	from, order, args = `tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL WHERE m.tenant_id = ? AND m.role = 'admin' AND m.state = 'active'`, `m.joined, m.user_id`, []any{sc.tenant}
+	if sc.tenant == DefaultTenantID {
+		from, order, args = `users u WHERE u.id IN (`+defaultAdminIDsSQL+`) AND u.deleted_at IS NULL AND `+userRoleSQL("u")+` = 'admin'`, `u.created, u.id`, []any{DefaultTenantID}
+	}
+	return from, order, args
+}
+
+// EnabledTenantAdminIDs are the ids of up to limit enabled administrators of a
+// one-tenant scope other than except, the longest-serving first: the cut is
+// made by the query, so disabled ones never take a place.
+func EnabledTenantAdminIDs(ctx context.Context, q Q, sc Scope, except string, limit int) ([]string, error) {
+	if sc.all {
+		return nil, errors.New("store: EnabledTenantAdminIDs needs a one-tenant scope")
+	}
+	from, order, args := tenantAdminsFrom(sc)
+	return strCol(ctx, q, `SELECT u.id FROM `+from+` AND u.disabled = 0 AND u.id <> ? ORDER BY `+order+` LIMIT ?`, append(args, except, limit)...)
+}
+
 // TenantAdmins returns the administrators of the scope's tenant, the oldest
 // first, at most limit of them, and how many there are. Both read the partial
 // partial index of the memberships' administrators, so a tenant of millions of people costs no more than one
@@ -707,13 +731,7 @@ func TenantAdmins(ctx context.Context, q Q, sc Scope, limit int) (out []TenantAd
 	if sc.all {
 		return nil, 0, errors.New("store: TenantAdmins needs a one-tenant scope")
 	}
-	// The memberships' administrators; the default tenant's are its site
-	// administrators, and those who have a row there.
-	// Only active administrators count: a suspended one administers nothing.
-	from, order, args := `tenant_members m JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL WHERE m.tenant_id = ? AND m.role = 'admin' AND m.state = 'active'`, `m.joined, m.user_id`, []any{sc.tenant}
-	if sc.tenant == DefaultTenantID {
-		from, order, args = `users u WHERE u.id IN (`+defaultAdminIDsSQL+`) AND u.deleted_at IS NULL AND `+userRoleSQL("u")+` = 'admin'`, `u.created, u.id`, []any{DefaultTenantID}
-	}
+	from, order, args := tenantAdminsFrom(sc)
 	if err = q.QueryRow(ctx, `SELECT COUNT(*) FROM `+from, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}

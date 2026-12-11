@@ -56,8 +56,20 @@ func scanTarget(sc interface{ Scan(...any) error }) (StorageTarget, error) {
 
 // PutStorageTarget stores a target, replacing the one of the same id. An empty
 // State is "checking". The tenants it is shared with are not written (see
-// SetStorageTargetShares).
+// SetStorageTargetShares). The provider's row is locked first, as the deletion
+// of a provider locks it (LockProvider): the targets cascade with the row, so
+// one written while it is deleted would go silently. A provider whose row is
+// gone is ErrProviderGone.
 func PutStorageTarget(ctx context.Context, q Q, t StorageTarget) error {
+	return atomically(ctx, q, func(q Q) error {
+		if err := LockProvider(ctx, q, t.ProviderID); err != nil {
+			return err
+		}
+		return putStorageTarget(ctx, q, t)
+	})
+}
+
+func putStorageTarget(ctx context.Context, q Q, t StorageTarget) error {
 	if t.State == "" {
 		t.State = TargetChecking
 	}
