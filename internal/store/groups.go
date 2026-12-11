@@ -588,6 +588,36 @@ func IsGroupAdmin(ctx context.Context, q Q, groupID, userID string) (bool, error
 	return n > 0, err
 }
 
+// StandsAsGroupAdmin says whether a person may administer a group of the tenant now: they administer it, and stand
+// in the organisation as an active member who is not a viewer (in the personal home, an account that is not
+// disabled and is not a viewer). Read in the transaction that changes the group's people, after the group's lock.
+func StandsAsGroupAdmin(ctx context.Context, q Q, sc Scope, tenant, groupID, userID string) (bool, error) {
+	admin, err := IsGroupAdmin(ctx, q, groupID, userID)
+	if err != nil || !admin {
+		return false, err
+	}
+	var state, role string
+	err = q.QueryRow(ctx, `SELECT state, role FROM tenant_members WHERE tenant_id = ? AND user_id = ?`, tenant, userID).Scan(&state, &role)
+	if err == nil {
+		return state == "active" && role != "viewer", nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if tenant != DefaultTenantID {
+		return false, nil
+	}
+	var disabled int
+	cond, cargs := sc.person("id")
+	if err := q.QueryRow(ctx, `SELECT disabled FROM users WHERE deleted_at IS NULL AND id = ? AND `+cond, append([]any{userID}, cargs...)...).Scan(&disabled); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return disabled == 0, nil
+}
+
 // GroupStanding says whether a person is in a group, and whether they administer it: one query.
 func GroupStanding(ctx context.Context, q Q, groupID, userID string) (member, admin bool, err error) {
 	var n, adm int

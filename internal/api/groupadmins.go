@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"sync"
 
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/authz"
@@ -79,7 +80,18 @@ func (s *server) groupAsAdmin(c *call) (*store.Group, bool) {
 		writeError(c.w, http.StatusForbidden, "forbidden", "You do not administer this group.")
 		return nil, false
 	}
+	groupAdminHook(c.user().ID)
 	return g, true
+}
+
+// groupAdminHooks are called (tests; see SetGroupAdminHook) by the person's id once groupAsAdmin has let them
+// through, before the change that follows opens its transaction.
+var groupAdminHooks sync.Map
+
+func groupAdminHook(user string) {
+	if f, ok := groupAdminHooks.Load(user); ok {
+		f.(func())()
+	}
 }
 
 // administeredGroup returns the group when the caller administers it as a person with a session

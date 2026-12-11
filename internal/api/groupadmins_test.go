@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/auth/testidp"
 	"petalbook.app/server/internal/store"
 )
@@ -399,6 +400,37 @@ func TestAProvidersMappingOrDeletionTakingPeopleOutOfGroupsIsAudited(t *testing.
 		rows = rm()
 		if len(rows) != 2 || rows[0]["detail"].(map[string]any)["group"] != eng || rows[0]["detail"].(map[string]any)["reason"] != "provider_deleted" {
 			t.Fatalf("%v", rows)
+		}
+	})
+}
+
+// An administrator whom the organisation unmarks after the route let them through, and before the change opens its
+// transaction, changes nothing: the standing is read again in the transaction.
+func TestGroupAdministratorUnmarkedMidRequestChangesNothing(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		ann := a.addUser("ann", pw, "member")
+		a.addUser("bob", pw, "member")
+		a.addUser("cy", pw, "member")
+		annID, bobID, cyID := mustUserID(t, a, "ann"), mustUserID(t, a, "bob"), mustUserID(t, a, "cy")
+		eng := admin.mkGroup(t, "Engineering", "local")
+		admin.groupAdd(t, eng, annID, cyID).want(t, 200, "")
+		admin.markAdmin(eng, annID, true).want(t, 200, "")
+
+		unmark := api.SetGroupAdminHook(annID, func() { admin.markAdmin(eng, annID, false).want(t, 200, "") })
+		ann.do("POST", "/api/groups/"+eng+"/members", map[string]any{"userIds": []string{bobID}}).want(t, 403, "forbidden")
+		unmark()
+		if g := admin.do("GET", "/api/admin/groups/"+eng, nil).body; g["people"] != float64(2) {
+			t.Fatalf("an unmarked administrator added someone: %v", g)
+		}
+
+		admin.markAdmin(eng, annID, true).want(t, 200, "")
+		unmark = api.SetGroupAdminHook(annID, func() { admin.markAdmin(eng, annID, false).want(t, 200, "") })
+		ann.do("DELETE", "/api/groups/"+eng+"/members/"+cyID, nil).want(t, 403, "forbidden")
+		unmark()
+		if g := admin.do("GET", "/api/admin/groups/"+eng, nil).body; g["people"] != float64(2) {
+			t.Fatalf("an unmarked administrator removed someone: %v", g)
 		}
 	})
 }

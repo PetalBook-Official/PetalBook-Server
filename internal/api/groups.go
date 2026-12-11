@@ -119,6 +119,8 @@ func (s *server) failGroup(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "group_admin_viewer", err.Error())
 	case errors.Is(err, spaces.ErrGroupRestricted):
 		writeError(w, http.StatusForbidden, "group_restricted", err.Error())
+	case errors.Is(err, spaces.ErrNotGroupAdmin):
+		writeError(w, http.StatusForbidden, "forbidden", "You do not administer this group.")
 	case errors.Is(err, spaces.ErrGroupAdminsOnly):
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
 	default:

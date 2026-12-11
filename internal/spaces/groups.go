@@ -54,6 +54,8 @@ var (
 	ErrGroupAdminViewer = errors.New("a viewer of the organisation cannot administer a group")
 	// ErrGroupRestricted: who is in the group is for the organisation's administrators.
 	ErrGroupRestricted = errors.New("only the organisation's administrators add people to a group that holds custom roles of the organisation or the right to manage a space or its members")
+	// ErrNotGroupAdmin: the person acting as the group's administrator is not one (any more).
+	ErrNotGroupAdmin = errors.New("you do not administer this group")
 	// ErrGroupAdminsOnly: a group's administrators are changed by the organisation's administrators
 	// (or by the group's own, when the organisation lets them appoint).
 	ErrGroupAdminsOnly = errors.New("only the organisation's administrators change a group's administrators")
@@ -351,6 +353,11 @@ func (m *Manager) AddGroupPeople(ctx context.Context, sc store.Scope, id string,
 		if g.Source != store.GroupLocal {
 			return ErrGroupSynced
 		}
+		if join.GroupAdmin {
+			if err := m.needGroupAdmin(ctx, q, g, join.By); err != nil {
+				return err
+			}
+		}
 		// The people must be of the group's own tenant: another tenant's person
 		// is reported as unknown, whoever asks.
 		have, err := store.ExistingUsers(ctx, q, store.InTenant(g.TenantID), want)
@@ -510,6 +517,11 @@ func (m *Manager) removeGroupPerson(ctx context.Context, sc store.Scope, id, use
 				return err
 			}
 		}
+		if rule != nil {
+			if err := m.needGroupAdmin(ctx, q, g, rule.Actor); err != nil {
+				return err
+			}
+		}
 		if rule != nil && userID != rule.Actor && !rule.CanAppoint {
 			if adm, err := store.IsGroupAdmin(ctx, q, id, userID); err != nil {
 				return err
@@ -529,6 +541,20 @@ func (m *Manager) removeGroupPerson(ctx context.Context, sc store.Scope, id, use
 		return err
 	}
 	m.MembershipChanged(userID)
+	return nil
+}
+
+// needGroupAdmin refuses (ErrNotGroupAdmin) the person who acts as the group's administrator when they are not
+// one now: unmarked, or no longer an active non-viewer member of the organisation, since the route let them
+// through. Called in the transaction that changes the people, after the group's lock.
+func (m *Manager) needGroupAdmin(ctx context.Context, q store.Q, g *store.Group, actor string) error {
+	ok, err := store.StandsAsGroupAdmin(ctx, q, store.InTenant(g.TenantID), g.TenantID, g.ID, actor)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotGroupAdmin
+	}
 	return nil
 }
 
