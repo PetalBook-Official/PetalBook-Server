@@ -146,6 +146,15 @@ func TestOIDCGroupsSyncAtSignIn(t *testing.T) {
 		if d["provider"] != "one" || len(d["added"].([]any)) != 2 || len(d["removed"].([]any)) != 0 || sy["actor"] != nil || sy["user"] == nil {
 			t.Fatalf("%v", sy)
 		}
+		// Every group change of the sign-in is audited as one, with the groups and the person, by the sign-in.
+		if add := rowsVia(admin.audit(t, "group_member_added"), "signin_sync"); len(add) != 1 {
+			t.Fatalf("%v", add)
+		} else if d := add[0]["detail"].(map[string]any); len(d["groups"].([]any)) != 2 || d["provider"] != "one" || len(d["users"].([]any)) != 1 || d["users"].([]any)[0] != mustUserID(t, a, "ann") || add[0]["actor"] != nil {
+			t.Fatalf("%v", add)
+		}
+		if got := rowsVia(admin.audit(t, "group_member_removed"), "signin_sync"); len(got) != 0 {
+			t.Fatalf("%v", got)
+		}
 		if g := admin.do("GET", "/api/admin/groups/"+eng+"/members", nil).want(t, 200, ""); g.body["items"].([]any)[0].(map[string]any)["from"].([]any)[0].(map[string]any)["value"] != "5f1c-engineering" {
 			t.Fatal(g.raw)
 		}
@@ -173,6 +182,13 @@ func TestOIDCGroupsSyncAtSignIn(t *testing.T) {
 		one.signIn2(t, a.newClient(""), "one", "ann", nil)
 		if got := groupNames(t, ann); got != "By hand" {
 			t.Fatal(got)
+		}
+		// The rows say so: a change only when something changed (the same claim again wrote none).
+		if rm := rowsVia(admin.audit(t, "group_member_removed"), "signin_sync"); len(rm) != 2 {
+			t.Fatalf("%d removals by sync: %v", len(rm), rm)
+		}
+		if add := rowsVia(admin.audit(t, "group_member_added"), "signin_sync"); len(add) != 1 {
+			t.Fatalf("%d additions by sync: %v", len(add), add)
 		}
 		// A second provider's values add to the same group; one's removal keeps the other's.
 		set(one, map[string]any{"groups": []string{"5f1c-engineering"}})

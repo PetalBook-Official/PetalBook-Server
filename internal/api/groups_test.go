@@ -103,7 +103,7 @@ func TestAdminGroups(t *testing.T) {
 		// An account sees its groups, and the admin finds a person's groups by filter.
 		acct := ann.do("GET", "/api/account", nil).want(t, 200, "")
 		gs := acct.body["groups"].([]any)
-		if len(gs) != 1 || gs[0].(map[string]any)["name"] != "Platform" || gs[0].(map[string]any)["source"] != "local" || len(gs[0].(map[string]any)) != 3 {
+		if len(gs) != 1 || gs[0].(map[string]any)["name"] != "Platform" || gs[0].(map[string]any)["source"] != "local" || len(gs[0].(map[string]any)) != 4 {
 			t.Fatal(acct.raw)
 		}
 		l := admin.do("GET", "/api/admin/groups?user="+annID, nil).want(t, 200, "")

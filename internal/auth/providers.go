@@ -1749,6 +1749,7 @@ func (s *Service) UpdateProvider(ctx context.Context, actorID, ip, id string, in
 	// elsewhere change together; a sign-in's sync waits for both and then sees
 	// the new groups version (see SyncProviderGroups).
 	var dropped []string
+	var left []store.DroppedPeople
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.UpdateProvider(ctx, q, b.row); err != nil {
 			return err
@@ -1762,7 +1763,7 @@ func (s *Service) UpdateProvider(ctx context.Context, actorID, ip, id string, in
 			}
 		}
 		var err error
-		dropped, err = s.dropUnmapped(ctx, q, id, cur.cfg.Groups, b.cfg.Groups)
+		dropped, left, err = s.dropUnmapped(ctx, q, id, cur.cfg.Groups, b.cfg.Groups)
 		return err
 	})
 	var he *store.GitHubHostError
@@ -1773,6 +1774,7 @@ func (s *Service) UpdateProvider(ctx context.Context, actorID, ip, id string, in
 		return nil, err
 	}
 	s.cfg.Spaces.MembershipChanged(dropped...)
+	s.auditLeft(ctx, actorID, ip, cur.row.Slug, "mapping_removed", left)
 	if err := s.reloadProviders(ctx, id); err != nil {
 		return nil, err
 	}
@@ -1870,6 +1872,7 @@ func (s *Service) DeleteProvider(ctx context.Context, actorID, ip, id string, fo
 	// What the provider brought goes with it, in the same transaction, and the
 	// linked accounts with the row (by cascade).
 	var dropped []string
+	var left []store.DroppedPeople
 	var roles []roleChange
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		roles = nil
@@ -1895,7 +1898,7 @@ func (s *Service) DeleteProvider(ctx context.Context, actorID, ip, id string, fo
 			}
 		}
 		var err error
-		dropped, err = s.cfg.Spaces.DropProvider(ctx, q, id)
+		dropped, left, err = s.cfg.Spaces.DropProvider(ctx, q, id)
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
@@ -1906,6 +1909,7 @@ func (s *Service) DeleteProvider(ctx context.Context, actorID, ip, id string, fo
 	}
 	s.forgetSessions()
 	s.cfg.Spaces.MembershipChanged(dropped...)
+	s.auditLeft(ctx, actorID, ip, cur.row.Slug, "provider_deleted", left)
 	s.afterProviderRoles(cur.row.Slug, ip, roles)
 	if err := s.reloadProviders(ctx); err != nil {
 		return err

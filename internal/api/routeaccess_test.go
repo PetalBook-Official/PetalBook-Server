@@ -66,6 +66,16 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// A group's own administrators (5.10 part 4): the route is open to every signed-in person and the handler asks whether they
+	// administer the group (404 for a group they are not in, 403 for a member who does not administer it); a token is never
+	// let in. Marking a group's administrators is the organisation's, by tenant.groups.manage.
+	"GET /api/groups/{group}":                        {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/groups/{group}/members":                {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/groups/{group}/members":               {"ok", "ok", "ok", "403 token_scope"},
+	"PATCH /api/groups/{group}/members/{user}":       {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/groups/{group}/members/{user}":      {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/groups/{group}/spaces":                 {"ok", "ok", "ok", "403 token_scope"},
+	"PATCH /api/admin/groups/{group}/members/{user}": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// SAML single logout and the rotation of a provider's signing key (5.10 part 3): the logout endpoint is public (the identity
 	// provider's signature decides); the rotation is changing the provider: the site's key at the site, the organisation's for its own.
 	"GET /api/auth/saml/{slug}/slo":                                      {"ok", "ok", "ok", "403 token_scope"},

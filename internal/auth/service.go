@@ -906,6 +906,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	}
 	var released *store.Released
 	var stamped func()
+	var joined []string
 	// What the transaction needs of the settings is read before it: a read of
 	// them may take a second connection of the pool, and accounts made as many
 	// at a time as the pool has connections would each hold one and wait for
@@ -924,7 +925,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	for attempt := 0; ; attempt++ {
 		u.ID = s.newID()
 		cand := u
-		released, stamped = nil, nil
+		released, stamped, joined = nil, nil, nil
 		if attempt > 0 && p.RetryUsername {
 			cand.Username = suffixed(username, attempt)
 		}
@@ -1053,7 +1054,8 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 				}
 			}
 			if len(p.Groups) > 0 {
-				if err := s.joinInvitedGroups(ctx, q, cand, p.Groups); err != nil {
+				var err error
+				if joined, err = s.joinInvitedGroups(ctx, q, cand, p.Groups); err != nil {
 					return err
 				}
 			}
@@ -1117,6 +1119,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 		return nil, err
 	}
 	stg.Commit(u.ID)
+	s.auditInvited(p.TenantID, u, joined)
 	if stamped != nil {
 		stamped()
 	}

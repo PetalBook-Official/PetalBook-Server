@@ -80,6 +80,7 @@ var askedInHandlers = map[string]string{
 	"site.admins.manage":           "changing, deleting, resetting a site administrator, or making one (accounts, tokens, passkeys, deletion)",
 	"site.spaces.personal.meta":    "personal spaces in the bin, on a person's page, restored with their person, and managed without being a member",
 	"site.spaces.personal.content": "the audited view and the export of a personal space (built-in site administrator only)",
+	"group.members.manage":         "the routes of /api/groups/{group}: a member of the group marked administrator holds it on that group (no role holds it)",
 }
 
 // goName is the Go name of a key: site.admins.manage is SiteAdminsManage.
@@ -121,7 +122,7 @@ func TestPermissionKeysMatchTheDocs(t *testing.T) {
 	if j := strings.Index(sec[4:], "\n### "); j >= 0 {
 		sec = sec[:j+4]
 	}
-	row := regexp.MustCompile("^\\| `([a-z][a-zA-Z.]*)` \\| (site|tenant|space) \\| ([^|]+) \\|")
+	row := regexp.MustCompile("^\\| `([a-z][a-zA-Z.]*)` \\| (site|tenant|group|space) \\| ([^|]+) \\|")
 	var docKeys []string
 	for _, line := range strings.Split(sec, "\n") {
 		m := row.FindStringSubmatch(line)

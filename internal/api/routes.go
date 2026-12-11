@@ -294,6 +294,13 @@ var routeTable = []route{
 	{"POST", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentDecide},
 
 	{"GET", "/api/groups", signedIn.always(), true, false, false, (*server).findGroups},
+	// A group's own administrators (key group.members.manage on the group, asked in the handlers).
+	{"GET", "/api/groups/{group}", signedIn.always(), true, false, false, (*server).groupAdminGet},
+	{"GET", "/api/groups/{group}/members", signedIn.always(), true, false, false, (*server).groupAdminMembers},
+	{"POST", "/api/groups/{group}/members", signedIn.always(), true, false, false, (*server).groupAdminAddMembers},
+	{"PATCH", "/api/groups/{group}/members/{user}", signedIn.always(), true, false, false, (*server).groupAdminPatchMember},
+	{"DELETE", "/api/groups/{group}/members/{user}", signedIn.always(), true, false, false, (*server).groupAdminRemoveMember},
+	{"GET", "/api/groups/{group}/spaces", signedIn.always(), true, false, false, (*server).groupAdminSpaces},
 	{"GET", "/api/people", signedIn.always(), true, false, false, (*server).findPeople},
 	{"GET", "/api/settings", signedIn.always(), true, false, false, (*server).mySettings},
 
@@ -394,6 +401,7 @@ var routeTable = []route{
 	{"GET", "/api/admin/groups/{group}/members", needs(authz.TenantGroupsRead).always(), true, false, false, (*server).adminGroupMembers},
 	{"POST", "/api/admin/groups/{group}/members", needs(authz.TenantGroupsManage).always(), true, false, false, (*server).adminAddGroupMembers},
 	{"POST", "/api/admin/groups/{group}/members/batch", needs(authz.TenantGroupsManage).always(), true, false, false, (*server).adminAddGroupMembersBatch},
+	{"PATCH", "/api/admin/groups/{group}/members/{user}", needs(authz.TenantGroupsManage).always(), true, false, false, (*server).adminPatchGroupMember},
 	{"DELETE", "/api/admin/groups/{group}/members/{user}", needs(authz.TenantGroupsManage).always(), true, false, false, (*server).adminRemoveGroupMember},
 	{"GET", "/api/admin/groups/{group}/spaces", needs(authz.TenantGroupsRead).always(), true, false, false, (*server).adminGroupSpaces},
 	{"GET", "/api/admin/audit", needs(authz.TenantAuditRead), true, false, false, (*server).adminAudit},

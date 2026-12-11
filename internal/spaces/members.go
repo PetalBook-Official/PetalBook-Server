@@ -220,6 +220,7 @@ func (m *Manager) SetMemberRole(ctx context.Context, h *Handle, actorID, userID,
 		return nil, err
 	}
 	var out *store.Member
+	var was string
 	var before, after store.Touched
 	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.LockSpace(ctx, q, h.Info.ID); err != nil {
@@ -239,6 +240,7 @@ func (m *Manager) SetMemberRole(ctx context.Context, h *Handle, actorID, userID,
 		if err := viaAdminOwnership(h, userID == actorID, cur, role); err != nil {
 			return err
 		}
+		was = cur
 		if cur != role {
 			if err := m.checkRoles(ctx, q, h, actorID, []string{role}, []string{cur}); err != nil {
 				return err
@@ -261,6 +263,7 @@ func (m *Manager) SetMemberRole(ctx context.Context, h *Handle, actorID, userID,
 	}
 	m.MembershipChanged(userID)
 	m.usageMoved(ctx, before, after)
+	out.Was = was
 	m.fillRole(ctx, h.Info.TenantID, out)
 	return out, nil
 }
@@ -284,15 +287,22 @@ func (m *Manager) fillRole(ctx context.Context, tenant string, mem *store.Member
 // (h may come from OpenMembership), so it works in a disabled one too. The last
 // owner who can sign in cannot go.
 func (m *Manager) RemoveMember(ctx context.Context, actor store.User, h *Handle, userID string) error {
+	_, err := m.RemoveMemberRole(ctx, actor, h, userID)
+	return err
+}
+
+// RemoveMemberRole is RemoveMember, returning the role the member had.
+func (m *Manager) RemoveMemberRole(ctx context.Context, actor store.User, h *Handle, userID string) (string, error) {
 	if m.single != nil {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
 	if userID != actor.ID || h.Info.ViaAdmin {
 		if err := m.needMembers(h); err != nil {
-			return err
+			return "", err
 		}
 	}
 	var before, after store.Touched
+	var had string
 	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.LockSpace(ctx, q, h.Info.ID); err != nil {
 			return err
@@ -335,6 +345,7 @@ func (m *Manager) RemoveMember(ctx context.Context, actor store.User, h *Handle,
 		if err := m.keepOneOwner(ctx, q, h.Info.ID, userID, cur); err != nil {
 			return err
 		}
+		had = cur
 		if err := store.RemoveMember(ctx, q, h.Info.ID, userID); err != nil {
 			return err
 		}
@@ -342,11 +353,11 @@ func (m *Manager) RemoveMember(ctx context.Context, actor store.User, h *Handle,
 		return err
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	m.MembershipChanged(userID)
 	m.usageMoved(ctx, before, after)
-	return nil
+	return had, nil
 }
 
 // keepOneOwner refuses to take the owner role away (as demotion or removal)

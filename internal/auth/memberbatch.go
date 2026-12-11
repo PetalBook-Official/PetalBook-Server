@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/ratelimit"
@@ -54,14 +55,35 @@ type InviteOutcome struct {
 }
 
 // joinInvitedGroups puts a person just made into the groups their invite
-// named; a group that is gone meanwhile, or of another tenant, is skipped.
-func (s *Service) joinInvitedGroups(ctx context.Context, q store.Q, u store.User, groups []string) error {
+// named; a group that is gone meanwhile, or of another tenant, is skipped. It
+// returns the groups the person was put in.
+func (s *Service) joinInvitedGroups(ctx context.Context, q store.Q, u store.User, groups []string) ([]string, error) {
+	var joined []string
 	for _, g := range groups {
+		was, err := store.UserInGroup(ctx, q, u.ID, g)
+		if err != nil {
+			return nil, err
+		}
 		if err := store.AddLocalMembers(ctx, q, g, []string{u.ID}, s.now()); err != nil {
-			return err
+			return nil, err
+		}
+		if in, err := store.UserInGroup(ctx, q, u.ID, g); err != nil {
+			return nil, err
+		} else if in && !was {
+			joined = append(joined, g)
 		}
 	}
-	return nil
+	return joined, nil
+}
+
+// auditInvited writes the row of the groups an invitation put a person in (one row, "via": "invite"), in the
+// tenant of the invitation.
+func (s *Service) auditInvited(tenant string, u store.User, joined []string) {
+	if len(joined) == 0 {
+		return
+	}
+	s.Audit(AuditEvent{Kind: "group_member_added", Tenant: tenant, Actor: u.ID, User: u.ID, Username: u.Username,
+		Detail: auditlog.People(map[string]any{"via": "invite", "groups": joined}, []string{u.ID})})
 }
 
 // InviteMany makes an invite for each spec in the tenant, as CreateInvite does

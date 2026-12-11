@@ -397,10 +397,15 @@ func (s *server) movePlanResp(pl *spaces.TenantMovePlan) map[string]any {
 func (s *server) moveOne(ctx context.Context, j *store.Job, p *jobs.Progress, mp tenantJobParams, space string, audit bool) error {
 	now := s.now()
 	mv := spaces.TenantMove{SpaceID: space, From: mp.From, To: mp.To, Owner: mp.Owner, KeepGroups: !audit, Job: j.ID}
-	if audit {
-		mv.InTx = func(ctx context.Context, q store.Q, moved *store.SpaceMoved) error {
-			return s.tellSpaceMoved(ctx, q, j, mp, space, moved, now)
+	mv.InTx = func(ctx context.Context, q store.Q, moved *store.SpaceMoved) error {
+		via := "merge"
+		if audit {
+			via = "move"
+			if err := s.tellSpaceMoved(ctx, q, j, mp, space, moved, now); err != nil {
+				return err
+			}
 		}
+		return s.auditSpaceLost(ctx, q, j, mp, space, moved, via, now)
 	}
 	if audit {
 		// The quota is looked at again, as the totals are now.
@@ -412,6 +417,24 @@ func (s *server) moveOne(ctx context.Context, j *store.Job, p *jobs.Progress, mp
 		return err
 	}
 	return s.afterSpaceMoved(ctx, j, p, space, audit)
+}
+
+// auditSpaceLost writes, in the transaction of a space's move, the row of the people who lost their place in it
+// (space_member_removed, "via": move or merge), in the organisation the space left.
+func (s *server) auditSpaceLost(ctx context.Context, q store.Q, j *store.Job, mp tenantJobParams, space string, moved *store.SpaceMoved, via string, now time.Time) error {
+	if len(moved.Removed) == 0 {
+		return nil
+	}
+	users := make([]string, len(moved.Removed))
+	for i, r := range moved.Removed {
+		users[i] = r.ID
+	}
+	b, err := json.Marshal(auditlog.People(map[string]any{"space": space, "via": via, "to": mp.To}, users))
+	if err != nil {
+		return err
+	}
+	return store.InsertAudit(ctx, q, []store.AuditRow{{ID: store.NewAuditID(now), At: now.UTC(), Kind: "space_member_removed", Actor: j.MadeBy, IP: mp.IP,
+		Detail: string(b), TenantID: mp.From, Capacity: auditlog.CapacityOf(ctx)}})
 }
 
 // tellSpaceMoved writes the audit row of a space's move and tells its people, in

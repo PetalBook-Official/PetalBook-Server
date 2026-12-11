@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"petalbook.app/core/engine/page"
+	"petalbook.app/server/internal/auditlog"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -543,6 +545,7 @@ func (s *Service) syncGroups(ctx context.Context, rt *providerRT, userID, userna
 	if res.Changed() {
 		s.Audit(AuditEvent{Kind: "groups_synced", User: userID, Username: username, IP: ip, Detail: map[string]any{"provider": slug, "added": nonNil(res.Added), "removed": nonNil(res.Removed)}})
 	}
+	s.auditSynced(ctx, userID, username, ip, slug, res)
 }
 
 func nonNil(l []string) []string {
@@ -632,26 +635,94 @@ func (s *Service) UnmapGroup(ctx context.Context, groupID string) error {
 // dropUnmapped removes, in the transaction that writes the provider, the
 // memberships brought by entries that are no longer in the map, or that now
 // point to another group. It returns the people to pass to MembershipChanged.
-func (s *Service) dropUnmapped(ctx context.Context, q store.Q, slug string, old, cur *GroupsCfg) ([]string, error) {
+func (s *Service) dropUnmapped(ctx context.Context, q store.Q, slug string, old, cur *GroupsCfg) ([]string, []store.DroppedPeople, error) {
 	if old == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	now := map[string]string{}
 	if cur != nil {
 		now = cur.mapIndex()
 	}
 	var dropped []string
+	var left []store.DroppedPeople
 	for _, e := range old.Map {
 		if gid, ok := now[e.Value]; ok && gid == e.GroupID {
 			continue
 		}
-		ids, err := s.cfg.Spaces.DropMapped(ctx, q, slug, e.Value, now[e.Value])
+		ids, l, err := s.cfg.Spaces.DropMapped(ctx, q, slug, e.Value, now[e.Value])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		dropped = append(dropped, ids...)
+		left = append(left, l...)
 	}
-	return dropped, nil
+	return dropped, left, nil
+}
+
+// auditSynced writes, for the groups a person really joined or left at a sign-in, the rows of "every change of a
+// group's people": one for each direction and organisation, only when something changed.
+func (s *Service) auditSynced(ctx context.Context, userID, username, ip, provider string, res spaces.SyncResult) {
+	for _, one := range []struct {
+		kind   string
+		groups []string
+	}{{"group_member_added", res.Joined}, {"group_member_removed", res.Left}} {
+		if len(one.groups) == 0 {
+			continue
+		}
+		src, err := store.GroupSources(ctx, s.st.Q(), one.groups)
+		if err != nil {
+			s.log.Warn("could not audit the groups a sign-in changed", "provider", provider, "user", userID, "error", err)
+			return
+		}
+		byTenant := map[string][]string{}
+		var order []string
+		for _, g := range one.groups {
+			t := src[g].TenantID
+			if _, ok := byTenant[t]; !ok {
+				order = append(order, t)
+			}
+			byTenant[t] = append(byTenant[t], g)
+		}
+		for _, t := range order {
+			s.Audit(AuditEvent{Kind: one.kind, Tenant: t, User: userID, Username: username, IP: ip,
+				Detail: auditlog.People(map[string]any{"via": "signin_sync", "provider": provider, "groups": byTenant[t]}, []string{userID})})
+		}
+	}
+}
+
+// auditLeft writes the rows of the people a provider's mapping, or the provider, took out of groups when it was
+// changed or deleted: one per group, in the group's organisation, by whoever made the change.
+func (s *Service) auditLeft(ctx context.Context, actor, ip, provider, reason string, left []store.DroppedPeople) {
+	if len(left) == 0 {
+		return
+	}
+	// The same group may be named by several values of the mapping: one row of it.
+	merged := map[string]*store.DroppedPeople{}
+	var order []string
+	for _, d := range left {
+		m, ok := merged[d.GroupID]
+		if !ok {
+			m = &store.DroppedPeople{GroupID: d.GroupID}
+			merged[d.GroupID] = m
+			order = append(order, d.GroupID)
+		}
+		m.Count += d.Count
+		for _, u := range d.Users {
+			if len(m.Users) < auditlog.MaxPeople && !slices.Contains(m.Users, u) {
+				m.Users = append(m.Users, u)
+			}
+		}
+	}
+	src, err := store.GroupSources(ctx, s.st.Q(), order)
+	if err != nil {
+		s.log.Warn("could not audit the people a provider's groups lost", "provider", provider, "error", err)
+		return
+	}
+	for _, id := range order {
+		m := merged[id]
+		s.AuditIn(ctx, AuditEvent{Kind: "group_member_removed", Actor: actor, IP: ip, Tenant: src[id].TenantID,
+			Detail: auditlog.PeopleOf(map[string]any{"group": id, "via": "signin_sync", "provider": provider, "reason": reason}, m.Users, m.Count)})
+	}
 }
 
 // MappedFrom is a provider and claim value that feed a group.

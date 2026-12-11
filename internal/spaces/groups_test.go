@@ -707,20 +707,26 @@ func TestSyncTouchesOnlyWhatTheProviderBrought(t *testing.T) {
 			f.m.MembershipChanged(ids...)
 			return err
 		}
-		if err := drop(func(q store.Q) ([]string, error) { return f.m.DropMapped(ctx, q, "two", "z", "") }); err != nil {
+		if err := drop(func(q store.Q) ([]string, error) {
+			ids, _, err := f.m.DropMapped(ctx, q, "two", "z", "")
+			return ids, err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if g, _ := f.m.Group(ctx, store.AllTenants(), b); g.People != 1 {
 			t.Fatalf("the other value's row is gone: %+v", g)
 		}
-		if err := drop(func(q store.Q) ([]string, error) { return f.m.DropMapped(ctx, q, "two", "z2", "") }); err != nil {
+		if err := drop(func(q store.Q) ([]string, error) {
+			ids, _, err := f.m.DropMapped(ctx, q, "two", "z2", "")
+			return ids, err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if g, _ := f.m.Group(ctx, store.AllTenants(), b); g.People != 0 {
 			t.Fatalf("%+v", g)
 		}
 		// A deleted provider takes everything it brought.
-		if err := drop(func(q store.Q) ([]string, error) { return f.m.DropProvider(ctx, q, "two") }); err != nil {
+		if err := drop(func(q store.Q) ([]string, error) { ids, _, err := f.m.DropProvider(ctx, q, "two"); return ids, err }); err != nil {
 			t.Fatal(err)
 		}
 		gs, _ = store.UserGroups(ctx, st.Q(), "ann")
@@ -936,7 +942,7 @@ func TestASignInWithTheOldMappingCannotReAdd(t *testing.T) {
 				return err
 			}
 			var err error
-			dropped, err = f.m.DropMapped(ctx, q, "co", "v", "")
+			dropped, _, err = f.m.DropMapped(ctx, q, "co", "v", "")
 			return err
 		})
 		if err != nil || len(dropped) != 1 || dropped[0] != "ann" {
@@ -964,7 +970,7 @@ func TestASignInWithTheOldMappingCannotReAdd(t *testing.T) {
 				return err
 			}
 			var err error
-			dropped, err = f.m.DropProvider(ctx, q, "co")
+			dropped, _, err = f.m.DropProvider(ctx, q, "co")
 			return err
 		})
 		if err != nil || len(dropped) != 1 {

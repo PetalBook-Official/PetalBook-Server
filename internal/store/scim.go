@@ -370,7 +370,7 @@ const scimGroupSelect = `SELECT ` + groupCols + `, sg.external_id, sg.made, sg.u
 func scanSCIMGroup(sc interface{ Scan(...any) error }) (*SCIMGroup, error) {
 	var g SCIMGroup
 	var cr, up, sgUp, made int64
-	if err := sc.Scan(&g.ID, &g.Name, &g.Description, &g.Source, &cr, &up, &g.TenantID, &g.People, &g.Spaces, &g.ExternalID, &made, &sgUp); err != nil {
+	if err := sc.Scan(&g.ID, &g.Name, &g.Description, &g.Source, &cr, &up, &g.TenantID, &g.People, &g.Admins, &g.Spaces, &g.ExternalID, &made, &sgUp); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}

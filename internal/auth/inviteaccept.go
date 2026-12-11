@@ -74,6 +74,7 @@ func (s *Service) AcceptInviteAs(ctx context.Context, u store.User, token, ip st
 	// accept that runs at the same time and put the person in already (added
 	// false) rolls this one back with its use of the invitation, so the
 	// invitation stays good and nothing is audited twice.
+	var joined []string
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if used, err := store.UseInvite(ctx, q, inv.ID, u.ID, s.now()); err != nil {
 			return err
@@ -87,12 +88,15 @@ func (s *Service) AcceptInviteAs(ctx context.Context, u store.User, token, ip st
 		} else if !added {
 			return errAlreadyMember()
 		}
-		return s.joinInvitedGroups(ctx, q, u, inv.Groups)
+		var err error
+		joined, err = s.joinInvitedGroups(ctx, q, u, inv.Groups)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.membershipDropped(u.ID)
+	s.auditInvited(inv.TenantID, u, joined)
 	s.Audit(AuditEvent{Kind: "member_added", Tenant: inv.TenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip,
 		Detail: map[string]any{"via": store.ViaInvite, "role": inv.Role, "invite": inv.ID}})
 	return &AcceptedInvite{Tenant: inv.TenantID, Role: inv.Role}, nil
