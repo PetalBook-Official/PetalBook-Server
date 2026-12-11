@@ -111,6 +111,14 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/github/{provider}/webhook":                  {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/connections/{provider}/device":              {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/connections/{provider}/device/poll":         {"ok", "ok", "ok", "403 token_scope"},
+	// In-app feedback (item 7): any signed-in person sends, in a browser session; the administrators read it by the organisation's
+	// key or the site's (a plain member is told 403, a token never gets in).
+	"POST /api/feedback":                      {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/feedback/uploads":              {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/admin/feedback":                 {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/feedback/{id}":            {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/feedback/{id}/screenshot": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"PATCH /api/admin/feedback/{id}":          {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// SCIM provisioning (5.10): an organisation's tokens are its settings (read, write); no API token does any of it.
 	"GET /api/admin/tenant/scim":                {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/tenant/scim/tokens":        {"ok", "ok", "403 forbidden", "403 token_scope"},

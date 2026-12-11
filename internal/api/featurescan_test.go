@@ -66,6 +66,7 @@ func TestNoHandlerChecksAFeatureTheTableCouldDeclare(t *testing.T) {
 		"dashboard.go":        "the administration's home shows the block of a list only where the feature the list belongs to is on (the join requests: features.domains); it gates no request, and the route has no feature",
 		"scim.go":             "the SCIM endpoints sit outside the route table (a token names the organisation, not a person): the organisation's switch is asked there, once the token has named it",
 		"scimtokens.go":       "the console's page says whether the organisation has it on, to show the switch; no request of it is gated by that (the tokens are listed and revoked while it is off)",
+		"feedback.go":         "its route table declares features.feedback on the two sending routes; the administrators' reads are open while it is off, so what was sent stays in reach",
 		"capabilities.go":     "the preview of switching a feature off counts what each tenant uses of it: it reads the switch to know who has it, and gates nothing",
 	}
 	isKey := func(s string) bool { return strings.HasPrefix(s, "features.") || s == settings.MailOwnSender }

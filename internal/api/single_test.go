@@ -44,7 +44,11 @@ func TestSingleUserHasNoAccountEndpoints(t *testing.T) {
 		if rt.Form {
 			continue // a form post, answered 404 in single-user mode too (the next test)
 		}
-		code, r, raw := f.do(rt.Method, path, "{}")
+		var hdr []string
+		if rt.Upload {
+			hdr = []string{"Content-Type", "application/octet-stream"} // a file is sent as one, or the guard answers before the routes do
+		}
+		code, r, raw := f.do(rt.Method, path, "{}", hdr...)
 		if code != 404 || r["error"] != "not_found" {
 			t.Errorf("%s %s: %d %s", rt.Method, rt.Pattern, code, raw)
 		}

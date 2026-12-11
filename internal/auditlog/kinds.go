@@ -162,6 +162,9 @@ var registered = []Kind{
 	{Name: "scim_group_changed", Category: Admin},
 	{Name: "scim_token_created", Sensitive: true, Category: Admin},
 	{Name: "scim_token_revoked", Sensitive: true, Category: Admin},
+	// Feedback (item 7): a person sent some, and an administrator closed some. The text is never in a row.
+	{Name: "feedback_sent", Category: Admin},
+	{Name: "feedback_closed", Category: Admin},
 	{Name: "role_from_idp", Category: Admin},
 	{Name: "groups_claim_missing", Category: Admin},
 	{Name: "groups_claim_truncated", Category: Admin},

@@ -232,6 +232,13 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/meta":    {kind: isoList},
 	"GET /api/session": {kind: isoExempt, reason: "the caller's own user"},
 	// An organisation's own address (5.14): the hosts are the request's tenant's; a host of another is not found (tenanthosts_test.go).
+	// In-app feedback (item 7): an organisation's items are read by its administrators in its own console only, and the site's by the site's.
+	"POST /api/feedback":                        {kind: isoExempt, reason: "writes a row for the caller and the organisation the request acts in (a member of it): feedback_test.go"},
+	"POST /api/feedback/uploads":                {kind: isoExempt, reason: "keeps a file for the caller alone: another person's upload is no upload (feedback_test.go)"},
+	"GET /api/admin/feedback":                   {kind: isoExempt, reason: "reads the acting organisation's items (rows by tenant_id) or the site's with the site key; it takes no ?tenant=: feedback_test.go"},
+	"GET /api/admin/feedback/{id}":              {kind: isoExempt, reason: "an id of another organisation's, or of the site's one asked without the site key, is not found: feedback_test.go"},
+	"GET /api/admin/feedback/{id}/screenshot":   {kind: isoExempt, reason: "as the item: another organisation's is not found (feedback_test.go)"},
+	"PATCH /api/admin/feedback/{id}":            {kind: isoExempt, reason: "as the item: another organisation's is not found and unchanged (feedback_test.go)"},
 	"GET /api/admin/tenant/scim":                {kind: isoExempt, reason: "lists the acting tenant's own SCIM tokens and no other's (rows by tenant_id); it takes no ?tenant=: scim_test.go"},
 	"POST /api/admin/tenant/scim/tokens":        {kind: isoExempt, reason: "makes a token of the acting tenant, which reaches that tenant alone: scim_test.go"},
 	"DELETE /api/admin/tenant/scim/tokens/{id}": {kind: isoExempt, reason: "names a token of the acting tenant: another's is not found (scim_test.go)"},

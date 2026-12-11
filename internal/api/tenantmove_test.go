@@ -547,6 +547,8 @@ func TestMergingAnOrganisationMovesItsPeopleGroupsAndSpaces(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
 		f := mergeFx(t, a)
+		// Feedback sent to the source organisation goes to the target's administrators with the people.
+		sendFB(t, f.memA, fbBody("organisation", "sent before the merge"))
 		r := f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "")
 		j := waitJob(t, f.root, r.body["job"].(map[string]any)["id"].(string))
 		if j["state"] != "done" || len(j["failed"].([]any)) != 0 || j["kind"] != "tenant.merge" {
@@ -625,6 +627,12 @@ func TestMergingAnOrganisationMovesItsPeopleGroupsAndSpaces(t *testing.T) {
 				t.Errorf("the %s is not told: %s", who, n)
 			}
 		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM feedback WHERE to_kind = 'organisation' AND tenant_id = '`+f.tenB+`'`); n != 1 {
+			t.Errorf("%d items of feedback in the target", n)
+		}
+		if n := len(fbItems(t, f.admB.do("GET", fbPath+"?to=organisation", nil))); n != 1 {
+			t.Errorf("the target's administrator reads %d", n)
+		}
 		// Nobody reaches the source; the people sign in to B.
 		f.memA.do("GET", "/api/admin/tenants/"+f.tenA, nil).want(t, 403, "")
 		// The recycle bin deletes the organization once its days are over.
@@ -634,6 +642,9 @@ func TestMergingAnOrganisationMovesItsPeopleGroupsAndSpaces(t *testing.T) {
 		}
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM tenants WHERE id = '`+f.tenA+`'`); n != 0 {
 			t.Error("the merged organization is not deleted after recycle.days")
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM feedback WHERE tenant_id = '`+f.tenB+`'`); n != 1 {
+			t.Errorf("the feedback did not outlive the source: %d", n)
 		}
 	})
 }
