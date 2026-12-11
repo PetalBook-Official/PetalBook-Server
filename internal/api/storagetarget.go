@@ -334,6 +334,11 @@ func (s *server) tenantPutStorageTarget(c *call) {
 		case err != nil:
 			return err
 		}
+		// The providers of the new target and of the one it replaces are locked
+		// before any write, in one order (see store.LockProviders).
+		if err := lockTargetProviders(ctx, q, svc.ID(), cur); err != nil {
+			return err
+		}
 		row = store.StorageTarget{Owner: tenant, ProviderID: svc.ID(), InstallationID: req.Installation, Namespace: res.Account, NamespaceID: res.AccountID,
 			App: app, Prefix: prefix, State: res.State(), StateError: res.Error, CheckedAt: now, InUse: true, UpdatedBy: c.user().ID, Created: now, Updated: now}
 		// What landed since the check (GitHub suspended the installation, it was
@@ -410,6 +415,16 @@ func (s *server) targetBrokenSince(ctx context.Context, q store.Q, provider, ten
 		}
 	}
 	return "", nil
+}
+
+// lockTargetProviders locks the provider of a target about to be set and that
+// of the one it replaces, before the request writes anything: two switches in
+// opposite directions would otherwise lock the two in opposite orders.
+func lockTargetProviders(ctx context.Context, q store.Q, provider string, cur *store.StorageTarget) error {
+	if cur == nil {
+		return store.LockProviders(ctx, q, provider)
+	}
+	return store.LockProviders(ctx, q, provider, cur.ProviderID)
 }
 
 // failTargetWrite answers a failed write of a target: two PUTs at once that

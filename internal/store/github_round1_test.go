@@ -281,3 +281,27 @@ func TestAStorageTargetIsNeverCascadedAwayAfterItWasWritten(t *testing.T) {
 		}
 	})
 }
+
+// LockProviders takes each provider once, whatever order and repeats the ids
+// come in, and says when one has no row.
+func TestLockProvidersTakesEachOnceAndNamesAGoneOne(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkGitHubRow(t, st, time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC))
+		err := st.Tx(ctx, func(q store.Q) error {
+			return store.LockProviders(ctx, q, "github", "", "github")
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = st.Tx(ctx, func(q store.Q) error {
+			return store.LockProviders(ctx, q, "github", "gone")
+		})
+		if !errors.Is(err, store.ErrProviderGone) {
+			t.Fatalf("%v", err)
+		}
+		if err := st.Tx(ctx, func(q store.Q) error { return store.LockProviders(ctx, q) }); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

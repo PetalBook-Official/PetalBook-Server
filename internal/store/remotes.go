@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -139,6 +140,22 @@ func LockProvider(ctx context.Context, q Q, id string) error {
 		return ErrProviderGone
 	}
 	return err
+}
+
+// LockProviders locks several providers, each once and in the order of their
+// ids, whatever order they are named in: a transaction that needs two (a target
+// switched from one to the other) and another that needs the same two the other
+// way round take them in one order, so neither waits for the other in a circle.
+// An empty id is skipped. A provider whose row is gone is ErrProviderGone.
+func LockProviders(ctx context.Context, q Q, ids ...string) error {
+	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == "" })
+	slices.Sort(ids)
+	for _, id := range slices.Compact(ids) {
+		if err := LockProvider(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ErrProviderGone refuses a write that names a provider whose row is gone.

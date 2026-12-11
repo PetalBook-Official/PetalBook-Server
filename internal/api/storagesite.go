@@ -167,6 +167,18 @@ func (s *server) sitePutStorageTarget(c *call) {
 	var row store.StorageTarget
 	var replaced string
 	err = s.opt.Store.Tx(ctx, func(q store.Q) error {
+		cur, err := store.InUseStorageTarget(ctx, q, store.SiteOwner)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			cur = nil
+		case err != nil:
+			return err
+		}
+		// The providers of the new target and of the one it replaces are locked
+		// before any write, in one order (see store.LockProviders).
+		if err := lockTargetProviders(ctx, q, svc.ID(), cur); err != nil {
+			return err
+		}
 		if claim {
 			// Nobody held it: the site takes it, with the target.
 			acct, _ := strconv.ParseInt(res.AccountID, 10, 64)
@@ -178,13 +190,6 @@ func (s *server) sitePutStorageTarget(c *call) {
 			if err != nil {
 				return err
 			}
-		}
-		cur, err := store.InUseStorageTarget(ctx, q, store.SiteOwner)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			cur = nil
-		case err != nil:
-			return err
 		}
 		row = store.StorageTarget{Owner: store.SiteOwner, ProviderID: svc.ID(), InstallationID: req.Installation, Namespace: res.Account, NamespaceID: res.AccountID,
 			App: "site", State: res.State(), StateError: res.Error, CheckedAt: now, InUse: true, UpdatedBy: c.user().ID, Created: now, Updated: now}
