@@ -112,13 +112,3 @@ func GetSpaceBrief(ctx context.Context, q Q, id string) (SpaceBrief, error) {
 	b.Personal = personal.Valid
 	return b, nil
 }
-
-// PersonalSpaceOf is the id of a person's personal space, "" when they have none.
-func PersonalSpaceOf(ctx context.Context, q Q, userID string) (string, error) {
-	var id string
-	err := q.QueryRow(ctx, `SELECT id FROM spaces WHERE personal_of = ?`, userID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return id, err
-}

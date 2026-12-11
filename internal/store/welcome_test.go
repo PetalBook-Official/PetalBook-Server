@@ -116,11 +116,5 @@ func TestSpaceBriefSaysWhereASpaceBelongsAndWhetherItIsPersonal(t *testing.T) {
 		if _, err := store.GetSpaceBrief(ctx, st.Q(), "gone"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
-		if id, err := store.PersonalSpaceOf(ctx, st.Q(), "W5"); err != nil || id != "SP00000002" {
-			t.Fatalf("%q %v", id, err)
-		}
-		if id, _ := store.PersonalSpaceOf(ctx, st.Q(), "nobody"); id != "" {
-			t.Fatalf("%q", id)
-		}
 	})
 }

@@ -248,6 +248,8 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/admin/feedback":                   {kind: isoExempt, reason: "reads the acting organisation's items (rows by tenant_id) or the site's with the site key; it takes no ?tenant=: feedback_test.go"},
 	"GET /api/admin/feedback/{id}":              {kind: isoExempt, reason: "an id of another organisation's, or of the site's one asked without the site key, is not found: feedback_test.go"},
 	"GET /api/admin/feedback/{id}/screenshot":   {kind: isoExempt, reason: "as the item: another organisation's is not found (feedback_test.go)"},
+	"GET /api/admin/welcome":                    {kind: isoExempt, reason: "the site's own template, read with the site key and no tenant named: welcome_test.go"},
+	"GET /api/admin/tenants/{tenant}/welcome":   {kind: isoParam},
 	"PATCH /api/admin/feedback/{id}":            {kind: isoExempt, reason: "as the item: another organisation's is not found and unchanged (feedback_test.go)"},
 	"GET /api/admin/tenant/scim":                {kind: isoExempt, reason: "lists the acting tenant's own SCIM tokens and no other's (rows by tenant_id); it takes no ?tenant=: scim_test.go"},
 	"POST /api/admin/tenant/scim/tokens":        {kind: isoExempt, reason: "makes a token of the acting tenant, which reaches that tenant alone: scim_test.go"},
