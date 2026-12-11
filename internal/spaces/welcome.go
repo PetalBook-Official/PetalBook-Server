@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
 
@@ -43,16 +45,46 @@ var welcomeLangs = []string{"en", "zh-Hans"}
 
 // WelcomeLangOf is the language of the person's copy from an Accept-Language
 // header: "zh-Hans" for a Chinese reader (zh-CN, zh-SG, zh-TW ...), else "en".
+// The reader's order of preference is the q values: the highest that matches a
+// language of the server wins, the first listed among equal ones; q=0 (not
+// wanted) and a weight that is no number are left out.
 func WelcomeLangOf(acceptLanguage string) string {
+	type pref struct {
+		lang string
+		q    float64
+	}
+	var prefs []pref
 	for _, part := range strings.Split(acceptLanguage, ",") {
-		tag, _, _ := strings.Cut(strings.TrimSpace(part), ";")
+		tag, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		q := 1.0
+		for _, p := range strings.Split(params, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
+				continue
+			}
+			f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			if err != nil || f < 0 || f > 1 {
+				q = 0
+			} else {
+				q = f
+			}
+		}
+		if q <= 0 {
+			continue
+		}
 		if c, ok := langtag.Canonical(strings.TrimSpace(tag)); ok {
 			if m, ok := langtag.Match(c, welcomeLangs); ok {
-				return m
+				prefs = append(prefs, pref{m, q})
 			}
 		}
 	}
-	return "en"
+	best := pref{lang: "en"}
+	for _, p := range prefs {
+		if p.q > best.q {
+			best = p
+		}
+	}
+	return best.lang
 }
 
 func welcomeFolder(lang string) string {
@@ -63,7 +95,8 @@ func welcomeFolder(lang string) string {
 }
 
 // WelcomeRule says which space is the template for a person: the one function
-// that decides it (the server's welcomeTemplateFor). "" is none.
+// that decides it (the server's welcomeTemplateFor). "" is none;
+// ErrWelcomeNotAllowed is a stored value the layer it came from may not name.
 type WelcomeRule func(ctx context.Context, userID string, w store.Welcome) (spaceID string, err error)
 
 // SetWelcomeRule gives the manager the rule the job asks. Without one nothing is
@@ -105,6 +138,89 @@ type welcomeSet struct {
 	items []space.ImportPage
 }
 
+// ErrWelcomeNotAllowed is the rule's answer for a template that the layer whose
+// value it is may not name (a space of another organisation): nothing is given.
+var ErrWelcomeNotAllowed = errors.New("the welcome template is not one this scope may use")
+
+// CanRead reports whether a person reads a space through their own access to it:
+// a member, directly or through a group, with a role that reads. Not an
+// administrator's way into spaces they are not a member of, and not a view: the
+// person's cached list of spaces, no query when it is warm.
+func (m *Manager) CanRead(ctx context.Context, userID, spaceID string) (bool, error) {
+	if m.single != nil {
+		return userID == store.LocalUserID && spaceID == SingleID, nil
+	}
+	ps, ok, err := m.permsOf(ctx, userID, spaceID)
+	if err != nil || !ok {
+		return false, err
+	}
+	return ps.Has(perm.Read), nil
+}
+
+// welcomeSized is a measure of a template kept for the status, at a head commit.
+type welcomeSized struct {
+	head string
+	size WelcomeSize
+}
+
+// welcomeSizesMax is how many templates' measures are kept: a site has a few.
+const welcomeSizesMax = 32
+
+// WelcomeAway is where a template is when it is not on the server: "evicted" or "archived".
+type WelcomeAway string
+
+// MeasureWelcomeCached is MeasureWelcome for the status the console reads: a
+// space that is evicted or archived is not restored (away says which, and the
+// size is zero), and the measure is kept for the space's head commit, so that
+// a read of an unchanged template opens it and reads its head, and no page.
+func (m *Manager) MeasureWelcomeCached(ctx context.Context, spaceID string) (size WelcomeSize, away WelcomeAway, err error) {
+	if !page.ValidID(spaceID) {
+		return size, "", ErrNotFound
+	}
+	if b, err := store.GetSpaceBrief(ctx, m.opt.Store.Q(), spaceID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return size, "", ErrNotFound
+		}
+		return size, "", err
+	} else if b.Personal {
+		return size, "", ErrNotFound
+	}
+	if m.single == nil {
+		if err := m.loadEvicted(ctx); err != nil {
+			return size, "", err
+		}
+		switch {
+		case m.isArchived(spaceID):
+			return size, "archived", nil
+		case m.isEvicted(spaceID):
+			return size, "evicted", nil
+		}
+	}
+	sp, release, err := m.AcquireQuiet(ctx, spaceID)
+	if err != nil {
+		return size, "", err
+	}
+	head := sp.HeadCommit(ctx)
+	release()
+	m.welcomeMu.Lock()
+	kept, ok := m.welcomeSizes[spaceID]
+	m.welcomeMu.Unlock()
+	if ok && head != "" && kept.head == head {
+		return kept.size, "", nil
+	}
+	size, err = m.MeasureWelcome(ctx, spaceID)
+	if err != nil || head == "" {
+		return size, "", err
+	}
+	m.welcomeMu.Lock()
+	if m.welcomeSizes == nil || len(m.welcomeSizes) >= welcomeSizesMax {
+		m.welcomeSizes = map[string]welcomeSized{}
+	}
+	m.welcomeSizes[spaceID] = welcomeSized{head: head, size: size}
+	m.welcomeMu.Unlock()
+	return size, "", nil
+}
+
 // MeasureWelcome counts the pages of a space and the bytes of the attachments they use, reading it with the
 // server's rights (a space that is evicted is restored for it). ErrNotFound when there is no such space,
 // ErrDisabled when it is switched off. It stops counting at a cap.
@@ -136,6 +252,7 @@ func (m *Manager) readWelcomeTemplate(ctx context.Context, spaceID string, withD
 		return set, err
 	}
 	defer release()
+	m.welcomeMeasured.Add(1)
 	maxPages, maxBytes := m.welcomeLimits()
 	n, err := sp.PageCount()
 	if err != nil {
@@ -261,6 +378,10 @@ func (m *Manager) giveWelcome(ctx context.Context, userID, lang string) (Welcome
 		return WelcomeResult{}, err
 	}
 	tpl, err := rule(ctx, userID, w)
+	if errors.Is(err, ErrWelcomeNotAllowed) {
+		m.log.Warn("the welcome template is not one this account's scope may use; nothing is given", "user", userID)
+		return nothing("not_allowed")
+	}
 	if err != nil {
 		return WelcomeResult{}, err
 	}
@@ -284,16 +405,30 @@ func (m *Manager) giveWelcome(ctx context.Context, userID, lang string) (Welcome
 	if len(set.items) == 0 {
 		return nothing("empty")
 	}
-	sp, release, err := m.OpenPersonal(ctx, userID)
+	sp, in, release, err := m.openPersonal(ctx, userID)
 	if err != nil {
 		return WelcomeResult{}, err
 	}
 	defer release()
-	// A copy that was committed and not marked (the database failed in between) is marked, not made again.
+	// A copy that was committed and not marked (the database failed in between) is marked, not made again. The copy
+	// is all or nothing (space.ImportCommitted), so its first page is there only when all of it was committed.
 	if _, ok, err := sp.PageSummary(set.items[0].ID); err != nil {
 		return WelcomeResult{}, err
 	} else if ok {
 		return nothing("already_copied")
+	}
+	// The person's limits, as any write into their space is held to them: a space that is read only over a quota
+	// takes no copy, and a copy that would take the person or the tenant over a byte limit is not made. Neither is
+	// tried again (the account is marked), so a copy that does not fit is not retried at every sign-in.
+	if ro := m.ReadOnlyOf(in.ID, in.TenantID); ro != nil {
+		m.log.Warn("the personal space is read only over a quota; no welcome pages are given", "user", userID, "space", in.ID, "quota", ro.Quota)
+		return nothing("read_only")
+	}
+	if reason, err := m.welcomeRoom(ctx, in, set.items); err != nil {
+		return WelcomeResult{}, err
+	} else if reason != "" {
+		m.log.Warn("the welcome pages do not fit the person's limits; none are given", "user", userID, "space", in.ID, "reason", reason)
+		return nothing("no_room")
 	}
 	if err := m.welcomeStep("write"); err != nil {
 		return WelcomeResult{}, err
@@ -307,6 +442,34 @@ func (m *Manager) giveWelcome(ctx context.Context, userID, lang string) (Welcome
 		return WelcomeResult{}, err
 	}
 	return WelcomeResult{Given: true, Reason: "copied", Pages: pages, Files: files}, nil
+}
+
+// welcomeRoom asks whether the copy fits the limits of the person and of the tenant of their personal space: the
+// bytes of the pages as pages, and with the attachments as attachments (which may be stored where they are not
+// counted). It answers the refusal ("" when it fits).
+func (m *Manager) welcomeRoom(ctx context.Context, in Info, items []space.ImportPage) (string, error) {
+	var pageBytes, fileBytes int64
+	for _, it := range items {
+		pageBytes += int64(len(it.Body))
+		for _, a := range it.Assets {
+			fileBytes += int64(len(a.Data))
+		}
+	}
+	h := &Handle{Info: in}
+	for _, c := range []struct {
+		extra      int64
+		attachment bool
+	}{{pageBytes, false}, {pageBytes + fileBytes, true}} {
+		err := m.CheckQuotaRoom(ctx, h, c.extra, c.attachment)
+		var qe *QuotaError
+		switch {
+		case errors.As(err, &qe):
+			return qe.Scope() + " " + qe.Quota, nil
+		case err != nil:
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 func (m *Manager) markWelcome(ctx context.Context, userID string) error {

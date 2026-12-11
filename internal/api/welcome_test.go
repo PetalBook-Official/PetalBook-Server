@@ -85,7 +85,7 @@ func personalPages(t *testing.T, a *acc, username string) []string {
 	return out
 }
 
-func TestWelcomeASiteAdministratorMayNameAnySharedSpaceButNotAPersonalOne(t *testing.T) {
+func TestWelcomeASiteAdministratorMayNameASpaceOfTheSitesScopeButNotAPersonalOne(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
@@ -94,8 +94,8 @@ func TestWelcomeASiteAdministratorMayNameAnySharedSpaceButNotAPersonalOne(t *tes
 		if f.root.siteValue(wlcKey) != site {
 			t.Fatal("not stored")
 		}
-		// An organisation's space too: a site administrator may name any space.
-		f.root.putSetting(wlcKey, f.spaceB).want(t, 200, "")
+		// Not an organisation's space: the site's value takes a space of the site's scope only.
+		f.root.putSetting(wlcKey, f.spaceB).want(t, 400, "welcome_space_unknown")
 		// Not a personal space, nor a space that does not exist, nor a malformed id.
 		f.root.putSetting(wlcKey, f.root.personalSpace()).want(t, 400, "welcome_space_unknown")
 		f.root.putSetting(wlcKey, fakeID).want(t, 400, "welcome_space_unknown")
@@ -169,7 +169,8 @@ func TestWelcomeStatusShowsTheTemplateItsSizeAndWhetherItIsMissing(t *testing.T)
 		r = f.admB.do("GET", wlcTenantPath(f.tenB), nil).want(t, 200, "")
 		eff = r.body["effective"].(map[string]any)
 		tpl = r.body["template"].(map[string]any)
-		if r.body["own"] != f.spaceB || eff["space"] != f.spaceB || eff["source"] != "tenant" || tpl["name"] != "Space B" || tpl["tenant"].(map[string]any)["name"] != "Acme" {
+		// An organisation's console names no organisation, its own included.
+		if r.body["own"] != f.spaceB || eff["space"] != f.spaceB || eff["source"] != "tenant" || tpl["name"] != "Space B" || tpl["tenant"] != nil {
 			t.Fatal(r.raw)
 		}
 		// The site locks its template for everyone: the organisation's value is not in effect, and the status says locked.
@@ -187,12 +188,13 @@ func TestWelcomeStatusShowsTheTemplateItsSizeAndWhetherItIsMissing(t *testing.T)
 		f.admB.do("GET", wlcPath, nil).want(t, 403, "forbidden")
 		// A template that is gone is missing.
 		f.root.do("PUT", "/api/admin/settings/"+wlcKey, map[string]any{"lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
-		f.root.putSetting(wlcKey, f.spaceB).want(t, 200, "")
-		if r := f.admB.do("DELETE", "/api/admin/spaces/"+f.spaceB, map[string]any{"reason": "test"}); r.code >= 300 {
+		gone := siteSpace(t, f.root, "Soon gone", 1, a)
+		f.root.putSetting(wlcKey, gone).want(t, 200, "")
+		if r := f.root.do("DELETE", "/api/admin/spaces/"+gone, map[string]any{"reason": "test"}); r.code >= 300 {
 			t.Fatal(r.raw)
 		}
 		r = f.root.do("GET", wlcPath, nil).want(t, 200, "")
-		if tpl := r.body["template"].(map[string]any); tpl["state"] != "missing" || tpl["id"] != f.spaceB || tpl["pages"] != float64(0) {
+		if tpl := r.body["template"].(map[string]any); tpl["state"] != "missing" || tpl["id"] != gone || tpl["pages"] != float64(0) {
 			t.Fatal(r.raw)
 		}
 	})
@@ -305,3 +307,229 @@ func TestWelcomeJoiningAnotherOrganisationLaterGivesNothing(t *testing.T) {
 }
 
 func indexAll() index.Query { return index.Query{Limit: 200} }
+
+func personalSpaceOf(t *testing.T, a *acc, userID string) string {
+	t.Helper()
+	var id string
+	if err := a.st.Q().QueryRow(context.Background(), `SELECT id FROM spaces WHERE personal_of = ?`, userID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// Holding the key of the settings (which a custom role may) is not reading a space: a writer names only a space they
+// read through their own access to it, and tenant.data.view (the audited view) does not count either.
+func TestWelcomeAWriterNamesOnlyASpaceTheyCanRead(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		secret := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Board minutes"}).want(t, 201, "").body["id"].(string)
+		grantRole(t, a, "RWLC", store.RoleScopeTenant, f.tenB, store.GrantToUser, f.userB, "tenant.settings.read", "tenant.settings.write")
+		// mem-b is no member of the board's space: refused, as a space that is not there is.
+		putTenantWelcome(f.memB, f.tenB, secret).want(t, 400, "welcome_space_unknown")
+		// The audited view of the organisation's data does not make it readable for this.
+		grantRole(t, a, "RVIEW", store.RoleScopeTenant, f.tenB, store.GrantToUser, f.userB, "tenant.data.view")
+		putTenantWelcome(f.memB, f.tenB, secret).want(t, 400, "welcome_space_unknown")
+		if v := f.root.do("GET", wlcTenantPath(f.tenB), nil).want(t, 200, "").body["own"]; v != "" {
+			t.Fatalf("a refused value was stored: %v", v)
+		}
+		// A space mem-b edits, and one the administrator owns, may be named.
+		putTenantWelcome(f.memB, f.tenB, f.spaceB).want(t, 200, "")
+		putTenantWelcome(f.admB, f.tenB, secret).want(t, 200, "")
+		// The site's own value too: only a space its writer reads.
+		other := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Not root's"}, "X-PetalBook-Tenant", store.DefaultTenantID)
+		if other.code == 201 {
+			f.root.putSetting(wlcKey, other.body["id"].(string)).want(t, 400, "welcome_space_unknown")
+		}
+	})
+}
+
+// The site's value and lock take a space of the site's scope only; a site rule for one organisation takes that or the
+// organisation's own, never another organisation's.
+func TestWelcomeSiteValuesTakeOnlySpacesOfTheirScope(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		ctx := context.Background()
+		site := siteSpace(t, f.root, "Site welcome", 1, a)
+		// root reads space B (a member of it), so only where it belongs is judged.
+		rootID := mustUserID(t, a, "root")
+		if _, err := store.AddMembership(ctx, a.st.Q(), store.NewMembership{Tenant: f.tenB, User: rootID, Role: "member", Via: store.ViaAdmin, Now: a.clock.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddMember(ctx, a.st.Q(), f.spaceB, rootID, "viewer", a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		a.mgr.MembershipChanged(rootID)
+		f.root.putSetting(wlcKey, f.spaceB).want(t, 400, "welcome_space_unknown")
+		f.root.do("PUT", "/api/admin/settings/"+wlcKey, map[string]any{"value": f.spaceB, "lower": map[string]any{"mode": "lock"}}).want(t, 400, "welcome_space_unknown")
+		f.root.putSetting(wlcKey, site).want(t, 200, "")
+		// For organisation A, B's space is another organisation's; for B it is its own.
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/"+wlcKey, map[string]any{"value": f.spaceB, "siteLock": true}).want(t, 400, "welcome_space_unknown")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/"+wlcKey, map[string]any{"value": f.spaceB, "siteLock": true}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/"+wlcKey, map[string]any{"value": site, "siteLock": true}).want(t, 200, "")
+	})
+}
+
+// A stored value that names a space the scope may no longer use (here the site's template, moved into an
+// organisation since) gives nothing at the copy, and the consoles say not_allowed; an organisation's never shows the
+// other organisation.
+func TestWelcomeIsCheckedAgainAtTheCopyAndTheConsolesNeverShowAnotherOrganisation(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		site := siteSpace(t, f.root, "Site welcome", 2, a)
+		f.root.putSetting(wlcKey, site).want(t, 200, "")
+		// The organisation's console shows the site's template as the site's, with no organisation.
+		r := f.admB.do("GET", wlcTenantPath(f.tenB), nil).want(t, 200, "")
+		if tpl := r.body["template"].(map[string]any); tpl["name"] != "Site welcome" || tpl["tenant"] != nil || r.body["effective"].(map[string]any)["source"] != "site" {
+			t.Fatal(r.raw)
+		}
+		if _, err := a.st.Q().Exec(context.Background(), `UPDATE spaces SET tenant_id = ? WHERE id = ?`, f.tenA, site); err != nil {
+			t.Fatal(err)
+		}
+		a.addUser("after", pw, "member")
+		w := waitGiven(t, a, "after")
+		if got := personalPages(t, a, "after"); len(got) != 0 {
+			t.Fatalf("a template the site may not use was copied: %q (%+v)", got, w)
+		}
+		r = f.root.do("GET", wlcPath, nil).want(t, 200, "")
+		if tpl := r.body["template"].(map[string]any); tpl["state"] != "not_allowed" {
+			t.Fatal(r.raw)
+		}
+		r = f.admB.do("GET", wlcTenantPath(f.tenB), nil).want(t, 200, "")
+		tpl := r.body["template"].(map[string]any)
+		if tpl["state"] != "not_allowed" || tpl["id"] != "" || tpl["name"] != "" || tpl["tenant"] != nil || strings.Contains(r.raw, "Globex") || strings.Contains(r.raw, f.tenA) {
+			t.Fatal(r.raw)
+		}
+	})
+}
+
+// A person who is no longer an active member of the organisation they were made in, by their first sign-in, is given
+// the site's template, not the organisation's.
+func TestWelcomeAPersonWhoLeftTheOrganisationGetsTheSitesTemplate(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		site := siteSpace(t, f.root, "Site welcome", 1, a)
+		seedPages(t, a, f.spaceB, 3)
+		f.root.putSetting(wlcKey, site).want(t, 200, "")
+		putTenantWelcome(f.admB, f.tenB, f.spaceB).want(t, 200, "")
+		if _, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: "leaver", Role: "member", Password: pw, TenantID: f.tenB}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RemoveMembership(context.Background(), a.st.Q(), f.tenB, mustUserID(t, a, "leaver")); err != nil {
+			t.Fatal(err)
+		}
+		c := a.newClient("")
+		c.do("POST", "/api/login", map[string]any{"identifier": "leaver", "password": pw}).want(t, 200, "")
+		waitGiven(t, a, "leaver")
+		if got := personalPages(t, a, "leaver"); len(got) != 1 {
+			t.Fatalf("not the site's template: %q", got)
+		}
+	})
+}
+
+// The organisation's console tells "follow the site's" (nothing of its own) from "none" (an empty value of its own).
+func TestWelcomeStatusTellsFollowingFromNone(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		site := siteSpace(t, f.root, "Site welcome", 1, a)
+		f.root.putSetting(wlcKey, site).want(t, 200, "")
+		r := f.admB.do("GET", wlcTenantPath(f.tenB), nil).want(t, 200, "")
+		if r.body["follows"] != true || r.body["own"] != "" || r.body["effective"].(map[string]any)["space"] != site {
+			t.Fatal(r.raw)
+		}
+		putTenantWelcome(f.admB, f.tenB, "").want(t, 200, "")
+		r = f.admB.do("GET", wlcTenantPath(f.tenB), nil).want(t, 200, "")
+		if r.body["follows"] != false || r.body["own"] != "" || r.body["effective"].(map[string]any)["source"] != "none" || r.body["template"] != nil {
+			t.Fatal(r.raw)
+		}
+		putTenantWelcome(f.admB, f.tenB, nil).want(t, 200, "")
+		if r := f.admB.do("GET", wlcTenantPath(f.tenB), nil).want(t, 200, ""); r.body["follows"] != true {
+			t.Fatal(r.raw)
+		}
+		if r := f.root.do("GET", wlcPath, nil).want(t, 200, ""); r.body["follows"] != false {
+			t.Fatal(r.raw)
+		}
+	})
+}
+
+// A copy that does not fit the person's byte limit is not made (and so does not make the personal space read only),
+// and the account is marked.
+func TestWelcomeIsNotCopiedOverThePersonsQuota(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		ctx := context.Background()
+		root := a.setup("root", pw)
+		site := root.do("POST", "/api/spaces", map[string]any{"name": "Big welcome"}, "X-PetalBook-Tenant", store.DefaultTenantID).want(t, 201, "").body["id"].(string)
+		sp, release, err := a.mgr.Acquire(ctx, site)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := sp.ImportCommitted(space.Author{Name: "Editor", Email: "e@example.test"}, "", []space.ImportPage{
+			{Meta: page.Meta{{Key: "title", Value: "Long"}}, Body: strings.Repeat("words ", 5000) + "\n"},
+		}, "Seed"); err != nil {
+			t.Fatal(err)
+		}
+		release()
+		root.putSetting(wlcKey, site).want(t, 200, "")
+		if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "tight", Role: "member", Password: pw}); err != nil {
+			t.Fatal(err)
+		}
+		uid := mustUserID(t, a, "tight")
+		personal := personalSpaceOf(t, a, uid)
+		root.do("POST", "/api/admin/spaces/"+personal+"/size", nil).want(t, 200, "")
+		u, err := store.GetUserUsage(ctx, a.st.Q(), store.DefaultTenantID, uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root.do("PUT", "/api/admin/settings/quota.bytesPerPerson", map[string]any{"value": u.Bytes + 2000}).want(t, 200, "")
+		c := a.newClient("")
+		c.do("POST", "/api/login", map[string]any{"identifier": "tight", "password": pw}).want(t, 200, "")
+		waitGiven(t, a, "tight")
+		if got := personalPages(t, a, "tight"); len(got) != 0 {
+			t.Fatalf("copied over the quota: %q", got)
+		}
+		root.do("POST", "/api/admin/spaces/"+personal+"/size", nil).want(t, 200, "")
+		if ro := a.mgr.ReadOnlyOf(personal, store.DefaultTenantID); ro != nil {
+			t.Fatalf("the personal space was made read only: %+v", ro)
+		}
+	})
+}
+
+// The status never restores an evicted or archived template: it says so.
+func TestWelcomeStatusDoesNotRestoreAnEvictedOrArchivedTemplate(t *testing.T) {
+	t.Parallel()
+	n := &countingRunner{}
+	eachAccounts(t, storageOpts(&n.netSwitch, func(o *spaces.Options) {
+		o.RemoteRunner = n
+		o.EvictEvery = -1
+	}), func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		mk := func(name string) string {
+			remote := filterRemote(t)
+			pushVersions(t, remote, 1)
+			return admin.do("POST", "/api/spaces", map[string]any{"name": name, "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
+		}
+		cold, gone := mk("Evicted"), mk("Archived")
+		a.clock.Advance(48 * time.Hour)
+		time.Sleep(200 * time.Millisecond)
+		cache := func(id string) any {
+			return admin.do("GET", "/api/admin/spaces/"+id, nil).want(t, 200, "").body["storage"].(map[string]any)["cache"]
+		}
+		admin.putSetting(wlcKey, cold).want(t, 200, "")
+		admin.do("POST", "/api/admin/spaces/"+cold+"/evict", nil).want(t, 204, "")
+		r := admin.do("GET", wlcPath, nil).want(t, 200, "")
+		if st := r.body["template"].(map[string]any)["state"]; st != "evicted" || cache(cold) != "evicted" {
+			t.Fatalf("%v, cache %v: %s", st, cache(cold), r.raw)
+		}
+		admin.putSetting(wlcKey, gone).want(t, 200, "")
+		admin.do("POST", "/api/admin/spaces/"+gone+"/archive", nil).want(t, 202, "")
+		r = admin.do("GET", wlcPath, nil).want(t, 200, "")
+		if st := r.body["template"].(map[string]any)["state"]; st != "archived" || cache(gone) != "archived" {
+			t.Fatalf("%v, cache %v: %s", st, cache(gone), r.raw)
+		}
+	})
+}

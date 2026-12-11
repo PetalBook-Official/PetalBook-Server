@@ -279,7 +279,7 @@ func (s *server) adminPutSetting(c *call) {
 		s.failSetting(c, err)
 		return
 	}
-	if err := s.beforeWelcome(ctx, "", true, key, ch); err != nil {
+	if err := s.beforeWelcome(c, "", true, key, ch); err != nil {
 		s.failSetting(c, err)
 		return
 	}
@@ -394,7 +394,7 @@ func (s *server) adminPutTenantSetting(c *call) {
 			s.failSetting(c, err)
 			return
 		}
-		if err := s.beforeWelcome(ctx, t.ID, c.siteWide(authz.TenantSettingsWrite), key, ch); err != nil {
+		if err := s.beforeWelcome(c, t.ID, c.siteWide(authz.TenantSettingsWrite), key, ch); err != nil {
 			s.failSetting(c, err)
 			return
 		}

@@ -27,27 +27,67 @@ var welcomeRoutes = []route{
 // welcomeTemplateFor is THE RULE of which space is a person's welcome template, and the one place to change it
 // (it is the owner's proposal, awaiting his final yes). The value of welcome.space in effect for the organisation
 // the account was made in: the site's lock if there is one, else the organisation's own value, falling back to
-// the site's; for an account of no organisation, the site's. "" is none. Whether it is time to give it (once, at
-// the first sign-in) is the job's and the person's welcome_given, not this function's.
-func (s *server) welcomeTemplateFor(ctx context.Context, _ string, w store.Welcome) (string, error) {
-	e, err := s.settings.Get(ctx, w.Tenant, settings.WelcomeSpace)
+// the site's; for an account of no organisation, or one that is no longer an active member of the organisation it
+// was made in, the site's. "" is none. Whether it is time to give it (once, at the first sign-in) is the job's and
+// the person's welcome_given, not this function's.
+//
+// The value is checked again here against the scope it is used for, whatever wrote it: a space of the site's scope,
+// or of the organisation; another organisation's is spaces.ErrWelcomeNotAllowed (nothing is given).
+func (s *server) welcomeTemplateFor(ctx context.Context, userID string, w store.Welcome) (string, error) {
+	tenant := w.Tenant
+	if tenant == store.DefaultTenantID {
+		tenant = ""
+	}
+	if tenant != "" {
+		in, err := store.ActiveMember(ctx, s.opt.Store.Q(), tenant, userID)
+		if err != nil {
+			return "", err
+		}
+		if !in {
+			tenant = ""
+		}
+	}
+	e, err := s.settings.Get(ctx, tenant, settings.WelcomeSpace)
 	if err != nil {
 		return "", err
 	}
 	id, _ := e.Value.(string)
+	if id == "" {
+		return "", nil
+	}
+	b, err := store.GetSpaceBrief(ctx, s.opt.Store.Q(), id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return id, nil // missing: the job says so
+	case err != nil:
+		return "", err
+	case !welcomeSpaceFits(b, tenant):
+		return "", spaces.ErrWelcomeNotAllowed
+	}
 	return id, nil
+}
+
+// welcomeSpaceFits says whether a space may be the template of a scope: tenant is the organisation whose layer
+// names it, "" for the site's own. The site takes a space of its own scope (the default tenant) only; an
+// organisation that, or one of its own.
+func welcomeSpaceFits(b store.SpaceBrief, tenant string) bool {
+	if tenant == store.DefaultTenantID {
+		tenant = ""
+	}
+	return b.TenantID == store.DefaultTenantID || tenant != "" && b.TenantID == tenant
 }
 
 func unknownWelcomeSpace() error {
 	return &settings.Error{Code: "welcome_space_unknown", Msg: "There is no such space to use for the welcome pages."}
 }
 
-// bindWelcome checks a value of welcome.space for every layer: the space exists, is not a personal one, and fits
-// the caps. Who may name which space is judged in the request (beforeWelcome), not here: the site's own writes for
-// an organisation may name any.
+// bindWelcome checks a value of welcome.space for every layer and every writer: the space exists, is not a personal
+// one, belongs where the layer may name (welcomeSpaceFits: the site's layer a space of the site's scope; an
+// organisation's that or its own), and fits the caps. What only the request knows (the writer reads the space, an
+// organisation's own administrator names only their organisation's) is beforeWelcome's.
 func (s *server) bindWelcome() {
 	s.settings.Bind(settings.WelcomeSpace, settings.SiteBinding{
-		Check: func(ctx context.Context, _ string, v any) (any, error) {
+		Check: func(ctx context.Context, tenant string, v any) (any, error) {
 			id, _ := v.(string)
 			if id == "" {
 				return "", nil
@@ -56,7 +96,7 @@ func (s *server) bindWelcome() {
 				return nil, unknownWelcomeSpace()
 			}
 			b, err := store.GetSpaceBrief(ctx, s.opt.Store.Q(), id)
-			if errors.Is(err, store.ErrNotFound) || err == nil && b.Personal {
+			if errors.Is(err, store.ErrNotFound) || err == nil && (b.Personal || !welcomeSpaceFits(b, tenant)) {
 				return nil, unknownWelcomeSpace()
 			}
 			if err != nil {
@@ -80,28 +120,60 @@ func (s *server) bindWelcome() {
 	})
 }
 
-// beforeWelcome refuses what only the request can judge: an organisation's administrator names a space of their own
-// organisation only (another's, the site's and one that is not there are one answer).
-func (s *server) beforeWelcome(ctx context.Context, tenant string, siteWide bool, key string, ch settings.Change) error {
-	if key != settings.WelcomeSpace || siteWide || !ch.HasValue {
+// beforeWelcome refuses what only the request can judge, for every space the change names (its value, a siteLock's
+// value, a site rule's value):
+//   - the writer reads the space themselves, through their own access to it (a member, directly or by a group, with a
+//     role that reads): its pages go to every new person, so a key of the console (tenant.settings.write, which a
+//     custom role may hold, or the audited tenant.data.view) is not enough. Every writer, the site's included;
+//   - an organisation's own administrator names a space of their own organisation only.
+//
+// Every refusal is the one answer, so that nothing tells a space one may not read from one that is not there.
+func (s *server) beforeWelcome(c *call, tenant string, siteWide bool, key string, ch settings.Change) error {
+	if key != settings.WelcomeSpace {
 		return nil
 	}
-	id, _ := ch.Value.(string)
-	if id == "" {
-		return nil
+	var ids []string
+	if ch.HasValue {
+		if id, _ := ch.Value.(string); id != "" {
+			ids = append(ids, id)
+		}
 	}
-	b, err := store.GetSpaceBrief(ctx, s.opt.Store.Q(), id)
-	if errors.Is(err, store.ErrNotFound) || err == nil && (b.TenantID != tenant || b.Personal) {
-		return unknownWelcomeSpace()
+	if ch.HasSiteRule && ch.SiteRule != nil {
+		if id, _ := ch.SiteRule.Value.(string); id != "" {
+			ids = append(ids, id)
+		}
 	}
-	return err
+	ctx := c.r.Context()
+	for _, id := range ids {
+		if !page.ValidID(id) {
+			return unknownWelcomeSpace()
+		}
+		b, err := store.GetSpaceBrief(ctx, s.opt.Store.Q(), id)
+		if errors.Is(err, store.ErrNotFound) || err == nil && (b.Personal || !siteWide && b.TenantID != tenant) {
+			return unknownWelcomeSpace()
+		}
+		if err != nil {
+			return err
+		}
+		if s.spaces == nil {
+			continue
+		}
+		reads, err := s.spaces.CanRead(ctx, c.user().ID, id)
+		if err != nil {
+			return err
+		}
+		if !reads {
+			return unknownWelcomeSpace()
+		}
+	}
+	return nil
 }
 
 // welcomeTemplateView is the template as the console reads it.
 type welcomeTemplateView struct {
 	ID     string         `json:"id"`
 	Name   string         `json:"name"`
-	State  string         `json:"state"` // ok, missing, too_large or disabled
+	State  string         `json:"state"` // ok, missing, too_large, disabled, not_allowed, evicted or archived
 	Pages  int            `json:"pages"`
 	Bytes  int64          `json:"bytes"`
 	Tenant *tenantRefView `json:"tenant"`
@@ -118,7 +190,10 @@ type welcomeEffective struct {
 }
 
 type welcomeResp struct {
-	Own       string               `json:"own"`
+	Own string `json:"own"`
+	// Follows: the layer holds no value of its own (an organisation that follows the site's template). Own is then
+	// "" as for none, which this tells apart. Always false in the site's console.
+	Follows   bool                 `json:"follows"`
 	Effective welcomeEffective     `json:"effective"`
 	Locked    bool                 `json:"locked"`
 	Template  *welcomeTemplateView `json:"template"`
@@ -128,7 +203,12 @@ type welcomeResp struct {
 	} `json:"caps"`
 }
 
-func (s *server) welcomeTemplateOf(ctx context.Context, id string) (*welcomeTemplateView, error) {
+// welcomeTemplateOf is the template as a console reads it. console is the organisation of an organisation's console,
+// "" for the site's. An organisation's console never shows another organisation: a space of the site's scope is the
+// site's template, with its name; one of another organisation is not_allowed with no id, name or counts. The site's
+// console names the organisation of a space that is not allowed there. The counts come from MeasureWelcomeCached: an
+// evicted or archived template is not restored for them.
+func (s *server) welcomeTemplateOf(ctx context.Context, id, console string) (*welcomeTemplateView, error) {
 	if id == "" {
 		return nil, nil
 	}
@@ -140,8 +220,11 @@ func (s *server) welcomeTemplateOf(ctx context.Context, id string) (*welcomeTemp
 	if err != nil {
 		return nil, err
 	}
-	v.Name = b.Name
-	if b.TenantID != store.DefaultTenantID {
+	if !welcomeSpaceFits(b, console) {
+		if console != "" {
+			return &welcomeTemplateView{State: "not_allowed"}, nil
+		}
+		v.State, v.Name = "not_allowed", b.Name
 		t, err := store.GetTenant(ctx, s.opt.Store.Q(), b.TenantID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
@@ -149,17 +232,22 @@ func (s *server) welcomeTemplateOf(ctx context.Context, id string) (*welcomeTemp
 		if t != nil {
 			v.Tenant = &tenantRefView{ID: t.ID, Name: t.Name}
 		}
+		return v, nil
 	}
-	size, err := s.spaces.MeasureWelcome(ctx, id)
+	v.Name = b.Name
+	size, away, err := s.spaces.MeasureWelcomeCached(ctx, id)
 	switch {
 	case errors.Is(err, spaces.ErrNotFound):
-		v.Name, v.Tenant = "", nil
+		v.Name = ""
 		return v, nil
 	case errors.Is(err, spaces.ErrDisabled):
 		v.State = "disabled"
 		return v, nil
 	case err != nil:
 		return nil, err
+	case away != "":
+		v.State = string(away)
+		return v, nil
 	}
 	v.State, v.Pages, v.Bytes = "ok", size.Pages, size.Bytes
 	if size.TooLarge {
@@ -168,10 +256,10 @@ func (s *server) welcomeTemplateOf(ctx context.Context, id string) (*welcomeTemp
 	return v, nil
 }
 
-func (s *server) writeWelcome(c *call, own string, eff welcomeEffective, locked bool) {
-	out := welcomeResp{Own: own, Effective: eff, Locked: locked}
+func (s *server) writeWelcome(c *call, console, own string, follows bool, eff welcomeEffective, locked bool) {
+	out := welcomeResp{Own: own, Follows: follows, Effective: eff, Locked: locked}
 	out.Caps.Pages, out.Caps.Bytes = spaces.WelcomeMaxPages, spaces.WelcomeMaxBytes
-	t, err := s.welcomeTemplateOf(c.r.Context(), eff.Space)
+	t, err := s.welcomeTemplateOf(c.r.Context(), eff.Space, console)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -192,7 +280,7 @@ func (s *server) adminWelcome(c *call) {
 	if own != "" {
 		src = "site"
 	}
-	s.writeWelcome(c, own, welcomeEffective{Space: own, Source: src}, e.Site.Lower.Mode == settings.Lock)
+	s.writeWelcome(c, "", own, false, welcomeEffective{Space: own, Source: src}, e.Site.Lower.Mode == settings.Lock)
 }
 
 // adminTenantWelcome is GET /api/admin/tenants/{tenant}/welcome: the template an organisation's people get.
@@ -208,8 +296,10 @@ func (s *server) adminTenantWelcome(c *call) {
 	}
 	var own string
 	locked := e.Site.Lower.Mode == settings.Lock
+	follows := true
 	if e.Tenant != nil {
 		own, _ = e.Tenant.Value.(string)
+		follows = e.Tenant.Value == nil
 		locked = locked || e.Tenant.SiteLocked
 	}
 	space, _ := e.Value.(string)
@@ -220,5 +310,5 @@ func (s *server) adminTenantWelcome(c *call) {
 			src = "site"
 		}
 	}
-	s.writeWelcome(c, own, welcomeEffective{Space: space, Source: src}, locked)
+	s.writeWelcome(c, t.ID, own, follows, welcomeEffective{Space: space, Source: src}, locked)
 }

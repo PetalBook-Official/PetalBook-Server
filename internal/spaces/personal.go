@@ -20,9 +20,15 @@ var ErrPersonalAway = errors.New("the personal space is not available right now"
 // The caller releases it. A space that is evicted is not restored for this: it
 // is ErrPersonalAway.
 func (m *Manager) OpenPersonal(ctx context.Context, userID string) (*space.Space, func(), error) {
+	sp, _, release, err := m.openPersonal(ctx, userID)
+	return sp, release, err
+}
+
+// openPersonal is OpenPersonal with what the person is in the space (its id and tenant).
+func (m *Manager) openPersonal(ctx context.Context, userID string) (*space.Space, Info, func(), error) {
 	l, err := m.list(ctx, userID)
 	if err != nil {
-		return nil, nil, err
+		return nil, Info{}, nil, err
 	}
 	for _, in := range l {
 		if !in.Personal || in.DirectRole != perm.Owner {
@@ -33,22 +39,22 @@ func (m *Manager) OpenPersonal(ctx context.Context, userID string) (*space.Space
 			off := m.disabled[in.ID]
 			m.mu.Unlock()
 			if off {
-				return nil, nil, ErrPersonalAway
+				return nil, Info{}, nil, ErrPersonalAway
 			}
 		}
 		if m.loadEvicted(ctx) == nil && m.isArchived(in.ID) {
 			// No index to answer from, and a file of the person's preferences is not worth a restore.
-			return nil, nil, ErrPersonalAway
+			return nil, Info{}, nil, ErrPersonalAway
 		}
 		sp, release, err := m.acquireIndex(ctx, in.ID)
 		if err != nil {
-			return nil, nil, err
+			return nil, Info{}, nil, err
 		}
 		if sp.Evicted() {
 			release()
-			return nil, nil, ErrPersonalAway
+			return nil, Info{}, nil, ErrPersonalAway
 		}
-		return sp, release, nil
+		return sp, in, release, nil
 	}
-	return nil, nil, ErrNoPersonalSpace
+	return nil, Info{}, nil, ErrNoPersonalSpace
 }

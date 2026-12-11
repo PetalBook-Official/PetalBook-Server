@@ -482,3 +482,180 @@ func TestWelcomeSignedInQueuesOnlyForAnAccountThatIsDue(t *testing.T) {
 		}
 	})
 }
+
+// A copy that fails part way (here a file of the template whose address the personal space already holds with other
+// bytes) leaves no page behind, is not marked, and a later try that can finish copies all of it.
+func TestWelcomeCopyThatFailsPartWayLeavesNothingAndIsNotMarked(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newWelcomeFx(t, st)
+		u, personal := f.person("P15", "partial")
+		f.settle(u)
+		root := f.rootOf(personal)
+		stray := filepath.Join(root, "assets", tplA, space.AssetName("pic.png", tplPic))
+		if err := os.MkdirAll(filepath.Dir(stray), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(stray, []byte("other bytes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		before := commitCount(root)
+		for try := 0; try < 3; try++ {
+			if res, err := f.m.giveWelcome(ctx, u.ID, "en"); err == nil {
+				t.Fatalf("try %d: the copy that could not finish ended %+v", try, res)
+			}
+			if got := f.pagesOf(u); len(got) != 0 {
+				t.Fatalf("try %d: pages of a failed copy were left behind: %q", try, got)
+			}
+			if f.given(u) {
+				t.Fatalf("try %d: a failed copy was marked", try)
+			}
+		}
+		if after := commitCount(root); after != before {
+			t.Fatalf("a failed copy made commits: %d -> %d", before, after)
+		}
+		if err := os.Remove(stray); err != nil {
+			t.Fatal(err)
+		}
+		res, err := f.m.giveWelcome(ctx, u.ID, "en")
+		if err != nil || res.Reason != "copied" || !f.given(u) || len(f.pagesOf(u)) != 2 {
+			t.Fatalf("%+v %v", res, err)
+		}
+	})
+}
+
+// The person's limits: a personal space that is read only over a quota, or a copy that would take the person over a
+// byte limit, gets nothing, and the account is marked (not tried at every sign-in).
+func TestWelcomeRespectsTheReadOnlyMarkAndTheRoomOfThePerson(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newWelcomeFx(t, st)
+		ro, roSpace := f.person("P16", "readonly")
+		full, _ := f.person("P17", "full")
+		var asked atomic.Int64
+		f.m.SetReadOnly(ReadOnlyHooks{
+			OfSpace: func(spaceID, _ string) *ReadOnly {
+				if spaceID == roSpace {
+					return &ReadOnly{Quota: "bytes", Scope: "person", Limit: 1, Used: 2}
+				}
+				return nil
+			},
+			Room: func(_ context.Context, _, _ string, extra int64, _ bool) (*ReadOnly, error) {
+				asked.Add(1)
+				if extra > 10 {
+					return &ReadOnly{Quota: "bytes", Scope: "person", Limit: 10, Used: 0}, nil
+				}
+				return nil, nil
+			},
+		})
+		for _, c := range []struct {
+			u      store.User
+			reason string
+		}{{ro, "read_only"}, {full, "no_room"}} {
+			res, err := f.m.giveWelcome(ctx, c.u.ID, "en")
+			if err != nil || res.Reason != c.reason || !res.Given {
+				t.Fatalf("%s: %+v %v", c.u.Username, res, err)
+			}
+			if !f.given(c.u) || len(f.pagesOf(c.u)) != 0 {
+				t.Fatalf("%s: copied, or not marked", c.u.Username)
+			}
+		}
+		if asked.Load() == 0 {
+			t.Fatal("the room was never asked")
+		}
+	})
+}
+
+// Accept-Language is read by its q values: the language the reader prefers most that the server has wins.
+func TestWelcomeLanguageHonoursQValues(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"zh-CN, en;q=0.5":             "zh-Hans",
+		"en;q=0.5, zh-CN;q=0.9":       "zh-Hans",
+		"fr, zh;q=0.8, en;q=0.9":      "en",
+		"zh;q=0, en":                  "en",
+		"zh-TW;q=0.7, fr;q=1":         "zh-Hans",
+		"zh;q=x, en;q=0.1":            "en",
+		"":                            "en",
+		"en, zh":                      "en",
+		"de;q=1, zh-Hans;q=1, en;q=1": "zh-Hans",
+	} {
+		if got := WelcomeLangOf(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The status's measure is kept for the template's head commit: a second read of an unchanged template reads no page,
+// and a commit to it measures again.
+func TestWelcomeStatusMeasureIsKeptForTheHeadCommit(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newWelcomeFx(t, st)
+		first, away, err := f.m.MeasureWelcomeCached(ctx, f.tpl)
+		if err != nil || away != "" || first.Pages != 2 {
+			t.Fatalf("%+v %q %v", first, away, err)
+		}
+		n := f.m.welcomeMeasured.Load()
+		again, _, err := f.m.MeasureWelcomeCached(ctx, f.tpl)
+		if err != nil || again != first || f.m.welcomeMeasured.Load() != n {
+			t.Fatalf("measured again for the same head: %+v %v (%d -> %d)", again, err, n, f.m.welcomeMeasured.Load())
+		}
+		sp, release, err := f.m.Acquire(ctx, f.tpl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := sp.ImportCommitted(space.Author{Name: "Editor", Email: "e@example.test"}, "", []space.ImportPage{{Meta: page.Meta{{Key: "title", Value: "Third"}}, Body: "t\n"}}, "One more"); err != nil {
+			t.Fatal(err)
+		}
+		release()
+		third, _, err := f.m.MeasureWelcomeCached(ctx, f.tpl)
+		if err != nil || third.Pages != 3 || f.m.welcomeMeasured.Load() != n+1 {
+			t.Fatalf("%+v %v", third, err)
+		}
+		if _, _, err := f.m.MeasureWelcomeCached(ctx, "01JD3K8Q9Z"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%v", err)
+		}
+	})
+}
+
+// A page of the template whose id the personal space already holds is copied with a new id: its attachment is
+// stored under the new id where its body points, and the other copied page's link reaches it.
+func TestWelcomeCopyOfAPageWhoseIdIsTakenKeepsItsFileAndLinks(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newWelcomeFx(t, st)
+		u, personal := f.person("P18", "taken")
+		sp, release, err := f.m.OpenPersonal(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := sp.ImportCommitted(space.Author{Name: "Pat", Email: "p@example.test"}, "", []space.ImportPage{{ID: tplA, Meta: page.Meta{{Key: "title", Value: "Mine"}}, Body: "m\n"}}, "Mine"); err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if res, err := f.m.giveWelcome(ctx, u.ID, "en"); err != nil || res.Reason != "copied" {
+			t.Fatalf("%+v %v", res, err)
+		}
+		sp, release, err = f.m.OpenPersonal(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		links, err := sp.Links(tplB)
+		if err != nil || len(links) != 1 || links[0].Target == nil || links[0].Target.ID == tplA {
+			t.Fatalf("the link to the page given a new id: %+v %v", links, err)
+		}
+		a, err := sp.Get(links[0].Target.ID)
+		if err != nil || a.Meta.Title() != "First steps" {
+			t.Fatalf("%+v %v", a, err)
+		}
+		stored := space.AssetName("pic.png", tplPic)
+		if !strings.Contains(a.Body, "/assets/"+a.ID+"/"+stored) {
+			t.Fatalf("the body points elsewhere: %q", a.Body)
+		}
+		if data, err := os.ReadFile(filepath.Join(f.rootOf(personal), "assets", a.ID, stored)); err != nil || string(data) != string(tplPic) {
+			t.Fatalf("the file: %v", err)
+		}
+	})
+}

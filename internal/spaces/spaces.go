@@ -434,6 +434,11 @@ type Manager struct {
 	welcomeMaxBytes int64
 	welcomeFault    func(step string) error
 	welcomeWait     func(try int) time.Duration
+	// welcomeSizes are the templates' measures for the status, by space, each
+	// for the head commit it was made at (MeasureWelcomeCached);
+	// welcomeMeasured counts the measures that read a template (tests).
+	welcomeSizes    map[string]welcomeSized
+	welcomeMeasured atomic.Int64
 	exp             exportState   // exports (export.go)
 	pr              pressureState // the storage pressure controller (pressure.go)
 	pf              prefetchState // the prefetch of what people come back to (prefetch.go)
