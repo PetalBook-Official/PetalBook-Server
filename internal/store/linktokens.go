@@ -444,12 +444,20 @@ type ProviderInUseError struct {
 	// Connections is how many people are connected, when the deletion
 	// refuses those too (DeleteUnusedConnProviderRow).
 	Connections int
+	// StorageTargets is how many storage targets are made at the provider
+	// (they would go with the row).
+	StorageTargets int
 }
 
-func (e *ProviderInUseError) Error() string { return "spaces sync through the provider" }
+func (e *ProviderInUseError) Error() string {
+	if e.Spaces == 0 && e.StorageTargets > 0 {
+		return "storage targets are made at the provider"
+	}
+	return "spaces sync through the provider"
+}
 
 // lockUnusedProvider locks a provider's row and refuses (ProviderInUseError)
-// when a space syncs through it. A remote put on the provider locks the row
+// when a space syncs through it or a storage target is made at it. A remote put on the provider locks the row
 // too (PutRemote), so no space starts to sync through it between this check
 // and the deletion of the row in the same transaction.
 func lockUnusedProvider(ctx context.Context, q Q, id string) error {
@@ -463,8 +471,14 @@ func lockUnusedProvider(ctx context.Context, q Q, id string) error {
 	if err != nil {
 		return err
 	}
-	if n > 0 {
-		return &ProviderInUseError{Spaces: n}
+	// The storage targets of the provider go with its row (ON DELETE CASCADE):
+	// counted here, with the row locked, not before.
+	t, err := CountProviderStorageTargets(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	if n > 0 || t > 0 {
+		return &ProviderInUseError{Spaces: n, StorageTargets: t}
 	}
 	return nil
 }

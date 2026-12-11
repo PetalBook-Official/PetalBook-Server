@@ -22,6 +22,7 @@ import (
 	crewjamsaml "github.com/crewjam/saml"
 	"golang.org/x/oauth2"
 
+	"petalbook.app/server/internal/forge"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -1498,7 +1499,24 @@ type ghUser struct {
 	Name  string `json:"name"`
 }
 
-func (s *Service) ghGet(ctx context.Context, token, apiBase, path string, out any) error {
+// githubHTTPClient is the client of a GitHub provider's sign-in. The address
+// of any GitHub but github.com is an administrator's choice, so its calls
+// (the code exchange, the user, the organisations and teams) go through the
+// client of the GitHub App: public addresses only, checked as each name is
+// dialled, no redirect and no proxy (the server's --remote-unsafe lifts the
+// address rule). A client the tests give is used as it is.
+func (s *Service) githubHTTPClient(rt *providerRT) *http.Client {
+	if s.cfg.HTTPClient != nil {
+		return s.cfg.HTTPClient
+	}
+	if isPublicGitHub(rt.cfg.BaseURL) {
+		return s.httpClient()
+	}
+	s.ghGuardedOnce.Do(func() { s.ghGuarded = forge.NewHTTPClient(s.cfg.RemoteUnsafe) })
+	return s.ghGuarded
+}
+
+func (s *Service) ghGet(ctx context.Context, hc *http.Client, token, apiBase, path string, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+path, nil)
@@ -1509,7 +1527,7 @@ func (s *Service) ghGet(ctx context.Context, token, apiBase, path string, out an
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "PetalBook")
-	client := *s.httpClient()
+	client := *hc
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1528,7 +1546,8 @@ func (s *Service) githubClaims(ctx context.Context, rt *providerRT, code, verifi
 	if rt.secretErr != nil {
 		return claimed{}, "provider_unavailable"
 	}
-	hctx := context.WithValue(ctx, oauth2.HTTPClient, s.httpClient())
+	hc := s.githubHTTPClient(rt)
+	hctx := context.WithValue(ctx, oauth2.HTTPClient, hc)
 	hctx, cancel := context.WithTimeout(hctx, 20*time.Second)
 	defer cancel()
 	tok, err := s.githubOAuth(rt, probe).Exchange(hctx, code, oauth2.VerifierOption(verifier))
@@ -1538,7 +1557,7 @@ func (s *Service) githubClaims(ctx context.Context, rt *providerRT, code, verifi
 	}
 	api := githubAPIBase(rt.cfg.BaseURL)
 	var u ghUser
-	if err := s.ghGet(hctx, tok.AccessToken, api, "/user", &u); err != nil || u.ID <= 0 || u.Login == "" {
+	if err := s.ghGet(hctx, hc, tok.AccessToken, api, "/user", &u); err != nil || u.ID <= 0 || u.Login == "" {
 		s.log.Warn("could not read the GitHub user", "provider", rt.row.Slug)
 		return claimed{}, "idp_error"
 	}
@@ -1548,7 +1567,7 @@ func (s *Service) githubClaims(ctx context.Context, rt *providerRT, code, verifi
 		Verified bool   `json:"verified"`
 	}
 	email, verified := "", false
-	if err := s.ghGet(hctx, tok.AccessToken, api, "/user/emails", &emails); err == nil {
+	if err := s.ghGet(hctx, hc, tok.AccessToken, api, "/user/emails", &emails); err == nil {
 		for _, e := range emails {
 			if e.Primary {
 				email, verified = clip(e.Email, 254), e.Verified
@@ -1558,7 +1577,7 @@ func (s *Service) githubClaims(ctx context.Context, rt *providerRT, code, verifi
 	_, wantGroups := rt.groupsRead()
 	var gc groupClaim
 	if wantGroups || probe {
-		gc = s.githubGroups(hctx, rt, tok.AccessToken, api)
+		gc = s.githubGroups(hctx, hc, rt, tok.AccessToken, api)
 	}
 	login := clip(u.Login, 100)
 	return claimed{subject: strconv.FormatInt(u.ID, 10), name: clip(u.Name, 100), preferred: login, email: email,
@@ -1571,7 +1590,7 @@ func (s *Service) githubClaims(ctx context.Context, rt *providerRT, code, verifi
 // 1,000), by the ids GitHub never reuses; the logins and names go along as
 // labels. It needs the read:org scope. A failed read leaves the claim missing,
 // not the sign-in cut short.
-func (s *Service) githubGroups(ctx context.Context, rt *providerRT, token, api string) groupClaim {
+func (s *Service) githubGroups(ctx context.Context, hc *http.Client, rt *providerRT, token, api string) groupClaim {
 	gc := groupClaim{read: true, present: true, labels: map[string]string{}}
 	orgs := 0
 	for page := 1; page <= 5; page++ {
@@ -1579,7 +1598,7 @@ func (s *Service) githubGroups(ctx context.Context, rt *providerRT, token, api s
 			ID    int64  `json:"id"`
 			Login string `json:"login"`
 		}
-		if err := s.ghGet(ctx, token, api, "/user/orgs?per_page=100&page="+strconv.Itoa(page), &list); err != nil {
+		if err := s.ghGet(ctx, hc, token, api, "/user/orgs?per_page=100&page="+strconv.Itoa(page), &list); err != nil {
 			s.log.Warn("could not read the GitHub organisations", "provider", rt.row.Slug)
 			return groupClaim{read: true}
 		}
@@ -1605,7 +1624,7 @@ func (s *Service) githubGroups(ctx context.Context, rt *providerRT, token, api s
 				Login string `json:"login"`
 			} `json:"organization"`
 		}
-		if err := s.ghGet(ctx, token, api, "/user/teams?per_page=100&page="+strconv.Itoa(page), &list); err != nil {
+		if err := s.ghGet(ctx, hc, token, api, "/user/teams?per_page=100&page="+strconv.Itoa(page), &list); err != nil {
 			s.log.Warn("could not read the GitHub teams", "provider", rt.row.Slug)
 			return groupClaim{read: true}
 		}

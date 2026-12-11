@@ -209,3 +209,35 @@ func TestAHostInUseIsNeverDeleted(t *testing.T) {
 		}
 	})
 }
+
+// A storage target made at a provider keeps it too, counted in the deleting
+// transaction: the targets cascade with the row, so one made after an earlier
+// count would be deleted silently.
+func TestAProviderWithAStorageTargetIsNeverDeleted(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+		mkGitHubRow(t, st, now)
+		if err := store.PutStorageTarget(ctx, q, store.StorageTarget{ID: "T1", Owner: store.SiteOwner, ProviderID: "github", InstallationID: 7, Namespace: "acme",
+			App: "site", State: store.TargetOK, InUse: true, Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		var iu *store.ProviderInUseError
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); !errors.As(err, &iu) || iu.StorageTargets != 1 {
+			t.Fatalf("%v", err)
+		}
+		if err := store.DeleteProvider(ctx, q, "github"); !errors.As(err, &iu) || iu.StorageTargets != 1 {
+			t.Fatalf("%v", err)
+		}
+		if _, err := store.GetStorageTarget(ctx, q, "T1"); err != nil {
+			t.Fatalf("the target went: %v", err)
+		}
+		if err := store.DeleteStorageTarget(ctx, q, "T1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

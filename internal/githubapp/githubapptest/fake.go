@@ -296,6 +296,9 @@ type Fake struct {
 	// DeviceDisabled makes the App refuse a device flow, as GitHub does while
 	// the App's "Enable Device Flow" switch is off.
 	DeviceDisabled bool
+	// DeviceVerificationURI is the verification_uri a device flow answers
+	// (default: https://<host>/login/device).
+	DeviceVerificationURI string
 	// DeviceInterval is the seconds GitHub asks between two polls (default 5);
 	// a poll sooner than that, by the fake's clock, answers slow_down and the
 	// interval grows by 5, as GitHub's does.
@@ -1996,7 +1999,11 @@ func (f *Fake) serveDeviceCode(w http.ResponseWriter, r *http.Request) {
 		expires: f.Clock.Now().Add(life), interval: f.deviceInterval()}
 	f.devices[d.deviceCode] = d
 	f.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"device_code": d.deviceCode, "user_code": d.userCode, "verification_uri": "http://" + r.Host + "/login/device",
+	verify := f.DeviceVerificationURI
+	if verify == "" {
+		verify = "https://" + r.Host + "/login/device"
+	}
+	writeJSON(w, 200, map[string]any{"device_code": d.deviceCode, "user_code": d.userCode, "verification_uri": verify,
 		"expires_in": int(life.Seconds()), "interval": d.interval})
 }
 

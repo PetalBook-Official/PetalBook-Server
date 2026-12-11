@@ -230,7 +230,10 @@ func (s *server) orgDeleteGitHubProvider(c *call) {
 		var iu *store.ProviderInUseError
 		if errors.As(err, &iu) {
 			e := connections.Errorf(svc.ID(), http.StatusConflict, connections.CodeInUse, "%d space(s) sync through it: switch or disconnect those first.", iu.Spaces)
-			e.Counts = map[string]int{"spaces": iu.Spaces}
+			if iu.Spaces == 0 {
+				e = connections.Errorf(svc.ID(), http.StatusConflict, connections.CodeInUse, "%d storage target(s) are made through it: remove those first.", iu.StorageTargets)
+			}
+			e.Counts = map[string]int{"spaces": iu.Spaces, "storageTargets": iu.StorageTargets}
 			s.failConnection(c.w, e)
 			return
 		}

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"sort"
@@ -348,7 +349,7 @@ func TestDeviceCodeSignInConnectsGitHub(t *testing.T) {
 		ann.do("POST", "/api/connections/git/device", nil).want(t, 404, "not_found")
 		start := ann.do("POST", "/api/connections/corp/device", nil).want(t, 200, "")
 		code := start.body["userCode"].(string)
-		if code == "" || start.body["verificationUri"] != a.fake2.URL+"/login/device" || start.body["interval"] != float64(5) || start.body["expiresIn"] != float64(900) || len(start.body) != 4 {
+		if code == "" || start.body["verificationUri"] != "https://"+strings.TrimPrefix(a.fake2.URL, "http://")+"/login/device" || start.body["interval"] != float64(5) || start.body["expiresIn"] != float64(900) || len(start.body) != 4 {
 			t.Fatalf("the answer is not the four fields: %s", start.raw)
 		}
 		// Waiting: 202 with the seconds to leave. Nobody else's poll finishes it.
@@ -464,5 +465,112 @@ func TestAStorageTargetCanBeAtTheOrganisationsOwnProvider(t *testing.T) {
 		// The provider is in use by the target: it cannot be removed.
 		f.admB.do("DELETE", "/api/admin/github/providers/acme-ghes", nil).want(t, 409, "provider_in_use")
 		f.admB.do("DELETE", tpath(f.tenB), nil).want(t, 204, "")
+	})
+}
+
+// Signing in at a provider uses that provider's own client secret: a second
+// App on another host never gets the first App's.
+func TestSigningInAtASecondGitHubProviderUsesItsOwnClientSecret(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, ghesOpts, func(t *testing.T, a *acc) {
+		admin := a.setup("root", pw)
+		admin.putSetting("registration.mode", "open").want(t, 200, "")
+		a.fake2.ClientSecret = "corp-client-secret-9876543210"
+		if a.fake2.ClientSecret == a.fake.ClientSecret {
+			t.Fatal("the two Apps must not share a secret")
+		}
+		saveGitHub(t, a, admin, nil)
+		admin.do("POST", "/api/admin/providers", ghesBody(a, "corp")).want(t, 201, "")
+		admin.do("PATCH", "/api/admin/providers/corp", map[string]any{"enabled": true}).want(t, 200, "")
+		a.fake.AddUser("first-gh")
+		a.fake2.AddUser("corp-gh")
+		start := func(slug string, f *githubapptest.Fake, login string) string {
+			c := a.newClient("")
+			r := c.do("POST", "/api/auth/github/"+slug+"/start", map[string]any{}).want(t, 200, "")
+			back, _ := url.Parse(f.Authorize(r.body["url"].(string), login))
+			end, _ := finish(t, c, back.Path+"?"+back.RawQuery, "Sec-Fetch-Site", "cross-site")
+			if end != "/" {
+				t.Fatalf("%s: %s", slug, end)
+			}
+			return signedInAs(t, c)
+		}
+		if start("corp", a.fake2, "corp-gh") == "" {
+			t.Fatal("the second provider did not sign anyone in")
+		}
+		if start("github", a.fake, "first-gh") == "" {
+			t.Fatal("the first provider did not sign anyone in")
+		}
+	})
+}
+
+// The address the person is sent to is GitHub's word, shown as a link: it must
+// be an absolute https address, or the flow is refused before anything is kept.
+func TestADeviceFlowWithAnUnsafeVerificationAddressIsRefused(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, ghesOpts, func(t *testing.T, a *acc) {
+		admin := a.setup("root", pw)
+		saveGitHub(t, a, admin, nil)
+		admin.do("POST", "/api/admin/providers", ghesBody(a, "corp")).want(t, 201, "")
+		ann := a.addUser("ann", pw, "member")
+		a.fake2.AddUser("ann-gh")
+		for _, bad := range []string{"javascript:alert(1)", "data:text/html,x", "http://" + strings.TrimPrefix(a.fake2.URL, "http://") + "/login/device", "//evil.example/x", "/login/device", "https:///x", "https://user:pw@evil.example/x", "not a url"} {
+			a.fake2.DeviceVerificationURI = bad
+			r := ann.do("POST", "/api/connections/corp/device", nil)
+			if r.code != 502 || r.body["error"] != "provider_error" || strings.Contains(r.raw, "javascript") {
+				t.Fatalf("%q: %d %s", bad, r.code, r.raw)
+			}
+			// Nothing was started: there is no flow to poll.
+			ann.do("POST", "/api/connections/corp/device/poll", nil).want(t, 410, "device_flow_expired")
+		}
+		a.fake2.DeviceVerificationURI = "https://github.example.com/login/device"
+		start := ann.do("POST", "/api/connections/corp/device", nil).want(t, 200, "")
+		if start.body["verificationUri"] != "https://github.example.com/login/device" {
+			t.Fatalf("%s", start.raw)
+		}
+	})
+}
+
+// A site administrator does not see an organisation's own provider from the
+// site's routes or lists, but entering the organisation's console
+// (PetalBook-Scope: tenant:<id>, the audited console entry) acts as that
+// organisation's administrator there, and the entry is recorded once on the
+// organisation's audit log.
+func TestASiteAdministratorReachesAnOrganisationsProviderOnlyThroughItsConsole(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, ghesOpts, func(t *testing.T, a *acc) {
+		f := ghTenFx(t, a)
+		f.root.putSetting("features.ownGithub", true).want(t, 200, "")
+		body := map[string]any{"type": "github", "id": "acme-ghes", "name": "Acme GHES", "baseUrl": a.fake2.URL, "appId": "424242", "privateKey": a.fake2.KeyPEM(),
+			"clientId": a.fake2.ClientID, "clientSecret": a.fake2.ClientSecret, "webhookSecret": a.fake2.WebhookSecret}
+		f.admB.do("POST", "/api/admin/github/providers", body).want(t, 201, "")
+		// Without the scope: not found, and not listed.
+		f.root.do("GET", "/api/admin/providers/acme-ghes", nil).want(t, 404, "not_found")
+		for _, p := range f.root.do("GET", "/api/admin/providers", nil).want(t, 200, "").body["providers"].([]any) {
+			if p.(map[string]any)["id"] == "acme-ghes" {
+				t.Fatal("the site's list shows an organisation's own provider")
+			}
+		}
+		a.auth.FlushAudit(context.Background())
+		if rows := f.admB.audit(t, "tenant_console_opened"); len(rows) != 0 {
+			t.Fatalf("nothing was entered yet: %v", rows)
+		}
+		// In the organisation's console it is the organisation's, managed as its administrator does.
+		in := []string{scopeHeader, "tenant:" + f.tenB}
+		got := f.root.do("GET", "/api/admin/github/providers/acme-ghes", nil, in...).want(t, 200, "")
+		if got.body["id"] != "acme-ghes" || got.body["scope"] != "organization" {
+			t.Fatalf("%s", got.raw)
+		}
+		list := f.root.do("GET", "/api/admin/github/providers", nil, in...).want(t, 200, "")
+		if !strings.Contains(list.raw, "acme-ghes") {
+			t.Fatalf("%s", list.raw)
+		}
+		f.root.do("PUT", "/api/admin/github/providers/acme-ghes", map[string]any{"webhookSecret": "another-secret"}, in...).want(t, 200, "")
+		a.auth.FlushAudit(context.Background())
+		rows := f.admB.audit(t, "tenant_console_opened")
+		if len(rows) != 1 || rows[0]["capacity"] != "site_admin" || rows[0]["actor"] != mustUserID(t, a, "root") {
+			t.Fatalf("tenant_console_opened: %v", rows)
+		}
+		// Another organisation's console is not this one's.
+		f.root.do("GET", "/api/admin/github/providers/acme-ghes", nil, scopeHeader, "tenant:"+f.tenA).want(t, 404, "not_found")
 	})
 }

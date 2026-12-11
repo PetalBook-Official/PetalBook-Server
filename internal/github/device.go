@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -85,6 +86,10 @@ func (s *Service) StartDevice(ctx context.Context, userID string) (*DeviceStart,
 			return nil, s.errf(http.StatusForbidden, CodeRefused, "GitHub refused to start the sign-in (%s).", sanitize(oe.Code))
 		}
 		return nil, s.wrap(err)
+	}
+	if !httpsAddress(da.VerificationURI) {
+		s.log.Warn("GitHub gave a verification address that is not https", "provider", s.id)
+		return nil, s.errf(http.StatusBadGateway, CodeProviderError, "GitHub's answer has no https address to enter the code at: nothing was started.")
 	}
 	now := s.opt.Now()
 	f := &deviceFlow{deviceCode: da.DeviceCode, expires: now.Add(time.Duration(da.ExpiresIn) * time.Second), interval: da.Interval,
@@ -217,4 +222,11 @@ func (s *Service) deviceStoreError(c string) error {
 		return s.errf(http.StatusConflict, "last_method", "That would leave you with no way to sign in.")
 	}
 	return s.errf(http.StatusInternalServerError, CodeInternal, "The connection could not be stored (%s).", strconv.Quote(c))
+}
+
+// httpsAddress says whether v is an absolute https address with a host and no
+// user: the one kind of address shown to a person as a link.
+func httpsAddress(v string) bool {
+	u, err := url.Parse(v)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Opaque == ""
 }
