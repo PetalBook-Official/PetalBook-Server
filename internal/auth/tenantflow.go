@@ -155,6 +155,8 @@ func (f *tenantFlow) begin() (authoidc.Authorization, error) {
 type verifiedToken struct {
 	subject string
 	claims  map[string]json.RawMessage
+	// access is the access token of the code (for the groups of an overage).
+	access string
 }
 
 // complete exchanges the code and checks the ID token, its issuer against its
@@ -176,7 +178,11 @@ func (f *tenantFlow) complete(ctx context.Context, callbackState, code string, s
 	if !ok || raw == "" || len(raw) > tenantFlowLimit {
 		return nil, authoidc.ErrInvalidToken
 	}
-	return f.check(ctx, raw, st.Nonce, tok.AccessToken)
+	v, err := f.check(ctx, raw, st.Nonce, tok.AccessToken)
+	if v != nil {
+		v.access = tok.AccessToken
+	}
+	return v, err
 }
 
 // check verifies an ID token: the signature, the audience, the time, the

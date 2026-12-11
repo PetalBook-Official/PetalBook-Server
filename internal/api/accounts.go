@@ -248,10 +248,20 @@ func (s *server) login(c *call) {
 }
 
 func (s *server) logout(c *call) {
+	// A session made through a SAML provider goes on to the identity provider's
+	// logout, when it has one: the answer then says where (the request is signed).
+	idpLogout := ""
 	if ck, err := c.r.Cookie(s.auth.SessionCookieName()); err == nil {
+		idpLogout = s.auth.SAMLLogoutURL(c.r.Context(), ck.Value)
 		s.auth.Logout(c.r.Context(), ck.Value)
 	}
 	http.SetCookie(c.w, s.auth.ClearSessionCookie())
+	if idpLogout != "" {
+		writeJSON(c.w, http.StatusOK, struct {
+			IdpLogout string `json:"idpLogout"`
+		}{idpLogout})
+		return
+	}
 	c.w.WriteHeader(http.StatusNoContent)
 }
 

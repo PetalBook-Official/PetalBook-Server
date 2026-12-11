@@ -47,6 +47,17 @@ type discoveryTransport struct {
 }
 
 func (t *discoveryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost {
+		// The token endpoint: the access token of a sign-in's code is kept for
+		// what the sign-in reads with it (oidcextra.go).
+		if c, ok := r.Context().Value(captureKey{}).(*tokenCapture); ok {
+			resp, err := t.base.RoundTrip(r)
+			if err == nil {
+				c.keep(resp)
+			}
+			return resp, err
+		}
+	}
 	if r.URL.String() == t.url {
 		if t.cached != "" {
 			return &http.Response{StatusCode: 200, Status: "200 OK", Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
@@ -228,15 +239,25 @@ func (s *Service) SAMLMetadata(slug string) ([]byte, error) {
 	}
 	// Only the signing key is offered: encrypted assertions are not supported
 	// (and are refused), and a provider that is shown an encryption key uses it.
+	// The signing certificate is always listed: it signs the logout requests too,
+	// not only the sign-in requests (5.10).
 	md := p.Metadata()
+	slo := s.samlSLOURL(rt.row)
 	for i := range md.SPSSODescriptors {
 		var keep []crewjamsaml.KeyDescriptor
-		for _, k := range md.SPSSODescriptors[i].KeyDescriptors {
-			if k.Use != "encryption" {
-				keep = append(keep, k)
-			}
+		if cur, ok := nextKeyDescriptor(rt.cfg.Certificate); ok {
+			keep = append(keep, cur)
+		}
+		// While the signing key is being rotated the next certificate is
+		// published beside the current one.
+		if next, ok := nextKeyDescriptor(rt.cfg.NextCertificate); ok {
+			keep = append(keep, next)
 		}
 		md.SPSSODescriptors[i].KeyDescriptors = keep
+		md.SPSSODescriptors[i].SingleLogoutServices = []crewjamsaml.Endpoint{
+			{Binding: crewjamsaml.HTTPRedirectBinding, Location: slo},
+			{Binding: crewjamsaml.HTTPPostBinding, Location: slo},
+		}
 	}
 	return xml.MarshalIndent(md, "", "  ")
 }
@@ -673,7 +694,7 @@ func (s *Service) OIDCComplete(ctx context.Context, slug, binding, sessionToken 
 	var c claimed
 	switch kind {
 	case KindOIDC:
-		var sub string
+		var sub, access string
 		var raw map[string]json.RawMessage
 		if multiTenant(rt.cfg.Issuer) {
 			tf, err := s.tenantFlowFor(rt)
@@ -690,14 +711,15 @@ func (s *Service) OIDCComplete(ctx context.Context, slug, binding, sessionToken 
 				s.log.Warn("sign-in failed: the code or ID token was rejected", "provider", slug, "reason", reason)
 				return fail("idp_error")
 			}
-			sub, raw = v.subject, v.claims
+			sub, raw, access = v.subject, v.claims, v.access
 		} else {
 			prov, err := s.oidcFor(ctx, rt)
 			if err != nil {
 				s.log.Error("OpenID Connect provider unavailable", "provider", slug, "reason", oidcReason(err))
 				return fail("provider_unavailable")
 			}
-			a, err := prov.Complete(ctx, state, code, e.state)
+			cctx, capture := withTokenCapture(ctx)
+			a, err := prov.Complete(cctx, state, code, e.state)
 			if err != nil {
 				s.log.Warn("sign-in failed: the code or ID token was rejected", "provider", slug, "reason", oidcReason(err))
 				return fail("idp_error")
@@ -706,12 +728,15 @@ func (s *Service) OIDCComplete(ctx context.Context, slug, binding, sessionToken 
 				s.log.Warn("sign-in failed: unusable claims", "provider", slug, "reason", "the claims are not a JSON object")
 				return fail("idp_error")
 			}
-			sub = a.Subject
+			sub, access = a.Subject, capture.token()
 		}
 		var err error
 		if c, err = identityFromClaims(rt, sub, raw); err != nil {
 			s.log.Warn("sign-in failed: unusable claims", "provider", slug, "reason", err.Error())
 			return fail("idp_error")
+		}
+		if code := s.oidcEnrich(ctx, rt, &c, sub, raw, access); code != "" {
+			return fail(code)
 		}
 		if c.name == "" && rt.row.Template == TemplateApple {
 			// Apple sends the name once, beside the token (the form's user),
@@ -815,6 +840,15 @@ func (s *Service) SAMLComplete(ctx context.Context, slug string, r *http.Request
 	r2 := r.Clone(ctx)
 	r2.URL = acsURL
 	a, err := prov.ValidateResponse(ctx, r2, ids)
+	if err != nil && samlCode(err) == "saml_assertion_rejected" {
+		// A signature that does not verify may be the identity provider's key
+		// changed: a provider set up from a metadata address reads it again (at
+		// most once a minute) and the response is checked once more.
+		if rt2, prov2 := s.refetchedSAML(ctx, rt); prov2 != nil {
+			rt, prov = rt2, prov2
+			a, err = prov.ValidateResponse(ctx, r2, ids)
+		}
+	}
 	if err != nil {
 		code := samlCode(err)
 		s.log.Warn("SAML response refused", "provider", slug, "code", code, "reason", sanitizeLog(err.Error()))
@@ -835,6 +869,7 @@ func (s *Service) SAMLComplete(ctx context.Context, slug string, r *http.Request
 	} else if err != nil {
 		return fail("saml_assertion_rejected")
 	}
+	c.samlSess = samlSessionOf(a)
 	return s.finishSSO(ctx, rt, e, c, sessionToken, ip, clear)
 }
 
@@ -934,6 +969,8 @@ type claimed struct {
 	labelOverride string
 	// groups is what the sign-in said about the person's groups (3.2).
 	groups groupClaim
+	// samlSess is what a SAML sign-in recorded of its assertion, for single logout.
+	samlSess *store.SAMLSession
 	// unresolved are the configured paths of a plain OAuth 2.0 provider that
 	// found nothing in the userinfo answer (a test sign-in tells them).
 	unresolved []string
@@ -1114,6 +1151,15 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		tok, err = s.issueScopedSession(ctx, user.ID, "sso:"+slug, only)
 	} else {
 		tok, err = s.issueSession(ctx, user.ID, false, "sso:"+slug)
+	}
+	if err == nil && c.samlSess != nil {
+		// What single logout finds the session by, written with it: a session
+		// the identity provider could not end is not kept.
+		x := *c.samlSess
+		x.SessionID, x.ProviderID = hashToken(tok), rt.row.ID
+		if err = store.InsertSAMLSession(ctx, s.st.Q(), x); err != nil {
+			s.endSession(ctx, x.SessionID, "", "")
+		}
 	}
 	if err != nil {
 		s.log.Error("could not start a session", "error", err)

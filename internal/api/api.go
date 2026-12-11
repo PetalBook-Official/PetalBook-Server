@@ -595,14 +595,14 @@ func fromIdentityProvider(r *http.Request) bool {
 			if len(parts) == 3 && parts[1] != "" && (parts[0] == "oidc" || parts[0] == "github" || parts[0] == "oauth2") && parts[2] == "callback" {
 				return true
 			}
-			if len(parts) == 3 && parts[0] == "saml" && parts[1] != "" && parts[2] == "metadata" {
+			if len(parts) == 3 && parts[0] == "saml" && parts[1] != "" && (parts[2] == "metadata" || parts[2] == "slo") {
 				return true
 			}
 		}
 	case http.MethodPost:
 		if rest, ok := strings.CutPrefix(p, "/api/auth/saml/"); ok {
 			parts := strings.Split(rest, "/")
-			return len(parts) == 2 && parts[0] != "" && parts[1] == "acs"
+			return len(parts) == 2 && parts[0] != "" && (parts[1] == "acs" || parts[1] == "slo")
 		}
 		// An OpenID Connect provider's answer posted by form_post (Apple's).
 		if rest, ok := strings.CutPrefix(p, "/api/auth/oidc/"); ok {

@@ -61,6 +61,10 @@ type GroupsCfg struct {
 	// compared with anything and never read at sign-in. Only the values in
 	// Map, Allow and AdminGroups keep one.
 	Labels map[string]string `json:"labels"`
+	// Overage (OpenID Connect, Entra ID only): "graph" reads the groups of a
+	// token that only points at them (_claim_names, hasgroups) from Microsoft
+	// Graph with the sign-in's access token; "" counts them as missing.
+	Overage string `json:"overage,omitempty"`
 }
 
 // groupsView is the setting with its defaults filled in, never nil slices.
@@ -68,7 +72,7 @@ func groupsView(kind string, g *GroupsCfg) GroupsCfg {
 	v := GroupsCfg{Missing: missingKeep, Map: []GroupMapEntry{}, Allow: []string{}, AdminGroups: []string{}, Labels: map[string]string{}}
 	if g != nil {
 		maps.Copy(v.Labels, g.Labels)
-		v.Enabled, v.Claim = g.Enabled, g.Claim
+		v.Enabled, v.Claim, v.Overage = g.Enabled, g.Claim, g.Overage
 		if g.Missing != "" {
 			v.Missing = g.Missing
 		}
@@ -103,6 +107,8 @@ type groupsInput struct {
 	// AdminGroups is GroupsCfg.AdminGroups.
 	AdminGroups *[]string          `json:"adminGroups"`
 	Labels      *map[string]string `json:"labels"`
+	// Overage is GroupsCfg.Overage.
+	Overage *string `json:"overage"`
 }
 
 // GitHub's group values are ids, never names (a login can be taken by someone
@@ -325,6 +331,20 @@ func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput, ca
 			}
 		}
 	}
+	if in.Overage != nil {
+		switch *in.Overage {
+		case "", overageGraph:
+		default:
+			return providerInvalid("groups.overage is graph or empty.")
+		}
+		if *in.Overage != g.Overage {
+			mark("overage")
+		}
+		g.Overage = *in.Overage
+	}
+	if g.Overage != "" && (kind != KindOIDC || !s.isEntraIssuer(b.cfg.Issuer)) {
+		return providerInvalid("groups.overage is for an Entra ID provider (its issuer is on login.microsoftonline.com or a national cloud's host).")
+	}
 	if (g.Enabled || len(g.Allow) > 0 || len(g.AdminGroups) > 0) && kind == KindSAML && g.Claim == "" {
 		return providerInvalid("groups.claim is the name of the SAML attribute that holds the groups.")
 	}
@@ -400,12 +420,16 @@ func oidcGroupClaim(cfg *GroupsCfg, raw map[string]json.RawMessage) groupClaim {
 		}
 	}
 	if !gc.present {
-		// Entra ID names the claim in _claim_names instead of sending it.
+		// Entra ID names the claim in _claim_names instead of sending it, or
+		// (the implicit flow) says hasgroups.
 		var names map[string]json.RawMessage
 		if cn, ok := raw["_claim_names"]; ok && json.Unmarshal(cn, &names) == nil {
 			if _, over := names[name]; over {
 				gc.overage = true
 			}
+		}
+		if claimTrue(raw, "hasgroups") {
+			gc.overage = true
 		}
 	}
 	return gc

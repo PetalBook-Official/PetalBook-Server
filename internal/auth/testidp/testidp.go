@@ -47,12 +47,20 @@ type IdP struct {
 	// endpoint is given is good (instead of comparing it with ClientSecret):
 	// for a secret that changes, such as Apple's signed one.
 	CheckSecret func(secret string) bool
+	// Userinfo, when set, makes the provider advertise and serve a userinfo
+	// endpoint: it is given the claims of the user the access token was issued
+	// for and answers a status and the document (tests).
+	Userinfo func(user Claims) (int, map[string]any)
 
 	key *rsa.PrivateKey
 	kid string
 
 	mu    sync.Mutex
 	codes map[string]code
+	// tokens are the access tokens issued, by value, with the user's claims;
+	// userinfoCalls counts the requests the userinfo endpoint answered.
+	tokens        map[string]Claims
+	userinfoCalls int
 }
 
 type code struct {
@@ -89,7 +97,7 @@ func New(issuer, clientID, secret string, redirectURIs ...string) *IdP {
 	key := signingKey()
 	return &IdP{
 		Issuer: issuer, ClientID: clientID, ClientSecret: secret, RedirectURIs: redirectURIs,
-		key: key, kid: "testidp-1", codes: map[string]code{}, Users: map[string]Claims{},
+		key: key, kid: "testidp-1", codes: map[string]code{}, tokens: map[string]Claims{}, Users: map[string]Claims{},
 	}
 }
 
@@ -100,11 +108,45 @@ func (p *IdP) Handler() http.Handler {
 	mux.HandleFunc("GET /keys", p.keys)
 	mux.HandleFunc("GET /authorize", p.authorize)
 	mux.HandleFunc("POST /token", p.token)
+	mux.HandleFunc("GET /userinfo", p.userinfo)
 	return mux
 }
 
+// UserOf is the user an access token was issued for.
+func (p *IdP) UserOf(access string) (Claims, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, ok := p.tokens[access]
+	return c, ok
+}
+
+// UserinfoCalls is how many requests the userinfo endpoint has answered.
+func (p *IdP) UserinfoCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.userinfoCalls
+}
+
+func (p *IdP) userinfo(w http.ResponseWriter, r *http.Request) {
+	access, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	user, known := p.UserOf(access)
+	if p.Userinfo == nil || !ok || !known {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	p.mu.Lock()
+	p.userinfoCalls++
+	p.mu.Unlock()
+	status, body := p.Userinfo(user)
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+		return
+	}
+	writeJSON(w, body)
+}
+
 func (p *IdP) discovery(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{
+	doc := map[string]any{
 		"issuer":                                p.Issuer,
 		"authorization_endpoint":                p.Issuer + "/authorize",
 		"token_endpoint":                        p.Issuer + "/token",
@@ -114,7 +156,11 @@ func (p *IdP) discovery(w http.ResponseWriter, r *http.Request) {
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
 		"code_challenge_methods_supported":      []string{"S256"},
-	})
+	}
+	if p.Userinfo != nil {
+		doc["userinfo_endpoint"] = p.Issuer + "/userinfo"
+	}
+	writeJSON(w, doc)
 }
 
 func (p *IdP) keys(w http.ResponseWriter, r *http.Request) {
@@ -246,7 +292,11 @@ func (p *IdP) token(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	writeJSON(w, map[string]any{"access_token": newCode(), "token_type": "Bearer", "expires_in": 3600, "id_token": idToken})
+	access := newCode()
+	p.mu.Lock()
+	p.tokens[access] = c.claims
+	p.mu.Unlock()
+	writeJSON(w, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "id_token": idToken})
 }
 
 func oauthErr(w http.ResponseWriter, code string) {

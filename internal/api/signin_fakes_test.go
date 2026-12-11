@@ -258,7 +258,10 @@ func newFakeSAML(t *testing.T, sha1 bool) *fakeSAML {
 	s.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/metadata" {
 			w.Header().Set("Content-Type", "application/samlmetadata+xml")
-			w.Write([]byte(s.metadata))
+			s.mu.Lock()
+			m := s.metadata
+			s.mu.Unlock()
+			w.Write([]byte(m))
 			return
 		}
 		http.NotFound(w, r)
