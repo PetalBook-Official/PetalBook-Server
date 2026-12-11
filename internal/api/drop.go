@@ -38,7 +38,7 @@ func init() {
 var dropRoutes = []route{
 	{"GET", "/api/drop", signedIn.always(), true, false, false, (*server).listDrop},
 	{"POST", "/api/drop", signedIn.always(), true, false, false, (*server).addDrop},
-	{"POST", "/api/drop/files", signedIn.always(), true, false, true, (*server).uploadDrop},
+	{"POST", "/api/drop/files", signedIn.always(), true, false, true, unlessCritical("upload_attachment", (*server).uploadDrop)},
 	{"GET", "/api/drop/events", signedIn.always(), true, false, false, (*server).dropEvents},
 	{"PUT", "/api/drop/expiry", signedIn.always(), true, false, false, (*server).putDropExpiry},
 	{"PATCH", "/api/drop/{id}", signedIn.always(), true, false, false, (*server).patchDrop},
@@ -96,6 +96,27 @@ func dropLock(user string) *sync.Mutex {
 	h := fnv.New32a()
 	h.Write([]byte(user))
 	return &dropLocks[h.Sum32()%uint32(len(dropLocks))]
+}
+
+// dropMoveLocks serialise one person's moves to the inbox inside this process (as dropLocks do additions, but apart from
+// them: a move holds its lock for the commits of a page). The second of two moves of one item waits, then finds it gone.
+var dropMoveLocks [64]sync.Mutex
+
+func dropMoveLock(user string) *sync.Mutex {
+	h := fnv.New32a()
+	h.Write([]byte(user))
+	return &dropMoveLocks[h.Sum32()%uint32(len(dropMoveLocks))]
+}
+
+// dropHooks are called at named points of a person's drop-area requests, for the tests ("unpin", "body"; see
+// SetDropHook in export_test.go).
+var dropHooks sync.Map
+
+func dropHook(user, point string) error {
+	if f, ok := dropHooks.Load(user); ok {
+		return f.(func(string) error)(point)
+	}
+	return nil
 }
 
 // dropImages are the types a file may be shown inline as: by its first bytes, never by its name.
@@ -273,6 +294,7 @@ func (s *server) insertDrop(c *call, it store.DropItem) {
 	if err != nil && s.dropIsFull(err) {
 		if gone, derr := store.DeleteExpiredDrop(ctx, s.opt.Store.Q(), it.UserID, s.now().UTC(), 500); derr == nil && len(gone) > 0 {
 			s.spaces.RemoveDropItems(gone)
+			s.drops.hub.publish(it.UserID, "resync", "", "")
 			err = s.addDropRow(ctx, it)
 		}
 	}
@@ -403,6 +425,7 @@ func (s *server) uploadDrop(c *call) {
 		if err != nil && s.dropIsFull(err) {
 			if gone, derr := store.DeleteExpiredDrop(ctx, s.opt.Store.Q(), user, s.now().UTC(), 500); derr == nil && len(gone) > 0 {
 				s.spaces.RemoveDropItems(gone)
+				s.drops.hub.publish(user, "resync", "", "")
 				err = s.addDropRow(ctx, it)
 			}
 		}
@@ -491,15 +514,26 @@ func (s *server) patchDrop(c *call) {
 		return
 	}
 	ctx, now := c.r.Context(), s.now().UTC()
-	var until time.Time
-	if !*req.Pinned {
-		var err error
-		if until, err = s.dropExpiry(ctx, it.UserID, now); err != nil {
-			s.fail(c.w, err)
-			return
+	// An unpin reads the person's expiry in the same step, under the same lock, as the change of it writes in.
+	var out store.DropItem
+	err := store.WithDropLock(ctx, s.opt.Store.Q(), it.UserID, func(q store.Q) error {
+		var until time.Time
+		if !*req.Pinned {
+			days, err := store.DropExpiryDays(ctx, q, it.UserID)
+			if err != nil {
+				return err
+			}
+			if days > 0 {
+				until = now.Add(time.Duration(days) * 24 * time.Hour)
+			}
+			if err := dropHook(it.UserID, "unpin"); err != nil {
+				return err
+			}
 		}
-	}
-	out, err := store.SetDropPinned(ctx, s.opt.Store.Q(), it.UserID, it.ID, *req.Pinned, until)
+		var err error
+		out, err = store.SetDropPinned(ctx, q, it.UserID, it.ID, *req.Pinned, now, until)
+		return err
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such item.")
 		return
@@ -549,6 +583,8 @@ func (s *server) putDropExpiry(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// The expiry of every unpinned item changed, and the ones past the new time are gone from the list.
+	s.drops.hub.publish(c.user().ID, "resync", "", "")
 	writeJSON(c.w, http.StatusOK, map[string]int{"expiryDays": *req.Days})
 }
 
@@ -621,8 +657,18 @@ func filenameStar(n string) string {
 // dropToInbox is POST /api/drop/{id}/inbox: the item becomes a page in the inbox of the person's personal space, and is
 // deleted once the page is committed.
 func (s *server) dropToInbox(c *call) {
+	// One move of a person's at a time, and the item is looked up inside it: of two moves of one item the second finds it
+	// gone (404), and no second page is made.
+	mu := dropMoveLock(c.user().ID)
+	mu.Lock()
+	defer mu.Unlock()
 	it, ok := s.dropItemOfCaller(c)
 	if !ok {
+		return
+	}
+	// A file is an attachment of the page it becomes, and is refused in the critical band like any other (a text is a text
+	// save, which never is).
+	if it.Kind == "file" && s.refuseCritical(c, "upload_attachment") {
 		return
 	}
 	ctx := c.r.Context()
@@ -717,9 +763,27 @@ func (s *server) dropFileToPage(c *call, h *spaces.Handle, author space.Author, 
 	if dropImages[it.Type] {
 		link = "!" + link
 	}
-	return h.Space.Update(author, p.ID, p.Rev, func(meta page.Meta, body string) (page.Meta, string, error) {
+	// The page is made and the file stored; the body that links the file is the third commit. When it fails the page is
+	// taken out again, so that a second move does not make a second page (the file stays in the attachments of the space
+	// that no page names, which the space's own cleanup removes).
+	if err := dropHook(it.UserID, "body"); err != nil {
+		return nil, s.dropUndoPage(h, author, p.ID, err)
+	}
+	out, err := h.Space.Update(author, p.ID, p.Rev, func(meta page.Meta, body string) (page.Meta, string, error) {
 		return meta, link + "\n", nil
 	})
+	if err != nil {
+		return nil, s.dropUndoPage(h, author, p.ID, err)
+	}
+	return out, nil
+}
+
+// dropUndoPage deletes a page a move made and could not finish, and returns the error that stopped the move.
+func (s *server) dropUndoPage(h *spaces.Handle, author space.Author, id string, cause error) error {
+	if err := h.Space.Delete(author, id); err != nil {
+		s.log.Warn("could not delete the page of a move to the inbox that failed", "error", err)
+	}
+	return cause
 }
 
 func dropTitle(t string) page.Meta {

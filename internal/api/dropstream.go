@@ -16,8 +16,12 @@ import (
 const (
 	// dropStreamsMax is how many streams one person has open at most: the oldest closes when another opens.
 	dropStreamsMax = 8
-	// dropStreamAge is how long a stream lives: a sign-out or a disabled account ends one at the next reconnect.
+	// dropStreamAge is how long a stream lives at most: whatever else fails, a sign-out or a disabled account ends one
+	// at the next reconnect.
 	dropStreamAge = 10 * time.Minute
+	// dropRecheck is how often a stream asks again whether its session and person are still good (one lookup in the
+	// session cache, which a sign-out and a disabled account evict).
+	dropRecheck = time.Minute
 	// dropPing is how often a comment is sent, so that a proxy keeps the connection and a dead client is found.
 	dropPing = 25 * time.Second
 	// dropStreamBuffer is how many events a stream holds for a slow reader before it is told to ask again.
@@ -34,7 +38,9 @@ type dropSub struct {
 	done chan struct{}
 	// lost: an event was dropped for want of room: the stream says resync before the next one.
 	lost atomic.Bool
-	once sync.Once
+	// evicted: the stream was closed to make room for the person's newest one.
+	evicted atomic.Bool
+	once    sync.Once
 }
 
 func (s *dropSub) close() { s.once.Do(func() { close(s.done) }) }
@@ -57,6 +63,7 @@ func (h *dropHub) subscribe(user string) (sub *dropSub, unsubscribe func(), ok b
 	}
 	l := h.subs[user]
 	if len(l) >= dropStreamsMax {
+		l[0].evicted.Store(true)
 		l[0].close()
 		l = l[1:]
 	}
@@ -92,6 +99,13 @@ func (h *dropHub) publish(user, op, id, kind string) {
 	}
 }
 
+// resyncUsers tells the streams of each person that what they hold may have changed (the sweep deleted their items).
+func (h *dropHub) resyncUsers(users []string) {
+	for _, u := range users {
+		h.publish(u, "resync", "", "")
+	}
+}
+
 // close ends every stream (the server is stopping) and refuses new ones.
 func (h *dropHub) close() {
 	h.mu.Lock()
@@ -113,6 +127,16 @@ func (s *server) dropEvents(c *call) {
 		return
 	}
 	defer unsubscribe()
+	// The session the stream was opened with: asked about again every dropRecheck, so that a revoked session or a
+	// disabled person does not keep hearing the drop area for the rest of the stream's life.
+	cookie := ""
+	if ck, err := c.r.Cookie(s.auth.SessionCookieName()); err == nil {
+		cookie = ck.Value
+	}
+	every := s.opt.DropRecheck
+	if every <= 0 {
+		every = dropRecheck
+	}
 	rc := http.NewResponseController(c.w)
 	h := c.w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -132,21 +156,39 @@ func (s *server) dropEvents(c *call) {
 	defer ping.Stop()
 	age := time.NewTimer(dropStreamAge)
 	defer age.Stop()
+	recheck := time.NewTicker(every)
+	defer recheck.Stop()
 	for {
 		select {
 		case <-c.r.Context().Done():
 			return
 		case <-sub.done:
+			// Pushed out by the person's newest stream: said, so that the page does not open another at once (which
+			// would push out one of the others, and so on round).
+			if sub.evicted.Load() {
+				send("event: evicted\ndata: {}\n\n")
+			}
 			return
 		case <-age.C:
 			return
+		case <-recheck.C:
+			if _, err := s.auth.Authenticate(c.r.Context(), cookie); err != nil {
+				return
+			}
 		case <-ping.C:
 			if !send(": ping\n\n") {
 				return
 			}
 		case ev := <-sub.ch:
-			if sub.lost.Swap(false) && !send("event: resync\ndata: {}\n\n") {
+			lost := sub.lost.Swap(false)
+			if lost && !send("event: resync\ndata: {}\n\n") {
 				return
+			}
+			if ev.op == "resync" {
+				if !lost && !send("event: resync\ndata: {}\n\n") {
+					return
+				}
+				continue
 			}
 			if !send("event: %s\ndata: {\"id\":%q,\"kind\":%q}\n\n", ev.op, ev.id, ev.kind) {
 				return

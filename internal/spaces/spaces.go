@@ -377,6 +377,8 @@ type Manager struct {
 	single    *space.Space
 	// draftRefs reads the files the saved drafts name (SetDraftRefs).
 	draftRefs atomic.Pointer[DraftRefs]
+	// dropSwept is told whose drop-area items a sweep deleted (SetDropSwept).
+	dropSwept atomic.Pointer[func(users []string)]
 	// singleInbox is the inbox folder of the one space of single-user mode.
 	singleInbox string
 	log         *slog.Logger

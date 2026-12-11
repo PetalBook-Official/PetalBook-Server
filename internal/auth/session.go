@@ -378,6 +378,12 @@ func (s *Service) endSession(ctx context.Context, id, userID, reason string) {
 	if err != nil {
 		s.log.Warn("could not delete a session", "error", err)
 	}
+	// Again, now that the row is gone: a request that looked the session up between the first eviction and the delete
+	// found the row and cached it, and would be trusted for CacheTTL.
+	s.cmu.Lock()
+	s.gen++
+	delete(s.sessions, id)
+	s.cmu.Unlock()
 }
 
 // evictUser forgets the cached user and every cached session of the user

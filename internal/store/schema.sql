@@ -2077,7 +2077,10 @@ CREATE TABLE drop_items (
   bytes   BIGINT NOT NULL,
   pinned  BIGINT NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
   expires BIGINT NOT NULL DEFAULT 0,
-  created BIGINT NOT NULL
+  created BIGINT NOT NULL,
+  -- When the item's days began: when it was made, or when it was last unpinned. A change of the person's expiry
+  -- counts from here, so that an item unpinned lately keeps its fresh start.
+  fresh   BIGINT NOT NULL
 );
 -- The person's list: pinned first, then newest first (one range of this index).
 CREATE INDEX drop_items_list ON drop_items(user_id, pinned DESC, id DESC);

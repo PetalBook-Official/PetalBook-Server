@@ -85,7 +85,7 @@ func TestDropItemsAreTheirPersonsAlone(t *testing.T) {
 		if _, err := store.GetDropItem(ctx, st.Q(), "U2", it.ID, now); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("get: %v", err)
 		}
-		if _, err := store.SetDropPinned(ctx, st.Q(), "U2", it.ID, true, time.Time{}); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.SetDropPinned(ctx, st.Q(), "U2", it.ID, true, dropBase, time.Time{}); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("pin: %v", err)
 		}
 		if _, err := store.DeleteDropItem(ctx, st.Q(), "U2", it.ID); !errors.Is(err, store.ErrNotFound) {
@@ -211,11 +211,52 @@ func TestDropExpiryIsPerItemAndChangingItRewritesTheUnpinned(t *testing.T) {
 		}
 		// Pinning clears the time; unpinning sets the one the caller computed.
 		until := dropBase.Add(2 * day)
-		if g, err := store.SetDropPinned(ctx, st.Q(), "U1", a.ID, true, time.Time{}); err != nil || !g.Pinned || !g.Expires.IsZero() {
+		if g, err := store.SetDropPinned(ctx, st.Q(), "U1", a.ID, true, dropBase, time.Time{}); err != nil || !g.Pinned || !g.Expires.IsZero() {
 			t.Fatalf("%+v %v", g, err)
 		}
-		if g, err := store.SetDropPinned(ctx, st.Q(), "U1", a.ID, false, until); err != nil || g.Pinned || !g.Expires.Equal(until) {
+		if g, err := store.SetDropPinned(ctx, st.Q(), "U1", a.ID, false, dropBase, until); err != nil || g.Pinned || !g.Expires.Equal(until) {
 			t.Fatalf("%+v %v", g, err)
+		}
+	})
+}
+
+func TestDropExpiryCountsFromWhenAnItemWasMadeOrLastUnpinned(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "U1", "u1", "member")
+		day := 24 * time.Hour
+		it := dropRow("U1", "text", 3, dropBase)
+		it.Expires = dropBase.Add(7 * day)
+		if err := store.AddDropItem(ctx, st.Q(), it, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		// Pinned, then unpinned three days on: its days begin again there, and one day from then is its expiry.
+		later := dropBase.Add(3 * day)
+		if _, err := store.SetDropPinned(ctx, st.Q(), "U1", it.ID, true, dropBase.Add(day), time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SetDropPinned(ctx, st.Q(), "U1", it.ID, false, later, later.Add(7*day)); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetDropExpiryDays(ctx, st.Q(), "U1", 1); err != nil {
+			t.Fatal(err)
+		}
+		g, err := store.GetDropItem(ctx, st.Q(), "U1", it.ID, later)
+		if err != nil || !g.Expires.Equal(later.Add(day)) {
+			t.Fatalf("%v %v: one day from the unpinning is %v", g.Expires, err, later.Add(day))
+		}
+		// A pin alone leaves the start where it was.
+		if _, err := store.SetDropPinned(ctx, st.Q(), "U1", it.ID, true, later.Add(day), time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SetDropPinned(ctx, st.Q(), "U1", it.ID, false, later.Add(2*day), later.Add(3*day)); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetDropExpiryDays(ctx, st.Q(), "U1", 30); err != nil {
+			t.Fatal(err)
+		}
+		if g, _ = store.GetDropItem(ctx, st.Q(), "U1", it.ID, later); !g.Expires.Equal(later.Add(2 * day).Add(30 * day)) {
+			t.Fatalf("%v", g.Expires)
 		}
 	})
 }

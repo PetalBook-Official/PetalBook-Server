@@ -59,6 +59,9 @@ type Options struct {
 	// shows it instead of the commit's time.
 	BuildTime string
 	MaxBody   int64 // bytes; DefaultMaxBody when 0
+	// DropRecheck is how often an open drop-area stream asks again whether its session and person are still good
+	// (a minute when 0).
+	DropRecheck time.Duration
 	// MaxUpload is the largest file accepted as an upload, in bytes;
 	// DefaultMaxUpload when 0.
 	MaxUpload int64
@@ -285,6 +288,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // services and the database under it are closed; it may be called again.
 func (h *Handler) Close() { h.s.close() }
 
+// CloseStreams ends the open drop-area streams and refuses new ones. The server calls it as its shutdown begins: a
+// stream is a request that never ends by itself, so http.Server.Shutdown would wait for it to the end of its grace.
+func (h *Handler) CloseStreams() { h.s.drops.hub.close() }
+
 // goBg runs f in the background, tracked: Close cancels its context and waits
 // for it, so nothing runs on after the handler is closed (into spaces and a
 // database that are closed next). It reports false, without running f, when
@@ -410,6 +417,10 @@ func New(opt Options) *Handler {
 	s.searches.now, s.searches.budget, s.searches.parallel = opt.SearchNow, opt.SearchBudget, opt.SearchParallel
 	now := func() time.Time { return s.now() }
 	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
+	if opt.Spaces != nil {
+		// The daily cleanup of the drop area tells the streams of the people whose items it deleted.
+		opt.Spaces.SetDropSwept(s.drops.hub.resyncUsers)
+	}
 	if opt.Spaces != nil && opt.Drafts != nil {
 		// What the drafts name is not unreferenced (attachments no page refers to).
 		opt.Spaces.SetDraftRefs(opt.Drafts.AssetRefs)

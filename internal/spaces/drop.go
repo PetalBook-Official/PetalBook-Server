@@ -49,6 +49,16 @@ func (m *Manager) RemoveDropItems(items []store.DropItem) {
 	}
 }
 
+// SetDropSwept gives the manager the function the sweep tells, after each batch, whose items it deleted (the streams of
+// those people ask the list again). It is called with at most dropBatch distinct people and must not wait.
+func (m *Manager) SetDropSwept(f func(users []string)) {
+	if f == nil {
+		m.dropSwept.Store(nil)
+		return
+	}
+	m.dropSwept.Store(&f)
+}
+
 // SweepDrop is the daily cleanup of the drop area.
 func (m *Manager) SweepDrop(ctx context.Context) error {
 	q := m.opt.Store.Q()
@@ -58,6 +68,17 @@ func (m *Manager) SweepDrop(ctx context.Context) error {
 			return err
 		}
 		m.RemoveDropItems(items)
+		if f := m.dropSwept.Load(); f != nil && len(items) > 0 {
+			seen := map[string]bool{}
+			var users []string
+			for _, it := range items {
+				if !seen[it.UserID] {
+					seen[it.UserID] = true
+					users = append(users, it.UserID)
+				}
+			}
+			(*f)(users)
+		}
 		if len(items) < dropBatch {
 			break
 		}

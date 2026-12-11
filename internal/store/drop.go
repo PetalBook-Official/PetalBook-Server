@@ -108,8 +108,8 @@ func AddDropItem(ctx context.Context, q Q, it DropItem, maxBytes int64) error {
 			pinned = 1
 			it.Expires = time.Time{}
 		}
-		_, err = q.Exec(ctx, `INSERT INTO drop_items(`+dropColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			it.ID, it.UserID, it.Kind, it.Text, it.URL, it.Title, it.Name, it.Type, it.Bytes, pinned, dropExpiresMS(it.Expires), ms(it.Created))
+		_, err = q.Exec(ctx, `INSERT INTO drop_items(`+dropColumns+`, fresh) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			it.ID, it.UserID, it.Kind, it.Text, it.URL, it.Title, it.Name, it.Type, it.Bytes, pinned, dropExpiresMS(it.Expires), ms(it.Created), ms(it.Created))
 		return err
 	})
 }
@@ -161,14 +161,26 @@ func ListDropItems(ctx context.Context, q Q, user, cursor string, limit int, now
 	return out, rows.Err()
 }
 
-// SetDropPinned pins or unpins one of the person's items. A pinned item has no expiry; an unpinned one gets unpinnedUntil
-// (zero for never). ErrNotFound for an item that is not the person's, is gone or has expired.
-func SetDropPinned(ctx context.Context, q Q, user, id string, pinned bool, unpinnedUntil time.Time) (DropItem, error) {
-	p, exp := int64(0), dropExpiresMS(unpinnedUntil)
-	if pinned {
-		p, exp = 1, 0
+// WithDropLock runs f in one transaction that holds the person's lock, the one an addition and a change of their expiry
+// take: what f reads of the person's drop area (their expiry) is still true when it writes. f must use the q it is given.
+func WithDropLock(ctx context.Context, q Q, user string, f func(q Q) error) error {
+	return atomically(ctx, q, func(q Q) error {
+		if err := lockRow(ctx, q, "users", user); err != nil {
+			return err
+		}
+		return f(q)
+	})
+}
+
+// SetDropPinned pins or unpins one of the person's items, at now. A pinned item has no expiry; an unpinned one gets
+// unpinnedUntil (zero for never) and its days begin again at now (a later change of the expiry counts from there).
+// ErrNotFound for an item that is not the person's, is gone or has expired.
+func SetDropPinned(ctx context.Context, q Q, user, id string, pinned bool, now, unpinnedUntil time.Time) (DropItem, error) {
+	stmt, args := `UPDATE drop_items SET pinned = 0, expires = ?, fresh = ? WHERE id = ? AND user_id = ? RETURNING `+dropColumns, []any{dropExpiresMS(unpinnedUntil), ms(now), id, user}
+	if pinned { // a pin leaves the start where it was
+		stmt, args = `UPDATE drop_items SET pinned = 1, expires = 0 WHERE id = ? AND user_id = ? RETURNING `+dropColumns, []any{id, user}
 	}
-	it, err := scanDrop(q.QueryRow(ctx, `UPDATE drop_items SET pinned = ?, expires = ? WHERE id = ? AND user_id = ? RETURNING `+dropColumns, p, exp, id, user))
+	it, err := scanDrop(q.QueryRow(ctx, stmt, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return DropItem{}, ErrNotFound
 	}
@@ -195,7 +207,8 @@ func DropExpiryDays(ctx context.Context, q Q, user string) (int, error) {
 }
 
 // SetDropExpiryDays stores the choice (0, 1, 7 or 30; ErrInvalidExpiry otherwise) and makes it the expiry of the
-// person's items that are not pinned, in one statement over their rows (at most DropMaxItems): created + days, or never.
+// person's items that are not pinned, in one statement over their rows (at most DropMaxItems): the item's start (when it was
+// made or last unpinned) + days, or never.
 func SetDropExpiryDays(ctx context.Context, q Q, user string, days int) error {
 	if days != 0 && days != 1 && days != 7 && days != 30 {
 		return ErrInvalidExpiry
@@ -211,7 +224,7 @@ func SetDropExpiryDays(ctx context.Context, q Q, user string, days int) error {
 			_, err := q.Exec(ctx, `UPDATE drop_items SET expires = 0 WHERE user_id = ? AND pinned = 0 AND expires <> 0`, user)
 			return err
 		}
-		_, err := q.Exec(ctx, `UPDATE drop_items SET expires = created + ? WHERE user_id = ? AND pinned = 0`, int64(days)*24*int64(time.Hour/time.Millisecond), user)
+		_, err := q.Exec(ctx, `UPDATE drop_items SET expires = fresh + ? WHERE user_id = ? AND pinned = 0`, int64(days)*24*int64(time.Hour/time.Millisecond), user)
 		return err
 	})
 }

@@ -84,6 +84,7 @@ var scopeAllowlist = map[string]string{
 	"DisabledSpaces":             "the server's set of disabled space ids, which is checked by id",
 	"AddFeedbackUpload":          "a person's own screenshot upload, by their id (the caller is the signed-in person): locks the person's row to count what they hold",
 	"AddDropItem":                "an item of the drop area, which belongs to the person alone (the caller is the signed-in person): locks the person's row to judge their total and count",
+	"WithDropLock":               "runs a step of the signed-in person's own drop area under their lock (the caller names the person), so that what it reads of their expiry holds when it writes",
 	"SetDropExpiryDays":          "the signed-in person's own choice of how long their drop area keeps an item: locks the person's row",
 	"FeedbackReaders":            "who is told of new feedback: the target the caller names (an organisation's administrators, or the site's), the sender left out",
 	"SiteAdminIDs":               "who administers the whole server, to tell them what is left on GitHub when nobody else can be told",
