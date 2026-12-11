@@ -158,6 +158,11 @@ const (
 	// which the feedback dialog offers for ideas and votes ("" for none).
 	FeedbackPublicURL = "feedback.publicUrl"
 
+	// WelcomeSpace is the space whose pages are copied into each new person's personal space (Core's docs/api.md,
+	// "Welcome pages"): a space id, "" for none. Site and tenant; a lock of the site's forces it everywhere. The
+	// check that the space exists and fits is the server's (internal/api/welcome.go).
+	WelcomeSpace = "welcome.space"
+
 	// StorageMode is where a tenant's new spaces may sync: on the server's
 	// storage, on a target of the person's own, or on a target of the tenant's.
 	StorageMode = "storage.mode"
@@ -432,6 +437,7 @@ func baseDefinitions() []*Def {
 		{Key: FeatureFeedback, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeedbackPublicURL, Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS,
 			ServerWide: "the project's discussion site is the server's"},
+		{Key: WelcomeSpace, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}},
 		{Key: FeatureTenancy, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "whether tenants besides the default one exist is the server's"},
 		{Key: FeaturePasskeys, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},

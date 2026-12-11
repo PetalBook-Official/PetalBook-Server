@@ -461,6 +461,20 @@ func WithUserAgent(ctx context.Context, ua string) context.Context {
 	return context.WithValue(ctx, userAgentKey{}, ua)
 }
 
+type signInLangKey struct{}
+
+// WithSignInLanguage says, for the sessions that start under ctx, the Accept-Language of the request that
+// starts them (the welcome pages are named in the person's language).
+func WithSignInLanguage(ctx context.Context, header string) context.Context {
+	return context.WithValue(ctx, signInLangKey{}, header)
+}
+
+// SignInLanguage is the header WithSignInLanguage put in ctx, "" when none.
+func SignInLanguage(ctx context.Context) string {
+	h, _ := ctx.Value(signInLangKey{}).(string)
+	return h
+}
+
 type clientKey struct{}
 
 // WithClient says, for the sessions that start under ctx, which client signs

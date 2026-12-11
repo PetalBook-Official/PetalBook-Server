@@ -153,3 +153,43 @@ func TestWaitIdleReturnsAfterAQueuedJobFails(t *testing.T) {
 		t.Fatalf("WaitIdle: %v", err)
 	}
 }
+
+// A class with Own slots has a cap on the server of its own: it never waits for
+// the settings' jobs (bulk actions, exports and moves), and they never wait for it.
+func TestAClassWithItsOwnCapIsCountedApartFromTheSettingsLimits(t *testing.T) {
+	t.Parallel()
+	own := Class{Name: "own", Own: 2}
+	f := newFix(t, storetest.Open(t, "sqlite"), Bulk, func(o *Options) {
+		o.MaxRunning = func() int { return 1 }
+		o.PerTenant = func(string) int { return 1 }
+	})
+	k := newKind(own)
+	f.r.Register("own", k)
+	enqueue := func(id, kind string) {
+		t.Helper()
+		f.clk.add(time.Millisecond)
+		if _, err := f.r.Enqueue(context.Background(), store.Job{ID: id, TenantID: store.DefaultTenantID, Kind: kind, Total: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue("B1", "test")
+	enqueue("O1", "own")
+	enqueue("O2", "own")
+	enqueue("O3", "own")
+	f.drain()
+	f.r.dispatch()
+	if got := f.running(); got != "B1,O1,O2" {
+		t.Fatalf("the bulk action runs at its limit of 1, two of the own class run beside it, the third waits: %s", got)
+	}
+	close(k.gate("O1"))
+	<-k.ended
+	<-f.r.wakeup
+	f.r.dispatch()
+	if got := f.running(); got != "B1,O2,O3" {
+		t.Fatalf("a slot of the own class is freed for O3: %s", got)
+	}
+	close(k.gate("O2"))
+	<-k.ended
+	close(k.gate("O3"))
+	<-k.ended
+}

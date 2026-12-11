@@ -29,7 +29,7 @@ func (s *server) failSetting(c *call, err error) {
 	switch se.Code {
 	case settings.CodeNotFound:
 		status = http.StatusNotFound
-	case settings.CodeConflict, settings.CodeLocked, settings.CodeRestricted, "mail_not_configured", "sso_only_with_registration", "needs_tenancy", "needs_mail":
+	case settings.CodeConflict, settings.CodeLocked, settings.CodeRestricted, "mail_not_configured", "sso_only_with_registration", "needs_tenancy", "needs_mail", "welcome_too_large":
 		status = http.StatusConflict
 	}
 	writeError(c.w, status, se.Code, se.Msg)
@@ -279,6 +279,10 @@ func (s *server) adminPutSetting(c *call) {
 		s.failSetting(c, err)
 		return
 	}
+	if err := s.beforeWelcome(ctx, "", true, key, ch); err != nil {
+		s.failSetting(c, err)
+		return
+	}
 	if !s.capabilityGate(c, key, "", ch, tok) {
 		return
 	}
@@ -387,6 +391,10 @@ func (s *server) adminPutTenantSetting(c *call) {
 	// What the site locks is refused as locked, before anything else is asked of it.
 	if before.Site.Lower.Mode != settings.Lock {
 		if err := s.beforeOpening(ctx, key, ch, false); err != nil {
+			s.failSetting(c, err)
+			return
+		}
+		if err := s.beforeWelcome(ctx, t.ID, c.siteWide(authz.TenantSettingsWrite), key, ch); err != nil {
 			s.failSetting(c, err)
 			return
 		}
