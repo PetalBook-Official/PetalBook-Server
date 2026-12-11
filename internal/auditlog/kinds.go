@@ -138,8 +138,11 @@ var registered = []Kind{
 	{Name: "group_created", Category: Admin},
 	{Name: "group_changed", Category: Admin},
 	{Name: "group_deleted", Category: Admin},
+	// Every change of a group's people ("via": admin, group_admin, scim, signin_sync, invite) and the marking of a
+	// group's administrators (5.10 part 4).
 	{Name: "group_member_added", Category: Admin},
 	{Name: "group_member_removed", Category: Admin},
+	{Name: "group_admin_changed", Category: Admin},
 	{Name: "group_members_batch", Category: Admin, AddressFields: []string{"results[].user"}},
 	{Name: "group_self_added", Category: Admin},
 	// An organisation's custom roles (docs/design/custom-roles.md, 2.6): made, changed (keys added and removed),
@@ -165,6 +168,11 @@ var registered = []Kind{
 	{Name: "space_group_added", Category: Admin},
 	{Name: "space_group_changed", Category: Admin},
 	{Name: "space_group_removed", Category: Admin},
+	// A person added to a space directly, given another role, or taken out or leaving ("via": member, admin,
+	// self, move, merge); in the organisation the space belongs to (5.10 part 4).
+	{Name: "space_member_added", Category: Admin},
+	{Name: "space_member_role_changed", Category: Admin},
+	{Name: "space_member_removed", Category: Admin},
 	{Name: "token_created", Category: Admin},
 	{Name: "token_revoked", Category: Admin},
 	{Name: "grant_created", Category: Admin},

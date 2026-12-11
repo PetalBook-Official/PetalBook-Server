@@ -30,6 +30,9 @@ const (
 	// ScopeSpace: one space. Space keys name the four permissions of
 	// internal/perm, which stays the bitset of the space level.
 	ScopeSpace
+	// ScopeGroup: one group. A key of it is held by a group's administrator on that group alone (the person's
+	// membership says so; no role, and no Subject, holds it).
+	ScopeGroup
 )
 
 func (s Scope) String() string {
@@ -40,6 +43,8 @@ func (s Scope) String() string {
 		return "tenant"
 	case ScopeSpace:
 		return "space"
+	case ScopeGroup:
+		return "group"
 	}
 	return "unknown"
 }
@@ -71,7 +76,7 @@ var (
 	frozen   bool
 )
 
-var namePattern = regexp.MustCompile(`^(site|tenant|space)(\.[a-z][a-zA-Z]*)+$`)
+var namePattern = regexp.MustCompile(`^(site|tenant|group|space)(\.[a-z][a-zA-Z]*)+$`)
 
 // Register adds a key. It is called at init and panics on a duplicate name, a
 // name that does not begin with its scope, or once the built-in roles have

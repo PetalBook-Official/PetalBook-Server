@@ -50,6 +50,15 @@ var (
 	ErrNotInGroup = errors.New("that user is not in this group")
 	// ErrViaGroup: someone who reaches a space only through groups cannot leave it.
 	ErrViaGroup = errors.New("you are in this space through a group")
+	// ErrGroupAdminViewer: a viewer of the organisation is not made the administrator of a group.
+	ErrGroupAdminViewer = errors.New("a viewer of the organisation cannot administer a group")
+	// ErrGroupRestricted: who is in the group is for the organisation's administrators.
+	ErrGroupRestricted = errors.New("only the organisation's administrators add people to a group that holds custom roles of the organisation or the right to manage a space or its members")
+	// ErrNotGroupAdmin: the person acting as the group's administrator is not one (any more).
+	ErrNotGroupAdmin = errors.New("you do not administer this group")
+	// ErrGroupAdminsOnly: a group's administrators are changed by the organisation's administrators
+	// (or by the group's own, when the organisation lets them appoint).
+	ErrGroupAdminsOnly = errors.New("only the organisation's administrators change a group's administrators")
 )
 
 // MissingUsersError is the answer to adding people who do not exist.
@@ -297,6 +306,10 @@ type GroupJoin struct {
 	// what the group reaches: the caller has asked for a reason and checked
 	// the takeover key (tenant.spaces.takeover).
 	Explicit bool
+	// GroupAdmin says By acts as the group's administrator, not the organisation's: the group must be one whose
+	// people they may change (ErrGroupRestricted otherwise), and Caller is not asked, as they hold no key of the
+	// organisation at all.
+	GroupAdmin bool
 	// Caller is the subject of the person adding, when the act is theirs to make: they must hold every key of the
 	// custom roles the group holds, or nobody is added (store.ErrOutranked, docs/design/custom-roles.md, 2.4).
 	// Nil for a sync.
@@ -340,6 +353,11 @@ func (m *Manager) AddGroupPeople(ctx context.Context, sc store.Scope, id string,
 		if g.Source != store.GroupLocal {
 			return ErrGroupSynced
 		}
+		if join.GroupAdmin {
+			if err := m.needGroupAdmin(ctx, q, g, join.By); err != nil {
+				return err
+			}
+		}
 		// The people must be of the group's own tenant: another tenant's person
 		// is reported as unknown, whoever asks.
 		have, err := store.ExistingUsers(ctx, q, store.InTenant(g.TenantID), want)
@@ -376,6 +394,11 @@ func (m *Manager) AddGroupPeople(ctx context.Context, sc store.Scope, id string,
 		}
 		// What the group gives is read here, in the transaction that adds: after the group's lock, so a role
 		// given to it meanwhile is seen.
+		if join.GroupAdmin {
+			if err := m.groupAdminMayChange(ctx, q, id); err != nil {
+				return err
+			}
+		}
 		if join.Caller != nil {
 			if err := store.CoverGroup(ctx, q, *join.Caller, g.TenantID, id); err != nil {
 				return err
@@ -458,6 +481,23 @@ func gainedByJoining(ctx context.Context, q store.Q, groupID, userID string) ([]
 // by is the caller, when the act is theirs: refused (store.ErrOutranked) unless they hold every key of the custom
 // roles the group holds, which the person loses.
 func (m *Manager) RemoveGroupPerson(ctx context.Context, sc store.Scope, id, userID string, by ...authz.Subject) error {
+	return m.removeGroupPerson(ctx, sc, id, userID, by, nil)
+}
+
+// GroupAdminRule is what a group's administrator may do to the people of the group: they never take another
+// administrator out, unless the organisation lets administrators appoint (CanAppoint).
+type GroupAdminRule struct {
+	Actor      string
+	CanAppoint bool
+}
+
+// RemoveGroupPersonAs is RemoveGroupPerson for the group's own administrator. ErrGroupAdminsOnly when the person
+// administers the group and is not the actor, and appointing is not the actor's.
+func (m *Manager) RemoveGroupPersonAs(ctx context.Context, sc store.Scope, id, userID string, rule GroupAdminRule) error {
+	return m.removeGroupPerson(ctx, sc, id, userID, nil, &rule)
+}
+
+func (m *Manager) removeGroupPerson(ctx context.Context, sc store.Scope, id, userID string, by []authz.Subject, rule *GroupAdminRule) error {
 	if err := m.needAccounts(); err != nil {
 		return err
 	}
@@ -477,6 +517,18 @@ func (m *Manager) RemoveGroupPerson(ctx context.Context, sc store.Scope, id, use
 				return err
 			}
 		}
+		if rule != nil {
+			if err := m.needGroupAdmin(ctx, q, g, rule.Actor); err != nil {
+				return err
+			}
+		}
+		if rule != nil && userID != rule.Actor && !rule.CanAppoint {
+			if adm, err := store.IsGroupAdmin(ctx, q, id, userID); err != nil {
+				return err
+			} else if adm {
+				return ErrGroupAdminsOnly
+			}
+		}
 		return store.RemoveLocalMember(ctx, q, id, userID)
 	})
 	if errors.Is(err, store.ErrNotFound) {
@@ -490,6 +542,112 @@ func (m *Manager) RemoveGroupPerson(ctx context.Context, sc store.Scope, id, use
 	}
 	m.MembershipChanged(userID)
 	return nil
+}
+
+// needGroupAdmin refuses (ErrNotGroupAdmin) the person who acts as the group's administrator when they are not
+// one now: unmarked, or no longer an active non-viewer member of the organisation, since the route let them
+// through. Called in the transaction that changes the people, after the group's lock.
+func (m *Manager) needGroupAdmin(ctx context.Context, q store.Q, g *store.Group, actor string) error {
+	ok, err := store.StandsAsGroupAdmin(ctx, q, store.InTenant(g.TenantID), g.TenantID, g.ID, actor)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotGroupAdmin
+	}
+	return nil
+}
+
+// groupAdminMayChange refuses (ErrGroupRestricted) a change of the people of a group by its own administrator
+// when the group gives more than being in it: custom roles of the organisation (their keys are the
+// administrators'), or the right to manage a space or its members somewhere (who is in such a group decides who
+// manages those spaces). Called in the transaction that changes the people, after the group's lock.
+func (m *Manager) groupAdminMayChange(ctx context.Context, q store.Q, groupID string) error {
+	if m.opt.Store.CustomRoles() {
+		roles, err := store.GroupRoleIDs(ctx, q, groupID)
+		if err != nil {
+			return err
+		}
+		if len(roles) > 0 {
+			return ErrGroupRestricted
+		}
+	}
+	held, err := store.GroupSpacePerms(ctx, q, groupID)
+	if err != nil {
+		return err
+	}
+	for _, ps := range held {
+		if ps.Has(perm.Manage) || ps.Has(perm.Members) {
+			return ErrGroupRestricted
+		}
+	}
+	return nil
+}
+
+// SetGroupAdmin makes a person of a group its administrator, or takes that from them, in a group of the scope. It
+// reports whether anything changed. ErrNotInGroup for someone who is not in it (a synced group's people included:
+// they are marked too), ErrGroupAdminViewer for a viewer of the organisation.
+func (m *Manager) SetGroupAdmin(ctx context.Context, sc store.Scope, id, userID string, admin bool) (bool, error) {
+	if err := m.needAccounts(); err != nil {
+		return false, err
+	}
+	var changed bool
+	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
+		if err := store.LockGroup(ctx, q, id); err != nil {
+			return err
+		}
+		g, err := store.GetGroup(ctx, q, sc, id)
+		if err != nil {
+			return err
+		}
+		if admin {
+			var viewers int
+			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND role = 'viewer'`, g.TenantID, userID).Scan(&viewers); err != nil {
+				return err
+			}
+			if viewers > 0 {
+				return ErrGroupAdminViewer
+			}
+		}
+		changed, err = store.SetGroupAdmin(ctx, q, id, userID, admin)
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrNotInGroup
+		}
+		return err
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return false, ErrGroupNotFound
+	}
+	return changed, err
+}
+
+// GroupPerson returns one person of a group as GroupPeople lists them (ErrNotInGroup when they are not in it).
+func (m *Manager) GroupPerson(ctx context.Context, sc store.Scope, id, userID string) (*store.GroupPerson, error) {
+	if _, err := m.Group(ctx, sc, id); err != nil {
+		return nil, err
+	}
+	p, err := store.GroupPersonOf(ctx, m.opt.Store.Q(), m.opt.Store.Dialect(), id, userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotInGroup
+	}
+	return p, err
+}
+
+// IsGroupAdmin reports whether a person is marked as a group's administrator (their standing in the
+// organisation is the caller's to check).
+func (m *Manager) IsGroupAdmin(ctx context.Context, userID, groupID string) (bool, error) {
+	if m.single != nil {
+		return false, nil
+	}
+	return store.IsGroupAdmin(ctx, m.opt.Store.Q(), groupID, userID)
+}
+
+// AdminGroupIDs lists the groups a person is marked as the administrator of.
+func (m *Manager) AdminGroupIDs(ctx context.Context, userID string) ([]string, error) {
+	if m.single != nil {
+		return nil, nil
+	}
+	return store.AdminGroupIDs(ctx, m.opt.Store.Q(), userID)
 }
 
 // FindGroups finds groups by part of the name, for anyone signed in.
@@ -796,6 +954,9 @@ func (m *Manager) RemoveSpaceGroup(ctx context.Context, h *Handle, userID, group
 // SyncResult is what a sign-in's sync changed.
 type SyncResult struct {
 	Added, Removed []string // group ids
+	// Joined and Left are the groups the person is now in and was not, and was in and is not (a value swapped
+	// for another, or a second one added, changes neither).
+	Joined, Left []string
 	// Limited: some groups were not added because the person is in too many.
 	Limited bool
 }
@@ -856,6 +1017,16 @@ func (m *Manager) SyncProviderGroups(ctx context.Context, userID, provider strin
 		if err := store.LockPeople(ctx, q, []string{userID}); err != nil {
 			return err
 		}
+		inBefore, err := store.UserGroupIDs(ctx, q, userID)
+		if err != nil {
+			return err
+		}
+		// A person who administers a group keeps that when a claim value is swapped for another in the
+		// same sign-in: the rows go and come back, the person never left.
+		was, err := store.AdminAmong(ctx, q, userID, touched)
+		if err != nil {
+			return err
+		}
 		if err := store.ApplySynced(ctx, q, userID, provider, rem, nil, m.opt.Now()); err != nil {
 			return err
 		}
@@ -883,6 +1054,31 @@ func (m *Manager) SyncProviderGroups(ctx context.Context, userID, provider strin
 		if err := store.ApplySynced(ctx, q, userID, provider, nil, okAdd, m.opt.Now()); err != nil {
 			return err
 		}
+		for _, g := range was {
+			if in, err := store.UserInGroup(ctx, q, userID, g); err != nil {
+				return err
+			} else if in {
+				if _, err := store.SetGroupAdmin(ctx, q, g, userID, true); err != nil {
+					return err
+				}
+			}
+		}
+		inAfter, err := store.UserGroupIDs(ctx, q, userID)
+		if err != nil {
+			return err
+		}
+		for _, g := range inAfter {
+			if !slices.Contains(inBefore, g) {
+				res.Joined = append(res.Joined, g)
+			}
+		}
+		for _, g := range inBefore {
+			if !slices.Contains(inAfter, g) {
+				res.Left = append(res.Left, g)
+			}
+		}
+		slices.Sort(res.Joined)
+		slices.Sort(res.Left)
 		res.Added, res.Removed = groupSet(okAdd), groupSet(rem)
 		return nil
 	})
@@ -911,18 +1107,18 @@ func groupSet(l []store.SyncedMembership) []string {
 // keepGroup, "" for none) from everyone, at once. It runs in the transaction
 // that writes the provider's row, which holds the row against syncs; the
 // caller passes the people it returns to MembershipChanged once that commits.
-func (m *Manager) DropMapped(ctx context.Context, q store.Q, provider, value, keepGroup string) ([]string, error) {
+func (m *Manager) DropMapped(ctx context.Context, q store.Q, provider, value, keepGroup string) ([]string, []store.DroppedPeople, error) {
 	if m.single != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	return store.RemoveMapped(ctx, q, provider, value, keepGroup)
 }
 
 // DropProvider removes every membership a provider brought, in the
 // transaction that deletes the provider (see DropMapped).
-func (m *Manager) DropProvider(ctx context.Context, q store.Q, provider string) ([]string, error) {
+func (m *Manager) DropProvider(ctx context.Context, q store.Q, provider string) ([]string, []store.DroppedPeople, error) {
 	if m.single != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	return store.RemoveProviderMemberships(ctx, q, provider)
 }

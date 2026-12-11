@@ -1014,9 +1014,14 @@ CREATE TABLE group_members (
   provider TEXT COLLATE "C" NOT NULL DEFAULT '',
   value    TEXT COLLATE "C" NOT NULL DEFAULT '',
   created  BIGINT NOT NULL,
+  -- 1: the person administers the group (key group.members.manage on it). A person with
+  -- several rows in a group (a synced one: one a claim value) is one if any row says so.
+  admin    BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (group_id, user_id, provider, value)
 );
 CREATE INDEX group_members_user ON group_members(user_id);
+CREATE INDEX group_members_admin ON group_members(group_id, user_id) WHERE admin = 1;
+CREATE INDEX group_members_admin_user ON group_members(user_id) WHERE admin = 1;
 
 CREATE TABLE space_groups (
   space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,

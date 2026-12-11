@@ -73,6 +73,10 @@ var (
 	// codes) and tenant.domains.manage (whose addresses are the
 	// organisation's own).
 
+	// A group's: held by the group's administrators (a member marked admin), on that group only. No role holds
+	// it, and it is asked in the handlers of /api/groups/{group}, not in the route table.
+	GroupMembersManage = Register("group.members.manage", ScopeGroup, "", "Add and remove the people of a group one administers, and see the spaces it is a member of; held by a group's administrators on that group only, by no role")
+
 	// A space's: the four permissions of internal/perm, under their key names.
 	// The API keeps their short names (read, write, members, manage).
 	SpaceRead          = Register("space.read", ScopeSpace, "", "See pages, history, attachments and search")

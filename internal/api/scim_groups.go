@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
@@ -319,8 +320,19 @@ func (s *server) scimGroupFailed(c *scimCall, err error) {
 }
 
 func (s *server) scimAuditGroup(c *scimCall, g store.Group, op string, added, removed []string) {
-	s.auth.Audit(auth.AuditEvent{Kind: "scim_group_changed", Tenant: c.tenant, IP: s.auth.ClientAddr(c.r),
+	ip := s.auth.ClientAddr(c.r)
+	s.auth.Audit(auth.AuditEvent{Kind: "scim_group_changed", Tenant: c.tenant, IP: ip,
 		Detail: map[string]any{"via": "scim", "token": c.token.Name, "group": g.ID, "name": g.Name, "op": op, "added": len(added), "removed": len(removed)}})
+	// Every change of the group's people has its own row, only for what really changed.
+	for _, one := range []struct {
+		kind  string
+		users []string
+	}{{"group_member_added", added}, {"group_member_removed", removed}} {
+		if len(one.users) > 0 {
+			s.auth.Audit(auth.AuditEvent{Kind: one.kind, Tenant: c.tenant, IP: ip,
+				Detail: auditlog.People(map[string]any{"via": viaSCIM, "token": c.token.Name, "group": g.ID}, one.users)})
+		}
+	}
 }
 
 func (s *server) scimCreateGroup(c *scimCall) {

@@ -226,6 +226,24 @@ func TestMovingASpaceTakesAwayWhatTheTargetDoesNotHave(t *testing.T) {
 			t.Error("B's administrator was told of what removes nobody")
 		}
 		_ = admA
+		// The people who lost their place are audited as removed from the space, by the move, in the tenant it left.
+		a.auth.FlushAudit(context.Background())
+		var removed string
+		var rows int
+		if err := a.st.Q().QueryRow(context.Background(), `SELECT COUNT(*) FROM audit_log WHERE kind = 'space_member_removed' AND tenant_id = ?`, f.tenA).Scan(&rows); err != nil || rows != 1 {
+			t.Fatalf("%d space_member_removed rows in the tenant it left: %v", rows, err)
+		}
+		if err := a.st.Q().QueryRow(context.Background(), `SELECT detail FROM audit_log WHERE kind = 'space_member_removed' AND tenant_id = ?`, f.tenA).Scan(&removed); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{f.spaceX, `"via":"move"`, admA, mustUserID(t, a, "mem-a")} {
+			if !strings.Contains(removed, want) {
+				t.Errorf("the removal row lacks %s: %s", want, removed)
+			}
+		}
+		if strings.Contains(removed, f.userDual) {
+			t.Errorf("the person who stays is listed as removed: %s", removed)
+		}
 		// What is counted follows the space: A has none of it, B has it.
 		if n := rowCount(t, a, `SELECT spaces FROM usage WHERE kind = 'tenant' AND id = '`+f.tenA+`'`); n != 0 {
 			t.Errorf("A counts %d spaces", n)

@@ -406,13 +406,13 @@ func (s *server) getAccount(c *call) {
 		User          userResp                `json:"user"`
 		HasPassword   bool                    `json:"hasPassword"`
 		Passkeys      []passkeyResp           `json:"passkeys"`
-		Groups        []groupRef              `json:"groups"`
+		Groups        []accountGroup          `json:"groups"`
 		Emails        []emailResp             `json:"emails"`
 		Methods       []methodResp            `json:"methods"`
 		CanUnlink     bool                    `json:"canUnlink"`
 		LastEmergency []store.UncoveredTenant `json:"lastEmergency"`
 		EmailPending  string                  `json:"emailPending,omitempty"`
-	}{s.toUser(v.User), v.HasPassword, toPasskeys(v.Passkeys), toGroupRefs(groups), withClaims(toEmails(emails), claims), toMethods(v.Methods), v.CanUnlink, last, pending})
+	}{s.toUser(v.User), v.HasPassword, toPasskeys(v.Passkeys), s.accountGroups(c, groups), withClaims(toEmails(emails), claims), toMethods(v.Methods), v.CanUnlink, last, pending})
 }
 
 func (s *server) patchAccount(c *call) {

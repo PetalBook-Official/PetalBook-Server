@@ -212,6 +212,8 @@ type Member struct {
 	Name     string
 	Role     string
 	Created  time.Time
+	// Was is the role before a change of it (SetMemberRole in the spaces package fills it).
+	Was string
 	// Perms is what Role gives in the space: filled by the spaces package, which knows the organisation's roles
 	// (the stored role may be the id of a space role).
 	Perms perm.Set

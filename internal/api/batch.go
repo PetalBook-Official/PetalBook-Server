@@ -46,7 +46,14 @@ func (s *server) findPeople(c *call) {
 	sc := c.ownScope()
 	if id := c.r.URL.Query().Get("group"); id != "" && !s.single {
 		g, err := store.GetGroup(c.r.Context(), s.opt.Store.Q(), c.adminReach(), id)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && !c.p.Access.Can(authz.TenantGroupsManage, g.TenantID)) {
+		if err == nil && !c.p.Access.Can(authz.TenantGroupsManage, g.TenantID) {
+			err = store.ErrNotFound
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			// The group's own administrator finds people for it too.
+			g, err = s.administeredGroup(c, id)
+		}
+		if errors.Is(err, store.ErrNotFound) {
 			writeError(c.w, http.StatusNotFound, "not_found", "No such group.")
 			return
 		}
@@ -271,6 +278,17 @@ func (s *server) adminAddGroupMembersBatch(c *call) {
 	}
 	out := fromSpaceResults(res)
 	s.auditGroup(c, tenant, "group_members_batch", "", batchDetail(map[string]any{"group": id, "dryRun": req.DryRun}, out))
+	if !req.DryRun {
+		var added []string
+		for _, r := range res {
+			if r.Status == spaces.BatchOK {
+				added = append(added, r.UserID)
+			}
+		}
+		if len(added) > 0 {
+			s.auditGroupPeople(c, tenant, "group_member_added", "", id, added, viaAdmin)
+		}
+	}
 	writeBatch(c, req.DryRun, out, nil)
 }
 
@@ -423,7 +441,11 @@ func (s *server) adminAddMembersBatch(c *call) {
 		for g, all := range addTo {
 			for start := 0; start < len(all); start += spaces.MaxAddPeople {
 				ids := all[start:min(start+spaces.MaxAddPeople, len(all))]
-				if _, _, _, _, err := s.spaces.AddGroupPeople(ctx, store.InTenant(tenant), g, ids, spaces.GroupJoin{By: c.user().ID, Caller: &caller}); err != nil {
+				if _, _, joined, _, err := s.spaces.AddGroupPeople(ctx, store.InTenant(tenant), g, ids, spaces.GroupJoin{By: c.user().ID, Caller: &caller}); err == nil {
+					if len(joined) > 0 {
+						s.auditGroupPeople(c, tenant, "group_member_added", "", g, joined, viaAdmin)
+					}
+				} else {
 					for i := range out {
 						if out[i].Status == "added" && slices.Contains(ids, out[i].UserID) {
 							out[i].Status, out[i].Detail = "failed", err.Error()

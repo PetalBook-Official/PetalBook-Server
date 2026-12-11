@@ -23,8 +23,11 @@ const (
 	// (a registration, a single sign-on that would join, a domain's automatic join,
 	// an account joining by domain) as a request its administrators decide (5.14).
 	RegistrationApproval = "registration.approval"
-	LegalTermsURL        = "legal.termsUrl"
-	LegalPrivacyURL      = "legal.privacyUrl"
+	// GroupsAdminsAppoint lets a group's administrators mark and unmark the group's administrators (5.10 part 4).
+	// Off, only the organisation's administrators do.
+	GroupsAdminsAppoint = "groups.adminsAppoint"
+	LegalTermsURL       = "legal.termsUrl"
+	LegalPrivacyURL     = "legal.privacyUrl"
 	// LegalVersion names the version of a layer's terms: when it changes, everyone
 	// the layer applies to agrees again (5.14). At most MaxLegalVersion characters.
 	LegalVersion = "legal.version"
@@ -349,6 +352,7 @@ func baseDefinitions() []*Def {
 		{Key: RegistrationPerHour, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(50), Min: 1, Max: 10000,
 			Lower: Lower{Mode: Restrict, Max: i64(50)}, Strict: StrictLower},
 		{Key: RegistrationApproval, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}, Strict: StrictHigher},
+		{Key: GroupsAdminsAppoint, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: LegalTermsURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
 		{Key: LegalPrivacyURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
 		{Key: LegalVersion, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkLegalVersion},

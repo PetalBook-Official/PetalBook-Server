@@ -127,7 +127,6 @@ var scopeAllowlist = map[string]string{
 	"DeleteGroup":             "a group already found in scope",
 	"GroupSourceOf":           "a group already found in scope",
 	"ListGroupSpaces":         "a group already found in scope",
-	"ListGroupPeople":         "a group already found in scope",
 	"GroupSources":            "groups by ids already read in scope",
 	"ListSpaceGroups":         "a space already opened by the caller",
 	"UserSpaceGroups":         "a space already opened by the caller",

@@ -134,6 +134,9 @@ func (s *server) addMember(c *call) {
 			s.log.Warn("could not write a notification", "error", err)
 		}
 	}
+	d := map[string]any{"space": c.sp.Info.ID, "role": m.Role, "via": s.spaceVia(c, m.UserID)}
+	s.nameRoles(c.r.Context(), d, m.Role)
+	s.auditGroup(c, c.sp.Info.TenantID, "space_member_added", m.UserID, d)
 	writeJSON(c.w, http.StatusCreated, toMember(*m, c.user().ID))
 }
 
@@ -149,13 +152,36 @@ func (s *server) patchMember(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	if m.Was != m.Role {
+		d := map[string]any{"space": c.sp.Info.ID, "role": map[string]string{"old": m.Was, "new": m.Role}, "via": s.spaceVia(c, m.UserID)}
+		s.nameRoles(c.r.Context(), d, m.Was, m.Role)
+		s.auditGroup(c, c.sp.Info.TenantID, "space_member_role_changed", m.UserID, d)
+	}
 	writeJSON(c.w, http.StatusOK, toMember(*m, c.user().ID))
 }
 
 func (s *server) removeMember(c *call) {
-	if err := s.spaces.RemoveMember(c.r.Context(), c.user(), c.sp, c.r.PathValue("user")); err != nil {
+	user := c.r.PathValue("user")
+	was, err := s.spaces.RemoveMemberRole(c.r.Context(), c.user(), c.sp, user)
+	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
+	d := map[string]any{"space": c.sp.Info.ID, "role": was, "via": s.spaceVia(c, user)}
+	s.nameRoles(c.r.Context(), d, was)
+	s.auditGroup(c, c.sp.Info.TenantID, "space_member_removed", user, d)
 	c.w.WriteHeader(http.StatusNoContent)
+}
+
+// spaceVia is how a direct member of the space was added, changed or removed by the request: the person acting on
+// themselves (leaving), an administrator of the organisation who is no member of the space, or a member with the
+// right to.
+func (s *server) spaceVia(c *call, user string) string {
+	switch {
+	case c.sp.Info.ViaAdmin:
+		return viaAdmin
+	case user == c.user().ID && c.r.Method == http.MethodDelete:
+		return viaSpaceSelf
+	}
+	return viaSpaceMember
 }

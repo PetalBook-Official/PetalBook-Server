@@ -27,19 +27,21 @@ const (
 type Group struct {
 	ID, Name, Description, Source string
 	// TenantID is the tenant the group belongs to (names are unique within it).
-	TenantID         string
-	People, Spaces   int
-	Created, Updated time.Time
+	TenantID string
+	// People and Admins are how many people are in it and how many of them administer it.
+	People, Admins, Spaces int
+	Created, Updated       time.Time
 }
 
 const groupCols = `g.id, g.name, g.description, g.source, g.created, g.updated, g.tenant_id,
 	(SELECT COUNT(DISTINCT gm.user_id) FROM group_members gm WHERE gm.group_id = g.id),
+	(SELECT COUNT(DISTINCT gm.user_id) FROM group_members gm WHERE gm.group_id = g.id AND gm.admin = 1),
 	(SELECT COUNT(*) FROM space_groups sg WHERE sg.group_id = g.id)`
 
 func scanGroup(sc interface{ Scan(...any) error }) (*Group, error) {
 	var g Group
 	var cr, up int64
-	if err := sc.Scan(&g.ID, &g.Name, &g.Description, &g.Source, &cr, &up, &g.TenantID, &g.People, &g.Spaces); err != nil {
+	if err := sc.Scan(&g.ID, &g.Name, &g.Description, &g.Source, &cr, &up, &g.TenantID, &g.People, &g.Admins, &g.Spaces); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -165,6 +167,8 @@ type GroupRef struct {
 	ID, Name, Source string
 	// Tenant is the group's tenant; UserGroups and UserGroupsIn fill it.
 	Tenant string
+	// Admin is whether the person UserGroupsIn was asked about administers the group.
+	Admin bool
 }
 
 // SearchGroups finds groups whose name contains q, by name: for choosing one.
@@ -195,8 +199,9 @@ func UserGroups(ctx context.Context, q Q, userID string) ([]GroupRef, error) {
 // UserGroupsIn is UserGroups for the groups of the scope's tenants.
 func UserGroupsIn(ctx context.Context, q Q, sc Scope, userID string) ([]GroupRef, error) {
 	cond, cargs := sc.cond("g.tenant_id")
-	rows, err := q.Query(ctx, `SELECT g.id, g.name, g.source, g.tenant_id FROM groups g
-		WHERE g.id IN (SELECT group_id FROM group_members WHERE user_id = ?) AND `+cond, append([]any{userID}, cargs...)...)
+	rows, err := q.Query(ctx, `SELECT g.id, g.name, g.source, g.tenant_id,
+		EXISTS (SELECT 1 FROM group_members a WHERE a.group_id = g.id AND a.user_id = ? AND a.admin = 1)
+		FROM groups g WHERE g.id IN (SELECT group_id FROM group_members WHERE user_id = ?) AND `+cond, append([]any{userID, userID}, cargs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -204,9 +209,11 @@ func UserGroupsIn(ctx context.Context, q Q, sc Scope, userID string) ([]GroupRef
 	out := []GroupRef{}
 	for rows.Next() {
 		var g GroupRef
-		if err := rows.Scan(&g.ID, &g.Name, &g.Source, &g.Tenant); err != nil {
+		var adm bool
+		if err := rows.Scan(&g.ID, &g.Name, &g.Source, &g.Tenant, &adm); err != nil {
 			return nil, err
 		}
+		g.Admin = adm
 		out = append(out, g)
 	}
 	if err := rows.Err(); err != nil {
@@ -362,8 +369,10 @@ func CountGroupSpaces(ctx context.Context, q Q, groupID string) (n int, err erro
 type GroupPerson struct {
 	UserID, Username, Name string
 	Disabled               bool
-	From                   []GroupFrom
-	Added                  time.Time
+	// Admin: the person administers the group.
+	Admin bool
+	From  []GroupFrom
+	Added time.Time
 }
 
 // GroupFrom is the provider and claim value a synced membership came from.
@@ -371,6 +380,11 @@ type GroupFrom struct{ Provider, Value string }
 
 // ListGroupPeople pages the people of a group by username: one query.
 func ListGroupPeople(ctx context.Context, q Q, d Dialect, groupID, query, after string, limit int) (out []GroupPerson, next string, err error) {
+	return listGroupPeople(ctx, q, d, groupID, query, after, "", limit)
+}
+
+// listGroupPeople is ListGroupPeople, or only one person of the group (only is their id).
+func listGroupPeople(ctx context.Context, q Q, d Dialect, groupID, query, after, only string, limit int) (out []GroupPerson, next string, err error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -385,8 +399,12 @@ func ListGroupPeople(ctx context.Context, q Q, d Dialect, groupID, query, after 
 		where += ` AND ` + `u.username` + ` > ?`
 		args = append(args, after)
 	}
+	if only != "" {
+		where += ` AND u.id = ?`
+		args = append(args, only)
+	}
 	args = append(args, limit+1, groupID)
-	rows, err := q.Query(ctx, `SELECT p.id, p.username, p.name, p.disabled, gm.provider, gm.value, gm.created
+	rows, err := q.Query(ctx, `SELECT p.id, p.username, p.name, p.disabled, gm.provider, gm.value, gm.created, gm.admin
 		FROM (SELECT u.id, u.username, u.name, u.disabled FROM users u WHERE `+where+` ORDER BY u.username LIMIT ?) p
 		JOIN group_members gm ON gm.user_id = p.id AND gm.group_id = ?
 		ORDER BY p.username, gm.provider, gm.value`, args...)
@@ -396,14 +414,15 @@ func ListGroupPeople(ctx context.Context, q Q, d Dialect, groupID, query, after 
 	defer rows.Close()
 	for rows.Next() {
 		var id, un, name, prov, val string
-		var dis, cr int64
-		if err := rows.Scan(&id, &un, &name, &dis, &prov, &val, &cr); err != nil {
+		var dis, cr, adm int64
+		if err := rows.Scan(&id, &un, &name, &dis, &prov, &val, &cr, &adm); err != nil {
 			return nil, "", err
 		}
 		if n := len(out); n == 0 || out[n-1].UserID != id {
 			out = append(out, GroupPerson{UserID: id, Username: un, Name: name, Disabled: dis != 0, From: []GroupFrom{}, Added: fromMS(cr)})
 		}
 		p := &out[len(out)-1]
+		p.Admin = p.Admin || adm != 0
 		if prov != "" {
 			p.From = append(p.From, GroupFrom{prov, val})
 		}
@@ -543,6 +562,105 @@ func RemoveLocalMember(ctx context.Context, q Q, groupID, userID string) error {
 	return oneRow(res, err)
 }
 
+// SetGroupAdmin marks or unmarks a person of a group as its administrator on every membership
+// they have there, and reports whether anything changed. ErrNotFound when they are not in it.
+// The group is locked, as every change of its people is.
+func SetGroupAdmin(ctx context.Context, q Q, groupID, userID string, admin bool) (changed bool, err error) {
+	var cur int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM group_members WHERE group_id = ? AND user_id = ?`, groupID, userID).Scan(&cur); err != nil {
+		return false, err
+	}
+	if cur == 0 {
+		return false, ErrNotFound
+	}
+	res, err := q.Exec(ctx, `UPDATE group_members SET admin = ? WHERE group_id = ? AND user_id = ? AND admin <> ?`, b2i(admin), groupID, userID, b2i(admin))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// IsGroupAdmin reports whether a person administers a group: one lookup of the partial index.
+func IsGroupAdmin(ctx context.Context, q Q, groupID, userID string) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM group_members WHERE group_id = ? AND user_id = ? AND admin = 1`, groupID, userID).Scan(&n)
+	return n > 0, err
+}
+
+// StandsAsGroupAdmin says whether a person may administer a group of the tenant now: they administer it, and stand
+// in the organisation as an active member who is not a viewer (in the personal home, an account that is not
+// disabled and is not a viewer). Read in the transaction that changes the group's people, after the group's lock.
+func StandsAsGroupAdmin(ctx context.Context, q Q, sc Scope, tenant, groupID, userID string) (bool, error) {
+	admin, err := IsGroupAdmin(ctx, q, groupID, userID)
+	if err != nil || !admin {
+		return false, err
+	}
+	var state, role string
+	err = q.QueryRow(ctx, `SELECT state, role FROM tenant_members WHERE tenant_id = ? AND user_id = ?`, tenant, userID).Scan(&state, &role)
+	if err == nil {
+		return state == "active" && role != "viewer", nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if tenant != DefaultTenantID {
+		return false, nil
+	}
+	var disabled int
+	cond, cargs := sc.person("id")
+	if err := q.QueryRow(ctx, `SELECT disabled FROM users WHERE deleted_at IS NULL AND id = ? AND `+cond, append([]any{userID}, cargs...)...).Scan(&disabled); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return disabled == 0, nil
+}
+
+// GroupStanding says whether a person is in a group, and whether they administer it: one query.
+func GroupStanding(ctx context.Context, q Q, groupID, userID string) (member, admin bool, err error) {
+	var n, adm int
+	err = q.QueryRow(ctx, `SELECT COUNT(*), COALESCE(MAX(admin), 0) FROM group_members WHERE group_id = ? AND user_id = ?`, groupID, userID).Scan(&n, &adm)
+	return n > 0, adm > 0, err
+}
+
+// GroupPersonOf returns one person of a group as ListGroupPeople shows them, or ErrNotFound.
+func GroupPersonOf(ctx context.Context, q Q, d Dialect, groupID, userID string) (*GroupPerson, error) {
+	page, _, err := listGroupPeople(ctx, q, d, groupID, "", "", userID, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(page) == 0 {
+		return nil, ErrNotFound
+	}
+	return &page[0], nil
+}
+
+// AdminAmong returns which of the groups a person administers (the standing a sync of their groups
+// carries across a swap of claim values: see SyncProviderGroups).
+func AdminAmong(ctx context.Context, q Q, userID string, groupIDs []string) ([]string, error) {
+	var out []string
+	for i := 0; i < len(groupIDs); i += 200 {
+		chunk := groupIDs[i:min(i+200, len(groupIDs))]
+		args := []any{userID}
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		got, err := strCol(ctx, q, `SELECT DISTINCT group_id FROM group_members WHERE user_id = ? AND admin = 1 AND group_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, got...)
+	}
+	return out, nil
+}
+
+// AdminGroupIDs lists the groups a person administers.
+func AdminGroupIDs(ctx context.Context, q Q, userID string) ([]string, error) {
+	return strCol(ctx, q, `SELECT DISTINCT group_id FROM group_members WHERE user_id = ? AND admin = 1 ORDER BY group_id`, userID)
+}
+
 // --- sync --------------------------------------------------------------------------
 
 // SyncedMembership is a membership that came from a provider's claim value.
@@ -610,25 +728,69 @@ func ApplySynced(ctx context.Context, q Q, userID, provider string, remove, add 
 	return nil
 }
 
-// RemoveMapped deletes the memberships a provider's value brought, except
-// those into keepGroup ("" keeps none), and returns who they were.
-func RemoveMapped(ctx context.Context, q Q, provider, value, keepGroup string) ([]string, error) {
-	ids, err := strCol(ctx, q, `SELECT DISTINCT user_id FROM group_members WHERE provider = ? AND value = ? AND group_id <> ?`, provider, value, keepGroup)
-	if err != nil || len(ids) == 0 {
-		return nil, err
-	}
-	_, err = q.Exec(ctx, `DELETE FROM group_members WHERE provider = ? AND value = ? AND group_id <> ?`, provider, value, keepGroup)
-	return ids, err
+// DroppedPeople are the people who left one group when what a provider brought was dropped: at most 500 of
+// them, and how many there were.
+type DroppedPeople struct {
+	GroupID string
+	Users   []string
+	Count   int
 }
 
-// RemoveProviderMemberships deletes everything a provider brought and returns who it touched.
-func RemoveProviderMemberships(ctx context.Context, q Q, provider string) ([]string, error) {
-	ids, err := strCol(ctx, q, `SELECT DISTINCT user_id FROM group_members WHERE provider = ?`, provider)
+const maxDroppedListed = 500
+
+// dropMemberships deletes the memberships a condition picks (cond writes it for a table alias, "" for none, with
+// its arguments in args), and returns who they were, and who left which group by it: a person who keeps another
+// membership of the group has not left it.
+func dropMemberships(ctx context.Context, q Q, cond func(alias string) string, args ...any) ([]string, []DroppedPeople, error) {
+	ids, err := strCol(ctx, q, `SELECT DISTINCT gm.user_id FROM group_members gm WHERE `+cond("gm."), args...)
 	if err != nil || len(ids) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
-	_, err = q.Exec(ctx, `DELETE FROM group_members WHERE provider = ?`, provider)
-	return ids, err
+	rows, err := q.Query(ctx, `SELECT DISTINCT gm.group_id, gm.user_id FROM group_members gm WHERE `+cond("gm.")+`
+		AND NOT EXISTS (SELECT 1 FROM group_members o WHERE o.group_id = gm.group_id AND o.user_id = gm.user_id AND NOT (`+cond("o.")+`))
+		ORDER BY gm.group_id, gm.user_id`, append(slices.Clone(args), args...)...)
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []DroppedPeople
+	for rows.Next() {
+		var g, u string
+		if err := rows.Scan(&g, &u); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		if n := len(out); n == 0 || out[n-1].GroupID != g {
+			out = append(out, DroppedPeople{GroupID: g})
+		}
+		d := &out[len(out)-1]
+		d.Count++
+		if len(d.Users) < maxDroppedListed {
+			d.Users = append(d.Users, u)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM group_members WHERE `+cond(""), args...); err != nil {
+		return nil, nil, err
+	}
+	return ids, out, nil
+}
+
+// RemoveMapped deletes the memberships a provider's value brought, except
+// those into keepGroup ("" keeps none), and returns who they were and who left
+// which group.
+func RemoveMapped(ctx context.Context, q Q, provider, value, keepGroup string) ([]string, []DroppedPeople, error) {
+	return dropMemberships(ctx, q, func(a string) string {
+		return a + `provider = ? AND ` + a + `value = ? AND ` + a + `group_id <> ?`
+	}, provider, value, keepGroup)
+}
+
+// RemoveProviderMemberships deletes everything a provider brought and returns who it touched and who left which group.
+func RemoveProviderMemberships(ctx context.Context, q Q, provider string) ([]string, []DroppedPeople, error) {
+	return dropMemberships(ctx, q, func(a string) string { return a + `provider = ?` }, provider)
 }
 
 // --- groups in spaces --------------------------------------------------------------

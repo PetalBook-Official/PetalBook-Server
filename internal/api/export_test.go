@@ -75,3 +75,10 @@ func EmergencyRouteListed(key string) bool { return emergencyRoutes[key] }
 func SetTagFollowHook(spaceID string, f func(from, to string)) func() {
 	return localapi.SetTagFollowHook(spaceID, f)
 }
+
+// SetGroupAdminHook calls f for the person once a route of /api/groups/{group} has let them through as the
+// group's administrator, before the change itself starts. It returns what undoes it.
+func SetGroupAdminHook(userID string, f func()) func() {
+	groupAdminHooks.Store(userID, f)
+	return func() { groupAdminHooks.Delete(userID) }
+}

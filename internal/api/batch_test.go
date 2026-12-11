@@ -144,6 +144,14 @@ func TestGroupMembersBatch(t *testing.T) {
 		if n := len(f.root.do("GET", "/api/admin/audit?kind=group_members_batch", nil).want(t, 200, "").body["items"].([]any)); n != 2 {
 			t.Fatalf("%d entries", n)
 		}
+		// The people it added are audited as a change of the group's people too (the dry run and the refused wrote none).
+		added := rowsVia(f.admA.audit(t, "group_member_added"), "admin")
+		if len(added) != 2 { // mem-a when the fixture was made, extra-a by the file
+			t.Fatalf("%d rows: %v", len(added), added)
+		}
+		if d := added[0]["detail"].(map[string]any); d["group"] != f.groupA || len(d["users"].([]any)) != 1 {
+			t.Fatalf("%v", added[0])
+		}
 	})
 }
 
@@ -197,6 +205,15 @@ func TestTenantMembersBatchInvitesNewAddressesWithoutMail(t *testing.T) {
 		c.do("POST", "/api/invites/accept", map[string]any{"token": row["token"], "username": "newcomer", "password": pw}).want(t, 201, "")
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM group_members WHERE group_id = ?`, f.groupA); n != 3 {
 			t.Fatalf("%d in the group after accepting", n)
+		}
+		// Both are audited as changes of the group's people: the file's own add, and the invitation's.
+		a.auth.FlushAudit(t.Context())
+		rows := f.admA.audit(t, "group_member_added")
+		if n := len(rowsVia(rows, "invite")); n != 1 {
+			t.Fatalf("%d rows by invitation: %v", n, rows)
+		}
+		if n := len(rowsVia(rows, "admin")); n != 2 { // the fixture's, and extra-a by the file
+			t.Fatalf("%d rows by an administrator: %v", n, rows)
 		}
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM users u JOIN tenant_members m ON m.user_id = u.id WHERE u.email = 'new@example.test' AND m.tenant_id = ?`, f.tenA); n != 1 {
 			t.Fatal("the account is not in the tenant")

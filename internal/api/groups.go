@@ -36,6 +36,7 @@ type groupResp struct {
 	Description string            `json:"description"`
 	Source      string            `json:"source"`
 	People      int               `json:"people"`
+	Admins      int               `json:"admins"`
 	Spaces      int               `json:"spaces"`
 	MappedFrom  []auth.MappedFrom `json:"mappedFrom"`
 	Created     string            `json:"created"`
@@ -56,7 +57,7 @@ func (s *server) toGroups(l []store.Group) []groupResp {
 		if mf == nil {
 			mf = []auth.MappedFrom{}
 		}
-		out[i] = groupResp{g.ID, g.Name, g.Description, g.Source, g.People, g.Spaces, mf, rfc3339(g.Created), rfc3339(g.Updated)}
+		out[i] = groupResp{g.ID, g.Name, g.Description, g.Source, g.People, g.Admins, g.Spaces, mf, rfc3339(g.Created), rfc3339(g.Updated)}
 	}
 	return out
 }
@@ -114,6 +115,14 @@ func (s *server) failGroup(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, spaces.ErrGroupMember):
 		writeError(w, http.StatusConflict, "exists", err.Error())
+	case errors.Is(err, spaces.ErrGroupAdminViewer):
+		writeError(w, http.StatusConflict, "group_admin_viewer", err.Error())
+	case errors.Is(err, spaces.ErrGroupRestricted):
+		writeError(w, http.StatusForbidden, "group_restricted", err.Error())
+	case errors.Is(err, spaces.ErrNotGroupAdmin):
+		writeError(w, http.StatusForbidden, "forbidden", "You do not administer this group.")
+	case errors.Is(err, spaces.ErrGroupAdminsOnly):
+		writeError(w, http.StatusForbidden, "forbidden", err.Error())
 	default:
 		return false
 	}
@@ -289,40 +298,53 @@ func (s *server) adminDeleteGroup(c *call) {
 }
 
 func (s *server) adminGroupMembers(c *call) {
+	s.groupPeoplePage(c, c.reach(), c.r.PathValue("group"))
+}
+
+// groupPeoplePage answers a page of a group's people, for an administrator of the organisation and for the group's
+// own administrators (sc is then their group's tenant).
+func (s *server) groupPeoplePage(c *call, sc store.Scope, id string) {
 	limit, ok := listLimit(c, defaultAdminLimit, maxAdminLimit)
 	if !ok {
 		return
 	}
 	q := c.r.URL.Query()
-	rows, next, err := s.spaces.GroupPeople(c.r.Context(), c.reach(), c.r.PathValue("group"), q.Get("q"), q.Get("cursor"), limit)
+	rows, next, err := s.spaces.GroupPeople(c.r.Context(), sc, id, q.Get("q"), q.Get("cursor"), limit)
 	if err != nil {
 		s.failAdminGroup(c.w, err)
 		return
 	}
-	type from struct {
-		Provider string `json:"provider"`
-		Value    string `json:"value"`
-	}
-	type item struct {
-		UserID   string `json:"userId"`
-		Username string `json:"username"`
-		Name     string `json:"name"`
-		Disabled bool   `json:"disabled"`
-		From     []from `json:"from"`
-		Added    string `json:"added"`
-	}
-	items := make([]item, len(rows))
+	items := make([]groupPersonResp, len(rows))
 	for i, r := range rows {
-		f := make([]from, len(r.From))
-		for j, x := range r.From {
-			f[j] = from{x.Provider, x.Value}
-		}
-		items[i] = item{r.UserID, r.Username, r.Name, r.Disabled, f, rfc3339(r.Added)}
+		items[i] = toGroupPerson(r)
 	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Items []item `json:"items"`
-		Next  string `json:"next"`
+		Items []groupPersonResp `json:"items"`
+		Next  string            `json:"next"`
 	}{items, next})
+}
+
+type groupPersonResp struct {
+	UserID   string         `json:"userId"`
+	Username string         `json:"username"`
+	Name     string         `json:"name"`
+	Disabled bool           `json:"disabled"`
+	Admin    bool           `json:"admin"`
+	From     []groupFromRes `json:"from"`
+	Added    string         `json:"added"`
+}
+
+type groupFromRes struct {
+	Provider string `json:"provider"`
+	Value    string `json:"value"`
+}
+
+func toGroupPerson(r store.GroupPerson) groupPersonResp {
+	f := make([]groupFromRes, len(r.From))
+	for j, x := range r.From {
+		f[j] = groupFromRes{x.Provider, x.Value}
+	}
+	return groupPersonResp{r.UserID, r.Username, r.Name, r.Disabled, r.Admin, f, rfc3339(r.Added)}
 }
 
 func (s *server) adminAddGroupMembers(c *call) {
@@ -368,7 +390,7 @@ func (s *server) adminAddGroupMembers(c *call) {
 	}
 	if added > 0 {
 		tenant := s.groupTenant(c, id)
-		s.auditGroup(c, tenant, "group_member_added", "", map[string]any{"group": id, "users": ids})
+		s.auditGroupPeople(c, tenant, "group_member_added", "", id, ids, viaAdmin)
 		if !gained.Empty() {
 			s.auditGroup(c, tenant, "group_self_added", c.user().ID, map[string]any{"group": id, "spaces": nonNil(gained.Spaces), "roles": nonNil(gained.Roles), "reason": reason})
 		}
@@ -385,16 +407,21 @@ func (s *server) adminRemoveGroupMember(c *call) {
 		s.failAdminGroup(c.w, err)
 		return
 	}
-	s.auditGroup(c, s.groupTenant(c, id), "group_member_removed", user, map[string]any{"group": id, "users": []string{user}})
+	s.auditGroupPeople(c, s.groupTenant(c, id), "group_member_removed", user, id, []string{user}, viaAdmin)
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) adminGroupSpaces(c *call) {
+	s.groupSpacesPage(c, c.reach(), c.r.PathValue("group"))
+}
+
+// groupSpacesPage answers a page of the spaces a group is a member of (see groupPeoplePage).
+func (s *server) groupSpacesPage(c *call, sc store.Scope, id string) {
 	limit, ok := listLimit(c, defaultAdminLimit, maxAdminLimit)
 	if !ok {
 		return
 	}
-	rows, next, err := s.spaces.GroupSpaces(c.r.Context(), c.reach(), c.r.PathValue("group"), c.r.URL.Query().Get("cursor"), limit)
+	rows, next, err := s.spaces.GroupSpaces(c.r.Context(), sc, id, c.r.URL.Query().Get("cursor"), limit)
 	if err != nil {
 		s.failAdminGroup(c.w, err)
 		return
@@ -406,7 +433,7 @@ func (s *server) adminGroupSpaces(c *call) {
 		RoleName    string   `json:"roleName,omitempty"`
 		Permissions []string `json:"permissions"`
 	}
-	sets, err := s.spaces.RoleSets(c.r.Context(), s.groupTenant(c, c.r.PathValue("group")))
+	sets, err := s.spaces.RoleSets(c.r.Context(), s.groupTenant(c, id))
 	if err != nil {
 		s.fail(c.w, err)
 		return
