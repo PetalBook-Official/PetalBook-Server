@@ -55,10 +55,16 @@ const (
 )
 
 // Class is the slots a kind's jobs take: at most PerTenant running for each
-// tenant a job works on and PerServer on the server (0: no limit).
+// tenant a job works on and PerServer on the server (0: no limit). PerServer
+// is counted with the other classes that have one, against the settings'
+// jobs.maxRunning. Own is a cap on the server for this class alone, counted
+// apart from those limits (a class that has Own has no PerTenant or
+// PerServer): work that must never wait for the settings' jobs, nor make them
+// wait, and still not run without bound.
 type Class struct {
 	Name                 string
 	PerTenant, PerServer int
+	Own                  int
 }
 
 // The classes, with the numbers the separate runners had.
@@ -78,6 +84,10 @@ var (
 	// settings' limits (it rests between batches and holds no connection), and
 	// one runs at a time through its lock key.
 	AuditPurge = Class{Name: "audit.purge"}
+	// Welcome: the copy of the welcome pages into a new person's personal space.
+	// At most two at once on the server, apart from the settings' limits: a burst
+	// of sign-ups neither waits behind an export nor holds one up.
+	Welcome = Class{Name: "welcome", Own: 2}
 )
 
 // Handler runs the jobs of one kind.
@@ -840,7 +850,7 @@ const limitedName = "limited"
 // whose number is the setting's (jobs.maxRunning, the server's total).
 func (r *Runner) limited(cl Class) (string, int) {
 	if cl.PerTenant == 0 && cl.PerServer == 0 {
-		return cl.Name, 0
+		return cl.Name, cl.Own
 	}
 	if r.opt.MaxRunning != nil {
 		return limitedName, max(1, r.opt.MaxRunning())

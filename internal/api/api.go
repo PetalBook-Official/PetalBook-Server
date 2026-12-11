@@ -510,6 +510,7 @@ func New(opt Options) *Handler {
 	s.jobs.Start()
 	s.startPublic()
 	s.bindDailySettings()
+	s.bindWelcome()
 	if s.auth != nil && opt.Spaces != nil && opt.Store != nil {
 		// The critical band of the storage pressure alerts the site's administrators by mail.
 		opt.Spaces.SetSiteAlert(func(ctx context.Context, a spaces.StorageAlert) {
@@ -522,7 +523,12 @@ func New(opt Options) *Handler {
 		// A person who signs in (or opens the app, see getSession) has their evicted
 		// and archived spaces queued for a restore, in the background.
 		if !s.single {
-			s.auth.OnSignIn(func(ctx context.Context, userID string) { s.spaces.PrefetchFor(ctx, userID, nil) })
+			s.spaces.SetWelcomeRule(s.welcomeTemplateFor)
+			s.auth.OnSignIn(func(ctx context.Context, userID string) {
+				s.spaces.PrefetchFor(ctx, userID, nil)
+				// The welcome pages: a job, queued in the background, for an account that has not had them.
+				s.spaces.WelcomeSignedIn(ctx, userID, auth.SignInLanguage(ctx))
+			})
 		}
 	}
 	if s.auth != nil {

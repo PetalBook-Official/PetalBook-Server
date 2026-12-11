@@ -29,6 +29,13 @@ var scopeAllowlist = map[string]string{
 	"SCIMGroupMembers":    "reads the people of a group the caller found in its own tenant",
 	"SCIMMembersOf":       "bound to the tenant of the token that is its argument; an administrator of the server is left out",
 	"SCIMSetGroupMembers": "puts in only a person with a membership of the group's own tenant, joined in the statement",
+	// --- the welcome pages (Core's docs/api.md, "Welcome pages"): a person's own row, named by id by the job or the sign-in that
+	// found the account, and a space looked up by the id the setting names ---
+	"GetWelcome":       "one account's welcome columns, by the id the job or the sign-in was started with",
+	"SetWelcomeTenant": "written in the transaction that makes the account, for the id it has just made",
+	"MarkWelcomeGiven": "sets one account's mark, once, for the id the job was started with",
+	"WelcomeGaveUp":    "counts a failed job against the one account it was started for",
+	"GetSpaceBrief":    "reads one space's row by id, for the setting's check (which judges whose it is) and the console's status",
 	// --- moving spaces and merging organisations (5.14 part 3): the two tenants are named by the job, which the route
 	// let a site administrator or the administrator of both start ---
 	"MoveSpaceTenant":   "the space and the two tenants are named by the move, whose route judged who may ask for it; it is stale (not done) unless the space is in the tenant it names",

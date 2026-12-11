@@ -1008,6 +1008,12 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			if err := store.InsertUser(ctx, q, row); err != nil {
 				return err
 			}
+			// The organisation the account is made in decides which welcome template it is given.
+			if p.TenantID != store.DefaultTenantID {
+				if err := store.SetWelcomeTenant(ctx, q, cand.ID, p.TenantID); err != nil {
+					return err
+				}
+			}
 			// The cap of the personal home is checked after the row is counted, for
 			// a personal account only: the site's settings govern personal
 			// accounts, and an organisation is bounded by its own quota.people

@@ -97,7 +97,16 @@ CREATE TABLE users (
   -- negative (the version it had) after it was removed, 0 for one who never
   -- had one. The next picture is the next number, so a URL with ?v= that a
   -- browser keeps for a year never shows an older one.
-  avatar_version    BIGINT NOT NULL DEFAULT 0
+  avatar_version    BIGINT NOT NULL DEFAULT 0,
+  -- The welcome pages (docs/api.md, "Welcome pages"). welcome_tenant is the
+  -- organisation the account was made in ('' for one of the personal home),
+  -- written when the account is made; welcome_given is the time the account
+  -- was dealt with, once, when the pages were copied or when there was nothing
+  -- to give (NULL until then); welcome_tries counts the jobs that gave up, so
+  -- that a copy that cannot be made is not tried at every sign-in.
+  welcome_tenant    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  welcome_given     BIGINT,
+  welcome_tries     BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX users_created ON users(created);
 -- The lists of people read this partial index, which holds only those who are

@@ -426,11 +426,24 @@ type Manager struct {
 	sm      storageMoves   // the moves between storage modes under way here (storagemove.go)
 	recycle recycleState   // the recycle bin (recycle.go)
 	auto    autoCleanState // the daily cleanup of attachments no page refers to (autoclean.go)
-	exp     exportState    // exports (export.go)
-	pr      pressureState  // the storage pressure controller (pressure.go)
-	pf      prefetchState  // the prefetch of what people come back to (prefetch.go)
-	wt      waitStats      // the waits people see (waits.go)
-	vs      visitState     // the visits noted and not written yet (prefs.go)
+
+	// The welcome pages (welcome.go): the rule that names the template, and what tests set: the byte cap, a fault
+	// at a step of a try, and the wait between tries.
+	welcomeMu       sync.Mutex
+	welcomeRule     WelcomeRule
+	welcomeMaxBytes int64
+	welcomeFault    func(step string) error
+	welcomeWait     func(try int) time.Duration
+	// welcomeSizes are the templates' measures for the status, by space, each
+	// for the head commit it was made at (MeasureWelcomeCached);
+	// welcomeMeasured counts the measures that read a template (tests).
+	welcomeSizes    map[string]welcomeSized
+	welcomeMeasured atomic.Int64
+	exp             exportState   // exports (export.go)
+	pr              pressureState // the storage pressure controller (pressure.go)
+	pf              prefetchState // the prefetch of what people come back to (prefetch.go)
+	wt              waitStats     // the waits people see (waits.go)
+	vs              visitState    // the visits noted and not written yet (prefs.go)
 	// jobs is the runner of the exports, the recycle actions and the moves of
 	// attachments (jobs.go).
 	jobsMu   sync.Mutex
