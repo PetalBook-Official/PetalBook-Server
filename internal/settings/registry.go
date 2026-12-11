@@ -145,6 +145,13 @@ const (
 	// its people and groups through /scim/v2/ (5.10). Off until an
 	// organisation, or the site for it, turns it on.
 	FeatureSCIM = "features.scim"
+	// FeatureFeedback is whether people may send feedback from inside the app, to
+	// their organisation's administrators or the site's (item 7). On unless an
+	// organisation, or the site for it, turns it off; what was sent stays readable.
+	FeatureFeedback = "features.feedback"
+	// FeedbackPublicURL is the address of the project's public discussion site,
+	// which the feedback dialog offers for ideas and votes ("" for none).
+	FeedbackPublicURL = "feedback.publicUrl"
 
 	// StorageMode is where a tenant's new spaces may sync: on the server's
 	// storage, on a target of the person's own, or on a target of the tenant's.
@@ -413,6 +420,9 @@ func baseDefinitions() []*Def {
 		{Key: FeatureTokens, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}, Outward: true},
 		{Key: FeatureMCP, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}, Outward: true},
 		{Key: FeatureSCIM, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
+		{Key: FeatureFeedback, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
+		{Key: FeedbackPublicURL, Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS,
+			ServerWide: "the project's discussion site is the server's"},
 		{Key: FeatureTenancy, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "whether tenants besides the default one exist is the server's"},
 		{Key: FeaturePasskeys, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},

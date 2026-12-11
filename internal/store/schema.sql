@@ -2011,3 +2011,49 @@ CREATE INDEX access_requests_requester ON access_requests(requester, kind, key, 
 CREATE INDEX access_requests_subject ON access_requests(subject, state);
 CREATE INDEX access_requests_tenant ON access_requests(tenant_id, state, created);
 CREATE INDEX access_requests_created ON access_requests(created);
+
+-- In-app feedback (item 7; docs/api.md, "Feedback"). One row is something a
+-- person wrote to the administrators of an organisation (to_kind
+-- 'organisation', tenant_id the organisation) or of the site (to_kind 'site',
+-- tenant_id the default tenant's, which is the site's own). The text is data
+-- and is never rendered as anything else. A screenshot is a file of its own in
+-- DATA/feedback/ named here ("<upload id>.png|jpg", "" for none); diagnostics
+-- is a JSON object or "". Kept 365 days; a person's rows go with their
+-- account's purge, an organisation's with the organisation. ids sort by time
+-- (store.NewFeedbackID), so "newest first" and "older than" are ranges of them.
+CREATE TABLE feedback (
+  id          TEXT COLLATE "C" PRIMARY KEY,
+  user_id     TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_kind     TEXT COLLATE "C" NOT NULL CHECK (to_kind IN ('organisation', 'site')),
+  tenant_id   TEXT COLLATE "C" NOT NULL REFERENCES tenants(id),
+  kind        TEXT COLLATE "C" NOT NULL CHECK (kind IN ('problem', 'idea', 'question')),
+  body        TEXT COLLATE "C" NOT NULL,
+  page        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  diagnostics TEXT COLLATE "C" NOT NULL DEFAULT '',
+  screenshot  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  state       TEXT COLLATE "C" NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'closed')),
+  reply       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  closed_by   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  closed_at   BIGINT NOT NULL DEFAULT 0,
+  created     BIGINT NOT NULL
+);
+-- The administrators' list of a target, with and without the state in the key.
+CREATE INDEX feedback_target ON feedback(to_kind, tenant_id, id DESC);
+CREATE INDEX feedback_target_state ON feedback(to_kind, tenant_id, state, id DESC);
+-- A person's day (the count of the last 24 hours) and their rows at an account's end.
+CREATE INDEX feedback_user ON feedback(user_id, id);
+-- The files the daily cleanup finds kept.
+CREATE INDEX feedback_screenshot ON feedback(screenshot) WHERE screenshot <> '';
+
+-- A screenshot the person chose and no feedback has taken yet: a file in
+-- DATA/feedback/ (id.ext). Taken by the feedback that names it (the row goes), or
+-- deleted with its file after an hour.
+CREATE TABLE feedback_uploads (
+  id      TEXT COLLATE "C" PRIMARY KEY,
+  user_id TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ext     TEXT COLLATE "C" NOT NULL CHECK (ext IN ('png', 'jpg')),
+  bytes   BIGINT NOT NULL,
+  created BIGINT NOT NULL
+);
+CREATE INDEX feedback_uploads_user ON feedback_uploads(user_id, created);
+CREATE INDEX feedback_uploads_created ON feedback_uploads(created);

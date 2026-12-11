@@ -48,6 +48,8 @@ const (
 	NotifyPagesLeftOnGitHub      = userstate.NotifyPagesLeftOnGitHub
 	NotifySpaceMovedTenant       = userstate.NotifySpaceMovedTenant
 	NotifyTenantMerged           = userstate.NotifyTenantMerged
+	NotifyFeedbackReceived       = userstate.NotifyFeedbackReceived
+	NotifyFeedbackReply          = userstate.NotifyFeedbackReply
 )
 
 // NotifyKind is one entry of the registry.
@@ -88,6 +90,8 @@ var NotifyKinds = []NotifyKind{
 	{NotifyPagesLeftOnGitHub, false, "the files a deleted space published to GitHub Pages not being removable for a week"},
 	{NotifySpaceMovedTenant, false, "an administrator moving a space to another organisation, or to or from the personal home"},
 	{NotifyTenantMerged, false, "an organisation being merged into another"},
+	{NotifyFeedbackReceived, false, "feedback sent to an organisation or to the site"},
+	{NotifyFeedbackReply, false, "an administrator closing a person's feedback with a reply"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.

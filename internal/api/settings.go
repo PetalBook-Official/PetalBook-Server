@@ -559,6 +559,11 @@ func (s *server) mySettings(c *call) {
 			out = append(out, item{Key: d.Key, Effective: r.Default, Allowed: r.Allowed, Locked: &r.Locked, Missing: r.Missing})
 			continue
 		}
+		if d.Key == settings.FeedbackPublicURL {
+			// The address of the project's discussion site, for the feedback dialog.
+			out = append(out, item{Key: d.Key, Effective: e0(eff[d.Key].Value)})
+			continue
+		}
 		if !d.Has(settings.Space) && !d.Has(settings.Person) || strings.HasPrefix(d.Key, "quota.") {
 			continue // the quotas' person layer is an administrator's override, not the person's own
 		}
@@ -595,6 +600,12 @@ func (s *server) mySettings(c *call) {
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	c.w.WriteHeader(http.StatusOK)
 	c.w.Write(buf.Bytes())
+}
+
+// e0 is a text setting's value as the string it is ("" for none).
+func e0(v any) string {
+	s, _ := v.(string)
+	return s
 }
 
 var _ = store.DefaultTenantID

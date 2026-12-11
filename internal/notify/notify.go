@@ -41,10 +41,12 @@ var (
 	// was merged into another: its moved people and the target's administrators are told.
 	SpaceMovedTenant = Event{store.NotifySpaceMovedTenant, "space_moved_tenant"}
 	TenantMerged     = Event{store.NotifyTenantMerged, "tenant_merged"}
-	AccountChanged   = Event{store.NotifyAccountChanged, "user_changed"}
-	PasswordSet      = Event{store.NotifyPasswordSet, "password_set_by_admin"}
-	EmailReleased    = Event{store.NotifyEmailReleased, "email_released"}
-	ViewedAs         = Event{store.NotifyViewedAs, "view_as_started"}
+	// FeedbackReplied: an administrator closed a person's feedback with a reply (item 7); the sender is told.
+	FeedbackReplied = Event{store.NotifyFeedbackReply, "feedback_closed"}
+	AccountChanged  = Event{store.NotifyAccountChanged, "user_changed"}
+	PasswordSet     = Event{store.NotifyPasswordSet, "password_set_by_admin"}
+	EmailReleased   = Event{store.NotifyEmailReleased, "email_released"}
+	ViewedAs        = Event{store.NotifyViewedAs, "view_as_started"}
 	// ViewAsRequested: a view as the person waits for their consent (admin.viewAs.notify "before").
 	ViewAsRequested = Event{store.NotifyViewedAs, "view_as_requested"}
 	DomainLapsed    = Event{store.NotifyDomainLapsed, "domain_lapsed"}
@@ -86,6 +88,10 @@ var (
 	ApprovalRequested = Event{"", "approval_requested"}
 	ApprovalDecided   = Event{"", "approval_decided"}
 	ViewDeclined      = Event{"", "view_as_declined"}
+	// Feedback (item 7): a person sent some (the readers are told by store.NotifyFeedbackReaders, which counts), and
+	// an administrator closed some without a reply.
+	FeedbackSent   = Event{"", "feedback_sent"}
+	FeedbackClosed = Event{"", "feedback_closed"}
 )
 
 // Entry is what happened.

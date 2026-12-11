@@ -273,9 +273,18 @@ func (m *Manager) purgeUserItem(ctx context.Context, it *store.RecycleItem) erro
 	if err := m.recycleStep("purge-user:spaces"); err != nil {
 		return err
 	}
+	// Their feedback and the screenshots waiting for it go with their data (the files after the rows: a file left by a
+	// crash is swept by the daily cleanup).
+	shots, err := store.FeedbackFilesOfUser(ctx, m.opt.Store.Q(), it.UserID)
+	if err != nil {
+		return err
+	}
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error { return store.PurgeUserData(ctx, q, it.UserID, it.ID, m.opt.Now()) })
 	if err != nil && !errors.Is(err, store.ErrUserNotDeleted) {
 		return err
+	}
+	if err == nil {
+		m.RemoveFeedbackFiles(shots)
 	}
 	m.forgetAuthor(it.UserID)
 	_ = avatar.Files{Dir: m.opt.DataDir}.Remove(avatar.Users, it.UserID) // their picture goes with their data

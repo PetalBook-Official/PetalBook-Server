@@ -869,6 +869,9 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 		if err := store.MoveTenantNotifications(ctx, tx, src, dst); err != nil {
 			return err
 		}
+		if err := store.MoveFeedbackTenant(ctx, tx, src, dst); err != nil {
+			return err
+		}
 		return notify.WithAudit(ctx, tx, notify.TenantMerged, notify.Entry{
 			Actor: by, IP: mp.IP, Tenant: dst,
 			Detail: map[string]any{"from": src, "to": dst, "by": by, "name": s.tenantName(src), "people": moved, "job": j.ID},

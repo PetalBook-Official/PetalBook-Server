@@ -33,6 +33,7 @@ var featureNames = map[string]string{
 	settings.FeatureOwnGitHub:       "own GitHub provider",
 	settings.FeatureCustomRoles:     "custom roles",
 	settings.FeatureSCIM:            "SCIM provisioning",
+	settings.FeatureFeedback:        "feedback",
 	settings.FeaturePasskeys:        "passkeys",
 	settings.MailOwnSender:          "own mail sender",
 	settings.AccountsMultipleEmails: "multiple email addresses",

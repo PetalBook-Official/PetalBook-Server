@@ -80,6 +80,7 @@ var askedInHandlers = map[string]string{
 	"site.admins.manage":           "changing, deleting, resetting a site administrator, or making one (accounts, tokens, passkeys, deletion)",
 	"site.spaces.personal.meta":    "personal spaces in the bin, on a person's page, restored with their person, and managed without being a member",
 	"site.spaces.personal.content": "the audited view and the export of a personal space (built-in site administrator only)",
+	"site.feedback.read":           "the routes of /api/admin/feedback name tenant.feedback.read first and this as the other key; feedbackTarget asks it for the site's feedback",
 	"group.members.manage":         "the routes of /api/groups/{group}: a member of the group marked administrator holds it on that group (no role holds it)",
 }
 

@@ -660,6 +660,7 @@ func deleteTenantRows(ctx context.Context, q Q, id string) error {
 	for _, st := range []string{
 		`UPDATE jobs SET tenant_id = '` + DefaultTenantID + `', site_only = 1 WHERE tenant_id = ?`,
 		`DELETE FROM notifications WHERE tenant_id = ?`,
+		FeedbackDeleteTenantSQL,
 		`DELETE FROM usage WHERE tenant_id = ?`,
 	} {
 		if _, err := q.Exec(ctx, st, id); err != nil {
@@ -680,6 +681,9 @@ func tenantOrDefault(id string) string {
 	}
 	return id
 }
+
+// FeedbackDeleteTenantSQL deletes an organisation's feedback (its one argument is the organisation's id).
+const FeedbackDeleteTenantSQL = `DELETE FROM feedback WHERE to_kind = 'organisation' AND tenant_id = ?`
 
 // defaultAdminIDsSQL is who may administer the default tenant, from the two
 // partial indexes that hold them (the server's administrators, and the active

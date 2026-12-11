@@ -1045,6 +1045,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	} else if n > 0 {
 		m.log.Info("deleted the jobs that ended long ago", "count", n)
 	}
+	if err := m.SweepFeedback(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up feedback", "error", err)
+	}
 	if n, err := store.TrimNotifications(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not trim the notifications", "error", err)
 	} else if n > 0 {

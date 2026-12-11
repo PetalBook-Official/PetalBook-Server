@@ -768,7 +768,8 @@ func UserSpaceItems(ctx context.Context, q Q, itemID string) ([]RecycleItem, err
 
 // PurgeUserData deletes what a person's data is: their password, passkeys,
 // identities, sessions, tokens and grants, GitHub connection, favourites, space prefs, notifications,
-// drafts, links sent to their address, notices waiting for their addresses, group memberships and usage row, and
+// drafts, feedback and uploads (their files are the caller's: FeedbackFilesOfUser), links sent to their address,
+// notices waiting for their addresses, group memberships and usage row, and
 // empties their row to a tombstone: the id, the tenant and the time of deletion
 // stay, the username becomes deleted-<id>, the name and address go. The username
 // is recorded as retired, folded. Nothing else is touched: audit rows, the
@@ -803,6 +804,8 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM notifications WHERE user_id = ?`,
 		`DELETE FROM notification_seen WHERE user_id = ?`,
 		`DELETE FROM drafts WHERE user_id = ?`,
+		`DELETE FROM feedback WHERE user_id = ?`,
+		`DELETE FROM feedback_uploads WHERE user_id = ?`,
 		`DELETE FROM group_members WHERE user_id = ?`,
 		`DELETE FROM space_members WHERE user_id = ?`,
 		`DELETE FROM api_token_spaces WHERE token_id IN (SELECT id FROM api_tokens WHERE user_id = ?)`,
