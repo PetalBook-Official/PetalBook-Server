@@ -279,12 +279,18 @@ func (m *Manager) purgeUserItem(ctx context.Context, it *store.RecycleItem) erro
 	if err != nil {
 		return err
 	}
+	// So do the items of their drop area, and their files.
+	dropFiles, err := store.DropFilesOfUser(ctx, m.opt.Store.Q(), it.UserID)
+	if err != nil {
+		return err
+	}
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error { return store.PurgeUserData(ctx, q, it.UserID, it.ID, m.opt.Now()) })
 	if err != nil && !errors.Is(err, store.ErrUserNotDeleted) {
 		return err
 	}
 	if err == nil {
 		m.RemoveFeedbackFiles(shots)
+		m.RemoveDropFiles(dropFiles)
 	}
 	m.forgetAuthor(it.UserID)
 	_ = avatar.Files{Dir: m.opt.DataDir}.Remove(avatar.Users, it.UserID) // their picture goes with their data

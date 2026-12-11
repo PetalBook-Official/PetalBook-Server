@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -593,5 +594,44 @@ func TestTenantHostBaseIsNormalised(t *testing.T) {
 	}
 	if got, err := (serveConfig{data: data}).check(); err != nil || got.tenantHostBase != "" {
 		t.Errorf("without it: %v %v", got, err)
+	}
+}
+
+// An open drop-area stream must not hold the shutdown: the server ends the streams first, so it stops at once and
+// without an error, not at the end of the grace the shutdown waits.
+func TestShutdownDoesNotWaitForAnOpenDropStream(t *testing.T) {
+	data := filepath.Join(tempDir(t), "data")
+	srv := start(t, serveConfig{data: data, committer: "Svc <svc@example.test>", commitIdle: time.Hour, commitMax: time.Hour})
+	m := regexp.MustCompile(`link=\S*/setup#(\S+)`).FindStringSubmatch(srv.log.String())
+	if m == nil {
+		t.Fatalf("no set-up link in the log:\n%s", srv.log)
+	}
+	b := &browser{t: t, base: srv.base}
+	if code, r := b.do("POST", "/api/setup", map[string]any{"token": strings.Trim(m[1], `"`), "username": "kazuha", "name": "Kazuha Z", "password": "a long enough password"}); code != 201 {
+		t.Fatalf("%d %v", code, r)
+	}
+	req, _ := http.NewRequest("GET", srv.base+"/api/drop/events", nil)
+	for _, ck := range b.cookies {
+		req.AddCookie(ck)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("the stream answered %d", resp.StatusCode)
+	}
+	// It is open: the first thing it says has come.
+	line, err := bufio.NewReader(resp.Body).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "retry:") {
+		t.Fatalf("%q %v", line, err)
+	}
+	began := time.Now()
+	if err := srv.stop(); err != nil {
+		t.Fatalf("shutdown: %v\n%s", err, srv.log)
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("the shutdown took %s with a stream open", took)
 	}
 }

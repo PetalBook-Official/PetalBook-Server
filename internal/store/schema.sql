@@ -2057,3 +2057,42 @@ CREATE TABLE feedback_uploads (
 );
 CREATE INDEX feedback_uploads_user ON feedback_uploads(user_id, created);
 CREATE INDEX feedback_uploads_created ON feedback_uploads(created);
+
+-- The drop area (docs/api.md, "Drop area"): what a person put there to take on
+-- another device, theirs alone. kind is 'text' (body), 'link' (url, title) or
+-- 'file' (name to show, type sniffed from its bytes; the bytes are the file
+-- DATA/drop/<id>, never named by anything the person typed). bytes is what the
+-- item takes of the person's room, for every kind. expires is Unix milliseconds,
+-- 0 for never, and always 0 while pinned; the sweep deletes what is past it.
+-- ids sort by time (store.NewDropID), so "newest first" is a descending id.
+CREATE TABLE drop_items (
+  id      TEXT COLLATE "C" PRIMARY KEY,
+  user_id TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind    TEXT COLLATE "C" NOT NULL CHECK (kind IN ('text', 'link', 'file')),
+  body    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  url     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  title   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  type    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  bytes   BIGINT NOT NULL,
+  pinned  BIGINT NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  expires BIGINT NOT NULL DEFAULT 0,
+  created BIGINT NOT NULL,
+  -- When the item's days began: when it was made, or when it was last unpinned. A change of the person's expiry
+  -- counts from here, so that an item unpinned lately keeps its fresh start.
+  fresh   BIGINT NOT NULL
+);
+-- The person's list: pinned first, then newest first (one range of this index).
+CREATE INDEX drop_items_list ON drop_items(user_id, pinned DESC, id DESC);
+-- The person's total and count: SUM(bytes) and COUNT(*) of one person read this
+-- index alone (at most store.DropMaxItems entries).
+CREATE INDEX drop_items_bytes ON drop_items(user_id, bytes);
+-- The sweep: only what can expire is in it (a pinned or never-expiring item is not).
+CREATE INDEX drop_items_expires ON drop_items(expires) WHERE expires > 0;
+
+-- A person's choice of how long the drop area keeps an item, in days (0 for
+-- never). No row is the default, 7 days.
+CREATE TABLE drop_prefs (
+  user_id     TEXT COLLATE "C" PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  expiry_days BIGINT NOT NULL CHECK (expiry_days IN (0, 1, 7, 30))
+);

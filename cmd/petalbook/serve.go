@@ -613,6 +613,8 @@ func runServe(ctx context.Context, c serveConfig) error {
 		WriteTimeout:      5 * time.Minute, // a reindex of a large space is slow
 		IdleTimeout:       2 * time.Minute,
 	}
+	// The live streams of the drop area end as the shutdown begins: they are requests that never end by themselves.
+	srv.RegisterOnShutdown(handler.CloseStreams)
 	if cfg.accounts {
 		log.Info("petalbook serving accounts", "version", version, "data", c.data, "listen", ln.Addr().String(), "database", string(st.Dialect()),
 			"sign-in", signInMethods(cfg), "browser origins", browserOrigins(loopback, append(append([]string(nil), cfg.origins...), originOf(cfg.publicURL)...)))
