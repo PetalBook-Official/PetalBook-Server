@@ -111,6 +111,17 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/github/{provider}/webhook":                  {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/connections/{provider}/device":              {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/connections/{provider}/device/poll":         {"ok", "ok", "ok", "403 token_scope"},
+	// The drop area (the owner's own place for what to take to another device): every signed-in person, in a browser session; a
+	// token never gets in, and no administrator key opens another person's (the routes take no person).
+	"GET /api/drop":             {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/drop":            {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/drop/files":      {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/drop/events":      {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/drop/expiry":      {"ok", "ok", "ok", "403 token_scope"},
+	"PATCH /api/drop/{id}":      {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/drop/{id}":     {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/drop/{id}/file":   {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/drop/{id}/inbox": {"ok", "ok", "ok", "403 token_scope"},
 	// In-app feedback (item 7): any signed-in person sends, in a browser session; the administrators read it by the organisation's
 	// key or the site's (a plain member is told 403, a token never gets in).
 	"POST /api/feedback":                      {"ok", "ok", "ok", "403 token_scope"},

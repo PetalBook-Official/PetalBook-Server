@@ -205,6 +205,8 @@ type server struct {
 	views    *viewTable
 	// viewsAs are the views as a person that administrators opened (viewas.go).
 	viewsAs *viewAsTable
+	// drops is what the drop area keeps in memory: its live streams and the uploads running (drop.go).
+	drops *dropState
 	// consoles throttles the record of entering a tenant's scope (scope.go).
 	consoles *onceAnHour
 	// activities keeps the optional audit rows of reads and downloads to one an
@@ -303,6 +305,7 @@ func (s *server) goBg(f func(ctx context.Context)) bool {
 }
 
 func (s *server) close() {
+	s.drops.hub.close() // the open streams end, so the server can stop
 	if s.pub != nil {
 		s.pub.Close()
 	}
@@ -400,7 +403,7 @@ func New(opt Options) *Handler {
 	}
 	s := &server{opt: opt, log: opt.Logger, settings: settings.Of(opt.Store), auth: opt.Auth, spaces: opt.Spaces, drafts: opt.Drafts, tokens: opt.Tokens, oauth: opt.OAuth, single: opt.Auth == nil, started: time.Now(),
 		origins: map[string]bool{}, originHosts: map[string]bool{},
-		confirms: newConfirmStore(), views: newViewTable(), viewsAs: newViewAsTable(), consoles: newOnceAnHour(maxConsoleAudit), activities: newOnceAnHour(maxActivityAudit), now: opt.Now}
+		confirms: newConfirmStore(), views: newViewTable(), viewsAs: newViewAsTable(), drops: newDropState(), consoles: newOnceAnHour(maxConsoleAudit), activities: newOnceAnHour(maxActivityAudit), now: opt.Now}
 	if s.now == nil {
 		s.now = time.Now
 	}

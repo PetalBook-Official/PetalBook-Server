@@ -1048,6 +1048,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	if err := m.SweepFeedback(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up feedback", "error", err)
 	}
+	if err := m.SweepDrop(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up the drop area", "error", err)
+	}
 	if n, err := store.TrimNotifications(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not trim the notifications", "error", err)
 	} else if n > 0 {
