@@ -57,6 +57,9 @@ var registered = []Kind{
 	{Name: "tenant_provider_created", Sensitive: true, Category: Security},
 	{Name: "tenant_provider_changed", Sensitive: true, Category: Security},
 	{Name: "tenant_provider_deleted", Sensitive: true, Category: Security},
+	// The rotation of a SAML provider's own signing key (5.10): step is started, finished or cancelled.
+	{Name: "provider_saml_key", Sensitive: true, Category: Security, Visibility: Site},
+	{Name: "tenant_provider_saml_key", Sensitive: true, Category: Security},
 	{Name: "connection_provider_changed", Category: Security, Visibility: Site},
 	{Name: "mail_changed", Category: Security, Visibility: Site, AddressFields: []string{"from", "to"}},
 	{Name: "mail_test", Category: Security, Visibility: Site, AddressFields: []string{"to"}},
@@ -246,6 +249,8 @@ var registered = []Kind{
 
 	// signins: a session was started.
 	{Name: "login", Category: Signins},
+	// Sessions ended by a SAML identity provider's single logout request (5.10).
+	{Name: "saml_logout", Category: Signins},
 
 	// reads: a member opened a page or a file of a space (once an hour each).
 	{Name: "page_read", Category: Reads},

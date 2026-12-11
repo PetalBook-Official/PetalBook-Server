@@ -1240,6 +1240,23 @@ CREATE TABLE providers (
 CREATE UNIQUE INDEX providers_slug ON providers(slug);
 CREATE UNIQUE INDEX providers_owner_host ON providers(owner, kind, host) WHERE host <> '';
 
+-- What a session made through a SAML provider needs for single logout (5.10):
+-- the NameID (with the format and qualifiers the assertion gave it, which a
+-- LogoutRequest to the identity provider repeats) and the SessionIndex of the
+-- sign-in. One row per such session; it goes with the session (or the
+-- provider). An identity provider's LogoutRequest finds sessions by
+-- (provider_id, name_id), and by session_index when it names one.
+CREATE TABLE saml_sessions (
+  session_id        TEXT COLLATE "C" PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  provider_id       TEXT COLLATE "C" NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+  name_id           TEXT COLLATE "C" NOT NULL,
+  name_format       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name_qualifier    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  sp_name_qualifier TEXT COLLATE "C" NOT NULL DEFAULT '',
+  session_index     TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+CREATE INDEX saml_sessions_name ON saml_sessions(provider_id, name_id);
+
 -- A person's account at a provider: one per (provider, person), and one person
 -- per (provider, subject). subject is the OIDC sub, the SAML NameID, or the
 -- numeric id on GitHub, GitLab or Gitea. An account is found by the provider's

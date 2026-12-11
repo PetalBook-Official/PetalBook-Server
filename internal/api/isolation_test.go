@@ -281,6 +281,8 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/auth/oauth2/{slug}/callback":      {kind: isoExempt, reason: "public sign-in"},
 	"POST /api/auth/saml/{slug}/acs":            {kind: isoExempt, reason: "public sign-in"},
 	"GET /api/auth/saml/{slug}/metadata":        {kind: isoExempt, reason: "public"},
+	"GET /api/auth/saml/{slug}/slo":             {kind: isoExempt, reason: "public: the identity provider's signed request or response; it ends only the sessions its own provider made"},
+	"POST /api/auth/saml/{slug}/slo":            {kind: isoExempt, reason: "public: the identity provider's signed request or response; it ends only the sessions its own provider made"},
 	"POST /api/auth/passkey/begin":              {kind: isoExempt, reason: "public sign-in"},
 	"POST /api/auth/passkey/finish":             {kind: isoExempt, reason: "public sign-in"},
 
@@ -584,6 +586,15 @@ var isolationRoutes = map[string]isoEntry{
 		return map[string]string{"tenant": f.tenB, "id": f.providerB}
 	}},
 	"GET /api/admin/tenants/{tenant}/providers/{id}/test": {kind: isoParam, ids: func(f *tenFx) map[string]string {
+		return map[string]string{"tenant": f.tenB, "id": f.providerB}
+	}},
+	"POST /api/admin/tenants/{tenant}/providers/{id}/saml/rotate": {kind: isoParam, ids: func(f *tenFx) map[string]string {
+		return map[string]string{"tenant": f.tenB, "id": f.providerB}
+	}},
+	"DELETE /api/admin/tenants/{tenant}/providers/{id}/saml/rotate": {kind: isoParam, ids: func(f *tenFx) map[string]string {
+		return map[string]string{"tenant": f.tenB, "id": f.providerB}
+	}},
+	"POST /api/admin/tenants/{tenant}/providers/{id}/saml/rotate/finish": {kind: isoParam, ids: func(f *tenFx) map[string]string {
 		return map[string]string{"tenant": f.tenB, "id": f.providerB}
 	}},
 	"GET /api/admin/tenants/{tenant}/secrets":           {kind: isoParam},

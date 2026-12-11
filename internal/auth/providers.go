@@ -83,6 +83,15 @@ type provCfg struct {
 	AllowIDPInitiated  bool      `json:"allowIdpInitiated,omitempty"`
 	Certificate        string    `json:"certificate,omitempty"`
 	CertificateExpires time.Time `json:"certificateExpires,omitempty"`
+	// While the signing key is being rotated (5.10): the next key's certificate
+	// (its key is the second one of the sealed secret), its end, and when the
+	// rotation began. Empty and zero otherwise.
+	NextCertificate        string    `json:"nextCertificate,omitempty"`
+	NextCertificateExpires time.Time `json:"nextCertificateExpires,omitempty"`
+	RotationStarted        time.Time `json:"rotationStarted,omitempty"`
+	// NoSLO turns off single logout: signing out of PetalBook does not go on to
+	// the identity provider (a request of the identity provider is still answered).
+	NoSLO bool `json:"noSlo,omitempty"`
 	// OAuth2 is the addresses, scopes, client and field paths of a kind oauth2.
 	OAuth2 *OAuth2Cfg `json:"oauth2,omitempty"`
 	// Groups (any kind, from 3.2): the groups claim and what it maps to.
@@ -138,8 +147,12 @@ type providerRT struct {
 	tenant   *tenantFlow
 	saml     *authsaml.Provider
 	samlMeta *crewjamsaml.EntityDescriptor
-	tried    time.Time
-	err      error
+	// idpCerts are the identity provider's signing certificates, read from the
+	// stored metadata on first use (the provider is replaced when it changes).
+	idpCertsOnce sync.Once
+	idpCerts     []IDPCertificate
+	tried        time.Time
+	err          error
 	// status of the last fetch
 	statusOK      bool
 	statusChecked time.Time
@@ -465,6 +478,29 @@ type SAMLView struct {
 	AllowIDPInitiated  bool      `json:"allowIdpInitiated"`
 	Certificate        string    `json:"certificate"`
 	CertificateExpires string    `json:"certificateExpires,omitempty"`
+	// Single logout (5.10): whether PetalBook ends the identity provider's
+	// session when someone signs out (SingleLogout), our endpoint (SLOURL: the
+	// address to give the identity provider) and the identity provider's
+	// (IDPSLOURL, "" when its metadata has none).
+	SingleLogout bool   `json:"singleLogout"`
+	SLOURL       string `json:"sloUrl"`
+	IDPSLOURL    string `json:"idpSloUrl"`
+	// The signing key's rotation: the next certificate (empty when none is
+	// under way), its end, and when the rotation began.
+	NextCertificate        string `json:"nextCertificate"`
+	NextCertificateExpires string `json:"nextCertificateExpires,omitempty"`
+	RotationStarted        string `json:"rotationStarted,omitempty"`
+	// IDPCertificates are the identity provider's signing certificates a
+	// response may be signed with.
+	IDPCertificates []IDPCertificate `json:"idpCertificates"`
+}
+
+// IDPCertificate is one of the signing certificates in an identity provider's
+// metadata: the SHA-256 fingerprint of its DER (hex) and its end.
+type IDPCertificate struct {
+	Fingerprint string `json:"fingerprint"`
+	Expires     string `json:"expires"`
+	Subject     string `json:"subject"`
 }
 
 // OAuth2View is the OAuth 2.0 part of a provider.
@@ -570,9 +606,22 @@ func (s *Service) viewOf(rt *providerRT, people int, routes map[string][]string)
 		}
 		v.SAML = &SAMLView{MetadataURL: rt.cfg.MetadataURL, MetadataXML: rt.cfg.MetadataXML, IDPEntityID: rt.cfg.IDPEntityID, EntityID: entity, ACSURL: acs,
 			MetadataPath: metaPath, Attributes: rt.cfg.Attributes, NameIDFormat: rt.cfg.NameIDFormat, SignRequests: rt.cfg.SignRequests,
-			AllowIDPInitiated: rt.cfg.AllowIDPInitiated, Certificate: rt.cfg.Certificate}
+			AllowIDPInitiated: rt.cfg.AllowIDPInitiated, Certificate: rt.cfg.Certificate,
+			SingleLogout: !rt.cfg.NoSLO, SLOURL: s.samlSLOURL(row), NextCertificate: rt.cfg.NextCertificate, IDPCertificates: rt.idpCertificates()}
 		if !rt.cfg.CertificateExpires.IsZero() {
 			v.SAML.CertificateExpires = rfc3339(rt.cfg.CertificateExpires)
+		}
+		if !rt.cfg.NextCertificateExpires.IsZero() {
+			v.SAML.NextCertificateExpires = rfc3339(rt.cfg.NextCertificateExpires)
+		}
+		if !rt.cfg.RotationStarted.IsZero() {
+			v.SAML.RotationStarted = rfc3339(rt.cfg.RotationStarted)
+		}
+		if meta, err := parseIDPMetadata(row.Cache); err == nil {
+			v.SAML.IDPSLOURL = idpSLOLocation(meta, crewjamsaml.HTTPRedirectBinding)
+			if v.SAML.IDPSLOURL == "" {
+				v.SAML.IDPSLOURL = idpSLOLocation(meta, crewjamsaml.HTTPPostBinding)
+			}
 		}
 	}
 	return v
@@ -714,6 +763,7 @@ type ProviderInput struct {
 		NameIDFormat      *string `json:"nameIdFormat"`
 		SignRequests      *bool   `json:"signRequests"`
 		AllowIDPInitiated *bool   `json:"allowIdpInitiated"`
+		SingleLogout      *bool   `json:"singleLogout"`
 	} `json:"saml"`
 	GitHub *GitHubInput `json:"github"`
 	OAuth2 *OAuth2Input `json:"oauth2"`
@@ -1458,6 +1508,12 @@ func (s *Service) applyInput(ctx context.Context, cur *providerRT, in ProviderIn
 				}
 				b.cfg.AllowIDPInitiated = *m.AllowIDPInitiated
 			}
+			if m.SingleLogout != nil {
+				if *m.SingleLogout == b.cfg.NoSLO {
+					mark("saml.singleLogout")
+				}
+				b.cfg.NoSLO = !*m.SingleLogout
+			}
 		}
 		if (b.cfg.MetadataURL == "") == (strings.TrimSpace(b.cfg.MetadataXML) == "") {
 			return nil, providerInvalid("Give exactly one of saml.metadataUrl and saml.metadataXml.")
@@ -1862,15 +1918,28 @@ func (s *Service) DeleteProvider(ctx context.Context, actorID, ip, id string, fo
 	return nil
 }
 
-// RefreshProvider fetches the discovery document or the metadata now.
+// RefreshProvider fetches the discovery document or the metadata now. The
+// fetch is a network call of up to ten seconds, so it runs outside the lock
+// that serialises changes (anyone can make a sign-in ask for one); the lock is
+// taken to write the result, and only when the provider is still the one that
+// was read. A provider that changed meanwhile keeps its change: the fetched
+// document is dropped.
 func (s *Service) RefreshProvider(ctx context.Context, id string) (*ProviderView, error) {
 	providerMu.Lock()
-	defer providerMu.Unlock()
 	cur := s.provs.getID(id)
+	providerMu.Unlock()
 	if cur == nil {
 		return nil, errf(NotFound, "No such provider.")
 	}
-	if err := s.refresh(ctx, cur); err != nil && !errors.Is(err, errUnreachable) {
+	f := s.fetchRefresh(ctx, cur)
+	providerMu.Lock()
+	defer providerMu.Unlock()
+	if now := s.provs.getID(id); now == nil {
+		return nil, errf(NotFound, "No such provider.")
+	} else if now != cur {
+		return s.Provider(ctx, id)
+	}
+	if err := s.applyRefresh(ctx, cur, f); err != nil && !errors.Is(err, errUnreachable) {
 		return nil, err
 	}
 	if err := s.reloadProviders(ctx, id); err != nil {
@@ -1879,32 +1948,42 @@ func (s *Service) RefreshProvider(ctx context.Context, id string) (*ProviderView
 	return s.Provider(ctx, id)
 }
 
-// refresh fetches the document of a stored provider and records how it went.
-func (s *Service) refresh(ctx context.Context, cur *providerRT) error {
+// refreshed is what a fetch of a stored provider's document found.
+type refreshed struct {
+	b     *built
+	rt    *providerRT
+	cache string
+}
+
+// fetchRefresh fetches the document of a stored provider. It reads cur and
+// changes nothing that is shared (cur is never written: a changed provider is
+// a new value that replaces it).
+func (s *Service) fetchRefresh(ctx context.Context, cur *providerRT) *refreshed {
 	b := &built{row: cur.row, cfg: cur.cfg, curSecret: cur.secret}
 	b.row.Cache = ""
 	rt := s.fetchInto(ctx, b)
-	err := b.metaErr
-	if err != nil && !errors.Is(err, errUnreachable) {
+	if b.metaErr != nil && !errors.Is(b.metaErr, errUnreachable) {
 		rt.statusOK, rt.statusMessage = false, "the metadata is not valid"
 	}
 	cache := b.row.Cache
 	if !rt.statusOK && cur.row.Cache != "" {
 		cache = cur.row.Cache // keep the last good document
 	}
+	return &refreshed{b: b, rt: rt, cache: cache}
+}
+
+// applyRefresh records how a fetch went; the caller reloads the provider.
+func (s *Service) applyRefresh(ctx context.Context, cur *providerRT, f *refreshed) error {
+	b, rt := f.b, f.rt
 	if err := s.writeBuilt(b, false); err != nil {
 		return err
 	}
-	cur.row.Cache = cache
 	if rt.statusOK {
 		b.row.Updated = s.now().UTC()
 		b.row.SecretEnc = cur.row.SecretEnc
-		b.row.Cache = cache
+		b.row.Cache = f.cache
 		b.row.Enabled = cur.row.Enabled
-		if e := store.UpdateProvider(ctx, s.st.Q(), b.row); e != nil {
-			return e
-		}
-		return nil
+		return store.UpdateProvider(ctx, s.st.Q(), b.row)
 	}
 	return store.SetProviderStatus(ctx, s.st.Q(), cur.row.ID, false, rt.statusChecked, rt.statusMessage, "", true)
 }
@@ -2021,11 +2100,14 @@ func parseIDPMetadata(text string) (*crewjamsaml.EntityDescriptor, error) {
 	}
 	d := ent.IDPSSODescriptors[0]
 	hasCert, hasRedirect := false, false
-	for _, k := range d.KeyDescriptors {
-		if (k.Use == "" || k.Use == "signing") && len(k.KeyInfo.X509Data.X509Certificates) > 0 {
-			hasCert = true
-		}
+	certs, err := idpSigningCerts(ent)
+	if err != nil {
+		return nil, err
 	}
+	if len(certs) > maxIDPCerts {
+		return nil, fmt.Errorf("the metadata lists %d signing certificates; at most %d are accepted at once", len(certs), maxIDPCerts)
+	}
+	hasCert = len(certs) > 0
 	for _, e := range d.SingleSignOnServices {
 		if e.Binding == crewjamsaml.HTTPRedirectBinding && e.Location != "" {
 			hasRedirect = true
@@ -2140,38 +2222,48 @@ var tenantHTTPClient = &http.Client{
 // makeSAMLKey makes the signing key and certificate of a SAML provider (RSA
 // 2048, ten years); the key is sealed and never shown.
 func (s *Service) makeSAMLKey(b *built) error {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	keyPEM, certPEM, expires, err := s.genSAMLKey(b.row.Slug)
 	if err != nil {
 		return err
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	enc, err := s.seal("provider:"+b.row.ID+":key", keyPEM)
 	if err != nil {
 		return err
+	}
+	b.row.SecretEnc = enc
+	b.cfg.Certificate = certPEM
+	b.cfg.CertificateExpires = expires
+	return nil
+}
+
+// genSAMLKey makes a signing key and its certificate (PEM), and when the
+// certificate ends.
+func (s *Service) genSAMLKey(slug string) (keyPEM, certPEM string, expires time.Time, err error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		return "", "", time.Time{}, err
 	}
 	now := s.now().UTC()
 	host := s.publicHost()
 	if host == "" {
 		host = "petalbook"
 	}
-	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: host + " (" + b.row.Slug + ")"},
+	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: host + " (" + slug + ")"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		return err
+		return "", "", time.Time{}, err
 	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		return err
+		return "", "", time.Time{}, err
 	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
-	enc, err := s.seal("provider:"+b.row.ID+":key", string(keyPEM))
-	if err != nil {
-		return err
-	}
-	b.row.SecretEnc = enc
-	b.cfg.Certificate = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	b.cfg.CertificateExpires = tmpl.NotAfter
-	return nil
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), tmpl.NotAfter, nil
 }
 
 func parseSAMLKey(keyPEM, certPEM string) (*rsa.PrivateKey, *x509.Certificate, error) {
@@ -2255,6 +2347,8 @@ func changedValue(b *built, field string) any {
 		return b.cfg.SignRequests
 	case "saml.allowIdpInitiated":
 		return b.cfg.AllowIDPInitiated
+	case "saml.singleLogout":
+		return !b.cfg.NoSLO
 	case "groups.enabled":
 		return b.cfg.Groups.Enabled
 	case "groups.claim":

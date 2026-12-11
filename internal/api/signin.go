@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"html"
 	"io"
@@ -15,6 +17,10 @@ import (
 
 const samlACSPattern = "/api/auth/saml/{slug}/acs"
 
+// samlSLOPattern is the logout endpoint of a SAML provider: the identity
+// provider's LogoutRequest by redirect or form post, and its LogoutResponse.
+const samlSLOPattern = "/api/auth/saml/{slug}/slo"
+
 // oidcFormPostPattern is where a provider that answers with response_mode
 // form_post (Apple) posts the code.
 const oidcFormPostPattern = "/api/auth/oidc/{slug}/callback"
@@ -22,7 +28,7 @@ const oidcFormPostPattern = "/api/auth/oidc/{slug}/callback"
 // formRoute says whether a route ("METHOD pattern") takes a form an identity
 // provider posts, not JSON.
 func formRoute(route string) bool {
-	return route == "POST "+samlACSPattern || route == "POST "+oidcFormPostPattern || route == "POST "+handoffPath
+	return route == "POST "+samlACSPattern || route == "POST "+samlSLOPattern || route == "POST "+oidcFormPostPattern || route == "POST "+handoffPath
 }
 
 // heldAllowed are the routes a held session may still use, by what it waits
@@ -71,6 +77,8 @@ var signinRoutes = []route{
 	{"GET", "/api/auth/oauth2/{slug}/callback", public.always(), true, false, false, (*server).oidcSlugCallback},
 	{"POST", samlACSPattern, public.always(), true, false, false, (*server).samlACS},
 	{"GET", "/api/auth/saml/{slug}/metadata", public.always(), true, false, false, (*server).samlMetadata},
+	{"GET", samlSLOPattern, public.always(), true, false, false, (*server).samlSLO},
+	{"POST", samlSLOPattern, public.always(), true, false, false, (*server).samlSLO},
 
 	{"POST", "/api/auth/passkey/begin", public.always(), true, false, false, (*server).passkeyBegin},
 	{"POST", "/api/auth/passkey/finish", public.always(), true, false, false, (*server).passkeyFinish},
@@ -359,6 +367,49 @@ func (s *server) samlACS(c *call) {
 	}
 	out := s.auth.SAMLComplete(auth.WithAcceptLanguage(c.r.Context(), c.r.Header.Get("Accept-Language")), c.r.PathValue("slug"), c.r, sessionTok, s.auth.ClientAddr(c.r))
 	s.finishOutcome(c, out)
+}
+
+// samlSLO is the logout endpoint of a SAML provider (docs/api.md, "SAML:
+// single logout"). A request the signature of the identity provider does not
+// stand behind is answered 400 and ends nothing.
+func (s *server) samlSLO(c *call) {
+	h := c.w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	c.r.Body = http.MaxBytesReader(c.w, c.r.Body, 256<<10)
+	ans := s.auth.SAMLSLO(auth.WithAcceptLanguage(c.r.Context(), c.r.Header.Get("Accept-Language")), c.r.PathValue("slug"), c.r, s.auth.ClientAddr(c.r))
+	switch {
+	case ans.Err != nil:
+		s.fail(c.w, ans.Err)
+	case ans.Form != nil:
+		writeSLOForm(c.w, ans.Form)
+	default:
+		http.Redirect(c.w, c.r, ans.Redirect, http.StatusFound)
+	}
+}
+
+// sloScript submits the form of a LogoutResponse; the page's policy allows this
+// one script by its hash, and the form goes to the identity provider's origin only.
+const sloScript = `document.getElementById("f").submit()`
+
+var sloScriptHash = func() string {
+	sum := sha256.Sum256([]byte(sloScript))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}()
+
+func writeSLOForm(w http.ResponseWriter, f *auth.SLOForm) {
+	origin := f.Action
+	if u, err := url.Parse(f.Action); err == nil {
+		origin = u.Scheme + "://" + u.Host
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'sha256-"+sloScriptHash+"'; form-action "+origin+"; base-uri 'none'; frame-ancestors 'none'")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Signed out</title>`+
+		`<form id="f" method="post" action="`+html.EscapeString(f.Action)+`"><input type="hidden" name="`+f.Field+`" value="`+html.EscapeString(f.Value)+`">`+
+		`<input type="hidden" name="RelayState" value="`+html.EscapeString(f.Relay)+`"><noscript><button type="submit">Continue</button></noscript></form>`+
+		`<script>`+sloScript+`</script>`)
 }
 
 func (s *server) samlMetadata(c *call) {

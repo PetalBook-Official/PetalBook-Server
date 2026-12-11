@@ -92,6 +92,10 @@ type Config struct {
 	// HTTPClient reaches the identity providers, the SAML metadata, GitHub and
 	// the captcha providers; a default client when nil (tests give their own).
 	HTTPClient *http.Client
+	// GraphBase is the address of Microsoft Graph for an Entra ID issuer's
+	// host ("" when the host is not one of Microsoft's): the built-in table of
+	// the public and national clouds when nil. Tests point it at a fake.
+	GraphBase func(issuerHost string) string
 	// RemoteUnsafe is the server's --remote-unsafe: a GitHub Enterprise Server
 	// may then be on a private or loopback address (the GitHub App's client
 	// is held the same way).
@@ -166,13 +170,17 @@ type Service struct {
 
 	// The security settings in force (see security.go), the audit log, the
 	// providers, passkeys and captcha.
-	secPtr       atomic.Pointer[secState]
-	secMu        sync.Mutex
-	keysMu       sync.Mutex // the captcha's keys
-	vault        *secrets.Service
-	audit        *auditLog
-	provs        *providerSet
-	replay       *authsaml.MemoryReplayCache
+	secPtr atomic.Pointer[secState]
+	secMu  sync.Mutex
+	keysMu sync.Mutex // the captcha's keys
+	vault  *secrets.Service
+	audit  *auditLog
+	provs  *providerSet
+	replay *authsaml.MemoryReplayCache
+	// refetched is when each SAML provider's metadata was last read again
+	// because a signature did not verify (samlkeys.go).
+	refetchMu    sync.Mutex
+	refetched    map[string]time.Time
 	pk           *passkeyState
 	capImg       *captcha.ImageGenerator
 	capStore     *captcha.MemoryStore

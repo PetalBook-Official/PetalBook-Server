@@ -36,6 +36,9 @@ var providerRoutes = []route{
 	{"PATCH", "/api/admin/providers/{id}", providerKeys, true, false, false, (*server).adminPatchProvider},
 	{"DELETE", "/api/admin/providers/{id}", providerKeys, true, false, false, (*server).adminDeleteProvider},
 	{"POST", "/api/admin/providers/{id}/check", providerKeys, true, false, false, (*server).adminCheckProvider},
+	{"POST", "/api/admin/providers/{id}/saml/rotate", needs(authz.SiteSigninManage).always(), true, false, false, (*server).adminSAMLRotate},
+	{"DELETE", "/api/admin/providers/{id}/saml/rotate", needs(authz.SiteSigninManage).always(), true, false, false, (*server).adminSAMLRotateCancel},
+	{"POST", "/api/admin/providers/{id}/saml/rotate/finish", needs(authz.SiteSigninManage).always(), true, false, false, (*server).adminSAMLRotateFinish},
 	{"POST", "/api/admin/providers/{id}/test", needs(authz.SiteSigninManage).always(), true, true, false, (*server).adminTestProvider},
 	{"GET", "/api/admin/providers/{id}/test", needs(authz.SiteSigninManage).always(), true, false, false, (*server).adminTestResult},
 	{"POST", "/api/admin/providers/{id}/manifest", needs(authz.SiteConnectionsManage).always(), true, false, false, (*server).adminProviderManifest},
@@ -931,4 +934,49 @@ func (s *server) adminTestResult(c *call) {
 	writeJSON(c.w, http.StatusOK, struct {
 		Result *result `json:"result"`
 	}{out})
+}
+
+// The rotation of a SAML provider's signing key (docs/api.md, "SAML: the keys"):
+// POST …/saml/rotate makes the next key, …/rotate/finish switches to it,
+// DELETE …/rotate drops it. The same key as changing the provider.
+
+func (s *server) samlRotate(c *call, id string, step func(ctx context.Context, actor, ip, id string) (*auth.ProviderView, error)) bool {
+	if _, err := step(c.r.Context(), c.user().ID, s.auth.ClientAddr(c.r), id); err != nil {
+		s.fail(c.w, err)
+		return false
+	}
+	return true
+}
+
+func (s *server) adminSAMLRotate(c *call) {
+	id := c.r.PathValue("id")
+	if s.samlRotate(c, id, s.auth.RotateSAMLKey) {
+		s.writeProvider(c, http.StatusOK, id)
+	}
+}
+
+func (s *server) adminSAMLRotateCancel(c *call) {
+	id := c.r.PathValue("id")
+	if s.samlRotate(c, id, s.auth.CancelSAMLRotation) {
+		s.writeProvider(c, http.StatusOK, id)
+	}
+}
+
+func (s *server) adminSAMLRotateFinish(c *call) {
+	id := c.r.PathValue("id")
+	if s.samlFinish(c, id) {
+		s.writeProvider(c, http.StatusOK, id)
+	}
+}
+
+func (s *server) samlFinish(c *call, id string) bool {
+	var req struct {
+		Force bool `json:"force"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
+		return false
+	}
+	return s.samlRotate(c, id, func(ctx context.Context, actor, ip, id string) (*auth.ProviderView, error) {
+		return s.auth.FinishSAMLRotation(ctx, actor, ip, id, req.Force)
+	})
 }

@@ -66,6 +66,16 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// SAML single logout and the rotation of a provider's signing key (5.10 part 3): the logout endpoint is public (the identity
+	// provider's signature decides); the rotation is changing the provider: the site's key at the site, the organisation's for its own.
+	"GET /api/auth/saml/{slug}/slo":                                      {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/auth/saml/{slug}/slo":                                     {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/admin/providers/{id}/saml/rotate":                         {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/providers/{id}/saml/rotate":                       {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/providers/{id}/saml/rotate/finish":                  {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/tenants/{tenant}/providers/{id}/saml/rotate":        {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/tenants/{tenant}/providers/{id}/saml/rotate":      {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/tenants/{tenant}/providers/{id}/saml/rotate/finish": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// Moving a space to another organisation and merging one into another (5.14 part 3): the key opens the route, the handler asks for
 	// both organisations (an administrator of one alone is refused there); a merge is the site's alone.
 	"POST /api/admin/spaces/{space}/move-tenant": {"ok", "ok", "403 forbidden", "403 token_scope"},

@@ -82,6 +82,7 @@ var scopedRoutes = map[string]bool{
 	"GET /api/auth/oidc/{slug}/callback": true, "POST /api/auth/oidc/{slug}/callback": true,
 	"GET /api/auth/github/{slug}/callback": true, "GET /api/auth/oauth2/{slug}/callback": true,
 	"POST /api/auth/saml/{slug}/acs": true, "GET /api/auth/saml/{slug}/metadata": true,
+	"GET /api/auth/saml/{slug}/slo": true, "POST /api/auth/saml/{slug}/slo": true,
 	"POST /api/auth/passkey/begin": true, "POST /api/auth/passkey/finish": true,
 	"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,
 }

@@ -28,6 +28,9 @@ var tenantProviderRoutes = []route{
 	{"POST", "/api/admin/tenants/{tenant}/providers/{id}/check", needs(authz.TenantSigninManage), true, false, false, (*server).tenantCheckProvider},
 	{"POST", "/api/admin/tenants/{tenant}/providers/{id}/test", needs(authz.TenantSigninManage), true, true, false, (*server).tenantTestProvider},
 	{"GET", "/api/admin/tenants/{tenant}/providers/{id}/test", needs(authz.TenantSigninManage), true, false, false, (*server).tenantTestResult},
+	{"POST", "/api/admin/tenants/{tenant}/providers/{id}/saml/rotate", needs(authz.TenantSigninManage), true, false, false, (*server).tenantSAMLRotate},
+	{"DELETE", "/api/admin/tenants/{tenant}/providers/{id}/saml/rotate", needs(authz.TenantSigninManage), true, false, false, (*server).tenantSAMLRotateCancel},
+	{"POST", "/api/admin/tenants/{tenant}/providers/{id}/saml/rotate/finish", needs(authz.TenantSigninManage), true, false, false, (*server).tenantSAMLRotateFinish},
 }
 
 func init() { routeTable = append(routeTable, tenantProviderRoutes...) }
@@ -240,4 +243,27 @@ func (s *server) tenantTestResult(c *call) {
 		return
 	}
 	s.adminTestResult(c)
+}
+
+// tenantSAMLRotate, …Cancel and …Finish are the rotation of the signing key of
+// the organisation's own SAML provider: the site's routes, for its own.
+func (s *server) tenantSAMLRotate(c *call) {
+	_, id, ok := s.tenantProvider(c)
+	if ok && s.samlRotate(c, id, s.auth.RotateSAMLKey) {
+		s.writeTenantProvider(c, http.StatusOK, id)
+	}
+}
+
+func (s *server) tenantSAMLRotateCancel(c *call) {
+	_, id, ok := s.tenantProvider(c)
+	if ok && s.samlRotate(c, id, s.auth.CancelSAMLRotation) {
+		s.writeTenantProvider(c, http.StatusOK, id)
+	}
+}
+
+func (s *server) tenantSAMLRotateFinish(c *call) {
+	_, id, ok := s.tenantProvider(c)
+	if ok && s.samlFinish(c, id) {
+		s.writeTenantProvider(c, http.StatusOK, id)
+	}
 }

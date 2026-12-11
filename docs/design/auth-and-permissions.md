@@ -61,6 +61,22 @@ than one email address".
 - **Shared space**: members can be users or groups.
 - **Groups**: from the group claims of OIDC/SAML (with a mapping), or created
   manually in the app.
+- **What a sign-in reads beyond the ID token** (5.10, decided 2026-12-10): the
+  claims the token lacks come from the userinfo endpoint (same subject or the
+  sign-in fails; any other failure leaves the token's claims alone), and an Entra
+  ID overage from Microsoft Graph on its own opt-in. A group list that cannot
+  be read whole is never mapped in part: more than 1,000 groups, or a failed
+  Graph read, refuse the sign-in. Partial sets are the one outcome that can both
+  keep lost access and deny held access, and a refusal is visible and fixable.
+- **SAML single logout and key rotation** (5.10, 2026-12-10): a session made
+  through SAML records its `NameID` and `SessionIndex`, so the identity provider's
+  signed logout request ends exactly those sessions (strict signature, issuer,
+  destination and time checks, used once), and signing out here sends a signed
+  request to the identity provider. Our signing key rotates in two steps
+  (publish the next beside the current, then switch and drop the old) with a day
+  between unless forced; the identity provider's rotate by listing several
+  signing certificates in its metadata (at most 5), re-read when a signature
+  fails.
 
 ### 6.3 Machine access
 
