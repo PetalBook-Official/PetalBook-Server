@@ -230,7 +230,7 @@ func TestAForgedInstallationIDIsRefused(t *testing.T) {
 				}
 			}
 		}
-		if _, err := store.GetGitHubInstallation(ctx, st.Q(), other); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.GetGitHubInstallation(ctx, st.Q(), "github", other); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a forged installation was connected: %v", err)
 		}
 		// Garbage and a missing id are refused too.
@@ -258,7 +258,7 @@ func TestASecondOwnerOrAnotherAccountIsRefused(t *testing.T) {
 		if to := o.installFor("B1", store.InstallOwner{TenantID: "T2"}, "petal-team", "kaz-admin", "petal-team", true); !strings.Contains(to, "connection_error=installation_taken") {
 			t.Fatalf("%q", to)
 		}
-		if in, _ := store.GetGitHubInstallation(ctx, st.Q(), o.peti); in.OwnerTenant != "T1" {
+		if in, _ := store.GetGitHubInstallation(ctx, st.Q(), "github", o.peti); in.OwnerTenant != "T1" {
 			t.Fatalf("%+v", in)
 		}
 		// An organisation's attempt that ends on another organisation, or on a person's account.
@@ -273,7 +273,7 @@ func TestASecondOwnerOrAnotherAccountIsRefused(t *testing.T) {
 		if to := o.installFor("U1", store.InstallOwner{UserID: "U1"}, "", "tang", "kazuhahub", true); to != "/settings?provider=github&connection_error=wrong_account" {
 			t.Fatalf("%q", to)
 		}
-		if _, err := store.GetGitHubInstallation(ctx, st.Q(), o.kazuhahub); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.GetGitHubInstallation(ctx, st.Q(), "github", o.kazuhahub); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
 		// Not for the default tenant, nor for someone else.

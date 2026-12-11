@@ -19,17 +19,17 @@ const maxOrgPages = 500
 
 func (s *Service) orgToken(ctx context.Context, st *appState, p *connections.Plan, perms map[string]string) (string, error) {
 	if p.Via != ViaApp || p.InstallationID == 0 || p.Owner == "" {
-		return "", errf(http.StatusBadRequest, CodeInvalid, "The site's storage organization is reached through the App's installation.")
+		return "", s.errf(http.StatusBadRequest, CodeInvalid, "The site's storage organization is reached through the App's installation.")
 	}
 	tok, err := st.app.Token(ctx, githubapp.TokenSpec{Installation: p.InstallationID, Perms: perms})
 	if err != nil {
 		switch {
 		case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
-			return "", errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
+			return "", s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 		case githubapp.IsPermissionRefusal(err):
 			return "", s.missingPermission(ctx, st, p.InstallationID, perms)
 		case githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden, http.StatusUnprocessableEntity) && !limited(err):
-			return "", errf(http.StatusForbidden, CodeRefused, "The App is not installed there, or GitHub refused it a token for the installation.")
+			return "", s.errf(http.StatusForbidden, CodeRefused, "The App is not installed there, or GitHub refused it a token for the installation.")
 		}
 		return "", s.wrap(err)
 	}
@@ -48,7 +48,7 @@ func (s *Service) orgRepo(ctx context.Context, token string, p *connections.Plan
 		return nil, s.wrap(err)
 	}
 	if got.ID != repo.ID || !strings.EqualFold(got.Owner.Login, p.Owner) {
-		return nil, errf(http.StatusConflict, CodeRefused, "The repository %s is not in %s.", got.FullName, p.Owner)
+		return nil, s.errf(http.StatusConflict, CodeRefused, "The repository %s is not in %s.", got.FullName, p.Owner)
 	}
 	return got, nil
 }
@@ -70,7 +70,7 @@ func (s *Service) DeleteOrgRepo(ctx context.Context, p *connections.Plan, repo *
 	}
 	owner, name, ok := strings.Cut(got.FullName, "/")
 	if !ok || !strings.EqualFold(owner, p.Owner) {
-		return errf(http.StatusConflict, CodeRefused, "The repository %s is not in %s.", got.FullName, p.Owner)
+		return s.errf(http.StatusConflict, CodeRefused, "The repository %s is not in %s.", got.FullName, p.Owner)
 	}
 	if err := s.c.DeleteRepo(ctx, token, owner, name); err != nil {
 		if githubapp.IsStatus(err, http.StatusNotFound) && !limited(err) {
@@ -97,7 +97,7 @@ func (s *Service) OrgRepoBytes(ctx context.Context, p *connections.Plan, repo *c
 		return 0, err
 	}
 	if got == nil {
-		return 0, errf(http.StatusNotFound, CodeNotFound, "The repository is not there any more.")
+		return 0, s.errf(http.StatusNotFound, CodeNotFound, "The repository is not there any more.")
 	}
 	return got.Size * 1024, nil
 }

@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -359,31 +360,146 @@ func TestSAMLGroupsSyncAtSignIn(t *testing.T) {
 	})
 }
 
-func TestGitHubGroupsAreOrganisations(t *testing.T) {
+// The groups claim of GitHub is organisation and team ids, never names: a
+// renamed organisation keeps its mapping, a name is no value at all.
+func TestGitHubGroupsAreOrganisationAndTeamIds(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		a.setSetting(t, "registration.mode", "open")
 		gh := newFakeGitHub(t)
-		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: []string{"KazuhaHub", "Elsewhere"}}
+		hubID, elseID := orgID("KazuhaHub"), orgID("Elsewhere")
+		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub", "Elsewhere"),
+			Teams: []ghTeam{{ID: 5001, Slug: "eng", Name: "Engineering", Org: ghOrg{hubID, "KazuhaHub"}}}}
 		admin := a.setup("kazuha", pw)
-		hub, else_ := admin.mkGroup(t, "Hub", "synced"), admin.mkGroup(t, "Else", "synced")
-		body := gh.body("gh", map[string]any{"groups": map[string]any{"enabled": true, "map": gmap("KazuhaHub", hub, "Elsewhere", else_)}})
-		admin.do("POST", "/api/admin/providers", body).want(t, 201, "")
+		hub, else_, eng := admin.mkGroup(t, "Hub", "synced"), admin.mkGroup(t, "Else", "synced"), admin.mkGroup(t, "Eng", "synced")
+		hubV, elseV, engV := fmt.Sprintf("org:%d", hubID), fmt.Sprintf("org:%d", elseID), fmt.Sprintf("team:%d/5001", hubID)
+		body := gh.body("gh", map[string]any{"groups": map[string]any{"enabled": true, "map": gmap(hubV, hub, elseV, else_, engV, eng),
+			"labels": map[string]string{hubV: "KazuhaHub", engV: "KazuhaHub/eng"}}})
+		got := admin.do("POST", "/api/admin/providers", body).want(t, 201, "")
+		if l := got.body["groups"].(map[string]any)["labels"].(map[string]any); l[hubV] != "KazuhaHub" || l[engV] != "KazuhaHub/eng" || len(l) != 2 {
+			t.Fatalf("labels: %v", l)
+		}
 		c := a.newClient("")
 		if end, _ := gh.signIn(t, c, "gh", "m", nil); end != "/" {
 			t.Fatal(end)
 		}
-		if got := groupNames(t, c); got != "Else,Hub" {
+		if got := groupNames(t, c); got != "Else,Eng,Hub" {
 			t.Fatal(got)
 		}
+		// The organisation is renamed on GitHub and mona leaves one team: the ids
+		// say the same, so the mapping holds and only the team's group goes.
 		gh.mu.Lock()
 		o := gh.users["m"]
-		o.Orgs = []string{"KazuhaHub"}
+		o.Orgs = []ghOrg{{hubID, "KazuhaHub-renamed"}}
+		o.Teams = nil
 		gh.users["m"] = o
 		gh.mu.Unlock()
 		gh.signIn(t, a.newClient(""), "gh", "m", nil)
 		if got := groupNames(t, c); got != "Hub" {
 			t.Fatal(got)
+		}
+	})
+}
+
+// A failed read of the teams leaves the whole claim missing (the person keeps
+// their groups), and the sign-in goes on.
+func TestGitHubTeamsFailingLeavesTheClaimMissing(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		a.setSetting(t, "registration.mode", "open")
+		gh := newFakeGitHub(t)
+		hubID := orgID("KazuhaHub")
+		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub")}
+		admin := a.setup("kazuha", pw)
+		hub := admin.mkGroup(t, "Hub", "synced")
+		hubV := fmt.Sprintf("org:%d", hubID)
+		admin.do("POST", "/api/admin/providers", gh.body("gh", map[string]any{"groups": map[string]any{"enabled": true, "map": gmap(hubV, hub)}})).want(t, 201, "")
+		c := a.newClient("")
+		gh.signIn(t, c, "gh", "m", nil)
+		if got := groupNames(t, c); got != "Hub" {
+			t.Fatal(got)
+		}
+		gh.mu.Lock()
+		gh.failTeams = true
+		gh.mu.Unlock()
+		if end, _ := gh.signIn(t, a.newClient(""), "gh", "m", nil); end != "/" {
+			t.Fatal(end)
+		}
+		if got := groupNames(t, c); got != "Hub" {
+			t.Fatalf("a failed read of the teams took the groups away: %q", got)
+		}
+		if d := lastAudit(t, admin, "groups_claim_missing")["detail"].(map[string]any); d["provider"] != "gh" {
+			t.Fatal(d)
+		}
+	})
+}
+
+// A GitHub provider's group values are ids: a login (or anything else) is
+// refused, in the map, in allow and in adminGroups.
+func TestGitHubGroupValuesAreIdsNeverNames(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		gh := newFakeGitHub(t)
+		admin := a.setup("kazuha", pw)
+		hub := admin.mkGroup(t, "Hub", "synced")
+		for name, groups := range map[string]map[string]any{
+			"a login in the map": {"enabled": true, "map": gmap("KazuhaHub", hub)},
+			"a login in allow":   {"allow": []string{"kazuhahub"}},
+			"a team by name":     {"enabled": true, "map": gmap("team:kazuhahub/eng", hub)},
+			"a zero id":          {"enabled": true, "map": gmap("org:0", hub)},
+			"a signed id":        {"allow": []string{"org:-4"}},
+			"labels too long":    {"labels": map[string]string{"org:4": strings.Repeat("x", 300)}},
+		} {
+			admin.do("POST", "/api/admin/providers", gh.body("gh-bad", map[string]any{"groups": groups})).want(t, 400, "invalid")
+			_ = name
+		}
+		ok := gh.body("gh-ok", map[string]any{"groups": map[string]any{"allow": []string{"org:4"}, "enabled": true, "map": gmap("team:4/9", hub)}})
+		admin.do("POST", "/api/admin/providers", ok).want(t, 201, "")
+	})
+}
+
+// Labels are only what the administrator wants shown beside an id: they are
+// kept for the values in use, and a value that left every list takes its label with it.
+func TestGitHubGroupLabelsFollowTheValuesInUse(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		gh := newFakeGitHub(t)
+		admin := a.setup("kazuha", pw)
+		hub := admin.mkGroup(t, "Hub", "synced")
+		body := gh.body("gh", map[string]any{"groups": map[string]any{"enabled": true, "map": gmap("org:4", hub), "allow": []string{"org:5"},
+			"labels": map[string]string{"org:4": "four", "org:5": "five", "org:6": "never used"}}})
+		admin.do("POST", "/api/admin/providers", body).want(t, 201, "")
+		g := admin.do("GET", "/api/admin/providers/gh", nil).want(t, 200, "").body["groups"].(map[string]any)
+		if l := g["labels"].(map[string]any); len(l) != 2 || l["org:4"] != "four" || l["org:5"] != "five" {
+			t.Fatalf("%v", l)
+		}
+		admin.do("PATCH", "/api/admin/providers/gh", map[string]any{"groups": map[string]any{"allow": []string{}}}).want(t, 200, "")
+		g = admin.do("GET", "/api/admin/providers/gh", nil).want(t, 200, "").body["groups"].(map[string]any)
+		if l := g["labels"].(map[string]any); len(l) != 1 || l["org:4"] != "four" {
+			t.Fatalf("%v", l)
+		}
+	})
+}
+
+// A test sign-in at a GitHub provider shows the organisations and teams the
+// person is in as ids with their logins and names, to map them by.
+func TestGitHubTestSignInShowsTheGroupsWithTheirNames(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		gh := newFakeGitHub(t)
+		hubID := orgID("KazuhaHub")
+		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub"),
+			Teams: []ghTeam{{ID: 5001, Slug: "eng", Name: "Engineering", Org: ghOrg{hubID, "KazuhaHub"}}}}
+		admin := a.setup("kazuha", pw)
+		admin.do("POST", "/api/admin/providers", gh.body("gh", nil)).want(t, 201, "")
+		res := gh.testSignIn(t, admin, "gh", "m")
+		var seen []map[string]any
+		for _, g := range res["groups"].([]any) {
+			seen = append(seen, g.(map[string]any))
+		}
+		want := []map[string]any{{"value": fmt.Sprintf("org:%d", hubID), "label": "KazuhaHub"}, {"value": fmt.Sprintf("team:%d/5001", hubID), "label": "KazuhaHub/eng (Engineering)"}}
+		if !reflect.DeepEqual(seen, want) {
+			t.Fatalf("%v", seen)
 		}
 	})
 }
@@ -399,11 +515,11 @@ func TestGitHubOrgsLaterPageFails(t *testing.T) {
 		for i := 0; i < 150; i++ {
 			orgs = append(orgs, fmt.Sprintf("org%03d", i))
 		}
-		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgs}
+		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf(orgs...)}
 		gh.failOrgsFrom = 2
 		admin := a.setup("kazuha", pw)
 		hub := admin.mkGroup(t, "Hub", "synced")
-		body := gh.body("gh", map[string]any{"groups": map[string]any{"enabled": true, "map": gmap("KazuhaHub", hub)}})
+		body := gh.body("gh", map[string]any{"groups": map[string]any{"enabled": true, "map": gmap(fmt.Sprintf("org:%d", orgID("KazuhaHub")), hub)}})
 		admin.do("POST", "/api/admin/providers", body).want(t, 201, "")
 		c := a.newClient("")
 		if end, _ := gh.signIn(t, c, "gh", "m", nil); end != "/" {
@@ -417,7 +533,7 @@ func TestGitHubOrgsLaterPageFails(t *testing.T) {
 		}
 		// The organisations never let anyone in or keep anyone out: another
 		// person whose later page fails signs in the same way.
-		gh.users["n"] = ghFake{ID: 8, Login: "nemo", Email: "nemo@example.test", Verified: true, Orgs: orgs[1:]}
+		gh.users["n"] = ghFake{ID: 8, Login: "nemo", Email: "nemo@example.test", Verified: true, Orgs: orgsOf(orgs[1:]...)}
 		if end, _ := gh.signIn(t, a.newClient(""), "gh", "n", nil); end != "/" {
 			t.Fatal("a failed read of the organisations refused a sign-in")
 		}
@@ -432,10 +548,10 @@ func TestGitHubGroupsAllowCutsOffWhoLeavesTheOrganisation(t *testing.T) {
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		a.setSetting(t, "registration.mode", "open")
 		gh := newFakeGitHub(t)
-		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: []string{"KazuhaHub", "Elsewhere"}}
-		gh.users["out"] = ghFake{ID: 8, Login: "outsider", Orgs: []string{"Elsewhere"}}
+		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub", "Elsewhere")}
+		gh.users["out"] = ghFake{ID: 8, Login: "outsider", Orgs: orgsOf("Elsewhere")}
 		admin := a.setup("kazuha", pw)
-		body := gh.body("gh", map[string]any{"groups": map[string]any{"allow": []string{"kazuhahub"}}})
+		body := gh.body("gh", map[string]any{"groups": map[string]any{"allow": []string{fmt.Sprintf("org:%d", orgID("KazuhaHub"))}}})
 		admin.do("POST", "/api/admin/providers", body).want(t, 201, "")
 		c := a.newClient("")
 		end, q := gh.signIn(t, c, "gh", "m", nil)
@@ -448,7 +564,7 @@ func TestGitHubGroupsAllowCutsOffWhoLeavesTheOrganisation(t *testing.T) {
 		// Mona leaves the organisation: her link no longer signs her in.
 		gh.mu.Lock()
 		o := gh.users["m"]
-		o.Orgs = []string{"Elsewhere"}
+		o.Orgs = orgsOf("Elsewhere")
 		gh.users["m"] = o
 		gh.mu.Unlock()
 		d := a.newClient("")

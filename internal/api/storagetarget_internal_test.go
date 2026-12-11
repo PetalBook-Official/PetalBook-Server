@@ -19,7 +19,7 @@ func TestARefusedSecondTargetInUseIsAConflict(t *testing.T) {
 		if err := st.CreateTenant(t.Context(), store.Tenant{ID: "T1", Slug: "t1", Name: "T1", Created: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.PutGitHubApp(t.Context(), st.Q(), store.GitHubApp{App: `{"appId":"1","fingerprint":"f"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}, now); err != nil {
+		if err := store.PutGitHubApp(t.Context(), st.Q(), store.GitHubApp{ID: "github", App: `{"appId":"1","fingerprint":"f"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}, now); err != nil {
 			t.Fatal(err)
 		}
 		put := func(id string) error {

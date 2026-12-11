@@ -78,6 +78,10 @@ type acc struct {
 	// With accOpts.github: the fake GitHub and the server's use of it.
 	fake  *githubapptest.Fake
 	ghsvc *github.Service
+	// With accOpts.github: the manager of the GitHub providers an administrator adds,
+	// and (accOpts.github2) a second fake GitHub for them to be on.
+	ghm   *github.Manager
+	fake2 *githubapptest.Fake
 	// linkTokens is the one token service of every provider with tokens (as the server has).
 	linkTokens *connections.Tokens
 	// With accOpts.forges: a fake GitLab and a fake Gitea, and the manager of the
@@ -117,6 +121,10 @@ type accOpts struct {
 	dailyFetch *dailyfetch.Fetcher
 	// github gives the server a GitHub service that talks to a fake GitHub.
 	github bool
+	// github2 also starts a second fake GitHub (a GitHub Enterprise Server to the
+	// server), and ghStrict holds the added providers' addresses to the rule that
+	// they are public ones (the server without --remote-unsafe).
+	github2, ghStrict bool
 	// forges gives the server the means to set up GitLab and Gitea providers,
 	// and a fake host of each.
 	forges bool
@@ -202,8 +210,9 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	dir := filepath.Join(base, "data")
 	sopt := spaces.Options{Store: st, DataDir: dir, Committer: "PetalBook Test <svc@example.test>", CloseWait: 200 * time.Millisecond,
 		CommitIdle: time.Hour, CommitMax: 2 * time.Hour, Now: clk.Now, MaxSpaces: o.maxSpaces}
-	var fake *githubapptest.Fake
+	var fake, fake2 *githubapptest.Fake
 	var ghsvc *github.Service
+	var ghm *github.Manager
 	var reg *connections.Registry
 	var linkTokens *connections.Tokens
 	var gl, gt *forgetest.Fake
@@ -224,6 +233,14 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 			t.Fatal(err)
 		}
 		reg.Add(ghsvc)
+		if ghm, err = github.NewManager(ctx, github.ManagerOptions{Store: st, Secrets: box, Registry: reg, First: ghsvc, Tokens: linkTokens, PublicURL: o.public,
+			Now: clk.Now, Unsafe: !o.ghStrict, SettingsTTL: time.Nanosecond}); err != nil {
+			t.Fatal(err)
+		}
+		if o.github2 {
+			fake2 = githubapptest.New(t, clk)
+			fake2.AppHTMLBase = fake2.URL
+		}
 	}
 	if o.forges {
 		gl, gt = forgetest.NewGitLab(t, clk), forgetest.NewGitea(t, clk)
@@ -323,6 +340,8 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	}
 	if ghsvc != nil {
 		ghsvc.OnChange(mgr.ConnectionFixed)
+		ghm.SetHostAllowed(mgr.HostAllowed)
+		reg.OnChange(func(_, userID string) { mgr.ConnectionFixed(userID) })
 	}
 	if fm != nil {
 		fm.SetHostAllowed(mgr.HostAllowed)
@@ -350,7 +369,7 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	// Registered after the manager's: cleanups run last first, so the handler's
 	// background work has ended before the spaces under it are closed.
 	t.Cleanup(h.Close)
-	return &acc{apiOpts: opts, t: t, dir: dir, st: st, mgr: mgr, auth: svc, drafts: drf, tokens: tok, oauth: oa, clock: clk, h: h, public: o.public, fake: fake, ghsvc: ghsvc, linkTokens: linkTokens, gl: gl, gt: gt, fm: fm, dns: dns, domains: dom, hosts: hosts}
+	return &acc{apiOpts: opts, t: t, dir: dir, st: st, mgr: mgr, auth: svc, drafts: drf, tokens: tok, oauth: oa, clock: clk, h: h, public: o.public, fake: fake, fake2: fake2, ghm: ghm, ghsvc: ghsvc, linkTokens: linkTokens, gl: gl, gt: gt, fm: fm, dns: dns, domains: dom, hosts: hosts}
 }
 
 // client is a browser: it keeps cookies and has an address.

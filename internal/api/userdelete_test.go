@@ -78,7 +78,7 @@ func TestTheDeletionOfAPersonIsPlannedByTheContractsRules(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newUdFix(t, a)
 		// The GitHub row the remote names (a remote is refused on a provider that has none).
-		if err := store.PutGitHubApp(context.Background(), a.st.Q(), store.GitHubApp{App: `{"appId":"1"}`, BaseURL: "https://github.com"}, a.clock.Now()); err != nil {
+		if err := store.PutGitHubApp(context.Background(), a.st.Q(), store.GitHubApp{ID: "github", App: `{"appId":"1"}`, BaseURL: "https://github.com"}, a.clock.Now()); err != nil {
 			t.Fatal(err)
 		}
 		// A remote token of olive's own syncs Team: after the transfer it stops until reconnected.

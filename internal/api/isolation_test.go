@@ -328,14 +328,25 @@ var isolationRoutes = map[string]isoEntry{
 
 	// 2.7: a GitHub connection is the caller's own; the App is the server's; an installation
 	// is shared by a site administrator with chosen tenants, and only their people use it.
-	"GET /api/account/links/{provider}/callback":        {kind: isoExempt, reason: "needs the session of the user who started it; account_in_use names nobody, in no tenant"},
-	"DELETE /api/account/links/{id}/repos":              {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }},
-	"GET /api/account/links/{provider}/owners":          {kind: isoList},
-	"GET /api/providers/github/manifest/callback":       {kind: isoExempt, reason: "needs the session of the site administrator who started it; the App is the server's, not a tenant's"},
-	"POST /api/hooks/{hook}":                            {kind: isoExempt, reason: "a forge's signed push notice for one space, no session; it answers nothing and only makes that space pull"},
-	"POST /api/github/webhook":                          {kind: isoExempt, reason: "GitHub's signed events, no session; it answers nothing of any tenant, and completes only claims a person made in their own scope"},
-	"DELETE /api/account/leftovers/{provider}/{repoId}": {kind: isoExempt, reason: "the caller's own reminder, by a GitHub repository id; names no PetalBook id and touches only the caller's rows"},
-	"GET /api/account/links/{provider}/repos":           {kind: isoExempt, reason: "what the caller's own connection, or an installation shared with the caller's tenant, reaches on GitHub; names no PetalBook id (tested in github_tenants_test.go)"},
+	"GET /api/account/links/{provider}/callback":           {kind: isoExempt, reason: "needs the session of the user who started it; account_in_use names nobody, in no tenant"},
+	"DELETE /api/account/links/{id}/repos":                 {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }},
+	"GET /api/account/links/{provider}/owners":             {kind: isoList},
+	"GET /api/providers/{provider}/manifest/callback":      {kind: isoExempt, reason: "needs the session of the administrator who started it (a site administrator for the site's provider, the organisation's for its own); the attempt names the provider"},
+	"POST /api/github/{provider}/webhook":                  {kind: isoExempt, reason: "GitHub's signed events, no session; checked with the secret of the provider the address names, and it completes only claims a person made in their own scope"},
+	"POST /api/connections/{provider}/device":              {kind: isoExempt, reason: "the caller's own device flow at a provider their tenant may see (another tenant's provider is not found); it names no PetalBook id (github_multi_test.go)"},
+	"POST /api/connections/{provider}/device/poll":         {kind: isoExempt, reason: "finds the caller's own flow by who asks; no one else's flow is reachable (github_multi_test.go)"},
+	"GET /api/admin/github/providers":                      {kind: isoExempt, reason: "the acting tenant's own providers and the site's (read only); another tenant's are not listed (github_multi_test.go)"},
+	"POST /api/admin/github/providers":                     {kind: isoExempt, reason: "makes a provider owned by the acting tenant, whatever the body says (github_multi_test.go)"},
+	"GET /api/admin/github/providers/{id}":                 {kind: isoExempt, reason: "the acting tenant's own provider: another tenant's or the site's id answers 404 (github_multi_test.go)"},
+	"PUT /api/admin/github/providers/{id}":                 {kind: isoExempt, reason: "the acting tenant's own provider: another tenant's or the site's id answers 404 (github_multi_test.go)"},
+	"DELETE /api/admin/github/providers/{id}":              {kind: isoExempt, reason: "the acting tenant's own provider: another tenant's or the site's id answers 404 (github_multi_test.go)"},
+	"POST /api/admin/github/providers/{id}/check":          {kind: isoExempt, reason: "the acting tenant's own provider: another tenant's or the site's id answers 404 (github_multi_test.go)"},
+	"POST /api/admin/github/providers/{id}/manifest":       {kind: isoExempt, reason: "the acting tenant's own provider: another tenant's or the site's id answers 404 (github_multi_test.go)"},
+	"POST /api/admin/github/providers/{id}/manifest/retry": {kind: isoExempt, reason: "the acting tenant's own provider: another tenant's or the site's id answers 404 (github_multi_test.go)"},
+	"POST /api/hooks/{hook}":                               {kind: isoExempt, reason: "a forge's signed push notice for one space, no session; it answers nothing and only makes that space pull"},
+	"POST /api/github/webhook":                             {kind: isoExempt, reason: "GitHub's signed events, no session; it answers nothing of any tenant, and completes only claims a person made in their own scope"},
+	"DELETE /api/account/leftovers/{provider}/{repoId}":    {kind: isoExempt, reason: "the caller's own reminder, by a GitHub repository id; names no PetalBook id and touches only the caller's rows"},
+	"GET /api/account/links/{provider}/repos":              {kind: isoExempt, reason: "what the caller's own connection, or an installation shared with the caller's tenant, reaches on GitHub; names no PetalBook id (tested in github_tenants_test.go)"},
 
 	// 3.10 part 4: the notification centre and the preferences are the caller's own. Rows are read by
 	// the caller's id and tenant, never by an id of the request (TestNotificationsAreTheCallersOwnAcrossTenants).

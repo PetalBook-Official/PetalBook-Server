@@ -63,6 +63,7 @@ type tokenAnswer struct {
 	RefreshExpires int64  `json:"refresh_token_expires_in"`
 	Error          string `json:"error"`
 	Description    string `json:"error_description"`
+	Interval       int    `json:"interval"`
 }
 
 func (c *Client) tokens(ctx context.Context, form url.Values) (*Tokens, error) {
@@ -74,7 +75,7 @@ func (c *Client) tokens(ctx context.Context, form url.Values) (*Tokens, error) {
 		if l := c.log.Load(); l != nil {
 			l.Warn("GitHub refused an OAuth request", "kind", "oauth_token", "error", quote(out.Error), "message", quote(out.Description))
 		}
-		return nil, &OAuthError{Code: out.Error, Description: out.Description}
+		return nil, &OAuthError{Code: out.Error, Description: out.Description, Interval: out.Interval}
 	}
 	if out.AccessToken == "" {
 		return nil, errors.New("github oauth: the answer has no access token")
@@ -124,4 +125,56 @@ func (c *Client) RevokeGrant(ctx context.Context, clientID, secret, accessToken 
 func ParseID(s string) (int64, bool) {
 	n, err := strconv.ParseInt(s, 10, 64)
 	return n, err == nil && n > 0
+}
+
+// DeviceAuth is what GitHub answers to the start of a device flow (RFC 8628):
+// the person enters UserCode at VerificationURI, and the server polls with
+// DeviceCode, which never leaves the server.
+type DeviceAuth struct {
+	DeviceCode      string `json:"device_code"`
+	UserCode        string `json:"user_code"`
+	VerificationURI string `json:"verification_uri"`
+	// ExpiresIn is the seconds the codes live; Interval the least seconds
+	// between two polls.
+	ExpiresIn int `json:"expires_in"`
+	Interval  int `json:"interval"`
+}
+
+// DeviceGrantType is the grant_type of a poll of a device flow.
+const DeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
+
+// StartDevice asks GitHub for a device code and a user code for the App's
+// client (POST /login/device/code). It fails with an *OAuthError when GitHub
+// refuses: device_flow_disabled is the App's "Enable Device Flow" switch off.
+func (c *Client) StartDevice(ctx context.Context, clientID string) (*DeviceAuth, error) {
+	var out struct {
+		DeviceAuth
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	if _, err := c.do(ctx, request{method: http.MethodPost, base: c.web, path: "/login/device/code", form: url.Values{"client_id": {clientID}}}, &out); err != nil {
+		return nil, err
+	}
+	if out.Error != "" {
+		return nil, &OAuthError{Code: out.Error, Description: out.Description}
+	}
+	if out.DeviceCode == "" || out.UserCode == "" || out.VerificationURI == "" {
+		return nil, errors.New("github oauth: the device code answer is incomplete")
+	}
+	if out.Interval <= 0 {
+		out.Interval = 5
+	}
+	if out.ExpiresIn <= 0 {
+		out.ExpiresIn = 900
+	}
+	return &out.DeviceAuth, nil
+}
+
+// PollDevice asks whether the person approved a device flow. Until they have,
+// the error is an *OAuthError: authorization_pending (ask again after the
+// interval), slow_down (ask less often: its Interval is the new wait),
+// expired_token, access_denied or incorrect_device_code. A device flow needs
+// no client secret.
+func (c *Client) PollDevice(ctx context.Context, clientID, deviceCode string) (*Tokens, error) {
+	return c.tokens(ctx, url.Values{"client_id": {clientID}, "device_code": {deviceCode}, "grant_type": {DeviceGrantType}})
 }

@@ -142,7 +142,7 @@ func newPushWorld(t *testing.T, st *store.Store, follow string, mod ...func(*Opt
 	w := &pushWorld{forge: forge, gh: gh}
 	w.rm = remoteManager(t, st, append([]func(*Options){func(o *Options) {
 		o.Connections, o.PushURL, o.IdleAfter = reg, pushURL, 10*time.Minute
-		o.AppPush = func(context.Context) bool { return true }
+		o.AppPush = func(context.Context, string) bool { return true }
 	}}, mod...)...)
 	w.in, w.h = w.space("P")
 	w.bare = bare(t)
@@ -329,20 +329,20 @@ func TestTheAppsPushWakesTheSpacesOfThatBranchOnly(t *testing.T) {
 		w := newPushWorld(t, st, "app")
 		w.m.pullDue(ctx)
 		n := w.r.fetchCount()
-		if got, err := w.m.AppPush(ctx, 123456, "refs/heads/main", "x"); err != nil || got != 0 {
+		if got, err := w.m.AppPush(ctx, "github", 123456, "refs/heads/main", "x"); err != nil || got != 0 {
 			t.Fatalf("%d %v", got, err)
 		}
-		if got, err := w.m.AppPush(ctx, 77, "refs/heads/other", "x"); err != nil || got != 0 {
+		if got, err := w.m.AppPush(ctx, "github", 77, "refs/heads/other", "x"); err != nil || got != 0 {
 			t.Fatalf("another branch: %d %v", got, err)
 		}
-		if got, err := w.m.AppPush(ctx, 77, "refs/tags/v1", "x"); err != nil || got != 0 {
+		if got, err := w.m.AppPush(ctx, "github", 77, "refs/tags/v1", "x"); err != nil || got != 0 {
 			t.Fatalf("a tag: %d %v", got, err)
 		}
 		w.m.pullDue(ctx)
 		if p := w.push(""); w.r.fetchCount() != n || (p != nil && !p.LastDelivery.IsZero()) {
 			t.Fatalf("something was done for pushes nobody follows: %d fetches, %+v", w.r.fetchCount()-n, p)
 		}
-		if got, err := w.m.AppPush(ctx, 77, "refs/heads/main", "x"); err != nil || got != 1 {
+		if got, err := w.m.AppPush(ctx, "github", 77, "refs/heads/main", "x"); err != nil || got != 1 {
 			t.Fatalf("%d %v", got, err)
 		}
 		w.m.pullDue(ctx)
@@ -464,7 +464,7 @@ func silentCase(t *testing.T, st *store.Store, follow string) {
 			w := newPushWorld(t, st, follow)
 			w.made()
 			if follow == "app" {
-				if n, err := w.m.AppPush(ctx, 77, "refs/heads/main", "x"); err != nil || n != 1 {
+				if n, err := w.m.AppPush(ctx, "github", 77, "refs/heads/main", "x"); err != nil || n != 1 {
 					t.Fatalf("%d %v", n, err)
 				}
 			} else {
@@ -497,7 +497,7 @@ func silentCase(t *testing.T, st *store.Store, follow string) {
 			}
 			// A good delivery trusts it again.
 			if follow == "app" {
-				w.m.AppPush(ctx, 77, "refs/heads/main", "y")
+				w.m.AppPush(ctx, "github", 77, "refs/heads/main", "y")
 			} else {
 				w.confirm()
 			}
@@ -614,17 +614,17 @@ func TestAGitHubSpaceIsCoveredOnlyWhereTheAppIsInstalledAndAfterAPushIsSeen(t *t
 		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonHookUnconfirm {
 			t.Fatalf("an installation nobody has heard from: %+v", u)
 		}
-		if _, err := w.m.AppPush(ctx, 77, "refs/heads/main", "x"); err != nil {
+		if _, err := w.m.AppPush(ctx, "github", 77, "refs/heads/main", "x"); err != nil {
 			t.Fatal(err)
 		}
 		if u := view(); u.Mode != UpdatesPush || u.Via != "app" {
 			t.Fatalf("%+v", u)
 		}
-		w.m.opt.AppPush = func(context.Context) bool { return false }
+		w.m.opt.AppPush = func(context.Context, string) bool { return false }
 		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonAppPushOff {
 			t.Fatalf("%+v", u)
 		}
-		w.m.opt.AppPush = func(context.Context) bool { return true }
+		w.m.opt.AppPush = func(context.Context, string) bool { return true }
 
 		// A person's own connection.
 		w.rewrite(t, `via = 'user', cred_user_id = 'U1', installation_id = 0`)
@@ -650,7 +650,7 @@ func TestAGitHubSpaceIsCoveredOnlyWhereTheAppIsInstalledAndAfterAPushIsSeen(t *t
 		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonHookUnconfirm {
 			t.Fatalf("installed, no push seen yet: %+v", u)
 		}
-		if _, err := w.m.AppPush(ctx, 77, "refs/heads/main", "y"); err != nil {
+		if _, err := w.m.AppPush(ctx, "github", 77, "refs/heads/main", "y"); err != nil {
 			t.Fatal(err)
 		}
 		if u := view(); u.Mode != UpdatesPush || u.Via != "app" {
@@ -794,7 +794,7 @@ func TestUpdatesSaysHowASpaceLearnsOfChanges(t *testing.T) {
 		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonHookUnconfirm {
 			t.Fatalf("the App, no push seen: %+v", u)
 		}
-		w.m.opt.AppPush = func(context.Context) bool { return false }
+		w.m.opt.AppPush = func(context.Context, string) bool { return false }
 		if u := view(); u.Mode != UpdatesPoll || u.Reason != ReasonAppPushOff {
 			t.Fatalf("the App without push: %+v", u)
 		}

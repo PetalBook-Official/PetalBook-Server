@@ -323,7 +323,7 @@ type Options struct {
 	// PushURLFor, when set, is the address a space's hooks are made for: its
 	// organisation's host when it has one (5.14); "" for PushURL.
 	PushURLFor func(ctx context.Context, spaceID string) string
-	AppPush    func(ctx context.Context) bool
+	AppPush    func(ctx context.Context, provider string) bool
 	PushSafety time.Duration
 }
 

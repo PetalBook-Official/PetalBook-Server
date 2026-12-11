@@ -56,7 +56,7 @@ func TestConnectingByInstallingOnOnesOwnAccount(t *testing.T) {
 		if _, err := h.svc.PlanCreate(ctx, "U1", "kazuha-gh"); err != nil {
 			t.Fatal(err)
 		}
-		inst, err := store.GitHubInstallationOwnedOn(ctx, st.Q(), store.InstallOwner{UserID: "U1"}, "kazuha-gh")
+		inst, err := store.GitHubInstallationOwnedOn(ctx, st.Q(), "github", store.InstallOwner{UserID: "U1"}, "kazuha-gh")
 		if err != nil || inst.AccountType != "User" || inst.ClaimedBy != "U1" || back.Query().Get("installation_id") != strconv.FormatInt(inst.ID, 10) {
 			t.Fatalf("%+v %v", inst, err)
 		}

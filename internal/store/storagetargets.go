@@ -185,3 +185,9 @@ func HasUsableStorageTarget(ctx context.Context, q Q, tenantID string) (bool, er
 	}
 	return err == nil, err
 }
+
+// CountProviderStorageTargets is how many storage targets are made at a provider.
+func CountProviderStorageTargets(ctx context.Context, q Q, provider string) (n int, err error) {
+	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM storage_targets WHERE provider_id = ?`, provider).Scan(&n)
+	return
+}

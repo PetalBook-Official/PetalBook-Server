@@ -28,7 +28,9 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// ProviderID is the id this provider has in the registry and in every path.
+// ProviderID is the id of the first provider: the one the server always has,
+// whose address is the one the server was started with (github.com unless a
+// flag says otherwise). The others are made by administrators (Manager).
 const ProviderID = "github"
 
 // The codes this package uses, by their generic names (see connections).
@@ -68,20 +70,27 @@ const (
 	ViaUser = connections.ViaUser
 )
 
-func errf(status int, code, format string, a ...any) *connections.Error {
-	return connections.Errorf(ProviderID, status, code, format, a...)
+func (s *Service) errf(status int, code, format string, a ...any) *connections.Error {
+	return connections.Errorf(s.id, status, code, format, a...)
 }
 
-func notConfigured() *connections.Error {
-	return errf(http.StatusConflict, CodeNotConfigured, "This server has no GitHub App set up (an administrator sets it up in the administration).")
+func (s *Service) notConfigured() *connections.Error {
+	return s.errf(http.StatusConflict, CodeNotConfigured, "This server has no GitHub App set up (an administrator sets it up in the administration).")
 }
 
-func notConnected() *connections.Error {
-	return errf(http.StatusConflict, CodeNotConnected, "Connect your GitHub account first.")
+func (s *Service) notConnected() *connections.Error {
+	return s.errf(http.StatusConflict, CodeNotConnected, "Connect your GitHub account first.")
 }
 
 // Options configures a Service.
 type Options struct {
+	// ID is the provider's id (its slug in every path); ProviderID when empty.
+	ID string
+	// Owner is "site" (the default) or the id of the tenant that owns the
+	// provider: only its people see it and only it connects installations.
+	Owner string
+	// Name is what the provider is called ("GitHub" when empty).
+	Name    string
 	Store   *store.Store
 	Secrets *secret.Box
 	Client  *githubapp.Client
@@ -93,6 +102,10 @@ type Options struct {
 	// (one for every kind of provider, run by the server). nil makes the
 	// service's own, which asks this service to renew.
 	Tokens *connections.Tokens
+	// ShareHooksWith is the provider whose hooks (SetSigninGuard,
+	// SetProvidersChanged, OnAccessLost, OnTargetChange, SetOutboundGate) the
+	// service shares: those set on either are in force for both.
+	ShareHooksWith *Service
 	// SettingsTTL is how long the App's settings are kept in memory before they
 	// are read again, for servers sharing a database (default a minute).
 	SettingsTTL time.Duration
@@ -100,6 +113,7 @@ type Options struct {
 
 // Service is safe for concurrent use.
 type Service struct {
+	id, owner, name string
 	// deferred are the people whose grant is not revoked at GitHub when their link goes (DeferRevoke).
 	deferred sync.Map
 	opt      Options
@@ -112,22 +126,35 @@ type Service struct {
 	cur        *appState // nil: not loaded
 	curAt      time.Time
 	attempts   *attemptStore
-	manifests  *attemptStore           // the attempts to make the App: apart from attempts (see manifestCapacity)
-	noApp      map[string]time.Time    // GitHub logins the App is known not to be installed for, until (guarded by mu)
-	rechecked  map[string]time.Time    // PetalBook user ids, until when their next recheck is refused (guarded by mu)
-	pending    map[string]*pendingApp  // Apps GitHub made that could not be saved, by administrator (guarded by mu)
-	onLost     func(spaceIDs []string) // told the spaces that lost GitHub access (guarded by mu)
+	devices    map[string]*deviceFlow // device flows in progress, by PetalBook user id (guarded by mu)
+	manifests  *attemptStore          // the attempts to make the App: apart from attempts (see manifestCapacity)
+	noApp      map[string]time.Time   // GitHub logins the App is known not to be installed for, until (guarded by mu)
+	rechecked  map[string]time.Time   // PetalBook user ids, until when their next recheck is refused (guarded by mu)
+	pending    map[string]*pendingApp // Apps GitHub made that could not be saved, by administrator (guarded by mu)
 	onChange   func(userID string)
-	gate       func(ctx context.Context, tenant string) bool // what a check of a storage target is paid with (guarded by mu)
-	retryEvery time.Duration                                 // how long a check of a storage target that could not run waits to be tried again (guarded by mu)
-	verifyHook func()                                        // called after a verification, by tests only (guarded by mu)
-	onTarget   func(ctx context.Context, c TargetChange)     // told a target changed by itself (guarded by mu)
-	autoAt     time.Time                                     // when the App was last re-checked because a token was refused
+	retryEvery time.Duration   // how long a check of a storage target that could not run waits to be tried again (guarded by mu)
+	verifyHook func()          // called after a verification, by tests only (guarded by mu)
+	onRemoved  func(id string) // told the provider's row is gone (set once by the manager before the service is shared)
+	autoAt     time.Time       // when the App was last re-checked because a token was refused
+	// h is what every provider of the server shares: the callers' hooks.
+	h *hooks
+}
+
+// hooks are what the server lends the providers; all of a server's providers
+// share one, so a hook set on the first is in force for the ones added later.
+type hooks struct {
+	mu sync.Mutex
 	// guard says whether a person's sign-in link may be given up (they have
-	// another way to sign in); providersChanged is told when the GitHub row
-	// was written, so the sign-in side reads it again.
+	// another way to sign in); providersChanged is told when a GitHub row was
+	// written, so the sign-in side reads it again.
 	guard            SigninGuard
 	providersChanged func(ctx context.Context)
+	// onLost is told the spaces that lost GitHub access.
+	onLost func(spaceIDs []string)
+	// onTarget is told a storage target changed by itself; gate is what a check
+	// of a target is paid with.
+	onTarget func(ctx context.Context, c TargetChange)
+	gate     func(ctx context.Context, tenant string) bool
 }
 
 // SigninGuard says whether a person may give up the sign-in of one of their
@@ -140,23 +167,23 @@ type SigninGuard func(ctx context.Context, q store.Q, userID, linkID string) (bo
 // repositories with another GitHub account moves the link to that account, and
 // the sign-in with it, so it is not done to the person's last way in.
 func (s *Service) SetSigninGuard(g SigninGuard) {
-	s.mu.Lock()
-	s.guard = g
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	s.h.guard = g
+	s.h.mu.Unlock()
 }
 
 // SetProvidersChanged sets what is called when the GitHub row was written (the
 // App saved, changed or removed), so that sign-in reads it again.
 func (s *Service) SetProvidersChanged(f func(ctx context.Context)) {
-	s.mu.Lock()
-	s.providersChanged = f
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	s.h.providersChanged = f
+	s.h.mu.Unlock()
 }
 
 func (s *Service) rowChanged(ctx context.Context) {
-	s.mu.Lock()
-	f := s.providersChanged
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	f := s.h.providersChanged
+	s.h.mu.Unlock()
 	if f != nil {
 		f(ctx)
 	}
@@ -166,6 +193,15 @@ func (s *Service) rowChanged(ctx context.Context) {
 func New(opt Options) (*Service, error) {
 	if opt.Store == nil || opt.Secrets == nil || opt.Client == nil {
 		return nil, errors.New("github: a store, a secret box and a client are required")
+	}
+	if opt.ID == "" {
+		opt.ID = ProviderID
+	}
+	if opt.Owner == "" {
+		opt.Owner = store.ConnProviderSite
+	}
+	if opt.Name == "" {
+		opt.Name = "GitHub"
 	}
 	if opt.Now == nil {
 		opt.Now = time.Now
@@ -178,9 +214,12 @@ func New(opt Options) (*Service, error) {
 	}
 	opt.PublicURL = strings.TrimRight(opt.PublicURL, "/")
 	opt.Client.UseLogger(opt.Logger) // what GitHub refuses is told in the server's log
-	s := &Service{opt: opt, vault: secrets.Of(opt.Store, opt.Secrets), log: opt.Logger, c: opt.Client, tok: opt.Tokens,
+	s := &Service{h: &hooks{}, id: opt.ID, owner: opt.Owner, name: opt.Name, opt: opt, vault: secrets.Of(opt.Store, opt.Secrets), log: opt.Logger, c: opt.Client, tok: opt.Tokens,
 		attempts: newAttemptStore(opt.Now, attemptCapacity), manifests: newAttemptStore(opt.Now, manifestCapacity),
-		noApp: map[string]time.Time{}, rechecked: map[string]time.Time{}, pending: map[string]*pendingApp{}}
+		devices: map[string]*deviceFlow{}, noApp: map[string]time.Time{}, rechecked: map[string]time.Time{}, pending: map[string]*pendingApp{}}
+	if opt.ShareHooksWith != nil {
+		s.h = opt.ShareHooksWith.h
+	}
 	if s.tok == nil {
 		reg := connections.NewRegistry(s)
 		s.tok = connections.NewTokens(connections.TokenOptions{Store: opt.Store, Secrets: opt.Secrets, Registry: reg, Now: opt.Now, Logger: opt.Logger})
@@ -268,7 +307,7 @@ func (s *Service) state(ctx context.Context) (*appState, error) {
 		return cur, nil
 	}
 	s.mu.Unlock()
-	raw, ok, err := store.GetGitHubApp(ctx, s.opt.Store.Q())
+	raw, ok, err := store.GetGitHubApp(ctx, s.opt.Store.Q(), s.id)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +335,7 @@ func (s *Service) build(ctx context.Context, raw string) (*appState, error) {
 		return nil, fmt.Errorf("the GitHub App settings are unreadable: %w", err)
 	}
 	q := s.opt.Store.Q()
-	pemb, ok, err := s.vault.Open(ctx, q, "", secrets.GitHubAppKey)
+	pemb, ok, err := s.vault.Open(ctx, q, s.scope(), s.secretName(secrets.GitHubAppKey))
 	if err != nil || !ok {
 		if err == nil {
 			err = errors.New("there is none")
@@ -313,7 +352,7 @@ func (s *Service) build(ctx context.Context, raw string) (*appState, error) {
 	}
 	st := &appState{rec: rec, app: app, key: key}
 	if rec.ClientID != "" {
-		v, ok, err := s.vault.Open(ctx, q, "", secrets.GitHubClientSecret)
+		v, ok, err := s.vault.Open(ctx, q, s.scope(), s.secretName(secrets.GitHubClientSecret))
 		if err != nil {
 			return nil, fmt.Errorf("the GitHub client secret: %w", err)
 		}
@@ -321,7 +360,7 @@ func (s *Service) build(ctx context.Context, raw string) (*appState, error) {
 			st.secret = v
 		}
 	}
-	if v, ok, err := s.vault.Open(ctx, q, "", secrets.GitHubWebhookSecret); err != nil {
+	if v, ok, err := s.vault.Open(ctx, q, s.scope(), s.secretName(secrets.GitHubWebhookSecret)); err != nil {
 		return nil, fmt.Errorf("the GitHub webhook secret: %w", err)
 	} else if ok {
 		st.hook = v
@@ -342,10 +381,27 @@ func (s *Service) need(ctx context.Context) (*appState, error) {
 		return nil, err
 	}
 	if st == nil {
-		return nil, notConfigured()
+		return nil, s.notConfigured()
 	}
 	return st, nil
 }
+
+// ID is the provider's id.
+func (s *Service) ID() string { return s.id }
+
+// Owner is "site", or the id of the organisation that owns the provider.
+func (s *Service) Owner() string { return s.owner }
+
+// scope is the tenant the provider's secrets are kept under: "" for the site's.
+func (s *Service) scope() string {
+	if s.owner == store.ConnProviderSite {
+		return ""
+	}
+	return s.owner
+}
+
+// secretName is the name of one of the provider's secrets.
+func (s *Service) secretName(base string) string { return secrets.GitHubName(base, s.id) }
 
 // Configured reports whether an App is set up.
 func (s *Service) Configured(ctx context.Context) bool {
@@ -364,7 +420,7 @@ func (s *Service) CallbackURL() string {
 	if s.opt.PublicURL == "" {
 		return ""
 	}
-	return s.opt.PublicURL + connections.CallbackPath(ProviderID)
+	return s.opt.PublicURL + connections.CallbackPath(s.id)
 }
 
 // SigninCallbackURL is where GitHub sends people back to when they sign in with
@@ -373,7 +429,7 @@ func (s *Service) SigninCallbackURL() string {
 	if s.opt.PublicURL == "" {
 		return ""
 	}
-	return s.opt.PublicURL + "/api/auth/github/" + ProviderID + "/callback"
+	return s.opt.PublicURL + "/api/auth/github/" + s.id + "/callback"
 }
 
 // wrap turns an error of the GitHub client into the answer for the caller:
@@ -390,10 +446,10 @@ func (s *Service) wrap(err error) error {
 	if errors.As(err, &se) {
 		switch {
 		case se.RateLimited:
-			return &connections.Error{Provider: ProviderID, Code: CodeRateLimited, Status: http.StatusTooManyRequests, Msg: "GitHub is limiting this server; try again in a moment.",
+			return &connections.Error{Provider: s.id, Code: CodeRateLimited, Status: http.StatusTooManyRequests, Msg: "GitHub is limiting this server; try again in a moment.",
 				RetryAfter: se.RetryAfter(s.opt.Now()), Err: err}
 		case se.Status >= 500:
-			return &connections.Error{Provider: ProviderID, Code: CodeUnavailable, Status: http.StatusServiceUnavailable, Msg: "GitHub cannot be reached right now.", Err: err}
+			return &connections.Error{Provider: s.id, Code: CodeUnavailable, Status: http.StatusServiceUnavailable, Msg: "GitHub cannot be reached right now.", Err: err}
 		}
 		return err
 	}
@@ -404,7 +460,7 @@ func (s *Service) wrap(err error) error {
 	if errors.Is(err, context.Canceled) {
 		return err
 	}
-	return &connections.Error{Provider: ProviderID, Code: CodeUnavailable, Status: http.StatusServiceUnavailable, Msg: "GitHub cannot be reached right now.", Err: err}
+	return &connections.Error{Provider: s.id, Code: CodeUnavailable, Status: http.StatusServiceUnavailable, Msg: "GitHub cannot be reached right now.", Err: err}
 }
 
 // Offline reports whether err means GitHub could not be reached or is limiting

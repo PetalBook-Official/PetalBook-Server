@@ -77,7 +77,7 @@ func (m *Manager) deleteSiteRepo(ctx context.Context, repo store.SiteRepo, tenan
 	if err != nil {
 		return false, err
 	}
-	if t.Owner != store.SiteOwner || t.ProviderID != store.ProviderGitHub {
+	if t.Owner != store.SiteOwner || !m.githubProvider(t.ProviderID) {
 		return false, fmt.Errorf("%w: it is not at a target of the site", errSiteRepoRefused)
 	}
 	// 2. In the target's organisation, by the name it was recorded with.

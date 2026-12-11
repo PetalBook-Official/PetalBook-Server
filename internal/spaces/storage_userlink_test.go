@@ -245,10 +245,10 @@ func TestARemoteThroughAnInstallationIsNotAffectedByTheTokensGoing(t *testing.T)
 		setRequire(t, f.m, "any", "all", 30)
 		now := f.clk.Now()
 		ulProviderRow(t, st, now)
-		if err := store.PutGitHubApp(ctx, st.Q(), store.GitHubApp{App: `{"appId":"1","fingerprint":"f"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}, now); err != nil {
+		if err := store.PutGitHubApp(ctx, st.Q(), store.GitHubApp{ID: "github", App: `{"appId":"1","fingerprint":"f"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}, now); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.ClaimGitHubInstallation(ctx, st.Q(), store.GitHubInstallation{ID: 5, Account: "me", AccountType: "User", OwnerUser: f.user.ID, Created: now, Updated: now}); err != nil {
+		if err := store.ClaimGitHubInstallation(ctx, st.Q(), store.GitHubInstallation{Provider: "github", ID: 5, Account: "me", AccountType: "User", OwnerUser: f.user.ID, Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutRemote(ctx, st.Q(), store.Remote{SpaceID: app.ID, URL: "https://github.com/me/notes.git", Branch: "main", State: "ok", Updated: now,

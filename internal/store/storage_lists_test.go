@@ -1236,7 +1236,7 @@ func putLink(ctx context.Context, q store.Q, provider, user, subject, login stri
 
 // ghConnect connects a person to the GitHub provider (its row is made first).
 func ghConnect(st *store.Store, user string, subject int64, now time.Time) error {
-	if err := store.PutGitHubApp(ctx, st.Q(), store.GitHubApp{App: `{"appId":"1"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}, now); err != nil {
+	if err := store.PutGitHubApp(ctx, st.Q(), store.GitHubApp{ID: "github", App: `{"appId":"1"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}, now); err != nil {
 		return err
 	}
 	_, err := store.PutRepoLink(ctx, st.Q(), store.RepoLink{ID: "L" + user, ProviderID: store.ProviderGitHub, UserID: user, Subject: strconv.FormatInt(subject, 10),

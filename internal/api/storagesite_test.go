@@ -30,7 +30,7 @@ func siteInstall(t *testing.T, a *acc, org string) int64 {
 // heldBy is who holds the installation on this server: "tenant:<id>", "user", or "".
 func heldBy(t *testing.T, a *acc, id int64) string {
 	t.Helper()
-	in, err := store.GetGitHubInstallation(t.Context(), a.st.Q(), id)
+	in, err := store.GetGitHubInstallation(t.Context(), a.st.Q(), "github", id)
 	switch {
 	case err != nil:
 		return ""

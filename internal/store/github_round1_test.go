@@ -27,7 +27,7 @@ func TestAGitHubAppNeverTakesOverARowLinkedOnAnotherHost(t *testing.T) {
 		if err := store.InsertLink(ctx, q, store.Link{ID: "L1", ProviderID: store.ProviderGitHub, UserID: "U1", Subject: "42", SignIn: true, Created: now}); err != nil {
 			t.Fatal(err)
 		}
-		app := store.GitHubApp{App: `{"appId":"1"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}
+		app := store.GitHubApp{ID: "github", App: `{"appId":"1"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}
 		var he *store.GitHubHostError
 		if err := store.PutGitHubApp(ctx, q, app, now); !errors.As(err, &he) || he.Links != 1 || he.Have != "https://ghe.example.test" {
 			t.Fatalf("%v", err)
@@ -37,11 +37,11 @@ func TestAGitHubAppNeverTakesOverARowLinkedOnAnotherHost(t *testing.T) {
 			t.Fatalf("a refused takeover changed the row: %+v", got)
 		}
 		// The same host, written differently, is the same GitHub.
-		if err := store.PutGitHubApp(ctx, q, store.GitHubApp{App: `{"appId":"1"}`, ClientID: "Iv1.x", BaseURL: "https://GHE.example.test"}, now); err != nil {
+		if err := store.PutGitHubApp(ctx, q, store.GitHubApp{ID: "github", App: `{"appId":"1"}`, ClientID: "Iv1.x", BaseURL: "https://GHE.example.test"}, now); err != nil {
 			t.Fatal(err)
 		}
 		// Without links, another host's App takes the row.
-		if err := store.DeleteGitHubProvider(ctx, q); err != nil {
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.InsertProvider(ctx, q, ghe); err != nil {
@@ -91,7 +91,7 @@ func TestAProviderWithASpaceOnItIsNeverDeleted(t *testing.T) {
 			t.Fatal(err)
 		}
 		var iu *store.ProviderInUseError
-		if err := store.DeleteGitHubProvider(ctx, q); !errors.As(err, &iu) || iu.Spaces != 1 {
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); !errors.As(err, &iu) || iu.Spaces != 1 {
 			t.Fatalf("%v", err)
 		}
 		if err := store.DeleteProvider(ctx, q, store.ProviderGitHub); !errors.As(err, &iu) || iu.Spaces != 1 {

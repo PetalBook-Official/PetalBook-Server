@@ -30,7 +30,7 @@ func (m *Manager) siteTarget(ctx context.Context) (*store.StorageTarget, error) 
 	if err != nil {
 		return nil, err
 	}
-	if t.ProviderID != store.ProviderGitHub {
+	if !m.githubProvider(t.ProviderID) {
 		return nil, &TargetError{Reason: "unsupported_provider", Err: errors.New("this server cannot make repositories at a " + t.ProviderID + " target")}
 	}
 	return t, nil

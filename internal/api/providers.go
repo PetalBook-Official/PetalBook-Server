@@ -40,7 +40,7 @@ var providerRoutes = []route{
 	{"GET", "/api/admin/providers/{id}/test", needs(authz.SiteSigninManage).always(), true, false, false, (*server).adminTestResult},
 	{"POST", "/api/admin/providers/{id}/manifest", needs(authz.SiteConnectionsManage).always(), true, false, false, (*server).adminProviderManifest},
 	{"POST", "/api/admin/providers/{id}/manifest/retry", needs(authz.SiteConnectionsManage).always(), true, false, false, (*server).adminProviderManifestRetry},
-	{"GET", connManifestPath, public.always(), true, true, false, (*server).connectManifestCallback},
+	{"GET", connManifestRoute, public.always(), true, true, false, (*server).connectManifestCallback},
 
 	{"GET", "/api/account/links", signedIn.always(), true, false, false, (*server).listAccountLinks},
 	{"POST", "/api/account/links/{provider}/start", signedIn.always(), true, true, false, (*server).accountLinkStart},
@@ -133,7 +133,7 @@ func (s *server) adminListProviders(c *call) {
 		for i := range l {
 			v := l[i]
 			it := signinItem{ProviderView: &v}
-			if p, ok := s.registry().Get(v.ID); ok && v.Repos && s.canRepos(c) {
+			if p, ok := s.siteProvider(v.ID); ok && v.Repos && s.canRepos(c) {
 				r, err := s.repoSummary(c, p)
 				if err != nil {
 					s.fail(c.w, err)
@@ -148,7 +148,7 @@ func (s *server) adminListProviders(c *call) {
 	if s.canRepos(c) {
 		for _, p := range s.registry().List() {
 			d := p.Descriptor()
-			if seen[d.ID] || d.Type == connections.GitID {
+			if seen[d.ID] || d.Type == connections.GitID || (d.Type == "github" && d.TenantID != "") {
 				continue // a plain Git address is no provider to set up
 			}
 			r, err := s.repoSummary(c, p)
@@ -214,7 +214,7 @@ func (s *server) providerBody(c *call, id string) (any, bool, error) {
 			return nil, false, err
 		}
 	}
-	if p, ok := s.registry().Get(id); ok && s.canRepos(c) {
+	if p, ok := s.siteProvider(id); ok && s.canRepos(c) {
 		if a, ok := p.(connections.Administered); ok && (sv == nil || p.Descriptor().Type == "github") {
 			v, err := s.repoBody(c, p, a, sv)
 			return v, err == nil, err
@@ -222,7 +222,7 @@ func (s *server) providerBody(c *call, id string) (any, bool, error) {
 	}
 	if sv != nil {
 		it := signinItem{ProviderView: sv}
-		if p, ok := s.registry().Get(id); ok && sv.Repos && s.canRepos(c) {
+		if p, ok := s.siteProvider(id); ok && sv.Repos && s.canRepos(c) {
 			r, err := s.repoSummary(c, p)
 			if err != nil {
 				return nil, false, err
@@ -281,7 +281,42 @@ func (s *server) adminCreateProvider(c *call) {
 	if kind == "" {
 		kind = peek.Type
 	}
+	// A GitHub provider (an App on a GitHub of its own) is made with type
+	// "github"; kind "github" is the sign-in provider of auth.
+	if peek.Kind == "" && peek.Type == "github" {
+		kind = "github-app"
+	}
 	switch kind {
+	case "github-app":
+		if !s.canRepos(c) {
+			s.forbidden(c)
+			return
+		}
+		cr := s.registry().CreatorFor("github")
+		if cr == nil {
+			s.connError(c, "", http.StatusNotFound, connections.CodeNotFound, "This server makes no providers.")
+			return
+		}
+		var m map[string]any
+		if err := json.Unmarshal(body, &m); err != nil {
+			writeError(c.w, http.StatusBadRequest, "invalid", "The body is not what this takes: "+err.Error()+".")
+			return
+		}
+		if _, ok := m["id"]; !ok {
+			if slug, ok := m["slug"]; ok {
+				m["id"] = slug
+			}
+		}
+		m["owner"] = store.ConnProviderSite // never the client's say
+		nb, _ := json.Marshal(m)
+		p, _, err := cr.CreateProvider(connections.WithActor(c.r.Context(), c.user().ID), c.user().ID, nb)
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		s.providerChanged(c, p, "created")
+		c.w.Header().Set("Location", "/api/admin/providers/"+url.PathEscape(p.Descriptor().ID))
+		s.writeProvider(c, http.StatusCreated, p.Descriptor().ID)
 	case "gitlab", "gitea":
 		if !s.canRepos(c) {
 			s.forbidden(c)
@@ -352,7 +387,7 @@ func (s *server) adminPutProvider(c *call) {
 
 func (s *server) saveRepoSide(c *call) {
 	id := c.r.PathValue("id")
-	p, ok := s.registry().Get(id)
+	p, ok := s.siteProvider(id)
 	a, isAdmin := p.(connections.Administered)
 	if !ok || !isAdmin {
 		if !ok {
@@ -420,7 +455,7 @@ func (s *server) adminDeleteProvider(c *call) {
 			return
 		}
 	}
-	p, hasRepo := s.registry().Get(id)
+	p, hasRepo := s.siteProvider(id)
 	if hasRepo && !s.canRepos(c) {
 		s.forbidden(c)
 		return
@@ -485,7 +520,7 @@ func (s *server) adminDeleteProvider(c *call) {
 				return
 			}
 		} else if finish != nil {
-			if err := store.DeleteGitHubProvider(ctx, s.opt.Store.Q()); err != nil {
+			if err := store.DeleteGitHubProvider(ctx, s.opt.Store.Q(), id); err != nil {
 				if !inUse(err) {
 					s.fail(c.w, err)
 				}
@@ -527,7 +562,7 @@ func (s *server) adminDeleteProvider(c *call) {
 func (s *server) adminCheckProvider(c *call) {
 	ctx := c.r.Context()
 	id := c.r.PathValue("id")
-	p, hasRepo := s.registry().Get(id)
+	p, hasRepo := s.siteProvider(id)
 	hasRepo = hasRepo && s.canRepos(c)
 	var signin bool
 	if s.canSignin(c) {
@@ -566,24 +601,7 @@ func (s *server) adminProviderManifest(c *call) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Organization string `json:"organization"`
-		Name         string `json:"name"`
-	}
-	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
-		return
-	}
-	start, err := m.StartManifest(c.r.Context(), c.user().ID, connections.ManifestRequest{Organization: req.Organization, Name: req.Name})
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	c.w.Header().Set("Cache-Control", "no-store")
-	http.SetCookie(c.w, s.auth.FlowCookie(connManifestCookieBase, start.Binding, connAttemptTTL))
-	writeJSON(c.w, http.StatusOK, struct {
-		URL      string `json:"url"`
-		Manifest any    `json:"manifest"`
-	}{start.URL, start.Manifest})
+	s.startManifest(c, m)
 }
 
 // adminProviderManifestRetry saves the App GitHub made when the server could
@@ -878,6 +896,11 @@ func (s *server) adminTestProvider(c *call) {
 	}{res.URL})
 }
 
+type seenGroup struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
 // adminTestResult is what the administrator's last test sign-in found: once.
 func (s *server) adminTestResult(c *call) {
 	c.w.Header().Set("Cache-Control", "no-store")
@@ -889,11 +912,18 @@ func (s *server) adminTestResult(c *call) {
 		Username     string `json:"username"`
 		// Unresolved: the paths of a plain OAuth 2.0 provider that found nothing.
 		Unresolved []string `json:"unresolved"`
-		At         string   `json:"at"`
+		// Groups are the groups the identity provider sent, where it names them
+		// (GitHub: organisations and teams by id with their names).
+		Groups []seenGroup `json:"groups"`
+		At     string      `json:"at"`
 	}
 	var out *result
 	if r := s.auth.TestResultOf(c.user().ID, c.r.PathValue("id")); r != nil {
-		out = &result{r.Subject, r.Email, r.EmailTrusted, r.Name, r.Username, append([]string{}, r.Unresolved...), rfc3339(r.At)}
+		groups := make([]seenGroup, len(r.Groups))
+		for i, g := range r.Groups {
+			groups[i] = seenGroup{g.Value, g.Label}
+		}
+		out = &result{r.Subject, r.Email, r.EmailTrusted, r.Name, r.Username, append([]string{}, r.Unresolved...), groups, rfc3339(r.At)}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Result *result `json:"result"`

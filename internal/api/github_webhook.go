@@ -23,14 +23,25 @@ import (
 // GitHub connections (no tenant is known to ask for); an uninstall is always
 // taken. A pending claim is completed only if its claimer may still claim.
 var githubWebhookRoutes = []route{
+	// Each provider's App has its own address and secret; the first one's older
+	// address stays (the Apps registered with it keep working).
 	{"POST", github.WebhookPath, public.always(), true, false, false, (*server).githubWebhook},
+	{"POST", "/api/github/{provider}/webhook", public.always(), true, false, false, (*server).githubWebhook},
 }
 
 func init() { routeTable = append(routeTable, githubWebhookRoutes...) }
 
 func (s *server) githubWebhook(c *call) {
-	svc, ok := s.githubService(c)
-	if !ok {
+	id := c.r.PathValue("provider")
+	if id == "" {
+		id = github.ProviderID
+	}
+	var svc *github.Service
+	if p, ok := s.registry().Get(id); ok {
+		svc, _ = p.(*github.Service)
+	}
+	if svc == nil {
+		s.connError(c, id, http.StatusNotFound, connections.CodeNotFound, "No such GitHub provider.")
 		return
 	}
 	// A push event may be larger than the others (up to 25 MiB, GitHub's own cap).
@@ -78,7 +89,18 @@ func (s *server) githubWebhook(c *call) {
 			if s.single || s.settings == nil {
 				return nil
 			}
-			on, err := s.featureOn(ctx, "", settings.FeatureGitHubConnect)
+			// The site's own switch; an organisation's own provider is also held
+			// to that organisation's rule and to its feature.
+			tenant := ""
+			if o := svc.Owner(); o != store.ConnProviderSite {
+				tenant = o
+				if on, err := s.featureOn(ctx, tenant, settings.FeatureOwnGitHub); err != nil {
+					return err
+				} else if !on {
+					return featureOffError(settings.FeatureOwnGitHub, "")
+				}
+			}
+			on, err := s.featureOn(ctx, tenant, settings.FeatureGitHubConnect)
 			if err != nil {
 				return err
 			}
@@ -96,18 +118,18 @@ func (s *server) githubWebhook(c *call) {
 	}
 	if p := res.Push; p != nil && s.spaces != nil && !s.single && s.spaces.PushEnabled() {
 		// A push: the spaces that follow that branch through an installation are told.
-		if _, err := s.spaces.AppPush(c.r.Context(), p.RepoID, p.Ref, p.After); err != nil {
+		if _, err := s.spaces.AppPush(c.r.Context(), svc.ID(), p.RepoID, p.Ref, p.After); err != nil {
 			s.fail(c.w, err)
 			return
 		}
 	}
 	for _, cl := range res.Claimed {
 		s.audit(c, auth.AuditEvent{Kind: "github_installation_connected", Actor: cl.ClaimedBy, User: cl.Owner.UserID, Tenant: cl.Owner.TenantID,
-			Detail: map[string]any{"installation": cl.ID, "account": cl.Account, "via": "webhook"}})
+			Detail: map[string]any{"installation": cl.ID, "provider": svc.ID(), "account": cl.Account, "via": "webhook"}})
 	}
 	if u := res.Uninstalled; u != nil && u.Owner.Valid() {
 		s.audit(c, auth.AuditEvent{Kind: "github_installation_disconnected", User: u.Owner.UserID, Tenant: u.Owner.TenantID,
-			Detail: map[string]any{"installation": u.ID, "spaces": len(u.Spaces), "by": "github"}})
+			Detail: map[string]any{"installation": u.ID, "provider": svc.ID(), "spaces": len(u.Spaces), "by": "github"}})
 	}
 	c.w.WriteHeader(http.StatusNoContent)
 }

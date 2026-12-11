@@ -26,7 +26,7 @@ func TestSaveChecksWithGitHubAndStoresSealed(t *testing.T) {
 		}
 		// The App is the config of the provider row; the key and the secret are in
 		// the database only sealed, and not in the row.
-		raw, ok, err := store.GetGitHubApp(ctx, st.Q())
+		raw, ok, err := store.GetGitHubApp(ctx, st.Q(), "github")
 		if err != nil || !ok {
 			t.Fatal(err)
 		}
@@ -72,7 +72,7 @@ func TestSaveRefusesWhatGitHubRefusesAndSavesNothing(t *testing.T) {
 				t.Errorf("%s: %v (%s)", c.name, err, code(err))
 			}
 		}
-		if _, ok, _ := store.GetGitHubApp(ctx, st.Q()); ok {
+		if _, ok, _ := store.GetGitHubApp(ctx, st.Q(), "github"); ok {
 			t.Fatal("a refused save stored something")
 		}
 		// GitHub that cannot be reached: 503, nothing saved.
@@ -80,7 +80,7 @@ func TestSaveRefusesWhatGitHubRefusesAndSavesNothing(t *testing.T) {
 		if _, err := h.svc.Save(ctx, github.SaveRequest{AppID: "424242", PrivateKey: h.f.KeyPEM()}); code(err) != "unavailable" || status(err) != 503 {
 			t.Fatalf("%v", err)
 		}
-		if _, ok, _ := store.GetGitHubApp(ctx, st.Q()); ok {
+		if _, ok, _ := store.GetGitHubApp(ctx, st.Q(), "github"); ok {
 			t.Fatal("an unreachable GitHub left settings")
 		}
 	})

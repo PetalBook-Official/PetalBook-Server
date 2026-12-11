@@ -513,7 +513,7 @@ func TestAPersonsLinksAreListedWhateverTheyAreForAndOneLinkCanBeBoth(t *testing.
 		if n := count(t, st, `SELECT connected FROM usage WHERE kind = 'user' AND id = 'U1'`); n != 1 {
 			t.Fatalf("connected %d", n)
 		}
-		if err := store.DeleteGitHubProvider(ctx, q); err != nil {
+		if err := store.DeleteGitHubProvider(ctx, q, "github"); err != nil {
 			t.Fatal(err)
 		}
 		if n := count(t, st, `SELECT COUNT(*) FROM linked_accounts WHERE provider_id = 'github'`); n != 0 {

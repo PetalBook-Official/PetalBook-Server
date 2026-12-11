@@ -171,7 +171,7 @@ func (s *Service) ownInstallation(ctx context.Context, st *appState, live bool, 
 	if err != nil {
 		return 0, false
 	}
-	claim, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), inst)
+	claim, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), s.id, inst)
 	if err != nil {
 		return 0, false
 	}
@@ -212,7 +212,7 @@ const sealPurpose = "pages-removal"
 // SealCredential makes a sealed copy of the person's connection, for a removal
 // that has to be made after their account is gone. It is opened by SealedPushToken alone.
 func (s *Service) SealCredential(ctx context.Context, userID string) (string, error) {
-	p, err := s.tok.Export(ctx, ProviderID, userID)
+	p, err := s.tok.Export(ctx, s.id, userID)
 	if err != nil {
 		return "", err
 	}

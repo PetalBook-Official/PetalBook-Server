@@ -68,7 +68,7 @@ func GetRemotePush(ctx context.Context, q Q, spaceID string) (*RemotePush, error
 // (hook_id <> ”, repo_id <> 0): SQLite uses the index only then.
 const (
 	PushByHookSQL   = `SELECT ` + pushCols + ` FROM remote_pushes WHERE hook_id = ? AND hook_id <> ''`
-	AppFollowersSQL = `SELECT space_id FROM remotes WHERE repo_id = ? AND repo_id <> 0 AND role = 'content' AND provider = 'github' AND branch = ? AND url <> ''`
+	AppFollowersSQL = `SELECT space_id FROM remotes WHERE repo_id = ? AND repo_id <> 0 AND role = 'content' AND provider = ? AND branch = ? AND url <> ''`
 )
 
 // GetRemotePushByHook returns the row a delivery's hook names, or ErrNotFound:
@@ -135,8 +135,8 @@ func NoteMissed(ctx context.Context, q Q, spaceID string) (bool, error) {
 // (through an installation, or by a person's connection to a repository the
 // App is installed on): the one indexed lookup a push event of the App costs
 // (remotes_repo, then the few rows it names).
-func AppFollowers(ctx context.Context, q Q, repoID int64, branch string) ([]string, error) {
-	rows, err := q.Query(ctx, AppFollowersSQL, repoID, branch)
+func AppFollowers(ctx context.Context, q Q, provider string, repoID int64, branch string) ([]string, error) {
+	rows, err := q.Query(ctx, AppFollowersSQL, repoID, provider, branch)
 	if err != nil {
 		return nil, err
 	}

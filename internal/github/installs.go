@@ -76,7 +76,7 @@ func ctxOf(sc connections.SpaceScope, userID string) spaceCtx {
 // their own when they are in the default tenant (no organisation).
 func (s *Service) userCtx(ctx context.Context, userID string) (spaceCtx, error) {
 	if _, err := store.GetUser(ctx, s.opt.Store.Q(), store.AllTenants(), userID); errors.Is(err, store.ErrNotFound) {
-		return spaceCtx{}, errf(http.StatusForbidden, CodeForbidden, "No such user.")
+		return spaceCtx{}, s.errf(http.StatusForbidden, CodeForbidden, "No such user.")
 	} else if err != nil {
 		return spaceCtx{}, err
 	}
@@ -87,16 +87,31 @@ func (s *Service) userCtx(ctx context.Context, userID string) (spaceCtx, error) 
 	return ctxOf(connections.ScopeOfSpace(t, false), userID), nil
 }
 
-func orgOnly() *connections.Error {
-	return errf(http.StatusForbidden, CodeOwnerNotAllowed, "An organisation's space syncs only through the organisation's own GitHub installation, never through a person's own connection.")
+// scopeAllowed refuses a provider an organisation owns to anyone's spaces but
+// that organisation's: it is not the site's, and no person's own space (nor
+// another organisation's) syncs through it. It is not found for them, as a
+// provider of another tenant is.
+func (s *Service) scopeAllowed(sc spaceCtx) error {
+	if s.owner != store.ConnProviderSite && (sc.personal || sc.tenantID != s.owner) {
+		return s.errf(http.StatusNotFound, CodeNotFound, "No such provider.")
+	}
+	return nil
+}
+
+func (s *Service) orgOnly() *connections.Error {
+	return s.errf(http.StatusForbidden, CodeOwnerNotAllowed, "An organisation's space syncs only through the organisation's own GitHub installation, never through a person's own connection.")
 }
 
 // allowInstall asks the hooks the caller lent whether the person may connect
 // an installation for the owner now; without hooks, nobody may.
 func (s *Service) allowInstall(ctx context.Context, o store.InstallOwner) error {
+	if s.owner != store.ConnProviderSite && o.TenantID != s.owner {
+		// An organisation's own provider takes no installation but its own.
+		return s.errf(http.StatusForbidden, CodeForbidden, "This GitHub provider is its organisation's own: only that organisation connects installations of it.")
+	}
 	h := connections.InstallHooksOf(ctx)
 	if h.Allow == nil {
-		return errf(http.StatusForbidden, CodeForbidden, "GitHub installations cannot be connected here.")
+		return s.errf(http.StatusForbidden, CodeForbidden, "GitHub installations cannot be connected here.")
 	}
 	return h.Allow(ctx, o)
 }
@@ -112,7 +127,7 @@ func (s *Service) StartInstallFor(ctx context.Context, userID string, o store.In
 		return "", "", err
 	}
 	if !o.Valid() || (o.UserID != "" && o.UserID != userID) || o.TenantID == store.DefaultTenantID {
-		return "", "", errf(http.StatusForbidden, CodeForbidden, "An installation is connected to yourself or to your organisation.")
+		return "", "", s.errf(http.StatusForbidden, CodeForbidden, "An installation is connected to yourself or to your organisation.")
 	}
 	if err := s.allowInstall(ctx, o); err != nil {
 		return "", "", err
@@ -120,14 +135,14 @@ func (s *Service) StartInstallFor(ctx context.Context, userID string, o store.In
 	account = strings.TrimSpace(account)
 	if o.TenantID != "" {
 		if !validOwner(account) {
-			return "", "", errf(http.StatusBadRequest, CodeInvalid, "Give the name of the GitHub organisation to install the App on.")
+			return "", "", s.errf(http.StatusBadRequest, CodeInvalid, "Give the name of the GitHub organisation to install the App on.")
 		}
 	} else {
 		account = ""
 	}
 	page := installURL(st.rec.HTMLURL)
 	if page == "" {
-		return "", "", errf(http.StatusConflict, CodeNotConfigured, "GitHub did not say where the App is installed.")
+		return "", "", s.errf(http.StatusConflict, CodeNotConfigured, "GitHub did not say where the App is installed.")
 	}
 	state := githubapp.RandomState()
 	binding = s.attempts.put(attempt{kind: kindInstall, state: state, userID: userID, ret: safeReturn(ret), owner: o, account: account})
@@ -196,7 +211,7 @@ func (s *Service) completeInstall(ctx context.Context, a *attempt, code string, 
 		if err != nil {
 			return fail(cbNotConnected)
 		}
-		row, err := store.GetRepoLink(ctx, s.opt.Store.Q(), ProviderID, a.userID)
+		row, err := store.GetRepoLink(ctx, s.opt.Store.Q(), s.id, a.userID)
 		if err != nil {
 			return fail(cbNotConnected)
 		}
@@ -273,6 +288,8 @@ func (s *Service) userInstallation(ctx context.Context, tok string, id int64) (*
 
 // OwnedInstallation is an installation as its owner sees it.
 type OwnedInstallation struct {
+	// Provider is the GitHub provider the installation is of.
+	Provider    string
 	ID          int64
 	Account     string
 	AccountType string
@@ -297,7 +314,7 @@ func (s *Service) manageURL(in *store.GitHubInstallation) string {
 // through each: two queries, nothing asked of GitHub.
 func (s *Service) Installations(ctx context.Context, o store.InstallOwner) ([]OwnedInstallation, error) {
 	q := s.opt.Store.Q()
-	rows, err := store.ListGitHubInstallationsOwned(ctx, q, o)
+	rows, err := store.ListGitHubInstallationsOwned(ctx, q, s.id, o)
 	if err != nil {
 		return nil, err
 	}
@@ -305,14 +322,14 @@ func (s *Service) Installations(ctx context.Context, o store.InstallOwner) ([]Ow
 	for i, r := range rows {
 		ids[i] = r.ID
 	}
-	counts, err := store.GitHubSpaceCounts(ctx, q, o, ids)
+	counts, err := store.GitHubSpaceCounts(ctx, q, s.id, o, ids)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]OwnedInstallation, len(rows))
 	for i := range rows {
 		r := &rows[i]
-		out[i] = OwnedInstallation{ID: r.ID, Account: r.Account, AccountType: r.AccountType, Owner: r.Owner(), ClaimedBy: r.ClaimedBy,
+		out[i] = OwnedInstallation{Provider: s.id, ID: r.ID, Account: r.Account, AccountType: r.AccountType, Owner: r.Owner(), ClaimedBy: r.ClaimedBy,
 			Connected: r.Created.UTC().Format("2006-01-02T15:04:05Z"), Spaces: counts[r.ID], ManageURL: s.manageURL(r)}
 	}
 	return out, nil
@@ -321,9 +338,9 @@ func (s *Service) Installations(ctx context.Context, o store.InstallOwner) ([]Ow
 // owned is the owner's installation, or not_found (another owner's is as
 // good as not there).
 func (s *Service) owned(ctx context.Context, o store.InstallOwner, id int64) (*store.GitHubInstallation, error) {
-	in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), id)
+	in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), s.id, id)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && in.Owner() != o) {
-		return nil, errf(http.StatusNotFound, CodeNotFound, "No such installation.")
+		return nil, s.errf(http.StatusNotFound, CodeNotFound, "No such installation.")
 	}
 	return in, err
 }
@@ -334,7 +351,7 @@ func (s *Service) InstallationSpaces(ctx context.Context, o store.InstallOwner, 
 	if _, err := s.owned(ctx, o, id); err != nil {
 		return nil, 0, err
 	}
-	return store.SpacesOnGitHubInstallation(ctx, s.opt.Store.Q(), o, id)
+	return store.SpacesOnGitHubInstallation(ctx, s.opt.Store.Q(), s.id, o, id)
 }
 
 // InstallationRepos lists the repositories the owner's installation reaches,
@@ -347,7 +364,7 @@ func (s *Service) InstallationRepos(ctx context.Context, o store.InstallOwner, i
 	if _, err := s.owned(ctx, o, id); err != nil {
 		return nil, "", err
 	}
-	c, err := decodeCursor(cur)
+	c, err := s.decodeCursor(cur)
 	if err != nil {
 		return nil, "", err
 	}
@@ -358,7 +375,7 @@ func (s *Service) installationRepos(ctx context.Context, st *appState, id int64,
 	tok, err := st.app.Token(ctx, githubapp.TokenSpec{Installation: id, Perms: map[string]string{"metadata": "read"}})
 	if err != nil {
 		if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden, http.StatusUnprocessableEntity) && !limited(err) {
-			return nil, "", errf(http.StatusNotFound, CodeNotFound, "The App is no longer installed there.")
+			return nil, "", s.errf(http.StatusNotFound, CodeNotFound, "The App is no longer installed there.")
 		}
 		return nil, "", s.listError(err)
 	}
@@ -397,16 +414,16 @@ func (s *Service) DisconnectInstallation(ctx context.Context, o store.InstallOwn
 func (s *Service) disconnect(ctx context.Context, o store.InstallOwner, id int64) ([]string, error) {
 	var targets []store.StorageTarget
 	if o.TenantID != "" {
-		targets, _ = store.StorageTargetsOnInstallation(ctx, s.opt.Store.Q(), id)
+		targets, _ = store.StorageTargetsOnInstallation(ctx, s.opt.Store.Q(), s.id, id)
 		if o.TenantID == store.DefaultTenantID {
 			// The site's installation: its storage target breaks the same way.
-			site, _ := store.SiteTargetsOnInstallation(ctx, s.opt.Store.Q(), id)
+			site, _ := store.SiteTargetsOnInstallation(ctx, s.opt.Store.Q(), s.id, id)
 			targets = append(targets, site...)
 		}
 	}
-	ids, err := store.DisconnectGitHubInstallation(ctx, s.opt.Store.Q(), id, o, lostMessage, s.tok.Require(), s.opt.Now())
+	ids, err := store.DisconnectGitHubInstallation(ctx, s.opt.Store.Q(), s.id, id, o, lostMessage, s.tok.Require(), s.opt.Now())
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, errf(http.StatusNotFound, CodeNotFound, "No such installation.")
+		return nil, s.errf(http.StatusNotFound, CodeNotFound, "No such installation.")
 	}
 	if err != nil {
 		return nil, err
@@ -417,9 +434,9 @@ func (s *Service) disconnect(ctx context.Context, o store.InstallOwner, id int64
 			s.targetChanged(ctx, t, "disconnect")
 		}
 	}
-	s.mu.Lock()
-	f := s.onLost
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	f := s.h.onLost
+	s.h.mu.Unlock()
 	if f != nil && len(ids) > 0 {
 		f(ids)
 	}
@@ -428,9 +445,9 @@ func (s *Service) disconnect(ctx context.Context, o store.InstallOwner, id int64
 
 // OnAccessLost registers what is told the spaces that lost GitHub access.
 func (s *Service) OnAccessLost(f func(spaceIDs []string)) {
-	s.mu.Lock()
-	s.onLost = f
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	s.h.onLost = f
+	s.h.mu.Unlock()
 }
 
 // claimOf is the installation's claim when it belongs to the context's owner;
@@ -439,7 +456,7 @@ func (s *Service) claimOf(ctx context.Context, c spaceCtx, id int64) (*store.Git
 	if id <= 0 {
 		return nil, nil
 	}
-	in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), id)
+	in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), s.id, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
@@ -450,4 +467,41 @@ func (s *Service) claimOf(ctx context.Context, c spaceCtx, id int64) (*store.Git
 		return nil, nil
 	}
 	return in, nil
+}
+
+// InstallationsAcross lists the owner's installations at the given providers
+// (those the caller may see): one query for the rows and one count of spaces
+// for each provider that has any, nothing asked of GitHub.
+func InstallationsAcross(ctx context.Context, st *store.Store, services []*Service, o store.InstallOwner) ([]OwnedInstallation, error) {
+	by := map[string]*Service{}
+	for _, svc := range services {
+		by[svc.id] = svc
+	}
+	q := st.Q()
+	rows, err := store.ListGitHubInstallationsOwned(ctx, q, "", o)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string][]int64{}
+	kept := rows[:0]
+	for _, r := range rows {
+		if by[r.Provider] == nil {
+			continue
+		}
+		kept = append(kept, r)
+		ids[r.Provider] = append(ids[r.Provider], r.ID)
+	}
+	counts := map[string]map[int64]int{}
+	for prov, l := range ids {
+		if counts[prov], err = store.GitHubSpaceCounts(ctx, q, prov, o, l); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]OwnedInstallation, len(kept))
+	for i := range kept {
+		r := &kept[i]
+		out[i] = OwnedInstallation{Provider: r.Provider, ID: r.ID, Account: r.Account, AccountType: r.AccountType, Owner: r.Owner(), ClaimedBy: r.ClaimedBy,
+			Connected: r.Created.UTC().Format("2006-01-02T15:04:05Z"), Spaces: counts[r.Provider][r.ID], ManageURL: by[r.Provider].manageURL(r)}
+	}
+	return out, nil
 }

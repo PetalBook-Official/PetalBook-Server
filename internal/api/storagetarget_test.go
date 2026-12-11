@@ -130,8 +130,8 @@ func TestAnAdministratorSetsShowsAndChecksTheStorageTarget(t *testing.T) {
 		} {
 			f.admB.do("PUT", tpath(f.tenB), b).want(t, 400, "invalid")
 		}
-		// The tenant's own App is reserved.
-		f.admB.do("PUT", tpath(f.tenB), map[string]any{"kind": "github", "app": "tenant", "installation": inst}).want(t, 501, "not_implemented")
+		// The site's App is not the organisation's own.
+		f.admB.do("PUT", tpath(f.tenB), map[string]any{"kind": "github", "app": "tenant", "installation": inst}).want(t, 400, "invalid")
 	})
 }
 

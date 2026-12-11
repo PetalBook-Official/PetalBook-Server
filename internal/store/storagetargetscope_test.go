@@ -33,10 +33,10 @@ func TestStorageTargetChangesStayWithTheirTenant(t *testing.T) {
 			}
 		}
 		// A suspension for T1 breaks T1's target and spaces only.
-		if ids, err := store.BreakStorageTargets(ctx, q, "T1", 5, store.TargetSuspended, now); err != nil || len(ids) != 1 || ids[0] != "TGT1" {
+		if ids, err := store.BreakStorageTargets(ctx, q, "github", "T1", 5, store.TargetSuspended, now); err != nil || len(ids) != 1 || ids[0] != "TGT1" {
 			t.Fatalf("%v %v", ids, err)
 		}
-		if ids, err := store.MarkInstallationAccessLost(ctx, q, 5, store.InstallOwner{TenantID: "T1"}, "x", "any", now); err != nil || len(ids) != 1 || ids[0] != "ST1" {
+		if ids, err := store.MarkInstallationAccessLost(ctx, q, "github", 5, store.InstallOwner{TenantID: "T1"}, "x", "any", now); err != nil || len(ids) != 1 || ids[0] != "ST1" {
 			t.Fatalf("%v %v", ids, err)
 		}
 		if g, _ := store.GetStorageTarget(ctx, q, "TGT2"); g.State != store.TargetOK {
@@ -46,10 +46,10 @@ func TestStorageTargetChangesStayWithTheirTenant(t *testing.T) {
 			t.Fatalf("T2's space: %+v", r)
 		}
 		// A reinstall by T1 rebinds T1's broken targets, not T2's.
-		if _, err := store.BreakStorageTargets(ctx, q, "T2", 5, store.TargetNotInstalled, now); err != nil {
+		if _, err := store.BreakStorageTargets(ctx, q, "github", "T2", 5, store.TargetNotInstalled, now); err != nil {
 			t.Fatal(err)
 		}
-		rb, err := store.RebindStorageTargets(ctx, q, "T1", "50", 9, now)
+		rb, err := store.RebindStorageTargets(ctx, q, "github", "T1", "50", 9, now)
 		if err != nil || len(rb) != 1 || rb[0] != "TGT1" {
 			t.Fatalf("%v %v", rb, err)
 		}
@@ -81,11 +81,11 @@ func TestRestoringAccessLostIsForTheTenantsOwnSpaces(t *testing.T) {
 				CredType: "connection", Provider: "github", Via: "app", InstallationID: 5, RepoID: 1}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := store.MarkInstallationAccessLost(ctx, q, 5, store.InstallOwner{TenantID: id}, "x", "any", now); err != nil {
+			if _, err := store.MarkInstallationAccessLost(ctx, q, "github", 5, store.InstallOwner{TenantID: id}, "x", "any", now); err != nil {
 				t.Fatal(err)
 			}
 		}
-		ids, err := store.RestoreInstallationAccessLost(ctx, q, 5, store.InstallOwner{TenantID: "T1"}, now)
+		ids, err := store.RestoreInstallationAccessLost(ctx, q, "github", 5, store.InstallOwner{TenantID: "T1"}, now)
 		if err != nil || len(ids) != 1 || ids[0] != "ST1" {
 			t.Fatalf("%v %v", ids, err)
 		}
@@ -113,7 +113,7 @@ func TestACheckingTargetIsReboundToo(t *testing.T) {
 			App: "site", State: store.TargetChecking, InUse: true, Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
-		if rb, err := store.RebindStorageTargets(ctx, q, "T1", "50", 9, now); err != nil || len(rb) != 1 {
+		if rb, err := store.RebindStorageTargets(ctx, q, "github", "T1", "50", 9, now); err != nil || len(rb) != 1 {
 			t.Fatalf("%v %v", rb, err)
 		}
 	})

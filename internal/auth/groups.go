@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"petalbook.app/server/internal/authz"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -18,13 +20,15 @@ import (
 // from that provider up to date. See docs/api.md, "Groups from sign-in".
 
 const (
-	maxGroupMap      = 1000
-	maxClaimValues   = 1000
-	maxClaimBytes    = 256
-	maxGitHubOrgs    = 500
-	defaultOIDCClaim = "groups"
-	missingKeep      = "keep"
-	missingClear     = "clear"
+	maxGroupMap    = 1000
+	maxClaimValues = 1000
+	maxClaimBytes  = 256
+	maxGitHubOrgs  = 500
+	// maxGitHubTeamPages bounds the teams read at one sign-in: 1,000.
+	maxGitHubTeamPages = 10
+	defaultOIDCClaim   = "groups"
+	missingKeep        = "keep"
+	missingClear       = "clear"
 )
 
 // GroupMapEntry maps one claim value to a synced group.
@@ -52,12 +56,18 @@ type GroupsCfg struct {
 	// a tenant's own provider may have them, and they act only while the
 	// tenant has features.idpAdmins. It reads the same claim as Map and Allow.
 	AdminGroups []string `json:"adminGroups"`
+	// Labels say what a value stands for, to show beside it (a GitHub
+	// organisation's login, a team's name): what the administrator wrote, never
+	// compared with anything and never read at sign-in. Only the values in
+	// Map, Allow and AdminGroups keep one.
+	Labels map[string]string `json:"labels"`
 }
 
 // groupsView is the setting with its defaults filled in, never nil slices.
 func groupsView(kind string, g *GroupsCfg) GroupsCfg {
-	v := GroupsCfg{Missing: missingKeep, Map: []GroupMapEntry{}, Allow: []string{}, AdminGroups: []string{}}
+	v := GroupsCfg{Missing: missingKeep, Map: []GroupMapEntry{}, Allow: []string{}, AdminGroups: []string{}, Labels: map[string]string{}}
 	if g != nil {
+		maps.Copy(v.Labels, g.Labels)
 		v.Enabled, v.Claim = g.Enabled, g.Claim
 		if g.Missing != "" {
 			v.Missing = g.Missing
@@ -91,8 +101,17 @@ type groupsInput struct {
 	Map     *[]GroupMapEntry `json:"map"`
 	Allow   *[]string        `json:"allow"`
 	// AdminGroups is GroupsCfg.AdminGroups.
-	AdminGroups *[]string `json:"adminGroups"`
+	AdminGroups *[]string          `json:"adminGroups"`
+	Labels      *map[string]string `json:"labels"`
 }
+
+// GitHub's group values are ids, never names (a login can be taken by someone
+// else, an id never is): org:<organisation id> and team:<organisation id>/<team id>.
+var githubGroupRe = regexp.MustCompile(`^(?:org:[1-9][0-9]{0,17}|team:[1-9][0-9]{0,17}/[1-9][0-9]{0,17})$`)
+
+func validGitHubGroup(v string) bool { return githubGroupRe.MatchString(v) }
+
+const maxGroupLabel = 256
 
 func badControl(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0
@@ -152,6 +171,9 @@ func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput, ca
 		for _, e := range list {
 			if e.Value == "" || len(e.Value) > maxClaimBytes || !utf8.ValidString(e.Value) || badControl(e.Value) {
 				return providerInvalid("A groups.map value is 1 to %d bytes of text.", maxClaimBytes)
+			}
+			if kind == KindGitHub && !validGitHubGroup(e.Value) {
+				return providerInvalid("A GitHub groups value is org:<organization id> or team:<organization id>/<team id>: ids, never names.")
 			}
 			if !validGroupID(e.GroupID) {
 				return coded(404, "group_not_found", "A groups.map entry names a group that does not exist.")
@@ -219,6 +241,9 @@ func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput, ca
 			if v == "" || len(v) > maxClaimBytes || !utf8.ValidString(v) || badControl(v) {
 				return providerInvalid("A groups.allow value is 1 to %d bytes of text.", maxClaimBytes)
 			}
+			if kind == KindGitHub && !validGitHubGroup(v) {
+				return providerInvalid("A GitHub groups value is org:<organization id> or team:<organization id>/<team id>: ids, never names.")
+			}
 			if !slices.Contains(l, v) {
 				l = append(l, v)
 			}
@@ -236,6 +261,9 @@ func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput, ca
 		for _, v := range *in.AdminGroups {
 			if v == "" || len(v) > maxClaimBytes || !utf8.ValidString(v) || badControl(v) {
 				return providerInvalid("A groups.adminGroups value is 1 to %d bytes of text.", maxClaimBytes)
+			}
+			if kind == KindGitHub && !validGitHubGroup(v) {
+				return providerInvalid("A GitHub groups value is org:<organization id> or team:<organization id>/<team id>: ids, never names.")
 			}
 			if !slices.Contains(l, v) {
 				l = append(l, v)
@@ -262,10 +290,45 @@ func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput, ca
 		}
 		g.AdminGroups = l
 	}
+	if in.Labels != nil {
+		if len(*in.Labels) > maxGroupMap {
+			return providerInvalid("groups.labels has at most %d entries.", maxGroupMap)
+		}
+		for v, l := range *in.Labels {
+			if len(v) > maxClaimBytes || !utf8.ValidString(v) || badControl(v) || (kind == KindGitHub && !validGitHubGroup(v)) {
+				return providerInvalid("A groups.labels key is a value of the groups.")
+			}
+			if len(l) > maxGroupLabel || !utf8.ValidString(l) || badControl(l) {
+				return providerInvalid("A groups.labels text is at most %d bytes on one line.", maxGroupLabel)
+			}
+		}
+		if !maps.Equal(*in.Labels, g.Labels) {
+			mark("labels")
+		}
+		g.Labels = maps.Clone(*in.Labels)
+	}
+	// A label stays only beside a value that is in use.
+	if len(g.Labels) > 0 {
+		use := map[string]bool{}
+		for _, e := range g.Map {
+			use[e.Value] = true
+		}
+		for _, v := range g.Allow {
+			use[v] = true
+		}
+		for _, v := range g.AdminGroups {
+			use[v] = true
+		}
+		for v := range g.Labels {
+			if !use[v] {
+				delete(g.Labels, v)
+			}
+		}
+	}
 	if (g.Enabled || len(g.Allow) > 0 || len(g.AdminGroups) > 0) && kind == KindSAML && g.Claim == "" {
 		return providerInvalid("groups.claim is the name of the SAML attribute that holds the groups.")
 	}
-	if g.Enabled || b.cfg.Groups != nil || in.Map != nil || in.Claim != nil || in.Missing != nil || in.Allow != nil || in.AdminGroups != nil {
+	if g.Enabled || b.cfg.Groups != nil || in.Map != nil || in.Claim != nil || in.Missing != nil || in.Allow != nil || in.AdminGroups != nil || in.Labels != nil {
 		b.cfg.Groups = &g
 	}
 	return nil
@@ -298,6 +361,9 @@ type groupClaim struct {
 	present, overage bool
 	values           []string
 	truncated        bool
+	// labels are what the values stand for, where the provider says (GitHub's
+	// organisation logins and team names), for a test sign-in to show.
+	labels map[string]string
 }
 
 func (g *groupClaim) add(v string) {
@@ -383,8 +449,7 @@ func (rt *providerRT) allowedByGroups(gc groupClaim) bool {
 		return false
 	}
 	for _, v := range gc.values {
-		// Organisation logins on the code host are not case-sensitive.
-		if rt.row.Kind == KindGitHub && slices.ContainsFunc(g.Allow, func(w string) bool { return strings.EqualFold(w, v) }) || slices.Contains(g.Allow, v) {
+		if slices.Contains(g.Allow, v) {
 			return true
 		}
 	}

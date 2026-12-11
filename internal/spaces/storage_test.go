@@ -953,10 +953,10 @@ func TestASpaceThatLostItsGitHubRemoteHasItsGraceAgain(t *testing.T) {
 		defer h.Release()
 		setRequire(t, f.m, "any", "all", 30)
 		now := f.clk.Now()
-		if err := store.PutGitHubApp(ctx, st.Q(), store.GitHubApp{App: `{"appId":"1","fingerprint":"f"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}, now); err != nil {
+		if err := store.PutGitHubApp(ctx, st.Q(), store.GitHubApp{ID: "github", App: `{"appId":"1","fingerprint":"f"}`, ClientID: "Iv1.x", BaseURL: "https://github.com"}, now); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.ClaimGitHubInstallation(ctx, st.Q(), store.GitHubInstallation{ID: 5, Account: "me", AccountType: "User", OwnerUser: f.user.ID, Created: now, Updated: now}); err != nil {
+		if err := store.ClaimGitHubInstallation(ctx, st.Q(), store.GitHubInstallation{Provider: "github", ID: 5, Account: "me", AccountType: "User", OwnerUser: f.user.ID, Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutRemote(ctx, st.Q(), store.Remote{SpaceID: in.ID, URL: "https://github.com/me/notes.git", Branch: "main", State: "ok", Updated: now,
@@ -969,7 +969,7 @@ func TestASpaceThatLostItsGitHubRemoteHasItsGraceAgain(t *testing.T) {
 			t.Fatalf("with its remote: %+v %v", n, err)
 		}
 		lostAt := f.clk.Now()
-		ids, err := store.DisconnectGitHubInstallation(ctx, st.Q(), 5, store.InstallOwner{UserID: f.user.ID}, "lost", "any", lostAt)
+		ids, err := store.DisconnectGitHubInstallation(ctx, st.Q(), "github", 5, store.InstallOwner{UserID: f.user.ID}, "lost", "any", lostAt)
 		if err != nil || len(ids) != 1 {
 			t.Fatalf("%v %v", ids, err)
 		}

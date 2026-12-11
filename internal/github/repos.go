@@ -18,7 +18,7 @@ import (
 // connected is the user's connection when it is usable, with its token; nil
 // when there is none or it has expired.
 func (s *Service) connected(ctx context.Context, userID string) (*store.RepoLink, string, error) {
-	row, err := store.GetRepoLink(ctx, s.opt.Store.Q(), ProviderID, userID)
+	row, err := store.GetRepoLink(ctx, s.opt.Store.Q(), s.id, userID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, "", nil
 	}
@@ -42,10 +42,10 @@ func (s *Service) connected(ctx context.Context, userID string) (*store.RepoLink
 // a token GitHub no longer accepts ends the connection.
 func (s *Service) userFailed(ctx context.Context, userID string, err error) error {
 	if githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err) {
-		if row, gerr := store.GetRepoLink(ctx, s.opt.Store.Q(), ProviderID, userID); gerr == nil {
+		if row, gerr := store.GetRepoLink(ctx, s.opt.Store.Q(), s.id, userID); gerr == nil {
 			s.expire(ctx, row)
 		}
-		return notConnected()
+		return s.notConnected()
 	}
 	return s.wrap(err)
 }
@@ -131,7 +131,7 @@ func (s *Service) RecheckPerson(ctx context.Context, userID string) {
 	}
 	s.rechecked[userID] = now.Add(recheckEvery)
 	s.mu.Unlock()
-	if row, err := store.GetRepoLink(ctx, s.opt.Store.Q(), ProviderID, userID); err == nil && row != nil {
+	if row, err := store.GetRepoLink(ctx, s.opt.Store.Q(), s.id, userID); err == nil && row != nil {
 		s.forgetNoApp(row.Login)
 	}
 }
@@ -174,11 +174,11 @@ func (s *Service) repoToken(ctx context.Context, st *appState, p *connections.Pl
 		if token, err = st.app.Token(ctx, githubapp.TokenSpec{Installation: p.InstallationID, Perms: perms, Once: true}); err != nil {
 			switch {
 			case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
-				return "", errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
+				return "", s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 			case githubapp.IsPermissionRefusal(err):
 				return "", s.missingPermission(ctx, st, p.InstallationID, administrationWrite)
 			case githubapp.IsStatus(err, http.StatusUnprocessableEntity, http.StatusForbidden, http.StatusNotFound) && !limited(err):
-				return "", errf(http.StatusForbidden, CodeRefused, "The App is not installed there, or GitHub refused it a token for the installation.")
+				return "", s.errf(http.StatusForbidden, CodeRefused, "The App is not installed there, or GitHub refused it a token for the installation.")
 			}
 			return "", s.wrap(err)
 		}
@@ -227,7 +227,7 @@ func (s *Service) DeleteEmptyRepo(ctx context.Context, p *connections.Plan, repo
 	}
 	owner, name, ok := strings.Cut(repo.FullName, "/")
 	if !ok || !strings.EqualFold(owner, p.Owner) {
-		return false, errf(http.StatusBadRequest, CodeInvalid, "That repository is not in %s.", p.Owner)
+		return false, s.errf(http.StatusBadRequest, CodeInvalid, "That repository is not in %s.", p.Owner)
 	}
 	// GitHub deletes by name only: the repository at the name must still be the
 	// one that was made (it could have been deleted and made again by someone).
@@ -236,7 +236,7 @@ func (s *Service) DeleteEmptyRepo(ctx context.Context, p *connections.Plan, repo
 		return false, s.wrap(err)
 	}
 	if got.ID != repo.ID {
-		return false, errf(http.StatusConflict, CodeRefused, "The repository %s is not the one that was made.", repo.FullName)
+		return false, s.errf(http.StatusConflict, CodeRefused, "The repository %s is not the one that was made.", repo.FullName)
 	}
 	empty, err := s.c.RepoIsEmpty(ctx, token, owner, name)
 	if err != nil {
@@ -255,7 +255,7 @@ func (s *Service) DeleteEmptyRepo(ctx context.Context, p *connections.Plan, repo
 func (s *Service) tokenError(err error) error {
 	switch {
 	case errors.Is(err, ErrNoAuthorization), errors.Is(err, ErrAuthorizationExpired):
-		return notConnected()
+		return s.notConnected()
 	}
 	return s.wrap(err)
 }
@@ -273,10 +273,10 @@ func (s *Service) createError(ctx context.Context, p *connections.Plan, err erro
 	case http.StatusUnprocessableEntity:
 		for _, e := range append(se.Errors, se.Message) {
 			if strings.Contains(strings.ToLower(e), "already exists") {
-				return errf(http.StatusConflict, CodeNameTaken, "%s already has a repository with that name.", p.Owner)
+				return s.errf(http.StatusConflict, CodeNameTaken, "%s already has a repository with that name.", p.Owner)
 			}
 		}
-		return errf(http.StatusBadRequest, CodeInvalid, "GitHub refused the repository: %s.", said)
+		return s.errf(http.StatusBadRequest, CodeInvalid, "GitHub refused the repository: %s.", said)
 	case http.StatusForbidden, http.StatusNotFound:
 		if githubapp.IsPermissionRefusal(err) {
 			if st, serr := s.need(ctx); serr == nil {
@@ -291,7 +291,7 @@ func (s *Service) createError(ctx context.Context, p *connections.Plan, err erro
 					_, ierr := st.app.OrgInstallation(ctx, p.Org)
 					switch {
 					case githubapp.IsStatus(ierr, http.StatusNotFound):
-						e := errf(http.StatusConflict, CodeAppNotInstalled, "The GitHub App is not installed on %s, and GitHub lets no repository be made there until it is; an owner of %s installs it first.", p.Owner, p.Owner)
+						e := s.errf(http.StatusConflict, CodeAppNotInstalled, "The GitHub App is not installed on %s, and GitHub lets no repository be made there until it is; an owner of %s installs it first.", p.Owner, p.Owner)
 						e.InstallURL = installURL(st.rec.HTMLURL)
 						return e
 					case ierr == nil:
@@ -302,7 +302,7 @@ func (s *Service) createError(ctx context.Context, p *connections.Plan, err erro
 					_, ierr := st.app.UserInstallation(ctx, p.Owner)
 					switch {
 					case githubapp.IsStatus(ierr, http.StatusNotFound):
-						e := errf(http.StatusConflict, CodeAppNotInstalled, "The GitHub App is not installed on your account %s, and GitHub lets no repository be made there until it is; install it there first.", p.Owner)
+						e := s.errf(http.StatusConflict, CodeAppNotInstalled, "The GitHub App is not installed on your account %s, and GitHub lets no repository be made there until it is; install it there first.", p.Owner)
 						e.InstallURL = installURL(st.rec.HTMLURL)
 						return e
 					case ierr == nil:
@@ -311,12 +311,12 @@ func (s *Service) createError(ctx context.Context, p *connections.Plan, err erro
 				}
 			}
 		}
-		return errf(http.StatusForbidden, CodeRefused, "GitHub refused to create the repository: %s.", said)
+		return s.errf(http.StatusForbidden, CodeRefused, "GitHub refused to create the repository: %s.", said)
 	case http.StatusUnauthorized:
 		if p.Via == ViaUser {
 			return s.userFailed(ctx, p.UserID, err)
 		}
-		return errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
+		return s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 	}
 	return s.wrap(err)
 }
@@ -365,7 +365,7 @@ func (s *Service) missingPermission(ctx context.Context, st *appState, installat
 		}
 	}
 	sort.Strings(names)
-	e := errf(http.StatusForbidden, CodeMissingPermission, "The GitHub App or its installation lacks the %s permission; an administrator must add it to the App on GitHub and accept the change in the installation's settings.", strings.Join(names, ", "))
+	e := s.errf(http.StatusForbidden, CodeMissingPermission, "The GitHub App or its installation lacks the %s permission; an administrator must add it to the App on GitHub and accept the change in the installation's settings.", strings.Join(names, ", "))
 	e.Missing = names
 	return e
 }
@@ -383,7 +383,7 @@ func (s *Service) reaches(ctx context.Context, st *appState, installation, repoI
 	case githubapp.IsStatus(err, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusForbidden) && !limited(err):
 		return false, nil
 	case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
-		return false, errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
+		return false, s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 	}
 	return false, s.wrap(err)
 }

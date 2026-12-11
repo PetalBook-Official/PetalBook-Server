@@ -56,6 +56,14 @@ func newHTTPClient(unsafe bool) *http.Client {
 	}
 }
 
+// NewHTTPClient is the client every outbound call to an administrator-chosen
+// host goes through: it never connects to an address that is not on the open
+// internet (checked after the name is resolved, so a name that points inside is
+// refused too), follows no redirect and uses no proxy. unsafe (the server's
+// --remote-unsafe) lets it reach loopback and private addresses, for tests and
+// labs.
+func NewHTTPClient(unsafe bool) *http.Client { return newHTTPClient(unsafe) }
+
 // publicOnly is the Control of the dialer: it refuses every address that is not
 // one of the open internet, after the name was resolved.
 var publicOnly = dailyfetch.RefuseAddrs(func(ip netip.Addr) bool { return !dailyfetch.Public(ip) })

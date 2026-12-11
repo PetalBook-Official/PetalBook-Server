@@ -31,8 +31,14 @@ type TestResult struct {
 	// Unresolved are the paths of a plain OAuth 2.0 provider that found nothing
 	// in the userinfo answer.
 	Unresolved []string
-	At         time.Time
+	// Groups are what a GitHub provider's groups claim holds for the person (the
+	// organisations and teams, by id, with their names): to map them by.
+	Groups []SeenGroup
+	At     time.Time
 }
+
+// SeenGroup is a value of a groups claim and what it stands for.
+type SeenGroup struct{ Value, Label string }
 
 type providerTests struct {
 	mu sync.Mutex
@@ -44,6 +50,9 @@ func testKey(userID, providerID string) string { return userID + "\x00" + provid
 func (s *Service) keepTest(userID, providerID string, c claimed) {
 	now := s.now()
 	r := TestResult{Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified, Name: clip(c.name, 100), Username: clip(c.preferred, 100), Unresolved: c.unresolved, At: now}
+	for _, v := range c.groups.values {
+		r.Groups = append(r.Groups, SeenGroup{Value: v, Label: c.groups.labels[v]})
+	}
 	s.ptests.mu.Lock()
 	defer s.ptests.mu.Unlock()
 	if s.ptests.m == nil {

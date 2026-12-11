@@ -449,6 +449,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		sp         *space.Space
 		svc        *auth.Service
 		ghs        *github.Service
+		ghm        *github.Manager
 		fgs        *forge.Manager
 		conns      *connections.Registry
 		linkTokens *connections.Tokens
@@ -499,6 +500,12 @@ func runServe(ctx context.Context, c serveConfig) error {
 			return err
 		}
 		conns.Add(ghs)
+		// The GitHub providers the administrators added (a GitHub Enterprise Server,
+		// a second App); their addresses are never private ones without --remote-unsafe.
+		if ghm, err = github.NewManager(ctx, github.ManagerOptions{Store: st, Secrets: box, Registry: conns, First: ghs, Tokens: linkTokens,
+			PublicURL: cfg.publicURL, Logger: log, Unsafe: c.remoteUnsafe}); err != nil {
+			return err
+		}
 		// The GitLab and Gitea hosts the administrators set up; --remote-unsafe also lets one be plain http.
 		if fgs, err = forge.NewManager(ctx, forge.Options{Store: st, Secrets: box, Registry: conns, PublicURL: cfg.publicURL, Logger: log, Unsafe: c.remoteUnsafe, Tokens: linkTokens}); err != nil {
 			return err
@@ -515,10 +522,18 @@ func runServe(ctx context.Context, c serveConfig) error {
 			MaxSpaces: c.maxSpaces, IdleAfter: c.spaceIdle, MaxOpen: c.maxOpenSpaces, MemoryBudget: int64(c.openSpacesMB) << 20,
 			PullInterval: c.pullInterval, NetTimeout: c.remoteTimeout, Secrets: box, Connections: conns,
 			RemotePolicy: gitstore.Policy{Hosts: c.remoteHosts, AllowUnsafe: c.remoteUnsafe}, HostsFromFlag: c.hostsSet,
-			PushURL: cfg.publicURL, PushURLFor: hosts.URLForSpace, AppPush: ghs.PushOn}); err != nil {
+			PushURL: cfg.publicURL, PushURLFor: hosts.URLForSpace, AppPush: func(ctx context.Context, provider string) bool {
+				if p, ok := conns.Get(provider); ok {
+					if svc, ok := p.(*github.Service); ok {
+						return svc.PushOn(ctx)
+					}
+				}
+				return false
+			}}); err != nil {
 			return err
 		}
 		fgs.SetHostAllowed(mgr.HostAllowed)
+		ghm.SetHostAllowed(mgr.HostAllowed)
 		conns.OnChange(func(_, userID string) { mgr.ConnectionFixed(userID) })
 		if svc, err = auth.New(ctx, auth.Config{Store: st, Spaces: mgr, PublicURL: cfg.publicURL, URLFor: hosts.URLFor, ServesHost: hosts.Serves, TrustedProxies: cfg.proxies,
 			HTTPClient: c.oidcHTTPClient, Password: passwordParams, Logger: log, OrgDomains: dom.OfTenant, ManagedDomain: dom.Managed,
@@ -640,8 +655,9 @@ func runServe(ctx context.Context, c serveConfig) error {
 		run(dom.Run)
 		run(hosts.Run)
 		run(fgs.RunReload)
+		run(ghm.RunReload)
 		if mgr.PushEnabled() {
-			run(func(ctx context.Context) { ghs.RunEvents(ctx, 0) })
+			run(func(ctx context.Context) { ghm.RunEvents(ctx, 0) })
 		}
 	}
 	if svc != nil {

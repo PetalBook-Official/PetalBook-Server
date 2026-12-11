@@ -439,13 +439,13 @@ type Provider interface {
 // administrator sets up at run time (GitLab, Gitea) come and go, so it is safe
 // for concurrent use.
 type Registry struct {
-	mu      sync.RWMutex
-	byID    map[string]Provider
-	list    []Provider
-	creator Creator
-	changed func(provider, userID string)
-	lost    func(spaceIDs []string)
-	require func() string
+	mu       sync.RWMutex
+	byID     map[string]Provider
+	list     []Provider
+	creators map[string]Creator // by type
+	changed  func(provider, userID string)
+	lost     func(spaceIDs []string)
+	require  func() string
 }
 
 // NewRegistry returns a registry of the providers. Ids must be distinct.
@@ -501,21 +501,34 @@ func (r *Registry) Remove(id string) {
 	r.list = out
 }
 
-// SetCreator says what makes the providers an administrator sets up.
+// SetCreator says what makes the GitLab and Gitea hosts an administrator sets up.
 func (r *Registry) SetCreator(c Creator) {
+	r.SetCreatorFor("gitlab", c)
+	r.SetCreatorFor("gitea", c)
+}
+
+// SetCreatorFor says what makes the providers of a type that an administrator
+// sets up at run time.
+func (r *Registry) SetCreatorFor(typ string, c Creator) {
 	r.mu.Lock()
-	r.creator = c
+	if r.creators == nil {
+		r.creators = map[string]Creator{}
+	}
+	r.creators[typ] = c
 	r.mu.Unlock()
 }
 
-// Creator is what the registry has to make a provider, or nil.
-func (r *Registry) Creator() Creator {
+// Creator is what the registry has to make a GitLab or Gitea host, or nil.
+func (r *Registry) Creator() Creator { return r.CreatorFor("gitlab") }
+
+// CreatorFor is what the registry has to make a provider of a type, or nil.
+func (r *Registry) CreatorFor(typ string) Creator {
 	if r == nil {
 		return nil
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.creator
+	return r.creators[typ]
 }
 
 // typeRank orders the types: GitHub, GitLab, Gitea, the rest by name, git last.

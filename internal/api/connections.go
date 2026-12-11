@@ -22,9 +22,9 @@ const (
 	// like send the browser back to: /api/account/links/{provider}/callback.
 	connCallbackPrefix = connections.CallbackPrefix
 	connCallbackSuffix = connections.CallbackSuffix
-	// connManifestPath is where GitHub sends the administrator's browser after
-	// the App is made.
-	connManifestPath = "/api/providers/github/manifest/callback"
+	// connManifestRoute is where GitHub sends the administrator's browser after
+	// the App of a provider is made (github.ManifestCallbackPathFor).
+	connManifestRoute = "/api/providers/{provider}/manifest/callback"
 	// The cookie of connecting an account is per provider; the manifest flow has
 	// a cookie of its own: it ties the return to the administrator's browser.
 	connCookieBase         = "petalbook_conn_"
@@ -40,8 +40,10 @@ func connectionReturn(r *http.Request) bool {
 	if r.Method != http.MethodGet {
 		return false
 	}
-	if r.URL.Path == connManifestPath {
-		return true
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/providers/"); ok {
+		if id, ok := strings.CutSuffix(rest, "/manifest/callback"); ok && id != "" && !strings.Contains(id, "/") {
+			return true
+		}
 	}
 	rest, ok := strings.CutPrefix(r.URL.Path, connCallbackPrefix)
 	if !ok {
@@ -53,6 +55,17 @@ func connectionReturn(r *http.Request) bool {
 
 // registry is the providers; never nil.
 func (s *server) registry() *connections.Registry { return s.opt.Connections }
+
+// siteProvider is the provider with the id when it is the site's: a provider an
+// organisation owns is its own, and the site's administration neither lists nor
+// changes it.
+func (s *server) siteProvider(id string) (connections.Provider, bool) {
+	p, ok := s.registry().Get(id)
+	if !ok || (p.Descriptor().Type == "github" && p.Descriptor().TenantID != "") {
+		return nil, false
+	}
+	return p, true
+}
 
 // provider is the {provider} of the path, or a 404.
 func (s *server) provider(c *call) (connections.Provider, bool) {
@@ -331,7 +344,7 @@ func (s *server) providerChanged(c *call, p connections.Provider, change string)
 // found here.
 func (s *server) adminRepoProvider(c *call) (connections.Provider, bool) {
 	id := c.r.PathValue("id")
-	p, ok := s.registry().Get(id)
+	p, ok := s.siteProvider(id)
 	if !ok {
 		s.connError(c, id, http.StatusNotFound, connections.CodeNotFound, "No such provider.")
 		return nil, false
@@ -358,7 +371,8 @@ func (s *server) manifestMaker(c *call) (connections.Provider, connections.Manif
 // cookie and the session is of the site administrator who started it.
 func (s *server) connectManifestCallback(c *call) {
 	c.w.Header().Set("Cache-Control", "no-store")
-	p, ok := s.registry().Get("github")
+	id := c.r.PathValue("provider")
+	p, ok := s.registry().Get(id)
 	m, isMaker := p.(connections.ManifestMaker)
 	if !ok || !isMaker {
 		http.Redirect(c.w, c.r, "/admin/storage/connections?connection_app_error=expired", http.StatusSeeOther)
@@ -368,8 +382,10 @@ func (s *server) connectManifestCallback(c *call) {
 	if ck, err := c.r.Cookie(s.auth.FlowCookieName(connManifestCookieBase)); err == nil {
 		binding = ck.Value
 	}
+	// Who may finish it: a site administrator for the site's provider, an
+	// administrator of the organisation for the organisation's own.
 	userID := ""
-	if c.can(authz.SiteConnectionsManage) {
+	if c.p != nil && s.mayAdminProvider(c, p.Descriptor()) {
 		userID = c.user().ID
 	}
 	to, clear := m.CompleteManifest(c.r.Context(), binding, userID, c.r.URL.Query())
@@ -381,4 +397,17 @@ func (s *server) connectManifestCallback(c *call) {
 		s.spaces.ConnectionFixed("") // spaces that were waiting for the App are fetched again at once
 	}
 	http.Redirect(c.w, c.r, to, http.StatusSeeOther)
+}
+
+// mayAdminProvider says whether the caller administers a provider: a site
+// administrator the site's, an administrator of the organisation (who holds
+// tenant.github.manage there) the organisation's own.
+func (s *server) mayAdminProvider(c *call, d connections.Descriptor) bool {
+	if c.p == nil {
+		return false
+	}
+	if d.TenantID == "" {
+		return c.can(authz.SiteConnectionsManage)
+	}
+	return c.p.Access.Can(authz.TenantGitHubManage, d.TenantID)
 }

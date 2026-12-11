@@ -12,6 +12,7 @@ package secrets
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -59,11 +60,31 @@ var Known = []Spec{
 	{Name: AppleSignInKey, Site: true, ManagedBy: "/api/admin/providers"},
 }
 
+// GitHubName is the name of one of a GitHub provider's secrets (base is
+// GitHubAppKey, GitHubClientSecret or GitHubWebhookSecret). The first provider,
+// "github", keeps the plain names; every other has its id after a colon (ids
+// have no colon), and may be an organisation's, which holds them under its
+// own tenant.
+func GitHubName(base, provider string) string {
+	if provider == "" || provider == "github" {
+		return base
+	}
+	return base + ":" + provider
+}
+
 // SpecOf returns the spec of a name.
 func SpecOf(name string) (Spec, bool) {
 	for _, s := range Known {
 		if s.Name == name {
 			return s, true
+		}
+	}
+	// A further GitHub provider's secrets (GitHubName): the site's, or an
+	// organisation's while it may have its own (features.ownGithub).
+	if base, id, ok := strings.Cut(name, ":"); ok && id != "" && !strings.Contains(id, ":") {
+		switch base {
+		case GitHubAppKey, GitHubClientSecret, GitHubWebhookSecret:
+			return Spec{Name: name, Site: true, Tenant: true, Feature: "features.ownGithub", ManagedBy: "/api/admin/providers"}, true
 		}
 	}
 	return Spec{}, false

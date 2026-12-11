@@ -146,7 +146,7 @@ func (m *Manager) updatesOf(ctx context.Context, r *store.Remote, p *store.Remot
 		return poll(ReasonPlainGit)
 	}
 	if m.isGitHub(r) {
-		if m.opt.AppPush == nil || !m.opt.AppPush(ctx) {
+		if m.opt.AppPush == nil || !m.opt.AppPush(ctx, providerOfRemote(r)) {
 			return poll(ReasonAppPushOff)
 		}
 		if r.Via != connections.ViaApp {
@@ -176,8 +176,15 @@ func (m *Manager) updatesOf(ctx context.Context, r *store.Remote, p *store.Remot
 	return pushed("hook")
 }
 
-func (m *Manager) isGitHub(r *store.Remote) bool {
-	return providerOfRemote(r) == store.ProviderGitHub
+func (m *Manager) isGitHub(r *store.Remote) bool { return m.githubProvider(providerOfRemote(r)) }
+
+// githubProvider says whether the provider with the id is a GitHub (an App).
+func (m *Manager) githubProvider(id string) bool {
+	if id == store.ProviderGitHub {
+		return true
+	}
+	p, ok := m.opt.Connections.Get(id)
+	return ok && p.Descriptor().Type == "github"
 }
 
 // needsCover says the push state of the remote should be made (again) now: a
@@ -230,12 +237,12 @@ func (m *Manager) pullIntervalOf(ctx context.Context, id string) time.Duration {
 // AppPush is a push event of the GitHub App: the spaces that follow the branch
 // of the repository through an installation are told. A repository nobody
 // follows costs one indexed lookup. It reports how many spaces it told.
-func (m *Manager) AppPush(ctx context.Context, repoID int64, ref, after string) (int, error) {
+func (m *Manager) AppPush(ctx context.Context, provider string, repoID int64, ref, after string) (int, error) {
 	branch, ok := strings.CutPrefix(ref, "refs/heads/")
 	if !ok || branch == "" || m.single != nil {
 		return 0, nil
 	}
-	ids, err := store.AppFollowers(ctx, m.opt.Store.Q(), repoID, branch)
+	ids, err := store.AppFollowers(ctx, m.opt.Store.Q(), provider, repoID, branch)
 	if err != nil {
 		return 0, err
 	}

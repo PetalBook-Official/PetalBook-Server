@@ -574,7 +574,7 @@ func TestGitHubFlagsAndTheAppThroughTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	raw, ok, err := store.GetGitHubApp(context.Background(), st.Q())
+	raw, ok, err := store.GetGitHubApp(context.Background(), st.Q(), "github")
 	if err != nil || !ok || strings.Contains(raw, "PRIVATE KEY") || strings.Contains(raw, "424242\\n") {
 		t.Fatalf("%v %v %s", ok, err, raw)
 	}

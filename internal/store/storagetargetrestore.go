@@ -11,7 +11,7 @@ import (
 // installation is no longer suspended). They are "ok" again, with no error; the
 // next sync says if they are not. It reports the ids of the spaces restored.
 // Spaces that are open are fetched again by the caller.
-func RestoreInstallationAccessLost(ctx context.Context, q Q, id int64, o InstallOwner, now time.Time) ([]string, error) {
+func RestoreInstallationAccessLost(ctx context.Context, q Q, provider string, id int64, o InstallOwner, now time.Time) ([]string, error) {
 	if !o.Valid() {
 		return nil, nil
 	}
@@ -20,7 +20,7 @@ func RestoreInstallationAccessLost(ctx context.Context, q Q, id int64, o Install
 		ids = nil
 		oc, oa := ownersSpace(o)
 		rows, err := q.Query(ctx, `SELECT DISTINCT r.space_id FROM remotes r JOIN spaces s ON s.id = r.space_id
-			WHERE `+onInstallation+` AND r.state = ? AND r.error_kind = ? AND `+oc, append([]any{id, RemoteError, AccessLost}, oa...)...)
+			WHERE `+onInstallation+` AND r.state = ? AND r.error_kind = ? AND `+oc, append([]any{id, provider, RemoteError, AccessLost}, oa...)...)
 		if err != nil {
 			return err
 		}
@@ -39,14 +39,14 @@ func RestoreInstallationAccessLost(ctx context.Context, q Q, id int64, o Install
 		for rest := ids; len(rest) > 0; {
 			n := min(len(rest), 500)
 			marks := strings.Repeat(",?", n-1)
-			args := []any{RemoteOK, ms(now), id, RemoteError, AccessLost}
+			args := []any{RemoteOK, ms(now), id, provider, RemoteError, AccessLost}
 			sargs := []any{RemoteOK, RemoteError}
 			for _, sid := range rest[:n] {
 				args = append(args, sid)
 				sargs = append(sargs, sid)
 			}
 			if _, err := q.Exec(ctx, `UPDATE remotes SET state = ?, error_kind = '', last_error = '', updated = ?
-				WHERE installation_id = ? AND state = ? AND error_kind = ? AND space_id IN (?`+marks+`)`, args...); err != nil {
+				WHERE installation_id = ? AND provider = ? AND state = ? AND error_kind = ? AND space_id IN (?`+marks+`)`, args...); err != nil {
 				return err
 			}
 			if _, err := q.Exec(ctx, `UPDATE spaces SET remote_state = ? WHERE remote_state = ? AND id IN (?`+marks+`)

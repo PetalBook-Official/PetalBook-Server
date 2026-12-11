@@ -17,15 +17,28 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/githubapp"
 	"petalbook.app/server/internal/store"
 )
 
-// WebhookPath is where GitHub sends the App's events (the manifest names it,
-// under the public URL).
+// WebhookPath is where GitHub sends the events of the App of the first
+// provider (the address the first App was registered with); every provider has
+// its own, WebhookPathFor.
 const WebhookPath = "/api/github/webhook"
+
+// WebhookPathFor is where GitHub sends the events of a provider's App: each App
+// has its own address and its own secret, so a delivery is only ever checked
+// against the secret of the App it is for. The first provider's is WebhookPath
+// (which is also served as /api/github/github/webhook).
+func WebhookPathFor(provider string) string {
+	if provider == ProviderID {
+		return WebhookPath
+	}
+	return "/api/github/" + provider + "/webhook"
+}
 
 // MaxWebhookBody bounds a delivery's body. An installation event lists the
 // repositories it reaches; 2 MiB is some 15,000 of them.
@@ -49,7 +62,7 @@ func (s *Service) WebhookURL() string {
 	if s.opt.PublicURL == "" {
 		return ""
 	}
-	return s.opt.PublicURL + WebhookPath
+	return s.opt.PublicURL + WebhookPathFor(s.id)
 }
 
 // Claimed is an installation a webhook connected to its owner: the claim made
@@ -91,11 +104,11 @@ func (s *Service) Webhook(ctx context.Context, event, signature string, body []b
 		return nil, err
 	}
 	if st == nil || st.hook == "" {
-		return nil, errf(http.StatusConflict, CodeNotConfigured, "This server keeps no webhook secret of a GitHub App: no delivery is believed.")
+		return nil, s.errf(http.StatusConflict, CodeNotConfigured, "This server keeps no webhook secret of a GitHub App: no delivery is believed.")
 	}
 	if !githubapp.VerifySignature(st.hook, body, signature) {
 		s.log.Warn("a GitHub webhook delivery was refused: its signature does not match")
-		return nil, errf(http.StatusUnauthorized, "unauthenticated", "The delivery's signature does not match the App's webhook secret.")
+		return nil, s.errf(http.StatusUnauthorized, "unauthenticated", "The delivery's signature does not match the App's webhook secret.")
 	}
 	res := &WebhookResult{}
 	if event == "push" {
@@ -109,18 +122,18 @@ func (s *Service) Webhook(ctx context.Context, event, signature string, body []b
 	}
 	var ev githubapp.InstallationEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
-		return nil, errf(http.StatusBadRequest, CodeInvalid, "The installation event is not JSON GitHub sends.")
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "The installation event is not JSON GitHub sends.")
 	}
 	id := ev.Installation.ID
 	switch ev.Action {
 	case "created":
 		a := ev.Installation.Account
 		if id <= 0 || a.ID <= 0 || ev.Sender.ID <= 0 || (a.Type != "User" && a.Type != "Organization") {
-			return nil, errf(http.StatusBadRequest, CodeInvalid, "The installation event names no installation, account or sender.")
+			return nil, s.errf(http.StatusBadRequest, CodeInvalid, "The installation event names no installation, account or sender.")
 		}
 		h := connections.InstallHooksOf(ctx)
 		if h.NewInstalls == nil {
-			return nil, errf(http.StatusForbidden, CodeForbidden, "New installations are not taken here.")
+			return nil, s.errf(http.StatusForbidden, CodeForbidden, "New installations are not taken here.")
 		}
 		if err := h.NewInstalls(ctx); err != nil {
 			return nil, err
@@ -128,23 +141,23 @@ func (s *Service) Webhook(ctx context.Context, event, signature string, body []b
 		// An installation connected here already has had its one claim: a
 		// redelivery does not record who installed it again (the record a
 		// claim used up stays used).
-		if _, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), id); err == nil {
+		if _, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), s.id, id); err == nil {
 			return res, nil
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
 		now := s.opt.Now()
-		inst := store.GitHubInstaller{InstallationID: id, AccountID: a.ID, Account: a.Login, AccountType: a.Type,
+		inst := store.GitHubInstaller{Provider: s.id, InstallationID: id, AccountID: a.ID, Account: a.Login, AccountType: a.Type,
 			SenderID: ev.Sender.ID, Sender: ev.Sender.Login, Created: now}
 		if err := store.PutGitHubInstaller(ctx, s.opt.Store.Q(), inst); err != nil {
 			return nil, err
 		}
-		waiting, err := store.WaitingGitHubClaims(ctx, s.opt.Store.Q(), id, now)
+		waiting, err := store.WaitingGitHubClaims(ctx, s.opt.Store.Q(), s.id, id, now)
 		if err != nil {
 			return nil, err
 		}
 		for _, w := range waiting {
-			p, err := store.TakeGitHubPendingClaim(ctx, s.opt.Store.Q(), id, w.UserID, now)
+			p, err := store.TakeGitHubPendingClaim(ctx, s.opt.Store.Q(), s.id, id, w.UserID, now)
 			if errors.Is(err, store.ErrNotFound) {
 				continue // the callback that saw this event completes it
 			}
@@ -157,13 +170,13 @@ func (s *Service) Webhook(ctx context.Context, event, signature string, body []b
 		}
 	case "deleted":
 		if id <= 0 {
-			return nil, errf(http.StatusBadRequest, CodeInvalid, "The installation event names no installation.")
+			return nil, s.errf(http.StatusBadRequest, CodeInvalid, "The installation event names no installation.")
 		}
 		u := &Uninstalled{ID: id}
-		if err := store.DeleteGitHubInstaller(ctx, s.opt.Store.Q(), id); err != nil {
+		if err := store.DeleteGitHubInstaller(ctx, s.opt.Store.Q(), s.id, id); err != nil {
 			return nil, err
 		}
-		in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), id)
+		in, err := store.GetGitHubInstallation(ctx, s.opt.Store.Q(), s.id, id)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 		case err != nil:
@@ -180,7 +193,7 @@ func (s *Service) Webhook(ctx context.Context, event, signature string, body []b
 		res.Uninstalled = u
 	case "suspend", "unsuspend", "new_permissions_accepted":
 		if id <= 0 {
-			return nil, errf(http.StatusBadRequest, CodeInvalid, "The installation event names no installation.")
+			return nil, s.errf(http.StatusBadRequest, CodeInvalid, "The installation event names no installation.")
 		}
 		if err := s.targetEvent(ctx, ev.Action, id); err != nil {
 			return nil, err
@@ -206,7 +219,7 @@ func (s *Service) settle(ctx context.Context, p *store.GitHubPendingClaim, inst 
 	default:
 		code = s.claim(ctx, p.Owner, p.UserID, p.InstallationID, githubapp.Account{ID: p.AccountID, Login: p.Account, Type: p.AccountType})
 	}
-	if err := store.EndGitHubPendingClaim(ctx, s.opt.Store.Q(), p.InstallationID, p.UserID, code); err != nil {
+	if err := store.EndGitHubPendingClaim(ctx, s.opt.Store.Q(), s.id, p.InstallationID, p.UserID, code); err != nil {
 		s.log.Error("could not end a pending GitHub claim", "error", err)
 	}
 	return code
@@ -242,7 +255,7 @@ func (s *Service) mayStill(ctx context.Context, p *store.GitHubPendingClaim) boo
 // code, "" when connected.
 func (s *Service) claim(ctx context.Context, o store.InstallOwner, claimer string, id int64, acct githubapp.Account) string {
 	now := s.opt.Now()
-	err := store.ClaimGitHubInstallation(ctx, s.opt.Store.Q(), store.GitHubInstallation{ID: id, Account: acct.Login, AccountID: acct.ID,
+	err := store.ClaimGitHubInstallation(ctx, s.opt.Store.Q(), store.GitHubInstallation{Provider: s.id, ID: id, Account: acct.Login, AccountID: acct.ID,
 		AccountType: acct.Type, OwnerUser: o.UserID, OwnerTenant: o.TenantID, ClaimedBy: claimer, Created: now, Updated: now})
 	switch {
 	case errors.Is(err, store.ErrInstallationTaken):
@@ -253,7 +266,7 @@ func (s *Service) claim(ctx context.Context, o store.InstallOwner, claimer strin
 	}
 	// Who installed it proved this one claim: a later one (after a disconnect)
 	// needs the App installed afresh on GitHub.
-	if err := store.ForgetGitHubInstaller(ctx, s.opt.Store.Q(), id); err != nil {
+	if err := store.ForgetGitHubInstaller(ctx, s.opt.Store.Q(), s.id, id); err != nil {
 		s.log.Error("could not forget who installed a GitHub installation", "error", err)
 	}
 	s.forgetNoApp(acct.Login)
@@ -269,6 +282,7 @@ func (s *Service) claim(ctx context.Context, o store.InstallOwner, claimer strin
 // PendingClaim is an organisation's claim that waits for GitHub's webhook, or
 // that failed when it came (Error), as its owner sees it until it expires.
 type PendingClaim struct {
+	Provider  string
 	ID        int64
 	Account   string
 	ClaimedBy string
@@ -285,11 +299,14 @@ func (s *Service) PendingClaims(ctx context.Context, o store.InstallOwner) ([]Pe
 	}
 	out := make([]PendingClaim, 0, len(rows))
 	for _, r := range rows {
+		if r.Provider != s.id {
+			continue
+		}
 		e := r.State
 		if e == store.PendingClaiming {
 			e = ""
 		}
-		out = append(out, PendingClaim{ID: r.InstallationID, Account: r.Account, ClaimedBy: r.UserID,
+		out = append(out, PendingClaim{Provider: s.id, ID: r.InstallationID, Account: r.Account, ClaimedBy: r.UserID,
 			Started: r.Created.UTC().Format("2006-01-02T15:04:05Z"), Expires: r.Expires.UTC().Format("2006-01-02T15:04:05Z"), Error: e})
 	}
 	return out, nil
@@ -304,7 +321,7 @@ func (s *Service) claimOrg(ctx context.Context, a *attempt, in *githubapp.Instal
 		return "", CodeMissingPermission
 	}
 	q := s.opt.Store.Q()
-	inst, err := store.GetGitHubInstaller(ctx, q, in.ID)
+	inst, err := store.GetGitHubInstaller(ctx, q, s.id, in.ID)
 	switch {
 	case err == nil:
 		if inst.SenderID != who.ID {
@@ -317,7 +334,7 @@ func (s *Service) claimOrg(ctx context.Context, a *attempt, in *githubapp.Instal
 	}
 	// No record: connected here already (its claim used the record up), it is
 	// someone else's, or already the owner's (nothing new to grant).
-	if held, err := store.GetGitHubInstallation(ctx, q, in.ID); err == nil {
+	if held, err := store.GetGitHubInstallation(ctx, q, s.id, in.ID); err == nil {
 		if held.Owner() != a.owner {
 			return "", cbTaken
 		}
@@ -333,7 +350,7 @@ func (s *Service) claimOrg(ctx context.Context, a *attempt, in *githubapp.Instal
 		return "", cbNotInstaller
 	}
 	now := s.opt.Now()
-	p := store.GitHubPendingClaim{InstallationID: in.ID, UserID: a.userID, Owner: a.owner, ClaimerGitHub: who.ID,
+	p := store.GitHubPendingClaim{Provider: s.id, InstallationID: in.ID, UserID: a.userID, Owner: a.owner, ClaimerGitHub: who.ID,
 		AccountID: in.Account.ID, Account: in.Account.Login, AccountType: in.Account.Type, Created: now, Expires: now.Add(attemptTTL)}
 	if err := store.PutGitHubPendingClaim(ctx, q, p); err != nil {
 		s.log.Error("could not keep a pending GitHub claim", "error", err)
@@ -343,11 +360,11 @@ func (s *Service) claimOrg(ctx context.Context, a *attempt, in *githubapp.Instal
 	// webhook reads the claims after it writes who installed it, the callback
 	// reads who installed it after it writes the claim, so one of the two sees
 	// the other.
-	inst, err = store.GetGitHubInstaller(ctx, q, in.ID)
+	inst, err = store.GetGitHubInstaller(ctx, q, s.id, in.ID)
 	if err != nil {
 		return withParam(a.ret, "connection_pending", in.Account.Login), ""
 	}
-	taken, err := store.TakeGitHubPendingClaim(ctx, q, in.ID, a.userID, now)
+	taken, err := store.TakeGitHubPendingClaim(ctx, q, s.id, in.ID, a.userID, now)
 	if err != nil {
 		// The webhook has it: the list shows how it ends.
 		return withParam(a.ret, "connection_pending", in.Account.Login), ""
@@ -365,4 +382,30 @@ func withParam(ret, k, v string) string {
 		sep = "&"
 	}
 	return ret + sep + k + "=" + url.QueryEscape(v)
+}
+
+// PendingClaimsAcross lists the owner's claims that have not expired at the
+// given providers (those the caller may see).
+func PendingClaimsAcross(ctx context.Context, st *store.Store, services []*Service, o store.InstallOwner, now time.Time) ([]PendingClaim, error) {
+	known := map[string]bool{}
+	for _, svc := range services {
+		known[svc.id] = true
+	}
+	rows, err := store.ListGitHubPendingClaimsOwned(ctx, st.Q(), o, now)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PendingClaim, 0, len(rows))
+	for _, r := range rows {
+		if !known[r.Provider] {
+			continue
+		}
+		e := r.State
+		if e == store.PendingClaiming {
+			e = ""
+		}
+		out = append(out, PendingClaim{Provider: r.Provider, ID: r.InstallationID, Account: r.Account, ClaimedBy: r.UserID,
+			Started: r.Created.UTC().Format("2006-01-02T15:04:05Z"), Expires: r.Expires.UTC().Format("2006-01-02T15:04:05Z"), Error: e})
+	}
+	return out, nil
 }

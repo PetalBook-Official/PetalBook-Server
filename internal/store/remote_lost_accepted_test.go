@@ -42,14 +42,14 @@ func TestALossOfARemoteTheRequirementDoesNotAcceptKeepsTheSpaceOverdue(t *testin
 			}},
 		{"an installation, with another provider required", "gt",
 			func(t *testing.T, st *store.Store, require string, at time.Time) {
-				if _, err := store.DisconnectGitHubInstallation(ctx, st.Q(), 5, store.InstallOwner{UserID: "U1"}, "lost", require, at); err != nil {
+				if _, err := store.DisconnectGitHubInstallation(ctx, st.Q(), "github", 5, store.InstallOwner{UserID: "U1"}, "lost", require, at); err != nil {
 					t.Fatal(err)
 				}
 			},
 			func(t *testing.T, st *store.Store) {
 				mkGitHubRow(t, st, made)
 				mkForge(t, st, "gt")
-				if err := store.ClaimGitHubInstallation(ctx, st.Q(), store.GitHubInstallation{ID: 5, Account: "Acme", AccountType: "User", OwnerUser: "U1", Created: made, Updated: made}); err != nil {
+				if err := store.ClaimGitHubInstallation(ctx, st.Q(), store.GitHubInstallation{Provider: "github", ID: 5, Account: "Acme", AccountType: "User", OwnerUser: "U1", Created: made, Updated: made}); err != nil {
 					t.Fatal(err)
 				}
 				if err := store.PutRemote(ctx, st.Q(), store.Remote{SpaceID: "S1", URL: "https://github.com/o/s1.git", Branch: "main", State: "ok", Updated: made,
