@@ -134,6 +134,10 @@ const (
 	// (tenant.roles.manage). Off, the roles it made stay stored and give
 	// nothing; on again, they give what they gave.
 	FeatureCustomRoles = "features.customRoles"
+	// FeatureSCIM is whether an organisation's identity provider may provision
+	// its people and groups through /scim/v2/ (5.10). Off until an
+	// organisation, or the site for it, turns it on.
+	FeatureSCIM = "features.scim"
 
 	// StorageMode is where a tenant's new spaces may sync: on the server's
 	// storage, on a target of the person's own, or on a target of the tenant's.
@@ -400,6 +404,7 @@ func baseDefinitions() []*Def {
 		// Machine access, and whether tenants exist at all.
 		{Key: FeatureTokens, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}, Outward: true},
 		{Key: FeatureMCP, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}, Outward: true},
+		{Key: FeatureSCIM, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: FeatureTenancy, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "whether tenants besides the default one exist is the server's"},
 		{Key: FeaturePasskeys, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},

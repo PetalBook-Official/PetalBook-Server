@@ -147,6 +147,15 @@ var registered = []Kind{
 	{Name: "role_granted", Sensitive: true, Category: Admin},
 	{Name: "role_revoked", Sensitive: true, Category: Admin},
 	{Name: "groups_synced", Category: Admin},
+	// SCIM provisioning (5.10): an organisation's identity provider's client made, suspended or removed a person
+	// or changed a group ("via": "scim" and the token's name in the detail), and an administrator made or
+	// revoked a token. No address is in a row.
+	{Name: "scim_user_created", Category: Admin},
+	{Name: "scim_user_suspended", Category: Admin},
+	{Name: "scim_user_removed", Category: Admin},
+	{Name: "scim_group_changed", Category: Admin},
+	{Name: "scim_token_created", Sensitive: true, Category: Admin},
+	{Name: "scim_token_revoked", Sensitive: true, Category: Admin},
 	{Name: "role_from_idp", Category: Admin},
 	{Name: "groups_claim_missing", Category: Admin},
 	{Name: "groups_claim_truncated", Category: Admin},

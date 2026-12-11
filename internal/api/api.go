@@ -168,7 +168,9 @@ type server struct {
 	spaces *spaces.Manager
 	drafts *drafts.Service
 	tokens *tokens.Service
-	oauth  *oauth.Service
+	// scim is what the SCIM endpoints keep in memory (scim.go); nil in single-user mode.
+	scim  *scimState
+	oauth *oauth.Service
 	// settings are the layered settings (site, tenant; see internal/settings).
 	settings *settings.Service
 	// domains is the tenants' email domains.
@@ -537,6 +539,7 @@ func New(opt Options) *Handler {
 	}
 	s.mountOAuth(mux)
 	s.mountMCP(mux)
+	s.mountSCIM(mux)
 	mux.HandleFunc("/", localapi.NotFound(served))
 	// The body of a request that changes something must be JSON, or, on an
 	// upload route, a file: asked of the mux, so the route table decides.
@@ -561,9 +564,15 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 		},
 		OwnHost: s.ownHost, OwnOrigin: s.ownOrigin,
 		// The token endpoint takes a form, as RFC 6749 says; it checks the type itself.
-		RawBody: func(r *http.Request) bool { return oauthForm(r) || avatarUpload(r) || spaceIconUpload(r) },
+		RawBody: func(r *http.Request) bool {
+			return oauthForm(r) || avatarUpload(r) || spaceIconUpload(r) || isSCIMPath(r)
+		},
 		// A refusal of a request for /oauth/* is in the OAuth error shape.
 		Refuse: func(w http.ResponseWriter, r *http.Request, status int, msg string) bool {
+			if isSCIMPath(r) {
+				scimRefuse(w, status, msg)
+				return true
+			}
 			if status == http.StatusUnsupportedMediaType && r.URL.Path == oauth.PathRegister {
 				oauthRefuse(w, r, http.StatusBadRequest, "invalid_client_metadata", "send the client metadata with Content-Type: application/json")
 				return true

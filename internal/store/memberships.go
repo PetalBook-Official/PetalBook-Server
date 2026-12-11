@@ -29,6 +29,8 @@ const (
 	ViaSSO     = "sso"
 	ViaCreated = "created"
 	ViaAdmin   = "admin"
+	// ViaSCIM: the organisation's identity provider provisioned them (5.10).
+	ViaSCIM = "scim"
 )
 
 // The states of a membership.
@@ -58,7 +60,7 @@ var (
 
 var (
 	memberRoles = map[string]bool{"admin": true, "member": true, "viewer": true}
-	memberVias  = map[string]bool{ViaInvite: true, ViaOpen: true, ViaDomain: true, ViaRequest: true, ViaSSO: true, ViaCreated: true, ViaAdmin: true}
+	memberVias  = map[string]bool{ViaInvite: true, ViaOpen: true, ViaDomain: true, ViaRequest: true, ViaSSO: true, ViaCreated: true, ViaAdmin: true, ViaSCIM: true}
 )
 
 // Membership is one person's place in one organisation.
@@ -530,6 +532,13 @@ func SetMembershipState(ctx context.Context, q Q, tenant, user, state string) er
 		if err := oneRow(res, err); err != nil {
 			return err
 		}
+		// A suspension SCIM made is SCIM's to lift; once the membership is active
+		// again, a later suspension is whoever makes it.
+		if state == MemberActive {
+			if _, err := q.Exec(ctx, `UPDATE scim_users SET suspended = 0 WHERE tenant_id = ? AND user_id = ? AND suspended = 1`, tenant, user); err != nil {
+				return err
+			}
+		}
 		// What their sessions proved to the tenant goes with a suspension, as
 		// with a removal: once reinstated, a session verifies again.
 		if state == MemberSuspended {
@@ -797,6 +806,10 @@ func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdm
 		// What their sessions proved to the tenant: a membership made again
 		// starts with no proof.
 		if err := dropProofs(ctx, q, user, tenant); err != nil {
+			return err
+		}
+		// What an identity provider's client kept of them (its externalId) goes with the place.
+		if _, err := q.Exec(ctx, `DELETE FROM scim_users WHERE tenant_id = ? AND user_id = ?`, tenant, user); err != nil {
 			return err
 		}
 		// A domain's automatic join does not put them back at their next sign-in.

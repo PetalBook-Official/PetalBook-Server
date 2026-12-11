@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"petalbook.app/server/internal/authz"
 	"slices"
 	"strings"
@@ -176,6 +177,16 @@ func (s *Service) applyGroups(ctx context.Context, b *built, in *groupsInput, ca
 			}
 			if src.Source != store.GroupSynced {
 				return coded(409, "group_not_synced", "Only a synced group can be mapped; %s is local.", e.GroupID)
+			}
+		}
+		// A group is fed by SCIM or by a sign-in claim, never both.
+		fed, err := store.SCIMFedGroups(ctx, s.st.Q(), ids)
+		if err != nil {
+			return err
+		}
+		for _, e := range list {
+			if fed[e.GroupID] && !slices.ContainsFunc(g.Map, func(o GroupMapEntry) bool { return o.GroupID == e.GroupID }) {
+				return coded(409, "group_source_conflict", "Group %s is fed by SCIM: a group is fed by SCIM or by a sign-in claim, not both.", e.GroupID)
 			}
 		}
 		if caller != nil && b.row.Owner != store.ProviderSite {
@@ -476,6 +487,24 @@ func (s *Service) GroupMappings(groupID string) int {
 		}
 	}
 	return n
+}
+
+// ErrGroupFedByClaim: a sign-in claim maps to the group, so SCIM cannot feed it.
+var ErrGroupFedByClaim = errors.New("auth: a sign-in claim feeds the group")
+
+// SCIMLinkGroup makes a synced group one SCIM feeds, unless a sign-in claim
+// maps to it (ErrGroupFedByClaim): a group is fed one way. The check and the
+// write are one step with a provider's change (providerMu, which also holds
+// the check of a mapping against the groups SCIM feeds), so a mapping saved
+// at the same moment is refused there, or this is refused here, never both
+// accepted.
+func (s *Service) SCIMLinkGroup(ctx context.Context, group, external string, made bool) error {
+	providerMu.Lock()
+	defer providerMu.Unlock()
+	if s.GroupMappings(group) > 0 {
+		return ErrGroupFedByClaim
+	}
+	return store.LinkSCIMGroup(ctx, s.st.Q(), group, external, made, s.now())
 }
 
 // UnmapGroup removes every entry that maps to a group, from every provider

@@ -228,6 +228,11 @@ func UpdateProfile(ctx context.Context, q Q, id, name, email string, verified bo
 // administrator vouched for.
 const VerifiedByTenantAdmin = "tenant_admin"
 
+// VerifiedBySCIM is the email_verified_by of an address an organisation's
+// SCIM client provisioned on one of the organisation's verified domains (the
+// organisation owns the domain, as its own single sign-on does).
+const VerifiedBySCIM = "scim"
+
 // SetEmail sets a user's primary address, whether it is verified, and who
 // vouched for it (SetPrimaryEmail; another account's address is ErrEmailTaken).
 func SetEmail(ctx context.Context, q Q, id, email string, verified bool, by string) error {

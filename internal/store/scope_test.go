@@ -22,6 +22,13 @@ import (
 // that gains a Scope, or is removed, must leave the list (the test says so), so
 // the list cannot grow stale.
 var scopeAllowlist = map[string]string{
+	// --- SCIM provisioning (5.10): every statement is bound to the tenant of the token, which is the first argument ---
+	"ListSCIMGroups":      "bound to the tenant of the token that is its argument; the groups of no other tenant are read",
+	"SCIMGroupByName":     "bound to the tenant of the token that is its argument",
+	"SetSCIMName":         "writes the account's name only where it is still the one SCIM wrote, of the person the caller found in its tenant",
+	"SCIMGroupMembers":    "reads the people of a group the caller found in its own tenant",
+	"SCIMMembersOf":       "bound to the tenant of the token that is its argument; an administrator of the server is left out",
+	"SCIMSetGroupMembers": "puts in only a person with a membership of the group's own tenant, joined in the statement",
 	// --- moving spaces and merging organisations (5.14 part 3): the two tenants are named by the job, which the route
 	// let a site administrator or the administrator of both start ---
 	"MoveSpaceTenant":   "the space and the two tenants are named by the move, whose route judged who may ask for it; it is stale (not done) unless the space is in the tenant it names",

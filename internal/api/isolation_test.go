@@ -232,6 +232,9 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/meta":    {kind: isoList},
 	"GET /api/session": {kind: isoExempt, reason: "the caller's own user"},
 	// An organisation's own address (5.14): the hosts are the request's tenant's; a host of another is not found (tenanthosts_test.go).
+	"GET /api/admin/tenant/scim":                {kind: isoExempt, reason: "lists the acting tenant's own SCIM tokens and no other's (rows by tenant_id); it takes no ?tenant=: scim_test.go"},
+	"POST /api/admin/tenant/scim/tokens":        {kind: isoExempt, reason: "makes a token of the acting tenant, which reaches that tenant alone: scim_test.go"},
+	"DELETE /api/admin/tenant/scim/tokens/{id}": {kind: isoExempt, reason: "names a token of the acting tenant: another's is not found (scim_test.go)"},
 	"GET /api/admin/tenant/hosts":               {kind: isoExempt, reason: "lists the acting tenant's own hosts and no other's (rows by tenant_id); it takes no ?tenant=: tenanthosts_test.go"},
 	"POST /api/admin/tenant/hosts":              {kind: isoExempt, reason: "adds a host to the acting tenant; what another organisation holds verified is refused as taken (tenanthosts_test.go)"},
 	"POST /api/admin/tenant/hosts/{host}/check": {kind: isoExempt, reason: "names a host of the acting tenant: another's is not found (tenanthosts_test.go)"},
