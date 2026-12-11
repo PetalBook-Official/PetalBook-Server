@@ -117,6 +117,8 @@ func (s *server) failGroup(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "exists", err.Error())
 	case errors.Is(err, spaces.ErrGroupAdminViewer):
 		writeError(w, http.StatusConflict, "group_admin_viewer", err.Error())
+	case errors.Is(err, spaces.ErrGroupAdminInactive):
+		writeError(w, http.StatusConflict, "group_admin_inactive", err.Error())
 	case errors.Is(err, spaces.ErrGroupRestricted):
 		writeError(w, http.StatusForbidden, "group_restricted", err.Error())
 	case errors.Is(err, spaces.ErrNotGroupAdmin):

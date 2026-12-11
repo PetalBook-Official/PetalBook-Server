@@ -1100,6 +1100,36 @@ func TestAMoveWhosePublishingCouldNotBeTurnedOffFailsAndIsFinishedWhenAskedAgain
 	})
 }
 
+// The organisation a space left may be purged before a move that failed after
+// its rows moved is asked again: the same move asked again still finishes what
+// followed it (it has nothing left to do in the source).
+func TestAMoveAskedAgainFinishesWhenItsSourceIsPurged(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, mvOpts(p), func(t *testing.T, a *acc) {
+		f := newMvFx(t, a)
+		goPublic(t, f.admA, f.spaceX, "handbook", nil)
+		p.failAt("tenant:publishing")
+		if j := f.moved(t, f.root, f.spaceX, f.tenB, map[string]any{"owner": f.userDual}); j["state"] != "failed" {
+			t.Fatalf("%v", j)
+		}
+		// The source is gone: its id names nobody (tenant_move_after has no foreign key on it).
+		if _, err := a.st.Q().Exec(context.Background(), `UPDATE tenant_move_after SET source = 'TPURGED001' WHERE space_id = ?`, f.spaceX); err != nil {
+			t.Fatal(err)
+		}
+		p.set(nil)
+		if j := f.moved(t, f.root, f.spaceX, f.tenB, nil); j["state"] != "done" {
+			t.Fatalf("asked again: %v", j)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_publish WHERE space_id = ?`, f.spaceX); n != 0 {
+			t.Fatal("publishing is still on")
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM tenant_move_after WHERE space_id = ?`, f.spaceX); n != 0 {
+			t.Fatal("the follow-up row is still there")
+		}
+	})
+}
+
 // A suspended member carried into the target keeps their place in the spaces
 // that move with them, and a space they alone own moves.
 func TestAMergeKeepsTheSpacesOfASuspendedMember(t *testing.T) {

@@ -254,6 +254,11 @@ func (s *Service) SetDefault(key string, v any) {
 	if err != nil {
 		panic("settings: default of " + key + ": " + err.Error())
 	}
+	// A second server of the same store starts with the same defaults: then nothing is written, so the value stays
+	// safe to read from that store's running jobs without a lock (a default changes only while servers start).
+	if reflect.DeepEqual(d.Default, nv) {
+		return
+	}
 	d.Default = nv
 	s.Invalidate()
 }

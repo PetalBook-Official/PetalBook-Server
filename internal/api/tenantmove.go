@@ -300,6 +300,11 @@ func (s *server) adminMoveSpaceTenant(c *call) {
 			return
 		}
 		if ok {
+			// The organisation the space left may be gone (purged since): there is nothing left to do in it, and the
+			// job (which belongs to an organisation that exists) is the target's.
+			if !s.knownTenant(left) {
+				left = to
+			}
 			s.enqueueSpaceMove(c, row.ID, tenantJobParams{Space: row.ID, From: left, To: to, IP: s.auth.ClientAddr(c.r), FollowUp: true})
 			return
 		}

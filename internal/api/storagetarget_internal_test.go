@@ -1,6 +1,10 @@
 package api
 
 import (
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -38,4 +42,21 @@ func TestARefusedSecondTargetInUseIsAConflict(t *testing.T) {
 			t.Fatalf("%d %s", w.Code, w.Body.String())
 		}
 	})
+}
+
+// A write that names a provider deleted meanwhile is a conflict to look at
+// again, not a server error.
+func TestAProviderThatIsGoneIsAConflict(t *testing.T) {
+	t.Parallel()
+	s := &server{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for name, fail := range map[string]func(w http.ResponseWriter, err error){
+		"target write": s.failTargetWrite,
+		"fail":         s.fail,
+	} {
+		w := httptest.NewRecorder()
+		fail(w, fmt.Errorf("storing: %w", store.ErrProviderGone))
+		if w.Code != 409 || !strings.Contains(w.Body.String(), `"conflict"`) {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
 }

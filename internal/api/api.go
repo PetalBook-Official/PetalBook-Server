@@ -685,6 +685,9 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var rst *spaces.RestoringError
 	var rf *spaces.RestoreFailed
 	switch {
+	case errors.Is(err, store.ErrProviderGone):
+		// A write that names a provider deleted meanwhile: look again and retry.
+		writeError(w, http.StatusConflict, "conflict", "The GitHub provider was removed while this was being saved: look again and retry.")
 	case errors.Is(err, store.ErrOutranked):
 		writeJSON(w, http.StatusForbidden, errorBody{Error: "forbidden", Message: "You do not hold everything that would be given, or everything that person holds, in this organization.", Reason: "outranked"})
 	case errors.Is(err, store.ErrRoleLimit):

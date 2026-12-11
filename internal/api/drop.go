@@ -108,7 +108,7 @@ func dropMoveLock(user string) *sync.Mutex {
 	return &dropMoveLocks[h.Sum32()%uint32(len(dropMoveLocks))]
 }
 
-// dropHooks are called at named points of a person's drop-area requests, for the tests ("unpin", "body"; see
+// dropHooks are called at named points of a person's drop-area requests, for the tests ("unpin", "add", "body"; see
 // SetDropHook in export_test.go).
 var dropHooks sync.Map
 
@@ -163,15 +163,6 @@ func (s *server) dropLimits(ctx context.Context) (maxBytes, maxFile int64) {
 		}
 	}
 	return
-}
-
-// dropExpiry is when an item made (or unpinned) at now expires for the person: zero for never.
-func (s *server) dropExpiry(ctx context.Context, user string, now time.Time) (time.Time, error) {
-	days, err := store.DropExpiryDays(ctx, s.opt.Store.Q(), user)
-	if err != nil || days == 0 {
-		return time.Time{}, err
-	}
-	return now.Add(time.Duration(days) * 24 * time.Hour), nil
 }
 
 // listDrop is GET /api/drop.
@@ -284,18 +275,12 @@ func validDropURL(u string) bool {
 // API already, and their room is theirs to use), and the stream is told once it is committed.
 func (s *server) insertDrop(c *call, it store.DropItem) {
 	ctx := c.r.Context()
-	exp, err := s.dropExpiry(ctx, it.UserID, it.Created)
-	if err != nil {
-		s.dropFail(c, it, err)
-		return
-	}
-	it.Expires = exp
-	err = s.addDropRow(ctx, it)
+	it, err := s.addDropRow(ctx, it)
 	if err != nil && s.dropIsFull(err) {
 		if gone, derr := store.DeleteExpiredDrop(ctx, s.opt.Store.Q(), it.UserID, s.now().UTC(), 500); derr == nil && len(gone) > 0 {
 			s.spaces.RemoveDropItems(gone)
 			s.drops.hub.publish(it.UserID, "resync", "", "")
-			err = s.addDropRow(ctx, it)
+			it, err = s.addDropRow(ctx, it)
 		}
 	}
 	if err != nil {
@@ -311,12 +296,29 @@ func (s *server) dropIsFull(err error) bool {
 	return errors.As(err, &qe) || errors.Is(err, store.ErrDropFull)
 }
 
-func (s *server) addDropRow(ctx context.Context, it store.DropItem) error {
+// addDropRow gives the item the person's expiry (when an item made at it.Created expires: never for 0 days) and
+// inserts it, in one step under the person's lock: the choice it reads is the one that stands when it writes, as
+// the change of the choice takes the same lock. It returns the item as written.
+func (s *server) addDropRow(ctx context.Context, it store.DropItem) (store.DropItem, error) {
 	maxBytes, _ := s.dropLimits(ctx)
 	mu := dropLock(it.UserID)
 	mu.Lock()
 	defer mu.Unlock()
-	return store.AddDropItem(ctx, s.opt.Store.Q(), it, maxBytes)
+	err := store.WithDropLock(ctx, s.opt.Store.Q(), it.UserID, func(q store.Q) error {
+		days, err := store.DropExpiryDays(ctx, q, it.UserID)
+		if err != nil {
+			return err
+		}
+		it.Expires = time.Time{}
+		if days > 0 {
+			it.Expires = it.Created.Add(time.Duration(days) * 24 * time.Hour)
+		}
+		if err := dropHook(it.UserID, "add"); err != nil {
+			return err
+		}
+		return store.AddDropItem(ctx, q, it, maxBytes)
+	})
+	return it, err
 }
 
 // dropFail answers a refused or failed insert; a file the item had is the caller's to delete.
@@ -418,16 +420,12 @@ func (s *server) uploadDrop(c *call) {
 		return
 	}
 	committed = true
-	exp, err := s.dropExpiry(ctx, user, now)
-	if err == nil {
-		it.Expires = exp
-		err = s.addDropRow(ctx, it)
-		if err != nil && s.dropIsFull(err) {
-			if gone, derr := store.DeleteExpiredDrop(ctx, s.opt.Store.Q(), user, s.now().UTC(), 500); derr == nil && len(gone) > 0 {
-				s.spaces.RemoveDropItems(gone)
-				s.drops.hub.publish(user, "resync", "", "")
-				err = s.addDropRow(ctx, it)
-			}
+	it, err = s.addDropRow(ctx, it)
+	if err != nil && s.dropIsFull(err) {
+		if gone, derr := store.DeleteExpiredDrop(ctx, s.opt.Store.Q(), user, s.now().UTC(), 500); derr == nil && len(gone) > 0 {
+			s.spaces.RemoveDropItems(gone)
+			s.drops.hub.publish(user, "resync", "", "")
+			it, err = s.addDropRow(ctx, it)
 		}
 	}
 	if err != nil {

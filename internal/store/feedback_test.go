@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -402,4 +403,40 @@ func TestFeedbackFilesAreKnownAndAnOrganisationsFeedbackGoesByIndexes(t *testing
 			t.Errorf("%s: the plan scans the table:\n%s", name, plan)
 		}
 	}
+}
+
+// An organisation's feedback reaches 50 enabled, active administrators, the
+// longest-serving first, however many of the first ones are disabled or
+// suspended: the cut is made by the query, not after it.
+func TestFeedbackReadersOfAnOrganisationAreFiftyEnabledActiveAdministrators(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		if err := st.CreateTenant(ctx, store.Tenant{ID: tenB, Slug: "acme", Name: "Acme", Created: fbBase, Updated: fbBase}); err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		for i := 0; i < 60; i++ {
+			id := fmt.Sprintf("B%03d", 100-i)
+			u := store.User{ID: id, Username: id, Name: id, Role: "admin", Created: fbBase.Add(time.Duration(i) * time.Hour), Disabled: i == 1 || i == 2}
+			if err := storetest.InsertUserIn(ctx, st.Q(), u, tenB); err != nil {
+				t.Fatal(err)
+			}
+			if i == 3 {
+				if err := store.SetMembershipState(ctx, st.Q(), tenB, id, store.MemberSuspended); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if i > 3 || i == 0 {
+				want = append(want, id)
+			}
+		}
+		got, err := store.FeedbackReaders(ctx, st.Q(), store.FeedbackToOrganisation, tenB, "B099")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = slices.DeleteFunc(want, func(id string) bool { return id == "B099" })
+		if len(got) != store.FeedbackMaxReaders || strings.Join(got, ",") != strings.Join(want[:store.FeedbackMaxReaders], ",") {
+			t.Fatalf("%d readers: %v", len(got), got)
+		}
+	})
 }

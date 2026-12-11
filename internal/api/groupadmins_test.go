@@ -434,3 +434,22 @@ func TestGroupAdministratorUnmarkedMidRequestChangesNothing(t *testing.T) {
 		}
 	})
 }
+
+// Only an active member of the organisation is made a group's administrator:
+// one whose membership is suspended holds no standing until it is lifted.
+func TestASuspendedMemberIsNotMadeAGroupAdministrator(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		if err := a.auth.SetMemberState(t.Context(), f.tenB, f.userB, store.MemberSuspended); err != nil {
+			t.Fatal(err)
+		}
+		f.admB.markAdmin(f.groupB, f.userB, true).want(t, 409, "group_admin_inactive")
+		// Taking the standing away is never refused, and lifting the suspension allows it again.
+		f.admB.markAdmin(f.groupB, f.userB, false).want(t, 200, "")
+		if err := a.auth.SetMemberState(t.Context(), f.tenB, f.userB, store.MemberActive); err != nil {
+			t.Fatal(err)
+		}
+		f.admB.markAdmin(f.groupB, f.userB, true).want(t, 200, "")
+	})
+}
