@@ -431,7 +431,11 @@ func TestOIDCUserinfoVerifiedFlagBelongsToItsOwnEmail(t *testing.T) {
 	bare(f, "email")
 	f.addUser("mal", testidp.Claims{"sub": "sub-mal", "preferred_username": "mal", "email": "victim@example.test"})
 	f.addUser("ann", testidp.Claims{"sub": "sub-ann", "preferred_username": "ann", "email": "ann@example.test"})
+	f.addUser("bob", testidp.Claims{"sub": "sub-bob", "preferred_username": "bob"})
 	f.idp.Userinfo = func(u testidp.Claims) (int, map[string]any) {
+		if u["sub"] == "sub-bob" {
+			return 200, map[string]any{"sub": "sub-bob", "email": "bob@example.test", "email_verified": true}
+		}
 		if u["sub"] == "sub-ann" {
 			return 200, map[string]any{"sub": "sub-ann", "email": "ANN@example.test", "email_verified": true}
 		}
@@ -441,7 +445,7 @@ func TestOIDCUserinfoVerifiedFlagBelongsToItsOwnEmail(t *testing.T) {
 		admin := a.setup("kazuha", pw)
 		admin.do("POST", "/api/admin/providers", f.providerBody("m", map[string]any{"mergeVerifiedEmail": true})).want(t, 201, "")
 		ctx := context.Background()
-		for _, p := range [][2]string{{"victim", "victim@example.test"}, {"ann-local", "ann@example.test"}} {
+		for _, p := range [][2]string{{"victim", "victim@example.test"}, {"ann-local", "ann@example.test"}, {"bob-local", "bob@example.test"}} {
 			if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: p[0], Role: "member", Password: pw, Email: p[1], EmailVerified: true}); err != nil {
 				t.Fatal(err)
 			}
@@ -456,6 +460,11 @@ func TestOIDCUserinfoVerifiedFlagBelongsToItsOwnEmail(t *testing.T) {
 		c = a.newClient("")
 		if loc := f.signIn2(t, c, "m", "ann", map[string]any{}); loc != "/login?sso_error=email_in_use" {
 			t.Fatalf("the same address (another case) verified by userinfo did not count: %s", loc)
+		}
+		// A token with no address at all takes the userinfo's address and its flag together.
+		c = a.newClient("")
+		if loc := f.signIn2(t, c, "m", "bob", map[string]any{}); loc != "/login?sso_error=email_in_use" {
+			t.Fatalf("an address and its verified flag both from userinfo did not count: %s", loc)
 		}
 	})
 }

@@ -208,10 +208,15 @@ func (s *Service) oidcEnrich(ctx context.Context, rt *providerRT, c *claimed, su
 			}
 			// email_verified speaks for the address it comes with: the userinfo's
 			// counts only for the address the sign-in uses, never for another one
-			// the token named.
+			// the token named. A token with no address uses the userinfo's.
 			sameEmail := false
 			var uiEmail, usedEmail string
-			if json.Unmarshal(doc["email"], &uiEmail) == nil && json.Unmarshal(merged["email"], &usedEmail) == nil {
+			if json.Unmarshal(doc["email"], &uiEmail) == nil {
+				if v, ok := merged["email"]; !ok || string(v) == "null" {
+					usedEmail = uiEmail
+				} else if json.Unmarshal(v, &usedEmail) != nil {
+					usedEmail = ""
+				}
 				a, okA := store.EmailKey(strings.TrimSpace(uiEmail))
 				b, okB := store.EmailKey(strings.TrimSpace(usedEmail))
 				sameEmail = okA && okB && a == b
