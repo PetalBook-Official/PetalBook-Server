@@ -1,6 +1,8 @@
 package store_test
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -246,6 +248,158 @@ func TestFeedbackReadsAreServedByTheirIndexes(t *testing.T) {
 		}
 		if strings.Contains(plan, "TEMP B-TREE") {
 			t.Errorf("%s: the plan sorts:\n%s", name, plan)
+		}
+	}
+}
+
+func TestUploadsMadeAtOnceNeverPassFive(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "U1", "u1", "member")
+		errs := storetest.Race(t, st, 20, func(i int) error {
+			return store.AddFeedbackUpload(ctx, st.Q(), store.FeedbackUpload{ID: fmt.Sprintf("UP%08d", i), UserID: "U1", Ext: "png", Bytes: 1, Created: fbBase})
+		})
+		ok := 0
+		for _, err := range errs {
+			switch {
+			case err == nil:
+				ok++
+			case !errors.Is(err, store.ErrFeedbackUploads):
+				t.Fatal(err)
+			}
+		}
+		var n int
+		if err := st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM feedback_uploads WHERE user_id = 'U1'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if ok != store.FeedbackMaxUploads || n != store.FeedbackMaxUploads {
+			t.Fatalf("%d accepted, %d stored", ok, n)
+		}
+	})
+}
+
+func TestAnUploadOlderThanTheKeepIsNoScreenshot(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "U1", "u1", "member")
+		if err := store.AddFeedbackUpload(ctx, st.Q(), store.FeedbackUpload{ID: "UP00000001", UserID: "U1", Ext: "png", Bytes: 1, Created: fbBase}); err != nil {
+			t.Fatal(err)
+		}
+		late := fbBase.Add(store.FeedbackUploadKeep + time.Second)
+		f := fbRow("U1", store.FeedbackToSite, store.DefaultTenantID, late)
+		if err := store.AddFeedback(ctx, st.Q(), f, "UP00000001", late); !errors.Is(err, store.ErrFeedbackUpload) {
+			t.Fatalf("a stale upload: %v", err)
+		}
+		var n int
+		if err := st.Q().QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM feedback) + (SELECT COUNT(*) FROM feedback_uploads)`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("the refusal changed rows: %d %v", n, err)
+		}
+		// At exactly the keep it is still good.
+		edge := fbBase.Add(store.FeedbackUploadKeep)
+		if err := store.AddFeedback(ctx, st.Q(), fbRow("U1", store.FeedbackToSite, store.DefaultTenantID, edge), "UP00000001", edge); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// hookQ runs before runs before each statement that starts with prefix.
+type hookQ struct {
+	store.Q
+	prefix string
+	before func()
+}
+
+func (h *hookQ) hook(q string) {
+	if strings.HasPrefix(strings.TrimSpace(q), h.prefix) && h.before != nil {
+		b := h.before
+		h.before = nil
+		b()
+	}
+}
+
+func (h *hookQ) Exec(c context.Context, q string, args ...any) (sql.Result, error) {
+	h.hook(q)
+	return h.Q.Exec(c, q, args...)
+}
+
+func (h *hookQ) Query(c context.Context, q string, args ...any) (*sql.Rows, error) {
+	h.hook(q)
+	return h.Q.Query(c, q, args...)
+}
+
+func TestTheSweepReturnsOnlyTheUploadsItDeleted(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "U1", "u1", "member")
+		for _, id := range []string{"UP00000001", "UP00000002"} {
+			if err := store.AddFeedbackUpload(ctx, st.Q(), store.FeedbackUpload{ID: id, UserID: "U1", Ext: "png", Bytes: 1, Created: fbBase}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Feedback takes the first upload just as the sweep goes to delete it: its file now belongs to the feedback.
+		h := &hookQ{Q: st.Q(), prefix: "DELETE FROM feedback_uploads", before: func() {
+			if _, err := st.Q().Exec(ctx, `DELETE FROM feedback_uploads WHERE id = 'UP00000001'`); err != nil {
+				t.Error(err)
+			}
+		}}
+		got, err := store.DeleteStaleFeedbackUploads(ctx, h, "", fbBase.Add(time.Hour), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range got {
+			if u.ID == "UP00000001" {
+				t.Fatalf("the sweep returned an upload it did not delete (its file would go): %+v", got)
+			}
+		}
+		if len(got) != 1 || got[0].ID != "UP00000002" {
+			t.Fatalf("%+v", got)
+		}
+	})
+}
+
+func TestFeedbackReadersAreTheEnabledLongestServingSiteAdministrators(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		// 55 site administrators; the ids run against the order of service, so the order cannot be the id's.
+		var want []string
+		for i := 0; i < 55; i++ {
+			id := fmt.Sprintf("A%03d", 100-i)
+			u := store.User{ID: id, Username: id, Name: id, Role: "admin", SiteAdmin: true, Created: fbBase.Add(time.Duration(i) * time.Hour), Disabled: i == 1}
+			if err := store.InsertUser(ctx, st.Q(), u); err != nil {
+				t.Fatal(err)
+			}
+			if i != 1 && i != 2 {
+				want = append(want, id)
+			}
+		}
+		mkUser(t, st, "M1", "m1", "member")
+		got, err := store.FeedbackReaders(ctx, st.Q(), store.FeedbackToSite, store.DefaultTenantID, "A098")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != store.FeedbackMaxReaders || strings.Join(got, ",") != strings.Join(want[:store.FeedbackMaxReaders], ",") {
+			t.Fatalf("%d readers: %v", len(got), got)
+		}
+	})
+}
+
+func TestFeedbackFilesAreKnownAndAnOrganisationsFeedbackGoesByIndexes(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t, "sqlite")
+	for name, c := range map[string]struct {
+		sql  string
+		args []any
+		want string
+	}{
+		"the files the cleanup finds kept": {store.FeedbackFilesKnownSQL("?,?"), []any{"a.png", "b.png", "a", "b"}, "feedback_screenshot"},
+		"an organisation's delete":         {store.FeedbackDeleteTenantSQL, []any{"T1"}, "feedback_target"},
+	} {
+		plan := explain(t, st, st.Q(), c.sql, c.args...)
+		if !strings.Contains(plan, "USING INDEX "+c.want) && !strings.Contains(plan, "USING COVERING INDEX "+c.want) {
+			t.Errorf("%s: the plan does not use %s:\n%s", name, c.want, plan)
+		}
+		if strings.Contains(plan, "SCAN feedback") {
+			t.Errorf("%s: the plan scans the table:\n%s", name, plan)
 		}
 	}
 }

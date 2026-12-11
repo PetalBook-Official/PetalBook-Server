@@ -228,20 +228,24 @@ func (s *server) uploadFeedbackShot(c *call) {
 	ctx := c.r.Context()
 	now := s.now().UTC()
 	user := c.user().ID
-	// The person's own stale uploads go first, so a day of nothing taken does not keep them out.
-	stale, err := store.DeleteStaleFeedbackUploads(ctx, s.opt.Store.Q(), user, now.Add(-store.FeedbackUploadKeep), 20)
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	s.removeFeedbackFiles(uploadFiles(stale))
 	u := store.FeedbackUpload{ID: page.NewID(now), UserID: user, Ext: ext, Bytes: int64(len(b)), Created: now}
 	dir := s.feedbackFiles()
 	if err := writeFeedbackFile(dir, u.File(), b); err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	switch err := store.AddFeedbackUpload(ctx, s.opt.Store.Q(), u); {
+	// The person's uploads are one step: their stale ones go first (so a day of nothing taken does not keep them
+	// out), then the count of those waiting and the insert (the store holds the person's row for the same reason,
+	// across the database's connections).
+	mu := feedbackLock(user)
+	mu.Lock()
+	stale, err := store.DeleteStaleFeedbackUploads(ctx, s.opt.Store.Q(), user, now.Add(-store.FeedbackUploadKeep), 20)
+	if err == nil {
+		err = store.AddFeedbackUpload(ctx, s.opt.Store.Q(), u)
+	}
+	mu.Unlock()
+	s.removeFeedbackFiles(uploadFiles(stale))
+	switch {
 	case errors.Is(err, store.ErrFeedbackUploads):
 		_ = os.Remove(filepath.Join(dir, u.File()))
 		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Too many screenshots are waiting: send the feedback they are for first.")

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -118,7 +119,8 @@ func feedbackMS(t time.Time) int64 {
 var FeedbackDayCountSQL = fmt.Sprintf(`SELECT created FROM feedback WHERE user_id = ? AND id >= ? ORDER BY id LIMIT %d`, FeedbackPerDay)
 
 // AddFeedback sends: in one transaction it checks the person's day (a *FeedbackLimitError at FeedbackPerDay in
-// the 24 hours before now), takes the upload named (ErrFeedbackUpload unless it is the person's own and free) and
+// the 24 hours before now), takes the upload named (ErrFeedbackUpload unless it is the person's own, free and not
+// older than FeedbackUploadKeep) and
 // writes the row. A refusal leaves everything as it was.
 func AddFeedback(ctx context.Context, q Q, f Feedback, upload string, now time.Time) error {
 	return atomically(ctx, q, func(q Q) error {
@@ -149,7 +151,8 @@ func AddFeedback(ctx context.Context, q Q, f Feedback, upload string, now time.T
 		}
 		if upload != "" {
 			var ext string
-			err := q.QueryRow(ctx, `SELECT ext FROM feedback_uploads WHERE id = ? AND user_id = ?`, upload, f.UserID).Scan(&ext)
+			// One older than the keep is the sweep's: its file may be gone already.
+			err := q.QueryRow(ctx, `SELECT ext FROM feedback_uploads WHERE id = ? AND user_id = ? AND created >= ?`, upload, f.UserID, ms(now.Add(-FeedbackUploadKeep))).Scan(&ext)
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrFeedbackUpload
 			}
@@ -172,6 +175,11 @@ func AddFeedback(ctx context.Context, q Q, f Feedback, upload string, now time.T
 // AddFeedbackUpload records an upload (its file is written by the caller), refusing the sixth waiting one.
 func AddFeedbackUpload(ctx context.Context, q Q, u FeedbackUpload) error {
 	return atomically(ctx, q, func(q Q) error {
+		// The count and the insert are one step for the person: their row is locked (on PostgreSQL; SQLite has one
+		// writer) until the transaction ends, without blocking the foreign-key checks of rows that name them.
+		if err := lockRow(ctx, q, "users", u.UserID); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
 		var n int
 		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM feedback_uploads WHERE user_id = ?`, u.UserID).Scan(&n); err != nil {
 			return err
@@ -185,45 +193,38 @@ func AddFeedbackUpload(ctx context.Context, q Q, u FeedbackUpload) error {
 }
 
 // DeleteStaleFeedbackUploads deletes the rows of uploads made before the time, of one person (user) or of all (""),
-// oldest first, at most limit, and returns them for their files to be deleted.
+// oldest first, at most limit, and returns the ones it deleted for their files to be deleted: one statement, so an
+// upload that feedback takes meanwhile is not among them (its file is the feedback's now).
 func DeleteStaleFeedbackUploads(ctx context.Context, q Q, user string, before time.Time, limit int) ([]FeedbackUpload, error) {
-	var out []FeedbackUpload
-	err := atomically(ctx, q, func(q Q) error {
-		out = out[:0]
-		where, args := `created < ?`, []any{ms(before)}
-		if user != "" {
-			where, args = `user_id = ? AND created < ?`, []any{user, ms(before)}
-		}
-		rows, err := q.Query(ctx, `SELECT id, user_id, ext, bytes, created FROM feedback_uploads WHERE `+where+` ORDER BY created, id LIMIT ?`, append(args, limit)...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var u FeedbackUpload
-			var c int64
-			if err := rows.Scan(&u.ID, &u.UserID, &u.Ext, &u.Bytes, &c); err != nil {
-				rows.Close()
-				return err
-			}
-			u.Created = fromMS(c)
-			out = append(out, u)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		for _, u := range out {
-			if _, err := q.Exec(ctx, `DELETE FROM feedback_uploads WHERE id = ?`, u.ID); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	where, args := `created < ?`, []any{ms(before)}
+	if user != "" {
+		where, args = `user_id = ? AND created < ?`, []any{user, ms(before)}
+	}
+	rows, err := q.Query(ctx, `DELETE FROM feedback_uploads WHERE id IN (SELECT id FROM feedback_uploads WHERE `+where+` ORDER BY created, id LIMIT ?) RETURNING id, user_id, ext, bytes, created`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
-	return append([]FeedbackUpload(nil), out...), nil
+	defer rows.Close()
+	var out []FeedbackUpload
+	for rows.Next() {
+		var u FeedbackUpload
+		var c int64
+		if err := rows.Scan(&u.ID, &u.UserID, &u.Ext, &u.Bytes, &c); err != nil {
+			return nil, err
+		}
+		u.Created = fromMS(c)
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Created.Equal(out[j].Created) {
+			return out[i].Created.Before(out[j].Created)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
 }
 
 // FeedbackFilter is what the administrator's list asks for: one target (To and Tenant), a state ("" for both), the
@@ -379,6 +380,12 @@ func FeedbackFilesOfUser(ctx context.Context, q Q, user string) ([]string, error
 	return out, rows.Err()
 }
 
+// FeedbackFilesKnownSQL reads the file names among the marks (one ? each, twice in the arguments: the names, then
+// the upload ids) that a feedback names or a waiting upload is.
+func FeedbackFilesKnownSQL(marks string) string {
+	return `SELECT screenshot FROM feedback WHERE screenshot <> '' AND screenshot IN (` + marks + `) UNION ALL SELECT id || '.' || ext FROM feedback_uploads WHERE id IN (` + marks + `)`
+}
+
 // FeedbackFilesKnown says which of the file names a row names (a feedback's screenshot, or a waiting upload).
 func FeedbackFilesKnown(ctx context.Context, q Q, names []string) (map[string]bool, error) {
 	known := map[string]bool{}
@@ -397,7 +404,7 @@ func FeedbackFilesKnown(ctx context.Context, q Q, names []string) (map[string]bo
 			stems = append(stems, stem)
 		}
 		args = append(args, stems...)
-		rows, err := q.Query(ctx, `SELECT screenshot FROM feedback WHERE screenshot IN (`+marks+`) UNION ALL SELECT id || '.' || ext FROM feedback_uploads WHERE id IN (`+marks+`)`, args...)
+		rows, err := q.Query(ctx, FeedbackFilesKnownSQL(marks), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -464,11 +471,22 @@ func NotifyFeedbackReaders(ctx context.Context, q Q, tenant, to, ref string, rea
 func FeedbackReaders(ctx context.Context, q Q, to, tenant, sender string) ([]string, error) {
 	var ids []string
 	if to == FeedbackToSite {
-		all, err := SiteAdminIDs(ctx, q)
+		// The enabled site administrators, the longest-serving first (the order of the default tenant's administrators).
+		rows, err := q.Query(ctx, `SELECT id FROM users WHERE site_admin = 1 AND deleted_at IS NULL AND disabled = 0 AND id <> ? ORDER BY created, id LIMIT ?`, sender, FeedbackMaxReaders)
 		if err != nil {
 			return nil, err
 		}
-		ids = all
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	} else {
 		admins, _, err := TenantAdmins(ctx, q, InTenant(tenant), FeedbackMaxReaders+1)
 		if err != nil {

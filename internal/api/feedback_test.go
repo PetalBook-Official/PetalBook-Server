@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -786,6 +787,58 @@ func TestPurgingAnAccountDeletesItsFeedbackAndScreenshots(t *testing.T) {
 		}
 		if n := a.countRows(t, `SELECT COUNT(*) FROM feedback WHERE user_id = '`+keepID+`'`); n != 1 {
 			t.Fatalf("another person's feedback: %d", n)
+		}
+	})
+}
+
+func TestUploadsMadeAtOnceByOnePersonStayWithinFive(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		png := picture(t, 4, 4, pink)
+		const n = 20
+		codes := make([]int, n)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range codes {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				codes[i] = uploadShot(f.memB, png).code
+			}()
+		}
+		close(start)
+		wg.Wait()
+		ok := 0
+		for _, c := range codes {
+			switch c {
+			case 201:
+				ok++
+			case 429:
+			default:
+				t.Fatalf("%v", codes)
+			}
+		}
+		rows := a.countRows(t, `SELECT COUNT(*) FROM feedback_uploads WHERE user_id = '`+mustUserID(t, a, "mem-b")+`'`)
+		files, _ := filepath.Glob(filepath.Join(a.dir, "feedback", "*.png"))
+		if ok != 5 || rows != 5 || len(files) != 5 {
+			t.Fatalf("%d accepted, %d rows, %d files: %v", ok, rows, len(files), codes)
+		}
+	})
+}
+
+func TestFeedbackIsRefusedForAnUploadOlderThanAnHour(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		up := uploadShot(f.memB, picture(t, 4, 4, pink)).want(t, 201, "").body["id"].(string)
+		a.clock.Advance(61 * time.Minute)
+		b := fbBody("organisation", "late")
+		b["screenshot"] = up
+		f.memB.do("POST", "/api/feedback", b).want(t, 400, "invalid")
+		if n := a.countRows(t, `SELECT COUNT(*) FROM feedback`); n != 0 {
+			t.Fatalf("%d rows", n)
 		}
 	})
 }
