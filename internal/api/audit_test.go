@@ -307,3 +307,44 @@ func TestAuditDownloadIsCSV(t *testing.T) {
 		f.root.do("GET", "/api/admin/audit/download", nil).want(t, 200, "")
 	})
 }
+
+// Each row of the log says whether it is a sensitive action (the flag written
+// with it), and the registry says which kinds always are.
+func TestAuditRowsAndKindsCarryTheSensitiveFlag(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		rootID := mustUserID(t, a, "root")
+		a.clock.Advance(time.Second)
+		a.auth.Audit(auth.AuditEvent{Kind: "space_taken_over", Actor: rootID, Tenant: f.tenB})
+		a.auth.Audit(auth.AuditEvent{Kind: "tenant_changed", Actor: rootID, Tenant: f.tenB, Detail: map[string]any{"name": "Acme"}})
+
+		flags := map[string]bool{}
+		for _, it := range f.root.do("GET", "/api/admin/audit?limit=200", nil).want(t, 200, "").body["items"].([]any) {
+			m := it.(map[string]any)
+			v, ok := m["sensitive"].(bool)
+			if !ok {
+				t.Fatalf("row without a boolean sensitive: %v", m)
+			}
+			flags[m["kind"].(string)] = v
+		}
+		if !flags["space_taken_over"] || flags["tenant_changed"] {
+			t.Fatalf("row flags: %v", flags)
+		}
+
+		kinds := map[string]bool{}
+		for _, cat := range f.root.do("GET", "/api/admin/audit/kinds", nil).want(t, 200, "").body["categories"].([]any) {
+			for _, k := range cat.(map[string]any)["kinds"].([]any) {
+				m := k.(map[string]any)
+				v, ok := m["sensitive"].(bool)
+				if !ok {
+					t.Fatalf("kind without a boolean sensitive: %v", m)
+				}
+				kinds[m["name"].(string)] = v
+			}
+		}
+		if !kinds["space_taken_over"] || !kinds["view_as_started"] || kinds["tenant_changed"] || kinds["member_changed"] {
+			t.Fatalf("kind flags: %v", kinds)
+		}
+	})
+}

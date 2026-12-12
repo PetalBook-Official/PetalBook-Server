@@ -233,6 +233,9 @@ func (s *server) adminAudit(c *call) {
 		Username string `json:"username"`
 		IP       string `json:"ip"`
 		Detail   any    `json:"detail"`
+		// Sensitive is the flag stored with the row (always-sensitive kinds, and
+		// the detail-based ones such as member_changed when they qualified).
+		Sensitive bool `json:"sensitive"`
 	}
 	nullable := func(v string) any {
 		if v == "" {
@@ -243,7 +246,7 @@ func (s *server) adminAudit(c *call) {
 	redact, redactAddr, content := s.pathRedactor(c), s.addressRedactor(c), contentRedactor(c)
 	items := make([]item, len(rows))
 	for i, r := range rows {
-		items[i] = item{r.ID, rfc3339(r.At), r.Kind, r.Category, nullable(r.Capacity), nullable(r.Actor), nullable(r.User), r.Username, r.IP, redactAddr(r.Kind, r.User, r.Tenant, redact(r.Kind, content(r.Category, r.Detail)))}
+		items[i] = item{r.ID, rfc3339(r.At), r.Kind, r.Category, nullable(r.Capacity), nullable(r.Actor), nullable(r.User), r.Username, r.IP, redactAddr(r.Kind, r.User, r.Tenant, redact(r.Kind, content(r.Category, r.Detail))), r.Sensitive}
 	}
 	var nx any
 	if next != "" {
@@ -272,6 +275,9 @@ func (s *server) adminAuditKinds(c *call) {
 	type kindOut struct {
 		Name string `json:"name"`
 		Site bool   `json:"site"`
+		// Sensitive: every row of the kind is (detail-based kinds are false here;
+		// the row's own flag covers them).
+		Sensitive bool `json:"sensitive"`
 	}
 	type catOut struct {
 		ID      string    `json:"id"`
@@ -290,7 +296,7 @@ func (s *server) adminAuditKinds(c *call) {
 		}
 		for _, k := range kinds {
 			if k.Category == ci.ID && !(hide && k.Visibility == auditlog.Site) {
-				co.Kinds = append(co.Kinds, kindOut{k.Name, k.Visibility == auditlog.Site})
+				co.Kinds = append(co.Kinds, kindOut{k.Name, k.Visibility == auditlog.Site, k.Sensitive})
 			}
 		}
 		out = append(out, co)

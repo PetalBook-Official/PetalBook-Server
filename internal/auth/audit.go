@@ -287,11 +287,13 @@ type AuditEntry struct {
 	Username string
 	IP       string
 	Detail   json.RawMessage
+	// Sensitive is the flag stored with the row.
+	Sensitive bool
 }
 
 func auditEntry(r store.AuditRow) AuditEntry {
 	return AuditEntry{ID: r.ID, At: r.At, Kind: r.Kind, Category: r.Category, Capacity: r.Capacity, Tenant: r.TenantID,
-		Actor: r.Actor, User: r.UserID, Username: r.Username, IP: r.IP, Detail: json.RawMessage(r.Detail)}
+		Actor: r.Actor, User: r.UserID, Username: r.Username, IP: r.IP, Detail: json.RawMessage(r.Detail), Sensitive: r.Sensitive}
 }
 
 // ListAudit returns a page of the log, newest first, and the cursor of the
