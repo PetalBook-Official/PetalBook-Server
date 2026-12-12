@@ -38,6 +38,9 @@ type AuditRow struct {
 	// Capacity is the capacity the actor acted in (auditlog.Capacity*); "" for
 	// none.
 	Capacity string
+	// Sensitive is read back as stored (decided at insert by
+	// auditlog.IsSensitive); InsertAudit ignores it.
+	Sensitive bool
 }
 
 var auditSeq atomic.Uint64
@@ -221,7 +224,7 @@ func listAudit(ctx context.Context, q Q, sc Scope, f AuditFilter, limit int) ([]
 		conds, args = append(conds, `id < ?`), append(args, f.Cursor)
 	}
 	args = append(args, limit+1)
-	rows, err := q.Query(ctx, `SELECT id, at, kind, actor, user_id, username, ip, detail, tenant_id, category, capacity FROM audit_log WHERE `+
+	rows, err := q.Query(ctx, `SELECT id, at, kind, actor, user_id, username, ip, detail, tenant_id, category, capacity, sensitive FROM audit_log WHERE `+
 		strings.Join(conds, ` AND `)+` ORDER BY id DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -230,10 +233,11 @@ func listAudit(ctx context.Context, q Q, sc Scope, f AuditFilter, limit int) ([]
 	var out []AuditRow
 	for rows.Next() {
 		var r AuditRow
-		var at int64
-		if err := rows.Scan(&r.ID, &at, &r.Kind, &r.Actor, &r.UserID, &r.Username, &r.IP, &r.Detail, &r.TenantID, &r.Category, &r.Capacity); err != nil {
+		var at, sensitive int64
+		if err := rows.Scan(&r.ID, &at, &r.Kind, &r.Actor, &r.UserID, &r.Username, &r.IP, &r.Detail, &r.TenantID, &r.Category, &r.Capacity, &sensitive); err != nil {
 			return nil, err
 		}
+		r.Sensitive = sensitive > 0
 		r.At = fromMS(at)
 		out = append(out, r)
 	}
