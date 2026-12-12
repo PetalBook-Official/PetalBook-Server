@@ -38,8 +38,9 @@ func registriesJSON(t *testing.T) []byte {
 		BuiltInOnly bool   `json:"builtInOnly"`
 	}
 	type kind struct {
-		Name string `json:"name"`
-		Site bool   `json:"site"`
+		Name      string `json:"name"`
+		Site      bool   `json:"site"`
+		Sensitive bool   `json:"sensitive"`
 	}
 	type category struct {
 		ID      string  `json:"id"`
@@ -68,7 +69,7 @@ func registriesJSON(t *testing.T) []byte {
 		}
 		for _, k := range kinds {
 			if k.Category == ci.ID {
-				c.Kinds = append(c.Kinds, kind{k.Name, k.Visibility == auditlog.Site})
+				c.Kinds = append(c.Kinds, kind{k.Name, k.Visibility == auditlog.Site, k.Sensitive})
 			}
 		}
 		out.AuditCategories = append(out.AuditCategories, c)
