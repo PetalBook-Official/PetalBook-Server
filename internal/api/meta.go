@@ -33,26 +33,14 @@ func (s *server) meta(c *call) {
 		copyAnswer(c.w, rec)
 		return
 	}
+	// Every other field of the shared answer stays, whatever it is.
 	delete(m, "version")
-	// The shared handler's order of fields, without the version.
-	var buf bytes.Buffer
-	buf.WriteByte('{')
-	first := true
-	for _, k := range []string{"maxUpload", "maxImport", "spaces"} {
-		v, ok := m[k]
-		if !ok {
-			continue
-		}
-		if !first {
-			buf.WriteByte(',')
-		}
-		first = false
-		key, _ := json.Marshal(k)
-		buf.Write(key)
-		buf.WriteByte(':')
-		buf.Write(v)
+	body, err := json.Marshal(m)
+	if err != nil {
+		copyAnswer(c.w, rec)
+		return
 	}
-	buf.WriteString("}\n")
+	buf := bytes.NewBuffer(append(body, '\n'))
 	h := c.w.Header()
 	for k, v := range rec.Header() {
 		h[k] = v

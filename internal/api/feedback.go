@@ -150,7 +150,13 @@ func (s *server) sendFeedback(c *call) {
 		if len(agent) > maxFeedbackAgent {
 			agent = agent[:maxFeedbackAgent]
 		}
-		raw, _ := json.Marshal(map[string]string{"version": s.opt.Version, "userAgent": strings.ToValidUTF8(agent, ""), "screen": req.Screen, "language": req.Language})
+		facts := map[string]string{"userAgent": strings.ToValidUTF8(agent, ""), "screen": req.Screen, "language": req.Language}
+		// The build's version is for site administrators (GET /api/meta): feedback to an organisation is read by its
+		// administrators, who are not, so it is stamped on feedback to the site only.
+		if req.To == store.FeedbackToSite {
+			facts["version"] = s.opt.Version
+		}
+		raw, _ := json.Marshal(facts)
 		f.Diagnostics = string(raw)
 	}
 	ctx := c.r.Context()
