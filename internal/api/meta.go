@@ -28,16 +28,10 @@ func (s *server) meta(c *call) {
 		copyAnswer(c.w, rec)
 		return
 	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
-		copyAnswer(c.w, rec)
-		return
-	}
-	// Every other field of the shared answer stays, whatever it is.
-	delete(m, "version")
-	body, err := json.Marshal(m)
+	body, err := metaWithoutVersion(rec.Body.Bytes())
 	if err != nil {
-		copyAnswer(c.w, rec)
+		// Fail closed: an answer that cannot be read could carry the version.
+		c.w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	buf := bytes.NewBuffer(append(body, '\n'))
@@ -48,6 +42,17 @@ func (s *server) meta(c *call) {
 	h.Del("Content-Length")
 	c.w.WriteHeader(http.StatusOK)
 	_, _ = c.w.Write(buf.Bytes())
+}
+
+// metaWithoutVersion is the shared answer with its `version` taken out and every
+// other field kept, whatever it is.
+func metaWithoutVersion(raw []byte) ([]byte, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	delete(m, "version")
+	return json.Marshal(m)
 }
 
 // copyAnswer passes a recorded answer on as it is.
