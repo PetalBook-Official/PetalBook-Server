@@ -66,6 +66,8 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// Whether a public name may be used, asked while it is typed: the space's managers, like saving it.
+	"GET /api/spaces/{space}/publishing/name": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	// A group's own administrators (5.10 part 4): the route is open to every signed-in person and the handler asks whether they
 	// administer the group (404 for a group they are not in, 403 for a member who does not administer it); a token is never
 	// let in. Marking a group's administrators is the organisation's, by tenant.groups.manage.
