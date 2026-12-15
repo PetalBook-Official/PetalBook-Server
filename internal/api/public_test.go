@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -889,5 +891,54 @@ func TestAFailedReconcileAfterADeleteFailsClosed(t *testing.T) {
 		a.h.WaitPublic()
 		a.wantPage(t, "/p/handbook/other", 200)
 		a.wantPage(t, "/p/handbook/welcome", 404)
+	})
+}
+
+// The public name is checked while it is typed: the same rules as the save, answered before it.
+func TestAPublicNameIsCheckedBeforeItIsSaved(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		base := "/api/spaces/" + tm.sid + "/publishing/name?name="
+		check := func(c *client, name string) result {
+			return c.do("GET", base+url.QueryEscape(name), nil).want(t, 200, "")
+		}
+		if r := check(tm.owner, "handbook"); r.body["available"] != true || r.body["reason"] != nil {
+			t.Fatalf("%s", r.raw)
+		}
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		// The space's own name is free for it.
+		if r := check(tm.owner, "handbook"); r.body["available"] != true {
+			t.Fatalf("%s", r.raw)
+		}
+		// Another space's is taken, and saving says the same.
+		other := tm.owner.do("POST", "/api/spaces", map[string]any{"name": "Other"}).want(t, 201, "").body["id"].(string)
+		r := tm.owner.do("GET", "/api/spaces/"+other+"/publishing/name?name=handbook", nil).want(t, 200, "")
+		if r.body["available"] != false || r.body["reason"] != "taken" {
+			t.Fatalf("%s", r.raw)
+		}
+		tm.owner.do("PUT", "/api/spaces/"+other+"/publishing", map[string]any{"site": true, "slug": "handbook", "fields": []string{}}).want(t, 409, "slug_taken")
+		// What the save refuses as malformed is invalid, whether or not it is free.
+		for _, name := range []string{"", "Big Letters", "UPPER", "a/b", "a b", strings.Repeat("a", 64), "ünï"} {
+			if r := check(tm.owner, name); r.body["available"] != false || r.body["reason"] != "invalid" {
+				t.Fatalf("%q: %s", name, r.raw)
+			}
+		}
+		if r := check(tm.owner, "  free-name "); r.body["available"] != true {
+			t.Fatalf("surrounding blanks are trimmed as a save does: %s", r.raw)
+		}
+		// Whoever may not manage the publishing, and outsiders, cannot ask.
+		tm.editor.do("GET", base+"free", nil).want(t, 403, "no_permission")
+		tm.viewer.do("GET", base+"free", nil).want(t, 403, "no_permission")
+		tm.outsider.do("GET", base+"free", nil).want(t, 404, "not_found")
+		// Asking again and again is limited.
+		var limited bool
+		for i := 0; i < 200 && !limited; i++ {
+			limited = tm.owner.do("GET", base+"x"+strconv.Itoa(i), nil).code == 429
+		}
+		if !limited {
+			t.Fatal("the name check is not limited")
+		}
 	})
 }

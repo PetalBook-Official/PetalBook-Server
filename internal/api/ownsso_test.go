@@ -584,3 +584,23 @@ func TestATenantsSSOTrustsOnlyItsOwnVerifiedDomains(t *testing.T) {
 		}
 	})
 }
+
+// The providers list says which addresses the provider forms are built on, so that the guide shows exactly what the
+// server will use: the site's public address (and, from it, the SAML entity ID) and, for an organisation, its own host.
+func TestTheProvidersListSaysWhichAddressesTheCallbacksAreOn(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, hostsOpts(), func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		site := f.root.do("GET", "/api/admin/providers", nil).want(t, 200, "")
+		got, _ := site.body["addresses"].(map[string]any)
+		if got["site"] != testPublic || got["host"] != testPublic {
+			t.Errorf("the site's list: %v", site.raw)
+		}
+		org := f.admB.do("GET", providersPath(f.tenB), nil).want(t, 200, "")
+		got, _ = org.body["addresses"].(map[string]any)
+		host, _ := got["host"].(string)
+		if got["site"] != testPublic || !strings.Contains(host, acmeHost) || strings.HasSuffix(host, "/") {
+			t.Errorf("the organisation's list: %v", org.raw)
+		}
+	})
+}

@@ -77,7 +77,9 @@ func (s *server) tenantListProviders(c *call) {
 		// Offered is the site's SSO providers offered to the tenant, read
 		// only: what its domains may be routed to besides its own (3.6 d4).
 		Offered []auth.OfferedProvider `json:"offered"`
-	}{l, s.auth.OfferedSSO(c.r.Context(), t)})
+		// Addresses are what the callbacks of a new provider of the tenant are built on.
+		Addresses providerAddresses `json:"addresses"`
+	}{l, s.auth.OfferedSSO(c.r.Context(), t), s.providerAddresses(t)})
 }
 
 func (s *server) tenantGetProvider(c *call) {

@@ -331,6 +331,38 @@ func (s *server) getPublishing(c *call) {
 	s.answerPublishing(c, c.r.URL.Query().Get("after"))
 }
 
+// A public name is checked as it is typed, a request every few hundred
+// milliseconds at most: a burst of namePerWindow, refilled at namePerMinute.
+const (
+	namePerWindow = 30
+	namePerMinute = 60
+)
+
+// getPublishingName is GET …/publishing/name?name=: whether the space may be public under that name, by the rules
+// of a save: {"available": true}, or {"available": false, "reason": "invalid"|"taken"}. It needs manage, and is
+// limited per person: it is asked while a name is typed, never a way to list the names others have.
+func (s *server) getPublishingName(c *call) {
+	if s.publicOff(c) {
+		return
+	}
+	if wait, ok := s.nameGate.TakeN(c.user().ID, 1); !ok {
+		c.w.Header().Set("Retry-After", retrySeconds(wait))
+		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Checking too often; wait a moment.")
+		return
+	}
+	reason, err := s.pub.NameFree(c.r.Context(), c.sp.Info.ID, c.r.URL.Query().Get("name"))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	c.w.Header().Set("Cache-Control", "no-store")
+	if reason != "" {
+		writeJSON(c.w, http.StatusOK, map[string]any{"available": false, "reason": reason})
+		return
+	}
+	writeJSON(c.w, http.StatusOK, map[string]any{"available": true})
+}
+
 // putPublishing is PUT …/publishing: the space's section, whole. It needs manage.
 func (s *server) putPublishing(c *call) {
 	if s.publicOff(c) {

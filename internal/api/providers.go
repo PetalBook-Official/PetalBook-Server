@@ -173,7 +173,9 @@ func (s *server) adminListProviders(c *call) {
 		Providers []any `json:"providers"`
 		// LinkCallback is "" without a public address, or for who does not manage connections.
 		LinkCallback string `json:"linkCallback"`
-	}{items, callback})
+		// Addresses are what a new site provider's callbacks are built on.
+		Addresses providerAddresses `json:"addresses"`
+	}{items, callback, s.providerAddresses("")})
 }
 
 // repoBody is the repository side of a provider as its administrator sees it
@@ -979,4 +981,16 @@ func (s *server) samlFinish(c *call, id string) bool {
 	return s.samlRotate(c, id, func(ctx context.Context, actor, ip, id string) (*auth.ProviderView, error) {
 		return s.auth.FinishSAMLRotation(ctx, actor, ip, id, req.Force)
 	})
+}
+
+// providerAddresses says which addresses the callbacks of a provider are on, so that a form can show exactly what
+// the server will use: Site is the public address (the SAML entity ID is on it too, whatever hosts an organisation
+// has) and Host the address of the organisation the list is of (the site's for the site's own).
+type providerAddresses struct {
+	Site string `json:"site"`
+	Host string `json:"host"`
+}
+
+func (s *server) providerAddresses(tenant string) providerAddresses {
+	return providerAddresses{Site: s.auth.BaseFor(""), Host: s.auth.BaseFor(tenant)}
 }

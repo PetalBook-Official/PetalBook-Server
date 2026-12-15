@@ -534,6 +534,7 @@ var routeTable = []route{
 	// whoever reads the space sees how it is published.
 	{"PUT", "/api/spaces/{space}/pages/{id}/publish", inSpace(perm.Manage).always(), true, false, false, (*server).putPagePublish},
 	{"GET", "/api/spaces/{space}/publishing", inSpace(perm.Read).always(), true, false, false, (*server).getPublishing},
+	{"GET", "/api/spaces/{space}/publishing/name", inSpace(perm.Manage).always(), true, false, false, (*server).getPublishingName},
 	{"PUT", "/api/spaces/{space}/publishing", inSpace(perm.Manage).always(), true, false, false, (*server).putPublishing},
 	{"POST", "/api/spaces/{space}/publishing/github-pages/publish", inSpace(perm.Manage).always(), true, false, false, (*server).postGithubPagesPublish},
 	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
