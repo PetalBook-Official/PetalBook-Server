@@ -100,10 +100,14 @@ type mcpTools struct {
 	idem   *mcpIdem
 }
 
+// mcpServerVersion is what the MCP server tells every client it is: the version of the protocol surface, never the
+// build (every token holder reads it, administrator or not).
+const mcpServerVersion = "1"
+
 // mountMCP registers /mcp on the mux.
 func (s *server) mountMCP(mux *http.ServeMux) {
 	t := &mcpTools{s: s, writes: map[string]bool{}, idem: &mcpIdem{m: map[string]*mcpIdemEntry{}, now: s.tokens.Now}}
-	t.srv = mcp.NewServer(&mcp.Implementation{Name: "petalbook", Version: s.opt.Version}, &mcp.ServerOptions{Instructions: mcpInstructions,
+	t.srv = mcp.NewServer(&mcp.Implementation{Name: "petalbook", Version: mcpServerVersion}, &mcp.ServerOptions{Instructions: mcpInstructions,
 		// Resources and prompts are advertised, with no list-changed notifications and no subscriptions (the server keeps no session).
 		Capabilities: &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}, Resources: &mcp.ResourceCapabilities{}, Prompts: &mcp.PromptCapabilities{}}})
 	t.srv.AddReceivingMiddleware(t.middleware)

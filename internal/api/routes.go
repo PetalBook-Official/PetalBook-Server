@@ -257,7 +257,7 @@ type route struct {
 // routeTable is every endpoint. The access of each is stated here and enforced
 // in handle, in one place.
 var routeTable = []route{
-	{"GET", "/api/meta", public.always(), false, true, false, shared((*localapi.Handlers).Meta)},
+	{"GET", "/api/meta", public.always(), false, true, false, (*server).meta},
 	{"GET", "/api/session", public.always(), false, true, false, (*server).getSession},
 
 	{"POST", "/api/setup", public.always(), true, false, false, (*server).setup},

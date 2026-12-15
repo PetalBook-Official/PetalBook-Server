@@ -80,6 +80,10 @@ func TestMCPTransport(t *testing.T) {
 		if init.body["result"].(map[string]any)["serverInfo"].(map[string]any)["name"] != "petalbook" {
 			t.Fatal(init.raw)
 		}
+		// Every token holder reads this: it is not the build's version.
+		if strings.Contains(init.raw, "test-1") {
+			t.Fatalf("the MCP server tells the build version: %s", init.raw)
+		}
 		// The answer to a call of a tool is JSON, the structure and the same as text.
 		if sl := e.w.tool("spaces_list", nil).ok(t); firstText(sl.r.body["result"].(map[string]any)) == "" {
 			t.Fatalf("%s", sl.r.raw)
