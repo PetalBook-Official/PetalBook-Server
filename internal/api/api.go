@@ -228,6 +228,8 @@ type server struct {
 	// peopleGate limits the people search per person, batchGate the rows of
 	// batches per person (see batch.go).
 	peopleGate, batchGate *ratelimit.Bucket
+	// nameGate limits the check of a public name per person (public.go).
+	nameGate *ratelimit.Bucket
 	// avatarGate limits the changes of pictures and logos per person (avatars.go).
 	avatarGate *ratelimit.Bucket
 	// hookGate limits the deliveries of the webhooks of spaces' remotes per address (hooks.go).
@@ -426,6 +428,7 @@ func New(opt Options) *Handler {
 		opt.Spaces.SetDraftRefs(opt.Drafts.AssetRefs)
 	}
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
+	s.nameGate = ratelimit.NewBucket(maxGateKeys, namePerMinute, namePerWindow, now)
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)

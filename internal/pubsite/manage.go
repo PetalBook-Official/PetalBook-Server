@@ -221,6 +221,28 @@ func (s *Service) pagesBase(ctx context.Context, row store.PublishRow) string {
 	return st.SiteURL
 }
 
+// NameFree answers, before a save, what the save would answer about a public
+// name: "" when spaceID may have it (a name it has already counts), "invalid"
+// when the name is not one (the rule of space.CheckPublish) and "taken" when
+// another space is public under it. The save stays the judge: a name taken in
+// between is still refused there.
+func (s *Service) NameFree(ctx context.Context, spaceID, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || space.CheckPublish(space.PublishConfig{Slug: name}) != nil {
+		return "invalid", nil
+	}
+	other, err := store.PublishBySlug(ctx, s.opt.Store.Q(), name)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return "", nil
+	case err != nil:
+		return "", err
+	case other.SpaceID != spaceID:
+		return "taken", nil
+	}
+	return "", nil
+}
+
 // SetSection stores the space's publishing settings: the layers above are asked
 // (409 setting_locked, setting_restricted), the name must be free on the site
 // (store.ErrSlugTaken), a new GitHub Pages target must be one userID's
