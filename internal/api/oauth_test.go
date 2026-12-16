@@ -717,10 +717,10 @@ func TestMachineAccessSwitchTurnsOAuthOff(t *testing.T) {
 		anon.do("OPTIONS", "/oauth/token", nil).want(t, 404, "not_found")
 		tm.owner.do("GET", "/api/oauth/consent?req=x", nil).want(t, 403, "feature_off")
 		tm.owner.do("POST", "/api/oauth/consent", map[string]any{"req": "x"}).want(t, 403, "feature_off")
-		// /mcp is gone for every credential; API tokens on /api are a switch of their own.
-		b.tool("folders_list", map[string]any{"space": tm.sid}).http(t, 403, "feature_off")
+		// /mcp is not there for anybody (404); API tokens on /api are a switch of their own.
+		b.tool("folders_list", map[string]any{"space": tm.sid}).http(t, 404, "not_found")
 		_, secret := mkToken(t, tm.owner, "write", nil, tm.sid)
-		a.bearer(secret, "").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 403, "feature_off")
+		a.bearer(secret, "").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 404, "not_found")
 		a.bearer(secret, "").do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 200, "")
 		// The grants are kept, and listed, and can be revoked while it is off.
 		l := tm.owner.do("GET", "/api/account/grants", nil).want(t, 200, "").body["grants"].([]any)

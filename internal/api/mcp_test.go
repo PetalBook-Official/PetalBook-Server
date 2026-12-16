@@ -1,9 +1,14 @@
 package api_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"petalbook.app/server/internal/settings"
+	"petalbook.app/server/internal/store"
 )
 
 // mcpEnv is a team with a space, and a token of the owner that writes and one
@@ -597,4 +602,150 @@ func TestMCPHistoryAndVersions(t *testing.T) {
 			t.Fatalf("%d versions across a rename", len(got))
 		}
 	})
+}
+
+// /mcp and the authorization server are not there (404) only while MCP is off
+// and locked for every organisation; off but allowed, or on, they are served.
+func TestMCPServedUnlessOffAndLockedEverywhere(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		anon := a.newClient("")
+		const disco = "/.well-known/oauth-authorization-server"
+		served := func(when string) {
+			t.Helper()
+			if r := anon.do("GET", "/mcp", nil); r.code != 405 {
+				t.Errorf("%s: GET /mcp %d %s", when, r.code, r.raw)
+			}
+			if r := anon.do("GET", disco, nil); r.code != 200 {
+				t.Errorf("%s: discovery %d %s", when, r.code, r.raw)
+			}
+		}
+		served("on")
+		admin.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": false, "lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
+		served("off, allowed")
+		admin.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": false, "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		anon.do("GET", "/mcp", nil).want(t, 404, "not_found")
+		anon.do("POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`).want(t, 404, "not_found")
+		anon.do("GET", disco, nil).want(t, 404, "not_found")
+		admin.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": true, "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		served("on, locked")
+	})
+}
+
+// mcpOrg is an organisation for the tests of MCP by tenant: its administrator, and a space of theirs.
+type mcpOrg struct {
+	id    string
+	admin *client
+	space string
+}
+
+func newMCPOrg(t *testing.T, a *acc, root *client, slug string) mcpOrg {
+	t.Helper()
+	r := root.do("POST", "/api/admin/tenants", map[string]any{"slug": slug, "name": slug, "admin": map[string]any{"username": "adm-" + slug}}).want(t, 201, "")
+	o := mcpOrg{id: r.body["id"].(string), admin: a.newClient("")}
+	o.admin.do("POST", "/api/invites/accept", map[string]any{"token": r.body["invite"].(map[string]any)["token"], "username": "adm-" + slug, "name": "Admin " + slug, "password": pw}).want(t, 201, "")
+	o.space = o.admin.do("POST", "/api/spaces", map[string]any{"name": "Space " + slug}).want(t, 201, "").body["id"].(string)
+	return o
+}
+
+// With the site's features.mcp off and restricted to off, /mcp and the authorization server are there while a rule
+// (the site's for one organisation, or a plan's) turns MCP on for some organisation: the organisation's grants work,
+// the others' are refused with feature_off. With no such rule left they are not there (404), also when another
+// process removed it, once the settings' revision is looked at.
+func TestMCPServedWhileARuleTurnsItOnForAnOrganisation(t *testing.T) {
+	t.Parallel()
+	for _, via := range []string{"site rule", "plan"} {
+		t.Run(via, func(t *testing.T) {
+			eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+				root := a.setup("root", pw)
+				root.putSetting("features.tenancy", true).want(t, 200, "")
+				b, c := newMCPOrg(t, a, root, "bee"), newMCPOrg(t, a, root, "cee")
+				gc := a.bearer(grant(t, a, c.admin, "read", c.space).access, "")
+				gc.tool("spaces_list", nil).ok(t)
+				anon := a.newClient("")
+				const disco = "/.well-known/oauth-authorization-server"
+				served := func(when string) {
+					t.Helper()
+					if r := anon.do("GET", "/mcp", nil); r.code != 405 {
+						t.Errorf("%s: GET /mcp %d %s", when, r.code, r.raw)
+					}
+					if r := anon.do("GET", disco, nil); r.code != 200 {
+						t.Errorf("%s: discovery %d %s", when, r.code, r.raw)
+					}
+				}
+				gone := func(when string) {
+					t.Helper()
+					if r := anon.do("GET", "/mcp", nil); r.code != 404 {
+						t.Errorf("%s: GET /mcp %d %s", when, r.code, r.raw)
+					}
+					if r := anon.do("GET", disco, nil); r.code != 404 {
+						t.Errorf("%s: discovery %d %s", when, r.code, r.raw)
+					}
+					gc.tool("spaces_list", nil).http(t, 404, "not_found")
+				}
+				root.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": false, "lower": map[string]any{"mode": "restrict", "options": []any{false}}}).want(t, 200, "")
+				gone("off everywhere")
+
+				ruleOn := map[string]any{"value": true, "lower": map[string]any{"mode": "lock"}}
+				rulePath := "/api/admin/tenants/" + b.id + "/settings/features.mcp"
+				switch via {
+				case "site rule":
+					root.do("PUT", rulePath, map[string]any{"siteRule": ruleOn}).want(t, 200, "")
+				case "plan":
+					root.do("POST", "/api/admin/plans", map[string]any{"slug": "mcp", "name": "MCP"}).want(t, 201, "")
+					root.do("PATCH", "/api/admin/plans/mcp", map[string]any{"rules": map[string]any{"features.mcp": ruleOn}}).want(t, 200, "")
+					gone("a plan nobody has")
+					root.do("PUT", "/api/admin/tenants/"+b.id+"/plan", map[string]any{"plan": "mcp"}).want(t, 200, "")
+				}
+				served("on for B")
+				gb := a.bearer(grant(t, a, b.admin, "read", b.space).access, "")
+				gb.tool("spaces_list", nil).ok(t)
+				gc.tool("spaces_list", nil).http(t, 403, "feature_off")
+
+				// Taken away here.
+				switch via {
+				case "site rule":
+					root.do("PUT", rulePath, map[string]any{"siteRule": nil}).want(t, 200, "")
+				case "plan":
+					root.do("PUT", "/api/admin/tenants/"+b.id+"/plan", map[string]any{"plan": nil}).want(t, 200, "")
+				}
+				gone("taken away")
+				gb.tool("spaces_list", nil).http(t, 404, "not_found")
+
+				// Given back here, then taken away by another process: seen once the revision is looked at.
+				switch via {
+				case "site rule":
+					root.do("PUT", rulePath, map[string]any{"siteRule": ruleOn}).want(t, 200, "")
+				case "plan":
+					root.do("PUT", "/api/admin/tenants/"+b.id+"/plan", map[string]any{"plan": "mcp"}).want(t, 200, "")
+				}
+				served("given back")
+				gb.tool("spaces_list", nil).ok(t)
+				other := settings.New(a.st)
+				switch via {
+				case "site rule":
+					if err := other.SetTenant(context.Background(), b.id, settings.FeatureMCP, settings.Change{Site: true, HasSiteRule: true, By: "cli"}); err != nil {
+						t.Fatal(err)
+					}
+				case "plan":
+					if err := other.SetPlanRules(context.Background(), mustPlanID(t, a, "mcp"), "cli", map[string]*settings.Rule{settings.FeatureMCP: nil}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				served("before the revision is looked at")
+				a.clock.Advance(settings.RevCheck + time.Second)
+				gone("removed by another process")
+			})
+		})
+	}
+}
+
+func mustPlanID(t *testing.T, a *acc, slug string) string {
+	t.Helper()
+	p, err := store.GetPlanBySlug(context.Background(), a.st.Q(), slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.ID
 }

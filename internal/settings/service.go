@@ -91,6 +91,11 @@ type Service struct {
 	// window of one of its rules.
 	siteGen atomic.Uint64
 	planGen atomic.Uint64
+	// ruleGen moves with every tenant's generation (InvalidateTenant, Forget):
+	// what is worked out over every tenant's rules (MayBeOn) is current while
+	// it, siteGen and planGen are.
+	ruleGen atomic.Uint64
+	anyOn   sync.Map      // key -> *atomic.Pointer[anyOn], see MayBeOn
 	serials atomic.Uint64 // numbers the snapshots (see Site, Version)
 	boot    string        // names this process, so that a Version of another one never matches
 	slots   sync.Map      // tenant id ("" for the site alone) -> *slot
@@ -294,6 +299,7 @@ func (s *Service) InvalidateTenant(tenant string) {
 	if v, ok := s.slots.Load(tenant); ok {
 		v.(*slot).gen.Add(1)
 	}
+	s.ruleGen.Add(1)
 	s.told(tenant)
 }
 
@@ -316,7 +322,7 @@ func (s *Service) told(tenant string) {
 }
 
 // Forget drops the cache entry of a tenant that was deleted.
-func (s *Service) Forget(tenant string) { s.slots.Delete(tenant) }
+func (s *Service) Forget(tenant string) { s.slots.Delete(tenant); s.ruleGen.Add(1) }
 
 // SiteView is the site's layer of a setting.
 type SiteView struct {
