@@ -466,8 +466,9 @@ func TestMCPFollowsTheSwitchesAndTheAccount(t *testing.T) {
 		e.w.tool("spaces_list", nil).ok(t)
 		g.tool("spaces_list", nil).ok(t)
 		// The switch of MCP (features.mcp): /mcp is refused to either kind of credential, with feature_off. It is
-		// the bound tenant's, so it is known once the caller is.
-		admin.switchFeature("features.mcp", false).want(t, 200, "")
+		// the bound tenant's, so it is known once the caller is. (Off and locked for every organisation, /mcp is not
+		// there at all: 404, see TestMCPServedUnlessOffAndLockedEverywhere.)
+		admin.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": false, "lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
 		for _, c := range []*client{e.w, g} {
 			c.tool("spaces_list", nil).http(t, 403, "feature_off")
 		}

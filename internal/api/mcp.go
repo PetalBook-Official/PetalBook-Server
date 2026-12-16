@@ -74,13 +74,15 @@ func mcpIdentityFrom(ctx context.Context) *auth.Principal {
 }
 
 // mcpOn says whether /mcp is served at all: the command line's switch in
-// single-user mode (Options.NoMCP). In accounts mode it is each tenant's
-// features.mcp, asked once the caller is known (mcpOnFor).
+// single-user mode (Options.NoMCP). In accounts mode it is whether MCP can be
+// on for anybody (the site's features.mcp is on, or off but allowed to the
+// organisations), as for the authorization server; whom it serves is each
+// tenant's features.mcp, asked once the caller is known (mcpOnFor).
 func (s *server) mcpOn(ctx context.Context) (bool, error) {
 	if s.single {
 		return !s.opt.NoMCP, nil
 	}
-	return true, nil
+	return s.tokens.MCPAnywhere(ctx)
 }
 
 // mcpOnFor says whether MCP is on for the tenant of a caller.

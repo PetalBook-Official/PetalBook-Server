@@ -598,3 +598,32 @@ func TestMCPHistoryAndVersions(t *testing.T) {
 		}
 	})
 }
+
+// /mcp and the authorization server are not there (404) only while MCP is off
+// and locked for every organisation; off but allowed, or on, they are served.
+func TestMCPServedUnlessOffAndLockedEverywhere(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		anon := a.newClient("")
+		const disco = "/.well-known/oauth-authorization-server"
+		served := func(when string) {
+			t.Helper()
+			if r := anon.do("GET", "/mcp", nil); r.code != 405 {
+				t.Errorf("%s: GET /mcp %d %s", when, r.code, r.raw)
+			}
+			if r := anon.do("GET", disco, nil); r.code != 200 {
+				t.Errorf("%s: discovery %d %s", when, r.code, r.raw)
+			}
+		}
+		served("on")
+		admin.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": false, "lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
+		served("off, allowed")
+		admin.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": false, "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		anon.do("GET", "/mcp", nil).want(t, 404, "not_found")
+		anon.do("POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`).want(t, 404, "not_found")
+		anon.do("GET", disco, nil).want(t, 404, "not_found")
+		admin.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": true, "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		served("on, locked")
+	})
+}
