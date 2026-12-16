@@ -448,18 +448,16 @@ func (s *Service) MCPOn(ctx context.Context, tenant string) (bool, error) {
 }
 
 // MCPAnywhere says whether MCP can be on for anybody: the site's features.mcp
-// is on, or off without being forced, so that a tenant may switch it on for
-// itself. While it is false the authorization server is not there at all.
+// is on; or off without being forced, so that a tenant may switch it on for
+// itself; or a rule for some tenant (the site's, billing's, its plan's) turns
+// it on or lets the tenant do so (settings.MayBeOn). While it is false the
+// authorization server and /mcp are not there at all. Warm, it is one read of
+// the settings' cache, with no query.
 func (s *Service) MCPAnywhere(ctx context.Context) (bool, error) {
 	if s.set == nil {
 		return true, nil
 	}
-	e, err := s.set.Get(ctx, "", settings.FeatureMCP)
-	if err != nil {
-		return false, err
-	}
-	on, _ := e.Value.(bool)
-	return on || e.Site.Lower.Mode == settings.Allow, nil
+	return s.set.MayBeOn(ctx, settings.FeatureMCP)
 }
 
 func (s *Service) featureOn(ctx context.Context, tenant, key string) (bool, error) {
