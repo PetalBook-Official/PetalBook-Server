@@ -48,13 +48,21 @@ func fgBody(kind string, f *forgetest.Fake, extra map[string]any) map[string]any
 // "tang" who has connected the account "tang-h", an owner of the group "acme".
 func fgSetup(t *testing.T, a *acc, kind string, f *forgetest.Fake) (admin, member *client) {
 	t.Helper()
+	admin, member, _ = fgSetupOrg(t, a, kind, f, false)
+	return admin, member
+}
+
+// fgSetupOrg is fgSetup with the person in a real organisation (returned) when
+// org is set: the default organisation has no settings layer to write.
+func fgSetupOrg(t *testing.T, a *acc, kind string, f *forgetest.Fake, org bool) (admin, member *client, tenant string) {
+	t.Helper()
 	admin = a.setup("root", pw)
 	admin.do("POST", "/api/admin/providers", fgBody(kind, f, nil)).want(t, 201, "")
-	member = a.addUser("tang", pw, "member")
+	member, tenant, _ = a.addPerson(t, admin, "tang", org)
 	f.AddUser("tang-h")
 	f.AddGroup("acme", map[string]int{"tang-h": forgetest.Owner})
 	connectForge(t, a, member, kind, f, "tang-h")
-	return admin, member
+	return admin, member, tenant
 }
 
 // connectForge plays the browser through the whole authorisation.

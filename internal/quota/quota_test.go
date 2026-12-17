@@ -39,7 +39,7 @@ func TestATenantsTotalsAreItsQuotaSettings(t *testing.T) {
 			t.Fatal("the defaults are no limits")
 		}
 		put := func(k string, v any) {
-			if err := set.SetTenant(ctx, store.DefaultTenantID, k, settings.Change{Site: true, HasSiteRule: true, SiteRule: &settings.Rule{Value: v}}); err != nil {
+			if _, err := set.SetSite(ctx, k, settings.Change{HasValue: true, Value: v}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -189,7 +189,7 @@ func TestSpaceLimitsAreThePersonsAndTheTenants(t *testing.T) {
 		if err := store.SetUserQuota(ctx, st.Q(), store.AllTenants(), "U1", Own{Spaces: n(4)}.Encode()); err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.set.SetTenant(ctx, store.DefaultTenantID, settings.QuotaSpaces, settings.Change{Site: true, HasSiteRule: true, SiteRule: &settings.Rule{Value: int64(9)}}); err != nil {
+		if _, err := svc.set.SetSite(ctx, settings.QuotaSpaces, settings.Change{HasValue: true, Value: int64(9)}); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := svc.SpaceLimits(ctx, u, store.DefaultTenantID); err != nil || got != (spaces.SpaceLimits{Person: 4, Tenant: 9}) {

@@ -21,7 +21,7 @@ func TestTheHomesPeopleCapCountsOnlyPersonalAccounts(t *testing.T) {
 			t.Fatalf("the fixture has no account of an organisation: %d of %d", personal, all)
 		}
 		home := func(n int64) {
-			f.root.do("PUT", "/api/admin/tenants/0000000000/settings/quota.people", map[string]any{"value": n}).want(t, 200, "")
+			f.root.do("PUT", "/api/admin/settings/quota.people", map[string]any{"value": n}).want(t, 200, "")
 		}
 		// The home's cap is the number of its own accounts: the organisations' accounts are not counted, so more
 		// accounts than that exist and an organisation still makes its own, under its own cap.

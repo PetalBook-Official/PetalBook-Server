@@ -7,7 +7,6 @@ import (
 
 	"petalbook.app/server/internal/forge/forgetest"
 	"petalbook.app/server/internal/settings"
-	"petalbook.app/server/internal/store"
 )
 
 const day = 24 * time.Hour
@@ -154,8 +153,9 @@ func TestAnUnsettledRequirementIsSettledByTheNextRebuild(t *testing.T) {
 	})
 }
 
-// The personal space is made local whatever the modes say, so an organisation
-// that leaves out the server does not stop its owner taking the remote off.
+// The personal space is made local whatever the modes say, so a site (the
+// default organisation follows it) that leaves out the server does not stop its
+// owner taking the remote off.
 func TestAPersonalSpaceMayLoseItsRemoteWhereTheOrganisationLeavesOutTheServer(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, fgOpts, func(t *testing.T, a *acc) {
@@ -163,7 +163,7 @@ func TestAPersonalSpaceMayLoseItsRemoteWhereTheOrganisationLeavesOutTheServer(t 
 		a.gl.AddRepo("acme", "wiki", true)
 		base := member.personalSpaceBase()
 		member.do("PUT", base+"/remote", map[string]any{"url": a.gl.URL + "/acme/wiki.git", "credential": map[string]any{"type": "connection", "provider": "gitlab", "via": "user"}}).want(t, 200, "")
-		admin.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/storage.mode", map[string]any{"value": "own", "lower": map[string]any{"mode": "restrict", "options": []string{"own"}}}).want(t, 200, "")
+		admin.do("PUT", "/api/admin/settings/storage.mode", map[string]any{"value": "own", "lower": map[string]any{"mode": "restrict", "options": []string{"own"}}}).want(t, 200, "")
 		member.do("DELETE", base+"/remote", nil).want(t, 204, "")
 	})
 }
@@ -172,7 +172,7 @@ func TestAPersonalSpaceMayLoseItsRemoteWhereTheOrganisationLeavesOutTheServer(t 
 func TestARemoteCannotBeRemovedWhereTheOrganisationLeavesOutTheServer(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, fgOpts, func(t *testing.T, a *acc) {
-		admin, member := fgSetup(t, a, "gitlab", a.gl)
+		admin, member, org := fgSetupOrg(t, a, "gitlab", a.gl, true)
 		mk := func(name string) string {
 			return member.do("POST", "/api/spaces", map[string]any{"name": name, "storage": fgSync("gitlab", map[string]any{"owner": "acme", "name": name, "create": true, "assets": false})}).want(t, 201, "").body["id"].(string)
 		}
@@ -181,7 +181,7 @@ func TestARemoteCannotBeRemovedWhereTheOrganisationLeavesOutTheServer(t *testing
 		a.gl.AddRepo("acme", "wiki", true)
 		member.do("DELETE", "/api/spaces/"+first+"/remote", nil).want(t, 204, "")
 		// The organisation's own rule, the site's staying open.
-		admin.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/storage.mode", map[string]any{"value": "own", "lower": map[string]any{"mode": "restrict", "options": []string{"own"}}}).want(t, 200, "")
+		admin.do("PUT", "/api/admin/tenants/"+org+"/settings/storage.mode", map[string]any{"value": "own", "lower": map[string]any{"mode": "restrict", "options": []string{"own"}}}).want(t, 200, "")
 		member.do("DELETE", "/api/spaces/"+second+"/remote", nil).want(t, 409, "remote_required")
 		// Someone exempt may.
 		if _, err := a.st.Q().Exec(t.Context(), `UPDATE users SET remote_exempt = 1 WHERE username = ?`, "tang"); err != nil {

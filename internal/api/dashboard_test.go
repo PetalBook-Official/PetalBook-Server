@@ -25,7 +25,7 @@ type dashFx struct {
 
 func newDashFx(t *testing.T, a *acc) *dashFx {
 	t.Helper()
-	f := &dashFx{newLimitFx(t, a)}
+	f := &dashFx{newLimitFxHome(t, a)}
 	f.rule(t, f.tenB, "features.tenantAudit", true)
 	ctx := context.Background()
 	exec := func(q string, args ...any) {

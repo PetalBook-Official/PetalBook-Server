@@ -60,6 +60,9 @@ var _ BillingWriter = (*Service)(nil)
 // none ready (Uncovered).
 func (s *Service) SetBilling(ctx context.Context, tenant, by string, rules map[string]*Rule) (Uncovered, error) {
 	none := Uncovered{Tenants: []store.UncoveredTenant{}}
+	if err := FollowsSite(tenant); err != nil {
+		return none, err
+	}
 	if _, ok := s.st.TenantRefOf(tenant); !ok {
 		return none, store.ErrNotFound
 	}
@@ -267,6 +270,9 @@ type KeyedRule struct {
 // the others and goes too (the owner's decision of 2026-11-27). It answers the
 // rules it cleared.
 func (s *Service) SetTenantPlan(ctx context.Context, tenant, planID string) (cleared []KeyedRule, err error) {
+	if err := FollowsSite(tenant); err != nil {
+		return nil, err
+	}
 	if _, ok := s.st.TenantRefOf(tenant); !ok {
 		return nil, store.ErrNotFound
 	}

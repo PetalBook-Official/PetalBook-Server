@@ -2,6 +2,7 @@ package settings_test
 
 import (
 	"testing"
+	"time"
 
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -13,7 +14,10 @@ import (
 func TestAutoCleanupRuleFollowsTheLayersAbove(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		s := setup(t, st)
-		tenant := store.DefaultTenantID
+		tenant := "T000000001"
+		if err := st.CreateTenant(ctx, store.Tenant{ID: tenant, Slug: "org", Name: "Org", Created: time.Now(), Updated: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
 		r, err := s.AutoCleanupRule(ctx, tenant)
 		if err != nil || r.Enabled || r.EnabledLocked || r.Days != 30 || r.DaysLocked || r.Max() != 365 || r.EnabledBy != "" || r.DaysBy != "" {
 			t.Fatalf("default: %+v %v", r, err)

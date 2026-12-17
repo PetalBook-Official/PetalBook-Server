@@ -142,11 +142,15 @@ func TestAuditOptionalCategoriesFollowTheirSettings(t *testing.T) {
 		if on["signins"] || !on["security"] || on["reads"] {
 			t.Fatalf("on: %v", on)
 		}
-		// A tenant may switch it back on for itself while the site only allows.
+		// Back on at the site, then off again: the home (the default organisation) follows the site, it has no switch of its own.
 		f.root.putSetting("audit.signins", true).want(t, 200, "")
-		f.root.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/audit.signins", map[string]any{"value": false}).want(t, 200, "")
 		signIn()
-		if logins() != before+1 {
+		if logins() != before+2 {
+			t.Fatal("a sign-in was not written with the category back on")
+		}
+		f.root.putSetting("audit.signins", false).want(t, 200, "")
+		signIn()
+		if logins() != before+2 {
 			t.Fatal("a sign-in was written for a tenant that turned them off")
 		}
 		// No setting exists for a core category to switch it off, and the

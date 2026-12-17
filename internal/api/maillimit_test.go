@@ -181,7 +181,7 @@ func TestSecurityMailIsCountedButNotCapped(t *testing.T) {
 		f := newTenFx(t, a)
 		srv := fakeMail(t)
 		enableMail(t, f.root, srv)
-		f.root.do("PUT", "/api/admin/tenants/"+store0+"/settings/rate.mailPerDay", map[string]any{"siteRule": map[string]any{"value": 1}}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/settings/rate.mailPerDay", map[string]any{"value": 1}).want(t, 200, "")
 		// A security message is the account's: the personal home's sender and allowance, whatever organisation the person is in.
 		f.memA.do("PATCH", "/api/account", map[string]any{"email": "mem@example.test"}).want(t, 200, "")
 		for range 3 {

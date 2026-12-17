@@ -206,7 +206,7 @@ func TestAHostThatCannotSyncPartiallyIsRefusedOnlyWhereThePolicySaysSoAndOnlyFor
 	t.Parallel()
 	eachForge(t, func(t *testing.T, a *acc, kind string, f *forgetest.Fake) {
 		f.NoPartial = true
-		admin, member := fgSetup(t, a, kind, f)
+		admin, member, org := fgSetupOrg(t, a, kind, f, true)
 		f.AddRepo("acme", "wiki", true)
 		mkSync := func(name string) result {
 			return member.do("POST", "/api/spaces", map[string]any{"name": name, "storage": fgSync(kind, map[string]any{"owner": "acme", "name": name, "create": true})})
@@ -242,7 +242,7 @@ func TestAHostThatCannotSyncPartiallyIsRefusedOnlyWhereThePolicySaysSoAndOnlyFor
 		admin.putSetting("storage.partial.unsupported", "allow").want(t, 200, "")
 		connect(local).want(t, 200, "")
 		member.do("DELETE", "/api/spaces/"+local+"/remote", nil)
-		admin.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/storage.partial.unsupported", map[string]any{"value": "refuse"}).want(t, 200, "")
+		admin.do("PUT", "/api/admin/tenants/"+org+"/settings/storage.partial.unsupported", map[string]any{"value": "refuse"}).want(t, 200, "")
 		connect(local).want(t, 409, "partial_unsupported")
 	})
 }

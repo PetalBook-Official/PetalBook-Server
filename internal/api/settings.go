@@ -29,7 +29,7 @@ func (s *server) failSetting(c *call, err error) {
 	switch se.Code {
 	case settings.CodeNotFound:
 		status = http.StatusNotFound
-	case settings.CodeConflict, settings.CodeLocked, settings.CodeRestricted, "mail_not_configured", "sso_only_with_registration", "needs_tenancy", "needs_mail", "welcome_too_large":
+	case settings.CodeConflict, settings.CodeLocked, settings.CodeRestricted, settings.CodeDefaultFollowsSite, "mail_not_configured", "sso_only_with_registration", "needs_tenancy", "needs_mail", "welcome_too_large":
 		status = http.StatusConflict
 	}
 	writeError(c.w, status, se.Code, se.Msg)
@@ -371,6 +371,10 @@ func (s *server) adminGetTenantSettings(c *call) {
 func (s *server) adminPutTenantSetting(c *call) {
 	t, ok := s.visibleTenant(c)
 	if !ok {
+		return
+	}
+	if err := settings.FollowsSite(t.ID); err != nil {
+		s.failSetting(c, err)
 		return
 	}
 	key := c.r.PathValue("key")

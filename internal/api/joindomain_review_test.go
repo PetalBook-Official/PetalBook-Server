@@ -14,8 +14,8 @@ import (
 
 // The requests' routes check features.domains of the tenant in the path: a
 // site administrator who has not entered a tenant's scope is refused for one
-// that has it off, and served for one that has it on, whatever the default
-// tenant (their own) has.
+// that has it off, and served for one that has it on, whatever another
+// tenant (the default organisation follows the site and has no switch of its own) has.
 func TestTheRequestsRoutesCheckThePathsTenantsFeature(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -24,9 +24,9 @@ func TestTheRequestsRoutesCheckThePathsTenantsFeature(t *testing.T) {
 			t.Helper()
 			f.root.do("PUT", "/api/admin/tenants/"+tenant+"/settings/features.domains", map[string]any{"value": on}).want(t, 200, "")
 		}
-		feature(store.DefaultTenantID, false)
+		feature(f.tenC, false)
 		f.root.do("GET", joinPath(f.tenB), nil).want(t, 200, "")
-		feature(store.DefaultTenantID, true)
+		feature(f.tenC, true)
 		feature(f.tenB, false)
 		f.root.do("GET", joinPath(f.tenB), nil).want(t, 403, "feature_off")
 		f.root.do("POST", joinPath(f.tenB)+"/"+fakeID+"/deny", nil).want(t, 403, "feature_off")

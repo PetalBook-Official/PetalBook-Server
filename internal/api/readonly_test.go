@@ -11,7 +11,6 @@ import (
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/spaces"
-	"petalbook.app/server/internal/store"
 )
 
 // A space becomes read only the moment its first owner's bytes go over their
@@ -200,7 +199,8 @@ func TestAnUploadThatWouldGoOverTheLimitIsRefusedBeforeItIsRead(t *testing.T) {
 		}
 		// The tenant's total is judged too.
 		root.do("PUT", "/api/admin/settings/quota.bytesPerPerson", map[string]any{"value": nil}).want(t, 200, "")
-		setTotals(t, root, store.DefaultTenantID, map[string]any{"bytes": int64(used) + 1000})
+		// The default organisation follows the site: its total is the site's own value.
+		root.do("PUT", "/api/admin/settings/quota.bytes", map[string]any{"value": int64(used) + 1000}).want(t, 200, "")
 		r = olive.upload(base, id, "big2.png", append(append([]byte{}, pngBytes...), []byte(strings.Repeat("x", 5000))...))
 		if r.code != 507 || r.body["scope"] != "tenant" {
 			t.Fatalf("%d %s", r.code, r.raw)
