@@ -1173,7 +1173,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		}
 	}
 	s.log.Info("signed in", "user", user.ID, "method", kind, "provider", slug)
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, User: user.ID, Username: user.Username, IP: ip, Detail: map[string]any{"method": kind, "provider": slug, "created": created}})
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: user.ID, User: user.ID, Username: user.Username, IP: ip, Detail: map[string]any{"method": kind, "provider": slug, "created": created}})
 	return out
 }
 

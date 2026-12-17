@@ -426,8 +426,13 @@ func (s *server) consoleOpened(c *call) {
 	if !s.consoles.first(who+"\x00"+tenant, s.now()) {
 		return
 	}
+	// The tenant's name is read from memory (knownTenant read it for the same request), as the slug is.
+	detail := map[string]any{"tenant": tenant}
+	if ref, ok := s.opt.Store.TenantRefOf(tenant); ok {
+		detail["slug"], detail["name"] = ref.Slug, ref.Name
+	}
 	s.audit(c, auth.AuditEvent{Kind: "tenant_console_opened", Actor: c.p.User.ID, Tenant: tenant, Capacity: c.scope.capacity,
-		Detail: map[string]any{"tenant": tenant}})
+		Detail: detail})
 }
 
 // tenant is the tenant the request acts in.
