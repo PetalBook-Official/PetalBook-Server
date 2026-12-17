@@ -47,9 +47,7 @@ CREATE TABLE tenants (
   created_by TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- The organisation's logo (3.9), kept like a person's picture
   -- (users.avatar_version): DATA/avatars/tenants/{id}.{png|webp}.
-  logo_version BIGINT NOT NULL DEFAULT 0,
-  -- The default organisation follows the site: no plan.
-  CHECK (id <> '0000000000' OR plan_id IS NULL)
+  logo_version BIGINT NOT NULL DEFAULT 0
 );
 -- What a person has made (orgCreation.perPerson counts it).
 CREATE INDEX tenants_created_by ON tenants(created_by) WHERE created_by <> '';
@@ -559,9 +557,7 @@ CREATE TABLE layered_settings (
   -- most 200 characters. Nothing reads or writes it through the API yet.
   note     TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (length(note) <= 200),
   PRIMARY KEY (layer, layer_id, key, source),
-  CHECK (ends IS NULL OR starts IS NULL OR ends > starts),
-  -- The default organisation has no layer of its own and no rule of the site's: it follows the site.
-  CHECK (layer = 'plan' OR layer_id <> '0000000000')
+  CHECK (ends IS NULL OR starts IS NULL OR ends > starts)
 );
 CREATE INDEX layered_settings_starts ON layered_settings(starts) WHERE starts IS NOT NULL;
 CREATE INDEX layered_settings_ends ON layered_settings(ends) WHERE ends IS NOT NULL;

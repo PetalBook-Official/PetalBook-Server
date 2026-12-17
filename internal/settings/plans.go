@@ -234,22 +234,24 @@ func (s *Service) checkPlanFor(ctx context.Context, tenant string, rules map[str
 // (store.DeletePlan).
 func (s *Service) ForgetPlan() { s.planGen.Add(1); s.siteGen.Add(1) }
 
-// PlanTenants says how many tenants have each plan, by plan id, from memory.
+// PlanTenants says how many tenants have each plan, by plan id, from memory. The
+// default organisation has none (it follows the site): one stored before does not count.
 func (s *Service) PlanTenants() map[string]int {
 	n := map[string]int{}
 	for _, id := range s.st.TenantIDs() {
-		if r, ok := s.st.TenantRefOf(id); ok && r.PlanID != "" {
+		if r, ok := s.st.TenantRefOf(id); ok && r.PlanID != "" && id != store.DefaultTenantID {
 			n[r.PlanID]++
 		}
 	}
 	return n
 }
 
-// TenantsOfPlan lists the ids of the tenants that have a plan, sorted.
+// TenantsOfPlan lists the ids of the tenants that have a plan, sorted (not the
+// default organisation, which follows the site).
 func (s *Service) TenantsOfPlan(planID string) []string {
 	out := []string{}
 	for _, id := range s.st.TenantIDs() {
-		if r, ok := s.st.TenantRefOf(id); ok && r.PlanID == planID {
+		if r, ok := s.st.TenantRefOf(id); ok && r.PlanID == planID && id != store.DefaultTenantID {
 			out = append(out, id)
 		}
 	}

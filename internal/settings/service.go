@@ -960,6 +960,9 @@ func (s *Service) affected(ctx context.Context, q store.Q, d *Def, lower *Lower)
 	}
 	n := 0
 	for _, r := range rows {
+		if r.LayerID == store.DefaultTenantID {
+			continue // a stray row: the default organisation follows the site
+		}
 		hit := false
 		if r.Value != "" {
 			if v, err := decode(r.Value); err == nil && v != nil && !l.AllowsOver(d, v, floor) {
