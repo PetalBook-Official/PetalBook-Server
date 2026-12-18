@@ -703,7 +703,7 @@ var accountReadme = strings.Join([]string{
 	"  memberships.json    你所属的组织及你的角色和所在的群组，以及你能访问的空间及你在其中的角色。",
 	"                      你拥有的空间会被标出，并附有在应用中导出该空间的地址：把它接在你访问 PetalBook 所用的网址之后",
 	"                      （例如 https://notes.example.com + /settings/general?space=ID#space-export-title）。",
-	"                      你申请时本次登录尚未登录过的组织（要求使用其单点登录的组织，或已停用的组织）只会列出名称，并标明 \"included\": false 及原因，",
+	"                      你申请时本次登录尚未登录过的组织（要求使用其单点登录的组织，或已停用的组织）只会列出其网址标识（slug），并标明 \"included\": false 及原因，",
 	"                      其数据、群组、空间和通知都不在其中：请先登录该组织，再重新申请账号数据，即可包含它。",
 	"  notifications.json  你的通知。",
 	"  sign-ins.json       你本人最近 90 天的登录和安全记录：时间、方式、地址、浏览器和结果，以及你当前仍有效的会话。不含他人的记录。",
