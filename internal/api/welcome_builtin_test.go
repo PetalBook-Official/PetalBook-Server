@@ -2,8 +2,10 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -237,6 +239,64 @@ func TestBuiltinWelcomeCallsAtOnceMakeOneSpace(t *testing.T) {
 		if made != 1 || spaceCount(t, a) != before+1 {
 			t.Fatalf("%d calls made a space; %d spaces were added", made, spaceCount(t, a)-before)
 		}
+		// One change of the setting, so one audit row, however many calls raced.
+		if n := auditCounts(t, root, "")["setting_changed"]; n != 1 {
+			t.Fatalf("%d setting_changed rows", n)
+		}
+	})
+}
+
+// A second site administrator, who is not a member of the space the server made, is answered as the first is.
+func TestBuiltinWelcomeAnotherSiteAdministratorGetsTheSameSpace(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		other := a.addUser("second", pw, "admin")
+		id := builtinSpaceID(root.do("POST", wlcBuiltin, nil).want(t, 201, ""))
+		root.putSetting(wlcKey, "").want(t, 200, "")
+		before := spaceCount(t, a)
+		r := other.do("POST", wlcBuiltin, nil).want(t, 200, "")
+		if r.body["created"] != false || builtinSpaceID(r) != id || spaceCount(t, a) != before {
+			t.Fatalf("second administrator: %s", r.raw)
+		}
+		if root.siteValue(wlcKey) != id {
+			t.Fatal("welcome.space is not set")
+		}
+	})
+}
+
+// A failure after the space is made: 503, the half made space is in the recycle bin, nothing is remembered or
+// set, and the next call makes a new space.
+func TestBuiltinWelcomeFailureLeavesNothingAndTheNextCallMakesTheSpace(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		before := spaceCount(t, a)
+		a.mgr.SetWelcomeFault(func(step string) error {
+			if step == "builtin_write" {
+				return errors.New("disk full")
+			}
+			return nil
+		})
+		root.do("POST", wlcBuiltin, nil).want(t, 503, "unavailable")
+		if spaceCount(t, a) != before {
+			t.Fatal("the half made space is still a space")
+		}
+		items := root.do("GET", "/api/admin/recycle?kind=space", nil).want(t, 200, "").body["items"].([]any)
+		if len(items) != 1 {
+			t.Fatalf("%d spaces in the recycle bin", len(items))
+		}
+		if _, ok, _ := store.GetSiteRecord(context.Background(), a.st.Q(), "welcome_builtin"); ok {
+			t.Fatal("the failed space is remembered")
+		}
+		if v := root.siteValue(wlcKey); v != "" && v != nil {
+			t.Fatalf("welcome.space is %v", v)
+		}
+		a.mgr.SetWelcomeFault(nil)
+		r := root.do("POST", wlcBuiltin, nil).want(t, 201, "")
+		if len(spacePaths(t, a, builtinSpaceID(r))) != 20 || spaceCount(t, a) != before+1 {
+			t.Fatalf("the next call: %s", r.raw)
+		}
 	})
 }
 
@@ -330,16 +390,19 @@ func coreWelcomeDir(t *testing.T) string {
 	return dir
 }
 
-// The copies in the binary are the files of Core's welcome/ directory, when that is in the module and has the
-// same language folders (a pinned version may name them differently: those are skipped).
+// The copies in the binary are the files of Core's welcome/ directory. A language folder Core has under the same
+// name is compared file by file. While Core still has the legacy en/ folder (and no en-US/), en-US is not compared:
+// that is logged, and the test fails as soon as Core has en-US but fewer than all 20 files were compared.
 func TestBuiltinWelcomePagesAreCoresFiles(t *testing.T) {
 	t.Parallel()
 	dir := coreWelcomeDir(t)
 	checked := 0
+	var missing []string
 	for _, lang := range welcomepages.Languages {
 		core, err := os.ReadDir(dir + "/" + lang)
 		if err != nil {
-			t.Logf("Core has no welcome/%s at this version: not compared", lang)
+			missing = append(missing, lang)
+			t.Logf("LOUD: Core has no welcome/%s at this version: %s is NOT compared", lang, lang)
 			continue
 		}
 		mine, err := welcomepages.Pages.ReadDir(lang)
@@ -362,6 +425,15 @@ func TestBuiltinWelcomePagesAreCoresFiles(t *testing.T) {
 		}
 	}
 	t.Logf("%d files compared with Core", checked)
+	if len(missing) > 0 {
+		if _, err := os.Stat(dir + "/en"); err == nil && slices.Equal(missing, []string{"en-US"}) {
+			return // the pinned Core still names it en/: nothing to compare yet
+		}
+		t.Fatalf("Core has no welcome/%v and no legacy en/ to explain it", missing)
+	}
+	if checked < 20 {
+		t.Fatalf("only %d of 20 files were compared with Core", checked)
+	}
 }
 
 // Every page of the set has a valid id of its own.

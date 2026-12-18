@@ -280,6 +280,8 @@ func (s *server) welcomeTemplateOf(ctx context.Context, id, console string) (*we
 // the audit row; the lock is left alone). 201 when the space was made, 200 when it was there already.
 func (s *server) adminWelcomeBuiltin(c *call) {
 	ctx := c.r.Context()
+	s.builtinWelcomeMu.Lock()
+	defer s.builtinWelcomeMu.Unlock()
 	var qe *spaces.QuotaError
 	in, created, err := s.spaces.MakeBuiltinWelcome(ctx, c.user().ID, s.callerLanguage(c))
 	switch {
@@ -309,10 +311,9 @@ func (s *server) adminWelcomeBuiltin(c *call) {
 		return
 	}
 	if now, _ := before.Site.Value.(string); now != in.ID {
-		if err := s.beforeWelcome(c, "", true, settings.WelcomeSpace, ch); err != nil {
-			s.failSetting(c, err)
-			return
-		}
+		// No beforeWelcome here: the space is the one the server made from its own pages, so the caller
+		// need not be a member of it (a second site administrator is not). The setting's own check still
+		// holds: it exists, is of the site's scope, and is within the caps.
 		if _, err := s.settings.SetSite(ctx, settings.WelcomeSpace, ch); err != nil {
 			s.failSetting(c, err)
 			return

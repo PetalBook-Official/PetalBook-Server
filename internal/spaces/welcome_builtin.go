@@ -79,6 +79,8 @@ func (m *Manager) MakeBuiltinWelcome(ctx context.Context, userID, lang string) (
 	if err != nil {
 		return Info{}, false, err
 	}
+	// From here the space exists: a client that goes away must not leave one nobody remembers.
+	ctx = context.WithoutCancel(ctx)
 	fail := func(cause error) (Info, bool, error) {
 		m.log.Error("could not make the built-in welcome space", "space", in.ID, "error", cause)
 		sc := store.AllTenants()
@@ -91,6 +93,9 @@ func (m *Manager) MakeBuiltinWelcome(ctx context.Context, userID, lang string) (
 		return fail(err)
 	} else if b.TenantID != store.DefaultTenantID {
 		return fail(fmt.Errorf("the space was made in organisation %s, not in the site's scope", b.TenantID))
+	}
+	if err := m.welcomeStep("builtin_write"); err != nil {
+		return fail(err)
 	}
 	sp, release, err := m.Acquire(ctx, in.ID)
 	if err != nil {
@@ -106,4 +111,11 @@ func (m *Manager) MakeBuiltinWelcome(ctx context.Context, userID, lang string) (
 		return fail(err)
 	}
 	return in, true, nil
+}
+
+// SetWelcomeFault sets a function that may fail a step of the welcome work (tests only).
+func (m *Manager) SetWelcomeFault(f func(step string) error) {
+	m.welcomeMu.Lock()
+	m.welcomeFault = f
+	m.welcomeMu.Unlock()
 }
