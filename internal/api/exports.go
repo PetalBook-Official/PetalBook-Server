@@ -205,7 +205,11 @@ func (s *server) adminCreateExport(c *call) {
 			ids = append(ids, src.Item)
 		}
 	}
-	detail := map[string]any{"export": e.ID, "spaces": ids, "history": req.History}
+	names := make([]string, 0, len(sources))
+	for _, src := range sources {
+		names = append(names, src.Name)
+	}
+	detail := map[string]any{"export": e.ID, "spaces": ids, "names": names, "history": req.History}
 	if approved != nil {
 		detail["approvedBy"], detail["approval"] = s.userRef(c.r.Context(), approved.Approver), approved.ID
 	}
@@ -240,7 +244,7 @@ func (s *server) adminListExports(c *call) {
 	if !ok {
 		return
 	}
-	rows, next, err := store.ListJobs(c.r.Context(), s.opt.Store.Q(), sc, store.JobFilter{Kinds: []string{store.JobExport}, After: q.Get("cursor"), Limit: limit})
+	rows, next, err := store.ListJobs(c.r.Context(), s.opt.Store.Q(), sc, store.JobFilter{Kinds: []string{store.JobExport}, NotCapacity: store.MemberCapacity, After: q.Get("cursor"), Limit: limit})
 	if errors.Is(err, store.ErrBadCursor) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "That cursor is not one this list gave.")
 		return
@@ -262,7 +266,8 @@ func (s *server) adminListExports(c *call) {
 
 func (s *server) exportFound(c *call) (*store.Job, bool) {
 	e, err := store.GetJob(c.r.Context(), s.opt.Store.Q(), c.reach(), c.r.PathValue("id"))
-	if err == nil && e.Kind != store.JobExport {
+	if err == nil && (e.Kind != store.JobExport || e.Capacity == store.MemberCapacity) {
+		// A person's own export of a space is theirs alone, whoever administers.
 		err = store.ErrNotFound
 	}
 	if errors.Is(err, store.ErrNotFound) {

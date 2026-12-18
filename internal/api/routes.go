@@ -545,6 +545,13 @@ var routeTable = []route{
 	// (the host decides). Not viewable: a view as a person never takes a file out.
 	{"GET", "/api/spaces/{space}/export/plan", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).PlanExport)},
 	{"GET", "/api/spaces/{space}/export", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetExport)},
+	// A person's export of a space made in the background, and their list of them (Core's docs/api.md, "Large exports as
+	// jobs"). A token neither asks for nor downloads one: a file is for a person with a session.
+	{"POST", "/api/spaces/{space}/exports", inSpace(perm.Read).always(), true, false, false, (*server).postSpaceExport},
+	{"GET", "/api/exports", signedIn.always(), true, false, false, (*server).listMyExports},
+	{"GET", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).getMyExport},
+	{"GET", "/api/exports/{id}/download", signedIn.always(), true, false, false, (*server).downloadMyExport},
+	{"DELETE", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).deleteMyExport},
 	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(withinQuota(shared((*localapi.Handlers).ImportMarkdown)))},
 
 	{"GET", "/api/spaces/{space}/pages/{id}/history", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetHistory)},

@@ -20,7 +20,16 @@ const JobExport = "export"
 type ExportParams struct {
 	Spaces  []ExportSource `json:"spaces"`
 	History bool           `json:"history,omitempty"`
+	// Format, when set, makes the export that of a person's space as the pages are
+	// downloaded (engine/export): "md" or "site", of Folder ("" for the whole
+	// space). Without it the export is the administration's full copy.
+	Format string `json:"format,omitempty"`
+	Folder string `json:"folder,omitempty"`
 }
+
+// MemberCapacity is the capacity of an export a person asked for in a space they
+// read: it is theirs alone, and the administration neither lists nor downloads it.
+const MemberCapacity = "member"
 
 // ExportResult is what an export job's result holds once it is done.
 type ExportResult struct {
@@ -114,4 +123,72 @@ func ExpiredExports(ctx context.Context, q Q, now time.Time, limit int) ([]*Job,
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+// MemberExportUse is what a person's exports of spaces take: how many are queued
+// or running (Active), how many are ready (Kept), and the bytes of the ready ones
+// and of those being written. Expired rows count until they are deleted.
+type MemberExportUse struct {
+	Active, Kept int
+	Bytes        int64
+}
+
+// MemberExportUseOf reads it from jobs_made_by.
+func MemberExportUseOf(ctx context.Context, q Q, user string) (u MemberExportUse, err error) {
+	rows, err := q.Query(ctx, `SELECT state, COUNT(*), COALESCE(SUM(bytes_done), 0) FROM jobs WHERE made_by = ? AND kind = 'export' AND capacity = ?
+		AND state IN ('queued', 'running', 'done') GROUP BY state`, user, MemberCapacity)
+	if err != nil {
+		return u, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var state string
+		var n int
+		var b int64
+		if err := rows.Scan(&state, &n, &b); err != nil {
+			return u, err
+		}
+		switch state {
+		case JobDone:
+			u.Kept += n
+			u.Bytes += b
+		default:
+			u.Active += n
+			u.Bytes += b
+		}
+	}
+	return u, rows.Err()
+}
+
+// ListMemberExports lists a person's exports of spaces, newest first, without
+// those they cancelled or that the server's stop interrupted.
+func ListMemberExports(ctx context.Context, q Q, user string, limit int) ([]*Job, error) {
+	rows, err := q.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE made_by = ? AND kind = 'export' AND capacity = ? AND state NOT IN ('cancelled', 'interrupted')
+		ORDER BY created DESC, id DESC LIMIT ?`, user, MemberCapacity, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// GetMemberExport is one of the person's own exports of spaces; ErrNotFound for
+// anyone else's, whoever asks.
+func GetMemberExport(ctx context.Context, q Q, user, id string) (*Job, error) {
+	return scanJob(q.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE id = ? AND made_by = ? AND kind = 'export' AND capacity = ?`, id, user, MemberCapacity))
+}
+
+// ExpireJobNow sets the end of a job's days to now, so that the next pass of the
+// sweeper deletes it (a cancelled export is not listed any more).
+func ExpireJobNow(ctx context.Context, q Q, id string, now time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE jobs SET expires = ? WHERE id = ?`, ms(now), id)
+	return err
 }

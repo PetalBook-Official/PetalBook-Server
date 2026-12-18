@@ -77,6 +77,10 @@ func tokenAllowed(rt route) bool {
 		if strings.HasSuffix(rt.pattern, "/draft") || strings.HasSuffix(rt.pattern, "/commit") {
 			return false
 		}
+		// An export made in the background is downloaded by a person with a session; a token cannot.
+		if rt.method == http.MethodPost && strings.HasSuffix(rt.pattern, "/exports") {
+			return false
+		}
 		return !rt.access.orSelf && !rt.access.membership && (rt.access.need == perm.Read || rt.access.need == perm.Write)
 	}
 	return tokenRoutes[rt.method+" "+rt.pattern]

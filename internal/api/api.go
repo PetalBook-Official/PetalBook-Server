@@ -70,6 +70,10 @@ type Options struct {
 	// ExportLimits are the limits of streamed exports; zero fields take the
 	// defaults (exports.go).
 	ExportLimits ExportLimits
+	// ExportCaps are the limits of exports made in the background (what a person
+	// may have queued, kept and stored, and what all may take); zero fields take
+	// the defaults, and Free the disk's free room of the data directory.
+	ExportCaps spaces.ExportCaps
 	// Store, Spaces and Drafts are required.
 	Store  *store.Store
 	Spaces *spaces.Manager
@@ -397,6 +401,12 @@ func New(opt Options) *Handler {
 	// storage.mode written before this server started, say) begins its grace
 	// period now, not when the rule was written.
 	if opt.Spaces != nil {
+		caps := opt.ExportCaps
+		if caps.Free == nil {
+			dir := opt.Spaces.DataDir()
+			caps.Free = func() (uint64, bool) { return diskFree(dir) }
+		}
+		opt.Spaces.SetExportCaps(caps)
 		if err := opt.Spaces.SettlePolicy(context.Background()); err != nil && opt.Logger != nil {
 			opt.Logger.Error("could not settle when the remote requirement took its form", "error", err)
 		}
@@ -721,6 +731,12 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		s.failHeir(w, hre)
 	case errors.Is(err, spaces.ErrExportsFull):
 		writeError(w, http.StatusInsufficientStorage, "exports_full", "The exports already take the room they may; delete some, or wait for them to expire.")
+	case errors.Is(err, spaces.ErrNoStorage):
+		writeError(w, http.StatusInsufficientStorage, "insufficient_storage", "The server has no room for another export right now. Try again later.")
+	case errors.Is(err, spaces.ErrExportPending):
+		writeError(w, http.StatusConflict, "export_pending", "You already have exports being made: wait for one to finish.")
+	case errors.Is(err, spaces.ErrExportLimit):
+		writeError(w, http.StatusConflict, "export_limit", "You keep as many exports as you may: delete one first.")
 	case errors.Is(err, spaces.ErrOwnerRequired):
 		writeError(w, http.StatusConflict, "owner_required", "Nobody who owned the space can be put back: name an owner.")
 	case errors.Is(err, store.ErrPeopleLimit):

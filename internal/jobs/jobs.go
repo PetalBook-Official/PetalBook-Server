@@ -65,6 +65,10 @@ type Class struct {
 	Name                 string
 	PerTenant, PerServer int
 	Own                  int
+	// Behind: a job of the class starts only while no job of the classes that
+	// have limits (bulk actions, exports of the administration and moves) is
+	// running: it waits its turn behind them, and they never wait for it.
+	Behind bool
 }
 
 // The classes, with the numbers the separate runners had.
@@ -88,6 +92,10 @@ var (
 	// At most two at once on the server, apart from the settings' limits: a burst
 	// of sign-ups neither waits behind an export nor holds one up.
 	Welcome = Class{Name: "welcome", Own: 2}
+	// ExportLow: a person's export of a space, made in the background. One at a
+	// time on the server, and only while the jobs of the limited classes have
+	// nothing running: the server's lowest priority.
+	ExportLow = Class{Name: "export.low", Own: 1, Behind: true}
 )
 
 // Handler runs the jobs of one kind.
@@ -823,6 +831,9 @@ func (r *Runner) take(cl Class, tenants []string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if perServer > 0 && r.server[group] >= perServer {
+		return false
+	}
+	if cl.Behind && r.server[limitedName] > 0 {
 		return false
 	}
 	per := r.tenant[cl.Name]

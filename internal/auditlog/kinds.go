@@ -249,6 +249,9 @@ var registered = []Kind{
 	{Name: "export_created", Category: Data},
 	{Name: "export_deleted", Category: Data},
 	{Name: "export_downloaded", Category: Data},
+	// An export made in the background (a person's export of a space) ended: ready, or failed.
+	{Name: "export_ready", Category: Data},
+	{Name: "export_failed", Category: Data},
 	{Name: "audit_downloaded", Category: Data},
 
 	// system: what the log says about itself.
