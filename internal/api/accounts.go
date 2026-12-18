@@ -52,9 +52,7 @@ type userResp struct {
 	Avatar *avatarResp `json:"avatar,omitempty"`
 	// Lang is the person's language: a tag of the language registry, or "" when
 	// it is not known yet (docs/api.md, "Languages").
-	// It is absent in single-user mode, where the engine's session has no such
-	// field yet.
-	Lang *string `json:"lang,omitempty"`
+	Lang *string `json:"lang"`
 }
 
 // toUser is the user as the API shows it. passkeyRequired is whether the
@@ -69,8 +67,8 @@ func (s *server) toUser(u store.User) userResp {
 		r.Tenant = s.toTenantRef(store.DefaultTenantID)
 		a := avatarOf(u)
 		r.Avatar = &a
-		r.Lang = &u.Lang
 	}
+	r.Lang = &u.Lang
 	return r
 }
 
@@ -145,9 +143,8 @@ func (s *server) session(c *call) (any, error) {
 		// DefaultLanguage is the default language in effect for the caller: that of
 		// the organisation the request acts in, else the site's (docs/api.md,
 		// "Languages").
-		// It is absent in single-user mode, where it is always en-US.
-		DefaultLanguage string `json:"defaultLanguage,omitempty"`
-	}{Mode: "single"}
+		DefaultLanguage string `json:"defaultLanguage"`
+	}{Mode: "single", DefaultLanguage: locale.Default}
 	if t := hostTenantOf(c.r.Context()); t != "" {
 		ref, _ := s.opt.Store.TenantRefOf(t)
 		out.Host = &sessionHostResp{Tenant: t, Slug: ref.Slug, Name: ref.Name, App: s.hosts.AppHost()}
