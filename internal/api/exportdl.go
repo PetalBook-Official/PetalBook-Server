@@ -121,14 +121,14 @@ func (s *server) exportsOpen(ctx context.Context, tenant string, canManage bool)
 
 // canExport is whether the person may download an export of the space, as the
 // list of spaces says it.
-func (s *server) canExport(in spaces.Info) bool {
+func (s *server) canExport(ctx context.Context, in spaces.Info) bool {
 	if s.single {
 		return true
 	}
 	if !in.Perms.Has(perm.Read) {
 		return false
 	}
-	ok, _, err := s.exportsOpen(context.Background(), in.TenantID, in.Perms.Has(perm.Manage))
+	ok, _, err := s.exportsOpen(ctx, in.TenantID, in.Perms.Has(perm.Manage))
 	return err == nil && ok
 }
 

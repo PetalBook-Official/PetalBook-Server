@@ -226,6 +226,7 @@ func TestExportPlacesAreTakenAndFreed(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		base := "/api/spaces/" + f.spaceA
+		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/audit.downloads", map[string]any{"value": true}).want(t, 200, "")
 		id := bigPage(t, f.admA, base)
 		srv := httptest.NewServer(a.h)
 		t.Cleanup(srv.Close)
@@ -279,8 +280,8 @@ func TestExportPlacesAreTakenAndFreed(t *testing.T) {
 				cut = true
 			}
 		}
-		if !cut && len(f.admA.audit(t, "page_downloaded")) > 0 {
-			t.Errorf("no cut row")
+		if !cut {
+			t.Errorf("no cut row among %d", len(f.admA.audit(t, "page_downloaded")))
 		}
 	})
 }
@@ -312,8 +313,8 @@ func TestExportRefusesATokenOfAnotherSpaceAndASuspendedMember(t *testing.T) {
 		f.memA.do("GET", dl, nil).want(t, 200, "")
 		suspend(t, a, f.tenA, f.userA)
 		for _, u := range []string{plan, dl} {
-			if got := f.memA.do("GET", u, nil); got.code == 200 {
-				t.Errorf("a suspended member exports: %d", got.code)
+			if got := f.memA.do("GET", u, nil); got.code != 404 {
+				t.Errorf("a suspended member exports: %d %s", got.code, got.raw)
 			}
 		}
 	})
