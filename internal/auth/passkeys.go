@@ -512,10 +512,9 @@ func (s *Service) PasskeyRegisterFinish(ctx context.Context, p *Principal, cerem
 	// hold; a hold for a new password is lifted only by choosing one (the
 	// routes refuse a passkey in it already; this is the second lock).
 	if p.Held && p.HeldBy == "" {
-		if err := store.ReleaseSession(ctx, s.st.Q(), p.SessionID); err != nil {
+		if err := s.releaseHeld(ctx, p); err != nil {
 			return nil, err
 		}
-		s.releaseHold(p.SessionID)
 	}
 	rows, err := store.ListPasskeys(ctx, s.st.Q(), p.User.ID)
 	if err != nil {
