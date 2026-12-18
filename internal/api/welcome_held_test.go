@@ -59,8 +59,10 @@ func TestTheSignInStepsRunWhenANewPasswordLiftsTheHold(t *testing.T) {
 		rec := recordSignIns(a)
 
 		c := a.newClient("")
-		c.headers["Accept-Language"] = "zh-CN,zh;q=0.9"
+		c.headers["Accept-Language"] = "en"
 		c.do("POST", "/api/login", map[string]any{"identifier": "newbie", "password": temp}).want(t, 200, "")
+		// The request that lifts the hold names the language, whatever the sign-in did.
+		c.headers["Accept-Language"] = "zh-CN,zh;q=0.9"
 		if h := c.do("GET", "/api/session", nil).body["hold"]; h != "password" {
 			t.Fatalf("hold %v", h)
 		}
@@ -130,8 +132,9 @@ func TestTheSignInStepsRunWhenAFirstPasskeyLiftsTheHold(t *testing.T) {
 		admin.do("PATCH", "/api/users/"+tid, map[string]any{"passkeyRequired": true}).want(t, 200, "")
 		rec := recordSignIns(a)
 		c := a.newClient("")
-		c.headers["Accept-Language"] = "zh-CN"
+		c.headers["Accept-Language"] = "en"
 		c.do("POST", "/api/login", good("tang")).want(t, 200, "")
+		c.headers["Accept-Language"] = "zh-CN"
 		if h := c.do("GET", "/api/session", nil).body["hold"]; h != "passkey" {
 			t.Fatalf("hold %v", h)
 		}

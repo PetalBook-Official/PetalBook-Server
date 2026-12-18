@@ -68,3 +68,28 @@ func TestTheDisabledRecordsOfAPersonAreForgottenOnEnabling(t *testing.T) {
 		}
 	})
 }
+
+// Lifting a hold says whether this call lifted it: the second of two lifts of
+// one session, and a lift of no session, say no.
+func TestReleaseSessionSaysWhetherItLiftedTheHold(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "u1", "kazuha", "admin")
+		now := time.UnixMilli(time.Now().UnixMilli()).UTC()
+		if err := store.InsertSession(ctx, st.Q(), store.Session{ID: "held", UserID: "u1", Created: now, LastUsed: now, Held: true}); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []bool{true, false} {
+			got, err := store.ReleaseSession(ctx, st.Q(), "held")
+			if err != nil || got != want {
+				t.Fatalf("lift %d: %v %v, want %v", i+1, got, err, want)
+			}
+		}
+		if s, _, err := store.LookupSession(ctx, st.Q(), "held"); err != nil || s.Held {
+			t.Fatalf("%+v %v", s, err)
+		}
+		if got, err := store.ReleaseSession(ctx, st.Q(), "none"); err != nil || got {
+			t.Fatalf("no such session: %v %v", got, err)
+		}
+	})
+}
