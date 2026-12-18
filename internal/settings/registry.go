@@ -78,9 +78,8 @@ const (
 	// ExportsMembers is who may download an export of a space (Core's docs/api.md,
 	// "Exports and downloads"): the people who can read it (ExportReaders), only
 	// those who manage it (ExportManagers), or nobody (ExportOff). Each value is
-	// stricter than the one before; a tenant may only tighten the site's. Site,
-	// tenant and space layers, as publishing.site; the space's own value has no
-	// stored form yet, so a space follows the layers above.
+	// stricter than the one before; a tenant may only tighten the site's. Site and
+	// tenant layers only: what the organization allows applies to every space in it.
 	ExportsMembers = "exports.members"
 	// DropMaxBytes is how much one person's drop area may hold in all, and
 	// DropMaxFileBytes the largest file in it. Site only: the drop area belongs to
@@ -429,7 +428,7 @@ func baseDefinitions() []*Def {
 		// How long one export is kept is set when it is made, for the tenant that
 		// asked: a site administrator may force it for one tenant. The room of all
 		// exports together is the server's disk.
-		{Key: ExportsMembers, Kind: Choice, Layers: []Layer{Site, Tenant, Space}, Default: ExportReaders, Choices: []string{ExportReaders, ExportManagers, ExportOff}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: ExportsMembers, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: ExportReaders, Choices: []string{ExportReaders, ExportManagers, ExportOff}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: ExportsDays, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(7), Min: 1, Max: 365, Lower: Lower{Mode: Allow}},
 		{Key: ExportsMaxBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(20 << 30), Min: 1 << 20, Max: 1 << 50, Lower: Lower{Mode: Allow},
 			ServerWide: "the room all exports take together on the server's disk"},

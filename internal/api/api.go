@@ -223,6 +223,7 @@ type server struct {
 	// exportSlots counts the exports being sent; exportLimits are what one may
 	// hold and how many are sent at once (exports.go).
 	exportSlots  exportSlots
+	planSlots    exportSlots
 	exportLimits ExportLimits
 	// jobs runs the background jobs (internal/jobs; the bulk jobs, see
 	// bulk.go).

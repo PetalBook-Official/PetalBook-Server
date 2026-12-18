@@ -25,6 +25,11 @@ const (
 	// sent at once.
 	DefaultExportPerPerson  = 1
 	DefaultExportServerWide = 2
+	// DefaultExportPlansPerPerson and DefaultExportPlansServerWide are how many plans
+	// are worked out at once: a plan reads the pages (up to the limits), so it has a
+	// small place of its own, beside the downloads.
+	DefaultExportPlansPerPerson  = 2
+	DefaultExportPlansServerWide = 4
 )
 
 // ExportLimits are the limits of streamed exports; a field of zero is the default.
@@ -33,6 +38,9 @@ type ExportLimits struct {
 	Bytes      int64
 	PerPerson  int
 	ServerWide int
+	// PlansPerPerson and PlansServerWide are the same for plans.
+	PlansPerPerson  int
+	PlansServerWide int
 }
 
 func (l ExportLimits) withDefaults() ExportLimits {
@@ -48,6 +56,12 @@ func (l ExportLimits) withDefaults() ExportLimits {
 	if l.ServerWide <= 0 {
 		l.ServerWide = DefaultExportServerWide
 	}
+	if l.PlansPerPerson <= 0 {
+		l.PlansPerPerson = DefaultExportPlansPerPerson
+	}
+	if l.PlansServerWide <= 0 {
+		l.PlansServerWide = DefaultExportPlansServerWide
+	}
 	return l
 }
 
@@ -59,13 +73,13 @@ type exportSlots struct {
 }
 
 // take reserves a place for the person; release gives it back.
-func (e *exportSlots) take(user string, l ExportLimits) (release func(), ok bool) {
+func (e *exportSlots) take(user string, perPerson, serverWide int) (release func(), ok bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.byUser == nil {
 		e.byUser = map[string]int{}
 	}
-	if e.total >= l.ServerWide || e.byUser[user] >= l.PerPerson {
+	if e.total >= serverWide || e.byUser[user] >= perPerson {
 		return nil, false
 	}
 	e.total++
@@ -128,6 +142,11 @@ func (h serverHost) ExportAllowed(c *localapi.Call) (export.Limits, error) {
 		// The route is not viewable, so this is not reached; a view as a person never exports.
 		return export.Limits{}, &exportForbiddenError{}
 	}
+	if sc := callOf(c); sc.sp != nil && sc.sp.Info.Viewing {
+		// An administrator's view of a space they are not in is a read, not a way to take a
+		// copy, and a copy would leave no row: the administrators' exports are for that.
+		return export.Limits{}, &exportForbiddenError{}
+	}
 	tenant := c.Space.Tenant
 	if tenant == "" {
 		tenant = c.Tenant
@@ -143,12 +162,17 @@ func (h serverHost) ExportAllowed(c *localapi.Call) (export.Limits, error) {
 	return export.Limits{MaxFiles: l.Files, MaxBytes: l.Bytes}, nil
 }
 
-// ExportSlot reserves the person's place among the exports being sent.
-func (h serverHost) ExportSlot(c *localapi.Call) (func(), bool) {
+// ExportSlot reserves the person's place among the exports being sent, or among
+// the plans being worked out.
+func (h serverHost) ExportSlot(c *localapi.Call, plan bool) (func(), bool) {
 	if h.s.single {
 		return func() {}, true
 	}
-	return h.s.exportSlots.take(c.UserID, h.s.exportLimits)
+	l := h.s.exportLimits
+	if plan {
+		return h.s.planSlots.take(c.UserID, l.PlansPerPerson, l.PlansServerWide)
+	}
+	return h.s.exportSlots.take(c.UserID, l.PerPerson, l.ServerWide)
 }
 
 // Exported writes the audit row of a download: one for a page (the downloads
@@ -162,17 +186,17 @@ func (h serverHost) Exported(c *localapi.Call, ev localapi.ExportEvent) {
 	}
 	info := &sc.sp.Info
 	if info.Viewing {
-		return
+		return // refused before: ExportAllowed
 	}
 	tenant := info.TenantID
 	if tenant == "" {
 		tenant = sc.tenant()
 	}
 	kind := "export_created"
-	detail := map[string]any{"space": info.ID, "scope": ev.Scope, "folder": ev.Folder, "format": ev.Format, "files": ev.Files, "bytes": ev.Bytes, "streamed": true}
+	detail := map[string]any{"space": info.ID, "scope": ev.Scope, "folder": ev.Folder, "format": ev.Format, "files": ev.Files, "bytes": ev.Bytes, "sent": ev.Sent, "outcome": ev.Outcome, "streamed": true}
 	if ev.Scope == "page" {
 		kind = "page_downloaded"
-		detail = map[string]any{"space": info.ID, "page": ev.Page, "format": ev.Format}
+		detail = map[string]any{"space": info.ID, "page": ev.Page, "format": ev.Format, "sent": ev.Sent, "outcome": ev.Outcome}
 	}
 	if !s.auth.AuditWanted(tenant, kind) {
 		return
