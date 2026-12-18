@@ -138,7 +138,7 @@ func TestDailyFromTheAdministrators(t *testing.T) {
 		put("zh", "山色空蒙雨亦奇\t苏轼\n\n行到水穷处\n", "lines")
 		put("en", "Stay hungry\tJobs\nStay foolish\nBe kind", "lines")
 		code, r = put("", "For any language", "lines")
-		if code != 200 || r["lines"].(map[string]any)["total"] != float64(6) || r["lines"].(map[string]any)["byLang"].(map[string]any)["en"] != float64(3) {
+		if code != 200 || r["lines"].(map[string]any)["total"] != float64(6) || r["lines"].(map[string]any)["byLang"].(map[string]any)["en-US"] != float64(3) {
 			t.Fatalf("%d %v", code, r)
 		}
 		zh := map[string]bool{"山色空蒙雨亦奇": true, "行到水穷处": true}
@@ -176,7 +176,7 @@ func TestDailyFromTheAdministrators(t *testing.T) {
 			t.Errorf("skip over three lines: %v", enSeen)
 		}
 		// Taking the lines of a language away: it falls back.
-		if code, r := adm("DELETE", "/api/admin/daily/lines?lang=en", nil); code != 200 || r["lines"].(map[string]any)["byLang"].(map[string]any)["en"] != nil {
+		if code, r := adm("DELETE", "/api/admin/daily/lines?lang=en", nil); code != 200 || r["lines"].(map[string]any)["byLang"].(map[string]any)["en-US"] != nil {
 			t.Fatalf("%d %v", code, r)
 		}
 		if txt := quoteText(quoteOf(t, viewer, base, day+"&lang=en")); txt != "For any language" {
@@ -185,7 +185,7 @@ func TestDailyFromTheAdministrators(t *testing.T) {
 		// Markdown: cut at the rules, or at the blank lines.
 		put("en", "First one\nsecond line of it\n---\nSecond\n---\n\n", "markdown")
 		put("de", "Eins\n\nZwei\n\n\nDrei", "markdown")
-		if _, r := adm("GET", "/api/admin/daily", nil); r["lines"].(map[string]any)["byLang"].(map[string]any)["en"] != float64(2) || r["lines"].(map[string]any)["byLang"].(map[string]any)["de"] != float64(3) {
+		if _, r := adm("GET", "/api/admin/daily", nil); r["lines"].(map[string]any)["byLang"].(map[string]any)["en-US"] != float64(2) || r["lines"].(map[string]any)["byLang"].(map[string]any)["de-DE"] != float64(3) {
 			t.Fatalf("%v", r)
 		}
 		// The space leaves the default.
@@ -274,7 +274,7 @@ func TestDailyLangIsChecked(t *testing.T) {
 			t.Errorf("%s: %d %s", l, code, raw)
 		}
 	}
-	for _, l := range []string{"en", "zh-CN", "EN", "", "zh-Hans", "pt-br", "en-GB"} {
+	for _, l := range []string{"en", "zh-CN", "EN", "", "zh-CN", "pt-br", "en-GB"} {
 		if code, _, raw := f.do("GET", base+"/daily?date=2026-11-23&lang="+l, nil); code != 200 {
 			t.Errorf("%s: %d %s", l, code, raw)
 		}
@@ -296,7 +296,7 @@ func TestDailySettingsPerLanguageThroughTheAPI(t *testing.T) {
 		t.Fatalf("%d %v", code, r)
 	}
 	d := r["daily"].(map[string]any)
-	if d["zh-Hans"].(map[string]any)["folder"] != "zh" || d["en-US"].(map[string]any)["folder"] != "en" || d["folder"] != nil {
+	if d["zh-CN"].(map[string]any)["folder"] != "zh" || d["en-US"].(map[string]any)["folder"] != "en" || d["folder"] != nil {
 		t.Fatalf("%v", r)
 	}
 	if code, g := c("GET", base+"/daily/settings", nil); code != 200 || fmt.Sprint(g) != fmt.Sprint(r) {
@@ -405,7 +405,7 @@ func TestAdministratorsConfigureExternalInterfaces(t *testing.T) {
 		}
 		x.choose("any")
 		first := quoteOf(t, x.viewer, x.base, "date=2026-11-23&lang=en")
-		if quoteText(first) != "quote 1 in en" || first["quote"].(map[string]any)["link"] != "https://example.org/q/id1" || qs.key.Load() != "key-one" {
+		if quoteText(first) != "quote 1 in en-US" || first["quote"].(map[string]any)["link"] != "https://example.org/q/id1" || qs.key.Load() != "key-one" {
 			t.Fatalf("%v (header %v)", first, qs.key.Load())
 		}
 		// A change that leaves the header out of its value keeps it; one that leaves the header out removes it.
@@ -488,13 +488,13 @@ func TestAdministratorsConfigureExternalInterfaces(t *testing.T) {
 			t.Fatalf("%d", code)
 		}
 		// The list of languages is the administrators' own: BCP 47 tags in canonical form.
-		if got := siteSettingOf(t, x.adm, "daily.languages"); fmt.Sprint(got) != "[zh-Hans en]" {
+		if got := siteSettingOf(t, x.adm, "daily.languages"); fmt.Sprint(got) != "[zh-CN en-US]" {
 			t.Fatalf("%v", got)
 		}
-		if code, r := x.adm("PUT", "/api/admin/settings/daily.languages", map[string]any{"value": []any{"zh", "en", "ja", "EN", "pt-br", "ZH-hant"}}); code != 200 || fmt.Sprint(asMap(r["site"])["value"]) != "[zh-Hans en ja pt-BR zh-Hant]" {
+		if code, r := x.adm("PUT", "/api/admin/settings/daily.languages", map[string]any{"value": []any{"zh", "en", "ja", "EN", "pt-br", "ZH-hant"}}); code != 200 || fmt.Sprint(asMap(r["site"])["value"]) != "[zh-CN en-US ja-JP pt-BR zh-TW]" {
 			t.Fatalf("%d %v", code, r["site"])
 		}
-		if _, pr := x.own("GET", x.base+"/daily/prefs", nil); fmt.Sprint(pr["languages"]) != "[zh-Hans en ja pt-BR zh-Hant]" {
+		if _, pr := x.own("GET", x.base+"/daily/prefs", nil); fmt.Sprint(pr["languages"]) != "[zh-CN en-US ja-JP pt-BR zh-TW]" {
 			t.Fatalf("%v", pr["languages"])
 		}
 		for _, bad := range []any{[]any{"chinese!"}, []any{"cn"}, []any{"english"}, []any{"zh_CN"}, []any{"en", ""}} {
@@ -508,7 +508,7 @@ func TestAdministratorsConfigureExternalInterfaces(t *testing.T) {
 			}
 		}
 		code, r = x.adm("GET", "/api/admin/daily", nil)
-		if fmt.Sprint(r["knownLanguages"].([]any)[0]) != "map[english:Chinese (Simplified) name:中文（简体） tag:zh-Hans]" {
+		if fmt.Sprint(r["knownLanguages"].([]any)[0]) != "map[english:Chinese (Simplified) name:简体中文 tag:zh-CN]" {
 			t.Errorf("%v", r["knownLanguages"].([]any)[0])
 		}
 		if len(r["apis"].([]any)) != 0 {
@@ -533,7 +533,7 @@ func TestAdministratorsTryAnInterface(t *testing.T) {
 		var r map[string]any
 		// An interface that is not saved can be tried, the secret never comes back.
 		code, r = try(body)
-		if code != 200 || r["ok"] != true || r["status"] != float64(200) || !strings.Contains(r["raw"].(string), "quote 1 in en") || r["quote"].(map[string]any)["text"] != "quote 1 in en" ||
+		if code != 200 || r["ok"] != true || r["status"] != float64(200) || !strings.Contains(r["raw"].(string), "quote 1 in en-US") || r["quote"].(map[string]any)["text"] != "quote 1 in en-US" ||
 			r["quote"].(map[string]any)["link"] != "https://example.org/q/id1" || strings.Contains(fmt.Sprint(r), "key-try") || qs.key.Load() != "key-try" {
 			t.Fatalf("%d %v", code, r)
 		}
@@ -606,7 +606,7 @@ func TestAdministratorsTryAnInterface(t *testing.T) {
 		if code, r := x.putAPI("saved", same); code != 200 {
 			t.Fatalf("%d %v", code, r)
 		}
-		if code, r := try(same); code != 200 || r["ok"] != true || qs.key.Load() != "key-saved" || r["quote"].(map[string]any)["link"] != "https://example.org/en/id1" {
+		if code, r := try(same); code != 200 || r["ok"] != true || qs.key.Load() != "key-saved" || r["quote"].(map[string]any)["link"] != "https://example.org/en-US/id1" {
 			t.Fatalf("%d %v", code, r)
 		}
 		// A service that is down, an address that is not allowed, an interface that is not valid.
@@ -670,7 +670,7 @@ func TestAdministratorsSaveAtOnce(t *testing.T) {
 		}()
 		wg.Wait()
 		_, r := x.adm("GET", "/api/admin/daily", nil)
-		if langs := siteSettingOf(t, x.adm, "daily.languages"); len(r["apis"].([]any)) != n || fmt.Sprint(langs) != "[zh-Hans en ja]" {
+		if langs := siteSettingOf(t, x.adm, "daily.languages"); len(r["apis"].([]any)) != n || fmt.Sprint(langs) != "[zh-CN en-US ja-JP]" {
 			t.Fatalf("changes were lost: %d interfaces, languages %v", len(r["apis"].([]any)), langs)
 		}
 	})

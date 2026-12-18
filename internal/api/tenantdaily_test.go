@@ -274,14 +274,14 @@ func TestTenantDailySourceSelection(t *testing.T) {
 		// 4. A failing interface of B is B's: its people get nothing, everybody else is not affected.
 		sb.fail.Store(true)
 		before := sb.hits.Load()
-		if tx, why := f.quote(t, f.mB, f.spB, "zh-Hans"); tx != "" || why != "unavailable" || sb.hits.Load() != before+1 {
+		if tx, why := f.quote(t, f.mB, f.spB, "zh-CN"); tx != "" || why != "unavailable" || sb.hits.Load() != before+1 {
 			t.Fatalf("a failing interface: %q %q", tx, why)
 		}
 		for _, c := range []struct {
 			c   *client
 			sid string
 		}{{f.mC, f.spC}, {f.mD, f.spA}} {
-			if tx, _ := f.quote(t, c.c, c.sid, "zh-Hans"); !strings.HasPrefix(tx, "SITE #") {
+			if tx, _ := f.quote(t, c.c, c.sid, "zh-CN"); !strings.HasPrefix(tx, "SITE #") {
 				t.Errorf("a failure of B reached another: %q", tx)
 			}
 		}
@@ -295,11 +295,11 @@ func TestTenantDailySourceSelection(t *testing.T) {
 		if tx, _ := f.quote(t, f.mC, f.spC, "en"); !strings.HasPrefix(tx, "C #") || sc.hits.Load() != 1 {
 			t.Fatalf("with a share of 1, the first ask did not go out: %q, %d", tx, sc.hits.Load())
 		}
-		if tx, why := f.quote(t, f.mC, f.spC, "zh-Hans"); tx != "" || why != "unavailable" || sc.hits.Load() != 1 {
+		if tx, why := f.quote(t, f.mC, f.spC, "zh-CN"); tx != "" || why != "unavailable" || sc.hits.Load() != 1 {
 			t.Fatalf("a request went out past the share: %q %q, %d", tx, why, sc.hits.Load())
 		}
 		// What the site's interfaces do is not the tenant's share, and the others' shares are their own.
-		if tx, _ := f.quote(t, f.mD, f.spA, "zh-Hans"); !strings.HasPrefix(tx, "SITE #") {
+		if tx, _ := f.quote(t, f.mD, f.spA, "zh-CN"); !strings.HasPrefix(tx, "SITE #") {
 			t.Errorf("%q", tx)
 		}
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenC+"/settings/rate.outboundPerMinute", map[string]any{"siteRule": nil}).want(t, 200, "")

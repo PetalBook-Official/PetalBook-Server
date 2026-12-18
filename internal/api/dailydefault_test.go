@@ -22,8 +22,8 @@ func TestSiteDefaultIsAnInterfaceForEachLanguage(t *testing.T) {
 	withExternal(t, func(x *extFixture) {
 		t := x.t
 		other := newQuoteServer(t)
-		zhAPI, enAPI := x.qs.api("zh-quotes", "zh-Hans"), other.api("en-quotes", "en")
-		zhAPI["langMap"] = map[string]any{"zh-Hans": "zh"}
+		zhAPI, enAPI := x.qs.api("zh-quotes", "zh-CN"), other.api("en-quotes", "en")
+		zhAPI["langMap"] = map[string]any{"zh-CN": "zh"}
 		for id, b := range map[string]map[string]any{"zh-quotes": zhAPI, "en-quotes": enAPI} {
 			if code, r := x.putAPI(id, b); code != 200 {
 				t.Fatalf("%d %v", code, r)
@@ -47,7 +47,7 @@ func TestSiteDefaultIsAnInterfaceForEachLanguage(t *testing.T) {
 				t.Errorf("%s: %d %v", l, code, r)
 			}
 		}
-		if code, r := setDefault(map[string]any{"zh": []any{"zh-quotes"}, "zh-Hans": []any{"en-quotes"}}); code != 400 {
+		if code, r := setDefault(map[string]any{"zh": []any{"zh-quotes"}, "zh-CN": []any{"en-quotes"}}); code != 400 {
 			t.Errorf("a language twice: %d %v", code, r)
 		}
 		if code, r := x.adm("PUT", "/api/admin/settings/daily.default", map[string]any{"value": map[string]any{"kind": "api", "apis": map[string]any{"": []any{"en-quotes"}}, "space": x.tm.sid}}); code != 400 {
@@ -60,7 +60,7 @@ func TestSiteDefaultIsAnInterfaceForEachLanguage(t *testing.T) {
 			t.Fatalf("a refused default was saved: %v", g)
 		}
 		code, r := setDefault(map[string]any{"": []any{"en-quotes"}, "zh": []any{"zh-quotes"}})
-		if d := asMap(valueOf(r)); code != 200 || d["kind"] != "api" || fmt.Sprint(d["apis"]) != "map[:[en-quotes] zh-Hans:[zh-quotes]]" {
+		if d := asMap(valueOf(r)); code != 200 || d["kind"] != "api" || fmt.Sprint(d["apis"]) != "map[:[en-quotes] zh-CN:[zh-quotes]]" {
 			t.Fatalf("%d %v", code, r)
 		}
 		// Nobody has chosen an interface, and the spaces may not: the default is the administrators' own.
@@ -71,7 +71,7 @@ func TestSiteDefaultIsAnInterfaceForEachLanguage(t *testing.T) {
 			x.t.Helper()
 			return quoteOf(t, x.viewer, x.base, "date=2026-11-23&lang="+lang)
 		}
-		for lang, want := range map[string]string{"zh-CN": "in zh", "zh-SG": "in zh", "zh": "in zh", "en": "in en", "en-GB": "in en", "fr": "in en"} {
+		for lang, want := range map[string]string{"zh-CN": "in zh", "zh-SG": "in zh", "zh": "in zh", "en": "in en-US", "en-GB": "in en-US", "fr": "in en-US"} {
 			r := read(lang)
 			if q := asMap(r["quote"]); q == nil || !strings.HasSuffix(q["text"].(string), want) || r["origin"] != "external" || r["page"] != nil {
 				t.Errorf("%s: %v", lang, r)
@@ -155,7 +155,7 @@ func TestDailyLanguagesAreCanonical(t *testing.T) {
 		t := x.t
 		ctx := context.Background()
 		st := x.a.st
-		if code, r := x.adm("PUT", "/api/admin/settings/daily.languages", map[string]any{"value": []any{"zh", "pt-br", "en"}}); code != 200 || fmt.Sprint(asMap(r["site"])["value"]) != "[zh-Hans pt-BR en]" {
+		if code, r := x.adm("PUT", "/api/admin/settings/daily.languages", map[string]any{"value": []any{"zh", "pt-br", "en"}}); code != 200 || fmt.Sprint(asMap(r["site"])["value"]) != "[zh-CN pt-BR en-US]" {
 			t.Fatalf("%d %v", code, r)
 		}
 		// The record of the daily text no longer holds them: they are the setting daily.languages.
@@ -163,20 +163,20 @@ func TestDailyLanguagesAreCanonical(t *testing.T) {
 			t.Fatalf("the record holds the languages: %s", raw)
 		}
 		// The lines of a language are written under its tag.
-		if code, r := x.adm("PUT", "/api/admin/daily/lines", map[string]any{"lang": "ZH-hans", "text": "新的一行\n另一行"}); code != 200 || asMap(asMap(r["lines"])["byLang"])["zh-Hans"] != float64(2) {
+		if code, r := x.adm("PUT", "/api/admin/daily/lines", map[string]any{"lang": "ZH-hans", "text": "新的一行\n另一行"}); code != 200 || asMap(asMap(r["lines"])["byLang"])["zh-CN"] != float64(2) {
 			t.Fatalf("%d %v", code, r)
 		}
 		if code, r := x.adm("PUT", "/api/admin/daily/lines", map[string]any{"lang": "en", "text": "an english line"}); code != 200 || r["lines"].(map[string]any)["total"] != float64(3) {
 			t.Fatalf("%d %v", code, r)
 		}
 		counts, _ := store.DailyLineCounts(ctx, st.Q())
-		if counts["zh-Hans"] != 2 || counts["en"] != 1 || len(counts) != 2 {
+		if counts["zh-CN"] != 2 || counts["en-US"] != 1 || len(counts) != 2 {
 			t.Fatalf("%v", counts)
 		}
 		if code, r := x.adm("PUT", "/api/admin/settings/daily.default", map[string]any{"value": map[string]any{"kind": "list"}}); code != 200 {
 			t.Fatalf("%d %v", code, r)
 		}
-		for lang, want := range map[string]string{"zh-CN": "新的一行", "zh-Hans": "新的一行", "en-GB": "an english line"} {
+		for lang, want := range map[string]string{"zh-CN": "新的一行", "zh-HK": "新的一行", "en-GB": "an english line"} {
 			got := quoteText(quoteOf(t, x.viewer, x.base, "date=2026-11-23&lang="+lang))
 			if lang == "en-GB" && got != want || lang != "en-GB" && got != "新的一行" && got != "另一行" {
 				t.Errorf("%s: %q", lang, got)
@@ -190,12 +190,12 @@ func TestDailyLanguagesAreCanonical(t *testing.T) {
 				t.Errorf("delete %s: %d %v", l, code, r)
 			}
 		}
-		// An interface in zh is in zh-Hans, and is chosen for readers of zh-CN.
-		if code, r := x.putAPI("zh-one", x.qs.api("zh-one", "zh")); code != 200 || asMap(asSlice(r["apis"])[0])["lang"] != "zh-Hans" {
+		// An interface in zh is in zh-CN, and is chosen for readers of zh-CN.
+		if code, r := x.putAPI("zh-one", x.qs.api("zh-one", "zh")); code != 200 || asMap(asSlice(r["apis"])[0])["lang"] != "zh-CN" {
 			t.Fatalf("%d %v", code, r)
 		}
 		x.choose("zh-one")
-		if got := quoteText(quoteOf(t, x.viewer, x.base, "date=2026-11-23&lang=zh-CN")); !strings.HasSuffix(got, "in zh-Hans") {
+		if got := quoteText(quoteOf(t, x.viewer, x.base, "date=2026-11-23&lang=zh-CN")); !strings.HasSuffix(got, "in zh-CN") {
 			t.Errorf("%q", got)
 		}
 		b := x.qs.api("bad", "cn")
@@ -214,13 +214,13 @@ func TestInterfaceLanguageMapping(t *testing.T) {
 	withExternal(t, func(x *extFixture) {
 		t := x.t
 		b := x.qs.api("mapped", "")
-		b["langMap"] = map[string]any{"zh-Hans": "zh", "zh-Hant": "zh-tw", "en": "en_US"}
+		b["langMap"] = map[string]any{"zh-CN": "zh", "zh-TW": "zh-tw", "en": "en_US"}
 		code, r := x.putAPI("mapped", b)
-		if got := asMap(r["apis"].([]any)[0]); code != 200 || fmt.Sprint(got["langMap"]) != "map[en:en_US zh-Hans:zh zh-Hant:zh-tw]" {
+		if got := asMap(r["apis"].([]any)[0]); code != 200 || fmt.Sprint(got["langMap"]) != "map[en-US:en_US zh-CN:zh zh-TW:zh-tw]" {
 			t.Fatalf("%d %v", code, r)
 		}
 		x.choose("mapped")
-		if code, r := x.adm("PUT", "/api/admin/settings/daily.languages", map[string]any{"value": []any{"zh-Hans", "zh-Hant", "en"}}); code != 200 {
+		if code, r := x.adm("PUT", "/api/admin/settings/daily.languages", map[string]any{"value": []any{"zh-CN", "zh-TW", "en"}}); code != 200 {
 			t.Fatalf("%d %v", code, r)
 		}
 		for lang, want := range map[string]string{"zh-CN": "in zh", "zh-TW": "in zh-tw", "en-GB": "in en_US"} {
@@ -229,11 +229,11 @@ func TestInterfaceLanguageMapping(t *testing.T) {
 			}
 		}
 		// A trial is asked in the mapped code too.
-		if code, r := x.adm("POST", "/api/admin/daily/try", map[string]any{"api": b, "lang": "zh-Hant", "date": "2026-11-23"}); code != 200 || !strings.Contains(fmt.Sprint(r["url"]), "lang=zh-tw") {
+		if code, r := x.adm("POST", "/api/admin/daily/try", map[string]any{"api": b, "lang": "zh-TW", "date": "2026-11-23"}); code != 200 || !strings.Contains(fmt.Sprint(r["url"]), "lang=zh-tw") {
 			t.Errorf("%d %v", code, r)
 		}
-		for name, m := range map[string]any{"a key that is no language": map[string]any{"chinese": "zh"}, "an empty code": map[string]any{"zh-Hans": ""},
-			"a long code": map[string]any{"zh-Hans": strings.Repeat("a", 36)}, "a bad code": map[string]any{"zh-Hans": "z h"}, "not a map": []any{"zh"}} {
+		for name, m := range map[string]any{"a key that is no language": map[string]any{"chinese": "zh"}, "an empty code": map[string]any{"zh-CN": ""},
+			"a long code": map[string]any{"zh-CN": strings.Repeat("a", 36)}, "a bad code": map[string]any{"zh-CN": "z h"}, "not a map": []any{"zh"}} {
 			c := x.qs.api("mapped", "")
 			c["langMap"] = m
 			if code, r := x.putAPI("mapped", c); code != 400 {
@@ -288,14 +288,14 @@ func TestBuiltInInterfaces(t *testing.T) {
 			t.Fatalf("%d %v", code, r)
 		}
 		h := asMap(ps[0])
-		if h["id"] != "hitokoto" || h["name"] != "一言" || fmt.Sprint(h["languages"]) != "[zh-Hans zh-Hant]" || h["site"] != "https://hitokoto.cn" || h["note"] == "" || h["enabled"] != false ||
+		if h["id"] != "hitokoto" || h["name"] != "一言" || fmt.Sprint(h["languages"]) != "[zh-CN zh-TW]" || h["site"] != "https://hitokoto.cn" || h["note"] == "" || h["enabled"] != false ||
 			h["refresh"] != "daily" || h["rps"] != float64(20) || h["skipNew"] != true {
 			t.Fatalf("%v", h)
 		}
-		if q := asMap(ps[1]); q["id"] != "zenquotes" || fmt.Sprint(q["languages"]) != "[en]" || q["rps"] != 0.1 || q["enabled"] != false || q["skipNew"] != false {
+		if q := asMap(ps[1]); q["id"] != "zenquotes" || fmt.Sprint(q["languages"]) != "[en-US]" || q["rps"] != 0.1 || q["enabled"] != false || q["skipNew"] != false {
 			t.Fatalf("%v", q)
 		}
-		if f := asMap(ps[2]); f["id"] != "favqs" || fmt.Sprint(f["languages"]) != "[en]" || f["rps"] != float64(1) || f["enabled"] != false {
+		if f := asMap(ps[2]); f["id"] != "favqs" || fmt.Sprint(f["languages"]) != "[en-US]" || f["rps"] != float64(1) || f["enabled"] != false {
 			t.Fatalf("%v", f)
 		}
 		// Only administrators; an unknown one is not found.
@@ -345,7 +345,7 @@ func TestBuiltInInterfaces(t *testing.T) {
 		if got := stub.hits["international.v1.hitokoto.cn"]; len(got) != 1 || got[0] != "/?max_length=80" || len(stub.hits) != 1 {
 			t.Fatalf("%v", stub.hits)
 		}
-		// A reader of English with both chosen is given the one made for English; one of zh-Hant, the one for it.
+		// A reader of English with both chosen is given the one made for English; one of zh-TW, the one for it.
 		if code, r := x.adm("PUT", "/api/admin/daily/providers/zenquotes", map[string]any{"enabled": true, "rps": 0.05}); code != 200 || asMap(asMap(r["providers"].([]any)[1]))["rps"] != 0.05 {
 			t.Fatalf("%d %v", code, r)
 		}
@@ -374,10 +374,10 @@ func TestBuiltInInterfaces(t *testing.T) {
 			"the source":  func(b map[string]any) { b["source"] = "other" },
 			"the author":  func(b map[string]any) { b["author"] = "other" },
 			"the link":    func(b map[string]any) { b["link"] = "https://evil.example/{uuid}" },
-			"the mapping": func(b map[string]any) { b["langMap"] = map[string]any{"zh-Hans": "zh"} },
+			"the mapping": func(b map[string]any) { b["langMap"] = map[string]any{"zh-CN": "zh"} },
 			"a header":    func(b map[string]any) { b["headers"] = []any{map[string]any{"name": "X-A", "value": "v"}} },
 		} {
-			b := map[string]any{"id": "hitokoto", "name": "一言", "lang": "zh-Hans", "url": "https://international.v1.hitokoto.cn/?max_length=80", "text": "hitokoto", "source": "from", "author": "from_who",
+			b := map[string]any{"id": "hitokoto", "name": "一言", "lang": "zh-CN", "url": "https://international.v1.hitokoto.cn/?max_length=80", "text": "hitokoto", "source": "from", "author": "from_who",
 				"link": "https://hitokoto.cn?uuid={uuid}", "enabled": true}
 			mod(b)
 			if code, r := x.putAPI("hitokoto", b); code != 400 || r["error"] != "builtin" {
@@ -407,7 +407,7 @@ func TestNoListOfHosts(t *testing.T) {
 		if code, r := x.adm("PUT", "/api/admin/settings/daily.hosts", map[string]any{"value": []any{"a.example"}}); code != 404 {
 			t.Fatalf("%d %v", code, r)
 		}
-		if code, r := x.adm("GET", "/api/admin/daily", nil); code != 200 || r["hosts"] != nil || fmt.Sprint(siteSettingOf(t, x.adm, "daily.languages")) != "[zh-Hans en]" {
+		if code, r := x.adm("GET", "/api/admin/daily", nil); code != 200 || r["hosts"] != nil || fmt.Sprint(siteSettingOf(t, x.adm, "daily.languages")) != "[zh-CN en-US]" {
 			t.Fatalf("%d %v", code, r)
 		}
 		// An interface works with no host saved anywhere, and a trial too.

@@ -56,7 +56,7 @@ func TestTenantTrialRefusedByTheHourCostsNothingAndSaysHowLong(t *testing.T) {
 			t.Fatalf("Retry-After %q is not the time left of the hour", r.resp.Header.Get("Retry-After"))
 		}
 		before := srv.hits.Load()
-		if tx, _ := f.quote(t, f.mC, f.spC, "zh-Hans"); !strings.HasSuffix(tx, "[H-fo-yek]") || srv.hits.Load() != before+1 {
+		if tx, _ := f.quote(t, f.mC, f.spC, "zh-CN"); !strings.HasSuffix(tx, "[H-fo-yek]") || srv.hits.Load() != before+1 {
 			t.Fatalf("the share was spent by a refused trial: %q (%d requests, was %d)", tx, srv.hits.Load(), before)
 		}
 	})
