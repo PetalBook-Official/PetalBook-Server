@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/store"
@@ -23,13 +24,30 @@ type limitFx struct {
 	pagesA, pagB string
 }
 
-func newLimitFx(t *testing.T, a *acc) *limitFx {
+// newLimitFx makes tenant A a real organisation: the default organisation has
+// no settings layer of its own, and these tests write the rules of a tenant.
+func newLimitFx(t *testing.T, a *acc) *limitFx { return newLimitFxIn(t, a, false) }
+
+// newLimitFxHome keeps A as the default organisation, for tests that read and
+// do not write its rules.
+func newLimitFxHome(t *testing.T, a *acc) *limitFx { return newLimitFxIn(t, a, true) }
+
+func newLimitFxIn(t *testing.T, a *acc, home bool) *limitFx {
 	t.Helper()
 	f := &limitFx{a: a, root: a.setup("root", pw), tenA: store.DefaultTenantID}
 	f.root.putSetting("features.tenancy", true).want(t, 200, "")
+	var mem *client
+	if home {
+		mem = a.addUser("mem", pw, "member")
+	} else {
+		var admA *client
+		f.tenA, admA = auditTenant(t, a, f.root, "initech")
+		inv := admA.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "").body["token"].(string)
+		mem = a.newClient("")
+		mem.do("POST", "/api/invites/accept", map[string]any{"token": inv, "username": "mem", "name": "mem", "password": pw}).want(t, 201, "")
+	}
 	f.tenB, f.admB = auditTenant(t, a, f.root, "globex")
 	admB := f.admB
-	mem := a.addUser("mem", pw, "member")
 	f.cookA = mem
 	f.sidA = mem.do("POST", "/api/spaces", map[string]any{"name": "A"}).want(t, 201, "").body["id"].(string)
 	f.sidB = admB.do("POST", "/api/spaces", map[string]any{"name": "B"}).want(t, 201, "").body["id"].(string)
@@ -258,4 +276,43 @@ func TestAnExportHasTheCountsStillInMemory(t *testing.T) {
 			t.Fatalf("%d %q", code, raw)
 		}
 	})
+}
+
+// orgFx is a real organisation with a member and a space of the member's: the
+// default organisation has no settings layer of its own, so a test of a
+// tenant's layer, rules or plan needs another one.
+type orgFx struct {
+	id       string
+	adm, mem *client
+	sid      string
+}
+
+// newOrgFx makes the organisation slug (turning tenancy on) with a member "mem-<slug>" and a space.
+func newOrgFx(t *testing.T, a *acc, root *client, slug string) orgFx {
+	t.Helper()
+	root.putSetting("features.tenancy", true).want(t, 200, "")
+	id, adm := auditTenant(t, a, root, slug)
+	inv := adm.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "").body["token"].(string)
+	mem := a.newClient("")
+	mem.do("POST", "/api/invites/accept", map[string]any{"token": inv, "username": "mem-" + slug, "name": "mem-" + slug, "password": pw}).want(t, 201, "")
+	sid := mem.do("POST", "/api/spaces", map[string]any{"name": "S"}).want(t, 201, "").body["id"].(string)
+	return orgFx{id: id, adm: adm, mem: mem, sid: sid}
+}
+
+// addPerson makes a signed-in member: of the default organisation, or when org
+// is set of a new real organisation "org" (its id is returned).
+func (a *acc) addPerson(t *testing.T, root *client, username string, org bool) (person *client, tenant string, orgAdmin *client) {
+	t.Helper()
+	if !org {
+		return a.addUser(username, pw, "member"), store.DefaultTenantID, nil
+	}
+	root.putSetting("features.tenancy", true).want(t, 200, "")
+	id, adm := auditTenant(t, a, root, "org")
+	if _, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: username, Role: "member", Password: pw, TenantID: id}); err != nil {
+		t.Fatal(err)
+	}
+	c := a.newClient("")
+	c.do("POST", "/api/login", map[string]any{"identifier": username, "password": pw}).want(t, 200, "")
+	a.clock.Advance(time.Second)
+	return c, id, adm
 }

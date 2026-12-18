@@ -378,13 +378,10 @@ func (s *server) adminScopes(c *call) {
 		out = append(out, scopeResp{Kind: "site", Capacity: auditlog.CapacitySiteAdmin, Permissions: acc.Site.Names()})
 	}
 	var tenants []scopeResp
-	for id, set := range acc.Tenant {
-		if !set.Has(authz.TenantSettingsRead) {
-			continue
-		}
+	add := func(id string) {
 		ref, ok := s.opt.Store.TenantRefOf(id)
 		if !ok {
-			continue
+			return
 		}
 		capacity := auditlog.CapacityTenantAdmin
 		if !acc.TenantCovers(id) {
@@ -392,7 +389,24 @@ func (s *server) adminScopes(c *call) {
 		}
 		tenants = append(tenants, scopeResp{Kind: "tenant", ID: id, Name: ref.Name, Capacity: capacity, Permissions: acc.TenantKeys(id).Names()})
 	}
+	for id, set := range acc.Tenant {
+		if set.Has(authz.TenantSettingsRead) {
+			add(id)
+		}
+	}
+	// The default organisation, the server's own, is a place of its own beside the whole site: whoever holds the
+	// tenant keys across the site administers it (the header accepts its id for them), so it is listed for them too.
+	if !s.single && acc.SiteWide(authz.TenantSettingsRead) && !acc.Tenant[store.DefaultTenantID].Has(authz.TenantSettingsRead) {
+		add(store.DefaultTenantID)
+	}
 	slices.SortFunc(tenants, func(a, b scopeResp) int {
+		// The default organisation first, as the list of tenants has it; then by name.
+		if ad, bd := a.ID == store.DefaultTenantID, b.ID == store.DefaultTenantID; ad != bd {
+			if ad {
+				return -1
+			}
+			return 1
+		}
 		if n := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); n != 0 {
 			return n
 		}

@@ -40,19 +40,23 @@ func TestPlansAndATenantsPlan(t *testing.T) {
 		}
 
 		// A tenant's plan is part of its reference in memory once the state is read again.
-		if err := store.SetTenantPlan(ctx, q, store.DefaultTenantID, "P1"); err != nil {
+		// (The default organisation has no plan: it follows the site.)
+		if err := st.CreateTenant(ctx, store.Tenant{ID: "T000000007", Slug: "planned", Name: "Planned", Created: time.Now(), Updated: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetTenantPlan(ctx, q, "T000000007", "P1"); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.TenantStateReload(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if r, _ := st.TenantRefOf(store.DefaultTenantID); r.PlanID != "P1" {
+		if r, _ := st.TenantRefOf("T000000007"); r.PlanID != "P1" {
 			t.Fatalf("%+v", r)
 		}
 		if err := store.DeletePlan(ctx, q, "P1"); !errors.Is(err, store.ErrExists) {
 			t.Fatalf("a plan in use: %v", err)
 		}
-		if err := store.SetTenantPlan(ctx, q, store.DefaultTenantID, ""); err != nil {
+		if err := store.SetTenantPlan(ctx, q, "T000000007", ""); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.DeletePlan(ctx, q, "P1"); err != nil {

@@ -425,7 +425,8 @@ type Effective struct {
 	ByRule bool
 }
 
-// For returns every setting as the tenant sees it ("" for the site alone). It
+// For returns every setting as the tenant sees it ("" for the site alone; the default organisation, which follows the
+// site, sees the same). It
 // is cached per tenant: warm, a request reads one map and two counters, with
 // no lock and no query. The map is shared; callers do not change it.
 func (s *Service) For(ctx context.Context, tenant string) (map[string]*Effective, error) {
@@ -450,6 +451,10 @@ func (s *Service) Version(ctx context.Context, tenant string) (string, error) {
 }
 
 func (s *Service) snapshotOf(ctx context.Context, tenant string) (*snapshot, error) {
+	if tenant == store.DefaultTenantID {
+		// The default organisation has no layer of its own: it follows the site (docs/api.md, "Settings by layer").
+		tenant = ""
+	}
 	v, ok := s.slots.Load(tenant)
 	if !ok {
 		v, _ = s.slots.LoadOrStore(tenant, &slot{})
@@ -955,6 +960,9 @@ func (s *Service) affected(ctx context.Context, q store.Q, d *Def, lower *Lower)
 	}
 	n := 0
 	for _, r := range rows {
+		if r.LayerID == store.DefaultTenantID {
+			continue // a stray row: the default organisation follows the site
+		}
 		hit := false
 		if r.Value != "" {
 			if v, err := decode(r.Value); err == nil && v != nil && !l.AllowsOver(d, v, floor) {

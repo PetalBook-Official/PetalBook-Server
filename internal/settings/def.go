@@ -283,6 +283,15 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Msg }
 
+// FollowsSite refuses a write of an organisation's layer for the default organisation, which has none: it follows
+// the site's settings. nil for any other tenant.
+func FollowsSite(tenant string) error {
+	if tenant != store.DefaultTenantID {
+		return nil
+	}
+	return &Error{Code: CodeDefaultFollowsSite, Msg: "The default organisation has no settings of its own: it follows the site's. Change the site's settings instead."}
+}
+
 // The codes of the package (see docs/api.md).
 const (
 	CodeInvalid    = "invalid"
@@ -300,6 +309,9 @@ const (
 	// CodeRuleNeedsMax: a plan's or billing's rule for a limit the tenant also
 	// sets, with a value but no maximum or lock: it would not cap the tenant.
 	CodeRuleNeedsMax = "setting_rule_needs_max"
+	// CodeDefaultFollowsSite: a write of an organisation's layer (its own value, the site's rule or lock for it, a
+	// plan, billing) for the default organisation, which has none: it follows the site's settings.
+	CodeDefaultFollowsSite = "default_follows_site"
 )
 
 // aboveMax refuses a site value over the restriction it is held to; a value

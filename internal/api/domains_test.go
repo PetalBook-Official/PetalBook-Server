@@ -8,8 +8,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"petalbook.app/server/internal/store"
 )
 
 // The email domains tenants claim and verify by DNS (3.6 d2). The DNS is the
@@ -391,7 +389,8 @@ func TestSwitchingDomainsOffWhileInUseShowsWhatStopsFirst(t *testing.T) {
 		checkNow(f.admB, f.tenB, key).want(t, 200, "")
 		// Turning it on, or off where nothing uses it, is direct.
 		f.root.putSetting("features.domains", true).want(t, 200, "")
-		f.root.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/features.domains", map[string]any{"siteRule": map[string]any{"value": false}}).want(t, 200, "")
+		idle, _ := auditTenant(t, a, f.root, "idle") // an organisation that uses no domains
+		f.root.do("PUT", "/api/admin/tenants/"+idle+"/settings/features.domains", map[string]any{"siteRule": map[string]any{"value": false}}).want(t, 200, "")
 		// Off for the site: the preview names each tenant that uses it, then the confirmation.
 		f.root.putSetting("features.domains", false).want(t, 409, "confirm_required")
 		r := f.root.do("POST", "/api/admin/confirm", map[string]any{"action": "change_capabilities", "key": "features.domains"}).want(t, 200, "")

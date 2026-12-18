@@ -100,7 +100,7 @@ func TestATenantsSMTPSettingsAreItsOwnAndThePasswordIsWriteOnly(t *testing.T) {
 			t.Fatalf("%s", site.raw)
 		}
 		// Scoping: another tenant's administrators, members and nobody at all.
-		f.root.do("PUT", "/api/admin/tenants/"+store0+"/settings/mail.ownSender", map[string]any{"siteRule": map[string]any{"value": true}}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/settings/mail.ownSender", map[string]any{"value": true}).want(t, 200, "")
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/mail.ownSender", map[string]any{"siteRule": map[string]any{"value": true}}).want(t, 200, "")
 		for _, c := range []struct {
 			who  *client

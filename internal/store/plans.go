@@ -63,14 +63,18 @@ func UpdatePlan(ctx context.Context, q Q, p Plan) error {
 }
 
 // DeletePlan removes a plan no tenant uses (ErrExists when one does), and its
-// rules.
+// rules. The default organisation has no plan (it follows the site): one stored
+// for it before does not count, and is cleared with the plan.
 func DeletePlan(ctx context.Context, q Q, id string) error {
 	var n int
-	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenants WHERE plan_id = ?`, id).Scan(&n); err != nil {
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenants WHERE plan_id = ? AND id <> ?`, id, DefaultTenantID).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
 		return ErrExists
+	}
+	if _, err := q.Exec(ctx, `UPDATE tenants SET plan_id = NULL WHERE id = ? AND plan_id = ?`, DefaultTenantID, id); err != nil {
+		return err
 	}
 	res, err := q.Exec(ctx, `DELETE FROM plans WHERE id = ?`, id)
 	if err := oneRow(res, err); err != nil {
