@@ -83,10 +83,10 @@ func TestInboxIsWrittenToSpaceYml(t *testing.T) {
 		if _, err := m.Update(ctx, u1, a.ID, nil, &def); err != nil {
 			t.Fatal(err)
 		}
-		if y := spaceYmlOf(t, h.Space.Root()); strings.Contains(y, "inbox") {
-			t.Fatalf("the default is written:\n%s", y)
+		if y := spaceYmlOf(t, h.Space.Root()); !strings.Contains(y, "inbox: Inbox") {
+			t.Fatalf("setting Inbox writes the key:\n%s", y)
 		}
-		for _, bad := range []string{"", "../x", ".petalbook/in", "a/../b", "/abs"} {
+		for _, bad := range []string{"", "../x", ".petalbook/in", "a/../b", "/abs", " Notes"} {
 			if _, err := m.Update(ctx, u1, a.ID, nil, &bad); err == nil {
 				t.Fatalf("the inbox %q was taken", bad)
 			}
@@ -121,7 +121,7 @@ func TestRowFollowsTheInboxInSpaceYmlOnOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer h.Release()
-		m.refreshInbox(ctx, a.ID, h.Space, false) // what opening does on a space that was already open
+		m.refreshInbox(ctx, a.ID, h.Space) // what opening does on a space that was already open
 		if got := listedInbox(t, m, u1.ID, a.ID); got != "Quick" {
 			t.Fatalf("the list says %q, the file says Quick", got)
 		}
@@ -146,16 +146,16 @@ func TestRowFollowsAPullThatChangesTheInbox(t *testing.T) {
 		p := filepath.Join(h.Space.Root(), ".petalbook", "space.yml")
 		for _, tc := range []struct{ yml, want string }{
 			{"name: Notes\ninbox: Pulled\n", "Pulled"},
-			{"name: Notes\ninbox: ../../etc\n", store.DefaultInbox},
+			{"name: Notes\ninbox: ../../etc\n", "Pulled"}, // not a key: no opinion
 			{"name: Notes\ninbox: Again/Deeper\n", "Again/Deeper"},
-			{"name: Notes\ninbox: .petalbook/x\n", store.DefaultInbox},
+			{"name: Notes\ninbox: .petalbook/x\n", "Again/Deeper"},
 			{"name: Notes\ninbox: Again\n", "Again"},
-			{"name: Notes\n", store.DefaultInbox},
+			{"name: Notes\n", "Again"}, // a key taken away is not a reset
 		} {
 			if err := os.WriteFile(p, []byte(tc.yml), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			m.refreshInbox(ctx, a.ID, h.Space, false)
+			m.refreshInbox(ctx, a.ID, h.Space)
 			if got := listedInbox(t, m, u1.ID, a.ID); got != tc.want {
 				t.Fatalf("%q: the list says %q, want %q", tc.yml, got, tc.want)
 			}
@@ -167,83 +167,6 @@ func forgetInboxSeen(m *Manager) {
 	m.mu.Lock()
 	m.inboxSeen = nil
 	m.mu.Unlock()
-}
-
-// A space made before the inbox was kept in space.yml has it only in its row: opening it writes the
-// row's inbox to the file, and does not reset the row.
-func TestOpeningAnOlderSpaceWritesItsInboxToSpaceYml(t *testing.T) {
-	t.Parallel()
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		m := testManager(t, st)
-		u1 := addUser(t, st, "U1", "one")
-		a, err := m.Create(ctx, u1.ID, "Notes")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := store.SetSpaceInbox(ctx, st.Q(), a.ID, "收件箱"); err != nil {
-			t.Fatal(err)
-		}
-		m.spaceChanged(a.ID)
-		forgetInboxSeen(m)
-		h, err := m.Open(ctx, u1, a.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer h.Release()
-		m.refreshInbox(ctx, a.ID, h.Space, true)
-		if got := listedInbox(t, m, u1.ID, a.ID); got != "收件箱" {
-			t.Fatalf("the list says %q", got)
-		}
-		if y := spaceYmlOf(t, h.Space.Root()); !strings.Contains(y, "inbox: 收件箱") {
-			t.Fatalf("space.yml:\n%s", y)
-		}
-		// After a pull that takes the key away, the file wins: the default.
-		if err := os.WriteFile(filepath.Join(h.Space.Root(), ".petalbook", "space.yml"), []byte("name: Notes\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		forgetInboxSeen(m)
-		m.refreshInbox(ctx, a.ID, h.Space, false)
-		if got := listedInbox(t, m, u1.ID, a.ID); got != store.DefaultInbox {
-			t.Fatalf("after a pull the list says %q", got)
-		}
-	})
-}
-
-// Where the file cannot be written, the row keeps its inbox.
-func TestOpeningAnOlderSpaceKeepsItsInboxWhenTheFileCannotBeWritten(t *testing.T) {
-	t.Parallel()
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		m := testManager(t, st)
-		u1 := addUser(t, st, "U1", "one")
-		a, err := m.Create(ctx, u1.ID, "Notes")
-		if err != nil {
-			t.Fatal(err)
-		}
-		h, err := m.Open(ctx, u1, a.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer h.Release()
-		dir := filepath.Join(h.Space.Root(), ".petalbook")
-		if err := os.Chmod(dir, 0o555); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.Chmod(dir, 0o755) })
-		if f, err := os.OpenFile(filepath.Join(dir, "probe"), os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-			f.Close()
-			os.Remove(filepath.Join(dir, "probe"))
-			t.Skip("the directory is writable anyway")
-		}
-		if err := store.SetSpaceInbox(ctx, st.Q(), a.ID, "收件箱"); err != nil {
-			t.Fatal(err)
-		}
-		m.spaceChanged(a.ID)
-		forgetInboxSeen(m)
-		m.refreshInbox(ctx, a.ID, h.Space, true)
-		if got := listedInbox(t, m, u1.ID, a.ID); got != "收件箱" {
-			t.Fatalf("the list says %q", got)
-		}
-	})
 }
 
 // One rule for connecting: the file of the repository wins when it has an inbox; what was asked
@@ -272,6 +195,137 @@ func TestConnectingTakesTheInboxOfTheRepositoryElseTheOneAskedFor(t *testing.T) 
 		}
 		if y := spaceYmlOf(t, f.root(in.ID)); !strings.Contains(y, "inbox: Asked") {
 			t.Fatalf("space.yml:\n%s", y)
+		}
+	})
+}
+
+// openedAgain closes the space and opens it again, as a request after a quiet while does (openSpace).
+func openedAgain(t *testing.T, f *rm, id string) *Handle {
+	t.Helper()
+	if err := f.m.CloseSpace(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	h, err := f.m.Open(ctx, f.user, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Release)
+	return h
+}
+
+// pulled runs one tick of the puller over the open space with a remote.
+func pulled(t *testing.T, f *rm, id string) {
+	t.Helper()
+	f.m.mu.Lock()
+	e := f.m.open[id]
+	if e == nil {
+		f.m.mu.Unlock()
+		t.Fatal("the space is not open")
+	}
+	e.nextPull = f.clk.Now()
+	f.m.mu.Unlock()
+	n := f.r.fetchCount()
+	f.m.pullDue(ctx)
+	if f.r.fetchCount() == n {
+		t.Fatal("the puller did not pull")
+	}
+}
+
+// No key is no opinion. A space made before the inbox was kept in space.yml has it only in its row (a
+// Chinese account's 收件箱): opening it and a pull tick leave the row alone, and write nothing.
+func TestAnOlderSpaceKeepsItsInboxThroughOpenAndPull(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st)
+		in, h := f.space("Old")
+		if _, err := f.m.Connect(ctx, h, tokenReq(bare(t))); err != nil {
+			t.Fatal(err)
+		}
+		h.Release()
+		if err := store.SetSpaceInbox(ctx, st.Q(), in.ID, "收件箱"); err != nil {
+			t.Fatal(err)
+		}
+		f.m.spaceChanged(in.ID)
+		h = openedAgain(t, f, in.ID)
+		if got := listedInbox(t, f.m, f.user.ID, in.ID); got != "收件箱" {
+			t.Fatalf("after open the list says %q", got)
+		}
+		if err := h.Space.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if y := spaceYmlOf(t, h.Space.Root()); strings.Contains(y, "inbox") {
+			t.Fatalf("opening wrote the inbox:\n%s", y)
+		}
+		pulled(t, f, in.ID)
+		if got := listedInbox(t, f.m, f.user.ID, in.ID); got != "收件箱" {
+			t.Fatalf("after a pull tick the list says %q", got)
+		}
+		if row, err := store.GetSpace(ctx, st.Q(), store.AllTenants(), in.ID); err != nil || row.Inbox != "收件箱" {
+			t.Fatalf("the row says %+v %v", row, err)
+		}
+	})
+}
+
+// A PATCH writes the file and the row; a pull whose files have no key keeps its value, also after the
+// space was opened again.
+func TestAPatchedInboxSurvivesAPullWithoutTheKey(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st)
+		in, h := f.space("Notes")
+		if _, err := f.m.Connect(ctx, h, tokenReq(bare(t))); err != nil {
+			t.Fatal(err)
+		}
+		to := "Patched"
+		if _, err := f.m.Update(ctx, f.user, in.ID, nil, &to); err != nil {
+			t.Fatal(err)
+		}
+		pulled(t, f, in.ID)
+		if got := listedInbox(t, f.m, f.user.ID, in.ID); got != "Patched" {
+			t.Fatalf("after the pull the list says %q", got)
+		}
+		// The key is taken away by hand (what a pull without it does to the file): not a reset.
+		p := filepath.Join(h.Space.Root(), ".petalbook", "space.yml")
+		if err := os.WriteFile(p, []byte("name: Notes\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pulled(t, f, in.ID)
+		h.Release()
+		h2 := openedAgain(t, f, in.ID)
+		pulled(t, f, in.ID)
+		_ = h2
+		if got := listedInbox(t, f.m, f.user.ID, in.ID); got != "Patched" {
+			t.Fatalf("the list says %q", got)
+		}
+	})
+}
+
+// A PATCH writes the key also when it equals the row, and setting Inbox is written as Inbox.
+func TestAPatchWritesTheKeyEvenWhenItEqualsTheRow(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := testManager(t, st)
+		u1 := addUser(t, st, "U1", "one")
+		a, err := m.Create(ctx, u1.ID, "Notes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := m.Open(ctx, u1, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		same := store.DefaultInbox
+		if _, err := m.Update(ctx, u1, a.ID, nil, &same); err != nil {
+			t.Fatal(err)
+		}
+		if y := spaceYmlOf(t, h.Space.Root()); !strings.Contains(y, "inbox: Inbox") {
+			t.Fatalf("space.yml:\n%s", y)
+		}
+		for _, bad := range []string{" Notes", "Notes ", "\tNotes"} {
+			if _, err := m.Update(ctx, u1, a.ID, nil, &bad); err == nil {
+				t.Fatalf("%q was taken", bad)
+			}
 		}
 	})
 }

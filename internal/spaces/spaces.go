@@ -1154,9 +1154,9 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	} else if m.bucketPlaced(ctx, id) {
 		m.attachAssets(ctx, id, sp) // the bucket takes a space with no remote too
 	}
-	m.refreshIcon(ctx, id, sp)        // a clone that came from elsewhere may have an icon the row does not know
-	m.refreshName(ctx, id, sp)        // ... or a name
-	m.refreshInbox(ctx, id, sp, true) // ... or an inbox (an older space has it only in its row)
+	m.refreshIcon(ctx, id, sp)  // a clone that came from elsewhere may have an icon the row does not know
+	m.refreshName(ctx, id, sp)  // ... or a name
+	m.refreshInbox(ctx, id, sp) // ... or an inbox
 	return sp, nil
 }
 
@@ -1543,6 +1543,9 @@ func (m *Manager) Update(ctx context.Context, user store.User, spaceID string, n
 	}
 	// Names are kept once per space: nobody's list is dropped.
 	m.spaceChanged(spaceID)
+	if newInbox != nil {
+		m.noteInbox(spaceID, inbox) // the file and the row say it now
+	}
 	h.Info.Name, h.Info.Inbox = name, inbox
 	return h.Info, nil
 }
