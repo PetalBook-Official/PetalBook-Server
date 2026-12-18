@@ -43,10 +43,13 @@ var (
 	TenantMerged     = Event{store.NotifyTenantMerged, "tenant_merged"}
 	// FeedbackReplied: an administrator closed a person's feedback with a reply (item 7); the sender is told.
 	FeedbackReplied = Event{store.NotifyFeedbackReply, "feedback_closed"}
-	AccountChanged  = Event{store.NotifyAccountChanged, "user_changed"}
-	PasswordSet     = Event{store.NotifyPasswordSet, "password_set_by_admin"}
-	EmailReleased   = Event{store.NotifyEmailReleased, "email_released"}
-	ViewedAs        = Event{store.NotifyViewedAs, "view_as_started"}
+	// ExportReady and ExportFailed: an export of a space the person asked for, made in the background, ended; the person is told.
+	ExportReady    = Event{store.NotifyExportReady, "export_ready"}
+	ExportFailed   = Event{store.NotifyExportFailed, "export_failed"}
+	AccountChanged = Event{store.NotifyAccountChanged, "user_changed"}
+	PasswordSet    = Event{store.NotifyPasswordSet, "password_set_by_admin"}
+	EmailReleased  = Event{store.NotifyEmailReleased, "email_released"}
+	ViewedAs       = Event{store.NotifyViewedAs, "view_as_started"}
 	// ViewAsRequested: a view as the person waits for their consent (admin.viewAs.notify "before").
 	ViewAsRequested = Event{store.NotifyViewedAs, "view_as_requested"}
 	DomainLapsed    = Event{store.NotifyDomainLapsed, "domain_lapsed"}

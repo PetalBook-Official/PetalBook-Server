@@ -362,6 +362,8 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 		n := o.maxSpaces // --max-spaces given: the site's quota.spacesPerPerson
 		opts.MaxSpaces = &n
 	}
+	// The free room of the test machine's disk is not the test's to depend on (a test that wants it says so).
+	opts.ExportCaps.Free = func() (uint64, bool) { return 0, false }
 	if o.api != nil {
 		o.api(&opts)
 	}

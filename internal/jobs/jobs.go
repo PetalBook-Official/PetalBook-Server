@@ -65,6 +65,10 @@ type Class struct {
 	Name                 string
 	PerTenant, PerServer int
 	Own                  int
+	// Behind: a job of the class starts only while no job of the classes that
+	// have limits (bulk actions, exports of the administration and moves) is
+	// running: it waits its turn behind them, and they never wait for it.
+	Behind bool
 }
 
 // The classes, with the numbers the separate runners had.
@@ -88,6 +92,13 @@ var (
 	// At most two at once on the server, apart from the settings' limits: a burst
 	// of sign-ups neither waits behind an export nor holds one up.
 	Welcome = Class{Name: "welcome", Own: 2}
+	// ExportLow: a person's export, made in the background. One at a time on the
+	// server, and only while the jobs of the limited classes have nothing running:
+	// the server's lowest priority.
+	ExportLow = Class{Name: "export.low", Own: 1, Behind: true}
+	// ExportLowAdmin: the same for an export the administration made, with a slot of
+	// its own: neither waits for the other, so two export jobs run at most.
+	ExportLowAdmin = Class{Name: "export.low.admin", Own: 1, Behind: true}
 )
 
 // Handler runs the jobs of one kind.
@@ -104,6 +115,11 @@ type Handler interface {
 	// It is also asked when Close stops a running job: Resume queues it again
 	// for the next start, any other outcome ends it so at once.
 	Recover(ctx context.Context, j *store.Job) Outcome
+}
+
+// JobClasser is a Handler whose class depends on the job (the default is Class).
+type JobClasser interface {
+	ClassOf(j *store.Job) Class
 }
 
 // Queuer is a Handler whose jobs work on several tenants: a job takes the slot
@@ -722,7 +738,7 @@ func (r *Runner) dispatch() error {
 		}
 		var cl Class
 		var queues []string
-		if !r.guard(j, "Class", func() { cl, queues = h.Class(), queuesOf(h, j) }) {
+		if !r.guard(j, "Class", func() { cl, queues = classOf(h, j), queuesOf(h, j) }) {
 			r.failQueued(h, j)
 			continue
 		}
@@ -797,6 +813,13 @@ func (r *Runner) ended(ctx context.Context, h Handler, end *store.Job) {
 	}
 }
 
+func classOf(h Handler, j *store.Job) Class {
+	if c, ok := h.(JobClasser); ok {
+		return c.ClassOf(j)
+	}
+	return h.Class()
+}
+
 func queuesOf(h Handler, j *store.Job) []string {
 	if q, ok := h.(Queuer); ok {
 		if qs := q.Queues(j); len(qs) > 0 {
@@ -823,6 +846,9 @@ func (r *Runner) take(cl Class, tenants []string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if perServer > 0 && r.server[group] >= perServer {
+		return false
+	}
+	if cl.Behind && r.server[limitedName] > 0 {
 		return false
 	}
 	per := r.tenant[cl.Name]

@@ -48,7 +48,7 @@ func jobOfExport(r result) string { return r.body["job"].(map[string]any)["id"].
 
 func TestATenantAdministratorExportsTheirMemberInTheirOrganisation(t *testing.T) {
 	t.Parallel()
-	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+	eachAccounts(t, manyExports, func(t *testing.T, a *acc) {
 		f := newPersonExportFx(t, a)
 		// A member who owns nothing (an editor of a space of A's): nothing to hold, as across the site.
 		f.admA.do("POST", "/api/admin/exports", map[string]any{"user": f.userA}).want(t, 400, "invalid")

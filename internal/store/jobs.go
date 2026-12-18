@@ -198,9 +198,13 @@ func EndJob(ctx context.Context, q Q, j Job, from string, now time.Time) error {
 }
 
 // RequeueJob puts a job that was running back in the queue (its kind takes it
-// up again after a restart).
+// up again after a restart). An export starts again from nothing: what it had
+// written is removed, so its progress is not counted (it would count twice, in
+// its size and in a person's quota, once the second run ends).
 func RequeueJob(ctx context.Context, q Q, id string, now time.Time) error {
-	res, err := q.Exec(ctx, `UPDATE jobs SET state = 'queued', runner = '', updated = ? WHERE id = ? AND state = 'running'`, ms(now), id)
+	res, err := q.Exec(ctx, `UPDATE jobs SET state = 'queued', runner = '', updated = ?,
+		done = CASE WHEN kind = 'export' THEN 0 ELSE done END, bytes_done = CASE WHEN kind = 'export' THEN 0 ELSE bytes_done END
+		WHERE id = ? AND state = 'running'`, ms(now), id)
 	return oneRow(res, err)
 }
 
@@ -289,6 +293,8 @@ type JobFilter struct {
 	Kinds []string
 	// State, when set, is the state listed.
 	State string
+	// NotCapacity, when set, leaves out the jobs made with this capacity.
+	NotCapacity string
 	// After is the cursor of the page ("<created ms>:<id>"; "" for the first).
 	After string
 	Limit int
@@ -312,6 +318,9 @@ func ListJobs(ctx context.Context, q Q, sc Scope, f JobFilter) (out []*Job, next
 	}
 	if f.State != "" {
 		where, args = append(where, `state = ?`), append(args, f.State)
+	}
+	if f.NotCapacity != "" {
+		where, args = append(where, `capacity <> ?`), append(args, f.NotCapacity)
 	}
 	if f.After != "" {
 		at, id, ok := strings.Cut(f.After, ":")

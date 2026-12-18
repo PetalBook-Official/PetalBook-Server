@@ -372,7 +372,13 @@ var isolationRoutes = map[string]isoEntry{
 
 	// 3.10 part 4: the notification centre and the preferences are the caller's own. Rows are read by
 	// the caller's id and tenant, never by an id of the request (TestNotificationsAreTheCallersOwnAcrossTenants).
-	"GET /api/notifications":           {kind: isoList},
+	"GET /api/notifications": {kind: isoList},
+	// A person's own exports of spaces are found by who made them, never by tenant: another person's is 404 whoever asks
+	// (TestAPersonsExportsAreTheirsAlone).
+	"GET /api/exports":                 {kind: isoExempt, reason: "lists the caller's own exports only (made_by), whatever the tenant"},
+	"GET /api/exports/{id}":            {kind: isoExempt, reason: "found by id and the caller's own id: another person's is 404 (TestAPersonsExportsAreTheirsAlone)"},
+	"GET /api/exports/{id}/download":   {kind: isoExempt, reason: "as the export itself: the caller's own, 404 for any other (TestAPersonsExportsAreTheirsAlone)"},
+	"DELETE /api/exports/{id}":         {kind: isoExempt, reason: "as the export itself: the caller's own, 404 for any other (TestAPersonsExportsAreTheirsAlone)"},
 	"GET /api/notifications/unread":    {kind: isoList},
 	"POST /api/notifications/read":     {kind: isoExempt, reason: "marks the caller's own rows: an id of another person's, in any tenant, matches nothing (tested in notifications_test.go)"},
 	"POST /api/notifications/read-all": {kind: isoExempt, reason: "marks the caller's own rows"},

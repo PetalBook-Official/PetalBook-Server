@@ -50,6 +50,8 @@ const (
 	NotifyTenantMerged           = userstate.NotifyTenantMerged
 	NotifyFeedbackReceived       = userstate.NotifyFeedbackReceived
 	NotifyFeedbackReply          = userstate.NotifyFeedbackReply
+	NotifyExportReady            = userstate.NotifyExportReady
+	NotifyExportFailed           = userstate.NotifyExportFailed
 )
 
 // NotifyKind is one entry of the registry.
@@ -92,6 +94,8 @@ var NotifyKinds = []NotifyKind{
 	{NotifyTenantMerged, false, "an organisation being merged into another"},
 	{NotifyFeedbackReceived, false, "feedback sent to an organisation or to the site"},
 	{NotifyFeedbackReply, false, "an administrator closing a person's feedback with a reply"},
+	{NotifyExportReady, false, "an export of a space made in the background being ready"},
+	{NotifyExportFailed, false, "an export of a space made in the background failing"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.

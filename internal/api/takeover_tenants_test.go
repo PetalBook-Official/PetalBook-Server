@@ -34,7 +34,7 @@ func TestASiteAdministratorTakesOverASpaceOfAnyTenant(t *testing.T) {
 		if rows := f.root.audit(t, "space_taken_over"); len(rows) != 1 || rows[0]["detail"].(map[string]any)["space"] != f.spaceB {
 			t.Fatal(rows)
 		}
-		items, _, _ := noteItems(t, f.admB, "")
+		items, _, _ := noteItems(t, f.admB, "?kind=space_taken_over")
 		if len(items) == 0 || items[0]["kind"] != "space_taken_over" {
 			t.Fatal(items)
 		}
