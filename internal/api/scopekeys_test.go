@@ -30,7 +30,7 @@ func TestASiteAdministratorWithANarrowRoleInATenantActsAsSiteAdmin(t *testing.T)
 			t.Fatalf("the write's row: %v", rows)
 		}
 		// The list reports what is enforced: the tenant's own keys do not cover what the console uses here.
-		if got := scopeList(t, f.root); !slices.Equal(got, []string{"site:=site_admin", "tenant:" + f.tenB + "=site_admin"}) {
+		if got := scopeList(t, f.root); !slices.Equal(got, []string{"site:=site_admin", "tenant:" + store.DefaultTenantID + "=site_admin", "tenant:" + f.tenB + "=site_admin"}) {
 			t.Fatalf("the list: %v", got)
 		}
 	})

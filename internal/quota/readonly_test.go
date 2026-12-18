@@ -126,7 +126,7 @@ func TestASpaceIsReadOnlyWhileItsOwnerOrTenantIsOverBytesOrPages(t *testing.T) {
 func TestATenantOverItsBytesMakesEverySpaceOfItReadOnly(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		w := newWorld(t, st)
-		if err := w.svc.set.SetTenant(ctx, store.DefaultTenantID, settings.QuotaBytes, settings.Change{Site: true, HasSiteRule: true, SiteRule: &settings.Rule{Value: int64(50)}}); err != nil {
+		if _, err := w.svc.set.SetSite(ctx, settings.QuotaBytes, settings.Change{HasValue: true, Value: int64(50)}); err != nil {
 			t.Fatal(err)
 		}
 		w.measure(t, 80, 1)
@@ -268,7 +268,7 @@ func TestComingNearAndGoingOverAreToldOncePerCrossing(t *testing.T) {
 func TestATenantsCrossingIsToldToItsAdministrators(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		w := newWorld(t, st)
-		if err := w.svc.set.SetTenant(ctx, store.DefaultTenantID, settings.QuotaPages, settings.Change{Site: true, HasSiteRule: true, SiteRule: &settings.Rule{Value: int64(10)}}); err != nil {
+		if _, err := w.svc.set.SetSite(ctx, settings.QuotaPages, settings.Change{HasValue: true, Value: int64(10)}); err != nil {
 			t.Fatal(err)
 		}
 		w.measure(t, 5, 9)

@@ -200,8 +200,9 @@ func TestActivityFollowsTheSpacesTenant(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.mgr.MembershipChanged(rootID) // a row written behind the manager's back: its cached list is dropped, as a restore of data would
-		// The site administrator's tenant (A) has reads on; B's are off.
-		f.root.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/audit.reads", map[string]any{"value": true}).want(t, 200, "")
+		// The site administrator's own organisation (the default one follows the site) has reads on; B's are off.
+		f.root.do("PUT", "/api/admin/settings/audit.reads", map[string]any{"value": true}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/audit.reads", map[string]any{"siteRule": map[string]any{"value": false}}).want(t, 200, "")
 		f.root.do("GET", baseB+"/pages/"+id, nil).want(t, 200, "")
 		a.auth.FlushAudit(ctx)
 		if n := len(f.root.audit(t, "page_read")); n != 0 {

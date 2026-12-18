@@ -455,7 +455,9 @@ func TestAPurgedUsernameIsFreeByDefaultAndNeverWhenTheSiteSaysSo(t *testing.T) {
 		}
 		take("victor").want(t, 201, "")
 		// Site only: a tenant has no say, and the values are checked.
-		f.admin.do("PUT", "/api/admin/tenants/"+store.DefaultTenantID+"/settings/users.reuseUsernames", map[string]any{"value": "never"}).want(t, 404, "")
+		f.admin.putSetting("features.tenancy", true).want(t, 200, "")
+		org, _ := auditTenant(t, a, f.admin, "initech")
+		f.admin.do("PUT", "/api/admin/tenants/"+org+"/settings/users.reuseUsernames", map[string]any{"value": "never"}).want(t, 404, "")
 		f.admin.do("PUT", "/api/admin/settings/users.reuseUsernames", map[string]any{"value": "sometimes"}).want(t, 400, "invalid")
 		f.admin.do("PUT", "/api/admin/settings/users.reuseUsernames", map[string]any{"value": "never"}).want(t, 200, "")
 		// Names purged before the switch are protected too; every purge recorded its name.

@@ -30,15 +30,29 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 // "kazuhahub".
 func ghSetup(t *testing.T, a *acc) (admin, member *client) {
 	t.Helper()
+	admin, member, _ = ghSetupOrg(t, a, false)
+	return admin, member
+}
+
+// ghSetupOrg is ghSetup with the person in a real organisation (returned) when
+// org is set: the default organisation has no settings layer to write.
+func ghSetupOrg(t *testing.T, a *acc, org bool) (admin, member *client, tenant string) {
+	t.Helper()
 	admin = a.setup("root", pw)
 	admin.do("PUT", "/api/admin/providers/github", map[string]any{"appId": "424242", "privateKey": a.fake.KeyPEM(),
 		"clientId": a.fake.ClientID, "clientSecret": a.fake.ClientSecret, "webhookSecret": a.fake.WebhookSecret}).want(t, 200, "")
-	member = a.addUser("tang", pw, "member")
+	member, tenant, orgAdmin := a.addPerson(t, admin, "tang", org)
 	a.fake.AddUser("tang-gh")
 	a.fake.AddOrg("kazuhahub", "tang-gh")
 	a.fake.Install("kazuhahub", "all")
 	connectGitHub(t, a, member, "tang-gh")
-	return admin, member
+	if org {
+		// An organisation's spaces sync through its own installation of the App.
+		a.fake.AddUser("adm-gh")
+		a.fake.AddMember("kazuhahub", "adm-gh")
+		installGitHub(t, a, orgAdmin, "/api/admin/github/install", map[string]any{"account": "kazuhahub"}, "adm-gh", "kazuhahub")
+	}
+	return admin, member, tenant
 }
 
 // connectGitHub plays the browser through the whole authorisation.

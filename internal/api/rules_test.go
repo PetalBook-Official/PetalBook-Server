@@ -4,9 +4,6 @@ import (
 	"context"
 	"testing"
 	"time"
-
-	"petalbook.app/server/internal/auth"
-	"petalbook.app/server/internal/store"
 )
 
 // ruleOf finds the rule of one source in the rules a tenant's setting lists.
@@ -36,22 +33,16 @@ func ruleOf(t *testing.T, r result, key, source string) map[string]any {
 func TestAFeatureThatIsOffRefusesTheTenantNotTheSite(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
-		ctx := context.Background()
 		root := a.setup("root", pw)
-		if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "adm", Role: "admin", Password: pw, TenantID: store.DefaultTenantID}); err != nil {
-			t.Fatal(err)
-		}
-		adm := a.newClient("")
-		adm.do("POST", "/api/login", map[string]any{"identifier": "adm", "password": pw}).want(t, 200, "")
-		mem := a.addUser("mem", pw, "member")
-		sp := mem.do("POST", "/api/spaces", map[string]any{"name": "Notes"}).want(t, 201, "").body["id"].(string)
+		o := newOrgFx(t, a, root, "initech")
+		adm, mem, sp := o.adm, o.mem, o.sid
 		view := map[string]any{"reason": "a check"}
 
 		// By default everything is on.
 		adm.do("POST", "/api/admin/spaces/"+sp+"/view", view).want(t, 200, "")
 		adm.do("DELETE", "/api/admin/spaces/"+sp+"/view", nil).want(t, 204, "")
 
-		off := "/api/admin/tenants/" + store.DefaultTenantID + "/settings/features.adminView"
+		off := "/api/admin/tenants/" + o.id + "/settings/features.adminView"
 		root.do("PUT", off, map[string]any{"siteLock": true, "value": false}).want(t, 200, "")
 		r := adm.do("POST", "/api/admin/spaces/"+sp+"/view", view).want(t, 403, "feature_off")
 		if r.body["feature"] != "features.adminView" {

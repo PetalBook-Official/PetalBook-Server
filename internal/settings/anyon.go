@@ -90,8 +90,8 @@ func (s *Service) mayBeOn(ctx context.Context, d *Def, now time.Time) (bool, int
 	byTenant := map[string]*[2]*store.LayeredRow{}
 	for i := range rows {
 		r := &rows[i]
-		if r.LayerID == "" {
-			continue // the site's own row
+		if r.LayerID == "" || r.LayerID == store.DefaultTenantID {
+			continue // the site's own row, or a stray one for the default organisation, which follows the site
 		}
 		if _, ok := s.st.TenantRefOf(r.LayerID); !ok {
 			continue
@@ -128,8 +128,8 @@ func (s *Service) mayBeOn(ctx context.Context, d *Def, now time.Time) (bool, int
 	plans := map[string]bool{}
 	for _, id := range s.st.TenantIDs() {
 		ref, ok := s.st.TenantRefOf(id)
-		if !ok {
-			continue
+		if !ok || id == store.DefaultTenantID {
+			continue // the default organisation follows the site, which is counted above
 		}
 		pr := ps.rows[ref.PlanID][d.Key] // nil for no plan, or no rule of the plan for the key
 		if mr := byTenant[id]; mr != nil {

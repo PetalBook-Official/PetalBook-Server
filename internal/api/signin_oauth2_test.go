@@ -319,7 +319,7 @@ func TestOAuth2SignInReadsTheUserinfoAndMakesAnAccount(t *testing.T) {
 		if l := links[0].(map[string]any); l["kind"] != "oauth2" || l["slug"] != "disco" || l["label"] != "neo@example.test" {
 			t.Fatal(links)
 		}
-		if rows := admin.audit(t, "login"); len(rows) == 0 || rows[0]["detail"].(map[string]any)["method"] != "oauth2" {
+		if rows := admin.audit(t, "login"); len(rows) == 0 || rows[0]["detail"].(map[string]any)["method"] != "oauth2" || rows[0]["user"] == nil || rows[0]["actor"] != rows[0]["user"] {
 			t.Fatal(rows)
 		}
 		// The same person again: the same account.
