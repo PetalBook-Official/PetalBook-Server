@@ -17,10 +17,13 @@ import (
 
 // refreshInbox brings the row's inbox in line with the open space's space.yml,
 // after it was opened and after a pull. A file that says nothing is the
-// default. What was last made the same is remembered, so a space whose file did
+// default, except on open (adopt) for a space whose file does not say and whose
+// row does: the row's inbox is written to the file (see below), because a pull
+// that takes the key away is a change, but a file that never had one is not.
+// What was last made the same is remembered, so a space whose file did
 // not change costs one stat (the engine reads the file again only when it looks
 // different); an index-only copy has none and changes nothing.
-func (m *Manager) refreshInbox(ctx context.Context, id string, sp *space.Space) {
+func (m *Manager) refreshInbox(ctx context.Context, id string, sp *space.Space, adopt bool) {
 	if m.single != nil || sp == nil || sp.Evicted() {
 		return
 	}
@@ -37,6 +40,16 @@ func (m *Manager) refreshInbox(ctx context.Context, id string, sp *space.Space) 
 	row, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), id)
 	if err != nil {
 		return
+	}
+	if adopt && !ok && row.Inbox != store.DefaultInbox {
+		// A space made before the inbox was kept in space.yml has it only in
+		// the row: the file is made to say it, nothing is reset. Where the
+		// file cannot be written the row stays as it is, and the open goes on.
+		if err := sp.SetInbox(space.Author{}, row.Inbox); err != nil {
+			m.log.Warn("could not write the inbox of a space to its space.yml", "space", id, "error", err)
+			return
+		}
+		want = row.Inbox
 	}
 	if row.Inbox != want {
 		err = m.opt.Store.Tx(ctx, func(q store.Q) error { return store.SetSpaceInbox(ctx, q, id, want) })
