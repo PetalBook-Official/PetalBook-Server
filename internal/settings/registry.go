@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/store"
 )
 
@@ -331,6 +332,11 @@ const (
 	// tab for, besides all languages.
 	DailyLanguages = "daily.languages"
 
+	// LanguageDefault is the default language: a tag of the language registry.
+	// It is the language of an account made with none and the last resort of
+	// a text looked for by language (docs/api.md, "Languages").
+	LanguageDefault = "language.default"
+
 	QuotaSpacesPerPerson = "quota.spacesPerPerson"
 	QuotaBytesPerPerson  = "quota.bytesPerPerson"
 	QuotaPagesPerPerson  = "quota.pagesPerPerson"
@@ -524,6 +530,10 @@ func baseDefinitions() []*Def {
 		{Key: DailyLanguages, Kind: List, Layers: []Layer{Site}, Default: []string{"zh-Hans", "en"}, Lower: Lower{Mode: Allow},
 			ServerWide: "the pages of the daily text's settings are the server's"},
 
+		// The default language: one tag of the registry; a language has no order,
+		// so a tenant may only be allowed or locked (see Lower).
+		{Key: LanguageDefault, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: locale.Default, Choices: languageTags(), Lower: Lower{Mode: Allow}},
+
 		// What a tenant may borrow from the site, and the partial-sync policy (reserved).
 		{Key: MailUseSite, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: DailyUseSiteAPIs, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
@@ -687,4 +697,14 @@ var removedKeys = map[string]string{
 func RemovedKey(key string) (replacedBy string, removed bool) {
 	r, ok := removedKeys[key]
 	return r, ok
+}
+
+// languageTags are the tags of the language registry, the values of
+// language.default.
+func languageTags() []string {
+	var out []string
+	for _, l := range locale.All() {
+		out = append(out, l.Tag)
+	}
+	return out
 }
