@@ -10,6 +10,11 @@ import (
 // twelve random ones (60 bits). A page id has only 20 random bits, which
 // is too few for jobs: a batch of invitations makes hundreds of jobs in one
 // second, and two of them met on jobs.id.
+//
+// The time prefix is 30 bits and wraps after 2^30 seconds (around 2054); the
+// job lists sort by the created column and use the id only to break a tie, so
+// nothing depends on the prefix. The id is the name of an export's file
+// (<id>.zip), so its alphabet must stay letters and digits.
 const (
 	jobIDAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 	jobIDTimeLen  = 6

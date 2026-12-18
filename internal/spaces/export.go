@@ -326,11 +326,14 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, src store.Ex
 		}
 	}
 	if history {
-		tmp := filepath.Join(m.exportsDir(), "bundle-"+page.NewID(m.opt.Now())+".tmp")
+		tmp, err := m.bundleTemp()
+		if err != nil {
+			return warnings, fmt.Errorf("%s: the history could not be bundled: %w", name, err)
+		}
 		if err := repo.Bundle(ctx, tmp); err != nil {
 			return warnings, fmt.Errorf("%s: the history could not be bundled: %w", name, err)
 		}
-		err := m.zipFile(zw, path.Join(folder, "history.bundle"), tmp)
+		err = m.zipFile(zw, path.Join(folder, "history.bundle"), tmp)
 		os.Remove(tmp)
 		if err != nil {
 			return warnings, err
@@ -346,6 +349,22 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, src store.Ex
 		}
 	}
 	return warnings, m.writeSmall(zw, folder, drafts, remoteURL, assetsURL, assetWarn)
+}
+
+// bundleTemp makes the file a space's history is bundled into, with a name
+// nobody else has: it is created here (os.CreateTemp), so two exports at the
+// same moment never write the same file. The caller removes it.
+func (m *Manager) bundleTemp() (string, error) {
+	f, err := os.CreateTemp(m.exportsDir(), "bundle-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	if err := f.Close(); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	return name, nil
 }
 
 func rawJSON(s string) json.RawMessage {
