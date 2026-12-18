@@ -133,7 +133,11 @@ func TestWelcomeATemplateOverTheCapsIsRefusedAndNothingIsStored(t *testing.T) {
 		ok := siteSpace(t, f.root, "Fits", spaces.WelcomeMaxPages, a)
 		big := siteSpace(t, f.root, "Too big", spaces.WelcomeMaxPages+1, a)
 		f.root.putSetting(wlcKey, ok).want(t, 200, "")
-		f.root.putSetting(wlcKey, big).want(t, 409, "welcome_too_large")
+		r := f.root.putSetting(wlcKey, big).want(t, 409, "welcome_too_large")
+		// The limit is told as each person's: each language folder, or the whole template without any.
+		if !strings.Contains(r.raw, "language folder") || !strings.Contains(r.raw, "no language folders") {
+			t.Fatal(r.raw)
+		}
 		if f.root.siteValue(wlcKey) != ok {
 			t.Fatalf("the refused value was stored: %v", f.root.siteValue(wlcKey))
 		}

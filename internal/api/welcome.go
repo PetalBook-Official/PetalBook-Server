@@ -112,7 +112,7 @@ func (s *server) bindWelcome() {
 			case err != nil:
 				return nil, err
 			case size.TooLarge:
-				return nil, &settings.Error{Code: "welcome_too_large", Msg: fmt.Sprintf("That space has %d pages and %d bytes of attachments; a template holds at most %d pages and %d bytes.",
+				return nil, &settings.Error{Code: "welcome_too_large", Msg: fmt.Sprintf("That space has %d pages and %d bytes of attachments; each language folder of a template holds at most %d pages and %d bytes of attachments, and so does the whole template when it has no language folders.",
 					size.Pages, size.Bytes, spaces.WelcomeMaxPages, spaces.WelcomeMaxBytes)}
 			}
 			return id, nil

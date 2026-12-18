@@ -38,26 +38,30 @@ const (
 )
 
 // WelcomeDefaultLanguage tells the default language in effect for an organisation ("" is the site's).
-type WelcomeDefaultLanguage func(ctx context.Context, tenant string) string
+type WelcomeDefaultLanguage func(ctx context.Context, tenant string) (string, error)
 
 // SetWelcomeDefaultLanguage gives the manager the default language in effect for an organisation. Without one it
-// is the registry's default.
+// is the registry's default. A read that fails is an error: the job is tried again, not decided by a guess.
 func (m *Manager) SetWelcomeDefaultLanguage(f WelcomeDefaultLanguage) {
 	m.welcomeMu.Lock()
 	m.welcomeDefLang = f
 	m.welcomeMu.Unlock()
 }
 
-func (m *Manager) welcomeDefault(ctx context.Context, tenant string) string {
+func (m *Manager) welcomeDefault(ctx context.Context, tenant string) (string, error) {
 	m.welcomeMu.Lock()
 	f := m.welcomeDefLang
 	m.welcomeMu.Unlock()
 	if f != nil {
-		if l := locale.Resolve(f(ctx, tenant)); l != "" {
-			return l
+		l, err := f(ctx, tenant)
+		if err != nil {
+			return "", err
+		}
+		if l = locale.Resolve(l); l != "" {
+			return l, nil
 		}
 	}
-	return locale.Default
+	return locale.Default, nil
 }
 
 // WelcomeRule says which space is the template for a person: the one function
@@ -118,6 +122,9 @@ type welcomeSet struct {
 	// template has language folders and the person's fallback matches none.
 	chosen     string
 	noLanguage bool
+	// firstIDs are the id of the first page of each language folder (of the whole template when it has none): a
+	// committed copy of any of them has its first page in the personal space.
+	firstIDs []string
 }
 
 // welcomePick chooses a language folder among those a template has (pages in them); ok false is none.
@@ -291,6 +298,9 @@ func (m *Manager) readWelcomeTemplate(ctx context.Context, spaceID string, withD
 			set.size.TooLarge = true
 			return set, nil
 		}
+		if len(sums) > 0 {
+			set.firstIDs = []string{sums[0].ID}
+		}
 		items, bytes, big, err := m.readWelcomeGroup(ctx, sp, sums, "", withData, maxBytes)
 		set.items, set.size.Bytes, set.size.TooLarge = items, bytes, big
 		return set, err
@@ -298,6 +308,7 @@ func (m *Manager) readWelcomeTemplate(ctx context.Context, spaceID string, withD
 	for _, l := range locale.All() {
 		if c := len(byLang[l.Tag]); c > 0 {
 			set.size.Languages = append(set.size.Languages, WelcomeLanguage{Tag: l.Tag, Pages: c})
+			set.firstIDs = append(set.firstIDs, byLang[l.Tag][0].ID)
 			if c > maxPages {
 				set.size.TooLarge = true
 			}
@@ -455,7 +466,10 @@ func (m *Manager) giveWelcome(ctx context.Context, userID, requestLang string) (
 	}
 	// The person's language: their own, else the request's that queued the job (a value of an older job, "en" or
 	// "zh-Hans", is read as every stored language is), else the default in effect for their organisation.
-	def := m.welcomeDefault(ctx, w.Tenant)
+	def, err := m.welcomeDefault(ctx, w.Tenant)
+	if err != nil {
+		return WelcomeResult{}, err
+	}
 	lang := locale.Resolve(w.Lang)
 	if lang == "" {
 		lang = locale.Resolve(requestLang)
@@ -497,11 +511,14 @@ func (m *Manager) giveWelcome(ctx context.Context, userID, requestLang string) (
 	}
 	defer release()
 	// A copy that was committed and not marked (the database failed in between) is marked, not made again. The copy
-	// is all or nothing (space.ImportCommitted), so its first page is there only when all of it was committed.
-	if _, ok, err := sp.PageSummary(set.items[0].ID); err != nil {
-		return WelcomeResult{}, err
-	} else if ok {
-		return nothing("already_copied")
+	// is all or nothing (space.ImportCommitted), so its first page is there only when all of it was committed. Any
+	// language folder's counts: the person's language (or the default) may have changed since that copy.
+	for _, id := range set.firstIDs {
+		if _, ok, err := sp.PageSummary(id); err != nil {
+			return WelcomeResult{}, err
+		} else if ok {
+			return nothing("already_copied")
+		}
 	}
 	// The person's limits, as any write into their space is held to them: a space that is read only over a quota
 	// takes no copy, and a copy that would take the person or the tenant over a byte limit is not made. Neither is

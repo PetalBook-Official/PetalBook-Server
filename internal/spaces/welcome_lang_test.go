@@ -3,6 +3,7 @@ package spaces
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,7 +68,7 @@ func (f *welcomeFx) langTemplate(name string, tags ...string) string {
 
 // defaultLang makes the default language in effect the manager's answer.
 func (f *welcomeFx) defaultLang(tag string) {
-	f.m.SetWelcomeDefaultLanguage(func(context.Context, string) string { return tag })
+	f.m.SetWelcomeDefaultLanguage(func(context.Context, string) (string, error) { return tag, nil })
 }
 
 // personIn makes an account of the language (stored as it is, "" for none).
@@ -351,6 +352,94 @@ func TestWelcomeLanguageFolderKeepsLinksAndFiles(t *testing.T) {
 		}
 		if data, err := os.ReadFile(filepath.Join(f.rootOf(personal), "assets", steps.ID, stored)); err != nil || string(data) != string(pic) {
 			t.Fatalf("the picture: %v", err)
+		}
+	})
+}
+
+// A copy that was committed and not marked is only marked at the retry, whichever folder the person's language or
+// the default now points at: the pages of the other language are not copied as well.
+func TestWelcomeCommittedCopyIsNotRepeatedInAnotherLanguage(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newWelcomeFx(t, st)
+		f.rule.Store(f.langTemplate("Per language", "en-US", "zh-CN"))
+		f.defaultLang("en-US")
+		for _, c := range []struct {
+			id, name string
+			change   func(u store.User)
+		}{
+			{"R01", "ownlang", func(u store.User) {
+				if err := store.SetUserLang(ctx, st.Q(), u.ID, "zh-CN"); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"R02", "deflang", func(store.User) { f.defaultLang("zh-CN") }},
+		} {
+			f.defaultLang("en-US")
+			lang := "en-US"
+			if c.id == "R02" {
+				lang = ""
+			}
+			u := f.personIn(c.id, c.name, lang)
+			f.m.welcomeFault = func(step string) error {
+				if step == "mark" {
+					return errors.New("the database failed")
+				}
+				return nil
+			}
+			if _, err := f.m.giveWelcome(ctx, u.ID, ""); err == nil {
+				t.Fatalf("%s: the marking did not fail", c.name)
+			}
+			f.m.welcomeFault = nil
+			c.change(u)
+			res, err := f.m.giveWelcome(ctx, u.ID, "")
+			if err != nil || res.Reason != "already_copied" || !f.given(u) {
+				t.Fatalf("%s: %+v %v", c.name, res, err)
+			}
+			if got := f.copied(u, langID("en-US", 1), langID("zh-CN", 1)); got[0] == "" || got[1] != "" {
+				t.Fatalf("%s: %q", c.name, got)
+			}
+		}
+	})
+}
+
+// A template with no language folder keeps the same rule.
+func TestWelcomeCommittedWholeCopyIsNotRepeated(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newWelcomeFx(t, st)
+		u := f.personIn("R03", "whole", "en-US")
+		f.m.welcomeFault = func(step string) error {
+			if step == "mark" {
+				return errors.New("the database failed")
+			}
+			return nil
+		}
+		if _, err := f.m.giveWelcome(ctx, u.ID, ""); err == nil {
+			t.Fatal("the marking did not fail")
+		}
+		f.m.welcomeFault = nil
+		if res, err := f.m.giveWelcome(ctx, u.ID, ""); err != nil || res.Reason != "already_copied" {
+			t.Fatalf("%+v %v", res, err)
+		}
+	})
+}
+
+// A default language that cannot be read does not decide the language: the job fails (and is retried) and the
+// account is not marked, where an en-US fallback could mark it no_language for good.
+func TestWelcomeFailedDefaultLanguageReadIsRetried(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newWelcomeFx(t, st)
+		f.rule.Store(f.langTemplate("Chinese only", "zh-CN"))
+		f.m.SetWelcomeDefaultLanguage(func(context.Context, string) (string, error) { return "", errors.New("settings are down") })
+		u := f.personIn("D01", "down", "fr")
+		if res, err := f.m.giveWelcome(ctx, u.ID, ""); err == nil || f.given(u) {
+			t.Fatalf("%+v %v given=%v", res, err, f.given(u))
+		}
+		f.m.SetWelcomeDefaultLanguage(func(context.Context, string) (string, error) { return "zh-CN", nil })
+		if res, err := f.m.giveWelcome(ctx, u.ID, ""); err != nil || res.Reason != "copied" {
+			t.Fatalf("%+v %v", res, err)
 		}
 	})
 }
