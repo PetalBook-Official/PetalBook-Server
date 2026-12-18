@@ -1054,7 +1054,7 @@ func TestLangMapIsAppliedBeforeFilling(t *testing.T) {
 	a.LangMap = map[string]string{"zh-CN": "zh", "zh-TW": "zh-tw"}
 	f, _ := fetcher(nil)
 	ctx := context.Background()
-	for lang, want := range map[string]string{"zh-CN": "zh", "zh-TW": "zh-tw", "zh-SG": "zh", "zh-HK": "zh-tw", "en": "en", "": "en", "pt-BR": "pt-BR"} {
+	for lang, want := range map[string]string{"zh-CN": "zh", "zh-TW": "zh-tw", "zh-SG": "zh", "zh-HK": "zh-tw", "en": "en", "": "en-US", "pt-BR": "pt-BR"} {
 		req, err := f.request(ctx, a, lang, "2026-11-23")
 		if err != nil || req.URL.Query().Get("l") != want {
 			t.Errorf("%q: %v %v, want %q", lang, req, err, want)
@@ -1246,7 +1246,7 @@ func TestBilingualProviderLanes(t *testing.T) {
 		fmt.Fprint(w, `{"content":"Be kind.","note":"与人为善。","author":"x"}`)
 	}))
 	defer srv.Close()
-	a := API{ID: "bi", Name: "bi", Lang: "zh-CN", Languages: []string{"zh-CN", "en"}, URL: srv.URL + "/d", Text: "content", Texts: map[string]string{"zh-CN": "note"},
+	a := API{ID: "bi", Name: "bi", Lang: "zh-CN", Languages: []string{"zh-CN", "en-US"}, URL: srv.URL + "/d", Text: "content", Texts: map[string]string{"zh-CN": "note"},
 		Refresh: RefreshDaily, RPS: 5, Enabled: true, Builtin: true}
 	f := NewForTests(nil)
 	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
@@ -1371,25 +1371,16 @@ func TestInterfacesServeReadersByTheTabOrder(t *testing.T) {
 	}
 }
 
-// An option's label is picked for a reader by the fallback the rest of the app uses.
-func TestOptionLabelFallsBack(t *testing.T) {
+// A language map stored with old keys (zh-Hans, en) still fills the address for readers of full tags.
+func TestLangMapStoredWithOldKeysIsApplied(t *testing.T) {
 	t.Parallel()
-	v := OptionValue{Value: "a", Label: map[string]string{"zh-CN": "动画", "en-US": "Anime"}}
-	for _, c := range []struct{ lang, def, want string }{
-		{"zh-CN", "en-US", "动画"},
-		{"zh-HK", "en-US", "动画"}, // reads the texts of zh-CN
-		{"zh-TW", "en-US", "动画"},
-		{"en-GB", "zh-CN", "Anime"},
-		{"en", "zh-CN", "Anime"},
-		{"fr-FR", "zh-CN", "动画"}, // no such language: the default's
-		{"fr-FR", "", "Anime"},   // no default: en-US
-		{"", "en-US", "Anime"},
-	} {
-		if got := v.LabelFor(c.lang, c.def); got != c.want {
-			t.Errorf("%q (default %q): %q, want %q", c.lang, c.def, got, c.want)
+	a := API{URL: "https://x/{lang}", LangMap: map[string]string{"zh-Hans": "zh", "en": "en_US"}}
+	for lang, want := range map[string]string{"zh-CN": "zh", "zh-HK": "zh", "en-US": "en_US", "en-GB": "en_US", "": "en_US", "ja-JP": "ja-JP"} {
+		if got := a.code(lang); got != want {
+			t.Errorf("%q: %q, want %q", lang, got, want)
 		}
 	}
-	if got := (OptionValue{Value: "x"}).LabelFor("en-US", "en-US"); got != "x" {
-		t.Errorf("no label: %q", got)
+	if got := (API{URL: "https://x/{lang}"}).code(""); got != "en-US" {
+		t.Errorf("the default is %q", got)
 	}
 }

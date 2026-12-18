@@ -176,7 +176,7 @@ func TestDailyFromTheAdministrators(t *testing.T) {
 			t.Errorf("skip over three lines: %v", enSeen)
 		}
 		// Taking the lines of a language away: it falls back.
-		if code, r := adm("DELETE", "/api/admin/daily/lines?lang=en", nil); code != 200 || r["lines"].(map[string]any)["byLang"].(map[string]any)["en"] != nil {
+		if code, r := adm("DELETE", "/api/admin/daily/lines?lang=en", nil); code != 200 || r["lines"].(map[string]any)["byLang"].(map[string]any)["en-US"] != nil {
 			t.Fatalf("%d %v", code, r)
 		}
 		if txt := quoteText(quoteOf(t, viewer, base, day+"&lang=en")); txt != "For any language" {

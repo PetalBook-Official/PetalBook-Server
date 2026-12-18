@@ -45,7 +45,6 @@ import (
 	"unicode/utf8"
 
 	"petalbook.app/core/engine/langtag"
-	"petalbook.app/core/engine/locale"
 	"petalbook.app/core/engine/sentence"
 )
 
@@ -268,7 +267,7 @@ func CheckAPI(a API, allowHTTP bool) (API, error) {
 	if strings.ContainsAny(scheme+auth, "{}") {
 		return a, errors.New("{lang} and {date} may be in the path or the query, not in the scheme or the host")
 	}
-	probe := strings.NewReplacer("{lang}", "en", "{date}", "2026-01-01").Replace(a.URL)
+	probe := strings.NewReplacer("{lang}", "en-US", "{date}", "2026-01-01").Replace(a.URL)
 	u, perr := url.Parse(probe)
 	if perr != nil || u.Host == "" || u.User != nil || u.Fragment != "" || strings.ToLower(u.Host) != auth {
 		return a, errors.New("that is not an address")
@@ -460,10 +459,10 @@ func (a API) textPath(lang string) string {
 
 // code is what {lang} is filled with for a language asked for: through the
 // language mapping (the language itself, else the one it is matched to), and
-// "en" for none.
+// "en-US" for none.
 func (a API) code(lang string) string {
 	if lang == "" {
-		lang = "en"
+		lang = "en-US"
 	}
 	if len(a.LangMap) > 0 {
 		if v, ok := a.LangMap[lang]; ok {
@@ -1095,7 +1094,7 @@ func (a API) fill(lang, date string) string {
 	raw := a.URL
 	lang = a.code(lang)
 	if !validCode(lang) {
-		lang = "en"
+		lang = "en-US"
 	}
 	if _, err := time.Parse("2006-01-02", date); err != nil {
 		date = ""
@@ -1552,7 +1551,7 @@ func headerish(path string, headers []Header) bool {
 // repeats a request header's value.
 func expandLink(tpl string, doc any, lang, date string, sec *secrets) (link, why string, bad bool) {
 	if !validCode(lang) {
-		lang = "en"
+		lang = "en-US"
 	}
 	if _, err := time.Parse("2006-01-02", date); err != nil {
 		date = ""
@@ -1671,19 +1670,6 @@ type Option struct {
 type OptionValue struct {
 	Value string            `json:"value"`
 	Label map[string]string `json:"label"`
-}
-
-// LabelFor is the label for a reader whose language is lang, by the fallback
-// the rest of the app uses (locale.Fallback): the label of lang, of the
-// content it reads, of def and its content, then of en-US; the value itself
-// when none is there.
-func (v OptionValue) LabelFor(lang, def string) string {
-	for _, t := range locale.Fallback(locale.Resolve(lang), def) {
-		if s := v.Label[t]; s != "" {
-			return s
-		}
-	}
-	return v.Value
 }
 
 // CheckOptions checks the values chosen for the options of a provider and

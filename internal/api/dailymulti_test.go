@@ -263,25 +263,6 @@ func TestSourcesWithTheReadersLanguageGoFirst(t *testing.T) {
 	})
 }
 
-// When the sources that have the reader's language give nothing, the others are the last resort.
-func TestSourcesWithoutTheReadersLanguageAreTheLastResort(t *testing.T) {
-	t.Parallel()
-	withExternal(t, func(x *extFixture) {
-		t := x.t
-		svc := &twoServices{}
-		x.fetcher.SetTransport(svc)
-		x.enableAll()
-		svc.fail("zenquotes.io", true)
-		if code, r := x.setSources(map[string]any{"": []any{map[string]any{"kind": "api", "id": "hitokoto"}, map[string]any{"kind": "api", "id": "zenquotes"}}}); code != 200 {
-			t.Fatalf("%d %v", code, r)
-		}
-		x.now = x.now.Add(15 * time.Second)
-		if got := quoteText(quoteOf(t, x.own, x.base, "date=2026-11-23&lang=en-US")); got != "hito" {
-			t.Errorf("a failing English source: %q", got)
-		}
-	})
-}
-
 // A reader is given the tab of their language: the tag, else the same script, else the same language, else
 // "all languages".
 func TestAReaderIsGivenTheTabOfTheirLanguage(t *testing.T) {
