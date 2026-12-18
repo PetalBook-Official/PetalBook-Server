@@ -79,7 +79,7 @@ func (m *Manager) StartSiteRebuild(ctx context.Context, by, byName, capacity str
 		return nil, err
 	}
 	params, _ := json.Marshal(rebuildParams{})
-	j, err := m.runner().Enqueue(ctx, store.Job{ID: page.NewID(m.opt.Now()), TenantID: store.DefaultTenantID, Kind: RebuildKind, LockKey: "site-rebuild",
+	j, err := m.runner().Enqueue(ctx, store.Job{ID: store.NewJobID(m.opt.Now()), TenantID: store.DefaultTenantID, Kind: RebuildKind, LockKey: "site-rebuild",
 		MadeBy: by, MadeByName: byName, Capacity: capacity, SiteOnly: true, Params: params})
 	if errors.Is(err, store.ErrJobLocked) {
 		return nil, fmt.Errorf("%w: the site's storage organization is being rebuilt already", ErrMoveBusy)

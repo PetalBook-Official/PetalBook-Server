@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -456,7 +455,7 @@ func (s *server) adminAuditPurge(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	job, err := s.jobs.Enqueue(c.r.Context(), store.Job{ID: page.NewID(s.now()), TenantID: c.tenant(), Kind: store.JobAuditPurge, LockKey: store.AuditPurgeLock,
+	job, err := s.jobs.Enqueue(c.r.Context(), store.Job{ID: store.NewJobID(s.now()), TenantID: c.tenant(), Kind: store.JobAuditPurge, LockKey: store.AuditPurgeLock,
 		MadeBy: c.user().ID, MadeByName: c.user().Username, Capacity: c.scope.capacity, SiteOnly: true, Params: params})
 	if errors.Is(err, jobs.ErrClosed) {
 		writeError(c.w, http.StatusServiceUnavailable, "unavailable", "The server is stopping: ask again once it has started.")

@@ -33,7 +33,6 @@ import (
 	"slices"
 	"sort"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetrepo"
 	"petalbook.app/server/internal/jobs"
@@ -157,7 +156,7 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 	for _, f := range files {
 		bytes += f.Size
 	}
-	jobID := page.NewID(m.opt.Now())
+	jobID := store.NewJobID(m.opt.Now())
 	if err := store.SetBucketMoveJob(ctx, m.opt.Store.Q(), id, jobID); err != nil {
 		m.clearMoving(id)
 		return nil, false, err
@@ -235,7 +234,7 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	for _, o := range files {
 		bytes += max(o.Bytes, 0)
 	}
-	jobID := page.NewID(m.opt.Now())
+	jobID := store.NewJobID(m.opt.Now())
 	if err := store.SetBucketMoveJob(ctx, m.opt.Store.Q(), id, jobID); err != nil {
 		return nil, false, err
 	}
