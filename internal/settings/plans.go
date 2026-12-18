@@ -60,6 +60,9 @@ var _ BillingWriter = (*Service)(nil)
 // none ready (Uncovered).
 func (s *Service) SetBilling(ctx context.Context, tenant, by string, rules map[string]*Rule) (Uncovered, error) {
 	none := Uncovered{Tenants: []store.UncoveredTenant{}}
+	if err := FollowsSite(tenant); err != nil {
+		return none, err
+	}
 	if _, ok := s.st.TenantRefOf(tenant); !ok {
 		return none, store.ErrNotFound
 	}
@@ -231,22 +234,24 @@ func (s *Service) checkPlanFor(ctx context.Context, tenant string, rules map[str
 // (store.DeletePlan).
 func (s *Service) ForgetPlan() { s.planGen.Add(1); s.siteGen.Add(1) }
 
-// PlanTenants says how many tenants have each plan, by plan id, from memory.
+// PlanTenants says how many tenants have each plan, by plan id, from memory. The
+// default organisation has none (it follows the site): one stored before does not count.
 func (s *Service) PlanTenants() map[string]int {
 	n := map[string]int{}
 	for _, id := range s.st.TenantIDs() {
-		if r, ok := s.st.TenantRefOf(id); ok && r.PlanID != "" {
+		if r, ok := s.st.TenantRefOf(id); ok && r.PlanID != "" && id != store.DefaultTenantID {
 			n[r.PlanID]++
 		}
 	}
 	return n
 }
 
-// TenantsOfPlan lists the ids of the tenants that have a plan, sorted.
+// TenantsOfPlan lists the ids of the tenants that have a plan, sorted (not the
+// default organisation, which follows the site).
 func (s *Service) TenantsOfPlan(planID string) []string {
 	out := []string{}
 	for _, id := range s.st.TenantIDs() {
-		if r, ok := s.st.TenantRefOf(id); ok && r.PlanID == planID {
+		if r, ok := s.st.TenantRefOf(id); ok && r.PlanID == planID && id != store.DefaultTenantID {
 			out = append(out, id)
 		}
 	}
@@ -267,6 +272,9 @@ type KeyedRule struct {
 // the others and goes too (the owner's decision of 2026-11-27). It answers the
 // rules it cleared.
 func (s *Service) SetTenantPlan(ctx context.Context, tenant, planID string) (cleared []KeyedRule, err error) {
+	if err := FollowsSite(tenant); err != nil {
+		return nil, err
+	}
 	if _, ok := s.st.TenantRefOf(tenant); !ok {
 		return nil, store.ErrNotFound
 	}

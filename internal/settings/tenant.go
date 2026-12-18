@@ -396,6 +396,9 @@ func (s *Service) SetTenantResult(ctx context.Context, tenant, key string, ch Ch
 // as the change would leave them, instead of the write (TenantSwitchesOff).
 func (s *Service) setTenant(ctx context.Context, tenant, key string, ch Change, preview bool) (TenantResult, *inputs, error) {
 	var res TenantResult
+	if err := FollowsSite(tenant); err != nil {
+		return res, nil, err
+	}
 	d, ok := s.byK[key]
 	if !ok || !d.PerTenant() {
 		return res, nil, &Error{Code: CodeNotFound, Msg: "no such setting"}

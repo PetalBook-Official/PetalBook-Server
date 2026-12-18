@@ -358,6 +358,10 @@ func (s *server) adminPutTenantPlan(c *call) {
 	if !ok {
 		return
 	}
+	if err := settings.FollowsSite(t.ID); err != nil {
+		s.failSetting(c, err)
+		return
+	}
 	ctx := c.r.Context()
 	var plan *store.Plan
 	if req.Plan != nil {
