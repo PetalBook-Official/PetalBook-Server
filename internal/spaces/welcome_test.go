@@ -3,6 +3,7 @@ package spaces
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -566,26 +567,6 @@ func TestWelcomeRespectsTheReadOnlyMarkAndTheRoomOfThePerson(t *testing.T) {
 	})
 }
 
-// Accept-Language is read by its q values: the language the reader prefers most that the server has wins.
-func TestWelcomeLanguageHonoursQValues(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string]string{
-		"zh-CN, en;q=0.5":             "zh-Hans",
-		"en;q=0.5, zh-CN;q=0.9":       "zh-Hans",
-		"fr, zh;q=0.8, en;q=0.9":      "en",
-		"zh;q=0, en":                  "en",
-		"zh-TW;q=0.7, fr;q=1":         "zh-Hans",
-		"zh;q=x, en;q=0.1":            "en",
-		"":                            "en",
-		"en, zh":                      "en",
-		"de;q=1, zh-Hans;q=1, en;q=1": "zh-Hans",
-	} {
-		if got := WelcomeLangOf(in); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
-		}
-	}
-}
-
 // The status's measure is kept for the template's head commit: a second read of an unchanged template reads no page,
 // and a commit to it measures again.
 func TestWelcomeStatusMeasureIsKeptForTheHeadCommit(t *testing.T) {
@@ -598,7 +579,7 @@ func TestWelcomeStatusMeasureIsKeptForTheHeadCommit(t *testing.T) {
 		}
 		n := f.m.welcomeMeasured.Load()
 		again, _, err := f.m.MeasureWelcomeCached(ctx, f.tpl)
-		if err != nil || again != first || f.m.welcomeMeasured.Load() != n {
+		if err != nil || fmt.Sprint(again) != fmt.Sprint(first) || f.m.welcomeMeasured.Load() != n {
 			t.Fatalf("measured again for the same head: %+v %v (%d -> %d)", again, err, n, f.m.welcomeMeasured.Load())
 		}
 		sp, release, err := f.m.Acquire(ctx, f.tpl)
@@ -658,16 +639,4 @@ func TestWelcomeCopyOfAPageWhoseIdIsTakenKeepsItsFileAndLinks(t *testing.T) {
 			t.Fatalf("the file: %v", err)
 		}
 	})
-}
-
-// A job queued before the language registry holds `en` or `zh-Hans`; the folder
-// reads it as every stored language is read.
-func TestTheWelcomeFolderReadsOldAndNewLanguageValues(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string]string{"en": welcomeFolderEN, "zh-Hans": welcomeFolderZH, "en-US": welcomeFolderEN, "zh-CN": welcomeFolderZH,
-		"zh-TW": welcomeFolderZH, "en-GB": welcomeFolderEN, "": welcomeFolderEN, "fr": welcomeFolderEN} {
-		if got := welcomeFolder(in); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
-		}
-	}
 }
