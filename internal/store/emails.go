@@ -175,8 +175,8 @@ func InsertUser(ctx context.Context, q Q, u User) error {
 	return atomically(ctx, q, func(q Q) error {
 		// The row starts without its address; SetPrimaryEmail writes it and
 		// its copy.
-		_, err := q.Exec(ctx, `INSERT INTO users(`+userInsertCols+`, name_key, email_key) VALUES (?, ?, ?, '', ?, ?, 0, ?, ?, ?, ?, '')`,
-			u.ID, u.Username, u.Name, b2i(u.Disabled), ms(u.Created), b2i(u.PasskeyRequired), b2i(u.SiteAdmin), b2i(u.RemoteExempt),
+		_, err := q.Exec(ctx, `INSERT INTO users(`+userInsertCols+`, name_key, email_key) VALUES (?, ?, ?, '', ?, ?, 0, ?, ?, ?, ?, ?, '')`,
+			u.ID, u.Username, u.Name, b2i(u.Disabled), ms(u.Created), b2i(u.PasskeyRequired), b2i(u.SiteAdmin), b2i(u.RemoteExempt), u.Lang,
 			FoldName(u.Name))
 		if err != nil {
 			return err

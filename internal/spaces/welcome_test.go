@@ -659,3 +659,15 @@ func TestWelcomeCopyOfAPageWhoseIdIsTakenKeepsItsFileAndLinks(t *testing.T) {
 		}
 	})
 }
+
+// A job queued before the language registry holds `en` or `zh-Hans`; the folder
+// reads it as every stored language is read.
+func TestTheWelcomeFolderReadsOldAndNewLanguageValues(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{"en": welcomeFolderEN, "zh-Hans": welcomeFolderZH, "en-US": welcomeFolderEN, "zh-CN": welcomeFolderZH,
+		"zh-TW": welcomeFolderZH, "en-GB": welcomeFolderEN, "": welcomeFolderEN, "fr": welcomeFolderEN} {
+		if got := welcomeFolder(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

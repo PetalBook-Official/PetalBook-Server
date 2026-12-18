@@ -151,6 +151,7 @@ func (s *server) signedIn(c *call, u store.User, held bool, by string) (sessionU
 	var gate func(string) auth.Gate
 	if c.started != "" {
 		if p, err := s.auth.Started(c.r.Context(), c.started); err == nil {
+			u.Lang = p.User.Lang // the first sign-in may have just filled it
 			gate = func(tenant string) auth.Gate { return s.auth.GateOf(c.r.Context(), p, tenant) }
 		}
 	}

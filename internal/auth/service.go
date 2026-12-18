@@ -27,6 +27,7 @@ import (
 	"github.com/KazuhaHub/authcore/captcha"
 	authsaml "github.com/KazuhaHub/authcore/saml"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
@@ -731,6 +732,11 @@ type CreateParams struct {
 	Role     string // admin, member or viewer
 	Password string // "" for an account that signs in through an identity only
 	Identity *IdentityParams
+	// Lang is the language of the account: what the request says it is (the
+	// person signing up, accepting an invitation, signing in with a provider)
+	// or an administrator gave; "" for none. It is read as a language
+	// (locale.Resolve) and kept as a registry tag.
+	Lang     string
 	InviteID string   // the invite this account uses up
 	Groups   []string // local groups of the tenant the account joins, from the invite
 	// Setup makes this the first account: it fails with ErrExists if any
@@ -898,7 +904,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			}
 		}
 	}
-	u := store.User{Username: username, Name: name, Email: email, EmailVerified: p.EmailVerified && email != "", Role: p.Role, Created: s.now().UTC(),
+	u := store.User{Lang: locale.Resolve(p.Lang), Username: username, Name: name, Email: email, EmailVerified: p.EmailVerified && email != "", Role: p.Role, Created: s.now().UTC(),
 		SiteAdmin: store.IsSiteAdminRole(p.Role, p.SiteAdmin)}
 	stg, err := s.cfg.Spaces.Stage("My notes", spaces.IdentityOf(u))
 	if err != nil {

@@ -468,5 +468,7 @@ func (s *server) viewAsSession(c *call) (any, error) {
 		Hold   *string    `json:"hold"`
 		Token  *struct{}  `json:"token"`
 		ViewAs viewAsResp `json:"viewAs"`
-	}{Mode: "accounts", User: person{u.ID, u.Username, u.Name, "", u.Role, []string{}}, ViewAs: va}, nil
+		// DefaultLanguage as GET /api/session has it.
+		DefaultLanguage string `json:"defaultLanguage"`
+	}{Mode: "accounts", User: person{u.ID, u.Username, u.Name, "", u.Role, []string{}}, ViewAs: va, DefaultLanguage: s.defaultLanguageOf(c)}, nil
 }

@@ -25,15 +25,15 @@ func TestVerifyMessagesNameTheAccount(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(Render(KindEmailClaim, "en", v).Text, "moved away from") {
+	if !strings.Contains(Render(KindEmailClaim, "en-US", v).Text, "moved away from") {
 		t.Error("the English claim does not say that confirming moves the address")
 	}
-	if !strings.Contains(Render(KindEmailClaim, "zh-Hans", v).Text, "移走") {
+	if !strings.Contains(Render(KindEmailClaim, "zh-CN", v).Text, "移走") {
 		t.Error("the Chinese claim does not say that confirming moves the address")
 	}
 	// The claim of a primary address says it becomes the address of the account, and with the
 	// replacement says that it takes the place of the current one.
-	for lang, want := range map[string][2]string{"en": {"primary address of the account", "replaces the current"}, "zh-Hans": {"主邮箱", "取代"}} {
+	for lang, want := range map[string][2]string{"en-US": {"primary address of the account", "replaces the current"}, "zh-CN": {"主邮箱", "取代"}} {
 		m := Render(KindEmailClaimPrimary, lang, v)
 		if !strings.Contains(m.Text, want[0]) || strings.Contains(m.Text, want[1]) || !strings.Contains(m.Text, "tang") || !strings.Contains(m.Text, v.Link) {
 			t.Errorf("%s: %q", lang, m.Text)
@@ -48,7 +48,7 @@ func TestVerifyMessagesNameTheAccount(t *testing.T) {
 		}
 	}
 	// Without an account (a registration's own address) nothing is made up.
-	if m := Render(KindVerify, "en", Vars{Site: "s", Email: "a@b.test", Hours: 1}); strings.Contains(m.Text, "()") {
+	if m := Render(KindVerify, "en-US", Vars{Site: "s", Email: "a@b.test", Hours: 1}); strings.Contains(m.Text, "()") {
 		t.Errorf("%q", m.Text)
 	}
 }

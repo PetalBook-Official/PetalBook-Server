@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/notify"
@@ -140,7 +141,15 @@ func (s *Service) providerByID(id string) (name, slug, kind string) {
 // its primary one (ConfirmEmail). Asking for the current address, or another
 // one, replaces or withdraws a claim not yet followed. With mail off nothing
 // can prove the address and it is 409 email_taken as before.
-func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, username, email *string, lang, ip string) (*store.User, string, error) {
+func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, username, email *string, newLang *string, lang, ip string) (*store.User, string, error) {
+	// newLang, when given, is written with the rest, in one transaction: a
+	// refused change leaves the language as it was too.
+	setLang := ""
+	if newLang != nil {
+		if setLang = locale.Resolve(*newLang); setLang == "" {
+			return nil, "", ErrBadLanguage
+		}
+	}
 	n, e := u.Name, u.Email
 	un := u.Username
 	var err error
@@ -188,6 +197,11 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		if err := store.UpdateProfile(ctx, q, u.ID, n, e, verified, s.now()); err != nil {
 			return emailErr(err)
 		}
+		if setLang != "" {
+			if err := store.SetUserLang(ctx, q, u.ID, setLang); err != nil {
+				return err
+			}
+		}
 		if un != u.Username {
 			if err := store.SetUsername(ctx, q, u.ID, un); store.IsUnique(err) {
 				return errf(Exists, "That username is taken.")
@@ -231,6 +245,9 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	}
 	s.dropUser(u.ID)
 	u.Name, u.Username, u.Email, u.EmailVerified = n, un, e, verified
+	if setLang != "" {
+		u.Lang = setLang
+	}
 	s.cfg.Spaces.UserChanged(ctx, u)
 	if claim != "" {
 		// The link goes to an address the person typed: held to the address's
@@ -242,7 +259,7 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			return nil, "", retryAfter(wait)
 		}
 		vars := mail.Vars{Name: u.Name, Username: u.Username, Email: claim, Link: s.link("/verify-email", tok), Hours: 24, Replaces: !s.MultipleEmails(ctx, store.DefaultTenantID)}
-		if err := s.sendMail(store.DefaultTenantID, mail.KindEmailClaimPrimary, mail.PickLang(lang, ""), claim, vars); err != nil {
+		if err := s.sendMail(store.DefaultTenantID, mail.KindEmailClaimPrimary, s.mailLang(ctx, store.DefaultTenantID, &u, lang), claim, vars); err != nil {
 			// No link went: nothing may show as waiting for one.
 			s.dropClaim(ctx, u.ID)
 			return nil, "", err
@@ -250,6 +267,27 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: un, IP: ip, Detail: map[string]any{"email": claim, "primary": true}})
 	}
 	return &u, claim, nil
+}
+
+// ErrBadLanguage is 400 invalid: a lang that reads as no language of the registry.
+var ErrBadLanguage = errf(Invalid, "lang is not a language PetalBook has.")
+
+// fillLanguage gives an account that has no language yet the language of the
+// request that starts its first session (its Accept-Language). A request that
+// says none leaves it empty, which follows the default language in effect.
+func (s *Service) fillLanguage(ctx context.Context, userID string) {
+	tag := requestLanguage(ctx)
+	if tag == "" {
+		return
+	}
+	set, err := store.SetUserLangIfEmpty(ctx, s.st.Q(), userID, tag)
+	if err != nil {
+		s.log.Warn("could not set the language of an account", "error", err)
+		return
+	}
+	if set {
+		s.dropUser(userID)
+	}
 }
 
 // dropClaim withdraws the account's pending primary claim (its link was not sent).
