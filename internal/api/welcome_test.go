@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -132,7 +133,11 @@ func TestWelcomeATemplateOverTheCapsIsRefusedAndNothingIsStored(t *testing.T) {
 		ok := siteSpace(t, f.root, "Fits", spaces.WelcomeMaxPages, a)
 		big := siteSpace(t, f.root, "Too big", spaces.WelcomeMaxPages+1, a)
 		f.root.putSetting(wlcKey, ok).want(t, 200, "")
-		f.root.putSetting(wlcKey, big).want(t, 409, "welcome_too_large")
+		r := f.root.putSetting(wlcKey, big).want(t, 409, "welcome_too_large")
+		// The limit is told as each person's: each language folder, or the whole template without any.
+		if !strings.Contains(r.raw, "language folder") || !strings.Contains(r.raw, "no language folders") {
+			t.Fatal(r.raw)
+		}
 		if f.root.siteValue(wlcKey) != ok {
 			t.Fatalf("the refused value was stored: %v", f.root.siteValue(wlcKey))
 		}
@@ -530,6 +535,45 @@ func TestWelcomeStatusDoesNotRestoreAnEvictedOrArchivedTemplate(t *testing.T) {
 		r = admin.do("GET", wlcPath, nil).want(t, 200, "")
 		if st := r.body["template"].(map[string]any)["state"]; st != "archived" || cache(gone) != "archived" {
 			t.Fatalf("%v, cache %v: %s", st, cache(gone), r.raw)
+		}
+	})
+}
+
+// A per-language template's status lists its language folders and the pages outside them; any other has none.
+func TestWelcomeStatusListsTheLanguageFoldersAndWhatIsOutside(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		whole := siteSpace(t, f.root, "Whole", 2, a)
+		f.root.putSetting(wlcKey, whole).want(t, 200, "")
+		tpl := f.root.do("GET", wlcPath, nil).want(t, 200, "").body["template"].(map[string]any)
+		if langs, ok := tpl["languages"].([]any); !ok || len(langs) != 0 || tpl["outside"] != float64(0) {
+			t.Fatalf("%v", tpl)
+		}
+		id := siteSpace(t, f.root, "Per language", 0, a)
+		sp, release, err := a.mgr.Acquire(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var items []space.ImportPage
+		for _, c := range []struct {
+			folder string
+			n      int
+		}{{"zh-CN", 2}, {"en-US", 3}, {"", 1}, {"Other", 1}} {
+			for i := 0; i < c.n; i++ {
+				items = append(items, space.ImportPage{Folder: c.folder, Meta: page.Meta{{Key: "title", Value: fmt.Sprintf("%s %d", c.folder, i)}}, Body: "b\n"})
+			}
+		}
+		_, _, err = sp.ImportCommitted(space.Author{Name: "Editor", Email: "e@example.test"}, "", items, "Seed")
+		release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.root.putSetting(wlcKey, id).want(t, 200, "")
+		r := f.root.do("GET", wlcPath, nil).want(t, 200, "")
+		tpl = r.body["template"].(map[string]any)
+		if got := fmt.Sprint(tpl["languages"]); got != "[map[pages:3 tag:en-US] map[pages:2 tag:zh-CN]]" || tpl["outside"] != float64(2) || tpl["pages"] != float64(7) {
+			t.Fatal(r.raw)
 		}
 	})
 }

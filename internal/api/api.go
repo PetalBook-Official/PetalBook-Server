@@ -527,6 +527,7 @@ func New(opt Options) *Handler {
 		// and archived spaces queued for a restore, in the background.
 		if !s.single {
 			s.spaces.SetWelcomeRule(s.welcomeTemplateFor)
+			s.spaces.SetWelcomeDefaultLanguage(s.auth.DefaultLanguageErr)
 			s.auth.OnSignIn(func(ctx context.Context, userID string) {
 				s.spaces.PrefetchFor(ctx, userID, nil)
 				// The welcome pages: a job, queued in the background, for an account that has not had them.

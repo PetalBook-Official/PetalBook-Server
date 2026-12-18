@@ -112,7 +112,7 @@ func (s *server) bindWelcome() {
 			case err != nil:
 				return nil, err
 			case size.TooLarge:
-				return nil, &settings.Error{Code: "welcome_too_large", Msg: fmt.Sprintf("That space has %d pages and %d bytes of attachments; a template holds at most %d pages and %d bytes.",
+				return nil, &settings.Error{Code: "welcome_too_large", Msg: fmt.Sprintf("That space has %d pages and %d bytes of attachments; each language folder of a template holds at most %d pages and %d bytes of attachments, and so does the whole template when it has no language folders.",
 					size.Pages, size.Bytes, spaces.WelcomeMaxPages, spaces.WelcomeMaxBytes)}
 			}
 			return id, nil
@@ -177,6 +177,10 @@ type welcomeTemplateView struct {
 	Pages  int            `json:"pages"`
 	Bytes  int64          `json:"bytes"`
 	Tenant *tenantRefView `json:"tenant"`
+	// Languages are the language folders of a per-language template, in the registry's order, with their pages ([]
+	// for a template copied whole); Outside the pages no one is given.
+	Languages []spaces.WelcomeLanguage `json:"languages"`
+	Outside   int                      `json:"outside"`
 }
 
 type tenantRefView struct {
@@ -212,7 +216,7 @@ func (s *server) welcomeTemplateOf(ctx context.Context, id, console string) (*we
 	if id == "" {
 		return nil, nil
 	}
-	v := &welcomeTemplateView{ID: id, State: "missing"}
+	v := &welcomeTemplateView{ID: id, State: "missing", Languages: []spaces.WelcomeLanguage{}}
 	b, err := store.GetSpaceBrief(ctx, s.opt.Store.Q(), id)
 	if errors.Is(err, store.ErrNotFound) || err == nil && b.Personal {
 		return v, nil
@@ -222,7 +226,7 @@ func (s *server) welcomeTemplateOf(ctx context.Context, id, console string) (*we
 	}
 	if !welcomeSpaceFits(b, console) {
 		if console != "" {
-			return &welcomeTemplateView{State: "not_allowed"}, nil
+			return &welcomeTemplateView{State: "not_allowed", Languages: []spaces.WelcomeLanguage{}}, nil
 		}
 		v.State, v.Name = "not_allowed", b.Name
 		t, err := store.GetTenant(ctx, s.opt.Store.Q(), b.TenantID)
@@ -250,8 +254,12 @@ func (s *server) welcomeTemplateOf(ctx context.Context, id, console string) (*we
 		return v, nil
 	}
 	v.State, v.Pages, v.Bytes = "ok", size.Pages, size.Bytes
+	v.Languages, v.Outside = size.Languages, size.Outside
 	if size.TooLarge {
 		v.State = "too_large"
+	}
+	if v.Languages == nil {
+		v.Languages = []spaces.WelcomeLanguage{}
 	}
 	return v, nil
 }

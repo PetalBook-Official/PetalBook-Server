@@ -551,21 +551,31 @@ func (s *Service) linkIn(tenant, path, token string) string {
 // when tenant is "" or the default tenant): the setting language.default, and
 // en-US when it cannot be read.
 func (s *Service) DefaultLanguage(ctx context.Context, tenant string) string {
+	l, _ := s.DefaultLanguageErr(ctx, tenant)
+	return l
+}
+
+// DefaultLanguageErr is DefaultLanguage that tells a failed read of the settings: the language is then en-US, and
+// the error says it is a guess. For what must not be decided by a guess (the welcome pages).
+func (s *Service) DefaultLanguageErr(ctx context.Context, tenant string) (string, error) {
 	st := s.settings.Load()
 	if st == nil {
-		return locale.Default
+		return locale.Default, nil
 	}
 	if tenant == store.DefaultTenantID {
 		tenant = ""
 	}
 	eff, err := st.For(ctx, tenant)
-	if err != nil || eff[settings.LanguageDefault] == nil {
-		return locale.Default
+	if err != nil {
+		return locale.Default, err
+	}
+	if eff[settings.LanguageDefault] == nil {
+		return locale.Default, nil
 	}
 	if l := locale.Resolve(fmt.Sprint(eff[settings.LanguageDefault].Value)); l != "" {
-		return l
+		return l, nil
 	}
-	return locale.Default
+	return locale.Default, nil
 }
 
 // mailLang is the language of a message to the person u (nil when the

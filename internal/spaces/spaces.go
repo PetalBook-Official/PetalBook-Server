@@ -431,6 +431,7 @@ type Manager struct {
 	// at a step of a try, and the wait between tries.
 	welcomeMu       sync.Mutex
 	welcomeRule     WelcomeRule
+	welcomeDefLang  WelcomeDefaultLanguage
 	welcomeMaxBytes int64
 	welcomeFault    func(step string) error
 	welcomeWait     func(try int) time.Duration

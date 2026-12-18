@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"strconv"
 	"strings"
 	"time"
 
 	"petalbook.app/core/engine/index"
-	"petalbook.app/core/engine/langtag"
 	"petalbook.app/core/engine/locale"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
@@ -34,67 +32,36 @@ const (
 	WelcomeMaxPages       = 200
 	WelcomeMaxBytes int64 = 50 << 20
 
-	welcomeMessage  = "Add the welcome pages"
-	welcomeFolderEN = "Getting started"
-	welcomeFolderZH = "开始使用"
+	welcomeMessage = "Add the welcome pages"
 	// welcomeTries is how many times one job tries before it gives up.
 	welcomeTries = 3
 )
 
-// The languages the folder is named in; langtag matches a reader's to them.
-var welcomeLangs = []string{"en", "zh-Hans"}
+// WelcomeDefaultLanguage tells the default language in effect for an organisation ("" is the site's).
+type WelcomeDefaultLanguage func(ctx context.Context, tenant string) (string, error)
 
-// WelcomeLangOf is the language of the person's copy from an Accept-Language
-// header: "zh-Hans" for a Chinese reader (zh-CN, zh-SG, zh-TW ...), else "en".
-// The reader's order of preference is the q values: the highest that matches a
-// language of the server wins, the first listed among equal ones; q=0 (not
-// wanted) and a weight that is no number are left out.
-func WelcomeLangOf(acceptLanguage string) string {
-	type pref struct {
-		lang string
-		q    float64
-	}
-	var prefs []pref
-	for _, part := range strings.Split(acceptLanguage, ",") {
-		tag, params, _ := strings.Cut(strings.TrimSpace(part), ";")
-		q := 1.0
-		for _, p := range strings.Split(params, ";") {
-			k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
-			if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
-				continue
-			}
-			f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-			if err != nil || f < 0 || f > 1 {
-				q = 0
-			} else {
-				q = f
-			}
-		}
-		if q <= 0 {
-			continue
-		}
-		if c, ok := langtag.Canonical(strings.TrimSpace(tag)); ok {
-			if m, ok := langtag.Match(c, welcomeLangs); ok {
-				prefs = append(prefs, pref{m, q})
-			}
-		}
-	}
-	best := pref{lang: "en"}
-	for _, p := range prefs {
-		if p.q > best.q {
-			best = p
-		}
-	}
-	return best.lang
+// SetWelcomeDefaultLanguage gives the manager the default language in effect for an organisation. Without one it
+// is the registry's default. A read that fails is an error: the job is tried again, not decided by a guess.
+func (m *Manager) SetWelcomeDefaultLanguage(f WelcomeDefaultLanguage) {
+	m.welcomeMu.Lock()
+	m.welcomeDefLang = f
+	m.welcomeMu.Unlock()
 }
 
-func welcomeFolder(lang string) string {
-	// lang is read as every stored language is (a job queued before the registry
-	// holds "en" or "zh-Hans"); the folder follows the tag's content.
-	if locale.ContentOf(locale.Resolve(lang)) == locale.ZhCN {
-		return welcomeFolderZH
+func (m *Manager) welcomeDefault(ctx context.Context, tenant string) (string, error) {
+	m.welcomeMu.Lock()
+	f := m.welcomeDefLang
+	m.welcomeMu.Unlock()
+	if f != nil {
+		l, err := f(ctx, tenant)
+		if err != nil {
+			return "", err
+		}
+		if l = locale.Resolve(l); l != "" {
+			return l, nil
+		}
 	}
-	return welcomeFolderEN
+	return locale.Default, nil
 }
 
 // WelcomeRule says which space is the template for a person: the one function
@@ -124,6 +91,18 @@ type WelcomeSize struct {
 	// pages (the count that was over, or the page count when the bytes were);
 	// Bytes is only what was added up before the cap was passed.
 	TooLarge bool
+	// Languages are the template's language folders, in the registry's order, with the pages each holds; none for
+	// a template that is copied whole. Outside is the pages that are in no language folder of a per-language
+	// template (nobody is given them). For such a template Pages is all of its pages and Bytes the attachments of
+	// all the language folders; the caps apply to each folder.
+	Languages []WelcomeLanguage
+	Outside   int
+}
+
+// WelcomeLanguage is a language folder of a template and the pages it holds.
+type WelcomeLanguage struct {
+	Tag   string `json:"tag"`
+	Pages int    `json:"pages"`
 }
 
 func (m *Manager) welcomeLimits() (pages int, bytes int64) {
@@ -139,7 +118,17 @@ func (m *Manager) welcomeLimits() (pages int, bytes int64) {
 type welcomeSet struct {
 	size  WelcomeSize
 	items []space.ImportPage
+	// chosen is the language folder the items are of ("" for a template copied whole); noLanguage says the
+	// template has language folders and the person's fallback matches none.
+	chosen     string
+	noLanguage bool
+	// firstIDs are the id of the first page of each language folder (of the whole template when it has none): a
+	// committed copy of any of them has its first page in the personal space.
+	firstIDs []string
 }
+
+// welcomePick chooses a language folder among those a template has (pages in them); ok false is none.
+type welcomePick func(have []WelcomeLanguage) (tag string, ok bool)
 
 // ErrWelcomeNotAllowed is the rule's answer for a template that the layer whose
 // value it is may not name (a space of another organisation): nothing is given.
@@ -228,14 +217,28 @@ func (m *Manager) MeasureWelcomeCached(ctx context.Context, spaceID string) (siz
 // server's rights (a space that is evicted is restored for it). ErrNotFound when there is no such space,
 // ErrDisabled when it is switched off. It stops counting at a cap.
 func (m *Manager) MeasureWelcome(ctx context.Context, spaceID string) (WelcomeSize, error) {
-	set, err := m.readWelcomeTemplate(ctx, spaceID, false)
+	set, err := m.readWelcomeTemplate(ctx, spaceID, false, nil)
 	return set.size, err
+}
+
+// welcomeLanguageOf is the language folder a folder of the template is in or is: its first segment when that is
+// exactly a tag of the registry, else "".
+func welcomeLanguageOf(folder string) string {
+	first, _, _ := strings.Cut(folder, "/")
+	if locale.Known(first) {
+		return first
+	}
+	return ""
 }
 
 // readWelcomeTemplate reads the pages of the template and the attachments they use, and nothing else of the
 // space: not its members, its settings or its history. withData also reads the contents of the attachments (the
 // copy); without it only their sizes are added up.
-func (m *Manager) readWelcomeTemplate(ctx context.Context, spaceID string, withData bool) (welcomeSet, error) {
+//
+// A template with language folders (top-level folders named by a tag of the registry) is per-language: the caps
+// hold for each folder, the pages outside them are only counted, and pick (nil: none, measure every folder)
+// chooses the one folder that is read for the copy. Its items then lie relative to that folder.
+func (m *Manager) readWelcomeTemplate(ctx context.Context, spaceID string, withData bool, pick welcomePick) (welcomeSet, error) {
 	var set welcomeSet
 	if !page.ValidID(spaceID) {
 		return set, ErrNotFound
@@ -262,7 +265,9 @@ func (m *Manager) readWelcomeTemplate(ctx context.Context, spaceID string, withD
 		return set, err
 	}
 	set.size.Pages = n
-	if n > maxPages {
+	// The most a valid template holds: every language folder full, and the pages outside them that nobody is given
+	// are not worth listing past this.
+	if n > maxPages*(len(locale.All())+1) {
 		set.size.TooLarge = true
 		return set, nil
 	}
@@ -278,24 +283,91 @@ func (m *Manager) readWelcomeTemplate(ctx context.Context, spaceID string, withD
 		}
 		cursor = res.Next
 	}
-	if len(sums) > maxPages {
-		set.size.Pages, set.size.TooLarge = len(sums), true
+	set.size.Pages = len(sums)
+	byLang := map[string][]index.Summary{}
+	for _, s := range sums {
+		if tag := welcomeLanguageOf(s.Folder); tag != "" {
+			byLang[tag] = append(byLang[tag], s)
+		} else {
+			set.size.Outside++
+		}
+	}
+	if len(byLang) == 0 {
+		set.size.Outside = 0
+		if len(sums) > maxPages {
+			set.size.TooLarge = true
+			return set, nil
+		}
+		if len(sums) > 0 {
+			set.firstIDs = []string{sums[0].ID}
+		}
+		items, bytes, big, err := m.readWelcomeGroup(ctx, sp, sums, "", withData, maxBytes)
+		set.items, set.size.Bytes, set.size.TooLarge = items, bytes, big
+		return set, err
+	}
+	for _, l := range locale.All() {
+		if c := len(byLang[l.Tag]); c > 0 {
+			set.size.Languages = append(set.size.Languages, WelcomeLanguage{Tag: l.Tag, Pages: c})
+			set.firstIDs = append(set.firstIDs, byLang[l.Tag][0].ID)
+			if c > maxPages {
+				set.size.TooLarge = true
+			}
+		}
+	}
+	if set.size.TooLarge {
 		return set, nil
 	}
-	set.size.Pages = len(sums)
-	at := map[string]int{} // page id -> its item
-	for _, s := range sums {
-		p, err := sp.Get(s.ID)
+	read := set.size.Languages
+	if pick != nil {
+		tag, ok := pick(set.size.Languages)
+		if !ok {
+			set.noLanguage = true
+			return set, nil
+		}
+		set.chosen = tag
+		read = []WelcomeLanguage{{Tag: tag}}
+	}
+	for _, l := range read {
+		items, bytes, big, err := m.readWelcomeGroup(ctx, sp, byLang[l.Tag], l.Tag, withData, maxBytes)
 		if err != nil {
 			return set, err
 		}
-		at[p.ID] = len(set.items)
-		set.items = append(set.items, space.ImportPage{ID: p.ID, Folder: p.Folder, Meta: p.Meta, Body: p.Body})
+		set.size.Bytes += bytes
+		if big {
+			set.size.TooLarge = true
+			set.items = nil
+			return set, nil
+		}
+		set.items = append(set.items, items...)
+	}
+	return set, nil
+}
+
+// readWelcomeGroup reads the pages sums name (all of a template, or those of one language folder, whose name is
+// lang) and the attachments they use. The items' folders are relative to the language folder. big says the
+// attachments are past the cap (the items are then nil).
+func (m *Manager) readWelcomeGroup(ctx context.Context, sp *space.Space, sums []index.Summary, lang string, withData bool, maxBytes int64) (items []space.ImportPage, bytes int64, big bool, err error) {
+	at := map[string]int{} // page id -> its item
+	var from []string      // the folder each page has in the template
+	for _, s := range sums {
+		p, err := sp.Get(s.ID)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		at[p.ID] = len(items)
+		from = append(from, p.Folder)
+		folder := p.Folder
+		if lang != "" {
+			folder = strings.TrimPrefix(strings.TrimPrefix(folder, lang), "/")
+		}
+		items = append(items, space.ImportPage{ID: p.ID, Folder: folder, Meta: p.Meta, Body: p.Body})
 	}
 	seen := map[string]bool{}
-	for _, it := range append([]space.ImportPage(nil), set.items...) {
-		for _, rel := range index.AssetRefs(it.Body, it.Meta.String("cover"), it.Folder) {
-			// assets/<id of a page of the template>/<name>: a file of a page outside the template is not copied.
+	for k := range items {
+		it := items[k]
+		for _, rel := range index.AssetRefs(it.Body, it.Meta.String("cover"), from[k]) {
+			// assets/<id of a page of the template>/<name>: a file of a page outside the template (or outside the
+			// language folder) is not copied.
 			parts := strings.Split(rel, "/")
 			if len(parts) != 3 || parts[0] != space.AssetsDir || seen[rel] {
 				continue
@@ -309,15 +381,13 @@ func (m *Manager) readWelcomeTemplate(ctx context.Context, spaceID string, withD
 				continue // a link to a file that is not there
 			}
 			if err != nil {
-				return set, err
+				return nil, 0, false, err
 			}
 			seen[rel] = true
-			set.size.Bytes += fi.Size()
-			if set.size.Bytes > maxBytes {
+			bytes += fi.Size()
+			if bytes > maxBytes {
 				f.Close()
-				set.size.TooLarge = true
-				set.items = nil
-				return set, nil
+				return nil, bytes, true, nil
 			}
 			var data []byte
 			if withData {
@@ -325,14 +395,14 @@ func (m *Manager) readWelcomeTemplate(ctx context.Context, spaceID string, withD
 			}
 			f.Close()
 			if err != nil {
-				return set, err
+				return nil, 0, false, err
 			}
 			if withData {
-				set.items[owner].Assets = append(set.items[owner].Assets, space.ImportAsset{Name: parts[2], Data: data, Stored: true})
+				items[owner].Assets = append(items[owner].Assets, space.ImportAsset{Name: parts[2], Data: data, Stored: true})
 			}
 		}
 	}
-	return set, nil
+	return items, bytes, false, nil
 }
 
 // WelcomeResult is how a job ended: what it did and why (kept as the job's result).
@@ -352,7 +422,7 @@ func (m *Manager) welcomeStep(step string) error {
 
 // giveWelcome is one try of the job: it sets welcome_given only after the copy is committed, or when there is
 // nothing to give; any other end is an error and changes nothing that a later try cannot finish.
-func (m *Manager) giveWelcome(ctx context.Context, userID, lang string) (WelcomeResult, error) {
+func (m *Manager) giveWelcome(ctx context.Context, userID, requestLang string) (WelcomeResult, error) {
 	q := m.opt.Store.Q()
 	w, err := store.GetWelcome(ctx, q, userID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -394,7 +464,30 @@ func (m *Manager) giveWelcome(ctx context.Context, userID, lang string) (Welcome
 	if err := m.welcomeStep("read"); err != nil {
 		return WelcomeResult{}, err
 	}
-	set, err := m.readWelcomeTemplate(ctx, tpl, true)
+	// The person's language: their own, else the request's that queued the job (a value of an older job, "en" or
+	// "zh-Hans", is read as every stored language is), else the default in effect for their organisation.
+	def, err := m.welcomeDefault(ctx, w.Tenant)
+	if err != nil {
+		return WelcomeResult{}, err
+	}
+	lang := locale.Resolve(w.Lang)
+	if lang == "" {
+		lang = locale.Resolve(requestLang)
+	}
+	if lang == "" {
+		lang = def
+	}
+	fallback := locale.Fallback(lang, def)
+	set, err := m.readWelcomeTemplate(ctx, tpl, true, func(have []WelcomeLanguage) (string, bool) {
+		for _, t := range fallback {
+			for _, h := range have {
+				if h.Tag == t {
+					return t, true
+				}
+			}
+		}
+		return "", false
+	})
 	if errors.Is(err, ErrNotFound) {
 		return nothing("missing")
 	}
@@ -405,6 +498,10 @@ func (m *Manager) giveWelcome(ctx context.Context, userID, lang string) (Welcome
 		m.log.Warn("the welcome template is over the caps; nothing is given", "space", tpl, "pages", set.size.Pages)
 		return nothing("too_large")
 	}
+	if set.noLanguage {
+		m.log.Info("the welcome template has no folder for this person's language; nothing is given", "space", tpl, "user", userID)
+		return nothing("no_language")
+	}
 	if len(set.items) == 0 {
 		return nothing("empty")
 	}
@@ -414,11 +511,14 @@ func (m *Manager) giveWelcome(ctx context.Context, userID, lang string) (Welcome
 	}
 	defer release()
 	// A copy that was committed and not marked (the database failed in between) is marked, not made again. The copy
-	// is all or nothing (space.ImportCommitted), so its first page is there only when all of it was committed.
-	if _, ok, err := sp.PageSummary(set.items[0].ID); err != nil {
-		return WelcomeResult{}, err
-	} else if ok {
-		return nothing("already_copied")
+	// is all or nothing (space.ImportCommitted), so its first page is there only when all of it was committed. Any
+	// language folder's counts: the person's language (or the default) may have changed since that copy.
+	for _, id := range set.firstIDs {
+		if _, ok, err := sp.PageSummary(id); err != nil {
+			return WelcomeResult{}, err
+		} else if ok {
+			return nothing("already_copied")
+		}
 	}
 	// The person's limits, as any write into their space is held to them: a space that is read only over a quota
 	// takes no copy, and a copy that would take the person or the tenant over a byte limit is not made. Neither is
@@ -437,7 +537,13 @@ func (m *Manager) giveWelcome(ctx context.Context, userID, lang string) (Welcome
 		return WelcomeResult{}, err
 	}
 	svc := m.serviceIdentity()
-	pages, files, err := sp.ImportCommitted(space.Author{Name: svc.Name, Email: svc.Email}, welcomeFolder(lang), set.items, welcomeMessage)
+	// The folder is named in the language of what is copied: the language folder chosen, else the person's.
+	words := lang
+	if set.chosen != "" {
+		words = set.chosen
+	}
+	folder := locale.WordsFor(words, def).WelcomeFolder
+	pages, files, err := sp.ImportCommitted(space.Author{Name: svc.Name, Email: svc.Email}, folder, set.items, welcomeMessage)
 	if err != nil {
 		return WelcomeResult{}, err
 	}
@@ -501,7 +607,8 @@ func (m *Manager) EnqueueWelcome(ctx context.Context, userID, lang string) error
 	return err
 }
 
-// WelcomeSignedIn is told that a person signed in (acceptLanguage is the header of that request). It does
+// WelcomeSignedIn is told that a person signed in (acceptLanguage is the header of that request: the job's
+// language when the account has none of its own). It does
 // nothing the person waits for: in the background it reads the one row of the account, and only an account
 // that has not been dealt with gets a job.
 func (m *Manager) WelcomeSignedIn(ctx context.Context, userID, acceptLanguage string) {
@@ -518,7 +625,7 @@ func (m *Manager) WelcomeSignedIn(ctx context.Context, userID, acceptLanguage st
 		if !due {
 			return
 		}
-		if err := m.EnqueueWelcome(ctx, userID, WelcomeLangOf(acceptLanguage)); err != nil && !errors.Is(err, jobs.ErrClosed) {
+		if err := m.EnqueueWelcome(ctx, userID, locale.ResolveAcceptLanguage(acceptLanguage)); err != nil && !errors.Is(err, jobs.ErrClosed) {
 			m.log.Warn("could not queue a person's welcome pages", "error", err)
 		}
 	})
