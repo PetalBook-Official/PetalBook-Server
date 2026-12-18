@@ -113,3 +113,30 @@ func TestNewSpaceInboxFollowsTheRequestLanguageAndExistingSpacesAreUntouched(t *
 		}
 	})
 }
+
+// The account is in the language the person registered in, not that of the
+// device that opens the confirm link.
+func TestRegistrationKeepsTheLanguageItWasMadeIn(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		openRegistration(t, root, srv)
+		anon := a.newClient("")
+		reg(anon, map[string]any{"acceptTerms": true, "username": "phone", "email": "phone@example.test", "lang": "zh-CN"}).want(t, 202, "")
+		tok := srv.Wait(1)[0].Token(t)
+		u := anon.do("POST", "/api/register/confirm", map[string]any{"token": tok}, "Accept-Language", "en-US").want(t, 201, "").user()
+		if u["lang"] != "zh-CN" {
+			t.Fatalf("the account's language is %v", u["lang"])
+		}
+		wantNames(t, a, u["id"].(string), "我的笔记", "收件箱")
+		// A registration that said none takes the confirm request's.
+		n := len(srv.Messages())
+		reg(a.newClient(""), map[string]any{"acceptTerms": true, "username": "plain", "email": "plain@example.test", "lang": ""}).want(t, 202, "")
+		tok = srv.Wait(n + 1)[n].Token(t)
+		u = a.newClient("").do("POST", "/api/register/confirm", map[string]any{"token": tok}, "Accept-Language", "zh-CN").want(t, 201, "").user()
+		if u["lang"] != "zh-CN" {
+			t.Fatalf("the confirm request's language was not used: %v", u["lang"])
+		}
+	})
+}
