@@ -38,9 +38,10 @@ type SCIMJoined struct {
 // (username from the address, name as given, the address verified, no password:
 // it signs in through the organisation's single sign-on, or adds its own way in
 // later). The role is domains.joinRole, never administrator; the way in is
-// store.ViaSCIM. ErrSCIMProtected for the account of a site administrator, and
+// store.ViaSCIM; lang is the language of an account made here, and an account
+// that existed keeps its own. ErrSCIMProtected for the account of a site administrator, and
 // the quota of people and the other refusals of a membership as everywhere.
-func (s *Service) SCIMJoin(ctx context.Context, tenant, address, name string) (*SCIMJoined, error) {
+func (s *Service) SCIMJoin(ctx context.Context, tenant, address, name, lang string) (*SCIMJoined, error) {
 	role := s.joinRole(ctx, tenant)
 	u, _, err := store.UserByVerifiedEmail(ctx, s.st.Q(), address)
 	switch {
@@ -72,7 +73,7 @@ func (s *Service) SCIMJoin(ctx context.Context, tenant, address, name string) (*
 	}
 	username := usernameFrom(claimed{email: address})
 	made, err := s.CreateUser(ctx, CreateParams{Username: username, Name: clip(name, 100), Email: address, EmailVerified: true, VerifiedBy: store.VerifiedBySCIM,
-		TakeUnverified: true, RetryUsername: true, Role: role, TenantID: tenant, Via: store.ViaSCIM})
+		TakeUnverified: true, RetryUsername: true, Role: role, TenantID: tenant, Via: store.ViaSCIM, Lang: lang})
 	if err != nil {
 		return nil, err
 	}
@@ -113,16 +114,17 @@ func (s *Service) SCIMReinstate(ctx context.Context, tenant, user string) error 
 	return s.ChangeMember(ctx, tenant, user, store.MembershipChange{State: &state})
 }
 
-// SCIMForget drops what is remembered of a person (their sessions' subject and
-// their list of spaces), after a change made behind the cache.
-// SCIMSetLanguage sets the language of a person SCIM manages to what lang
-// reads as, or to none when it reads as no language.
-func (s *Service) SCIMSetLanguage(ctx context.Context, user, lang string) error {
-	if err := store.SetUserLang(ctx, s.st.Q(), user, locale.Resolve(lang)); err != nil {
-		return err
+// SCIMSetLanguage sets the language of a person SCIM made to what lang reads
+// as (none when it reads as no language), unless the person chose one since. It
+// reports whether it changed.
+func (s *Service) SCIMSetLanguage(ctx context.Context, tenant, user, lang string) (bool, error) {
+	changed, err := store.SetSCIMLang(ctx, s.st.Q(), tenant, user, locale.Resolve(lang))
+	if changed {
+		s.dropUser(user)
 	}
-	s.dropUser(user)
-	return nil
+	return changed, err
 }
 
+// SCIMForget drops what is remembered of a person (their sessions' subject and
+// their list of spaces), after a change made behind the cache.
 func (s *Service) SCIMForget(user string) { s.membershipDropped(user) }

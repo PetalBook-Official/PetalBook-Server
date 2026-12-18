@@ -79,6 +79,7 @@ func (s *server) scimSchemaList(c *scimCall) []map[string]any {
 				attr("value", "string", "The address.", false, "readOnly", "none", false),
 				attr("type", "string", "work.", false, "readOnly", "none", false),
 				attr("primary", "boolean", "true.", false, "readOnly", "none", false)),
+			attr("preferredLanguage", "string", "The account's language (en-US, zh-CN; read loosely). Changed only on an account the organization made, while the person has not chosen one.", false, "readWrite", "none", false),
 			attr("active", "boolean", "false suspends the membership; true lifts the suspension.", false, "readWrite", "none", false),
 		},
 		"meta": map[string]any{"resourceType": "Schema", "location": s.scimURL(c.r, "Schemas", scimSchemaUser)}}

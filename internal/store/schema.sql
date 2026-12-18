@@ -1648,6 +1648,10 @@ CREATE TABLE scim_users (
   external_id TEXT COLLATE "C" NOT NULL DEFAULT '',
   user_name   TEXT COLLATE "C" NOT NULL DEFAULT '',
   name_set    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The language SCIM last wrote to an account it made (NULL: SCIM has no say
+  -- over the account's language: it existed before, or never was SCIM's). SCIM
+  -- changes the language only while the account still has this value.
+  lang_set    TEXT COLLATE "C",
   suspended   BIGINT NOT NULL DEFAULT 0 CHECK (suspended IN (0, 1)),
   created     BIGINT NOT NULL,
   updated     BIGINT NOT NULL,

@@ -295,6 +295,29 @@ func SetSCIMName(ctx context.Context, q Q, user, nameWas, name string) (bool, er
 	return true, err
 }
 
+// StartSCIMLang records that SCIM made the account with this language (its row
+// is there already): from now on SCIM may change the language while it is
+// still this one.
+func StartSCIMLang(ctx context.Context, q Q, tenant, user, lang string) error {
+	_, err := q.Exec(ctx, `UPDATE scim_users SET lang_set = ? WHERE tenant_id = ? AND user_id = ?`, lang, tenant, user)
+	return err
+}
+
+// SetSCIMLang changes the account's language, and only on an account SCIM made
+// while the language is still the one SCIM last wrote: a person who chose their
+// own keeps it. It reports whether the language was changed.
+func SetSCIMLang(ctx context.Context, q Q, tenant, user, lang string) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE users SET lang = ? WHERE id = ? AND lang = (SELECT lang_set FROM scim_users WHERE tenant_id = ? AND user_id = ?)`, lang, user, tenant, user)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	_, err = q.Exec(ctx, `UPDATE scim_users SET lang_set = ? WHERE tenant_id = ? AND user_id = ?`, lang, tenant, user)
+	return true, err
+}
+
 // EndSCIMCredentials ends what a suspended person held in the organisation
 // alone: the tokens and OAuth grants bound to it (revoked and deleted, as
 // leaving does, returned for the caller to tell the caches that hold them)

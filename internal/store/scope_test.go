@@ -26,6 +26,7 @@ var scopeAllowlist = map[string]string{
 	"ListSCIMGroups":      "bound to the tenant of the token that is its argument; the groups of no other tenant are read",
 	"SCIMGroupByName":     "bound to the tenant of the token that is its argument",
 	"SetSCIMName":         "writes the account's name only where it is still the one SCIM wrote, of the person the caller found in its tenant",
+	"SetSCIMLang":         "writes the account's language only where it is still the one SCIM wrote, of the person the caller found in its tenant",
 	"SCIMGroupMembers":    "reads the people of a group the caller found in its own tenant",
 	"SCIMMembersOf":       "bound to the tenant of the token that is its argument; an administrator of the server is left out",
 	"SCIMSetGroupMembers": "puts in only a person with a membership of the group's own tenant, joined in the statement",

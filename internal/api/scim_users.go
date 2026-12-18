@@ -61,6 +61,14 @@ func (s *server) scimUserOf(r *http.Request, u store.SCIMUser) scimUserResp {
 		Meta: scimMeta{ResourceType: "User", Created: rfc3339(u.Joined), LastModified: rfc3339(laterOf(u.Updated, u.Joined)), Location: s.scimURL(r, "Users", u.UserID)}}
 }
 
+// langIn is the language a change asks for, "" when it asks none.
+func langIn(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
 func laterOf(a, b time.Time) time.Time {
 	if b.After(a) {
 		return b
@@ -304,7 +312,7 @@ func (s *server) scimCreateUser(c *scimCall) {
 		s.scimErr(c.w, http.StatusConflict, "uniqueness", "A user with that externalId exists already.", "exists")
 		return
 	}
-	joined, err := s.auth.SCIMJoin(ctx, c.tenant, address, ch.displayName())
+	joined, err := s.auth.SCIMJoin(ctx, c.tenant, address, ch.displayName(), langIn(ch.lang))
 	if err != nil {
 		s.scimJoinFailed(c, err)
 		return
@@ -330,8 +338,9 @@ func (s *server) scimCreateUser(c *scimCall) {
 	}
 	s.auth.Audit(auth.AuditEvent{Kind: "scim_user_created", Tenant: c.tenant, User: uid, Username: joined.User.Username,
 		IP: s.auth.ClientAddr(c.r), Detail: map[string]any{"via": "scim", "token": c.token.Name, "account": joined.Made}})
-	if ch.lang != nil {
-		if err := s.auth.SCIMSetLanguage(ctx, uid, *ch.lang); err != nil {
+	if joined.Made {
+		// SCIM may go on setting the language of an account it made, until the person picks one.
+		if err := store.StartSCIMLang(ctx, q, c.tenant, uid, joined.User.Lang); err != nil {
 			s.scimFail(c.w, err)
 			return
 		}
@@ -461,15 +470,17 @@ func (s *server) scimApply(c *scimCall, u *store.SCIMUser, ch scimUserChange) {
 			return
 		}
 	}
-	if ch.lang != nil {
-		if err := s.auth.SCIMSetLanguage(ctx, u.UserID, *ch.lang); err != nil {
-			s.scimFail(c.w, err)
-			return
-		}
-	}
 	// SCIM lifts only the suspensions it made: an administrator's stays until an administrator lifts it, and the person is reported suspended meanwhile.
 	if ch.active != nil && *ch.active != (u.State == store.MemberActive) && (!*ch.active || u.Suspended) {
 		if !s.scimSetActive(c, u.UserID, u.Username, *ch.active) {
+			return
+		}
+	}
+	// The language last, so that a refused suspension changes none of it; and only
+	// on an account SCIM made whose person has not chosen one: otherwise it is a no-op.
+	if ch.lang != nil {
+		if _, err := s.auth.SCIMSetLanguage(ctx, c.tenant, u.UserID, *ch.lang); err != nil {
+			s.scimFail(c.w, err)
 			return
 		}
 	}
