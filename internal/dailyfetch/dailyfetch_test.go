@@ -42,7 +42,7 @@ func okAPI() API {
 
 func TestCheckAPI(t *testing.T) {
 	a, err := CheckAPI(okAPI(), false)
-	if err != nil || a.Refresh != RefreshDaily || a.RPS != DefaultRPS || a.Lang != "zh-Hans" || a.LangMap == nil {
+	if err != nil || a.Refresh != RefreshDaily || a.RPS != DefaultRPS || a.Lang != "zh-CN" || a.LangMap == nil {
 		t.Fatalf("%+v %v", a, err)
 	}
 	if _, err := CheckAPI(API{ID: "q", Name: "q", URL: "https://api.example.org:8443/q/{lang}?l={lang}", Text: "[0].q", Refresh: RefreshMinutes, RefreshMinutes: 15, RPS: 3}, false); err != nil {
@@ -74,10 +74,10 @@ func TestCheckAPI(t *testing.T) {
 		"a lang that is no language":          func(a *API) { a.Lang = "cn" },
 		"a lang with an underscore":           func(a *API) { a.Lang = "zh_CN" },
 		"a map from no language":              func(a *API) { a.LangMap = map[string]string{"chinese": "zh"} },
-		"a map to no code":                    func(a *API) { a.LangMap = map[string]string{"zh-Hans": ""} },
-		"a map to a long code":                func(a *API) { a.LangMap = map[string]string{"zh-Hans": strings.Repeat("a", 36)} },
-		"a map to a code with a slash":        func(a *API) { a.LangMap = map[string]string{"zh-Hans": "zh/../x"} },
-		"a map to the same language twice":    func(a *API) { a.LangMap = map[string]string{"zh": "a", "zh-Hans": "b"} },
+		"a map to no code":                    func(a *API) { a.LangMap = map[string]string{"zh-CN": ""} },
+		"a map to a long code":                func(a *API) { a.LangMap = map[string]string{"zh-CN": strings.Repeat("a", 36)} },
+		"a map to a code with a slash":        func(a *API) { a.LangMap = map[string]string{"zh-CN": "zh/../x"} },
+		"a map to the same language twice":    func(a *API) { a.LangMap = map[string]string{"zh": "a", "zh-CN": "b"} },
 		"a link that is a path":               func(a *API) { a.Link = "/x/{uuid}" },
 		"a link to a script":                  func(a *API) { a.Link = "javascript:alert({uuid})" },
 		"refresh that is none":                func(a *API) { a.Refresh = "weekly" },
@@ -120,7 +120,7 @@ func TestCheckAPI(t *testing.T) {
 	// Tags are written in canonical form, and so are the keys of a language map.
 	a = okAPI()
 	a.Lang, a.LangMap = "ZH-cn", map[string]string{"zh": "zh_CN", "EN-gb": "en"}
-	if got, err := CheckAPI(a, false); err != nil || got.Lang != "zh-CN" || len(got.LangMap) != 2 || got.LangMap["zh-Hans"] != "zh_CN" || got.LangMap["en-GB"] != "en" {
+	if got, err := CheckAPI(a, false); err != nil || got.Lang != "zh-CN" || len(got.LangMap) != 2 || got.LangMap["zh-CN"] != "zh_CN" || got.LangMap["en-GB"] != "en" {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
@@ -137,9 +137,9 @@ func TestProviders(t *testing.T) {
 		}
 	}
 	if len(ps) != 8 || ps[0].ID != "hitokoto" || ps[0].RPS != 20 || ps[0].Link != "https://hitokoto.cn?uuid={uuid}" || ps[0].URL != "https://international.v1.hitokoto.cn/?max_length=80" ||
-		ps[0].Text != "hitokoto" || ps[0].Source != "from" || ps[0].Author != "from_who" || fmt.Sprint(ps[0].Languages) != "[zh-Hans zh-Hant]" || ps[0].Site != "https://hitokoto.cn" ||
-		ps[1].ID != "zenquotes" || ps[1].Text != "[0].q" || ps[1].Author != "[0].a" || ps[1].RPS != 0.1 || ps[1].Link != "https://zenquotes.io/" || ps[1].URL != "https://zenquotes.io/api/today" || ps[1].Lang != "en" || ps[1].SkipNew ||
-		ps[2].ID != "favqs" || ps[2].Text != "quote.body" || ps[2].Author != "quote.author" || ps[2].RPS != 1 || ps[2].Link != "https://favqs.com/quotes/{quote.author_permalink}/{quote.id}" || ps[2].URL != "https://favqs.com/api/qotd" || ps[2].Lang != "en" || ps[2].SkipNew {
+		ps[0].Text != "hitokoto" || ps[0].Source != "from" || ps[0].Author != "from_who" || fmt.Sprint(ps[0].Languages) != "[zh-CN zh-TW]" || ps[0].Site != "https://hitokoto.cn" ||
+		ps[1].ID != "zenquotes" || ps[1].Text != "[0].q" || ps[1].Author != "[0].a" || ps[1].RPS != 0.1 || ps[1].Link != "https://zenquotes.io/" || ps[1].URL != "https://zenquotes.io/api/today" || ps[1].Lang != "en-US" || ps[1].SkipNew ||
+		ps[2].ID != "favqs" || ps[2].Text != "quote.body" || ps[2].Author != "quote.author" || ps[2].RPS != 1 || ps[2].Link != "https://favqs.com/quotes/{quote.author_permalink}/{quote.id}" || ps[2].URL != "https://favqs.com/api/qotd" || ps[2].Lang != "en-US" || ps[2].SkipNew {
 		t.Fatalf("%+v", ps)
 	}
 	if p, ok := ProviderByID("zenquotes"); !ok || p.ID != "zenquotes" {
@@ -825,14 +825,14 @@ func TestLanguagesTheAnswerIgnoresAreOneLane(t *testing.T) {
 	}
 	// An interface in a language of its own is asked in it, whoever asks.
 	b := a
-	b.URL, b.Lang = s.URL+"/q?l={lang}&d={date}", "zh-Hans"
+	b.URL, b.Lang = s.URL+"/q?l={lang}&d={date}", "zh-CN"
 	for _, l := range []string{"en", "fr"} {
 		f.Get(ctx, b, l, "2026-11-23", 0)
 	}
 	if s.hits.Load() != 2 {
 		t.Fatalf("%d requests", s.hits.Load())
 	}
-	if _, ok := s.paths.Load("/q?l=zh-Hans&d=2026-11-23"); !ok {
+	if _, ok := s.paths.Load("/q?l=zh-CN&d=2026-11-23"); !ok {
 		t.Fatal("not asked in its own language")
 	}
 	if l, _, _ := f.Lanes(); l != 2 {
@@ -840,8 +840,8 @@ func TestLanguagesTheAnswerIgnoresAreOneLane(t *testing.T) {
 	}
 	// For one that takes every language, the language is one the server has.
 	c := API{URL: "https://x/{lang}"}
-	for in, want := range map[string]string{"fr": "fr", "fr-CA": "fr", "zh-CN": "zh-Hans", "zh-hant": "zh-Hant", "xx": "zh-Hans", "": "zh-Hans"} {
-		if got := c.LaneLang(in, []string{"zh-Hans", "zh-Hant", "fr"}); got != want {
+	for in, want := range map[string]string{"fr": "fr-FR", "fr-CA": "fr-FR", "zh-CN": "zh-CN", "zh-hant": "zh-TW", "xx": "zh-CN", "": "zh-CN"} {
+		if got := c.LaneLang(in, []string{"zh-CN", "zh-TW", "fr-FR"}); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
@@ -1051,16 +1051,16 @@ func TestLangMapIsAppliedBeforeFilling(t *testing.T) {
 	a := s.api()
 	a.URL = s.URL + "/q?l={lang}&d={date}"
 	a.Link = "https://example.org/{lang}/{uuid}"
-	a.LangMap = map[string]string{"zh-Hans": "zh", "zh-Hant": "zh-tw"}
+	a.LangMap = map[string]string{"zh-CN": "zh", "zh-TW": "zh-tw"}
 	f, _ := fetcher(nil)
 	ctx := context.Background()
-	for lang, want := range map[string]string{"zh-Hans": "zh", "zh-Hant": "zh-tw", "zh-CN": "zh", "zh-HK": "zh-tw", "en": "en", "": "en", "pt-BR": "pt-BR"} {
+	for lang, want := range map[string]string{"zh-CN": "zh", "zh-TW": "zh-tw", "zh-SG": "zh", "zh-HK": "zh-tw", "en": "en", "": "en", "pt-BR": "pt-BR"} {
 		req, err := f.request(ctx, a, lang, "2026-11-23")
 		if err != nil || req.URL.Query().Get("l") != want {
 			t.Errorf("%q: %v %v, want %q", lang, req, err, want)
 		}
 	}
-	r, err := f.Get(ctx, a, "zh-Hant", "2026-11-23", 0)
+	r, err := f.Get(ctx, a, "zh-TW", "2026-11-23", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1070,13 +1070,13 @@ func TestLangMapIsAppliedBeforeFilling(t *testing.T) {
 	if !strings.HasPrefix(r.Link, "https://example.org/zh-tw/") {
 		t.Fatalf("%q", r.Link)
 	}
-	res, err := f.Probe(ctx, a, "zh-Hans", "2026-11-23")
+	res, err := f.Probe(ctx, a, "zh-CN", "2026-11-23")
 	if err != nil || !strings.Contains(res.URL, "l=zh&") {
 		t.Fatalf("%+v %v", res, err)
 	}
 	// What the service is asked is part of what is kept: another mapping is another answer.
 	b := a
-	b.LangMap = map[string]string{"zh-Hant": "zh-hk"}
+	b.LangMap = map[string]string{"zh-TW": "zh-hk"}
 	if a.key() == b.key() {
 		t.Fatal("two mappings share what is kept")
 	}
@@ -1246,7 +1246,7 @@ func TestBilingualProviderLanes(t *testing.T) {
 		fmt.Fprint(w, `{"content":"Be kind.","note":"与人为善。","author":"x"}`)
 	}))
 	defer srv.Close()
-	a := API{ID: "bi", Name: "bi", Lang: "zh-Hans", Languages: []string{"zh-Hans", "en"}, URL: srv.URL + "/d", Text: "content", Texts: map[string]string{"zh-Hans": "note"},
+	a := API{ID: "bi", Name: "bi", Lang: "zh-CN", Languages: []string{"zh-CN", "en"}, URL: srv.URL + "/d", Text: "content", Texts: map[string]string{"zh-CN": "note"},
 		Refresh: RefreshDaily, RPS: 5, Enabled: true, Builtin: true}
 	f := NewForTests(nil)
 	now := time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)
@@ -1258,9 +1258,9 @@ func TestBilingualProviderLanes(t *testing.T) {
 	}
 	a.AnyContentType = true
 	now = now.Add(time.Hour) // the failure's wait
-	for lang, want := range map[string]string{"en": "Be kind.", "en-GB": "Be kind.", "zh-CN": "与人为善。", "zh-Hans": "与人为善。", "fr": "与人为善。"} {
+	for lang, want := range map[string]string{"en": "Be kind.", "en-GB": "Be kind.", "zh-CN": "与人为善。", "zh-TW": "与人为善。", "fr": "与人为善。"} {
 		lane := a.LaneLang(lang, nil)
-		if want == "Be kind." && lane != "en" || want != "Be kind." && lane != "zh-Hans" {
+		if want == "Be kind." && lane != "en-US" || want != "Be kind." && lane != "zh-CN" {
 			t.Errorf("%s: lane %q", lang, lane)
 		}
 		got, err := f.Get(ctx, a, lane, "2026-11-23", 0)
@@ -1285,7 +1285,7 @@ func TestBilingualProviderLanes(t *testing.T) {
 func TestServes(t *testing.T) {
 	for _, id := range []string{"shanbay", "iciba"} {
 		p, _ := ProviderByID(id)
-		for lang, want := range map[string]bool{"en": true, "en-GB": true, "zh-Hans": true, "zh-CN": true, "zh-Hant": true, "zh-TW": true, "fr": false, "ja": false, "pt-BR": false} {
+		for lang, want := range map[string]bool{"en": true, "en-GB": true, "zh-CN": true, "zh-SG": true, "zh-TW": true, "zh-HK": true, "fr": false, "ja": false, "pt-BR": false} {
 			if got := p.Serves(lang); got != want {
 				t.Errorf("%s serves %s: %v", id, lang, got)
 			}
@@ -1293,8 +1293,8 @@ func TestServes(t *testing.T) {
 	}
 	// Each built-in interface serves the languages it has, and no other: 一言 is never used for English.
 	for id, langs := range map[string]map[string]bool{
-		"hitokoto":   {"zh-CN": true, "zh-Hant": true, "en": false, "fr": false},
-		"jinrishici": {"zh-Hans": true, "zh-TW": true, "en": false},
+		"hitokoto":   {"zh-CN": true, "zh-TW": true, "en": false, "fr": false},
+		"jinrishici": {"zh-CN": true, "zh-TW": true, "en": false},
 		"zenquotes":  {"en": true, "en-GB": true, "zh-CN": false, "fr": false},
 		"favqs":      {"en": true, "de": false},
 	} {
@@ -1306,7 +1306,7 @@ func TestServes(t *testing.T) {
 		}
 	}
 	// An interface of the administrators' own has no list of languages and serves the ones a default gives it.
-	if !(API{ID: "mine", Lang: "zh-Hans"}).Serves("en") {
+	if !(API{ID: "mine", Lang: "zh-CN"}).Serves("en") {
 		t.Error("an interface of their own")
 	}
 }
@@ -1321,5 +1321,75 @@ func TestZenQuotesSaysItsTermsNeedALink(t *testing.T) {
 	}
 	if h, _ := ProviderByID("hitokoto"); !strings.Contains(h.Note, "Chinese only") {
 		t.Error(h.Note)
+	}
+}
+
+// A loose or old tag in an interface (lang, langMap) is stored as the full tag.
+func TestLooseTagsAreStoredAsFullTags(t *testing.T) {
+	t.Parallel()
+	a := okAPI()
+	a.Lang, a.LangMap = "en", map[string]string{"zh-Hans": "zh", "zh-Hant": "zh_tw", "EN": "en", "ja": "jp"}
+	got, err := CheckAPI(a, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"zh-CN": "zh", "zh-TW": "zh_tw", "en-US": "en", "ja-JP": "jp"}
+	if got.Lang != "en-US" || fmt.Sprint(got.LangMap) != fmt.Sprint(want) {
+		t.Errorf("%q %v", got.Lang, got.LangMap)
+	}
+	// Two spellings of one language are one.
+	a.LangMap = map[string]string{"zh": "a", "zh-Hans": "b"}
+	if _, err := CheckAPI(a, false); err == nil {
+		t.Error("zh and zh-Hans are one language")
+	}
+	// A valid tag that is in no list is kept as written, in canonical case.
+	a.Lang, a.LangMap = "SW-ke", nil
+	if got, err := CheckAPI(a, false); err != nil || got.Lang != "sw-KE" {
+		t.Errorf("%+v %v", got, err)
+	}
+	// What is no tag is refused with its code, the message naming full tags.
+	a.Lang = "english"
+	if _, err := CheckAPI(a, false); err == nil || !strings.Contains(err.Error(), "zh-CN, en-US or pt-BR") {
+		t.Errorf("%v", err)
+	}
+}
+
+// A built-in interface serves a reader by the same order as the tabs: the tag, the same script, the same language.
+func TestInterfacesServeReadersByTheTabOrder(t *testing.T) {
+	t.Parallel()
+	hito, _ := ProviderByID("hitokoto")
+	for lang, want := range map[string]bool{"zh-CN": true, "zh-SG": true, "zh-TW": true, "zh-HK": true, "zh-MO": true, "zh": true, "en-US": false, "en-GB": false, "ja-JP": false, "": false} {
+		if got := hito.Serves(lang); got != want {
+			t.Errorf("hitokoto serves %q: %v", lang, got)
+		}
+	}
+	zen, _ := ProviderByID("zenquotes")
+	for lang, want := range map[string]bool{"en-US": true, "en-GB": true, "en": true, "zh-CN": false} {
+		if got := zen.Serves(lang); got != want {
+			t.Errorf("zenquotes serves %q: %v", lang, got)
+		}
+	}
+}
+
+// An option's label is picked for a reader by the fallback the rest of the app uses.
+func TestOptionLabelFallsBack(t *testing.T) {
+	t.Parallel()
+	v := OptionValue{Value: "a", Label: map[string]string{"zh-CN": "动画", "en-US": "Anime"}}
+	for _, c := range []struct{ lang, def, want string }{
+		{"zh-CN", "en-US", "动画"},
+		{"zh-HK", "en-US", "动画"}, // reads the texts of zh-CN
+		{"zh-TW", "en-US", "动画"},
+		{"en-GB", "zh-CN", "Anime"},
+		{"en", "zh-CN", "Anime"},
+		{"fr-FR", "zh-CN", "动画"}, // no such language: the default's
+		{"fr-FR", "", "Anime"},   // no default: en-US
+		{"", "en-US", "Anime"},
+	} {
+		if got := v.LabelFor(c.lang, c.def); got != c.want {
+			t.Errorf("%q (default %q): %q, want %q", c.lang, c.def, got, c.want)
+		}
+	}
+	if got := (OptionValue{Value: "x"}).LabelFor("en-US", "en-US"); got != "x" {
+		t.Errorf("no label: %q", got)
 	}
 }

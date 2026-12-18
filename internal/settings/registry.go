@@ -527,7 +527,7 @@ func baseDefinitions() []*Def {
 
 		// The languages of the daily text's settings pages (canonical BCP 47 tags,
 		// checked by the daily text's code).
-		{Key: DailyLanguages, Kind: List, Layers: []Layer{Site}, Default: []string{"zh-Hans", "en"}, Lower: Lower{Mode: Allow},
+		{Key: DailyLanguages, Kind: List, Layers: []Layer{Site}, Default: []string{"zh-CN", "en-US"}, Lower: Lower{Mode: Allow},
 			ServerWide: "the pages of the daily text's settings are the server's"},
 
 		// The default language: one tag of the registry; a language has no order,

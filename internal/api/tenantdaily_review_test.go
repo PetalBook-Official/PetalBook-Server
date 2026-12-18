@@ -39,10 +39,10 @@ func TestTenantDailySameConfigurationDifferentKeysShareNothing(t *testing.T) {
 		}
 		// Not one failure lane: B's key is refused, and C, on a language nobody asked yet, still gets its text.
 		srv.failKey.Store("kb")
-		if tx, why := f.quote(t, f.mB, f.spB, "zh-Hans"); tx != "" || why != "unavailable" {
+		if tx, why := f.quote(t, f.mB, f.spB, "zh-CN"); tx != "" || why != "unavailable" {
 			t.Fatalf("B: %q %q", tx, why)
 		}
-		if tx, _ := f.quote(t, f.mC, f.spC, "zh-Hans"); !strings.HasSuffix(tx, "[ck]") {
+		if tx, _ := f.quote(t, f.mC, f.spC, "zh-CN"); !strings.HasSuffix(tx, "[ck]") {
 			t.Fatalf("B's failure stopped C: %q", tx)
 		}
 	})

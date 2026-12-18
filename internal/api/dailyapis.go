@@ -78,7 +78,7 @@ type providerState struct {
 	SkipNew        *bool   `json:"skipNew,omitempty"`
 }
 
-var defaultLanguages = []string{"zh-Hans", "en"}
+var defaultLanguages = []string{"zh-CN", "en-US"}
 
 func (d *siteDaily) fill() {
 	if d.APIs == nil {
@@ -419,6 +419,48 @@ func rotation(scope, date string, n int) int {
 // nothing. What an interface said last (stale) is used only when no other source
 // has a fresh one. Exactly one text is ever given.
 func (s *server) dailyFromSources(c *call, site siteDaily, srcs []dailySource, scope, date string, skip int, lang string, tz *int) (*dailyQuote, string, error) {
+	// The sources that have the reader's language come first, and take the turns among them. The others follow
+	// as a last resort, in their order: an interface that has no text in the language (一言 for an English
+	// reader) is not used while another source has one, but a text in another language beats an empty card
+	// when none of the list has the language.
+	mine, others := s.splitByLanguage(site, srcs, lang)
+	if len(mine) == 0 || len(others) == 0 {
+		if len(mine) == 0 {
+			mine = others
+		}
+		return s.walkSources(c, site, mine, scope, date, skip, lang, tz)
+	}
+	q, reason, err := s.walkSources(c, site, mine, scope, date, skip, lang, tz)
+	if q != nil || (err != nil && !errors.Is(err, dailyfetch.ErrRateLimited)) {
+		return q, reason, err
+	}
+	if q2, reason2, err2 := s.walkSources(c, site, others, scope, date, skip, lang, tz); q2 != nil || (err2 != nil && !errors.Is(err2, dailyfetch.ErrRateLimited)) {
+		return q2, reason2, err2
+	} else if err == nil && err2 == nil && reason == "" {
+		reason = reason2
+	}
+	return nil, reason, err
+}
+
+// splitByLanguage divides a list of sources, each keeping its order, into those that can give a text in the
+// reader's language and those that cannot: an interface that is there and switched on and has no text in
+// it. A source that is gone or switched off is with the first (it is passed over as before, with its reason).
+func (s *server) splitByLanguage(site siteDaily, srcs []dailySource, lang string) (mine, others []dailySource) {
+	all := site.all()
+	for _, src := range srcs {
+		if src.Kind == "api" {
+			if i := slices.IndexFunc(all, func(a storedAPI) bool { return a.ID == src.ID && a.Enabled }); i >= 0 && !all[i].Serves(lang) {
+				others = append(others, src)
+				continue
+			}
+		}
+		mine = append(mine, src)
+	}
+	return mine, others
+}
+
+// walkSources is the turns among one list of sources (see dailyFromSources).
+func (s *server) walkSources(c *call, site siteDaily, srcs []dailySource, scope, date string, skip int, lang string, tz *int) (*dailyQuote, string, error) {
 	ctx := c.r.Context()
 	n := len(srcs)
 	start := rotation(scope, date, n)
@@ -520,9 +562,6 @@ func (s *server) fromSource(c *call, ctx context.Context, site siteDaily, src da
 		}
 		if api == nil {
 			return nil, "unavailable", nil // gone, or switched off
-		}
-		if !api.Serves(lang) {
-			return nil, "", nil // it has no text in this language: the next source answers
 		}
 		q, err := s.askAPI(c, site, *api, src.Options, date, skip, lang)
 		switch {
@@ -718,7 +757,7 @@ func jsonCoded(prefix string, err error) error {
 }
 
 func badLangError(tag string) error {
-	return &codedError{Code: space.CodeBadLanguage, Msg: fmt.Sprintf("%q is not a language tag like zh-Hans, en or pt-BR.", tag)}
+	return &codedError{Code: space.CodeBadLanguage, Msg: fmt.Sprintf("%q is not a language tag like zh-CN, en-US or pt-BR.", tag)}
 }
 
 // adminPutDailyAPI makes or changes an interface. A built-in one is only
