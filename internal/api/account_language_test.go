@@ -170,3 +170,112 @@ func TestTheDefaultLanguageSettingAndTheSession(t *testing.T) {
 		f.admC.do("PUT", "/api/admin/tenants/"+f.tenC+"/settings/language.default", map[string]any{"value": "zh-CN"}).want(t, 409, "setting_locked")
 	})
 }
+
+// An account an administrator makes with no lang is mailed in the default
+// language in effect for its organisation (or the site), never in the
+// administrator's own language.
+func TestAdminCreatedAccountsAreMailedInTheDefaultLanguage(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		f := newDomFx(t, a)
+		enableMail(t, f.root, srv)
+		f.root.do("PATCH", "/api/account", map[string]any{"lang": "zh-CN"}).want(t, 200, "")
+		f.root.headers["Accept-Language"] = "zh-CN"
+		chinese := func(s string) bool { return strings.Contains(s, "账号") }
+		mailTo := func(c *client, body map[string]any) string {
+			t.Helper()
+			n := len(srv.Messages())
+			c.do("POST", adminUsers, body).want(t, 201, "")
+			return srv.Wait(n + 1)[n].Subject
+		}
+		// The site's default is en-US.
+		if s := mailTo(f.root, map[string]any{"username": "erin", "email": "erin@example.test"}); chinese(s) {
+			t.Fatalf("the administrator's language was used: %q", s)
+		}
+		// The body's lang is the only thing that overrides it.
+		if s := mailTo(f.root, map[string]any{"username": "zed", "email": "zed@example.test", "lang": "zh-Hans"}); !chinese(s) {
+			t.Fatalf("the body's lang was not used: %q", s)
+		}
+		// An organisation whose default is zh-CN: its administrator, writing in English, makes an account mailed in Chinese.
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/language.default", map[string]any{"value": "zh-CN"}).want(t, 200, "")
+		f.admB.headers["Accept-Language"] = "en"
+		if s := mailTo(f.admB, map[string]any{"username": "bob", "email": "bob@example.test"}); !chinese(s) {
+			t.Fatalf("the organisation's default was not used: %q", s)
+		}
+	})
+}
+
+// A PATCH is all or nothing: a refused change leaves the language as it was.
+func TestAPatchWithALanguageAndARefusedFieldChangesNothing(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		a.addUser("taken", pw, "member")
+		c := a.addUser("tang", pw, "member")
+		c.do("PATCH", "/api/account", map[string]any{"lang": "zh-CN", "username": "taken"}).want(t, 409, "")
+		if got := c.do("GET", "/api/account", nil).user()["lang"]; got != "" {
+			t.Fatalf("the language was written by a refused request: %v", got)
+		}
+		r := c.do("PATCH", "/api/account", map[string]any{"lang": "zh-CN", "name": "Tang Mei"}).want(t, 200, "")
+		if r.user()["lang"] != "zh-CN" || r.user()["name"] != "Tang Mei" {
+			t.Fatalf("%s", r.raw)
+		}
+	})
+}
+
+// Mail to an address that already has an account is in that account's language.
+func TestTheMailToAnExistingAccountIsInItsOwnLanguage(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		openRegistration(t, root, srv)
+		verifiedUser(t, a, "owner", "owner@example.test")
+		oc := a.newClient("")
+		oc.do("POST", "/api/login", map[string]any{"identifier": "owner", "password": pw}).want(t, 200, "")
+		oc.do("PATCH", "/api/account", map[string]any{"lang": "zh-CN"}).want(t, 200, "")
+		anon := a.newClient("")
+		anon.headers["Accept-Language"] = "en"
+		reg(anon, map[string]any{"username": "newname", "email": "owner@example.test"}).want(t, 202, "")
+		m := lastTo(t, srv, "owner@example.test")
+		if !strings.Contains(m.Subject, "账号") && !strings.Contains(m.Text, "重置") {
+			t.Fatalf("not in the account's language: %q", m.Subject)
+		}
+	})
+}
+
+// A forgotten password's mail, for an account with no language, is in the
+// default language in effect for the organisation the request came in for.
+func TestTheForgotMailFallsBackToTheOrganisationsDefault(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		f := newDomFx(t, a)
+		enableMail(t, f.root, srv)
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/language.default", map[string]any{"value": "zh-CN"}).want(t, 200, "")
+		f.admB.do("PATCH", "/api/account", map[string]any{"email": "adm-b@example.test"}).want(t, 200, "")
+		f.admB.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
+		tok := srv.Wait(1)[0].Token(t)
+		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")
+		anon := a.newClient("")
+		forgot(anon, "adm-b", "tenant", "acme").want(t, 202, "")
+		m := srv.Wait(2)[1]
+		if !strings.Contains(m.Subject, "重置") {
+			t.Fatalf("not in the organisation's default language: %q", m.Subject)
+		}
+	})
+}
+
+// A prompt is in the signed-in account's language before Accept-Language.
+func TestAPromptIsInTheAccountsLanguageFirst(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		e := newMCP(t, a)
+		e.tm.owner.do("PATCH", "/api/account", map[string]any{"lang": "zh-CN"}).want(t, 200, "")
+		r := e.r.rpc("prompts/get", map[string]any{"name": "daily_note", "arguments": map[string]any{"space": e.sid}}, "Accept-Language", "en")
+		if !strings.Contains(r.raw, "收件箱") {
+			t.Fatalf("%s", r.raw)
+		}
+	})
+}

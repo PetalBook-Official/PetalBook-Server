@@ -35,6 +35,7 @@ func (e *userEnv) close() {
 type userFlags struct {
 	data, database, username, name string
 	admin                          bool
+	lang                           string
 }
 
 func (f *userFlags) bind(cmd *cobra.Command) {
@@ -87,7 +88,7 @@ never from the command line.`,
 func newUserAdd() *cobra.Command {
 	var f userFlags
 	cmd := &cobra.Command{
-		Use:   "add --data DIR --username NAME [--admin] [--name N]",
+		Use:   "add --data DIR --username NAME [--admin] [--name N] [--lang L]",
 		Short: "Add a user (the password comes from standard input)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -107,7 +108,7 @@ func newUserAdd() *cobra.Command {
 			if f.admin {
 				role = "admin"
 			}
-			u, err := env.svc.CreateUser(cmd.Context(), auth.CreateParams{Username: f.username, Name: f.name, Role: role, Password: pw, FirstOK: true})
+			u, err := env.svc.CreateUser(cmd.Context(), auth.CreateParams{Username: f.username, Name: f.name, Role: role, Password: pw, FirstOK: true, Lang: f.lang})
 			if err != nil {
 				return err
 			}
@@ -119,6 +120,7 @@ func newUserAdd() *cobra.Command {
 	cmd.Flags().StringVar(&f.username, "username", "", "the username (required)")
 	cmd.Flags().StringVar(&f.name, "name", "", "display name (default: the username)")
 	cmd.Flags().BoolVar(&f.admin, "admin", false, "make the user an administrator")
+	cmd.Flags().StringVar(&f.lang, "lang", "", "the user's language (en-US, zh-CN; read loosely, none if it is no language)")
 	cmd.MarkFlagRequired("username")
 	return cmd
 }

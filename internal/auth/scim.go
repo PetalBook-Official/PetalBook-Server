@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/store"
 )
 
@@ -114,4 +115,14 @@ func (s *Service) SCIMReinstate(ctx context.Context, tenant, user string) error 
 
 // SCIMForget drops what is remembered of a person (their sessions' subject and
 // their list of spaces), after a change made behind the cache.
+// SCIMSetLanguage sets the language of a person SCIM manages to what lang
+// reads as, or to none when it reads as no language.
+func (s *Service) SCIMSetLanguage(ctx context.Context, user, lang string) error {
+	if err := store.SetUserLang(ctx, s.st.Q(), user, locale.Resolve(lang)); err != nil {
+		return err
+	}
+	s.dropUser(user)
+	return nil
+}
+
 func (s *Service) SCIMForget(user string) { s.membershipDropped(user) }

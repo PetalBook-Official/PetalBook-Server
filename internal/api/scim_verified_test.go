@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -210,6 +211,49 @@ func TestAGroupIsNeverFedBothWaysWhenTheTwoRace(t *testing.T) {
 		}
 		if both > 0 {
 			t.Fatalf("%d of 30 groups fed both ways", both)
+		}
+	})
+}
+
+// preferredLanguage is read on create and on update (PUT and PATCH), stored as
+// the language it reads as, and given back in the answers when it is set.
+func TestSCIMPreferredLanguage(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSCIMFx(t, a)
+		withLang := func(body, lang string) string {
+			return strings.Replace(body, `"active":true`, `"active":true,"preferredLanguage":`+lang, 1)
+		}
+		r := f.b("POST", "/Users", withLang(entraUser("lia@acme.example", "Lia", "ext-lia"), `"zh_CN"`)).want(t, 201, "")
+		id := r.body["id"].(string)
+		if r.body["preferredLanguage"] != "zh-CN" || userByID(t, a, id).Lang != "zh-CN" {
+			t.Fatalf("create: %s / %q", r.raw, userByID(t, a, id).Lang)
+		}
+		r = f.b("POST", "/Users", entraUser("max@acme.example", "Max", "ext-max")).want(t, 201, "")
+		if _, ok := r.body["preferredLanguage"]; ok || userByID(t, a, r.body["id"].(string)).Lang != "" {
+			t.Fatalf("none given: %s", r.raw)
+		}
+		r = f.b("PUT", "/Users/"+id, withLang(entraUser("lia@acme.example", "Lia", "ext-lia"), `"zh-Hant"`)).want(t, 200, "")
+		if r.body["preferredLanguage"] != "zh-TW" {
+			t.Fatalf("PUT: %s", r.raw)
+		}
+		r = f.b("PATCH", "/Users/"+id, entraPatch("Replace", "preferredLanguage", `"en"`)).want(t, 200, "")
+		if r.body["preferredLanguage"] != "en-US" || userByID(t, a, id).Lang != "en-US" {
+			t.Fatalf("PATCH: %s", r.raw)
+		}
+		// A PUT that leaves it out changes nothing; a value that is no language, or is empty, stores none.
+		f.b("PUT", "/Users/"+id, entraUser("lia@acme.example", "Lia", "ext-lia")).want(t, 200, "")
+		if userByID(t, a, id).Lang != "en-US" {
+			t.Fatal("a PUT without preferredLanguage changed it")
+		}
+		r = f.b("PATCH", "/Users/"+id, entraPatch("Replace", "preferredLanguage", `"klingon"`)).want(t, 200, "")
+		if _, ok := r.body["preferredLanguage"]; ok || userByID(t, a, id).Lang != "" {
+			t.Fatalf("a value that is no language: %s", r.raw)
+		}
+		f.b("PATCH", "/Users/"+id, entraPatch("Replace", "preferredLanguage", `"zh"`)).want(t, 200, "")
+		r = f.b("PATCH", "/Users/"+id, entraPatch("Remove", "preferredLanguage", `null`)).want(t, 200, "")
+		if _, ok := r.body["preferredLanguage"]; ok || userByID(t, a, id).Lang != "" {
+			t.Fatalf("remove: %s", r.raw)
 		}
 	})
 }

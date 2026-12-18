@@ -553,6 +553,8 @@ func (s *Service) emailReleased(ctx context.Context, r store.Released, to store.
 // It sends without counting: Register has charged the request already.
 func (s *Service) mailExisting(ctx context.Context, u store.User, lang, ip string) error {
 	email := u.Email
+	// The account's own language comes first.
+	lang = s.mailLang(ctx, "", &u, lang)
 	links, sso, err := s.resetLinks(ctx, []store.User{u}, "user", "", ip)
 	if err != nil {
 		return err
@@ -946,7 +948,7 @@ func (s *Service) forgotFor(ctx context.Context, p ForgotParams, login string) e
 	if _, ok := s.mailSlot(to, p.IP); !ok {
 		return nil
 	}
-	lang := s.mailLang(ctx, "", &accounts[0], p.Lang)
+	lang := s.mailLang(ctx, p.TenantID, &accounts[0], p.Lang)
 	links, sso, err := s.resetLinks(ctx, accounts, "user", "", p.IP)
 	if err != nil {
 		return err

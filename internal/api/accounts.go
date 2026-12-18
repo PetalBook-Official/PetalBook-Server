@@ -459,7 +459,7 @@ func (s *server) patchAccount(c *call) {
 	if req.Email != nil && !strings.EqualFold(strings.TrimSpace(*req.Email), old.Email) && !s.requireFresh(c) {
 		return
 	}
-	u, pending, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, langOf(c, ""), s.auth.ClientAddr(c.r))
+	u, pending, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, req.Lang, langOf(c, ""), s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -467,12 +467,6 @@ func (s *server) patchAccount(c *call) {
 	if u.Email != old.Email {
 		// The verified old address is told, with no link in the note.
 		s.auth.NoteEmailChange(old, langOf(c, ""), s.auth.ClientAddr(c.r))
-	}
-	if req.Lang != nil {
-		if u, err = s.auth.SetLanguage(c.r.Context(), *u, *req.Lang); err != nil {
-			s.fail(c.w, err)
-			return
-		}
 	}
 	// EmailPending is an address that waits for its link (another account holds
 	// it without having proved it); the account keeps its own until then.
@@ -760,7 +754,7 @@ func (s *server) adminCreateUser(c *call) {
 		return
 	}
 	res, err := s.auth.AdminCreateUser(c.r.Context(), c.user(), c.p.Access, auth.AdminCreateParams{Tenant: req.Tenant, Username: req.Username, Name: req.Name,
-		Email: req.Email, Role: req.Role, SiteAdmin: req.SiteAdmin, Lang: langOf(c, req.Lang), UserLang: locale.Resolve(req.Lang)})
+		Email: req.Email, Role: req.Role, SiteAdmin: req.SiteAdmin, UserLang: locale.Resolve(req.Lang)})
 	if err != nil {
 		s.fail(c.w, err)
 		return

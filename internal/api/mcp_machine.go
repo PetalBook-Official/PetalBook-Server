@@ -229,14 +229,17 @@ func (t *mcpTools) addPrompts() {
 }
 
 // promptLang is the language of a prompt: the content tag (zh-CN or en-US) of
-// the language the person's request asks for, else en-US.
+// the signed-in account's language, else the one the request asks for, else en-US.
 func promptLang(ctx context.Context) string {
-	if r := mcpRequestFrom(ctx); r != nil {
-		if l := locale.ResolveAcceptLanguage(r.Header.Get("Accept-Language")); l != "" {
-			if c := locale.ContentOf(l); c == locale.ZhCN {
-				return c
-			}
-		}
+	l := ""
+	if p := mcpIdentityFrom(ctx); p != nil {
+		l = p.User.Lang
+	}
+	if r := mcpRequestFrom(ctx); l == "" && r != nil {
+		l = locale.ResolveAcceptLanguage(r.Header.Get("Accept-Language"))
+	}
+	if locale.ContentOf(l) == locale.ZhCN {
+		return locale.ZhCN
 	}
 	return locale.EnUS
 }

@@ -36,11 +36,11 @@ const (
 // tenant one of the server when the actor manages site administrators.
 type AdminCreateParams struct {
 	Tenant, Username, Name, Email, Role string
-	// Lang is the language of the request, which the welcome mail is in when
-	// the person has none; UserLang is the one the administrator gave, which
-	// the account keeps ("" for none).
-	Lang, UserLang string
-	SiteAdmin      *bool
+	// UserLang is the language the administrator gave, which the account keeps
+	// ("" for none). The welcome mail is in it, else in the default language in
+	// effect for the organisation: never in the administrator's own.
+	UserLang  string
+	SiteAdmin *bool
 }
 
 // AdminCreated is the account made. Link is the set-password link, shown once
@@ -130,7 +130,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor store.User, access 
 	}
 	out.Link, out.Expires = s.link("/reset-password", tok), s.now().Add(welcomeTTL).UTC()
 	if u.Email != "" && s.MailEnabled() {
-		out.Mail = s.mailWelcome(ctx, *u, tenantID, p.Lang)
+		out.Mail = s.mailWelcome(ctx, *u, tenantID, "")
 	}
 	return out, nil
 }

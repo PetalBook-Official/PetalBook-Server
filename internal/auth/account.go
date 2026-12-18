@@ -141,7 +141,15 @@ func (s *Service) providerByID(id string) (name, slug, kind string) {
 // its primary one (ConfirmEmail). Asking for the current address, or another
 // one, replaces or withdraws a claim not yet followed. With mail off nothing
 // can prove the address and it is 409 email_taken as before.
-func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, username, email *string, lang, ip string) (*store.User, string, error) {
+func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, username, email *string, newLang *string, lang, ip string) (*store.User, string, error) {
+	// newLang, when given, is written with the rest, in one transaction: a
+	// refused change leaves the language as it was too.
+	setLang := ""
+	if newLang != nil {
+		if setLang = locale.Resolve(*newLang); setLang == "" {
+			return nil, "", ErrBadLanguage
+		}
+	}
 	n, e := u.Name, u.Email
 	un := u.Username
 	var err error
@@ -189,6 +197,11 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		if err := store.UpdateProfile(ctx, q, u.ID, n, e, verified, s.now()); err != nil {
 			return emailErr(err)
 		}
+		if setLang != "" {
+			if err := store.SetUserLang(ctx, q, u.ID, setLang); err != nil {
+				return err
+			}
+		}
 		if un != u.Username {
 			if err := store.SetUsername(ctx, q, u.ID, un); store.IsUnique(err) {
 				return errf(Exists, "That username is taken.")
@@ -232,6 +245,9 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	}
 	s.dropUser(u.ID)
 	u.Name, u.Username, u.Email, u.EmailVerified = n, un, e, verified
+	if setLang != "" {
+		u.Lang = setLang
+	}
 	s.cfg.Spaces.UserChanged(ctx, u)
 	if claim != "" {
 		// The link goes to an address the person typed: held to the address's
@@ -255,22 +271,6 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 
 // ErrBadLanguage is 400 invalid: a lang that reads as no language of the registry.
 var ErrBadLanguage = errf(Invalid, "lang is not a language PetalBook has.")
-
-// SetLanguage sets the language of the person's account to what lang reads as
-// (a tag of the language registry); one that reads as no language is 400
-// invalid. It is not audited and nothing is mailed.
-func (s *Service) SetLanguage(ctx context.Context, u store.User, lang string) (*store.User, error) {
-	tag := locale.Resolve(lang)
-	if tag == "" {
-		return nil, ErrBadLanguage
-	}
-	if err := store.SetUserLang(ctx, s.st.Q(), u.ID, tag); err != nil {
-		return nil, err
-	}
-	s.dropUser(u.ID)
-	u.Lang = tag
-	return &u, nil
-}
 
 // fillLanguage gives an account that has no language yet the language of the
 // request that starts its first session (its Accept-Language). A request that

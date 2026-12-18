@@ -135,6 +135,8 @@ type SCIMUser struct {
 	// Suspended: SCIM suspended the membership (State is suspended), so SCIM
 	// may lift it; a suspension an administrator made is not SCIM's to lift.
 	Suspended bool
+	// Lang is the account's language ("" when not known).
+	Lang string
 }
 
 // Address is the userName a client sees: the one it named, else the account's
@@ -162,12 +164,12 @@ const scimUserFrom = `FROM tenant_members m
 const scimUserCols = `m.user_id, u.username, u.name,
 	COALESCE((SELECT e.email FROM user_emails e WHERE e.user_id = u.id AND ` + scimHeld + ` ORDER BY e.is_primary DESC, e.created, e.email LIMIT 1), ''),
 	m.role, m.state, m.joined,
-	COALESCE(su.external_id, ''), COALESCE(su.user_name, ''), COALESCE(su.name_set, ''), COALESCE(su.suspended, 0), COALESCE(su.updated, m.joined)`
+	COALESCE(su.external_id, ''), COALESCE(su.user_name, ''), COALESCE(su.name_set, ''), COALESCE(su.suspended, 0), COALESCE(su.updated, m.joined), u.lang`
 
 func scanSCIMUser(sc interface{ Scan(...any) error }) (*SCIMUser, error) {
 	var u SCIMUser
 	var joined, updated, suspended int64
-	if err := sc.Scan(&u.UserID, &u.Username, &u.Name, &u.Email, &u.Role, &u.State, &joined, &u.ExternalID, &u.UserName, &u.NameSet, &suspended, &updated); err != nil {
+	if err := sc.Scan(&u.UserID, &u.Username, &u.Name, &u.Email, &u.Role, &u.State, &joined, &u.ExternalID, &u.UserName, &u.NameSet, &suspended, &updated, &u.Lang); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
