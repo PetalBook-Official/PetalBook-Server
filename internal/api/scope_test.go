@@ -105,6 +105,10 @@ func TestASiteAdministratorInATenantsScopeActsAsItsAdministrator(t *testing.T) {
 		if rows := f.admB.audit(t, "tenant_console_opened"); len(rows) != 1 || rows[0]["capacity"] != "site_admin" || rows[0]["actor"] != mustUserID(t, a, "root") {
 			t.Fatalf("tenant_console_opened: %v", rows)
 		}
+		// It names the organisation as tenant_created and tenant_changed do.
+		if d, _ := f.admB.audit(t, "tenant_console_opened")[0]["detail"].(map[string]any); d["tenant"] != f.tenB || d["slug"] != "acme" || d["name"] != "Acme" {
+			t.Fatalf("tenant_console_opened detail: %v", d)
+		}
 		if rows := f.admB.audit(t, "space_taken_over"); len(rows) != 1 || rows[0]["capacity"] != "site_admin" {
 			t.Fatalf("the takeover's row: %v", rows)
 		}

@@ -407,7 +407,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 	if err := store.PasskeyTouch(ctx, s.st.Q(), credID(res.Credential.ID), s.now()); err != nil {
 		s.log.Warn("could not record the sign-in on its passkey", "error", err)
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "passkey"}})
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "passkey"}})
 	return &LoginResult{User: u, Token: tok, Held: held, HeldBy: holdBy}, nil
 }
 
