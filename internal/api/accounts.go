@@ -914,13 +914,15 @@ func (s *server) createSpace(c *call) {
 		writeError(c.w, http.StatusForbidden, "forbidden", "Your personal home holds your personal space. Make a space in one of your organizations: switch to it first.")
 		return
 	}
-	if req.Inbox == "" {
-		// A new space's inbox is given now, in the language of the request.
-		req.Inbox = locale.WordsFor(langOf(c, ""), s.defaultLanguageOf(c)).Inbox
-	}
 	var in spaces.Info
 	var err error
 	sync := req.Storage != nil && req.Storage.Sync != nil
+	if req.Inbox == "" && req.Remote == nil && !sync {
+		// A new space's inbox is given now, in the language of the request. A
+		// space that follows a repository keeps the default word: the
+		// repository may hold that folder already.
+		req.Inbox = locale.WordsFor(langOf(c, ""), s.defaultLanguageOf(c)).Inbox
+	}
 	if req.Remote != nil && sync {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Give remote or storage.sync, not both.")
 		return

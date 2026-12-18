@@ -103,6 +103,15 @@ func TestNewSpaceInboxFollowsTheRequestLanguageAndExistingSpacesAreUntouched(t *
 		c.do("PATCH", "/api/account", map[string]any{"lang": "zh-CN"}).want(t, 200, "")
 		root.putSetting("language.default", "zh-CN").want(t, 200, "")
 		c.do("PATCH", "/api/account", map[string]any{"lang": "en-US"}).want(t, 200, "")
+		// ... the account's language (en-US) over the header (zh-CN) ...
+		if got := inboxOf(c.do("POST", "/api/spaces", map[string]any{"name": "Four"}, "Accept-Language", "zh-CN").want(t, 201, "")); got != "Inbox" {
+			t.Fatalf("the account's language did not come before the header: %q", got)
+		}
+		// ... and the default in effect (zh-CN) when the account has none and the request says none.
+		d := a.addUser("dee", pw, "member")
+		if got := inboxOf(d.do("POST", "/api/spaces", map[string]any{"name": "Five"}).want(t, 201, "")); got != "收件箱" {
+			t.Fatalf("the default language was not used: %q", got)
+		}
 		// A later language or default changes nothing that exists.
 		wantNames(t, a, uid, "My notes", "Inbox")
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE name = ? AND inbox = ?`, "One", "收件箱"); n != 1 {
@@ -138,5 +147,46 @@ func TestRegistrationKeepsTheLanguageItWasMadeIn(t *testing.T) {
 		if u["lang"] != "zh-CN" {
 			t.Fatalf("the confirm request's language was not used: %v", u["lang"])
 		}
+	})
+}
+
+// A space that follows an existing repository keeps the default inbox word:
+// the repository may already hold that folder. Only a plain new space takes
+// the request's language.
+func TestARemoteSpaceKeepsTheDefaultInbox(t *testing.T) {
+	t.Parallel()
+	n := &netSwitch{}
+	eachAccounts(t, storageOpts(n, nil), func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		remote := filterRemote(t)
+		pushVersions(t, remote, 1)
+		r := admin.do("POST", "/api/spaces", map[string]any{"name": "Followed", "remote": connectBody("file://" + remote)}, "Accept-Language", "zh-CN").want(t, 201, "")
+		if got := r.body["inbox"]; got != "Inbox" {
+			t.Fatalf("a followed repository's inbox is %v", got)
+		}
+	})
+}
+
+// An account made by approving a join request is named in the person's
+// language, or the default, never the approving administrator's.
+func TestApprovedJoinRequestIgnoresTheApproversLanguage(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		root.putSetting("registration.mode", "open").want(t, 200, "")
+		root.putSetting("registration.approval", true).want(t, 200, "")
+		anon := a.newClient("")
+		reg(anon, map[string]any{"acceptTerms": true, "username": "dina", "email": "dina@example.test", "lang": ""}).want(t, 202, "")
+		tok := srv.Wait(1)[0].Token(t)
+		anon.do("POST", "/api/register/confirm", map[string]any{"token": tok}).want(t, 202, "")
+		id := pendingID(t, root, store.DefaultTenantID)
+		// Requests made by some routes (a social sign-in with no header) hold no language.
+		if _, err := a.st.Q().Exec(context.Background(), `UPDATE join_requests SET lang = ''`); err != nil {
+			t.Fatal(err)
+		}
+		root.do("POST", joinPath(store.DefaultTenantID)+"/"+id+"/approve", map[string]any{}, "Accept-Language", "zh-CN").want(t, 200, "")
+		wantNames(t, a, mustUserID(t, a, "dina"), "My notes", "Inbox")
 	})
 }

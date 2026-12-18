@@ -913,10 +913,10 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	if p.NewTenant != nil {
 		defTenant = store.DefaultTenantID // the new organisation has no settings yet
 	}
-	// The request is the person's own, so one that an administrator or a
-	// directory sync makes the account in is not asked.
+	// The request is the person's own, so one that an administrator, a
+	// directory sync or an approval makes the account in is not asked.
 	reqLang := requestLanguage(ctx)
-	if via == store.ViaAdmin || via == store.ViaSCIM {
+	if via == store.ViaAdmin || via == store.ViaSCIM || via == store.ViaRequest {
 		reqLang = ""
 	}
 	words := locale.WordsFor(firstLang(u.Lang, reqLang), s.DefaultLanguage(ctx, defTenant))
