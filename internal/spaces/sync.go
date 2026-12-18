@@ -483,6 +483,12 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	if tgt != nil {
 		row.TargetID = tgt.t.ID
 	}
+	if g.Create {
+		// A repository made now has the inbox in its first push.
+		if inbox, err = stg.settleInbox(inbox); err != nil {
+			return Info{}, err
+		}
+	}
 	if err := m.connectRemote(ctx, id, &row, !g.Create, func(ro space.RemoteOptions) error { return m.connectRetry(ctx, stg.sp, ro) }); err != nil {
 		return Info{}, failed(connections.CodePushFailed, http.StatusBadGateway, err)
 	}
@@ -503,6 +509,9 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	}
 	st, _ := stg.sp.Remote()
 	row.State, row.LastGood, row.LastSync = st.State, st.LastGood, st.LastSync
+	if inbox, err = stg.settleInbox(inbox); err != nil {
+		return Info{}, err
+	}
 	now := m.opt.Now()
 	m.createMu.Lock()
 	unreserve() // the row below takes the place
@@ -804,6 +813,9 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 	}
 	st, _ := stg.sp.Remote()
 	row.State, row.LastGood, row.LastSync = st.State, st.LastGood, st.LastSync
+	if inbox, err = stg.settleInbox(inbox); err != nil {
+		return Info{}, err
+	}
 	now := m.opt.Now()
 	m.createMu.Lock()
 	unreserve() // the row below takes the place

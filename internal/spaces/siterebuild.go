@@ -360,13 +360,17 @@ func (m *Manager) rebuildOne(ctx context.Context, t *store.StorageTarget, admin 
 	}
 	st, _ := stg.sp.Remote()
 	row.State, row.LastGood, row.LastSync = st.State, st.LastGood, st.LastSync
+	inbox, err := stg.settleInbox(store.DefaultInbox)
+	if err != nil {
+		return nil, err
+	}
 	now := m.opt.Now()
 	m.createMu.Lock()
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.LockProvider(ctx, q, t.ProviderID); err != nil {
 			return err
 		}
-		if err := store.InsertSpace(ctx, q, tenantID, spaceID, stg.Name(), "", store.DefaultInbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, spaceID, stg.Name(), "", inbox, now); err != nil {
 			return err
 		}
 		if err := store.AddMember(ctx, q, spaceID, admin.ID, perm.Owner, now); err != nil {

@@ -399,9 +399,10 @@ type Manager struct {
 
 	authors authorCache // names for commits, by user id (see AuthorByID)
 
-	syncs    map[string]string    // space id -> state of its remote, for Info.Sync (guarded by mu; nil until first needed)
-	nameSeen map[string]fileStamp // space id -> the space.yml last read for its name (guarded by mu; names.go)
-	icons    map[string]string    // space id -> its icon as spaces.icon keeps it, for Info.Icon (guarded by mu; nil until first needed; icons.go)
+	syncs     map[string]string    // space id -> state of its remote, for Info.Sync (guarded by mu; nil until first needed)
+	inboxSeen map[string]string    // space id -> the inbox the row was last made the same as (guarded by mu; inbox.go)
+	nameSeen  map[string]fileStamp // space id -> the space.yml last read for its name (guarded by mu; names.go)
+	icons     map[string]string    // space id -> its icon as spaces.icon keeps it, for Info.Icon (guarded by mu; nil until first needed; icons.go)
 	// settled is the last state of each space's remote that was not "offline",
 	// what a notice is told against (notify.go; guarded by mu).
 	settled  map[string]string
@@ -1153,8 +1154,9 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	} else if m.bucketPlaced(ctx, id) {
 		m.attachAssets(ctx, id, sp) // the bucket takes a space with no remote too
 	}
-	m.refreshIcon(ctx, id, sp) // a clone that came from elsewhere may have an icon the row does not know
-	m.refreshName(ctx, id, sp) // ... or a name
+	m.refreshIcon(ctx, id, sp)  // a clone that came from elsewhere may have an icon the row does not know
+	m.refreshName(ctx, id, sp)  // ... or a name
+	m.refreshInbox(ctx, id, sp) // ... or an inbox
 	return sp, nil
 }
 
@@ -1459,6 +1461,10 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 	if err != nil {
 		return Info{}, err
 	}
+	if inbox, err = stg.settleInbox(inbox); err != nil {
+		stg.Abort()
+		return Info{}, err
+	}
 	now := m.opt.Now()
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.InsertSpace(ctx, q, tenantID, stg.ID(), stg.Name(), "", inbox, now); err != nil {
@@ -1506,11 +1512,16 @@ func (m *Manager) Update(ctx context.Context, user store.User, spaceID string, n
 			return Info{}, err
 		}
 	}
-	// space.yml is the truth about the name (a rebuild or a move reads it
+	// space.yml is the truth about the name and the inbox (a rebuild or a move reads it
 	// there), so it is written first, as a commit by the person renaming; the
 	// row follows. Open has restored an evicted space, so its file is there.
 	if newName != nil {
 		if err := h.Space.SetName(m.AuthorOf(user), name); err != nil {
+			return Info{}, err
+		}
+	}
+	if newInbox != nil {
+		if err := h.Space.SetInbox(m.AuthorOf(user), inbox); err != nil {
 			return Info{}, err
 		}
 	}
@@ -1532,6 +1543,9 @@ func (m *Manager) Update(ctx context.Context, user store.User, spaceID string, n
 	}
 	// Names are kept once per space: nobody's list is dropped.
 	m.spaceChanged(spaceID)
+	if newInbox != nil {
+		m.noteInbox(spaceID, inbox) // the file and the row say it now
+	}
 	h.Info.Name, h.Info.Inbox = name, inbox
 	return h.Info, nil
 }

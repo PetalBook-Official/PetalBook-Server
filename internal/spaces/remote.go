@@ -720,6 +720,7 @@ func (m *Manager) Sync(ctx context.Context, h *Handle) (*RemoteView, error) {
 	err = h.Space.Pull(ctx, true)
 	m.refreshIcon(ctx, h.Info.ID, h.Space) // what the pull brought
 	m.refreshName(ctx, h.Info.ID, h.Space)
+	m.refreshInbox(ctx, h.Info.ID, h.Space)
 	if err != nil && !errors.As(err, &ue) {
 		return nil, err
 	}
@@ -855,6 +856,7 @@ func (m *Manager) pullDue(ctx context.Context) {
 			}
 			m.refreshIcon(ctx, ids[e], e.sp)
 			m.refreshName(ctx, ids[e], e.sp)
+			m.refreshInbox(ctx, ids[e], e.sp)
 			if e.sp.Assets() != nil {
 				m.refreshAssets(ids[e], e.sp)
 			}
@@ -889,5 +891,6 @@ func (m *Manager) PullNow(ctx context.Context, id string) error {
 	err = sp.Pull(ctx, true)
 	m.refreshIcon(ctx, id, sp)
 	m.refreshName(ctx, id, sp)
+	m.refreshInbox(ctx, id, sp)
 	return err
 }
