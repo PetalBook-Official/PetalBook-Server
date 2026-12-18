@@ -47,3 +47,20 @@ func (s *Service) PublishingRule(ctx context.Context, tenant, key string) (Publi
 	r.OnlyOff = e.Below.Mode == Restrict && len(e.Below.Options) == 1 && e.Below.Options[0] == false
 	return r, nil
 }
+
+// ExportsMembers is who may download an export of a space of the tenant ("" for
+// the site alone): ExportReaders, ExportManagers or ExportOff. It reads the
+// tenant's cached settings: no query. A value that is none of those (a
+// definition from a newer version) counts as ExportOff.
+func (s *Service) ExportsMembers(ctx context.Context, tenant string) (string, error) {
+	e, err := s.Get(ctx, tenant, ExportsMembers)
+	if err != nil {
+		return ExportOff, err
+	}
+	v, _ := e.Value.(string)
+	switch v {
+	case ExportReaders, ExportManagers, ExportOff:
+		return v, nil
+	}
+	return ExportOff, nil
+}

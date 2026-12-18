@@ -67,6 +67,9 @@ type Options struct {
 	MaxUpload int64
 	// MaxImport is the largest body of an import, in bytes; DefaultMaxImport when 0.
 	MaxImport int64
+	// ExportLimits are the limits of streamed exports; zero fields take the
+	// defaults (exports.go).
+	ExportLimits ExportLimits
 	// Store, Spaces and Drafts are required.
 	Store  *store.Store
 	Spaces *spaces.Manager
@@ -217,6 +220,11 @@ type server struct {
 	// activities keeps the optional audit rows of reads and downloads to one an
 	// hour for each person and thing (activity.go).
 	activities *onceAnHour
+	// exportSlots counts the exports being sent; exportLimits are what one may
+	// hold and how many are sent at once (exports.go).
+	exportSlots  exportSlots
+	planSlots    exportSlots
+	exportLimits ExportLimits
 	// jobs runs the background jobs (internal/jobs; the bulk jobs, see
 	// bulk.go).
 	jobs *jobs.Runner
@@ -414,7 +422,7 @@ func New(opt Options) *Handler {
 	}
 	s := &server{opt: opt, log: opt.Logger, settings: settings.Of(opt.Store), auth: opt.Auth, spaces: opt.Spaces, drafts: opt.Drafts, tokens: opt.Tokens, oauth: opt.OAuth, single: opt.Auth == nil, started: time.Now(),
 		origins: map[string]bool{}, originHosts: map[string]bool{},
-		confirms: newConfirmStore(), views: newViewTable(), viewsAs: newViewAsTable(), drops: newDropState(), consoles: newOnceAnHour(maxConsoleAudit), activities: newOnceAnHour(maxActivityAudit), now: opt.Now}
+		confirms: newConfirmStore(), views: newViewTable(), viewsAs: newViewAsTable(), drops: newDropState(), consoles: newOnceAnHour(maxConsoleAudit), activities: newOnceAnHour(maxActivityAudit), now: opt.Now, exportLimits: opt.ExportLimits.withDefaults()}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -690,7 +698,14 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var secErr *secrets.Error
 	var rst *spaces.RestoringError
 	var rf *spaces.RestoreFailed
+	var efe *exportForbiddenError
 	switch {
+	case errors.As(err, &efe):
+		msg := "Your organization does not allow downloading exports from this space."
+		if efe.managersOnly {
+			msg = "Only those who manage this space may download exports from it."
+		}
+		writeError(w, http.StatusForbidden, "export_forbidden", msg)
 	case errors.Is(err, store.ErrProviderGone):
 		// A write that names a provider deleted meanwhile: look again and retry.
 		writeError(w, http.StatusConflict, "conflict", "The GitHub provider was removed while this was being saved: look again and retry.")

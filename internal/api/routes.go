@@ -541,6 +541,10 @@ var routeTable = []route{
 
 	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset)))},
 	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetFile)},
+	// Exports (Core's docs/api.md, "Exports and downloads"): whoever reads the space, unless exports.members says otherwise
+	// (the host decides). Not viewable: a view as a person never takes a file out.
+	{"GET", "/api/spaces/{space}/export/plan", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).PlanExport)},
+	{"GET", "/api/spaces/{space}/export", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetExport)},
 	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(withinQuota(shared((*localapi.Handlers).ImportMarkdown)))},
 
 	{"GET", "/api/spaces/{space}/pages/{id}/history", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetHistory)},
