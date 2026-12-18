@@ -35,8 +35,12 @@ const (
 // invite's rule (CreateInvite): nil makes an administrator of the default
 // tenant one of the server when the actor manages site administrators.
 type AdminCreateParams struct {
-	Tenant, Username, Name, Email, Role, Lang string
-	SiteAdmin                                 *bool
+	Tenant, Username, Name, Email, Role string
+	// Lang is the language of the request, which the welcome mail is in when
+	// the person has none; UserLang is the one the administrator gave, which
+	// the account keeps ("" for none).
+	Lang, UserLang string
+	SiteAdmin      *bool
 }
 
 // AdminCreated is the account made. Link is the set-password link, shown once
@@ -107,7 +111,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor store.User, access 
 	}
 	// What lets the person in is written with the account, in its transaction.
 	var tok string
-	cp := CreateParams{Username: p.Username, Name: p.Name, Email: p.Email, Role: p.Role, TenantID: tenantID, SiteAdmin: site, Via: store.ViaAdmin}
+	cp := CreateParams{Lang: p.UserLang, Username: p.Username, Name: p.Name, Email: p.Email, Role: p.Role, TenantID: tenantID, SiteAdmin: site, Via: store.ViaAdmin}
 	cp.AfterCreate = func(ctx context.Context, q store.Q, u store.User) (err error) {
 		if viaSSO {
 			return store.SetAwaitingSSO(ctx, q, u.ID, tenantID, s.now())
@@ -159,7 +163,7 @@ func (s *Service) mailWelcome(ctx context.Context, u store.User, tenant, lang st
 		s.log.Warn("could not make the mailed link of a new account", "error", err)
 		return MailNone
 	}
-	err := s.sendMail(tenant, mail.KindWelcome, mail.PickLang(lang, ""), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Link: s.link("/reset-password", tok), Hours: int(welcomeTTL.Hours())})
+	err := s.sendMail(tenant, mail.KindWelcome, s.mailLang(ctx, tenant, &u, lang), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Link: s.link("/reset-password", tok), Hours: int(welcomeTTL.Hours())})
 	if err == nil {
 		return MailSent
 	}

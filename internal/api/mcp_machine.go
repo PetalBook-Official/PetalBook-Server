@@ -14,8 +14,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"petalbook.app/core/engine/index"
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/core/engine/page"
-	"petalbook.app/server/internal/mail"
 )
 
 // Machine access additions of docs/api.md ("Machine access additions (5.9)"):
@@ -228,15 +228,17 @@ func (t *mcpTools) addPrompts() {
 	}, t.dailyPrompt)
 }
 
-// promptLang is the language of a prompt: that of the person's request when it
-// is one the server has (zh-CN or en), else English.
+// promptLang is the language of a prompt: the content tag (zh-CN or en-US) of
+// the language the person's request asks for, else en-US.
 func promptLang(ctx context.Context) string {
 	if r := mcpRequestFrom(ctx); r != nil {
-		if l := mail.PickLang("", r.Header.Get("Accept-Language")); l == "zh-Hans" {
-			return l
+		if l := locale.ResolveAcceptLanguage(r.Header.Get("Accept-Language")); l != "" {
+			if c := locale.ContentOf(l); c == locale.ZhCN {
+				return c
+			}
 		}
 	}
-	return "en"
+	return locale.EnUS
 }
 
 func promptArg(req *mcp.GetPromptRequest, name string, required bool) (string, error) {
@@ -281,7 +283,7 @@ func (t *mcpTools) summarizePrompt(ctx context.Context, req *mcp.GetPromptReques
 		return nil, err
 	}
 	sc := spaceClause(space)
-	if promptLang(ctx) == "zh-Hans" {
+	if promptLang(ctx) == locale.ZhCN {
 		return promptResult("总结一个页面", "请总结页面 "+id+"。先用 page_get（"+sc+`id "`+id+`"`+"）读这个页面；正文很长时，用返回的 next 作为 offset 继续读，直到 next 为 null。"+
 			"再用 page_backlinks（"+sc+`id "`+id+`"`+"）看哪些页面链接到它。然后用几句话概括这个页面，并说明链接到它的页面各自为什么引用它。不要修改任何内容。"), nil
 	}
@@ -296,7 +298,7 @@ func (t *mcpTools) dailyPrompt(ctx context.Context, req *mcp.GetPromptRequest) (
 	}
 	today := t.s.now().UTC().Format(time.DateOnly)
 	sc := spaceClause(space)
-	if promptLang(ctx) == "zh-Hans" {
+	if promptLang(ctx) == locale.ZhCN {
 		return promptResult("今天的笔记", "在"+spaceName(space, "空间 ", "这个空间")+"的收件箱里找今天（"+today+"）的页面。先用 spaces_list 看这个空间的收件箱文件夹，"+
 			"再用 pages_query（"+sc+`folder 为收件箱，createdFrom "`+today+`"`+"）找今天建立的页面。找到了就用 page_get 读出来给我看；"+
 			"没有就告诉我没有，并说明可以用 page_create（"+sc+`folder 为收件箱，title "`+today+`"`+"）新建一个，等我同意后再建。"), nil

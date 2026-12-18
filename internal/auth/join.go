@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/notify"
@@ -319,7 +320,7 @@ func (s *Service) holdIdentity(ctx context.Context, rt *providerRT, c claimed, t
 		} else if taken && attempt < 20 {
 			continue
 		}
-		r := store.JoinRequest{TenantID: tenant, Username: name, Name: nameFrom(c, base), Email: email, Domain: domain, Lang: mail.PickLang("", acceptLanguage(ctx)),
+		r := store.JoinRequest{TenantID: tenant, Username: name, Name: nameFrom(c, base), Email: email, Domain: domain, Lang: locale.ResolveAcceptLanguage(acceptLanguage(ctx)),
 			TokenHash: hashToken(tok), ProviderID: rt.row.ID, Subject: c.subject, IdentityLabel: c.label(), EmailUnverified: unverified, EmailRelay: !matchesByAddress(c.src)}
 		_, err := s.submitJoin(ctx, r, "", ip)
 		var ae *Error
@@ -462,7 +463,7 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, acce
 		}
 	}
 	verified := !r.EmailUnverified && r.Email != ""
-	p := CreateParams{Username: r.Username, Name: r.Name, Email: r.Email, EmailVerified: verified, TakeUnverified: verified && !r.EmailRelay, DropTakenEmail: r.EmailUnverified, Role: role,
+	p := CreateParams{Lang: r.Lang, Username: r.Username, Name: r.Name, Email: r.Email, EmailVerified: verified, TakeUnverified: verified && !r.EmailRelay, DropTakenEmail: r.EmailUnverified, Role: role,
 		PasswordHash: r.PasswordHash, TenantID: tenant, Terms: r.Terms, JoinRequestID: r.ID, JoinDecidedBy: actor.ID, Via: store.ViaRequest}
 	if r.ProviderID != "" {
 		// Made with a social sign-in: the account is that identity's, with no password.
@@ -491,7 +492,7 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, acce
 		s.log.Warn("could not write a notification", "error", err)
 	}
 	if r.Email != "" && !r.EmailUnverified {
-		if err := s.sendMail(tenant, mail.KindJoinApproved, r.Lang, r.Email, mail.Vars{Username: u.Username, Org: ref.Name, Link: s.BaseFor(tenant) + "/login"}); err != nil {
+		if err := s.sendMail(tenant, mail.KindJoinApproved, s.mailLang(ctx, tenant, u, r.Lang), r.Email, mail.Vars{Username: u.Username, Org: ref.Name, Link: s.BaseFor(tenant) + "/login"}); err != nil {
 			s.log.Warn("could not queue a message", "reason", err.Error())
 		}
 	}
@@ -521,7 +522,7 @@ func (s *Service) DenyJoinRequest(ctx context.Context, actor store.User, tenant,
 	}
 	ref, _ := s.st.TenantRefOf(tenant)
 	if r.Email != "" && !r.EmailUnverified {
-		if err := s.sendMail(tenant, mail.KindJoinDenied, r.Lang, r.Email, mail.Vars{Username: r.Username, Org: ref.Name}); err != nil {
+		if err := s.sendMail(tenant, mail.KindJoinDenied, s.mailLang(ctx, tenant, nil, r.Lang), r.Email, mail.Vars{Username: r.Username, Org: ref.Name}); err != nil {
 			s.log.Warn("could not queue a message", "reason", err.Error())
 		}
 	}

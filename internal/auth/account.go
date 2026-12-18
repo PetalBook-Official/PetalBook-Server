@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/notify"
@@ -242,7 +243,7 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			return nil, "", retryAfter(wait)
 		}
 		vars := mail.Vars{Name: u.Name, Username: u.Username, Email: claim, Link: s.link("/verify-email", tok), Hours: 24, Replaces: !s.MultipleEmails(ctx, store.DefaultTenantID)}
-		if err := s.sendMail(store.DefaultTenantID, mail.KindEmailClaimPrimary, mail.PickLang(lang, ""), claim, vars); err != nil {
+		if err := s.sendMail(store.DefaultTenantID, mail.KindEmailClaimPrimary, s.mailLang(ctx, store.DefaultTenantID, &u, lang), claim, vars); err != nil {
 			// No link went: nothing may show as waiting for one.
 			s.dropClaim(ctx, u.ID)
 			return nil, "", err
@@ -250,6 +251,43 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: un, IP: ip, Detail: map[string]any{"email": claim, "primary": true}})
 	}
 	return &u, claim, nil
+}
+
+// ErrBadLanguage is 400 invalid: a lang that reads as no language of the registry.
+var ErrBadLanguage = errf(Invalid, "lang is not a language PetalBook has.")
+
+// SetLanguage sets the language of the person's account to what lang reads as
+// (a tag of the language registry); one that reads as no language is 400
+// invalid. It is not audited and nothing is mailed.
+func (s *Service) SetLanguage(ctx context.Context, u store.User, lang string) (*store.User, error) {
+	tag := locale.Resolve(lang)
+	if tag == "" {
+		return nil, ErrBadLanguage
+	}
+	if err := store.SetUserLang(ctx, s.st.Q(), u.ID, tag); err != nil {
+		return nil, err
+	}
+	s.dropUser(u.ID)
+	u.Lang = tag
+	return &u, nil
+}
+
+// fillLanguage gives an account that has no language yet the language of the
+// request that starts its first session (its Accept-Language). A request that
+// says none leaves it empty, which follows the default language in effect.
+func (s *Service) fillLanguage(ctx context.Context, userID string) {
+	tag := requestLanguage(ctx)
+	if tag == "" {
+		return
+	}
+	set, err := store.SetUserLangIfEmpty(ctx, s.st.Q(), userID, tag)
+	if err != nil {
+		s.log.Warn("could not set the language of an account", "error", err)
+		return
+	}
+	if set {
+		s.dropUser(userID)
+	}
 }
 
 // dropClaim withdraws the account's pending primary claim (its link was not sent).

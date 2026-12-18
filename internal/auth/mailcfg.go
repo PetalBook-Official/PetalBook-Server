@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	netmail "net/mail"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secrets"
@@ -285,7 +287,7 @@ func (s *Service) TestMail(ctx context.Context, actorID, ip, to, lang string) (*
 	if cfg.Password, _, err = s.vault.Open(ctx, s.st.Q(), "", secrets.MailPassword); err != nil {
 		return &MailTestResult{false, "the stored password cannot be opened with this server's key"}, nil
 	}
-	msg := mail.Render(mail.KindTest, lang, mail.Vars{Site: s.siteName()})
+	msg := mail.Render(mail.KindTest, s.mailLang(ctx, "", nil, lang), mail.Vars{Site: s.siteName()})
 	msg.To = to
 	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -543,4 +545,40 @@ func (s *Service) link(path, token string) string { return s.linkIn("", path, to
 // linkIn is link on an organisation's own host when it has one.
 func (s *Service) linkIn(tenant, path, token string) string {
 	return s.BaseFor(tenant) + path + "#" + token
+}
+
+// DefaultLanguage is the default language in effect for a tenant (the site's
+// when tenant is "" or the default tenant): the setting language.default, and
+// en-US when it cannot be read.
+func (s *Service) DefaultLanguage(ctx context.Context, tenant string) string {
+	st := s.settings.Load()
+	if st == nil {
+		return locale.Default
+	}
+	if tenant == store.DefaultTenantID {
+		tenant = ""
+	}
+	eff, err := st.For(ctx, tenant)
+	if err != nil || eff[settings.LanguageDefault] == nil {
+		return locale.Default
+	}
+	if l := locale.Resolve(fmt.Sprint(eff[settings.LanguageDefault].Value)); l != "" {
+		return l
+	}
+	return locale.Default
+}
+
+// mailLang is the language of a message to the person u (nil when the
+// recipient has no account): the person's own, else request, the language of
+// the request behind the message ("" when there is none), else the default
+// language in effect for the tenant. The message is then rendered in the
+// content of that tag.
+func (s *Service) mailLang(ctx context.Context, tenant string, u *store.User, request string) string {
+	if u != nil && u.Lang != "" {
+		return u.Lang
+	}
+	if l := locale.Resolve(request); l != "" {
+		return l
+	}
+	return s.DefaultLanguage(ctx, tenant)
 }

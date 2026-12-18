@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"petalbook.app/server/internal/mail"
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -177,7 +177,7 @@ func (s *Service) holdAccount(ctx context.Context, u store.User, email, tenant, 
 		return nil
 	}
 	tok := randomToken()
-	r := store.JoinRequest{TenantID: tenant, UserID: u.ID, Username: u.Username, Name: u.Name, Email: email, Lang: mail.PickLang("", acceptLanguage(ctx)), TokenHash: hashToken(tok)}
+	r := store.JoinRequest{TenantID: tenant, UserID: u.ID, Username: u.Username, Name: u.Name, Email: email, Lang: locale.ResolveAcceptLanguage(acceptLanguage(ctx)), TokenHash: hashToken(tok)}
 	_, err = s.submitJoin(ctx, r, "", ip)
 	var ae *Error
 	switch {

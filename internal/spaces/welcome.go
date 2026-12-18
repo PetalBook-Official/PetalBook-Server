@@ -13,6 +13,7 @@ import (
 
 	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/langtag"
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/jobs"
@@ -88,7 +89,9 @@ func WelcomeLangOf(acceptLanguage string) string {
 }
 
 func welcomeFolder(lang string) string {
-	if strings.HasPrefix(lang, "zh") {
+	// lang is read as every stored language is (a job queued before the registry
+	// holds "en" or "zh-Hans"); the folder follows the tag's content.
+	if locale.ContentOf(locale.Resolve(lang)) == locale.ZhCN {
 		return welcomeFolderZH
 	}
 	return welcomeFolderEN

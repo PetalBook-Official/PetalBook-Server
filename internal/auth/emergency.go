@@ -11,6 +11,7 @@ import (
 	"github.com/KazuhaHub/authcore/passkey"
 	"github.com/go-webauthn/webauthn/protocol"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/notify"
@@ -342,13 +343,13 @@ func (s *Service) tellAdmins(ctx context.Context, tenant, except string, ev noti
 	}
 	ref, _ := s.st.TenantRefOf(tenant)
 	v.Org = ref.Name
-	lang := mail.PickLang("", acceptLang)
+	lang := locale.ResolveAcceptLanguage(acceptLang)
 	for _, id := range to {
 		u, err := store.GetUser(ctx, s.st.Q(), store.AllTenants(), id)
 		if err != nil || u.Email == "" || !u.EmailVerified || !s.mailable(ctx, u.Email) {
 			continue
 		}
-		if err := s.sendMail(tenant, kind, lang, u.Email, v); err != nil {
+		if err := s.sendMail(tenant, kind, s.mailLang(ctx, tenant, u, lang), u.Email, v); err != nil {
 			s.log.Warn("could not queue a notice to an organisation's administrators", "tenant", tenant, "kind", kind, "error", err)
 		}
 	}

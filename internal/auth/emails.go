@@ -230,7 +230,7 @@ func (s *Service) AddEmail(ctx context.Context, u store.User, email, lang, ip st
 		return err
 	}
 	s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": e}})
-	lang = mail.PickLang(lang, "")
+	lang = s.mailLang(ctx, store.DefaultTenantID, &u, lang)
 	kind := mail.KindVerify
 	if claim {
 		kind = mail.KindEmailClaim
@@ -277,7 +277,7 @@ func (s *Service) ResendEmailVerify(ctx context.Context, u store.User, email, la
 	}); err != nil {
 		return err
 	}
-	return s.sendMail(store.DefaultTenantID, mail.KindVerify, mail.PickLang(lang, ""), row.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: row.Email, Link: s.link("/verify-email", tok), Hours: 24})
+	return s.sendMail(store.DefaultTenantID, mail.KindVerify, s.mailLang(ctx, store.DefaultTenantID, &u, lang), row.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: row.Email, Link: s.link("/verify-email", tok), Hours: 24})
 }
 
 // MakePrimaryEmail makes one of the person's verified addresses the primary
@@ -311,7 +311,7 @@ func (s *Service) MakePrimaryEmail(ctx context.Context, u store.User, email, lan
 	s.dropUser(u.ID)
 	u.Email, u.EmailVerified = row.Email, true
 	s.cfg.Spaces.UserChanged(ctx, u)
-	s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailPrimary, mail.PickLang(lang, ""), row.Email, row.Email, old)
+	s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailPrimary, s.mailLang(ctx, store.DefaultTenantID, &u, lang), row.Email, row.Email, old)
 	return &u, nil
 }
 
@@ -348,7 +348,7 @@ func (s *Service) RemoveEmail(ctx context.Context, u store.User, email, lang, ip
 	if row.Holds() {
 		to = append(to, row.Email)
 	}
-	s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailRemoved, mail.PickLang(lang, ""), row.Email, to...)
+	s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailRemoved, s.mailLang(ctx, store.DefaultTenantID, &u, lang), row.Email, to...)
 	return nil
 }
 

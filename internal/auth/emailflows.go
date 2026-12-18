@@ -362,7 +362,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	if err != nil {
 		return err
 	}
-	lang := mail.PickLang(p.Lang, "")
+	lang := s.mailLang(ctx, p.TenantID, nil, p.Lang)
 	decoy, exists, err := s.heldAddress(ctx, email)
 	if err != nil {
 		return err
@@ -667,13 +667,13 @@ func (s *Service) RegisterConfirm(ctx context.Context, token, lang, ip string) (
 	// A registration the tenant holds for approval (registration.approval), like a domain that asks, waits for its
 	// administrators instead of making the account (an organisation of the person's own is no one's to approve).
 	if joinMode == store.JoinModeRequest || !org && s.approvalOn(ctx, reg.TenantID) {
-		req, err := s.requestJoin(ctx, reg, mail.PickLang(lang, ""), ip)
+		req, err := s.requestJoin(ctx, reg, s.mailLang(ctx, reg.TenantID, nil, lang), ip)
 		if err != nil {
 			return nil, err
 		}
 		return &Registered{Request: req}, nil
 	}
-	p := CreateParams{Username: reg.Username, Name: reg.Name, Email: reg.Email, EmailVerified: true, TakeUnverified: true, Role: "member",
+	p := CreateParams{Lang: lang, Username: reg.Username, Name: reg.Name, Email: reg.Email, EmailVerified: true, TakeUnverified: true, Role: "member",
 		PasswordHash: reg.PasswordHash, TenantID: reg.TenantID, RegistrationID: reg.ID, Terms: reg.Terms, Via: store.ViaOpen}
 	if joinMode == store.JoinModeAuto {
 		p.Role = s.joinRole(ctx, reg.TenantID)
@@ -756,7 +756,7 @@ func (s *Service) RequestEmailVerify(ctx context.Context, u store.User, lang, ip
 	if err != nil {
 		return err
 	}
-	return s.sendMail(store.DefaultTenantID, mail.KindVerify, mail.PickLang(lang, ""), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: u.Email, Link: s.link("/verify-email", tok), Hours: 24})
+	return s.sendMail(store.DefaultTenantID, mail.KindVerify, s.mailLang(ctx, store.DefaultTenantID, &u, lang), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: u.Email, Link: s.link("/verify-email", tok), Hours: 24})
 }
 
 // ConfirmEmail marks the address a link was sent to as verified, by the person
@@ -843,7 +843,7 @@ func (s *Service) primaryClaimed(ctx context.Context, old store.User, email stri
 	if keptOld {
 		// As MakePrimaryEmail audits it: the old address stays on the account.
 		s.Audit(AuditEvent{Kind: "email_primary_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": old.Email}})
-		s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailPrimary, mail.PickLang("", ""), email, email, old.Email)
+		s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailPrimary, s.mailLang(ctx, store.DefaultTenantID, &old, ""), email, email, old.Email)
 		return
 	}
 	s.Audit(AuditEvent{Kind: "user_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": map[string]any{"email": old.Email}}})
@@ -864,7 +864,7 @@ func (s *Service) NoteEmailChange(old store.User, lang, ip string) {
 	if _, ok := s.mailSlot(old.Email, ip); !ok {
 		return
 	}
-	if err := s.sendMail(store.DefaultTenantID, mail.KindEmailChanged, mail.PickLang(lang, ""), old.Email, mail.Vars{}); err != nil {
+	if err := s.sendMail(store.DefaultTenantID, mail.KindEmailChanged, s.mailLang(context.Background(), store.DefaultTenantID, &old, lang), old.Email, mail.Vars{}); err != nil {
 		s.log.Warn("could not queue a message", "reason", err.Error())
 	}
 }
@@ -946,7 +946,7 @@ func (s *Service) forgotFor(ctx context.Context, p ForgotParams, login string) e
 	if _, ok := s.mailSlot(to, p.IP); !ok {
 		return nil
 	}
-	lang := mail.PickLang(p.Lang, "")
+	lang := s.mailLang(ctx, "", &accounts[0], p.Lang)
 	links, sso, err := s.resetLinks(ctx, accounts, "user", "", p.IP)
 	if err != nil {
 		return err
@@ -1220,7 +1220,7 @@ func (s *Service) AdminPasswordReset(ctx context.Context, actor store.User, acce
 	if err != nil {
 		return err
 	}
-	return s.sendMail(store.DefaultTenantID, mail.KindReset, mail.PickLang(lang, ""), u.Email, mail.Vars{Link: links[0].URL, Hours: 1})
+	return s.sendMail(store.DefaultTenantID, mail.KindReset, s.mailLang(ctx, store.DefaultTenantID, u, lang), u.Email, mail.Vars{Link: links[0].URL, Hours: 1})
 }
 
 // codePeopleLimit is the refusal of an account that would take a tenant over

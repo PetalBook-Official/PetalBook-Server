@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"html"
 	"net/http"
-	"strings"
+
+	"petalbook.app/core/engine/locale"
 )
 
 // Public are the endpoints that need no sign-in: the discovery documents, the
@@ -143,12 +144,12 @@ type pageTexts struct {
 	lang, title, nothing, noClientID, redirect, request, clientUnknown, clientDetail, detailClose string
 }
 
-var pageEn = pageTexts{lang: "en", title: "Authorization failed", nothing: "Nothing was authorized. You can close this page.",
+var pageEn = pageTexts{lang: locale.EnUS, title: "Authorization failed", nothing: "Nothing was authorized. You can close this page.",
 	noClientID: "The request has no client_id.", redirect: "The redirect_uri is not one the client has registered.",
 	request:       "The client sent a request this server does not accept. ",
 	clientUnknown: "This client is not registered with this server.", clientDetail: "This client cannot be used: ", detailClose: "."}
 
-var pageZh = pageTexts{lang: "zh-CN", title: "授权失败", nothing: "没有授予任何权限。可以关闭此页面。",
+var pageZh = pageTexts{lang: locale.ZhCN, title: "授权失败", nothing: "没有授予任何权限。可以关闭此页面。",
 	noClientID: "请求中缺少 client_id。", redirect: "redirect_uri 不是该客户端注册过的地址。",
 	request:       "客户端发来的请求不被此服务器接受。",
 	clientUnknown: "该客户端没有在此服务器注册。", clientDetail: "无法使用该客户端：", detailClose: "。"}
@@ -157,8 +158,13 @@ var pageZh = pageTexts{lang: "zh-CN", title: "授权失败", nothing: "没有授
 // person sees the problem in their language and nothing is sent anywhere.
 func (s *Service) WriteProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
 	t := pageEn
-	if al := strings.ToLower(r.Header.Get("Accept-Language")); strings.HasPrefix(strings.TrimSpace(al), "zh") {
-		t = pageZh
+	for _, tag := range locale.Fallback(locale.ResolveAcceptLanguage(r.Header.Get("Accept-Language")), "") {
+		if tag == locale.ZhCN {
+			t = pageZh
+		}
+		if tag == locale.ZhCN || tag == locale.EnUS {
+			break
+		}
 	}
 	var msg string
 	switch p.why {

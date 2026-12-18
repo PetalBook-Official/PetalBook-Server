@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/domains"
@@ -434,17 +435,20 @@ func (s *server) handoffSession(r *http.Request) (token string, u *store.User) {
 }
 
 var handoffTexts = map[string][8]string{
-	"en": {"Continue", "Continue as %s (%s) in %s?", "Continue as %s (%s)?", "This browser is already signed in here as %s (%s). Continuing replaces that session.", "Keep %s", "Sign in as %s instead", "Cancel", "Continue to"},
-	"zh": {"继续", "以 %s（%s）进入 %s？", "以 %s（%s）继续？", "此浏览器已在这里以 %s（%s）登录。继续会替换那个会话。", "保持 %s", "改用 %s 登录", "取消", "前往"},
+	locale.EnUS: {"Continue", "Continue as %s (%s) in %s?", "Continue as %s (%s)?", "This browser is already signed in here as %s (%s). Continuing replaces that session.", "Keep %s", "Sign in as %s instead", "Cancel", "Continue to"},
+	locale.ZhCN: {"继续", "以 %s（%s）进入 %s？", "以 %s（%s）继续？", "此浏览器已在这里以 %s（%s）登录。继续会替换那个会话。", "保持 %s", "改用 %s 登录", "取消", "前往"},
 }
 
 // handoffPage is the confirmation a ticket asks for before it makes a session:
 // who it would be, where, and, when the browser has a session here of another
 // account, that it would replace it (only the person's explicit choice does).
 func (s *server) handoffPage(c *call, status int, ticket, next string, who, current *store.User) {
-	lang := "en"
-	if strings.Contains(strings.ToLower(c.r.Header.Get("Accept-Language")), "zh") {
-		lang = "zh"
+	lang := locale.EnUS
+	for _, t := range locale.Fallback(locale.ResolveAcceptLanguage(c.r.Header.Get("Accept-Language")), "") {
+		if _, ok := handoffTexts[t]; ok {
+			lang = t
+			break
+		}
 	}
 	tx := handoffTexts[lang]
 	org := ""
@@ -460,7 +464,7 @@ func (s *server) handoffPage(c *call, status int, ticket, next string, who, curr
 		q.WriteString(fmt.Sprintf(tx[2], esc(who.Name), esc(who.Username)))
 	}
 	var b strings.Builder
-	b.WriteString(`<!doctype html><html lang="` + map[string]string{"en": "en", "zh": "zh-CN"}[lang] + `"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>` + esc(tx[0]) + `</title>`)
+	b.WriteString(`<!doctype html><html lang="` + lang + `"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>` + esc(tx[0]) + `</title>`)
 	b.WriteString(`<style>body{font:16px system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:Canvas;color:CanvasText}main{max-width:26rem;padding:1.5rem}button,a.b{display:inline-block;box-sizing:border-box;min-height:2.75rem;padding:.6rem 1rem;margin:.25rem .25rem 0 0;font:inherit;border:1px solid;border-radius:.5rem;background:ButtonFace;color:ButtonText;text-decoration:none;cursor:pointer}button.p{background:Highlight;color:HighlightText;border-color:Highlight}@media(color-scheme:dark){:root{color-scheme:dark}}</style>`)
 	b.WriteString(`<main><p>` + q.String() + `</p>`)
 	if current != nil {
