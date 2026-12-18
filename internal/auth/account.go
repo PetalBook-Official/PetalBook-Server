@@ -334,10 +334,9 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, current *str
 			}
 			s.holdForPasskey(p.SessionID)
 		} else {
-			if err := store.ReleaseSession(ctx, s.st.Q(), p.SessionID); err != nil {
+			if err := s.releaseHeld(ctx, p); err != nil {
 				return err
 			}
-			s.releaseHold(p.SessionID)
 		}
 	}
 	s.evictUser(p.User.ID, p.SessionID)

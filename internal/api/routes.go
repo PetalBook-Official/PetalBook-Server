@@ -671,8 +671,12 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		}
 		if rt.access.kind == kindPublic {
 			// A public route is where a session starts: it keeps the browser's name for the administrator's list of sessions.
-			r = r.WithContext(auth.WithSignInLanguage(auth.WithUserAgent(r.Context(), r.UserAgent()), r.Header.Get("Accept-Language")))
+			r = r.WithContext(auth.WithUserAgent(r.Context(), r.UserAgent()))
 		}
+		// The language of the request is what the welcome pages are named in,
+		// also for the request that lifts the hold of a session (a new
+		// password, a first passkey), which is not a public route.
+		r = r.WithContext(auth.WithSignInLanguage(r.Context(), r.Header.Get("Accept-Language")))
 		c := &call{w: w, r: r, emergencyOK: emergencyRoutes[rt.method+" "+rt.pattern]}
 		if secret, ok := bearerToken(r); ok {
 			if viewing {

@@ -422,10 +422,16 @@ func deleteExpired(ctx context.Context, q Q, col string, cutoff, at time.Time, e
 	return n, nil
 }
 
-// ReleaseSession lifts the hold of one session.
-func ReleaseSession(ctx context.Context, q Q, id string) error {
-	_, err := q.Exec(ctx, `UPDATE sessions SET held = 0 WHERE id = ?`, id)
-	return err
+// ReleaseSession lifts the hold of one session. It says whether this call
+// lifted it: false when the session was not held (or is gone), so two requests
+// that race to lift one hold are told apart.
+func ReleaseSession(ctx context.Context, q Q, id string) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE sessions SET held = 0 WHERE id = ? AND held = 1`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // HoldSessionForPasskey keeps a session held, now for a passkey: its method

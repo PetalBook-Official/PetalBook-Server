@@ -526,15 +526,43 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 		}
 		return store.TrimSessions(ctx, q, userID, maxSessionsPerUser)
 	})
-	if err == nil && only == "" && !held {
+	if err == nil && !held {
+		s.afterSignIn(ctx, userID, only)
+	}
+	return token, err
+}
+
+// afterSignIn is what a person's sign-in sets going once their session is
+// usable: the organisations whose domain joins by `auto`, then the sign-in
+// hook (the welcome pages). A session that starts held runs it when its hold
+// lifts instead (releaseHeld), so each session runs it once. only is the
+// organisation a single sign-on was scoped to: the domain rule does not apply
+// to it.
+func (s *Service) afterSignIn(ctx context.Context, userID, only string) {
+	if only == "" {
 		// A domain that joins people by itself (auto) puts the account in at its
 		// sign-in; it asks the database nothing while no domain does.
 		s.joinByDomain(ctx, userID, "")
 	}
-	if err == nil && !held && s.onSignIn != nil {
+	if s.onSignIn != nil {
 		s.onSignIn(context.WithoutCancel(ctx), userID)
 	}
-	return token, err
+}
+
+// releaseHeld lifts the hold of the principal's session and, if this call is
+// the one that lifted it, runs the sign-in steps the held session skipped at
+// its start. The language is the one in ctx: the request that lifts the hold
+// comes from the same browser as the sign-in did.
+func (s *Service) releaseHeld(ctx context.Context, p *Principal) error {
+	lifted, err := store.ReleaseSession(ctx, s.st.Q(), p.SessionID)
+	if err != nil {
+		return err
+	}
+	s.releaseHold(p.SessionID)
+	if lifted {
+		s.afterSignIn(ctx, p.User.ID, "")
+	}
+	return nil
 }
 
 // userKey is the username as sign-in reads it: trimmed and folded, and cut to
