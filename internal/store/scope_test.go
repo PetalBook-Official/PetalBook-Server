@@ -128,6 +128,8 @@ var scopeAllowlist = map[string]string{
 	"TermsAudience":           "the people a layer's terms apply to, for the notice of a change: the layer (the site, or one organisation) is the scope",
 	"EmailVerifiedBy":         "a user already found in scope (by the address, in the provider's tenant)",
 	"SetPasskeyRequired":      "a user already found in scope",
+	"SetUserLang":             "the person's own language, written for the signed-in account",
+	"SetUserLangIfEmpty":      "the first sign-in of an account already found fills its language",
 	"SetRoleFromIdP":          "a user already found in the tenant of the provider that signed them in",
 	"RoleSource":              "a user already found in scope",
 	"OwnedSpacesDirect":       "the spaces one person owns: same-tenant by construction, for a person already found in scope",

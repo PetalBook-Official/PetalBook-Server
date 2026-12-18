@@ -106,7 +106,11 @@ CREATE TABLE users (
   -- that a copy that cannot be made is not tried at every sign-in.
   welcome_tenant    TEXT COLLATE "C" NOT NULL DEFAULT '',
   welcome_given     BIGINT,
-  welcome_tries     BIGINT NOT NULL DEFAULT 0
+  welcome_tries     BIGINT NOT NULL DEFAULT 0,
+  -- The person's language (docs/api.md, "Languages"): a tag of the language
+  -- registry, or '' while it is not known (an account an administrator made
+  -- without one; the first sign-in fills it from the request).
+  lang              TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 CREATE INDEX users_created ON users(created);
 -- The lists of people read this partial index, which holds only those who are
@@ -1736,7 +1740,7 @@ CREATE TABLE join_requests (
   domain        TEXT COLLATE "C" NOT NULL,
   password_hash TEXT COLLATE "C" NOT NULL DEFAULT '',
   terms         TEXT COLLATE "C" NOT NULL DEFAULT '',
-  lang          TEXT COLLATE "C" NOT NULL DEFAULT 'en',
+  lang          TEXT COLLATE "C" NOT NULL DEFAULT '',
   token_hash    TEXT COLLATE "C" NOT NULL UNIQUE,
   state         TEXT COLLATE "C" NOT NULL DEFAULT 'pending'
                 CHECK (state IN ('pending', 'approved', 'denied', 'withdrawn', 'expired', 'cancelled')),
