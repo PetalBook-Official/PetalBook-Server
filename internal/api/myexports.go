@@ -33,8 +33,10 @@ type myExportSpace struct {
 }
 
 type myExportResp struct {
-	ID       string        `json:"id"`
-	State    string        `json:"state"`
+	ID    string `json:"id"`
+	State string `json:"state"`
+	// Kind is "space" (an export of a space) or "account" (the person's account data: it has no space).
+	Kind     string        `json:"kind"`
 	Space    myExportSpace `json:"space"`
 	Folder   string        `json:"folder"`
 	Format   string        `json:"format"`
@@ -67,8 +69,10 @@ func expiresOf(j *store.Job) string {
 
 func myExportOf(j *store.Job, open map[string]bool, now time.Time) myExportResp {
 	params := store.ExportParamsOf(j)
-	out := myExportResp{ID: j.ID, State: exportStateOf(j), Folder: params.Folder, Format: params.Format, Created: rfc3339(j.Created), Expires: expiresOf(j), Warnings: []string{}}
-	if len(params.Spaces) > 0 {
+	out := myExportResp{ID: j.ID, State: exportStateOf(j), Kind: "space", Folder: params.Folder, Format: params.Format, Created: rfc3339(j.Created), Expires: expiresOf(j), Warnings: []string{}}
+	if j.Subject == store.ExportSubjectAccount {
+		out.Kind, out.Format = "account", "account"
+	} else if len(params.Spaces) > 0 {
 		src := params.Spaces[0]
 		out.Space = myExportSpace{ID: src.SpaceID, Name: src.Name, Open: open[src.SpaceID]}
 	}
@@ -253,6 +257,10 @@ func (s *server) downloadMyExport(c *call) {
 		writeError(c.w, http.StatusNotFound, "not_found", "This export has expired.")
 		return
 	}
+	if j.Subject == store.ExportSubjectAccount {
+		s.serveAccountExport(c, j)
+		return
+	}
 	params := store.ExportParamsOf(j)
 	if len(params.Spaces) != 1 {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such export.")
@@ -335,7 +343,11 @@ func (s *server) deleteMyExport(c *call) {
 		}
 		if !store.JobEnded(j.State) {
 			_ = store.ExpireJobNow(ctx, s.opt.Store.Q(), j.ID, s.now())
-			s.auditRow(c, "export_deleted", j.TenantID, map[string]any{"export": j.ID, "space": store.ExportParamsOf(j).Spaces[0].SpaceID})
+			detail := map[string]any{"export": j.ID, "scope": "account"}
+			if j.Subject != store.ExportSubjectAccount {
+				detail = map[string]any{"export": j.ID, "space": store.ExportParamsOf(j).Spaces[0].SpaceID}
+			}
+			s.auditRow(c, "export_deleted", j.TenantID, detail)
 			c.w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -349,8 +361,56 @@ func (s *server) deleteMyExport(c *call) {
 	if sp := store.ExportParamsOf(j).Spaces; len(sp) > 0 {
 		space = sp[0].SpaceID
 	}
+	if j.Subject == store.ExportSubjectAccount {
+		s.auditRow(c, "export_deleted", j.TenantID, map[string]any{"export": j.ID, "scope": "account"})
+		c.w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	s.auditRow(c, "export_deleted", j.TenantID, map[string]any{"export": j.ID, "space": space})
 	c.w.WriteHeader(http.StatusNoContent)
+}
+
+// postAccountExport is POST /api/account/export: the person's account data, made in the background.
+func (s *server) postAccountExport(c *call) {
+	u := c.user()
+	j, err := s.spaces.StartAccountExport(c.r.Context(), u.ID, u.Username)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	s.auditRow(c, "export_created", j.TenantID, map[string]any{"scope": "account", "format": "account", "export": j.ID, "streamed": false})
+	writeJSON(c.w, http.StatusAccepted, struct {
+		Job myExportResp `json:"job"`
+	}{myExportOf(j, nil, s.now())})
+}
+
+// serveAccountExport is the download of the person's account data: the file, to its person alone.
+func (s *server) serveAccountExport(c *call, j *store.Job) {
+	file := s.spaces.ExportPath(j)
+	if file == "" {
+		writeError(c.w, http.StatusNotFound, "not_found", "The file of the export is gone.")
+		return
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		writeError(c.w, http.StatusNotFound, "not_found", "The file of the export is gone.")
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if rg := c.r.Header.Get("Range"); rg == "" || strings.HasPrefix(rg, "bytes=0-") {
+		s.auditRow(c, "export_downloaded", j.TenantID, map[string]any{"export": j.ID, "scope": "account", "bytes": st.Size()})
+	}
+	h := c.w.Header()
+	h.Set("Content-Type", "application/zip")
+	h.Set("Content-Disposition", `attachment; filename="petalbook-account-data.zip"; filename*=UTF-8''petalbook-account-data.zip`)
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(newGuardedResponse(c.w), c.r, "", st.ModTime(), f)
 }
 
 // exportFileName is the name the zip is saved as: the space's name (or the folder's),

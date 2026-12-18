@@ -22,6 +22,10 @@ import (
 // that gains a Scope, or is removed, must leave the list (the test says so), so
 // the list cannot grow stale.
 var scopeAllowlist = map[string]string{
+	// --- the account data export: a person's own rows, across every organisation they belong to, bound to their user id in each statement ---
+	"AccountLinks":         "the linked providers of one person, by the id of the account that asked for its own data",
+	"AccountAuditRows":     "the audit rows in which one person is the subject or the actor, in the sign-in and security categories, by the id of the account that asked",
+	"AccountExportAskedAt": "the audit rows of one person's own account-data requests, by the id of the account that asked",
 	// --- SCIM provisioning (5.10): every statement is bound to the tenant of the token, which is the first argument ---
 	"ListSCIMGroups":      "bound to the tenant of the token that is its argument; the groups of no other tenant are read",
 	"SCIMGroupByName":     "bound to the tenant of the token that is its argument",

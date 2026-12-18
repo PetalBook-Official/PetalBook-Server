@@ -123,7 +123,7 @@ func (k exportKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {
 	if j.State == store.JobQueued {
 		return jobs.Resume
 	}
-	if store.ExportParamsOf(j).Format != "" && j.Attempt < maxExportAttempts {
+	if (store.ExportParamsOf(j).Format != "" || j.Subject == store.ExportSubjectAccount) && j.Attempt < maxExportAttempts {
 		return jobs.Resume
 	}
 	return jobs.Fail
@@ -133,9 +133,12 @@ const maxExportAttempts = 3
 
 func (k exportKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error {
 	var err error
-	if store.ExportParamsOf(j).Format != "" {
+	switch {
+	case j.Subject == store.ExportSubjectAccount:
+		err = k.m.runAccountExport(ctx, j, p)
+	case store.ExportParamsOf(j).Format != "":
 		err = k.m.runSpaceExport(ctx, j, p)
-	} else {
+	default:
 		err = k.m.runExport(ctx, j, p)
 	}
 	if err == nil {

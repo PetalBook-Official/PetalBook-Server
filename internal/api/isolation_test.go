@@ -375,6 +375,7 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/notifications": {kind: isoList},
 	// A person's own exports of spaces are found by who made them, never by tenant: another person's is 404 whoever asks
 	// (TestAPersonsExportsAreTheirsAlone).
+	"POST /api/account/export":         {kind: isoExempt, reason: "makes the caller's own account data: every read is by the caller's id (TestAccountDataHoldsNothingOfAnotherPerson)"},
 	"GET /api/exports":                 {kind: isoExempt, reason: "lists the caller's own exports only (made_by), whatever the tenant"},
 	"GET /api/exports/{id}":            {kind: isoExempt, reason: "found by id and the caller's own id: another person's is 404 (TestAPersonsExportsAreTheirsAlone)"},
 	"GET /api/exports/{id}/download":   {kind: isoExempt, reason: "as the export itself: the caller's own, 404 for any other (TestAPersonsExportsAreTheirsAlone)"},

@@ -709,6 +709,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var rst *spaces.RestoringError
 	var rf *spaces.RestoreFailed
 	var efe *exportForbiddenError
+	var ale *spaces.AccountExportLimitError
 	switch {
 	case errors.As(err, &efe):
 		msg := "Your organization does not allow downloading exports from this space."
@@ -735,6 +736,16 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusInsufficientStorage, "insufficient_storage", "The server has no room for another export right now. Try again later.")
 	case errors.Is(err, spaces.ErrExportPending):
 		writeError(w, http.StatusConflict, "export_pending", "You already have exports being made: wait for one to finish.")
+	case errors.As(err, &ale):
+		w.Header().Set("Retry-After", strconv.Itoa(max(int((ale.RetryAfter+time.Second-1)/time.Second), 1)))
+		msg := "You asked for your account data lately: you can ask for it once in 24 hours."
+		switch ale.Reason {
+		case "pending":
+			msg = "Your account data is being made: wait for it to be ready."
+		case "ready":
+			msg = "Your account data is ready: download it, or delete it to ask for new data (once in 24 hours)."
+		}
+		writeError(w, http.StatusTooManyRequests, "account_export_limit", msg)
 	case errors.Is(err, spaces.ErrExportQueueFull):
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Many exports are waiting on the server. Try again in a while.")
 	case errors.Is(err, spaces.ErrExportLimit):

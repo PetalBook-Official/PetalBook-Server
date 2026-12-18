@@ -548,6 +548,7 @@ var routeTable = []route{
 	// A person's export of a space made in the background, and their list of them (Core's docs/api.md, "Large exports as
 	// jobs"). A token neither asks for nor downloads one: a file is for a person with a session.
 	{"POST", "/api/spaces/{space}/exports", inSpace(perm.Read).always(), true, false, false, (*server).postSpaceExport},
+	{"POST", "/api/account/export", signedIn.always(), true, false, false, (*server).postAccountExport},
 	{"GET", "/api/exports", signedIn.always(), true, false, false, (*server).listMyExports},
 	{"GET", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).getMyExport},
 	{"GET", "/api/exports/{id}/download", signedIn.always(), true, false, false, (*server).downloadMyExport},
