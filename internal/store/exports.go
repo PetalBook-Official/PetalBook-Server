@@ -125,18 +125,20 @@ func ExpiredExports(ctx context.Context, q Q, now time.Time, limit int) ([]*Job,
 	return out, rows.Err()
 }
 
-// MemberExportUse is what a person's exports of spaces take: how many are queued
-// or running (Active), how many are ready (Kept), and the bytes of the ready ones
-// and of those being written. Expired rows count until they are deleted.
+// MemberExportUse is what a person's exports take, those they made of one space and
+// those the administration made for them: how many are queued or running (Active), how
+// many are ready and not past their days (Kept), and the bytes of the ready ones and of
+// those being written. A ready one past its days is not counted: the sweeper deletes it
+// and nobody can download it.
 type MemberExportUse struct {
 	Active, Kept int
 	Bytes        int64
 }
 
 // MemberExportUseOf reads it from jobs_made_by.
-func MemberExportUseOf(ctx context.Context, q Q, user string) (u MemberExportUse, err error) {
-	rows, err := q.Query(ctx, `SELECT state, COUNT(*), COALESCE(SUM(bytes_done), 0) FROM jobs WHERE made_by = ? AND kind = 'export' AND capacity = ?
-		AND state IN ('queued', 'running', 'done') GROUP BY state`, user, MemberCapacity)
+func MemberExportUseOf(ctx context.Context, q Q, user string, now time.Time) (u MemberExportUse, err error) {
+	rows, err := q.Query(ctx, `SELECT state, COUNT(*), COALESCE(SUM(bytes_done), 0) FROM jobs WHERE made_by = ? AND kind = 'export'
+		AND (state IN ('queued', 'running') OR (state = 'done' AND (expires = 0 OR expires >= ?))) GROUP BY state`, user, ms(now))
 	if err != nil {
 		return u, err
 	}
@@ -190,5 +192,19 @@ func GetMemberExport(ctx context.Context, q Q, user, id string) (*Job, error) {
 // sweeper deletes it (a cancelled export is not listed any more).
 func ExpireJobNow(ctx context.Context, q Q, id string, now time.Time) error {
 	_, err := q.Exec(ctx, `UPDATE jobs SET expires = ? WHERE id = ?`, ms(now), id)
+	return err
+}
+
+// QueuedExports is how many export jobs wait on the server (any person's).
+func QueuedExports(ctx context.Context, q Q) (n int, err error) {
+	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM jobs WHERE kind = 'export' AND state = 'queued'`).Scan(&n)
+	return
+}
+
+// StampExportExpiry gives an export that ended its days, counted from now, unless it
+// has an end of its days already (a person who deleted it set it to then: the
+// sweeper takes it).
+func StampExportExpiry(ctx context.Context, q Q, id string, at time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE jobs SET expires = ? WHERE id = ? AND expires = 0`, ms(at), id)
 	return err
 }

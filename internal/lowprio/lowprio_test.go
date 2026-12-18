@@ -99,3 +99,18 @@ func TestRunRelaysAPanicToTheCaller(t *testing.T) {
 	Run(func() { panic("boom") })
 	t.Fatal("Run returned")
 }
+
+// A step of a few seconds (a big page) is still rested in proportion, so a duty of a half
+// holds: the default cap is above what a step takes.
+func TestTheDefaultCapKeepsTheDutyForALongStep(t *testing.T) {
+	t.Parallel()
+	var rest time.Duration
+	p := &Pacer{Duty: 0.5, Busy: func() bool { return false }, Sleep: func(_ context.Context, d time.Duration) error { rest = d; return nil }}
+	p.last = time.Now().Add(-3 * time.Second)
+	if err := p.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if rest < 2900*time.Millisecond || rest > 3500*time.Millisecond {
+		t.Fatalf("a step of 3s at duty 0.5 rests about 3s: %v", rest)
+	}
+}

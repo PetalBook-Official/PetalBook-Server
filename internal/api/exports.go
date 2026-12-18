@@ -98,7 +98,7 @@ func sourceSpace(src store.ExportSource) string {
 func exportOf(j *store.Job, open map[string]bool) exportResp {
 	params := store.ExportParamsOf(j)
 	out := exportResp{ID: j.ID, Tenant: j.TenantID, MadeBy: recycleUserRef{j.MadeBy, j.MadeByName}, Spaces: make([]exportSourceResp, len(params.Spaces)), History: params.History,
-		State: exportStateOf(j), Created: rfc3339(j.Created), Expires: rfc3339(j.Expires), Warnings: []string{}, Total: j.Total, Done: j.Done, BytesDone: j.BytesDone}
+		State: exportStateOf(j), Created: rfc3339(j.Created), Expires: expiresOf(j), Warnings: []string{}, Total: j.Total, Done: j.Done, BytesDone: j.BytesDone}
 	for i, src := range params.Spaces {
 		id := sourceSpace(src)
 		out.Spaces[i] = exportSourceResp{Space: src.Space, Item: src.Item, Name: src.Name, SpaceID: id, Open: open[id]}

@@ -20,6 +20,12 @@ var keepPriority atomic.Bool
 // KeepPriority makes Run leave the priority of its thread as it is (for tests).
 func KeepPriority(keep bool) { keepPriority.Store(keep) }
 
+var ignoreLoad atomic.Bool
+
+// IgnoreLoad makes a pacer without a Busy of its own not rest longer for the machine's
+// load (for tests, which run when it is loaded by themselves).
+func IgnoreLoad(ignore bool) { ignoreLoad.Store(ignore) }
+
 // Run runs fn on its own thread at the lowest priority the operating system
 // allows (nice 19 on Linux; elsewhere the thread's priority is not changed) and
 // returns when it ends. The thread is never given back to the pool: it ends with
@@ -55,7 +61,7 @@ func Run(fn func()) {
 type Pacer struct {
 	// Duty is the share of time spent working, in (0, 1]; 0 means DefaultDuty.
 	Duty float64
-	// MaxRest caps one rest; 0 means one second.
+	// MaxRest caps one rest; 0 means DefaultMaxRest.
 	MaxRest time.Duration
 	// Busy, when set, says the machine is loaded (a test's, or LoadHigh).
 	Busy func() bool
@@ -67,6 +73,10 @@ type Pacer struct {
 	mu   sync.Mutex
 	last time.Time
 }
+
+// DefaultMaxRest caps one rest (5 s): a step shorter than that, as a page or a chunk is,
+// is rested in full proportion, so the share of the processor holds.
+const DefaultMaxRest = 5 * time.Second
 
 // DefaultDuty is the share of one processor a job may use: half.
 const DefaultDuty = 0.5
@@ -92,13 +102,13 @@ func (p *Pacer) Wait(ctx context.Context) error {
 		rest = time.Duration(float64(now.Sub(last)) * (1 - duty) / duty)
 		maxRest := p.MaxRest
 		if maxRest <= 0 {
-			maxRest = time.Second
+			maxRest = DefaultMaxRest
 		}
 		rest = min(rest, maxRest)
 	}
 	busy := p.Busy
 	if busy == nil {
-		busy = LoadHigh
+		busy = func() bool { return !ignoreLoad.Load() && LoadHigh() }
 	}
 	if busy() {
 		extra := p.BusyRest

@@ -546,8 +546,9 @@ func TestTheReadersAreToldAtMostOnceAnHourWithACount(t *testing.T) {
 		if len(notes) != 1 || notes[0]["payload"].(map[string]any)["count"] != float64(3) {
 			t.Fatalf("%v", notes)
 		}
-		if unreadOf(t, f.admB) != 1 {
-			t.Fatalf("%d unread", unreadOf(t, f.admB))
+		// (the fixture's export of B's space tells its administrator too: only the feedback is counted)
+		if notes[0]["read"] != false {
+			t.Fatalf("read: %v", notes[0])
 		}
 		// An hour after the first, a new one.
 		a.clock.Advance(21 * time.Minute)

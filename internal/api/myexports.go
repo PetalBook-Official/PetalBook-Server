@@ -51,11 +51,23 @@ type myExportLimits struct {
 	Kept      int   `json:"kept"`
 	Bytes     int64 `json:"bytes"`
 	UsedBytes int64 `json:"usedBytes"`
+	// UsedKept counts the ready exports that are not past their days, the administration's for the
+	// person included: what the cap of kept exports counts.
+	UsedKept int `json:"usedKept"`
+}
+
+// expiresOf is when the export's days are over: "" while it waits or runs (its days
+// start when it ends).
+func expiresOf(j *store.Job) string {
+	if j.Expires.IsZero() {
+		return ""
+	}
+	return rfc3339(j.Expires)
 }
 
 func myExportOf(j *store.Job, open map[string]bool, now time.Time) myExportResp {
 	params := store.ExportParamsOf(j)
-	out := myExportResp{ID: j.ID, State: exportStateOf(j), Folder: params.Folder, Format: params.Format, Created: rfc3339(j.Created), Expires: rfc3339(j.Expires), Warnings: []string{}}
+	out := myExportResp{ID: j.ID, State: exportStateOf(j), Folder: params.Folder, Format: params.Format, Created: rfc3339(j.Created), Expires: expiresOf(j), Warnings: []string{}}
 	if len(params.Spaces) > 0 {
 		src := params.Spaces[0]
 		out.Space = myExportSpace{ID: src.SpaceID, Name: src.Name, Open: open[src.SpaceID]}
@@ -180,7 +192,7 @@ func (s *server) listMyExports(c *call) {
 	for i, j := range rows {
 		items[i] = myExportOf(j, open, now)
 	}
-	use, err := store.MemberExportUseOf(c.r.Context(), q, c.user().ID)
+	use, err := store.MemberExportUseOf(c.r.Context(), q, c.user().ID, now)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -189,7 +201,7 @@ func (s *server) listMyExports(c *call) {
 	writeJSON(c.w, http.StatusOK, struct {
 		Items  []myExportResp `json:"items"`
 		Limits myExportLimits `json:"limits"`
-	}{items, myExportLimits{Active: caps.ActivePerPerson, Kept: caps.KeptPerPerson, Bytes: caps.BytesPerPerson, UsedBytes: use.Bytes}})
+	}{items, myExportLimits{Active: caps.ActivePerPerson, Kept: caps.KeptPerPerson, Bytes: caps.BytesPerPerson, UsedBytes: use.Bytes, UsedKept: use.Kept}})
 }
 
 // myExportFound is the person's own export of the {id}; anybody else's is 404.

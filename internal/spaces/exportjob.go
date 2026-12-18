@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"petalbook.app/core/engine/export"
@@ -22,6 +23,7 @@ import (
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/lowprio"
 	"petalbook.app/server/internal/notify"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
 
@@ -29,11 +31,13 @@ import (
 type ExportCaps struct {
 	// ActivePerPerson is how many exports a person may have queued or running (2),
 	// KeptPerPerson how many ready ones they keep (5), BytesPerPerson the size of
-	// those and of the ones being written (2 GiB): the last two are for a person's
-	// exports of spaces; the administration's copies are not held to them.
+	// those and of the ones being written (2 GiB): what an administrator asks for is
+	// counted with their own, the same.
 	ActivePerPerson int
 	KeptPerPerson   int
 	BytesPerPerson  int64
+	// QueuedOnServer is how many exports may wait on the server together (50).
+	QueuedOnServer int
 	// ServerBytes, when set, is a ceiling of what exports may take together (the
 	// site's setting exports.maxBytes is the other, 507 exports_full); FreeShare is
 	// the share (a tenth) of the disk's free room, counted with what exports already
@@ -53,6 +57,7 @@ const (
 	DefaultExportKept        = 5
 	DefaultExportPersonBytes = 2 << 30
 	DefaultExportFreeShare   = 0.10
+	DefaultExportQueued      = 50
 )
 
 func (c ExportCaps) withDefaults() ExportCaps {
@@ -64,6 +69,9 @@ func (c ExportCaps) withDefaults() ExportCaps {
 	}
 	if c.BytesPerPerson <= 0 {
 		c.BytesPerPerson = DefaultExportPersonBytes
+	}
+	if c.QueuedOnServer <= 0 {
+		c.QueuedOnServer = DefaultExportQueued
 	}
 	if c.FreeShare <= 0 {
 		c.FreeShare = DefaultExportFreeShare
@@ -115,14 +123,21 @@ func (m *Manager) checkExportCaps(ctx context.Context, req ExportRequest, used i
 	if used >= c.serverRoom(used) {
 		return ErrNoStorage
 	}
-	use, err := store.MemberExportUseOf(ctx, m.opt.Store.Q(), req.By)
+	queued, err := store.QueuedExports(ctx, m.opt.Store.Q())
+	if err != nil {
+		return err
+	}
+	if queued >= c.QueuedOnServer {
+		return ErrExportQueueFull
+	}
+	use, err := store.MemberExportUseOf(ctx, m.opt.Store.Q(), req.By, m.opt.Now())
 	if err != nil {
 		return err
 	}
 	if use.Active >= c.ActivePerPerson {
 		return ErrExportPending
 	}
-	if req.Capacity == store.MemberCapacity && (use.Kept >= c.KeptPerPerson || use.Bytes >= c.BytesPerPerson) {
+	if use.Kept >= c.KeptPerPerson || use.Bytes >= c.BytesPerPerson {
 		return ErrExportLimit
 	}
 	return nil
@@ -138,6 +153,8 @@ func exportMessage(err error) string {
 		return "There are no pages to export there."
 	case errors.Is(err, space.ErrNotFound), errors.Is(err, ErrNotFound):
 		return "The space or the folder is not there any more."
+	case errors.Is(err, ErrExportDenied):
+		return "You can no longer export this space."
 	case errors.Is(err, ErrDisabled):
 		return "The space is switched off."
 	case errors.Is(err, context.Canceled):
@@ -163,6 +180,10 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 		return errors.New("export: one space")
 	}
 	src := params.Spaces[0]
+	// The person may have lost the space, or the right to export it, while this waited.
+	if err := m.mayStillExport(ctx, j, src); err != nil {
+		return err
+	}
 	c := m.exportCaps()
 	lim := m.exportLimits(ctx, j.TenantID)
 	used, err := store.ExportBytes(ctx, m.opt.Store.Q())
@@ -170,8 +191,9 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 		return err
 	}
 	room := min(lim.Bytes, c.serverRoom(used)) - used
-	if j.Capacity == store.MemberCapacity {
-		use, err := store.MemberExportUseOf(ctx, m.opt.Store.Q(), j.MadeBy)
+	{
+		// What the person's other exports take (this one's bytes so far are none: it starts from nothing).
+		use, err := store.MemberExportUseOf(ctx, m.opt.Store.Q(), j.MadeBy, m.opt.Now())
 		if err != nil {
 			return err
 		}
@@ -223,29 +245,125 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 	return nil
 }
 
-// exportEnded tells the person who asked for an export of a space that it is ready
-// or failed. A cancelled or interrupted one says nothing.
+// SetExportPolicy gives the manager the policy exports.members: whether a person who may
+// manage the space (or not) may export a space of the tenant. A server without one lets
+// whoever reads export.
+func (m *Manager) SetExportPolicy(f func(ctx context.Context, tenant string, canManage bool) (bool, error)) {
+	m.exp.mu.Lock()
+	m.exp.policy = f
+	m.exp.mu.Unlock()
+}
+
+// mayStillExport asks again, as the job starts, what the person who asked could do when
+// they asked. A person's export: they still read the space (not as an administrator's view)
+// and the policy still lets them export it. An administrator's: for a tenant
+// administrator, the space (or recycled space) is still in their tenant.
+func (m *Manager) mayStillExport(ctx context.Context, j *store.Job, src store.ExportSource) error {
+	if j.Capacity != store.MemberCapacity {
+		if j.Capacity != "tenant_admin" {
+			return nil
+		}
+		tenant := ""
+		if src.Item != "" {
+			it, err := store.GetRecycleItem(ctx, m.opt.Store.Q(), store.AllTenants(), src.Item, true)
+			if err != nil {
+				return err
+			}
+			tenant = it.TenantID
+		} else {
+			sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), src.Space)
+			if err != nil {
+				return err
+			}
+			tenant = sp.TenantID
+		}
+		if tenant != j.TenantID {
+			return ErrExportDenied
+		}
+		return nil
+	}
+	list, err := m.List(ctx, j.MadeBy)
+	if err != nil {
+		return err
+	}
+	for _, in := range list {
+		if in.ID != src.SpaceID {
+			continue
+		}
+		if !in.Perms.Has(perm.Read) || in.Viewing {
+			break
+		}
+		m.exp.mu.Lock()
+		policy := m.exp.policy
+		m.exp.mu.Unlock()
+		if policy != nil {
+			ok, err := policy(ctx, in.TenantID, in.Perms.Has(perm.Manage))
+			if err != nil {
+				return err
+			}
+			if !ok {
+				break
+			}
+		}
+		return nil
+	}
+	return ErrExportDenied
+}
+
+// stampExpiry gives an export that ended the days of its keeping, counted from now (exports.days
+// as its tenant has it): the days of a queued one do not run while it waits.
+func (m *Manager) stampExpiry(ctx context.Context, j *store.Job) {
+	days := m.exportLimits(ctx, j.TenantID).Days
+	if err := store.StampExportExpiry(context.WithoutCancel(ctx), m.opt.Store.Q(), j.ID, m.opt.Now().Add(time.Duration(days)*24*time.Hour)); err != nil {
+		m.log.Warn("could not set the days of an export", "export", j.ID, "error", err)
+	}
+}
+
+// exportEnded tells the person who asked for an export that it is ready or failed. A
+// cancelled or interrupted one says nothing; nor does one that was deleted while it ran (and
+// finished all the same): its file and row go at once.
 func (m *Manager) exportEnded(ctx context.Context, j *store.Job) {
-	params := store.ExportParamsOf(j)
-	if params.Format == "" || j.Capacity != store.MemberCapacity || len(params.Spaces) != 1 {
+	if j.State != store.JobDone && j.State != store.JobFailed {
 		return
 	}
-	src := params.Spaces[0]
+	m.stampExpiry(ctx, j)
+	cur, err := store.GetJob(ctx, m.opt.Store.Q(), store.AllTenants(), j.ID)
+	if err != nil {
+		return
+	}
+	if !cur.Expires.IsZero() && !cur.Expires.After(m.opt.Now()) {
+		m.DeleteExportFile(cur)
+		if err := store.DeleteJob(context.WithoutCancel(ctx), m.opt.Store.Q(), j.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			m.log.Warn("could not delete an export that was deleted while it ran", "export", j.ID, "error", err)
+		}
+		return
+	}
+	params := store.ExportParamsOf(j)
+	if len(params.Spaces) == 0 {
+		return
+	}
 	now := m.opt.Now()
 	var ev notify.Event
-	detail := map[string]any{"export": j.ID, "space": src.SpaceID, "folder": params.Folder, "format": params.Format}
-	payload := map[string]any{"export": j.ID, "space": src.SpaceID, "name": src.Name}
+	ids, names := make([]string, 0, len(params.Spaces)), make([]string, 0, len(params.Spaces))
+	for _, s := range params.Spaces {
+		ids, names = append(ids, s.SpaceID), append(names, s.Name)
+	}
+	detail := map[string]any{"export": j.ID, "space": ids[0], "folder": params.Folder, "format": params.Format}
+	payload := map[string]any{"export": j.ID, "space": ids[0], "name": strings.Join(names, ", "), "format": params.Format}
+	if params.Format == "" {
+		// The administration's: the full archive of one or more spaces.
+		detail["spaces"], detail["names"], detail["format"] = ids, names, "archive"
+		payload["format"], payload["admin"], payload["count"] = "archive", true, len(ids)
+	}
 	switch j.State {
 	case store.JobDone:
 		ev = notify.ExportReady
 		detail["bytes"] = j.BytesDone
-		payload["format"], payload["bytes"], payload["expires"] = params.Format, j.BytesDone, j.Expires.UTC().Format(time.RFC3339)
-	case store.JobFailed:
+		payload["bytes"], payload["expires"] = j.BytesDone, cur.Expires.UTC().Format(time.RFC3339)
+	default:
 		ev = notify.ExportFailed
 		detail["error"] = j.Error
 		payload["error"] = j.Error
-	default:
-		return
 	}
 	if err := notify.WithAudit(context.WithoutCancel(ctx), m.opt.Store.Q(), ev, notify.Entry{
 		Actor: j.MadeBy, User: j.MadeBy, Username: j.MadeByName, Tenant: j.TenantID, Ref: j.ID, To: []string{j.MadeBy}, Now: now, Detail: detail, Payload: payload,

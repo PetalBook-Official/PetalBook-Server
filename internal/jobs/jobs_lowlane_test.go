@@ -67,3 +67,65 @@ func TestTheLowLaneRunsOneAtATimeBehindTheLimitedClasses(t *testing.T) {
 	close(low.gate("L2"))
 	<-low.ended
 }
+
+// splitKind is a kind whose jobs with an id that starts with "A" are the administration's.
+type splitKind struct{ *kind }
+
+func (splitKind) ClassOf(j *store.Job) Class {
+	if j.ID[0] == 'A' {
+		return ExportLowAdmin
+	}
+	return ExportLow
+}
+
+// A person's export and the administration's each have a slot: one of each runs at once
+// (two in all), neither waits for the other, and both wait behind the limited classes.
+func TestMemberAndAdminExportsHaveASlotEach(t *testing.T) {
+	t.Parallel()
+	f := newFix(t, storetest.Open(t, "sqlite"), Bulk, func(o *Options) {
+		o.MaxRunning = func() int { return 10 }
+		o.PerTenant = func(string) int { return 5 }
+	})
+	low := splitKind{newKind(ExportLow)}
+	f.r.Register("low", low)
+	enqueue := func(id, kind string) {
+		t.Helper()
+		f.clk.add(time.Millisecond)
+		if _, err := f.r.Enqueue(context.Background(), store.Job{ID: id, TenantID: store.DefaultTenantID, Kind: kind, Total: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue("B1", "test")
+	enqueue("M1", "low")
+	enqueue("M2", "low")
+	enqueue("A1", "low")
+	enqueue("A2", "low")
+	f.drain()
+	f.r.dispatch()
+	if got := f.running(); got != "B1" {
+		t.Fatalf("both wait behind a running bulk job: %s", got)
+	}
+	f.finish("B1")
+	f.r.dispatch()
+	if got := f.running(); got != "A1,M1" {
+		t.Fatalf("one of each: %s", got)
+	}
+	close(low.gate("M1"))
+	<-low.ended
+	<-f.r.wakeup
+	f.r.dispatch()
+	if got := f.running(); got != "A1,M2" {
+		t.Fatalf("the next person's export starts while the administration's runs: %s", got)
+	}
+	close(low.gate("A1"))
+	<-low.ended
+	<-f.r.wakeup
+	f.r.dispatch()
+	if got := f.running(); got != "A2,M2" {
+		t.Fatalf("%s", got)
+	}
+	close(low.gate("M2"))
+	close(low.gate("A2"))
+	<-low.ended
+	<-low.ended
+}

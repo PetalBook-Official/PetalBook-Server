@@ -41,6 +41,10 @@ func (s *server) bindRecycle() {
 	// exports.days as the export's tenant has it (the site may force it for one
 	// tenant); exports.maxBytes is the server's.
 	expDays, expBytes := tenantInt(settings.ExportsDays, spaces.DefaultExportDays), tenantInt(settings.ExportsMaxBytes, spaces.DefaultExportBytes)
+	s.opt.Spaces.SetExportPolicy(func(ctx context.Context, tenant string, canManage bool) (bool, error) {
+		ok, _, err := s.exportsOpen(ctx, tenant, canManage)
+		return ok, err
+	})
 	s.opt.Spaces.SetExportLimits(func(ctx context.Context, tenant string) spaces.ExportLimits {
 		return spaces.ExportLimits{Days: int(expDays(ctx, tenant)), Bytes: expBytes(ctx, "")}
 	})

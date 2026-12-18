@@ -92,10 +92,13 @@ var (
 	// At most two at once on the server, apart from the settings' limits: a burst
 	// of sign-ups neither waits behind an export nor holds one up.
 	Welcome = Class{Name: "welcome", Own: 2}
-	// ExportLow: a person's export of a space, made in the background. One at a
-	// time on the server, and only while the jobs of the limited classes have
-	// nothing running: the server's lowest priority.
+	// ExportLow: a person's export, made in the background. One at a time on the
+	// server, and only while the jobs of the limited classes have nothing running:
+	// the server's lowest priority.
 	ExportLow = Class{Name: "export.low", Own: 1, Behind: true}
+	// ExportLowAdmin: the same for an export the administration made, with a slot of
+	// its own: neither waits for the other, so two export jobs run at most.
+	ExportLowAdmin = Class{Name: "export.low.admin", Own: 1, Behind: true}
 )
 
 // Handler runs the jobs of one kind.
@@ -112,6 +115,11 @@ type Handler interface {
 	// It is also asked when Close stops a running job: Resume queues it again
 	// for the next start, any other outcome ends it so at once.
 	Recover(ctx context.Context, j *store.Job) Outcome
+}
+
+// JobClasser is a Handler whose class depends on the job (the default is Class).
+type JobClasser interface {
+	ClassOf(j *store.Job) Class
 }
 
 // Queuer is a Handler whose jobs work on several tenants: a job takes the slot
@@ -730,7 +738,7 @@ func (r *Runner) dispatch() error {
 		}
 		var cl Class
 		var queues []string
-		if !r.guard(j, "Class", func() { cl, queues = h.Class(), queuesOf(h, j) }) {
+		if !r.guard(j, "Class", func() { cl, queues = classOf(h, j), queuesOf(h, j) }) {
 			r.failQueued(h, j)
 			continue
 		}
@@ -803,6 +811,13 @@ func (r *Runner) ended(ctx context.Context, h Handler, end *store.Job) {
 		r.guard(end, "Ended", func() { e.Ended(ectx, end) })
 		cancel()
 	}
+}
+
+func classOf(h Handler, j *store.Job) Class {
+	if c, ok := h.(JobClasser); ok {
+		return c.ClassOf(j)
+	}
+	return h.Class()
 }
 
 func queuesOf(h Handler, j *store.Job) []string {

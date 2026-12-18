@@ -44,6 +44,10 @@ var (
 	ErrNoStorage     = errors.New("the server has no room for another export now")
 	ErrExportPending = errors.New("the person has exports queued or running already")
 	ErrExportLimit   = errors.New("the person keeps as many exports as they may")
+	// ErrExportQueueFull: as many exports wait on the server as it holds (429).
+	ErrExportQueueFull = errors.New("too many exports wait on the server")
+	// ErrExportDenied: the person who asked may not export the space any more.
+	ErrExportDenied = errors.New("the person may not export the space now")
 )
 
 // Defaults of the settings exports.days and exports.maxBytes.
@@ -90,6 +94,7 @@ type exportState struct {
 	// startMu keeps the check of a person's limits and the insert of their job one step.
 	startMu sync.Mutex
 	caps    ExportCaps
+	policy  func(ctx context.Context, tenant string, canManage bool) (bool, error)
 }
 
 // exportKind runs the export jobs, all in the lowest-priority lane of the server
@@ -100,12 +105,24 @@ type exportKind struct{ m *Manager }
 
 func (exportKind) Class() jobs.Class { return jobs.ExportLow }
 
+// ClassOf: a person's export and the administration's each have a slot.
+func (exportKind) ClassOf(j *store.Job) jobs.Class {
+	if j.Capacity == store.MemberCapacity {
+		return jobs.ExportLow
+	}
+	return jobs.ExportLowAdmin
+}
+
 func (k exportKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {
 	// A crash between the rename and the write of the end leaves a whole zip
 	// that no job that is done names: it goes with the half one.
 	k.m.removeExportFiles(j)
 	// A person's export is made again, but not for ever: one that took the process
 	// down (or was killed for its memory) three times is not tried a fourth.
+	// A queued one has written nothing, whoever asked for it.
+	if j.State == store.JobQueued {
+		return jobs.Resume
+	}
 	if store.ExportParamsOf(j).Format != "" && j.Attempt < maxExportAttempts {
 		return jobs.Resume
 	}
@@ -115,10 +132,17 @@ func (k exportKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {
 const maxExportAttempts = 3
 
 func (k exportKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error {
+	var err error
 	if store.ExportParamsOf(j).Format != "" {
-		return k.m.runSpaceExport(ctx, j, p)
+		err = k.m.runSpaceExport(ctx, j, p)
+	} else {
+		err = k.m.runExport(ctx, j, p)
 	}
-	return k.m.runExport(ctx, j, p)
+	if err == nil {
+		// Its days of keeping start now, not when it was asked for.
+		k.m.stampExpiry(ctx, j)
+	}
+	return err
 }
 
 // Ended tells a person that their export of a space is ready or failed.
@@ -179,13 +203,16 @@ func (m *Manager) StartExport(ctx context.Context, req ExportRequest) (*store.Jo
 		return nil, err
 	}
 	return m.runner().Enqueue(ctx, store.Job{ID: page.NewID(now), TenantID: req.TenantID, Kind: store.JobExport, MadeBy: req.By, MadeByName: req.ByName,
-		Capacity: req.Capacity, SiteOnly: req.SiteOnly, Params: params, Total: int64(len(req.Sources)), Expires: now.Add(time.Duration(lim.Days) * 24 * time.Hour)})
+		Capacity: req.Capacity, SiteOnly: req.SiteOnly, Params: params, Total: int64(len(req.Sources))})
 }
 
 // runExport makes the administration's copy, on a thread of its own at the lowest
 // priority, resting as it writes (lowprio).
 func (m *Manager) runExport(ctx context.Context, j *store.Job, p *jobs.Progress) (err error) {
 	lowprio.Run(func() { err = m.runArchive(ctx, j, p) })
+	if errors.Is(err, ErrExportDenied) {
+		return errors.New(exportMessage(err))
+	}
 	return err
 }
 
@@ -216,7 +243,7 @@ func (m *Manager) runArchive(ctx context.Context, j *store.Job, p *jobs.Progress
 		p.Step(n, cw.n-sent)
 		sent = cw.n
 	}
-	warnings, err := m.writeExport(ctx, zip.NewWriter(cw), cw, params, step, pace)
+	warnings, err := m.writeExport(ctx, j, zip.NewWriter(cw), cw, params, step, pace)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -267,10 +294,13 @@ type exportedDraft struct {
 	Updated  time.Time       `json:"updated"`
 }
 
-func (m *Manager) writeExport(ctx context.Context, zw *zip.Writer, cw *countWriter, params store.ExportParams, step func(n int64), pace *lowprio.Pacer) (warnings []string, err error) {
+func (m *Manager) writeExport(ctx context.Context, j *store.Job, zw *zip.Writer, cw *countWriter, params store.ExportParams, step func(n int64), pace *lowprio.Pacer) (warnings []string, err error) {
 	used := map[string]bool{}
 	for _, src := range params.Spaces {
 		if err := pace.Wait(ctx); err != nil {
+			return warnings, err
+		}
+		if err := m.mayStillExport(ctx, j, src); err != nil {
 			return warnings, err
 		}
 		w, err := m.exportSource(ctx, zw, src, params.History, used)
