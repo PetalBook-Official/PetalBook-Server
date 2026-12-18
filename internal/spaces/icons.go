@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strings"
 
 	"petalbook.app/core/engine/images"
@@ -22,15 +23,27 @@ import (
 // icon did not change writes nothing.
 
 // iconKey is the icon as spaces.icon keeps it: "" for none, "e:" and the emoji,
-// "n:" and the name of the icon, "i:" and the version of the image.
+// "n:" and the name of the icon, with "|" and the color after it when it has
+// one ("n:heart|red"; a name has no "|"), "i:" and the version of the image.
 func iconKey(ic space.Icon) string {
 	switch {
 	case ic.Emoji != "":
 		return "e:" + ic.Emoji
 	case ic.Name != "":
+		if ic.Color != "" {
+			return "n:" + ic.Name + "|" + ic.Color
+		}
 		return "n:" + ic.Name
 	case ic.Image && ic.Version != "":
 		return "i:" + ic.Version
+	}
+	return ""
+}
+
+// knownColor is color when it is one of the eight colors of an icon, else "".
+func knownColor(color string) string {
+	if slices.Contains(space.IconColors, color) {
+		return color
 	}
 	return ""
 }
@@ -41,7 +54,9 @@ func iconOfKey(k string) space.Icon {
 	case strings.HasPrefix(k, "e:"):
 		return space.Icon{Emoji: k[2:]}
 	case strings.HasPrefix(k, "n:"):
-		return space.Icon{Name: k[2:]}
+		name, color, _ := strings.Cut(k[2:], "|")
+		// A color that is none of the eight is no color: what the row kept may be from another version.
+		return space.Icon{Name: name, Color: knownColor(color)}
 	case strings.HasPrefix(k, "i:"):
 		return space.Icon{Image: true, Version: k[2:]}
 	}
