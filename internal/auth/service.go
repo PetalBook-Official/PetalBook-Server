@@ -906,7 +906,21 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	}
 	u := store.User{Lang: locale.Resolve(p.Lang), Username: username, Name: name, Email: email, EmailVerified: p.EmailVerified && email != "", Role: p.Role, Created: s.now().UTC(),
 		SiteAdmin: store.IsSiteAdminRole(p.Role, p.SiteAdmin)}
-	stg, err := s.cfg.Spaces.Stage("My notes", spaces.IdentityOf(u))
+	// The personal space's name and inbox are given now, in the account's
+	// language (else the request's, else the default in effect for where the
+	// account is made), and stored: they do not follow the language later.
+	defTenant := p.TenantID
+	if p.NewTenant != nil {
+		defTenant = store.DefaultTenantID // the new organisation has no settings yet
+	}
+	// The request is the person's own, so one that an administrator or a
+	// directory sync makes the account in is not asked.
+	reqLang := requestLanguage(ctx)
+	if via == store.ViaAdmin || via == store.ViaSCIM {
+		reqLang = ""
+	}
+	words := locale.WordsFor(firstLang(u.Lang, reqLang), s.DefaultLanguage(ctx, defTenant))
+	stg, err := s.cfg.Spaces.Stage(words.PersonalSpace, spaces.IdentityOf(u))
 	if err != nil {
 		return nil, err
 	}
@@ -1085,7 +1099,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			}
 			// A personal space always lives in the default tenant, whatever
 			// organisation the person joins.
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, stg.ID(), stg.Name(), cand.ID, "", s.now()); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, stg.ID(), stg.Name(), cand.ID, words.Inbox, s.now()); err != nil {
 				return err
 			}
 			if err := store.AddMember(ctx, q, stg.ID(), cand.ID, "owner", s.now()); err != nil {
@@ -1275,4 +1289,14 @@ func retiredIn(ctx context.Context, q store.Q, never bool, username string) (boo
 		return false, nil
 	}
 	return store.UsernameRetired(ctx, q, username)
+}
+
+// firstLang is the first of the languages that is not empty.
+func firstLang(l ...string) string {
+	for _, x := range l {
+		if x != "" {
+			return x
+		}
+	}
+	return ""
 }
