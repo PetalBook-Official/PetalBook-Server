@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -202,7 +201,7 @@ func (s *server) adminBulk(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	job, err := s.jobs.Enqueue(c.r.Context(), store.Job{ID: page.NewID(s.now()), TenantID: tenant, Kind: bulkKindName, MadeBy: c.user().ID, MadeByName: c.user().Username,
+	job, err := s.jobs.Enqueue(c.r.Context(), store.Job{ID: store.NewJobID(s.now()), TenantID: tenant, Kind: bulkKindName, MadeBy: c.user().ID, MadeByName: c.user().Username,
 		Capacity: c.scope.capacity, SiteOnly: c.siteWide(authz.TenantBulkRun), Params: params, Total: int64(len(ids))})
 	if errors.Is(err, jobs.ErrClosed) {
 		// The server is stopping: the job is not added.

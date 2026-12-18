@@ -490,7 +490,7 @@ type welcomeParams struct {
 // ErrJobLocked, which is no error here).
 func (m *Manager) EnqueueWelcome(ctx context.Context, userID, lang string) error {
 	params, _ := json.Marshal(welcomeParams{User: userID, Lang: lang})
-	_, err := m.runner().Enqueue(ctx, store.Job{ID: page.NewID(m.opt.Now()), TenantID: store.DefaultTenantID, Kind: WelcomeKind,
+	_, err := m.runner().Enqueue(ctx, store.Job{ID: store.NewJobID(m.opt.Now()), TenantID: store.DefaultTenantID, Kind: WelcomeKind,
 		LockKey: "welcome:" + userID, SiteOnly: true, Params: params})
 	if errors.Is(err, store.ErrJobLocked) {
 		return nil

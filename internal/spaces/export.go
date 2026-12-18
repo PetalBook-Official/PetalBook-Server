@@ -141,7 +141,7 @@ func (m *Manager) StartExport(ctx context.Context, req ExportRequest) (*store.Jo
 	if err != nil {
 		return nil, err
 	}
-	return m.runner().Enqueue(ctx, store.Job{ID: page.NewID(now), TenantID: req.TenantID, Kind: store.JobExport, MadeBy: req.By, MadeByName: req.ByName,
+	return m.runner().Enqueue(ctx, store.Job{ID: store.NewJobID(now), TenantID: req.TenantID, Kind: store.JobExport, MadeBy: req.By, MadeByName: req.ByName,
 		Capacity: req.Capacity, SiteOnly: req.SiteOnly, Params: params, Total: int64(len(req.Sources)), Expires: now.Add(time.Duration(lim.Days) * 24 * time.Hour)})
 }
 
