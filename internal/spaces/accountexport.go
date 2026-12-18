@@ -655,7 +655,7 @@ func (a *actorKinds) admin(actor, tenant string) bool {
 	if u == nil {
 		return false
 	}
-	if u.SiteAdmin {
+	if u.IsAdmin() {
 		return true
 	}
 	key := actor + "/" + tenant
