@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/notify"
@@ -403,7 +404,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	tok := randomToken()
 	now := s.now().UTC()
 	r := store.Registration{TenantID: p.TenantID, Username: username, Name: name, Email: email, PasswordHash: hash, TokenHash: hashToken(tok),
-		Terms: terms, Created: now, Expires: now.Add(registrationTTL), OrgName: orgName, OrgSlug: orgSlug, JoinDomain: joinDomain}
+		Terms: terms, Created: now, Expires: now.Add(registrationTTL), OrgName: orgName, OrgSlug: orgSlug, JoinDomain: joinDomain, Lang: locale.Resolve(p.Lang)}
 	for attempt := 0; ; attempt++ {
 		r.ID = s.newID()
 		err = s.st.Tx(ctx, func(q store.Q) error { return store.InsertRegistration(ctx, q, r, now) })
@@ -666,6 +667,9 @@ func (s *Service) RegisterConfirm(ctx context.Context, token, lang, ip string) (
 	if err := s.ssoRequired(ctx, reg.Email); err != nil {
 		return nil, err
 	}
+	// The language the person registered in, not that of the device that opens
+	// the link; the confirm request's only when none was stored.
+	lang = firstLang(locale.Resolve(reg.Lang), lang)
 	// A registration the tenant holds for approval (registration.approval), like a domain that asks, waits for its
 	// administrators instead of making the account (an organisation of the person's own is no one's to approve).
 	if joinMode == store.JoinModeRequest || !org && s.approvalOn(ctx, reg.TenantID) {

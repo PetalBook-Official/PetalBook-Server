@@ -917,6 +917,12 @@ func (s *server) createSpace(c *call) {
 	var in spaces.Info
 	var err error
 	sync := req.Storage != nil && req.Storage.Sync != nil
+	if req.Inbox == "" && req.Remote == nil && !sync {
+		// A new space's inbox is given now, in the language of the request. A
+		// space that follows a repository keeps the default word: the
+		// repository may hold that folder already.
+		req.Inbox = locale.WordsFor(langOf(c, ""), s.defaultLanguageOf(c)).Inbox
+	}
 	if req.Remote != nil && sync {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Give remote or storage.sync, not both.")
 		return

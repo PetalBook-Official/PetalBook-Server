@@ -1105,7 +1105,11 @@ CREATE TABLE registrations (
   -- A registration that joins its tenant by the domain of its address (3.6
   -- d5) names that domain (its key); '' for one that joins by the tenant's
   -- open registration. Its link checks the domain's join mode again.
-  join_domain   TEXT COLLATE "C" NOT NULL DEFAULT ''
+  join_domain   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The language the person registered in (a registry tag, '' when the
+  -- request said none): the account made at the link is in it, whatever
+  -- device opens the link.
+  lang          TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX registrations_username ON registrations(username);
 CREATE UNIQUE INDEX registrations_org_slug ON registrations(org_slug) WHERE org_slug <> '';

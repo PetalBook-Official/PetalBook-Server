@@ -31,9 +31,11 @@ type Registration struct {
 	// JoinDomain is the domain (its key) by which the registration joins
 	// TenantID (3.6 d5), "" for one that joins by the tenant's open registration.
 	JoinDomain string
+	// Lang is the language the person registered in, a registry tag, or "".
+	Lang string
 }
 
-const registrationCols = `id, tenant_id, username, name, email, password_hash, token_hash, terms, created, expires, org_name, org_slug, join_domain`
+const registrationCols = `id, tenant_id, username, name, email, password_hash, token_hash, terms, created, expires, org_name, org_slug, join_domain, lang`
 
 // InsertRegistration holds a username for a registration. A pending
 // registration of the same username that has expired is removed first; one
@@ -47,8 +49,8 @@ func InsertRegistration(ctx context.Context, q Q, r Registration, now time.Time)
 			return err
 		}
 	}
-	_, err := q.Exec(ctx, `INSERT INTO registrations(`+registrationCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.TenantID, r.Username, r.Name, r.Email, r.PasswordHash, r.TokenHash, r.Terms, ms(r.Created), ms(r.Expires), r.OrgName, r.OrgSlug, r.JoinDomain)
+	_, err := q.Exec(ctx, `INSERT INTO registrations(`+registrationCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.TenantID, r.Username, r.Name, r.Email, r.PasswordHash, r.TokenHash, r.Terms, ms(r.Created), ms(r.Expires), r.OrgName, r.OrgSlug, r.JoinDomain, r.Lang)
 	return err
 }
 
@@ -102,7 +104,7 @@ func FindRegistration(ctx context.Context, q Q, tokenHash string, now time.Time)
 	var r Registration
 	var created, expires int64
 	err := q.QueryRow(ctx, `SELECT `+registrationCols+` FROM registrations WHERE token_hash = ? AND expires > ?`, tokenHash, ms(now)).
-		Scan(&r.ID, &r.TenantID, &r.Username, &r.Name, &r.Email, &r.PasswordHash, &r.TokenHash, &r.Terms, &created, &expires, &r.OrgName, &r.OrgSlug, &r.JoinDomain)
+		Scan(&r.ID, &r.TenantID, &r.Username, &r.Name, &r.Email, &r.PasswordHash, &r.TokenHash, &r.Terms, &created, &expires, &r.OrgName, &r.OrgSlug, &r.JoinDomain, &r.Lang)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
