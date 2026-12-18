@@ -9,6 +9,7 @@ import (
 
 	"petalbook.app/core/engine/export"
 	"petalbook.app/core/engine/index"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
@@ -56,6 +57,9 @@ type myExportLimits struct {
 	// UsedKept counts the ready exports that are not past their days, the administration's for the
 	// person included: what the cap of kept exports counts.
 	UsedKept int `json:"usedKept"`
+	// AccountNextAllowed is when the person may ask for their account data again, since one was made within
+	// 24 hours (RFC 3339); "" when they may now (as far as the day goes).
+	AccountNextAllowed string `json:"accountNextAllowed"`
 }
 
 // expiresOf is when the export's days are over: "" while it waits or runs (its days
@@ -201,11 +205,20 @@ func (s *server) listMyExports(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	next, err := s.spaces.AccountExportNextAllowed(c.r.Context(), c.user().ID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	nextAllowed := ""
+	if !next.IsZero() {
+		nextAllowed = rfc3339(next)
+	}
 	caps := s.spaces.ExportCapsOf()
 	writeJSON(c.w, http.StatusOK, struct {
 		Items  []myExportResp `json:"items"`
 		Limits myExportLimits `json:"limits"`
-	}{items, myExportLimits{Active: caps.ActivePerPerson, Kept: caps.KeptPerPerson, Bytes: caps.BytesPerPerson, UsedBytes: use.Bytes, UsedKept: use.Kept}})
+	}{items, myExportLimits{Active: caps.ActivePerPerson, Kept: caps.KeptPerPerson, Bytes: caps.BytesPerPerson, UsedBytes: use.Bytes, UsedKept: use.Kept, AccountNextAllowed: nextAllowed}})
 }
 
 // myExportFound is the person's own export of the {id}; anybody else's is 404.
@@ -373,7 +386,12 @@ func (s *server) deleteMyExport(c *call) {
 // postAccountExport is POST /api/account/export: the person's account data, made in the background.
 func (s *server) postAccountExport(c *call) {
 	u := c.user()
-	j, err := s.spaces.StartAccountExport(c.r.Context(), u.ID, u.Username)
+	gates, err := s.accountGates(c, u.ID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	j, err := s.spaces.StartAccountExport(c.r.Context(), u.ID, u.Username, gates)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -428,4 +446,29 @@ func exportFileName(p store.ExportParams, spaceName string) string {
 		base += "-site"
 	}
 	return base + ".zip"
+}
+
+// accountGates says, for each organisation the person is a member of, whether the session that asks may enter
+// it now ("" for yes, else why not): the zip names an organisation that the session may not enter by its slug
+// alone, as the lists of spaces and the notifications leave it out.
+func (s *server) accountGates(c *call, userID string) (map[string]string, error) {
+	ms, err := store.ListMemberships(c.r.Context(), s.opt.Store.Q(), userID)
+	if err != nil {
+		return nil, err
+	}
+	gates := map[string]string{}
+	for _, mb := range ms {
+		if mb.TenantID == store.DefaultTenantID {
+			continue
+		}
+		switch g := s.gateOf(c, mb.TenantID); {
+		case g.Code == auth.GateDisabled:
+			gates[mb.TenantID] = spaces.AccountOrgDisabled
+		case s.closed(c, mb.TenantID):
+			gates[mb.TenantID] = spaces.AccountOrgSignIn
+		default:
+			gates[mb.TenantID] = ""
+		}
+	}
+	return gates, nil
 }

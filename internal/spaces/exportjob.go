@@ -353,7 +353,7 @@ func (m *Manager) exportEnded(ctx context.Context, j *store.Job) {
 	switch {
 	case account:
 		// The person's account data: of no space.
-		detail = map[string]any{"export": j.ID, "space": "", "format": "account"}
+		detail = map[string]any{"export": j.ID, "space": "", "format": "account", "kind": "account"}
 		payload = map[string]any{"export": j.ID, "space": "", "name": "", "format": "account"}
 	default:
 		detail = map[string]any{"export": j.ID, "space": ids[0], "folder": params.Folder, "format": params.Format}

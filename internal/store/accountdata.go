@@ -8,7 +8,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"sort"
 	"time"
@@ -152,9 +151,12 @@ type AccountSessionRow struct {
 	Created, LastUsed         time.Time
 }
 
-// AccountSessions lists the person's sessions that are open now.
-func AccountSessions(ctx context.Context, q Q, userID string) ([]AccountSessionRow, error) {
-	rows, err := q.Query(ctx, `SELECT method, user_agent, client, created, last_used FROM sessions WHERE user_id = ? ORDER BY last_used DESC, id`, userID)
+// AccountSessions lists the person's sessions that are open now: not held, and not idle since
+// idleBefore or made before createdBefore (a session past its lifetimes that the sweep has not
+// deleted yet is not open; a zero time sets no such limit).
+func AccountSessions(ctx context.Context, q Q, userID string, idleBefore, createdBefore time.Time) ([]AccountSessionRow, error) {
+	rows, err := q.Query(ctx, `SELECT method, user_agent, client, created, last_used FROM sessions
+		WHERE user_id = ? AND held = 0 AND last_used >= ? AND created >= ? ORDER BY last_used DESC, id`, userID, msOrZeroOf(idleBefore), msOrZeroOf(createdBefore))
 	if err != nil {
 		return nil, err
 	}
@@ -246,18 +248,6 @@ func AccountAuditRows(ctx context.Context, q Q, userID string, since time.Time, 
 	return out, nil
 }
 
-// AccountExportSince is the person's newest export of their account data made since a
-// time that is not failed, cancelled or interrupted (nil when there is none): a queued or
-// running one, or one that is done, whether or not it is past its days.
-func AccountExportSince(ctx context.Context, q Q, userID string, since time.Time) (*Job, error) {
-	j, err := scanJob(q.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE made_by = ? AND kind = 'export' AND subject = ? AND created >= ?
-		AND state IN ('queued', 'running', 'done') ORDER BY created DESC, id DESC LIMIT 1`, userID, ExportSubjectAccount, ms(since)))
-	if errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return j, err
-}
-
 // AccountExportKept is the person's account data that is queued, running, or ready and not
 // past its days (nil when there is none).
 func AccountExportKept(ctx context.Context, q Q, userID string, now time.Time) (*Job, error) {
@@ -269,27 +259,38 @@ func AccountExportKept(ctx context.Context, q Q, userID string, now time.Time) (
 	return j, err
 }
 
-// AccountExportAskedAt is when the person last asked for their account data since a time, from
-// their audit log (zero when they did not): the row stays when the export is deleted, so asking
-// again at once is not a way round the one in 24 hours.
-func AccountExportAskedAt(ctx context.Context, q Q, userID string, since time.Time) (time.Time, error) {
-	rows, err := q.Query(ctx, `SELECT at, detail FROM audit_log WHERE actor = ? AND kind = 'export_created' AND id >= ? ORDER BY id DESC LIMIT 20`, userID, AuditIDBefore(since))
+// AccountExportMadeAt is when the person's newest account data that was made (reached ready) since a
+// time was, from their audit log (zero when there is none). The row is written when the export
+// is ready and stays when the file is deleted, so deleting it is no way round the one in 24 hours;
+// a failed or cancelled one writes none. It is read by its own kind and its own mark, with no window
+// of recent rows to push it out of.
+func AccountExportMadeAt(ctx context.Context, q Q, userID string, since time.Time) (time.Time, error) {
+	var at int64
+	err := q.QueryRow(ctx, `SELECT at FROM audit_log WHERE actor = ? AND kind = 'export_ready' AND id >= ? AND detail LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT 1`,
+		userID, AuditIDBefore(since), `%"kind":"account"%`).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
 	if err != nil {
 		return time.Time{}, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var at int64
-		var detail string
-		if err := rows.Scan(&at, &detail); err != nil {
-			return time.Time{}, err
-		}
-		var d struct {
-			Scope string `json:"scope"`
-		}
-		if json.Unmarshal([]byte(detail), &d) == nil && d.Scope == ExportSubjectAccount {
-			return fromMS(at), nil
-		}
+	return fromMS(at), nil
+}
+
+// AccountExportsOf lists every export of account data the person has, whatever its state.
+func AccountExportsOf(ctx context.Context, q Q, userID string) ([]*Job, error) {
+	rows, err := q.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE made_by = ? AND kind = 'export' AND subject = ?`, userID, ExportSubjectAccount)
+	if err != nil {
+		return nil, err
 	}
-	return time.Time{}, rows.Err()
+	defer rows.Close()
+	var out []*Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
 }

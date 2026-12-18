@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/api"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -184,7 +186,7 @@ func TestAccountDataIsMadeAsAJobAndHoldsTheFiles(t *testing.T) {
 				owned = s.(map[string]any)
 			}
 		}
-		if owned == nil || owned["owner"] != true || owned["role"] != "owner" || owned["exportLink"] != "/s/"+f.spaceA+"/settings/general#space-export-title" {
+		if owned == nil || owned["owner"] != true || owned["role"] != "owner" || owned["exportLink"] != "/settings/general?space="+f.spaceA+"#space-export-title" {
 			t.Fatalf("the owned space: %v", mem["spaces"])
 		}
 
@@ -213,11 +215,11 @@ func TestAccountDataIsMadeAsAJobAndHoldsTheFiles(t *testing.T) {
 		if login == nil || login["method"] != "password" || login["outcome"] != "ok" || login["ip"] != "203.0.113.5" || login["by"] != "you" {
 			t.Fatalf("login: %v", login)
 		}
-		if failed == nil || failed["outcome"] != "failed" || failed["ip"] != "203.0.113.6" {
+		if failed == nil || failed["outcome"] != "failed" || failed["ip"] != nil || failed["by"] != "no one signed in" {
 			t.Fatalf("login_failed: %v", failed)
 		}
 		// What someone else did to the account: the row, without their address.
-		if byAdmin == nil || byAdmin["ip"] != nil || strings.Contains(toJSON(byAdmin), "mem-a") || byAdmin["by"] == "you" {
+		if byAdmin == nil || byAdmin["ip"] != nil || strings.Contains(toJSON(byAdmin), "mem-a") || byAdmin["by"] != "another account" {
 			t.Fatalf("by an administrator: %v", byAdmin)
 		}
 		if strings.Contains(files["sign-ins.json"], "NOT-WHITELISTED") || kinds["page_read"] != nil || kinds["export_created"] != nil {
@@ -415,11 +417,18 @@ func TestAccountDataIsLimitedToOneAtATimeAndOneADay(t *testing.T) {
 		if d := retry(r); d < 23*time.Hour || d > 24*time.Hour {
 			t.Fatalf("Retry-After after a delete: %v", d)
 		}
-		// A failed one is not counted, and the person's own caps are: a space export by the same person fills their active ones.
-		a.exec(t, `DELETE FROM audit_log WHERE kind = 'export_created' AND actor = ?`, f.userAdmA(t, a))
+	})
+}
+
+// The person's own caps count it too: a space export by the same person fills their active ones.
+func TestAccountDataCountsAgainstThePersonsCaps(t *testing.T) {
+	t.Parallel()
+	caps := spaces.ExportCaps{ActivePerPerson: 1}
+	eachAccounts(t, accOpts{api: func(o *api.Options) { o.ExportCaps = caps }}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		f.admA.reverify(t)
 		a.insertAccountExport(t, f.userAdmA(t, a), "failed", a.clock.Now())
-		a.insertExport(t, f.tenA, f.userAdmA(t, a), f.spaceA, "running", 0)
-		a.insertExport(t, f.tenA, f.userAdmA(t, a), f.spaceA, "queued", 0)
+		a.insertExport(t, f.tenA, f.userAdmA(t, a), f.spaceA, "running", 0)          // a row no worker takes: it stays running
 		f.admA.do("POST", "/api/account/export", nil).want(t, 409, "export_pending") // the caps of M3 count it
 	})
 }

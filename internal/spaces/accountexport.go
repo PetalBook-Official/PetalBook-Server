@@ -40,11 +40,26 @@ func (e *AccountExportLimitError) Error() string {
 // accountExportEvery is how often a person may ask for their account data.
 const accountExportEvery = 24 * time.Hour
 
-// StartAccountExport adds the export of the person's account data and returns it, queued.
-// The limits of the person's exports apply (their active and kept ones, their bytes, the
-// server's room), and there is at most one account data queued, running or ready for them, and
-// one in 24 hours.
-func (m *Manager) StartAccountExport(ctx context.Context, by, byName string) (*store.Job, error) {
+// The reasons an organisation is left out of account data.
+const (
+	AccountOrgSignIn   = "sign_in_required" // the session has not proved itself to it (its single sign-on, say)
+	AccountOrgDisabled = "disabled"
+)
+
+// accountParams are what the job is told of the request: for each organisation the person is a
+// member of, whether the session that asked had the right to enter it ("" in Gates), or why it
+// had not. An organisation that is not named in it is not entered either.
+type accountParams struct {
+	Gates map[string]string `json:"gates"`
+}
+
+// StartAccountExport adds the export of the person's account data and returns it, queued. gates
+// says for each organisation of the person (by id) whether the asking session may enter it
+// ("" for yes, else AccountOrgSignIn or AccountOrgDisabled): what it may not enter is left out of
+// the data, but for a line that it exists. The limits of the person's exports apply (their active
+// and kept ones, their bytes, the server's room), and there is at most one account data queued,
+// running or ready for them, and one made in 24 hours.
+func (m *Manager) StartAccountExport(ctx context.Context, by, byName string, gates map[string]string) (*store.Job, error) {
 	lim := m.exportLimits(ctx, store.DefaultTenantID)
 	m.exp.startMu.Lock()
 	defer m.exp.startMu.Unlock()
@@ -63,39 +78,52 @@ func (m *Manager) StartAccountExport(ctx context.Context, by, byName string) (*s
 	if err := m.checkExportCaps(ctx, ExportRequest{By: by}, used); err != nil {
 		return nil, err
 	}
+	params, err := json.Marshal(accountParams{Gates: gates})
+	if err != nil {
+		return nil, err
+	}
 	return m.runner().Enqueue(ctx, store.Job{ID: page.NewID(now), TenantID: store.DefaultTenantID, Kind: store.JobExport, Subject: store.ExportSubjectAccount,
-		MadeBy: by, MadeByName: byName, Capacity: store.MemberCapacity, Params: json.RawMessage(`{}`), Total: 1})
+		MadeBy: by, MadeByName: byName, Capacity: store.MemberCapacity, Params: params, Total: 1})
+}
+
+// AccountExportNextAllowed is when the person may ask for their account data again because of
+// the day's limit: the end of the 24 hours since the last that was made (zero when they may).
+func (m *Manager) AccountExportNextAllowed(ctx context.Context, by string) (time.Time, error) {
+	now := m.opt.Now()
+	at, err := store.AccountExportMadeAt(ctx, m.opt.Store.Q(), by, now.Add(-accountExportEvery))
+	if err != nil || at.IsZero() {
+		return time.Time{}, err
+	}
+	return at.Add(accountExportEvery), nil
 }
 
 func (m *Manager) checkAccountExportAsk(ctx context.Context, by string, now time.Time) error {
 	q := m.opt.Store.Q()
 	left := func(t time.Time) time.Duration { return max(t.Sub(now), time.Second) }
-	recent, err := store.AccountExportSince(ctx, q, by, now.Add(-accountExportEvery))
+	kept, err := store.AccountExportKept(ctx, q, by, now)
 	if err != nil {
 		return err
 	}
-	if recent != nil {
-		if !store.JobEnded(recent.State) {
-			return &AccountExportLimitError{Reason: "pending", RetryAfter: time.Minute}
-		}
-		return &AccountExportLimitError{Reason: "daily", RetryAfter: left(recent.Created.Add(accountExportEvery))}
+	// One that waits or runs holds the place.
+	if kept != nil && !store.JobEnded(kept.State) {
+		return &AccountExportLimitError{Reason: "pending", RetryAfter: time.Minute}
 	}
-	if kept, err := store.AccountExportKept(ctx, q, by, now); err != nil {
+	// One was made within the day (and may be deleted since: the row of the log that says it was made stays).
+	// A failed or cancelled one made no row, so it frees the limit at once.
+	next, err := m.AccountExportNextAllowed(ctx, by)
+	if err != nil {
 		return err
-	} else if kept != nil {
+	}
+	if !next.IsZero() {
+		return &AccountExportLimitError{Reason: "daily", RetryAfter: left(next)}
+	}
+	// One that is ready, past the day: delete it to ask again.
+	if kept != nil {
 		wait := 24 * time.Hour
 		if !kept.Expires.IsZero() {
 			wait = left(kept.Expires)
 		}
 		return &AccountExportLimitError{Reason: "ready", RetryAfter: wait}
-	}
-	// One that was deleted still counts for the day: its row in the audit log says it was made.
-	at, err := store.AccountExportAskedAt(ctx, q, by, now.Add(-accountExportEvery))
-	if err != nil {
-		return err
-	}
-	if !at.IsZero() {
-		return &AccountExportLimitError{Reason: "daily", RetryAfter: left(at.Add(accountExportEvery))}
 	}
 	return nil
 }
@@ -131,7 +159,7 @@ func (m *Manager) accountExport(ctx context.Context, j *store.Job, p *jobs.Progr
 	if room <= 0 {
 		return ErrExportsFull
 	}
-	data, err := m.accountData(ctx, j.MadeBy)
+	data, err := m.accountData(ctx, j.MadeBy, gatesOf(j))
 	if err != nil {
 		return err
 	}
@@ -203,9 +231,36 @@ func rfc(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
+// acctGates is the organisations the asking session could enter (by id), and why it could not enter the others.
+type acctGates map[string]string
+
+func gatesOf(j *store.Job) acctGates {
+	var p accountParams
+	_ = json.Unmarshal(j.Params, &p)
+	return acctGates(p.Gates)
+}
+
+// open reports whether the organisation's data may be in the zip: the personal home's always; any other
+// only if the session entered it. One the request did not name is not entered.
+func (g acctGates) open(tenant string) bool {
+	if tenant == "" || tenant == store.DefaultTenantID {
+		return true
+	}
+	why, named := g[tenant]
+	return named && why == ""
+}
+
+// why is the reason an organisation is left out.
+func (g acctGates) why(tenant string) string {
+	if why := g[tenant]; why != "" {
+		return why
+	}
+	return AccountOrgSignIn
+}
+
 // accountData reads the person's account data: the JSON files of the zip, in order. A person
 // that is gone makes the export fail.
-func (m *Manager) accountData(ctx context.Context, userID string) ([]acctFile, error) {
+func (m *Manager) accountData(ctx context.Context, userID string, gates acctGates) ([]acctFile, error) {
 	q := m.opt.Store.Q()
 	now := m.opt.Now()
 	u, err := store.GetUser(ctx, q, store.AllTenants(), userID)
@@ -275,7 +330,11 @@ func (m *Manager) accountData(ctx context.Context, userID string) ([]acctFile, e
 	tn := m.tenantNamer(ctx)
 	to := []tokOut{}
 	for _, t := range toks {
-		to = append(to, tokOut{t.Name, t.Access, tn.slug(t.Tenant), t.Spaces, rfc(t.Created), rfc(t.Expires), rfc(t.LastUsed), t.Revoked})
+		sp := t.Spaces
+		if !gates.open(t.Tenant) {
+			sp = []string{} // the spaces of an organisation left out are not named
+		}
+		to = append(to, tokOut{t.Name, t.Access, tn.slug(t.Tenant), sp, rfc(t.Created), rfc(t.Expires), rfc(t.LastUsed), t.Revoked})
 	}
 	account := map[string]any{
 		"exported": rfc(now),
@@ -291,15 +350,15 @@ func (m *Manager) accountData(ctx context.Context, userID string) ([]acctFile, e
 		"apiTokens":      to,
 	}
 
-	memberships, err := m.accountMemberships(ctx, u, tn)
+	memberships, err := m.accountMemberships(ctx, u, tn, gates)
 	if err != nil {
 		return nil, err
 	}
-	notes, err := m.accountNotifications(ctx, userID)
+	notes, err := m.accountNotifications(ctx, userID, gates)
 	if err != nil {
 		return nil, err
 	}
-	signins, err := m.accountSignIns(ctx, userID, now)
+	signins, err := m.accountSignIns(ctx, userID, now, gates)
 	if err != nil {
 		return nil, err
 	}
@@ -340,12 +399,13 @@ func (t *tenantNames) slug(id string) string {
 }
 
 // SpaceExportLink is the app address where a space is exported: the export section of its
-// settings.
+// settings, opened on that space (the app shows the settings of the space named by ?space=). It is
+// an address of the app: put it after the address the person uses for PetalBook.
 func SpaceExportLink(spaceID string) string {
-	return "/s/" + url.PathEscape(spaceID) + "/settings/general#space-export-title"
+	return "/settings/general?space=" + url.QueryEscape(spaceID) + "#space-export-title"
 }
 
-func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *tenantNames) (any, error) {
+func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *tenantNames, gates acctGates) (any, error) {
 	q := m.opt.Store.Q()
 	ms, err := store.ListMemberships(ctx, q, u.ID)
 	if err != nil {
@@ -361,15 +421,22 @@ func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *ten
 		Admin  bool   `json:"administrator"`
 	}
 	type orgOut struct {
-		Slug   string     `json:"slug"`
-		Name   string     `json:"name"`
-		Role   string     `json:"role"`
-		State  string     `json:"state"`
-		Via    string     `json:"joinedBy"`
-		Joined string     `json:"joined"`
-		Groups []groupOut `json:"groups"`
+		Slug     string     `json:"slug"`
+		Included bool       `json:"included"`
+		Name     string     `json:"name"`
+		Role     string     `json:"role"`
+		State    string     `json:"state"`
+		Via      string     `json:"joinedBy"`
+		Joined   string     `json:"joined"`
+		Groups   []groupOut `json:"groups"`
 	}
-	orgs := []*orgOut{}
+	// An organisation the session could not enter is only named: its slug, and why it is left out.
+	type leftOut struct {
+		Slug     string `json:"slug"`
+		Included bool   `json:"included"`
+		Reason   string `json:"reason"`
+	}
+	orgs := []any{}
 	at := map[string]*orgOut{}
 	for _, mb := range ms {
 		if mb.TenantID == store.DefaultTenantID {
@@ -379,7 +446,11 @@ func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *ten
 		if t == nil {
 			continue
 		}
-		o := &orgOut{Slug: t.Slug, Name: t.Name, Role: mb.Role, State: mb.State, Via: mb.Via, Joined: rfc(mb.Joined), Groups: []groupOut{}}
+		if !gates.open(mb.TenantID) {
+			orgs = append(orgs, leftOut{t.Slug, false, gates.why(mb.TenantID)})
+			continue
+		}
+		o := &orgOut{Slug: t.Slug, Included: true, Name: t.Name, Role: mb.Role, State: mb.State, Via: mb.Via, Joined: rfc(mb.Joined), Groups: []groupOut{}}
 		orgs, at[mb.TenantID] = append(orgs, o), o
 	}
 	home := []groupOut{}
@@ -407,6 +478,9 @@ func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *ten
 	}
 	sp := []spaceOut{}
 	for _, in := range list {
+		if !gates.open(in.TenantID) {
+			continue
+		}
 		role := in.Role
 		if in.RoleName != "" {
 			role = in.RoleName
@@ -425,7 +499,7 @@ func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *ten
 	}, nil
 }
 
-func (m *Manager) accountNotifications(ctx context.Context, userID string) (any, error) {
+func (m *Manager) accountNotifications(ctx context.Context, userID string, gates acctGates) (any, error) {
 	rows, err := store.AccountNotifications(ctx, m.opt.Store.Q(), userID, store.AccountDataMaxNotifications)
 	if err != nil {
 		return nil, err
@@ -441,6 +515,9 @@ func (m *Manager) accountNotifications(ctx context.Context, userID string) (any,
 	}
 	out := []noteOut{}
 	for _, n := range rows {
+		if !gates.open(n.Tenant) {
+			continue // what an organisation said to the person is its own, and names its people
+		}
 		pl := json.RawMessage(n.Payload)
 		if !json.Valid(pl) {
 			pl = json.RawMessage(`{}`)
@@ -454,7 +531,7 @@ func (m *Manager) accountNotifications(ctx context.Context, userID string) (any,
 // and where through, and why it failed; nothing else a row may hold.
 var signinDetailKeys = []string{"method", "provider", "reason", "created", "reverify", "ua", "userAgent"}
 
-func (m *Manager) accountSignIns(ctx context.Context, userID string, now time.Time) (any, error) {
+func (m *Manager) accountSignIns(ctx context.Context, userID string, now time.Time, gates acctGates) (any, error) {
 	q := m.opt.Store.Q()
 	since := now.AddDate(0, 0, -store.AccountDataAuditDays)
 	rows, err := store.AccountAuditRows(ctx, q, userID, since, store.AccountDataMaxAudit)
@@ -473,7 +550,11 @@ func (m *Manager) accountSignIns(ctx context.Context, userID string, now time.Ti
 		Detail    map[string]any `json:"detail,omitempty"`
 	}
 	events := []eventOut{}
+	who := &actorKinds{m: m, ctx: ctx, by: map[string]*store.User{}, member: map[string]string{}}
 	for _, r := range rows {
+		if r.TenantID != "-" && !gates.open(r.TenantID) {
+			continue // a row of an organisation that is left out
+		}
 		var d map[string]any
 		_ = json.Unmarshal([]byte(r.Detail), &d)
 		kept := map[string]any{}
@@ -498,18 +579,38 @@ func (m *Manager) accountSignIns(ctx context.Context, userID string, now time.Ti
 		case "rate_limited", "lockout":
 			e.Outcome = "blocked"
 		}
-		// A row someone else made about the person's account says so, and keeps their address.
-		if r.Actor != "" && r.Actor != userID {
-			e.By = "someone else (an administrator)"
-		} else {
+		// The address and the browser are kept for what the person did themself. A row no one signed in
+		// for (a request about the account made by whoever typed its name) is not theirs to hold the
+		// address of; one an administrator or another account made says so, and has no address either.
+		switch {
+		case r.Actor == userID:
 			e.IP = r.IP
+		case r.Actor == "":
+			e.By, e.UserAgent = "no one signed in", ""
+		case who.admin(r.Actor, r.TenantID):
+			e.By, e.UserAgent = "someone else (an administrator)", ""
+		default:
+			e.By, e.UserAgent = "another account", ""
 		}
 		if len(kept) > 0 {
 			e.Detail = kept
 		}
 		events = append(events, e)
 	}
-	ss, err := store.AccountSessions(ctx, q, userID)
+	var idleBefore, createdBefore time.Time
+	m.exp.mu.Lock()
+	life := m.exp.sessionLife
+	m.exp.mu.Unlock()
+	if life != nil {
+		idle, max := life(ctx, userID)
+		if idle > 0 {
+			idleBefore = now.Add(-idle)
+		}
+		if max > 0 {
+			createdBefore = now.Add(-max)
+		}
+	}
+	ss, err := store.AccountSessions(ctx, q, userID, idleBefore, createdBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -534,6 +635,44 @@ func (m *Manager) accountSignIns(ctx context.Context, userID string, now time.Ti
 	}, nil
 }
 
+// actorKinds tells whether the person that made a row was an administrator, once for each.
+type actorKinds struct {
+	m      *Manager
+	ctx    context.Context
+	by     map[string]*store.User
+	member map[string]string // actor+"/"+tenant: their role there
+}
+
+func (a *actorKinds) admin(actor, tenant string) bool {
+	u, ok := a.by[actor]
+	if !ok {
+		var err error
+		if u, err = store.GetUser(a.ctx, a.m.opt.Store.Q(), store.AllTenants(), actor); err != nil {
+			u = nil
+		}
+		a.by[actor] = u
+	}
+	if u == nil {
+		return false
+	}
+	if u.SiteAdmin {
+		return true
+	}
+	key := actor + "/" + tenant
+	role, ok := a.member[key]
+	if !ok {
+		if ms, err := store.ListMemberships(a.ctx, a.m.opt.Store.Q(), actor); err == nil {
+			for _, mb := range ms {
+				if mb.TenantID == tenant {
+					role = mb.Role
+				}
+			}
+		}
+		a.member[key] = role
+	}
+	return store.IsAdminRole(role)
+}
+
 var accountReadme = strings.Join([]string{
 	"Your PetalBook account data / 你的 PetalBook 账号数据",
 	"",
@@ -541,9 +680,14 @@ var accountReadme = strings.Join([]string{
 	"-------",
 	"This archive holds what the server keeps about your account. It never holds a password, a token value, a passkey's key or a session id.",
 	"  account.json        Your profile, email addresses (with whether each is verified), language, the sign-in providers linked to your account",
-	"                      (provider and account name only), the names and dates of your passkeys, and the names, access and dates of your API tokens.",
+	"                      (provider, your account's name there and its subject id at that provider, which is how the provider names you; never a token),",
+	"                      the names and dates of your passkeys, and the names, access and dates of your API tokens.",
 	"  memberships.json    The organizations you belong to with your role and groups, and the spaces you can reach with your role in each.",
-	"                      Spaces you own are marked, with the address in the app where each can be exported.",
+	"                      Spaces you own are marked, with the address in the app where each can be exported: put it after the address you use",
+	"                      for PetalBook (for example https://notes.example.com + /settings/general?space=ID#space-export-title).",
+	"                      An organization that your session had not signed in to when you asked (one that requires its single sign-on, or that is disabled)",
+	"                      is only named, with \"included\": false and the reason. Its data, groups, spaces and notifications are not here: sign in to that",
+	"                      organization and ask for your account data again to include it.",
 	"  notifications.json  Your notifications.",
 	"  sign-ins.json       Your own sign-in and security records of the last 90 days: time, method, address, browser and outcome,",
 	"                      and your sessions that are open now. No one else's records are included.",
@@ -554,9 +698,13 @@ var accountReadme = strings.Join([]string{
 	"----",
 	"此压缩包包含服务器保存的与你的账号有关的数据，不包含密码、令牌的值、通行密钥的密钥或会话编号。",
 	"  account.json        你的个人资料、邮箱地址（及是否已验证）、语言、已关联的登录方式（仅显示提供方与账号名称）、",
+	"                      （含你的账号在该提供方的名称及其主体编号 subject id，这是提供方用来称呼你的编号；绝不含令牌）、",
 	"                      通行密钥的名称和日期，以及 API 令牌的名称、权限和日期。",
 	"  memberships.json    你所属的组织及你的角色和所在的群组，以及你能访问的空间及你在其中的角色。",
-	"                      你拥有的空间会被标出，并附有在应用中导出该空间的地址。",
+	"                      你拥有的空间会被标出，并附有在应用中导出该空间的地址：把它接在你访问 PetalBook 所用的网址之后",
+	"                      （例如 https://notes.example.com + /settings/general?space=ID#space-export-title）。",
+	"                      你申请时本次登录尚未登录过的组织（要求使用其单点登录的组织，或已停用的组织）只会列出名称，并标明 \"included\": false 及原因，",
+	"                      其数据、群组、空间和通知都不在其中：请先登录该组织，再重新申请账号数据，即可包含它。",
 	"  notifications.json  你的通知。",
 	"  sign-ins.json       你本人最近 90 天的登录和安全记录：时间、方式、地址、浏览器和结果，以及你当前仍有效的会话。不含他人的记录。",
 	"空间的内容不在此压缩包中，请逐个导出：打开该空间的设置，进入“常规”，使用“导出空间”。",

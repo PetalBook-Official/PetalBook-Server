@@ -45,6 +45,9 @@ func (s *server) bindRecycle() {
 		ok, _, err := s.exportsOpen(ctx, tenant, canManage)
 		return ok, err
 	})
+	if s.auth != nil {
+		s.opt.Spaces.SetSessionLifetimes(s.auth.SessionLifetimes)
+	}
 	s.opt.Spaces.SetExportLimits(func(ctx context.Context, tenant string) spaces.ExportLimits {
 		return spaces.ExportLimits{Days: int(expDays(ctx, tenant)), Bytes: expBytes(ctx, "")}
 	})
