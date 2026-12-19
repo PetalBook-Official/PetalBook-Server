@@ -431,6 +431,9 @@ func (s *server) handoffSession(r *http.Request) (token string, u *store.User) {
 	if err != nil {
 		return "", nil
 	}
+	if p.Restricted {
+		return "", nil // a restricted session is carried nowhere
+	}
 	return ck.Value, &p.User
 }
 

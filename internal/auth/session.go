@@ -62,7 +62,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		if err != nil {
 			return nil, err
 		}
-		snap = cachedSession{userID: row.UserID, created: row.Created, lastUsed: row.LastUsed, persisted: row.LastUsed, loaded: now, held: row.Held, holdBy: holdOf(row.Method),
+		snap = cachedSession{userID: row.UserID, created: row.Created, lastUsed: row.LastUsed, persisted: row.LastUsed, loaded: now, held: row.Held, holdBy: holdOf(row.Method), restricted: restrictedMethod(row.Method),
 			currentTenant: row.CurrentTenant, proofs: row.Proofs}
 	}
 	u, access, err := s.cachedEntry(ctx, snap.userID)
@@ -78,13 +78,24 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	// the session: they cap its proof there (GateOf).
 	st := s.sec(ctx)
 	idle, max := s.lifetimesOfPerson(ctx, st, u)
+	if snap.restricted {
+		// Short-lived, and only while the site still allows it: the setting is asked at every request,
+		// so turning it off ends the restricted sessions without a sweep.
+		idle, max = min(idle, RestrictedLifetime), min(max, RestrictedLifetime)
+		if !s.disabledDataOn(ctx) {
+			s.endSession(ctx, id, snap.userID, store.EndDisabled)
+			return nil, ended(store.EndDisabled, "Sign in to continue.")
+		}
+	}
 	gap := now.Sub(snap.lastUsed)
 	if gap > idle || now.Sub(snap.created) > max {
 		s.endSession(ctx, id, snap.userID, store.EndExpired)
 		return nil, ended(store.EndExpired, "Your session has ended; sign in again.")
 	}
 	// A disabled organisation shuts its own context (GateOf), never the account.
-	if u.Disabled {
+	// (A restricted session is the one a disabled account may have, and keeps its restriction when the
+	// account is enabled again: the person signs in again.)
+	if u.Disabled && !snap.restricted {
 		s.endSession(ctx, id, u.ID, store.EndDisabled)
 		return nil, ended(store.EndDisabled, "Sign in to continue.")
 	}
@@ -137,7 +148,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	if err := s.st.NoteActive(ctx, u.ID, "", now); err != nil {
 		s.log.Warn("could not record a person's last use", "error", err)
 	}
-	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy,
+	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy, Restricted: snap.restricted,
 		CurrentTenant: snap.currentTenant, Proofs: snap.proofs}, nil
 }
 
@@ -520,6 +531,13 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 	// The sign-in is the proof of the personal home, and what every
 	// organisation's gate reads (GateOf).
 	proof := s.signInProof(method, passkey, now)
+	restricted := restrictedIn(ctx)
+	if restricted {
+		// Proves the person to no organisation: not its single sign-on, whichever provider it was.
+		proof = restrictedProof(proof)
+		method = restrictedPrefix + method
+		held = false
+	}
 	// A sign-in made on an organisation's host is for that organisation only, whichever way it came.
 	scope := only
 	if scope == "" {
@@ -533,7 +551,7 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 		}
 		return store.TrimSessions(ctx, q, userID, maxSessionsPerUser)
 	})
-	if err == nil && !held {
+	if err == nil && !held && !restricted {
 		s.afterSignIn(ctx, userID, only)
 	}
 	return token, err

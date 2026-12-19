@@ -597,11 +597,13 @@ type RouteInfo struct {
 	AlwaysOn bool
 	// AlsoFeature is the second feature of a route that needs two (access.and).
 	AlsoFeature string
-	Admin       bool      // it asks for a tenant key that only administrators hold
-	SiteAdmin   bool      // it asks for a site key
-	Space       bool      // a route on {space}
-	Perm        perm.Perm // what a space route asks of the caller in the space
-	OrSelf      bool      // the permission is waived for the caller's own {user}
+	// RestrictedOK: a restricted session (the disabled account's) may use it (restrictedAllowed).
+	RestrictedOK bool      `json:",omitempty"`
+	Admin        bool      // it asks for a tenant key that only administrators hold
+	SiteAdmin    bool      // it asks for a site key
+	Space        bool      // a route on {space}
+	Perm         perm.Perm // what a space route asks of the caller in the space
+	OrSelf       bool      // the permission is waived for the caller's own {user}
 	// MemberOnly: an administrator who is not a member never reaches it.
 	MemberOnly   bool
 	AccountsOnly bool
@@ -631,7 +633,7 @@ func Routes() []RouteInfo {
 	for i, r := range routeTable {
 		a := r.access
 		out[i] = RouteInfo{Method: r.method, Pattern: r.pattern, Feature: a.feature, AlsoFeature: a.also, AlwaysOn: a.alwaysOn, Public: a.kind == kindPublic, Space: a.kind == kindSpace, Perm: a.need, OrSelf: a.orSelf,
-			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern], Emergency: emergencyRoutes[r.method+" "+r.pattern],
+			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern], Emergency: emergencyRoutes[r.method+" "+r.pattern], RestrictedOK: restrictedAllowed[r.method+" "+r.pattern],
 			Session: a.kind != kindPublic || r.optionalUser}
 		if a.kind == kindSpace {
 			out[i].OverQuota = overQuotaClass(r.method, r.pattern)
@@ -754,6 +756,12 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "passkey_required", "Register a passkey to continue.")
 			return
 		}
+		// The session of a disabled account reaches the routes of restrictedAllowed and no other: one list, here,
+		// so that a route added later is refused to it until it is put there (restricted.go).
+		if c.p != nil && c.p.Restricted && !restrictedAllowed[rt.method+" "+rt.pattern] {
+			refuseRestricted(w)
+			return
+		}
 		// A session made by an organisation's single sign-on by the domain rule is for that organisation only
 		// (3.7): it does not reach the account itself. What acts in a tenant is judged by the gate below.
 		if c.p != nil && auth.ScopedTo(c.p) != "" && !scopedRouteAllowed(rt) {
@@ -787,7 +795,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		// An organisation is entered only by a session that proved itself to it (3.7): the one the request acts
 		// in, and the one its path names. A space route is judged by the space's tenant, below. It comes before
 		// the route's key and feature, so that nothing of the organisation is told without its proof.
-		gated := rt.access.kind != kindPublic && !proofFree[rt.method+" "+rt.pattern]
+		// (A restricted session proves no organisation: what an organisation asks of it is left out of its
+		// account data as for any session that did not prove it, and is not asked here.)
+		gated := rt.access.kind != kindPublic && !proofFree[rt.method+" "+rt.pattern] && !(c.p != nil && c.p.Restricted)
 		if gated && rt.access.kind != kindSpace && !s.enter(c, c.scope.tenant) {
 			return
 		}

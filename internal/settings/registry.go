@@ -125,6 +125,14 @@ const (
 	// in. A feature: the routes that add, verify, make primary and remove
 	// another address belong to it.
 	AccountsMultipleEmails = "accounts.multipleEmails"
+	// AccountsDisabledData is whether an account a site administrator disabled
+	// may still sign in, with the proof a sign-in always needs, to download its
+	// own account data and to sign out, and nothing else (a restricted session).
+	// On by default; a site administrator turns it off, for example when the
+	// account was disabled because it was compromised. Site only: a disabled
+	// account is the server's, not an organisation's. Turned off, the restricted
+	// sessions end at their next request.
+	AccountsDisabledData = "accounts.disabledData"
 
 	// StorageAssets is where the attachments of a new space go: "space" (its own
 	// repository), "repository" (<name>-assets on a provider) or "bucket" (the
@@ -464,6 +472,8 @@ func baseDefinitions() []*Def {
 		{Key: UsersEmailNonASCII, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "addresses are unique on the whole server"},
 		{Key: AccountsMultipleEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
+		{Key: AccountsDisabledData, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},
+			ServerWide: "an account is disabled by the site's administrator, not by an organisation"},
 		{Key: UsersReuseUsernames, Kind: Choice, Layers: []Layer{Site}, Default: "after_purge", Choices: []string{"after_purge", "never"}, Lower: Lower{Mode: Allow},
 			ServerWide: "usernames are unique on the whole server"},
 		// What one person may use. Only the number of spaces is refused (0 is no

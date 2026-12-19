@@ -1116,9 +1116,12 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 	case "verify":
 		return out // the same session, with the organisation's proof
 	case "login", "invite":
-		s.syncGroups(ctx, rt, user.ID, user.Username, ip, c.groups)
-		if err := s.syncAdminRole(ctx, rt, user, ip, c.groups); err != nil {
-			s.log.Error("could not apply the administrator groups of a sign-in", "provider", slug, "user", user.ID, "error", err)
+		// A restricted sign-in changes nothing: the groups of the identity provider are not applied.
+		if !user.Disabled {
+			s.syncGroups(ctx, rt, user.ID, user.Username, ip, c.groups)
+			if err := s.syncAdminRole(ctx, rt, user, ip, c.groups); err != nil {
+				s.log.Error("could not apply the administrator groups of a sign-in", "provider", slug, "user", user.ID, "error", err)
+			}
 		}
 		// What the sync changed is asked again before a session starts: a
 		// tenant's provider never signs in an account that holds a site key.
@@ -1146,9 +1149,17 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 			only = rt.row.Owner
 		}
 	}
+	// A disabled account's sign-in is a restricted session for the person themselves: a link made scoped by an
+	// organisation's domain rule is for that organisation only, and is refused as a disabled account is.
+	restricted := user.Disabled
+	if restricted && only != "" {
+		return s.ssoFailFor(kind, slug, e.intent, "disabled", ip, user, clear...)
+	}
 	var tok string
 	if only != "" {
 		tok, err = s.issueScopedSession(ctx, user.ID, "sso:"+slug, only)
+	} else if restricted {
+		tok, err = s.issueSession(withRestricted(ctx), user.ID, false, "sso:"+slug)
 	} else {
 		tok, err = s.issueSession(ctx, user.ID, false, "sso:"+slug)
 	}
@@ -1167,13 +1178,13 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 	}
 	out.Session = tok
 	// The use is recorded once the sign-in is through every check: a refused one leaves the time alone.
-	if link != nil {
+	if link != nil && !restricted {
 		if err := store.TouchLink(ctx, s.st.Q(), link, c.email, c.emailVerified, c.label(), s.now()); err != nil {
 			s.log.Warn("could not record the sign-in on its linked account", "provider", slug, "error", err)
 		}
 	}
 	s.log.Info("signed in", "user", user.ID, "method", kind, "provider", slug)
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: user.ID, User: user.ID, Username: user.Username, IP: ip, Detail: map[string]any{"method": kind, "provider": slug, "created": created}})
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: user.ID, User: user.ID, Username: user.Username, IP: ip, Detail: ssoSignInDetail(kind, slug, created, restricted)})
 	return out
 }
 
@@ -1195,7 +1206,9 @@ func (s *Service) ssoLogin(ctx context.Context, rt *providerRT, c claimed, ip st
 		if err != nil {
 			return nil, false, nil, err
 		}
-		if u.Disabled {
+		// A disabled account is refused, unless the site lets it sign in to its account data (restricted.go): the
+		// identity provider's answer is then the proof, and finishSSO makes a restricted session.
+		if u.Disabled && !s.disabledDataOn(ctx) {
 			return nil, false, nil, ssoErr("disabled")
 		}
 		// The link row is not trusted to keep to the provider's tenant: the
@@ -1355,7 +1368,7 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 			return ssoErr("expired")
 		}
 		p = &Principal{User: *u, Access: access}
-	} else if p, err = s.Authenticate(ctx, sessionToken); err != nil || p.User.ID != userID {
+	} else if p, err = s.Authenticate(ctx, sessionToken); err != nil || p.User.ID != userID || p.Restricted {
 		return ssoErr("expired")
 	}
 	// A session that is for one organisation only (ssoautolink.go) does not link

@@ -126,6 +126,9 @@ func (s *server) session(c *call) (any, error) {
 		User  *sessionUser `json:"user"`
 		Setup bool         `json:"setup"`
 		Hold  *string      `json:"hold"`
+		// Restricted is present (true) while the session is a restricted one: the account was disabled by the
+		// site's administrator and the session reaches only its account data and signing out.
+		Restricted bool `json:"restricted,omitempty"`
 		// EndedReason is why the session of the request's cookie ended, for a visitor
 		// who is not signed in because of it; absent otherwise.
 		EndedReason string   `json:"endedReason,omitempty"`
@@ -156,6 +159,7 @@ func (s *server) session(c *call) (any, error) {
 		}
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
+		out.Restricted = c.p.Restricted
 		if g := c.p.Grant; g != nil {
 			out.Token = &struct {
 				ID     string   `json:"id"`
@@ -265,7 +269,7 @@ func (s *server) login(c *call) {
 	if !ok {
 		return
 	}
-	writeJSON(c.w, http.StatusOK, signInAnswer{User: user, Hold: hold})
+	writeJSON(c.w, http.StatusOK, signInAnswer{User: user, Hold: hold, Restricted: res.Restricted})
 }
 
 func (s *server) logout(c *call) {

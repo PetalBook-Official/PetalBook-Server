@@ -74,6 +74,7 @@ func TestARefusedSignInRecordsNoLastUsed(t *testing.T) {
 		}
 		l0, p0 := uses()
 		admin.do("PATCH", "/api/users/"+id, map[string]any{"disabled": true}).want(t, 200, "")
+		admin.putSetting("accounts.disabledData", false).want(t, 200, "") // on, a disabled account signs in to its data
 		a.clock.Advance(time.Hour)
 		if loc := f.signIn(t, a.newClient(""), "alice", map[string]any{}); loc == "/" {
 			t.Fatalf("a disabled account signed in: %s", loc)

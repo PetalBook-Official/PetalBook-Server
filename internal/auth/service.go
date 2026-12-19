@@ -265,7 +265,9 @@ type cachedSession struct {
 	persisted time.Time // the last_used the database has
 	held      bool
 	holdBy    string // what a held session waits for: "" a passkey, HoldPassword a new password
-	loaded    time.Time
+	// restricted: the session of a disabled account (restricted.go).
+	restricted bool
+	loaded     time.Time
 	// The organisation the session last chose and its proofs (3.7), as read
 	// with the session. The map is replaced whole, never changed in place: a
 	// request holds it without the lock.
@@ -293,6 +295,10 @@ type Principal struct {
 	// new password (HoldPassword), and sign out.
 	Held   bool
 	HeldBy string
+	// Restricted: the session is of an account a site administrator disabled
+	// (restricted.go). It reaches only what the API's allow-list names: its own
+	// session, its account data, and signing out.
+	Restricted bool
 	// Access is what the person holds outside the content of spaces: their
 	// permission keys (internal/authz). A grant never widens it, and no route
 	// outside a space takes a grant.
@@ -568,6 +574,9 @@ func (s *Service) SessionCookie(ctx context.Context, token string) *http.Cookie 
 			if _, m := s.lifetimesOfPerson(ctx, st, u); m > 0 { // the personal home's
 				max = m
 			}
+		}
+		if restrictedMethod(row.Method) {
+			max = min(max, RestrictedLifetime)
 		}
 	}
 	return s.newCookie(s.SessionCookieName(), token, int(max/time.Second))

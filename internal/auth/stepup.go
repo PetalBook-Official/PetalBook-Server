@@ -72,7 +72,7 @@ type FreshState struct {
 // is never fresh: it cannot verify itself. The single-user server's built-in
 // person has no sign-in to renew and is always fresh. A session held for a new
 // password or a first passkey is fresh: it can do nothing else than that, and
-// it was just signed in.
+// it was just signed in. A restricted one is fresh for its hour.
 func (s *Service) Fresh(p *Principal) FreshState {
 	switch {
 	case p == nil || p.Grant != nil:
@@ -80,6 +80,10 @@ func (s *Service) Fresh(p *Principal) FreshState {
 	case p.SessionID == "":
 		return FreshState{Fresh: true}
 	case p.Held:
+		return FreshState{Fresh: true, Method: "signin"}
+	case p.Restricted:
+		// A restricted session (restricted.go) cannot verify again (that is not on its list of routes), and it
+		// ends an hour after the sign-in that proved the person.
 		return FreshState{Fresh: true, Method: "signin"}
 	}
 	home := p.Proofs[store.DefaultTenantID]

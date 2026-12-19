@@ -120,6 +120,9 @@ func (s *server) newSessionUser(u store.User, access authz.Subject, current stri
 type signInAnswer struct {
 	User sessionUser `json:"user"`
 	Hold *string     `json:"hold"`
+	// Restricted is present (true) for the sign-in of an account a site administrator disabled, which gets a
+	// restricted session (restricted.go); absent for every other.
+	Restricted bool `json:"restricted,omitempty"`
 }
 
 // holdName is a session's hold as the API says it: null, "passkey" (the person

@@ -197,9 +197,12 @@ func (s *server) listMyExports(c *call) {
 		open[id] = true
 	}
 	now := s.now()
-	items := make([]myExportResp, len(rows))
-	for i, j := range rows {
-		items[i] = myExportOf(j, open, now)
+	items := make([]myExportResp, 0, len(rows))
+	for _, j := range rows {
+		if c.p.Restricted && !restrictedSees(j) {
+			continue
+		}
+		items = append(items, myExportOf(j, open, now))
 	}
 	use, err := store.MemberExportUseOf(c.r.Context(), q, c.user().ID, now)
 	if err != nil {
@@ -231,6 +234,10 @@ func (s *server) myExportFound(c *call) (*store.Job, bool) {
 	}
 	if err != nil {
 		s.fail(c.w, err)
+		return nil, false
+	}
+	if c.p.Restricted && !restrictedSees(j) {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such export.")
 		return nil, false
 	}
 	return j, true
