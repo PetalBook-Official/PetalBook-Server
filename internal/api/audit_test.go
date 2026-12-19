@@ -29,6 +29,8 @@ func TestAuditFiltersCategoriesAndVisibility(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
+		// The fixture's export ends in the background: its row is in before the counts.
+		eventually(t, "the fixture's export_ready row", func() bool { return auditCounts(t, f.root, "&category=data")["export_ready"] == 1 })
 		rootID := mustUserID(t, a, "root")
 		a.clock.Advance(time.Second)
 		a.auth.Audit(auth.AuditEvent{Kind: "tenant_changed", Actor: rootID, Tenant: f.tenB, Detail: map[string]any{"name": "Acme"}})
