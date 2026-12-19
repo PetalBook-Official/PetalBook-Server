@@ -469,3 +469,27 @@ func TestARestrictedSessionIsNotTakenForTheSessionOfAHost(t *testing.T) {
 		}
 	})
 }
+
+// The sessions that started through a provider end with it, a restricted one among them.
+func TestARestrictedSessionEndsWithTheProviderItSignedInThrough(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.root.do("POST", "/api/admin/providers", idp.providerBody("soc", map[string]any{"enabled": true, "class": "social"})).want(t, 201, "")
+		f.identity(t, "soc", "duo", "sub-alice")
+		f.root.do("PATCH", "/api/users/"+f.duoID, map[string]any{"disabled": true}).want(t, 200, "")
+		c := a.newClient("")
+		if loc := idp.signIn2(t, c, "soc", "alice", nil); loc != "/" {
+			t.Fatal(loc)
+		}
+		c.do("GET", "/api/session", nil).want(t, 200, "")
+		if c.do("GET", "/api/session", nil).want(t, 200, "").body["restricted"] != true {
+			t.Fatal("not restricted")
+		}
+		f.root.do("DELETE", "/api/admin/providers/soc?force=1", nil).want(t, 204, "")
+		if s := c.do("GET", "/api/session", nil).want(t, 200, ""); s.body["user"] != nil {
+			t.Fatalf("the restricted session outlived its provider: %s", s.raw)
+		}
+	})
+}

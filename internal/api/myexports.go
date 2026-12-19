@@ -373,6 +373,7 @@ func (s *server) deleteMyExport(c *call) {
 			return
 		}
 	}
+	s.spaces.NoteAccountExportMade(ctx, j) // before the row goes: the day stays counted
 	s.spaces.DeleteExportFile(j)
 	if err := store.DeleteJob(ctx, s.opt.Store.Q(), j.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.fail(c.w, err)

@@ -277,6 +277,22 @@ func AccountExportMadeAt(ctx context.Context, q Q, userID string, since time.Tim
 	return fromMS(at), nil
 }
 
+// AccountExportDoneAt is when the person's latest export of account data that is done ended, if that was
+// not before since (zero when none): the job's own record, which is there from the moment it ends, before
+// the log row that says it was made is written.
+func AccountExportDoneAt(ctx context.Context, q Q, userID string, since time.Time) (time.Time, error) {
+	var at int64
+	err := q.QueryRow(ctx, `SELECT updated FROM jobs WHERE made_by = ? AND kind = 'export' AND subject = ? AND state = 'done' AND updated >= ? ORDER BY updated DESC LIMIT 1`,
+		userID, ExportSubjectAccount, ms(since)).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return fromMS(at), nil
+}
+
 // AccountExportsOf lists every export of account data the person has, whatever its state.
 func AccountExportsOf(ctx context.Context, q Q, userID string) ([]*Job, error) {
 	rows, err := q.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE made_by = ? AND kind = 'export' AND subject = ?`, userID, ExportSubjectAccount)

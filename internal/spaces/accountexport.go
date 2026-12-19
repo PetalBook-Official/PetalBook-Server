@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"petalbook.app/server/internal/notify"
 	"strings"
 	"time"
 
@@ -90,11 +91,41 @@ func (m *Manager) StartAccountExport(ctx context.Context, by, byName string, gat
 // the day's limit: the end of the 24 hours since the last that was made (zero when they may).
 func (m *Manager) AccountExportNextAllowed(ctx context.Context, by string) (time.Time, error) {
 	now := m.opt.Now()
-	at, err := store.AccountExportMadeAt(ctx, m.opt.Store.Q(), by, now.Add(-accountExportEvery))
-	if err != nil || at.IsZero() {
+	since := now.Add(-accountExportEvery)
+	at, err := store.AccountExportMadeAt(ctx, m.opt.Store.Q(), by, since)
+	if err != nil {
 		return time.Time{}, err
 	}
+	// A job ends a moment before its log row is written: its own end counts from that moment.
+	done, err := store.AccountExportDoneAt(ctx, m.opt.Store.Q(), by, since)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if done.After(at) {
+		at = done
+	}
+	if at.IsZero() {
+		return time.Time{}, nil
+	}
 	return at.Add(accountExportEvery), nil
+}
+
+// NoteAccountExportMade makes sure the log says that a done export of account data was made, as the ended hook
+// does, for one that is deleted before the hook wrote its row: deleting it must not free the day.
+func (m *Manager) NoteAccountExportMade(ctx context.Context, j *store.Job) {
+	if j.Subject != store.ExportSubjectAccount || j.State != store.JobDone {
+		return
+	}
+	q := m.opt.Store.Q()
+	if at, err := store.AccountExportMadeAt(ctx, q, j.MadeBy, j.Updated); err != nil || !at.IsZero() {
+		return
+	}
+	detail := map[string]any{"export": j.ID, "space": "", "format": "account", "kind": "account", "bytes": j.BytesDone}
+	if err := notify.WithAudit(context.WithoutCancel(ctx), q, notify.ExportReady, notify.Entry{
+		Actor: j.MadeBy, User: j.MadeBy, Username: j.MadeByName, Tenant: j.TenantID, Ref: j.ID, Now: j.Updated, Detail: detail,
+	}); err != nil {
+		m.log.Warn("could not record that account data was made", "export", j.ID, "error", err)
+	}
 }
 
 func (m *Manager) checkAccountExportAsk(ctx context.Context, by string, now time.Time) error {

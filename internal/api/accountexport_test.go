@@ -405,6 +405,7 @@ func TestAccountDataIsLimitedToOneAtATimeAndOneADay(t *testing.T) {
 
 		id := jobIDOf(f.admA.do("POST", "/api/account/export", nil).want(t, 202, ""))
 		waitMine(t, f.admA, id)
+		a.waitExportReadyRow(t, f.userAdmA(t, a)) // the job is done a moment before the row of the log that says it was made
 		// One that is ready: no other, and a day is not over.
 		r = f.admA.do("POST", "/api/account/export", nil).want(t, 429, "account_export_limit")
 		if d := retry(r); d < 23*time.Hour || d > 24*time.Hour {
@@ -459,4 +460,44 @@ func (a *acc) insertAccountExport(t *testing.T, user, state string, created time
 		t.Fatal(err)
 	}
 	return id
+}
+
+// waitExportReadyRow waits for the row of the log that says the person's account data was made.
+func (a *acc) waitExportReadyRow(t *testing.T, user string) {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM audit_log WHERE kind = 'export_ready' AND actor = '`+user+`'`); n > 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("no export_ready row")
+}
+
+// The job ends a moment before the log says it was made (the ended hook writes the row): in that window the
+// day's limit is the job's own, about 24 hours, not the days its file is kept; and deleting the job in the
+// window leaves the day counted.
+func TestTheDaysLimitHoldsInTheWindowBetweenTheJobEndingAndItsLogRow(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		f.admA.reverify(t)
+		user := f.userAdmA(t, a)
+		id := a.insertAccountExport(t, user, "done", a.clock.Now())
+		a.exec(t, `UPDATE jobs SET updated = ?, expires = ? WHERE id = ?`, a.clock.Now().UnixMilli(), a.clock.Now().Add(168*time.Hour).UnixMilli(), id)
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM audit_log WHERE kind = 'export_ready' AND actor = '`+user+`'`); n != 0 {
+			t.Fatalf("%d rows", n)
+		}
+		r := f.admA.do("POST", "/api/account/export", nil).want(t, 429, "account_export_limit")
+		n, err := strconv.Atoi(r.resp.Header.Get("Retry-After"))
+		if d := time.Duration(n) * time.Second; err != nil || d < 23*time.Hour || d > 24*time.Hour {
+			t.Fatalf("Retry-After %q", r.resp.Header.Get("Retry-After"))
+		}
+		// Deleted before the hook ran: the day stays counted.
+		f.admA.do("DELETE", "/api/exports/"+id, nil).want(t, 204, "")
+		f.admA.do("POST", "/api/account/export", nil).want(t, 429, "account_export_limit")
+		a.clock.Advance(25 * time.Hour)
+		f.admA.reverify(t)
+		jobIDOf(f.admA.do("POST", "/api/account/export", nil).want(t, 202, ""))
+	})
 }
