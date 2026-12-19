@@ -126,7 +126,8 @@ func ExpiredExports(ctx context.Context, q Q, now time.Time, limit int) ([]*Job,
 }
 
 // MemberExportUse is what a person's exports take, those they made of one space and
-// those the administration made for them: how many are queued or running (Active), how
+// their account data (not the administration's archives: those are the server's, not a
+// person's share): how many are queued or running (Active), how
 // many are ready and not past their days (Kept), and the bytes of the ready ones and of
 // those being written. A ready one past its days is not counted: the sweeper deletes it
 // and nobody can download it.
@@ -137,8 +138,8 @@ type MemberExportUse struct {
 
 // MemberExportUseOf reads it from jobs_made_by.
 func MemberExportUseOf(ctx context.Context, q Q, user string, now time.Time) (u MemberExportUse, err error) {
-	rows, err := q.Query(ctx, `SELECT state, COUNT(*), COALESCE(SUM(bytes_done), 0) FROM jobs WHERE made_by = ? AND kind = 'export'
-		AND (state IN ('queued', 'running') OR (state = 'done' AND (expires = 0 OR expires >= ?))) GROUP BY state`, user, ms(now))
+	rows, err := q.Query(ctx, `SELECT state, COUNT(*), COALESCE(SUM(bytes_done), 0) FROM jobs WHERE made_by = ? AND kind = 'export' AND capacity = ?
+		AND (state IN ('queued', 'running') OR (state = 'done' AND (expires = 0 OR expires >= ?))) GROUP BY state`, user, MemberCapacity, ms(now))
 	if err != nil {
 		return u, err
 	}

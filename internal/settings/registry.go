@@ -75,6 +75,19 @@ const (
 	RecycleDays     = "recycle.days"
 	ExportsDays     = "exports.days"
 	ExportsMaxBytes = "exports.maxBytes"
+	// The limits of exports made in the background, read when one is asked for.
+	// ExportsQueueMax is how many wait on the whole server and ExportsDiskShare the
+	// percent of the disk's free room (counted with what exports already take) they
+	// may use together: site only, they are the server's. The three per person
+	// (ExportsActivePerPerson queued or running, ExportsKeptPerPerson ready,
+	// ExportsBytesPerPerson the size of those and of the ones being written) are
+	// the site's and may be set for one tenant, as ExportsDays. An administration's
+	// export (the console's archive) is not counted against them.
+	ExportsQueueMax        = "exports.queueMax"
+	ExportsDiskShare       = "exports.diskShare"
+	ExportsActivePerPerson = "exports.activePerPerson"
+	ExportsKeptPerPerson   = "exports.keptPerPerson"
+	ExportsBytesPerPerson  = "exports.bytesPerPerson"
 	// ExportsMembers is who may download an export of a space (Core's docs/api.md,
 	// "Exports and downloads"): the people who can read it (ExportReaders), only
 	// those who manage it (ExportManagers), or nobody (ExportOff). Each value is
@@ -432,6 +445,13 @@ func baseDefinitions() []*Def {
 		{Key: ExportsDays, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(7), Min: 1, Max: 365, Lower: Lower{Mode: Allow}},
 		{Key: ExportsMaxBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(20 << 30), Min: 1 << 20, Max: 1 << 50, Lower: Lower{Mode: Allow},
 			ServerWide: "the room all exports take together on the server's disk"},
+		{Key: ExportsQueueMax, Kind: Limit, Layers: []Layer{Site}, Default: int64(50), Min: 1, Max: 10000, Lower: Lower{Mode: Allow},
+			ServerWide: "the exports waiting for the server's one low-priority lane are the server's"},
+		{Key: ExportsDiskShare, Kind: Limit, Layers: []Layer{Site}, Default: int64(10), Min: 1, Max: 50, Lower: Lower{Mode: Allow},
+			ServerWide: "the share of the server's disk that exports may take together"},
+		{Key: ExportsActivePerPerson, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(2), Min: 1, Max: 100, Lower: Lower{Mode: Allow}},
+		{Key: ExportsKeptPerPerson, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(5), Min: 1, Max: 1000, Lower: Lower{Mode: Allow}},
+		{Key: ExportsBytesPerPerson, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(2 << 30), Min: 1 << 20, Max: 1 << 50, Lower: Lower{Mode: Allow}},
 		{Key: DropMaxBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(1 << 30), Min: 1, Max: 1 << 50, Lower: Lower{Mode: Allow},
 			ServerWide: "the drop area belongs to the person, not to an organisation, and keeps its files on the server's disk"},
 		{Key: DropMaxFileBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(100 << 20), Min: 1, Max: 1 << 40, Lower: Lower{Mode: Allow},

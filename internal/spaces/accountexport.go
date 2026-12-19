@@ -75,7 +75,7 @@ func (m *Manager) StartAccountExport(ctx context.Context, by, byName string, gat
 	if used >= lim.Bytes {
 		return nil, ErrExportsFull
 	}
-	if err := m.checkExportCaps(ctx, ExportRequest{By: by}, used); err != nil {
+	if err := m.checkExportCaps(ctx, ExportRequest{TenantID: store.DefaultTenantID, By: by}, used); err != nil {
 		return nil, err
 	}
 	params, err := json.Marshal(accountParams{Gates: gates})
@@ -144,7 +144,10 @@ type acctFile struct {
 }
 
 func (m *Manager) accountExport(ctx context.Context, j *store.Job, p *jobs.Progress) error {
-	c := m.exportCaps()
+	if err := m.holdExport(ctx); err != nil {
+		return err
+	}
+	c := m.exportCaps(ctx, j.TenantID)
 	lim := m.exportLimits(ctx, j.TenantID)
 	used, err := store.ExportBytes(ctx, m.opt.Store.Q())
 	if err != nil {
@@ -172,7 +175,7 @@ func (m *Manager) accountExport(ctx context.Context, j *store.Job, p *jobs.Progr
 	if err != nil {
 		return err
 	}
-	pace := &lowprio.Pacer{Duty: c.Duty}
+	pace := m.exportPacer(c.Duty)
 	cw := &countWriter{w: &lowprio.Writer{W: f, Ctx: ctx, Pacer: pace, Progress: func(n int64) { p.Step(0, n) }}, room: room}
 	p.SetTotal(int64(len(data)+1), 0)
 	err = writeAccountZip(ctx, zip.NewWriter(cw), data, pace, p, m.opt.Now())

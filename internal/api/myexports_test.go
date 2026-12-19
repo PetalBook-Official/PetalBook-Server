@@ -519,11 +519,12 @@ func TestTheAdministrationExportsSeveralSpacesInOneJob(t *testing.T) {
 		if exportRow(t, f.admA, id) != nil {
 			t.Fatal("a tenant administrator sees the site's export")
 		}
-		// A tenant administrator's own export of their tenant, and the cap of two queued or running.
+		// A tenant administrator's own exports of spaces (two queued or running, the most) are no hold on the
+		// administration's: the per-person caps are not the console's.
 		a.insertExport(t, f.tenA, f.userAdmA(t, a), f.spaceA, "running", 0)
 		a.insertExport(t, f.tenA, f.userAdmA(t, a), f.spaceA, "running", 0)
 		f.admA.do("POST", "/api/session/reverify/password", map[string]any{"password": pw}).want(t, 200, "")
-		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 409, "export_pending")
+		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 202, "")
 	})
 }
 

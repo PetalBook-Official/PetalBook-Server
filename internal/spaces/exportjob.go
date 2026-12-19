@@ -27,7 +27,10 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// ExportCaps are the limits of exports; a field of zero is the default.
+// ExportCaps are the limits of exports. Each field that is not zero wins over the
+// site's setting of the same limit (exports.queueMax, exports.diskShare and the
+// three per person, see SetExportCapSettings), which is read when an export is asked
+// for; a field of zero leaves it to the setting, and then to the default.
 type ExportCaps struct {
 	// ActivePerPerson is how many exports a person may have queued or running (2),
 	// KeptPerPerson how many ready ones they keep (5), BytesPerPerson the size of
@@ -60,6 +63,24 @@ const (
 	DefaultExportQueued      = 50
 )
 
+// ExportCapSettings are the limits the site's settings give, as the tenant of an
+// export has them: zero for one that could not be read.
+type ExportCapSettings struct {
+	ActivePerPerson, KeptPerPerson, QueuedOnServer int
+	BytesPerPerson                                 int64
+	// DiskShare is the share of the disk's free room, in (0, 1].
+	DiskShare float64
+}
+
+// SetExportCapSettings gives the manager where to read the limits that the site's
+// settings set, called whenever an export is asked for or made, so that a change
+// applies without a restart.
+func (m *Manager) SetExportCapSettings(f func(ctx context.Context, tenant string) ExportCapSettings) {
+	m.exp.mu.Lock()
+	m.exp.capSettings = f
+	m.exp.mu.Unlock()
+}
+
 func (c ExportCaps) withDefaults() ExportCaps {
 	if c.ActivePerPerson <= 0 {
 		c.ActivePerPerson = DefaultExportActive
@@ -89,15 +110,75 @@ func (m *Manager) SetExportCaps(c ExportCaps) {
 	m.exp.mu.Unlock()
 }
 
-func (m *Manager) exportCaps() ExportCaps {
+// exportCaps are the limits in force for the tenant of an export: what SetExportCaps
+// fixed, else the site's settings, else the defaults.
+func (m *Manager) exportCaps(ctx context.Context, tenant string) ExportCaps {
 	m.exp.mu.Lock()
 	c := m.exp.caps
+	f := m.exp.capSettings
 	m.exp.mu.Unlock()
+	if f != nil {
+		set := f(ctx, tenant)
+		if c.ActivePerPerson <= 0 {
+			c.ActivePerPerson = set.ActivePerPerson
+		}
+		if c.KeptPerPerson <= 0 {
+			c.KeptPerPerson = set.KeptPerPerson
+		}
+		if c.BytesPerPerson <= 0 {
+			c.BytesPerPerson = set.BytesPerPerson
+		}
+		if c.QueuedOnServer <= 0 {
+			c.QueuedOnServer = set.QueuedOnServer
+		}
+		if c.FreeShare <= 0 {
+			c.FreeShare = set.DiskShare
+		}
+	}
 	return c.withDefaults()
 }
 
-// ExportCapsOf is what a person may have, for the list of their exports.
-func (m *Manager) ExportCapsOf() ExportCaps { return m.exportCaps() }
+// ExportCapsOf is what a person may have in a tenant, for the list of their exports.
+func (m *Manager) ExportCapsOf(ctx context.Context, tenant string) ExportCaps {
+	return m.exportCaps(ctx, tenant)
+}
+
+// ExportsPaused says that the data disk's free room is below the storage's emergency
+// reserve (from the last measurement of the pressure controller, memory only; nothing
+// is paused before the first one, or where the disk is not known): no new export is
+// taken then and a job that writes one waits, see pauseExports.
+func (m *Manager) ExportsPaused() bool {
+	if m.single != nil {
+		return false
+	}
+	p := m.Pressure()
+	return p != nil && p.DiskKnown && p.DiskFree < p.Reserve
+}
+
+// exportResumeEvery is how often a job that waits for room looks again.
+const exportResumeEvery = time.Second
+
+// holdExport is the Hold of the pacer of an export job: while the disk's free room is
+// below the reserve it waits, writing nothing, and goes on when room is back (or ends
+// with the context).
+func (m *Manager) holdExport(ctx context.Context) error {
+	for m.ExportsPaused() {
+		t := time.NewTimer(exportResumeEvery)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+	return ctx.Err()
+}
+
+// exportPacer is the pacer of an export job: it rests as lowprio says and holds while
+// exports are paused.
+func (m *Manager) exportPacer(duty float64) *lowprio.Pacer {
+	return &lowprio.Pacer{Duty: duty, Hold: m.holdExport}
+}
 
 // serverRoom is how many bytes exports may take together now, given what they
 // take (used).
@@ -119,8 +200,8 @@ func (c ExportCaps) serverRoom(used int64) int64 {
 // checkExportCaps refuses a new export that the limits do not allow; used is what
 // the exports on the server take.
 func (m *Manager) checkExportCaps(ctx context.Context, req ExportRequest, used int64) error {
-	c := m.exportCaps()
-	if used >= c.serverRoom(used) {
+	c := m.exportCaps(ctx, req.TenantID)
+	if m.ExportsPaused() || used >= c.serverRoom(used) {
 		return ErrNoStorage
 	}
 	queued, err := store.QueuedExports(ctx, m.opt.Store.Q())
@@ -129,6 +210,10 @@ func (m *Manager) checkExportCaps(ctx context.Context, req ExportRequest, used i
 	}
 	if queued >= c.QueuedOnServer {
 		return ErrExportQueueFull
+	}
+	// The administration's archive is the server's concern, not a person's share.
+	if req.administration() {
+		return nil
 	}
 	use, err := store.MemberExportUseOf(ctx, m.opt.Store.Q(), req.By, m.opt.Now())
 	if err != nil {
@@ -175,6 +260,9 @@ func (m *Manager) runSpaceExport(ctx context.Context, j *store.Job, p *jobs.Prog
 }
 
 func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progress) error {
+	if err := m.holdExport(ctx); err != nil {
+		return err
+	}
 	params := store.ExportParamsOf(j)
 	if len(params.Spaces) != 1 {
 		return errors.New("export: one space")
@@ -184,7 +272,7 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 	if err := m.mayStillExport(ctx, j, src); err != nil {
 		return err
 	}
-	c := m.exportCaps()
+	c := m.exportCaps(ctx, j.TenantID)
 	lim := m.exportLimits(ctx, j.TenantID)
 	used, err := store.ExportBytes(ctx, m.opt.Store.Q())
 	if err != nil {
@@ -210,7 +298,7 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 		return err
 	}
 	defer release()
-	pace := &lowprio.Pacer{Duty: c.Duty}
+	pace := m.exportPacer(c.Duty)
 	req := export.Request{Folder: params.Folder, Format: export.Format(params.Format), Name: src.Name, Pace: pace.Wait}
 	ex, err := export.Prepare(ctx, sp, req, export.Limits{})
 	if err != nil {

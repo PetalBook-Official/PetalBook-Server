@@ -214,7 +214,7 @@ func (s *server) listMyExports(c *call) {
 	if !next.IsZero() {
 		nextAllowed = rfc3339(next)
 	}
-	caps := s.spaces.ExportCapsOf()
+	caps := s.spaces.ExportCapsOf(c.r.Context(), c.tenant())
 	writeJSON(c.w, http.StatusOK, struct {
 		Items  []myExportResp `json:"items"`
 		Limits myExportLimits `json:"limits"`

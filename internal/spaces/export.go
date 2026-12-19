@@ -105,7 +105,9 @@ type exportState struct {
 	// startMu keeps the check of a person's limits and the insert of their job one step.
 	startMu sync.Mutex
 	caps    ExportCaps
-	policy  func(ctx context.Context, tenant string, canManage bool) (bool, error)
+	// capSettings reads the limits from the site's settings (SetExportCapSettings).
+	capSettings func(ctx context.Context, tenant string) ExportCapSettings
+	policy      func(ctx context.Context, tenant string, canManage bool) (bool, error)
 }
 
 // exportKind runs the export jobs, all in the lowest-priority lane of the server
@@ -194,6 +196,12 @@ type ExportRequest struct {
 	Format, Folder string
 }
 
+// administration says that the request is the console's archive (a tenant or a site
+// administrator's multi-space export), not a person's export of a space or their data.
+func (r ExportRequest) administration() bool {
+	return r.Format == "" && r.Capacity != "" && r.Capacity != store.MemberCapacity
+}
+
 // StartExport adds an export job and returns it, queued; the runner makes it in
 // the background. ErrExportsFull when the exports already hold what they may
 // (the export is not made).
@@ -231,6 +239,9 @@ func (m *Manager) runExport(ctx context.Context, j *store.Job, p *jobs.Progress)
 }
 
 func (m *Manager) runArchive(ctx context.Context, j *store.Job, p *jobs.Progress) error {
+	if err := m.holdExport(ctx); err != nil {
+		return err
+	}
 	params := store.ExportParamsOf(j)
 	lim := m.exportLimits(ctx, j.TenantID)
 	used, err := store.ExportBytes(ctx, m.opt.Store.Q())
@@ -250,7 +261,7 @@ func (m *Manager) runArchive(ctx context.Context, j *store.Job, p *jobs.Progress
 	if err != nil {
 		return err
 	}
-	pace := &lowprio.Pacer{Duty: m.exportCaps().Duty}
+	pace := m.exportPacer(m.exportCaps(ctx, j.TenantID).Duty)
 	cw := &countWriter{w: &lowprio.Writer{W: f, Ctx: ctx, Pacer: pace}, room: lim.Bytes - used}
 	var sent int64
 	step := func(n int64) {

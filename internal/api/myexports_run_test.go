@@ -156,14 +156,31 @@ func TestTheServerRefusesAnExportWhenManyWait(t *testing.T) {
 	})
 }
 
-// An administrator's export counts against the administrator's own caps, as a person's does.
-func TestAnAdministratorsExportsCountAgainstTheirOwnCaps(t *testing.T) {
+// An administrator's export (the console's archive) is not counted against the per-person caps, neither
+// their own exports in the way of it nor it in the way of theirs; the server-wide limits still hold.
+func TestAnAdministratorsExportsDoNotCountAgainstThePerPersonCaps(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{api: func(o *api.Options) { o.ExportCaps = spaces.ExportCaps{KeptPerPerson: 1} }}, func(t *testing.T, a *acc) {
 		f := newMyExFx(t, a)
 		a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userAdmA(t, a), MadeByName: "adm-a", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobDone, BytesDone: 10, Expires: a.clock.Now().Add(time.Hour)})
 		f.admA.do("POST", "/api/session/reverify/password", map[string]any{"password": pw}).want(t, 200, "")
-		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 409, "export_limit")
+		r := f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 202, "")
+		waitExport(t, f.admA, exportJob(r))
+		// Their own export is not held by the administration's.
+		f.start(t, f.admA, "", "md").want(t, 202, "")
+	})
+}
+
+// An administration's export still counts against the server's queue.
+func TestAnAdministratorsExportCountsAgainstTheServersQueue(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{api: func(o *api.Options) { o.ExportCaps.QueuedOnServer = 2 }}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		for i := 0; i < 4; i++ {
+			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "other" + string(rune('a'+i)), Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
+		}
+		f.admA.do("POST", "/api/session/reverify/password", map[string]any{"password": pw}).want(t, 200, "")
+		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 429, "rate_limited")
 	})
 }
 
