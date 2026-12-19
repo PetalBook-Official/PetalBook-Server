@@ -15,7 +15,7 @@ import (
 // a password and the steps the account has, a passkey, or a single sign-on.
 // It reaches only what the API's allow-list names (internal/api/restricted.go:
 // the session itself, the account data, signing out), lasts RestrictedLifetime
-// and is never extended, proves the person to no organisation, and runs none of
+// and is never extended, proves the person only as the sign-in did, and runs none of
 // the steps a sign-in sets going (joining by domain, the welcome pages).
 //
 // It is stored as an ordinary session whose method has the prefix below, so
@@ -40,18 +40,10 @@ func restrictedIn(ctx context.Context) bool {
 	return v
 }
 
-// restrictedProof is the proof of a restricted session: a password or a
-// passkey, never a single sign-on, which an organisation could take as its own.
-func restrictedProof(p store.Proof) store.Proof {
-	if p.Method == store.ProofSSO || p.Method == store.ProofSocial {
-		p.Method, p.Provider, p.ProviderID = store.ProofPassword, "", ""
-	}
-	return p
-}
-
 // disabledDataOn says whether a disabled account may sign in to its account
 // data (accounts.disabledData, the site's, from the settings cache; on is the
-// default, and what there is while no settings are loaded).
+// default, and what there is while no settings are loaded; a read that fails
+// is off: a refusal is the safe answer).
 func (s *Service) disabledDataOn(ctx context.Context) bool {
 	st := s.settings.Load()
 	if st == nil {
@@ -59,16 +51,10 @@ func (s *Service) disabledDataOn(ctx context.Context) bool {
 	}
 	e, err := st.Get(ctx, "", settings.AccountsDisabledData)
 	if err != nil {
-		return true
+		return false
 	}
 	on, ok := e.Value.(bool)
 	return !ok || on
-}
-
-// restrictedSignIn says whether a sign-in of u is a restricted one: the
-// account is disabled and the site allows it.
-func (s *Service) restrictedSignIn(ctx context.Context, u *store.User) bool {
-	return u.Disabled && s.disabledDataOn(ctx)
 }
 
 // restrictedHeld says whether a sign-in of a disabled account would have to

@@ -1152,7 +1152,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 	// A disabled account's sign-in is a restricted session for the person themselves: a link made scoped by an
 	// organisation's domain rule is for that organisation only, and is refused as a disabled account is.
 	restricted := user.Disabled
-	if restricted && only != "" {
+	if restricted && (only != "" || !s.disabledDataOn(ctx)) {
 		return s.ssoFailFor(kind, slug, e.intent, "disabled", ip, user, clear...)
 	}
 	var tok string

@@ -145,8 +145,11 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	// The person's last use: a lookup in memory unless an hour has passed. The
 	// tenant the request acts in is not known here: the api counts the person in
 	// it once it is.
-	if err := s.st.NoteActive(ctx, u.ID, "", now); err != nil {
-		s.log.Warn("could not record a person's last use", "error", err)
+	// (A restricted session is not a use of the site.)
+	if !snap.restricted {
+		if err := s.st.NoteActive(ctx, u.ID, "", now); err != nil {
+			s.log.Warn("could not record a person's last use", "error", err)
+		}
 	}
 	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy, Restricted: snap.restricted,
 		CurrentTenant: snap.currentTenant, Proofs: snap.proofs}, nil
@@ -533,8 +536,8 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 	proof := s.signInProof(method, passkey, now)
 	restricted := restrictedIn(ctx)
 	if restricted {
-		// Proves the person to no organisation: not its single sign-on, whichever provider it was.
-		proof = restrictedProof(proof)
+		// The proof stays what the sign-in really proved (an organisation's gate reads it as it reads any session's);
+		// the restriction is the method's prefix alone.
 		method = restrictedPrefix + method
 		held = false
 	}

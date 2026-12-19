@@ -881,7 +881,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 func (s *server) noteActiveIn(c *call) {
 	// (A view is known by its person: in a scope of the console the principal is a narrowed copy of the caller's
 	// own, and a member working there does count.)
-	if s.single || c.p == nil || c.p.Grant != nil || c.p.SessionID == "" || c.self == nil || c.self.User.ID != c.p.User.ID {
+	if s.single || c.p == nil || c.p.Grant != nil || c.p.Restricted || c.p.SessionID == "" || c.self == nil || c.self.User.ID != c.p.User.ID {
 		return
 	}
 	if err := s.opt.Store.NoteActive(c.r.Context(), c.p.User.ID, c.tenant(), s.now()); err != nil {

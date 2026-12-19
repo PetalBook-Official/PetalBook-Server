@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -355,6 +356,116 @@ func TestARestrictedSessionsAccountDataLeavesOutAnOrganisationThatAsksForItsSign
 		}
 		if open := orgBySlug(t, files, "beta"); open == nil || open["included"] == false {
 			t.Fatalf("the open organisation: %v", open)
+		}
+	})
+}
+
+// What the restricted session proves is what the sign-in proved, never more: signing in through a provider
+// that an organisation does not take leaves that organisation as the stub of the account data, exactly as a
+// normal sign-in through the same provider does (a password would have been taken by it).
+func TestARestrictedSignInProvesWhatTheRealSignInProved(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	for _, via := range []string{"acme-sso", "soc"} {
+		eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+			f := newProofFx(t, a, idp)
+			f.root.do("POST", "/api/admin/providers", idp.providerBody("soc", map[string]any{"enabled": true, "class": "social"})).want(t, 201, "")
+			f.identity(t, f.own, "duo", "sub-alice")
+			f.identity(t, "soc", "duo", "sub-alice")
+			// beta has its own single sign-on and is not SSO-only: a password enters it, acme's provider does not.
+			gate := func(c *client) any {
+				t.Helper()
+				if loc := idp.signIn2(t, c, via, "alice", nil); loc != "/" {
+					t.Fatalf("%s: %s", via, loc)
+				}
+				o := orgBySlug(t, f.accountZip(t, c), "beta")
+				if o == nil {
+					t.Fatal("no beta")
+				}
+				for _, it := range c.do("GET", "/api/exports", nil, tenantHeader, store.DefaultTenantID).want(t, 200, "").body["items"].([]any) {
+					c.do("DELETE", "/api/exports/"+it.(map[string]any)["id"].(string), nil, tenantHeader, store.DefaultTenantID).want(t, 204, "")
+				}
+				return o["included"]
+			}
+			normal := gate(a.newClient(""))
+			if via == "acme-sso" && normal != false {
+				t.Fatalf("a normal %s sign-in does not prove beta: included %v", via, normal)
+			}
+			f.root.do("PATCH", "/api/users/"+f.duoID, map[string]any{"disabled": true}).want(t, 200, "")
+			a.clock.Advance(25 * time.Hour) // the account data is asked once in 24 hours
+			c := a.newClient("")
+			if got := gate(c); got != normal {
+				t.Fatalf("restricted %s sign-in: beta included %v, a normal one %v", via, got, normal)
+			}
+			if c.do("GET", "/api/session", nil).want(t, 200, "").body["restricted"] != true {
+				t.Fatal("not restricted")
+			}
+		})
+	}
+}
+
+// A restricted session is not counted as a person's use of the site, and a settings read that fails
+// is the setting off.
+func TestARestrictedSessionIsNotCountedAsActive(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newDisabledFx(t, a)
+		active := func() int64 {
+			n, err := store.UsageDailyValue(context.Background(), a.st.Q(), store.DefaultTenantID, store.UsageDay(a.clock.Now()), store.UsageKeyActivePeople)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		before := active()
+		c := f.signIn(t)
+		for i := 0; i < 3; i++ {
+			c.do("GET", "/api/session", nil).want(t, 200, "")
+		}
+		var last any
+		if err := a.st.Q().QueryRow(context.Background(), `SELECT last_active FROM users WHERE id = ?`, f.id).Scan(&last); err != nil {
+			t.Fatal(err)
+		}
+		if last != nil && last != "" && last != int64(0) {
+			t.Fatalf("a restricted session counted the person as active: %v", last)
+		}
+		if n := active(); n != before {
+			t.Fatalf("active in the home: %d, was %d", n, before)
+		}
+	})
+}
+
+// A restricted session is refused by the OAuth authorization and carried to no host.
+func TestARestrictedSessionIsRefusedByOAuthAuthorize(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		f := newDisabledFx(t, a)
+		c := f.signIn(t)
+		_, ch := pkcePair("r")
+		cid := registerClient(t, a, "tool")
+		r := c.do("GET", "/oauth/authorize?"+params(cid, ch).query(), nil)
+		if r.code == 302 && strings.Contains(r.resp.Header.Get("Location"), "/oauth/consent") {
+			t.Fatalf("a restricted session reached the consent: %s", r.resp.Header.Get("Location"))
+		}
+		if r.code != 403 {
+			t.Fatalf("%d %s", r.code, r.raw)
+		}
+	})
+}
+
+func TestARestrictedSessionIsNotTakenForTheSessionOfAHost(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, hostsOpts(), func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		path := handoff(t, a.signedInOn(t, "", "dual"), acmeHost)
+		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "mem-b"), map[string]any{"disabled": true}).want(t, 200, "")
+		acme := a.on(acmeHost)
+		if r := acme.do("POST", "/api/login", map[string]any{"identifier": "mem-b", "password": pw}).want(t, 200, ""); r.body["restricted"] != true {
+			t.Fatal(r.raw)
+		}
+		r := acme.do("GET", path, nil)
+		if strings.Contains(r.raw, "mem-b") || strings.Contains(r.raw, "Member B") {
+			t.Fatalf("the confirmation names the restricted session's account as the one signed in here:\n%s", r.raw)
 		}
 	})
 }
