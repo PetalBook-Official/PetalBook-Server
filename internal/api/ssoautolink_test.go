@@ -243,7 +243,7 @@ func TestSSOAutoLinkSignsInForTheOrganisationOnly(t *testing.T) {
 		c.do("GET", "/api/spaces", nil).want(t, 200, "")
 		// Not the account, not the home, not another organisation: no organisation made under the
 		// account, no request to join another, no preference of the person's.
-		for _, req := range [][2]string{{"GET", "/api/account"}, {"POST", "/api/account/password"}, {"POST", "/api/account/tokens"}, {"PATCH", "/api/account"}, {"POST", "/api/account/passkeys/begin"},
+		for _, req := range [][2]string{{"GET", "/api/account"}, {"POST", "/api/account/password"}, {"POST", "/api/account/tokens"}, {"PATCH", "/api/account"}, {"POST", "/api/account/passkeys/begin"}, {"POST", "/api/account/export"},
 			{"DELETE", "/api/account/tenants/" + f.tenB}, {"PATCH", "/api/users/" + vera}, {"POST", "/api/oauth/consent"},
 			{"POST", "/api/tenants"}, {"POST", "/api/join-requests"}, {"PATCH", "/api/prefs"}, {"GET", "/api/prefs"}} {
 			c.do(req[0], req[1], map[string]any{}).want(t, 403, "session_scoped")

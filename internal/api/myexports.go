@@ -9,6 +9,7 @@ import (
 
 	"petalbook.app/core/engine/export"
 	"petalbook.app/core/engine/index"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
@@ -33,8 +34,10 @@ type myExportSpace struct {
 }
 
 type myExportResp struct {
-	ID       string        `json:"id"`
-	State    string        `json:"state"`
+	ID    string `json:"id"`
+	State string `json:"state"`
+	// Kind is "space" (an export of a space) or "account" (the person's account data: it has no space).
+	Kind     string        `json:"kind"`
 	Space    myExportSpace `json:"space"`
 	Folder   string        `json:"folder"`
 	Format   string        `json:"format"`
@@ -54,6 +57,9 @@ type myExportLimits struct {
 	// UsedKept counts the ready exports that are not past their days, the administration's for the
 	// person included: what the cap of kept exports counts.
 	UsedKept int `json:"usedKept"`
+	// AccountNextAllowed is when the person may ask for their account data again, since one was made within
+	// 24 hours (RFC 3339); "" when they may now (as far as the day goes).
+	AccountNextAllowed string `json:"accountNextAllowed"`
 }
 
 // expiresOf is when the export's days are over: "" while it waits or runs (its days
@@ -67,8 +73,10 @@ func expiresOf(j *store.Job) string {
 
 func myExportOf(j *store.Job, open map[string]bool, now time.Time) myExportResp {
 	params := store.ExportParamsOf(j)
-	out := myExportResp{ID: j.ID, State: exportStateOf(j), Folder: params.Folder, Format: params.Format, Created: rfc3339(j.Created), Expires: expiresOf(j), Warnings: []string{}}
-	if len(params.Spaces) > 0 {
+	out := myExportResp{ID: j.ID, State: exportStateOf(j), Kind: "space", Folder: params.Folder, Format: params.Format, Created: rfc3339(j.Created), Expires: expiresOf(j), Warnings: []string{}}
+	if j.Subject == store.ExportSubjectAccount {
+		out.Kind, out.Format = "account", "account"
+	} else if len(params.Spaces) > 0 {
 		src := params.Spaces[0]
 		out.Space = myExportSpace{ID: src.SpaceID, Name: src.Name, Open: open[src.SpaceID]}
 	}
@@ -197,11 +205,20 @@ func (s *server) listMyExports(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	next, err := s.spaces.AccountExportNextAllowed(c.r.Context(), c.user().ID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	nextAllowed := ""
+	if !next.IsZero() {
+		nextAllowed = rfc3339(next)
+	}
 	caps := s.spaces.ExportCapsOf()
 	writeJSON(c.w, http.StatusOK, struct {
 		Items  []myExportResp `json:"items"`
 		Limits myExportLimits `json:"limits"`
-	}{items, myExportLimits{Active: caps.ActivePerPerson, Kept: caps.KeptPerPerson, Bytes: caps.BytesPerPerson, UsedBytes: use.Bytes, UsedKept: use.Kept}})
+	}{items, myExportLimits{Active: caps.ActivePerPerson, Kept: caps.KeptPerPerson, Bytes: caps.BytesPerPerson, UsedBytes: use.Bytes, UsedKept: use.Kept, AccountNextAllowed: nextAllowed}})
 }
 
 // myExportFound is the person's own export of the {id}; anybody else's is 404.
@@ -251,6 +268,10 @@ func (s *server) downloadMyExport(c *call) {
 		return
 	case !j.Expires.IsZero() && j.Expires.Before(s.now()):
 		writeError(c.w, http.StatusNotFound, "not_found", "This export has expired.")
+		return
+	}
+	if j.Subject == store.ExportSubjectAccount {
+		s.serveAccountExport(c, j)
 		return
 	}
 	params := store.ExportParamsOf(j)
@@ -335,7 +356,11 @@ func (s *server) deleteMyExport(c *call) {
 		}
 		if !store.JobEnded(j.State) {
 			_ = store.ExpireJobNow(ctx, s.opt.Store.Q(), j.ID, s.now())
-			s.auditRow(c, "export_deleted", j.TenantID, map[string]any{"export": j.ID, "space": store.ExportParamsOf(j).Spaces[0].SpaceID})
+			detail := map[string]any{"export": j.ID, "scope": "account"}
+			if j.Subject != store.ExportSubjectAccount {
+				detail = map[string]any{"export": j.ID, "space": store.ExportParamsOf(j).Spaces[0].SpaceID}
+			}
+			s.auditRow(c, "export_deleted", j.TenantID, detail)
 			c.w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -349,8 +374,61 @@ func (s *server) deleteMyExport(c *call) {
 	if sp := store.ExportParamsOf(j).Spaces; len(sp) > 0 {
 		space = sp[0].SpaceID
 	}
+	if j.Subject == store.ExportSubjectAccount {
+		s.auditRow(c, "export_deleted", j.TenantID, map[string]any{"export": j.ID, "scope": "account"})
+		c.w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	s.auditRow(c, "export_deleted", j.TenantID, map[string]any{"export": j.ID, "space": space})
 	c.w.WriteHeader(http.StatusNoContent)
+}
+
+// postAccountExport is POST /api/account/export: the person's account data, made in the background.
+func (s *server) postAccountExport(c *call) {
+	u := c.user()
+	gates, err := s.accountGates(c, u.ID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	j, err := s.spaces.StartAccountExport(c.r.Context(), u.ID, u.Username, gates)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	s.auditRow(c, "export_created", j.TenantID, map[string]any{"scope": "account", "format": "account", "export": j.ID, "streamed": false})
+	writeJSON(c.w, http.StatusAccepted, struct {
+		Job myExportResp `json:"job"`
+	}{myExportOf(j, nil, s.now())})
+}
+
+// serveAccountExport is the download of the person's account data: the file, to its person alone.
+func (s *server) serveAccountExport(c *call, j *store.Job) {
+	file := s.spaces.ExportPath(j)
+	if file == "" {
+		writeError(c.w, http.StatusNotFound, "not_found", "The file of the export is gone.")
+		return
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		writeError(c.w, http.StatusNotFound, "not_found", "The file of the export is gone.")
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if rg := c.r.Header.Get("Range"); rg == "" || strings.HasPrefix(rg, "bytes=0-") {
+		s.auditRow(c, "export_downloaded", j.TenantID, map[string]any{"export": j.ID, "scope": "account", "bytes": st.Size()})
+	}
+	h := c.w.Header()
+	h.Set("Content-Type", "application/zip")
+	h.Set("Content-Disposition", `attachment; filename="petalbook-account-data.zip"; filename*=UTF-8''petalbook-account-data.zip`)
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(newGuardedResponse(c.w), c.r, "", st.ModTime(), f)
 }
 
 // exportFileName is the name the zip is saved as: the space's name (or the folder's),
@@ -368,4 +446,29 @@ func exportFileName(p store.ExportParams, spaceName string) string {
 		base += "-site"
 	}
 	return base + ".zip"
+}
+
+// accountGates says, for each organisation the person is a member of, whether the session that asks may enter
+// it now ("" for yes, else why not): the zip names an organisation that the session may not enter by its slug
+// alone, as the lists of spaces and the notifications leave it out.
+func (s *server) accountGates(c *call, userID string) (map[string]string, error) {
+	ms, err := store.ListMemberships(c.r.Context(), s.opt.Store.Q(), userID)
+	if err != nil {
+		return nil, err
+	}
+	gates := map[string]string{}
+	for _, mb := range ms {
+		if mb.TenantID == store.DefaultTenantID {
+			continue
+		}
+		switch g := s.gateOf(c, mb.TenantID); {
+		case g.Code == auth.GateDisabled:
+			gates[mb.TenantID] = spaces.AccountOrgDisabled
+		case s.closed(c, mb.TenantID):
+			gates[mb.TenantID] = spaces.AccountOrgSignIn
+		default:
+			gates[mb.TenantID] = ""
+		}
+	}
+	return gates, nil
 }

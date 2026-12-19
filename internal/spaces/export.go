@@ -64,6 +64,15 @@ type ExportLimits struct {
 	Bytes int64
 }
 
+// SetSessionLifetimes tells the manager how long a person's session may sit idle and last, for the
+// account data to list only the sessions that are open (the sweep that deletes the others runs
+// now and then).
+func (m *Manager) SetSessionLifetimes(f func(ctx context.Context, userID string) (idle, max time.Duration)) {
+	m.exp.mu.Lock()
+	m.exp.sessionLife = f
+	m.exp.mu.Unlock()
+}
+
 // SetExportLimits gives the manager the settings of the exports.
 func (m *Manager) SetExportLimits(f func(ctx context.Context, tenant string) ExportLimits) {
 	m.exp.mu.Lock()
@@ -91,6 +100,8 @@ func (m *Manager) exportLimits(ctx context.Context, tenant string) ExportLimits 
 type exportState struct {
 	mu     sync.Mutex
 	limits func(context.Context, string) ExportLimits
+	// sessionLife is how long a session may idle and last (SetSessionLifetimes).
+	sessionLife func(ctx context.Context, userID string) (idle, max time.Duration)
 	// startMu keeps the check of a person's limits and the insert of their job one step.
 	startMu sync.Mutex
 	caps    ExportCaps
@@ -123,7 +134,7 @@ func (k exportKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {
 	if j.State == store.JobQueued {
 		return jobs.Resume
 	}
-	if store.ExportParamsOf(j).Format != "" && j.Attempt < maxExportAttempts {
+	if (store.ExportParamsOf(j).Format != "" || j.Subject == store.ExportSubjectAccount) && j.Attempt < maxExportAttempts {
 		return jobs.Resume
 	}
 	return jobs.Fail
@@ -133,9 +144,12 @@ const maxExportAttempts = 3
 
 func (k exportKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error {
 	var err error
-	if store.ExportParamsOf(j).Format != "" {
+	switch {
+	case j.Subject == store.ExportSubjectAccount:
+		err = k.m.runAccountExport(ctx, j, p)
+	case store.ExportParamsOf(j).Format != "":
 		err = k.m.runSpaceExport(ctx, j, p)
-	} else {
+	default:
 		err = k.m.runExport(ctx, j, p)
 	}
 	if err == nil {

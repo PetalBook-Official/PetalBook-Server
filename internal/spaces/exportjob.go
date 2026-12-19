@@ -339,7 +339,8 @@ func (m *Manager) exportEnded(ctx context.Context, j *store.Job) {
 		return
 	}
 	params := store.ExportParamsOf(j)
-	if len(params.Spaces) == 0 {
+	account := j.Subject == store.ExportSubjectAccount
+	if len(params.Spaces) == 0 && !account {
 		return
 	}
 	now := m.opt.Now()
@@ -348,9 +349,18 @@ func (m *Manager) exportEnded(ctx context.Context, j *store.Job) {
 	for _, s := range params.Spaces {
 		ids, names = append(ids, s.SpaceID), append(names, s.Name)
 	}
-	detail := map[string]any{"export": j.ID, "space": ids[0], "folder": params.Folder, "format": params.Format}
-	payload := map[string]any{"export": j.ID, "space": ids[0], "name": strings.Join(names, ", "), "format": params.Format}
-	if params.Format == "" {
+	var detail, payload map[string]any
+	switch {
+	case account:
+		// The person's account data: of no space.
+		detail = map[string]any{"export": j.ID, "space": "", "format": "account", "kind": "account"}
+		payload = map[string]any{"export": j.ID, "space": "", "name": "", "format": "account"}
+	default:
+		detail = map[string]any{"export": j.ID, "space": ids[0], "folder": params.Folder, "format": params.Format}
+		payload = map[string]any{"export": j.ID, "space": ids[0], "name": strings.Join(names, ", "), "format": params.Format}
+	}
+	admin := !account && params.Format == ""
+	if admin {
 		// The administration's: the full archive of one or more spaces.
 		detail["spaces"], detail["names"], detail["format"] = ids, names, "archive"
 		payload["format"], payload["admin"], payload["count"] = "archive", true, len(ids)
@@ -365,8 +375,14 @@ func (m *Manager) exportEnded(ctx context.Context, j *store.Job) {
 		detail["error"] = j.Error
 		payload["error"] = j.Error
 	}
+	to := []string{j.MadeBy}
+	if admin && j.State == store.JobDone {
+		// The administration's export that is ready is not told (the console
+		// lists it); one that failed still is.
+		to = nil
+	}
 	if err := notify.WithAudit(context.WithoutCancel(ctx), m.opt.Store.Q(), ev, notify.Entry{
-		Actor: j.MadeBy, User: j.MadeBy, Username: j.MadeByName, Tenant: j.TenantID, Ref: j.ID, To: []string{j.MadeBy}, Now: now, Detail: detail, Payload: payload,
+		Actor: j.MadeBy, User: j.MadeBy, Username: j.MadeByName, Tenant: j.TenantID, Ref: j.ID, To: to, Now: now, Detail: detail, Payload: payload,
 	}); err != nil {
 		m.log.Warn("could not tell a person that their export ended", "export", j.ID, "error", err)
 	}

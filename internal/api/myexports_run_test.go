@@ -46,10 +46,11 @@ func TestAPersonsExportAsksAgainWhatTheyMayExportWhenItRuns(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newMyExFx(t, a)
-		lost := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userA, MadeByName: "mem-a", Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
-		// A second one keeps its right: only the first waits on something that changes.
+		// The rights go first and the job that was asked for before is queued after:
+		// the runner cannot take it while the person still has them.
 		f.admA.do("DELETE", f.base+"/members/"+f.userA, nil).want(t, 204, "")
 		f.admA.do("DELETE", f.base+"/groups/"+f.groupA, nil).want(t, 204, "")
+		lost := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userA, MadeByName: "mem-a", Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
 		a.restart(t)
 		row := waitMine(t, f.memA, lost)
 		if row["state"] != "failed" || !strings.Contains(row["error"].(string), "no longer") {
@@ -69,8 +70,9 @@ func TestAnExportAsksAgainTheOrganisationsPolicyWhenItRuns(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newMyExFx(t, a)
-		id := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userA, MadeByName: "mem-a", Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
+		// The policy changes first and the job is queued after (as above).
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/exports.members", map[string]any{"value": "off"}).want(t, 200, "")
+		id := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userA, MadeByName: "mem-a", Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
 		a.restart(t)
 		if row := waitMine(t, f.memA, id); row["state"] != "failed" {
 			t.Fatalf("%v", row)
@@ -85,11 +87,13 @@ func TestAnAdministratorsExportAsksAgainWhereTheSpaceIsWhenItRuns(t *testing.T) 
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newMyExFx(t, a)
-		tenantAdmin := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userAdmA(t, a), MadeByName: "adm-a", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobQueued})
-		siteAdmin := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: mustUserID(t, a, "root"), MadeByName: "root", Capacity: "site_admin", Params: adminParams(f.spaceA), State: store.JobQueued})
+		// The space moves first and the jobs are queued after (as above).
+		admA := f.userAdmA(t, a)
 		if _, err := a.st.Q().Exec(context.Background(), `UPDATE spaces SET tenant_id = ? WHERE id = ?`, f.tenB, f.spaceA); err != nil {
 			t.Fatal(err)
 		}
+		tenantAdmin := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: admA, MadeByName: "adm-a", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobQueued})
+		siteAdmin := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: mustUserID(t, a, "root"), MadeByName: "root", Capacity: "site_admin", Params: adminParams(f.spaceA), State: store.JobQueued})
 		a.restart(t)
 		got := waitExport(t, f.root, siteAdmin)
 		if got["state"] != "ready" {
@@ -140,7 +144,9 @@ func TestTheServerRefusesAnExportWhenManyWait(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{api: func(o *api.Options) { o.ExportCaps.QueuedOnServer = 2 }}, func(t *testing.T, a *acc) {
 		f := newMyExFx(t, a)
-		for i := 0; i < 2; i++ {
+		// Four wait: the member lane takes one at a time and rests between them,
+		// so more than two still wait when the person asks.
+		for i := 0; i < 4; i++ {
 			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "other" + string(rune('a'+i)), Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
 		}
 		r := f.start(t, f.memA, "", "md").want(t, 429, "rate_limited")
@@ -161,22 +167,18 @@ func TestAnAdministratorsExportsCountAgainstTheirOwnCaps(t *testing.T) {
 	})
 }
 
-// The one who asked for the administration's export is told when it ends, as a person is.
-func TestTheAdministratorWhoAskedIsToldWhenTheirExportEnds(t *testing.T) {
+// The administration's export ends quietly when it is ready (the owner, 12-18):
+// the audit row is written, no notice is sent; the console shows it.
+func TestTheAdministratorIsNotToldWhenTheirExportIsReady(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newMyExFx(t, a)
 		f.admA.do("POST", "/api/session/reverify/password", map[string]any{"password": pw}).want(t, 200, "")
 		r := f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 202, "")
 		waitExport(t, f.admA, exportJob(r))
-		var items []any
-		eventually(t, "the export_ready notice", func() bool {
-			items = f.admA.do("GET", "/api/notifications?kind=export_ready", nil).want(t, 200, "").body["items"].([]any)
-			return len(items) == 1
-		})
-		pl := items[0].(map[string]any)["payload"].(map[string]any)
-		if pl["admin"] != true || pl["export"] != exportJob(r) || !strings.Contains(pl["name"].(string), "Space A") {
-			t.Fatalf("%v", pl)
+		eventually(t, "the export_ready row", func() bool { return len(f.admA.audit(t, "export_ready")) == 1 })
+		if items := f.admA.do("GET", "/api/notifications?kind=export_ready", nil).want(t, 200, "").body["items"].([]any); len(items) != 0 {
+			t.Fatalf("notices: %v", items)
 		}
 	})
 }

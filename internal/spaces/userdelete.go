@@ -284,13 +284,31 @@ func (m *Manager) purgeUserItem(ctx context.Context, it *store.RecycleItem) erro
 	if err != nil {
 		return err
 	}
-	err = m.opt.Store.Tx(ctx, func(q store.Q) error { return store.PurgeUserData(ctx, q, it.UserID, it.ID, m.opt.Now()) })
+	// And the account data they asked for, and its file (the zip holds what the server kept about them).
+	acctData, err := store.AccountExportsOf(ctx, m.opt.Store.Q(), it.UserID)
+	if err != nil {
+		return err
+	}
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
+		if err := store.PurgeUserData(ctx, q, it.UserID, it.ID, m.opt.Now()); err != nil {
+			return err
+		}
+		for _, j := range acctData {
+			if err := store.DeleteJob(ctx, q, j.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil && !errors.Is(err, store.ErrUserNotDeleted) {
 		return err
 	}
 	if err == nil {
 		m.RemoveFeedbackFiles(shots)
 		m.RemoveDropFiles(dropFiles)
+		for _, j := range acctData {
+			m.DeleteExportFile(j)
+		}
 	}
 	m.forgetAuthor(it.UserID)
 	_ = avatar.Files{Dir: m.opt.DataDir}.Remove(avatar.Users, it.UserID) // their picture goes with their data
