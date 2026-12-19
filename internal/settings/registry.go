@@ -81,8 +81,10 @@ const (
 	// may use together: site only, they are the server's. The three per person
 	// (ExportsActivePerPerson queued or running, ExportsKeptPerPerson ready,
 	// ExportsBytesPerPerson the size of those and of the ones being written) are
-	// the site's and may be set for one tenant, as ExportsDays. An administration's
-	// export (the console's archive) is not counted against them.
+	// the site's and may be set for one tenant, as ExportsDays. A tenant
+	// administrator's console archive is not counted against a person's: the active
+	// and kept values also cap the archives of all the tenant's administrators
+	// together. The site administrator's archives are held by the server-wide ones only.
 	ExportsQueueMax        = "exports.queueMax"
 	ExportsDiskShare       = "exports.diskShare"
 	ExportsActivePerPerson = "exports.activePerPerson"

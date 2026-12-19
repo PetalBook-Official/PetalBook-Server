@@ -126,8 +126,8 @@ func ExpiredExports(ctx context.Context, q Q, now time.Time, limit int) ([]*Job,
 }
 
 // MemberExportUse is what a person's exports take, those they made of one space and
-// their account data (not the administration's archives: those are the server's, not a
-// person's share): how many are queued or running (Active), how
+// their account data (not the administration's archives: those have their organisation's
+// cap, AdminExportUseOf, or the server's only): how many are queued or running (Active), how
 // many are ready and not past their days (Kept), and the bytes of the ready ones and of
 // those being written. A ready one past its days is not counted: the sweeper deletes it
 // and nobody can download it.
@@ -164,12 +164,12 @@ func MemberExportUseOf(ctx context.Context, q Q, user string, now time.Time) (u 
 }
 
 // AdminExportUseOf is what the console's archives of an organisation take, those every
-// administrator of it made together (capacity other than a person's): how many are queued
-// or running (Active) and how many are ready and not past their days (Kept). It reads
-// jobs_tenant.
+// administrator of it made together (capacity tenant_admin; the site's administrator's are
+// the server's only): how many are queued or running (Active) and how many are ready and
+// not past their days (Kept). It reads jobs_tenant.
 func AdminExportUseOf(ctx context.Context, q Q, tenant string, now time.Time) (u MemberExportUse, err error) {
-	rows, err := q.Query(ctx, `SELECT state, COUNT(*) FROM jobs WHERE tenant_id = ? AND kind = 'export' AND capacity <> ?
-		AND (state IN ('queued', 'running') OR (state = 'done' AND (expires = 0 OR expires >= ?))) GROUP BY state`, tenant, MemberCapacity, ms(now))
+	rows, err := q.Query(ctx, `SELECT state, COUNT(*) FROM jobs WHERE tenant_id = ? AND kind = 'export' AND capacity = 'tenant_admin'
+		AND (state IN ('queued', 'running') OR (state = 'done' AND (expires = 0 OR expires >= ?))) GROUP BY state`, tenant, ms(now))
 	if err != nil {
 		return u, err
 	}

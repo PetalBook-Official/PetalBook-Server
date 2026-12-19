@@ -214,7 +214,11 @@ func (m *Manager) checkExportCaps(ctx context.Context, req ExportRequest, used i
 		return ErrExportQueueFull
 	}
 	// A console archive is held by the cap of its organisation (the administrators together),
-	// not by a person's: its bytes are the server's only.
+	// not by a person's: its bytes are the server's only. The site's administrator's is held
+	// by the server-wide caps only.
+	if req.administration() && req.Capacity == "site_admin" {
+		return nil
+	}
 	if req.administration() {
 		use, err := store.AdminExportUseOf(ctx, m.opt.Store.Q(), req.TenantID, m.opt.Now())
 		if err != nil {

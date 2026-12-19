@@ -197,6 +197,27 @@ func TestAnOrganisationsConsoleArchivesHaveACapOfTheirOwn(t *testing.T) {
 	})
 }
 
+// The site's administrator runs the server: their archives are held by the server-wide caps
+// only. They neither fill an organisation's cap nor are held by it.
+func TestTheSitesArchivesAreNotAnOrganisationsCap(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		f.admA.reverify(t)
+		f.root.putSetting("exports.keptPerPerson", 1).want(t, 200, "")
+		f.root.putSetting("exports.activePerPerson", 1).want(t, 200, "")
+		a.deleteExportsOfCapacity(t, f.tenA, "tenant_admin")
+		// The site's archive of A is kept: A's administrators may still make theirs.
+		a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: mustUserID(t, a, "root"), Capacity: "site_admin", Params: adminParams(f.spaceA), State: store.JobDone, BytesDone: 10, Expires: a.clock.Now().Add(time.Hour)})
+		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 202, "")
+		// A's cap is now reached by its own administrator: the site's administrator is not held by it.
+		a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "another-admin", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobDone, BytesDone: 10, Expires: a.clock.Now().Add(time.Hour)})
+		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 409, "")
+		f.root.reverify(t)
+		f.root.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 202, "")
+	})
+}
+
 func (a *acc) deleteExportsOfCapacity(t *testing.T, tenant, capacity string) {
 	t.Helper()
 	if _, err := a.st.Q().Exec(t.Context(), `DELETE FROM jobs WHERE kind = 'export' AND tenant_id = ? AND capacity = ?`, tenant, capacity); err != nil {
