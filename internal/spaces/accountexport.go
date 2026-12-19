@@ -75,7 +75,7 @@ func (m *Manager) StartAccountExport(ctx context.Context, by, byName string, gat
 	if used >= lim.Bytes {
 		return nil, ErrExportsFull
 	}
-	if err := m.checkExportCaps(ctx, ExportRequest{TenantID: store.DefaultTenantID, By: by}, used); err != nil {
+	if err := m.checkExportCaps(ctx, ExportRequest{TenantID: store.DefaultTenantID, By: by, Account: true}, used); err != nil {
 		return nil, err
 	}
 	params, err := json.Marshal(accountParams{Gates: gates})
@@ -153,12 +153,8 @@ func (m *Manager) accountExport(ctx context.Context, j *store.Job, p *jobs.Progr
 	if err != nil {
 		return err
 	}
+	// The server's room and exports.maxBytes hold it; exports.bytesPerPerson does not.
 	room := min(lim.Bytes, c.serverRoom(used)) - used
-	use, err := store.MemberExportUseOf(ctx, m.opt.Store.Q(), j.MadeBy, m.opt.Now())
-	if err != nil {
-		return err
-	}
-	room = min(room, c.BytesPerPerson-use.Bytes)
 	if room <= 0 {
 		return ErrExportsFull
 	}

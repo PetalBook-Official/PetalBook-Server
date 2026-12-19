@@ -163,6 +163,32 @@ func MemberExportUseOf(ctx context.Context, q Q, user string, now time.Time) (u 
 	return u, rows.Err()
 }
 
+// AdminExportUseOf is what the console's archives of an organisation take, those every
+// administrator of it made together (capacity other than a person's): how many are queued
+// or running (Active) and how many are ready and not past their days (Kept). It reads
+// jobs_tenant.
+func AdminExportUseOf(ctx context.Context, q Q, tenant string, now time.Time) (u MemberExportUse, err error) {
+	rows, err := q.Query(ctx, `SELECT state, COUNT(*) FROM jobs WHERE tenant_id = ? AND kind = 'export' AND capacity <> ?
+		AND (state IN ('queued', 'running') OR (state = 'done' AND (expires = 0 OR expires >= ?))) GROUP BY state`, tenant, MemberCapacity, ms(now))
+	if err != nil {
+		return u, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var state string
+		var n int
+		if err := rows.Scan(&state, &n); err != nil {
+			return u, err
+		}
+		if state == JobDone {
+			u.Kept += n
+		} else {
+			u.Active += n
+		}
+	}
+	return u, rows.Err()
+}
+
 // ListMemberExports lists a person's exports of spaces, newest first, without
 // those they cancelled or that the server's stop interrupted.
 func ListMemberExports(ctx context.Context, q Q, user string, limit int) ([]*Job, error) {

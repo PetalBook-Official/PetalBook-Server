@@ -34,8 +34,10 @@ import (
 type ExportCaps struct {
 	// ActivePerPerson is how many exports a person may have queued or running (2),
 	// KeptPerPerson how many ready ones they keep (5), BytesPerPerson the size of
-	// those and of the ones being written (2 GiB): what an administrator asks for is
-	// counted with their own, the same.
+	// those and of the ones being written (2 GiB; their account data is not held by
+	// it). The console's archives are not a person's: ActivePerPerson and
+	// KeptPerPerson are, for them, the cap of one organisation, all its
+	// administrators together, and the bytes are the server's only.
 	ActivePerPerson int
 	KeptPerPerson   int
 	BytesPerPerson  int64
@@ -211,8 +213,19 @@ func (m *Manager) checkExportCaps(ctx context.Context, req ExportRequest, used i
 	if queued >= c.QueuedOnServer {
 		return ErrExportQueueFull
 	}
-	// The administration's archive is the server's concern, not a person's share.
+	// A console archive is held by the cap of its organisation (the administrators together),
+	// not by a person's: its bytes are the server's only.
 	if req.administration() {
+		use, err := store.AdminExportUseOf(ctx, m.opt.Store.Q(), req.TenantID, m.opt.Now())
+		if err != nil {
+			return err
+		}
+		if use.Active >= c.ActivePerPerson {
+			return ErrExportPending
+		}
+		if use.Kept >= c.KeptPerPerson {
+			return ErrExportLimit
+		}
 		return nil
 	}
 	use, err := store.MemberExportUseOf(ctx, m.opt.Store.Q(), req.By, m.opt.Now())
@@ -222,7 +235,8 @@ func (m *Manager) checkExportCaps(ctx context.Context, req ExportRequest, used i
 	if use.Active >= c.ActivePerPerson {
 		return ErrExportPending
 	}
-	if use.Kept >= c.KeptPerPerson || use.Bytes >= c.BytesPerPerson {
+	// A person's account data is theirs to have: the bytes do not hold it back.
+	if use.Kept >= c.KeptPerPerson || (!req.Account && use.Bytes >= c.BytesPerPerson) {
 		return ErrExportLimit
 	}
 	return nil

@@ -442,7 +442,12 @@ func (s *server) bulkExport(ctx context.Context, req confirmRequest, actor store
 			tenant = t
 		}
 	}
-	_, err = s.spaces.StartExport(ctx, spaces.ExportRequest{TenantID: tenant, By: actor.ID, ByName: actor.Username, Sources: sources,
+	// An administrator's action from the console: a console archive, whoever's capacity it is made in.
+	capacity := auditlog.CapacityTenantAdmin
+	if access.SiteWide(authz.TenantDataExport) {
+		capacity = auditlog.CapacitySiteAdmin
+	}
+	_, err = s.spaces.StartExport(ctx, spaces.ExportRequest{TenantID: tenant, By: actor.ID, ByName: actor.Username, Capacity: capacity, Sources: sources,
 		SiteOnly: exportSiteOnly(access.SiteWide(authz.TenantDataExport), false, personal, len(tenants))})
 	return err
 }

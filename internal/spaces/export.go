@@ -194,6 +194,8 @@ type ExportRequest struct {
 	// its pages are downloaded: "md" or "site", of Folder ("" for the whole space).
 	// Capacity is then store.MemberCapacity.
 	Format, Folder string
+	// Account says that it is a person's account data, which exports.bytesPerPerson does not hold.
+	Account bool
 }
 
 // administration says that the request is the console's archive (a tenant or a site

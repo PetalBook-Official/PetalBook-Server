@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -160,5 +161,100 @@ func TestAnExportWaitsWhileTheDiskIsBelowTheReserve(t *testing.T) {
 		if row := waitMine(t, f.memA, id); row["state"] != "ready" {
 			t.Fatalf("%v", row)
 		}
+	})
+}
+
+// A console archive is held by a cap of its own for each organisation: the organisation's
+// values of exports.activePerPerson and exports.keptPerPerson, counting the archives of all
+// its administrators together. Another organisation's administrators, and the organisation's
+// members, are not held by it.
+func TestAnOrganisationsConsoleArchivesHaveACapOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		f.admA.reverify(t)
+		f.admB.reverify(t)
+		f.root.putSetting("exports.keptPerPerson", 1).want(t, 200, "")
+		f.root.putSetting("exports.activePerPerson", 1).want(t, 200, "")
+		// B has its own values (and an archive of its own from the fixture).
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/exports.keptPerPerson", map[string]any{"value": 5}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/exports.activePerPerson", map[string]any{"value": 5}).want(t, 200, "")
+		a.deleteExportsOfCapacity(t, f.tenA, "tenant_admin")
+		// One archive that another administrator of A made is kept: A's cap of kept ones is reached.
+		a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "another-admin", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobDone, BytesDone: 10, Expires: a.clock.Now().Add(time.Hour)})
+		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 409, "export_limit")
+		f.admB.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceB}}).want(t, 202, "")
+		// The members of A, and the administrator's own export of a space, are not held by it.
+		waitMine(t, f.memA, jobIDOf(f.start(t, f.memA, "", "md").want(t, 202, "")))
+		waitMine(t, f.admA, jobIDOf(f.start(t, f.admA, "", "md").want(t, 202, "")))
+		// Queued or running ones count too, the cap of active ones.
+		a.deleteExportsOfCapacity(t, f.tenA, "tenant_admin")
+		a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "another-admin", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobRunning})
+		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 409, "export_pending")
+		// The organisation's own values of the setting apply.
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/exports.activePerPerson", map[string]any{"value": 2}).want(t, 200, "")
+		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 202, "")
+	})
+}
+
+func (a *acc) deleteExportsOfCapacity(t *testing.T, tenant, capacity string) {
+	t.Helper()
+	if _, err := a.st.Q().Exec(t.Context(), `DELETE FROM jobs WHERE kind = 'export' AND tenant_id = ? AND capacity = ?`, tenant, capacity); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The export of recycled spaces and of spaces that an administrator confirms in the console
+// (POST /api/admin/bulk) is a console archive: it has the administrator's capacity and is
+// counted by the organisation's cap, not by the person's.
+func TestABulkExportIsAConsoleArchive(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{api: func(o *api.Options) { o.ExportCaps = spaces.ExportCaps{KeptPerPerson: 1} }}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		f.admA.reverify(t)
+		tok := f.admA.do("POST", "/api/admin/confirm", map[string]any{"action": "export", "spaces": []string{f.spaceA}}).want(t, 200, "").body["confirm"].(string)
+		f.admA.do("POST", "/api/admin/bulk", map[string]any{"confirm": tok}).want(t, 202, "")
+		eventually(t, "the archive is ready", func() bool {
+			var n int
+			if err := a.st.Q().QueryRow(t.Context(), `SELECT COUNT(*) FROM jobs WHERE kind = 'export' AND tenant_id = ? AND capacity = 'tenant_admin' AND state = 'done'`, f.tenA).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n == 1
+		})
+		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 409, "export_limit")
+		f.start(t, f.admA, "", "md").want(t, 202, "")
+	})
+}
+
+// A person's data is theirs to have: exports.bytesPerPerson does not hold it back.
+func TestAccountDataIsNotHeldByThePersonsBytes(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{api: func(o *api.Options) { o.ExportCaps = spaces.ExportCaps{BytesPerPerson: 1} }}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		f.admA.reverify(t)
+		a.insertExport(t, f.tenA, f.userAdmA(t, a), f.spaceA, "done", 100)
+		id := jobIDOf(f.admA.do("POST", "/api/account/export", nil).want(t, 202, ""))
+		if row := waitMine(t, f.admA, id); row["state"] != "ready" {
+			t.Fatalf("%v", row)
+		}
+		// A space export is held by it, as before.
+		f.start(t, f.admA, "", "md").want(t, 409, "export_limit")
+	})
+}
+
+// The limits that GET /api/exports shows are the organisation's of the session, the ones the
+// export of a space of that organisation is held by.
+func TestTheLimitsOfTheExportListAreTheOnesEnforced(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/exports.keptPerPerson", map[string]any{"value": 1}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/settings/exports.activePerPerson", map[string]any{"value": 3}).want(t, 200, "")
+		lim := f.memA.do("GET", "/api/exports", nil).want(t, 200, "").body["limits"].(map[string]any)
+		if lim["kept"] != float64(1) || lim["active"] != float64(3) {
+			t.Fatalf("%v", lim)
+		}
+		a.insertExport(t, f.tenA, f.userA, f.spaceA, "done", 10)
+		f.start(t, f.memA, "", "md").want(t, 409, "export_limit")
 	})
 }
