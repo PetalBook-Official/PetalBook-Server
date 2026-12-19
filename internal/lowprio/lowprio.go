@@ -67,6 +67,9 @@ type Pacer struct {
 	Busy func() bool
 	// BusyRest is the extra rest while it is; 0 means two seconds.
 	BusyRest time.Duration
+	// Hold, when set, is called first by every Wait and returns when the work may go
+	// on (it may wait, for room on a disk say) or with the context's error.
+	Hold func(ctx context.Context) error
 	// Sleep rests for d, or until ctx ends; nil means a timer.
 	Sleep func(ctx context.Context, d time.Duration) error
 
@@ -86,6 +89,11 @@ const DefaultDuty = 0.5
 func (p *Pacer) Wait(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if p.Hold != nil {
+		if err := p.Hold(ctx); err != nil {
+			return err
+		}
 	}
 	runtime.Gosched()
 	p.mu.Lock()

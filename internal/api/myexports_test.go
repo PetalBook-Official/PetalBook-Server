@@ -353,7 +353,15 @@ func TestTheServerRefusesAnExportWhenItsRoomForThemIsUsed(t *testing.T) {
 	free := uint64(1 << 40)
 	caps := spaces.ExportCaps{ServerBytes: 5000, FreeShare: 0.5, Free: func() (uint64, bool) { return free, true }}
 	eachAccounts(t, accOpts{api: func(o *api.Options) { o.ExportCaps = caps }}, func(t *testing.T, a *acc) {
+		// The disk's free room is set again for each database: the run before shrank it.
+		free = 1 << 40
 		f := newMyExFx(t, a)
+		// The fixture's archive of B ends in the background and its bytes would count:
+		// it is waited for and removed, so the room is what this test makes.
+		waitExport(t, f.admB, f.exportB)
+		if _, err := a.st.Q().Exec(t.Context(), `DELETE FROM jobs WHERE id = ?`, f.exportB); err != nil {
+			t.Fatal(err)
+		}
 		// Room: the first goes in.
 		id := jobIDOf(f.start(t, f.memA, "", "md").want(t, 202, ""))
 		waitMine(t, f.memA, id)
@@ -519,11 +527,12 @@ func TestTheAdministrationExportsSeveralSpacesInOneJob(t *testing.T) {
 		if exportRow(t, f.admA, id) != nil {
 			t.Fatal("a tenant administrator sees the site's export")
 		}
-		// A tenant administrator's own export of their tenant, and the cap of two queued or running.
+		// A tenant administrator's own exports of spaces (two queued or running, the most) are no hold on the
+		// administration's: the per-person caps are not the console's.
 		a.insertExport(t, f.tenA, f.userAdmA(t, a), f.spaceA, "running", 0)
 		a.insertExport(t, f.tenA, f.userAdmA(t, a), f.spaceA, "running", 0)
 		f.admA.do("POST", "/api/session/reverify/password", map[string]any{"password": pw}).want(t, 200, "")
-		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 409, "export_pending")
+		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 202, "")
 	})
 }
 

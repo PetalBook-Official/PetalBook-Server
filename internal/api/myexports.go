@@ -54,8 +54,9 @@ type myExportLimits struct {
 	Kept      int   `json:"kept"`
 	Bytes     int64 `json:"bytes"`
 	UsedBytes int64 `json:"usedBytes"`
-	// UsedKept counts the ready exports that are not past their days, the administration's for the
-	// person included: what the cap of kept exports counts.
+	// UsedKept counts the ready exports that are not past their days, not the administration's console
+	// archives: what the cap of kept exports counts. The limits are the organisation's of the session;
+	// the export of a space is held by those of the organisation the space is in.
 	UsedKept int `json:"usedKept"`
 	// AccountNextAllowed is when the person may ask for their account data again, since one was made within
 	// 24 hours (RFC 3339); "" when they may now (as far as the day goes).
@@ -214,7 +215,7 @@ func (s *server) listMyExports(c *call) {
 	if !next.IsZero() {
 		nextAllowed = rfc3339(next)
 	}
-	caps := s.spaces.ExportCapsOf()
+	caps := s.spaces.ExportCapsOf(c.r.Context(), c.tenant())
 	writeJSON(c.w, http.StatusOK, struct {
 		Items  []myExportResp `json:"items"`
 		Limits myExportLimits `json:"limits"`
