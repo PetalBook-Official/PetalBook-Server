@@ -59,6 +59,10 @@ can be finished entirely inside this repository.
   can only be recovered from it, and content from the repositories
   ("rebuild from the storage organization" in 3.6). Spaces that exist only on
   the server and have no remote rely on the standby's mirror or the daily backup.
+  `petalbook backup create` (README, "Backup and restore") covers that daily
+  off-site backup of the state database and the spaces, as one file that
+  restores into either database; WAL archiving stays the way to restore to
+  within minutes.
 - The owner already has a failover script; look at it first when doing this item.
 - **Later, several regions** (the owner, 2026-12-10): start with one server and a
   daily off-site backup, but keep room for a standby in another region and for
