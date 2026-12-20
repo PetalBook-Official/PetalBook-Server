@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -330,8 +331,8 @@ func TestCreateSpaceMovedWhileCopied(t *testing.T) {
 			joined := strings.Join(m.Missing, "|")
 			switch how {
 			case "to the bin":
-				if got == nil || got.Kind != "recycled" || got.ID != "RNEW" {
-					t.Errorf("not found in the bin: %+v", m.Repos)
+				if got == nil || got.Kind != "clone" || got.ID != "S1" {
+					t.Errorf("not stored as the space: %+v", m.Repos)
 				}
 			case "evicted":
 				if got != nil || len(m.Evicted) != 2 {
@@ -345,10 +346,50 @@ func TestCreateSpaceMovedWhileCopied(t *testing.T) {
 			if _, err := Verify(context.Background(), file); err != nil {
 				t.Fatalf("verify: %v", err)
 			}
-			if _, err := Restore(context.Background(), file, RestoreOptions{Data: filepath.Join(t.TempDir(), "d")}); err != nil {
+			data := filepath.Join(t.TempDir(), "d")
+			if _, err := Restore(context.Background(), file, RestoreOptions{Data: data}); err != nil {
 				t.Fatalf("restore: %v", err)
 			}
+			if how == "to the bin" {
+				// The database says the space lives at spaces/S1: it is there, with its content.
+				dir := filepath.Join(data, "spaces", "S1")
+				if h := g(t, dir, "rev-parse", "HEAD"); h != s.heads["S1"] {
+					t.Errorf("HEAD %s, want %s", h, s.heads["S1"])
+				}
+				if b, _ := os.ReadFile(filepath.Join(dir, "page2.md")); string(b) != "# page 2\n" {
+					t.Errorf("page2.md: %q", b)
+				}
+				if _, err := os.Stat(filepath.Join(data, "recycle", "RNEW")); err == nil {
+					t.Error("an item the database does not know was restored")
+				}
+			}
 		})
+	}
+}
+
+// What an earlier backup to a stream left in the data directory is removed when
+// it is old; a fresh one may belong to a backup that is running.
+func TestCreateClearsOldScratchDirectories(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, "sqlite")
+	old := filepath.Join(s.data, ".petalbook-backup-tmp-old")
+	fresh := filepath.Join(s.data, ".petalbook-backup-tmp-fresh")
+	for _, d := range []string{old, fresh} {
+		os.MkdirAll(d, 0o755)
+		os.WriteFile(filepath.Join(d, "index.db"), []byte("x"), 0o600)
+	}
+	past := time.Now().Add(-3 * time.Hour)
+	os.Chtimes(old, past, past)
+	o := s.options("-")
+	o.Stdout = io.Discard
+	if _, err := Create(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("the old scratch directory is still there")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("a fresh scratch directory was removed")
 	}
 }
 

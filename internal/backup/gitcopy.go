@@ -103,6 +103,7 @@ type repoHooks struct {
 	// afterRefs is called once the refs are captured, afterLooseDir after a loose
 	// fan-out directory was listed and before its first object is opened (once per
 	// repository), and beforePack before a pack's files are opened.
+	beforeRefs     func()
 	afterRefs      func()
 	afterLooseList func()
 	beforePack     func(idxPath string)
@@ -117,17 +118,35 @@ var errRepoGone = errors.New("the repository moved away or changed while it was 
 // named prefix/.... It returns what the manifest records.
 func copyRepo(ctx context.Context, out entrySink, cp *copier, gitDir, prefix string, hooks *repoHooks) (*RepoInfo, error) {
 	if fi, err := os.Stat(gitDir); err != nil || !fi.IsDir() {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%s: %w", gitDir, errRepoGone)
+		}
 		if err == nil {
 			err = errors.New("not a directory")
 		}
 		return nil, fmt.Errorf("%s: %w", gitDir, err)
+	}
+	// The objects directory as it is now: a different one at the end is another repository.
+	first, err := os.Stat(filepath.Join(gitDir, "objects"))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", gitDir, errRepoGone)
+	}
+	same := func() bool {
+		now, err := os.Stat(filepath.Join(gitDir, "objects"))
+		return err == nil && os.SameFile(first, now)
 	}
 	if _, err := os.Stat(filepath.Join(gitDir, "objects", "info", "alternates")); err == nil {
 		return nil, fmt.Errorf("%s: %w", gitDir, errAlternates)
 	}
 	// 1. The refs, by git: it copes with a ref that moves, and with packed-refs.
 	info := &RepoInfo{Prefix: prefix}
+	if hooks != nil && hooks.beforeRefs != nil {
+		hooks.beforeRefs()
+	}
 	if err := captureRefs(ctx, gitDir, info); err != nil {
+		if _, serr := os.Stat(gitDir); serr != nil {
+			return nil, fmt.Errorf("%s: %w", gitDir, errRepoGone)
+		}
 		return nil, fmt.Errorf("%s: %w", gitDir, err)
 	}
 	if hooks != nil && hooks.afterRefs != nil {
@@ -146,7 +165,7 @@ func copyRepo(ctx context.Context, out entrySink, cp *copier, gitDir, prefix str
 		if err != nil {
 			return err
 		}
-		if _, serr := os.Stat(objects); serr != nil {
+		if !same() {
 			return fmt.Errorf("%s: %w", gitDir, errRepoGone)
 		}
 		return nil
@@ -158,7 +177,7 @@ func copyRepo(ctx context.Context, out entrySink, cp *copier, gitDir, prefix str
 		return info, fmt.Errorf("%s: %w", gitDir, err)
 	}
 	// 3. The packs, listed after the loose objects.
-	if err := copyPacks(ctx, out, cp, filepath.Join(objects, "pack"), prefix, want, found, hooks); err != nil {
+	if err := copyPacks(ctx, out, cp, filepath.Join(objects, "pack"), prefix, want, found, same, hooks); err != nil {
 		return info, fmt.Errorf("%s: %w", gitDir, err)
 	}
 	// Whatever was read, the copy is whole only if every object a ref names is in it.
@@ -332,11 +351,14 @@ var packExts = []string{".idx", ".pack", ".rev", ".promisor", ".bitmap", ".mtime
 // maxPackRounds bounds how often the packs are listed again.
 const maxPackRounds = 50
 
-func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix string, want, found map[string]bool, hooks *repoHooks) error {
+func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix string, want, found map[string]bool, same func() bool, hooks *repoHooks) error {
 	done := map[string]bool{}
 	for round := 0; ; round++ {
 		if round >= maxPackRounds {
 			return fmt.Errorf("%s: the packs kept changing while they were copied", dir)
+		}
+		if !same() {
+			return errRepoGone
 		}
 		ents, err := os.ReadDir(dir)
 		if errors.Is(err, fs.ErrNotExist) {

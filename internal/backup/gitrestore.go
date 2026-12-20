@@ -266,7 +266,7 @@ func safeConfigKey(key, value string) bool {
 		switch last {
 		case "fetch", "promisor", "partialclonefilter":
 			return true
-		case "url", "pushurl":
+		case "url":
 			// A transport that runs a program (ext::, fd::) is not a place to fetch from.
 			return !strings.Contains(value, "::")
 		}

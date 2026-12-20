@@ -440,6 +440,7 @@ func TestRestoreRepoWritesOnlyWhitelistedConfig(t *testing.T) {
 		{"user.name", "Someone"},
 		{"remote.origin.url", "https://example.test/x.git"},
 		{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+		{"remote.origin.pushurl", "https://push.example.test/x.git"},
 		{"remote.origin.promisor", "true"},
 		{"remote.origin.partialclonefilter", "blob:none"},
 		{"remote.evil.url", "ext::touch " + mark},
@@ -461,7 +462,7 @@ func TestRestoreRepoWritesOnlyWhitelistedConfig(t *testing.T) {
 		t.Fatal("something named by the copied config ran")
 	}
 	cfg, _ := os.ReadFile(filepath.Join(out, ".git", "config"))
-	for _, bad := range []string{"[filter", "worktree", "include", "hooksPath", "sshCommand", "alias", "user", "ext::", "evil", "pager"} {
+	for _, bad := range []string{"[filter", "worktree", "include", "hooksPath", "sshCommand", "alias", "user", "ext::", "evil", "pager", "pushurl", "push.example"} {
 		if strings.Contains(string(cfg), bad) {
 			t.Errorf("the restored config keeps %q:\n%s", bad, cfg)
 		}
@@ -474,5 +475,49 @@ func TestRestoreRepoWritesOnlyWhitelistedConfig(t *testing.T) {
 	// The files the filter would have rewritten are as committed.
 	if b, _ := os.ReadFile(filepath.Join(out, "a.md")); string(b) != "a" {
 		t.Errorf("a.md: %q", b)
+	}
+}
+
+// A repository replaced under the same path (a new directory with the same
+// content) is not the one whose refs were read: the copy is gone.
+func TestCopyRepoSwappedInPlaceIsGone(t *testing.T) {
+	needGit(t)
+	t.Parallel()
+	src := newRepo(t)
+	for i := 0; i < 2; i++ {
+		commitFile(t, src, fmt.Sprintf("p%d.md", i), fmt.Sprint(i))
+		g(t, src, "repack", "-d", "-q")
+	}
+	var packs int
+	hooks := &repoHooks{beforePack: func(string) {
+		if packs++; packs != 2 {
+			return
+		}
+		gitDir := filepath.Join(src, ".git")
+		cp := filepath.Join(src, ".git-copy")
+		if out, err := exec.Command("cp", "-a", gitDir, cp).CombinedOutput(); err != nil {
+			t.Errorf("%v %s", err, out)
+		}
+		if err := os.RemoveAll(gitDir); err != nil {
+			t.Error(err)
+		}
+		if err := os.Rename(cp, gitDir); err != nil {
+			t.Error(err)
+		}
+	}}
+	if _, err := copyRepo(context.Background(), newMemSink(), testCopier(), filepath.Join(src, ".git"), "spaces/I", hooks); !errors.Is(err, errRepoGone) {
+		t.Fatalf("a repository swapped in place: %v", err)
+	}
+}
+
+// A directory that vanishes before the refs are read is gone, not a failure of the backup.
+func TestCopyRepoVanishingBeforeTheRefsIsGone(t *testing.T) {
+	needGit(t)
+	t.Parallel()
+	src := newRepo(t)
+	commitFile(t, src, "a.md", "a")
+	hooks := &repoHooks{beforeRefs: func() { os.RemoveAll(filepath.Join(src, ".git")) }}
+	if _, err := copyRepo(context.Background(), newMemSink(), testCopier(), filepath.Join(src, ".git"), "spaces/V", hooks); !errors.Is(err, errRepoGone) {
+		t.Fatalf("%v", err)
 	}
 }

@@ -321,7 +321,7 @@ func extractRepos(ctx context.Context, a *archive, stage string, o *RestoreOptio
 		var dir string
 		switch r.Kind {
 		case "clone":
-			if r.Prefix != "spaces/"+r.ID {
+			if r.Prefix != "spaces/"+r.ID && r.Prefix != retryPrefix(r.ID) {
 				return invalid("a repository %q for space %q", r.Prefix, r.ID)
 			}
 			dir = filepath.Join(stage, "spaces", r.ID)

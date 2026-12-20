@@ -58,6 +58,9 @@ type CreateOptions struct {
 	repoHooks  *repoHooks
 }
 
+// retrySuffix marks the entries of a space that was copied a second time.
+const retrySuffix = ".retry"
+
 var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 var safeFile = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$`)
 
@@ -109,6 +112,7 @@ func Create(ctx context.Context, o CreateOptions) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the secret key: %w", err)
 	}
+	clearScratch(o.Data)
 	var warnings []string
 	_, fileErr := os.Stat(filepath.Join(o.Data, secret.FileName))
 	switch {
@@ -511,7 +515,7 @@ func (b *builder) spaceMoved(ctx context.Context, s spaceRow, info *RepoInfo) er
 		}
 		// Moved to the bin after the snapshot: its directory is there under another name.
 		if info != nil {
-			if id, err := b.findInBin(ctx, info); err != nil {
+			if id, err := b.findInBin(ctx, s.id, info); err != nil {
 				return err
 			} else if id != "" {
 				b.m.Warnings = append(b.m.Warnings, fmt.Sprintf("space %s was moved to the recycle bin (item %s) while it was copied: it is in the backup as that item", s.id, id))
@@ -530,9 +534,12 @@ func fileExists(p string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
+// retryPrefix is the name a space's entries have when it was found again after the first try failed.
+func retryPrefix(id string) string { return "spaces/" + id + retrySuffix }
+
 // findInBin looks among the recycle items the snapshot did not know for the one
 // that holds the repository with these refs, and copies it. It returns the item.
-func (b *builder) findInBin(ctx context.Context, want *RepoInfo) (string, error) {
+func (b *builder) findInBin(ctx context.Context, spaceID string, want *RepoInfo) (string, error) {
 	ents, err := os.ReadDir(filepath.Join(b.o.Data, "recycle"))
 	if err != nil {
 		return "", nil
@@ -555,9 +562,19 @@ func (b *builder) findInBin(ctx context.Context, want *RepoInfo) (string, error)
 			continue
 		}
 		b.known[id] = true
-		if err := b.copyRecycled(ctx, recycleRow{id: id, kind: "space", dirs: `["space"]`}); err != nil {
-			return "", err
+		// Stored as the space, as the snapshot's rows have it: the item is new, and the
+		// database does not know it. (Under its own prefix: what the failed first try
+		// wrote under spaces/<id> stays in the file, unlisted.)
+		got, err := copyRepo(ctx, b.z, b.copier, git, retryPrefix(spaceID), b.o.repoHooks)
+		if errors.Is(err, errRepoGone) {
+			continue
 		}
+		if err != nil {
+			return "", fmt.Errorf("space %s: %w", spaceID, err)
+		}
+		got.Kind, got.ID = "clone", spaceID
+		b.m.Repos = append(b.m.Repos, got)
+		b.m.Totals.Spaces++
 		return id, nil
 	}
 	return "", nil
@@ -689,4 +706,16 @@ func (p *progWriter) Write(b []byte) (int, error) {
 	n, err := p.w.Write(b)
 	p.n.Add(int64(n))
 	return n, err
+}
+
+// clearScratch removes the scratch directories a stream backup of an earlier run
+// may have left in the data directory (it was killed): those older than an hour,
+// since a younger one may belong to a backup that is running now.
+func clearScratch(data string) {
+	ents, _ := filepath.Glob(filepath.Join(data, ".petalbook-backup-tmp-*"))
+	for _, e := range ents {
+		if fi, err := os.Stat(e); err == nil && fi.IsDir() && time.Since(fi.ModTime()) > time.Hour {
+			os.RemoveAll(e)
+		}
+	}
 }
