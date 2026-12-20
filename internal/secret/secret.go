@@ -231,3 +231,18 @@ func Fingerprint(dataDir string) (fp, source string, err error) {
 	}
 	return hex.EncodeToString(k[:16]), source, nil
 }
+
+// FingerprintOfFile is the fingerprint of the key in dataDir/secret.key, whatever
+// the environment says (a backup's key file is checked against what the backup
+// recorded, not against this process's key).
+func FingerprintOfFile(dataDir string) (string, error) {
+	b := &Box{dir: dataDir}
+	if _, err := os.Stat(filepath.Join(dataDir, FileName)); err != nil {
+		return "", err
+	}
+	k, err := b.Derive("backup key check")
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(k[:16]), nil
+}

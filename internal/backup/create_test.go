@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -266,3 +267,6 @@ func (p *peakWriter) Write(b []byte) (int, error) {
 	}
 	return p.w.Write(b)
 }
+
+func jsonUnmarshal(d []byte, v any) error { return json.Unmarshal(d, v) }
+func jsonMarshal(v any) []byte            { b, _ := json.MarshalIndent(v, "", " "); return b }

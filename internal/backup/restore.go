@@ -1,0 +1,345 @@
+package backup
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"petalbook.app/core/client/datalock"
+	"petalbook.app/server/internal/secret"
+	"petalbook.app/server/internal/store"
+)
+
+// RestoringMarker is a file in a data directory whose restore has not finished:
+// the server refuses to start there.
+const RestoringMarker = ".petalbook-restoring"
+
+// RestoreOptions are what Restore is given.
+type RestoreOptions struct {
+	// Data is the new data directory: missing or empty. Database is the new state
+	// database: a SQLite path that does not exist or an empty PostgreSQL database
+	// ("" is Data/petalbook.db).
+	Data, Database string
+	// NoFsck skips the connectivity check of each repository. IgnoreKey restores
+	// although the key is not the one the backup was made with.
+	NoFsck, IgnoreKey bool
+	// Progress gets a line per phase.
+	Progress io.Writer
+	Now      func() time.Time
+
+	// afterRename is a test seam: it runs once the directory is in place and the
+	// marker is still there; an error stops the restore at that point.
+	afterRename func() error
+}
+
+func (o *RestoreOptions) say(format string, a ...any) {
+	if o.Progress != nil {
+		fmt.Fprintf(o.Progress, format+"\n", a...)
+	}
+}
+
+// Restore unpacks a backup into a new data directory and a new state database.
+// Nothing is replaced: both must be empty. The directory is built beside its
+// final place and moved there when whole, and until the database is loaded (for
+// PostgreSQL, which is loaded after the move) the marker file keeps a server out.
+func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, error) {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	a, err := openArchive(file)
+	if err != nil {
+		return nil, err
+	}
+	defer a.Close()
+	m := a.m
+	if want := store.BaselineHash(); m.Baseline != want {
+		return nil, fmt.Errorf("the backup was made from schema baseline %s, this build has %s: %w", m.Baseline, want, store.ErrOtherBaseline)
+	}
+	if err := checkEnvKey(m, o.IgnoreKey); err != nil {
+		return nil, err
+	}
+
+	final, err := filepath.Abs(o.Data)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkEmptyDir(final); err != nil {
+		return nil, err
+	}
+	dbTarget, dbInStage := o.Database, o.Database == ""
+	if dbInStage {
+		dbTarget = filepath.Join(final, "petalbook.db") // checked above to be empty
+	} else if err := store.CheckEmptyTarget(ctx, dbTarget); err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+		return nil, err
+	}
+	var rnd [6]byte
+	rand.Read(rnd[:])
+	stage := final + ".restoring-" + hex.EncodeToString(rnd[:])
+	if err := os.Mkdir(stage, 0o755); err != nil {
+		return nil, err
+	}
+	moved := false
+	defer func() {
+		if !moved {
+			os.RemoveAll(stage)
+		}
+	}()
+	release, err := datalock.Acquire(ctx, stage, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	marker := filepath.Join(stage, RestoringMarker)
+	if err := os.WriteFile(marker, []byte("this restore has not finished; the server will not start here\n"), 0o600); err != nil {
+		return nil, err
+	}
+
+	if err := extractFiles(ctx, a, stage, &o); err != nil {
+		return nil, err
+	}
+	if m.Key.Source == secret.SourceFile && !o.IgnoreKey {
+		fp, err := secret.FingerprintOfFile(stage)
+		if err != nil {
+			return nil, fmt.Errorf("the secret key in the backup: %w", err)
+		}
+		if fp != m.Key.Fingerprint {
+			return nil, fmt.Errorf("the secret key in the backup does not match its fingerprint (use --ignore-key to restore anyway)")
+		}
+	}
+	if err := extractRepos(ctx, a, stage, &o); err != nil {
+		return nil, err
+	}
+
+	var st *store.Store
+	if dbInStage {
+		target := filepath.Join(stage, "petalbook.db")
+		if st, err = store.OpenForRestore(ctx, target); err != nil {
+			return nil, err
+		}
+		o.say("loading %d tables", len(m.Tables))
+		err := loadDatabase(ctx, a, st, o.Now())
+		st.Close()
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Remove(marker); err != nil {
+			return nil, err
+		}
+	} else if st, err = store.OpenForRestore(ctx, dbTarget); err != nil {
+		return nil, err
+	} else {
+		defer st.Close()
+	}
+
+	if err := moveInto(stage, final); err != nil {
+		return nil, err
+	}
+	moved = true
+	if o.afterRename != nil {
+		if err := o.afterRename(); err != nil {
+			return nil, err
+		}
+	}
+	if !dbInStage {
+		o.say("loading %d tables", len(m.Tables))
+		if err := loadDatabase(ctx, a, st, o.Now()); err != nil {
+			return nil, fmt.Errorf("%w (the directory %s keeps its %s marker: a server will not start on it; remove it and make the database empty to try again)", err, final, RestoringMarker)
+		}
+		if err := os.Remove(filepath.Join(final, RestoringMarker)); err != nil {
+			return nil, err
+		}
+	}
+	syncDir(final)
+	o.say("restored %d spaces, %d from the recycle bin, %d evicted, into %s", m.Totals.Spaces, m.Totals.Recycled, m.Totals.Evicted, final)
+	return m, nil
+}
+
+// checkEnvKey checks, before any work, that a key that lives in the environment is
+// there and is the one the backup was made with.
+func checkEnvKey(m *Manifest, ignore bool) error {
+	if m.Key.Source != secret.SourceEnv || ignore {
+		return nil
+	}
+	fp, source, err := secret.Fingerprint("")
+	if err != nil || source != secret.SourceEnv {
+		return fmt.Errorf("the backup was made with a key from %s, which is not in the backup: set it to the same value (use --ignore-key to restore without it)", secret.EnvKey)
+	}
+	if fp != m.Key.Fingerprint {
+		return fmt.Errorf("%s is not the key the backup was made with (use --ignore-key to restore anyway)", secret.EnvKey)
+	}
+	return nil
+}
+
+// checkEmptyDir accepts a directory that does not exist or holds nothing (lost+found
+// aside).
+func checkEmptyDir(dir string) error {
+	fi, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if e.Name() != "lost+found" {
+			return fmt.Errorf("%s is not empty: restore into a new directory", dir)
+		}
+	}
+	return nil
+}
+
+// moveInto puts the staged directory in place: a rename, or, where the place
+// exists and cannot be replaced (a mount point), its entries one by one with the
+// marker first.
+func moveInto(stage, final string) error {
+	if _, err := os.Lstat(final); errors.Is(err, fs.ErrNotExist) {
+		return os.Rename(stage, final)
+	}
+	if err := os.Rename(stage, final); err == nil {
+		return nil
+	}
+	ents, err := os.ReadDir(stage)
+	if err != nil {
+		return err
+	}
+	names := []string{RestoringMarker}
+	for _, e := range ents {
+		if e.Name() != RestoringMarker {
+			names = append(names, e.Name())
+		}
+	}
+	for _, n := range names {
+		if _, err := os.Lstat(filepath.Join(stage, n)); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := os.Rename(filepath.Join(stage, n), filepath.Join(final, n)); err != nil {
+			return err
+		}
+	}
+	return os.Remove(stage)
+}
+
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
+}
+
+// safeRel reports whether a name from a backup is a clean relative path.
+func safeRel(rel string) bool {
+	if rel == "" || path.IsAbs(rel) || path.Clean(rel) != rel {
+		return false
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if part == ".." || part == "" || part == "." {
+			return false
+		}
+	}
+	return !strings.ContainsAny(rel, "\\\x00")
+}
+
+// fileRoots are the places a plain file of a backup may be restored into.
+var fileRoots = map[string]bool{secret.FileName: true, "lost-git": true, "known_hosts": true, "drop": true, "feedback": true}
+
+// extractFiles writes the plain files, and the indexes of evicted spaces.
+func extractFiles(ctx context.Context, a *archive, stage string, o *RestoreOptions) error {
+	o.say("restoring files")
+	for _, e := range a.m.Entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var dest string
+		switch {
+		case strings.HasPrefix(e.Name, "files/"):
+			rel := strings.TrimPrefix(e.Name, "files/")
+			if !safeRel(rel) || !fileRoots[strings.SplitN(rel, "/", 2)[0]] {
+				return invalid("an entry %q is not a place a file may be restored to", e.Name)
+			}
+			dest = filepath.Join(stage, filepath.FromSlash(rel))
+		case strings.HasPrefix(e.Name, "spaces/") && strings.HasSuffix(e.Name, "/index.db"):
+			id := strings.TrimSuffix(strings.TrimPrefix(e.Name, "spaces/"), "/index.db")
+			if !safeID.MatchString(id) {
+				return invalid("an entry %q has no usable space id", e.Name)
+			}
+			dest = filepath.Join(stage, "cache", id, "index.db")
+		default:
+			continue
+		}
+		rc, err := a.open(e.Name)
+		if err != nil {
+			return err
+		}
+		mode := fs.FileMode(e.Mode).Perm() & 0o700 // owner bits only, at least read and write
+		mode |= 0o600
+		err = writeFileFrom(dest, rc, mode)
+		rc.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// extractRepos rebuilds every repository of the backup.
+func extractRepos(ctx context.Context, a *archive, stage string, o *RestoreOptions) error {
+	repos := append([]*RepoInfo(nil), a.m.Repos...)
+	sort.Slice(repos, func(i, j int) bool { return repos[i].Prefix < repos[j].Prefix })
+	for i, r := range repos {
+		if !safeID.MatchString(r.ID) {
+			return invalid("a repository with the id %q", r.ID)
+		}
+		var dir string
+		switch r.Kind {
+		case "clone":
+			if r.Prefix != "spaces/"+r.ID {
+				return invalid("a repository %q for space %q", r.Prefix, r.ID)
+			}
+			dir = filepath.Join(stage, "spaces", r.ID)
+		case "recycled":
+			if r.Prefix != "recycle/"+r.ID {
+				return invalid("a repository %q for item %q", r.Prefix, r.ID)
+			}
+			dir = filepath.Join(stage, "recycle", r.ID, "space")
+		default:
+			return invalid("a repository of kind %q", r.Kind)
+		}
+		o.say("restoring %s (%d of %d)", r.Prefix, i+1, len(repos))
+		if err := restoreRepo(ctx, dir, r, a.repoSource(r.Prefix), o.NoFsck); err != nil {
+			return fmt.Errorf("%s: %w", r.Prefix, err)
+		}
+	}
+	return nil
+}
+
+// loadDatabase loads every table of the backup into st.
+func loadDatabase(ctx context.Context, a *archive, st *store.Store, now time.Time) error {
+	tables := make([]store.LoadTable, len(a.m.Tables))
+	for i, t := range a.m.Tables {
+		tables[i] = store.LoadTable{Name: t.Name, Columns: t.Columns, Rows: t.Rows}
+	}
+	return st.Load(ctx, a.m.Baseline, tables, func(table string) (io.ReadCloser, error) {
+		return a.open("db/" + table + ".rows")
+	}, now)
+}

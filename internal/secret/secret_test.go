@@ -155,3 +155,20 @@ func TestFingerprintNeverMakesAKey(t *testing.T) {
 		t.Fatalf("env key: %q %q %v", fpe, src, err)
 	}
 }
+
+func TestFingerprintOfFileIgnoresTheEnvironment(t *testing.T) {
+	t.Setenv(EnvKey, "")
+	dir := t.TempDir()
+	if _, err := NewBox(dir).Derive("x"); err != nil {
+		t.Fatal(err)
+	}
+	want, _, _ := Fingerprint(dir)
+	t.Setenv(EnvKey, "another key")
+	got, err := FingerprintOfFile(dir)
+	if err != nil || got != want {
+		t.Fatalf("%q %v, want %q", got, err, want)
+	}
+	if _, err := FingerprintOfFile(t.TempDir()); err == nil {
+		t.Error("no file, no fingerprint")
+	}
+}

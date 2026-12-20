@@ -161,7 +161,11 @@ func readAll(src repoSource, rel string) ([]byte, error) {
 		return nil, err
 	}
 	defer rc.Close()
-	return io.ReadAll(io.LimitReader(rc, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(rc, 1<<20+1))
+	if err == nil && len(data) > 1<<20 {
+		err = fmt.Errorf("%s is larger than 1 MiB", rel)
+	}
+	return data, err
 }
 
 // runGit runs git in the work tree dir, with nothing from the user's or the
