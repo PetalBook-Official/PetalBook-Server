@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -335,3 +336,143 @@ func TestRestoreRepoRefusesBadNames(t *testing.T) {
 }
 
 func testNow() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC) }
+
+// moveAway renames a repository's Git directory, as an eviction or a move to the bin does.
+func moveAway(t *testing.T, work string) string {
+	t.Helper()
+	to := filepath.Join(t.TempDir(), "moved")
+	if err := os.MkdirAll(to, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(work, ".git"), filepath.Join(to, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	return to
+}
+
+// A repository that is renamed away while it is copied is gone, never empty: the
+// copy fails instead of succeeding without its objects.
+func TestCopyRepoThatMovesAwayIsReportedGone(t *testing.T) {
+	needGit(t)
+	t.Parallel()
+	for _, when := range []string{"after the refs", "after listing the loose objects", "before the first pack", "before the second pack"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			src := newRepo(t)
+			for i := 0; i < 2; i++ {
+				commitFile(t, src, fmt.Sprintf("p%d.md", i), fmt.Sprint(i))
+				g(t, src, "repack", "-d", "-q") // each into a pack of its own
+			}
+			commitFile(t, src, "loose.md", "loose")
+			var once sync.Once
+			var packs int
+			move := func() { once.Do(func() { moveAway(t, src) }) }
+			hooks := &repoHooks{}
+			switch when {
+			case "after the refs":
+				hooks.afterRefs = move
+			case "after listing the loose objects":
+				hooks.afterLooseList = move
+			case "before the first pack":
+				hooks.beforePack = func(string) { move() }
+			case "before the second pack":
+				hooks.beforePack = func(string) {
+					if packs++; packs == 2 {
+						move()
+					}
+				}
+			}
+			_, err := copyRepo(context.Background(), newMemSink(), testCopier(), filepath.Join(src, ".git"), "spaces/G", hooks)
+			if !errors.Is(err, errRepoGone) {
+				t.Fatalf("a repository that moved away: %v", err)
+			}
+		})
+	}
+}
+
+// Between the listing of a loose directory and the opening of its objects, a
+// repack packs them and prune-packed removes the loose copies. The copy still has
+// every object because the packs are listed after the loose objects: swapping
+// the two steps loses them.
+func TestCopyRepoPacksListedAfterLooseObjects(t *testing.T) {
+	needGit(t)
+	t.Parallel()
+	src := newRepo(t)
+	for i := 0; i < 4; i++ {
+		commitFile(t, src, fmt.Sprintf("l%d.md", i), fmt.Sprint(i))
+	}
+	var once sync.Once
+	hooks := &repoHooks{afterLooseList: func() {
+		once.Do(func() {
+			g(t, src, "repack", "-a", "-d", "-q")
+			g(t, src, "prune-packed", "-q")
+		})
+	}}
+	sink := newMemSink()
+	info, err := copyRepo(context.Background(), sink, testCopier(), filepath.Join(src, ".git"), "spaces/O", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreAndCheck(t, sink, info)
+}
+
+// What a restore writes into .git/config is a short list of keys. Nothing else a
+// copied config says takes effect or runs.
+func TestRestoreRepoWritesOnlyWhitelistedConfig(t *testing.T) {
+	needGit(t)
+	t.Parallel()
+	src := newRepo(t)
+	mark := filepath.Join(t.TempDir(), "ran")
+	os.WriteFile(filepath.Join(src, ".gitattributes"), []byte("*.md filter=evil\n"), 0o644)
+	g(t, src, "add", ".gitattributes")
+	commitFile(t, src, "a.md", "a")
+	extra := filepath.Join(t.TempDir(), "extra.cfg")
+	os.WriteFile(extra, []byte("[core]\n\tpager = touch "+mark+"\n"), 0o644)
+	other := t.TempDir()
+	for _, kv := range [][2]string{
+		{"filter.evil.smudge", "touch " + mark + "; cat"},
+		{"filter.evil.clean", "cat"},
+		{"core.worktree", other},
+		{"include.path", extra},
+		{"core.hooksPath", other},
+		{"core.sshCommand", "touch " + mark},
+		{"alias.st", "!touch " + mark},
+		{"user.name", "Someone"},
+		{"remote.origin.url", "https://example.test/x.git"},
+		{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+		{"remote.origin.promisor", "true"},
+		{"remote.origin.partialclonefilter", "blob:none"},
+		{"remote.evil.url", "ext::touch " + mark},
+		{"branch.main.remote", "origin"},
+		{"branch.main.merge", "refs/heads/main"},
+	} {
+		g(t, src, "config", kv[0], kv[1])
+	}
+	sink := newMemSink()
+	info, err := copyRepo(context.Background(), sink, testCopier(), filepath.Join(src, ".git"), "spaces/W", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "restored")
+	if err := restoreRepo(context.Background(), out, info, sink.source(info.Prefix), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("something named by the copied config ran")
+	}
+	cfg, _ := os.ReadFile(filepath.Join(out, ".git", "config"))
+	for _, bad := range []string{"[filter", "worktree", "include", "hooksPath", "sshCommand", "alias", "user", "ext::", "evil", "pager"} {
+		if strings.Contains(string(cfg), bad) {
+			t.Errorf("the restored config keeps %q:\n%s", bad, cfg)
+		}
+	}
+	for _, want := range []string{"https://example.test/x.git", "promisor = true", "partialclonefilter = blob:none", "merge = refs/heads/main"} {
+		if !strings.Contains(string(cfg), want) {
+			t.Errorf("the restored config lost %q:\n%s", want, cfg)
+		}
+	}
+	// The files the filter would have rewritten are as committed.
+	if b, _ := os.ReadFile(filepath.Join(out, "a.md")); string(b) != "a" {
+		t.Errorf("a.md: %q", b)
+	}
+}

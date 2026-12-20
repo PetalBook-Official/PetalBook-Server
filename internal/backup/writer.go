@@ -113,12 +113,13 @@ func (z *zipOut) put(name string, method uint16, mode fs.FileMode, fn func(w io.
 	}
 	h := sha256.New()
 	cw := &countWriter{w: io.MultiWriter(w, h)}
-	if err := fn(cw); err != nil {
-		return err
-	}
+	// An entry that fn failed to finish is still in the ZIP, whole as far as it goes:
+	// it is listed with what was written, so the file stays consistent (the caller
+	// decides what the failure means).
+	err = fn(cw)
 	z.entries = append(z.entries, Entry{Name: name, Size: cw.n, SHA256: hex.EncodeToString(h.Sum(nil)), Mode: uint32(mode.Perm())})
 	z.bytes += cw.n
-	return nil
+	return err
 }
 
 func (z *zipOut) putJSON(name string, v any) error {

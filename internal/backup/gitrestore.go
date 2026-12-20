@@ -68,11 +68,8 @@ func restoreRepo(ctx context.Context, dir string, info *RepoInfo, src repoSource
 	}
 	gitDir := filepath.Join(dir, ".git")
 	if cfg != nil {
-		if err := os.WriteFile(filepath.Join(gitDir, "config"), cfg, 0o644); err != nil {
+		if err := writeSafeConfig(ctx, dir, gitDir, cfg); err != nil {
 			return err
-		}
-		if bytes.Contains(cfg, []byte("refstorage")) {
-			runGit(ctx, dir, nil, "config", "--unset-all", "extensions.refstorage") // the refs are made as files
 		}
 	}
 	for _, f := range []struct{ rel, to string }{{"git/info/exclude", "info/exclude"}, {"git/shallow", "shallow"}} {
@@ -245,4 +242,68 @@ func writeFileFrom(path string, r io.Reader, mode os.FileMode) error {
 		return err
 	}
 	return f.Close()
+}
+
+// safeConfigKey says whether a key of a copied config is one a restore keeps: the
+// format of the repository, the remotes with the settings of a partial clone, and
+// what a branch follows. Everything else (a work tree elsewhere, filters, hooks,
+// aliases, includes, commands) is left out: the server passes what it needs on
+// each command.
+func safeConfigKey(key, value string) bool {
+	switch {
+	case key == "core.repositoryformatversion":
+		return true
+	case strings.HasPrefix(key, "extensions."):
+		return key != "extensions.refstorage" && key != "extensions.worktreeconfig"
+	}
+	parts := strings.Split(key, ".")
+	if len(parts) < 3 {
+		return false
+	}
+	last := parts[len(parts)-1]
+	switch parts[0] {
+	case "remote":
+		switch last {
+		case "fetch", "promisor", "partialclonefilter":
+			return true
+		case "url", "pushurl":
+			// A transport that runs a program (ext::, fd::) is not a place to fetch from.
+			return !strings.Contains(value, "::")
+		}
+	case "branch":
+		return last == "remote" || last == "merge"
+	}
+	return false
+}
+
+// writeSafeConfig writes the whitelisted keys of the copied config into the new
+// repository's own, which git init made.
+func writeSafeConfig(ctx context.Context, dir, gitDir string, cfg []byte) error {
+	src := filepath.Join(gitDir, "config.copied")
+	if err := os.WriteFile(src, cfg, 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(src)
+	// The copy is only read as a list of keys: with no include, so nothing outside it is read.
+	out, err := runGit(ctx, dir, nil, "config", "--file", src, "--no-includes", "--list", "-z")
+	if err != nil {
+		return fmt.Errorf("the copied git config is not readable: %w", err)
+	}
+	for _, rec := range strings.Split(out, "\x00") {
+		if rec == "" {
+			continue
+		}
+		key, value, _ := strings.Cut(rec, "\n")
+		if !safeConfigKey(key, value) || strings.ContainsAny(key, " \t") {
+			continue
+		}
+		verb := "--add"
+		if strings.HasPrefix(key, "core.") || strings.HasPrefix(key, "extensions.") {
+			verb = "--replace-all" // set once: git init has made the key already
+		}
+		if _, err := runGit(ctx, dir, nil, "config", "--local", verb, key, value); err != nil {
+			return err
+		}
+	}
+	return nil
 }

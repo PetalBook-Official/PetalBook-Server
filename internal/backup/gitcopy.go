@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -99,11 +100,18 @@ type RepoInfo struct {
 
 // repoHooks lets a test interfere at the moments a live repository can change.
 type repoHooks struct {
-	// beforePack is called before a pack's files are opened.
-	beforePack func(idxPath string)
+	// afterRefs is called once the refs are captured, afterLooseDir after a loose
+	// fan-out directory was listed and before its first object is opened (once per
+	// repository), and beforePack before a pack's files are opened.
+	afterRefs      func()
+	afterLooseList func()
+	beforePack     func(idxPath string)
 }
 
 var errAlternates = errors.New("the repository borrows objects from another (objects/info/alternates) and cannot be copied alone")
+
+// errRepoGone: the repository moved or changed while it was copied, so what was copied cannot be trusted.
+var errRepoGone = errors.New("the repository moved away or changed while it was copied")
 
 // copyRepo copies the repository whose Git directory is gitDir into entries
 // named prefix/.... It returns what the manifest records.
@@ -122,15 +130,45 @@ func copyRepo(ctx context.Context, out entrySink, cp *copier, gitDir, prefix str
 	if err := captureRefs(ctx, gitDir, info); err != nil {
 		return nil, fmt.Errorf("%s: %w", gitDir, err)
 	}
+	if hooks != nil && hooks.afterRefs != nil {
+		hooks.afterRefs()
+	}
+	objects := filepath.Join(gitDir, "objects")
+	want := map[string]bool{}
+	for _, r := range info.Refs {
+		want[r[1]] = true
+	}
+	if info.HeadOID != "" {
+		want[info.HeadOID] = true
+	}
+	found := map[string]bool{}
+	gone := func(err error) error {
+		if err != nil {
+			return err
+		}
+		if _, serr := os.Stat(objects); serr != nil {
+			return fmt.Errorf("%s: %w", gitDir, errRepoGone)
+		}
+		return nil
+	}
 	// 2. The loose objects, all in one entry.
 	if err := out.put(prefix+"/loose", methodStore, 0o644, func(w io.Writer) error {
-		return copyLoose(ctx, w, cp, filepath.Join(gitDir, "objects"))
+		return copyLoose(ctx, w, cp, objects, want, found, hooks)
 	}); err != nil {
-		return nil, err
+		return info, fmt.Errorf("%s: %w", gitDir, err)
 	}
 	// 3. The packs, listed after the loose objects.
-	if err := copyPacks(ctx, out, cp, filepath.Join(gitDir, "objects", "pack"), prefix, hooks); err != nil {
-		return nil, err
+	if err := copyPacks(ctx, out, cp, filepath.Join(objects, "pack"), prefix, want, found, hooks); err != nil {
+		return info, fmt.Errorf("%s: %w", gitDir, err)
+	}
+	// Whatever was read, the copy is whole only if every object a ref names is in it.
+	if err := gone(nil); err != nil {
+		return info, err
+	}
+	for oid := range want {
+		if !found[oid] {
+			return info, fmt.Errorf("%s: the object %s that a ref names was not found: %w", gitDir, oid, errRepoGone)
+		}
 	}
 	// 4. What a restore needs to know about the repository.
 	for _, f := range []struct{ rel, name string }{{"config", "git/config"}, {"info/exclude", "git/info/exclude"}, {"shallow", "git/shallow"}} {
@@ -139,13 +177,13 @@ func copyRepo(ctx context.Context, out entrySink, cp *copier, gitDir, prefix str
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return info, err
 		}
 		if err := out.put(prefix+"/"+f.name, methodDeflate, 0o644, func(w io.Writer) error {
 			_, err := w.Write(data)
 			return err
 		}); err != nil {
-			return nil, err
+			return info, err
 		}
 	}
 	return info, nil
@@ -213,16 +251,29 @@ func isHex(s string) bool {
 // copyLoose writes the loose objects as repeated [uvarint len(name)][name]
 // [uvarint len][bytes], name being "ab/cdef...". A file that is gone was packed,
 // and the packs have it.
-func copyLoose(ctx context.Context, w io.Writer, cp *copier, objects string) error {
+func copyLoose(ctx context.Context, w io.Writer, cp *copier, objects string, want, found map[string]bool, hooks *repoHooks) error {
+	if _, err := os.Stat(objects); err != nil {
+		return errRepoGone
+	}
+	hooked := false
 	var hdr [2 * binary.MaxVarintLen64]byte
 	for i := 0; i < 256; i++ {
 		d := fmt.Sprintf("%02x", i)
 		ents, err := os.ReadDir(filepath.Join(objects, d))
 		if errors.Is(err, fs.ErrNotExist) {
+			if _, serr := os.Stat(objects); serr != nil {
+				return errRepoGone // the directory is not empty: it is gone
+			}
 			continue
 		}
 		if err != nil {
 			return err
+		}
+		if len(ents) > 0 && !hooked {
+			hooked = true
+			if hooks != nil && hooks.afterLooseList != nil {
+				hooks.afterLooseList()
+			}
 		}
 		for _, e := range ents {
 			n := e.Name()
@@ -264,6 +315,9 @@ func copyLoose(ctx context.Context, w io.Writer, cp *copier, objects string) err
 			if got != fi.Size() {
 				return fmt.Errorf("loose object %s changed while it was copied", name)
 			}
+			if want[d+n] {
+				found[d+n] = true
+			}
 		}
 		if err := cp.rest(); err != nil {
 			return err
@@ -278,7 +332,7 @@ var packExts = []string{".idx", ".pack", ".rev", ".promisor", ".bitmap", ".mtime
 // maxPackRounds bounds how often the packs are listed again.
 const maxPackRounds = 50
 
-func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix string, hooks *repoHooks) error {
+func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix string, want, found map[string]bool, hooks *repoHooks) error {
 	done := map[string]bool{}
 	for round := 0; ; round++ {
 		if round >= maxPackRounds {
@@ -286,7 +340,7 @@ func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix strin
 		}
 		ents, err := os.ReadDir(dir)
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return errRepoGone // objects/pack exists in every repository
 		}
 		if err != nil {
 			return err
@@ -305,7 +359,7 @@ func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix strin
 			if hooks != nil && hooks.beforePack != nil {
 				hooks.beforePack(filepath.Join(dir, name+".idx"))
 			}
-			ok, err := copyPack(ctx, out, cp, dir, name, prefix)
+			ok, err := copyPack(ctx, out, cp, dir, name, prefix, want, found)
 			if err != nil {
 				return err
 			}
@@ -325,7 +379,7 @@ func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix strin
 }
 
 // copyPack copies one pack's files. It reports false when the pack is gone.
-func copyPack(ctx context.Context, out entrySink, cp *copier, dir, name, prefix string) (bool, error) {
+func copyPack(ctx context.Context, out entrySink, cp *copier, dir, name, prefix string, want, found map[string]bool) (bool, error) {
 	type opened struct {
 		ext string
 		f   *os.File
@@ -353,6 +407,11 @@ func copyPack(ctx context.Context, out entrySink, cp *copier, dir, name, prefix 
 	}
 	defer closeAll()
 	for _, o := range files {
+		if o.ext == ".idx" {
+			if err := idxHas(o.f, want, found); err != nil {
+				return false, err
+			}
+		}
 		if err := out.put(prefix+"/pack/"+name+o.ext, methodStore, 0o644, func(w io.Writer) error {
 			_, err := cp.copy(w, o.f)
 			return err
@@ -361,4 +420,42 @@ func copyPack(ctx context.Context, out entrySink, cp *copier, dir, name, prefix 
 		}
 	}
 	return true, nil
+}
+
+// idxHas notes which of the wanted objects a pack index (version 2) lists, by
+// searching its sorted name table in place.
+func idxHas(f *os.File, want, found map[string]bool) error {
+	const head = 8 + 256*4
+	var h [head]byte
+	if _, err := f.ReadAt(h[:], 0); err != nil || string(h[:4]) != "\377tOc" || binary.BigEndian.Uint32(h[4:8]) != 2 {
+		return fmt.Errorf("%s is not a version 2 pack index", f.Name())
+	}
+	n := int64(binary.BigEndian.Uint32(h[head-4:]))
+	buf := make([]byte, 32)
+	for oid := range want {
+		if found[oid] {
+			continue
+		}
+		raw, err := hex.DecodeString(oid)
+		if err != nil || len(raw) == 0 || len(raw) > len(buf) {
+			continue
+		}
+		lo, hi := int64(0), n
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if _, err := f.ReadAt(buf[:len(raw)], head+mid*int64(len(raw))); err != nil {
+				return err
+			}
+			switch c := bytes.Compare(buf[:len(raw)], raw); {
+			case c == 0:
+				found[oid] = true
+				lo, hi = 0, 0
+			case c < 0:
+				lo = mid + 1
+			default:
+				hi = mid
+			}
+		}
+	}
+	return nil
 }
