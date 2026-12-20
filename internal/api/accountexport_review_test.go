@@ -241,10 +241,10 @@ func TestAccountDataNamesTheProviderSubjectAndHasAWorkingExportLink(t *testing.T
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newAcctFx(t, a)
 		_, files := f.make(t)
-		if !strings.Contains(files["README.txt"], "subject") || !strings.Contains(files["README.txt"], "settings/general?space=") {
+		if !strings.Contains(files["README.txt"], "subject") || !strings.Contains(files["README.txt"], "settings/import?space=") {
 			t.Fatalf("the README: %s", files["README.txt"])
 		}
-		want := "/settings/general?space=" + f.spaceA + "#space-export-title"
+		want := "/settings/import?space=" + f.spaceA + "#space-export-title"
 		if !strings.Contains(files["memberships.json"], `"exportLink": "`+want+`"`) {
 			t.Fatalf("export link: %s", files["memberships.json"])
 		}

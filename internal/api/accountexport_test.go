@@ -186,7 +186,7 @@ func TestAccountDataIsMadeAsAJobAndHoldsTheFiles(t *testing.T) {
 				owned = s.(map[string]any)
 			}
 		}
-		if owned == nil || owned["owner"] != true || owned["role"] != "owner" || owned["exportLink"] != "/settings/general?space="+f.spaceA+"#space-export-title" {
+		if owned == nil || owned["owner"] != true || owned["role"] != "owner" || owned["exportLink"] != "/settings/import?space="+f.spaceA+"#space-export-title" {
 			t.Fatalf("the owned space: %v", mem["spaces"])
 		}
 

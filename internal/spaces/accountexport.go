@@ -432,7 +432,7 @@ func (t *tenantNames) slug(id string) string {
 // settings, opened on that space (the app shows the settings of the space named by ?space=). It is
 // an address of the app: put it after the address the person uses for PetalBook.
 func SpaceExportLink(spaceID string) string {
-	return "/settings/general?space=" + url.QueryEscape(spaceID) + "#space-export-title"
+	return "/settings/import?space=" + url.QueryEscape(spaceID) + "#space-export-title"
 }
 
 func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *tenantNames, gates acctGates) (any, error) {
@@ -714,7 +714,7 @@ var accountReadme = strings.Join([]string{
 	"                      the names and dates of your passkeys, and the names, access and dates of your API tokens.",
 	"  memberships.json    The organizations you belong to with your role and groups, and the spaces you can reach with your role in each.",
 	"                      Spaces you own are marked, with the address in the app where each can be exported: put it after the address you use",
-	"                      for PetalBook (for example https://notes.example.com + /settings/general?space=ID#space-export-title).",
+	"                      for PetalBook (for example https://notes.example.com + /settings/import?space=ID#space-export-title).",
 	"                      An organization that your session had not signed in to when you asked (one that requires its single sign-on, or that is disabled)",
 	"                      is only named, with \"included\": false and the reason. Its data, groups, spaces and notifications are not here: sign in to that",
 	"                      organization and ask for your account data again to include it.",
@@ -732,7 +732,7 @@ var accountReadme = strings.Join([]string{
 	"                      通行密钥的名称和日期，以及 API 令牌的名称、权限和日期。",
 	"  memberships.json    你所属的组织及你的角色和所在的群组，以及你能访问的空间及你在其中的角色。",
 	"                      你拥有的空间会被标出，并附有在应用中导出该空间的地址：把它接在你访问 PetalBook 所用的网址之后",
-	"                      （例如 https://notes.example.com + /settings/general?space=ID#space-export-title）。",
+	"                      （例如 https://notes.example.com + /settings/import?space=ID#space-export-title）。",
 	"                      申请时你这次登录还没有进入过的组织（要求用其单点登录的组织，或已停用的组织）只列出网址标识（slug），并标明 \"included\": false 及原因；",
 	"                      其数据、群组、空间和通知都不在其中：请先登录该组织，再重新申请账号数据，即可包含它。",
 	"  notifications.json  你的通知。",
