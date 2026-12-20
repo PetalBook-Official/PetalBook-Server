@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"petalbook.app/core/client/datalock"
 	"petalbook.app/server/internal/secret"
@@ -520,6 +521,7 @@ func TestCreateOffline(t *testing.T) {
 		t.Errorf("live beside a server: %v", err)
 	}
 	rel()
+	o.LockWait = 10 * time.Second // (a git child forked meanwhile may hold the lock for a moment)
 	// A journal a crash left.
 	os.MkdirAll(filepath.Join(s.data, "cache", "S1"), 0o755)
 	os.WriteFile(filepath.Join(s.data, "cache", "S1", "pending.journal"), []byte("x"), 0o600)
