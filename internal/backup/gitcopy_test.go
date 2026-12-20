@@ -333,3 +333,5 @@ func TestRestoreRepoRefusesBadNames(t *testing.T) {
 		t.Error("a loose name outside objects/ was accepted")
 	}
 }
+
+func testNow() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC) }
