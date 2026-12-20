@@ -56,6 +56,8 @@ func newSite(t *testing.T, backend string) *site {
 		exec(`INSERT INTO spaces(id, name, created, cache_state) VALUES (?, ?, 1, ?)`, sp[0], sp[1], sp[2])
 	}
 	exec(`INSERT INTO recycle_items(id, tenant_id, kind, deleted_at, space_id) VALUES ('R1', '0000000000', 'space', 1, 'S9')`)
+	exec(`INSERT INTO recycle_items(id, tenant_id, kind, deleted_at, space_id, dirs) VALUES ('R2', '0000000000', 'space', 1, 'S8', '["space","cache"]')`)
+	exec(`INSERT INTO recycle_items(id, tenant_id, kind, deleted_at, dirs) VALUES ('R3', '0000000000', 'tenant', 1, '[]')`)
 	exec(`INSERT INTO drop_items(id, user_id, kind, name, bytes, created, fresh) VALUES ('D1', 'U1', 'file', 'a.txt', 5, 1, 1)`)
 	exec(`INSERT INTO drop_items(id, user_id, kind, body, bytes, created, fresh) VALUES ('D2', 'U1', 'text', 'hello', 5, 1, 1)`)
 	exec(`INSERT INTO site_records(key, value, updated) VALUES ('k', 'bad ' || 'text', 1)`)
@@ -96,6 +98,8 @@ func newSite(t *testing.T, backend string) *site {
 		}
 	}
 	write("drop/D1", "bytes")
+	write("avatars/users/U1.png", "\x89PNG avatar")
+	write("avatars/tenants/T1.webp", "RIFF avatar")
 	write("known_hosts/S1", "host ssh-ed25519 AAAA\n")
 	write("lost-git/L1/HEAD", "ref: refs/heads/main\n")
 	write("published/ignored.html", "<p>derived</p>")

@@ -423,6 +423,25 @@ func loadTable(ctx context.Context, q Q, t LoadTable, open func(string) (io.Read
 	if len(t.Columns) == 0 {
 		return errors.New("no columns recorded")
 	}
+	// Only columns the table has: the names go into the statement.
+	probe, err := q.Query(ctx, `SELECT * FROM `+t.Name+` LIMIT 0`)
+	if err != nil {
+		return err
+	}
+	tableCols, err := probe.Columns()
+	probe.Close()
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, c := range tableCols {
+		known[c] = true
+	}
+	for _, c := range t.Columns {
+		if !known[c] {
+			return fmt.Errorf("the backup has a column %q that the table does not", c)
+		}
+	}
 	rc, err := open(t.Name)
 	if err != nil {
 		return err

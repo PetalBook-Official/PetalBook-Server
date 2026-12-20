@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"petalbook.app/server/internal/secret"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"petalbook.app/server/internal/store/storetest"
@@ -44,7 +46,7 @@ func TestCreateContents(t *testing.T) {
 			if len(man.Entries) != len(zr.File)-1 {
 				t.Errorf("%d entries in the manifest, %d files in the zip", len(man.Entries), len(zr.File))
 			}
-			for _, want := range []string{"db/users.rows", "db/spaces.rows", "files/secret.key", "files/drop/D1", "files/known_hosts/S1", "files/lost-git/L1/HEAD",
+			for _, want := range []string{"db/users.rows", "db/spaces.rows", "files/secret.key", "files/drop/D1", "files/avatars/users/U1.png", "files/avatars/tenants/T1.webp", "files/known_hosts/S1", "files/lost-git/L1/HEAD",
 				"spaces/S1/loose", "spaces/S1/git/config", "recycle/R1/loose", "spaces/S2/index.db"} {
 				if byName[want] == nil {
 					t.Errorf("no entry %s", want)
@@ -74,7 +76,8 @@ func TestCreateContents(t *testing.T) {
 			if len(man.Evicted) != 1 || man.Evicted[0] != "S2" || len(man.Referenced) != 1 || man.Referenced[0] != "S3" {
 				t.Errorf("evicted %v, referenced %v", man.Evicted, man.Referenced)
 			}
-			if len(man.Missing) != 1 || !strings.Contains(man.Missing[0], "S4") {
+			// S4 has no clone and no state; R2 is a space of the bin whose directory is not there (R3 holds none).
+			if len(man.Missing) != 2 || !strings.Contains(strings.Join(man.Missing, "|"), "S4") || !strings.Contains(strings.Join(man.Missing, "|"), "R2") {
 				t.Errorf("missing %v", man.Missing)
 			}
 			if m.Totals.Rows == 0 || len(m.Tables) < 90 {
@@ -270,3 +273,144 @@ func (p *peakWriter) Write(b []byte) (int, error) {
 
 func jsonUnmarshal(d []byte, v any) error { return json.Unmarshal(d, v) }
 func jsonMarshal(v any) []byte            { b, _ := json.MarshalIndent(v, "", " "); return b }
+
+// moveSpace is a repoHooks that moves space S1 as the first repository is copied.
+func moveSpace(t *testing.T, s *site, how string) *repoHooks {
+	var once sync.Once
+	return &repoHooks{afterRefs: func() {
+		once.Do(func() {
+			work := filepath.Join(s.data, "spaces", "S1")
+			switch how {
+			case "to the bin":
+				to := filepath.Join(s.data, "recycle", "RNEW")
+				os.MkdirAll(to, 0o755)
+				if err := os.Rename(work, filepath.Join(to, "space")); err != nil {
+					t.Error(err)
+				}
+			case "evicted":
+				os.MkdirAll(filepath.Join(s.data, "cache", "S1"), 0o755)
+				idx := filepath.Join(s.data, "cache", "S1", "index.db")
+				data, _ := os.ReadFile(filepath.Join(s.data, "cache", "S2", "index.db"))
+				if err := os.WriteFile(idx, data, 0o600); err != nil {
+					t.Error(err)
+				}
+				if err := os.RemoveAll(work); err != nil {
+					t.Error(err)
+				}
+			default:
+				if err := os.RemoveAll(work); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}}
+}
+
+// A space that is moved away while its repository is copied is found where it
+// went, or is reported as missing: the backup never holds a repository without its objects.
+func TestCreateSpaceMovedWhileCopied(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"to the bin", "evicted", "removed"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			s := newSite(t, "sqlite")
+			file := filepath.Join(t.TempDir(), "site.zip")
+			o := s.options(file)
+			o.repoHooks = moveSpace(t, s, how)
+			m, err := Create(context.Background(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got *RepoInfo
+			for _, r := range m.Repos {
+				if r.ID == "S1" || r.HeadOID == s.heads["S1"] {
+					got = r
+				}
+			}
+			joined := strings.Join(m.Missing, "|")
+			switch how {
+			case "to the bin":
+				if got == nil || got.Kind != "recycled" || got.ID != "RNEW" {
+					t.Errorf("not found in the bin: %+v", m.Repos)
+				}
+			case "evicted":
+				if got != nil || len(m.Evicted) != 2 {
+					t.Errorf("evicted %v repos %+v", m.Evicted, m.Repos)
+				}
+			default:
+				if got != nil || !strings.Contains(joined, "S1") {
+					t.Errorf("repo %+v missing %v", got, m.Missing)
+				}
+			}
+			if _, err := Verify(context.Background(), file); err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+			if _, err := Restore(context.Background(), file, RestoreOptions{Data: filepath.Join(t.TempDir(), "d")}); err != nil {
+				t.Fatalf("restore: %v", err)
+			}
+		})
+	}
+}
+
+// Not parallel: it sets the environment.
+func TestCreateNeedsNothingFromTMPDIR(t *testing.T) {
+	s := newSite(t, "sqlite")
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "does-not-exist"))
+	out := t.TempDir()
+	if _, err := Create(context.Background(), s.options(filepath.Join(out, "a.zip"))); err != nil {
+		t.Fatalf("the index copy used the system's temporary directory: %v", err)
+	}
+	if _, err := Create(context.Background(), func() CreateOptions { o := s.options("-"); o.Stdout = io.Discard; return o }()); err != nil {
+		t.Fatalf("to a stream: %v", err)
+	}
+	if ents, _ := os.ReadDir(out); len(ents) != 1 {
+		t.Errorf("left beside the backup: %v", ents)
+	}
+	if ents, _ := filepath.Glob(filepath.Join(s.data, ".petalbook-backup-*")); len(ents) != 0 {
+		t.Errorf("left in the data directory: %v", ents)
+	}
+}
+
+func TestVacuumIntoOddPaths(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, "sqlite")
+	dir := filepath.Join(t.TempDir(), "a?b#c d%20e'f")
+	os.MkdirAll(dir, 0o755)
+	src := filepath.Join(dir, "index.db")
+	data, _ := os.ReadFile(filepath.Join(s.data, "cache", "S2", "index.db"))
+	os.WriteFile(src, data, 0o600)
+	dst := filepath.Join(dir, "copy?.db")
+	if err := vacuumInto(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(dst); err != nil || fi.Size() == 0 {
+		t.Fatalf("%v", err)
+	}
+}
+
+// Not parallel: it sets the environment.
+func TestCreateSaysWhichKeyItRecorded(t *testing.T) {
+	s := newSite(t, "sqlite")
+	mk := func() *Manifest {
+		m, err := Create(context.Background(), s.options(filepath.Join(t.TempDir(), "a.zip")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	t.Setenv(secret.EnvKey, "")
+	if m := mk(); len(m.Warnings) != 0 || m.Key.Source != "file" {
+		t.Errorf("a key file and no environment: %+v %v", m.Key, m.Warnings)
+	}
+	t.Setenv(secret.EnvKey, "from the environment")
+	m := mk()
+	if m.Key.Source != "env" || !strings.Contains(strings.Join(m.Warnings, "|"), "secret.key") || !strings.Contains(strings.Join(m.Warnings, "|"), "environment") {
+		t.Errorf("both: %+v %v", m.Key, m.Warnings)
+	}
+	t.Setenv(secret.EnvKey, "")
+	os.Remove(filepath.Join(s.data, "secret.key"))
+	m = mk()
+	if m.Key.Source != "none" || !strings.Contains(strings.Join(m.Warnings, "|"), secret.EnvKey) {
+		t.Errorf("neither: %+v %v", m.Key, m.Warnings)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -108,6 +109,14 @@ func Create(ctx context.Context, o CreateOptions) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the secret key: %w", err)
 	}
+	var warnings []string
+	_, fileErr := os.Stat(filepath.Join(o.Data, secret.FileName))
+	switch {
+	case source == secret.SourceEnv && fileErr == nil:
+		warnings = append(warnings, "PETALBOOK_SECRET_KEY is set in this environment and "+secret.FileName+" exists in the data directory too: the backup records the key from the environment and does not hold "+secret.FileName+" (a server started without the variable uses the file)")
+	case source == secret.SourceNone:
+		warnings = append(warnings, "the data directory has no "+secret.FileName+" and "+secret.EnvKey+" is not set in this environment: the backup holds no key. If the server runs with "+secret.EnvKey+" set, that value is not in the backup; keep it apart, a restore needs it")
+	}
 	started := o.Now()
 	out, err := openOutput(o.Out, o.Stdout, o.Force, started)
 	if err != nil {
@@ -120,6 +129,15 @@ func Create(ctx context.Context, o CreateOptions) (*Manifest, error) {
 	b := &builder{o: o, db: db, mode: mode, started: started, prog: &progress{}}
 	b.prog.phase.Store("starting")
 	b.key = KeyInfo{Source: source, Fingerprint: fp}
+	b.warnings = warnings
+	switch {
+	case o.Out == "-":
+		b.tmpBase = o.Data
+	case isDir(o.Out):
+		b.tmpBase = o.Out
+	default:
+		b.tmpBase = filepath.Dir(o.Out)
+	}
 	var m *Manifest
 	var runErr error
 	stopReports := b.reportEvery()
@@ -166,8 +184,13 @@ type builder struct {
 	key     KeyInfo
 	prog    *progress
 	copier  *copier
-	z       *zipOut
-	m       *Manifest
+	// warnings are what the person should know; tmpBase is where scratch files go
+	// (beside the output, never the system's temporary directory).
+	warnings []string
+	tmpBase  string
+	known    map[string]bool // recycle items of the snapshot
+	z        *zipOut
+	m        *Manifest
 }
 
 func (b *builder) warn(format string, a ...any) {
@@ -188,6 +211,7 @@ func (b *builder) run(ctx context.Context, sink io.Writer) (*Manifest, error) {
 	b.copier = newCopier(ctx, pacer)
 	b.m = &Manifest{Started: b.started.UTC().Format(time.RFC3339)}
 	b.m.Key = b.key
+	b.m.Warnings = append(b.m.Warnings, b.warnings...)
 
 	// The database, first and quickly: the snapshot is closed before the long part.
 	b.prog.set("database", 0)
@@ -241,12 +265,14 @@ func (b *builder) run(ctx context.Context, sink io.Writer) (*Manifest, error) {
 // dbFacts are the names the database holds that the disk phase looks for.
 type dbFacts struct {
 	spaces  []spaceRow
-	recycle []string
+	recycle []recycleRow
 	drop    []string
 	feed    []string
 }
 
 type spaceRow struct{ id, state string }
+
+type recycleRow struct{ id, kind, dirs string }
 
 func (b *builder) dumpDatabase(ctx context.Context, snap *store.Snapshot) (*dbFacts, error) {
 	tables, err := store.DumpTables()
@@ -273,7 +299,7 @@ func (b *builder) dumpDatabase(ctx context.Context, snap *store.Snapshot) (*dbFa
 	}); err != nil {
 		return nil, err
 	}
-	if err := queryStrings(ctx, snap, `SELECT id FROM recycle_items ORDER BY id`, 1, func(v []string) { f.recycle = append(f.recycle, v[0]) }); err != nil {
+	if err := queryStrings(ctx, snap, `SELECT id, kind, dirs FROM recycle_items ORDER BY id`, 3, func(v []string) { f.recycle = append(f.recycle, recycleRow{v[0], v[1], v[2]}) }); err != nil {
 		return nil, err
 	}
 	if err := queryStrings(ctx, snap, `SELECT id FROM drop_items WHERE kind = 'file' ORDER BY id`, 1, func(v []string) { f.drop = append(f.drop, v[0]) }); err != nil {
@@ -313,7 +339,7 @@ func (b *builder) copyFiles(ctx context.Context, f *dbFacts) error {
 			return err
 		}
 	}
-	for _, dir := range []string{"lost-git", "known_hosts"} {
+	for _, dir := range []string{"lost-git", "known_hosts", "avatars"} {
 		if err := b.putTree(ctx, dir); err != nil {
 			return err
 		}
@@ -394,6 +420,10 @@ func (b *builder) putTree(ctx context.Context, dir string) error {
 // copyRepos copies the repositories: spaces first, then the recycle bin.
 func (b *builder) copyRepos(ctx context.Context, f *dbFacts) error {
 	b.prog.set("spaces", len(f.spaces)+len(f.recycle))
+	b.known = map[string]bool{}
+	for _, r := range f.recycle {
+		b.known[r.id] = true
+	}
 	for _, s := range f.spaces {
 		if err := b.copySpace(ctx, s); err != nil {
 			return err
@@ -403,8 +433,8 @@ func (b *builder) copyRepos(ctx context.Context, f *dbFacts) error {
 			return err
 		}
 	}
-	for _, id := range f.recycle {
-		if err := b.copyRecycled(ctx, id); err != nil {
+	for _, r := range f.recycle {
+		if err := b.copyRecycled(ctx, r); err != nil {
 			return err
 		}
 		b.prog.done.Add(1)
@@ -431,6 +461,9 @@ func (b *builder) copySpace(ctx context.Context, s spaceRow) error {
 	switch {
 	case isDir(git):
 		info, err := copyRepo(ctx, b.z, b.copier, git, "spaces/"+s.id, b.o.repoHooks)
+		if errors.Is(err, errRepoGone) {
+			return b.spaceMoved(ctx, s, info)
+		}
 		if err != nil {
 			return fmt.Errorf("space %s: %w", s.id, err)
 		}
@@ -461,16 +494,93 @@ func (b *builder) copySpace(ctx context.Context, s spaceRow) error {
 	}
 }
 
-func (b *builder) copyRecycled(ctx context.Context, id string) error {
+// spaceMoved is what is done with a space whose repository went away while it was
+// copied (eviction, a move to the bin, a storage move): what was copied of it is
+// left out of the list of repositories. It is looked for where it can have gone.
+func (b *builder) spaceMoved(ctx context.Context, s spaceRow, info *RepoInfo) error {
+	if !isDir(filepath.Join(b.o.Data, "spaces", s.id, ".git")) {
+		// Evicted: the clone is gone and the index stays.
+		if idx := filepath.Join(b.o.Data, "cache", s.id, "index.db"); fileExists(idx) {
+			if err := b.putIndex("spaces/"+s.id+"/index.db", idx); err != nil {
+				return fmt.Errorf("space %s: %w", s.id, err)
+			}
+			b.m.Evicted = append(b.m.Evicted, s.id)
+			b.m.Totals.Evicted++
+			b.m.Warnings = append(b.m.Warnings, fmt.Sprintf("space %s was evicted while it was copied: its index is in the backup", s.id))
+			return nil
+		}
+		// Moved to the bin after the snapshot: its directory is there under another name.
+		if info != nil {
+			if id, err := b.findInBin(ctx, info); err != nil {
+				return err
+			} else if id != "" {
+				b.m.Warnings = append(b.m.Warnings, fmt.Sprintf("space %s was moved to the recycle bin (item %s) while it was copied: it is in the backup as that item", s.id, id))
+				return nil
+			}
+		}
+		b.warn("space %s moved away while it was copied (to the bin, or elsewhere): it is not in the backup", s.id)
+		return nil
+	}
+	b.warn("space %s changed while it was copied: it is not in the backup", s.id)
+	return nil
+}
+
+func fileExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// findInBin looks among the recycle items the snapshot did not know for the one
+// that holds the repository with these refs, and copies it. It returns the item.
+func (b *builder) findInBin(ctx context.Context, want *RepoInfo) (string, error) {
+	ents, err := os.ReadDir(filepath.Join(b.o.Data, "recycle"))
+	if err != nil {
+		return "", nil
+	}
+	for _, e := range ents {
+		id := e.Name()
+		git := filepath.Join(b.o.Data, "recycle", id, "space", ".git")
+		if b.known[id] || !safeID.MatchString(id) || !isDir(git) {
+			continue
+		}
+		var have RepoInfo
+		if err := captureRefs(ctx, git, &have); err != nil || have.HeadOID != want.HeadOID || len(have.Refs) != len(want.Refs) {
+			continue
+		}
+		same := true
+		for i := range have.Refs {
+			same = same && have.Refs[i] == want.Refs[i]
+		}
+		if !same {
+			continue
+		}
+		b.known[id] = true
+		if err := b.copyRecycled(ctx, recycleRow{id: id, kind: "space", dirs: `["space"]`}); err != nil {
+			return "", err
+		}
+		return id, nil
+	}
+	return "", nil
+}
+
+func (b *builder) copyRecycled(ctx context.Context, r recycleRow) error {
+	id := r.id
 	if !safeID.MatchString(id) {
 		b.warn("recycle item %q has no usable id", id)
 		return nil
 	}
 	git := filepath.Join(b.o.Data, "recycle", id, "space", ".git")
 	if !isDir(git) {
-		return nil // an item that holds no space (a person, an organisation), or one not moved yet
+		if r.kind == "space" && strings.Contains(r.dirs, `"space"`) {
+			b.warn("recycle item %s should hold a space and its directory is not on disk", id)
+		}
+		return nil // an item that holds no space (a person, an organisation)
 	}
 	info, err := copyRepo(ctx, b.z, b.copier, git, "recycle/"+id, b.o.repoHooks)
+	if errors.Is(err, errRepoGone) {
+		b.warn("recycle item %s moved away while it was copied (restored or purged): it is not in the backup", id)
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("recycle item %s: %w", id, err)
 	}
@@ -483,7 +593,7 @@ func (b *builder) copyRecycled(ctx context.Context, id string) error {
 // putIndex adds an index database as a consistent copy (VACUUM INTO), since the
 // space's own file may be written while it is read.
 func (b *builder) putIndex(name, path string) error {
-	dir, err := os.MkdirTemp("", "petalbook-backup-")
+	dir, err := os.MkdirTemp(b.tmpBase, ".petalbook-backup-tmp-")
 	if err != nil {
 		return err
 	}
@@ -504,8 +614,15 @@ func (b *builder) putIndex(name, path string) error {
 }
 
 func vacuumInto(src, dst string) error {
-	u := "file:" + filepath.ToSlash(src) + "?mode=ro&_pragma=busy_timeout(10000)"
-	db, err := sql.Open("sqlite", u)
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout(10000)")
+	abs, err := filepath.Abs(src)
+	if err != nil {
+		return err
+	}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
+	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return err
 	}
@@ -555,6 +672,9 @@ func (b *builder) summary(m *Manifest, path string) {
 		len(m.Tables), t.Rows, t.Spaces, t.Recycled, t.Evicted, t.Referenced, t.Files, t.Bytes)
 	for _, s := range m.Missing {
 		fmt.Fprintln(w, "missing:", s)
+	}
+	for _, s := range m.Warnings {
+		fmt.Fprintln(w, "warning:", s)
 	}
 	fmt.Fprintln(w, "notice:", KeyNotice)
 }

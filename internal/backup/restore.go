@@ -40,6 +40,8 @@ type RestoreOptions struct {
 	// afterRename is a test seam: it runs once the directory is in place and the
 	// marker is still there; an error stops the restore at that point.
 	afterRename func() error
+	// onStage is a test seam: it is told where the directory is built.
+	onStage func(stage string)
 }
 
 func (o *RestoreOptions) say(format string, a ...any) {
@@ -77,35 +79,58 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 		return nil, err
 	}
 	dbTarget, dbInStage := o.Database, o.Database == ""
-	if dbInStage {
-		dbTarget = filepath.Join(final, "petalbook.db") // checked above to be empty
-	} else if err := store.CheckEmptyTarget(ctx, dbTarget); err != nil {
-		return nil, err
+	if !dbInStage {
+		if err := store.CheckEmptyTarget(ctx, dbTarget); err != nil {
+			return nil, err
+		}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+	// The directory is made now and kept by the lock and the marker from the start, so
+	// that nothing can start in it while it is filled; the files are built in a
+	// directory inside it (the same file system, so that the last step is renames)
+	// and moved up when whole.
+	_, existed := os.Stat(final)
+	createdFinal := existed != nil
+	if err := os.MkdirAll(final, 0o755); err != nil {
 		return nil, err
 	}
+	release, err := datalock.Acquire(ctx, final, 0, nil)
+	if err != nil {
+		if createdFinal {
+			os.Remove(final)
+		}
+		return nil, err
+	}
+	marker := filepath.Join(final, RestoringMarker)
 	var rnd [6]byte
 	rand.Read(rnd[:])
-	stage := final + ".restoring-" + hex.EncodeToString(rnd[:])
+	stage := filepath.Join(final, ".restoring-"+hex.EncodeToString(rnd[:]))
+	moved := false
+	defer func() {
+		if moved {
+			release()
+			return
+		}
+		// Nothing of the restore stays: the directory is as it was found.
+		os.RemoveAll(stage)
+		os.Remove(marker)
+		os.Remove(filepath.Join(final, datalock.FileName))
+		release()
+		if createdFinal {
+			os.Remove(final)
+		}
+	}()
+	if err := os.WriteFile(marker, []byte("this restore has not finished; the server will not start here\n"), 0o600); err != nil {
+		return nil, err
+	}
 	if err := os.Mkdir(stage, 0o755); err != nil {
 		return nil, err
 	}
-	moved := false
-	defer func() {
-		if !moved {
-			os.RemoveAll(stage)
-		}
-	}()
-	release, err := datalock.Acquire(ctx, stage, 0, nil)
-	if err != nil {
-		return nil, err
+	if o.onStage != nil {
+		o.onStage(stage)
 	}
-	defer release()
-	marker := filepath.Join(stage, RestoringMarker)
-	if err := os.WriteFile(marker, []byte("this restore has not finished; the server will not start here\n"), 0o600); err != nil {
-		return nil, err
+	if dbInStage {
+		dbTarget = filepath.Join(stage, "petalbook.db")
 	}
 
 	if err := extractFiles(ctx, a, stage, &o); err != nil {
@@ -126,8 +151,7 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 
 	var st *store.Store
 	if dbInStage {
-		target := filepath.Join(stage, "petalbook.db")
-		if st, err = store.OpenForRestore(ctx, target); err != nil {
+		if st, err = store.OpenForRestore(ctx, dbTarget); err != nil {
 			return nil, err
 		}
 		o.say("loading %d tables", len(m.Tables))
@@ -136,19 +160,16 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 		if err != nil {
 			return nil, err
 		}
-		if err := os.Remove(marker); err != nil {
-			return nil, err
-		}
 	} else if st, err = store.OpenForRestore(ctx, dbTarget); err != nil {
 		return nil, err
 	} else {
 		defer st.Close()
 	}
 
-	if err := moveInto(stage, final); err != nil {
-		return nil, err
+	moved = true // from here a failure leaves the marker
+	if err := moveUp(stage, final); err != nil {
+		return nil, fmt.Errorf("%w (%s keeps its %s marker)", err, final, RestoringMarker)
 	}
-	moved = true
 	if o.afterRename != nil {
 		if err := o.afterRename(); err != nil {
 			return nil, err
@@ -159,9 +180,9 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 		if err := loadDatabase(ctx, a, st, o.Now()); err != nil {
 			return nil, fmt.Errorf("%w (the directory %s keeps its %s marker: a server will not start on it; remove it and make the database empty to try again)", err, final, RestoringMarker)
 		}
-		if err := os.Remove(filepath.Join(final, RestoringMarker)); err != nil {
-			return nil, err
-		}
+	}
+	if err := os.Remove(marker); err != nil {
+		return nil, err
 	}
 	syncDir(final)
 	o.say("restored %d spaces, %d from the recycle bin, %d evicted, into %s", m.Totals.Spaces, m.Totals.Recycled, m.Totals.Evicted, final)
@@ -209,31 +230,18 @@ func checkEmptyDir(dir string) error {
 	return nil
 }
 
-// moveInto puts the staged directory in place: a rename, or, where the place
-// exists and cannot be replaced (a mount point), its entries one by one with the
-// marker first.
-func moveInto(stage, final string) error {
-	if _, err := os.Lstat(final); errors.Is(err, fs.ErrNotExist) {
-		return os.Rename(stage, final)
-	}
-	if err := os.Rename(stage, final); err == nil {
-		return nil
-	}
+// moveUp moves what was built in stage up into final, which holds the lock file
+// and the marker (left where they are), and removes stage.
+func moveUp(stage, final string) error {
 	ents, err := os.ReadDir(stage)
 	if err != nil {
 		return err
 	}
-	names := []string{RestoringMarker}
 	for _, e := range ents {
-		if e.Name() != RestoringMarker {
-			names = append(names, e.Name())
-		}
-	}
-	for _, n := range names {
-		if _, err := os.Lstat(filepath.Join(stage, n)); errors.Is(err, fs.ErrNotExist) {
+		if e.Name() == RestoringMarker || e.Name() == datalock.FileName {
 			continue
 		}
-		if err := os.Rename(filepath.Join(stage, n), filepath.Join(final, n)); err != nil {
+		if err := os.Rename(filepath.Join(stage, e.Name()), filepath.Join(final, e.Name())); err != nil {
 			return err
 		}
 	}
@@ -261,7 +269,7 @@ func safeRel(rel string) bool {
 }
 
 // fileRoots are the places a plain file of a backup may be restored into.
-var fileRoots = map[string]bool{secret.FileName: true, "lost-git": true, "known_hosts": true, "drop": true, "feedback": true}
+var fileRoots = map[string]bool{secret.FileName: true, "lost-git": true, "known_hosts": true, "avatars": true, "drop": true, "feedback": true}
 
 // extractFiles writes the plain files, and the indexes of evicted spaces.
 func extractFiles(ctx context.Context, a *archive, stage string, o *RestoreOptions) error {

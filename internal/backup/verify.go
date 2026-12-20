@@ -2,10 +2,12 @@ package backup
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"io"
+	"sort"
 	"strings"
 
 	"petalbook.app/server/internal/store"
@@ -160,18 +162,19 @@ func scanLoose(r io.Reader, want, found map[string]bool) error {
 	}
 }
 
-// scanIdx reads a pack index (version 2) and notes which of the wanted objects it
-// lists: its sorted name table is searched, not the pack.
+// scanIdx reads a pack index (version 2) as a stream and notes which of the wanted
+// objects it lists: the sorted name table is walked once against the sorted wanted
+// ids, and the rest is read past (so that the entry's checksum is checked), never
+// held in memory.
 func scanIdx(r io.Reader, want, found map[string]bool) error {
-	data, err := io.ReadAll(r)
-	if err != nil {
-		return err
-	}
+	br := bufio.NewReaderSize(r, 1<<20)
 	const head = 8 + 256*4
-	if len(data) < head || string(data[:4]) != "\377tOc" || binary.BigEndian.Uint32(data[4:8]) != 2 {
+	var h [head]byte
+	if _, err := io.ReadFull(br, h[:]); err != nil || string(h[:4]) != "\377tOc" || binary.BigEndian.Uint32(h[4:8]) != 2 {
 		return invalid("a pack index is not of version 2")
 	}
-	n := int(binary.BigEndian.Uint32(data[head-4 : head]))
+	n := int64(binary.BigEndian.Uint32(h[head-4:]))
+	var raws [][]byte
 	for oid := range want {
 		if found[oid] {
 			continue
@@ -180,35 +183,26 @@ func scanIdx(r io.Reader, want, found map[string]bool) error {
 		if err != nil || len(raw) == 0 {
 			return invalid("an object id %q", oid)
 		}
-		if head+n*len(raw) > len(data) {
-			return invalid("a pack index is cut off")
-		}
-		lo, hi := 0, n
-		for lo < hi {
-			mid := (lo + hi) / 2
-			at := head + mid*len(raw)
-			switch c := compareBytes(data[at:at+len(raw)], raw); {
-			case c == 0:
-				found[oid] = true
-				lo, hi = 0, 0
-			case c < 0:
-				lo = mid + 1
-			default:
-				hi = mid
+		raws = append(raws, raw)
+	}
+	sort.Slice(raws, func(i, j int) bool { return bytes.Compare(raws[i], raws[j]) < 0 })
+	if len(raws) > 0 {
+		size := len(raws[0])
+		buf := make([]byte, size)
+		j := 0
+		for i := int64(0); i < n && j < len(raws); i++ {
+			if _, err := io.ReadFull(br, buf); err != nil {
+				return invalid("a pack index is cut off")
+			}
+			for j < len(raws) && (len(raws[j]) != size || bytes.Compare(raws[j], buf) < 0) {
+				j++
+			}
+			if j < len(raws) && bytes.Equal(raws[j], buf) {
+				found[hex.EncodeToString(buf)] = true
+				j++
 			}
 		}
 	}
-	return nil
-}
-
-func compareBytes(a, b []byte) int {
-	for i := range a {
-		if a[i] != b[i] {
-			if a[i] < b[i] {
-				return -1
-			}
-			return 1
-		}
-	}
-	return 0
+	_, err := io.Copy(io.Discard, br)
+	return err
 }

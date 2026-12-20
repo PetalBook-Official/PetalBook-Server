@@ -82,6 +82,7 @@ type Manifest struct {
 	Evicted    []string    `json:"evicted,omitempty"`    // ids of spaces whose index is in the backup
 	Referenced []string    `json:"referenced,omitempty"` // ids of spaces whose content is on their remote only
 	Missing    []string    `json:"missing,omitempty"`    // what the database names and the disk no longer had
+	Warnings   []string    `json:"warnings,omitempty"`   // what the person making the backup should know (the key)
 	Totals     Totals      `json:"totals"`
 	Key        KeyInfo     `json:"key"`
 	Started    string      `json:"started"`

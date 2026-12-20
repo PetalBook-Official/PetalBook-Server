@@ -156,7 +156,7 @@ func TestRestoreRoundTrip(t *testing.T) {
 				t.Errorf("index of the evicted space: %q %v", body, err)
 			}
 			idx.Close()
-			for rel, want := range map[string]string{"drop/D1": "bytes", "known_hosts/S1": "host ssh-ed25519 AAAA\n", "lost-git/L1/HEAD": "ref: refs/heads/main\n"} {
+			for rel, want := range map[string]string{"drop/D1": "bytes", "known_hosts/S1": "host ssh-ed25519 AAAA\n", "lost-git/L1/HEAD": "ref: refs/heads/main\n", "avatars/users/U1.png": "\x89PNG avatar", "avatars/tenants/T1.webp": "RIFF avatar"} {
 				if b, err := os.ReadFile(filepath.Join(data, rel)); err != nil || string(b) != want {
 					t.Errorf("%s: %q %v", rel, b, err)
 				}
@@ -535,5 +535,64 @@ func TestCreateOffline(t *testing.T) {
 	}
 	if m.Mode != "offline" {
 		t.Errorf("mode %s", m.Mode)
+	}
+}
+
+// The directory is built inside the target, on its own file system, and the
+// marker outlives the move: it goes only when everything is in place.
+func TestRestoreStagesInsideTheTargetAndKeepsTheMarkerUntilDone(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, "sqlite")
+	file := filepath.Join(t.TempDir(), "site.zip")
+	if _, err := Create(context.Background(), s.options(file)); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(t.TempDir(), "data")
+	var stage string
+	var markerAtMove bool
+	_, err := Restore(context.Background(), file, RestoreOptions{Data: data,
+		onStage: func(p string) { stage = p },
+		afterRename: func() error {
+			_, err := os.Stat(filepath.Join(data, RestoringMarker))
+			markerAtMove = err == nil
+			return nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(stage) != data {
+		t.Errorf("staged in %s, not inside %s", stage, data)
+	}
+	if !markerAtMove {
+		t.Error("the marker was gone before the directory was in place")
+	}
+	if _, err := os.Stat(filepath.Join(data, RestoringMarker)); err == nil {
+		t.Error("marker left")
+	}
+	if ents, _ := filepath.Glob(filepath.Join(data, ".restoring-*")); len(ents) != 0 {
+		t.Errorf("staging left: %v", ents)
+	}
+	// A failed restore into an empty directory that exists leaves it as it was.
+	bad := filepath.Join(t.TempDir(), "bad.zip")
+	rewrite(t, file, bad, func(n string, d []byte) []byte {
+		if n == "db/spaces.rows" {
+			d[len(d)/2] ^= 0xff
+		}
+		return d
+	})
+	empty := t.TempDir()
+	if _, err := Restore(context.Background(), bad, RestoreOptions{Data: empty}); err == nil {
+		t.Fatal("a damaged backup was restored")
+	}
+	if ents, _ := os.ReadDir(empty); len(ents) != 0 {
+		t.Errorf("a failed restore left %v", ents)
+	}
+	// ...and into one that does not exist, nothing is made.
+	gone := filepath.Join(t.TempDir(), "new")
+	if _, err := Restore(context.Background(), bad, RestoreOptions{Data: gone}); err == nil {
+		t.Fatal("restored")
+	}
+	if _, err := os.Stat(gone); err == nil {
+		t.Error("a failed restore made the directory")
 	}
 }
