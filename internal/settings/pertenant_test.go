@@ -2,6 +2,7 @@ package settings_test
 
 import (
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -467,6 +468,50 @@ func TestASiteValueAboveItsOwnMaxIsRefused(t *testing.T) {
 		if err := s.SetTenant(ctx, ten, k, settings.Change{Site: true, HasSiteRule: true,
 			SiteRule: &settings.Rule{Value: int64(12), Lower: &settings.Lower{Mode: settings.Restrict, Max: ptr(int64(12))}}}); err != nil {
 			t.Fatalf("the rule at its max: %v", err)
+		}
+	})
+}
+
+// A computation that began before a write and finishes after a later one has
+// cached the values the write made does not put its older snapshot in their
+// place: the newer one stays, and the next read is answered from the cache.
+// (The older one was never taken for current, but the newer one was lost, and
+// the next read went to the database: where another process had changed the
+// rows meanwhile, it saw that change before settings_rev said so.)
+func TestASlowerComputationDoesNotReplaceANewerSnapshot(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		s := setupTwo(t, st)
+		for _, tenant := range []string{"", ten} {
+			var computes atomic.Int64
+			entered, release := make(chan struct{}), make(chan struct{})
+			var slow atomic.Bool
+			slow.Store(true)
+			s.SetOnCompute(func(string) {
+				computes.Add(1)
+				if slow.CompareAndSwap(true, false) {
+					close(entered)
+					<-release
+				}
+			})
+			done := make(chan error, 1)
+			go func() { _, err := s.For(ctx, tenant); done <- err }()
+			<-entered // its generations are read: they are the ones before the write
+			s.Invalidate()
+			if _, err := s.For(ctx, tenant); err != nil { // the newer snapshot, cached
+				t.Fatal(err)
+			}
+			close(release)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			n := computes.Load()
+			if _, err := s.For(ctx, tenant); err != nil {
+				t.Fatal(err)
+			}
+			if computes.Load() != n {
+				t.Fatalf("tenant %q: the slower computation replaced the newer snapshot", tenant)
+			}
+			s.SetOnCompute(nil)
 		}
 	})
 }
