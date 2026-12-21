@@ -76,3 +76,6 @@ func (s *Store) ForgetNoted() {
 	s.people.active, s.people.counted, s.people.wrote = nil, nil, nil
 	s.people.mu.Unlock()
 }
+
+// RoleNameClash is roleNameClash: what a unique violation of a role's write is reported as.
+var RoleNameClash = roleNameClash

@@ -561,6 +561,11 @@ func TestSAMLSingleLogoutOfAnOrganisationsProviderIsAuditedInIt(t *testing.T) {
 		f.admB.do("POST", providersPath(f.tenB), b).want(t, 201, "")
 		idp.learn(t, f.admB, slug)
 		a.clock.Advance(time.Since(a.clock.Now())) // the request is stamped with the real time
+		// The jump ends the sessions made at the fixture's time once the real date is far enough past it (30
+		// days, from 2026-12-21): the administrators sign in again.
+		f.admB, f.admC = a.newClient(""), a.newClient("")
+		f.admB.do("POST", "/api/login", map[string]any{"identifier": "adm-b", "password": pw}).want(t, 200, "")
+		f.admC.do("POST", "/api/login", map[string]any{"identifier": "adm-c", "password": pw}).want(t, 200, "")
 		browser := a.newClient("")
 		req := idp.logout("nobody-here")
 		req.dest = testPublic + "/api/auth/saml/" + slug + "/slo"

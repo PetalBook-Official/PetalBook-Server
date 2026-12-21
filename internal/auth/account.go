@@ -941,7 +941,7 @@ func (s *Service) CreateInvite(ctx context.Context, actor store.User, access aut
 		}
 	}
 	for attempt := 0; ; attempt++ {
-		inv.ID = s.newID()
+		inv.ID = s.newRowID()
 		err := store.InsertInvite(ctx, s.st.Q(), inv)
 		if err == nil {
 			break
