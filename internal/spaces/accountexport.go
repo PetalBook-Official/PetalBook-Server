@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/lowprio"
 	"petalbook.app/server/internal/perm"
@@ -83,7 +82,7 @@ func (m *Manager) StartAccountExport(ctx context.Context, by, byName string, gat
 	if err != nil {
 		return nil, err
 	}
-	return m.runner().Enqueue(ctx, store.Job{ID: page.NewID(now), TenantID: store.DefaultTenantID, Kind: store.JobExport, Subject: store.ExportSubjectAccount,
+	return m.runner().Enqueue(ctx, store.Job{ID: store.NewJobID(now), TenantID: store.DefaultTenantID, Kind: store.JobExport, Subject: store.ExportSubjectAccount,
 		MadeBy: by, MadeByName: byName, Capacity: store.MemberCapacity, Params: params, Total: 1})
 }
 
