@@ -522,6 +522,7 @@ func New(opt Options) *Handler {
 	s.jobs.Register(store.JobAuditPurge, auditPurgeKind{s})
 	s.jobs.Register(store.JobTenantMove, tenantMoveKind{s: s})
 	s.jobs.Register(store.JobTenantMerge, tenantMoveKind{s: s, merge: true})
+	s.jobs.Register(accountDeleteKind, accountDeleteJob{s})
 	if opt.Spaces != nil && opt.Store != nil {
 		// The exports, the actions of the recycle bin and the moves of
 		// attachments run on the same runner.
@@ -531,6 +532,10 @@ func New(opt Options) *Handler {
 		opt.Spaces.SetAutoCleanRule(s.autoCleanRule)
 	}
 	s.jobs.Start()
+	if !s.single && s.auth != nil && opt.Spaces != nil && opt.Store != nil {
+		// The deletions of accounts that are due (accountdeletion.go): at the start, then hourly.
+		s.goBg(s.runAccountDeletions)
+	}
 	s.startPublic()
 	s.bindDailySettings()
 	s.bindWelcome()

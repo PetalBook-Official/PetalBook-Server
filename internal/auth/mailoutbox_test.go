@@ -14,7 +14,8 @@ import (
 func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	t.Parallel()
 	want := []string{mail.KindJoinApproved, mail.KindJoinDenied, mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,
-		mail.KindAccountNotice, mail.KindStorageAlert, mail.KindStorageWaitsAlert, mail.KindQuotaNear, mail.KindQuotaOver, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary, mail.KindTermsChanged}
+		mail.KindAccountNotice, mail.KindStorageAlert, mail.KindStorageWaitsAlert, mail.KindQuotaNear, mail.KindQuotaOver, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary, mail.KindTermsChanged,
+		mail.KindAccountDeletionScheduled, mail.KindAccountDeletionCancelled, mail.KindAccountDeletionBlocked, mail.KindAccountDeleted}
 	var got []string
 	for _, k := range mail.Kinds {
 		if mailKinds[k].durable {

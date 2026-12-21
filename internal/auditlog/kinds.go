@@ -127,6 +127,11 @@ var registered = []Kind{
 	// A person set or removed their picture (3.9).
 	{Name: "avatar_changed", Category: Admin},
 	{Name: "user_deleted", Category: Admin},
+	// A person's deletion of their own account (docs/api.md, "Deleting your own account"): asked for (in 7 days or
+	// now), cancelled by a sign-in, and refused when due by a blocker. Carrying it out writes user_deleted (self).
+	{Name: "account_deletion_scheduled", Category: Admin},
+	{Name: "account_deletion_cancelled", Category: Admin},
+	{Name: "account_deletion_blocked", Category: Admin},
 	{Name: "user_restored", Category: Admin},
 	{Name: "user_purged", Category: Admin},
 	{Name: "member_changed", SensitiveIf: adminRoleMoved, Category: Admin},

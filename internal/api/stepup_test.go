@@ -56,6 +56,7 @@ var highRisk = map[string]string{
 	"DELETE /api/account/emails/{email}":                                     "always",
 	"POST /api/account/tokens":                                               "always",
 	"POST /api/account/export":                                               "always",
+	"POST /api/account/deletion":                                             "always",
 	"POST /api/admin/exports":                                                "always",
 	"PUT /api/admin/tenants/{tenant}/members/{id}/emergency":                 "always",
 	"DELETE /api/admin/tenants/{tenant}/providers/{id}":                      "always",
