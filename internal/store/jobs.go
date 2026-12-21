@@ -134,7 +134,7 @@ func InsertJob(ctx context.Context, q Q, j Job) error {
 // the site's jobs (SiteOnly).
 func GetJob(ctx context.Context, q Q, sc Scope, id string) (*Job, error) {
 	cond, args := sc.cond("tenant_id")
-	if !sc.all {
+	if !sc.all && !sc.siteJobs {
 		cond += " AND site_only = 0"
 	}
 	return scanJob(q.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE id = ? AND `+cond, append([]any{id}, args...)...))
@@ -145,7 +145,7 @@ func (sc Scope) Sees(j *Job) bool {
 	if sc.all {
 		return true
 	}
-	return sc.tenant != "" && j.TenantID == sc.tenant && !j.SiteOnly
+	return sc.tenant != "" && j.TenantID == sc.tenant && (!j.SiteOnly || sc.siteJobs)
 }
 
 // ActiveJobs returns the queued and running jobs, oldest first. It reads
@@ -281,7 +281,7 @@ func DeleteJob(ctx context.Context, q Q, id string) error {
 // jobCond is which jobs the scope sees (as GetJob has it).
 func jobCond(sc Scope) (string, []any) {
 	cond, args := sc.cond("tenant_id")
-	if !sc.all {
+	if !sc.all && !sc.siteJobs {
 		cond += " AND site_only = 0"
 	}
 	return cond, args
