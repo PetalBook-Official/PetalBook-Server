@@ -50,6 +50,19 @@ func restoreRepo(ctx context.Context, dir string, info *RepoInfo, src repoSource
 	if info.HeadOID != "" && !oidText.MatchString(info.HeadOID) {
 		return fmt.Errorf("%s: a damaged HEAD", info.Prefix)
 	}
+	// HEAD on a branch is the branch's commit: the reset to HEAD below must not
+	// move the branch the restore makes.
+	if info.HeadRef != "" && info.HeadOID != "" {
+		var branch string
+		for _, o := range info.Refs {
+			if o[0] == info.HeadRef {
+				branch = o[1]
+			}
+		}
+		if branch != info.HeadOID {
+			return fmt.Errorf("%s: a damaged HEAD: it is at %s, but %s is at %q", info.Prefix, info.HeadOID, info.HeadRef, branch)
+		}
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

@@ -148,10 +148,10 @@ func (c *countWriter) Write(p []byte) (int, error) {
 // output is where the ZIP goes: stdout, or a file that is made whole beside its
 // final name and moved into place when it is complete.
 type output struct {
-	w     io.Writer
-	f     *os.File // nil for a stream
-	tmp   string
-	final string
+	w         io.Writer
+	f         *os.File // nil for a stream
+	tmp       string
+	final     string
 	overwrite bool
 }
 

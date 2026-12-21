@@ -63,7 +63,7 @@ func newBackupCreate() *cobra.Command {
 	var (
 		data, database, out string
 		offline, fast       bool
-		overwrite, quiet        bool
+		overwrite, quiet    bool
 		lockWait            time.Duration
 	)
 	cmd := &cobra.Command{

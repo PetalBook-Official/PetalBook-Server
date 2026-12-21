@@ -521,3 +521,37 @@ func TestCopyRepoVanishingBeforeTheRefsIsGone(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// An archive whose HEAD commit is not the value of the branch HEAD names (a
+// damaged or edited one) is refused: the reset to HEAD would otherwise move the
+// branch the restore has just made.
+func TestRestoreRepoRefusesHeadThatDisagreesWithItsBranch(t *testing.T) {
+	needGit(t)
+	t.Parallel()
+	src := newRepo(t)
+	commitFile(t, src, "a.md", "one")
+	first := g(t, src, "rev-parse", "HEAD")
+	commitFile(t, src, "a.md", "two")
+	sink := newMemSink()
+	info, err := copyRepo(context.Background(), sink, testCopier(), filepath.Join(src, ".git"), "spaces/S1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, edit := range map[string]func(*RepoInfo){
+		"older commit":   func(i *RepoInfo) { i.HeadOID = first },
+		"missing branch": func(i *RepoInfo) { i.HeadRef = "refs/heads/gone" },
+	} {
+		bad := *info
+		bad.Refs = append([][2]string(nil), info.Refs...)
+		edit(&bad)
+		out := filepath.Join(t.TempDir(), "restored")
+		err := restoreRepo(context.Background(), out, &bad, sink.source(info.Prefix), false)
+		if err == nil || !strings.Contains(err.Error(), "HEAD") {
+			msg := ""
+			if _, statErr := os.Stat(filepath.Join(out, ".git")); statErr == nil {
+				msg = " (main is at " + g(t, out, "rev-parse", "refs/heads/main") + ")"
+			}
+			t.Errorf("%s: restored with %v%s", name, err, msg)
+		}
+	}
+}
