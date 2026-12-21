@@ -3,6 +3,7 @@ package mail
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // A link that proves an address says which account it is for; the claim of an
@@ -50,5 +51,56 @@ func TestVerifyMessagesNameTheAccount(t *testing.T) {
 	// Without an account (a registration's own address) nothing is made up.
 	if m := Render(KindVerify, "en-US", Vars{Site: "s", Email: "a@b.test", Hours: 1}); strings.Contains(m.Text, "()") {
 		t.Errorf("%q", m.Text)
+	}
+}
+
+// The reminder email: one reminder says its title, space and time in the person's zone and leads to the page; several
+// are one email listing them; both carry the footer that says why it was sent, in both languages.
+func TestTodoReminderMessages(t *testing.T) {
+	t.Parallel()
+	zone, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC).In(zone)
+	list := "https://pb.example.test/todos"
+	one := Vars{Site: "pb", Todo: &TodoMail{List: list, Items: []TodoItem{{Title: "Pay the water bill", Space: "Home", At: at, Zone: "Asia/Shanghai", Link: "https://pb.example.test/s/S1/p/P1"}}}}
+	for lang, want := range map[string][]string{
+		"en-US": {"Reminder: Pay the water bill", "Home · Tue, 22 Dec 2026, 09:00 (Asia/Shanghai)", "Open the page: https://pb.example.test/s/S1/p/P1", "Manage reminders: " + list},
+		"zh-CN": {"提醒：Pay the water bill", "Home · 2026年12月22日 周二 09:00（Asia/Shanghai）", "打开页面: https://pb.example.test/s/S1/p/P1", "管理提醒：" + list},
+	} {
+		m := Render(KindTodoReminder, lang, one)
+		if m.Subject != want[0] {
+			t.Errorf("%s: subject %q", lang, m.Subject)
+		}
+		for _, w := range want[1:] {
+			if !strings.Contains(m.Text, w) {
+				t.Errorf("%s: no %q in %q", lang, w, m.Text)
+			}
+		}
+		if !strings.Contains(m.HTML, `<a href="https://pb.example.test/s/S1/p/P1">`) || strings.Contains(m.Text, "#") {
+			t.Errorf("%s: %q", lang, m.HTML)
+		}
+	}
+	// A page that is gone says so and leads to the list; with no page the link is the list.
+	gone := Vars{Todo: &TodoMail{List: list, Items: []TodoItem{{Title: "x", At: at, Link: list, PageGone: true}}}}
+	if m := Render(KindTodoReminder, "en-US", gone); !strings.Contains(m.Text, "This page was deleted.") || strings.Contains(m.Text, "/s/") {
+		t.Errorf("%q", m.Text)
+	}
+	if m := Render(KindTodoReminder, "zh-CN", gone); !strings.Contains(m.Text, "此页面已被删除。") {
+		t.Errorf("%q", m.Text)
+	}
+	// Several: one email with each, "and N more".
+	many := Vars{Todo: &TodoMail{List: list, More: 3, Items: []TodoItem{{Title: "a", At: at, Link: list}, {Title: "b", Space: "Work", At: at, Link: list}}}}
+	for lang, want := range map[string][]string{"en-US": {"5 reminders", "and 3 more."}, "zh-CN": {"5 条提醒", "另有 3 条。"}} {
+		m := Render(KindTodoReminder, lang, many)
+		if m.Subject != want[0] || !strings.Contains(m.Text, want[1]) || !strings.Contains(m.Text, "Work ·") || strings.Count(m.Text, list) != 2 {
+			t.Errorf("%s: %q %q", lang, m.Subject, m.Text)
+		}
+	}
+	// Nothing in it needs a title that is HTML to be safe.
+	h := Vars{Todo: &TodoMail{List: list, Items: []TodoItem{{Title: "<b>x</b>", At: at, Link: list}}}}
+	if m := Render(KindTodoReminder, "en-US", h); strings.Contains(m.HTML, "<b>x</b>") {
+		t.Errorf("%q", m.HTML)
 	}
 }

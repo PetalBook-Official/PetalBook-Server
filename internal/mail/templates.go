@@ -108,6 +108,7 @@ type Vars struct {
 	Scope    string // quota_near, quota_over: person (the person's own limit) or tenant (the organisation's total)
 	Limit    int64  // quota_near, quota_over: the limit and what is used (bytes for bytes)
 	Used     int64
+	Todo     *TodoMail // todo_reminder: the reminders
 }
 
 // The Vars.What of KindAccountNotice, one per high-risk action of an account.
@@ -150,8 +151,10 @@ type body struct {
 	subject string
 	paras   []string
 	link    string // the first link, as a line of its own
-	links   []Link
-	foot    string
+	// linkLabel, when set, is the words the link has in the HTML part (a button's text); the text part says them before it.
+	linkLabel string
+	links     []Link
+	foot      string
 }
 
 // Render builds a message of the kind in the language.
@@ -162,7 +165,10 @@ func Render(kind, lang string, v Vars) Message {
 		text.WriteString(p + "\n\n")
 		ht.WriteString("<p>" + html.EscapeString(p) + "</p>\n")
 	}
-	if b.link != "" {
+	if b.link != "" && b.linkLabel != "" {
+		text.WriteString(b.linkLabel + ": " + b.link + "\n\n")
+		ht.WriteString(`<p><a href="` + html.EscapeString(b.link) + `">` + html.EscapeString(b.linkLabel) + "</a></p>\n")
+	} else if b.link != "" {
 		text.WriteString(b.link + "\n\n")
 		ht.WriteString(`<p><a href="` + html.EscapeString(b.link) + `">` + html.EscapeString(b.link) + "</a></p>\n")
 	}
@@ -178,6 +184,9 @@ func Render(kind, lang string, v Vars) Message {
 }
 
 func templates(kind, lang string, v Vars) body {
+	if kind == KindTodoReminder {
+		return todoBody(lang, v)
+	}
 	for _, t := range locale.Fallback(lang, "") {
 		if set, ok := templateSets[t]; ok {
 			return set(kind, v)
