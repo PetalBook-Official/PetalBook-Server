@@ -61,10 +61,14 @@ func needGit(t *testing.T) {
 }
 
 // g runs git in dir for a test, with a fixed identity and nothing from the user's configuration.
+// Automatic maintenance is off: newer Git repacks geometrically after a commit
+// (often in the background), which merges the packs a test built one by one.
 func g(t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
+		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
 		"GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -93,6 +97,30 @@ func newRepo(t testing.TB) string {
 }
 
 func testCopier() *copier { return newCopier(context.Background(), nil) }
+
+// needPacks fails the test unless the repository has exactly n packs and, when
+// loose is set, at least one loose object: the hooks of a test count on them.
+func needPacks(t *testing.T, work string, n int, loose bool) {
+	t.Helper()
+	objects := filepath.Join(work, ".git", "objects")
+	idx, err := filepath.Glob(filepath.Join(objects, "pack", "pack-*.idx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(idx) != n {
+		t.Fatalf("the test repository has %d packs, want %d (git %s)", len(idx), n, g(t, work, "version"))
+	}
+	if !loose {
+		return
+	}
+	dirs, err := filepath.Glob(filepath.Join(objects, "[0-9a-f][0-9a-f]", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) == 0 {
+		t.Fatalf("the test repository has no loose objects (git %s)", g(t, work, "version"))
+	}
+}
 
 // restoredMatches copies dir's repository, restores it elsewhere and checks it
 // holds info's HEAD, passes fsck, and has the work tree at HEAD.
@@ -364,6 +392,7 @@ func TestCopyRepoThatMovesAwayIsReportedGone(t *testing.T) {
 				g(t, src, "repack", "-d", "-q") // each into a pack of its own
 			}
 			commitFile(t, src, "loose.md", "loose")
+			needPacks(t, src, 2, true)
 			var once sync.Once
 			var packs int
 			move := func() { once.Do(func() { moveAway(t, src) }) }
@@ -488,6 +517,7 @@ func TestCopyRepoSwappedInPlaceIsGone(t *testing.T) {
 		commitFile(t, src, fmt.Sprintf("p%d.md", i), fmt.Sprint(i))
 		g(t, src, "repack", "-d", "-q")
 	}
+	needPacks(t, src, 2, false)
 	var packs int
 	hooks := &repoHooks{beforePack: func(string) {
 		if packs++; packs != 2 {
