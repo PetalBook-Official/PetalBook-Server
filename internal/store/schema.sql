@@ -2118,3 +2118,50 @@ CREATE TABLE drop_prefs (
   user_id     TEXT COLLATE "C" PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   expiry_days BIGINT NOT NULL CHECK (expiry_days IN (0, 1, 7, 30))
 );
+
+-- A person's to-dos (docs/design/milestones/todo-reminders.md). A row belongs to
+-- user_id alone. space_id and page_id point at a page (both NULL / '' for a
+-- to-do with no page); one row per person and page. title is the person's own
+-- text ('' on a page to-do: show the page's title). page_title is the page's
+-- title as last read for this person, shown only while they can read the space.
+-- remind_at is the reminder's time (NULL: none); next_fire is when the
+-- scheduler fires next (NULL: nothing to fire); sort_key orders the open list
+-- the same on both databases (remind_at, or 8e15 for "no time"). tz is the IANA
+-- zone the time was chosen in. rrule is reserved for repeats ('' in step 1).
+-- channels: 1 in-app (always), 2 email, 4 phone push (reserved). rev counts
+-- changes, for clients that edit offline. late is 1 when the last firing was
+-- more than an hour late (so it went in-app only); lost_at is when the person
+-- was first found unable to read the space.
+CREATE TABLE todos (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  user_id    TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  space_id   TEXT COLLATE "C" REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  title      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  page_title TEXT COLLATE "C" NOT NULL DEFAULT '',
+  remind_at  BIGINT,
+  next_fire  BIGINT,
+  sort_key   BIGINT NOT NULL,
+  tz         TEXT COLLATE "C" NOT NULL DEFAULT '',
+  rrule      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  channels   BIGINT NOT NULL DEFAULT 1,
+  done_at    BIGINT,
+  fired_at   BIGINT,
+  lost_at    BIGINT,
+  late       BIGINT NOT NULL DEFAULT 0,
+  rev        BIGINT NOT NULL DEFAULT 1,
+  created    BIGINT NOT NULL,
+  updated    BIGINT NOT NULL,
+  CHECK ((space_id IS NULL AND page_id = '') OR (space_id IS NOT NULL AND page_id <> ''))
+);
+-- The scheduler: what is due, in time order (only rows with something to fire).
+CREATE INDEX todos_due ON todos(next_fire) WHERE next_fire IS NOT NULL;
+-- The person's open list and its count, by keyset (sort_key, id).
+CREATE INDEX todos_open ON todos(user_id, sort_key, id) WHERE done_at IS NULL;
+-- The person's done list, newest first, and its trimming.
+CREATE INDEX todos_done ON todos(user_id, done_at DESC, id) WHERE done_at IS NOT NULL;
+-- One row per person and page; also the page header's lookup and the cascade
+-- of a deleted space. Rows with no page (space_id NULL) are not constrained.
+CREATE UNIQUE INDEX todos_page ON todos(space_id, page_id, user_id);
+-- The daily pass: rows whose space the person could no longer read.
+CREATE INDEX todos_lost ON todos(lost_at) WHERE lost_at IS NOT NULL;

@@ -1,0 +1,420 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// A person's to-dos (docs/design/milestones/todo-reminders.md, section 2). A row belongs to one person; every
+// function that takes a person finds only their rows, so an id of another person's is the same as one that is gone
+// (ErrNotFound). The scheduler's functions (NextTodoFire, DueTodos, ClaimTodo) take no person: they work across
+// everyone, through the index of what is due.
+
+// The limits and constants of the to-dos.
+const (
+	// TodoMaxOpen is how many open to-dos one person holds; TodoMaxDone how many done ones are kept (marking one done
+	// deletes the oldest past it, in the same transaction).
+	TodoMaxOpen = 1000
+	TodoMaxDone = 200
+	// TodoNoTime is the sort key of an open to-do with no time: after every time that can be set.
+	TodoNoTime = int64(8e15)
+	// TodoMaxTitle is the longest title, in characters.
+	TodoMaxTitle = 200
+	// TodoPage is the most to-dos a list answers; TodoDueMax where the count of what is due stops.
+	TodoPage   = 100
+	TodoDueMax = 100
+	// TodoLostKeep is how long a row whose space the person cannot read is kept.
+	TodoLostKeep = 30 * 24 * time.Hour
+)
+
+// The bits of Todo.Channels.
+const (
+	TodoChannelApp   = 1
+	TodoChannelEmail = 2
+	TodoChannelPush  = 4 // reserved
+)
+
+var (
+	// ErrTodosFull: the person holds TodoMaxOpen open to-dos.
+	ErrTodosFull = errors.New("store: the person has too many open to-dos")
+	// ErrTodoExists: the person has a to-do on the page already.
+	ErrTodoExists = errors.New("store: the person has a to-do on that page")
+	// ErrTodoChanged: the row is not at the revision the change was made from.
+	ErrTodoChanged = errors.New("store: the to-do was changed")
+)
+
+// Todo is one row. A time that is not set is the zero time.
+type Todo struct {
+	ID, UserID string
+	// SpaceID and PageID point at a page; both are empty for a to-do with no page.
+	SpaceID, PageID string
+	Title           string
+	PageTitle       string
+	RemindAt        time.Time
+	// NextFire is when the scheduler fires the row next (zero: nothing to fire).
+	NextFire time.Time
+	TZ       string
+	RRule    string
+	Channels int64
+	DoneAt   time.Time
+	FiredAt  time.Time
+	LostAt   time.Time
+	// Late: the last firing was more than an hour late.
+	Late             bool
+	Rev              int64
+	Created, Updated time.Time
+}
+
+// HasPage says whether the to-do points at a page.
+func (t Todo) HasPage() bool { return t.SpaceID != "" }
+
+// Email says whether the row has the email channel.
+func (t Todo) Email() bool { return t.Channels&TodoChannelEmail != 0 }
+
+// SortKey is the key the open list is ordered by: the time in Unix milliseconds, TodoNoTime for none.
+func (t Todo) SortKey() int64 {
+	if t.RemindAt.IsZero() {
+		return TodoNoTime
+	}
+	return ms(t.RemindAt)
+}
+
+// NewTodoID is an id for a to-do made at t: it sorts by time.
+func NewTodoID(t time.Time) string { return NewNotificationID(t) }
+
+const todoColumns = `t.id, t.user_id, t.space_id, t.page_id, t.title, t.page_title, t.remind_at, t.next_fire, t.tz, t.rrule, t.channels, t.done_at, t.fired_at, t.lost_at, t.late, t.rev, t.created, t.updated`
+
+func scanTodo(sc interface{ Scan(...any) error }) (Todo, error) {
+	var t Todo
+	var space sql.NullString
+	var remind, next, done, fired, lost sql.NullInt64
+	var late, created, updated int64
+	if err := sc.Scan(&t.ID, &t.UserID, &space, &t.PageID, &t.Title, &t.PageTitle, &remind, &next, &t.TZ, &t.RRule, &t.Channels, &done, &fired, &lost, &late, &t.Rev, &created, &updated); err != nil {
+		return Todo{}, err
+	}
+	t.SpaceID = space.String
+	t.RemindAt, t.NextFire, t.DoneAt, t.FiredAt, t.LostAt = nullTime(remind), nullTime(next), nullTime(done), nullTime(fired), nullTime(lost)
+	t.Late, t.Created, t.Updated = late != 0, fromMS(created), fromMS(updated)
+	return t, nil
+}
+
+func nullTime(v sql.NullInt64) time.Time {
+	if !v.Valid {
+		return time.Time{}
+	}
+	return fromMS(v.Int64)
+}
+
+func nullSpace(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
+}
+
+// openTodos counts the person's open to-dos, from the open index (at most TodoMaxOpen entries).
+func openTodos(ctx context.Context, q Q, user string) (n int, err error) {
+	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM todos WHERE user_id = ? AND done_at IS NULL`, user).Scan(&n)
+	return
+}
+
+// InsertTodo adds a row, in one step under the person's lock (their users row; what serialises two connections on
+// PostgreSQL). ErrTodosFull when it is open and the person holds TodoMaxOpen open ones, ErrTodoExists when they have a
+// to-do on the page. A done row is added with the oldest past TodoMaxDone deleted. Nothing is written on a refusal.
+func InsertTodo(ctx context.Context, q Q, t Todo) error {
+	return atomically(ctx, q, func(q Q) error {
+		if err := lockRow(ctx, q, "users", t.UserID); err != nil {
+			return err
+		}
+		if t.DoneAt.IsZero() {
+			n, err := openTodos(ctx, q, t.UserID)
+			if err != nil {
+				return err
+			}
+			if n >= TodoMaxOpen {
+				return ErrTodosFull
+			}
+		}
+		res, err := q.Exec(ctx, `INSERT INTO todos(id, user_id, space_id, page_id, title, page_title, remind_at, next_fire, sort_key, tz, rrule, channels, done_at, fired_at, lost_at, late, rev, created, updated)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (space_id, page_id, user_id) DO NOTHING`,
+			t.ID, t.UserID, nullSpace(t.SpaceID), t.PageID, t.Title, t.PageTitle, nullMS(t.RemindAt), nullMS(t.NextFire), t.SortKey(), t.TZ, t.RRule, t.Channels,
+			nullMS(t.DoneAt), nullMS(t.FiredAt), nullMS(t.LostAt), b2i(t.Late), max(t.Rev, 1), ms(t.Created), ms(t.Updated))
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrTodoExists
+		}
+		if !t.DoneAt.IsZero() {
+			return trimDoneTodos(ctx, q, t.UserID)
+		}
+		return nil
+	})
+}
+
+// trimDoneTodos deletes the person's done rows past the newest TodoMaxDone: one lookup of the last one kept, one range
+// delete, both on todos_done.
+func trimDoneTodos(ctx context.Context, q Q, user string) error {
+	var at int64
+	var id string
+	err := q.QueryRow(ctx, `SELECT done_at, id FROM todos WHERE user_id = ? AND done_at IS NOT NULL ORDER BY done_at DESC, id LIMIT 1 OFFSET ?`, user, TodoMaxDone-1).Scan(&at, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, `DELETE FROM todos WHERE user_id = ? AND done_at IS NOT NULL AND (done_at < ? OR (done_at = ? AND id > ?))`, user, at, at, id)
+	return err
+}
+
+// SaveTodo writes the changed fields of a row that was read as prev: the title, the page title, the time, the next
+// firing, the zone, the channels, done, fired, lost and late, with rev one more. It is one step under the person's
+// lock: ErrTodoChanged when the row is no longer at prev.Rev (or is gone), ErrTodosFull when it was done and is open
+// now and the person holds TodoMaxOpen open ones; a row made done deletes the oldest done ones past TodoMaxDone. The
+// row as it is now is returned.
+func SaveTodo(ctx context.Context, q Q, prev, next Todo) (Todo, error) {
+	var out Todo
+	err := atomically(ctx, q, func(q Q) error {
+		if err := lockRow(ctx, q, "users", prev.UserID); err != nil {
+			return err
+		}
+		if !prev.DoneAt.IsZero() && next.DoneAt.IsZero() {
+			n, err := openTodos(ctx, q, prev.UserID)
+			if err != nil {
+				return err
+			}
+			if n >= TodoMaxOpen {
+				return ErrTodosFull
+			}
+		}
+		res, err := q.Exec(ctx, `UPDATE todos SET title = ?, page_title = ?, remind_at = ?, next_fire = ?, sort_key = ?, tz = ?, channels = ?, done_at = ?, fired_at = ?, lost_at = ?, late = ?, rev = rev + 1, updated = ?
+			WHERE id = ? AND user_id = ? AND rev = ?`,
+			next.Title, next.PageTitle, nullMS(next.RemindAt), nullMS(next.NextFire), next.SortKey(), next.TZ, next.Channels, nullMS(next.DoneAt), nullMS(next.FiredAt), nullMS(next.LostAt), b2i(next.Late), ms(next.Updated),
+			prev.ID, prev.UserID, prev.Rev)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrTodoChanged
+		}
+		if !next.DoneAt.IsZero() && prev.DoneAt.IsZero() {
+			if err := trimDoneTodos(ctx, q, prev.UserID); err != nil {
+				return err
+			}
+		}
+		out, err = GetTodo(ctx, q, prev.UserID, prev.ID)
+		return err
+	})
+	return out, err
+}
+
+// GetTodo reads one of the person's to-dos; ErrNotFound for another's and one that is gone.
+func GetTodo(ctx context.Context, q Q, user, id string) (Todo, error) {
+	t, err := scanTodo(q.QueryRow(ctx, `SELECT `+todoColumns+` FROM todos t WHERE t.id = ? AND t.user_id = ?`, id, user))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Todo{}, ErrNotFound
+	}
+	return t, err
+}
+
+// GetPageTodo reads the person's to-do on a page (one seek of todos_page); ErrNotFound when they have none.
+func GetPageTodo(ctx context.Context, q Q, user, space, page string) (Todo, error) {
+	t, err := scanTodo(q.QueryRow(ctx, `SELECT `+todoColumns+` FROM todos t WHERE t.space_id = ? AND t.page_id = ? AND t.user_id = ?`, space, page, user))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Todo{}, ErrNotFound
+	}
+	return t, err
+}
+
+// DeleteTodo deletes one of the person's to-dos.
+func DeleteTodo(ctx context.Context, q Q, user, id string) error {
+	res, err := q.Exec(ctx, `DELETE FROM todos WHERE id = ? AND user_id = ?`, id, user)
+	return oneRow(res, err)
+}
+
+// DeletePageTodo deletes the person's to-do on a page.
+func DeletePageTodo(ctx context.Context, q Q, user, space, page string) error {
+	res, err := q.Exec(ctx, `DELETE FROM todos WHERE space_id = ? AND page_id = ? AND user_id = ?`, space, page, user)
+	return oneRow(res, err)
+}
+
+// TodoCursor is what a list asks for to go on after the row: its place in the order of the list it is in.
+func TodoCursor(t Todo, done bool) string {
+	if done {
+		return strconv.FormatInt(ms(t.DoneAt), 10) + ":" + t.ID
+	}
+	return strconv.FormatInt(t.SortKey(), 10) + ":" + t.ID
+}
+
+// ListTodos reads up to limit of the person's open to-dos (by time, those with none last, then by id) or done ones
+// (newest first), after the cursor ("" for the start). tenant, when not empty, keeps only the to-dos whose space is of
+// that organisation (so none of those with no page); the order is the same.
+func ListTodos(ctx context.Context, q Q, user string, done bool, cursor string, limit int, tenant string) ([]Todo, error) {
+	var where, order string
+	args := []any{user}
+	if done {
+		where, order = `t.user_id = ? AND t.done_at IS NOT NULL`, `t.done_at DESC, t.id`
+	} else {
+		where, order = `t.user_id = ? AND t.done_at IS NULL`, `t.sort_key, t.id`
+	}
+	if cursor != "" {
+		k, id, ok := strings.Cut(cursor, ":")
+		n, err := strconv.ParseInt(k, 10, 64)
+		if !ok || err != nil || n < 0 || id == "" || len(id) > 64 {
+			return nil, ErrInvalidCursor
+		}
+		if done {
+			where += ` AND (t.done_at < ? OR (t.done_at = ? AND t.id > ?))`
+		} else {
+			where += ` AND (t.sort_key > ? OR (t.sort_key = ? AND t.id > ?))`
+		}
+		args = append(args, n, n, id)
+	}
+	from := `todos t`
+	if tenant != "" {
+		from += ` JOIN spaces s ON s.id = t.space_id`
+		where += ` AND s.tenant_id = ?`
+		args = append(args, tenant)
+	}
+	rows, err := q.Query(ctx, `SELECT `+todoColumns+` FROM `+from+` WHERE `+where+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Todo
+	for rows.Next() {
+		t, err := scanTodo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// CountDueTodos counts the person's open to-dos with a time before the instant, up to TodoDueMax (the range of
+// todos_open is read no further). A row whose space the person cannot read is not counted. tenant is as in ListTodos.
+func CountDueTodos(ctx context.Context, q Q, user string, before time.Time, tenant string) (n int, err error) {
+	from, where, args := `todos t`, `t.user_id = ? AND t.done_at IS NULL AND t.sort_key < ? AND t.lost_at IS NULL`, []any{user, ms(before)}
+	if tenant != "" {
+		from += ` JOIN spaces s ON s.id = t.space_id`
+		where += ` AND s.tenant_id = ?`
+		args = append(args, tenant)
+	}
+	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM `+from+` WHERE `+where+` LIMIT ?) AS due`, append(args, TodoDueMax)...).Scan(&n)
+	return
+}
+
+// SetTodosEmail turns the email channel on or off for all of the person's open to-dos and says how many changed.
+func SetTodosEmail(ctx context.Context, q Q, user string, on bool, now time.Time) (int64, error) {
+	stmt := `UPDATE todos SET channels = channels - ?, rev = rev + 1, updated = ? WHERE user_id = ? AND done_at IS NULL AND (channels & ?) <> 0`
+	if on {
+		stmt = `UPDATE todos SET channels = channels + ?, rev = rev + 1, updated = ? WHERE user_id = ? AND done_at IS NULL AND (channels & ?) = 0`
+	}
+	res, err := q.Exec(ctx, stmt, TodoChannelEmail, ms(now), user, TodoChannelEmail)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// SetTodoLost records, for the listed to-dos of the person that have no mark yet, that they could not read the space at
+// now; ClearTodoLost removes the mark from those that have one. Neither changes rev or updated: what the person can
+// read is not a change of the row.
+func SetTodoLost(ctx context.Context, q Q, user string, ids []string, now time.Time) error {
+	return todoMarks(ctx, q, user, ids, `UPDATE todos SET lost_at = ? WHERE user_id = ? AND lost_at IS NULL AND id IN (`, ms(now))
+}
+
+// ClearTodoLost: see SetTodoLost.
+func ClearTodoLost(ctx context.Context, q Q, user string, ids []string) error {
+	return todoMarks(ctx, q, user, ids, `UPDATE todos SET lost_at = NULL WHERE user_id = ? AND lost_at IS NOT NULL AND id IN (`)
+}
+
+func todoMarks(ctx context.Context, q Q, user string, ids []string, stmt string, lead ...any) error {
+	for len(ids) > 0 {
+		n := min(len(ids), 200)
+		args := append(append([]any{}, lead...), user)
+		for _, id := range ids[:n] {
+			args = append(args, id)
+		}
+		if _, err := q.Exec(ctx, stmt+strings.TrimSuffix(strings.Repeat("?,", n), ",")+`)`, args...); err != nil {
+			return err
+		}
+		ids = ids[n:]
+	}
+	return nil
+}
+
+// SetTodoPageTitle stores the title of the page as last read for the person, when it differs. rev stays.
+func SetTodoPageTitle(ctx context.Context, q Q, id, title string) error {
+	_, err := q.Exec(ctx, `UPDATE todos SET page_title = ? WHERE id = ? AND page_title <> ?`, title, id, title)
+	return err
+}
+
+// PurgeLostTodos deletes the rows whose space the person could not read since before t, and says how many (a range of
+// todos_lost).
+func PurgeLostTodos(ctx context.Context, q Q, before time.Time) (int64, error) {
+	res, err := q.Exec(ctx, `DELETE FROM todos WHERE lost_at IS NOT NULL AND lost_at < ?`, ms(before))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// DeleteTodosOfUser deletes the person's to-dos (the account's purge: the row of the person stays as a tombstone, so
+// the cascade of the foreign key does not run).
+func DeleteTodosOfUser(ctx context.Context, q Q, user string) error {
+	_, err := q.Exec(ctx, `DELETE FROM todos WHERE user_id = ?`, user)
+	return err
+}
+
+// NextTodoFire is the earliest time anything is due to fire: one seek of todos_due. ok is false when nothing is.
+func NextTodoFire(ctx context.Context, q Q) (at time.Time, ok bool, err error) {
+	var v int64
+	err = q.QueryRow(ctx, `SELECT next_fire FROM todos WHERE next_fire IS NOT NULL ORDER BY next_fire LIMIT 1`).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return fromMS(v), true, nil
+}
+
+// DueTodos reads up to limit rows whose time to fire is not after now, the earliest first: a range of todos_due.
+func DueTodos(ctx context.Context, q Q, now time.Time, limit int) ([]Todo, error) {
+	rows, err := q.Query(ctx, `SELECT `+todoColumns+` FROM todos t WHERE t.next_fire IS NOT NULL AND t.next_fire <= ? ORDER BY t.next_fire LIMIT ?`, ms(now), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Todo
+	for rows.Next() {
+		t, err := scanTodo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ClaimTodo is the firing of a row, as a compare-and-set: it takes the row's next firing (next_fire becomes empty,
+// fired_at now, late as given, lost_at now when lost and not marked yet, rev one more) only if next_fire is still the
+// time it was read at. Of two claimers, or a firing and an edit, only one gets true; the one that did writes what the
+// firing makes (the notice) in the same transaction.
+func ClaimTodo(ctx context.Context, q Q, id string, seen, now time.Time, late, lost bool) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE todos SET next_fire = NULL, fired_at = ?, late = ?, lost_at = CASE WHEN ? = 1 AND lost_at IS NULL THEN ? ELSE lost_at END, rev = rev + 1 WHERE id = ? AND next_fire = ?`,
+		ms(now), b2i(late), b2i(lost), ms(now), id, ms(seen))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
