@@ -485,7 +485,7 @@ func (s *Service) snapshotOf(ctx context.Context, tenant string) (*snapshot, err
 		}
 		p.site, p.tenant, p.plan, p.next = site, gen, plan, math.MaxInt64
 		p.serial = s.serials.Add(1)
-		sl.snap.Store(p)
+		sl.keep(p)
 		return p, nil
 	}
 	m, next, err := s.computeTenant(ctx, tenant, now)
@@ -493,8 +493,29 @@ func (s *Service) snapshotOf(ctx context.Context, tenant string) (*snapshot, err
 		return nil, err
 	}
 	p := &snapshot{site: site, tenant: gen, plan: plan, next: next, m: m, serial: s.serials.Add(1)}
-	sl.snap.Store(p)
+	sl.keep(p)
 	return p, nil
+}
+
+// keep caches p unless the slot holds a snapshot computed from later
+// generations: a computation that read them before a write and finishes after
+// a request made since has cached the write's values would otherwise put back
+// a snapshot that is never current, and the next request would read the
+// database again (and see there what another process wrote, before
+// settings_rev says so). The generations only grow, and each computation reads
+// all three before the database, so one snapshot's are all at least another's
+// when it was begun later.
+func (sl *slot) keep(p *snapshot) {
+	for {
+		cur := sl.snap.Load()
+		if cur != nil && cur != p && cur.site >= p.site && cur.tenant >= p.tenant && cur.plan >= p.plan &&
+			(cur.site > p.site || cur.tenant > p.tenant || cur.plan > p.plan) {
+			return
+		}
+		if sl.snap.CompareAndSwap(cur, p) {
+			return
+		}
+	}
 }
 
 // checkRev reads settings_rev when RevCheck has passed since the last time, one
@@ -564,7 +585,11 @@ func (s *Service) planRows(ctx context.Context) (*planSnapshot, error) {
 		}
 		p.rows[r.LayerID][r.Key] = r
 	}
-	s.planSnap.Store(p)
+	// Under planMu, as in slot.keep: one read with a later generation, made
+	// while this one waited for the lock, stays.
+	if cur := s.planSnap.Load(); cur == nil || cur.gen < gen {
+		s.planSnap.Store(p)
+	}
 	return p, nil
 }
 
