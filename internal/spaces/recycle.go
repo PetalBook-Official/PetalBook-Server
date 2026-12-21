@@ -58,7 +58,6 @@ import (
 	"sync"
 	"time"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/store"
 )
@@ -236,7 +235,7 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 		dirs = append(dirs, "cache")
 	}
 	now := m.opt.Now()
-	itemID, jobID := page.NewID(now), store.NewJobID(now)
+	itemID, jobID := store.NewRowID(now), store.NewJobID(now)
 	var res store.RecycledSpace
 	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
 		var err error
