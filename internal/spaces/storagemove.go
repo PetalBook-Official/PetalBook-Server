@@ -70,7 +70,6 @@ import (
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
-	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetrepo"
 	"petalbook.app/server/internal/connections"
@@ -373,7 +372,7 @@ func (m *Manager) StartStorageMove(ctx context.Context, req MoveRequest) (*store
 		return nil, err
 	}
 	params, _ := json.Marshal(moveParams{To: pl.To, From: pl.From})
-	j, err := m.runner().Enqueue(ctx, store.Job{ID: page.NewID(m.opt.Now()), TenantID: pl.TenantID, Kind: StorageMoveKind, Subject: pl.SpaceID, LockKey: spaceLock(pl.SpaceID),
+	j, err := m.runner().Enqueue(ctx, store.Job{ID: store.NewJobID(m.opt.Now()), TenantID: pl.TenantID, Kind: StorageMoveKind, Subject: pl.SpaceID, LockKey: spaceLock(pl.SpaceID),
 		MadeBy: req.By, MadeByName: req.ByName, Capacity: req.Capacity, SiteOnly: req.SiteOnly, Params: params, Total: moveSteps})
 	if errors.Is(err, store.ErrJobLocked) {
 		return nil, fmt.Errorf("%w: another job is changing where the space's files are kept", ErrMoveBusy)

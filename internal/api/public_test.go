@@ -245,6 +245,25 @@ func TestFieldsAreHiddenUnlessTheSpaceListsThem(t *testing.T) {
 	})
 }
 
+func TestAPublicPageKeepsItsWidth(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		wide := mkPage(t, tm.owner, tm.sid, "Wide", "words", map[string]any{"page_width": "wide"})
+		plain := mkPage(t, tm.owner, tm.sid, "Plain", "words", nil)
+		publishPage(t, a, tm.owner, tm.sid, wide, "")
+		publishPage(t, a, tm.owner, tm.sid, plain, "")
+		if body := a.wantPage(t, "/p/handbook/wide", 200); !strings.Contains(body, `<body class="wide">`) {
+			t.Fatalf("a wide page is served in the standard column:\n%s", body)
+		}
+		if body := a.wantPage(t, "/p/handbook/plain", 200); strings.Contains(body, `<body class=`) {
+			t.Fatalf("a page with no width has a width class:\n%s", body)
+		}
+	})
+}
+
 func TestLinksToPagesThatAreNotPublicAreTextAndLeakNothing(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {

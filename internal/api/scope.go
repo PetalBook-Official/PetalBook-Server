@@ -500,6 +500,11 @@ func (c *call) siteWide(k authz.Key) bool {
 	return c.p != nil && c.p.Access.SiteWide(k)
 }
 
+// siteAdminView reports whether the request acts as a site administrator (the audit's
+// capacity site_admin): also when one looks at a single tenant in the console, never for a
+// tenant's administrator. What only the site's capacity may see (an export's progress) asks this.
+func (c *call) siteAdminView() bool { return c.scope.capacity == auditlog.CapacitySiteAdmin }
+
 // ownScope is the acting tenant: what a person sees of anything that is not
 // an administrator's view (their groups, their tokens).
 func (c *call) ownScope() store.Scope { return store.InTenant(c.tenant()) }

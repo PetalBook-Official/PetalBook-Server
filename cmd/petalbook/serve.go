@@ -30,6 +30,7 @@ import (
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/avatar"
+	"petalbook.app/server/internal/backup"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/domains"
 	"petalbook.app/server/internal/forge"
@@ -396,6 +397,12 @@ func runServe(ctx context.Context, c serveConfig) error {
 		}
 		if releaseLock, err = datalock.Acquire(ctx, c.data, c.lockWait, log); err != nil {
 			return err
+		}
+		// A restore that did not finish (its database is not loaded, or not whole).
+		if _, err := os.Stat(filepath.Join(c.data, backup.RestoringMarker)); err == nil {
+			releaseLock()
+			releaseLock = nil
+			return fmt.Errorf("%s holds a restore that did not finish (the file %s is there): restore again into a new directory and an empty database", c.data, backup.RestoringMarker)
 		}
 	} else {
 		dir, err := datalock.SpaceDir(c.space)

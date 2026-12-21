@@ -199,8 +199,8 @@ func TestSourcesAreChecked(t *testing.T) {
 			t.Fatalf("%d %v", code, r)
 		}
 		// Options go with their interface in the list.
-		code, r := x.setSources(map[string]any{"zh-Hans": []any{map[string]any{"kind": "api", "id": "hitokoto", "options": map[string]any{"categories": []any{"k", "d"}}}}})
-		if code != 200 || fmt.Sprint(asMap(asMap(valueOf(r))["sources"])) != "map[zh-Hans:[map[id:hitokoto kind:api options:map[categories:[d k]]]]]" {
+		code, r := x.setSources(map[string]any{"zh-CN": []any{map[string]any{"kind": "api", "id": "hitokoto", "options": map[string]any{"categories": []any{"k", "d"}}}}})
+		if code != 200 || fmt.Sprint(asMap(asMap(valueOf(r))["sources"])) != "map[zh-CN:[map[id:hitokoto kind:api options:map[categories:[d k]]]]]" {
 			t.Fatalf("%d %v", code, valueOf(r))
 		}
 	})
@@ -417,9 +417,9 @@ func TestABilingualInterfaceSkipsLanguagesItDoesNotServe(t *testing.T) {
 			return quoteText(quoteOf(t, x.own, x.base, "date="+day+"&lang="+lang))
 		}
 		days := []string{"2026-11-22", "2026-11-23", "2026-11-24"}
-		// French: shanbay is skipped, and favqs is English only: nothing, not the Chinese side.
+		// French: neither has it, so the list is used as it is: a text in another language beats an empty card.
 		for _, day := range days {
-			if got := ask("fr", day); got != "" {
+			if got := ask("fr", day); got != "与人为善。" && got != "fav" {
 				t.Errorf("fr on %s: %q", day, got)
 			}
 		}
@@ -430,7 +430,7 @@ func TestABilingualInterfaceSkipsLanguagesItDoesNotServe(t *testing.T) {
 		if !seen["Be kind."] {
 			t.Errorf("en: %v", seen)
 		}
-		for _, lang := range []string{"zh-CN", "zh-Hant"} { // zh-Hant is matched to zh-Hans, the one Chinese there is
+		for _, lang := range []string{"zh-CN", "zh-TW"} { // zh-TW is matched to zh-CN, the one Chinese there is
 			seen := map[string]bool{}
 			for _, day := range days {
 				seen[ask(lang, day)] = true
@@ -450,7 +450,7 @@ func TestNoTextInAnotherLanguage(t *testing.T) {
 		t := x.t
 		x.fetcher.SetTransport(&twoServices{})
 		x.enableAll()
-		x.putLines("zh-Hans", "中文的一行", "lines")
+		x.putLines("zh-CN", "中文的一行", "lines")
 		x.adm("PUT", "/api/admin/settings/daily.default", map[string]any{"value": map[string]any{"kind": "list"}})
 		none := func(what, query string) {
 			t.Helper()
@@ -458,8 +458,8 @@ func TestNoTextInAnotherLanguage(t *testing.T) {
 				t.Errorf("%s: %v", what, r)
 			}
 		}
-		// Lines in Chinese only: a Chinese reader has them (also zh-Hant, matched to zh-Hans), an English one none.
-		for _, lang := range []string{"zh-CN", "zh-Hant"} {
+		// Lines in Chinese only: a Chinese reader has them (also zh-TW, matched to zh-CN), an English one none.
+		for _, lang := range []string{"zh-CN", "zh-TW"} {
 			if got := quoteText(quoteOf(t, x.viewer, x.base, "date=2026-11-23&lang="+lang)); got != "中文的一行" {
 				t.Errorf("%s: %q", lang, got)
 			}
@@ -473,7 +473,7 @@ func TestNoTextInAnotherLanguage(t *testing.T) {
 		}
 		x.adm("DELETE", "/api/admin/daily/lines?lang=", nil)
 		// Sources by language: a list for zh is not given to en, but one under "" is.
-		x.adm("PUT", "/api/admin/settings/daily.default", map[string]any{"value": map[string]any{"kind": "sources", "sources": map[string]any{"zh-Hans": []any{map[string]any{"kind": "list"}}}}})
+		x.adm("PUT", "/api/admin/settings/daily.default", map[string]any{"value": map[string]any{"kind": "sources", "sources": map[string]any{"zh-CN": []any{map[string]any{"kind": "list"}}}}})
 		none("a zh list given to en", "date=2026-11-23&lang=en")
 		// A space that chose an interface made for Chinese gives an English reader nothing of it.
 		x.adm("PUT", "/api/admin/settings/daily.default", map[string]any{"value": nil})
@@ -485,8 +485,8 @@ func TestNoTextInAnotherLanguage(t *testing.T) {
 	})
 }
 
-// Hitokoto has Chinese only: it is never put under another language, and under "all other languages"
-// it is not used for an English reader.
+// Hitokoto has Chinese only: it is never put under another language. Under "all other languages" it is used
+// for an English reader only when no other source of the list has English.
 func TestHitokotoIsNeverUsedForEnglish(t *testing.T) {
 	t.Parallel()
 	withExternal(t, func(x *extFixture) {
@@ -501,20 +501,21 @@ func TestHitokotoIsNeverUsedForEnglish(t *testing.T) {
 		if code, r := x.adm("PUT", "/api/admin/settings/daily.default", map[string]any{"value": map[string]any{"kind": "api", "apis": map[string]any{"en": []any{"hitokoto"}}}}); code != 400 {
 			t.Errorf("the earlier kind: %d %v", code, r)
 		}
-		for _, lang := range []string{"zh-Hans", "zh-Hant"} {
+		for _, lang := range []string{"zh-CN", "zh-TW"} {
 			if code, r := x.setSources(map[string]any{lang: []any{map[string]any{"kind": "api", "id": "hitokoto"}}}); code != 200 {
 				t.Errorf("%s: %d %v", lang, code, r)
 			}
 		}
-		// Explicitly under "all other languages": the Chinese readers get it, the English one does not.
+		// Explicitly under "all other languages": the Chinese readers get it, and the English one too, as the only
+		// source there is: a text in another language beats an empty card.
 		if code, r := x.setSources(map[string]any{"": []any{map[string]any{"kind": "api", "id": "hitokoto"}}}); code != 200 {
 			t.Fatalf("%d %v", code, r)
 		}
 		if got := quoteText(quoteOf(t, x.viewer, x.base, "date=2026-11-23&lang=zh-CN")); got != "hito" {
 			t.Errorf("%q", got)
 		}
-		if r := quoteOf(t, x.viewer, x.base, "date=2026-11-23&lang=en"); r["quote"] != nil {
-			t.Errorf("hitokoto for an English reader: %v", r)
+		if got := quoteText(quoteOf(t, x.viewer, x.base, "date=2026-11-23&lang=en-US")); got != "hito" {
+			t.Errorf("hitokoto for an English reader: %q", got)
 		}
 	})
 }

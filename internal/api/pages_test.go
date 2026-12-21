@@ -341,7 +341,9 @@ func TestMathFilesOnlyWhenAPageHasMathAndCNAMEWithADomain(t *testing.T) {
 
 func TestABurstOfSavesIsOnePush(t *testing.T) {
 	t.Parallel()
-	eachAccounts(t, pagesOpts(func(o *api.Options) { o.PagesDelay = 300 * time.Millisecond }), func(t *testing.T, a *acc) {
+	// The quiet time is longer than any gap between two of the saves below on a loaded runner: a gap past it is a
+	// push of its own, which is right, and not what this test is about.
+	eachAccounts(t, pagesOpts(func(o *api.Options) { o.PagesDelay = 1500 * time.Millisecond }), func(t *testing.T, a *acc) {
 		e := pagesSetup(t, a, true)
 		e.enable(t, e.target(nil))
 		id := e.publish(t, "Welcome", "one")
@@ -356,7 +358,7 @@ func TestABurstOfSavesIsOnePush(t *testing.T) {
 			t.Fatalf("a push before the quiet time: %d commits", len(e.commits()))
 		}
 		eventually(t, "the push after the quiet", func() bool { return len(e.commits()) == 3 })
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(2 * time.Second)
 		if n := len(e.commits()); n != 3 {
 			t.Fatalf("a burst of saves made %d pushes", n-2)
 		}

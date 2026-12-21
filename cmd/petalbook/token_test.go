@@ -57,7 +57,7 @@ func TestTokenCommandsInSingleUserMode(t *testing.T) {
 	if !regexp.MustCompile(`^pbk_[0-9A-Za-z]{43}$`).MatchString(secret) {
 		t.Fatalf("stdout %q", out)
 	}
-	if !regexp.MustCompile(`^token [0-9A-Z]{10} "Desktop notes" \(write, expires \d{4}-\d\d-\d\d\): shown once, keep it now\n$`).MatchString(errOut) || strings.Contains(errOut, secret) {
+	if !regexp.MustCompile(`^token [0-9A-Z]{18} "Desktop notes" \(write, expires \d{4}-\d\d-\d\d\): shown once, keep it now\n$`).MatchString(errOut) || strings.Contains(errOut, secret) {
 		t.Fatalf("stderr %q", errOut)
 	}
 	// It works against the server that is running, and a request without one still does.
@@ -111,7 +111,7 @@ func TestTokenCommandsInSingleUserMode(t *testing.T) {
 
 	// Revoke by prefix; the id is in the listing.
 	revOut, _, err := runSplit(t, "token", "revoke", "--space", dir, secret[:12])
-	if err != nil || !regexp.MustCompile(`^revoked [0-9A-Z]{10} "Desktop notes"\n$`).MatchString(revOut) {
+	if err != nil || !regexp.MustCompile(`^revoked [0-9A-Z]{18} "Desktop notes"\n$`).MatchString(revOut) {
 		t.Fatalf("%q %v", revOut, err)
 	}
 	list, _, _ = runSplit(t, "token", "list", "--space", dir)

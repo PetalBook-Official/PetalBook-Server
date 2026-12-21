@@ -43,7 +43,6 @@ import (
 	"sort"
 
 	"petalbook.app/core/engine/gitstore"
-	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetrepo"
 	"petalbook.app/server/internal/jobs"
@@ -163,7 +162,7 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	}
 	// The row names the job before it exists, so that the job is never without
 	// it; an enqueue that fails puts the old name back.
-	jobID := page.NewID(m.opt.Now())
+	jobID := store.NewJobID(m.opt.Now())
 	if err := store.SetAssetsMoveJob(ctx, m.opt.Store.Q(), id, jobID); err != nil {
 		return nil, false, err
 	}

@@ -79,7 +79,7 @@ func (m *Manager) StartSiteRebuild(ctx context.Context, by, byName, capacity str
 		return nil, err
 	}
 	params, _ := json.Marshal(rebuildParams{})
-	j, err := m.runner().Enqueue(ctx, store.Job{ID: page.NewID(m.opt.Now()), TenantID: store.DefaultTenantID, Kind: RebuildKind, LockKey: "site-rebuild",
+	j, err := m.runner().Enqueue(ctx, store.Job{ID: store.NewJobID(m.opt.Now()), TenantID: store.DefaultTenantID, Kind: RebuildKind, LockKey: "site-rebuild",
 		MadeBy: by, MadeByName: byName, Capacity: capacity, SiteOnly: true, Params: params})
 	if errors.Is(err, store.ErrJobLocked) {
 		return nil, fmt.Errorf("%w: the site's storage organization is being rebuilt already", ErrMoveBusy)
@@ -360,13 +360,17 @@ func (m *Manager) rebuildOne(ctx context.Context, t *store.StorageTarget, admin 
 	}
 	st, _ := stg.sp.Remote()
 	row.State, row.LastGood, row.LastSync = st.State, st.LastGood, st.LastSync
+	inbox, err := stg.settleInbox(store.DefaultInbox)
+	if err != nil {
+		return nil, err
+	}
 	now := m.opt.Now()
 	m.createMu.Lock()
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.LockProvider(ctx, q, t.ProviderID); err != nil {
 			return err
 		}
-		if err := store.InsertSpace(ctx, q, tenantID, spaceID, stg.Name(), "", store.DefaultInbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, spaceID, stg.Name(), "", inbox, now); err != nil {
 			return err
 		}
 		if err := store.AddMember(ctx, q, spaceID, admin.ID, perm.Owner, now); err != nil {

@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/lowprio"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -40,10 +41,109 @@ type exportResp struct {
 	Created  string             `json:"created"`
 	Expires  string             `json:"expires"`
 	// Total, Done and BytesDone are the job's progress: the spaces made into the
-	// zip so far, and the bytes written.
+	// zip so far, and the bytes written. Progress is for site administrators only
+	// (the site's capacity); anyone else is told the state and nothing more, so these
+	// are 0 for them, as is Detail.
 	Total     int64 `json:"total"`
 	Done      int64 `json:"done"`
 	BytesDone int64 `json:"bytesDone"`
+	// Detail is, for a site administrator, how a queued or running export goes.
+	Detail *exportDetail `json:"detail,omitempty"`
+}
+
+// exportDetail is what a site administrator is told of an export that is not yet made:
+// when it started ("" while queued), when it last wrote progress, which attempt
+// it is, and, while queued, why it waits; while running, whether it is held.
+type exportDetail struct {
+	Started string `json:"started"`
+	// Progressed is when the export last wrote progress ("" while queued): what "no progress for N minutes" reads.
+	Progressed string `json:"progressed"`
+	Attempt    int    `json:"attempt"`
+	// Paused is "disk" (the data disk is below its reserve: nothing is written) or "load"
+	// (the machine is busier than its processors: the export rests longer), else "".
+	Paused string `json:"paused"`
+	// Waiting is set while queued: how many exports are ahead of it.
+	Waiting *exportWaiting `json:"waiting,omitempty"`
+}
+
+type exportWaiting struct {
+	Ahead  int    `json:"ahead"`
+	Paused string `json:"paused"`
+}
+
+// exportView is what one answer needs to tell a site administrator how exports go, read
+// once per request: the active jobs (a handful of rows, from jobs_active) when any row
+// is queued, and the disk and load state from memory. It is nil for anyone else.
+type exportView struct {
+	active []*store.Job
+	disk   bool
+	load   bool
+}
+
+// exportViewOf is the view for the caller: nil unless they are a site administrator
+// (they hold the export key across the site, also while they look at one tenant).
+func (s *server) exportViewOf(c *call, rows []*store.Job) (*exportView, error) {
+	if !c.siteAdminView() {
+		return nil, nil
+	}
+	v := &exportView{disk: s.spaces.ExportsPaused()}
+	var queued, running bool
+	for _, j := range rows {
+		queued = queued || j.State == store.JobQueued
+		running = running || j.State == store.JobRunning
+	}
+	if running {
+		v.load = lowprio.LoadHigh()
+	}
+	if queued {
+		act, err := store.ActiveJobs(c.r.Context(), s.opt.Store.Q())
+		if err != nil {
+			return nil, err
+		}
+		v.active = act
+	}
+	return v, nil
+}
+
+// lane is the queue an export waits in: a person's own exports have a slot (jobs.ExportLow) and the
+// administration's another (jobs.ExportLowAdmin), see spaces.exportKind.ClassOf.
+func exportLane(j *store.Job) bool { return j.Capacity == store.MemberCapacity }
+
+// ahead counts the exports of j's own lane that were asked before it and are still queued or running.
+func (v *exportView) ahead(j *store.Job) int {
+	n := 0
+	for _, a := range v.active {
+		if a.Kind == store.JobExport && exportLane(a) == exportLane(j) && a.ID != j.ID && (a.Created.Before(j.Created) || (a.Created.Equal(j.Created) && a.ID < j.ID)) {
+			n++
+		}
+	}
+	return n
+}
+
+func (v *exportView) detailOf(j *store.Job) *exportDetail {
+	d := &exportDetail{Attempt: j.Attempt}
+	if !j.Progressed.IsZero() {
+		d.Progressed = rfc3339(j.Progressed)
+	}
+	if !j.Started.IsZero() {
+		d.Started = rfc3339(j.Started)
+	}
+	switch j.State {
+	case store.JobQueued:
+		w := &exportWaiting{Ahead: v.ahead(j)}
+		if v.disk {
+			w.Paused = "disk"
+		}
+		d.Waiting = w
+	case store.JobRunning:
+		switch {
+		case v.disk:
+			d.Paused = "disk"
+		case v.load:
+			d.Paused = "load"
+		}
+	}
+	return d
 }
 
 // The states an export shows: its job's, as they have been since before it was
@@ -80,9 +180,13 @@ func (s *server) exportsOf(c *call, rows []*store.Job) ([]exportResp, error) {
 	if err != nil {
 		return nil, err
 	}
+	view, err := s.exportViewOf(c, rows)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]exportResp, len(rows))
 	for i, j := range rows {
-		out[i] = exportOf(j, open)
+		out[i] = exportOf(j, open, view)
 	}
 	return out, nil
 }
@@ -95,15 +199,20 @@ func sourceSpace(src store.ExportSource) string {
 	return src.Space
 }
 
-func exportOf(j *store.Job, open map[string]bool) exportResp {
+func exportOf(j *store.Job, open map[string]bool, view *exportView) exportResp {
 	params := store.ExportParamsOf(j)
 	out := exportResp{ID: j.ID, Tenant: j.TenantID, MadeBy: recycleUserRef{j.MadeBy, j.MadeByName}, Spaces: make([]exportSourceResp, len(params.Spaces)), History: params.History,
-		State: exportStateOf(j), Created: rfc3339(j.Created), Expires: expiresOf(j), Warnings: []string{}, Total: j.Total, Done: j.Done, BytesDone: j.BytesDone}
+		State: exportStateOf(j), Created: rfc3339(j.Created), Expires: expiresOf(j), Warnings: []string{}}
 	for i, src := range params.Spaces {
 		id := sourceSpace(src)
 		out.Spaces[i] = exportSourceResp{Space: src.Space, Item: src.Item, Name: src.Name, SpaceID: id, Open: open[id]}
 	}
 	switch out.State {
+	case exportQueued, exportRunning:
+		if view != nil {
+			out.Total, out.Done, out.BytesDone = j.Total, j.Done, j.BytesDone
+			out.Detail = view.detailOf(j)
+		}
 	case exportFailed:
 		out.Error = j.Error
 		if out.Error == "" {
@@ -216,7 +325,7 @@ func (s *server) adminCreateExport(c *call) {
 	s.auditRow(c, "export_created", tenant, detail)
 	writeJSON(c.w, http.StatusAccepted, struct {
 		Job jobResp `json:"job"`
-	}{jobOf(e)})
+	}{c.jobOf(e)})
 }
 
 // exportSiteOnly says whether an export is the site's: one made by who exports

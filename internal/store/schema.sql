@@ -335,7 +335,8 @@ CREATE TABLE spaces (
   -- The space's icon (3.9, docs/api.md, "A space's icon"), kept from its
   -- repository so that a list shows it without opening the space, also while it
   -- is evicted or archived: icon is "" (none), "e:" and the emoji, "n:" and the
-  -- icon's name, or "i:" and the version of the image; icon_small is the 64 px
+  -- icon's name (and "|" and its color, when it has one), or "i:" and the
+  -- version of the image; icon_small is the 64 px
   -- copy of that image, at most 16 KB, as base64 text ("" for the others).
   icon           TEXT COLLATE "C" NOT NULL DEFAULT '',
   icon_small     TEXT COLLATE "C" NOT NULL DEFAULT ''
@@ -1855,7 +1856,9 @@ CREATE TABLE jobs (
   created      BIGINT NOT NULL,
   started      BIGINT NOT NULL DEFAULT 0,
   updated      BIGINT NOT NULL,
-  expires      BIGINT NOT NULL DEFAULT 0
+  expires      BIGINT NOT NULL DEFAULT 0,
+  -- When the progress of a running job was last written (0 until it is claimed).
+  progressed   BIGINT NOT NULL DEFAULT 0
 );
 -- The runner's scans (at start, and when it is woken) read the active jobs only.
 CREATE INDEX jobs_active ON jobs(state, created, id) WHERE state IN ('queued', 'running');

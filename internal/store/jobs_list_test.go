@@ -49,6 +49,13 @@ func TestListJobsKeepsToTheScopeTheFilterAndTheCursor(t *testing.T) {
 		eq(all, "O1", "S1", "B1", "E4", "E3", "E2", "E1", "E0")
 		own, _ := ids(store.InTenant(store.DefaultTenantID), store.JobFilter{})
 		eq(own, "B1", "E4", "E3", "E2", "E1", "E0") // not the site's, not another tenant's
+		// A site administrator who picks one tenant still sees the jobs only site
+		// administrators see: their own exports made there.
+		narrowed, _ := ids(store.AllTenants().Narrow(store.DefaultTenantID), store.JobFilter{})
+		eq(narrowed, "S1", "B1", "E4", "E3", "E2", "E1", "E0")
+		if s1 := (&store.Job{TenantID: store.DefaultTenantID, SiteOnly: true}); !store.AllTenants().Narrow(store.DefaultTenantID).Sees(s1) || store.InTenant(store.DefaultTenantID).Sees(s1) {
+			t.Fatal("Sees: a site-only job is the narrowed site scope's and not the tenant's")
+		}
 		theirs, _ := ids(store.InTenant(other), store.JobFilter{})
 		eq(theirs, "O1")
 		exports, _ := ids(store.InTenant(store.DefaultTenantID), store.JobFilter{Kinds: []string{store.JobExport}})

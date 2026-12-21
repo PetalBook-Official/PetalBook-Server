@@ -62,19 +62,22 @@ type Job struct {
 	Runner                string
 	Created, Started      time.Time
 	Updated, Expires      time.Time
-	LeaseUntil            time.Time
+	// Progressed is when the job's progress was last written while it ran (zero until it is claimed): what
+	// "no progress for N minutes" reads, which Updated cannot say (it is not touched by a progress write).
+	Progressed time.Time
+	LeaseUntil time.Time
 }
 
 const jobCols = `id, tenant_id, kind, subject, lock_key, made_by, made_by_name, capacity, site_only, params, state, total, done, bytes_total, bytes_done,
-	failed, error, result, attempt, runner, lease_until, created, started, updated, expires`
+	failed, error, result, attempt, runner, lease_until, created, started, updated, expires, progressed`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var j Job
 	var params, failed, result string
 	var site int64
-	var lease, created, started, updated, expires int64
+	var lease, created, started, updated, expires, progressed int64
 	if err := sc.Scan(&j.ID, &j.TenantID, &j.Kind, &j.Subject, &j.LockKey, &j.MadeBy, &j.MadeByName, &j.Capacity, &site, &params, &j.State,
-		&j.Total, &j.Done, &j.BytesTotal, &j.BytesDone, &failed, &j.Error, &result, &j.Attempt, &j.Runner, &lease, &created, &started, &updated, &expires); err != nil {
+		&j.Total, &j.Done, &j.BytesTotal, &j.BytesDone, &failed, &j.Error, &result, &j.Attempt, &j.Runner, &lease, &created, &started, &updated, &expires, &progressed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -84,6 +87,7 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	j.Params, j.Result = json.RawMessage(params), json.RawMessage(result)
 	_ = json.Unmarshal([]byte(failed), &j.Failed)
 	j.LeaseUntil, j.Created, j.Started, j.Updated, j.Expires = msOrZero(lease), fromMS(created), msOrZero(started), fromMS(updated), msOrZero(expires)
+	j.Progressed = msOrZero(progressed)
 	return &j, nil
 }
 
@@ -120,10 +124,10 @@ func InsertJob(ctx context.Context, q Q, j Job) error {
 	if j.State == "" {
 		j.State = JobQueued
 	}
-	_, err := q.Exec(ctx, `INSERT INTO jobs(`+jobCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := q.Exec(ctx, `INSERT INTO jobs(`+jobCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.ID, j.TenantID, j.Kind, j.Subject, j.LockKey, j.MadeBy, j.MadeByName, j.Capacity, b2i(j.SiteOnly), jsonOr(j.Params, "{}"), j.State,
 		j.Total, j.Done, j.BytesTotal, j.BytesDone, failedJSON(j.Failed), j.Error, jsonOr(j.Result, "{}"), j.Attempt, j.Runner, msOrZeroOf(j.LeaseUntil),
-		ms(j.Created), msOrZeroOf(j.Started), ms(j.Created), msOrZeroOf(j.Expires))
+		ms(j.Created), msOrZeroOf(j.Started), ms(j.Created), msOrZeroOf(j.Expires), msOrZeroOf(j.Progressed))
 	if err != nil && j.LockKey != "" && IsUnique(err) {
 		return ErrJobLocked
 	}
@@ -134,7 +138,7 @@ func InsertJob(ctx context.Context, q Q, j Job) error {
 // the site's jobs (SiteOnly).
 func GetJob(ctx context.Context, q Q, sc Scope, id string) (*Job, error) {
 	cond, args := sc.cond("tenant_id")
-	if !sc.all {
+	if !sc.all && !sc.siteJobs {
 		cond += " AND site_only = 0"
 	}
 	return scanJob(q.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE id = ? AND `+cond, append([]any{id}, args...)...))
@@ -145,7 +149,7 @@ func (sc Scope) Sees(j *Job) bool {
 	if sc.all {
 		return true
 	}
-	return sc.tenant != "" && j.TenantID == sc.tenant && !j.SiteOnly
+	return sc.tenant != "" && j.TenantID == sc.tenant && (!j.SiteOnly || sc.siteJobs)
 }
 
 // ActiveJobs returns the queued and running jobs, oldest first. It reads
@@ -171,8 +175,8 @@ func ActiveJobs(ctx context.Context, q Q) ([]*Job, error) {
 // which only one of two runners asking at once wins (false for the other, and
 // for a job that is not queued any more).
 func ClaimJob(ctx context.Context, q Q, id, runner string, now time.Time) (bool, error) {
-	res, err := q.Exec(ctx, `UPDATE jobs SET state = 'running', runner = ?, attempt = attempt + 1, started = ?, updated = ? WHERE id = ? AND state = 'queued'`,
-		runner, ms(now), ms(now), id)
+	res, err := q.Exec(ctx, `UPDATE jobs SET state = 'running', runner = ?, attempt = attempt + 1, started = ?, updated = ?, progressed = ? WHERE id = ? AND state = 'queued'`,
+		runner, ms(now), ms(now), ms(now), id)
 	if err != nil {
 		return false, err
 	}
@@ -180,10 +184,10 @@ func ClaimJob(ctx context.Context, q Q, id, runner string, now time.Time) (bool,
 	return n == 1, err
 }
 
-// JobProgress records how far a running job is. It changes no indexed column
-// (not even updated), so on PostgreSQL it is a HOT update.
-func JobProgress(ctx context.Context, q Q, id string, done, bytesDone int64, failed []JobFailure) error {
-	res, err := q.Exec(ctx, `UPDATE jobs SET done = ?, bytes_done = ?, failed = ? WHERE id = ? AND state = 'running'`, done, bytesDone, failedJSON(failed), id)
+// JobProgress records how far a running job is, and when (progressed). It changes no indexed
+// column (not even updated), so on PostgreSQL it is a HOT update.
+func JobProgress(ctx context.Context, q Q, id string, done, bytesDone int64, failed []JobFailure, now time.Time) error {
+	res, err := q.Exec(ctx, `UPDATE jobs SET done = ?, bytes_done = ?, failed = ?, progressed = ? WHERE id = ? AND state = 'running'`, done, bytesDone, failedJSON(failed), ms(now), id)
 	return oneRow(res, err)
 }
 
@@ -203,7 +207,7 @@ func EndJob(ctx context.Context, q Q, j Job, from string, now time.Time) error {
 // its size and in a person's quota, once the second run ends).
 func RequeueJob(ctx context.Context, q Q, id string, now time.Time) error {
 	res, err := q.Exec(ctx, `UPDATE jobs SET state = 'queued', runner = '', updated = ?,
-		done = CASE WHEN kind = 'export' THEN 0 ELSE done END, bytes_done = CASE WHEN kind = 'export' THEN 0 ELSE bytes_done END
+		progressed = 0, done = CASE WHEN kind = 'export' THEN 0 ELSE done END, bytes_done = CASE WHEN kind = 'export' THEN 0 ELSE bytes_done END
 		WHERE id = ? AND state = 'running'`, ms(now), id)
 	return oneRow(res, err)
 }
@@ -281,7 +285,7 @@ func DeleteJob(ctx context.Context, q Q, id string) error {
 // jobCond is which jobs the scope sees (as GetJob has it).
 func jobCond(sc Scope) (string, []any) {
 	cond, args := sc.cond("tenant_id")
-	if !sc.all {
+	if !sc.all && !sc.siteJobs {
 		cond += " AND site_only = 0"
 	}
 	return cond, args

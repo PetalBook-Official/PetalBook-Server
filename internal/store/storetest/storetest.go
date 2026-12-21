@@ -119,13 +119,27 @@ func buildTemplate() ([]byte, error) {
 }
 
 func openPostgres(ctx context.Context, t testing.TB) *store.Store {
+	// The copy has the schema made already, so Open only checks its baseline
+	// and loads the tenant state, as on SQLite.
+	target := PostgresDSN(t, true)
+	st, err := store.Open(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// PostgresDSN makes a database of its own on the PostgreSQL server of
+// PETALBOOK_TEST_POSTGRES and returns its URL; the test is skipped when that is
+// not set. With schema it is a copy of the template with the schema made;
+// without, it is empty. It is dropped when the test ends.
+func PostgresDSN(t testing.TB, withSchema bool) string {
+	t.Helper()
+	ctx := context.Background()
 	dsn := postgresDSN()
 	if dsn == "" {
 		t.Skip(EnvPostgres + " is not set")
-	}
-	tmpl, err := postgresTemplate(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
 	}
 	var b [6]byte
 	rand.Read(b[:])
@@ -135,7 +149,16 @@ func openPostgres(ctx context.Context, t testing.TB) *store.Store {
 		t.Fatal(err)
 	}
 	admin.SetMaxOpenConns(1)
-	if _, err := admin.ExecContext(ctx, `CREATE DATABASE `+name+` TEMPLATE `+tmpl); err != nil {
+	create := `CREATE DATABASE ` + name
+	if withSchema {
+		tmpl, err := postgresTemplate(ctx, dsn)
+		if err != nil {
+			admin.Close()
+			t.Fatal(err)
+		}
+		create += ` TEMPLATE ` + tmpl
+	}
+	if _, err := admin.ExecContext(ctx, create); err != nil {
 		admin.Close()
 		t.Fatal(err)
 	}
@@ -148,18 +171,25 @@ func openPostgres(ctx context.Context, t testing.TB) *store.Store {
 		drop()
 		t.Fatal(err)
 	}
-	// The copy has the schema made already, so Open only checks its baseline
-	// and loads the tenant state, as on SQLite.
-	st, err := store.Open(ctx, target)
-	if err != nil {
-		drop()
-		t.Fatal(err)
+	t.Cleanup(drop)
+	return target
+}
+
+// Target is the place of a fresh state database on the named backend: a path
+// for SQLite, a URL for PostgreSQL. With schema it is made and closed; without,
+// nothing is there yet (SQLite: no file; PostgreSQL: no tables).
+func Target(t testing.TB, backend string, withSchema bool) string {
+	t.Helper()
+	if backend == "postgres" {
+		return PostgresDSN(t, withSchema)
 	}
-	t.Cleanup(func() {
-		st.Close()
-		drop()
-	})
-	return st
+	path := filepath.Join(t.TempDir(), "state.db")
+	if withSchema {
+		if err := os.WriteFile(path, sqliteTemplate(t), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
 }
 
 // inDatabase is dsn with its database replaced by name.

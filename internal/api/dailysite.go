@@ -173,6 +173,9 @@ func (s *server) dailyFromLines(ctx context.Context, date string, skip int, lang
 	} else if counts[""] == 0 {
 		return nil, "", nil
 	}
+	if counts[use] <= 0 {
+		return nil, "", nil // no line under that key (the lines changed while this was read)
+	}
 	n := int((space.DailyNumber("site:"+use, date) + uint64(skip)) % uint64(counts[use]))
 	line, err := store.NthDailyLine(ctx, q, use, n)
 	if errors.Is(err, store.ErrNotFound) {

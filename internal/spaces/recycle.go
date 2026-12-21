@@ -58,7 +58,6 @@ import (
 	"sync"
 	"time"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/store"
 )
@@ -236,7 +235,7 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 		dirs = append(dirs, "cache")
 	}
 	now := m.opt.Now()
-	itemID, jobID := page.NewID(now), page.NewID(now)
+	itemID, jobID := store.NewRowID(now), store.NewJobID(now)
 	var res store.RecycledSpace
 	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
 		var err error
@@ -436,7 +435,7 @@ func recycleParamsJSON(p RecycleParams) json.RawMessage {
 // with the item's being held by it: store.ErrBusyItem when a job holds it,
 // ErrNotFound when it is gone. The channel gets the job's result.
 func (m *Manager) holdAndEnqueue(ctx context.Context, it *store.RecycleItem, kind, by, byName, capacity string, params RecycleParams) (*store.Job, <-chan jobs.Result, error) {
-	id := page.NewID(m.opt.Now())
+	id := store.NewJobID(m.opt.Now())
 	if kind == store.JobRecyclePurge {
 		params.Item = purgeSnapshot(it)
 	}
@@ -928,7 +927,7 @@ func (m *Manager) recycleStuck(ctx context.Context) error {
 		if it.State == store.RecyclePurging {
 			kind = store.JobRecyclePurge
 		}
-		id := page.NewID(m.opt.Now())
+		id := store.NewJobID(m.opt.Now())
 		old := it.JobID
 		var params RecycleParams
 		if kind == store.JobRecyclePurge {
