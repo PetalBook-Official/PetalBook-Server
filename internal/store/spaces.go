@@ -447,7 +447,7 @@ func SpaceOwner(ctx context.Context, q Q, spaceID string) (*User, string, error)
 // EnsureLocal makes the built-in user and the one space of single-user mode
 // exist, so drafts can refer to them like to any other user and space.
 func EnsureLocal(ctx context.Context, q Q, spaceID, spaceName string, now time.Time) error {
-	if _, err := q.Exec(ctx, `INSERT INTO users(`+userInsertCols+`, name_key, email_key) VALUES (?, 'local', 'Local user', '', 0, ?, 0, 0, 1, 0, ?, '')
+	if _, err := q.Exec(ctx, `INSERT INTO users(`+userInsertCols+`, name_key, email_key) VALUES (?, 'local', 'Local user', '', 0, ?, 0, 0, 1, 0, '', ?, '')
 		ON CONFLICT (id) DO NOTHING`, LocalUserID, ms(now), FoldName("Local user")); err != nil {
 		return err
 	}

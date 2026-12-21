@@ -135,6 +135,7 @@ var routeAccessAdded = map[string][4]string{
 	// The welcome pages' template (Core's docs/api.md, "Welcome pages"): the site's own by site.settings.manage, an organisation's by
 	// tenant.settings.read.
 	"GET /api/admin/welcome":                  {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/welcome/builtin":         {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"GET /api/admin/tenants/{tenant}/welcome": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// SCIM provisioning (5.10): an organisation's tokens are its settings (read, write); no API token does any of it.
 	"GET /api/admin/tenant/scim":                {"ok", "ok", "403 forbidden", "403 token_scope"},

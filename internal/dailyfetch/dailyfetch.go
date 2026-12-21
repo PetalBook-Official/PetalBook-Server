@@ -125,7 +125,7 @@ type API struct {
 	// interfaces only; it is never read from a request.
 	AnyContentType bool `json:"-"`
 	// LangMap turns the language asked for (a canonical BCP 47 tag) into the
-	// code the service wants in {lang}: {"zh-Hans": "zh"}.
+	// code the service wants in {lang}: {"zh-CN": "zh"}.
 	LangMap map[string]string `json:"langMap"`
 	// Link is a template of a link to show with the text (an attribution): {x}
 	// is the value at the path x of the answer, `https://hitokoto.cn?uuid={uuid}`,
@@ -246,7 +246,7 @@ func CheckAPI(a API, allowHTTP bool) (API, error) {
 	if a.Lang != "" {
 		c, ok := langtag.Canonical(a.Lang)
 		if !ok {
-			return a, &CodedError{Code: CodeBadLanguage, Field: "lang", Msg: fmt.Sprintf("%q is not a language tag like zh-Hans, en or pt-BR; lang may also be empty for every language.", a.Lang)}
+			return a, &CodedError{Code: CodeBadLanguage, Field: "lang", Msg: fmt.Sprintf("%q is not a language tag like zh-CN, en-US or pt-BR; lang may also be empty for every language.", a.Lang)}
 		}
 		a.Lang = c
 	}
@@ -267,7 +267,7 @@ func CheckAPI(a API, allowHTTP bool) (API, error) {
 	if strings.ContainsAny(scheme+auth, "{}") {
 		return a, errors.New("{lang} and {date} may be in the path or the query, not in the scheme or the host")
 	}
-	probe := strings.NewReplacer("{lang}", "en", "{date}", "2026-01-01").Replace(a.URL)
+	probe := strings.NewReplacer("{lang}", "en-US", "{date}", "2026-01-01").Replace(a.URL)
 	u, perr := url.Parse(probe)
 	if perr != nil || u.Host == "" || u.User != nil || u.Fragment != "" || strings.ToLower(u.Host) != auth {
 		return a, errors.New("that is not an address")
@@ -414,7 +414,7 @@ func checkLangMap(m map[string]string) (map[string]string, error) {
 	for k, v := range m {
 		c, ok := langtag.Canonical(k)
 		if !ok {
-			return nil, &CodedError{Code: CodeBadLanguage, Field: "langMap", Msg: fmt.Sprintf("%q in langMap is not a language tag like zh-Hans, en or pt-BR.", k)}
+			return nil, &CodedError{Code: CodeBadLanguage, Field: "langMap", Msg: fmt.Sprintf("%q in langMap is not a language tag like zh-CN, en-US or pt-BR.", k)}
 		}
 		if !validCode(v) {
 			return nil, fmt.Errorf("langMap gives %q for %s: a code is 1 to 35 letters, digits, - or _", v, c)
@@ -429,7 +429,7 @@ func checkLangMap(m map[string]string) (map[string]string, error) {
 
 // Serves reports whether an interface gives a text in the language a reader asks
 // in. A built-in one serves the languages it has (Languages), matched the BCP 47
-// way (zh-Hant is matched to zh-Hans, the one Chinese 扇贝 has); a reader of
+// way (zh-TW is matched to zh-CN, the one Chinese 扇贝 has); a reader of
 // another language is not given what it would fall back to: 一言 is never used
 // for English. An interface of the administrators' own, which has no list of
 // languages, serves every language its place in a default gives it.
@@ -459,10 +459,10 @@ func (a API) textPath(lang string) string {
 
 // code is what {lang} is filled with for a language asked for: through the
 // language mapping (the language itself, else the one it is matched to), and
-// "en" for none.
+// "en-US" for none.
 func (a API) code(lang string) string {
 	if lang == "" {
-		lang = "en"
+		lang = "en-US"
 	}
 	if len(a.LangMap) > 0 {
 		if v, ok := a.LangMap[lang]; ok {
@@ -1094,7 +1094,7 @@ func (a API) fill(lang, date string) string {
 	raw := a.URL
 	lang = a.code(lang)
 	if !validCode(lang) {
-		lang = "en"
+		lang = "en-US"
 	}
 	if _, err := time.Parse("2006-01-02", date); err != nil {
 		date = ""
@@ -1551,7 +1551,7 @@ func headerish(path string, headers []Header) bool {
 // repeats a request header's value.
 func expandLink(tpl string, doc any, lang, date string, sec *secrets) (link, why string, bad bool) {
 	if !validCode(lang) {
-		lang = "en"
+		lang = "en-US"
 	}
 	if _, err := time.Parse("2006-01-02", date); err != nil {
 		date = ""
@@ -1665,7 +1665,8 @@ type Option struct {
 	Values  []OptionValue `json:"values"`
 }
 
-// OptionValue is one value of an option, with its label in each language.
+// OptionValue is one value of an option, with its label in each language
+// that has content (zh-CN, en-US).
 type OptionValue struct {
 	Value string            `json:"value"`
 	Label map[string]string `json:"label"`
@@ -1765,72 +1766,72 @@ func (p Provider) WithOptions(chosen map[string][]string) (API, error) {
 
 // hitokotoCategories are the types of sentence 一言 gives (its `c` parameter).
 var hitokotoCategories = []OptionValue{
-	{"a", map[string]string{"zh": "动画", "en": "Anime"}},
-	{"b", map[string]string{"zh": "漫画", "en": "Comics"}},
-	{"c", map[string]string{"zh": "游戏", "en": "Games"}},
-	{"d", map[string]string{"zh": "文学", "en": "Literature"}},
-	{"e", map[string]string{"zh": "原创", "en": "Original"}},
-	{"f", map[string]string{"zh": "来自网络", "en": "From the web"}},
-	{"g", map[string]string{"zh": "其他", "en": "Other"}},
-	{"h", map[string]string{"zh": "影视", "en": "Film & TV"}},
-	{"i", map[string]string{"zh": "诗词", "en": "Poetry"}},
-	{"j", map[string]string{"zh": "网易云", "en": "NetEase Music"}},
-	{"k", map[string]string{"zh": "哲学", "en": "Philosophy"}},
-	{"l", map[string]string{"zh": "抖机灵", "en": "Wit"}},
+	{"a", map[string]string{"zh-CN": "动画", "en-US": "Anime"}},
+	{"b", map[string]string{"zh-CN": "漫画", "en-US": "Comics"}},
+	{"c", map[string]string{"zh-CN": "游戏", "en-US": "Games"}},
+	{"d", map[string]string{"zh-CN": "文学", "en-US": "Literature"}},
+	{"e", map[string]string{"zh-CN": "原创", "en-US": "Original"}},
+	{"f", map[string]string{"zh-CN": "来自网络", "en-US": "From the web"}},
+	{"g", map[string]string{"zh-CN": "其他", "en-US": "Other"}},
+	{"h", map[string]string{"zh-CN": "影视", "en-US": "Film & TV"}},
+	{"i", map[string]string{"zh-CN": "诗词", "en-US": "Poetry"}},
+	{"j", map[string]string{"zh-CN": "网易云", "en-US": "NetEase Music"}},
+	{"k", map[string]string{"zh-CN": "哲学", "en-US": "Philosophy"}},
+	{"l", map[string]string{"zh-CN": "抖机灵", "en-US": "Wit"}},
 }
 
 // Providers are the services the program knows how to ask. None is used, and
 // none is contacted, until an administrator switches it on.
 func Providers() []Provider {
 	return []Provider{
-		{API: API{ID: "hitokoto", Name: "一言", Lang: "zh-Hans", Languages: []string{"zh-Hans", "zh-Hant"},
+		{API: API{ID: "hitokoto", Name: "一言", Lang: "zh-CN", Languages: []string{"zh-CN", "zh-TW"},
 			URL:  "https://international.v1.hitokoto.cn/?max_length=80",
 			Text: "hitokoto", Source: "from", Author: "from_who", Link: "https://hitokoto.cn?uuid={uuid}", LangMap: map[string]string{},
 			Refresh: RefreshDaily, SkipNew: true, RPS: 20, Enabled: true, Builtin: true},
 			Site:    "https://hitokoto.cn",
 			Note:    "Free, no key. Chinese only. The international line allows 20 requests a second; the service asks for a link back, which is kept and not shown.",
 			Options: []Option{{Key: "categories", Param: "c", Kind: "multi", Values: hitokotoCategories}}},
-		{API: API{ID: "zenquotes", Name: "ZenQuotes", Lang: "en", Languages: []string{"en"},
+		{API: API{ID: "zenquotes", Name: "ZenQuotes", Lang: "en-US", Languages: []string{"en-US"},
 			URL:  "https://zenquotes.io/api/today",
 			Text: "[0].q", Author: "[0].a", Link: "https://zenquotes.io/", LangMap: map[string]string{},
 			Refresh: RefreshDaily, SkipNew: false, RPS: 0.1, Enabled: true, Builtin: true},
 			Site: "https://zenquotes.io/",
 			Note: "Free, no key. Quote of the day. Its terms require a link back to ZenQuotes, which PetalBook does not show: enable it only if you accept that. 5 requests per 30 seconds per address."},
-		{API: API{ID: "favqs", Name: "FavQs", Lang: "en", Languages: []string{"en"},
+		{API: API{ID: "favqs", Name: "FavQs", Lang: "en-US", Languages: []string{"en-US"},
 			URL:  "https://favqs.com/api/qotd",
 			Text: "quote.body", Author: "quote.author", Link: "https://favqs.com/quotes/{quote.author_permalink}/{quote.id}", LangMap: map[string]string{},
 			Refresh: RefreshDaily, SkipNew: false, RPS: 1, Enabled: true, Builtin: true},
 			Site: "https://favqs.com/",
 			Note: "Free, no key. Quote of the day."},
-		{API: API{ID: "animechan", Name: "Animechan", Lang: "en", Languages: []string{"en"},
+		{API: API{ID: "animechan", Name: "Animechan", Lang: "en-US", Languages: []string{"en-US"},
 			URL:  "https://api.animechan.io/v1/quotes/random",
 			Text: "data.content", Source: "data.anime.name", Author: "data.character.name", LangMap: map[string]string{},
 			Refresh: RefreshDaily, SkipNew: false, RPS: 1.0 / 60, Enabled: true, Builtin: true},
 			Site: "https://animechan.io/",
 			Note: "Free, no key, anime quotes; 100 requests a day per address."},
-		{API: API{ID: "dummyjson", Name: "DummyJSON", Lang: "en", Languages: []string{"en"},
+		{API: API{ID: "dummyjson", Name: "DummyJSON", Lang: "en-US", Languages: []string{"en-US"},
 			URL:  "https://dummyjson.com/quotes/random",
 			Text: "quote", Author: "author", LangMap: map[string]string{},
 			Refresh: RefreshDaily, SkipNew: true, RPS: 1, Enabled: true, Builtin: true},
 			Site: "https://dummyjson.com/docs/quotes",
 			Note: "Free, no key. A fixed collection of about 1,400 quotes from a service made for developers' tests; quality varies."},
-		{API: API{ID: "jinrishici", Name: "今日诗词", Lang: "zh-Hans", Languages: []string{"zh-Hans", "zh-Hant"},
+		{API: API{ID: "jinrishici", Name: "今日诗词", Lang: "zh-CN", Languages: []string{"zh-CN", "zh-TW"},
 			URL:  "https://v1.jinrishici.com/{category}.json",
 			Text: "content", Source: "origin", Author: "author", LangMap: map[string]string{},
 			Refresh: RefreshDaily, SkipNew: true, RPS: 1, Enabled: true, Builtin: true},
 			Site:    "https://www.jinrishici.com/",
 			Note:    "Free, no key; classical Chinese poetry. Uses the service's older interface, which serves categories.",
 			Options: []Option{{Key: "category", Kind: "path", Default: "all", Values: jinrishiciCategories}}},
-		{API: API{ID: "shanbay", Name: "扇贝每日一句", Lang: "zh-Hans", Languages: []string{"zh-Hans", "en"},
+		{API: API{ID: "shanbay", Name: "扇贝每日一句", Lang: "zh-CN", Languages: []string{"zh-CN", "en-US"},
 			URL:  "https://apiv3.shanbay.com/weapps/dailyquote/quote/",
-			Text: "content", Texts: map[string]string{"zh-Hans": "translation"}, Author: "author",
+			Text: "content", Texts: map[string]string{"zh-CN": "translation"}, Author: "author",
 			Link: "https://web.shanbay.com/op/quotes/{assign_date}/", LangMap: map[string]string{},
 			Refresh: RefreshDaily, SkipNew: false, RPS: 1, Enabled: true, Builtin: true},
 			Site: "https://web.shanbay.com/op/quotes/",
 			Note: "Free, no key. This is the interface Shanbay's own mini program uses, not a published API, so it may change. English with a Chinese translation: each reader gets one, in their language."},
-		{API: API{ID: "iciba", Name: "金山词霸每日一句", Lang: "zh-Hans", Languages: []string{"zh-Hans", "en"},
+		{API: API{ID: "iciba", Name: "金山词霸每日一句", Lang: "zh-CN", Languages: []string{"zh-CN", "en-US"},
 			URL:  "https://open.iciba.com/dsapi/",
-			Text: "content", Texts: map[string]string{"zh-Hans": "note"}, LangMap: map[string]string{},
+			Text: "content", Texts: map[string]string{"zh-CN": "note"}, LangMap: map[string]string{},
 			Refresh: RefreshDaily, SkipNew: false, RPS: 1, Enabled: true, Builtin: true, AnyContentType: true},
 			Site: "https://www.iciba.com/",
 			Note: "Free, no key. A daily sentence in English with a Chinese note: each reader gets one, in their language. The service labels its JSON as text/html, which is accepted for this interface only."},

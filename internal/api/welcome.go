@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/core/engine/page"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
@@ -22,6 +25,7 @@ func init() { routeTable = append(routeTable, welcomeRoutes...) }
 var welcomeRoutes = []route{
 	{"GET", "/api/admin/welcome", needs(authz.SiteSettingsManage).always(), true, false, false, (*server).adminWelcome},
 	{"GET", "/api/admin/tenants/{tenant}/welcome", needs(authz.TenantSettingsRead).always(), true, false, false, (*server).adminTenantWelcome},
+	{"POST", "/api/admin/welcome/builtin", needs(authz.SiteSettingsManage).always(), true, false, false, (*server).adminWelcomeBuiltin},
 }
 
 // welcomeTemplateFor is THE RULE of which space is a person's welcome template, and the one place to change it
@@ -112,7 +116,7 @@ func (s *server) bindWelcome() {
 			case err != nil:
 				return nil, err
 			case size.TooLarge:
-				return nil, &settings.Error{Code: "welcome_too_large", Msg: fmt.Sprintf("That space has %d pages and %d bytes of attachments; a template holds at most %d pages and %d bytes.",
+				return nil, &settings.Error{Code: "welcome_too_large", Msg: fmt.Sprintf("That space has %d pages and %d bytes of attachments; each language folder of a template holds at most %d pages and %d bytes of attachments, and so does the whole template when it has no language folders.",
 					size.Pages, size.Bytes, spaces.WelcomeMaxPages, spaces.WelcomeMaxBytes)}
 			}
 			return id, nil
@@ -177,6 +181,12 @@ type welcomeTemplateView struct {
 	Pages  int            `json:"pages"`
 	Bytes  int64          `json:"bytes"`
 	Tenant *tenantRefView `json:"tenant"`
+	// Builtin: the space is the one the server made from its built-in welcome pages.
+	Builtin bool `json:"builtin"`
+	// Languages are the language folders of a per-language template, in the registry's order, with their pages ([]
+	// for a template copied whole); Outside the pages no one is given.
+	Languages []spaces.WelcomeLanguage `json:"languages"`
+	Outside   int                      `json:"outside"`
 }
 
 type tenantRefView struct {
@@ -212,7 +222,12 @@ func (s *server) welcomeTemplateOf(ctx context.Context, id, console string) (*we
 	if id == "" {
 		return nil, nil
 	}
-	v := &welcomeTemplateView{ID: id, State: "missing"}
+	v := &welcomeTemplateView{ID: id, State: "missing", Languages: []spaces.WelcomeLanguage{}}
+	if made, err := s.spaces.BuiltinWelcomeID(ctx); err != nil {
+		return nil, err
+	} else {
+		v.Builtin = made == id
+	}
 	b, err := store.GetSpaceBrief(ctx, s.opt.Store.Q(), id)
 	if errors.Is(err, store.ErrNotFound) || err == nil && b.Personal {
 		return v, nil
@@ -222,7 +237,7 @@ func (s *server) welcomeTemplateOf(ctx context.Context, id, console string) (*we
 	}
 	if !welcomeSpaceFits(b, console) {
 		if console != "" {
-			return &welcomeTemplateView{State: "not_allowed"}, nil
+			return &welcomeTemplateView{State: "not_allowed", Languages: []spaces.WelcomeLanguage{}}, nil
 		}
 		v.State, v.Name = "not_allowed", b.Name
 		t, err := store.GetTenant(ctx, s.opt.Store.Q(), b.TenantID)
@@ -250,37 +265,136 @@ func (s *server) welcomeTemplateOf(ctx context.Context, id, console string) (*we
 		return v, nil
 	}
 	v.State, v.Pages, v.Bytes = "ok", size.Pages, size.Bytes
+	v.Languages, v.Outside = size.Languages, size.Outside
 	if size.TooLarge {
 		v.State = "too_large"
+	}
+	if v.Languages == nil {
+		v.Languages = []spaces.WelcomeLanguage{}
 	}
 	return v, nil
 }
 
-func (s *server) writeWelcome(c *call, console, own string, follows bool, eff welcomeEffective, locked bool) {
+// adminWelcomeBuiltin is POST /api/admin/welcome/builtin: the built-in welcome pages as a space of the site's scope,
+// made once, and the site's welcome.space set to it (as PUT …/settings/welcome.space would, with the same checks and
+// the audit row; the lock is left alone). 201 when the space was made, 200 when it was there already.
+func (s *server) adminWelcomeBuiltin(c *call) {
+	ctx := c.r.Context()
+	s.builtinWelcomeMu.Lock()
+	defer s.builtinWelcomeMu.Unlock()
+	var qe *spaces.QuotaError
+	in, created, err := s.spaces.MakeBuiltinWelcome(ctx, c.user().ID, s.callerLanguage(c))
+	switch {
+	case errors.Is(err, spaces.ErrWelcomeNotMade):
+		writeError(c.w, http.StatusServiceUnavailable, "unavailable", "The built-in welcome pages could not be written now: try again in a moment.")
+		return
+	case errors.As(err, &qe), errors.Is(err, spaces.ErrLimit):
+		// The site's space limits refuse a new space: 409 here (POST /api/spaces says 403), with the same body.
+		body := errorBody{Error: "quota_exceeded", Message: strings.TrimPrefix(err.Error(), spaces.ErrLimit.Error()+": ")}
+		if qe != nil {
+			body.Message = strings.TrimPrefix(qe.Error(), spaces.ErrLimit.Error()+": ")
+			body.Quota, body.Limit, body.Used = qe.Quota, &qe.Limit, &qe.Used
+		}
+		writeJSON(c.w, http.StatusConflict, body)
+		return
+	case err != nil:
+		if !s.failServer(c.w, err) {
+			s.log.Error("could not make the built-in welcome space", "error", err)
+			writeError(c.w, http.StatusServiceUnavailable, "unavailable", "The built-in welcome space cannot be made now: try again in a moment.")
+		}
+		return
+	}
+	ch := settings.Change{HasValue: true, Value: in.ID, By: c.user().ID}
+	before, err := s.settings.Get(ctx, "", settings.WelcomeSpace)
+	if err != nil {
+		s.failSetting(c, err)
+		return
+	}
+	if now, _ := before.Site.Value.(string); now != in.ID {
+		// No beforeWelcome here: the space is the one the server made from its own pages, so the caller
+		// need not be a member of it (a second site administrator is not). The setting's own check still
+		// holds: it exists, is of the site's scope, and is within the caps.
+		if _, err := s.settings.SetSite(ctx, settings.WelcomeSpace, ch); err != nil {
+			s.failSetting(c, err)
+			return
+		}
+		after, err := s.settings.Get(ctx, "", settings.WelcomeSpace)
+		if err != nil {
+			s.failSetting(c, err)
+			return
+		}
+		s.audit(c, auth.AuditEvent{Kind: "setting_changed", Actor: c.user().ID, Tenant: "-",
+			Detail: map[string]any{"key": settings.WelcomeSpace, "layer": "site", "source": "manual", "from": before.Site, "to": after.Site}})
+	}
+	out := struct {
+		Space   map[string]string `json:"space"`
+		Created bool              `json:"created"`
+		Welcome welcomeResp       `json:"welcome"`
+	}{Space: map[string]string{"id": in.ID, "name": in.Name}, Created: created}
+	if out.Welcome, err = s.siteWelcome(ctx); err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(c.w, status, out)
+}
+
+// callerLanguage is the language of the person asking: their own, else the request's, else the site's default.
+func (s *server) callerLanguage(c *call) string {
+	if l := locale.Resolve(c.user().Lang); l != "" {
+		return l
+	}
+	if l := locale.ResolveAcceptLanguage(c.r.Header.Get("Accept-Language")); l != "" {
+		return l
+	}
+	return s.auth.DefaultLanguage(c.r.Context(), "")
+}
+
+func (s *server) buildWelcome(ctx context.Context, console, own string, follows bool, eff welcomeEffective, locked bool) (welcomeResp, error) {
 	out := welcomeResp{Own: own, Follows: follows, Effective: eff, Locked: locked}
 	out.Caps.Pages, out.Caps.Bytes = spaces.WelcomeMaxPages, spaces.WelcomeMaxBytes
-	t, err := s.welcomeTemplateOf(c.r.Context(), eff.Space, console)
+	t, err := s.welcomeTemplateOf(ctx, eff.Space, console)
+	if err != nil {
+		return out, err
+	}
+	out.Template = t
+	return out, nil
+}
+
+func (s *server) writeWelcome(c *call, console, own string, follows bool, eff welcomeEffective, locked bool) {
+	out, err := s.buildWelcome(c.r.Context(), console, own, follows, eff, locked)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	out.Template = t
 	writeJSON(c.w, http.StatusOK, out)
 }
 
-// adminWelcome is GET /api/admin/welcome: the site's own template.
-func (s *server) adminWelcome(c *call) {
-	e, err := s.settings.Get(c.r.Context(), "", settings.WelcomeSpace)
+// siteWelcome is the site's own template as the site's console reads it.
+func (s *server) siteWelcome(ctx context.Context) (welcomeResp, error) {
+	e, err := s.settings.Get(ctx, "", settings.WelcomeSpace)
 	if err != nil {
-		s.fail(c.w, err)
-		return
+		return welcomeResp{}, err
 	}
 	own, _ := e.Site.Value.(string)
 	src := "none"
 	if own != "" {
 		src = "site"
 	}
-	s.writeWelcome(c, "", own, false, welcomeEffective{Space: own, Source: src}, e.Site.Lower.Mode == settings.Lock)
+	return s.buildWelcome(ctx, "", own, false, welcomeEffective{Space: own, Source: src}, e.Site.Lower.Mode == settings.Lock)
+}
+
+// adminWelcome is GET /api/admin/welcome: the site's own template.
+func (s *server) adminWelcome(c *call) {
+	out, err := s.siteWelcome(c.r.Context())
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusOK, out)
 }
 
 // adminTenantWelcome is GET /api/admin/tenants/{tenant}/welcome: the template an organisation's people get.

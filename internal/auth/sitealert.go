@@ -33,7 +33,6 @@ func (s *Service) alertSiteAdmins(ctx context.Context, kind string, vars mail.Va
 		s.log.Warn("could not list the site's administrators to alert them of the storage", "error", err)
 		return
 	}
-	lang := mail.PickLang("", "")
 	for _, a := range admins {
 		if a.Disabled {
 			continue
@@ -42,7 +41,7 @@ func (s *Service) alertSiteAdmins(ctx context.Context, kind string, vars mail.Va
 		if err != nil || !u.IsSiteAdmin() || u.Email == "" || !u.EmailVerified || !s.mailable(ctx, u.Email) {
 			continue
 		}
-		if err := s.sendMail("", kind, lang, u.Email, vars); err != nil {
+		if err := s.sendMail("", kind, s.mailLang(ctx, "", u, ""), u.Email, vars); err != nil {
 			s.log.Warn("could not queue the alert about the storage", "error", err)
 		}
 	}

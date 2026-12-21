@@ -419,7 +419,7 @@ func (s *Service) TestTenantMail(ctx context.Context, actorID, ip, tenant, to, l
 	}
 	cfg := s.tenantSettings(m, pw)
 	cfg.Enabled = true
-	msg := mail.Render(mail.KindTest, lang, mail.Vars{Site: s.siteName()})
+	msg := mail.Render(mail.KindTest, s.mailLang(ctx, tenant, nil, lang), mail.Vars{Site: s.siteName()})
 	msg.To = to
 	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

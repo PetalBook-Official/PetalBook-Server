@@ -149,8 +149,8 @@ func TestADefaultOfOneInterfaceIsAListOfOne(t *testing.T) {
 		t := x.t
 		x.fetcher.SetTransport(&twoServices{})
 		x.enableAll()
-		x.setDefault(map[string]any{"": []any{"zenquotes"}, "zh-Hans": []any{"hitokoto"}}, nil)
-		if got := fmt.Sprint(asMap(siteSettingOf(t, x.adm, "daily.default"))["apis"]); got != "map[:[zenquotes] zh-Hans:[hitokoto]]" {
+		x.setDefault(map[string]any{"": []any{"zenquotes"}, "zh-CN": []any{"hitokoto"}}, nil)
+		if got := fmt.Sprint(asMap(siteSettingOf(t, x.adm, "daily.default"))["apis"]); got != "map[:[zenquotes] zh-CN:[hitokoto]]" {
 			t.Fatalf("%s", got)
 		}
 		if got := quoteText(quoteOf(t, x.own, x.base, "date=2026-11-23&lang=en")); got != "zen" {
@@ -186,6 +186,112 @@ func TestSeveralInterfacesInASpaceAndTheLock(t *testing.T) {
 		}
 		if got := quoteText(quoteOf(t, x.own, x.base, "date=2026-11-23&lang=en")); got != "dummy" {
 			t.Fatalf("locked: %q", got)
+		}
+	})
+}
+
+// A list whose sources have none of the reader's language is used anyway, in its order: a text in another
+// language beats an empty card.
+func TestAListWithNothingInTheReadersLanguageIsUsedAnyway(t *testing.T) {
+	t.Parallel()
+	withExternal(t, func(x *extFixture) {
+		t := x.t
+		svc := &twoServices{}
+		x.fetcher.SetTransport(svc)
+		x.enableAll()
+		apis := func(ids ...string) map[string]any {
+			list := []any{}
+			for _, id := range ids {
+				list = append(list, map[string]any{"kind": "api", "id": id})
+			}
+			return map[string]any{"": list}
+		}
+		ask := func(day, lang string) map[string]any {
+			x.now = x.now.Add(15 * time.Second)
+			return quoteOf(t, x.own, x.base, "date="+day+"&lang="+lang)
+		}
+		// All other languages: 一言, which has Chinese only; an English reader gets its text, not an empty card.
+		if code, r := x.setSources(apis("hitokoto")); code != 200 {
+			t.Fatalf("%d %v", code, r)
+		}
+		for _, lang := range []string{"en-US", "en-GB", "ja-JP", "zh-CN"} {
+			r := ask("2026-11-23", lang)
+			if quoteText(r) != "hito" || r["reason"] != nil {
+				t.Errorf("%s: %v", lang, r)
+			}
+		}
+		// Several sources, none with the language: in their order, and with one that fails the next answers.
+		if code, r := x.setSources(apis("hitokoto", "zenquotes")); code != 200 {
+			t.Fatalf("%d %v", code, r)
+		}
+		if got := quoteText(ask("2026-11-22", "fr-FR")); got != "hito" && got != "zen" {
+			t.Fatalf("%q", got)
+		}
+		svc.fail("international.v1.hitokoto.cn", true)
+		for _, day := range []string{"2026-11-22", "2026-11-23", "2026-11-24"} {
+			if got := quoteText(ask(day, "fr-FR")); got != "zen" && got != "hito" {
+				t.Errorf("a source that fails on %s: %q", day, got)
+			}
+		}
+	})
+}
+
+// The sources that have the reader's language go first: [一言, an English one] gives an English reader the
+// English one and a Chinese reader 一言, every day; the other one is only a last resort.
+func TestSourcesWithTheReadersLanguageGoFirst(t *testing.T) {
+	t.Parallel()
+	withExternal(t, func(x *extFixture) {
+		t := x.t
+		svc := &twoServices{}
+		x.fetcher.SetTransport(svc)
+		x.enableAll()
+		if code, r := x.setSources(map[string]any{"": []any{map[string]any{"kind": "api", "id": "hitokoto"}, map[string]any{"kind": "api", "id": "zenquotes"}}}); code != 200 {
+			t.Fatalf("%d %v", code, r)
+		}
+		ask := func(day, lang string) string {
+			x.now = x.now.Add(15 * time.Second)
+			return quoteText(quoteOf(t, x.own, x.base, "date="+day+"&lang="+lang))
+		}
+		for _, day := range []string{"2026-11-22", "2026-11-23", "2026-11-24"} {
+			if got := ask(day, "en-US"); got != "zen" {
+				t.Errorf("en-US on %s: %q", day, got)
+			}
+			if got := ask(day, "zh-CN"); got != "hito" {
+				t.Errorf("zh-CN on %s: %q", day, got)
+			}
+		}
+	})
+}
+
+// A reader is given the tab of their language: the tag, else the same script, else the same language, else
+// "all languages".
+func TestAReaderIsGivenTheTabOfTheirLanguage(t *testing.T) {
+	t.Parallel()
+	withExternal(t, func(x *extFixture) {
+		t := x.t
+		x.fetcher.SetTransport(&twoServices{})
+		x.enableAll()
+		src := func(id string) []any { return []any{map[string]any{"kind": "api", "id": id}} }
+		// Loose tags are written, and stored as full ones.
+		if code, r := x.setSources(map[string]any{"zh-Hant": src("hitokoto"), "en": src("zenquotes"), "": src("favqs")}); code != 200 {
+			t.Fatalf("%d %v", code, r)
+		}
+		ask := func(lang string) string {
+			x.now = x.now.Add(15 * time.Second)
+			return quoteText(quoteOf(t, x.own, x.base, "date=2026-11-23&lang="+lang))
+		}
+		for lang, want := range map[string]string{
+			"zh-TW": "hito", "zh-HK": "hito", "zh-MO": "hito", "zh-Hant": "hito", // exact, then the same script
+			"zh-CN": "hito", // the same language, another script, when there is no Simplified tab
+			"en-US": "zen", "en-GB": "zen", "en": "zen",
+			"ja-JP": "fav", "": "fav", // all languages
+		} {
+			if got := ask(lang); got != want {
+				t.Errorf("%q: %q, want %q", lang, got, want)
+			}
+		}
+		if got := fmt.Sprint(siteSettingOf(t, x.adm, "daily.default")); !strings.Contains(got, "zh-TW") || strings.Contains(got, "zh-Hant") || !strings.Contains(got, "en-US") {
+			t.Errorf("not stored as full tags: %s", got)
 		}
 	})
 }

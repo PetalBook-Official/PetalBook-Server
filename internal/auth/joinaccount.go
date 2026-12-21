@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	"petalbook.app/server/internal/mail"
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -166,7 +166,7 @@ func (s *Service) RequestJoinAs(ctx context.Context, u store.User, tenant, ip st
 		return out, nil
 	}
 	r := store.JoinRequest{TenantID: tenant, UserID: u.ID, Username: u.Username, Name: u.Name, Email: c.row.Email, Domain: c.domain,
-		Lang: mail.PickLang("", acceptLanguage(ctx)), TokenHash: hashToken(randomToken())}
+		Lang: locale.ResolveAcceptLanguage(acceptLanguage(ctx)), TokenHash: hashToken(randomToken())}
 	st, err := s.submitJoin(ctx, r, "", ip)
 	if err != nil {
 		return nil, err
@@ -292,7 +292,7 @@ func (s *Service) holdAutomatic(ctx context.Context, u store.User, c joinCandida
 		return
 	}
 	r := store.JoinRequest{TenantID: c.tenant, UserID: u.ID, Username: u.Username, Name: u.Name, Email: c.row.Email, Domain: c.domain,
-		Lang: mail.PickLang("", acceptLanguage(ctx)), TokenHash: hashToken(randomToken())}
+		Lang: locale.ResolveAcceptLanguage(acceptLanguage(ctx)), TokenHash: hashToken(randomToken())}
 	if _, err := s.submitJoin(ctx, r, "", ip); err != nil {
 		s.log.Info("a domain did not ask for a person to join", "user", u.ID, "tenant", c.tenant, "error", err)
 	}

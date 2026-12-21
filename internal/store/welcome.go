@@ -26,6 +26,8 @@ type Welcome struct {
 	Tries int
 	// Live: the account exists, is not disabled and is not in the recycle bin.
 	Live bool
+	// Lang is the person's language (a registry tag, or "" when not known).
+	Lang string
 }
 
 // GetWelcome reads a person's welcome row: one primary-key lookup. ErrNotFound
@@ -35,8 +37,8 @@ func GetWelcome(ctx context.Context, q Q, userID string) (Welcome, error) {
 	var given sql.NullInt64
 	var disabled int64
 	var deleted sql.NullInt64
-	err := q.QueryRow(ctx, `SELECT welcome_tenant, welcome_given, welcome_tries, disabled, deleted_at FROM users WHERE id = ?`, userID).
-		Scan(&w.Tenant, &given, &w.Tries, &disabled, &deleted)
+	err := q.QueryRow(ctx, `SELECT welcome_tenant, welcome_given, welcome_tries, disabled, deleted_at, lang FROM users WHERE id = ?`, userID).
+		Scan(&w.Tenant, &given, &w.Tries, &disabled, &deleted, &w.Lang)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Welcome{}, ErrNotFound
 	}

@@ -3,9 +3,9 @@ package api
 import (
 	"net/http"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
-	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -42,9 +42,20 @@ var mailRoutes = []route{
 
 func init() { routeTable = append(routeTable, mailRoutes...) }
 
-// langOf is the language of a message: the body's, else Accept-Language, else English.
+// langOf is the language of a request (docs/api.md, "Languages"), as a registry
+// tag: the body's lang where the route takes one, else the signed-in account's,
+// else Accept-Language. "" when none says one: the default language in effect
+// for the tenant is then used where the language is needed.
 func langOf(c *call, body string) string {
-	return mail.PickLang(body, c.r.Header.Get("Accept-Language"))
+	if l := locale.Resolve(body); l != "" {
+		return l
+	}
+	if c.p != nil {
+		if l := c.p.User.Lang; l != "" {
+			return l
+		}
+	}
+	return locale.ResolveAcceptLanguage(c.r.Header.Get("Accept-Language"))
 }
 
 // tenantOfRequest is the tenant a public endpoint names by slug (the default

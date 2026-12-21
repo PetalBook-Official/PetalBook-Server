@@ -64,7 +64,7 @@ func TestBuiltInOptionsAreListedAndChecked(t *testing.T) {
 			t.Fatalf("%v", asMap(ps[0])["options"])
 		}
 		v := asMap(asSlice(asMap(opts[0])["values"])[8])
-		if v["value"] != "i" || fmt.Sprint(v["label"]) != "map[en:Poetry zh:诗词]" {
+		if v["value"] != "i" || fmt.Sprint(v["label"]) != "map[en-US:Poetry zh-CN:诗词]" {
 			t.Fatalf("%v", v)
 		}
 		if len(asSlice(asMap(ps[1])["options"])) != 0 {
@@ -111,7 +111,7 @@ func TestBuiltInOptionsAreListedAndChecked(t *testing.T) {
 		}
 		// The same in the site default.
 		def := func(opts any) (int, map[string]any) {
-			return x.adm("PUT", "/api/admin/settings/daily.default", map[string]any{"value": map[string]any{"kind": "api", "apis": map[string]any{"zh-Hans": []any{"hitokoto"}}, "options": opts}})
+			return x.adm("PUT", "/api/admin/settings/daily.default", map[string]any{"value": map[string]any{"kind": "api", "apis": map[string]any{"zh-CN": []any{"hitokoto"}}, "options": opts}})
 		}
 		if code, r := def(map[string]any{"hitokoto": map[string]any{"categories": []any{"zz"}}}); code != 400 {
 			t.Errorf("%d %v", code, r)

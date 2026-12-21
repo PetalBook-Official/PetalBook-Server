@@ -165,12 +165,14 @@ type Options struct {
 }
 
 type server struct {
-	opt    Options
-	log    *slog.Logger
-	auth   *auth.Service
-	spaces *spaces.Manager
-	drafts *drafts.Service
-	tokens *tokens.Service
+	// builtinWelcomeMu makes the built-in welcome call one at a time, the setting's read, write and audit row with it.
+	builtinWelcomeMu sync.Mutex
+	opt              Options
+	log              *slog.Logger
+	auth             *auth.Service
+	spaces           *spaces.Manager
+	drafts           *drafts.Service
+	tokens           *tokens.Service
 	// scim is what the SCIM endpoints keep in memory (scim.go); nil in single-user mode.
 	scim  *scimState
 	oauth *oauth.Service
@@ -527,6 +529,7 @@ func New(opt Options) *Handler {
 		// and archived spaces queued for a restore, in the background.
 		if !s.single {
 			s.spaces.SetWelcomeRule(s.welcomeTemplateFor)
+			s.spaces.SetWelcomeDefaultLanguage(s.auth.DefaultLanguageErr)
 			s.auth.OnSignIn(func(ctx context.Context, userID string) {
 				s.spaces.PrefetchFor(ctx, userID, nil)
 				// The welcome pages: a job, queued in the background, for an account that has not had them.

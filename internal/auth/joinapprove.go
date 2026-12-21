@@ -56,7 +56,7 @@ func (s *Service) approveAccountJoin(ctx context.Context, actor store.User, r st
 		Payload: map[string]any{"tenant": ref.Name, "by": actor.Name}}); err != nil {
 		s.log.Warn("could not write a notification", "error", err)
 	}
-	if err := s.sendMail(r.TenantID, mail.KindJoinApproved, r.Lang, r.Email, mail.Vars{Username: u.Username, Org: ref.Name, Link: s.BaseFor(r.TenantID) + "/login"}); err != nil {
+	if err := s.sendMail(r.TenantID, mail.KindJoinApproved, s.mailLang(ctx, r.TenantID, u, r.Lang), r.Email, mail.Vars{Username: u.Username, Org: ref.Name, Link: s.BaseFor(r.TenantID) + "/login"}); err != nil {
 		s.log.Warn("could not queue a message", "reason", err.Error())
 	}
 	r.State, r.DecidedAt, r.DecidedBy, r.MadeUser = store.JoinApproved, now, actor.ID, u.ID

@@ -60,7 +60,7 @@ func TestLiveProviders(t *testing.T) {
 			// A bilingual one is asked in the other language too.
 			if len(a.Texts) > 0 {
 				other := probe(t, withLang(a, "en"))
-				first := probe(t, withLang(a, "zh-Hans"))
+				first := probe(t, withLang(a, "zh-CN"))
 				if other.Quote.Text == first.Quote.Text {
 					t.Errorf("both languages gave %q", first.Quote.Text)
 				}

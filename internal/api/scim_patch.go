@@ -105,6 +105,16 @@ func (s *server) scimPatchUserOps(c *scimCall) (scimUserChange, bool) {
 				return false
 			}
 			ch.userName = &v
+		case "preferredlanguage":
+			v := ""
+			if !remove {
+				var ok bool
+				if v, ok = str(raw); !ok {
+					_, _ = bad("preferredLanguage is text.")
+					return false
+				}
+			}
+			ch.lang = &v
 		case "externalid":
 			v := ""
 			if !remove {

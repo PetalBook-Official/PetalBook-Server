@@ -1427,7 +1427,7 @@ func (s *Service) createFromClaims(ctx context.Context, c claimed, role, inviteI
 			by = store.VerifiedByProvider(c.provider)
 		}
 	}
-	u, err := s.CreateUser(ctx, CreateParams{Username: base, Name: name, Role: role, Email: email, EmailVerified: verified, VerifiedBy: by,
+	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Username: base, Name: name, Role: role, Email: email, EmailVerified: verified, VerifiedBy: by,
 		TakeUnverified: verified && matchesByAddress(c.src), DropTakenEmail: true,
 		Identity: c.params(), InviteID: inviteID, Setup: setup, RetryUsername: true, TenantID: tenantID, SiteAdmin: siteAdmin, Via: via})
 	var ae *Error

@@ -66,7 +66,7 @@ func CountTermsAccepted(ctx context.Context, q Q, layer, version string) (int64,
 }
 
 // Recipient is a person to be told something by mail.
-type Recipient struct{ ID, Username, Name, Email string }
+type Recipient struct{ ID, Username, Name, Email, Lang string }
 
 // TermsAudience is a page of the people a layer's terms apply to who can be
 // mailed (enabled, not deleted, with a verified address), by id after the given
@@ -77,9 +77,9 @@ func TermsAudience(ctx context.Context, q Q, layer, after string, limit int) ([]
 	var rows *sql.Rows
 	var err error
 	if layer == SiteLayer {
-		rows, err = q.Query(ctx, `SELECT u.id, u.username, u.name, u.email FROM users u WHERE`+live+` AND u.id > ? ORDER BY u.id LIMIT ?`, after, limit)
+		rows, err = q.Query(ctx, `SELECT u.id, u.username, u.name, u.email, u.lang FROM users u WHERE`+live+` AND u.id > ? ORDER BY u.id LIMIT ?`, after, limit)
 	} else {
-		rows, err = q.Query(ctx, `SELECT u.id, u.username, u.name, u.email FROM tenant_members m JOIN users u ON u.id = m.user_id
+		rows, err = q.Query(ctx, `SELECT u.id, u.username, u.name, u.email, u.lang FROM tenant_members m JOIN users u ON u.id = m.user_id
 			WHERE m.tenant_id = ? AND m.state = 'active' AND m.user_id > ? AND`+live+` ORDER BY m.user_id LIMIT ?`, layer, after, limit)
 	}
 	if err != nil {
@@ -89,7 +89,7 @@ func TermsAudience(ctx context.Context, q Q, layer, after string, limit int) ([]
 	var out []Recipient
 	for rows.Next() {
 		var r Recipient
-		if err := rows.Scan(&r.ID, &r.Username, &r.Name, &r.Email); err != nil {
+		if err := rows.Scan(&r.ID, &r.Username, &r.Name, &r.Email, &r.Lang); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

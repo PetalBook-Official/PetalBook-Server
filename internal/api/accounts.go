@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/mail"
@@ -49,6 +50,9 @@ type userResp struct {
 	// Avatar is the person's picture, or the default one drawn from their name
 	// and id (docs/api.md, "A person's avatar").
 	Avatar *avatarResp `json:"avatar,omitempty"`
+	// Lang is the person's language: a tag of the language registry, or "" when
+	// it is not known yet (docs/api.md, "Languages").
+	Lang *string `json:"lang"`
 }
 
 // toUser is the user as the API shows it. passkeyRequired is whether the
@@ -58,12 +62,13 @@ func (s *server) toUser(u store.User) userResp {
 	if s.auth != nil {
 		req = s.auth.PasskeyRequiredOf(u)
 	}
-	r := userResp{u.ID, u.Username, u.Name, u.Email, u.Role, u.Disabled, rfc3339(u.Created), u.EmailVerified, req, u.IsSiteAdmin(), nil, nil, u.RemoteExempt, nil}
+	r := userResp{u.ID, u.Username, u.Name, u.Email, u.Role, u.Disabled, rfc3339(u.Created), u.EmailVerified, req, u.IsSiteAdmin(), nil, nil, u.RemoteExempt, nil, nil}
 	if !s.single {
 		r.Tenant = s.toTenantRef(store.DefaultTenantID)
 		a := avatarOf(u)
 		r.Avatar = &a
 	}
+	r.Lang = &u.Lang
 	return r
 }
 
@@ -135,7 +140,11 @@ func (s *server) session(c *call) (any, error) {
 		// Host is set on an organisation's host (5.14): the organisation it is
 		// for and the app's host, which a context switch away from it goes to.
 		Host *sessionHostResp `json:"host,omitempty"`
-	}{Mode: "single"}
+		// DefaultLanguage is the default language in effect for the caller: that of
+		// the organisation the request acts in, else the site's (docs/api.md,
+		// "Languages").
+		DefaultLanguage string `json:"defaultLanguage"`
+	}{Mode: "single", DefaultLanguage: locale.Default}
 	if t := hostTenantOf(c.r.Context()); t != "" {
 		ref, _ := s.opt.Store.TenantRefOf(t)
 		out.Host = &sessionHostResp{Tenant: t, Slug: ref.Slug, Name: ref.Name, App: s.hosts.AppHost()}
@@ -158,6 +167,7 @@ func (s *server) session(c *call) (any, error) {
 	}
 	if !s.single {
 		out.Mode = "accounts"
+		out.DefaultLanguage = s.defaultLanguageOf(c)
 		if c.p == nil {
 			out.EndedReason = c.ended
 		}
@@ -169,6 +179,17 @@ func (s *server) session(c *call) (any, error) {
 		out.Methods = &methods{Password: true}
 	}
 	return out, nil
+}
+
+// defaultLanguageOf is the default language in effect for the request: the
+// organisation's it acts in (a signed-in person's current one, or the host's),
+// else the site's.
+func (s *server) defaultLanguageOf(c *call) string {
+	tenant := hostTenantOf(c.r.Context())
+	if c.p != nil {
+		tenant = c.tenant()
+	}
+	return s.auth.DefaultLanguage(c.r.Context(), tenant)
 }
 
 // --- signing in --------------------------------------------------------------
@@ -420,16 +441,22 @@ func (s *server) patchAccount(c *call) {
 		Name     *string `json:"name"`
 		Username *string `json:"username"`
 		Email    *string `json:"email"`
+		Lang     *string `json:"lang"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
 	old := c.user()
+	// A language that reads as none refuses the whole request, before anything is changed.
+	if req.Lang != nil && locale.Resolve(*req.Lang) == "" {
+		s.fail(c.w, auth.ErrBadLanguage)
+		return
+	}
 	// Changing the address people sign in with and notices go to asks for a fresh session.
 	if req.Email != nil && !strings.EqualFold(strings.TrimSpace(*req.Email), old.Email) && !s.requireFresh(c) {
 		return
 	}
-	u, pending, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, langOf(c, ""), s.auth.ClientAddr(c.r))
+	u, pending, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, req.Lang, langOf(c, ""), s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -724,7 +751,7 @@ func (s *server) adminCreateUser(c *call) {
 		return
 	}
 	res, err := s.auth.AdminCreateUser(c.r.Context(), c.user(), c.p.Access, auth.AdminCreateParams{Tenant: req.Tenant, Username: req.Username, Name: req.Name,
-		Email: req.Email, Role: req.Role, SiteAdmin: req.SiteAdmin, Lang: langOf(c, req.Lang)})
+		Email: req.Email, Role: req.Role, SiteAdmin: req.SiteAdmin, UserLang: locale.Resolve(req.Lang)})
 	if err != nil {
 		s.fail(c.w, err)
 		return

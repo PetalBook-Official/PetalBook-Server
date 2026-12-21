@@ -220,7 +220,7 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 			out[i].Mail = MailLimited
 			continue
 		}
-		m := mail.Render(mail.KindInvite, mail.PickLang("", ""), mail.Vars{Site: s.siteName(), Email: invs[i].Email, Link: out[i].Link, Hours: inviteDays * 24})
+		m := mail.Render(mail.KindInvite, s.mailLang(ctx, tenantID, &actor, ""), mail.Vars{Site: s.siteName(), Email: invs[i].Email, Link: out[i].Link, Hours: inviteDays * 24})
 		m.To = invs[i].Email
 		if err := s.enqueueFor(tenantID, mail.KindInvite, m); err != nil {
 			out[i].Mail = MailNone

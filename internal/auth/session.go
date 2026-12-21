@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/store"
 )
@@ -469,6 +470,12 @@ func WithSignInLanguage(ctx context.Context, header string) context.Context {
 	return context.WithValue(ctx, signInLangKey{}, header)
 }
 
+// requestLanguage is the language the request that starts a session says (its
+// Accept-Language), as a registry tag, or "" when it says none.
+func requestLanguage(ctx context.Context) string {
+	return locale.ResolveAcceptLanguage(SignInLanguage(ctx))
+}
+
 // SignInLanguage is the header WithSignInLanguage put in ctx, "" when none.
 func SignInLanguage(ctx context.Context) string {
 	h, _ := ctx.Value(signInLangKey{}).(string)
@@ -539,6 +546,7 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 // organisation a single sign-on was scoped to: the domain rule does not apply
 // to it.
 func (s *Service) afterSignIn(ctx context.Context, userID, only string) {
+	s.fillLanguage(ctx, userID)
 	if only == "" {
 		// A domain that joins people by itself (auto) puts the account in at its
 		// sign-in; it asks the database nothing while no domain does.

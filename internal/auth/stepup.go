@@ -626,7 +626,7 @@ func (s *Service) ReverifyEmailBegin(ctx context.Context, p *Principal, address,
 		s.reverifyMailMu.Unlock()
 		return "", time.Time{}, retryAfter(wait)
 	}
-	if err := s.sendMail(store.DefaultTenantID, mail.KindReverifyCode, mail.PickLang(lang, ""), to, mail.Vars{Name: p.User.Name, Username: p.User.Username, Email: to, Code: code, Minutes: int(reverifyCodeTTL / time.Minute)}); err != nil {
+	if err := s.sendMail(store.DefaultTenantID, mail.KindReverifyCode, s.mailLang(ctx, store.DefaultTenantID, &p.User, lang), to, mail.Vars{Name: p.User.Name, Username: p.User.Username, Email: to, Code: code, Minutes: int(reverifyCodeTTL / time.Minute)}); err != nil {
 		s.reverifyMailMu.Unlock()
 		return "", time.Time{}, err
 	}
@@ -668,7 +668,7 @@ func (s *Service) NoteAccount(ctx context.Context, u store.User, what, lang stri
 	if _, ok := s.mailSlot(u.Email, ""); !ok {
 		return
 	}
-	if err := s.sendMail(store.DefaultTenantID, mail.KindAccountNotice, mail.PickLang(lang, ""), u.Email, mail.Vars{Name: u.Name, Username: u.Username, What: what}); err != nil {
+	if err := s.sendMail(store.DefaultTenantID, mail.KindAccountNotice, s.mailLang(ctx, store.DefaultTenantID, &u, lang), u.Email, mail.Vars{Name: u.Name, Username: u.Username, What: what}); err != nil {
 		s.log.Warn("could not queue a message", "reason", err.Error())
 	}
 }
