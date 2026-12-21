@@ -59,6 +59,20 @@ func jobOf(j *store.Job) jobResp {
 	return out
 }
 
+// jobOf is the answer's form of a job for the caller: an export's progress is a site
+// administrator's to see (the site's capacity), anyone else is told its state only.
+func (c *call) jobOf(j *store.Job) jobResp {
+	out := jobOf(j)
+	if j.Kind == store.JobExport && !c.siteAdminView() {
+		// A finished export keeps its final size: that is its size, not progress.
+		out.Total, out.Done, out.BytesTotal = 0, 0, 0
+		if j.State != store.JobDone {
+			out.BytesDone = 0
+		}
+	}
+	return out
+}
+
 // jobKeyOf is the key that lets a person follow the jobs of a kind. The jobs of
 // a personal space's item (its move, restore and purge) are site_only: a
 // tenant's administrator never reaches them (spaces/recycle.go).
@@ -105,7 +119,7 @@ func (s *server) adminGetJob(c *call) {
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Job jobResp `json:"job"`
-	}{jobOf(j)})
+	}{c.jobOf(j)})
 }
 
 // adminListJobs is a page of the jobs the caller may follow, newest first:
@@ -183,7 +197,7 @@ func (s *server) adminListJobs(c *call) {
 				j = live
 			}
 		}
-		items[i] = jobOf(j)
+		items[i] = c.jobOf(j)
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Items []jobResp `json:"items"`

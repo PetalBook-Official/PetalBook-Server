@@ -87,8 +87,6 @@ func myExportOf(j *store.Job, open map[string]bool, now time.Time) myExportResp 
 		if !j.Expires.IsZero() && j.Expires.Before(now) {
 			out.State = exportExpired
 		}
-	case exportRunning:
-		out.Bytes = j.BytesDone
 	case exportFailed:
 		out.Error = j.Error
 		if out.Error == "" {
