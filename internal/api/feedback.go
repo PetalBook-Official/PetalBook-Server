@@ -20,7 +20,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/settings"
@@ -234,7 +233,7 @@ func (s *server) uploadFeedbackShot(c *call) {
 	ctx := c.r.Context()
 	now := s.now().UTC()
 	user := c.user().ID
-	u := store.FeedbackUpload{ID: page.NewID(now), UserID: user, Ext: ext, Bytes: int64(len(b)), Created: now}
+	u := store.FeedbackUpload{ID: store.NewRowID(now), UserID: user, Ext: ext, Bytes: int64(len(b)), Created: now}
 	dir := s.feedbackFiles()
 	if err := writeFeedbackFile(dir, u.File(), b); err != nil {
 		s.fail(c.w, err)

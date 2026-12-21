@@ -58,7 +58,7 @@ func (s *Service) enqueueKeptWith(route, sender, kind string, msg mail.Message, 
 		s.log.Warn("a notice of a durable kind carries a link other than the sign-in page; it is sent from memory only", "kind", kind)
 		return plain()
 	}
-	msg.ID = s.newID()
+	msg.ID = s.newRowID()
 	row := store.MailOutboxRow{ID: msg.ID, Kind: kind, Route: route, Owner: sender, Security: securityMail(kind),
 		To: msg.To, Subject: msg.Subject, Text: msg.Text, HTML: msg.HTML, FromName: msg.FromName, Queued: s.now()}
 	return s.mail.EnqueueDurable(route, sender, row.Security, msg, func() error {

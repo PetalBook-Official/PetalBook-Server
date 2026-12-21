@@ -336,8 +336,18 @@ func (s *Store) InsertRole(ctx context.Context, q Q, r Role) error {
 		}
 		_, err := q.Exec(ctx, `INSERT INTO roles(id, tenant_id, scope, name, name_key, description, keys, ceiling, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			r.ID, r.TenantID, r.Scope, name, FoldName(name), desc, keys, r.Ceiling, ms(r.Created), ms(r.Updated))
-		return err
+		return roleNameClash(err)
 	})
+}
+
+// roleNameClash is ErrRoleExists for a violation of the name's unique index (roles.tenant_id, roles.name_key on
+// SQLite; roles_tenant_id_name_key_key on PostgreSQL), which a name written at the same moment meets, and err as it
+// is otherwise: a taken id is not a taken name, and is not reported as one.
+func roleNameClash(err error) error {
+	if on, ok := UniqueOn(err); ok && strings.Contains(on, "name_key") {
+		return ErrRoleExists
+	}
+	return err
 }
 
 // roleNameTaken says whether a role of the tenant other than except has the name, whatever its case.
@@ -380,7 +390,7 @@ func UpdateRole(ctx context.Context, q Q, id, name, description string, keys []s
 		return ErrRoleExists
 	}
 	res, err := q.Exec(ctx, `UPDATE roles SET name = ?, name_key = ?, description = ?, keys = ?, updated = ? WHERE id = ?`, name, FoldName(name), description, k, ms(now), id)
-	return oneRow(res, err)
+	return oneRow(res, roleNameClash(err))
 }
 
 // DeleteRole deletes a role and its grants.

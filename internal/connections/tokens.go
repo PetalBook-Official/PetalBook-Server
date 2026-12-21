@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/store"
 )
@@ -222,7 +221,7 @@ type Account struct {
 // woken. store.ErrExists when another person has the account.
 func (t *Tokens) Put(ctx context.Context, a Account, p Pair) error {
 	now := t.opt.Now()
-	l := store.RepoLink{ID: page.NewID(now), ProviderID: a.ProviderID, UserID: a.UserID, Subject: a.Subject, Login: a.Login, Admin: a.Admin,
+	l := store.RepoLink{ID: store.NewRowID(now), ProviderID: a.ProviderID, UserID: a.UserID, Subject: a.Subject, Login: a.Login, Admin: a.Admin,
 		AccessExpires: p.AccessExpires, RefreshExpires: p.RefreshExpires, RenewAt: RenewAt(now, p.RefreshExpires, t.opt.RenewWindow),
 		State: store.LinkOK, Connected: now, Updated: now}
 	var err error

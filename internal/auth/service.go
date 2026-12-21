@@ -608,8 +608,13 @@ func retryAfter(d time.Duration) *Error {
 	return &Error{Kind: RateLimited, Msg: "Too many attempts; wait a little and try again.", RetryAfter: d}
 }
 
-// newID makes an id for a row; callers retry on a unique violation.
+// newID is a page-shaped id, for rows that retry on a taken id (accounts, registrations) or are made rarely
+// (tenants, providers).
 func (s *Service) newID() string { return page.NewID(s.now()) }
+
+// newRowID is an id that does not meet another made in the same second (store.NewRowID), for rows made in bursts
+// whose insert does not retry: invitations of a batch, the mails they send, links of sign-ins, join requests.
+func (s *Service) newRowID() string { return store.NewRowID(s.now()) }
 
 // --- validation --------------------------------------------------------------
 
@@ -1087,7 +1092,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 				}
 			}
 			if p.Identity != nil {
-				if err := store.InsertLink(ctx, q, store.Link{ID: s.newID(), ProviderID: p.Identity.ProviderID, UserID: cand.ID, Subject: p.Identity.Subject,
+				if err := store.InsertLink(ctx, q, store.Link{ID: s.newRowID(), ProviderID: p.Identity.ProviderID, UserID: cand.ID, Subject: p.Identity.Subject,
 					Email: p.Identity.Email, EmailTrusted: p.Identity.EmailTrusted, SignIn: true, Label: p.Identity.Label, Created: s.now(), LastUsed: s.now()}); err != nil {
 					return err
 				}

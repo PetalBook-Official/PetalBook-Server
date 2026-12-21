@@ -27,7 +27,6 @@ import (
 	"strings"
 	"time"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/authz"
@@ -856,7 +855,7 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 	// The last transaction: the audit row, the target's administrators told, the names let go, the item.
 	by := j.MadeBy
 	err := st.Tx(ctx, func(tx store.Q) error {
-		made, err := store.RecycleMergedTenant(ctx, tx, page.NewID(now), src, s.tenantName(src), by, j.MadeByName, "merged into "+s.tenantName(dst), now)
+		made, err := store.RecycleMergedTenant(ctx, tx, store.NewRowID(now), src, s.tenantName(src), by, j.MadeByName, "merged into "+s.tenantName(dst), now)
 		if err != nil || !made {
 			return err
 		}
