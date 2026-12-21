@@ -37,5 +37,12 @@ func (s *Service) initLimits(now ratelimit.Clock) {
 	s.reverifyCaps = ratelimit.NewWindow(maxLimitKeys, reverifyTryWindow, ratelimit.KeepLive, now)
 	s.reverifyMail = newHourCaps(maxLimitKeys, now)
 	s.reverifyCodes = newReverifyCodes(now)
+	s.emailCodes = newEmailCodes(now)
+	// The wait between two codes of an address and its wrong codes let a new address through when the table is full
+	// (as the per-minute allowance does), still held to its own count in the overflow sketch; the code's own tries, the
+	// address's failures and the mail caps stand behind them.
+	s.codeResend = ratelimit.NewWindow(maxLimitKeys, emailCodeResend, ratelimit.EvictFree, now).OnFull(ratelimit.Open)
+	s.codeDaily = ratelimit.NewWindow(maxLimitKeys, 24*time.Hour, ratelimit.EvictFree, now).OnFull(ratelimit.Open)
+	s.codeFails = ratelimit.NewWindow(maxLimitKeys, emailCodeFailWindow, ratelimit.EvictFree, now).OnFull(ratelimit.Open)
 	s.joinCaps = ratelimit.NewWindow(maxLimitKeys, 24*time.Hour, ratelimit.KeepLive, now)
 }

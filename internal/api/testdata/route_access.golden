@@ -1,34 +1,65 @@
 # route	site admin	tenant admin	member	token
+DELETE /api/account/avatar	ok	ok	ok	403 token_scope
 DELETE /api/account/emails/{email}	403 feature_off	403 feature_off	403 feature_off	403 token_scope
+DELETE /api/account/github/installations/{id}	ok	ok	ok	403 token_scope
 DELETE /api/account/grants/{id}	ok	ok	ok	403 token_scope
+DELETE /api/account/join-requests/{id}	ok	ok	ok	403 token_scope
+DELETE /api/account/leftovers/{provider}/{repoId}	ok	ok	ok	403 token_scope
 DELETE /api/account/links/{id}	ok	ok	ok	403 token_scope
+DELETE /api/account/links/{id}/repos	ok	ok	ok	403 token_scope
 DELETE /api/account/passkeys/{id}	ok	ok	ok	403 token_scope
+DELETE /api/account/tenants/{tenant}	ok	ok	ok	403 token_scope
 DELETE /api/account/tokens/{id}	ok	ok	ok	403 token_scope
 DELETE /api/admin/daily/apis/{id}	ok	403 forbidden	403 forbidden	403 token_scope
 DELETE /api/admin/daily/lines	ok	403 forbidden	403 forbidden	403 token_scope
 DELETE /api/admin/exports/{id}	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/github/installations/{id}	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/github/providers/{id}	ok	ok	403 forbidden	403 token_scope
 DELETE /api/admin/grants/{id}	ok	ok	403 forbidden	403 token_scope
 DELETE /api/admin/groups/{group}	ok	ok	403 forbidden	403 token_scope
 DELETE /api/admin/groups/{group}/members/{user}	ok	ok	403 forbidden	403 token_scope
 DELETE /api/admin/plans/{slug}	ok	403 forbidden	403 forbidden	403 token_scope
 DELETE /api/admin/providers/{id}	ok	403 forbidden	403 forbidden	403 token_scope
+DELETE /api/admin/providers/{id}/saml/rotate	ok	403 forbidden	403 forbidden	403 token_scope
 DELETE /api/admin/recycle/{item}	ok	403 forbidden	403 forbidden	403 token_scope
 DELETE /api/admin/secrets/{name}	ok	403 forbidden	403 forbidden	403 token_scope
 DELETE /api/admin/spaces/{space}	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/spaces/{space}/publishing/takedown	ok	ok	403 forbidden	403 token_scope
 DELETE /api/admin/spaces/{space}/view	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/storage/bucket	ok	403 forbidden	403 forbidden	403 token_scope
+DELETE /api/admin/storage/site-target	ok	403 forbidden	403 forbidden	403 token_scope
+DELETE /api/admin/tenant/hosts/{host}	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/tenant/scim/tokens/{id}	ok	ok	403 forbidden	403 token_scope
 DELETE /api/admin/tenants/{tenant}	ok	403 forbidden	403 forbidden	403 token_scope
+DELETE /api/admin/tenants/{tenant}/captcha	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/tenants/{tenant}/daily/apis/{id}	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/tenants/{tenant}/domains/{domain}	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/tenants/{tenant}/logo	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/tenants/{tenant}/mail	ok	403 feature_off	403 feature_off	403 token_scope
+DELETE /api/admin/tenants/{tenant}/members/{id}	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/tenants/{tenant}/providers/{id}	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/tenants/{tenant}/providers/{id}/saml/rotate	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/tenants/{tenant}/roles/{id}	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/tenants/{tenant}/roles/{id}/holders/{kind}/{subject}	ok	ok	403 forbidden	403 token_scope
 DELETE /api/admin/tenants/{tenant}/secrets/{name}	ok	ok	403 forbidden	403 token_scope
+DELETE /api/admin/tenants/{tenant}/storage/target	ok	ok	403 forbidden	403 token_scope
 DELETE /api/admin/tokens/{id}	ok	ok	403 forbidden	403 token_scope
 DELETE /api/admin/users/{id}/view-as	ok	ok	403 forbidden	403 token_scope
+DELETE /api/drop/{id}	ok	ok	ok	403 token_scope
+DELETE /api/exports/{id}	ok	ok	ok	403 token_scope
+DELETE /api/groups/{group}/members/{user}	ok	ok	ok	403 token_scope
 DELETE /api/invites/{id}	ok	ok	403 forbidden	403 token_scope
 DELETE /api/spaces/{space}/favorites	403 no_permission	403 no_permission	ok	ok
 DELETE /api/spaces/{space}/folders	403 no_permission	403 no_permission	ok	ok
 DELETE /api/spaces/{space}/groups/{group}	ok	ok	403 no_permission	403 token_scope
+DELETE /api/spaces/{space}/icon	ok	ok	403 no_permission	403 token_scope
 DELETE /api/spaces/{space}/members/{user}	ok	ok	403 no_permission	403 token_scope
 DELETE /api/spaces/{space}/pages/{id}	403 no_permission	403 no_permission	ok	ok
 DELETE /api/spaces/{space}/pages/{id}/draft	403 no_permission	403 no_permission	ok	403 token_scope
+DELETE /api/spaces/{space}/pin	404 not_found	404 not_found	ok	403 token_scope
 DELETE /api/spaces/{space}/remote	403 takeover_required	403 takeover_required	403 no_permission	403 token_scope
 DELETE /api/spaces/{space}/remote/assets	403 takeover_required	403 takeover_required	403 no_permission	403 token_scope
+DELETE /api/spaces/{space}/tags	403 no_permission	403 no_permission	ok	ok
 DELETE /api/spaces/{space}/templates/{name}	ok	ok	403 no_permission	403 token_scope
 DELETE /api/spaces/{space}/types/{name}	ok	ok	403 no_permission	403 token_scope
 DELETE /api/users/{id}	ok	ok	403 forbidden	403 token_scope
@@ -37,32 +68,55 @@ DELETE /api/users/{id}/passkeys/{passkey}	ok	ok	403 forbidden	403 token_scope
 DELETE /api/users/{id}/sessions	ok	ok	403 forbidden	403 token_scope
 DELETE /api/users/{id}/sessions/{session}	ok	ok	403 forbidden	403 token_scope
 GET /api/account	ok	ok	ok	403 token_scope
+GET /api/account/github/installations	ok	ok	ok	403 token_scope
+GET /api/account/github/installations/{id}/repos	ok	ok	ok	403 token_scope
+GET /api/account/github/installations/{id}/spaces	ok	ok	ok	403 token_scope
 GET /api/account/grants	ok	ok	ok	403 token_scope
+GET /api/account/joinable	ok	ok	ok	403 token_scope
 GET /api/account/links	ok	ok	ok	403 token_scope
+GET /api/account/links/{provider}/callback	ok	ok	ok	403 token_scope
+GET /api/account/links/{provider}/owners	ok	ok	ok	403 token_scope
+GET /api/account/links/{provider}/repos	ok	ok	ok	403 token_scope
 GET /api/account/passkeys	ok	ok	ok	403 token_scope
+GET /api/account/tenants/{tenant}/leave	ok	ok	ok	403 token_scope
 GET /api/account/tokens	ok	ok	ok	403 token_scope
 GET /api/account/usage	ok	ok	ok	403 token_scope
+GET /api/admin/approvals	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/approvals/{id}	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/audit	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/audit/download	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/audit/kinds	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/daily	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/daily/lines	ok	403 forbidden	403 forbidden	403 token_scope
+GET /api/admin/dashboard	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/domains	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/exports	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/exports/{id}/download	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/feedback	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/feedback/{id}	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/feedback/{id}/screenshot	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/github/installations	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/github/installations/{id}/repos	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/github/installations/{id}/spaces	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/github/providers	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/github/providers/{id}	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/grants	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/groups	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/groups/{group}	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/groups/{group}/members	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/groups/{group}/spaces	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/jobs	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/jobs/{id}	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/mail	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/permissions	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/plans	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/plans/{slug}	ok	403 forbidden	403 forbidden	403 token_scope
+GET /api/admin/provider-templates	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/providers	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/providers/{id}	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/providers/{id}/test	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/recycle	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/scopes	ok	ok	ok	403 token_scope
 GET /api/admin/secrets	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/security	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/settings	ok	403 forbidden	403 forbidden	403 token_scope
@@ -71,40 +125,86 @@ GET /api/admin/spaces/{space}	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/spaces/{space}/deletion	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/status	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/storage	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/storage/bucket	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/storage/people	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/storage/people/{user}	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/storage/pressure	ok	403 forbidden	403 forbidden	403 token_scope
+GET /api/admin/storage/site-target	ok	403 forbidden	403 forbidden	403 token_scope
+GET /api/admin/tenant/hosts	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenant/scim	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/tenants	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/admin/tenants/{tenant}	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/captcha	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/daily	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/domains	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/join-requests	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/mail	ok	403 feature_off	403 feature_off	403 token_scope
+GET /api/admin/tenants/{tenant}/members	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/members/{id}/removal	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/tenants/{tenant}/overview	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/providers	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/providers/{id}	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/providers/{id}/test	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/roles	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/roles/{id}	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/tenants/{tenant}/secrets	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/tenants/{tenant}/settings	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/storage/moves	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/storage/target	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/storage/usage	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/usage/export	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/tenants/{tenant}/welcome	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/terms	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/tokens	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/usage	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/users/{id}/view-as	ok	ok	403 forbidden	403 token_scope
 GET /api/admin/users/{user}/deletion	ok	ok	403 forbidden	403 token_scope
+GET /api/admin/welcome	ok	403 forbidden	403 forbidden	403 token_scope
 GET /api/auth/github/{slug}/callback	ok	ok	ok	403 token_scope
 GET /api/auth/oauth2/{slug}/callback	ok	ok	ok	403 token_scope
 GET /api/auth/oidc/{slug}/callback	ok	ok	ok	403 token_scope
 GET /api/auth/providers	ok	ok	ok	403 token_scope
 GET /api/auth/saml/{slug}/metadata	ok	ok	ok	403 token_scope
+GET /api/auth/saml/{slug}/slo	ok	ok	ok	403 token_scope
 GET /api/auth/{kind}/{slug}/start	ok	ok	ok	403 token_scope
+GET /api/avatars/spaces/{id}	ok	ok	ok	403 token_scope
+GET /api/avatars/tenants/{id}	ok	ok	ok	403 token_scope
+GET /api/avatars/users/{id}	ok	ok	ok	403 token_scope
 GET /api/captcha	ok	ok	ok	403 token_scope
+GET /api/drop	ok	ok	ok	403 token_scope
+GET /api/drop/events	ok	ok	ok	403 token_scope
+GET /api/drop/{id}/file	ok	ok	ok	403 token_scope
+GET /api/exports	ok	ok	ok	403 token_scope
+GET /api/exports/{id}	ok	ok	ok	403 token_scope
+GET /api/exports/{id}/download	ok	ok	ok	403 token_scope
 GET /api/groups	ok	ok	ok	403 token_scope
+GET /api/groups/{group}	ok	ok	ok	403 token_scope
+GET /api/groups/{group}/members	ok	ok	ok	403 token_scope
+GET /api/groups/{group}/spaces	ok	ok	ok	403 token_scope
 GET /api/invites	ok	ok	403 forbidden	403 token_scope
+GET /api/me/view-requests	ok	ok	ok	403 token_scope
 GET /api/meta	ok	ok	ok	ok
 GET /api/notifications	ok	ok	ok	403 token_scope
 GET /api/notifications/unread	ok	ok	ok	403 token_scope
 GET /api/oauth/consent	ok	ok	ok	403 token_scope
 GET /api/people	ok	ok	ok	403 token_scope
 GET /api/prefs	ok	ok	ok	403 token_scope
+GET /api/providers/{provider}/manifest/callback	ok	ok	ok	403 token_scope
 GET /api/register	ok	ok	ok	403 token_scope
+GET /api/search	ok	ok	ok	ok
 GET /api/session	ok	ok	ok	ok
+GET /api/session/reverify	ok	ok	ok	403 token_scope
 GET /api/settings	ok	ok	ok	403 token_scope
 GET /api/spaces	ok	ok	ok	ok
 GET /api/spaces/{space}/appearance	403 no_permission	403 no_permission	ok	ok
+GET /api/spaces/{space}/attachments/auto-cleanup	403 no_permission	403 no_permission	ok	ok
+GET /api/spaces/{space}/attachments/removed	ok	ok	403 no_permission	403 token_scope
 GET /api/spaces/{space}/checks	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/daily	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/daily/prefs	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/daily/settings	403 no_permission	403 no_permission	ok	ok
+GET /api/spaces/{space}/export	403 no_permission	403 no_permission	ok	ok
+GET /api/spaces/{space}/export/plan	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/favorites	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/files/{path...}	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/members	ok	ok	ok	ok
@@ -113,31 +213,47 @@ GET /api/spaces/{space}/pages	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/pages/groups	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/pages/{id}	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/pages/{id}/backlinks	403 no_permission	403 no_permission	ok	ok
+GET /api/spaces/{space}/pages/{id}/headings	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/pages/{id}/history	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/pages/{id}/links	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/pages/{id}/versions/{commit}	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/people	ok	ok	403 no_permission	403 token_scope
+GET /api/spaces/{space}/publishing	403 no_permission	403 no_permission	ok	ok
+GET /api/spaces/{space}/publishing/name	ok	ok	403 no_permission	403 token_scope
 GET /api/spaces/{space}/remote	ok	ok	403 no_permission	403 token_scope
 GET /api/spaces/{space}/remote/assets	ok	ok	403 no_permission	403 token_scope
+GET /api/spaces/{space}/roles	ok	ok	403 no_permission	403 token_scope
 GET /api/spaces/{space}/sources	403 no_permission	403 no_permission	ok	ok
+GET /api/spaces/{space}/storage/move	ok	ok	ok	403 token_scope
 GET /api/spaces/{space}/tags	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/templates	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/templates/{name}	403 no_permission	403 no_permission	ok	ok
+GET /api/spaces/{space}/tenant	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/tree	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/types	403 no_permission	403 no_permission	ok	ok
 GET /api/spaces/{space}/views	403 no_permission	403 no_permission	ok	ok
+GET /api/tls/allowed	ok	ok	ok	403 token_scope
 GET /api/users	ok	ok	403 forbidden	403 token_scope
 GET /api/users/{id}	ok	ok	403 forbidden	403 token_scope
 GET /api/users/{id}/links	ok	ok	403 forbidden	403 token_scope
 GET /api/users/{id}/memberships	ok	ok	403 forbidden	403 token_scope
 GET /api/users/{id}/passkeys	ok	ok	403 forbidden	403 token_scope
 GET /api/users/{id}/sessions	ok	ok	403 forbidden	403 token_scope
+GET /auth/handoff	ok	ok	ok	403 token_scope
 PATCH /api/account	ok	ok	ok	403 token_scope
 PATCH /api/account/passkeys/{id}	ok	ok	ok	403 token_scope
+PATCH /api/admin/feedback/{id}	ok	ok	403 forbidden	403 token_scope
 PATCH /api/admin/groups/{group}	ok	ok	403 forbidden	403 token_scope
+PATCH /api/admin/groups/{group}/members/{user}	ok	ok	403 forbidden	403 token_scope
 PATCH /api/admin/plans/{slug}	ok	403 forbidden	403 forbidden	403 token_scope
 PATCH /api/admin/providers/{id}	ok	403 forbidden	403 forbidden	403 token_scope
 PATCH /api/admin/tenants/{tenant}	ok	ok	403 forbidden	403 token_scope
+PATCH /api/admin/tenants/{tenant}/domains/{domain}	ok	ok	403 forbidden	403 token_scope
+PATCH /api/admin/tenants/{tenant}/members/{id}	ok	ok	403 forbidden	403 token_scope
+PATCH /api/admin/tenants/{tenant}/providers/{id}	ok	ok	403 forbidden	403 token_scope
+PATCH /api/admin/tenants/{tenant}/roles/{id}	ok	ok	403 forbidden	403 token_scope
+PATCH /api/drop/{id}	ok	ok	ok	403 token_scope
+PATCH /api/groups/{group}/members/{user}	ok	ok	ok	403 token_scope
 PATCH /api/prefs	ok	ok	ok	403 token_scope
 PATCH /api/spaces/{space}	ok	ok	403 no_permission	403 token_scope
 PATCH /api/spaces/{space}/groups/{group}	ok	ok	403 no_permission	403 token_scope
@@ -148,16 +264,28 @@ POST /api/account/email/verify	ok	ok	ok	403 token_scope
 POST /api/account/emails	403 feature_off	403 feature_off	403 feature_off	403 token_scope
 POST /api/account/emails/primary	403 feature_off	403 feature_off	403 feature_off	403 token_scope
 POST /api/account/emails/verify	403 feature_off	403 feature_off	403 feature_off	403 token_scope
+POST /api/account/export	ok	ok	ok	403 token_scope
+POST /api/account/github/install	ok	ok	ok	403 token_scope
+POST /api/account/invites/accept	ok	ok	ok	403 token_scope
 POST /api/account/links/{provider}/start	ok	ok	ok	403 token_scope
 POST /api/account/passkeys/begin	ok	ok	ok	403 token_scope
 POST /api/account/passkeys/finish	ok	ok	ok	403 token_scope
 POST /api/account/password	ok	ok	ok	403 token_scope
+POST /api/account/terms	ok	ok	ok	403 token_scope
 POST /api/account/tokens	ok	ok	ok	403 token_scope
+POST /api/admin/approvals/{id}	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/audit/purge	ok	403 forbidden	403 forbidden	403 token_scope
 POST /api/admin/bulk	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/confirm	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/daily/lines/preview	ok	403 forbidden	403 forbidden	403 token_scope
 POST /api/admin/daily/try	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/domains/{domain}/assign	ok	403 forbidden	403 forbidden	403 token_scope
 POST /api/admin/exports	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/github/install	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/github/providers	403 feature_off	403 feature_off	403 forbidden	403 token_scope
+POST /api/admin/github/providers/{id}/check	403 feature_off	403 feature_off	403 forbidden	403 token_scope
+POST /api/admin/github/providers/{id}/manifest	403 feature_off	403 feature_off	403 forbidden	403 token_scope
+POST /api/admin/github/providers/{id}/manifest/retry	403 feature_off	403 feature_off	403 forbidden	403 token_scope
 POST /api/admin/groups	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/groups/{group}/members	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/groups/{group}/members/batch	ok	ok	403 forbidden	403 token_scope
@@ -166,27 +294,78 @@ POST /api/admin/members/batch	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/plans	ok	403 forbidden	403 forbidden	403 token_scope
 POST /api/admin/providers	ok	403 forbidden	403 forbidden	403 token_scope
 POST /api/admin/providers/{id}/check	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/providers/{id}/manifest	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/providers/{id}/manifest/retry	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/providers/{id}/saml/rotate	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/providers/{id}/saml/rotate/finish	ok	403 forbidden	403 forbidden	403 token_scope
 POST /api/admin/providers/{id}/test	ok	403 forbidden	403 forbidden	403 token_scope
 POST /api/admin/recycle/{item}/restore	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/spaces/{space}/archive	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/spaces/{space}/disable	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/spaces/{space}/enable	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/spaces/{space}/evict	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/spaces/{space}/move-tenant	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/spaces/{space}/publishing/takedown	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/spaces/{space}/restore	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/spaces/{space}/size	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/spaces/{space}/takeover	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/spaces/{space}/transfer	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/spaces/{space}/view	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/storage/bucket/check	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/storage/site-target/check	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/storage/site-target/rebuild	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/tenant/hosts	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenant/hosts/{host}/check	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenant/scim/tokens	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/tenants	403 feature_off	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/tenants/{id}/merge-into	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/captcha/test	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/daily/try	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/domains	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/domains/{domain}/code	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/domains/{domain}/verify	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/join-requests/{id}/approve	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/join-requests/{id}/deny	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/mail/test	ok	403 feature_off	403 feature_off	403 token_scope
+POST /api/admin/tenants/{tenant}/providers	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/providers/{id}/check	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/providers/{id}/saml/rotate	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/providers/{id}/saml/rotate/finish	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/providers/{id}/test	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/roles	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/tenants/{tenant}/storage/target/check	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/users	ok	ok	403 forbidden	403 token_scope
 POST /api/admin/users/{id}/view-as	ok	ok	403 forbidden	403 token_scope
+POST /api/admin/welcome/builtin	ok	403 forbidden	403 forbidden	403 token_scope
+POST /api/auth/discover	ok	ok	ok	403 token_scope
+POST /api/auth/email/begin	ok	ok	ok	403 token_scope
+POST /api/auth/email/finish	ok	ok	ok	403 token_scope
+POST /api/auth/email/signup	ok	ok	ok	403 token_scope
+POST /api/auth/oidc/{slug}/callback	ok	ok	ok	403 token_scope
 POST /api/auth/passkey/begin	ok	ok	ok	403 token_scope
 POST /api/auth/passkey/finish	ok	ok	ok	403 token_scope
 POST /api/auth/saml/{slug}/acs	ok	ok	ok	403 token_scope
+POST /api/auth/saml/{slug}/slo	ok	ok	ok	403 token_scope
 POST /api/auth/{kind}/{slug}/start	ok	ok	ok	403 token_scope
+POST /api/connections/{provider}/device	ok	ok	ok	403 token_scope
+POST /api/connections/{provider}/device/poll	ok	ok	ok	403 token_scope
+POST /api/drop	ok	ok	ok	403 token_scope
+POST /api/drop/files	ok	ok	ok	403 token_scope
+POST /api/drop/{id}/inbox	ok	ok	ok	403 token_scope
 POST /api/email/confirm	ok	ok	ok	403 token_scope
+POST /api/feedback	ok	ok	ok	403 token_scope
+POST /api/feedback/uploads	ok	ok	ok	403 token_scope
+POST /api/github/webhook	ok	ok	ok	403 token_scope
+POST /api/github/{provider}/webhook	ok	ok	ok	403 token_scope
+POST /api/groups/{group}/members	ok	ok	ok	403 token_scope
+POST /api/hooks/{hook}	ok	ok	ok	403 token_scope
 POST /api/invites	ok	ok	403 forbidden	403 token_scope
 POST /api/invites/accept	ok	ok	ok	403 token_scope
 POST /api/invites/check	ok	ok	ok	403 token_scope
+POST /api/join-requests	ok	ok	ok	403 token_scope
 POST /api/login	ok	ok	ok	403 token_scope
 POST /api/logout	ok	ok	ok	403 token_scope
+POST /api/me/view-requests/{id}	ok	ok	ok	403 token_scope
 POST /api/notifications/read	ok	ok	ok	403 token_scope
 POST /api/notifications/read-all	ok	ok	ok	403 token_scope
 POST /api/oauth/consent	ok	ok	ok	403 token_scope
@@ -195,12 +374,28 @@ POST /api/password/reset	ok	ok	ok	403 token_scope
 POST /api/password/reset/check	ok	ok	ok	403 token_scope
 POST /api/register	ok	ok	ok	403 token_scope
 POST /api/register/confirm	ok	ok	ok	403 token_scope
+POST /api/register/request	ok	ok	ok	403 token_scope
+POST /api/register/request/withdraw	ok	ok	ok	403 token_scope
+POST /api/session/emergency/begin	ok	ok	ok	403 token_scope
+POST /api/session/emergency/finish	ok	ok	ok	403 token_scope
+POST /api/session/handoff	ok	ok	ok	403 token_scope
+POST /api/session/reverify/email/begin	ok	ok	ok	403 token_scope
+POST /api/session/reverify/email/finish	ok	ok	ok	403 token_scope
+POST /api/session/reverify/passkey/begin	ok	ok	ok	403 token_scope
+POST /api/session/reverify/passkey/finish	ok	ok	ok	403 token_scope
+POST /api/session/reverify/password	ok	ok	ok	403 token_scope
+POST /api/session/verify/passkey/begin	ok	ok	ok	403 token_scope
+POST /api/session/verify/passkey/finish	ok	ok	ok	403 token_scope
 POST /api/setup	ok	ok	ok	403 token_scope
 POST /api/spaces	ok	ok	ok	403 token_scope
+POST /api/spaces/{space}/attachments/cleanup	ok	ok	403 no_permission	403 token_scope
+POST /api/spaces/{space}/attachments/restore	ok	ok	403 no_permission	403 token_scope
 POST /api/spaces/{space}/checks/fix	403 no_permission	403 no_permission	ok	ok
+POST /api/spaces/{space}/exports	403 no_permission	403 no_permission	ok	403 token_scope
 POST /api/spaces/{space}/favorites	403 no_permission	403 no_permission	ok	ok
 POST /api/spaces/{space}/folders	403 no_permission	403 no_permission	ok	ok
 POST /api/spaces/{space}/folders/move	403 no_permission	403 no_permission	ok	ok
+POST /api/spaces/{space}/folders/pins	403 no_permission	403 no_permission	ok	ok
 POST /api/spaces/{space}/groups	ok	ok	403 no_permission	403 token_scope
 POST /api/spaces/{space}/import	403 no_permission	403 no_permission	ok	ok
 POST /api/spaces/{space}/members	ok	ok	403 no_permission	403 token_scope
@@ -210,32 +405,59 @@ POST /api/spaces/{space}/pages/batch	403 no_permission	403 no_permission	ok	ok
 POST /api/spaces/{space}/pages/{id}/assets	403 no_permission	403 no_permission	ok	ok
 POST /api/spaces/{space}/pages/{id}/commit	403 no_permission	403 no_permission	ok	403 token_scope
 POST /api/spaces/{space}/pages/{id}/move	403 no_permission	403 no_permission	ok	ok
+POST /api/spaces/{space}/publishing/github-pages/publish	ok	ok	403 no_permission	403 token_scope
 POST /api/spaces/{space}/reindex	ok	ok	403 no_permission	403 token_scope
 POST /api/spaces/{space}/remote/accept	403 takeover_required	403 takeover_required	403 no_permission	403 token_scope
 POST /api/spaces/{space}/remote/assets/move	403 takeover_required	403 takeover_required	403 no_permission	403 token_scope
+POST /api/spaces/{space}/remote/assets/move-back	403 takeover_required	403 takeover_required	403 no_permission	403 token_scope
 POST /api/spaces/{space}/remote/key	403 takeover_required	403 takeover_required	403 no_permission	403 token_scope
 POST /api/spaces/{space}/remote/sync	ok	ok	403 no_permission	403 token_scope
+POST /api/spaces/{space}/storage/move	ok	ok	ok	403 token_scope
+POST /api/spaces/{space}/tags/rename	403 no_permission	403 no_permission	ok	ok
 POST /api/spaces/{space}/types/{name}/rename-field	ok	ok	403 no_permission	403 token_scope
+POST /api/tenants	ok	ok	ok	403 token_scope
 POST /api/users/{id}/password	ok	ok	403 forbidden	403 token_scope
 POST /api/users/{id}/password-reset	ok	ok	403 forbidden	403 token_scope
+POST /auth/handoff	ok	ok	ok	403 token_scope
+PUT /api/account/avatar	ok	ok	ok	403 token_scope
 PUT /api/admin/daily/apis/{id}	ok	403 forbidden	403 forbidden	403 token_scope
 PUT /api/admin/daily/lines	ok	403 forbidden	403 forbidden	403 token_scope
 PUT /api/admin/daily/providers/{id}	ok	403 forbidden	403 forbidden	403 token_scope
+PUT /api/admin/github/providers/{id}	403 feature_off	403 feature_off	403 forbidden	403 token_scope
 PUT /api/admin/mail	ok	403 forbidden	403 forbidden	403 token_scope
+PUT /api/admin/providers/{id}	ok	403 forbidden	403 forbidden	403 token_scope
 PUT /api/admin/secrets/{name}	ok	403 forbidden	403 forbidden	403 token_scope
 PUT /api/admin/security	ok	403 forbidden	403 forbidden	403 token_scope
 PUT /api/admin/settings/{key}	ok	403 forbidden	403 forbidden	403 token_scope
-PUT /api/admin/spaces/{space}/storage	ok	403 forbidden	403 forbidden	403 token_scope
+PUT /api/admin/spaces/{space}/storage	ok	ok	403 forbidden	403 token_scope
+PUT /api/admin/storage/bucket	ok	403 forbidden	403 forbidden	403 token_scope
+PUT /api/admin/storage/site-target	ok	403 forbidden	403 forbidden	403 token_scope
+PUT /api/admin/tenants/{tenant}/captcha	ok	ok	403 forbidden	403 token_scope
+PUT /api/admin/tenants/{tenant}/daily/apis/{id}	ok	ok	403 forbidden	403 token_scope
+PUT /api/admin/tenants/{tenant}/daily/providers/{id}	ok	ok	403 forbidden	403 token_scope
+PUT /api/admin/tenants/{tenant}/logo	ok	ok	403 forbidden	403 token_scope
+PUT /api/admin/tenants/{tenant}/mail	ok	403 feature_off	403 feature_off	403 token_scope
+PUT /api/admin/tenants/{tenant}/members/{id}/emergency	ok	ok	403 forbidden	403 token_scope
 PUT /api/admin/tenants/{tenant}/plan	ok	403 forbidden	403 forbidden	403 token_scope
+PUT /api/admin/tenants/{tenant}/roles/{id}/holders/{kind}/{subject}	ok	ok	403 forbidden	403 token_scope
 PUT /api/admin/tenants/{tenant}/secrets/{name}	ok	ok	403 forbidden	403 token_scope
 PUT /api/admin/tenants/{tenant}/settings/{key}	ok	ok	403 forbidden	403 token_scope
+PUT /api/admin/tenants/{tenant}/storage/target	ok	ok	403 forbidden	403 token_scope
+PUT /api/drop/expiry	ok	ok	ok	403 token_scope
+PUT /api/session/tenant	ok	ok	ok	403 token_scope
+PUT /api/spaces/{space}/attachments/auto-cleanup	ok	ok	403 no_permission	403 token_scope
 PUT /api/spaces/{space}/daily/prefs	ok	ok	403 no_permission	403 token_scope
 PUT /api/spaces/{space}/daily/settings	ok	ok	403 no_permission	403 token_scope
 PUT /api/spaces/{space}/favorites/order	403 no_permission	403 no_permission	ok	ok
+PUT /api/spaces/{space}/folders/pins	403 no_permission	403 no_permission	ok	ok
 PUT /api/spaces/{space}/folders/style	403 no_permission	403 no_permission	ok	ok
 PUT /api/spaces/{space}/folders/type	ok	ok	403 no_permission	403 token_scope
+PUT /api/spaces/{space}/icon	ok	ok	403 no_permission	403 token_scope
 PUT /api/spaces/{space}/pages/{id}	403 no_permission	403 no_permission	ok	ok
 PUT /api/spaces/{space}/pages/{id}/draft	403 no_permission	403 no_permission	ok	403 token_scope
+PUT /api/spaces/{space}/pages/{id}/publish	ok	ok	403 no_permission	403 token_scope
+PUT /api/spaces/{space}/pin	404 not_found	404 not_found	ok	403 token_scope
+PUT /api/spaces/{space}/publishing	ok	ok	403 no_permission	403 token_scope
 PUT /api/spaces/{space}/remote	403 takeover_required	403 takeover_required	403 no_permission	403 token_scope
 PUT /api/spaces/{space}/remote/assets	403 takeover_required	403 takeover_required	403 no_permission	403 token_scope
 PUT /api/spaces/{space}/sources/presets	ok	ok	403 no_permission	403 token_scope

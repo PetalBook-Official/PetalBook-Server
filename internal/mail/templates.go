@@ -56,6 +56,12 @@ const (
 	// such action was done (Vars.What).
 	KindReverifyCode  = "reverify_code"
 	KindAccountNotice = "account_notice"
+	// KindSignInCode carries the six-digit code that signs a person in to the
+	// account that holds the address (Vars.Code, Vars.Minutes, and where and when
+	// it was asked for: Vars.From, Vars.At); KindSignUpCode the code that lets
+	// them make an account with an address no account has.
+	KindSignInCode = "signin_code"
+	KindSignUpCode = "signup_code"
 	// KindStorageAlert tells the server's administrators that its storage is
 	// nearly full and new attachments and spaces are paused (Vars.Percent).
 	KindStorageAlert = "storage_alert"
@@ -78,7 +84,7 @@ const (
 var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -95,6 +101,8 @@ type Vars struct {
 	What     string // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off; account_notice: see the notices below
 	Code     string // reverify_code: the six digits
 	Minutes  int    // reverify_code: how long it works
+	From     string // signin_code, signup_code: the network address the code was asked from
+	At       string // signin_code, signup_code: when it was asked for, in UTC
 	Percent  int    // storage_alert: how full the storage is; storage_waits_alert: the share of opens that needed a restore
 	Seconds  int    // storage_waits_alert: the p95 of the restore waits
 	Quota    string // quota_near, quota_over: spaces, bytes or pages
@@ -249,6 +257,16 @@ func en(kind string, v Vars) body {
 		return body{subject: "Emergency access changed how " + v.Org + " is entered", paras: []string{fmt.Sprintf("%s (%s), in %s on %s with an emergency account, %s. Emergency access reaches administration only and for one hour while single sign-on is required; this change ends that limit. If this was not agreed, review the organization's sign-in settings and members.", v.Name, v.Username, v.Org, v.Site, what)}}
 	case KindReverifyCode:
 		return body{subject: "Your verification code: " + v.Code, paras: []string{fmt.Sprintf("Your code to verify yourself again on %s is %s. It works for %d minutes. Do not give it to anyone: it is only for the page you asked it on.", v.Site, v.Code, v.Minutes)}, foot: "If you did not ask for this, you can ignore this message; nothing was changed. If it keeps coming, change your password."}
+	case KindSignInCode:
+		return body{subject: "Your sign-in code: " + v.Code, paras: []string{
+			fmt.Sprintf("Your code to sign in to %s on %s is %s. It works once, for %d minutes.", account(v), v.Site, v.Code, v.Minutes),
+			fmt.Sprintf("It was requested from %s at %s.", v.From, v.At)},
+			foot: "If you did not request this code, you can ignore this message: nobody can sign in with it without access to this mailbox. Do not give the code to anyone."}
+	case KindSignUpCode:
+		return body{subject: "Your sign-up code: " + v.Code, paras: []string{
+			fmt.Sprintf("Your code to create an account with this address on %s is %s. It works once, for %d minutes.", v.Site, v.Code, v.Minutes),
+			fmt.Sprintf("It was requested from %s at %s.", v.From, v.At)},
+			foot: "If you did not request this code, you can ignore this message: no account is created without it. Do not give the code to anyone."}
 	case KindAccountNotice:
 		what := map[string]string{
 			NoticePasswordChanged: "The password of your account was changed, and your other sessions were ended.",
@@ -341,6 +359,16 @@ func zh(kind string, v Vars) body {
 		return body{subject: "紧急进入改变了 " + v.Org + " 的进入方式", paras: []string{fmt.Sprintf("%s（%s）用紧急账号进入 %s（%s）后，%s。要求单点登录时，紧急进入只能使用管理功能、只有一小时；这个改动让这个限制不再起作用。如果这没有经过同意，请检查组织的登录设置和成员。", v.Name, v.Username, v.Org, v.Site, what)}}
 	case KindReverifyCode:
 		return body{subject: "你的验证码：" + v.Code, paras: []string{fmt.Sprintf("你在 %s 上再次验证身份的验证码是 %s，%d 分钟内有效。请不要告诉任何人：它只用于你自己发起的页面。", v.Site, v.Code, v.Minutes)}, foot: "如果不是你本人请求的，可以忽略这封邮件，没有任何改动。如果总是收到，请修改密码。"}
+	case KindSignInCode:
+		return body{subject: "你的登录验证码：" + v.Code, paras: []string{
+			fmt.Sprintf("你登录 %s 上的账号 %s 的验证码是 %s，%d 分钟内有效，只能使用一次。", v.Site, account(v), v.Code, v.Minutes),
+			fmt.Sprintf("此验证码由 %s 于 %s 请求。", v.From, v.At)},
+			foot: "如果不是你本人请求的，请忽略本邮件：无法访问此邮箱的人不能用它登录。请勿将验证码告诉任何人。"}
+	case KindSignUpCode:
+		return body{subject: "你的注册验证码：" + v.Code, paras: []string{
+			fmt.Sprintf("你在 %s 上用此邮箱地址创建账号的验证码是 %s，%d 分钟内有效，只能使用一次。", v.Site, v.Code, v.Minutes),
+			fmt.Sprintf("此验证码由 %s 于 %s 请求。", v.From, v.At)},
+			foot: "如果不是你本人请求的，请忽略本邮件：没有验证码不会创建账号。请勿将验证码告诉任何人。"}
 	case KindAccountNotice:
 		what := map[string]string{
 			NoticePasswordChanged: "你账号的密码已被修改，其他登录会话已结束。",
