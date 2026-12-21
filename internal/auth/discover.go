@@ -118,14 +118,42 @@ func (s *Service) anyRouted(ctx context.Context) bool {
 }
 
 // identifierFirst fills what the sign-in page says of the address-first step
-// and the SSO entry: by the stored mode (an effective local_only only says no
-// site provider is on; a domain may route to a tenant's own).
-func (s *Service) identifierFirst(ctx context.Context, mode string, info *PublicInfo) {
+// and the SSO entry. The page asks for the address first while
+// signin.emailFirst is on for its tenant ("" the site's; on by default), and,
+// as before it, while some verified domain routes to a single sign-on
+// (with the stored mode dual or sso_first). The SSO entry is offered by the
+// routes alone, by the stored mode (an effective local_only only says no site
+// provider is on; a domain may route to a tenant's own).
+func (s *Service) identifierFirst(ctx context.Context, mode, tenant string, info *PublicInfo) {
+	info.IdentifierFirst = s.boolSetting(ctx, tenant, settings.SigninEmailFirst, true)
 	if mode == ModeLocalOnly || !s.anyRouted(ctx) {
 		return
 	}
 	info.SSOEntry = true
-	info.IdentifierFirst = mode == ModeDual || mode == ModeSSOFirst
+	info.IdentifierFirst = info.IdentifierFirst || mode == ModeDual || mode == ModeSSOFirst
+}
+
+// boolSetting is a boolean setting in effect for the tenant ("" or the
+// default tenant: the site's), from the settings' cache; def when it has no
+// value, false when the settings cannot be read.
+func (s *Service) boolSetting(ctx context.Context, tenant, key string, def bool) bool {
+	st := s.settings.Load()
+	if st == nil {
+		return false
+	}
+	if tenant == store.DefaultTenantID {
+		tenant = ""
+	}
+	eff, err := st.For(ctx, tenant)
+	if err != nil {
+		return false
+	}
+	e := eff[key]
+	if e == nil {
+		return def
+	}
+	on, ok := e.Value.(bool)
+	return !ok || on
 }
 
 // tenantSSOOnly says whether the tenant itself requires single sign-on

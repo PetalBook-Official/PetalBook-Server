@@ -242,23 +242,8 @@ func (s *Service) EmailCodeOn(ctx context.Context, tenant string) bool {
 // emailCodeSetting is signin.emailCode in effect for the tenant's page (the
 // site's for ""). A value that cannot be read is off: a refusal is the safe answer.
 func (s *Service) emailCodeSetting(ctx context.Context, tenant string) bool {
-	st := s.settings.Load()
-	if st == nil {
-		return false // New always sets them; a Service without them refuses
-	}
-	if tenant == store.DefaultTenantID {
-		tenant = ""
-	}
-	eff, err := st.For(ctx, tenant)
-	if err != nil {
-		return false
-	}
-	e := eff[settings.SigninEmailCode]
-	if e == nil {
-		return true
-	}
-	on, ok := e.Value.(bool)
-	return !ok || on
+	// New always sets the settings; a Service without them refuses.
+	return s.boolSetting(ctx, tenant, settings.SigninEmailCode, true)
 }
 
 func (s *Service) needEmailCode(ctx context.Context, tenant string) error {
