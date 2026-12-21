@@ -46,7 +46,7 @@ func (s *Service) DeletionMailOf(ctx context.Context, u store.User) (DeletionMai
 // deletion.
 func (s *Service) MailDeletion(ctx context.Context, m DeletionMail, also func(q store.Q) error) error {
 	if m.To != "" && s.MailEnabled() {
-		err := s.sendMailWith(store.DefaultTenantID, m.Kind, m.Lang, m.To, mail.Vars{Name: m.Name, Username: m.Username, At: m.At, Days: m.Days, What: m.What}, also)
+		err := s.sendMailWith(store.DefaultTenantID, m.Kind, m.Lang, m.To, mail.Vars{Name: m.Name, Username: m.Username, Due: m.At, Days: m.Days, What: m.What}, also)
 		if err == nil {
 			return nil
 		}

@@ -109,7 +109,7 @@ type Vars struct {
 	Scope    string // quota_near, quota_over: person (the person's own limit) or tenant (the organisation's total)
 	Limit    int64  // quota_near, quota_over: the limit and what is used (bytes for bytes)
 	Used     int64
-	At       time.Time // account_deletion_*: when the account is (or was to be) deleted
+	Due      time.Time // account_deletion_*: when the account is (or was to be) deleted
 	Days     int       // account_deletion_scheduled: the days between the request and the deletion
 }
 

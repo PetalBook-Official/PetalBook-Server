@@ -8,12 +8,12 @@ import (
 // The messages of a person's deletion of their own account (docs/api.md, "Deleting your own account"). None carries
 // a link: each tells the person what was done and what they can do, so each is kept across a restart.
 const (
-	// KindAccountDeletionScheduled confirms that the account will be deleted at Vars.At (Vars.Days after the
+	// KindAccountDeletionScheduled confirms that the account will be deleted at Vars.Due (Vars.Days after the
 	// request), and that signing in before then cancels it.
 	KindAccountDeletionScheduled = "account_deletion_scheduled"
 	// KindAccountDeletionCanceled says that a sign-in canceled the deletion.
 	KindAccountDeletionCanceled = "account_deletion_canceled"
-	// KindAccountDeletionBlocked says that the deletion due at Vars.At could not be carried out, and why
+	// KindAccountDeletionBlocked says that the deletion due at Vars.Due could not be carried out, and why
 	// (Vars.What: last_admin, last_org_admin or needs_heir).
 	KindAccountDeletionBlocked = "account_deletion_blocked"
 	// KindAccountDeleted says that the account was deleted: the last message about it.
@@ -34,7 +34,7 @@ func accountDeletionEN(kind string, v Vars) body {
 	switch kind {
 	case KindAccountDeletionScheduled:
 		return body{subject: "Your account is scheduled for deletion", paras: []string{
-			fmt.Sprintf("You asked for your account %s on %s to be deleted. It will be deleted on %s, %d days after your request.", acct, v.Site, whenEN(v.At), v.Days),
+			fmt.Sprintf("You asked for your account %s on %s to be deleted. It will be deleted on %s, %d days after your request.", acct, v.Site, whenEN(v.Due), v.Days),
 			"You have been signed out on every device, and your API tokens and the access of connected applications were revoked.",
 			fmt.Sprintf("To cancel the deletion, sign in to %s before that time. Signing in cancels it; nothing else is needed.", v.Site),
 			"Once the account is deleted, your personal space, your drafts and the data held about your account cannot be recovered. Pages you wrote in shared spaces remain in those spaces.",
@@ -51,7 +51,7 @@ func accountDeletionEN(kind string, v Vars) body {
 			"needs_heir":     "you are the only owner of a shared space that no other member can take over",
 		}[v.What]
 		return body{subject: "Your account could not be deleted", paras: []string{
-			fmt.Sprintf("The deletion of your account %s on %s, due on %s, could not be carried out: %s. It is tried again once a day.", acct, v.Site, whenEN(v.At), why),
+			fmt.Sprintf("The deletion of your account %s on %s, due on %s, could not be carried out: %s. It is tried again once a day.", acct, v.Site, whenEN(v.Due), why),
 			"To resolve this, sign in (which cancels the scheduled deletion), make the change in the account settings, and request the deletion again.",
 		}}
 	default: // KindAccountDeleted
@@ -67,7 +67,7 @@ func accountDeletionZH(kind string, v Vars) body {
 	switch kind {
 	case KindAccountDeletionScheduled:
 		return body{subject: "你的账号已计划删除", paras: []string{
-			fmt.Sprintf("你已申请删除在 %s 上的账号 %s。账号将于 %s 删除，即申请后 %d 天。", v.Site, acct, whenZH(v.At), v.Days),
+			fmt.Sprintf("你已申请删除在 %s 上的账号 %s。账号将于 %s 删除，即申请后 %d 天。", v.Site, acct, whenZH(v.Due), v.Days),
 			"你已在所有设备上退出登录，你的 API 令牌和已连接应用的访问权限均已撤销。",
 			fmt.Sprintf("如需取消删除，请在此之前登录 %s。登录即取消删除，无需其他操作。", v.Site),
 			"账号删除后，你的个人空间、草稿和账号相关数据将无法恢复。你在共享空间中编写的页面保留在这些空间中。",
@@ -84,7 +84,7 @@ func accountDeletionZH(kind string, v Vars) body {
 			"needs_heir":     "你是某个共享空间唯一的所有者，且没有其他成员可以接管",
 		}[v.What]
 		return body{subject: "你的账号未能删除", paras: []string{
-			fmt.Sprintf("你在 %s 上的账号 %s 原定于 %s 删除，但未能执行：%s。系统每天重试一次。", v.Site, acct, whenZH(v.At), why),
+			fmt.Sprintf("你在 %s 上的账号 %s 原定于 %s 删除，但未能执行：%s。系统每天重试一次。", v.Site, acct, whenZH(v.Due), why),
 			"如需解决，请登录（登录会取消计划删除），在账号设置中完成相应调整，然后重新申请删除。",
 		}}
 	default: // KindAccountDeleted
