@@ -133,10 +133,14 @@ func TestAJobIsClaimedOnce(t *testing.T) {
 		if got[0] == got[1] {
 			t.Fatalf("claims: %v", got)
 		}
-		if err := store.JobProgress(ctx, st.Q(), "C1", 2, 0, []store.JobFailure{{ID: "x", Error: "no"}}); err != nil {
+		if err := store.JobProgress(ctx, st.Q(), "C1", 2, 0, []store.JobFailure{{ID: "x", Error: "no"}}, now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		j, err := store.GetJob(ctx, st.Q(), store.AllTenants(), "C1")
+		// The progress write has its own time (the claim's until then); `updated` is left alone.
+		if err == nil && (!j.Progressed.Equal(now.Add(time.Minute).Truncate(time.Millisecond)) || !j.Updated.Equal(now.Truncate(time.Millisecond))) {
+			t.Fatalf("progressed %v updated %v, claimed at %v", j.Progressed, j.Updated, now)
+		}
 		if err != nil || j.State != store.JobRunning || j.Done != 2 || len(j.Failed) != 1 || j.Attempt != 1 || !strings.HasPrefix(j.Runner, "runner-") {
 			t.Fatalf("%+v %v", j, err)
 		}
@@ -146,7 +150,7 @@ func TestAJobIsClaimedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Ended: neither progress nor a second end nor a claim moves it.
-		if err := store.JobProgress(ctx, st.Q(), "C1", 1, 0, nil); !errors.Is(err, store.ErrNotFound) {
+		if err := store.JobProgress(ctx, st.Q(), "C1", 1, 0, nil, time.Now()); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("progress on an ended job: %v", err)
 		}
 		if err := store.EndJob(ctx, st.Q(), end, store.JobRunning, now); !errors.Is(err, store.ErrNotFound) {

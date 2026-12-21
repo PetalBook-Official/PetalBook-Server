@@ -32,6 +32,10 @@ type Scope struct {
 	// noPersonal leaves personal spaces out of what the scope sees of spaces and
 	// of the recycle bin (AdminScopeOf: a tenant administrator's).
 	noPersonal bool
+	// siteJobs: the scope is a site administrator's cut to one tenant
+	// (Narrow), so it still sees the tenant's jobs that only site
+	// administrators see (Job.SiteOnly).
+	siteJobs bool
 }
 
 // InTenant is the scope of one tenant.
@@ -54,7 +58,7 @@ func (sc Scope) Covers(tenant string) bool { return sc.all || sc.tenant == tenan
 // site administrator's ?tenant= filter. A one-tenant scope stays as it is.
 func (sc Scope) Narrow(id string) Scope {
 	if sc.all && id != "" {
-		return Scope{tenant: id, noPersonal: sc.noPersonal}
+		return Scope{tenant: id, noPersonal: sc.noPersonal, siteJobs: true}
 	}
 	return sc
 }

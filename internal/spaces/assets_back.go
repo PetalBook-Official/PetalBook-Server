@@ -36,7 +36,6 @@ import (
 	"slices"
 	"sort"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetrepo"
 	"petalbook.app/server/internal/jobs"
@@ -145,7 +144,7 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 			bytes += info.Size
 		}
 	}
-	jobID := page.NewID(m.opt.Now())
+	jobID := store.NewJobID(m.opt.Now())
 	if err := store.SetAssetsMoveJob(ctx, m.opt.Store.Q(), id, jobID); err != nil {
 		return nil, false, err
 	}

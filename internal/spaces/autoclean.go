@@ -31,7 +31,6 @@ import (
 	"sync"
 	"time"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/notify"
@@ -132,7 +131,7 @@ func (m *Manager) StartAutoCleanIfDue(ctx context.Context) (*store.Job, error) {
 	if ok && m.opt.Now().Sub(last) < autoCleanEveryDay {
 		return nil, nil
 	}
-	j, err := m.runner().Enqueue(ctx, store.Job{ID: page.NewID(m.opt.Now()), TenantID: store.DefaultTenantID, Kind: AutoCleanKind, LockKey: AutoCleanLock, SiteOnly: true})
+	j, err := m.runner().Enqueue(ctx, store.Job{ID: store.NewJobID(m.opt.Now()), TenantID: store.DefaultTenantID, Kind: AutoCleanKind, LockKey: AutoCleanLock, SiteOnly: true})
 	if errors.Is(err, store.ErrJobLocked) {
 		return nil, nil
 	}

@@ -343,7 +343,7 @@ func (s *server) adminMoveSpaceTenant(c *call) {
 func (s *server) enqueueSpaceMove(c *call, space string, mp tenantJobParams) {
 	ctx := c.r.Context()
 	params, _ := json.Marshal(mp)
-	id := page.NewID(s.now())
+	id := store.NewJobID(s.now())
 	job, _, err := s.jobs.EnqueueWait(ctx, store.Job{ID: id, TenantID: mp.From, Kind: store.JobTenantMove, Subject: space, LockKey: spaces.SpaceLock(space),
 		MadeBy: c.user().ID, MadeByName: c.user().Username, Capacity: c.scope.capacity, SiteOnly: c.siteWide(authz.TenantSpacesManage), Params: params, Total: tenantMoveSteps},
 		func(q store.Q) error {
@@ -665,7 +665,7 @@ func (s *server) adminMergeTenant(c *call) {
 		return
 	}
 	params, _ := json.Marshal(tenantJobParams{From: src, To: req.Target, IP: s.auth.ClientAddr(c.r), SrcDisabled: s.opt.Store.TenantDisabled(src)})
-	id := page.NewID(s.now())
+	id := store.NewJobID(s.now())
 	job, _, err := s.jobs.EnqueueWait(ctx, store.Job{ID: id, TenantID: src, Kind: store.JobTenantMerge, Subject: src, LockKey: "merge:" + src,
 		MadeBy: c.user().ID, MadeByName: c.user().Username, Capacity: c.scope.capacity, SiteOnly: true, Params: params, Total: int64(2*counts.Members) + nsp},
 		func(q store.Q) error {
