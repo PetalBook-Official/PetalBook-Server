@@ -348,7 +348,7 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 	q := s.opt.Store.Q()
 	d, err := store.GetAccountDeletion(ctx, q, userID)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil // cancelled, or done
+		return nil // canceled, or done
 	}
 	if err != nil {
 		return err
@@ -369,7 +369,7 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 		}
 	}
 	if ok, err := store.StartAccountDeletion(ctx, q, userID, now, mailOf); err != nil || !ok {
-		return err // cancelled by a sign-in meanwhile
+		return err // canceled by a sign-in meanwhile
 	}
 	if d, err = store.GetAccountDeletion(ctx, q, userID); err != nil {
 		return err

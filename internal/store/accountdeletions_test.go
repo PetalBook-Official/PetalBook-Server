@@ -11,7 +11,7 @@ import (
 
 // A person's own deletion of their account (docs/api.md, "Deleting your own account"): the row that holds it.
 
-func TestAnAccountDeletionIsScheduledStartedAndCancelledByItsRow(t *testing.T) {
+func TestAnAccountDeletionIsScheduledStartedAndCanceledByItsRow(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		q := st.Q()
@@ -45,7 +45,7 @@ func TestAnAccountDeletionIsScheduledStartedAndCancelledByItsRow(t *testing.T) {
 			t.Fatalf("%v %v", ok, err)
 		}
 		if ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || ok {
-			t.Fatalf("cancelled twice: %v %v", ok, err)
+			t.Fatalf("canceled twice: %v %v", ok, err)
 		}
 		// Asked again and started: a sign-in no longer cancels it, and asking again changes nothing.
 		if err := store.ScheduleAccountDeletion(ctx, q, "A", now, due); err != nil {
@@ -55,7 +55,7 @@ func TestAnAccountDeletionIsScheduledStartedAndCancelledByItsRow(t *testing.T) {
 			t.Fatalf("%v %v", ok, err)
 		}
 		if ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || ok {
-			t.Fatalf("an attempt under way was cancelled: %v %v", ok, err)
+			t.Fatalf("an attempt under way was canceled: %v %v", ok, err)
 		}
 		if err := store.ScheduleAccountDeletion(ctx, q, "A", now, due.Add(time.Hour)); !errors.Is(err, store.ErrDeletionStarted) {
 			t.Fatalf("asked again under way: %v", err)
@@ -86,7 +86,7 @@ func TestAnAccountDeletionIsScheduledStartedAndCancelledByItsRow(t *testing.T) {
 			t.Fatalf("%v %v", m, err)
 		}
 		if ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || !ok {
-			t.Fatalf("a blocked deletion is cancelled by a sign-in: %v %v", ok, err)
+			t.Fatalf("a blocked deletion is canceled by a sign-in: %v %v", ok, err)
 		}
 		if err := store.FinishAccountDeletion(ctx, q, "A"); err != nil {
 			t.Fatal(err)

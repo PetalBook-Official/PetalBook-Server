@@ -15,7 +15,7 @@ import (
 func init() {
 	// The person's own notices, with no link: security mail, by the site's sender and never held to an allowance
 	// (the last one goes to an address that no account holds any more), kept across a restart.
-	for _, k := range []string{mail.KindAccountDeletionScheduled, mail.KindAccountDeletionCancelled, mail.KindAccountDeletionBlocked, mail.KindAccountDeleted} {
+	for _, k := range []string{mail.KindAccountDeletionScheduled, mail.KindAccountDeletionCanceled, mail.KindAccountDeletionBlocked, mail.KindAccountDeleted} {
 		mailKinds[k] = mailClass{security: true, unheld: true, durable: true}
 	}
 }
@@ -59,25 +59,25 @@ func (s *Service) MailDeletion(ctx context.Context, m DeletionMail, also func(q 
 }
 
 // cancelDeletionAtSignIn cancels the person's scheduled deletion of their account, if they have one and it is not
-// being carried out: signing in is how a deletion is cancelled. The person is told by mail. One write by the
+// being carried out: signing in is how a deletion is canceled. The person is told by mail. One write by the
 // primary key at each sign-in; a failure is logged and never refuses the sign-in.
 func (s *Service) cancelDeletionAtSignIn(ctx context.Context, userID string) {
-	cancelled, err := store.CancelAccountDeletion(ctx, s.st.Q(), userID)
+	canceled, err := store.CancelAccountDeletion(ctx, s.st.Q(), userID)
 	if err != nil {
 		s.log.Warn("could not cancel the deletion of an account at its sign-in", "user", userID, "error", err)
 		return
 	}
-	if !cancelled {
+	if !canceled {
 		return
 	}
 	u, err := store.GetUser(ctx, s.st.Q(), store.AllTenants(), userID)
 	if err != nil {
 		return
 	}
-	s.AuditIn(ctx, AuditEvent{Kind: "account_deletion_cancelled", Actor: userID, User: userID, Username: u.Username, Tenant: store.DefaultTenantID,
+	s.AuditIn(ctx, AuditEvent{Kind: "account_deletion_canceled", Actor: userID, User: userID, Username: u.Username, Tenant: store.DefaultTenantID,
 		Detail: map[string]any{"by": "signin"}})
 	if m, ok := s.DeletionMailOf(ctx, *u); ok {
-		m.Kind = mail.KindAccountDeletionCancelled
+		m.Kind = mail.KindAccountDeletionCanceled
 		_ = s.MailDeletion(ctx, m, nil)
 	}
 }

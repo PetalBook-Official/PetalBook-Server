@@ -211,13 +211,13 @@ func TestSigningInCancelsAScheduledDeletion(t *testing.T) {
 		if f.admin.do("GET", "/api/users/"+f.noraID, nil).want(t, 200, "").body["user"].(map[string]any)["deletionDue"] != d["due"] {
 			t.Fatal("the person's page has no mark")
 		}
-		// Six days later she signs in: the deletion is cancelled, and she is told.
+		// Six days later she signs in: the deletion is canceled, and she is told.
 		a.clock.Advance(6 * 24 * time.Hour)
 		back := f.signIn(t)
 		if f.scheduled(t) {
 			t.Fatal("a sign-in did not cancel the deletion")
 		}
-		waitSubject(t, f.srv, noraMail, "The deletion of your account was cancelled")
+		waitSubject(t, f.srv, noraMail, "The deletion of your account was canceled")
 		// The day comes and goes: nothing is deleted.
 		a.clock.Advance(2 * 24 * time.Hour)
 		if n := f.round(t); n != 0 {
@@ -228,7 +228,7 @@ func TestSigningInCancelsAScheduledDeletion(t *testing.T) {
 			t.Fatal("deleted after the cancellation")
 		}
 		a.auth.FlushAudit(context.Background())
-		if rowCount(t, a, `SELECT COUNT(*) FROM audit_log WHERE kind = 'account_deletion_cancelled' AND user_id = ?`, f.noraID) != 1 {
+		if rowCount(t, a, `SELECT COUNT(*) FROM audit_log WHERE kind = 'account_deletion_canceled' AND user_id = ?`, f.noraID) != 1 {
 			t.Fatal("the cancellation is not audited")
 		}
 	})

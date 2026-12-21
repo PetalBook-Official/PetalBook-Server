@@ -2,7 +2,7 @@ package store
 
 // A person's deletion of their own account (docs/api.md, "Deleting your own
 // account"): the row of account_deletions that says it is asked for, until it is
-// carried out or cancelled. Each statement is one indexed read or write.
+// carried out or canceled. Each statement is one indexed read or write.
 
 import (
 	"context"

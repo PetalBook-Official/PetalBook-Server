@@ -380,8 +380,12 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 		if ids == nil {
 			ids = []string{}
 		}
+		detail := map[string]any{"item": item.ID, "user": id, "username": target.Username, "transfers": transfersDetail(out.Transfers), "recycled": ids, "reason": in.Reason, "bulk": in.Bulk}
+		if in.Self {
+			detail["self"] = true // the person's own deletion of their account (an administrator's has no such key)
+		}
 		s.auth.AuditIn(ctx, auth.AuditEvent{Kind: "user_deleted", Actor: in.Actor.ID, User: id, Username: target.Username, Tenant: store.DefaultTenantID, IP: in.IP,
-			Detail: map[string]any{"item": item.ID, "user": id, "username": target.Username, "transfers": transfersDetail(out.Transfers), "recycled": ids, "reason": in.Reason, "bulk": in.Bulk, "self": in.Self}})
+			Detail: detail})
 	}
 	return out, nil
 }

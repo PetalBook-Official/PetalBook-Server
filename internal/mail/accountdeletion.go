@@ -11,8 +11,8 @@ const (
 	// KindAccountDeletionScheduled confirms that the account will be deleted at Vars.At (Vars.Days after the
 	// request), and that signing in before then cancels it.
 	KindAccountDeletionScheduled = "account_deletion_scheduled"
-	// KindAccountDeletionCancelled says that a sign-in cancelled the deletion.
-	KindAccountDeletionCancelled = "account_deletion_cancelled"
+	// KindAccountDeletionCanceled says that a sign-in canceled the deletion.
+	KindAccountDeletionCanceled = "account_deletion_canceled"
 	// KindAccountDeletionBlocked says that the deletion due at Vars.At could not be carried out, and why
 	// (Vars.What: last_admin, last_org_admin or needs_heir).
 	KindAccountDeletionBlocked = "account_deletion_blocked"
@@ -21,7 +21,7 @@ const (
 )
 
 // accountDeletionKinds are the kinds above, for Kinds.
-var accountDeletionKinds = []string{KindAccountDeletionScheduled, KindAccountDeletionCancelled, KindAccountDeletionBlocked, KindAccountDeleted}
+var accountDeletionKinds = []string{KindAccountDeletionScheduled, KindAccountDeletionCanceled, KindAccountDeletionBlocked, KindAccountDeleted}
 
 func init() { Kinds = append(Kinds, accountDeletionKinds...) }
 
@@ -39,9 +39,9 @@ func accountDeletionEN(kind string, v Vars) body {
 			fmt.Sprintf("To cancel the deletion, sign in to %s before that time. Signing in cancels it; nothing else is needed.", v.Site),
 			"Once the account is deleted, your personal space, your drafts and the data held about your account cannot be recovered. Pages you wrote in shared spaces remain in those spaces.",
 		}, foot: "If you did not ask for this, sign in to cancel the deletion and change your password."}
-	case KindAccountDeletionCancelled:
-		return body{subject: "The deletion of your account was cancelled", paras: []string{
-			fmt.Sprintf("The scheduled deletion of your account %s on %s was cancelled because you signed in. The account remains as it is.", acct, v.Site),
+	case KindAccountDeletionCanceled:
+		return body{subject: "The deletion of your account was canceled", paras: []string{
+			fmt.Sprintf("The scheduled deletion of your account %s on %s was canceled because you signed in. The account remains as it is.", acct, v.Site),
 			"API tokens and application access revoked when the deletion was requested remain revoked. Create new ones if you need them.",
 		}, foot: "If you did not sign in, change your password."}
 	case KindAccountDeletionBlocked:
@@ -72,7 +72,7 @@ func accountDeletionZH(kind string, v Vars) body {
 			fmt.Sprintf("如需取消删除，请在此之前登录 %s。登录即取消删除，无需其他操作。", v.Site),
 			"账号删除后，你的个人空间、草稿和账号相关数据将无法恢复。你在共享空间中编写的页面保留在这些空间中。",
 		}, foot: "如果这不是你本人的申请，请登录以取消删除，并修改密码。"}
-	case KindAccountDeletionCancelled:
+	case KindAccountDeletionCanceled:
 		return body{subject: "你的账号删除已取消", paras: []string{
 			fmt.Sprintf("由于你已登录，你在 %s 上的账号 %s 的计划删除已取消，账号保持不变。", v.Site, acct),
 			"申请删除时撤销的 API 令牌和应用访问权限仍处于撤销状态。如有需要，请重新创建。",
