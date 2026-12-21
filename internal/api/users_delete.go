@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"sort"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/spaces"
@@ -367,7 +366,7 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 	if err := s.revokeUserAccess(ctx, id); err != nil {
 		return nil, err // the deletion goes on from here when it is asked for again
 	}
-	item, err := s.spaces.FinishUserDeletion(ctx, sc, store.FinishUserDeletionIn{ItemID: page.NewID(s.now()), UserID: id, By: in.Actor.ID, ByName: in.Actor.Username,
+	item, err := s.spaces.FinishUserDeletion(ctx, sc, store.FinishUserDeletionIn{ItemID: store.NewRowID(s.now()), UserID: id, By: in.Actor.ID, ByName: in.Actor.Username,
 		Reason: in.Reason, WasDisabled: target.Disabled, Transfers: out.Transfers, Left: left, Recycled: out.Recycled})
 	if err != nil {
 		return nil, leaveError(err)

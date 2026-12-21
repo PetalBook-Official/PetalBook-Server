@@ -194,7 +194,7 @@ func (d *dbCreds) Save(ctx context.Context, sc passkey.StoredCredential) error {
 		// Decision 4: a passkey added beside another by a session that presented
 		// none is not the person's word that it is theirs (a stolen password
 		// could add it); the first is.
-		return store.InsertPasskey(ctx, q, store.PasskeyRow{ID: d.s.newID(), UserID: userID, CredentialID: credID(sc.Credential.ID), Credential: string(raw),
+		return store.InsertPasskey(ctx, q, store.PasskeyRow{ID: d.s.newRowID(), UserID: userID, CredentialID: credID(sc.Credential.ID), Credential: string(raw),
 			Name: name, RPID: d.s.pk.rpID, Synced: sc.Credential.Flags.BackupState, Created: d.s.now().UTC(), Unpresented: n > 0 && !presented})
 	})
 }

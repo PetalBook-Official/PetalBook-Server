@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
@@ -224,7 +223,7 @@ func (s *server) sitePutStorageTarget(c *call) {
 				return err
 			}
 		}
-		row.ID = page.NewID(now)
+		row.ID = store.NewRowID(now)
 		return store.PutStorageTarget(ctx, q, row)
 	})
 	if errors.Is(err, errNotSite) { // held by someone meanwhile
