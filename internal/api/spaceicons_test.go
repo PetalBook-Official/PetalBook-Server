@@ -215,3 +215,53 @@ func TestSpaceIconOfAFollowedSpace(t *testing.T) {
 		}
 	})
 }
+
+// The color of an icon that is a name is answered in the list, kept on the row (so a list of evicted spaces has it),
+// refused when it is none of the eight, and taken away with the icon.
+func TestSpaceIconColor(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		owner := a.setup("tang", pw)
+		sid := owner.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		row := func() string {
+			icon, _, err := store.SpaceIconSmall(context.Background(), a.st.Q(), sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return icon
+		}
+		r := owner.do("PUT", base+"/icon", map[string]any{"icon": "heart", "color": "red"}).want(t, 200, "")
+		if ic := r.body["icon"].(map[string]any); ic["icon"] != "heart" || ic["color"] != "red" {
+			t.Fatalf("%s", r.raw)
+		}
+		if ic := spaceIconOf(t, owner, sid).(map[string]any); ic["icon"] != "heart" || ic["color"] != "red" {
+			t.Fatalf("the list has %v", ic)
+		}
+		if got := row(); got != "n:heart|red" {
+			t.Fatalf("the row has %q", got)
+		}
+		// Refused, and nothing changes.
+		owner.do("PUT", base+"/icon", map[string]any{"icon": "heart", "color": "chartreuse"}).want(t, 400, "invalid")
+		owner.do("PUT", base+"/icon", map[string]any{"icon": "heart", "color": "#ff0000"}).want(t, 400, "invalid")
+		owner.do("PUT", base+"/icon", map[string]any{"emoji": "🌸", "color": "red"}).want(t, 400, "invalid")
+		if got := row(); got != "n:heart|red" {
+			t.Fatalf("a refused color changed the row to %q", got)
+		}
+		// No color is the color of the text.
+		owner.do("PUT", base+"/icon", map[string]any{"icon": "heart"}).want(t, 200, "")
+		if ic := spaceIconOf(t, owner, sid).(map[string]any); ic["color"] != nil || row() != "n:heart" {
+			t.Fatalf("the list has %v, the row %q", ic, row())
+		}
+		owner.do("PUT", base+"/icon", map[string]any{"icon": "heart", "color": "blue"}).want(t, 200, "")
+		owner.do("PUT", base+"/icon", map[string]any{"emoji": "🌸"}).want(t, 200, "")
+		if ic := spaceIconOf(t, owner, sid).(map[string]any); ic["color"] != nil || row() != "e:🌸" {
+			t.Fatalf("the list has %v, the row %q", ic, row())
+		}
+		owner.do("PUT", base+"/icon", map[string]any{"icon": "heart", "color": "teal"}).want(t, 200, "")
+		owner.do("DELETE", base+"/icon", nil).want(t, 204, "")
+		if ic := spaceIconOf(t, owner, sid); ic != nil || row() != "" {
+			t.Fatalf("the list has %v, the row %q", ic, row())
+		}
+	})
+}

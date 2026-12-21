@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/store"
 )
@@ -61,7 +62,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		if err != nil {
 			return nil, err
 		}
-		snap = cachedSession{userID: row.UserID, created: row.Created, lastUsed: row.LastUsed, persisted: row.LastUsed, loaded: now, held: row.Held, holdBy: holdOf(row.Method),
+		snap = cachedSession{userID: row.UserID, created: row.Created, lastUsed: row.LastUsed, persisted: row.LastUsed, loaded: now, held: row.Held, holdBy: holdOf(row.Method), restricted: restrictedMethod(row.Method),
 			currentTenant: row.CurrentTenant, proofs: row.Proofs}
 	}
 	u, access, err := s.cachedEntry(ctx, snap.userID)
@@ -77,13 +78,24 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	// the session: they cap its proof there (GateOf).
 	st := s.sec(ctx)
 	idle, max := s.lifetimesOfPerson(ctx, st, u)
+	if snap.restricted {
+		// Short-lived, and only while the site still allows it: the setting is asked at every request,
+		// so turning it off ends the restricted sessions without a sweep.
+		idle, max = min(idle, RestrictedLifetime), min(max, RestrictedLifetime)
+		if !s.disabledDataOn(ctx) {
+			s.endSession(ctx, id, snap.userID, store.EndDisabled)
+			return nil, ended(store.EndDisabled, "Sign in to continue.")
+		}
+	}
 	gap := now.Sub(snap.lastUsed)
 	if gap > idle || now.Sub(snap.created) > max {
 		s.endSession(ctx, id, snap.userID, store.EndExpired)
 		return nil, ended(store.EndExpired, "Your session has ended; sign in again.")
 	}
 	// A disabled organisation shuts its own context (GateOf), never the account.
-	if u.Disabled {
+	// (A restricted session is the one a disabled account may have, and keeps its restriction when the
+	// account is enabled again: the person signs in again.)
+	if u.Disabled && !snap.restricted {
 		s.endSession(ctx, id, u.ID, store.EndDisabled)
 		return nil, ended(store.EndDisabled, "Sign in to continue.")
 	}
@@ -133,10 +145,13 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	// The person's last use: a lookup in memory unless an hour has passed. The
 	// tenant the request acts in is not known here: the api counts the person in
 	// it once it is.
-	if err := s.st.NoteActive(ctx, u.ID, "", now); err != nil {
-		s.log.Warn("could not record a person's last use", "error", err)
+	// (A restricted session is not a use of the site.)
+	if !snap.restricted {
+		if err := s.st.NoteActive(ctx, u.ID, "", now); err != nil {
+			s.log.Warn("could not record a person's last use", "error", err)
+		}
 	}
-	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy,
+	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy, Restricted: snap.restricted,
 		CurrentTenant: snap.currentTenant, Proofs: snap.proofs}, nil
 }
 
@@ -469,6 +484,12 @@ func WithSignInLanguage(ctx context.Context, header string) context.Context {
 	return context.WithValue(ctx, signInLangKey{}, header)
 }
 
+// requestLanguage is the language the request that starts a session says (its
+// Accept-Language), as a registry tag, or "" when it says none.
+func requestLanguage(ctx context.Context) string {
+	return locale.ResolveAcceptLanguage(SignInLanguage(ctx))
+}
+
 // SignInLanguage is the header WithSignInLanguage put in ctx, "" when none.
 func SignInLanguage(ctx context.Context) string {
 	h, _ := ctx.Value(signInLangKey{}).(string)
@@ -513,6 +534,13 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 	// The sign-in is the proof of the personal home, and what every
 	// organisation's gate reads (GateOf).
 	proof := s.signInProof(method, passkey, now)
+	restricted := restrictedIn(ctx)
+	if restricted {
+		// The proof stays what the sign-in really proved (an organisation's gate reads it as it reads any session's);
+		// the restriction is the method's prefix alone.
+		method = restrictedPrefix + method
+		held = false
+	}
 	// A sign-in made on an organisation's host is for that organisation only, whichever way it came.
 	scope := only
 	if scope == "" {
@@ -526,7 +554,7 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 		}
 		return store.TrimSessions(ctx, q, userID, maxSessionsPerUser)
 	})
-	if err == nil && !held {
+	if err == nil && !held && !restricted {
 		s.afterSignIn(ctx, userID, only)
 	}
 	return token, err
@@ -539,6 +567,7 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 // organisation a single sign-on was scoped to: the domain rule does not apply
 // to it.
 func (s *Service) afterSignIn(ctx context.Context, userID, only string) {
+	s.fillLanguage(ctx, userID)
 	if only == "" {
 		// A domain that joins people by itself (auto) puts the account in at its
 		// sign-in; it asks the database nothing while no domain does.

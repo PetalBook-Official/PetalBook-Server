@@ -3,11 +3,13 @@ package mail_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/mail/mailtest"
 )
@@ -230,10 +232,51 @@ func TestADescriptionNeverHasThePassword(t *testing.T) {
 	}
 }
 
-func TestRenderAndPickLang(t *testing.T) {
-	if mail.PickLang("zh-CN", "") != "zh-Hans" || mail.PickLang("", "fr;q=0.9, zh-Hans;q=0.8") != "zh-Hans" || mail.PickLang("xx", "") != "en" {
-		t.Fatal("PickLang")
+// Every kind of message has a template in every language with content, and a
+// language that has none of its own reads its content's (docs/api.md,
+// "Languages").
+func TestEveryKindHasATemplateInEveryContentLanguage(t *testing.T) {
+	var content []string
+	for _, l := range locale.All() {
+		if l.ContentOf == "" {
+			content = append(content, l.Tag)
+		}
 	}
+	if !slices.Equal(content, mail.Langs) {
+		t.Fatalf("Langs = %v, the registry's languages with content are %v", mail.Langs, content)
+	}
+	v := mail.Vars{Site: "notes.example.test", Username: "tang", Email: "t@example.test", Link: "https://notes.example.test/x#tok", Provider: "Okta", Hours: 24}
+	for _, tag := range content {
+		// What a kind with no template of its own comes to in this language.
+		none := mail.Render("no_such_kind", tag, v).Subject
+		for _, k := range mail.Kinds {
+			if k == mail.KindTest {
+				continue
+			}
+			m := mail.Render(k, tag, v)
+			if m.Subject == "" || m.Subject == none {
+				t.Errorf("%s has no template of kind %s", tag, k)
+			}
+			if tag != locale.EnUS && m.Subject == mail.Render(k, locale.EnUS, v).Subject {
+				t.Errorf("%s: the %s message is still in English", tag, k)
+			}
+		}
+	}
+	for _, l := range locale.All() {
+		if l.ContentOf == "" {
+			continue
+		}
+		if got, want := mail.Render(mail.KindReset, l.Tag, v), mail.Render(mail.KindReset, l.ContentOf, v); got != want {
+			t.Errorf("%s does not read the texts of %s", l.Tag, l.ContentOf)
+		}
+	}
+	// Not a language: the default, English.
+	if mail.Render(mail.KindReset, "fr", v) != mail.Render(mail.KindReset, locale.EnUS, v) {
+		t.Error("an unknown language is not English")
+	}
+}
+
+func TestRender(t *testing.T) {
 	for _, lang := range mail.Langs {
 		for _, k := range []string{mail.KindVerify, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin, mail.KindRegisterJoinRequest, mail.KindJoinApproved, mail.KindJoinDenied, mail.KindReset, mail.KindResetSSO, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary, mail.KindInvite, mail.KindWelcome, mail.KindTest} {
 			m := mail.Render(k, lang, mail.Vars{Site: "notes.example.test", Username: "tang", Email: "t@example.test", Link: "https://notes.example.test/x#tok", Provider: "Okta", Hours: 24})
@@ -243,12 +286,12 @@ func TestRenderAndPickLang(t *testing.T) {
 		}
 	}
 	for _, k := range []string{mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary} {
-		m := mail.Render(k, "en", mail.Vars{Site: "x", Email: "t@example.test", Link: "https://x/y#t"})
+		m := mail.Render(k, locale.EnUS, mail.Vars{Site: "x", Email: "t@example.test", Link: "https://x/y#t"})
 		if strings.Contains(m.Text, "https://") {
 			t.Fatal("a note about the addresses must have no link:", k)
 		}
 	}
-	h := mail.Render(mail.KindRegister, "en", mail.Vars{Username: "<b>x</b>", Link: "https://x/y#t&z"})
+	h := mail.Render(mail.KindRegister, locale.EnUS, mail.Vars{Username: "<b>x</b>", Link: "https://x/y#t&z"})
 	if strings.Contains(h.HTML, "<b>x</b>") {
 		t.Fatal("HTML is not escaped")
 	}

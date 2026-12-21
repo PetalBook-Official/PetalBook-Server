@@ -42,6 +42,9 @@ type User struct {
 	// AvatarVersion is the count of changes of the person's picture: positive
 	// when they have one (it is the ?v= of its address), see HasAvatar.
 	AvatarVersion int64
+	// Lang is the person's language: a tag of the language registry, or ""
+	// when it is not known yet.
+	Lang string
 }
 
 // HasAvatar says whether the person has a picture of their own.
@@ -51,7 +54,7 @@ func (u User) HasAvatar() bool { return u.AvatarVersion > 0 }
 const LocalUserID = userstate.LocalUserID
 
 // userInsertCols are the columns InsertUser writes.
-const userInsertCols = `id, username, name, email, disabled, created, email_verified, passkey_required, site_admin, remote_exempt`
+const userInsertCols = `id, username, name, email, disabled, created, email_verified, passkey_required, site_admin, remote_exempt, lang`
 
 // userRoleSQL is the role of the account of table t (its alias, or "users") in
 // its personal home, the default tenant: the membership row there when it has
@@ -72,13 +75,13 @@ func siteAdminSQL(t string) string {
 // userSelect is the columns scanUser reads of the table t (its alias, or "users").
 func userSelect(t string) string {
 	return t + `.id, ` + t + `.username, ` + t + `.name, ` + t + `.email, ` + userRoleSQL(t) + `, ` + t + `.disabled, ` + t + `.created, ` +
-		t + `.email_verified, ` + t + `.passkey_required, ` + t + `.site_admin, ` + t + `.remote_exempt, ` + t + `.avatar_version`
+		t + `.email_verified, ` + t + `.passkey_required, ` + t + `.site_admin, ` + t + `.remote_exempt, ` + t + `.avatar_version, ` + t + `.lang`
 }
 
 func scanUser(sc interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var disabled, created, verified, required, siteAdmin, exempt int64
-	if err := sc.Scan(&u.ID, &u.Username, &u.Name, &u.Email, &u.Role, &disabled, &created, &verified, &required, &siteAdmin, &exempt, &u.AvatarVersion); err != nil {
+	if err := sc.Scan(&u.ID, &u.Username, &u.Name, &u.Email, &u.Role, &disabled, &created, &verified, &required, &siteAdmin, &exempt, &u.AvatarVersion, &u.Lang); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -176,6 +179,23 @@ func SearchUsers(ctx context.Context, q Q, d Dialect, sc Scope, query string, en
 		out = append(out, *u)
 	}
 	return out, rows.Err()
+}
+
+// SetUserLang sets the person's language (a registry tag, or "").
+func SetUserLang(ctx context.Context, q Q, id, lang string) error {
+	res, err := q.Exec(ctx, `UPDATE users SET lang = ? WHERE id = ? AND deleted_at IS NULL`, lang, id)
+	return oneRow(res, err)
+}
+
+// SetUserLangIfEmpty gives the person a language when they have none, and
+// says whether it did.
+func SetUserLangIfEmpty(ctx context.Context, q Q, id, lang string) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE users SET lang = ? WHERE id = ? AND lang = '' AND deleted_at IS NULL`, lang, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // SetRemoteExempt sets whether the storage policy leaves this user's spaces out.

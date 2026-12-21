@@ -41,6 +41,25 @@ func (s *server) bindRecycle() {
 	// exports.days as the export's tenant has it (the site may force it for one
 	// tenant); exports.maxBytes is the server's.
 	expDays, expBytes := tenantInt(settings.ExportsDays, spaces.DefaultExportDays), tenantInt(settings.ExportsMaxBytes, spaces.DefaultExportBytes)
+	expCap := func(ctx context.Context, tenant, key string) int64 { return tenantInt(key, 0)(ctx, tenant) }
+	s.opt.Spaces.SetExportPolicy(func(ctx context.Context, tenant string, canManage bool) (bool, error) {
+		ok, _, err := s.exportsOpen(ctx, tenant, canManage)
+		return ok, err
+	})
+	if s.auth != nil {
+		s.opt.Spaces.SetSessionLifetimes(s.auth.SessionLifetimes)
+	}
+	// The limits of an export's people and of the server's queue and disk share, read
+	// when an export is asked for (a value that cannot be read is left to the default).
+	s.opt.Spaces.SetExportCapSettings(func(ctx context.Context, tenant string) spaces.ExportCapSettings {
+		return spaces.ExportCapSettings{
+			ActivePerPerson: int(expCap(ctx, tenant, settings.ExportsActivePerPerson)),
+			KeptPerPerson:   int(expCap(ctx, tenant, settings.ExportsKeptPerPerson)),
+			BytesPerPerson:  expCap(ctx, tenant, settings.ExportsBytesPerPerson),
+			QueuedOnServer:  int(expCap(ctx, "", settings.ExportsQueueMax)),
+			DiskShare:       float64(expCap(ctx, "", settings.ExportsDiskShare)) / 100,
+		}
+	})
 	s.opt.Spaces.SetExportLimits(func(ctx context.Context, tenant string) spaces.ExportLimits {
 		return spaces.ExportLimits{Days: int(expDays(ctx, tenant)), Bytes: expBytes(ctx, "")}
 	})

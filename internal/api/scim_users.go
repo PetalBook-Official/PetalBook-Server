@@ -48,15 +48,25 @@ type scimUserResp struct {
 	DisplayName string      `json:"displayName"`
 	Emails      []scimEmail `json:"emails"`
 	Active      bool        `json:"active"`
-	Meta        scimMeta    `json:"meta"`
+	// PreferredLanguage is the account's language, when it has one.
+	PreferredLanguage string   `json:"preferredLanguage,omitempty"`
+	Meta              scimMeta `json:"meta"`
 }
 
 func (s *server) scimUserOf(r *http.Request, u store.SCIMUser) scimUserResp {
 	addr := u.Address()
 	return scimUserResp{Schemas: []string{scimSchemaUser}, ID: u.UserID, ExternalID: u.ExternalID, UserName: addr,
 		Name: scimName{Formatted: u.Name}, DisplayName: u.Name, Emails: []scimEmail{{Value: addr, Type: "work", Primary: true}},
-		Active: u.State == store.MemberActive,
-		Meta:   scimMeta{ResourceType: "User", Created: rfc3339(u.Joined), LastModified: rfc3339(laterOf(u.Updated, u.Joined)), Location: s.scimURL(r, "Users", u.UserID)}}
+		Active: u.State == store.MemberActive, PreferredLanguage: u.Lang,
+		Meta: scimMeta{ResourceType: "User", Created: rfc3339(u.Joined), LastModified: rfc3339(laterOf(u.Updated, u.Joined)), Location: s.scimURL(r, "Users", u.UserID)}}
+}
+
+// langIn is the language a change asks for, "" when it asks none.
+func langIn(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 func laterOf(a, b time.Time) time.Time {
@@ -78,6 +88,8 @@ type scimUserIn struct {
 		FamilyName *string `json:"familyName"`
 	} `json:"name"`
 	Active json.RawMessage `json:"active"`
+	// PreferredLanguage is read as a language; one that is none stores none.
+	PreferredLanguage *string `json:"preferredLanguage"`
 }
 
 // scimBool reads a boolean as the clients send it: Entra ID sends "True" and
@@ -105,6 +117,8 @@ type scimUserChange struct {
 	userName *string
 	name     *string
 	active   *bool
+	// lang is the language asked for ("" for none); nil is no change.
+	lang *string
 	// given and family make a name together; one alone is no name.
 	given, family *string
 }
@@ -124,6 +138,7 @@ func (ch scimUserChange) displayName() string {
 func (s *server) scimUserChangeOf(c *scimCall, in scimUserIn) (scimUserChange, bool) {
 	var ch scimUserChange
 	ch.external, ch.userName = in.ExternalID, in.UserName
+	ch.lang = in.PreferredLanguage
 	switch {
 	case in.DisplayName != nil && strings.TrimSpace(*in.DisplayName) != "":
 		ch.name = in.DisplayName
@@ -297,7 +312,7 @@ func (s *server) scimCreateUser(c *scimCall) {
 		s.scimErr(c.w, http.StatusConflict, "uniqueness", "A user with that externalId exists already.", "exists")
 		return
 	}
-	joined, err := s.auth.SCIMJoin(ctx, c.tenant, address, ch.displayName())
+	joined, err := s.auth.SCIMJoin(ctx, c.tenant, address, ch.displayName(), langIn(ch.lang))
 	if err != nil {
 		s.scimJoinFailed(c, err)
 		return
@@ -323,6 +338,13 @@ func (s *server) scimCreateUser(c *scimCall) {
 	}
 	s.auth.Audit(auth.AuditEvent{Kind: "scim_user_created", Tenant: c.tenant, User: uid, Username: joined.User.Username,
 		IP: s.auth.ClientAddr(c.r), Detail: map[string]any{"via": "scim", "token": c.token.Name, "account": joined.Made}})
+	if joined.Made {
+		// SCIM may go on setting the language of an account it made, until the person picks one.
+		if err := store.StartSCIMLang(ctx, q, c.tenant, uid, joined.User.Lang); err != nil {
+			s.scimFail(c.w, err)
+			return
+		}
+	}
 	if ch.active != nil && !*ch.active {
 		if !s.scimSetActive(c, uid, joined.User.Username, false) {
 			return
@@ -451,6 +473,14 @@ func (s *server) scimApply(c *scimCall, u *store.SCIMUser, ch scimUserChange) {
 	// SCIM lifts only the suspensions it made: an administrator's stays until an administrator lifts it, and the person is reported suspended meanwhile.
 	if ch.active != nil && *ch.active != (u.State == store.MemberActive) && (!*ch.active || u.Suspended) {
 		if !s.scimSetActive(c, u.UserID, u.Username, *ch.active) {
+			return
+		}
+	}
+	// The language last, so that a refused suspension changes none of it; and only
+	// on an account SCIM made whose person has not chosen one: otherwise it is a no-op.
+	if ch.lang != nil {
+		if _, err := s.auth.SCIMSetLanguage(ctx, c.tenant, u.UserID, *ch.lang); err != nil {
+			s.scimFail(c.w, err)
 			return
 		}
 	}

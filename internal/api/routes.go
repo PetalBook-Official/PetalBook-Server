@@ -541,6 +541,18 @@ var routeTable = []route{
 
 	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset)))},
 	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetFile)},
+	// Exports (Core's docs/api.md, "Exports and downloads"): whoever reads the space, unless exports.members says otherwise
+	// (the host decides). Not viewable: a view as a person never takes a file out.
+	{"GET", "/api/spaces/{space}/export/plan", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).PlanExport)},
+	{"GET", "/api/spaces/{space}/export", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetExport)},
+	// A person's export of a space made in the background, and their list of them (Core's docs/api.md, "Large exports as
+	// jobs"). A token neither asks for nor downloads one: a file is for a person with a session.
+	{"POST", "/api/spaces/{space}/exports", inSpace(perm.Read).always(), true, false, false, (*server).postSpaceExport},
+	{"POST", "/api/account/export", signedIn.always(), true, false, false, (*server).postAccountExport},
+	{"GET", "/api/exports", signedIn.always(), true, false, false, (*server).listMyExports},
+	{"GET", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).getMyExport},
+	{"GET", "/api/exports/{id}/download", signedIn.always(), true, false, false, (*server).downloadMyExport},
+	{"DELETE", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).deleteMyExport},
 	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(withinQuota(shared((*localapi.Handlers).ImportMarkdown)))},
 
 	{"GET", "/api/spaces/{space}/pages/{id}/history", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetHistory)},
@@ -585,11 +597,13 @@ type RouteInfo struct {
 	AlwaysOn bool
 	// AlsoFeature is the second feature of a route that needs two (access.and).
 	AlsoFeature string
-	Admin       bool      // it asks for a tenant key that only administrators hold
-	SiteAdmin   bool      // it asks for a site key
-	Space       bool      // a route on {space}
-	Perm        perm.Perm // what a space route asks of the caller in the space
-	OrSelf      bool      // the permission is waived for the caller's own {user}
+	// RestrictedOK: a restricted session (the disabled account's) may use it (restrictedAllowed).
+	RestrictedOK bool      `json:",omitempty"`
+	Admin        bool      // it asks for a tenant key that only administrators hold
+	SiteAdmin    bool      // it asks for a site key
+	Space        bool      // a route on {space}
+	Perm         perm.Perm // what a space route asks of the caller in the space
+	OrSelf       bool      // the permission is waived for the caller's own {user}
 	// MemberOnly: an administrator who is not a member never reaches it.
 	MemberOnly   bool
 	AccountsOnly bool
@@ -619,7 +633,7 @@ func Routes() []RouteInfo {
 	for i, r := range routeTable {
 		a := r.access
 		out[i] = RouteInfo{Method: r.method, Pattern: r.pattern, Feature: a.feature, AlsoFeature: a.also, AlwaysOn: a.alwaysOn, Public: a.kind == kindPublic, Space: a.kind == kindSpace, Perm: a.need, OrSelf: a.orSelf,
-			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern], Emergency: emergencyRoutes[r.method+" "+r.pattern],
+			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern], Emergency: emergencyRoutes[r.method+" "+r.pattern], RestrictedOK: restrictedAllowed[r.method+" "+r.pattern],
 			Session: a.kind != kindPublic || r.optionalUser}
 		if a.kind == kindSpace {
 			out[i].OverQuota = overQuotaClass(r.method, r.pattern)
@@ -742,6 +756,12 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "passkey_required", "Register a passkey to continue.")
 			return
 		}
+		// The session of a disabled account reaches the routes of restrictedAllowed and no other: one list, here,
+		// so that a route added later is refused to it until it is put there (restricted.go).
+		if c.p != nil && c.p.Restricted && !restrictedAllowed[rt.method+" "+rt.pattern] {
+			refuseRestricted(w)
+			return
+		}
 		// A session made by an organisation's single sign-on by the domain rule is for that organisation only
 		// (3.7): it does not reach the account itself. What acts in a tenant is judged by the gate below.
 		if c.p != nil && auth.ScopedTo(c.p) != "" && !scopedRouteAllowed(rt) {
@@ -775,7 +795,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		// An organisation is entered only by a session that proved itself to it (3.7): the one the request acts
 		// in, and the one its path names. A space route is judged by the space's tenant, below. It comes before
 		// the route's key and feature, so that nothing of the organisation is told without its proof.
-		gated := rt.access.kind != kindPublic && !proofFree[rt.method+" "+rt.pattern]
+		// (A restricted session proves no organisation: what an organisation asks of it is left out of its
+		// account data as for any session that did not prove it, and is not asked here.)
+		gated := rt.access.kind != kindPublic && !proofFree[rt.method+" "+rt.pattern] && !(c.p != nil && c.p.Restricted)
 		if gated && rt.access.kind != kindSpace && !s.enter(c, c.scope.tenant) {
 			return
 		}
@@ -859,7 +881,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 func (s *server) noteActiveIn(c *call) {
 	// (A view is known by its person: in a scope of the console the principal is a narrowed copy of the caller's
 	// own, and a member working there does count.)
-	if s.single || c.p == nil || c.p.Grant != nil || c.p.SessionID == "" || c.self == nil || c.self.User.ID != c.p.User.ID {
+	if s.single || c.p == nil || c.p.Grant != nil || c.p.Restricted || c.p.SessionID == "" || c.self == nil || c.self.User.ID != c.p.User.ID {
 		return
 	}
 	if err := s.opt.Store.NoteActive(c.r.Context(), c.p.User.ID, c.tenant(), s.now()); err != nil {

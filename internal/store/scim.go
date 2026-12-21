@@ -135,6 +135,8 @@ type SCIMUser struct {
 	// Suspended: SCIM suspended the membership (State is suspended), so SCIM
 	// may lift it; a suspension an administrator made is not SCIM's to lift.
 	Suspended bool
+	// Lang is the account's language ("" when not known).
+	Lang string
 }
 
 // Address is the userName a client sees: the one it named, else the account's
@@ -162,12 +164,12 @@ const scimUserFrom = `FROM tenant_members m
 const scimUserCols = `m.user_id, u.username, u.name,
 	COALESCE((SELECT e.email FROM user_emails e WHERE e.user_id = u.id AND ` + scimHeld + ` ORDER BY e.is_primary DESC, e.created, e.email LIMIT 1), ''),
 	m.role, m.state, m.joined,
-	COALESCE(su.external_id, ''), COALESCE(su.user_name, ''), COALESCE(su.name_set, ''), COALESCE(su.suspended, 0), COALESCE(su.updated, m.joined)`
+	COALESCE(su.external_id, ''), COALESCE(su.user_name, ''), COALESCE(su.name_set, ''), COALESCE(su.suspended, 0), COALESCE(su.updated, m.joined), u.lang`
 
 func scanSCIMUser(sc interface{ Scan(...any) error }) (*SCIMUser, error) {
 	var u SCIMUser
 	var joined, updated, suspended int64
-	if err := sc.Scan(&u.UserID, &u.Username, &u.Name, &u.Email, &u.Role, &u.State, &joined, &u.ExternalID, &u.UserName, &u.NameSet, &suspended, &updated); err != nil {
+	if err := sc.Scan(&u.UserID, &u.Username, &u.Name, &u.Email, &u.Role, &u.State, &joined, &u.ExternalID, &u.UserName, &u.NameSet, &suspended, &updated, &u.Lang); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -290,6 +292,29 @@ func SetSCIMName(ctx context.Context, q Q, user, nameWas, name string) (bool, er
 		return false, nil
 	}
 	_, err = q.Exec(ctx, `UPDATE tenant_members SET name_key = ? WHERE user_id = ?`, FoldName(name), user)
+	return true, err
+}
+
+// StartSCIMLang records that SCIM made the account with this language (its row
+// is there already): from now on SCIM may change the language while it is
+// still this one.
+func StartSCIMLang(ctx context.Context, q Q, tenant, user, lang string) error {
+	_, err := q.Exec(ctx, `UPDATE scim_users SET lang_set = ? WHERE tenant_id = ? AND user_id = ?`, lang, tenant, user)
+	return err
+}
+
+// SetSCIMLang changes the account's language, and only on an account SCIM made
+// while the language is still the one SCIM last wrote: a person who chose their
+// own keeps it. It reports whether the language was changed.
+func SetSCIMLang(ctx context.Context, q Q, tenant, user, lang string) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE users SET lang = ? WHERE id = ? AND lang = (SELECT lang_set FROM scim_users WHERE tenant_id = ? AND user_id = ?)`, lang, user, tenant, user)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	_, err = q.Exec(ctx, `UPDATE scim_users SET lang_set = ? WHERE tenant_id = ? AND user_id = ?`, lang, tenant, user)
 	return true, err
 }
 

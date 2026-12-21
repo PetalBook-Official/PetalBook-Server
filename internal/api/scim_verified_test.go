@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -210,6 +211,115 @@ func TestAGroupIsNeverFedBothWaysWhenTheTwoRace(t *testing.T) {
 		}
 		if both > 0 {
 			t.Fatalf("%d of 30 groups fed both ways", both)
+		}
+	})
+}
+
+// preferredLanguage is read on create and on update (PUT and PATCH), stored as
+// the language it reads as, and given back in the answers when it is set.
+func TestSCIMPreferredLanguage(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSCIMFx(t, a)
+		withLang := func(body, lang string) string {
+			return strings.Replace(body, `"active":true`, `"active":true,"preferredLanguage":`+lang, 1)
+		}
+		r := f.b("POST", "/Users", withLang(entraUser("lia@acme.example", "Lia", "ext-lia"), `"zh_CN"`)).want(t, 201, "")
+		id := r.body["id"].(string)
+		if r.body["preferredLanguage"] != "zh-CN" || userByID(t, a, id).Lang != "zh-CN" {
+			t.Fatalf("create: %s / %q", r.raw, userByID(t, a, id).Lang)
+		}
+		r = f.b("POST", "/Users", entraUser("max@acme.example", "Max", "ext-max")).want(t, 201, "")
+		if _, ok := r.body["preferredLanguage"]; ok || userByID(t, a, r.body["id"].(string)).Lang != "" {
+			t.Fatalf("none given: %s", r.raw)
+		}
+		r = f.b("PUT", "/Users/"+id, withLang(entraUser("lia@acme.example", "Lia", "ext-lia"), `"zh-Hant"`)).want(t, 200, "")
+		if r.body["preferredLanguage"] != "zh-TW" {
+			t.Fatalf("PUT: %s", r.raw)
+		}
+		r = f.b("PATCH", "/Users/"+id, entraPatch("Replace", "preferredLanguage", `"en"`)).want(t, 200, "")
+		if r.body["preferredLanguage"] != "en-US" || userByID(t, a, id).Lang != "en-US" {
+			t.Fatalf("PATCH: %s", r.raw)
+		}
+		// A PUT that leaves it out changes nothing; a value that is no language, or is empty, stores none.
+		f.b("PUT", "/Users/"+id, entraUser("lia@acme.example", "Lia", "ext-lia")).want(t, 200, "")
+		if userByID(t, a, id).Lang != "en-US" {
+			t.Fatal("a PUT without preferredLanguage changed it")
+		}
+		r = f.b("PATCH", "/Users/"+id, entraPatch("Replace", "preferredLanguage", `"klingon"`)).want(t, 200, "")
+		if _, ok := r.body["preferredLanguage"]; ok || userByID(t, a, id).Lang != "" {
+			t.Fatalf("a value that is no language: %s", r.raw)
+		}
+		f.b("PATCH", "/Users/"+id, entraPatch("Replace", "preferredLanguage", `"zh"`)).want(t, 200, "")
+		r = f.b("PATCH", "/Users/"+id, entraPatch("Remove", "preferredLanguage", `null`)).want(t, 200, "")
+		if _, ok := r.body["preferredLanguage"]; ok || userByID(t, a, id).Lang != "" {
+			t.Fatalf("remove: %s", r.raw)
+		}
+	})
+}
+
+// SCIM sets a language only on an account it made, and only while the person
+// has not chosen one: an account that existed before, or one whose person
+// picked a language, keeps its own whatever SCIM sends (never an error).
+func TestSCIMLeavesAPersonsOwnLanguageAlone(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSCIMFx(t, a)
+		ctx := context.Background()
+		withLang := func(body, lang string) string {
+			return strings.Replace(body, `"active":true`, `"active":true,"preferredLanguage":`+lang, 1)
+		}
+		langOf := func(id string) string { return userByID(t, a, id).Lang }
+		// An account that existed before, joined by a POST: its language stays.
+		old, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "old", Email: "old@acme.example", EmailVerified: true, Role: "member", Password: pw, Lang: "zh-CN"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := f.b("POST", "/Users", withLang(entraUser("old@acme.example", "Old", "ext-old"), `"en-US"`)).want(t, 201, "")
+		if r.body["id"] != old.ID || langOf(old.ID) != "zh-CN" || r.body["preferredLanguage"] != "zh-CN" {
+			t.Fatalf("the POST changed an existing account's language: %s", r.raw)
+		}
+		// Nor does an update, a removal or a value that is no language.
+		f.b("PATCH", "/Users/"+old.ID, entraPatch("Replace", "preferredLanguage", `"en"`)).want(t, 200, "")
+		f.b("PUT", "/Users/"+old.ID, withLang(entraUser("old@acme.example", "Old", "ext-old"), `"klingon"`)).want(t, 200, "")
+		f.b("PATCH", "/Users/"+old.ID, entraPatch("Remove", "preferredLanguage", `null`)).want(t, 200, "")
+		if langOf(old.ID) != "zh-CN" {
+			t.Fatalf("an update changed an existing account's language: %q", langOf(old.ID))
+		}
+		// An account SCIM made, whose person never chose: SCIM still sets it.
+		r = f.b("POST", "/Users", entraUser("new@acme.example", "New", "ext-new")).want(t, 201, "")
+		id := r.body["id"].(string)
+		f.b("PUT", "/Users/"+id, withLang(entraUser("new@acme.example", "New", "ext-new"), `"en"`)).want(t, 200, "")
+		f.b("PATCH", "/Users/"+id, entraPatch("Replace", "preferredLanguage", `"zh-Hant"`)).want(t, 200, "")
+		if langOf(id) != "zh-TW" {
+			t.Fatalf("SCIM no longer sets what it set: %q", langOf(id))
+		}
+		// The person picks one: SCIM's later changes are no-ops.
+		if err := store.SetUserLang(ctx, a.st.Q(), id, "zh-SG"); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{entraPatch("Replace", "preferredLanguage", `"en"`), entraPatch("Replace", "preferredLanguage", `"klingon"`), entraPatch("Remove", "preferredLanguage", `null`)} {
+			f.b("PATCH", "/Users/"+id, p).want(t, 200, "")
+		}
+		r = f.b("PUT", "/Users/"+id, withLang(entraUser("new@acme.example", "New", "ext-new"), `"en-GB"`)).want(t, 200, "")
+		if langOf(id) != "zh-SG" || r.body["preferredLanguage"] != "zh-SG" {
+			t.Fatalf("SCIM changed the language the person chose: %q %s", langOf(id), r.raw)
+		}
+		// A POST that makes an account sets it.
+		r = f.b("POST", "/Users", withLang(entraUser("fresh@acme.example", "Fresh", "ext-fresh"), `"zh"`)).want(t, 201, "")
+		if langOf(r.body["id"].(string)) != "zh-CN" {
+			t.Fatalf("%s", r.raw)
+		}
+	})
+}
+
+// The schema lists preferredLanguage.
+func TestSCIMSchemasListPreferredLanguage(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSCIMFx(t, a)
+		if r := f.b("GET", "/Schemas", nil).want(t, 200, ""); !strings.Contains(r.raw, `"preferredLanguage"`) {
+			t.Fatal(r.raw)
 		}
 	})
 }

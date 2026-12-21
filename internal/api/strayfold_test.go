@@ -133,7 +133,7 @@ func TestTheDailyTextsLanguagesAndDefaultAreSettings(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		root := a.setup("root", pw)
 		r := root.do("PUT", "/api/admin/settings/daily.languages", map[string]any{"value": []string{"zh", "pt-br", "en", "EN"}}).want(t, 200, "")
-		if got := jsonText(r.body["site"].(map[string]any)["value"]); got != `["zh-Hans","pt-BR","en"]` {
+		if got := jsonText(r.body["site"].(map[string]any)["value"]); got != `["zh-CN","pt-BR","en-US"]` {
 			t.Fatalf("not canonical: %s", got)
 		}
 		root.do("PUT", "/api/admin/settings/daily.languages", map[string]any{"value": []string{"zz zz"}}).want(t, 400, "bad_language")

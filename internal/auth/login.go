@@ -81,6 +81,8 @@ type LoginResult struct {
 	// password (HoldPassword) before anything else.
 	Held   bool
 	HeldBy string
+	// Restricted: the account is disabled and the session is the restricted one of restricted.go.
+	Restricted bool
 }
 
 // Login checks a username and password, in the order of docs/api.md: the
@@ -173,8 +175,23 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	if !good || u == nil || hash == s.hasher.dummy {
 		return nil, s.wrongPassword(st, p, ukey, pkey, "bad_password", &reserved)
 	}
+	// A disabled account is answered as a wrong password is, unless the site lets it sign in to its account
+	// data (accounts.disabledData) and the proof is whole: the password is right, and nothing holds the
+	// session for a new password or a passkey to register (a restricted session changes nothing). A
+	// passkey or a local-login rule that applies to any account is answered as it is for any account.
+	restricted := false
 	if u.Disabled {
-		return nil, s.wrongPassword(st, p, ukey, pkey, "disabled", &reserved)
+		held := true
+		if s.disabledDataOn(ctx) {
+			var err error
+			if held, err = s.restrictedHeld(ctx, st, u); err != nil {
+				return nil, err
+			}
+		}
+		if held {
+			return nil, s.wrongPassword(st, p, ukey, pkey, "disabled", &reserved)
+		}
+		restricted = true
 	}
 	// The password is right: what stands against the name is forgiven.
 	s.failUser.Reset(ukey)
@@ -182,7 +199,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	s.failPair.Reset(pkey)
 	s.refundIP(ip)
 	reserved = false
-	if rehash {
+	if rehash && !restricted {
 		if nh, err := s.hasher.hash(ctx, p.Password); err == nil {
 			if err := store.RehashPassword(ctx, s.st.Q(), u.ID, nh); err != nil {
 				s.log.Warn("could not upgrade a password hash", "error", err)
@@ -216,7 +233,9 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 		// one; ChangePassword then holds it for a passkey if one is required.
 		held, holdBy = true, HoldPassword
 	}
-	if err := store.TouchPassword(ctx, s.st.Q(), u.ID, s.now()); err != nil {
+	if restricted {
+		ctx = withRestricted(ctx)
+	} else if err := store.TouchPassword(ctx, s.st.Q(), u.ID, s.now()); err != nil {
 		s.log.Warn("could not record the sign-in on its password", "error", err)
 	}
 	method := "password"
@@ -227,8 +246,8 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	if err != nil {
 		return nil, err
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password"}})
-	return &LoginResult{User: u, Token: tok, Held: held, HeldBy: holdBy}, nil
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail("password", restricted)})
+	return &LoginResult{User: u, Token: tok, Held: held, HeldBy: holdBy, Restricted: restricted}, nil
 }
 
 func errLocalRefused() *Error {
@@ -330,7 +349,7 @@ func (s *Service) Setup(ctx context.Context, token, username, name, password, ip
 		return nil, errf(Forbidden, "The setup token is wrong.")
 	}
 	good = true
-	u, err := s.CreateUser(ctx, CreateParams{Username: username, Name: name, Role: "admin", Password: password, Setup: true})
+	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Username: username, Name: name, Role: "admin", Password: password, Setup: true})
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +440,7 @@ func (s *Service) AcceptInvite(ctx context.Context, token, username, name, passw
 			return nil, err
 		}
 	}
-	u, err := s.CreateUser(ctx, CreateParams{Username: username, Name: name, Email: inv.Email, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups, Via: store.ViaInvite})
+	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Username: username, Name: name, Email: inv.Email, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups, Via: store.ViaInvite})
 	if err != nil {
 		return nil, err
 	}

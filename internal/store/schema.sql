@@ -106,7 +106,11 @@ CREATE TABLE users (
   -- that a copy that cannot be made is not tried at every sign-in.
   welcome_tenant    TEXT COLLATE "C" NOT NULL DEFAULT '',
   welcome_given     BIGINT,
-  welcome_tries     BIGINT NOT NULL DEFAULT 0
+  welcome_tries     BIGINT NOT NULL DEFAULT 0,
+  -- The person's language (docs/api.md, "Languages"): a tag of the language
+  -- registry, or '' while it is not known (an account an administrator made
+  -- without one; the first sign-in fills it from the request).
+  lang              TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 CREATE INDEX users_created ON users(created);
 -- The lists of people read this partial index, which holds only those who are
@@ -331,7 +335,8 @@ CREATE TABLE spaces (
   -- The space's icon (3.9, docs/api.md, "A space's icon"), kept from its
   -- repository so that a list shows it without opening the space, also while it
   -- is evicted or archived: icon is "" (none), "e:" and the emoji, "n:" and the
-  -- icon's name, or "i:" and the version of the image; icon_small is the 64 px
+  -- icon's name (and "|" and its color, when it has one), or "i:" and the
+  -- version of the image; icon_small is the 64 px
   -- copy of that image, at most 16 KB, as base64 text ("" for the others).
   icon           TEXT COLLATE "C" NOT NULL DEFAULT '',
   icon_small     TEXT COLLATE "C" NOT NULL DEFAULT ''
@@ -1644,6 +1649,10 @@ CREATE TABLE scim_users (
   external_id TEXT COLLATE "C" NOT NULL DEFAULT '',
   user_name   TEXT COLLATE "C" NOT NULL DEFAULT '',
   name_set    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The language SCIM last wrote to an account it made (NULL: SCIM has no say
+  -- over the account's language: it existed before, or never was SCIM's). SCIM
+  -- changes the language only while the account still has this value.
+  lang_set    TEXT COLLATE "C",
   suspended   BIGINT NOT NULL DEFAULT 0 CHECK (suspended IN (0, 1)),
   created     BIGINT NOT NULL,
   updated     BIGINT NOT NULL,
@@ -1736,7 +1745,7 @@ CREATE TABLE join_requests (
   domain        TEXT COLLATE "C" NOT NULL,
   password_hash TEXT COLLATE "C" NOT NULL DEFAULT '',
   terms         TEXT COLLATE "C" NOT NULL DEFAULT '',
-  lang          TEXT COLLATE "C" NOT NULL DEFAULT 'en',
+  lang          TEXT COLLATE "C" NOT NULL DEFAULT '',
   token_hash    TEXT COLLATE "C" NOT NULL UNIQUE,
   state         TEXT COLLATE "C" NOT NULL DEFAULT 'pending'
                 CHECK (state IN ('pending', 'approved', 'denied', 'withdrawn', 'expired', 'cancelled')),
@@ -1847,13 +1856,17 @@ CREATE TABLE jobs (
   created      BIGINT NOT NULL,
   started      BIGINT NOT NULL DEFAULT 0,
   updated      BIGINT NOT NULL,
-  expires      BIGINT NOT NULL DEFAULT 0
+  expires      BIGINT NOT NULL DEFAULT 0,
+  -- When the progress of a running job was last written (0 until it is claimed).
+  progressed   BIGINT NOT NULL DEFAULT 0
 );
 -- The runner's scans (at start, and when it is woken) read the active jobs only.
 CREATE INDEX jobs_active ON jobs(state, created, id) WHERE state IN ('queued', 'running');
 CREATE UNIQUE INDEX jobs_lock ON jobs(lock_key) WHERE lock_key <> '' AND state IN ('queued', 'running');
 CREATE INDEX jobs_tenant ON jobs(tenant_id, kind, created DESC, id DESC);
 CREATE INDEX jobs_expires ON jobs(expires) WHERE expires > 0;
+-- A person's own exports (MemberExportUseOf, ListMemberExports): what they have queued, kept and stored.
+CREATE INDEX jobs_made_by ON jobs(made_by, kind, created DESC);
 -- The daily pass deletes the jobs that ended long ago (PruneJobs).
 CREATE INDEX jobs_updated ON jobs(updated);
 -- The jobs that failed or finished with failures, newest first: the home's list.

@@ -5,7 +5,7 @@ import (
 	"html"
 	"strings"
 
-	"petalbook.app/core/engine/langtag"
+	"petalbook.app/core/engine/locale"
 )
 
 // The kinds of message the server sends.
@@ -116,26 +116,26 @@ const (
 // Link is a link and the account it is for.
 type Link struct{ Username, URL string }
 
-// Langs are the languages the messages exist in.
-var Langs = []string{"en", "zh-Hans"}
+// Langs are the languages the messages exist in: the tags of the language
+// registry that have content of their own. A message in another tag is the
+// one of its content (en-GB is en-US, zh-TW is zh-CN).
+var Langs = contentTags()
 
-// PickLang chooses the language of a message: the body's lang, else the
-// Accept-Language header, else English.
-func PickLang(lang, acceptLanguage string) string {
-	if c, ok := langtag.Canonical(lang); ok {
-		if m, ok := langtag.Match(c, Langs); ok {
-			return m
+func contentTags() []string {
+	var out []string
+	for _, l := range locale.All() {
+		if l.ContentOf == "" {
+			out = append(out, l.Tag)
 		}
 	}
-	for _, part := range strings.Split(acceptLanguage, ",") {
-		tag := strings.TrimSpace(strings.SplitN(part, ";", 2)[0])
-		if c, ok := langtag.Canonical(tag); ok {
-			if m, ok := langtag.Match(c, Langs); ok {
-				return m
-			}
-		}
-	}
-	return "en"
+	return out
+}
+
+// templateSets holds the templates of each tag with content. A test requires
+// one for every tag of Langs and a text for every kind.
+var templateSets = map[string]func(kind string, v Vars) body{
+	locale.EnUS: en,
+	locale.ZhCN: zh,
 }
 
 type body struct {
@@ -170,8 +170,10 @@ func Render(kind, lang string, v Vars) Message {
 }
 
 func templates(kind, lang string, v Vars) body {
-	if lang == "zh-Hans" {
-		return zh(kind, v)
+	for _, t := range locale.Fallback(lang, "") {
+		if set, ok := templateSets[t]; ok {
+			return set(kind, v)
+		}
 	}
 	return en(kind, v)
 }

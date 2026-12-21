@@ -138,7 +138,10 @@ func TestADisabledAccountAnswersDisabled(t *testing.T) {
 		tang := a.addUser("tang", pw, "member")
 		admin.do("PATCH", "/api/users/"+mustUserID(t, a, "tang"), map[string]any{"disabled": true}).want(t, 200, "")
 		wantReason(t, tang, "disabled")
-		// Signing in again is refused like any wrong password: nothing more is said.
+		// Signing in again is refused like any wrong password: nothing more is said. (While the site allows
+		// a disabled account its account data, which is the default, it signs in to a restricted session:
+		// restricted_test.go.)
+		admin.putSetting("accounts.disabledData", false).want(t, 200, "")
 		r := a.newClient("").do("POST", "/api/login", good("tang")).want(t, 401, "")
 		if _, ok := r.body["reason"]; ok {
 			t.Fatal(r.raw)

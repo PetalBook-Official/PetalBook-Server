@@ -22,10 +22,15 @@ import (
 // that gains a Scope, or is removed, must leave the list (the test says so), so
 // the list cannot grow stale.
 var scopeAllowlist = map[string]string{
+	// --- the account data export: a person's own rows, across every organisation they belong to, bound to their user id in each statement ---
+	"AccountLinks":        "the linked providers of one person, by the id of the account that asked for its own data",
+	"AccountAuditRows":    "the audit rows in which one person is the subject or the actor, in the sign-in and security categories, by the id of the account that asked",
+	"AccountExportMadeAt": "the audit row of the person's own account data that was made, by the id of the account that asked",
 	// --- SCIM provisioning (5.10): every statement is bound to the tenant of the token, which is the first argument ---
 	"ListSCIMGroups":      "bound to the tenant of the token that is its argument; the groups of no other tenant are read",
 	"SCIMGroupByName":     "bound to the tenant of the token that is its argument",
 	"SetSCIMName":         "writes the account's name only where it is still the one SCIM wrote, of the person the caller found in its tenant",
+	"SetSCIMLang":         "writes the account's language only where it is still the one SCIM wrote, of the person the caller found in its tenant",
 	"SCIMGroupMembers":    "reads the people of a group the caller found in its own tenant",
 	"SCIMMembersOf":       "bound to the tenant of the token that is its argument; an administrator of the server is left out",
 	"SCIMSetGroupMembers": "puts in only a person with a membership of the group's own tenant, joined in the statement",
@@ -128,6 +133,8 @@ var scopeAllowlist = map[string]string{
 	"TermsAudience":           "the people a layer's terms apply to, for the notice of a change: the layer (the site, or one organisation) is the scope",
 	"EmailVerifiedBy":         "a user already found in scope (by the address, in the provider's tenant)",
 	"SetPasskeyRequired":      "a user already found in scope",
+	"SetUserLang":             "the person's own language, written for the signed-in account",
+	"SetUserLangIfEmpty":      "the first sign-in of an account already found fills its language",
 	"SetRoleFromIdP":          "a user already found in the tenant of the provider that signed them in",
 	"RoleSource":              "a user already found in scope",
 	"OwnedSpacesDirect":       "the spaces one person owns: same-tenant by construction, for a person already found in scope",

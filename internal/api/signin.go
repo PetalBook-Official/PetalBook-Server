@@ -458,7 +458,7 @@ func (s *server) passkeyFinish(c *call) {
 	writeJSON(c.w, http.StatusOK, struct {
 		signInAnswer
 		Return string `json:"return"`
-	}{signInAnswer{user, hold}, auth.SafeReturn(c.r.URL.Query().Get("return"))})
+	}{signInAnswer{User: user, Hold: hold, Restricted: res.Restricted}, auth.SafeReturn(c.r.URL.Query().Get("return"))})
 }
 
 func (s *server) listAccountPasskeys(c *call) {

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -394,7 +395,11 @@ func (s *Service) termsNoticeStep(ctx context.Context, layer string) (done bool,
 	if layer != store.SiteLayer {
 		sender, org = layer, s.tenantName(layer)
 	}
-	lang := mail.PickLang("", "")
+	// The language of each is their own, else the default language in effect for the layer.
+	def := s.DefaultLanguage(ctx, "")
+	if layer != store.SiteLayer {
+		def = s.DefaultLanguage(ctx, layer)
+	}
 	for _, r := range rows {
 		if s.closing.Load() {
 			return true, 0
@@ -416,7 +421,7 @@ func (s *Service) termsNoticeStep(ctx context.Context, layer string) (done bool,
 			return err
 		}
 		if s.mailable(ctx, r.Email) {
-			err := s.sendMailWith(sender, mail.KindTermsChanged, lang, r.Email, mail.Vars{Name: r.Name, Username: r.Username, Org: org}, advance)
+			err := s.sendMailWith(sender, mail.KindTermsChanged, cmp.Or(r.Lang, def), r.Email, mail.Vars{Name: r.Name, Username: r.Username, Org: org}, advance)
 			var ae *Error
 			switch {
 			case superseded:

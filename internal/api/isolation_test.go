@@ -249,6 +249,7 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/admin/feedback/{id}":              {kind: isoExempt, reason: "an id of another organisation's, or of the site's one asked without the site key, is not found: feedback_test.go"},
 	"GET /api/admin/feedback/{id}/screenshot":   {kind: isoExempt, reason: "as the item: another organisation's is not found (feedback_test.go)"},
 	"GET /api/admin/welcome":                    {kind: isoExempt, reason: "the site's own template, read with the site key and no tenant named: welcome_test.go"},
+	"POST /api/admin/welcome/builtin":           {kind: isoExempt, reason: "the site's own template, made with the site key and no tenant named: welcome_builtin_test.go"},
 	"GET /api/admin/tenants/{tenant}/welcome":   {kind: isoParam},
 	"PATCH /api/admin/feedback/{id}":            {kind: isoExempt, reason: "as the item: another organisation's is not found and unchanged (feedback_test.go)"},
 	"GET /api/admin/tenant/scim":                {kind: isoExempt, reason: "lists the acting tenant's own SCIM tokens and no other's (rows by tenant_id); it takes no ?tenant=: scim_test.go"},
@@ -371,7 +372,14 @@ var isolationRoutes = map[string]isoEntry{
 
 	// 3.10 part 4: the notification centre and the preferences are the caller's own. Rows are read by
 	// the caller's id and tenant, never by an id of the request (TestNotificationsAreTheCallersOwnAcrossTenants).
-	"GET /api/notifications":           {kind: isoList},
+	"GET /api/notifications": {kind: isoList},
+	// A person's own exports of spaces are found by who made them, never by tenant: another person's is 404 whoever asks
+	// (TestAPersonsExportsAreTheirsAlone).
+	"POST /api/account/export":         {kind: isoExempt, reason: "makes the caller's own account data: every read is by the caller's id (TestAccountDataHoldsNothingOfAnotherPerson)"},
+	"GET /api/exports":                 {kind: isoExempt, reason: "lists the caller's own exports only (made_by), whatever the tenant"},
+	"GET /api/exports/{id}":            {kind: isoExempt, reason: "found by id and the caller's own id: another person's is 404 (TestAPersonsExportsAreTheirsAlone)"},
+	"GET /api/exports/{id}/download":   {kind: isoExempt, reason: "as the export itself: the caller's own, 404 for any other (TestAPersonsExportsAreTheirsAlone)"},
+	"DELETE /api/exports/{id}":         {kind: isoExempt, reason: "as the export itself: the caller's own, 404 for any other (TestAPersonsExportsAreTheirsAlone)"},
 	"GET /api/notifications/unread":    {kind: isoList},
 	"POST /api/notifications/read":     {kind: isoExempt, reason: "marks the caller's own rows: an id of another person's, in any tenant, matches nothing (tested in notifications_test.go)"},
 	"POST /api/notifications/read-all": {kind: isoExempt, reason: "marks the caller's own rows"},

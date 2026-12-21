@@ -249,6 +249,9 @@ var registered = []Kind{
 	{Name: "export_created", Category: Data},
 	{Name: "export_deleted", Category: Data},
 	{Name: "export_downloaded", Category: Data},
+	// An export made in the background (a person's export of a space) ended: ready, or failed.
+	{Name: "export_ready", Category: Data},
+	{Name: "export_failed", Category: Data},
 	{Name: "audit_downloaded", Category: Data},
 
 	// system: what the log says about itself.
@@ -269,6 +272,9 @@ var registered = []Kind{
 
 	// downloads: a file was downloaded as an attachment (once an hour each).
 	{Name: "file_downloaded", Category: Downloads},
+	// A page was downloaded as a file (Markdown or HTML), once for each download. A
+	// folder or a space is export_created, in data.
+	{Name: "page_downloaded", Category: Downloads},
 
 	// api: a request made with an API token or through MCP.
 	{Name: "api_call", Category: API},

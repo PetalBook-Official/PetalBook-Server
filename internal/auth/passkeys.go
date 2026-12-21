@@ -385,8 +385,20 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 		}
 		return nil, err
 	}
+	// A disabled account signs in to its account data when the site allows it (restricted.go): the passkey
+	// is the proof. One that would be held for a new password is refused as before.
+	restricted := false
 	if u.Disabled {
-		return nil, fail("disabled", u)
+		held := true
+		if s.disabledDataOn(ctx) {
+			if held, err = s.restrictedHeld(ctx, st, u); err != nil {
+				return nil, err
+			}
+		}
+		if held {
+			return nil, fail("disabled", u)
+		}
+		restricted = true
 	}
 	if s.localRefusedUser(ctx, st, u) {
 		s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "passkey", "reason": "local_login_refused"}})
@@ -400,15 +412,20 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 	} else if must {
 		held, method, holdBy = true, holdMethodPassword, HoldPassword
 	}
+	if restricted {
+		ctx = withRestricted(ctx)
+	}
 	tok, err := s.issueSessionBy(ctx, u.ID, held, method, true)
 	if err != nil {
 		return nil, err
 	}
-	if err := store.PasskeyTouch(ctx, s.st.Q(), credID(res.Credential.ID), s.now()); err != nil {
+	if restricted {
+		// Nothing is written but the session and its audit row.
+	} else if err := store.PasskeyTouch(ctx, s.st.Q(), credID(res.Credential.ID), s.now()); err != nil {
 		s.log.Warn("could not record the sign-in on its passkey", "error", err)
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "passkey"}})
-	return &LoginResult{User: u, Token: tok, Held: held, HeldBy: holdBy}, nil
+	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail("passkey", restricted)})
+	return &LoginResult{User: u, Token: tok, Held: held, HeldBy: holdBy, Restricted: restricted}, nil
 }
 
 func isWebAuthnError(err error) bool {

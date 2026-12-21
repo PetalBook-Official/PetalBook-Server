@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/store"
 )
 
@@ -74,6 +75,27 @@ const (
 	RecycleDays     = "recycle.days"
 	ExportsDays     = "exports.days"
 	ExportsMaxBytes = "exports.maxBytes"
+	// The limits of exports made in the background, read when one is asked for.
+	// ExportsQueueMax is how many wait on the whole server and ExportsDiskShare the
+	// percent of the disk's free room (counted with what exports already take) they
+	// may use together: site only, they are the server's. The three per person
+	// (ExportsActivePerPerson queued or running, ExportsKeptPerPerson ready,
+	// ExportsBytesPerPerson the size of those and of the ones being written) are
+	// the site's and may be set for one tenant, as ExportsDays. A tenant
+	// administrator's console archive is not counted against a person's: the active
+	// and kept values also cap the archives of all the tenant's administrators
+	// together. The site administrator's archives are held by the server-wide ones only.
+	ExportsQueueMax        = "exports.queueMax"
+	ExportsDiskShare       = "exports.diskShare"
+	ExportsActivePerPerson = "exports.activePerPerson"
+	ExportsKeptPerPerson   = "exports.keptPerPerson"
+	ExportsBytesPerPerson  = "exports.bytesPerPerson"
+	// ExportsMembers is who may download an export of a space (Core's docs/api.md,
+	// "Exports and downloads"): the people who can read it (ExportReaders), only
+	// those who manage it (ExportManagers), or nobody (ExportOff). Each value is
+	// stricter than the one before; a tenant may only tighten the site's. Site and
+	// tenant layers only: what the organization allows applies to every space in it.
+	ExportsMembers = "exports.members"
 	// DropMaxBytes is how much one person's drop area may hold in all, and
 	// DropMaxFileBytes the largest file in it. Site only: the drop area belongs to
 	// the person and uses the server's disk, so no organisation has a say.
@@ -103,6 +125,14 @@ const (
 	// in. A feature: the routes that add, verify, make primary and remove
 	// another address belong to it.
 	AccountsMultipleEmails = "accounts.multipleEmails"
+	// AccountsDisabledData is whether an account a site administrator disabled
+	// may still sign in, with the proof a sign-in always needs, to download its
+	// own account data and to sign out, and nothing else (a restricted session).
+	// On by default; a site administrator turns it off, for example when the
+	// account was disabled because it was compromised. Site only: a disabled
+	// account is the server's, not an organisation's. Turned off, the restricted
+	// sessions end at their next request.
+	AccountsDisabledData = "accounts.disabledData"
 
 	// StorageAssets is where the attachments of a new space go: "space" (its own
 	// repository), "repository" (<name>-assets on a provider) or "bucket" (the
@@ -331,6 +361,11 @@ const (
 	// tab for, besides all languages.
 	DailyLanguages = "daily.languages"
 
+	// LanguageDefault is the default language: a tag of the language registry.
+	// It is the language of an account made with none and the last resort of
+	// a text looked for by language (docs/api.md, "Languages").
+	LanguageDefault = "language.default"
+
 	QuotaSpacesPerPerson = "quota.spacesPerPerson"
 	QuotaBytesPerPerson  = "quota.bytesPerPerson"
 	QuotaPagesPerPerson  = "quota.pagesPerPerson"
@@ -341,6 +376,13 @@ const (
 	ViewAsNone   = "none"
 	ViewAsAfter  = "after"
 	ViewAsBefore = "before"
+)
+
+// The values of ExportsMembers, loosest first.
+const (
+	ExportReaders  = "readers"
+	ExportManagers = "managers"
+	ExportOff      = "off"
 )
 
 // The values of RegistrationMode, loosest first. open: any way of making an
@@ -409,9 +451,17 @@ func baseDefinitions() []*Def {
 		// How long one export is kept is set when it is made, for the tenant that
 		// asked: a site administrator may force it for one tenant. The room of all
 		// exports together is the server's disk.
+		{Key: ExportsMembers, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: ExportReaders, Choices: []string{ExportReaders, ExportManagers, ExportOff}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: ExportsDays, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(7), Min: 1, Max: 365, Lower: Lower{Mode: Allow}},
 		{Key: ExportsMaxBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(20 << 30), Min: 1 << 20, Max: 1 << 50, Lower: Lower{Mode: Allow},
 			ServerWide: "the room all exports take together on the server's disk"},
+		{Key: ExportsQueueMax, Kind: Limit, Layers: []Layer{Site}, Default: int64(50), Min: 1, Max: 10000, Lower: Lower{Mode: Allow},
+			ServerWide: "the exports waiting for the server's one low-priority lane are the server's"},
+		{Key: ExportsDiskShare, Kind: Limit, Layers: []Layer{Site}, Default: int64(10), Min: 1, Max: 50, Lower: Lower{Mode: Allow},
+			ServerWide: "the share of the server's disk that exports may take together"},
+		{Key: ExportsActivePerPerson, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(2), Min: 1, Max: 100, Lower: Lower{Mode: Allow}},
+		{Key: ExportsKeptPerPerson, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(5), Min: 1, Max: 1000, Lower: Lower{Mode: Allow}},
+		{Key: ExportsBytesPerPerson, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(2 << 30), Min: 1 << 20, Max: 1 << 50, Lower: Lower{Mode: Allow}},
 		{Key: DropMaxBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(1 << 30), Min: 1, Max: 1 << 50, Lower: Lower{Mode: Allow},
 			ServerWide: "the drop area belongs to the person, not to an organisation, and keeps its files on the server's disk"},
 		{Key: DropMaxFileBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(100 << 20), Min: 1, Max: 1 << 40, Lower: Lower{Mode: Allow},
@@ -422,6 +472,8 @@ func baseDefinitions() []*Def {
 		{Key: UsersEmailNonASCII, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "addresses are unique on the whole server"},
 		{Key: AccountsMultipleEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
+		{Key: AccountsDisabledData, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},
+			ServerWide: "an account is disabled by the site's administrator, not by an organisation"},
 		{Key: UsersReuseUsernames, Kind: Choice, Layers: []Layer{Site}, Default: "after_purge", Choices: []string{"after_purge", "never"}, Lower: Lower{Mode: Allow},
 			ServerWide: "usernames are unique on the whole server"},
 		// What one person may use. Only the number of spaces is refused (0 is no
@@ -521,8 +573,12 @@ func baseDefinitions() []*Def {
 
 		// The languages of the daily text's settings pages (canonical BCP 47 tags,
 		// checked by the daily text's code).
-		{Key: DailyLanguages, Kind: List, Layers: []Layer{Site}, Default: []string{"zh-Hans", "en"}, Lower: Lower{Mode: Allow},
+		{Key: DailyLanguages, Kind: List, Layers: []Layer{Site}, Default: []string{"zh-CN", "en-US"}, Lower: Lower{Mode: Allow},
 			ServerWide: "the pages of the daily text's settings are the server's"},
+
+		// The default language: one tag of the registry; a language has no order,
+		// so a tenant may only be allowed or locked (see Lower).
+		{Key: LanguageDefault, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: locale.Default, Choices: languageTags(), Lower: Lower{Mode: Allow}},
 
 		// What a tenant may borrow from the site, and the partial-sync policy (reserved).
 		{Key: MailUseSite, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
@@ -687,4 +743,14 @@ var removedKeys = map[string]string{
 func RemovedKey(key string) (replacedBy string, removed bool) {
 	r, ok := removedKeys[key]
 	return r, ok
+}
+
+// languageTags are the tags of the language registry, the values of
+// language.default.
+func languageTags() []string {
+	var out []string
+	for _, l := range locale.All() {
+		out = append(out, l.Tag)
+	}
+	return out
 }

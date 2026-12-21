@@ -490,7 +490,7 @@ func (s *Service) optionsFor(p rendered, root string, byID map[string]string) pu
 
 func (s *Service) renderPage(sp *space.Space, p rendered, site publish.Site, cfg space.PublishConfig, root string, byID map[string]string) (html []byte, refs []string, linked map[string]string) {
 	body := publish.Body(p.page.Body, s.optionsFor(p, root, byID))
-	v := publish.View{Title: p.title, Updated: p.page.Updated, Fields: publish.FieldsOf(p.page.Meta, cfg.Fields), Body: body}
+	v := publish.View{Title: p.title, Updated: p.page.Updated, Fields: publish.FieldsOf(p.page.Meta, cfg.Fields), Width: p.page.Meta.PageWidth(), Body: body}
 	if p.page.LastEditor != nil {
 		v.Updated = p.page.LastEditor.At
 	}

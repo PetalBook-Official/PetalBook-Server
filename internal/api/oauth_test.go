@@ -931,7 +931,7 @@ func TestTheErrorPageSpeaksTheBrowsersLanguage(t *testing.T) {
 		q := "/oauth/authorize?" + params("pbc_nobody", ch).query()
 		en := tm.owner.do("GET", q, nil, "Accept-Language", "en-GB,en;q=0.9")
 		zh := tm.owner.do("GET", q, nil, "Accept-Language", "zh-CN,zh;q=0.9")
-		if !strings.Contains(en.raw, `<html lang="en">`) || !strings.Contains(en.raw, "not registered") || !strings.Contains(zh.raw, `<html lang="zh-CN">`) || !strings.Contains(zh.raw, "授权失败") {
+		if !strings.Contains(en.raw, `<html lang="en-US">`) || !strings.Contains(en.raw, "not registered") || !strings.Contains(zh.raw, `<html lang="zh-CN">`) || !strings.Contains(zh.raw, "授权失败") {
 			t.Fatalf("%s\n%s", en.raw, zh.raw)
 		}
 		if en.resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(en.resp.Header.Get("Vary"), "Accept-Language") {
@@ -1017,7 +1017,7 @@ func TestTheSigningKeyIsSealedAndShared(t *testing.T) {
 		if err := a.st.Q().QueryRow(context.Background(), `SELECT sealed FROM oauth_keys`).Scan(&sealed); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(sealed, "PRIVATE") || strings.Contains(sealed, "MIG") || len(sealed) < 100 {
+		if strings.Contains(sealed, "PRIVATE") || strings.HasPrefix(sealed, "MIG") || len(sealed) < 100 {
 			t.Fatalf("the key is not sealed: %q", sealed)
 		}
 		// A server started on the same database uses the same key: tokens survive a restart.

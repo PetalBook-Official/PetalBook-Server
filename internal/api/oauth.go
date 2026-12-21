@@ -92,6 +92,11 @@ func (s *server) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if p.Restricted {
+		// A restricted session (restricted.go) makes no token, and an authorization makes one.
+		refuseRestricted(w)
+		return
+	}
 	dest, problem := s.oauth.Begin(r, p.User.ID)
 	if problem != nil {
 		s.oauth.WriteProblem(w, r, problem)

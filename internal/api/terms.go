@@ -54,7 +54,8 @@ func (s *server) termsGate(c *call, tenant string) bool {
 	if p == nil {
 		p = c.p
 	}
-	if p == nil {
+	// A restricted session (restricted.go) cannot agree to anything: it asks nothing of the person but their data.
+	if p == nil || p.Restricted {
 		return true
 	}
 	due, err := s.auth.TermsDue(c.r.Context(), p.User.ID, tenant)
