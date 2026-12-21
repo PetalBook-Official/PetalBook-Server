@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"petalbook.app/core/client/drafts"
@@ -174,12 +175,14 @@ type Options struct {
 type server struct {
 	// builtinWelcomeMu makes the built-in welcome call one at a time, the setting's read, write and audit row with it.
 	builtinWelcomeMu sync.Mutex
-	opt              Options
-	log              *slog.Logger
-	auth             *auth.Service
-	spaces           *spaces.Manager
-	drafts           *drafts.Service
-	tokens           *tokens.Service
+	// accountDeletionHook: a test's step between a due deletion's check and the deletion (accountdeletion.go).
+	accountDeletionHook atomic.Pointer[func()]
+	opt                 Options
+	log                 *slog.Logger
+	auth                *auth.Service
+	spaces              *spaces.Manager
+	drafts              *drafts.Service
+	tokens              *tokens.Service
 	// scim is what the SCIM endpoints keep in memory (scim.go); nil in single-user mode.
 	scim  *scimState
 	oauth *oauth.Service

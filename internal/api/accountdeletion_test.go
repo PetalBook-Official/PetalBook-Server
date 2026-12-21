@@ -329,7 +329,11 @@ func TestADeletionCutShortIsFinishedByTheNextRound(t *testing.T) {
 		if err != nil || !st.Deleted || st.Tombstone || !f.scheduled(t) {
 			t.Fatalf("after the cut: %+v %v, row %v", st, err, f.scheduled(t))
 		}
-		// The next round takes the purge up again and finishes.
+		// A failed attempt waits an hour, behind the others that are due; the next round then finishes it.
+		if n := f.round(t); n != 0 {
+			t.Fatalf("tried again at once: %d", n)
+		}
+		a.clock.Advance(time.Hour)
 		f.round(t)
 		if !f.deleted(t) || f.scheduled(t) {
 			t.Fatalf("not finished: deleted %v, row %v", f.deleted(t), f.scheduled(t))
@@ -420,5 +424,34 @@ func TestTheAccountCanBeDeletedWithoutAgreeingToChangedTerms(t *testing.T) {
 		mustTerms(t, f.memB.do("GET", "/api/spaces", nil), "site", "s1")
 		f.memB.do("GET", "/api/account/deletion", nil).want(t, 200, "")
 		f.memB.do("POST", "/api/account/deletion", map[string]any{"mode": "scheduled", "confirm": "mem-b"}).want(t, 200, "")
+	})
+}
+
+// A deletion that becomes impossible after it started (here: Team loses its editor between the check and the
+// deletion's own plan) is told as a blocker, and leaves the account so that a sign-in still cancels it.
+func TestADeletionStoppedBeforeTheAccountIsDisabledCanStillBeCanceled(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{spaces: func(o *spaces.Options) { o.PurgePause = -1 }}, func(t *testing.T, a *acc) {
+		f := newDelFx(t, a)
+		f.ask(f.nora, "scheduled").want(t, 200, "")
+		waitSubject(t, f.srv, noraMail, "Your account is scheduled for deletion")
+		a.clock.Advance(7*24*time.Hour + time.Minute)
+		// Between the blockers' check and the deletion's plan: Team's editor becomes a viewer.
+		a.h.SetAccountDeletionHook(func() {
+			if _, err := a.st.Q().Exec(context.Background(), `UPDATE space_members SET role = 'viewer' WHERE space_id = ? AND user_id = ?`, f.team, f.edithID); err != nil {
+				t.Error(err)
+			}
+		})
+		f.round(t)
+		a.h.SetAccountDeletionHook(nil)
+		if f.deleted(t) || !f.scheduled(t) {
+			t.Fatal("deleted, or the row dropped")
+		}
+		waitSubject(t, f.srv, noraMail, "Your account could not be deleted")
+		// Still the person's own: signing in cancels it.
+		f.signIn(t)
+		if f.scheduled(t) {
+			t.Fatal("a sign-in after a stopped attempt did not cancel the deletion")
+		}
 	})
 }

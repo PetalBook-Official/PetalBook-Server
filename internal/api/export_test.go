@@ -96,3 +96,7 @@ func SetDropHook(userID string, f func(point string) error) func() {
 func (h *Handler) AccountDeletionRound(ctx context.Context) (int, error) {
 	return h.s.accountDeletionRound(ctx)
 }
+
+// SetAccountDeletionHook runs fn between the blockers' check of a deletion that is due and the deletion itself (nil:
+// none), so a test can change what the deletion's own plan finds.
+func (h *Handler) SetAccountDeletionHook(fn func()) { h.s.accountDeletionHook.Store(&fn) }

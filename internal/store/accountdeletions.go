@@ -192,3 +192,14 @@ func SoleAdminOrgs(ctx context.Context, q Q, userID string) ([]TenantRef, error)
 	}
 	return out, rows.Err()
 }
+
+// PostponeAccountDeletion moves an attempt that failed to next, behind the deletions that are due. With release the
+// attempt is undone (started = 0): the account was not disabled yet, so a sign-in cancels it again.
+func PostponeAccountDeletion(ctx context.Context, q Q, userID string, next time.Time, release bool) error {
+	if release {
+		_, err := q.Exec(ctx, `UPDATE account_deletions SET next = ?, started = 0 WHERE user_id = ?`, ms(next), userID)
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE account_deletions SET next = ? WHERE user_id = ?`, ms(next), userID)
+	return err
+}

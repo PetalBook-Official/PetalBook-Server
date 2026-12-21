@@ -339,7 +339,11 @@ func (accountDeleteJob) Recover(context.Context, *store.Job) jobs.Outcome { retu
 
 func (k accountDeleteJob) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error {
 	p.Item("*")
-	return k.s.carryOutAccountDeletion(ctx, j.Subject)
+	if err := k.s.carryOutAccountDeletion(ctx, j.Subject); err != nil {
+		// Behind the other deletions that are due, and the person's again while the account is not disabled yet.
+		return k.s.releaseAccountDeletion(ctx, j.Subject, err)
+	}
+	return nil
 }
 
 // carryOutAccountDeletion carries out the person's deletion if it is due. Each step is safe to run again: a run cut
@@ -379,18 +383,30 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 	if u != nil {
 		plan, err := store.PlanUserDeletion(ctx, q, store.AllTenants(), userID, "", nil)
 		if err != nil {
-			return err
+			return s.releaseAccountDeletion(ctx, userID, err)
 		}
 		blockers, err := s.selfBlockers(ctx, *u, plan)
 		if err != nil {
-			return err
+			return s.releaseAccountDeletion(ctx, userID, err)
 		}
 		if len(blockers) > 0 {
 			return s.blockAccountDeletion(ctx, *u, blockers[0].Reason, last)
 		}
+		if fn := s.accountDeletionHook.Load(); fn != nil && *fn != nil {
+			(*fn)()
+		}
 		res, err := s.deleteUser(ctx, deleteUserIn{Self: true, Actor: *u, Reason: "deleted by the person"}, userID)
 		if err != nil {
-			return err
+			// A blocker that appeared after the check (another server, or a change meanwhile) is told as one.
+			var heir *heirRequiredError
+			var ae *auth.Error
+			switch {
+			case errors.As(err, &heir):
+				return s.blockAccountDeletion(ctx, *u, "needs_heir", last)
+			case errors.As(err, &ae) && ae.Code == "last_admin":
+				return s.blockAccountDeletion(ctx, *u, "last_admin", last)
+			}
+			return s.releaseAccountDeletion(ctx, userID, err)
 		}
 		item = res.Item.ID
 	} else {
@@ -422,6 +438,22 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 
 // blockAccountDeletion records that a due deletion was refused: it is tried again a day later, and the person
 // is told once for each new reason (a sign-in, which they need to resolve it, cancels the deletion).
+// releaseAccountDeletion answers an attempt that failed: it is tried again an hour later, behind the other deletions
+// that are due. While the account is not yet disabled (the deletion's first step did not happen) it is the person's
+// again: a sign-in cancels it, as before the attempt.
+func (s *server) releaseAccountDeletion(ctx context.Context, userID string, cause error) error {
+	ctx = context.WithoutCancel(ctx)
+	q := s.opt.Store.Q()
+	release := false
+	if u, err := store.GetUser(ctx, q, store.AllTenants(), userID); err == nil && !u.Disabled {
+		release = true
+	}
+	if err := store.PostponeAccountDeletion(ctx, q, userID, s.now().Add(accountDeletionEvery), release); err != nil {
+		s.log.Warn("could not postpone a deletion of an account that failed", "user", userID, "error", err)
+	}
+	return cause
+}
+
 func (s *server) blockAccountDeletion(ctx context.Context, u store.User, reason string, m auth.DeletionMail) error {
 	isNew, err := store.BlockAccountDeletion(ctx, s.opt.Store.Q(), u.ID, reason, s.now().Add(accountDeletionRetry))
 	if err != nil || !isNew {
