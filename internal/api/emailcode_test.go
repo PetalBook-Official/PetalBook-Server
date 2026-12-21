@@ -475,3 +475,46 @@ func TestASiteThatRequiresSingleSignOnRefusesAMembersCode(t *testing.T) {
 		}
 	})
 }
+
+// An organisation that requires its single sign-on takes nobody by a code,
+// whichever page asked: not by the join of its domain either, routed to its
+// provider or not.
+func TestAnEmailCodeSignUpDoesNotJoinAnSSOOnlyOrganisation(t *testing.T) {
+	t.Parallel()
+	idp := ssoIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		f := newSSOFx(t, a, idp)
+		enableMail(t, f.root, srv)
+		f.orgProvider(t, f.admB, f.tenB, "acme-sso", nil)
+		setJoin(f.admB, f.tenB, "acme.example", "auto").want(t, 200, "")
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
+		codeBegin(a.newClient("203.0.113.1"), "ann@acme.example").want(t, 202, "")
+		a.auth.WaitAfterAnswer()
+		settle()
+		if n := countTo(srv, "ann@acme.example"); n != 0 {
+			t.Fatalf("%d messages", n)
+		}
+	})
+}
+
+// An organisation that turned codes off is not joined by one, from any page;
+// a person who already has an account signs in to it by code on the site's
+// page all the same (the account is theirs, not the organisation's).
+func TestAnOrganisationWithCodesOffIsNotJoinedByOne(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newJoinFx(t, a)
+		setJoin(f.admB, f.tenB, "acme.example", "auto").want(t, 200, "")
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/"+settings.SigninEmailCode, map[string]any{"value": false}).want(t, 200, "")
+		codeBegin(a.newClient("203.0.113.1"), "ann@acme.example").want(t, 202, "")
+		a.auth.WaitAfterAnswer()
+		settle()
+		if n := countTo(f.srv, "ann@acme.example"); n != 0 {
+			t.Fatalf("%d messages", n)
+		}
+		verifiedUser(t, a, "bea", "bea@acme.example")
+		codeBegin(a.newClient("203.0.113.2"), "bea@acme.example").want(t, 202, "")
+		codeFinish(a.newClient("203.0.113.3"), "bea@acme.example", mailedCode(t, a, f.srv, "bea@acme.example", 1)).want(t, 200, "")
+	})
+}

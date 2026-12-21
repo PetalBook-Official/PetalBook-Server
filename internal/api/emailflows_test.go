@@ -493,7 +493,8 @@ func TestAnAdministratorSendsAResetLinkToAVerifiedAddress(t *testing.T) {
 		if _, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: "nopw", Role: "member", Email: "nopw@example.test", EmailVerified: true}); err != nil {
 			t.Fatal(err)
 		}
-		f.root.do("POST", "/api/users/"+mustUserID(t, a, "nopw")+"/password-reset", map[string]any{}).want(t, 409, "conflict")
+		// An account with no password and no linked sign-in (one that signs in by mailed codes) may be given one.
+		f.root.do("POST", "/api/users/"+mustUserID(t, a, "nopw")+"/password-reset", map[string]any{}).want(t, 202, "")
 		f.root.do("POST", "/api/users/nobody/password-reset", map[string]any{}).want(t, 404, "not_found")
 		// A tenant administrator reaches only their tenant, and never a site administrator.
 		f.admB.do("POST", "/api/users/"+uid+"/password-reset", map[string]any{}).want(t, 404, "not_found")

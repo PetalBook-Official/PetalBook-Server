@@ -188,6 +188,17 @@ func (c *emailCodes) findTicket(tok string) *signupTicket {
 	return &cp
 }
 
+// restoreTicket puts back a ticket whose account could not be made (a name
+// taken in the meantime, a request already waiting), so the person can try
+// again without a new code. Only the request that took it puts it back.
+func (c *emailCodes) restoreTicket(tok string, t signupTicket) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t.expires.After(c.now()) {
+		c.tickets[hashToken(tok)] = &t
+	}
+}
+
 // useTicket ends a ticket; false when it was already gone (used by a request
 // that ran at the same time).
 func (c *emailCodes) useTicket(tok string) bool {
@@ -412,7 +423,14 @@ func (s *Service) signupPlan(ctx context.Context, email, pageTenant string) (*si
 		return nil, closedErr()
 	case len(rules.Domains) > 0 && !domainAllowed(email, rules.Domains):
 		return nil, coded(400, "email_domain_not_allowed", "Registration is open to some email domains only.")
-	case s.tenantSSOOnly(ctx, pl.tenant):
+	}
+	// The organisation joined is held to its own switch and its single sign-on,
+	// whichever page asked: an organisation that turned codes off, or that
+	// signs its people in with single sign-on, takes nobody by a code.
+	if pl.joining && !s.emailCodeSetting(ctx, pl.tenant) {
+		return nil, errEmailCodeOff()
+	}
+	if s.tenantSSOOnly(ctx, pl.tenant) {
 		return nil, s.ssoRequiredOf(ctx, email)
 	}
 	if s.ssoOnlyInEffect(s.sec(ctx)) {
@@ -655,6 +673,7 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 		req, err := s.submitJoin(ctx, store.JoinRequest{TenantID: pl.tenant, Username: username, Name: name, Email: t.email, Domain: pl.joinDomain,
 			Terms: terms, Lang: lang, TokenHash: hashToken(randomToken())}, "", p.IP)
 		if err != nil {
+			s.emailCodes.restoreTicket(p.Ticket, *t)
 			return nil, err
 		}
 		return &Registered{Request: req}, nil
@@ -669,6 +688,7 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 	}
 	u, err := s.CreateUser(ctx, cp)
 	if err != nil {
+		s.emailCodes.restoreTicket(p.Ticket, *t)
 		return nil, err
 	}
 	st := s.sec(ctx)
