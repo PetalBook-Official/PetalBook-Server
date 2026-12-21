@@ -27,6 +27,7 @@ func TestAuditAddressKindsAreHiddenFromTenantAdministrators(t *testing.T) {
 			"email_claim_withdrawn": {"email": secret("email_claim_withdrawn")},
 			"email_primary_changed": {"email": secret("email_primary_changed"), "old": secret("email_primary_changed_old")},
 			"email_released":        {"email": secret("email_released"), "to": f.userB},
+			"email_code_sent":       {"email": secret("email_code_sent"), "purpose": "signin"},
 			"registered":            {"email": secret("registered")},
 			"tenant_mail_test":      {"to": secret("tenant_mail_test"), "ok": true},
 			"tenant_mail_changed":   {"from": secret("tenant_mail_changed"), "replyTo": secret("tenant_mail_changed_rt")},

@@ -304,6 +304,9 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/auth/saml/{slug}/slo":             {kind: isoExempt, reason: "public: the identity provider's signed request or response; it ends only the sessions its own provider made"},
 	"POST /api/auth/saml/{slug}/slo":            {kind: isoExempt, reason: "public: the identity provider's signed request or response; it ends only the sessions its own provider made"},
 	"POST /api/auth/passkey/begin":              {kind: isoExempt, reason: "public sign-in"},
+	"POST /api/auth/email/begin":                {kind: isoExempt, reason: "public sign-in; the same answer for every address"},
+	"POST /api/auth/email/finish":               {kind: isoExempt, reason: "public sign-in; signs in the account that holds the address"},
+	"POST /api/auth/email/signup":               {kind: isoExempt, reason: "public sign-up by a ticket; the registration rules decide the tenant"},
 	"POST /api/auth/passkey/finish":             {kind: isoExempt, reason: "public sign-in"},
 
 	"GET /api/account":                                  {kind: isoExempt, reason: "the caller's own account"},
