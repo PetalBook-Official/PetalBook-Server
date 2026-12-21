@@ -10,8 +10,16 @@ import (
 
 // purgeFx writes rows of three categories at three times (10, 5 and 1 days
 // ago, the clock moved on in between) and returns the time five days ago.
+//
+// It first waits for the jobs the fixture started (newTenFx queues an export
+// and a bulk export) to end: their Ended hooks write audit rows (export_ready,
+// of the data category) stamped with the shared clock, and one written while
+// the clock is turned back lands among the planted rows and is purged with
+// them. It then checks that the rows it planted are the only ones that old.
 func purgeFx(t *testing.T, a *acc, tenant string) (fiveDaysAgo time.Time) {
 	t.Helper()
+	waitPurges(t, a)
+	a.auth.FlushAudit(ctxBG)
 	day := 24 * time.Hour
 	start := a.clock.Now()
 	for i, age := range []time.Duration{10 * day, 5 * day, day} {
@@ -25,6 +33,9 @@ func purgeFx(t *testing.T, a *acc, tenant string) (fiveDaysAgo time.Time) {
 		}
 	}
 	a.clock.Advance(start.Sub(a.clock.Now()))
+	if n, _, err := store.CountAuditPurge(ctxBG, a.st.Q(), store.AuditPurge{Before: start.Add(-time.Hour)}); err != nil || n != 9 {
+		t.Fatalf("%d rows older than the fixture, want the 9 planted (%v): another writer stamped a row while the clock was turned back", n, err)
+	}
 	return fiveDaysAgo
 }
 

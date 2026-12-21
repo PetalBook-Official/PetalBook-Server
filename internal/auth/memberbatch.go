@@ -132,7 +132,7 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 			continue
 		}
 		token := randomToken()
-		invs[i] = store.Invite{ID: s.newID(), TokenHash: hashToken(token), Role: role, CreatedBy: actor.ID, Created: now, TenantID: tenantID,
+		invs[i] = store.Invite{ID: s.newRowID(), TokenHash: hashToken(token), Role: role, CreatedBy: actor.ID, Created: now, TenantID: tenantID,
 			Expires: now.Add(inviteDays * 24 * time.Hour), Name: f.Name, Email: f.Email, Groups: sp.Groups}
 		out[i] = InviteOutcome{ID: invs[i].ID, Token: token, Link: s.inviteLink(tenantID, token)}
 		made = append(made, i)

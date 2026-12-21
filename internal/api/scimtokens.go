@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/settings"
@@ -132,7 +131,7 @@ func (s *server) adminMakeSCIMToken(c *call) {
 		return
 	}
 	secret := scimTokenPrefix + strings.TrimPrefix(plain, tokens.Prefix)
-	tok := store.SCIMToken{ID: page.NewID(s.now()), TenantID: t, Name: name, Prefix: tokens.ShownPrefix(secret), Hash: tokens.HashSecret(secret),
+	tok := store.SCIMToken{ID: store.NewRowID(s.now()), TenantID: t, Name: name, Prefix: tokens.ShownPrefix(secret), Hash: tokens.HashSecret(secret),
 		CreatedBy: c.user().ID, Created: s.now().UTC()}
 	if err := store.InsertSCIMToken(c.r.Context(), s.opt.Store.Q(), tok); err != nil {
 		if errors.Is(err, store.ErrSCIMTokenLimit) {

@@ -198,7 +198,7 @@ func (s *Service) submitJoin(ctx context.Context, r store.JoinRequest, regID, ip
 		return nil, retryAfter(wait)
 	}
 	now := s.now().UTC()
-	r.ID, r.EmailKey, r.State, r.Created, r.Expires = s.newID(), key, store.JoinPending, now, now.Add(JoinRequestTTL)
+	r.ID, r.EmailKey, r.State, r.Created, r.Expires = s.newRowID(), key, store.JoinPending, now, now.Add(JoinRequestTTL)
 	limit := MaxPendingJoins
 	if s.approvalOn(ctx, r.TenantID) {
 		limit = MaxPendingJoinsApproval
