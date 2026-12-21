@@ -235,6 +235,12 @@ type Service struct {
 	reverifyMail   *ratelimit.Window // codes mailed for it, per account and hour
 	reverifyMailMu sync.Mutex        // held over checking reverifyMail, queueing the code and spending it
 	reverifyCodes  *reverifyCodes
+	// The codes that sign in by mail (emailcode.go): the live codes and sign-up
+	// tickets, the wait between two codes of an address, and its wrong codes.
+	emailCodes *emailCodes
+	codeResend *ratelimit.Window
+	codeDaily  *ratelimit.Window
+	codeFails  *ratelimit.Window
 	// unreadyLast is the account an organisation's administrators were last told had stopped being its ready
 	// emergency account, and when (emergency.go: toldJustNow); emergencyLostHook is for tests.
 	unreadyMu         sync.Mutex
