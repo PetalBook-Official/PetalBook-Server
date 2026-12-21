@@ -1856,13 +1856,17 @@ CREATE TABLE jobs (
   created      BIGINT NOT NULL,
   started      BIGINT NOT NULL DEFAULT 0,
   updated      BIGINT NOT NULL,
-  expires      BIGINT NOT NULL DEFAULT 0
+  expires      BIGINT NOT NULL DEFAULT 0,
+  -- When the progress of a running job was last written (0 until it is claimed).
+  progressed   BIGINT NOT NULL DEFAULT 0
 );
 -- The runner's scans (at start, and when it is woken) read the active jobs only.
 CREATE INDEX jobs_active ON jobs(state, created, id) WHERE state IN ('queued', 'running');
 CREATE UNIQUE INDEX jobs_lock ON jobs(lock_key) WHERE lock_key <> '' AND state IN ('queued', 'running');
 CREATE INDEX jobs_tenant ON jobs(tenant_id, kind, created DESC, id DESC);
 CREATE INDEX jobs_expires ON jobs(expires) WHERE expires > 0;
+-- A person's own exports (MemberExportUseOf, ListMemberExports): what they have queued, kept and stored.
+CREATE INDEX jobs_made_by ON jobs(made_by, kind, created DESC);
 -- The daily pass deletes the jobs that ended long ago (PruneJobs).
 CREATE INDEX jobs_updated ON jobs(updated);
 -- The jobs that failed or finished with failures, newest first: the home's list.

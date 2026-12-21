@@ -153,6 +153,7 @@ func TestPasskeyRegistrationAndSignIn(t *testing.T) {
 		kz := a.newClient("")
 		kz.do("POST", "/api/login", good("kazuha")).want(t, 200, "")
 		kz.do("PATCH", "/api/users/"+id, map[string]any{"disabled": true}).want(t, 200, "")
+		kz.putSetting("accounts.disabledData", false).want(t, 200, "") // on, it signs in to its data (restricted_test.go)
 		key.cred.Counter = high + 7
 		a.newClient("").signInWithPasskey(t, key, "tang", "").want(t, 401, "passkey_failed")
 		kz.do("PATCH", "/api/users/"+id, map[string]any{"disabled": false}).want(t, 200, "")

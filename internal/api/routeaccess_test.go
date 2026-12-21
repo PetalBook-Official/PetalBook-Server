@@ -66,6 +66,18 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// A person's export of a space made in the background: whoever reads the space asks for it (a token never does), and a
+	// person with a session lists, downloads and deletes their own.
+	"POST /api/spaces/{space}/exports": {"403 no_permission", "403 no_permission", "ok", "403 token_scope"},
+	"GET /api/exports":                 {"ok", "ok", "ok", "403 token_scope"},
+	// A person's account data, made in the background: a signed-in person's own, never a token's.
+	"POST /api/account/export":       {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/exports/{id}":          {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/exports/{id}/download": {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/exports/{id}":       {"ok", "ok", "ok", "403 token_scope"},
+	// Exports of a page, a folder or a space: whoever reads the space (exports.members narrows it in the handler).
+	"GET /api/spaces/{space}/export":      {"403 no_permission", "403 no_permission", "ok", "ok"},
+	"GET /api/spaces/{space}/export/plan": {"403 no_permission", "403 no_permission", "ok", "ok"},
 	// Whether a public name may be used, asked while it is typed: the space's managers, like saving it.
 	"GET /api/spaces/{space}/publishing/name": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	// A group's own administrators (5.10 part 4): the route is open to every signed-in person and the handler asks whether they

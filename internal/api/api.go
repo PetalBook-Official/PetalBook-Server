@@ -67,6 +67,13 @@ type Options struct {
 	MaxUpload int64
 	// MaxImport is the largest body of an import, in bytes; DefaultMaxImport when 0.
 	MaxImport int64
+	// ExportLimits are the limits of streamed exports; zero fields take the
+	// defaults (exports.go).
+	ExportLimits ExportLimits
+	// ExportCaps are the limits of exports made in the background (what a person
+	// may have queued, kept and stored, and what all may take); zero fields take
+	// the defaults, and Free the disk's free room of the data directory.
+	ExportCaps spaces.ExportCaps
 	// Store, Spaces and Drafts are required.
 	Store  *store.Store
 	Spaces *spaces.Manager
@@ -217,6 +224,11 @@ type server struct {
 	// activities keeps the optional audit rows of reads and downloads to one an
 	// hour for each person and thing (activity.go).
 	activities *onceAnHour
+	// exportSlots counts the exports being sent; exportLimits are what one may
+	// hold and how many are sent at once (exports.go).
+	exportSlots  exportSlots
+	planSlots    exportSlots
+	exportLimits ExportLimits
 	// jobs runs the background jobs (internal/jobs; the bulk jobs, see
 	// bulk.go).
 	jobs *jobs.Runner
@@ -389,6 +401,12 @@ func New(opt Options) *Handler {
 	// storage.mode written before this server started, say) begins its grace
 	// period now, not when the rule was written.
 	if opt.Spaces != nil {
+		caps := opt.ExportCaps
+		if caps.Free == nil {
+			dir := opt.Spaces.DataDir()
+			caps.Free = func() (uint64, bool) { return diskFree(dir) }
+		}
+		opt.Spaces.SetExportCaps(caps)
 		if err := opt.Spaces.SettlePolicy(context.Background()); err != nil && opt.Logger != nil {
 			opt.Logger.Error("could not settle when the remote requirement took its form", "error", err)
 		}
@@ -414,7 +432,7 @@ func New(opt Options) *Handler {
 	}
 	s := &server{opt: opt, log: opt.Logger, settings: settings.Of(opt.Store), auth: opt.Auth, spaces: opt.Spaces, drafts: opt.Drafts, tokens: opt.Tokens, oauth: opt.OAuth, single: opt.Auth == nil, started: time.Now(),
 		origins: map[string]bool{}, originHosts: map[string]bool{},
-		confirms: newConfirmStore(), views: newViewTable(), viewsAs: newViewAsTable(), drops: newDropState(), consoles: newOnceAnHour(maxConsoleAudit), activities: newOnceAnHour(maxActivityAudit), now: opt.Now}
+		confirms: newConfirmStore(), views: newViewTable(), viewsAs: newViewAsTable(), drops: newDropState(), consoles: newOnceAnHour(maxConsoleAudit), activities: newOnceAnHour(maxActivityAudit), now: opt.Now, exportLimits: opt.ExportLimits.withDefaults()}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -690,7 +708,15 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var secErr *secrets.Error
 	var rst *spaces.RestoringError
 	var rf *spaces.RestoreFailed
+	var efe *exportForbiddenError
+	var ale *spaces.AccountExportLimitError
 	switch {
+	case errors.As(err, &efe):
+		msg := "Your organization does not allow downloading exports from this space."
+		if efe.managersOnly {
+			msg = "Only those who manage this space may download exports from it."
+		}
+		writeError(w, http.StatusForbidden, "export_forbidden", msg)
 	case errors.Is(err, store.ErrProviderGone):
 		// A write that names a provider deleted meanwhile: look again and retry.
 		writeError(w, http.StatusConflict, "conflict", "The GitHub provider was removed while this was being saved: look again and retry.")
@@ -706,6 +732,24 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		s.failHeir(w, hre)
 	case errors.Is(err, spaces.ErrExportsFull):
 		writeError(w, http.StatusInsufficientStorage, "exports_full", "The exports already take the room they may; delete some, or wait for them to expire.")
+	case errors.Is(err, spaces.ErrNoStorage):
+		writeError(w, http.StatusInsufficientStorage, "insufficient_storage", "The server has no room for another export right now. Try again later.")
+	case errors.Is(err, spaces.ErrExportPending):
+		writeError(w, http.StatusConflict, "export_pending", "You already have exports being made: wait for one to finish.")
+	case errors.As(err, &ale):
+		w.Header().Set("Retry-After", strconv.Itoa(max(int((ale.RetryAfter+time.Second-1)/time.Second), 1)))
+		msg := "You asked for your account data lately: you can ask for it once in 24 hours."
+		switch ale.Reason {
+		case "pending":
+			msg = "Your account data is being made: wait for it to be ready."
+		case "ready":
+			msg = "Your account data is ready: download it, or delete it to ask for new data (once in 24 hours)."
+		}
+		writeError(w, http.StatusTooManyRequests, "account_export_limit", msg)
+	case errors.Is(err, spaces.ErrExportQueueFull):
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "Many exports are waiting on the server. Try again in a while.")
+	case errors.Is(err, spaces.ErrExportLimit):
+		writeError(w, http.StatusConflict, "export_limit", "You keep as many exports as you may: delete one first.")
 	case errors.Is(err, spaces.ErrOwnerRequired):
 		writeError(w, http.StatusConflict, "owner_required", "Nobody who owned the space can be put back: name an owner.")
 	case errors.Is(err, store.ErrPeopleLimit):

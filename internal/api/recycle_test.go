@@ -533,7 +533,7 @@ func (a *acc) mgrExports(t *testing.T) int {
 // made is their tenant's administrators' and the site's.
 func TestAnExportOfTheSiteIsNeverSeenByATenantAdministrator(t *testing.T) {
 	t.Parallel()
-	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+	eachAccounts(t, manyExports, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		own := f.memA.personalSpace()
 		made := map[string]string{
@@ -631,7 +631,7 @@ func TestAnEarlyPurgeRunsInTheBackground(t *testing.T) {
 // of the item when it was enqueued.
 func TestEveryPurgeIsAuditedEvenWhenTheRowIsGoneOrNobodyAsked(t *testing.T) {
 	t.Parallel()
-	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+	eachAccounts(t, manyExports, func(t *testing.T, a *acc) {
 		root := a.setup("root", pw)
 		ctx := context.Background()
 		params := `{"item":{"kind":"space","space":"SPGONE0001","name":"Gone before","bytes":5,"tenant":"` + store.DefaultTenantID + `"}}`

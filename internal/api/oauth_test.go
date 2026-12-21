@@ -1017,7 +1017,7 @@ func TestTheSigningKeyIsSealedAndShared(t *testing.T) {
 		if err := a.st.Q().QueryRow(context.Background(), `SELECT sealed FROM oauth_keys`).Scan(&sealed); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(sealed, "PRIVATE") || strings.Contains(sealed, "MIG") || len(sealed) < 100 {
+		if strings.Contains(sealed, "PRIVATE") || strings.HasPrefix(sealed, "MIG") || len(sealed) < 100 {
 			t.Fatalf("the key is not sealed: %q", sealed)
 		}
 		// A server started on the same database uses the same key: tokens survive a restart.

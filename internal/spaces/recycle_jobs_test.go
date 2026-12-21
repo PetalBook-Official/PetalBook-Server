@@ -33,13 +33,16 @@ func TestAnExportIsAJobWithProgressAResultAndItsDays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if j.Kind != store.JobExport || j.State != store.JobQueued || j.Total != 1 || j.Expires.Sub(j.Created) != 7*24*time.Hour {
+		if j.Kind != store.JobExport || j.State != store.JobQueued || j.Total != 1 || !j.Expires.IsZero() { // its days start when it ends
 			t.Fatalf("%+v", j)
 		}
 		f.idle()
 		got, err := store.GetJob(ctx, st.Q(), store.AllTenants(), j.ID)
 		if err != nil || got.State != store.JobDone || got.Done != 1 || got.BytesDone <= 0 {
 			t.Fatalf("%+v %v", got, err)
+		}
+		if got.Expires.Sub(got.Updated) != 7*24*time.Hour {
+			t.Fatalf("its days run from its end: %v after %v", got.Expires, got.Updated)
 		}
 		file := f.m.ExportPath(got)
 		fi, err := os.Stat(file)

@@ -437,6 +437,17 @@ func TestOIDCDisabledUser(t *testing.T) {
 		}
 		admin.do("PATCH", "/api/users/"+id, map[string]any{"disabled": true}).want(t, 200, "")
 		c.do("GET", "/api/account", nil).want(t, 401, "unauthenticated") // existing sessions end
+		// While the site allows a disabled account its account data (the default) the identity provider's answer
+		// is the proof of a restricted session; off, it is refused as it always was.
+		r := a.newClient("")
+		if loc := f.signIn(t, r, "alice", map[string]any{}); loc != "/" || signedInAs(t, r) != "alice" ||
+			r.do("GET", "/api/session", nil).body["restricted"] != true {
+			t.Fatal(loc)
+		}
+		r.do("GET", "/api/exports", nil).want(t, 200, "")
+		r.do("GET", "/api/account", nil).want(t, 403, "account_disabled")
+		admin.putSetting("accounts.disabledData", false).want(t, 200, "")
+		r.do("GET", "/api/exports", nil).want(t, 401, "unauthenticated")
 		d := a.newClient("")
 		if loc := f.signIn(t, d, "alice", map[string]any{}); loc != "/login?sso_error=disabled" || signedInAs(t, d) != "" {
 			t.Fatal(loc)

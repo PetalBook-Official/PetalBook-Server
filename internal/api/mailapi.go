@@ -305,7 +305,7 @@ func (s *server) registerConfirm(c *call) {
 			Renamed bool   `json:"renamed"`
 		} `json:"tenant,omitempty"`
 		Joined *tenantNameResp `json:"joined,omitempty"`
-	}{signInAnswer: signInAnswer{user, hold}}
+	}{signInAnswer: signInAnswer{User: user, Hold: hold}}
 	if res.Joined != nil {
 		out.Joined = &tenantNameResp{res.Joined.Slug, res.Joined.Name}
 	}

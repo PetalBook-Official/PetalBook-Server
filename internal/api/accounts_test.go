@@ -209,6 +209,9 @@ func TestLogin(t *testing.T) {
 			}
 		}
 		admin.do("PATCH", "/api/users/"+offID, map[string]any{"disabled": true}).want(t, 200, "")
+		// With the site's setting off a disabled account is answered as a wrong password (it is on by default,
+		// and the account then signs in to its account data: restricted_test.go).
+		admin.putSetting("accounts.disabledData", false).want(t, 200, "")
 
 		c := a.newClient("")
 		cases := []map[string]any{
@@ -544,6 +547,7 @@ func TestUsersAdministration(t *testing.T) {
 		tang.do("PATCH", "/api/users/"+ids["kazuha"], map[string]any{"role": "admin"}).want(t, 200, "")
 		tang.do("PATCH", "/api/users/"+ids["kazuha"], map[string]any{"disabled": true}).want(t, 200, "")
 		admin.do("GET", "/api/account", nil).want(t, 401, "unauthenticated") // disabling ends sessions at once
+		tang.putSetting("accounts.disabledData", false).want(t, 200, "")     // else the account signs in to its data (restricted_test.go)
 		tang.do("PATCH", "/api/users/"+ids["tang"], map[string]any{"role": "member"}).want(t, 409, "last_admin")
 		c := a.newClient("")
 		c.do("POST", "/api/login", map[string]any{"identifier": "kazuha", "password": pw}).want(t, 401, "unauthenticated")

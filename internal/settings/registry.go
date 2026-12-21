@@ -75,6 +75,27 @@ const (
 	RecycleDays     = "recycle.days"
 	ExportsDays     = "exports.days"
 	ExportsMaxBytes = "exports.maxBytes"
+	// The limits of exports made in the background, read when one is asked for.
+	// ExportsQueueMax is how many wait on the whole server and ExportsDiskShare the
+	// percent of the disk's free room (counted with what exports already take) they
+	// may use together: site only, they are the server's. The three per person
+	// (ExportsActivePerPerson queued or running, ExportsKeptPerPerson ready,
+	// ExportsBytesPerPerson the size of those and of the ones being written) are
+	// the site's and may be set for one tenant, as ExportsDays. A tenant
+	// administrator's console archive is not counted against a person's: the active
+	// and kept values also cap the archives of all the tenant's administrators
+	// together. The site administrator's archives are held by the server-wide ones only.
+	ExportsQueueMax        = "exports.queueMax"
+	ExportsDiskShare       = "exports.diskShare"
+	ExportsActivePerPerson = "exports.activePerPerson"
+	ExportsKeptPerPerson   = "exports.keptPerPerson"
+	ExportsBytesPerPerson  = "exports.bytesPerPerson"
+	// ExportsMembers is who may download an export of a space (Core's docs/api.md,
+	// "Exports and downloads"): the people who can read it (ExportReaders), only
+	// those who manage it (ExportManagers), or nobody (ExportOff). Each value is
+	// stricter than the one before; a tenant may only tighten the site's. Site and
+	// tenant layers only: what the organization allows applies to every space in it.
+	ExportsMembers = "exports.members"
 	// DropMaxBytes is how much one person's drop area may hold in all, and
 	// DropMaxFileBytes the largest file in it. Site only: the drop area belongs to
 	// the person and uses the server's disk, so no organisation has a say.
@@ -104,6 +125,14 @@ const (
 	// in. A feature: the routes that add, verify, make primary and remove
 	// another address belong to it.
 	AccountsMultipleEmails = "accounts.multipleEmails"
+	// AccountsDisabledData is whether an account a site administrator disabled
+	// may still sign in, with the proof a sign-in always needs, to download its
+	// own account data and to sign out, and nothing else (a restricted session).
+	// On by default; a site administrator turns it off, for example when the
+	// account was disabled because it was compromised. Site only: a disabled
+	// account is the server's, not an organisation's. Turned off, the restricted
+	// sessions end at their next request.
+	AccountsDisabledData = "accounts.disabledData"
 
 	// StorageAssets is where the attachments of a new space go: "space" (its own
 	// repository), "repository" (<name>-assets on a provider) or "bucket" (the
@@ -349,6 +378,13 @@ const (
 	ViewAsBefore = "before"
 )
 
+// The values of ExportsMembers, loosest first.
+const (
+	ExportReaders  = "readers"
+	ExportManagers = "managers"
+	ExportOff      = "off"
+)
+
 // The values of RegistrationMode, loosest first. open: any way of making an
 // account works. invite: only a holder of an invite link makes one (an
 // organisation's own email-domain join keeps working: its administrators chose
@@ -415,9 +451,17 @@ func baseDefinitions() []*Def {
 		// How long one export is kept is set when it is made, for the tenant that
 		// asked: a site administrator may force it for one tenant. The room of all
 		// exports together is the server's disk.
+		{Key: ExportsMembers, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: ExportReaders, Choices: []string{ExportReaders, ExportManagers, ExportOff}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: ExportsDays, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(7), Min: 1, Max: 365, Lower: Lower{Mode: Allow}},
 		{Key: ExportsMaxBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(20 << 30), Min: 1 << 20, Max: 1 << 50, Lower: Lower{Mode: Allow},
 			ServerWide: "the room all exports take together on the server's disk"},
+		{Key: ExportsQueueMax, Kind: Limit, Layers: []Layer{Site}, Default: int64(50), Min: 1, Max: 10000, Lower: Lower{Mode: Allow},
+			ServerWide: "the exports waiting for the server's one low-priority lane are the server's"},
+		{Key: ExportsDiskShare, Kind: Limit, Layers: []Layer{Site}, Default: int64(10), Min: 1, Max: 50, Lower: Lower{Mode: Allow},
+			ServerWide: "the share of the server's disk that exports may take together"},
+		{Key: ExportsActivePerPerson, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(2), Min: 1, Max: 100, Lower: Lower{Mode: Allow}},
+		{Key: ExportsKeptPerPerson, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(5), Min: 1, Max: 1000, Lower: Lower{Mode: Allow}},
+		{Key: ExportsBytesPerPerson, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(2 << 30), Min: 1 << 20, Max: 1 << 50, Lower: Lower{Mode: Allow}},
 		{Key: DropMaxBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(1 << 30), Min: 1, Max: 1 << 50, Lower: Lower{Mode: Allow},
 			ServerWide: "the drop area belongs to the person, not to an organisation, and keeps its files on the server's disk"},
 		{Key: DropMaxFileBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(100 << 20), Min: 1, Max: 1 << 40, Lower: Lower{Mode: Allow},
@@ -428,6 +472,8 @@ func baseDefinitions() []*Def {
 		{Key: UsersEmailNonASCII, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "addresses are unique on the whole server"},
 		{Key: AccountsMultipleEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
+		{Key: AccountsDisabledData, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},
+			ServerWide: "an account is disabled by the site's administrator, not by an organisation"},
 		{Key: UsersReuseUsernames, Kind: Choice, Layers: []Layer{Site}, Default: "after_purge", Choices: []string{"after_purge", "never"}, Lower: Lower{Mode: Allow},
 			ServerWide: "usernames are unique on the whole server"},
 		// What one person may use. Only the number of spaces is refused (0 is no

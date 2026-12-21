@@ -161,7 +161,7 @@ func (h serverHost) Spaces(c *localapi.Call) ([]localapi.Space, error) {
 	if err != nil {
 		return nil, err
 	}
-	return h.s.toSpaces(l), nil
+	return h.s.toSpaces(c.R.Context(), l), nil
 }
 
 func (h serverHost) Fail(w http.ResponseWriter, err error) bool { return h.s.failServer(w, err) }

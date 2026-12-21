@@ -357,7 +357,7 @@ func (s *Service) Started(ctx context.Context, token string) (*Principal, error)
 	if err != nil {
 		return nil, err
 	}
-	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: row.Created, Held: row.Held, HeldBy: holdOf(row.Method),
+	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: row.Created, Held: row.Held, HeldBy: holdOf(row.Method), Restricted: restrictedMethod(row.Method),
 		CurrentTenant: row.CurrentTenant, Proofs: row.Proofs}, nil
 }
 
@@ -657,7 +657,7 @@ func (s *Service) ssoVerify(ctx context.Context, rt *providerRT, e *pendingEntry
 		// session could start and which SAMLComplete has checked is tied to this
 		// browser, says which session asked.
 		row, err := store.GetSession(ctx, s.st.Q(), e.sessionID)
-		if err != nil || row.UserID != e.userID || row.Held {
+		if err != nil || row.UserID != e.userID || row.Held || restrictedMethod(row.Method) {
 			return ssoErr("expired")
 		}
 		u, access, err := s.cachedEntry(ctx, e.userID)
@@ -667,7 +667,7 @@ func (s *Service) ssoVerify(ctx context.Context, rt *providerRT, e *pendingEntry
 		p = &Principal{User: *u, Access: access, SessionID: e.sessionID}
 	} else {
 		var err error
-		if p, err = s.Authenticate(ctx, sessionToken); err != nil || p.User.ID != e.userID || p.SessionID != e.sessionID || p.Held {
+		if p, err = s.Authenticate(ctx, sessionToken); err != nil || p.User.ID != e.userID || p.SessionID != e.sessionID || p.Held || p.Restricted {
 			return ssoErr("expired")
 		}
 	}

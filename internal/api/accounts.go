@@ -81,10 +81,10 @@ func toNote(n *spaces.RemoteNotice) *remoteNote {
 
 // toSpaces are the spaces as the API lists them. readOnly is the quota a space
 // is read only over, from the marks in memory (null for none).
-func (srv *server) toSpaces(in []spaces.Info) []spaceResp {
+func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 	out := make([]spaceResp, len(in))
 	for i, s := range in {
-		out[i] = spaceResp{ID: s.ID, Name: s.Name, Role: s.Role, Permissions: s.Perms.Names(), Personal: s.Personal, Sync: s.Sync, Inbox: s.Inbox, Disabled: s.Disabled,
+		out[i] = spaceResp{ID: s.ID, Name: s.Name, Role: s.Role, Permissions: s.Perms.Names(), CanExport: srv.canExport(ctx, s), Personal: s.Personal, Sync: s.Sync, Inbox: s.Inbox, Disabled: s.Disabled,
 			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName,
 			Icon: localapi.SpaceIconOf(s.ID, s.Icon), Pinned: !s.PinnedAt.IsZero(), PinnedAt: pinnedAtOf(s.PinnedAt), VisitedAt: timeOrNil(s.VisitedAt),
 			ReadOnly: readOnlyJSON(srv.spaces.ReadOnlyOf(s.ID, s.TenantID))}
@@ -126,6 +126,9 @@ func (s *server) session(c *call) (any, error) {
 		User  *sessionUser `json:"user"`
 		Setup bool         `json:"setup"`
 		Hold  *string      `json:"hold"`
+		// Restricted is present (true) while the session is a restricted one: the account was disabled by the
+		// site's administrator and the session reaches only its account data and signing out.
+		Restricted bool `json:"restricted,omitempty"`
 		// EndedReason is why the session of the request's cookie ended, for a visitor
 		// who is not signed in because of it; absent otherwise.
 		EndedReason string   `json:"endedReason,omitempty"`
@@ -156,6 +159,7 @@ func (s *server) session(c *call) (any, error) {
 		}
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
+		out.Restricted = c.p.Restricted
 		if g := c.p.Grant; g != nil {
 			out.Token = &struct {
 				ID     string   `json:"id"`
@@ -265,7 +269,7 @@ func (s *server) login(c *call) {
 	if !ok {
 		return
 	}
-	writeJSON(c.w, http.StatusOK, signInAnswer{User: user, Hold: hold})
+	writeJSON(c.w, http.StatusOK, signInAnswer{User: user, Hold: hold, Restricted: res.Restricted})
 }
 
 func (s *server) logout(c *call) {
@@ -976,7 +980,7 @@ func (s *server) createSpace(c *call) {
 		}
 	}
 	c.w.Header().Set("Location", "/api/spaces/"+url.PathEscape(in.ID))
-	writeJSON(c.w, http.StatusCreated, s.toSpaces([]spaces.Info{in})[0])
+	writeJSON(c.w, http.StatusCreated, s.toSpaces(c.r.Context(), []spaces.Info{in})[0])
 }
 
 func (s *server) renameSpace(c *call) {
@@ -999,7 +1003,7 @@ func (s *server) renameSpace(c *call) {
 	if l, err := s.spaces.WithPrefs(c.r.Context(), c.user().ID, []spaces.Info{in}); err == nil {
 		in = l[0]
 	}
-	writeJSON(c.w, http.StatusOK, s.toSpaces([]spaces.Info{in})[0])
+	writeJSON(c.w, http.StatusOK, s.toSpaces(c.r.Context(), []spaces.Info{in})[0])
 }
 
 // newSpaceBucket is whether a new space's attachments go to the site's bucket

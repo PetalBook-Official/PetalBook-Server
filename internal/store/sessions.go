@@ -239,13 +239,15 @@ func DeleteUserSessions(ctx context.Context, q Q, userID, keep, reason string, a
 }
 
 // EndSessionsByMethod ends every session that started with method (such as
-// "sso:<slug>"), recording reason for each.
+// "sso:<slug>"), recording reason for each. A restricted session of a disabled
+// account ("restricted:" and the method) ends with it.
 func EndSessionsByMethod(ctx context.Context, q Q, method, reason string, at time.Time) error {
-	if _, err := q.Exec(ctx, `INSERT INTO session_ends(id, user_id, reason, ended) SELECT id, user_id, ?, ? FROM sessions WHERE method = ?
-		ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, ended = excluded.ended`, reason, ms(at), method); err != nil {
+	restricted := "restricted:" + method
+	if _, err := q.Exec(ctx, `INSERT INTO session_ends(id, user_id, reason, ended) SELECT id, user_id, ?, ? FROM sessions WHERE method = ? OR method = ?
+		ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, ended = excluded.ended`, reason, ms(at), method, restricted); err != nil {
 		return err
 	}
-	_, err := q.Exec(ctx, `DELETE FROM sessions WHERE method = ?`, method)
+	_, err := q.Exec(ctx, `DELETE FROM sessions WHERE method = ? OR method = ?`, method, restricted)
 	return err
 }
 

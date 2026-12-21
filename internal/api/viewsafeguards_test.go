@@ -347,7 +347,7 @@ func TestApprovalAndNoticeTogetherApprovalFirst(t *testing.T) {
 
 func TestAnExportOfAPersonsDataNeedsApproval(t *testing.T) {
 	t.Parallel()
-	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+	eachAccounts(t, manyExports, func(t *testing.T, a *acc) {
 		f := newSafeFx(t, a)
 		body := map[string]any{"user": f.userA}
 		// Off: as before.

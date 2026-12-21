@@ -53,6 +53,16 @@ func (s *Service) lifetimesOfPerson(ctx context.Context, st *secState, u *store.
 	return s.lifetimesOf(ctx, st, homeOf(u))
 }
 
+// SessionLifetimes is how long a person's session may sit idle and last in all, as the personal home has it
+// (zero for a person that is not found).
+func (s *Service) SessionLifetimes(ctx context.Context, userID string) (idle, max time.Duration) {
+	u, _, err := s.cachedEntry(ctx, userID)
+	if err != nil {
+		return 0, 0
+	}
+	return s.lifetimesOfPerson(ctx, s.sec(ctx), u)
+}
+
 func days(n int64) time.Duration { return time.Duration(n) * 24 * time.Hour }
 
 // lifetimesOf is how long a session of the tenant's people may sit idle and

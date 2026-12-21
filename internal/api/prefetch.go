@@ -13,7 +13,7 @@ import (
 )
 
 func (s *server) getSession(c *call) {
-	if !s.single && s.spaces != nil && c.p != nil && c.p.SessionID != "" && c.p.Grant == nil && c.viewAs == nil {
+	if !s.single && s.spaces != nil && c.p != nil && c.p.SessionID != "" && c.p.Grant == nil && !c.p.Restricted && c.viewAs == nil {
 		// When they were here before this visit: what last_active held before this very
 		// request wrote it (the store remembers it for a person's latest write).
 		var prior *time.Time
