@@ -42,6 +42,10 @@ const (
 	// emailCodeFailWindow, over all its codes, before it is refused (429).
 	emailCodeFailures   = 10
 	emailCodeFailWindow = 15 * time.Minute
+	// emailCodePerDay is how many codes an address is sent in a day, on top of
+	// its messages an hour (mailSlot): it bounds the guesses a day at
+	// emailCodePerDay * emailCodeTries.
+	emailCodePerDay = 10
 	// signupTicketTTL is how long the step that names a new account may take
 	// after the code was right.
 	signupTicketTTL = 15 * time.Minute
@@ -79,6 +83,10 @@ type emailCode struct {
 	mac     []byte
 	expires time.Time
 	tries   int
+	// addr is the address the code was asked for, as typed; exact its
+	// store.EmailExactKey. Two spellings that are one EmailKey may be two
+	// mailboxes (U+017F folds to "s"): the code is only for the one it went to.
+	addr, exact string
 }
 
 // signupTicket is a code that was right for an address no account had: the
@@ -106,8 +114,9 @@ func (c *emailCodes) mac(addr, code string) []byte {
 	return h.Sum(nil)
 }
 
-// put replaces the address's code: an earlier one stops working.
-func (c *emailCodes) put(addr, code string) {
+// put replaces the address's code (by its EmailKey): an earlier one stops
+// working. email is the address the code was asked for.
+func (c *emailCodes) put(addr, email, code string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
@@ -124,12 +133,16 @@ func (c *emailCodes) put(addr, code string) {
 			delete(c.codes, k)
 		}
 	}
-	c.codes[addr] = &emailCode{mac: c.mac(addr, code), expires: now.Add(emailCodeTTL)}
+	exact, _ := store.EmailExactKey(email)
+	c.codes[addr] = &emailCode{mac: c.mac(addr, code), expires: now.Add(emailCodeTTL), addr: email, exact: exact}
 }
 
-// check compares in constant time. A right code is used up; a wrong one is a
-// try, and the fifth ends the code.
-func (c *emailCodes) check(addr, code string) bool {
+// check compares in constant time, and answers the address the code was
+// asked for. A right code given for another spelling of that address (not the
+// same EmailExactKey: maybe another mailbox) is a wrong one. A right code is
+// used up; a wrong one is a try, and the fifth ends the code.
+func (c *emailCodes) check(addr, email, code string) (string, bool) {
+	exact, _ := store.EmailExactKey(email)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e := c.codes[addr]
@@ -137,16 +150,16 @@ func (c *emailCodes) check(addr, code string) bool {
 		delete(c.codes, addr)
 		// The same work as a comparison, so a missing code takes as long as a wrong one.
 		hmac.Equal(c.mac(addr, code), c.mac(addr, ""))
-		return false
+		return "", false
 	}
-	if hmac.Equal(e.mac, c.mac(addr, code)) {
+	if hmac.Equal(e.mac, c.mac(addr, code)) && e.exact != "" && e.exact == exact {
 		delete(c.codes, addr)
-		return true
+		return e.addr, true
 	}
 	if e.tries++; e.tries >= emailCodeTries {
 		delete(c.codes, addr)
 	}
-	return false
+	return "", false
 }
 
 // ticket stores a sign-up ticket and returns its value.
@@ -231,7 +244,7 @@ func (s *Service) EmailCodeOn(ctx context.Context, tenant string) bool {
 func (s *Service) emailCodeSetting(ctx context.Context, tenant string) bool {
 	st := s.settings.Load()
 	if st == nil {
-		return true
+		return false // New always sets them; a Service without them refuses
 	}
 	if tenant == store.DefaultTenantID {
 		tenant = ""
@@ -339,7 +352,11 @@ func (s *Service) emailCodeFor(ctx context.Context, p EmailCodeParams, email, ke
 				return err
 			}
 		}
-		return s.mailCode(ctx, mail.KindSignInCode, row.Email, key, s.mailLang(ctx, store.DefaultTenantID, u, p.Lang), p.IP, at, u)
+		// Nor to a person the code could not sign in (emailCodeLogin refuses them).
+		if refused, err := s.codeRefused(ctx, u); err != nil || refused {
+			return err
+		}
+		return s.mailCode(ctx, mail.KindSignInCode, row.Email, email, key, s.mailLang(ctx, store.DefaultTenantID, u, p.Lang), p.IP, at, u)
 	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}
@@ -356,15 +373,20 @@ func (s *Service) emailCodeFor(ctx context.Context, p EmailCodeParams, email, ke
 		}
 		return err
 	}
-	return s.mailCode(ctx, mail.KindSignUpCode, email, key, s.mailLang(ctx, p.TenantID, nil, p.Lang), p.IP, at, nil)
+	return s.mailCode(ctx, mail.KindSignUpCode, email, email, key, s.mailLang(ctx, p.TenantID, nil, p.Lang), p.IP, at, nil)
 }
 
 // mailCode mails a new code (it replaces the address's earlier one) when the
 // address and the caller have a message left this hour, and audits it.
-func (s *Service) mailCode(ctx context.Context, kind, to, key, lang, ip string, at time.Time, u *store.User) error {
+func (s *Service) mailCode(ctx context.Context, kind, to, asked, key, lang, ip string, at time.Time, u *store.User) error {
+	day := ratelimit.Cost{Key: "d:" + key, Limit: emailCodePerDay}
+	if _, ok := s.codeDaily.Allows(day); !ok {
+		return nil
+	}
 	if _, ok := s.mailSlot(to, ip); !ok {
 		return nil
 	}
+	s.codeDaily.TakeAll(day)
 	code := newCode()
 	v := mail.Vars{Email: to, Code: code, Minutes: int(emailCodeTTL / time.Minute), From: ip, At: at.Format("2006-01-02 15:04 UTC")}
 	if v.From == "" {
@@ -379,7 +401,7 @@ func (s *Service) mailCode(ctx context.Context, kind, to, key, lang, ip string, 
 		s.log.Warn("could not queue a sign-in code", "reason", err.Error())
 		return nil
 	}
-	s.emailCodes.put(key, code)
+	s.emailCodes.put(key, asked, code)
 	s.Audit(ev)
 	return nil
 }
@@ -495,7 +517,11 @@ func (s *Service) EmailCodeFinish(ctx context.Context, email, code, tenant, ip s
 		return nil, retryAfter(wait)
 	}
 	code = strings.Join(strings.Fields(code), "")
-	if len(code) != reverifyCodeMaxLength || strings.Trim(code, "0123456789") != "" || !s.emailCodes.check(key, code) {
+	mailed, ok := "", false
+	if len(code) == reverifyCodeMaxLength && strings.Trim(code, "0123456789") == "" {
+		mailed, ok = s.emailCodes.check(key, email, code)
+	}
+	if !ok {
 		reserved = false // the failure of the address stays counted
 		s.failTyped.Fail(userKey(email), st.Limits.MaxFailures, st.window, 0)
 		s.codeFails.TakeAll(ratelimit.Cost{Key: "f:" + key, Limit: emailCodeFailures})
@@ -503,6 +529,9 @@ func (s *Service) EmailCodeFinish(ctx context.Context, email, code, tenant, ip s
 		return nil, errEmailCodeFailed()
 	}
 	s.failTyped.Reset(userKey(email))
+	// The address as it was asked for (one mailbox with the one typed now, by
+	// EmailExactKey): it is what the code proved.
+	email = mailed
 	// An organisation that has come to require its single sign-on for the
 	// address's domain since the code was sent: the address goes there.
 	if err := s.ssoRequired(ctx, email); err != nil {
@@ -588,6 +617,20 @@ func (s *Service) emailCodeLogin(ctx context.Context, st *secState, u *store.Use
 	}
 	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail(MethodEmailCode, restricted)})
 	return &LoginResult{User: u, Token: tok, Held: held, Restricted: restricted}, nil
+}
+
+// codeRefused says whether emailCodeLogin would refuse u whatever the code:
+// their sign-in must be single sign-on, or they must use a passkey and hold one.
+func (s *Service) codeRefused(ctx context.Context, u *store.User) (bool, error) {
+	st := s.sec(ctx)
+	if s.localRefusedUser(ctx, st, u) {
+		return true, nil
+	}
+	if !s.passkeyRequiredOf(ctx, st, *u) {
+		return false, nil
+	}
+	n, err := store.CountPasskeysForRP(ctx, s.st.Q(), u.ID, s.pk.rpID)
+	return n > 0, err
 }
 
 // EmailSignupParams is POST /api/auth/email/signup.

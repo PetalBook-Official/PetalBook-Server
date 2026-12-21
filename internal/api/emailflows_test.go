@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -495,6 +496,10 @@ func TestAnAdministratorSendsAResetLinkToAVerifiedAddress(t *testing.T) {
 		}
 		// An account with no password and no linked sign-in (one that signs in by mailed codes) may be given one.
 		f.root.do("POST", "/api/users/"+mustUserID(t, a, "nopw")+"/password-reset", map[string]any{}).want(t, 202, "")
+		// Not where codes are off: then only an open welcome link would let its mailbox set a password.
+		f.root.putSetting(settings.SigninEmailCode, false).want(t, 200, "")
+		f.root.do("POST", "/api/users/"+mustUserID(t, a, "nopw")+"/password-reset", map[string]any{}).want(t, 409, "conflict")
+		f.root.putSetting(settings.SigninEmailCode, true).want(t, 200, "")
 		f.root.do("POST", "/api/users/nobody/password-reset", map[string]any{}).want(t, 404, "not_found")
 		// A tenant administrator reaches only their tenant, and never a site administrator.
 		f.admB.do("POST", "/api/users/"+uid+"/password-reset", map[string]any{}).want(t, 404, "not_found")

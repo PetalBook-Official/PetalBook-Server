@@ -42,6 +42,7 @@ func (s *Service) initLimits(now ratelimit.Clock) {
 	// (as the per-minute allowance does), still held to its own count in the overflow sketch; the code's own tries, the
 	// address's failures and the mail caps stand behind them.
 	s.codeResend = ratelimit.NewWindow(maxLimitKeys, emailCodeResend, ratelimit.EvictFree, now).OnFull(ratelimit.Open)
+	s.codeDaily = ratelimit.NewWindow(maxLimitKeys, 24*time.Hour, ratelimit.EvictFree, now).OnFull(ratelimit.Open)
 	s.codeFails = ratelimit.NewWindow(maxLimitKeys, emailCodeFailWindow, ratelimit.EvictFree, now).OnFull(ratelimit.Open)
 	s.joinCaps = ratelimit.NewWindow(maxLimitKeys, 24*time.Hour, ratelimit.KeepLive, now)
 }

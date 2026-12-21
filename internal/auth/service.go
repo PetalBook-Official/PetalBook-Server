@@ -239,6 +239,7 @@ type Service struct {
 	// tickets, the wait between two codes of an address, and its wrong codes.
 	emailCodes *emailCodes
 	codeResend *ratelimit.Window
+	codeDaily  *ratelimit.Window
 	codeFails  *ratelimit.Window
 	// unreadyLast is the account an organisation's administrators were last told had stopped being its ready
 	// emergency account, and when (emergency.go: toldJustNow); emergencyLostHook is for tests.

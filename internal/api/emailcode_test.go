@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -189,8 +190,14 @@ func TestAnEmailCodeDoesNotStandInForARequiredPasskey(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.clock.Advance(time.Minute)
+		// One who holds a passkey is sent no code (TestNoCodeGoesToAnAccountTheCodeWouldNotSignIn), and none signs in.
 		codeBegin(a.newClient("203.0.113.3"), "tang@example.test").want(t, 202, "")
-		codeFinish(a.newClient("203.0.113.4"), "tang@example.test", mailedCode(t, a, srv, "tang@example.test", 2)).want(t, 403, "passkey_required")
+		a.auth.WaitAfterAnswer()
+		settle()
+		if n := countTo(srv, "tang@example.test"); n != 1 {
+			t.Fatalf("%d messages, want 1", n)
+		}
+		codeFinish(a.newClient("203.0.113.4"), "tang@example.test", otherCode("123456")).want(t, 401, "email_code_failed")
 	})
 }
 
@@ -468,8 +475,13 @@ func TestASiteThatRequiresSingleSignOnRefusesAMembersCode(t *testing.T) {
 		c.putSetting("signin.ssoOnly", true).want(t, 200, "")
 		codeBegin(a.newClient("203.0.113.1"), "tang@example.test").want(t, 202, "")
 		m := a.newClient("203.0.113.2")
+		a.auth.WaitAfterAnswer()
+		settle()
+		// The code could not sign the member in: none is sent.
+		if n := countTo(srv, "tang@example.test"); n != 0 {
+			t.Fatalf("%d codes to a member of a single sign-on only site", n)
+		}
 		codeFinish(m, "tang@example.test", otherCode("123456")).want(t, 401, "email_code_failed")
-		codeFinish(m, "tang@example.test", mailedCode(t, a, srv, "tang@example.test", 1)).want(t, 403, "local_login_refused")
 		if signedInAs(t, m) != "" {
 			t.Fatal("signed in")
 		}
@@ -516,5 +528,93 @@ func TestAnOrganisationWithCodesOffIsNotJoinedByOne(t *testing.T) {
 		verifiedUser(t, a, "bea", "bea@acme.example")
 		codeBegin(a.newClient("203.0.113.2"), "bea@acme.example").want(t, 202, "")
 		codeFinish(a.newClient("203.0.113.3"), "bea@acme.example", mailedCode(t, a, f.srv, "bea@acme.example", 1)).want(t, 200, "")
+	})
+}
+
+// A code is for the address it was mailed to: another spelling that is one
+// address for uniqueness but may be another mailbox (U+017F, the long s, folds
+// to "s") is answered as a wrong code, and the sign-up is for the mailed
+// address. Only A to Z differ in case and stay one mailbox.
+func TestAnEmailCodeIsForTheAddressItWasMailedTo(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		root.do("PUT", "/api/admin/settings/registration.mode", map[string]any{"value": "open"}).want(t, 200, "")
+		root.do("PUT", "/api/admin/settings/users.emailNonAscii", map[string]any{"value": true}).want(t, 200, "")
+		codeBegin(a.newClient("203.0.113.1"), "ſam@example.test").want(t, 202, "")
+		code := mailedCode(t, a, srv, "ſam@example.test", 1)
+		c := a.newClient("203.0.113.2")
+		codeFinish(c, "sam@example.test", code).want(t, 401, "email_code_failed")
+		r := codeFinish(c, "ſam@example.test", code).want(t, 200, "")
+		if step, _ := r.body["signup"].(map[string]any); step == nil || step["email"] != "ſam@example.test" {
+			t.Fatal(r.raw)
+		}
+		// A to Z in another case: the same mailbox; the step names the address as mailed.
+		codeBegin(a.newClient("203.0.113.3"), "Kim@example.test").want(t, 202, "")
+		code = mailedCode(t, a, srv, "Kim@example.test", 1)
+		r = codeFinish(a.newClient("203.0.113.4"), "kim@EXAMPLE.test", code).want(t, 200, "")
+		step, _ := r.body["signup"].(map[string]any)
+		if step == nil || step["email"] != "Kim@example.test" {
+			t.Fatal(r.raw)
+		}
+		s := a.newClient("203.0.113.4").do("POST", "/api/auth/email/signup", map[string]any{"ticket": step["ticket"]}).want(t, 201, "")
+		if u, _ := s.body["user"].(map[string]any); u == nil || u["email"] != "Kim@example.test" {
+			t.Fatal(s.raw)
+		}
+	})
+}
+
+// An address is sent at most emailCodePerDay codes in a day, on top of its
+// three messages an hour.
+func TestAnAddressGetsAFewCodesADay(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		verifiedUser(t, a, "tang", "tang@example.test")
+		// Each is delivered before the clock moves on (a queued code is dropped once it has expired).
+		for i := 0; i < 11; i++ {
+			codeBegin(a.newClient(fmt.Sprintf("203.0.113.%d", i+1)), "tang@example.test").want(t, 202, "")
+			if i < 10 {
+				mailedCode(t, a, srv, "tang@example.test", i+1)
+			}
+			a.auth.WaitAfterAnswer()
+			a.clock.Advance(25 * time.Minute)
+		}
+		settle()
+		if n := countTo(srv, "tang@example.test"); n != 10 {
+			t.Fatalf("%d codes in a day, want 10", n)
+		}
+		a.clock.Advance(24 * time.Hour)
+		codeBegin(a.newClient("203.0.113.50"), "tang@example.test").want(t, 202, "")
+		mailedCode(t, a, srv, "tang@example.test", 11)
+	})
+}
+
+// A person the code could not sign in (a required passkey they hold, a site
+// that requires single sign-on of its members) is sent none; the answer is the
+// same as for anyone.
+func TestNoCodeGoesToAnAccountTheCodeWouldNotSignIn(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		verifiedUser(t, a, "tang", "tang@example.test")
+		tid := mustUserID(t, a, "tang")
+		root.do("PATCH", "/api/users/"+tid, map[string]any{"passkeyRequired": true}).want(t, 200, "")
+		if err := store.InsertPasskey(context.Background(), a.st.Q(), store.PasskeyRow{ID: "pk-1", UserID: tid, CredentialID: "Y3JlZA", Credential: `{"id":"Y3JlZA"}`,
+			Name: "Key", RPID: "notes.example.test", Created: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		codeBegin(a.newClient("203.0.113.1"), "tang@example.test").want(t, 202, "")
+		a.auth.WaitAfterAnswer()
+		settle()
+		if n := countTo(srv, "tang@example.test"); n != 0 {
+			t.Fatalf("%d codes to a person who must use their passkey", n)
+		}
 	})
 }

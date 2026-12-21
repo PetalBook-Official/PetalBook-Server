@@ -979,12 +979,27 @@ func (s *Service) forgotFor(ctx context.Context, p ForgotParams, login string) e
 // account whose way in is a provider is told to sign in there.
 func (s *Service) canUsePassword(ctx context.Context, q store.Q, u store.User) (bool, error) {
 	if _, err := store.GetPasswordHash(ctx, q, u.ID); errors.Is(err, store.ErrNotFound) {
-		// An account with no password and no sign-in of any provider (one an
-		// administrator made, whose link sets the first password; one made with a
-		// mailed code, which signs in by codes): where no SSO is required for it,
-		// a password is one the person could use, and a reset sets it.
+		// An account with no password and no sign-in of any provider: where no
+		// SSO is required for it, a reset sets one when its mailbox could sign it
+		// in already, by the link an administrator's welcome gave it (still open)
+		// or by a mailed code (signin.emailCode on for the site's sign-in page,
+		// as EmailCodeFinish decides it). Elsewhere the mailbox alone grants no
+		// password.
 		if links, err := store.ListLinks(ctx, q, u.ID); err != nil || len(links) > 0 {
 			return false, err
+		}
+		if !s.EmailCodeOn(ctx, "") {
+			open := 0
+			for _, kind := range []string{store.TokenWelcome, store.TokenWelcomeMail} {
+				n, err := store.CountEmailTokens(ctx, q, u.ID, kind, s.now())
+				if err != nil {
+					return false, err
+				}
+				open += n
+			}
+			if open == 0 {
+				return false, nil
+			}
 		}
 		return !s.localRefusedUser(ctx, s.sec(ctx), &u), nil
 	} else if err != nil {
