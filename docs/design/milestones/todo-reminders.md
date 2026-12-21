@@ -300,7 +300,7 @@ when none). `repeat` is always null in step 1.
   offline send it.
 - A new reminder takes the email choice the client sends; the web sends the
   person's preference `pb.todos.email` (in `.petalbook/prefs.yml`, default
-  `false`; see question 2).
+  `true`: the owner's answer to question 2, section 11).
 
 Errors (each with its translation in both languages, by the existing test):
 
@@ -429,19 +429,19 @@ unsubscribe; reminders in single-user mode and in the native apps' local place
 | **Native sign-in** | The routes take a browser session in step 1; an app session made by the handoff counts as one. No new grant or audience is added. |
 | **Files touched** | Server: `schema.sql` (one new table, appended), new `internal/store/todos.go` and `internal/todos`, one route file, `internal/mail/templates.go` (a kind), `internal/settings/registry.go` (a key), `store.NotifyKinds` (a producer string). Core: docs/api.md (a new section, one table row), copy.md, `AppSidebar.tsx` (one entry), new web components, the `notify` texts. None of `web/src/lib/shell.ts`, sign-in, sync or the engine. The small shared edits (`AppSidebar.tsx`, the `notify` texts) are made against the latest main, right before merging. |
 
-## 11. Questions for the owner
+## 11. The owner's answers (2026-12-21)
 
-1. **Should step 1 have to-dos without a page** ("Pay the water bill" typed in
-   the sidebar), or only reminders on pages? *Recommended: both.* It is the
-   same row with no page and costs nothing more; without it, a quick to-do
-   needs a page first.
-2. **Should email be on or off for a new reminder?** *Recommended: off, with
-   "Also send me an email" in the picker remembered as the person's
-   preference.* In-app is always on; fewer emails keep the site's mail
-   reputation and queue free, and the person turns it on once.
-3. **Should the to-do list show every organisation's to-dos together, or only
-   the current organisation's?** *Recommended: together, each labelled with
-   its space, with a filter by organisation when the person is in more than
-   one.* A to-do belongs to the person, not to the organisation (owner,
-   2026-11-29); a session limited to one organisation by its single sign-on
-   still sees only that one.
+The three questions of this design were answered on 2026-12-21; the sections
+above are written to match.
+
+1. **To-dos without a page: yes.** "Pay the water bill" typed straight into the
+   sidebar is a to-do with no page, the same row.
+2. **Email for a new reminder: on by default** (the owner chose this over the
+   recommended "off"). It stays a per-reminder toggle ("Also send me an email");
+   the person's last choice is remembered as their preference `pb.todos.email`
+   (default `true`). Email still goes only to a verified primary address and only
+   where the layered setting `todos.email` allows it.
+3. **The list shows every organisation's to-dos together**, each labelled with
+   its space, with a filter by organisation when the person is in more than one.
+   A session limited to one organisation by its single sign-on sees only that
+   organisation's to-dos.
