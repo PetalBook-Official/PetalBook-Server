@@ -123,7 +123,7 @@ attachment repositories and buckets, are referenced by the database and not
 copied: if that remote is lost, the backup cannot bring the content back.
 `create` writes to a file made beside its final name and moved into place when it
 is whole (nothing is left after an error or an interrupt), `-o -` streams to
-standard output, a directory gets a file named for the time, and `--force`
+standard output, a directory gets a file named for the time, and `--overwrite`
 replaces an existing file. It runs at the lowest priority and rests between
 chunks (`--fast` turns that off).
 

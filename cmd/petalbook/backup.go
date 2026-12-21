@@ -63,14 +63,14 @@ func newBackupCreate() *cobra.Command {
 	var (
 		data, database, out string
 		offline, fast       bool
-		force, quiet        bool
+		overwrite, quiet        bool
 		lockWait            time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "create --data DIR -o FILE|DIR|-",
 		Short: "Make a backup of a data directory",
 		Long: `Make a backup of the data directory DIR. -o gives a file (it must not exist unless
---force), a directory (a file named petalbook-backup-<time>.zip is made in it), or
+--overwrite), a directory (a file named petalbook-backup-<time>.zip is made in it), or
 - for standard output. The file is made beside its final name and moved into place
 only when it is whole; on an error or an interrupt nothing is left. A cut-off
 stream on standard output has no end and is refused by "backup verify".
@@ -83,7 +83,7 @@ The file holds the server's secret key and is not encrypted: see "petalbook back
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signalContext(cmd)
 			defer stop()
-			o := backup.CreateOptions{Data: data, Database: database, Out: out, Stdout: cmd.OutOrStdout(), Force: force,
+			o := backup.CreateOptions{Data: data, Database: database, Out: out, Stdout: cmd.OutOrStdout(), Overwrite: overwrite,
 				Offline: offline, LockWait: lockWait, Fast: fast, Version: version}
 			if !quiet {
 				o.Progress = cmd.ErrOrStderr()
@@ -98,7 +98,7 @@ The file holds the server's secret key and is not encrypted: see "petalbook back
 	cmd.Flags().BoolVar(&offline, "offline", false, "take the data lock first: fails while a server runs, and refuses spaces a crash left uncommitted changes in")
 	cmd.Flags().DurationVar(&lockWait, "lock-wait", 0, "with --offline, how long to wait for the lock (0: do not wait)")
 	cmd.Flags().BoolVar(&fast, "fast", false, "do not rest between chunks (for a quiet machine or a maintenance window)")
-	cmd.Flags().BoolVar(&force, "force", false, "replace the file if it exists")
+	cmd.Flags().BoolVar(&overwrite, "overwrite", false, "replace the file if it exists")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "no progress and no summary")
 	cmd.MarkFlagRequired("data")
 	cmd.MarkFlagRequired("output")

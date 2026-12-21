@@ -152,12 +152,12 @@ type output struct {
 	f     *os.File // nil for a stream
 	tmp   string
 	final string
-	force bool
+	overwrite bool
 }
 
 // openOutput prepares the output. out is "-" (the stream given), a directory (a
 // file named for the time is made in it) or a path.
-func openOutput(out string, stream io.Writer, force bool, now time.Time) (*output, error) {
+func openOutput(out string, stream io.Writer, overwrite bool, now time.Time) (*output, error) {
 	if out == "-" {
 		if stream == nil {
 			stream = os.Stdout
@@ -168,8 +168,8 @@ func openOutput(out string, stream io.Writer, force bool, now time.Time) (*outpu
 	if fi, err := os.Stat(out); err == nil && fi.IsDir() {
 		final = filepath.Join(out, "petalbook-backup-"+now.UTC().Format("20060102T150405Z")+".zip")
 	}
-	if _, err := os.Lstat(final); err == nil && !force {
-		return nil, fmt.Errorf("%s exists: use --force to replace it", final)
+	if _, err := os.Lstat(final); err == nil && !overwrite {
+		return nil, fmt.Errorf("%s exists: use --overwrite to replace it", final)
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
@@ -186,7 +186,7 @@ func openOutput(out string, stream io.Writer, force bool, now time.Time) (*outpu
 	if err != nil {
 		return nil, err
 	}
-	return &output{w: f, f: f, tmp: tmp, final: final, force: force}, nil
+	return &output{w: f, f: f, tmp: tmp, final: final, overwrite: overwrite}, nil
 }
 
 // commit makes the file whole and puts it at its final name.
@@ -201,12 +201,12 @@ func (o *output) commit() error {
 		return err
 	}
 	o.f = nil
-	if !o.force {
+	if !o.overwrite {
 		// Not replacing: a file that appeared meanwhile is kept.
 		if err := os.Link(o.tmp, o.final); err == nil {
 			os.Remove(o.tmp)
 		} else if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%s exists: use --force to replace it", o.final)
+			return fmt.Errorf("%s exists: use --overwrite to replace it", o.final)
 		} else if err := os.Rename(o.tmp, o.final); err != nil { // no hard links here
 			return err
 		}

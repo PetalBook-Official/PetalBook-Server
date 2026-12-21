@@ -252,12 +252,12 @@ func TestBackupOfflineAndRefusals(t *testing.T) {
 	if out, err := run(t, "backup", "create", "--data", s.data, "-o", file, "--offline", "--lock-wait", "10s", "--fast", "--quiet"); err != nil || out != "" {
 		t.Fatalf("offline after stop: %v %q", err, out)
 	}
-	// An existing file is not replaced without --force.
-	if _, err := run(t, "backup", "create", "--data", s.data, "-o", file, "--fast", "--quiet"); err == nil || !strings.Contains(err.Error(), "--force") {
+	// An existing file is not replaced without --overwrite.
+	if _, err := run(t, "backup", "create", "--data", s.data, "-o", file, "--fast", "--quiet"); err == nil || !strings.Contains(err.Error(), "--overwrite") {
 		t.Errorf("existing file: %v", err)
 	}
-	if _, err := run(t, "backup", "create", "--data", s.data, "-o", file, "--fast", "--quiet", "--force"); err != nil {
-		t.Errorf("--force: %v", err)
+	if _, err := run(t, "backup", "create", "--data", s.data, "-o", file, "--fast", "--quiet", "--overwrite"); err != nil {
+		t.Errorf("--overwrite: %v", err)
 	}
 	// A directory that is not a data directory: nothing is made in it.
 	empty := tempDir(t)

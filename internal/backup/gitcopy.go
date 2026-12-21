@@ -17,11 +17,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/lowprio"
 )
 
@@ -208,52 +207,15 @@ func copyRepo(ctx context.Context, out entrySink, cp *copier, gitDir, prefix str
 	return info, nil
 }
 
-// git runs git on a Git directory and returns what it printed.
-func git(ctx context.Context, gitDir string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir", gitDir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return out, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return out, nil
-}
-
+// captureRefs reads the refs and HEAD by git (Core's gitstore): it copes with a
+// ref that moves, and with packed-refs. HEAD is taken from the refs read, which
+// keeps the two the same when a commit lands between the reads.
 func captureRefs(ctx context.Context, gitDir string, info *RepoInfo) error {
-	out, err := git(ctx, gitDir, "for-each-ref", "--format=%(objectname) %(refname)")
+	snap, err := gitstore.New(gitstore.Options{Dir: gitDir}).SnapshotRefs(ctx)
 	if err != nil {
 		return err
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
-			continue
-		}
-		oid, name, ok := strings.Cut(line, " ")
-		if !ok {
-			return fmt.Errorf("unexpected line from for-each-ref: %q", line)
-		}
-		info.Refs = append(info.Refs, [2]string{name, oid})
-	}
-	sort.Slice(info.Refs, func(i, j int) bool { return info.Refs[i][0] < info.Refs[j][0] })
-	// HEAD: the branch it names (and what the refs just read say it is), or else
-	// the commit it points to. Taking it from the refs keeps the two the same
-	// when a commit lands between the reads.
-	if out, err := git(ctx, gitDir, "symbolic-ref", "-q", "HEAD"); err == nil {
-		info.HeadRef = strings.TrimSpace(string(out))
-		for _, r := range info.Refs {
-			if r[0] == info.HeadRef {
-				info.HeadOID = r[1]
-			}
-		}
-		return nil
-	}
-	out, err = git(ctx, gitDir, "rev-parse", "-q", "--verify", "HEAD")
-	if err != nil {
-		return fmt.Errorf("HEAD names nothing: %w", err)
-	}
-	info.HeadOID = strings.TrimSpace(string(out))
+	info.Refs, info.HeadRef, info.HeadOID = snap.Refs, snap.HeadRef, snap.HeadOID
 	return nil
 }
 

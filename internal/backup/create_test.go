@@ -96,16 +96,16 @@ func TestCreateOutputRules(t *testing.T) {
 	if _, err := Create(context.Background(), s.options(out)); err != nil {
 		t.Fatal(err)
 	}
-	// An existing file is refused, and left alone, unless --force.
+	// An existing file is refused, and left alone, unless --overwrite.
 	before, _ := os.ReadFile(out)
-	if _, err := Create(context.Background(), s.options(out)); err == nil || !strings.Contains(err.Error(), "--force") {
+	if _, err := Create(context.Background(), s.options(out)); err == nil || !strings.Contains(err.Error(), "--overwrite") {
 		t.Fatalf("existing file: %v", err)
 	}
 	if after, _ := os.ReadFile(out); !bytes.Equal(before, after) {
 		t.Error("the existing file changed")
 	}
 	o := s.options(out)
-	o.Force = true
+	o.Overwrite = true
 	if _, err := Create(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}

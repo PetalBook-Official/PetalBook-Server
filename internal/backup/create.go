@@ -35,8 +35,8 @@ type CreateOptions struct {
 	// for Stdout.
 	Out    string
 	Stdout io.Writer
-	// Force replaces an existing file at Out.
-	Force bool
+	// Overwrite replaces an existing file at Out.
+	Overwrite bool
 	// Offline takes the data lock first (so that no server runs) and refuses a
 	// space with changes that were not yet committed.
 	Offline  bool
@@ -122,7 +122,7 @@ func Create(ctx context.Context, o CreateOptions) (*Manifest, error) {
 		warnings = append(warnings, "the data directory has no "+secret.FileName+" and "+secret.EnvKey+" is not set in this environment: the backup holds no key. If the server runs with "+secret.EnvKey+" set, that value is not in the backup; keep it apart, a restore needs it")
 	}
 	started := o.Now()
-	out, err := openOutput(o.Out, o.Stdout, o.Force, started)
+	out, err := openOutput(o.Out, o.Stdout, o.Overwrite, started)
 	if err != nil {
 		return nil, err
 	}

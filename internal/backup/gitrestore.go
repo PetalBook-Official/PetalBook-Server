@@ -9,10 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"petalbook.app/core/engine/gitstore"
 )
 
 // repoSource is where a repository's entries are read from: rel names are the
@@ -59,16 +60,22 @@ func restoreRepo(ctx context.Context, dir string, info *RepoInfo, src repoSource
 			return err
 		}
 	}
-	initArgs := []string{"init", "-q"}
+	// Every git command of a restore is run by Core's gitstore: it makes the
+	// repository, reads the copied config and keeps only the keys it allows, and
+	// runs no program that config names.
+	repo := gitstore.New(gitstore.Options{Dir: dir})
+	var err error
 	if bytes.Contains(bytes.ToLower(cfg), []byte("objectformat = sha256")) {
-		initArgs = append(initArgs, "--object-format=sha256")
+		err = repo.InitSHA256(ctx, "main")
+	} else {
+		err = repo.Init(ctx, "main")
 	}
-	if _, err := runGit(ctx, dir, nil, append(initArgs, ".")...); err != nil {
+	if err != nil {
 		return err
 	}
 	gitDir := filepath.Join(dir, ".git")
 	if cfg != nil {
-		if err := writeSafeConfig(ctx, dir, gitDir, cfg); err != nil {
+		if err := repo.RestoreConfig(ctx, cfg); err != nil {
 			return err
 		}
 	}
@@ -120,32 +127,16 @@ func restoreRepo(ctx context.Context, dir string, info *RepoInfo, src repoSource
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(info.Refs) > 0 {
-		var in bytes.Buffer
-		for _, o := range info.Refs {
-			fmt.Fprintf(&in, "create %s %s\n", o[0], o[1])
-		}
-		if _, err := runGit(ctx, dir, &in, "update-ref", "--stdin"); err != nil {
-			return err
-		}
-	}
-	switch {
-	case info.HeadRef != "":
-		if _, err := runGit(ctx, dir, nil, "symbolic-ref", "HEAD", info.HeadRef); err != nil {
-			return err
-		}
-	case info.HeadOID != "":
-		if _, err := runGit(ctx, dir, nil, "update-ref", "--no-deref", "HEAD", info.HeadOID); err != nil {
-			return err
-		}
+	if err := repo.RestoreRefs(ctx, gitstore.RefSnapshot{Refs: info.Refs, HeadRef: info.HeadRef, HeadOID: info.HeadOID}); err != nil {
+		return err
 	}
 	if info.HeadOID != "" {
-		if _, err := runGit(ctx, dir, nil, "reset", "--hard", "-q"); err != nil {
+		if err := repo.ResetHard(ctx, info.HeadOID); err != nil {
 			return err
 		}
 	}
 	if !noFsck {
-		if _, err := runGit(ctx, dir, nil, "fsck", "--connectivity-only", "--no-dangling"); err != nil {
+		if err := repo.CheckConnectivity(ctx); err != nil {
 			return fmt.Errorf("%s does not pass git fsck: %w", info.Prefix, err)
 		}
 	}
@@ -163,23 +154,6 @@ func readAll(src repoSource, rel string) ([]byte, error) {
 		err = fmt.Errorf("%s is larger than 1 MiB", rel)
 	}
 	return data, err
-}
-
-// runGit runs git in the work tree dir, with nothing from the user's or the
-// system's configuration, and with no program the repository's own config could
-// name (a file system monitor, hooks).
-func runGit(ctx context.Context, dir string, stdin io.Reader, args ...string) (string, error) {
-	full := append([]string{"-C", dir, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never"}, args...)
-	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
-	cmd.Stdin = stdin
-	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return out.String(), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return out.String(), nil
 }
 
 // unpackLoose reads the loose entry and writes each object as a loose file.
@@ -242,68 +216,4 @@ func writeFileFrom(path string, r io.Reader, mode os.FileMode) error {
 		return err
 	}
 	return f.Close()
-}
-
-// safeConfigKey says whether a key of a copied config is one a restore keeps: the
-// format of the repository, the remotes with the settings of a partial clone, and
-// what a branch follows. Everything else (a work tree elsewhere, filters, hooks,
-// aliases, includes, commands) is left out: the server passes what it needs on
-// each command.
-func safeConfigKey(key, value string) bool {
-	switch {
-	case key == "core.repositoryformatversion":
-		return true
-	case strings.HasPrefix(key, "extensions."):
-		return key != "extensions.refstorage" && key != "extensions.worktreeconfig"
-	}
-	parts := strings.Split(key, ".")
-	if len(parts) < 3 {
-		return false
-	}
-	last := parts[len(parts)-1]
-	switch parts[0] {
-	case "remote":
-		switch last {
-		case "fetch", "promisor", "partialclonefilter":
-			return true
-		case "url":
-			// A transport that runs a program (ext::, fd::) is not a place to fetch from.
-			return !strings.Contains(value, "::")
-		}
-	case "branch":
-		return last == "remote" || last == "merge"
-	}
-	return false
-}
-
-// writeSafeConfig writes the whitelisted keys of the copied config into the new
-// repository's own, which git init made.
-func writeSafeConfig(ctx context.Context, dir, gitDir string, cfg []byte) error {
-	src := filepath.Join(gitDir, "config.copied")
-	if err := os.WriteFile(src, cfg, 0o600); err != nil {
-		return err
-	}
-	defer os.Remove(src)
-	// The copy is only read as a list of keys: with no include, so nothing outside it is read.
-	out, err := runGit(ctx, dir, nil, "config", "--file", src, "--no-includes", "--list", "-z")
-	if err != nil {
-		return fmt.Errorf("the copied git config is not readable: %w", err)
-	}
-	for _, rec := range strings.Split(out, "\x00") {
-		if rec == "" {
-			continue
-		}
-		key, value, _ := strings.Cut(rec, "\n")
-		if !safeConfigKey(key, value) || strings.ContainsAny(key, " \t") {
-			continue
-		}
-		verb := "--add"
-		if strings.HasPrefix(key, "core.") || strings.HasPrefix(key, "extensions.") {
-			verb = "--replace-all" // set once: git init has made the key already
-		}
-		if _, err := runGit(ctx, dir, nil, "config", "--local", verb, key, value); err != nil {
-			return err
-		}
-	}
-	return nil
 }
