@@ -770,7 +770,7 @@ func (r *Runner) dispatch() error {
 		if r.afterClaim != nil {
 			r.afterClaim(j.ID)
 		}
-		j.State, j.Runner, j.Attempt, j.Started, j.Updated = store.JobRunning, r.opt.ID, j.Attempt+1, now, now
+		j.State, j.Runner, j.Attempt, j.Started, j.Updated, j.Progressed = store.JobRunning, r.opt.ID, j.Attempt+1, now, now, now
 		r.start(h, j, cl, queues)
 	}
 	return failed
@@ -1113,11 +1113,12 @@ func (p *Progress) maybeFlush() {
 		return
 	}
 	p.lastFlush, p.unflushed = now, 0
+	p.job.Progressed = now
 	j := p.job
 	j.Failed = append([]store.JobFailure(nil), p.job.Failed...)
 	p.mu.Unlock()
 	err := p.r.write(&j, store.JobRunning, func() error {
-		return store.JobProgress(context.Background(), p.r.opt.Store.Q(), j.ID, j.Done, j.BytesDone, j.Failed)
+		return store.JobProgress(context.Background(), p.r.opt.Store.Q(), j.ID, j.Done, j.BytesDone, j.Failed, now)
 	})
 	if err != nil {
 		p.mu.Lock()

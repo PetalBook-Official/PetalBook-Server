@@ -1855,7 +1855,9 @@ CREATE TABLE jobs (
   created      BIGINT NOT NULL,
   started      BIGINT NOT NULL DEFAULT 0,
   updated      BIGINT NOT NULL,
-  expires      BIGINT NOT NULL DEFAULT 0
+  expires      BIGINT NOT NULL DEFAULT 0,
+  -- When the progress of a running job was last written (0 until it is claimed).
+  progressed   BIGINT NOT NULL DEFAULT 0
 );
 -- The runner's scans (at start, and when it is woken) read the active jobs only.
 CREATE INDEX jobs_active ON jobs(state, created, id) WHERE state IN ('queued', 'running');

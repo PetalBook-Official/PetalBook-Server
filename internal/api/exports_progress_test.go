@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -10,6 +11,28 @@ import (
 // An export shows its state to whoever may see it; its progress (counts, bytes, a bar) and how it
 // waits are the site administrators' alone, also when one looks at a single tenant. Enforced here,
 // not in the page.
+
+func rfc3339Of(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// exportsSettled waits until the exports the fixture started have ended, so that the ones a test inserts are all
+// that is queued or running.
+func exportsSettled(t *testing.T, c *client) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		busy := false
+		for _, it := range c.do("GET", "/api/admin/exports", nil).want(t, 200, "").body["items"].([]any) {
+			if st := it.(map[string]any)["state"]; st == "queued" || st == "running" {
+				busy = true
+			}
+		}
+		if !busy {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the exports of the fixture did not end")
+}
 
 func zeroProgress(t *testing.T, who string, e map[string]any) {
 	t.Helper()
@@ -27,12 +50,19 @@ func TestOnlyASiteAdministratorSeesTheProgressOfAnExport(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newMyExFx(t, a)
+		exportsSettled(t, f.root)
 		admA := f.userAdmA(t, a)
 		started := a.clock.Now()
 		running := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: admA, MadeByName: "adm-a", Capacity: "tenant_admin", Params: adminParams(f.spaceA),
-			State: store.JobRunning, Total: 4, Done: 2, BytesDone: 900, Attempt: 2, Started: started})
+			State: store.JobRunning, Total: 4, Done: 2, BytesDone: 900, Attempt: 2, Started: started, Progressed: started.Add(30 * time.Second)})
+		// A job that has been claimed was last updated after it was created.
+		if _, err := a.st.Q().Exec(context.Background(), `UPDATE jobs SET updated = updated + 10000 WHERE id = ?`, running); err != nil {
+			t.Fatal(err)
+		}
+		// Each job is asked at its own time: the order of the queue is the order of Created.
 		a.clock.Advance(time.Second)
 		queued := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: admA, MadeByName: "adm-a", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobQueued})
+		a.clock.Advance(time.Second)
 		mine := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userA, MadeByName: "mem-a", Capacity: store.MemberCapacity, Params: memberParams(f.spaceA),
 			State: store.JobRunning, Total: 3, Done: 1, BytesDone: 500, Attempt: 1, Started: started})
 
@@ -50,7 +80,7 @@ func TestOnlyASiteAdministratorSeesTheProgressOfAnExport(t *testing.T) {
 				t.Fatalf("%s does not see the progress: %v", name, row)
 			}
 			d, _ := row["detail"].(map[string]any)
-			if d == nil || d["attempt"] != float64(2) || d["started"] == "" || d["updated"] == "" {
+			if d == nil || d["attempt"] != float64(2) || d["started"] == "" || d["progressed"] != rfc3339Of(started.Add(30*time.Second)) {
 				t.Fatalf("%s: detail of a running export: %v", name, row["detail"])
 			}
 		}
@@ -85,6 +115,14 @@ func TestOnlyASiteAdministratorSeesTheProgressOfAnExport(t *testing.T) {
 			t.Fatalf("the site administrator does not see the job's progress: %v", sj)
 		}
 
+		// The job's times are the site's too while it is made: a tenant administrator gets the creation time as `updated`.
+		if j["updated"] != j["created"] {
+			t.Fatalf("a tenant administrator reads when the export last moved: %v", j)
+		}
+		if sj["updated"] == sj["created"] {
+			t.Fatalf("the site administrator reads the job's own times: %v", sj)
+		}
+
 		// The person sees the state of their own, and no bytes.
 		r := myExport(t, f.memA, mine)
 		if r["state"] != "running" || r["bytes"] != float64(0) {
@@ -102,6 +140,7 @@ func TestAReadyExportKeepsItsSizeForEveryone(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newMyExFx(t, a)
+		exportsSettled(t, f.root)
 		id := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userAdmA(t, a), Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobDone, Total: 1, Done: 1, BytesDone: 321, Expires: a.clock.Now().Add(time.Hour)})
 		for name, c := range map[string]*client{"site": f.root, "tenant": f.admA} {
 			if row := exportRow(t, c, id); row == nil || row["state"] != "ready" || row["bytes"] != float64(321) {
@@ -114,6 +153,47 @@ func TestAReadyExportKeepsItsSizeForEveryone(t *testing.T) {
 			if j["bytesDone"] != float64(321) {
 				t.Fatalf("%s: the job keeps the final size: %v", name, j)
 			}
+		}
+	})
+}
+
+// An export waits in the lane of its own kind: a person's exports have a slot and the administration's another, so
+// what is ahead of one is counted in its lane only, and the order is the order of creation.
+func TestWhatIsAheadOfAnExportIsCountedInItsOwnLane(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		exportsSettled(t, f.root)
+		admA := f.userAdmA(t, a)
+		var admin []string
+		for i := 0; i < 3; i++ {
+			a.clock.Advance(time.Second)
+			admin = append(admin, a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: admA, Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobQueued}))
+			a.clock.Advance(time.Second)
+			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userA, Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
+		}
+		for i, id := range admin {
+			w := exportRow(t, f.root, id)["detail"].(map[string]any)["waiting"].(map[string]any)
+			if w["ahead"] != float64(i) {
+				t.Fatalf("export %d of the administration has %v ahead, want %d: %v", i, w["ahead"], i, w)
+			}
+		}
+	})
+}
+
+// The history of a space is taken by a holder of the export key across the whole site, as before: acting inside one
+// tenant does not widen it.
+func TestAnExportOfTheHistoryStaysWithTheSitesAdministratorWhoHoldsTheKeyAcrossTheSite(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		exportsSettled(t, f.root)
+		body := map[string]any{"spaces": []string{f.spaceA}, "history": true}
+		f.admA.do("POST", "/api/admin/exports", body).want(t, 403, "forbidden")
+		in := []string{scopeHeader, "tenant:" + f.tenA}
+		f.root.do("POST", "/api/admin/exports", body, in...).want(t, 403, "forbidden")
+		if r := f.root.do("POST", "/api/admin/exports", body); r.body["error"] == "forbidden" {
+			t.Fatalf("at the site the history is refused too: %d %v", r.code, r.body)
 		}
 	})
 }

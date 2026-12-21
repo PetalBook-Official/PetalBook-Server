@@ -69,6 +69,10 @@ func (c *call) jobOf(j *store.Job) jobResp {
 		if j.State != store.JobDone {
 			out.BytesDone = 0
 		}
+		if j.State == store.JobQueued || j.State == store.JobRunning {
+			// While it is made, when it started and last moved are the site's too.
+			out.Updated = out.Created
+		}
 	}
 	return out
 }

@@ -52,12 +52,13 @@ type exportResp struct {
 }
 
 // exportDetail is what a site administrator is told of an export that is not yet made:
-// when it started ("" while queued), when its progress was last written, which attempt
+// when it started ("" while queued), when it last wrote progress, which attempt
 // it is, and, while queued, why it waits; while running, whether it is held.
 type exportDetail struct {
 	Started string `json:"started"`
-	Updated string `json:"updated"`
-	Attempt int    `json:"attempt"`
+	// Progressed is when the export last wrote progress ("" while queued): what "no progress for N minutes" reads.
+	Progressed string `json:"progressed"`
+	Attempt    int    `json:"attempt"`
 	// Paused is "disk" (the data disk is below its reserve: nothing is written) or "load"
 	// (the machine is busier than its processors: the export rests longer), else "".
 	Paused string `json:"paused"`
@@ -104,11 +105,15 @@ func (s *server) exportViewOf(c *call, rows []*store.Job) (*exportView, error) {
 	return v, nil
 }
 
-// ahead counts the exports that were asked before j and are still queued or running.
+// lane is the queue an export waits in: a person's own exports have a slot (jobs.ExportLow) and the
+// administration's another (jobs.ExportLowAdmin), see spaces.exportKind.ClassOf.
+func exportLane(j *store.Job) bool { return j.Capacity == store.MemberCapacity }
+
+// ahead counts the exports of j's own lane that were asked before it and are still queued or running.
 func (v *exportView) ahead(j *store.Job) int {
 	n := 0
 	for _, a := range v.active {
-		if a.Kind == store.JobExport && a.ID != j.ID && (a.Created.Before(j.Created) || (a.Created.Equal(j.Created) && a.ID < j.ID)) {
+		if a.Kind == store.JobExport && exportLane(a) == exportLane(j) && a.ID != j.ID && (a.Created.Before(j.Created) || (a.Created.Equal(j.Created) && a.ID < j.ID)) {
 			n++
 		}
 	}
@@ -116,7 +121,10 @@ func (v *exportView) ahead(j *store.Job) int {
 }
 
 func (v *exportView) detailOf(j *store.Job) *exportDetail {
-	d := &exportDetail{Updated: rfc3339(j.Updated), Attempt: j.Attempt}
+	d := &exportDetail{Attempt: j.Attempt}
+	if !j.Progressed.IsZero() {
+		d.Progressed = rfc3339(j.Progressed)
+	}
 	if !j.Started.IsZero() {
 		d.Started = rfc3339(j.Started)
 	}
@@ -243,7 +251,7 @@ func (s *server) adminCreateExport(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Name from 1 to "+strconv.Itoa(maxConfirmIDs)+" spaces or recycle items to export.")
 		return
 	}
-	if req.History && !c.siteAdminView() {
+	if req.History && !c.siteWide(authz.TenantDataExport) {
 		writeError(c.w, http.StatusForbidden, "forbidden", "Only an administrator of the whole server may export the history.")
 		return
 	}
