@@ -381,3 +381,29 @@ func TestAnAccountIsCoveredInEveryOrganisationOfThePerson(t *testing.T) {
 		}
 	})
 }
+
+// A role whose id is taken is refused with the database's unique violation, not as a name already taken: the API
+// answers ErrRoleExists with 409 role_exists, which would send the person to rename a role whose name is free. A
+// violation of the name's own index (two writes of one name at once) is ErrRoleExists.
+func TestATakenRoleIDIsNotATakenName(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		orgWithPeople(t, st, tenB, 1)
+		if err := st.CreateRole(ctx, everything(), newRole("RSAME", tenB, "First")); err != nil {
+			t.Fatal(err)
+		}
+		err := st.CreateRole(ctx, everything(), newRole("RSAME", tenB, "Second"))
+		if errors.Is(err, store.ErrRoleExists) || !store.IsUnique(err) {
+			t.Fatalf("a taken id: %v, want the unique violation of the id", err)
+		}
+		if err := store.RoleNameClash(err); errors.Is(err, store.ErrRoleExists) {
+			t.Fatalf("a taken id is reported as a taken name")
+		}
+		// The name's index, met by a write that did not look first.
+		_, err = st.Q().Exec(ctx, `INSERT INTO roles(id, tenant_id, scope, name, name_key, description, keys, ceiling, created, updated) VALUES (?, ?, ?, ?, ?, '', '[]', '', 0, 0)`,
+			"ROTHER", tenB, store.RoleScopeTenant, "FIRST", store.FoldName("FIRST"))
+		if !store.IsUnique(err) || !errors.Is(store.RoleNameClash(err), store.ErrRoleExists) {
+			t.Fatalf("a taken name: %v", err)
+		}
+	})
+}

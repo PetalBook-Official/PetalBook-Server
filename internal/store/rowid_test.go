@@ -32,12 +32,12 @@ func TestJobsMadeInOneSecondDoNotCollide(t *testing.T) {
 }
 
 // A million ids of one second are all different.
-func TestNewJobIDIsUniqueWithinASecond(t *testing.T) {
+func TestNewRowIDIsUniqueWithinASecond(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
 	seen := make(map[string]struct{}, 1_000_000)
 	for i := range 1_000_000 {
-		id := store.NewJobID(now)
+		id := store.NewRowID(now)
 		if _, dup := seen[id]; dup {
 			t.Fatalf("id %s repeated at call %d", id, i)
 		}
@@ -45,11 +45,12 @@ func TestNewJobIDIsUniqueWithinASecond(t *testing.T) {
 	}
 }
 
-// Job ids sort by creation time, and are made of letters and digits only.
-func TestJobIDsSortByAgeAndAreURLSafe(t *testing.T) {
+// Row ids, job ids among them, sort by creation time, and are made of letters
+// and digits only.
+func TestRowIDsSortByAgeAndAreURLSafe(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
-	a, b := store.NewJobID(t0), store.NewJobID(t0.Add(time.Second))
+	a, b := store.NewRowID(t0), store.NewJobID(t0.Add(time.Second))
 	if a >= b {
 		t.Fatalf("%s should sort before %s", a, b)
 	}

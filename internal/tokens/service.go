@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -363,7 +362,7 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (store.APIToken, s
 		p.TenantID = store.DefaultTenantID
 	}
 	now := s.now().UTC().Truncate(time.Millisecond)
-	t := store.APIToken{ID: page.NewID(now), UserID: p.UserID, TenantID: p.TenantID, Proof: p.Proof, Name: name, Prefix: ShownPrefix(secret), Hash: HashSecret(secret),
+	t := store.APIToken{ID: store.NewRowID(now), UserID: p.UserID, TenantID: p.TenantID, Proof: p.Proof, Name: name, Prefix: ShownPrefix(secret), Hash: HashSecret(secret),
 		Access: access, Created: now, Spaces: spaces}
 	if p.ExpiresIn > 0 {
 		t.Expires = now.Add(p.ExpiresIn)

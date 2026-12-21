@@ -324,17 +324,22 @@ func (s *server) adminCreateRole(c *call) {
 		scope = store.RoleScopeTenant
 	}
 	now := s.now()
-	r := store.Role{ID: page.NewID(now), TenantID: t, Scope: scope, Name: req.Name, Description: req.Description, Keys: req.Keys, Created: now, Updated: now}
+	r := store.Role{TenantID: t, Scope: scope, Name: req.Name, Description: req.Description, Keys: req.Keys, Created: now, Updated: now}
 	// The caller's cleaned name and description are what is stored and audited.
 	var err error
 	if r.Name, err = store.CleanRoleName(req.Name); err == nil {
 		r.Description, err = store.CleanRoleDescription(req.Description)
 	}
-	if err == nil {
+	// A role's id has a page id's shape (a space member's role is a built-in role's name or a page-shaped id), whose
+	// 20 random bits meet within a second often enough: the store reports a taken name as ErrRoleExists, so a unique
+	// violation left is a taken id, and a new one is tried.
+	for attempt := 0; err == nil; attempt++ {
+		r.ID = page.NewID(now)
 		err = s.opt.Store.CreateRole(c.r.Context(), c.p.Access, r)
-	}
-	if store.IsUnique(err) {
-		err = store.ErrRoleExists
+		if !store.IsUnique(err) || attempt >= 4 {
+			break
+		}
+		err = nil
 	}
 	if err != nil {
 		s.fail(c.w, err)
@@ -392,9 +397,7 @@ func (s *server) adminPatchRole(c *call) {
 		req.Description = &d
 	}
 	ch, err := s.opt.Store.ChangeRole(c.r.Context(), c.p.Access, t, c.r.PathValue("id"), req.Name, req.Description, keys, req.Keys != nil, s.now())
-	if store.IsUnique(err) {
-		err = store.ErrRoleExists
-	}
+	// The store reports a taken name as ErrRoleExists; any other unique violation (a taken id) is not one.
 	if errors.Is(err, store.ErrRoleInUse) {
 		// Adding space.manage to a role that spaces use would be a way round the takeover rule.
 		writeError(c.w, http.StatusConflict, "role_in_use", "Spaces already use this role, so it cannot be given the management of a space. Make a new role for that.")

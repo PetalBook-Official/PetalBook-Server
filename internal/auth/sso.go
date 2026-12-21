@@ -1407,7 +1407,7 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	err = store.InsertLink(ctx, s.st.Q(), store.Link{ID: s.newID(), ProviderID: rt.row.ID, UserID: userID, Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified,
+	err = store.InsertLink(ctx, s.st.Q(), store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: userID, Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified,
 		SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()})
 	switch {
 	case errors.Is(err, store.ErrLinkSubjectTaken):
@@ -1767,7 +1767,7 @@ func (s *Service) claimWaiting(ctx context.Context, rt *providerRT, c claimed, e
 		if err != nil || !ok {
 			return err
 		}
-		if err := store.InsertLink(ctx, q, store.Link{ID: s.newID(), ProviderID: rt.row.ID, UserID: u.ID, Subject: c.subject, Email: c.email, EmailTrusted: true,
+		if err := store.InsertLink(ctx, q, store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: u.ID, Subject: c.subject, Email: c.email, EmailTrusted: true,
 			SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()}); err != nil {
 			return err
 		}
