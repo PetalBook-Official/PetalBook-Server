@@ -975,24 +975,14 @@ func (s *Service) forgotFor(ctx context.Context, p ForgotParams, login string) e
 
 // canUsePassword says whether the account could sign in with a password: it
 // has one, and ssoOnly does not refuse it. A reset never adds a password the
-// person could not already use.
+// person could not already use, and never one beside a linked sign-in: an
+// account whose way in is a provider is told to sign in there.
 func (s *Service) canUsePassword(ctx context.Context, q store.Q, u store.User) (bool, error) {
 	if _, err := store.GetPasswordHash(ctx, q, u.ID); errors.Is(err, store.ErrNotFound) {
-		// An account an administrator made has none until its person uses the
-		// link it was given (still open), has no sign-in of any provider, and
-		// where no SSO is required for it, a password is one the person could
-		// use: a reset sets it.
-		open := 0
-		for _, kind := range []string{store.TokenWelcome, store.TokenWelcomeMail} {
-			n, err := store.CountEmailTokens(ctx, q, u.ID, kind, s.now())
-			if err != nil {
-				return false, err
-			}
-			open += n
-		}
-		if open == 0 {
-			return false, nil
-		}
+		// An account with no password and no sign-in of any provider (one an
+		// administrator made, whose link sets the first password; one made with a
+		// mailed code, which signs in by codes): where no SSO is required for it,
+		// a password is one the person could use, and a reset sets it.
 		if links, err := store.ListLinks(ctx, q, u.ID); err != nil || len(links) > 0 {
 			return false, err
 		}

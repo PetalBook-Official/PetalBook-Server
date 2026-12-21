@@ -146,8 +146,11 @@ func (s *server) getAuthProviders(c *call) {
 		// "Sign in with SSO" entry (/login/sso) is offered (3.6 d4).
 		IdentifierFirst bool `json:"identifierFirst"`
 		SSOEntry        bool `json:"ssoEntry"`
+		// EmailCode: the page offers signing in with a code mailed to the address
+		// (signin.emailCode on for the page's tenant, and mail enabled).
+		EmailCode bool `json:"emailCode"`
 	}{info.Providers, info.Mode, info.Local, info.SSO, info.Passkey, rules.PasswordOpen || s.auth.DomainJoinOpen(c.r.Context()), s.auth.MailEnabled(), s.auth.OrgCreation(c.r.Context()).Open,
-		info.IdentifierFirst, info.SSOEntry})
+		info.IdentifierFirst, info.SSOEntry, s.auth.EmailCodeOn(c.r.Context(), tenant)})
 }
 
 // discoverSSO is POST /api/auth/discover {"email"}: where the domain of the
