@@ -265,7 +265,8 @@ func (m *meter) drain(ctx context.Context) error {
 // flush writes what is pending, all sites in one transaction. What could not
 // be written is pending again, on the day it was counted. The end of ctx does
 // not stop a write: one cancelled while the database commits could be written
-// and pending as well. (A connection lost just then still can.)
+// and pending as well. (A connection lost
+// just then, or a commit longer than flushTime, still can.)
 func (m *meter) flush(ctx context.Context, st *store.Store) error {
 	m.flushMu.Lock()
 	defer m.flushMu.Unlock()
