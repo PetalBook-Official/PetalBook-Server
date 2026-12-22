@@ -71,33 +71,36 @@ type ProviderTemplate struct {
 	Region string `json:"region"`
 	// authMethods are how the token endpoint takes the client's credentials.
 	authMethods []string
+	// order is the provider's place in the list when the administrator gives none: Google first, Apple last, a provider
+	// that is not from a template (0) between them.
+	order int
 }
 
 var providerTemplates = []ProviderTemplate{
-	{ID: TemplateGoogle, Name: "Google", Kind: KindOIDC, Class: ClassSocial, Icon: "preset:google",
+	{ID: TemplateGoogle, order: -40, Name: "Google", Kind: KindOIDC, Class: ClassSocial, Icon: "preset:google",
 		Issuer:                "https://accounts.google.com",
 		AuthorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
 		TokenEndpoint:         "https://oauth2.googleapis.com/token",
 		JWKSURI:               "https://www.googleapis.com/oauth2/v3/certs",
 		Scopes:                []string{"openid", "email", "profile"}, Secret: "client", Common: true, Region: "global",
 		authMethods: []string{"client_secret_post", "client_secret_basic"}},
-	{ID: TemplateMicrosoft, Name: "Microsoft", Kind: KindOIDC, Class: ClassSocial, Icon: "preset:microsoft",
+	{ID: TemplateMicrosoft, order: -30, Name: "Microsoft", Kind: KindOIDC, Class: ClassSocial, Icon: "preset:microsoft",
 		Issuer:                "https://login.microsoftonline.com/" + tenantIDPlaceholder + "/v2.0",
 		AuthorizationEndpoint: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
 		TokenEndpoint:         "https://login.microsoftonline.com/common/oauth2/v2.0/token",
 		JWKSURI:               "https://login.microsoftonline.com/common/discovery/v2.0/keys",
 		Scopes:                []string{"openid", "email", "profile"}, Secret: "client", Common: true, Region: "global",
 		authMethods: []string{"client_secret_post", "client_secret_basic"}},
-	{ID: TemplateApple, Name: "Apple", Kind: KindOIDC, Class: ClassSocial, Icon: "preset:apple",
+	{ID: TemplateApple, order: 100, Name: "Apple", Kind: KindOIDC, Class: ClassSocial, Icon: "preset:apple",
 		Issuer:                "https://appleid.apple.com",
 		AuthorizationEndpoint: "https://appleid.apple.com/auth/authorize",
 		TokenEndpoint:         "https://appleid.apple.com/auth/token",
 		JWKSURI:               "https://appleid.apple.com/auth/keys",
 		Scopes:                []string{"openid", "email", "name"}, ResponseMode: "form_post", Secret: "apple", Common: true, Region: "global",
 		authMethods: []string{"client_secret_post"}},
-	{ID: TemplateGitHub, Name: "GitHub", Kind: KindGitHub, Class: ClassSocial, Icon: "preset:github",
+	{ID: TemplateGitHub, order: -20, Name: "GitHub", Kind: KindGitHub, Class: ClassSocial, Icon: "preset:github",
 		Issuer: "https://github.com", Scopes: []string{"read:user", "user:email"}, Secret: "client", Common: true, Region: "global"},
-	{ID: TemplateGitLabCom, Name: "GitLab.com", Kind: KindOIDC, Class: ClassSocial, Icon: "preset:gitlab",
+	{ID: TemplateGitLabCom, order: -10, Name: "GitLab.com", Kind: KindOIDC, Class: ClassSocial, Icon: "preset:gitlab",
 		Issuer:                "https://gitlab.com",
 		AuthorizationEndpoint: "https://gitlab.com/oauth/authorize",
 		TokenEndpoint:         "https://gitlab.com/oauth/token",

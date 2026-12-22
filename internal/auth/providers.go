@@ -964,6 +964,10 @@ func expandTemplate(in ProviderInput, tm ProviderTemplate) ProviderInput {
 		v := tm.Icon
 		in.Icon = &v
 	}
+	if in.Order == nil {
+		v := tm.order
+		in.Order = &v
+	}
 	if tm.Kind == KindGitHub && in.GitHub == nil {
 		base := tm.Issuer
 		in.GitHub = &GitHubInput{BaseURL: &base}
