@@ -512,7 +512,7 @@ func queryAdminSpaces(ctx context.Context, q Q, where, orderBy string, args []an
 		if lost > 0 {
 			s.RemoteLostAt = fromMS(lost)
 		}
-		s.Personal, s.Created, s.Disabled = personal.Valid, fromMS(created), disabled != 0
+		s.Personal, s.Created, s.Disabled, s.DisabledBy = personal.Valid, fromMS(created), disabled != 0, DisabledByOf(disabled)
 		// A space whose first measurement failed has a size_at (it was put at the
 		// back of the queue, see SkipSpaceSize) but no size: it is reported as
 		// not measured, both null, never a time with nothing measured.

@@ -19,6 +19,8 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	// The reminder of a to-do carries the plain address of a page or of the to-do list: no token, a link only of
 	// the kind keepableLink admits (TestOnlyPlainLinksAreKept).
 	want = append(want, mail.KindTodoReminder)
+	// The mail of reports carries no token or code: the address of the list of reports, and what was decided.
+	want = append(want, mail.KindReportReceived, mail.KindModerationNotice)
 	var got []string
 	for _, k := range mail.Kinds {
 		if mailKinds[k].durable {

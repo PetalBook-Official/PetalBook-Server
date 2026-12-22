@@ -22,6 +22,11 @@ import (
 // that gains a Scope, or is removed, must leave the list (the test says so), so
 // the list cannot grow stale.
 var scopeAllowlist = map[string]string{
+	// --- reports: the handler's scope is ReportViewer (who handles, and which organisation) ---
+	"AnyPublicSpace": "whether any space of the server is served publicly, for the site's administrators: one row, no content",
+	"ReportPeople":   "the names of the people a report the caller may read already names, by their ids",
+	"SendReport":     "locks the reporter's own user row, to count their day; what they report was read as they may see it",
+	"SoleSiteAdmin":  "whether the person is the site's only administrator: the administrators of the server, not of a tenant",
 	"SoleAdminOrgs": "one person's own memberships in every organization, by their id: the blockers of deleting their own account",
 	// --- to-dos: a person's own rows, bound to their user id; the organisation is only a filter on the spaces they are in ---
 	"InsertTodo": "locks and counts the rows of the person who owns the to-do (the user row), and nothing of another's",
@@ -390,6 +395,7 @@ var sqlTable = regexp.MustCompile(`(?is)\b(FROM|JOIN|INTO|UPDATE)\s+(users|space
 // (docs/api.md, "Deleting a user": a deleted person is invisible). A query on the
 // users table that does not say deleted_at is on this list with the reason.
 var deletedAllowlist = map[string]string{
+	"ReportPeople": "a report names a person who is in the recycle bin as before; a purged one has no id in it",
 	"addUsage":                "finds the tenant a person's usage row is under; a deleted person keeps their row until the purge",
 	"MembershipMismatches":    "the invariant covers every account that has a tenant, deleted ones included: their rows stay as they were",
 	"LinksWithoutMembership":  "the invariant covers every link of every person, deleted ones included: their rows stay as they were",

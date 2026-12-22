@@ -162,7 +162,7 @@ func TestScopeSeesOnlyItsTenant(t *testing.T) {
 			t.Fatalf("%v", have)
 		}
 		// Writes by id are scoped too.
-		if err := store.SetSpaceDisabled(ctx, q, inB, "Sa", true); !errors.Is(err, store.ErrNotFound) {
+		if err := store.SetSpaceDisabled(ctx, q, inB, "Sa", true, ""); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
 		if _, err := store.DeleteSpace(ctx, q, inB, "Sa"); !errors.Is(err, store.ErrNotFound) {

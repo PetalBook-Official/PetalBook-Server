@@ -12,6 +12,7 @@ import (
 	"petalbook.app/core/engine/sentence"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/pubsite"
@@ -212,6 +213,8 @@ type publishingResp struct {
 type takedownResp struct {
 	At     string `json:"at"`
 	Reason string `json:"reason"`
+	// By is "organisation" or "site": what the site took down only the site lifts.
+	By string `json:"by"`
 }
 
 type githubPagesResp struct {
@@ -308,7 +311,7 @@ func (s *server) answerPublishing(c *call, after string) {
 		out.URL = s.pub.BaseURL(tenant, sec.Slug) + "/"
 	}
 	if st.TakenDown != nil {
-		out.TakenDown = &takedownResp{At: rfc3339(time.UnixMilli(st.TakenDown.At).UTC()), Reason: st.TakenDown.Reason}
+		out.TakenDown = &takedownResp{At: rfc3339(time.UnixMilli(st.TakenDown.At).UTC()), Reason: st.TakenDown.Reason, By: st.TakenDown.Layer}
 	}
 	if sec.Slug != "" || out.GithubPages != nil {
 		pages, next, err := s.pub.List(ctx, c.sp, after)
@@ -460,7 +463,7 @@ func (s *server) adminTakedown(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	ok, err := s.pub.Takedown(ctx, row.ID, c.user().ID, reason)
+	ok, err := s.pub.Takedown(ctx, row.ID, c.user().ID, reason, c.decidesFor(authz.TenantSpacesManage))
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -495,7 +498,7 @@ func (s *server) adminLiftTakedown(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	ok, err := s.pub.Lift(ctx, row.ID)
+	ok, err := s.pub.Lift(ctx, row.ID, c.decidesFor(authz.TenantSpacesManage))
 	if err != nil {
 		s.fail(c.w, err)
 		return

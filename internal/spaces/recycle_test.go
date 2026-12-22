@@ -446,6 +446,7 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 			"public_redirects":     "the retired slugs of public pages: gone with them",
 			"pages_targets":        "who a GitHub Pages target belongs to, kept on purpose past the space (no foreign key): the sweep removes the files a binned, purged or deleted space published, and then forgets the target",
 			"pages_push":           "the state of the pushes to GitHub Pages: its public row goes with the space's name (see space_publish), so the next sweep of the pushes removes the files it had pushed; a restored space is made public again by its owners",
+			"reports":              "a report outlives the space it is about, its copy kept (no foreign key); it goes with its days",
 			"publish_takedowns":    "an administrator's takedown, kept on purpose with no foreign key and apart from space_publish: it survives the bin and a restore, and only the administrator lifts it",
 			"role_grants":          "a custom role held in a space names it with no foreign key, and is kept while the space is in the bin",
 			"tenant_move_after":    "what is left to do after a move between organisations: the job that moved the space does it, and a space in the bin needs none of it"}

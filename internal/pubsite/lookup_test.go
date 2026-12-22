@@ -23,7 +23,7 @@ func TestALookupInFlightDoesNotRestoreAPreTakedownRow(t *testing.T) {
 		s := New(Options{Store: st, Settings: settings.Of(st), DataDir: t.TempDir()})
 		s.afterQuery = func() {
 			s.afterQuery = nil
-			if _, err := s.Takedown(ctx, "S1", "A", "why"); err != nil {
+			if _, err := s.Takedown(ctx, "S1", "A", "why", ""); err != nil {
 				t.Error(err)
 			}
 		}

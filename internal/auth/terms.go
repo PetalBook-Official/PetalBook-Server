@@ -137,9 +137,8 @@ func (s *Service) TermsInForce(ctx context.Context, tenant string) ([]store.Term
 	if err != nil {
 		return nil, err
 	}
-	if site.Version != "" || site.TermsURL != "" || site.PrivacyURL != "" {
-		out = append(out, store.TermsAcceptance{Layer: store.SiteLayer, Version: site.Version, TermsURL: site.TermsURL, PrivacyURL: site.PrivacyURL, At: now})
-	}
+	// Also with nothing set: the row then stands for the content rules, and asks for nothing later.
+	out = append(out, store.TermsAcceptance{Layer: store.SiteLayer, Version: site.Version, TermsURL: site.TermsURL, PrivacyURL: site.PrivacyURL, At: now})
 	org, own, err := s.tenantTerms(ctx, tenant)
 	if err != nil {
 		return nil, err

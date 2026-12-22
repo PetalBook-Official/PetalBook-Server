@@ -876,6 +876,10 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 		if err := store.MoveFeedbackTenant(ctx, tx, src, dst); err != nil {
 			return err
 		}
+		// The files of copies that joining leaves unnamed go with the daily sweep.
+		if _, err := store.MoveReportsTenant(ctx, tx, src, dst); err != nil {
+			return err
+		}
 		return notify.WithAudit(ctx, tx, notify.TenantMerged, notify.Entry{
 			Actor: by, IP: mp.IP, Tenant: dst,
 			Detail: map[string]any{"from": src, "to": dst, "by": by, "name": s.tenantName(src), "people": moved, "job": j.ID},

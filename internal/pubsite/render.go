@@ -295,14 +295,14 @@ func (s *Service) write(ctx context.Context, sp *space.Space, site store.Publish
 		slugList = append(slugList, p.row.PageID+"="+p.slug)
 	}
 	sort.Strings(slugList)
-	cfgHash := hashOf(string(cfgJSON), s.root(site.Slug), s.staticRoot())
+	cfgHash := hashOf(string(cfgJSON), s.root(site.Slug), s.staticRoot(), s.reportAt(site.Slug, ""))
 	slugHash := hashOf(slugList...)
 	byID := map[string]string{}
 	for _, p := range pages {
 		byID[p.row.PageID] = p.slug
 	}
 	root := s.root(site.Slug)
-	siteView := publish.Site{Title: cfg.Title, Lang: spaceLang(cfg.Title, pages), Index: cfg.Index, ShowFolders: cfg.ShowFolders, Home: root + "/", Static: s.staticRoot()}
+	siteView := publish.Site{Title: cfg.Title, Lang: spaceLang(cfg.Title, pages), Index: cfg.Index, ShowFolders: cfg.ShowFolders, Home: root + "/", Static: s.staticRoot(), Report: s.reportAt(site.Slug, "")}
 	if siteView.Title == "" {
 		siteView.Title = site.Slug // never the space's own name: it is not public
 	}
@@ -336,7 +336,7 @@ func (s *Service) write(ctx context.Context, sp *space.Space, site store.Publish
 			stored[p.row.PageID] = true
 			continue
 		}
-		html, refs, linked := s.renderPage(sp, p, siteView, cfg, root, byID)
+		html, refs, linked := s.renderPage(sp, p, siteView, cfg, root, byID, s.reportAt(site.Slug, p.slug))
 		if next.Bytes+int64(len(html)) > s.opt.MaxBytes {
 			// An older rendering of newer content is not kept: the page is not served until it fits.
 			s.log.Warn("a public page does not fit the space's size limit and is not served", "space", site.SpaceID, "page", p.row.PageID)
@@ -388,7 +388,7 @@ func (s *Service) write(ctx context.Context, sp *space.Space, site store.Publish
 			home = nil
 		}
 		if home != nil {
-			html, _, _ = s.renderPage(sp, *home, siteView, cfg, root, byID)
+			html, _, _ = s.renderPage(sp, *home, siteView, cfg, root, byID, siteView.Report)
 		} else {
 			html = publish.Index(siteView, entries)
 		}
@@ -488,9 +488,9 @@ func (s *Service) optionsFor(p rendered, root string, byID map[string]string) pu
 	}
 }
 
-func (s *Service) renderPage(sp *space.Space, p rendered, site publish.Site, cfg space.PublishConfig, root string, byID map[string]string) (html []byte, refs []string, linked map[string]string) {
+func (s *Service) renderPage(sp *space.Space, p rendered, site publish.Site, cfg space.PublishConfig, root string, byID map[string]string, report string) (html []byte, refs []string, linked map[string]string) {
 	body := publish.Body(p.page.Body, s.optionsFor(p, root, byID))
-	v := publish.View{Title: p.title, Updated: p.page.Updated, Fields: publish.FieldsOf(p.page.Meta, cfg.Fields), Width: p.page.Meta.PageWidth(), Body: body}
+	v := publish.View{Title: p.title, Updated: p.page.Updated, Fields: publish.FieldsOf(p.page.Meta, cfg.Fields), Width: p.page.Meta.PageWidth(), Body: body, Report: report}
 	if p.page.LastEditor != nil {
 		v.Updated = p.page.LastEditor.At
 	}
@@ -618,4 +618,11 @@ func (s *Service) toldFailed(ctx context.Context, sp *space.Space, site store.Pu
 	if err != nil {
 		s.log.Warn("could not tell the owners that pages were not published", "space", site.SpaceID, "error", err)
 	}
+}
+
+// reportAt is the address where a public page is reported (Core's docs/api.md, "Reports and content rules"): the
+// app's page /report with the path of the page, /p/{space}/{page}, whichever host serves it; the list and the home
+// page are /p/{space}/.
+func (s *Service) reportAt(spaceSlug, pageSlug string) string {
+	return strings.TrimSuffix(s.opt.PublicURL, "/") + "/report?page=" + url.QueryEscape("/p/"+spaceSlug+"/"+pageSlug)
 }

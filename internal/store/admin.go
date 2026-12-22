@@ -21,6 +21,8 @@ type AdminSpace struct {
 	Inbox    string
 	Created  time.Time
 	Disabled bool
+	// DisabledBy is whose decision that was (ReportToOrganisation, ReportToSite), "" when not disabled.
+	DisabledBy string
 	// RemoteLostAt is when the space lost the GitHub access its remote synced
 	// through; zero if it never did. The grace period of
 	// the storage requirement starts again from it.
@@ -85,11 +87,51 @@ func GetAdminSpace(ctx context.Context, q Q, sc Scope, id string) (AdminSpace, e
 	return rows[0], nil
 }
 
-// SetSpaceDisabled stops or allows opening a space.
-func SetSpaceDisabled(ctx context.Context, q Q, sc Scope, id string, disabled bool) error {
+// The values of spaces.disabled; readers compare with 0.
+const (
+	SpaceDisabledByOrganisation = 1
+	SpaceDisabledBySite         = 2
+)
+
+// DisabledByOf is whose decision a value of spaces.disabled is, "" for a space that is not disabled.
+func DisabledByOf(v int64) string {
+	switch v {
+	case 0:
+		return ""
+	case SpaceDisabledBySite:
+		return ReportToSite
+	}
+	return ReportToOrganisation
+}
+
+// SetSpaceDisabled stops or allows opening a space. layer is whose decision it is: an organisation does not
+// enable a space the site disabled (ErrSiteDecision), and disabling one again leaves it the site's; the site
+// takes over an organisation's.
+func SetSpaceDisabled(ctx context.Context, q Q, sc Scope, id string, disabled bool, layer string) error {
+	site := layer == ReportToSite
 	cond, args := sc.spaceCond("tenant_id", "personal_of IS NULL")
-	res, err := q.Exec(ctx, `UPDATE spaces SET disabled = ? WHERE id = ? AND `+cond, append([]any{b2i(disabled), id}, args...)...)
-	return oneRow(res, err)
+	var set string
+	switch {
+	case !disabled:
+		set = "0"
+		if !site {
+			cond += ` AND disabled <> 2`
+		}
+	case site:
+		set = "2"
+	default:
+		set = "CASE WHEN disabled = 2 THEN 2 ELSE 1 END"
+	}
+	res, err := q.Exec(ctx, `UPDATE spaces SET disabled = `+set+` WHERE id = ? AND `+cond, append([]any{id}, args...)...)
+	err = oneRow(res, err)
+	if errors.Is(err, ErrNotFound) && !disabled && !site {
+		cond, args = sc.spaceCond("tenant_id", "personal_of IS NULL")
+		var v int64
+		if q.QueryRow(ctx, `SELECT disabled FROM spaces WHERE id = ? AND `+cond, append([]any{id}, args...)...).Scan(&v) == nil && v == SpaceDisabledBySite {
+			return ErrSiteDecision
+		}
+	}
+	return err
 }
 
 // DisabledSpaces lists the ids of the disabled spaces.

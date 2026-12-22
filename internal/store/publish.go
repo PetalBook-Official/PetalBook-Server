@@ -42,10 +42,12 @@ type PublishRow struct {
 	DownAt     int64 // ms; 0 when publishing is not taken down
 	DownBy     string
 	DownReason string
-	Github     GithubTarget
+	// DownLayer says whose takedown it is (ReportToOrganisation or ReportToSite).
+	DownLayer string
+	Github    GithubTarget
 }
 
-const publishCols = `p.space_id, p.slug, p.site, COALESCE(d.down_at, 0), COALESCE(d.down_by, ''), COALESCE(d.down_reason, ''), p.gh_repo, p.gh_branch, p.gh_via, p.gh_domain, p.gh_user`
+const publishCols = `p.space_id, p.slug, p.site, COALESCE(d.down_at, 0), COALESCE(d.down_by, ''), COALESCE(d.down_reason, ''), COALESCE(d.layer, ''), p.gh_repo, p.gh_branch, p.gh_via, p.gh_domain, p.gh_user`
 
 // publishFrom joins a space's row with its takedown, which is kept apart (publish_takedowns).
 const publishFrom = `space_publish p LEFT JOIN publish_takedowns d ON d.space_id = p.space_id`
@@ -63,7 +65,7 @@ func GetPublish(ctx context.Context, q Q, spaceID string) (PublishRow, error) {
 	var r PublishRow
 	var site int64
 	err := q.QueryRow(ctx, `SELECT `+publishCols+` FROM `+publishFrom+` WHERE p.space_id = ?`, spaceID).
-		Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User)
+		Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -87,7 +89,7 @@ func PublishOfSpace(ctx context.Context, q Q, spaceID string) (PublishSite, erro
 func scanSite(row *sql.Row) (PublishSite, error) {
 	var r PublishSite
 	var site, disabled, archived int64
-	err := row.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.Tenant, &disabled, &archived)
+	err := row.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.Tenant, &disabled, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -160,34 +162,59 @@ func putPublish(ctx context.Context, q Q, spaceID, slug string, site bool, gh Gi
 	return err
 }
 
+// ErrSiteDecision: an organisation tried to undo or repeat what the site did.
+var ErrSiteDecision = errors.New("store: the site decided this; only the site changes it")
+
 // SetTakedown records an administrator's takedown of a space's publishing,
 // also for a space with no public name. With at 0 it lifts one. Lifting reports
 // false for a space that has no takedown. The takedown is not a row of the
 // space's: leaving the recycle bin or saving publishing settings cannot clear it.
-func SetTakedown(ctx context.Context, q Q, spaceID string, at int64, by, reason string) (bool, error) {
+// layer is whose it is: what the site took down, an organisation neither lifts
+// nor repeats (ErrSiteDecision); the site takes over an organisation's.
+func SetTakedown(ctx context.Context, q Q, spaceID string, at int64, by, reason, layer string) (bool, error) {
+	site := layer == ReportToSite
+	if layer == "" {
+		layer = ReportToOrganisation
+	}
 	if at != 0 {
-		_, err := q.Exec(ctx, `INSERT INTO publish_takedowns(space_id, down_at, down_by, down_reason) VALUES (?, ?, ?, ?)
-			ON CONFLICT (space_id) DO UPDATE SET down_at = excluded.down_at, down_by = excluded.down_by, down_reason = excluded.down_reason`, spaceID, at, by, reason)
+		res, err := q.Exec(ctx, `INSERT INTO publish_takedowns(space_id, down_at, down_by, down_reason, layer) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (space_id) DO UPDATE SET down_at = excluded.down_at, down_by = excluded.down_by, down_reason = excluded.down_reason, layer = excluded.layer
+			WHERE publish_takedowns.layer <> 'site' OR excluded.layer = 'site'`, spaceID, at, by, reason, layer)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		if err == nil && n == 0 {
+			return false, ErrSiteDecision
+		}
 		return err == nil, err
 	}
-	res, err := q.Exec(ctx, `DELETE FROM publish_takedowns WHERE space_id = ?`, spaceID)
+	res, err := q.Exec(ctx, `DELETE FROM publish_takedowns WHERE space_id = ? AND (layer <> 'site' OR ? = 1)`, spaceID, b2i(site))
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil || n > 0 {
+		return n > 0, err
+	}
+	td, err := GetTakedown(ctx, q, spaceID)
+	if err == nil && td != nil {
+		return false, ErrSiteDecision
+	}
+	return false, err
 }
 
 // Takedown is an administrator's takedown of a space's publishing.
 type Takedown struct {
 	At         int64 // ms
 	By, Reason string
+	Layer      string
 }
 
 // GetTakedown returns the space's takedown; nil for none.
 func GetTakedown(ctx context.Context, q Q, spaceID string) (*Takedown, error) {
 	var t Takedown
-	err := q.QueryRow(ctx, `SELECT down_at, down_by, down_reason FROM publish_takedowns WHERE space_id = ?`, spaceID).Scan(&t.At, &t.By, &t.Reason)
+	err := q.QueryRow(ctx, `SELECT down_at, down_by, down_reason, layer FROM publish_takedowns WHERE space_id = ?`, spaceID).Scan(&t.At, &t.By, &t.Reason, &t.Layer)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -406,7 +433,7 @@ func PublishRowsOf(ctx context.Context, q Q, ids []string) (map[string]PublishRo
 	for rows.Next() {
 		var r PublishRow
 		var site int64
-		if err := rows.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User); err != nil {
+		if err := rows.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User); err != nil {
 			return nil, err
 		}
 		r.Site = site != 0
@@ -416,14 +443,14 @@ func PublishRowsOf(ctx context.Context, q Q, ids []string) (map[string]PublishRo
 		return nil, err
 	}
 	// A space with a takedown and no row of its own (it publishes nowhere now) is listed too.
-	tds, err := q.Query(ctx, `SELECT space_id, down_at, down_by, down_reason FROM publish_takedowns WHERE space_id IN (`+marks+`)`, args...)
+	tds, err := q.Query(ctx, `SELECT space_id, down_at, down_by, down_reason, layer FROM publish_takedowns WHERE space_id IN (`+marks+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer tds.Close()
 	for tds.Next() {
 		var r PublishRow
-		if err := tds.Scan(&r.SpaceID, &r.DownAt, &r.DownBy, &r.DownReason); err != nil {
+		if err := tds.Scan(&r.SpaceID, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer); err != nil {
 			return nil, err
 		}
 		if _, ok := out[r.SpaceID]; !ok {
@@ -457,4 +484,16 @@ func AnyPublicPage(ctx context.Context, q Q, spaceID string, ids []string) (bool
 		}
 	}
 	return false, nil
+}
+
+// AnyPublicSpace says whether some space is served publicly: it stops at the first.
+func AnyPublicSpace(ctx context.Context, q Q) (bool, error) {
+	var one int
+	err := q.QueryRow(ctx, `SELECT 1 FROM space_publish p JOIN spaces s ON s.id = p.space_id
+		WHERE p.slug <> '' AND p.site = 1 AND s.disabled = 0 AND s.archived_at = 0
+		AND NOT EXISTS (SELECT 1 FROM publish_takedowns d WHERE d.space_id = p.space_id) LIMIT 1`).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }

@@ -121,5 +121,6 @@ var todoLinkPath = regexp.MustCompile(`^/(todos|s/[A-Za-z0-9_-]+/p/[A-Za-z0-9_-]
 // secret: the sign-in page, or a link of a reminder (see todoLinkPath). The caller has already checked that it has no
 // query and no fragment.
 func keepableLink(u *url.URL) bool {
-	return u.Path == "/login" || todoLinkPath.MatchString(u.Path)
+	// /admin/reports is where reports are read: it names none.
+	return u.Path == "/login" || u.Path == "/admin/reports" || todoLinkPath.MatchString(u.Path)
 }
