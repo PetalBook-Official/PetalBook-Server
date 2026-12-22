@@ -1107,10 +1107,10 @@ type PublicInfo struct {
 	Local     bool
 	SSO       bool
 	Passkey   bool
-	// IdentifierFirst and SSOEntry: some verified domain routes its sign-in to
-	// a provider that can sign in (3.6 d4), and the stored mode asks for the
-	// address first (dual, sso_first) or offers the SSO entry (any but
-	// local_only).
+	// IdentifierFirst: the page asks for the address first (signin.emailFirst,
+	// or a routed domain with the stored mode dual or sso_first); SSOEntry: some
+	// verified domain routes its sign-in to a provider that can sign in (3.6
+	// d4), and the stored mode offers the SSO entry (any but local_only).
 	IdentifierFirst, SSOEntry bool
 }
 
@@ -1122,7 +1122,7 @@ func (s *Service) PublicInfo(ctx context.Context) PublicInfo {
 	info := PublicInfo{Providers: s.provs.publicList(), Mode: s.effectiveMode(st)}
 	info.Local, info.SSO = info.Mode != ModeSSORedirect, info.Mode != ModeLocalOnly
 	info.Passkey = s.passkeysOn(st)
-	s.identifierFirst(ctx, st.Login.Mode, &info)
+	s.identifierFirst(ctx, st.Login.Mode, "", &info)
 	return info
 }
 
@@ -1135,7 +1135,7 @@ func (s *Service) PublicInfoFor(ctx context.Context, tenant string) PublicInfo {
 	info := PublicInfo{Providers: s.PublicProvidersFor(ctx, tenant), Mode: s.modeOf(ctx, st, tenant)}
 	info.Local, info.SSO = info.Mode != ModeSSORedirect, info.Mode != ModeLocalOnly
 	info.Passkey = s.passkeysOn(st)
-	s.identifierFirst(ctx, s.storedModeOf(ctx, st, tenant), &info)
+	s.identifierFirst(ctx, s.storedModeOf(ctx, st, tenant), tenant, &info)
 	return info
 }
 

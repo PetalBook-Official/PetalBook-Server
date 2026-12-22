@@ -17,13 +17,14 @@ import (
 // termsFree is the one place that lists what a person who has not agreed may
 // still do in a context whose terms changed: read their own account, agree,
 // export their own data and delete their own account (signing out and reading
-// the session are public routes, which no terms gate reaches). The last two
-// routes are reserved: the account's own export and deletion are not built yet.
+// the session are public routes, which no terms gate reaches). The export route
+// is reserved: the account's own export is not built as that route yet.
 var termsFree = map[string]bool{
-	"GET /api/account":        true,
-	"POST /api/account/terms": true,
-	"GET /api/account/export": true,
-	"DELETE /api/account":     true,
+	"GET /api/account":           true,
+	"POST /api/account/terms":    true,
+	"GET /api/account/export":    true,
+	"GET /api/account/deletion":  true,
+	"POST /api/account/deletion": true,
 }
 
 // termsBody is the answer of terms_required: the layer whose terms changed ("site"

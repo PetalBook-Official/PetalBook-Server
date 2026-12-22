@@ -227,10 +227,12 @@ func (c *emailCodes) useTicket(tok string) bool {
 
 // EmailCodeOn says whether sign-in by a mailed code is offered on the sign-in
 // page of tenant ("" or the default tenant: the site's page): signin.emailCode
-// is on for it, mail is enabled, and the tenant does not require its single
-// sign-on of its people. From the settings' cache.
+// is on for it, mail is enabled, and neither the site (its ssoOnly in effect)
+// nor the tenant requires single sign-on of its people: there the page shows
+// the single sign-on, never a code step that sends nothing. From the settings'
+// cache.
 func (s *Service) EmailCodeOn(ctx context.Context, tenant string) bool {
-	if !s.MailEnabled() {
+	if !s.MailEnabled() || s.ssoOnlyInEffect(s.sec(ctx)) {
 		return false
 	}
 	if tenant != "" && tenant != store.DefaultTenantID && (s.st.TenantDisabled(tenant) || s.tenantSSOOnly(ctx, tenant)) {
@@ -242,23 +244,8 @@ func (s *Service) EmailCodeOn(ctx context.Context, tenant string) bool {
 // emailCodeSetting is signin.emailCode in effect for the tenant's page (the
 // site's for ""). A value that cannot be read is off: a refusal is the safe answer.
 func (s *Service) emailCodeSetting(ctx context.Context, tenant string) bool {
-	st := s.settings.Load()
-	if st == nil {
-		return false // New always sets them; a Service without them refuses
-	}
-	if tenant == store.DefaultTenantID {
-		tenant = ""
-	}
-	eff, err := st.For(ctx, tenant)
-	if err != nil {
-		return false
-	}
-	e := eff[settings.SigninEmailCode]
-	if e == nil {
-		return true
-	}
-	on, ok := e.Value.(bool)
-	return !ok || on
+	// New always sets the settings; a Service without them refuses.
+	return s.boolSetting(ctx, tenant, settings.SigninEmailCode, true)
 }
 
 func (s *Service) needEmailCode(ctx context.Context, tenant string) error {
@@ -280,6 +267,10 @@ type EmailCodeParams struct {
 	Captcha  *CaptchaAnswer
 	Lang     string
 	IP       string
+	// Route: the request is the page's Continue. An address whose domain
+	// routes to a single sign-on is answered with where (no code is sent),
+	// so one Continue is one of the IP's requests, not discover and begin.
+	Route bool
 }
 
 // EmailCodeBegin asks for a code for an address. It answers when the code would
@@ -289,31 +280,44 @@ type EmailCodeParams struct {
 // organisation requires its single sign-on is sent there), and the wait
 // between two codes of an address are all that can refuse it, and none of them
 // looks at an account. What depends on the account runs after the answer.
-func (s *Service) EmailCodeBegin(ctx context.Context, p EmailCodeParams) (time.Time, error) {
+//
+// With p.Route, an address whose domain routes to a single sign-on is answered
+// with where (the domain's answer, as POST /api/auth/discover's) and no code;
+// one whose organisation requires it is sso_required either way.
+func (s *Service) EmailCodeBegin(ctx context.Context, p EmailCodeParams) (time.Time, *Discovered, error) {
 	if err := s.allow(ctx, p.IP); err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	if err := s.needEmailCode(ctx, p.TenantID); err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	email, key, err := s.codeAddress(ctx, p.Email)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
+	}
+	if p.Route {
+		// Before the captcha, as discover: no message goes out.
+		if d := s.route(ctx, email); d != nil {
+			if d.Enforced {
+				return time.Time{}, nil, ssoRequiredErr(d)
+			}
+			return time.Time{}, d, nil
+		}
 	}
 	st := s.sec(ctx)
 	if err := s.checkCaptcha(ctx, st, p.TenantID, CtxLogin, email, p.IP, p.Captcha); err != nil {
 		s.auditThrottled(AuditEvent{Kind: "login_failed", Username: email, IP: p.IP, Detail: map[string]any{"method": MethodEmailCode, "reason": "captcha_failed"}}, "captcha_failed")
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	if err := s.ssoRequired(ctx, email); err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	if wait, ok, _ := s.codeResend.Take("c:"+key, 1, 1); !ok {
-		return time.Time{}, retryAfter(wait)
+		return time.Time{}, nil, retryAfter(wait)
 	}
 	at := s.now().UTC()
 	s.afterAnswer(ctx, "sign-in code", func(ctx context.Context) error { return s.emailCodeFor(ctx, p, email, key, at) })
-	return at.Add(emailCodeTTL), nil
+	return at.Add(emailCodeTTL), nil, nil
 }
 
 // codeAddress checks the form of an address typed for a code: a plain address

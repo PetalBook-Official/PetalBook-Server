@@ -14,7 +14,8 @@ import (
 func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	t.Parallel()
 	want := []string{mail.KindJoinApproved, mail.KindJoinDenied, mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,
-		mail.KindAccountNotice, mail.KindStorageAlert, mail.KindStorageWaitsAlert, mail.KindQuotaNear, mail.KindQuotaOver, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary, mail.KindTermsChanged}
+		mail.KindAccountNotice, mail.KindStorageAlert, mail.KindStorageWaitsAlert, mail.KindQuotaNear, mail.KindQuotaOver, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary, mail.KindTermsChanged,
+		mail.KindAccountDeletionScheduled, mail.KindAccountDeletionCanceled, mail.KindAccountDeletionBlocked, mail.KindAccountDeleted}
 	// The reminder of a to-do carries the plain address of a page or of the to-do list: no token, a link only of
 	// the kind keepableLink admits (TestOnlyPlainLinksAreKept).
 	want = append(want, mail.KindTodoReminder)

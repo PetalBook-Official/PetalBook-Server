@@ -458,9 +458,9 @@ func TestAnOrganisationTurnsEmailCodesOffForItsPage(t *testing.T) {
 	})
 }
 
-// While the site requires single sign-on, a member's right code is refused
-// after it was checked (as a right password is); an administrator of the site
-// keeps the way in.
+// While the site requires single sign-on, codes are off: the page shows the
+// single sign-on, no code is sent and none is checked. The site's
+// administrators keep their password.
 func TestASiteThatRequiresSingleSignOnRefusesAMembersCode(t *testing.T) {
 	t.Parallel()
 	f := newFakeIDP(t)
@@ -473,15 +473,14 @@ func TestASiteThatRequiresSingleSignOnRefusesAMembersCode(t *testing.T) {
 		a.addUser("boss", pw, "admin")
 		verifiedUser(t, a, "tang", "tang@example.test")
 		c.putSetting("signin.ssoOnly", true).want(t, 200, "")
-		codeBegin(a.newClient("203.0.113.1"), "tang@example.test").want(t, 202, "")
+		codeBegin(a.newClient("203.0.113.1"), "tang@example.test").want(t, 403, "email_code_off")
 		m := a.newClient("203.0.113.2")
 		a.auth.WaitAfterAnswer()
 		settle()
-		// The code could not sign the member in: none is sent.
 		if n := countTo(srv, "tang@example.test"); n != 0 {
 			t.Fatalf("%d codes to a member of a single sign-on only site", n)
 		}
-		codeFinish(m, "tang@example.test", otherCode("123456")).want(t, 401, "email_code_failed")
+		codeFinish(m, "tang@example.test", otherCode("123456")).want(t, 403, "email_code_off")
 		if signedInAs(t, m) != "" {
 			t.Fatal("signed in")
 		}
