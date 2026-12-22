@@ -546,6 +546,9 @@ func ClaimTodo(ctx context.Context, q Q, id string, seen, now time.Time, c TodoC
 type TodoPerson struct {
 	// Disabled or Deleted: nothing is sent to them.
 	Disabled, Deleted bool
+	// Leaving: they asked for their account to be deleted and the deletion waits (account_deletions). No email goes to
+	// them: its link leads to a sign-in, and signing in cancels the deletion.
+	Leaving bool
 	// Email is the primary address; Verified says it counts (a provider vouched for it, or an administrator, or the
 	// person followed its link).
 	Email    string
@@ -563,7 +566,8 @@ func TodoPeople(ctx context.Context, q Q, ids []string) (map[string]TodoPerson, 
 			args[i] = id
 		}
 		ids = ids[n:]
-		rows, err := q.Query(ctx, `SELECT id, disabled, deleted_at IS NOT NULL, email, email_verified, lang FROM users WHERE id IN (`+strings.TrimSuffix(strings.Repeat("?,", n), ",")+`)`, args...)
+		rows, err := q.Query(ctx, `SELECT id, disabled, deleted_at IS NOT NULL, email, email_verified, lang,
+			EXISTS (SELECT 1 FROM account_deletions d WHERE d.user_id = users.id) FROM users WHERE id IN (`+strings.TrimSuffix(strings.Repeat("?,", n), ",")+`)`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -571,7 +575,7 @@ func TodoPeople(ctx context.Context, q Q, ids []string) (map[string]TodoPerson, 
 			var id string
 			var p TodoPerson
 			var disabled, verified int64
-			if err := rows.Scan(&id, &disabled, &p.Deleted, &p.Email, &verified, &p.Lang); err != nil {
+			if err := rows.Scan(&id, &disabled, &p.Deleted, &p.Email, &verified, &p.Lang, &p.Leaving); err != nil {
 				rows.Close()
 				return nil, err
 			}

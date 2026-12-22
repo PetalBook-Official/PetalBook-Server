@@ -821,6 +821,72 @@ func TestADisabledOrDeletedAccountGetsNothingAndKeepsItsRows(t *testing.T) {
 	})
 }
 
+// A person who asked for their account to be deleted gets no reminder by email while the deletion waits: the email's
+// link leads to a sign-in, and signing in cancels the deletion. The notice is written, for the person who comes back.
+func TestAPersonWhoseDeletionWaitsGetsNoReminderEmail(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		e.user("U2", true)
+		if err := store.ScheduleAccountDeletion(ctx, st.Q(), "U1", t0, t0.Add(7*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		r := e.todo("U1", "", "", 0, true)
+		e.todo("U2", "", "", 0, true) // another person's email still goes
+		if e.pass() {
+			t.Fatal("an email was left waiting")
+		}
+		if sent := e.mail.Sent(); len(sent) != 1 || sent[0].to != "u2@example.test" || e.outbox() != 1 {
+			t.Fatalf("%+v, %d in the outbox", sent, e.outbox())
+		}
+		if n := len(e.notices()); n != 2 {
+			t.Fatalf("%d notices", n)
+		}
+		if got := e.get(r); !got.NextFire.IsZero() || got.FiredAt.IsZero() || !got.MailAt.IsZero() || !got.Email() {
+			t.Fatalf("%+v", got)
+		}
+		// Signing in cancels the deletion: the next reminder is emailed again.
+		if ok, err := store.CancelAccountDeletion(ctx, st.Q(), "U1"); !ok || err != nil {
+			t.Fatalf("%v %v", ok, err)
+		}
+		e.todo("U1", "", "", time.Minute, true)
+		e.clock.Advance(time.Minute)
+		e.pass()
+		if sent := e.mail.Sent(); len(sent) != 2 || sent[1].to != "u1@example.test" || sent[1].items != 1 {
+			t.Fatalf("%+v", sent)
+		}
+	})
+}
+
+// An email that was waiting for the mail queue when the person asked for the deletion is dropped.
+func TestAnEmailThatWaitsIsDroppedOnceADeletionIsAskedFor(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		e.mail.busy[""] = true
+		r := e.todo("U1", "", "", 0, true)
+		if !e.pass() || e.get(r).MailAt.IsZero() {
+			t.Fatal("the email does not wait")
+		}
+		if err := store.ScheduleAccountDeletion(ctx, st.Q(), "U1", t0, t0.Add(7*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		// The queue is still busy: the email is dropped all the same, not kept waiting.
+		if e.pass() {
+			t.Fatal("it still waits")
+		}
+		e.mail.mu.Lock()
+		e.mail.busy[""] = false
+		e.mail.mu.Unlock()
+		e.pass()
+		if got := e.get(r); !got.MailAt.IsZero() || len(e.mail.Sent()) != 0 || e.outbox() != 0 || len(e.notices()) != 1 {
+			t.Fatalf("%+v %+v", got, e.mail.Sent())
+		}
+	})
+}
+
 func TestAPersonWhoCannotReadTheSpaceGetsNothingAndNoTitleIsKept(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {

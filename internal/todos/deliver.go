@@ -151,7 +151,7 @@ func (s *Scheduler) deliver(ctx context.Context, rows []store.Todo, now time.Tim
 				p.title = r.PageTitle
 			}
 		}
-		if p.dead() || p.late || !r.Email() || s.cfg.Mail == nil || !p.person.Verified || p.person.Email == "" {
+		if p.dead() || p.late || !r.Email() || s.cfg.Mail == nil || !p.person.Verified || p.person.Email == "" || p.person.Leaving {
 			continue
 		}
 		if critical {

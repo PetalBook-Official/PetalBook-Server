@@ -211,3 +211,24 @@ func TestTodoDueRowsOfAPersonStopAtTheCapAndSkipLostOnes(t *testing.T) {
 		}
 	})
 }
+
+func TestTodoPeopleSayWhoseDeletionWaits(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "U1", "u1", "member")
+		mkUser(t, st, "U2", "u2", "member")
+		if err := store.ScheduleAccountDeletion(ctx, st.Q(), "U1", todoBase, todoBase.Add(7*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		people, err := store.TodoPeople(ctx, st.Q(), []string{"U1", "U2"})
+		if err != nil || !people["U1"].Leaving || people["U2"].Leaving {
+			t.Fatalf("%+v %v", people, err)
+		}
+		if _, err := store.CancelAccountDeletion(ctx, st.Q(), "U1"); err != nil {
+			t.Fatal(err)
+		}
+		if people, err = store.TodoPeople(ctx, st.Q(), []string{"U1"}); err != nil || people["U1"].Leaving {
+			t.Fatalf("%+v %v", people, err)
+		}
+	})
+}
