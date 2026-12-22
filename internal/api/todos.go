@@ -277,7 +277,7 @@ func (s *server) listTodos(c *call) {
 	}
 	tenant, empty := s.todoTenantFilter(c, q.Get("tenant"))
 	if empty {
-		writeJSON(c.w, http.StatusOK, map[string]any{"items": []todoJSON{}, "next": nil})
+		writeJSON(c.w, http.StatusOK, map[string]any{"items": []todoJSON{}, "next": nil, "emailAllowed": s.siteTodoEmail(c)})
 		return
 	}
 	rows, err := store.ListTodos(c.r.Context(), s.opt.Store.Q(), c.user().ID, done, q.Get("cursor"), limit+1, tenant)
@@ -290,7 +290,12 @@ func (s *server) listTodos(c *call) {
 		rows = rows[:limit]
 		next = store.TodoCursor(rows[len(rows)-1], done)
 	}
-	writeJSON(c.w, http.StatusOK, map[string]any{"items": s.todoViews(c, rows), "next": next})
+	writeJSON(c.w, http.StatusOK, map[string]any{"items": s.todoViews(c, rows), "next": next, "emailAllowed": s.siteTodoEmail(c)})
+}
+
+// siteTodoEmail is todos.email in effect for the site, which judges a to-do with no page.
+func (s *server) siteTodoEmail(c *call) bool {
+	return todos.EmailAllowed(c.r.Context(), s.settings, store.DefaultTenantID)
 }
 
 // todoTenantFilter is the organisation a list or a count is limited to: the one asked for, and the one the session is
@@ -615,15 +620,17 @@ func (s *server) pageTodoTitle(c *call, page string) (title string, ok bool) {
 // getPageTodo is GET /api/spaces/{space}/pages/{id}/todo.
 func (s *server) getPageTodo(c *call) {
 	row, err := store.GetPageTodo(c.r.Context(), s.opt.Store.Q(), c.user().ID, c.sp.Info.ID, c.r.PathValue("id"))
+	// emailAllowed is asked of the page's organisation also when there is no to-do yet, so that the picker knows.
+	allowed := todos.EmailAllowed(c.r.Context(), s.settings, c.sp.Info.TenantID)
 	if errors.Is(err, store.ErrNotFound) {
-		writeJSON(c.w, http.StatusOK, map[string]any{"todo": nil})
+		writeJSON(c.w, http.StatusOK, map[string]any{"todo": nil, "emailAllowed": allowed})
 		return
 	}
 	if err != nil {
 		s.todoFail(c, err)
 		return
 	}
-	writeJSON(c.w, http.StatusOK, map[string]any{"todo": s.todoViews(c, []store.Todo{row})[0]})
+	writeJSON(c.w, http.StatusOK, map[string]any{"todo": s.todoViews(c, []store.Todo{row})[0], "emailAllowed": allowed})
 }
 
 // putPageTodo is PUT /api/spaces/{space}/pages/{id}/todo: the caller's to-do on the page, made or changed.

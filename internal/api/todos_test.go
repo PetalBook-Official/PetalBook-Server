@@ -36,6 +36,9 @@ func TestTodosAreMadeListedChangedAndDeleted(t *testing.T) {
 		if second["email"] != false || second["remindAt"] != nil {
 			t.Fatalf("%v", second)
 		}
+		if r := c.do("GET", "/api/todos", nil).want(t, 200, ""); r.body["emailAllowed"] != true {
+			t.Fatalf("the list says whether email may leave for a to-do with no page: %s", r.raw)
+		}
 		l := todoItems(c.do("GET", "/api/todos", nil).want(t, 200, ""))
 		if len(l) != 2 || l[0]["id"] != first["id"] || l[1]["id"] != second["id"] {
 			t.Fatalf("a reminder comes before one with no time: %v", l)
@@ -135,7 +138,8 @@ func TestTodosOfAPageAreThePersonsOwnAndReadable(t *testing.T) {
 		sid := c.personalSpace()
 		page := addPage(t, c, sid, "Water bill", "body")
 		path := "/api/spaces/" + sid + "/pages/" + page + "/todo"
-		if r := c.do("GET", path, nil).want(t, 200, ""); r.body["todo"] != nil {
+		// The picker learns whether email may leave before the first to-do is made.
+		if r := c.do("GET", path, nil).want(t, 200, ""); r.body["todo"] != nil || r.body["emailAllowed"] != true {
 			t.Fatalf("%s", r.raw)
 		}
 		// A body with no title and no email choice: the page's own title, email on.
