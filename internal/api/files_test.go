@@ -205,7 +205,7 @@ func TestGetFile(t *testing.T) {
 	}
 	if h.Get("Content-Type") != "image/png" || h.Get("X-Content-Type-Options") != "nosniff" ||
 		h.Get("Cache-Control") != "private, no-cache" || h.Get("Last-Modified") == "" ||
-		!strings.HasPrefix(h.Get("Content-Disposition"), "inline; filename*=UTF-8''street-") ||
+		!strings.HasPrefix(h.Get("Content-Disposition"), "inline; filename*=UTF-8''street.png") ||
 		h.Get("Content-Security-Policy") != "default-src 'none'; style-src 'unsafe-inline'; sandbox" {
 		t.Fatalf("%v", h)
 	}
@@ -232,7 +232,7 @@ func TestGetFile(t *testing.T) {
 	rec = f.send("GET", base+"/files"+(&url.URL{Path: hfile["path"].(string)}).EscapedPath(), nil)
 	cd := rec.Header().Get("Content-Disposition")
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/octet-stream" ||
-		!strings.HasPrefix(cd, "attachment; filename*=UTF-8''%E9%A1%B5%20%E9%9D%A2-") || strings.ContainsAny(cd, "\"\r\n") {
+		!strings.HasPrefix(cd, "attachment; filename*=UTF-8''%E9%A1%B5%20%E9%9D%A2.html") || strings.ContainsAny(cd, "\"\r\n") {
 		t.Fatalf("%d %v", rec.Code, rec.Header())
 	}
 
