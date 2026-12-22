@@ -690,8 +690,8 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 			return nil, errf(Invalid, "A name is 1 to 80 characters.")
 		}
 	}
-	if (pl.rules.TermsURL != "" || pl.rules.PrivacyURL != "") && !p.AcceptTerms {
-		return nil, coded(400, "terms_required", "Accept the terms and the privacy policy to register.")
+	if !p.AcceptTerms {
+		return nil, coded(400, "terms_required", "Accept the terms or the content rules to register.")
 	}
 	if !retry {
 		if taken, err := s.usernameTaken(ctx, username); err != nil {

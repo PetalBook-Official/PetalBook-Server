@@ -605,7 +605,9 @@ func (s *server) mySettings(c *call) {
 	if err := enc.Encode(struct {
 		Features map[string]bool `json:"features"`
 		Settings []item          `json:"settings"`
-	}{features, out}); err != nil {
+		// Contact is legal.contact in effect for the organisation, "" for none.
+		Contact string `json:"contact"`
+	}{features, out, s.contactFor(ctx, tenant)}); err != nil {
 		s.fail(c.w, err)
 		return
 	}

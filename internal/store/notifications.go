@@ -52,6 +52,9 @@ const (
 	NotifyFeedbackReply          = userstate.NotifyFeedbackReply
 	NotifyExportReady            = userstate.NotifyExportReady
 	NotifyExportFailed           = userstate.NotifyExportFailed
+	NotifyReportReceived         = userstate.NotifyReportReceived
+	NotifyReportClosed           = userstate.NotifyReportClosed
+	NotifyModerationNotice       = userstate.NotifyModerationNotice
 )
 
 // NotifyKind is one entry of the registry.
@@ -96,6 +99,9 @@ var NotifyKinds = []NotifyKind{
 	{NotifyFeedbackReply, false, "an administrator closing a person's feedback with a reply"},
 	{NotifyExportReady, false, "an export of a space made in the background being ready"},
 	{NotifyExportFailed, false, "an export of a space made in the background failing"},
+	{NotifyReportReceived, false, "a report being opened, to the administrators who handle it"},
+	{NotifyReportClosed, false, "a report being closed, to the people who sent it"},
+	{NotifyModerationNotice, false, "an action taken on a report, or its withdrawal, to whom it concerns"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.
@@ -177,7 +183,10 @@ func InsertNotification(ctx context.Context, q Q, n Notification) (string, error
 
 // spaceNotifications are the kinds whose ref is a space: what they say is the
 // space's (its name, who acted in it), so the row is the space's tenant's.
-var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true, NotifySpaceRefetched: true, NotifyAttachmentsAutoRemoved: true, NotifyPublishingTakenDown: true, NotifyPublishingFailed: true}
+var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true, NotifySpaceRefetched: true, NotifyAttachmentsAutoRemoved: true, NotifyPublishingTakenDown: true, NotifyPublishingFailed: true,
+	// Its ref is a space, or a person: no space's row is found then, and it is listed in the personal home.
+	NotifyModerationNotice: true,
+}
 
 // NotifyUser adds a row for a person. A row about a space (spaceNotifications)
 // is written under the space's tenant, so it is listed where the space is and

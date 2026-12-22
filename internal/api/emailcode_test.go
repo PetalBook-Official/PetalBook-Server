@@ -409,14 +409,14 @@ func TestAnEmailCodeSignUpJoinsByTheDomain(t *testing.T) {
 			t.Fatal(r.raw)
 		}
 		c := a.newClient("203.0.113.3")
-		s := c.do("POST", "/api/auth/email/signup", map[string]any{"ticket": step["ticket"], "name": "Ann"}).want(t, 201, "")
+		s := c.do("POST", "/api/auth/email/signup", map[string]any{"ticket": step["ticket"], "name": "Ann", "acceptTerms": true}).want(t, 201, "")
 		if j, _ := s.body["joined"].(map[string]any); j == nil || j["slug"] != "acme" {
 			t.Fatal(s.raw)
 		}
 		codeBegin(a.newClient("203.0.113.4"), "bob@beta.example").want(t, 202, "")
 		r = codeFinish(a.newClient("203.0.113.5"), "bob@beta.example", mailedCode(t, a, f.srv, "bob@beta.example", 1)).want(t, 200, "")
 		step, _ = r.body["signup"].(map[string]any)
-		q := a.newClient("203.0.113.6").do("POST", "/api/auth/email/signup", map[string]any{"ticket": step["ticket"], "username": "bob"}).want(t, 202, "")
+		q := a.newClient("203.0.113.6").do("POST", "/api/auth/email/signup", map[string]any{"ticket": step["ticket"], "username": "bob", "acceptTerms": true}).want(t, 202, "")
 		if req, _ := q.body["request"].(map[string]any); req == nil || req["state"] != "pending" || q.body["user"] != nil {
 			t.Fatal(q.raw)
 		}
@@ -558,7 +558,7 @@ func TestAnEmailCodeIsForTheAddressItWasMailedTo(t *testing.T) {
 		if step == nil || step["email"] != "Kim@example.test" {
 			t.Fatal(r.raw)
 		}
-		s := a.newClient("203.0.113.4").do("POST", "/api/auth/email/signup", map[string]any{"ticket": step["ticket"]}).want(t, 201, "")
+		s := a.newClient("203.0.113.4").do("POST", "/api/auth/email/signup", map[string]any{"ticket": step["ticket"], "acceptTerms": true}).want(t, 201, "")
 		if u, _ := s.body["user"].(map[string]any); u == nil || u["email"] != "Kim@example.test" {
 			t.Fatal(s.raw)
 		}

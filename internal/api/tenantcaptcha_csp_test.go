@@ -34,7 +34,7 @@ func TestThePagePolicyLetsAnOrganisationsOwnProviderLoad(t *testing.T) {
 		f.own(t, f.admB, f.tenB, "turnstile", tcPicky).want(t, 200, "") // the site uses the image
 		for _, p := range []string{"/login?tenant=acme", "/admin/tenants/" + f.tenB + "/captcha"} {
 			c := csp(p)
-			if !strings.Contains(c, "script-src 'self' "+turnstile) || !strings.Contains(c, "frame-src "+turnstile) {
+			if !strings.Contains(c, "script-src 'self' "+turnstile) || !strings.Contains(c, "frame-src 'self' "+turnstile) {
 				t.Fatalf("%s: %s", p, c)
 			}
 			if strings.Contains(c, "recaptcha") || strings.Contains(c, "hcaptcha") {

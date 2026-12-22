@@ -323,7 +323,11 @@ func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, ac
 		by("space_deleted", it.TenantID, map[string]any{"item": it.ID, "space": it.SpaceID, "name": it.Name, "bytes": it.Bytes, "reason": it.Reason})
 		return nil
 	case "disable_spaces", "enable_spaces":
-		return s.spaces.SetDisabled(ctx, sc, id, req.Action == "disable_spaces")
+		layer := store.ReportToOrganisation
+		if access.SiteWide(authz.TenantSpacesManage) {
+			layer = store.ReportToSite
+		}
+		return s.spaces.SetDisabled(ctx, sc, id, req.Action == "disable_spaces", layer)
 	case "evict":
 		if !can(authz.SiteStorageManage) {
 			return &auth.Error{Kind: auth.Forbidden, Msg: "Only an administrator of the whole server may do that."}

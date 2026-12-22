@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"net/mail"
 	"net/url"
 	"regexp"
 	"slices"
@@ -32,6 +33,9 @@ const (
 	// LegalVersion names the version of a layer's terms: when it changes, everyone
 	// the layer applies to agrees again (5.14). At most MaxLegalVersion characters.
 	LegalVersion = "legal.version"
+	// LegalContact is where people reach whoever runs the layer: an email address
+	// or an https page, "" for none.
+	LegalContact = "legal.contact"
 
 	// AdminViewAsNotify is whether the person is told that an administrator views
 	// the app as them: "none", "after" (told when the view starts) or "before"
@@ -187,6 +191,11 @@ const (
 	// FeedbackPublicURL is the address of the project's public discussion site,
 	// which the feedback dialog offers for ideas and votes ("" for none).
 	FeedbackPublicURL = "feedback.publicUrl"
+	// ModerationRespondHours is the time in which reports are to be closed: shown to
+	// who reports, and what makes a report overdue. ModerationKeepDays is how long a
+	// closed report is kept.
+	ModerationRespondHours = "moderation.respondHours"
+	ModerationKeepDays     = "moderation.keepDays"
 
 	// WelcomeSpace is the space whose pages are copied into each new person's personal space (Core's docs/api.md,
 	// "Welcome pages"): a space id, "" for none. Site and tenant; a lock of the site's forces it everywhere. The
@@ -417,6 +426,7 @@ func baseDefinitions() []*Def {
 		{Key: LegalTermsURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
 		{Key: LegalPrivacyURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
 		{Key: LegalVersion, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkLegalVersion},
+		{Key: LegalContact, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkContact},
 		// The safeguards of administrators' views of people (5.14, part 4): a tenant may
 		// only tighten the site's notice, and the site decides whether it may turn the
 		// approval off.
@@ -492,6 +502,8 @@ func baseDefinitions() []*Def {
 		{Key: FeatureFeedback, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeedbackPublicURL, Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS,
 			ServerWide: "the project's discussion site is the server's"},
+		{Key: ModerationRespondHours, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(72), Min: 1, Max: 720, Lower: Lower{Mode: Allow}},
+		{Key: ModerationKeepDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(180), Min: 30, Max: 3650, Lower: Lower{Mode: Allow}},
 		{Key: WelcomeSpace, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}},
 		{Key: FeatureTenancy, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "whether tenants besides the default one exist is the server's"},
@@ -657,6 +669,19 @@ const (
 	storageWhy = "the server's storage policy is worked out over every space at once"
 	cacheWhy   = "the cache is the server's own disk"
 )
+
+// checkContact accepts an email address or an https page, "" for none.
+func checkContact(v any) (any, error) {
+	s := strings.TrimSpace(v.(string))
+	if s == "" || strings.HasPrefix(s, "https://") {
+		return checkHTTPS(s)
+	}
+	a, err := mail.ParseAddress(s)
+	if err != nil || a.Name != "" || a.Address != s || len(s) > 254 {
+		return nil, bad("an email address, an https address, or \"\"")
+	}
+	return s, nil
+}
 
 func checkHTTPS(v any) (any, error) {
 	s := strings.TrimSpace(v.(string))

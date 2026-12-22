@@ -112,6 +112,7 @@ type Vars struct {
 	Due      time.Time // account_deletion_*: when the account is (or was to be) deleted
 	Days     int       // account_deletion_scheduled: the days between the request and the deletion
 	Todo     *TodoMail // todo_reminder: the reminders
+	Report   *ReportMail
 }
 
 // The Vars.What of KindAccountNotice, one per high-risk action of an account.
@@ -187,6 +188,9 @@ func Render(kind, lang string, v Vars) Message {
 }
 
 func templates(kind, lang string, v Vars) body {
+	if kind == KindReportReceived || kind == KindModerationNotice {
+		return reportBody(kind, lang, v)
+	}
 	if kind == KindTodoReminder {
 		return todoBody(lang, v)
 	}

@@ -518,6 +518,9 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 	if err := forgetSpaceUsage(ctx, q, in.SpaceID); err != nil {
 		return out, err
 	}
+	if err := keepReportOwners(ctx, q, in.SpaceID); err != nil {
+		return out, err
+	}
 	for _, stmt := range []string{
 		`DELETE FROM drafts WHERE space_id = ?`,
 		`DELETE FROM remotes WHERE space_id = ?`,

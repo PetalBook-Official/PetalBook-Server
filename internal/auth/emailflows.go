@@ -314,8 +314,9 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		return err
 	}
 	// 6. the terms
-	if (rules.TermsURL != "" || rules.PrivacyURL != "") && !p.AcceptTerms {
-		return coded(400, "terms_required", "Accept the terms and the privacy policy to register.")
+	// Asked always: with no terms link it is the content rules that are agreed to.
+	if !p.AcceptTerms {
+		return coded(400, "terms_required", "Accept the terms or the content rules to register.")
 	}
 	// 7. the username
 	if _, err := store.GetUserByUsername(ctx, s.st.Q(), username); err == nil {

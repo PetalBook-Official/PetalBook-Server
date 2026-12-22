@@ -65,6 +65,8 @@ type Takedown struct {
 	At     int64
 	By     string
 	Reason string
+	// Layer is whose it is, "organisation" or "site".
+	Layer string
 }
 
 // StateOf is the state of the space, from its row and the settings above it.
@@ -76,14 +78,14 @@ func (s *Service) StateOf(ctx context.Context, tenant, spaceID string) (State, e
 		if terr != nil || td == nil {
 			return State{}, terr
 		}
-		return State{TakenDown: &Takedown{At: td.At, By: td.By, Reason: td.Reason}}, nil
+		return State{TakenDown: &Takedown{At: td.At, By: td.By, Reason: td.Reason, Layer: td.Layer}}, nil
 	}
 	if err != nil {
 		return State{}, err
 	}
 	st := State{Serving: s.serves(ctx, tenant, site.PublishRow, site.Off)}
 	if site.DownAt != 0 {
-		st.TakenDown = &Takedown{At: site.DownAt, By: site.DownBy, Reason: site.DownReason}
+		st.TakenDown = &Takedown{At: site.DownAt, By: site.DownBy, Reason: site.DownReason, Layer: site.DownLayer}
 	}
 	return st, nil
 }
@@ -393,8 +395,8 @@ func SectionOf(sp *space.Space) space.PublishConfig {
 
 // Takedown takes a space's publishing down: it is unreachable at once, and stays
 // off until Lift. It reports false for a space that has no public name.
-func (s *Service) Takedown(ctx context.Context, spaceID, by, reason string) (bool, error) {
-	ok, err := store.SetTakedown(ctx, s.opt.Store.Q(), spaceID, s.opt.Now().UnixMilli(), by, reason)
+func (s *Service) Takedown(ctx context.Context, spaceID, by, reason, layer string) (bool, error) {
+	ok, err := store.SetTakedown(ctx, s.opt.Store.Q(), spaceID, s.opt.Now().UnixMilli(), by, reason, layer)
 	if err != nil || !ok {
 		return ok, err
 	}
@@ -406,8 +408,8 @@ func (s *Service) Takedown(ctx context.Context, spaceID, by, reason string) (boo
 }
 
 // Lift ends a takedown.
-func (s *Service) Lift(ctx context.Context, spaceID string) (bool, error) {
-	ok, err := store.SetTakedown(ctx, s.opt.Store.Q(), spaceID, 0, "", "")
+func (s *Service) Lift(ctx context.Context, spaceID, layer string) (bool, error) {
+	ok, err := store.SetTakedown(ctx, s.opt.Store.Q(), spaceID, 0, "", "", layer)
 	if err != nil || !ok {
 		return ok, err
 	}

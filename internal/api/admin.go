@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"runtime"
 	"strings"
 	"time"
 
+	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -30,17 +33,21 @@ type adminPublishingResp struct {
 	Slug      string `json:"slug"`
 	Site      bool   `json:"site"`
 	TakenDown bool   `json:"takenDown"`
+	// TakenDownBy is "organisation" or "site", null when not taken down.
+	TakenDownBy *string `json:"takenDownBy"`
 }
 
 type adminSpaceResp struct {
-	ID       string      `json:"id"`
-	Name     string      `json:"name"`
-	Personal bool        `json:"personal"`
-	Inbox    string      `json:"inbox"`
-	Created  string      `json:"created"`
-	Disabled bool        `json:"disabled"`
-	Owner    *adminOwner `json:"owner"`
-	Members  int         `json:"members"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Personal bool   `json:"personal"`
+	Inbox    string `json:"inbox"`
+	Created  string `json:"created"`
+	Disabled bool   `json:"disabled"`
+	// DisabledBy is "organisation" or "site", null when not disabled.
+	DisabledBy *string     `json:"disabledBy"`
+	Owner      *adminOwner `json:"owner"`
+	Members    int         `json:"members"`
 	// Tenant is the tenant the space belongs to.
 	Tenant string `json:"tenant"`
 	// SizeBytes and SizeAt are the last stored measurement, null before the first.
@@ -83,9 +90,9 @@ func (s *server) adminSpaceItems(c *call, rows []store.AdminSpace) []adminSpaceR
 	for i, r := range rows {
 		it := adminSpaceResp{ID: r.ID, Name: r.Name, Personal: r.Personal, Inbox: r.Inbox, Created: rfc3339(r.Created), Disabled: r.Disabled,
 			Members: r.Members, SizeBytes: r.SizeBytes, Sync: syncs[i], Tenant: r.TenantID, Storage: s.adminStorageOf(c.r.Context(), r),
-			Location: r.Location, Counted: r.Counted()}
+			Location: r.Location, Counted: r.Counted(), DisabledBy: orNull(r.DisabledBy)}
 		if p, ok := pubs[r.ID]; ok {
-			it.Publishing = &adminPublishingResp{Slug: p.Slug, Site: p.Site, TakenDown: p.DownAt != 0}
+			it.Publishing = &adminPublishingResp{Slug: p.Slug, Site: p.Site, TakenDown: p.DownAt != 0, TakenDownBy: orNull(p.DownLayer)}
 		}
 		if end, ok := views[r.ID]; ok {
 			it.View = &adminViewResp{Since: rfc3339(end.Add(-viewTTL)), Until: rfc3339(end)}
@@ -157,8 +164,25 @@ func (s *server) adminEnableSpace(c *call) {
 	s.adminSetDisabled(c, false)
 }
 
+// orNull is null for "".
+func orNull(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// decidesFor says whose decision an administrator's act with k is: the site's in the site's scope by a holder of
+// the key across the site, else the organisation's. What the site does, only the site undoes.
+func (c *call) decidesFor(k authz.Key) string {
+	if !c.scope.narrowed && c.siteWide(k) {
+		return store.ReportToSite
+	}
+	return store.ReportToOrganisation
+}
+
 func (s *server) adminSetDisabled(c *call, disabled bool) {
-	if err := s.spaces.SetDisabled(c.r.Context(), c.adminReach(), c.r.PathValue("space"), disabled); err != nil {
+	if err := s.spaces.SetDisabled(c.r.Context(), c.adminReach(), c.r.PathValue("space"), disabled, c.decidesFor(authz.TenantSpacesManage)); err != nil {
 		s.fail(c.w, err)
 		return
 	}
@@ -188,13 +212,18 @@ func (s *server) adminStatus(c *call) {
 		OpenSpaces    int       `json:"openSpaces"`
 		// DiskFreeBytes is the room left on the disk of the data directory;
 		// absent where the platform cannot say.
-		DiskFreeBytes *uint64 `json:"diskFreeBytes,omitempty"`
-		GoVersion     string  `json:"goVersion"`
-		Storage       any     `json:"storage"`
+		DiskFreeBytes *uint64      `json:"diskFreeBytes,omitempty"`
+		GoVersion     string       `json:"goVersion"`
+		Storage       any          `json:"storage"`
+		Legal         *legalStatus `json:"legal"`
 	}{s.opt.Version, readBuild(s.opt.BuildTime), rfc3339(s.started), int64(time.Since(s.started) / time.Second), string(s.opt.Store.Dialect()),
-		nSpaces, nUsers, s.spaces.OpenCount(), nil, runtime.Version(), nil}
+		nSpaces, nUsers, s.spaces.OpenCount(), nil, runtime.Version(), nil, nil}
 	var serr error
 	if out.Storage, serr = s.storageStatus(ctx); serr != nil {
+		s.fail(c.w, serr)
+		return
+	}
+	if out.Legal, serr = s.legalStatus(ctx); serr != nil {
 		s.fail(c.w, serr)
 		return
 	}
@@ -202,4 +231,43 @@ func (s *server) adminStatus(c *call) {
 		out.DiskFreeBytes = &free
 	}
 	writeJSON(c.w, http.StatusOK, out)
+}
+
+// legalStatus is what the site lacks of its terms and contact address, from its own values (Core's docs/api.md,
+// "Reports and content rules").
+type legalStatus struct {
+	RegistrationOpen bool     `json:"registrationOpen"`
+	PublicSpaces     bool     `json:"publicSpaces"`
+	Notices          []string `json:"notices"`
+}
+
+func (s *server) legalStatus(ctx context.Context) (*legalStatus, error) {
+	site, _, err := s.settings.Site(ctx)
+	if err != nil {
+		return nil, err
+	}
+	text := func(key string) string {
+		if e := site[key]; e != nil {
+			v, _ := e.Value.(string)
+			return v
+		}
+		return ""
+	}
+	public, err := store.AnyPublicSpace(ctx, s.opt.Store.Q())
+	if err != nil {
+		return nil, err
+	}
+	out := &legalStatus{RegistrationOpen: text(settings.RegistrationMode) == settings.RegOpen, PublicSpaces: public, Notices: []string{}}
+	open := out.RegistrationOpen || out.PublicSpaces
+	if open && text(settings.LegalContact) == "" {
+		out.Notices = append(out.Notices, "contact_missing")
+	}
+	terms := text(settings.LegalTermsURL)
+	if open && terms == "" {
+		out.Notices = append(out.Notices, "terms_missing")
+	}
+	if (terms != "" || text(settings.LegalPrivacyURL) != "") && text(settings.LegalVersion) == "" {
+		out.Notices = append(out.Notices, "version_missing")
+	}
+	return out, nil
 }

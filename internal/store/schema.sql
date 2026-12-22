@@ -310,6 +310,7 @@ CREATE TABLE spaces (
   personal_of  TEXT COLLATE "C" UNIQUE REFERENCES users(id) ON DELETE CASCADE,
   created      BIGINT NOT NULL,
   inbox        TEXT COLLATE "C" NOT NULL DEFAULT 'Inbox',
+  -- 0, 1 (disabled by its organisation) or 2 (by the site, which only the site undoes); readers compare with 0.
   disabled     BIGINT NOT NULL DEFAULT 0,
   size_bytes   BIGINT,
   last_used    BIGINT NOT NULL DEFAULT 0,
@@ -673,7 +674,9 @@ CREATE TABLE publish_takedowns (
   space_id    TEXT COLLATE "C" PRIMARY KEY,
   down_at     BIGINT NOT NULL,
   down_by     TEXT COLLATE "C" NOT NULL DEFAULT '',
-  down_reason TEXT COLLATE "C" NOT NULL DEFAULT ''
+  down_reason TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Who took it down: what the site did, only the site lifts or repeats.
+  layer       TEXT COLLATE "C" NOT NULL DEFAULT 'organisation' CHECK (layer IN ('organisation', 'site'))
 );
 
 CREATE TABLE public_pages (
@@ -2196,3 +2199,81 @@ CREATE INDEX todos_done ON todos(user_id, done_at DESC, id) WHERE done_at IS NOT
 CREATE UNIQUE INDEX todos_page ON todos(space_id, page_id, user_id);
 -- The daily pass: rows whose space the person could no longer read.
 CREATE INDEX todos_lost ON todos(lost_at) WHERE lost_at IS NOT NULL;
+
+-- Reports (Core's docs/api.md, "Reports and content rules"). One row is a target and everyone who reported it to the
+-- same handlers. space_id, page_id and person have no foreign key: a report outlives them. person is the reported
+-- person, or the one the handler chose; never one read from Git. tenant_id is the handlers' (the default tenant: the
+-- site's), org_id the organisation the thing is in ('' for the personal home). ids sort by time.
+CREATE TABLE reports (
+  id              TEXT COLLATE "C" PRIMARY KEY,
+  to_kind         TEXT COLLATE "C" NOT NULL CHECK (to_kind IN ('organisation', 'site')),
+  tenant_id       TEXT COLLATE "C" NOT NULL REFERENCES tenants(id),
+  kind            TEXT COLLATE "C" NOT NULL CHECK (kind IN ('public_page', 'publisher', 'page', 'space', 'person')),
+  space_id        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  page_id         TEXT COLLATE "C" NOT NULL DEFAULT '',
+  person          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  target_key      TEXT COLLATE "C" NOT NULL,
+  title           TEXT COLLATE "C" NOT NULL DEFAULT '',
+  url             TEXT COLLATE "C" NOT NULL DEFAULT '',
+  space_name      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  org_id          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  category        TEXT COLLATE "C" NOT NULL,
+  entries         BIGINT NOT NULL DEFAULT 0,
+  last_at         BIGINT NOT NULL,
+  due_at          BIGINT NOT NULL,
+  state           TEXT COLLATE "C" NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'closed')),
+  actions         TEXT COLLATE "C" NOT NULL DEFAULT '',
+  note            TEXT COLLATE "C" NOT NULL DEFAULT '',
+  closed_by       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  closed_at       BIGINT NOT NULL DEFAULT 0,
+  overturned      BIGINT NOT NULL DEFAULT 0,
+  overturned_note TEXT COLLATE "C" NOT NULL DEFAULT '',
+  held            BIGINT NOT NULL DEFAULT 0,
+  -- When a closed report is deleted (fixed at closing), 0 while open; held ones are not deleted.
+  expires         BIGINT NOT NULL DEFAULT 0,
+  created         BIGINT NOT NULL
+);
+CREATE UNIQUE INDEX reports_open ON reports(to_kind, tenant_id, target_key) WHERE state = 'open';
+CREATE INDEX reports_target ON reports(target_key, id);
+CREATE INDEX reports_list ON reports(to_kind, tenant_id, state, due_at, id);
+CREATE INDEX reports_space ON reports(space_id, to_kind, tenant_id, state, due_at, id) WHERE space_id <> '';
+CREATE INDEX reports_person ON reports(person, to_kind, tenant_id, state, due_at, id) WHERE person <> '';
+CREATE INDEX reports_expires ON reports(expires) WHERE expires > 0 AND held = 0;
+
+-- Who owned the space of a report when it was sent, and when the space was deleted or moved: they never see it.
+CREATE TABLE report_owners (
+  report_id TEXT COLLATE "C" NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  user_id   TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (report_id, user_id)
+);
+CREATE INDEX report_owners_user ON report_owners(user_id);
+
+-- What one reporter said. user_id is '' for a purged account (and, later, for a signed-out visitor).
+CREATE TABLE report_entries (
+  id        TEXT COLLATE "C" PRIMARY KEY,
+  report_id TEXT COLLATE "C" NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  user_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  category  TEXT COLLATE "C" NOT NULL,
+  body      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  sends     BIGINT NOT NULL DEFAULT 1,
+  last_at   BIGINT NOT NULL,
+  created   BIGINT NOT NULL
+);
+CREATE INDEX report_entries_report ON report_entries(report_id, id);
+CREATE UNIQUE INDEX report_entries_once ON report_entries(report_id, user_id) WHERE user_id <> '';
+CREATE INDEX report_entries_user ON report_entries(user_id, last_at) WHERE user_id <> '';
+
+-- What was reported, as it was: html (a public page), markdown (a page) or facts (JSON). files is a JSON list of
+-- {name, type, bytes, file}; file is a name under DATA/reports, '' for one that was not kept.
+CREATE TABLE report_copies (
+  report_id TEXT COLLATE "C" NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  n         BIGINT NOT NULL,
+  rev       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  visitor   BIGINT NOT NULL DEFAULT 0,
+  editor    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  format    TEXT COLLATE "C" NOT NULL CHECK (format IN ('html', 'markdown', 'facts')),
+  body      TEXT COLLATE "C" NOT NULL,
+  files     TEXT COLLATE "C" NOT NULL DEFAULT '[]',
+  created   BIGINT NOT NULL,
+  PRIMARY KEY (report_id, n)
+);

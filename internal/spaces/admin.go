@@ -140,7 +140,8 @@ func (m *Manager) evict(ctx context.Context, id string) error {
 // closes it if it is open, after committing what it holds; if requests still
 // use it when CloseWait is over it is left to the next trim, which closes a
 // disabled space as soon as nobody holds it, and nothing new can start using it.
-func (m *Manager) SetDisabled(ctx context.Context, sc store.Scope, id string, disabled bool) error {
+// layer is whose decision it is (store.SetSpaceDisabled).
+func (m *Manager) SetDisabled(ctx context.Context, sc store.Scope, id string, disabled bool, layer string) error {
 	if _, err := m.adminSpace(ctx, sc, id); err != nil {
 		return err
 	}
@@ -149,7 +150,7 @@ func (m *Manager) SetDisabled(ctx context.Context, sc store.Scope, id string, di
 	}
 	m.adminMu.Lock()
 	defer m.adminMu.Unlock()
-	if err := store.SetSpaceDisabled(ctx, m.opt.Store.Q(), sc, id, disabled); err != nil {
+	if err := store.SetSpaceDisabled(ctx, m.opt.Store.Q(), sc, id, disabled, layer); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return ErrNotFound
 		}

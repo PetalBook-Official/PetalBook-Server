@@ -287,6 +287,9 @@ func MoveSpaceTenant(ctx context.Context, q Q, mv SpaceMove) (SpaceMoved, error)
 			return err
 		}
 		out.Kept = stay
+		if err := keepReportOwners(ctx, q, mv.Space); err != nil {
+			return err
+		}
 		all, err := ListMembers(ctx, q, mv.Space)
 		if err != nil {
 			return err

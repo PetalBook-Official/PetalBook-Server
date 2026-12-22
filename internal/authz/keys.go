@@ -29,6 +29,8 @@ var (
 	SiteSpacesPersonalContent = BuiltInOnly(Register("site.spaces.personal.content", ScopeSite, "", "Open an audited view of a person's personal space and export it; held by the built-in site administrator only"))
 	// The feedback people send to the site's administrators (item 7): read, closed and answered by whoever holds it.
 	SiteFeedbackRead = Register("site.feedback.read", ScopeSite, "", "Read the feedback sent to the site's administrators, close it and answer it")
+	// The reports sent to the site's administrators (Core's docs/api.md, "Reports and content rules").
+	SiteReportsManage = Register("site.reports.manage", ScopeSite, "", "Read the reports sent to the site's administrators and close them")
 
 	// A tenant's.
 	TenantSettingsRead    = Register("tenant.settings.read", ScopeTenant, "", "Read the tenant and its settings")
@@ -69,6 +71,8 @@ var (
 	TenantRolesManage = BuiltInOnly(Register("tenant.roles.manage", ScopeTenant, "features.customRoles", "Make, change, delete and give the organisation's custom roles and the custom roles of its spaces; held by the built-in administrator only"))
 	// The feedback people send to the organisation's administrators (item 7).
 	TenantFeedbackRead = Register("tenant.feedback.read", ScopeTenant, "", "Read the feedback sent to the organisation, close it and answer it")
+	// The reports sent to the organisation's administrators.
+	TenantReportsManage = Register("tenant.reports.manage", ScopeTenant, "", "Read the reports sent to the organisation's administrators and close them")
 
 	// Built-in only among the tenant's: tenant.roles.manage (nobody widens the
 	// role they hold), and the three that decide who signs in and as whom:

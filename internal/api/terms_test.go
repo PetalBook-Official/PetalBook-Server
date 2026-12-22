@@ -202,7 +202,7 @@ func TestRegistrationRecordsTheVersionsInForce(t *testing.T) {
 		root.putSetting("legal.version", "s1").want(t, 200, "")
 		anon := a.newClient("")
 		// The terms are asked for as before.
-		reg(anon, map[string]any{"username": "tang"}).want(t, 400, "terms_required")
+		reg(anon, map[string]any{"username": "tang", "acceptTerms": false}).want(t, 400, "terms_required")
 		reg(anon, map[string]any{"username": "tang", "acceptTerms": true}).want(t, 202, "")
 		tok := srv.Wait(1)[0].Token(t)
 		anon.do("POST", "/api/register/confirm", map[string]any{"token": tok}).want(t, 201, "")

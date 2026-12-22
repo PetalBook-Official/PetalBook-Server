@@ -95,6 +95,11 @@ var (
 	// an administrator closed some without a reply.
 	FeedbackSent   = Event{"", "feedback_sent"}
 	FeedbackClosed = Event{"", "feedback_closed"}
+	// Reports: the audit rows only (the notifications are the store's and the handlers', each with its own ref).
+	ReportReceived   = Event{"", "report_received"}
+	ReportClosed     = Event{"", "report_closed"}
+	ReportHeld       = Event{"", "report_held"}
+	ReportOverturned = Event{"", "report_overturned"}
 )
 
 // Entry is what happened.

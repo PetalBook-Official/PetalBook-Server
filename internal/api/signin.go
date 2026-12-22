@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/store"
 )
 
 const samlACSPattern = "/api/auth/saml/{slug}/acs"
@@ -149,8 +151,10 @@ func (s *server) getAuthProviders(c *call) {
 		// EmailCode: the page offers signing in with a code mailed to the address
 		// (signin.emailCode on for the page's tenant, and mail enabled).
 		EmailCode bool `json:"emailCode"`
+		// Contact is where people reach the administrators (legal.contact), "" for none.
+		Contact string `json:"contact"`
 	}{info.Providers, info.Mode, info.Local, info.SSO, info.Passkey, rules.PasswordOpen || s.auth.DomainJoinOpen(c.r.Context()), s.auth.MailEnabled(), s.auth.OrgCreation(c.r.Context()).Open,
-		info.IdentifierFirst, info.SSOEntry, s.auth.EmailCodeOn(c.r.Context(), tenant)})
+		info.IdentifierFirst, info.SSOEntry, s.auth.EmailCodeOn(c.r.Context(), tenant), s.contactFor(c.r.Context(), cmp.Or(tenant, store.DefaultTenantID))})
 }
 
 // discoverSSO is POST /api/auth/discover {"email"}: where the domain of the
