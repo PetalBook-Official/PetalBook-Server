@@ -66,6 +66,14 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// Reports: a signed-in person sends one; the administration reads and closes them (reports_test.go).
+	"POST /api/reports":                                {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/admin/reports":                           {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/reports/close":                    {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/reports/{id}":                      {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"PATCH /api/admin/reports/{id}":                    {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/reports/{id}/copies/{n}":           {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/reports/{id}/copies/{n}/files/{m}": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// To-dos with reminders: a signed-in person's own, in a browser session; a token never gets in. The three of a page are of its space, for a member of it.
 	"GET /api/todos":                             {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/todos/due":                         {"ok", "ok", "ok", "403 token_scope"},

@@ -91,7 +91,7 @@ func (s *server) sendReport(c *call) {
 	text := strings.TrimSpace(req.Text)
 	switch {
 	case req.To != nil && *req.To != store.ReportToSite && *req.To != store.ReportToOrganisation:
-		bad("to is organisation or site.")
+		bad("The to field is organisation or site.")
 		return
 	case !slices.Contains(store.ReportCategories, req.Category):
 		bad("That is not a category.")
@@ -356,7 +356,7 @@ func orgOf(tenant string) string {
 // publicTarget is a public page, or its publisher: whatever anyone may read at the address now.
 func (s *server) publicTarget(c *call, kind, addr string) (*reported, error) {
 	if len(addr) > maxReportURL || !strings.HasPrefix(addr, "/p/") || strings.ContainsAny(addr, "?#") || !utf8.ValidString(addr) || strings.ContainsRune(addr, 0) {
-		writeError(c.w, http.StatusBadRequest, "invalid", "url is the path of a public page.")
+		writeError(c.w, http.StatusBadRequest, "invalid", "The url is the path of a public page.")
 		return nil, errAnswered
 	}
 	if s.pub == nil {

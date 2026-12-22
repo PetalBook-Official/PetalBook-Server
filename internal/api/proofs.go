@@ -31,8 +31,6 @@ var proofFree = map[string]bool{
 	"POST /api/session/handoff": true,
 	// Agreeing to changed terms needs no organisation's proof, whichever the request acts in (terms.go).
 	"POST /api/account/terms": true,
-	// What is read in the organisation is reported from there.
-	"POST /api/reports": true,
 	// Leaving an organisation needs none of its proofs: nobody is kept in by what they cannot verify.
 	"GET /api/account/tenants/{tenant}/leave": true,
 	"POST /api/account/invites/accept":        true,
@@ -73,7 +71,9 @@ var proofFree = map[string]bool{
 // opens those, and whoever controls the organisation's identity provider
 // reaches none of them.
 var scopedRoutes = map[string]bool{
-	"GET /api/meta": true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
+	// What is read in the organisation is reported from there.
+	"POST /api/reports": true,
+	"GET /api/meta":     true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
 	// A session on the organisation's host agrees to its terms there.
 	"POST /api/account/terms": true,
 	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/search": true,

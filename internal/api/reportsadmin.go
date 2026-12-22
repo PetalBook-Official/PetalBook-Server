@@ -205,13 +205,13 @@ func (s *server) adminListReports(c *call) {
 		f.State = store.ReportOpen
 	case store.ReportOpen, store.ReportClosed:
 	default:
-		bad("state is open or closed.")
+		bad("The state is open or closed.")
 		return
 	}
 	if raw := q.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > reportsPage {
-			bad("limit is 1 to 50.")
+			bad("The limit is 1 to 50.")
 			return
 		}
 		f.Limit = n
@@ -491,22 +491,34 @@ func copyHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "private, no-store")
 }
 
+// writeCopyJSON is writeJSON with the headers of a copy.
+func writeCopyJSON(w http.ResponseWriter, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "Something went wrong.")
+		return
+	}
+	copyHeaders(w)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(b)
+}
+
 func (s *server) adminReportCopy(c *call) {
 	cp, ok := s.reportCopyOf(c)
 	if !ok {
 		return
 	}
-	copyHeaders(c.w)
 	switch cp.Format {
 	case store.ReportHTML:
+		copyHeaders(c.w)
 		h := c.w.Header()
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		h.Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'")
 		_, _ = c.w.Write([]byte(cp.Body))
 	case store.ReportMarkdown:
-		writeJSON(c.w, http.StatusOK, map[string]string{"text": cp.Body})
+		writeCopyJSON(c.w, map[string]string{"text": cp.Body})
 	default:
-		writeJSON(c.w, http.StatusOK, json.RawMessage(cp.Body))
+		writeCopyJSON(c.w, json.RawMessage(cp.Body))
 	}
 }
 

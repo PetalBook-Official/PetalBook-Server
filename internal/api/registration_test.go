@@ -11,7 +11,7 @@ import (
 )
 
 func reg(c *client, body map[string]any) result {
-	b := map[string]any{"username": "tang", "name": "Tang", "email": "tang@example.test", "password": pw, "lang": "en"}
+	b := map[string]any{"username": "tang", "name": "Tang", "email": "tang@example.test", "password": pw, "lang": "en", "acceptTerms": true}
 	for k, v := range body {
 		b[k] = v
 	}
@@ -117,7 +117,7 @@ func TestRegistrationRefusalsComeInTheContractsOrder(t *testing.T) {
 		reg(anon, map[string]any{"email": "tang@lookalike-example.test"}).want(t, 400, "email_domain_not_allowed")
 		reg(anon, map[string]any{"email": "tang@mail.example.test"}).want(t, 202, "") // a subdomain is allowed
 		root.do("PUT", "/api/admin/settings/legal.privacyUrl", map[string]any{"value": "https://notes.example.test/privacy"}).want(t, 200, "")
-		reg(anon, map[string]any{"username": "other"}).want(t, 400, "terms_required")
+		reg(anon, map[string]any{"username": "other", "acceptTerms": nil}).want(t, 400, "terms_required")
 		reg(anon, map[string]any{"username": "other", "acceptTerms": false}).want(t, 400, "terms_required")
 		reg(anon, map[string]any{"username": "other", "acceptTerms": true}).want(t, 202, "")
 		verifiedUser(t, a, "taken", "taken@example.test")
