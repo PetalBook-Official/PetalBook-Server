@@ -596,6 +596,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	var todoSched *todos.Scheduler
 	if cfg.accounts && svc != nil {
 		todoSched = todos.New(todos.Config{Store: st, Spaces: mgr, Mail: todos.FromAuth(svc), Critical: mgr.Critical, Log: log})
+		mgr.SetTodosWake(func() { todoSched.Wake(time.Time{}) })
 	}
 	handler := api.New(api.Options{Todos: todoSched, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
 		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom, Avatars: avatar.NewFetcher(c.remoteUnsafe)})

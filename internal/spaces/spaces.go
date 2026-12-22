@@ -379,6 +379,8 @@ type Manager struct {
 	draftRefs atomic.Pointer[DraftRefs]
 	// dropSwept is told whose drop-area items a sweep deleted (SetDropSwept).
 	dropSwept atomic.Pointer[func(users []string)]
+	// todosWake is called after a restore (SetTodosWake).
+	todosWake atomic.Pointer[func()]
 	// singleInbox is the inbox folder of the one space of single-user mode.
 	singleInbox string
 	log         *slog.Logger
