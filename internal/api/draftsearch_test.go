@@ -236,7 +236,8 @@ func TestDraftSearchFollowsAccess(t *testing.T) {
 }
 
 // A request that goes on with a cursor searches the drafts of the spaces it
-// reaches.
+// reaches, and only those: newer drafts in a space already searched use none of
+// its limits.
 func TestDraftSearchWithACursor(t *testing.T) {
 	t.Parallel()
 	clk := &stepClock{}
@@ -249,21 +250,38 @@ func TestDraftSearchWithACursor(t *testing.T) {
 			putDraft(t, tm.owner, sid, p, "Target", draftMark+"\n")
 			want[sid] = p["id"].(string)
 		}
-		got, cursor := map[string]string{}, ""
-		for i := 0; ; i++ {
-			r := tm.owner.do("GET", searchPath(draftMark, cursor), nil).want(t, 200, "")
-			for sid, ids := range groupDrafts(r.body) {
-				got[sid] = ids
-			}
-			if cursor, _ = r.body["next"].(string); cursor == "" {
-				break
-			}
-			if i > 20 {
-				t.Fatal("the search does not end")
+		// The drafts found, and the spaces they are in, in the order of the
+		// requests; each request searches one space.
+		all := func() (map[string]string, []string) {
+			t.Helper()
+			got, order, cursor := map[string]string{}, []string{}, ""
+			for i := 0; ; i++ {
+				r := tm.owner.do("GET", searchPath(draftMark, cursor), nil).want(t, 200, "")
+				groups := groupDrafts(r.body)
+				if len(groups) > 1 {
+					t.Fatalf("one request searched more than one space: %s", r.raw)
+				}
+				for sid, ids := range groups {
+					got[sid], order = ids, append(order, sid)
+				}
+				if cursor, _ = r.body["next"].(string); cursor == "" {
+					return got, order
+				}
+				if i > 20 {
+					t.Fatal("the search does not end")
+				}
 			}
 		}
+		got, order := all()
 		if fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Errorf("%v, want %v", got, want)
+			t.Fatalf("%v, want %v", got, want)
+		}
+		// Newer text in the first space that is all a request may read.
+		const meta = `{"title":"T"}` // insertDraft's
+		insertDraft(t, a, order[0], fillerID(0), tm.ownerID, strings.Repeat("x", 2<<20-len(meta)), a.clock.Now().Add(time.Hour))
+		got, _ = all()
+		if want := map[string]string{order[1]: want[order[1]]}; fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("with the first space's drafts at the limit: %v, want %v", got, want)
 		}
 	})
 }
