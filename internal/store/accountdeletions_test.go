@@ -126,3 +126,36 @@ func TestTheSoleAdministratorOfAnOrganisationWithMembersIsFound(t *testing.T) {
 		}
 	})
 }
+
+func TestAddressLeavingFollowsTheDeletionOfItsPerson(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		now := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+		for _, u := range []store.User{{ID: "A", Username: "a", Email: "Ann@example.test"}, {ID: "B", Username: "b", Email: "ben@example.test"}} {
+			u.Name, u.EmailVerified, u.Role, u.Created = u.ID, true, "member", now
+			if err := store.InsertUser(ctx, q, u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(email string, want bool) {
+			t.Helper()
+			if got, err := store.AddressLeaving(ctx, q, email); err != nil || got != want {
+				t.Fatalf("%q: %v %v, want %v", email, got, err, want)
+			}
+		}
+		check("ann@example.test", false)
+		if err := store.ScheduleAccountDeletion(ctx, q, "A", now, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		check("ann@example.test", true)
+		check("Ann@Example.test", true)
+		check("ben@example.test", false)
+		check("nobody@example.test", false)
+		check("", false)
+		if _, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil {
+			t.Fatal(err)
+		}
+		check("ann@example.test", false)
+	})
+}

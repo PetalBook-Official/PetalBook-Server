@@ -66,6 +66,16 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// To-dos with reminders: a signed-in person's own, in a browser session; a token never gets in. The three of a page are of its space, for a member of it.
+	"GET /api/todos":                             {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/todos/due":                         {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/todos":                            {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/todos/email":                      {"ok", "ok", "ok", "403 token_scope"},
+	"PATCH /api/todos/{id}":                      {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/todos/{id}":                     {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/spaces/{space}/pages/{id}/todo":    {"403 takeover_required", "403 takeover_required", "ok", "403 token_scope"},
+	"PUT /api/spaces/{space}/pages/{id}/todo":    {"403 takeover_required", "403 takeover_required", "ok", "403 token_scope"},
+	"DELETE /api/spaces/{space}/pages/{id}/todo": {"403 takeover_required", "403 takeover_required", "ok", "403 token_scope"},
 	// A person's export of a space made in the background: whoever reads the space asks for it (a token never does), and a
 	// person with a session lists, downloads and deletes their own.
 	"POST /api/spaces/{space}/exports": {"403 no_permission", "403 no_permission", "ok", "403 token_scope"},

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -161,6 +162,10 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 		t.Fatal(err)
 	}
 	if _, err := store.PutDraft(ctx, q, store.Draft{SpaceID: info.ID, PageID: pg.ID, UserID: editor, BaseRev: pg.Rev, Meta: `{"title":"Hello"}`, Body: "unsaved words", Created: f.clock(), Updated: f.clock(), Due: f.clock().Add(time.Hour)}, "", time.Minute, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertTodo(ctx, q, store.Todo{ID: "TODO" + info.ID, UserID: editor, SpaceID: info.ID, PageID: pg.ID, PageTitle: "Hello", Channels: store.TodoChannelApp | store.TodoChannelEmail, TZ: "UTC",
+		RemindAt: f.clock().Add(time.Hour), NextFire: f.clock().Add(time.Hour), Rev: 1, Created: f.clock(), Updated: f.clock()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PutRemote(ctx, q, store.Remote{SpaceID: info.ID, URL: "https://git.example.test/team.git", Branch: "main", CredType: "token", Provider: "git",
@@ -1064,6 +1069,100 @@ func TestDeletingASpaceThatIsBeingRestoredLeavesNoOrphanClone(t *testing.T) {
 		it, err := store.GetRecycleItem(ctx, st.Q(), store.AllTenants(), item.ID, false)
 		if err != nil || it.State != store.RecycleReady || len(f.m.Problems(it)) != 0 {
 			t.Fatalf("%+v %v", it, err)
+		}
+	})
+}
+
+func TestTheDailySweepDeletesToDosLostForOverThirtyDays(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newRbFix(t, st)
+		info := f.fullSpace("olive", "edith", "mia")
+		f.user("outsider")
+		now := f.clock()
+		for id, lost := range map[string]time.Time{"LOSTOLD001": now.Add(-31 * 24 * time.Hour), "LOSTNEW001": now.Add(-29 * 24 * time.Hour), "NOTLOST001": {}} {
+			if err := store.InsertTodo(ctx, st.Q(), store.Todo{ID: id, UserID: "outsider", SpaceID: info.ID, PageID: id, Channels: store.TodoChannelApp, TZ: "UTC", Rev: 1, LostAt: lost, Created: now, Updated: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.m.sweepTombstonesDaily(ctx)
+		for id, want := range map[string]bool{"LOSTOLD001": false, "LOSTNEW001": true, "NOTLOST001": true} {
+			_, err := store.GetTodo(ctx, st.Q(), "outsider", id)
+			if (err == nil) != want {
+				t.Errorf("%s: kept %v, want %v (%v)", id, err == nil, want, err)
+			}
+		}
+	})
+}
+
+func TestARestoredSpaceWakesTheToDoScheduler(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newRbFix(t, st)
+		var woke atomic.Int32
+		f.m.SetTodosWake(func() { woke.Add(1) })
+		info := f.fullSpace("olive", "edith", "mia")
+		item, err := f.m.RecycleSpace(ctx, store.AllTenants(), info.ID, RecycleOptions{By: "root", ByName: "root"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if woke.Load() != 0 {
+			t.Fatal("woken by the deletion")
+		}
+		if _, err := f.m.RestoreSpace(ctx, store.AllTenants(), item.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		if woke.Load() != 1 {
+			t.Fatalf("woken %d times by the restore", woke.Load())
+		}
+		// Its to-do came back with it.
+		if _, err := store.GetTodo(ctx, st.Q(), "edith", "TODO"+info.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestTheDailySweepMarksToDosOfPagesThePersonCanNoLongerReadAndClearsTheOnesThatCameBack(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newRbFix(t, st)
+		info := f.fullSpace("olive", "edith", "mia")
+		f.user("outsider")
+		now := f.clock()
+		add := func(id, user string, lost time.Time) {
+			t.Helper()
+			if err := store.InsertTodo(ctx, st.Q(), store.Todo{ID: id, UserID: user, SpaceID: info.ID, PageID: id, PageTitle: "Secret " + id, Channels: store.TodoChannelApp, TZ: "UTC", Rev: 1, LostAt: lost, Created: now, Updated: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		add("OUTSIDER01", "outsider", time.Time{})      // cannot read: to be marked, title forgotten
+		add("MEMBER0001", "mia", time.Time{})           // can read: left alone
+		add("CAMEBACK01", "edith", now.Add(-time.Hour)) // marked, and can read again: cleared
+		f.m.sweepTombstonesDaily(ctx)
+		got := func(user, id string) store.Todo {
+			r, err := store.GetTodo(ctx, st.Q(), user, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		if r := got("outsider", "OUTSIDER01"); r.LostAt.IsZero() || r.PageTitle != "" {
+			t.Errorf("%+v", r)
+		}
+		if r := got("mia", "MEMBER0001"); !r.LostAt.IsZero() || r.PageTitle == "" {
+			t.Errorf("%+v", r)
+		}
+		if r := got("edith", "CAMEBACK01"); !r.LostAt.IsZero() {
+			t.Errorf("%+v", r)
+		}
+		// Thirty days later what is still unreadable is deleted.
+		f.advance(31 * 24 * time.Hour)
+		f.m.sweepTombstonesDaily(ctx)
+		if _, err := store.GetTodo(ctx, st.Q(), "outsider", "OUTSIDER01"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%v", err)
+		}
+		if _, err := store.GetTodo(ctx, st.Q(), "mia", "MEMBER0001"); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

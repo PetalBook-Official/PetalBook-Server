@@ -391,7 +391,11 @@ func (m *Manager) accountData(ctx context.Context, userID string, gates acctGate
 	if err != nil {
 		return nil, err
 	}
-	return []acctFile{{"account.json", account}, {"memberships.json", memberships}, {"notifications.json", notes}, {"sign-ins.json", signins}}, nil
+	todoDoc, err := m.accountTodos(ctx, userID, gates)
+	if err != nil {
+		return nil, err
+	}
+	return []acctFile{{"account.json", account}, {"memberships.json", memberships}, {"notifications.json", notes}, {"sign-ins.json", signins}, {"todos.json", todoDoc}}, nil
 }
 
 // tenantNames looks organisations up by id, once each.
@@ -556,6 +560,58 @@ func (m *Manager) accountNotifications(ctx context.Context, userID string, gates
 	return map[string]any{"notifications": out, "truncated": len(rows) >= store.AccountDataMaxNotifications}, nil
 }
 
+// accountTodos is the person's own to-dos. A to-do on a page whose space they can no longer read, or whose organization the
+// session has not entered, is listed as lost with no space, page or page title: what they could read before is not
+// kept in the archive of what they can reach now.
+func (m *Manager) accountTodos(ctx context.Context, userID string, gates acctGates) (any, error) {
+	q := m.opt.Store.Q()
+	var rows []store.Todo
+	for _, done := range []bool{false, true} {
+		l, err := store.ListTodos(ctx, q, userID, done, "", store.TodoMaxOpen+store.TodoMaxDone, "")
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, l...)
+	}
+	type spaceOut struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	type todoOut struct {
+		ID        string    `json:"id"`
+		Title     string    `json:"title"`
+		Space     *spaceOut `json:"space"`
+		Page      *string   `json:"page"`
+		PageTitle *string   `json:"pageTitle"`
+		Access    string    `json:"access"`
+		RemindAt  string    `json:"remindAt,omitempty"`
+		TZ        string    `json:"tz,omitempty"`
+		Email     bool      `json:"email"`
+		Done      string    `json:"done,omitempty"`
+		FiredAt   string    `json:"firedAt,omitempty"`
+		Late      bool      `json:"late"`
+		Created   string    `json:"created"`
+		Updated   string    `json:"updated"`
+	}
+	out := []todoOut{}
+	for _, r := range rows {
+		o := todoOut{ID: r.ID, Title: r.Title, Access: "ok", RemindAt: rfc(r.RemindAt), TZ: r.TZ, Email: r.Email(), Done: rfc(r.DoneAt), FiredAt: rfc(r.FiredAt), Late: r.Late, Created: rfc(r.Created), Updated: rfc(r.Updated)}
+		if r.HasPage() {
+			in, ok, err := m.ReadableSpace(ctx, userID, r.SpaceID)
+			switch {
+			case err != nil || !ok || !gates.open(in.TenantID):
+				o.Access = "lost"
+			default:
+				title := r.PageTitle
+				page := r.PageID
+				o.Space, o.Page, o.PageTitle = &spaceOut{in.ID, in.Name}, &page, &title
+			}
+		}
+		out = append(out, o)
+	}
+	return map[string]any{"todos": out}, nil
+}
+
 // signinDetailKeys are the keys of an audit row's detail that the sign-in records keep: how
 // and where through, and why it failed; nothing else a row may hold.
 var signinDetailKeys = []string{"method", "provider", "reason", "created", "reverify", "ua", "userAgent"}
@@ -718,6 +774,7 @@ var accountReadme = strings.Join([]string{
 	"                      is only named, with \"included\": false and the reason. Its data, groups, spaces and notifications are not here: sign in to that",
 	"                      organization and ask for your account data again to include it.",
 	"  notifications.json  Your notifications.",
+	"  todos.json          Your to-dos with their reminders. A to-do on a page you can no longer read is listed as lost, without the space or page.",
 	"  sign-ins.json       Your own sign-in and security records of the last 90 days: time, method, address, browser and outcome,",
 	"                      and your sessions that are open now. No one else's records are included.",
 	"Space contents are not in this archive. Export each space on its own: open its settings, General, Export space.",
@@ -735,6 +792,7 @@ var accountReadme = strings.Join([]string{
 	"                      申请时你这次登录还没有进入过的组织（要求用其单点登录的组织，或已停用的组织）只列出网址标识（slug），并标明 \"included\": false 及原因；",
 	"                      其数据、群组、空间和通知都不在其中：请先登录该组织，再重新申请账号数据，即可包含它。",
 	"  notifications.json  你的通知。",
+	"  todos.json          你的待办及其提醒。位于你已无权阅读的页面上的待办标为 lost，不含空间和页面。",
 	"  sign-ins.json       你本人最近 90 天的登录和安全记录：时间、方式、地址、浏览器和结果，以及你当前仍有效的会话。不含他人的记录。",
 	"空间的内容不在此压缩包中，请逐个导出：打开该空间的设置，进入“常规”，使用“导出空间”。",
 	"时间均为 UTC，格式为 RFC 3339。",

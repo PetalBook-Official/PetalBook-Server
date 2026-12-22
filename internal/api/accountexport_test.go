@@ -135,12 +135,12 @@ func TestAccountDataIsMadeAsAJobAndHoldsTheFiles(t *testing.T) {
 			t.Fatalf("headers: %q", cd)
 		}
 		files := unzipped(t, []byte(dl.raw))
-		for _, name := range []string{"account.json", "memberships.json", "notifications.json", "sign-ins.json", "README.txt"} {
+		for _, name := range []string{"account.json", "memberships.json", "notifications.json", "sign-ins.json", "todos.json", "README.txt"} {
 			if _, ok := files[name]; !ok {
 				t.Fatalf("no %s in %v", name, files)
 			}
 		}
-		if len(files) != 5 {
+		if len(files) != 6 {
 			t.Fatalf("files: %v", files)
 		}
 		if !strings.Contains(files["README.txt"], "English") || !strings.Contains(files["README.txt"], "中文") || !strings.Contains(files["README.txt"], "Export each space") {
@@ -506,5 +506,44 @@ func TestTheDaysLimitHoldsInTheWindowBetweenTheJobEndingAndItsLogRow(t *testing.
 		a.clock.Advance(25 * time.Hour)
 		f.admA.reverify(t)
 		jobIDOf(f.admA.do("POST", "/api/account/export", nil).want(t, 202, ""))
+	})
+}
+
+func TestAccountDataHoldsThePersonsOwnToDosAndNamesNoPageTheyCannotRead(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newAcctFx(t, a)
+		own := f.admA.do("POST", "/api/todos", map[string]any{"title": "ZZMYOWNTODO"}).want(t, 201, "").body
+		other := f.admB.do("POST", "/api/todos", map[string]any{"title": "ZZSOMEONEELSES"}).want(t, 201, "").body
+		// A to-do of a space that the person cannot read (its title was stored while they could).
+		me := mustUserID(t, a, "adm-a")
+		spB := f.admB.personalSpace()
+		now := a.clock.Now()
+		if err := store.InsertTodo(context.Background(), a.st.Q(), store.Todo{ID: "UNREADEXP1", UserID: me, SpaceID: spB, PageID: "P1", PageTitle: "ZZSECRETPAGE", Channels: store.TodoChannelApp, TZ: "UTC", Rev: 1, Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		_, files := f.make(t)
+		raw := files["todos.json"]
+		if !strings.Contains(raw, "ZZMYOWNTODO") || strings.Contains(raw, "ZZSOMEONEELSES") || strings.Contains(raw, "ZZSECRETPAGE") || strings.Contains(raw, spB) {
+			t.Fatalf("%s", raw)
+		}
+		var doc struct {
+			Todos []map[string]any `json:"todos"`
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Todos) != 2 {
+			t.Fatalf("%s", raw)
+		}
+		for _, td := range doc.Todos {
+			if td["id"] == "UNREADEXP1" && (td["access"] != "lost" || td["space"] != nil || td["page"] != nil || td["pageTitle"] != nil) {
+				t.Errorf("%v", td)
+			}
+			if td["id"] == own["id"] && (td["access"] != "ok" || td["email"] != true) {
+				t.Errorf("%v", td)
+			}
+		}
+		_ = other
 	})
 }

@@ -69,7 +69,7 @@ var NotifyKinds = []NotifyKind{
 	{NotifyInvite, false, "adding a member to a space"},
 	{NotifyMention, false, ""},
 	{NotifySync, false, "the state of a space's remote"},
-	{NotifyTodo, false, ""},
+	{NotifyTodo, false, "the to-do scheduler: a to-do's reminder firing"},
 	{NotifySpaceTakenOver, false, "an administrator taking a space over"},
 	{NotifySpaceTransferred, false, "an administrator transferring a space"},
 	{NotifySpaceRefetched, false, "fetching a space again from its remote after its repository on the server was lost"},

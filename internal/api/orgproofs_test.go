@@ -837,6 +837,7 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			"POST /api/session/reverify/email/finish":   true,
 			// The drop area is the person's own, in no organisation: no organisation's proof is asked for it.
 			"GET /api/drop": true, "POST /api/drop": true, "POST /api/drop/files": true, "GET /api/drop/events": true, "PUT /api/drop/expiry": true,
+			"GET /api/todos": true, "GET /api/todos/due": true, "POST /api/todos": true, "POST /api/todos/email": true, "PATCH /api/todos/{id}": true, "DELETE /api/todos/{id}": true,
 			"PATCH /api/drop/{id}": true, "DELETE /api/drop/{id}": true, "GET /api/drop/{id}/file": true, "POST /api/drop/{id}/inbox": true,
 		}
 		b := f.bIDs()

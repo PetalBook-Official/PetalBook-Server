@@ -85,7 +85,7 @@ func (s *Service) keepable(m mail.Message) bool {
 		for _, raw := range urlRE.FindAllString(text, -1) {
 			// A sign-in page of the site or of one of its organisations' hosts.
 			u, err := url.Parse(strings.TrimRight(raw, ".,;:)"))
-			if err != nil || u.Path != "/login" || u.RawQuery != "" || u.Fragment != "" || !s.servesHost(u) {
+			if err != nil || !keepableLink(u) || u.RawQuery != "" || u.Fragment != "" || !s.servesHost(u) {
 				return false
 			}
 		}
@@ -139,7 +139,7 @@ func (s *Service) RestoreMail(ctx context.Context) error {
 	}
 	restored, left := 0, 0
 	for _, r := range rows {
-		m := mail.Message{ID: r.ID, To: r.To, Subject: r.Subject, Text: r.Text, HTML: r.HTML, FromName: r.FromName}
+		m := mail.Message{ID: r.ID, To: r.To, Subject: r.Subject, Text: r.Text, HTML: r.HTML, FromName: r.FromName, Unwanted: s.unwanted(r.Kind, r.To)}
 		// A kind that is not durable has no business in the table.
 		if !mailKinds[r.Kind].durable {
 			if err := store.DeleteMailOutbox(ctx, q, r.ID); err != nil {

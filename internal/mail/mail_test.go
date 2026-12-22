@@ -3,6 +3,7 @@ package mail_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -266,12 +267,12 @@ func TestEveryKindHasATemplateInEveryContentLanguage(t *testing.T) {
 		if l.ContentOf == "" {
 			continue
 		}
-		if got, want := mail.Render(mail.KindReset, l.Tag, v), mail.Render(mail.KindReset, l.ContentOf, v); got != want {
+		if got, want := mail.Render(mail.KindReset, l.Tag, v), mail.Render(mail.KindReset, l.ContentOf, v); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s does not read the texts of %s", l.Tag, l.ContentOf)
 		}
 	}
 	// Not a language: the default, English.
-	if mail.Render(mail.KindReset, "fr", v) != mail.Render(mail.KindReset, locale.EnUS, v) {
+	if !reflect.DeepEqual(mail.Render(mail.KindReset, "fr", v), mail.Render(mail.KindReset, locale.EnUS, v)) {
 		t.Error("an unknown language is not English")
 	}
 }

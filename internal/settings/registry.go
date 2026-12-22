@@ -468,6 +468,7 @@ func baseDefinitions() []*Def {
 			ServerWide: "the drop area belongs to the person, not to an organisation, and keeps its files on the server's disk"},
 		{Key: DropMaxFileBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(100 << 20), Min: 1, Max: 1 << 40, Lower: Lower{Mode: Allow},
 			ServerWide: "the drop area belongs to the person, not to an organisation, and keeps its files on the server's disk"},
+		{Key: TodosEmail, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: JobsMaxRunning, Kind: Limit, Layers: []Layer{Site}, Default: int64(2), Min: 1, Max: 64, Lower: Lower{Mode: Allow},
 			ServerWide: "the jobs run on the server's own cores and disk"},
 		{Key: JobsPerTenant, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(1), Min: 1, Max: 64, Lower: Lower{Mode: Allow}},

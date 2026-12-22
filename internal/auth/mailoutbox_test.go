@@ -16,6 +16,9 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	want := []string{mail.KindJoinApproved, mail.KindJoinDenied, mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,
 		mail.KindAccountNotice, mail.KindStorageAlert, mail.KindStorageWaitsAlert, mail.KindQuotaNear, mail.KindQuotaOver, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary, mail.KindTermsChanged,
 		mail.KindAccountDeletionScheduled, mail.KindAccountDeletionCanceled, mail.KindAccountDeletionBlocked, mail.KindAccountDeleted}
+	// The reminder of a to-do carries the plain address of a page or of the to-do list: no token, a link only of
+	// the kind keepableLink admits (TestOnlyPlainLinksAreKept).
+	want = append(want, mail.KindTodoReminder)
 	var got []string
 	for _, k := range mail.Kinds {
 		if mailKinds[k].durable {
@@ -37,7 +40,7 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 			if strings.Contains(m.Text+m.HTML, secret) {
 				t.Errorf("%s (%s) carries a code or a list of links", k, lang)
 			}
-			if k != mail.KindJoinApproved && strings.Contains(m.Text+m.HTML, linkSecret) {
+			if k != mail.KindJoinApproved && k != mail.KindTodoReminder && strings.Contains(m.Text+m.HTML, linkSecret) {
 				t.Errorf("%s (%s) carries a link", k, lang)
 			}
 		}
@@ -46,6 +49,28 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	for _, k := range []string{mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindReset, mail.KindRegister, mail.KindRegisterDup, mail.KindInvite, mail.KindWelcome, mail.KindReverifyCode, mail.KindTest} {
 		if mailKinds[k].durable {
 			t.Errorf("%s is kept in the database", k)
+		}
+	}
+}
+
+// A message that is kept in the database may carry the sign-in page and the plain address of a page or of the to-do
+// list, and nothing else: no query, no fragment (where a token would be), no other path.
+func TestOnlyPlainLinksAreKept(t *testing.T) {
+	t.Parallel()
+	s := &Service{cfg: Config{PublicURL: "https://pb.example.test"}}
+	for link, want := range map[string]bool{
+		"https://pb.example.test/login":                     true,
+		"https://pb.example.test/todos":                     true,
+		"https://pb.example.test/s/6FAVM4ZE32/p/01FXPLAN04": true,
+		"https://pb.example.test/todos#tok":                 false,
+		"https://pb.example.test/todos?x=1":                 false,
+		"https://pb.example.test/s/S1/p/P1#tok":             false,
+		"https://pb.example.test/s/S1/p/P1/extra":           false,
+		"https://pb.example.test/verify-email":              false,
+		"https://other.example.test/todos":                  false,
+	} {
+		if got := s.keepable(mail.Message{Text: "Open: " + link + "\n", HTML: `<a href="` + link + `">x</a>`}); got != want {
+			t.Errorf("%s: kept %v, want %v", link, got, want)
 		}
 	}
 }

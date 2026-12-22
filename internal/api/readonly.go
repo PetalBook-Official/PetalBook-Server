@@ -74,6 +74,8 @@ var allowedOverQuota = map[string]bool{
 	"DELETE /api/spaces/{space}/tags":                          true,
 	"DELETE /api/spaces/{space}/templates/{name}":              true,
 	"PUT /api/spaces/{space}/daily/prefs":                      true,
+	"PUT /api/spaces/{space}/pages/{id}/todo":                  true, // a person's own row of the state database
+	"DELETE /api/spaces/{space}/pages/{id}/todo":               true,
 	"POST /api/spaces/{space}/favorites":                       true,
 	"DELETE /api/spaces/{space}/favorites":                     true,
 	"PUT /api/spaces/{space}/favorites/order":                  true,

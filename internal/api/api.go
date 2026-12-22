@@ -35,6 +35,7 @@ import (
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tenanthosts"
+	"petalbook.app/server/internal/todos"
 	"petalbook.app/server/internal/tokens"
 )
 
@@ -54,6 +55,8 @@ const authBodyLimit = 64 << 10
 
 // Options configures the handler.
 type Options struct {
+	// Todos is the scheduler of to-do reminders, woken when a write brings a firing forward (nil: none).
+	Todos   *todos.Scheduler
 	Version string
 	// BuildTime is when the binary was built, injected at build time
 	// (-X main.buildTime=...); empty when it was not. The admin status then
@@ -249,6 +252,8 @@ type server struct {
 	nameGate *ratelimit.Bucket
 	// avatarGate limits the changes of pictures and logos per person (avatars.go).
 	avatarGate *ratelimit.Bucket
+	// todoWrites limits the changes of to-dos per person (todos.go).
+	todoWrites *ratelimit.Bucket
 	// hookGate limits the deliveries of the webhooks of spaces' remotes per address (hooks.go).
 	hookGate, hookAddrGate *ratelimit.Bucket
 	// hookPool and appPool bound the bodies of the hooks and of the App's push
@@ -454,6 +459,7 @@ func New(opt Options) *Handler {
 	s.nameGate = ratelimit.NewBucket(maxGateKeys, namePerMinute, namePerWindow, now)
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
+	s.todoWrites = ratelimit.NewBucket(maxGateKeys, todoWritesPerMinute, todoWritesPerMinute, now)
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
 	s.hookAddrGate = ratelimit.NewBucket(maxGateKeys, hookAddrPerMinute, hookAddrPerMinute, now).OnFull(ratelimit.Overflow)

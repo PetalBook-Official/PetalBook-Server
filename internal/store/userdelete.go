@@ -808,6 +808,7 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM feedback_uploads WHERE user_id = ?`,
 		`DELETE FROM drop_items WHERE user_id = ?`,
 		`DELETE FROM drop_prefs WHERE user_id = ?`,
+		`DELETE FROM todos WHERE user_id = ?`,
 		`DELETE FROM group_members WHERE user_id = ?`,
 		`DELETE FROM space_members WHERE user_id = ?`,
 		`DELETE FROM api_token_spaces WHERE token_id IN (SELECT id FROM api_tokens WHERE user_id = ?)`,

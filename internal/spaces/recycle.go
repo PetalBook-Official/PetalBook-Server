@@ -563,6 +563,7 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 	m.forgetBucketPlaced(it.SpaceID)
 	m.restoreCacheState(it.SpaceID, out.Cache)
 	m.usageAdded(ctx, out.Counted)
+	m.wakeTodos()
 	m.log.Info("space restored", "space", it.SpaceID, "item", it.ID)
 	p.Return(&RestoreResult{SpaceID: it.SpaceID, Name: it.Name, Skipped: out.Skipped})
 	p.Step(1, it.Bytes)
@@ -1049,6 +1050,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	}
 	if err := m.SweepDrop(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up the drop area", "error", err)
+	}
+	if err := m.SweepTodos(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up the to-dos", "error", err)
 	}
 	if n, err := store.TrimNotifications(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not trim the notifications", "error", err)
