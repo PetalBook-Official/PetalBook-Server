@@ -260,6 +260,56 @@ func TestAFileInTheDropAreaIsKeptOnce(t *testing.T) {
 	})
 }
 
+// The drop area takes larger files than --max-upload: the answer to one that is sent again waits until all of it was
+// read, or a client that is still sending finds its connection closed and never sees it.
+func TestALargeFileInTheDropAreaIsAnsweredWhenSentAgain(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{api: func(o *api.Options) { o.MaxUpload = 64 << 10 }}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		srv := httptest.NewServer(a.h)
+		defer srv.Close()
+		cookies := ""
+		for _, ck := range c.cookies {
+			cookies += ck.Name + "=" + ck.Value + "; "
+		}
+		file := make([]byte, 2<<20)
+		// send gives the whole file, slowly, before it looks at the answer.
+		send := func() string {
+			t.Helper()
+			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+			fmt.Fprintf(conn, "POST /api/drop/files?name=a.bin HTTP/1.1\r\nHost: %s\r\nContent-Type: application/octet-stream\r\nCookie: %s\r\n%s: a\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+				strings.TrimPrefix(strings.TrimPrefix(a.public, "https://"), "http://"), cookies, writeID, len(file))
+			for at := 0; at < len(file); at += 128 << 10 {
+				if _, err := conn.Write(file[at : at+128<<10]); err != nil {
+					return fmt.Sprintf("after %d bytes: %v", at, err)
+				}
+				time.Sleep(75 * time.Millisecond)
+			}
+			b, err := io.ReadAll(conn)
+			if err != nil {
+				return err.Error()
+			}
+			head, body, _ := strings.Cut(string(b), "\r\n\r\n")
+			return strings.SplitN(head, "\r\n", 2)[0] + " " + body
+		}
+		first := send()
+		if !strings.HasPrefix(first, "HTTP/1.1 201") {
+			t.Fatalf("the first: %.300s", first)
+		}
+		if again := send(); again != first {
+			t.Errorf("the repeat: %.300s", again)
+		}
+		if n := len(dropIDs(dropList(t, c, ""))); n != 1 {
+			t.Errorf("%d items", n)
+		}
+	})
+}
+
 // What cannot be done twice answers the repeat as it answered the first, and not that there is nothing there.
 func TestRemovingASpaceSentAgain(t *testing.T) {
 	t.Parallel()
