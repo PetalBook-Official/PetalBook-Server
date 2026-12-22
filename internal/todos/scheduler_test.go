@@ -1,9 +1,12 @@
 package todos_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +30,8 @@ type fakeClock struct {
 	mu     sync.Mutex
 	now    time.Time
 	timers []*fakeTimer
+	// longest is the longest timer asked for since the last Reset.
+	longest time.Duration
 }
 
 type fakeTimer struct {
@@ -48,6 +53,7 @@ func (c *fakeClock) NewTimer(d time.Duration) todos.Timer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	t := &fakeTimer{c: make(chan time.Time, 1), at: c.now.Add(d)}
+	c.longest = max(c.longest, d)
 	if d <= 0 {
 		t.done = true
 		t.c <- c.now
@@ -131,6 +137,9 @@ type fakeMail struct {
 	sent     []sentMail
 	prepared int
 	rows     int
+	// failSend makes the queue refuse what is sent; onPrepare runs while an email is being made ready.
+	failSend  bool
+	onPrepare func()
 }
 
 func (f *fakeMail) Busy(_ context.Context, tenant string) bool {
@@ -145,6 +154,12 @@ func (f *fakeMail) Base(string) string                      { return "https://pb
 func (f *fakeMail) Language(context.Context, string) string { return "en-US" }
 
 func (f *fakeMail) Prepare(_ context.Context, tenant, lang, to string, v mail.Vars) (todos.Prepared, error) {
+	f.mu.Lock()
+	hook := f.onPrepare
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
@@ -166,6 +181,9 @@ func (p *fakePrepared) Row() *store.MailOutboxRow { return p.row }
 func (p *fakePrepared) Send() error {
 	p.f.mu.Lock()
 	defer p.f.mu.Unlock()
+	if p.f.failSend {
+		return errors.New("the queue is full")
+	}
 	p.f.sent = append(p.f.sent, p.sent)
 	return nil
 }
@@ -187,12 +205,18 @@ type env struct {
 	critical bool
 	set      *settings.Service
 	seq      int
+	logs     *bytes.Buffer
 }
 
-func newEnv(t *testing.T, st *store.Store) *env {
+func newEnv(t *testing.T, st *store.Store, mod ...func(*todos.Config)) *env {
 	t.Helper()
-	e := &env{t: t, st: st, clock: &fakeClock{now: t0}, spaces: newSpaces(), mail: &fakeMail{busy: map[string]bool{}}, set: settings.Of(st)}
-	e.sched = todos.New(todos.Config{Store: st, Clock: e.clock, Spaces: e.spaces, Mail: e.mail, Settings: e.set, Critical: func() bool { return e.critical }})
+	e := &env{t: t, st: st, clock: &fakeClock{now: t0}, spaces: newSpaces(), mail: &fakeMail{busy: map[string]bool{}}, set: settings.Of(st), logs: &bytes.Buffer{}}
+	cfg := todos.Config{Store: st, Clock: e.clock, Spaces: e.spaces, Mail: e.mail, Settings: e.set, Critical: func() bool { return e.critical },
+		Log: slog.New(slog.NewTextHandler(e.logs, nil))}
+	for _, m := range mod {
+		m(&cfg)
+	}
+	e.sched = todos.New(cfg)
 	return e
 }
 
@@ -382,6 +406,7 @@ func TestAnEarlierWriteWakesTheScheduler(t *testing.T) {
 			t.Fatal("the later one was fired too")
 		}
 		// A write that is later than what it waits for does not wake it (but is picked up when it does wake).
+		eventually(t, "it sleeps again", func() bool { return e.clock.Waiting() == 1 })
 		e.clock.Advance(time.Hour)
 		eventually(t, "the later one fires", func() bool { return len(e.notices()) == 2 })
 	})
@@ -422,7 +447,7 @@ func TestRestartCatchesUpOldestFirstAndTheLateOnesAreInAppOnly(t *testing.T) {
 	})
 }
 
-func TestAFullMailQueueLeavesEmailRowsDueWhileInAppRowsGoOn(t *testing.T) {
+func TestAFullMailQueueWritesTheNoticeAtOnceAndOnlyTheEmailWaits(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		e := newEnv(t, st)
@@ -431,33 +456,38 @@ func TestAFullMailQueueLeavesEmailRowsDueWhileInAppRowsGoOn(t *testing.T) {
 		withMail := e.todo("U1", "", "", 0, true)
 		appOnly := e.todo("U1", "", "", 0, false)
 		if !e.pass() {
-			t.Fatal("it did not say that a row waits")
+			t.Fatal("it did not say that an email waits")
 		}
-		if got := e.get(withMail); got.NextFire.IsZero() || !got.FiredAt.IsZero() {
-			t.Fatalf("the email row was claimed: %+v", got)
-		}
-		if got := e.get(appOnly); !got.NextFire.IsZero() {
-			t.Fatalf("the in-app row waited: %+v", got)
-		}
-		if n := len(e.notices()); n != 1 {
+		// Both notices are written and claimed; the row with email has only its email pending, from when it was due.
+		if n := len(e.notices()); n != 2 {
 			t.Fatalf("%d notices", n)
 		}
-		// The loop comes back in a minute for what waits, and the queue has room by then.
+		got := e.get(withMail)
+		if !got.NextFire.IsZero() || got.FiredAt.IsZero() || !got.MailAt.Equal(withMail.NextFire) || got.Late {
+			t.Fatalf("%+v", got)
+		}
+		if got := e.get(appOnly); !got.NextFire.IsZero() || !got.MailAt.IsZero() {
+			t.Fatalf("%+v", got)
+		}
+		// The loop comes back in a minute for the email, and the queue has room by then: no second notice.
 		e.run()
 		eventually(t, "a timer", func() bool { return e.clock.Waiting() == 1 })
 		e.mail.mu.Lock()
 		e.mail.busy[""] = false
 		e.mail.mu.Unlock()
 		e.clock.Advance(todos.RetryEvery)
-		eventually(t, "the waiting row fires", func() bool { return len(e.notices()) == 2 })
 		eventually(t, "its email", func() bool { return len(e.mail.Sent()) == 1 })
+		if n := len(e.notices()); n != 2 {
+			t.Fatalf("%d notices: the notice was written again", n)
+		}
+		eventually(t, "the pending mark is cleared", func() bool { return e.get(withMail).MailAt.IsZero() })
 		if got := e.get(withMail); got.Late || got.FiredAt.IsZero() {
 			t.Fatalf("%+v", got)
 		}
 	})
 }
 
-func TestARowThatWaitedAnHourIsLateAndInAppOnly(t *testing.T) {
+func TestAnEmailThatWaitedAnHourIsDroppedAndTheNoticeIsNotLate(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		e := newEnv(t, st)
@@ -466,15 +496,204 @@ func TestARowThatWaitedAnHourIsLateAndInAppOnly(t *testing.T) {
 		r := e.todo("U1", "", "", 0, true)
 		e.pass()
 		e.clock.Advance(time.Hour + time.Minute)
+		e.mail.mu.Lock()
+		e.mail.busy[""] = false
+		e.mail.mu.Unlock()
 		if e.pass() {
 			t.Fatal("it still waits")
 		}
 		got := e.get(r)
-		if !got.Late || !got.NextFire.IsZero() {
-			t.Fatalf("%+v", got)
+		if got.Late || !got.MailAt.IsZero() || got.FiredAt.IsZero() {
+			t.Fatalf("the notice was on time and only the email is late: %+v", got)
 		}
-		if len(e.notices()) != 1 || e.notices()[0].payload["late"] != true || len(e.mail.Sent()) != 0 {
-			t.Fatalf("%+v %+v", e.notices(), e.mail.Sent())
+		if ns := e.notices(); len(ns) != 1 || ns[0].payload["late"] != nil || len(e.mail.Sent()) != 0 {
+			t.Fatalf("%+v %+v", ns, e.mail.Sent())
+		}
+	})
+}
+
+func TestTheSchedulerNeverSleepsLongerThanFiveMinutes(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		r := e.todo("U1", "", "", 3*time.Hour, false)
+		e.run()
+		eventually(t, "a timer", func() bool { return e.clock.Waiting() == 1 })
+		if e.clock.longest > todos.MaxSleep {
+			t.Fatalf("a timer of %v", e.clock.longest)
+		}
+		// The wall clock jumps (a machine that slept, a correction): the next look finds the row due.
+		e.clock.Set(t0.Add(3 * time.Hour))
+		eventually(t, "the notice", func() bool { return len(e.notices()) == 1 })
+		_ = r
+	})
+}
+
+func TestAnEmailWaitingToBeSentIsFoundAfterARestoreWake(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		e.todo("U1", "", "", 3*time.Hour, false)
+		e.run()
+		eventually(t, "a timer", func() bool { return e.clock.Waiting() == 1 })
+		// Rows that arrive while it sleeps (a restored space brings them back) are found when it is woken.
+		due := e.todo("U1", "", "", 0, false)
+		time.Sleep(30 * time.Millisecond)
+		if len(e.notices()) != 0 {
+			t.Fatal("fired before the wake")
+		}
+		e.sched.Wake(time.Time{})
+		eventually(t, "the row that arrived", func() bool { return len(e.notices()) == 1 })
+		_ = due
+	})
+}
+
+func TestAPersonsRemindersOfOneMinuteAreOneEmailWhateverTheBatchSize(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st, func(c *todos.Config) { c.BatchRead, c.BatchTx = 4, 2 })
+		users := []string{"UA", "UB", "UC"}
+		for _, u := range users {
+			e.user(u, true)
+		}
+		// Added in turns, so that the rows of one person are not together in the table.
+		for i := 0; i < 5; i++ {
+			for _, u := range users {
+				e.todo(u, "", "", 0, true)
+			}
+		}
+		e.pass()
+		sent := e.mail.Sent()
+		if len(sent) != 3 || len(e.notices()) != 15 {
+			t.Fatalf("%d emails and %d notices: %+v", len(sent), len(e.notices()), sent)
+		}
+		for _, m := range sent {
+			if m.items != 5 {
+				t.Errorf("%s: %d reminders in the email", m.to, m.items)
+			}
+		}
+	})
+}
+
+func TestTheEmailListsOnlyTheRowsTheClaimWon(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		a := e.todo("U1", "", "", 0, true)
+		b := e.todo("U1", "", "", 0, true)
+		c := e.todo("U1", "", "", 0, true)
+		// While the email is made ready the person moves one of the rows to later: its claim is lost.
+		var once sync.Once
+		e.mail.onPrepare = func() {
+			once.Do(func() {
+				cur := e.get(b)
+				next := cur
+				next.RemindAt, next.NextFire = t0.Add(2*time.Hour), t0.Add(2*time.Hour)
+				if _, err := store.SaveTodo(ctx, st.Q(), cur, next); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		e.pass()
+		sent := e.mail.Sent()
+		if len(sent) != 1 || sent[0].items != 2 || len(e.notices()) != 2 {
+			t.Fatalf("%d emails, %d notices: %+v", len(sent), len(e.notices()), sent)
+		}
+		if strings.Contains(sent[0].text, b.Title) || !strings.Contains(sent[0].text, a.Title) || !strings.Contains(sent[0].text, c.Title) {
+			t.Fatalf("%s", sent[0].text)
+		}
+		if e.outbox() != 1 {
+			t.Fatalf("%d rows in the outbox", e.outbox())
+		}
+	})
+}
+
+func TestAClaimThatIsLostSpendsNoneOfTheHoursEmails(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		contested := e.todo("U1", "", "", 0, true)
+		var once sync.Once
+		e.mail.onPrepare = func() {
+			once.Do(func() {
+				cur := e.get(contested)
+				next := cur
+				next.RemindAt, next.NextFire = t0.Add(5*time.Hour), t0.Add(5*time.Hour)
+				if _, err := store.SaveTodo(ctx, st.Q(), cur, next); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		e.pass()
+		if len(e.mail.Sent()) != 0 {
+			t.Fatalf("%+v", e.mail.Sent())
+		}
+		// The person can still have all of their emails of the hour.
+		for i := 1; i <= todos.MailPerHour; i++ {
+			e.todo("U1", "", "", time.Duration(i)*time.Minute, true)
+		}
+		for i := 1; i <= todos.MailPerHour; i++ {
+			e.clock.Set(t0.Add(time.Duration(i) * time.Minute))
+			e.pass()
+		}
+		if n := len(e.mail.Sent()); n != todos.MailPerHour {
+			t.Fatalf("%d emails: the lost claim spent some", n)
+		}
+	})
+}
+
+func TestACountOfPeopleThatIsFullStillSendsTheEmailAndSaysSoOnce(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st, func(c *todos.Config) { c.MailKeys = 1 })
+		for i, u := range []string{"UA", "UB", "UC"} {
+			e.user(u, true)
+			e.todo(u, "", "", time.Duration(i)*time.Minute, true)
+		}
+		for i := 0; i < 3; i++ {
+			e.clock.Set(t0.Add(time.Duration(i) * time.Minute))
+			e.pass()
+		}
+		if n := len(e.mail.Sent()); n != 3 {
+			t.Fatalf("%d emails", n)
+		}
+		if n := strings.Count(e.logs.String(), "full of people"); n != 1 {
+			t.Fatalf("said %d times:\n%s", n, e.logs.String())
+		}
+	})
+}
+
+func TestAnEmailTheQueueRefusesAfterTheClaimIsTriedAgainAndSentOnce(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		r := e.todo("U1", "", "", 0, true)
+		e.mail.failSend = true
+		if !e.pass() {
+			t.Fatal("it did not say that an email waits")
+		}
+		got := e.get(r)
+		if got.MailAt.IsZero() || got.FiredAt.IsZero() || !got.NextFire.IsZero() {
+			t.Fatalf("the email is not pending: %+v", got)
+		}
+		// Nothing stays in the outbox for a restart to send as well.
+		if e.outbox() != 0 || len(e.mail.Sent()) != 0 || len(e.notices()) != 1 {
+			t.Fatalf("%d in the outbox, %d sent, %d notices", e.outbox(), len(e.mail.Sent()), len(e.notices()))
+		}
+		e.mail.mu.Lock()
+		e.mail.failSend = false
+		e.mail.mu.Unlock()
+		e.clock.Advance(todos.RetryEvery)
+		if e.pass() {
+			t.Fatal("it still waits")
+		}
+		if len(e.mail.Sent()) != 1 || e.outbox() != 1 || len(e.notices()) != 1 || !e.get(r).MailAt.IsZero() {
+			t.Fatalf("%d sent, %d in the outbox, %d notices", len(e.mail.Sent()), e.outbox(), len(e.notices()))
 		}
 	})
 }

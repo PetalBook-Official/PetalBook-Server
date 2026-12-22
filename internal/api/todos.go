@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/todos"
@@ -105,6 +106,8 @@ func (s *server) todoViews(c *call, rows []store.Todo) []todoJSON {
 	type reach struct {
 		name, tenant string
 		ok, closed   bool
+		// unknown: whether the person can read the space could not be found out, which shows it as lost and marks nothing.
+		unknown bool
 	}
 	reached := map[string]reach{}
 	pages := map[string][]string{}
@@ -114,12 +117,13 @@ func (s *server) todoViews(c *call, rows []store.Todo) []todoJSON {
 		}
 		if _, seen := reached[r.SpaceID]; !seen {
 			in, ok, err := s.spaces.ReadableSpace(ctx, user, r.SpaceID)
-			if err != nil {
-				s.log.Warn("could not read a person's spaces for their to-dos", "error", err)
-				ok = true // not known: shown as the row has it, and not marked
-			}
 			re := reach{name: in.Name, tenant: in.TenantID, ok: ok}
-			if ok && err == nil && s.closed(c, in.TenantID) {
+			if err != nil {
+				// Not known: not shown as readable (a row must not tell what the person may not read), and not marked.
+				s.log.Warn("could not read a person's spaces for their to-dos", "error", err)
+				re = reach{unknown: true}
+			}
+			if re.ok && s.closed(c, in.TenantID) {
 				re.closed = true
 			}
 			reached[r.SpaceID] = re
@@ -157,6 +161,8 @@ func (s *server) todoViews(c *call, rows []store.Todo) []todoJSON {
 		if r.HasPage() {
 			re := reached[r.SpaceID]
 			switch {
+			case re.unknown:
+				v.Access = "lost"
 			case !re.ok:
 				v.Access = "lost"
 				if r.LostAt.IsZero() {
@@ -275,7 +281,10 @@ func (s *server) listTodos(c *call) {
 	if !ok {
 		return
 	}
-	tenant, empty := s.todoTenantFilter(c, q.Get("tenant"))
+	tenant, empty, ok := s.todoTenantFilter(c, q.Get("tenant"))
+	if !ok {
+		return
+	}
 	if empty {
 		writeJSON(c.w, http.StatusOK, map[string]any{"items": []todoJSON{}, "next": nil, "emailAllowed": s.siteTodoEmail(c)})
 		return
@@ -298,17 +307,26 @@ func (s *server) siteTodoEmail(c *call) bool {
 	return todos.EmailAllowed(c.r.Context(), s.settings, store.DefaultTenantID)
 }
 
-// todoTenantFilter is the organisation a list or a count is limited to: the one asked for, and the one the session is
-// limited to by its single sign-on. empty: the two differ, and nothing can be listed.
-func (s *server) todoTenantFilter(c *call, asked string) (tenant string, empty bool) {
+// todoTenantFilter is the organisation a list is limited to: the one asked for, which must be one the session can enter
+// (the personal home, or one the person is an active member of whose gate is open to this session), and the one the
+// session is limited to by its single sign-on. ok is false when it answered 404 not_found, the answer for an
+// organisation that is none of the person's as for one that does not exist (the same as for an unreadable space); empty
+// says that the two limits differ, so that nothing can be listed.
+func (s *server) todoTenantFilter(c *call, asked string) (tenant string, empty, ok bool) {
 	only := scopedTenant(c)
 	switch {
-	case only == "":
-		return asked, false
-	case asked == "" || asked == only:
-		return only, false
+	case only != "" && asked != "" && asked != only:
+		return "", true, true
+	case only != "":
+		return only, false, true
+	case asked == "" || asked == store.DefaultTenantID:
+		return asked, false, true
 	}
-	return "", true
+	if m, member := c.p.Access.Members[asked]; !member || m.State != authz.MemberActive || s.closed(c, asked) {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such organization.")
+		return "", false, false
+	}
+	return asked, false, true
 }
 
 // todosDue is GET /api/todos/due.
@@ -318,12 +336,20 @@ func (s *server) todosDue(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Before is a time in RFC 3339.")
 		return
 	}
-	tenant, empty := s.todoTenantFilter(c, "")
+	// The count is of what the list shows as open and readable: a row whose space the person can no longer read (or
+	// cannot enter in this session) is not counted. At most TodoDueMax are read.
+	tenant, empty, _ := s.todoTenantFilter(c, "")
 	n := 0
 	if !empty {
-		if n, err = store.CountDueTodos(c.r.Context(), s.opt.Store.Q(), c.user().ID, before, tenant); err != nil {
+		rows, err := store.DueTodosOf(c.r.Context(), s.opt.Store.Q(), c.user().ID, before, tenant, store.TodoDueMax)
+		if err != nil {
 			s.todoFail(c, err)
 			return
+		}
+		for _, v := range s.todoViews(c, rows) {
+			if v.Access == "ok" || v.Access == "gone" {
+				n++
+			}
 		}
 	}
 	writeJSON(c.w, http.StatusOK, map[string]int{"count": n})
@@ -411,7 +437,7 @@ func (s *server) applyTodoReq(req todoReq, cur store.Todo, now time.Time) (store
 	reopen := false
 	switch {
 	case set && at.IsZero():
-		next.RemindAt, next.NextFire = time.Time{}, time.Time{}
+		next.RemindAt, next.NextFire, next.MailAt = time.Time{}, time.Time{}, time.Time{}
 	case set:
 		if req.TZ == nil || *req.TZ == "" {
 			return cur, errors.New("tz is required with remindAt.")
@@ -420,7 +446,7 @@ func (s *server) applyTodoReq(req todoReq, cur store.Todo, now time.Time) (store
 			return cur, errors.New("remindAt is from one minute ago to five years ahead.")
 		}
 		next.RemindAt = at.UTC().Truncate(time.Minute)
-		next.NextFire = next.RemindAt
+		next.NextFire, next.MailAt = next.RemindAt, time.Time{} // a new time takes a pending email of the old one away
 		reopen = true
 	}
 	if req.Email != nil {
@@ -432,7 +458,7 @@ func (s *server) applyTodoReq(req todoReq, cur store.Todo, now time.Time) (store
 	}
 	switch {
 	case req.Done != nil && *req.Done:
-		next.DoneAt, next.NextFire = now, time.Time{}
+		next.DoneAt, next.NextFire, next.MailAt = now, time.Time{}, time.Time{}
 	case req.Done != nil && !*req.Done, reopen && !cur.DoneAt.IsZero() && req.Done == nil:
 		next.DoneAt = time.Time{}
 		if !set && !next.RemindAt.IsZero() && next.RemindAt.After(now) {
