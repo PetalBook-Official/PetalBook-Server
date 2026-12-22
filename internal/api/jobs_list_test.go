@@ -206,7 +206,8 @@ func TestThePersonalSpacesRecycleJobsAreTheSites(t *testing.T) {
 	})
 }
 
-// waitPurges waits until the jobs runner has nothing queued or running.
+// waitPurges waits until the jobs runner has nothing queued or running, what each job does once it has ended
+// included (an export's log row and notice are written after it shows as ready).
 func waitPurges(t *testing.T, a *acc) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

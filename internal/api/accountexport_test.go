@@ -441,11 +441,18 @@ func TestAccountDataCanBeAskedForAgainAfterADay(t *testing.T) {
 		f.admA.reverify(t)
 		id := jobIDOf(f.admA.do("POST", "/api/account/export", nil).want(t, 202, ""))
 		waitMine(t, f.admA, id)
+		// The log row the day counts from is written after the export shows as ready: moved past it, the clock
+		// would date the row 25 hours late.
+		waitPurges(t, a)
 		a.clock.Advance(25 * time.Hour)
 		// The one that is ready still holds the place until it is deleted.
 		c := a.newClient("")
 		c.do("POST", "/api/login", good("adm-a")).want(t, 200, "")
-		c.do("POST", "/api/account/export", nil).want(t, 429, "account_export_limit")
+		r := c.do("POST", "/api/account/export", nil).want(t, 429, "account_export_limit")
+		// The rest of its 7 days, not what is left of a day's limit.
+		if got, want := r.resp.Header.Get("Retry-After"), strconv.Itoa((7*24-25)*3600); got != want {
+			t.Fatalf("Retry-After %q, want %s", got, want)
+		}
 		c.do("DELETE", "/api/exports/"+id, nil).want(t, 204, "")
 		c.do("POST", "/api/account/export", nil).want(t, 202, "")
 	})
