@@ -545,3 +545,49 @@ func (f *myExFx) userAdmA(t *testing.T, a *acc) string {
 	}
 	return id
 }
+
+// The plan of an export that must be made in the background says how many days
+// the file is kept: exports.days of the organization the space is in, which is
+// what the job made of it is kept for.
+func TestThePlanOfABackgroundExportSaysHowLongTheFileIsKept(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{api: func(o *api.Options) { o.ExportLimits = api.ExportLimits{Files: 2} }}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		plan := f.base + "/export/plan?folder=&format=md"
+		days := func(c *client, path string) any {
+			t.Helper()
+			r := c.do("GET", path, nil).want(t, 200, "")
+			return r.body["days"]
+		}
+		// The space has two pages: it is sent now, and says nothing of keeping.
+		if d := days(f.memA, plan); d != nil {
+			t.Fatalf("a download sent now says days %v", d)
+		}
+		for _, c := range []struct {
+			client *client
+			space  string
+		}{{f.admA, f.spaceA}, {f.admB, f.spaceB}} {
+			for _, n := range []string{"one", "two", "three"} {
+				c.client.do("POST", "/api/spaces/"+c.space+"/pages", map[string]any{"meta": map[string]any{"title": n}, "body": n + "\n"}).want(t, 201, "")
+			}
+		}
+		r := f.memA.do("GET", plan, nil).want(t, 200, "")
+		if r.body["mode"] != "job" || r.body["days"] != float64(spaces.DefaultExportDays) {
+			t.Fatal(r.raw)
+		}
+		// The site sets them for one organisation: its spaces' plans say so, the other's do not.
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/exports.days", map[string]any{"value": 3}).want(t, 200, "")
+		if d := days(f.memA, plan); d != float64(3) {
+			t.Fatalf("days in the organisation: %v", d)
+		}
+		if d := days(f.admB, "/api/spaces/"+f.spaceB+"/export/plan?folder=&format=md"); d != float64(spaces.DefaultExportDays) {
+			t.Fatalf("days in the other organisation: %v", d)
+		}
+		// And the job made of it is kept as long as was said.
+		row := waitMine(t, f.memA, jobIDOf(f.start(t, f.memA, "", "md").want(t, 202, "")))
+		expires, err := time.Parse(time.RFC3339, row["expires"].(string))
+		if err != nil || expires.Sub(a.clock.Now()).Round(time.Hour) != 3*24*time.Hour {
+			t.Fatalf("expires %v (now %v): %v", row["expires"], a.clock.Now(), err)
+		}
+	})
+}

@@ -145,6 +145,12 @@ func (m *Manager) ExportCapsOf(ctx context.Context, tenant string) ExportCaps {
 	return m.exportCaps(ctx, tenant)
 }
 
+// ExportDaysOf is how many days an export of the tenant is kept once made
+// (exports.days), as stampExpiry dates it.
+func (m *Manager) ExportDaysOf(ctx context.Context, tenant string) int {
+	return m.exportLimits(ctx, tenant).Days
+}
+
 // ExportsPaused says that the data disk's free room is below the storage's emergency
 // reserve (from the last measurement of the pressure controller, memory only; nothing
 // is paused before the first one, or where the disk is not known): no new export is
