@@ -54,7 +54,7 @@ func (m *Manager) routeUnhandledReports(ctx context.Context, files *moderation.F
 		}
 		for _, r := range rows {
 			tenant, key = r.Tenant, r.TargetKey
-			excl := store.ReportExclusion{Person: r.Person, Space: r.SpaceID}
+			excl := store.ReportExclusion{Person: r.Person, Space: r.SpaceID, Report: r.ID}
 			ids, err := m.opt.Store.ReportHandlers(ctx, q, r.Tenant, excl, 1)
 			if err != nil {
 				return err

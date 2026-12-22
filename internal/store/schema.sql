@@ -2236,9 +2236,17 @@ CREATE TABLE reports (
 CREATE UNIQUE INDEX reports_open ON reports(to_kind, tenant_id, target_key) WHERE state = 'open';
 CREATE INDEX reports_target ON reports(target_key, id);
 CREATE INDEX reports_list ON reports(to_kind, tenant_id, state, due_at, id);
-CREATE INDEX reports_space ON reports(space_id, id) WHERE space_id <> '';
-CREATE INDEX reports_person ON reports(person, id) WHERE person <> '';
+CREATE INDEX reports_space ON reports(space_id, to_kind, tenant_id, state, due_at, id) WHERE space_id <> '';
+CREATE INDEX reports_person ON reports(person, to_kind, tenant_id, state, due_at, id) WHERE person <> '';
 CREATE INDEX reports_expires ON reports(expires) WHERE expires > 0 AND held = 0;
+
+-- Who owned the space of a report when it was sent, and when the space was deleted or moved: they never see it.
+CREATE TABLE report_owners (
+  report_id TEXT COLLATE "C" NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+  user_id   TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (report_id, user_id)
+);
+CREATE INDEX report_owners_user ON report_owners(user_id);
 
 -- What one reporter said. user_id is '' for a purged account (and, later, for a signed-out visitor).
 CREATE TABLE report_entries (

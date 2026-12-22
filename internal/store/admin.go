@@ -300,6 +300,9 @@ func DeleteSpace(ctx context.Context, q Q, sc Scope, id string) (members []strin
 	if err := forgetSpaceUsage(ctx, q, id); err != nil {
 		return nil, err
 	}
+	if err := keepReportOwners(ctx, q, id); err != nil {
+		return nil, err
+	}
 	for _, stmt := range []string{
 		`DELETE FROM drafts WHERE space_id = ?`,
 		`DELETE FROM remotes WHERE space_id = ?`,

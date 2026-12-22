@@ -174,7 +174,9 @@ func (s *server) sendReport(c *call) {
 			if !sent.Opened && !sent.Escalated {
 				return nil
 			}
-			readers, err := s.reportReaders(ctx, q, to, tenant, excl)
+			but := excl
+			but.Report = sent.ReportID
+			readers, err := s.reportReaders(ctx, q, to, tenant, but)
 			if err != nil {
 				return err
 			}
@@ -371,14 +373,14 @@ func (s *server) publicTarget(c *call, kind, addr string) (*reported, error) {
 	t.Kind, t.SpaceID, t.OrgID = kind, snap.SpaceID, orgOf(snap.Tenant)
 	root := "/p/" + url.PathEscape(snap.Slug) + "/"
 	if kind == store.ReportPublisher {
-		t.TargetKey, t.URL, t.Title = snap.SpaceID, root, snap.SiteTitle
+		t.TargetKey, t.URL, t.Title = store.ReportKey(kind, snap.SpaceID), root, snap.SiteTitle
 		owners, err := s.ownerNames(ctx, snap.SpaceID)
 		if err != nil {
 			return nil, err
 		}
 		return t, t.facts(factsCopy{Name: snap.SiteTitle, URL: root, Owners: owners}, nil, "")
 	}
-	t.PageID, t.TargetKey, t.URL, t.Title = snap.PageID, snap.SpaceID+"|"+snap.PageID, root+url.PathEscape(snap.PageSlug), snap.Title
+	t.PageID, t.TargetKey, t.URL, t.Title = snap.PageID, store.ReportKey(kind, snap.SpaceID, snap.PageID), root+url.PathEscape(snap.PageSlug), snap.Title
 	t.format, t.body = store.ReportHTML, string(snap.HTML)
 	sum := sha256.Sum256(snap.HTML)
 	t.rev = hex.EncodeToString(sum[:])
@@ -435,7 +437,7 @@ func (s *server) spaceTarget(c *call, req *reportTargetReq) (*reported, error) {
 	}()
 	t.Kind, t.SpaceID, t.SpaceName, t.OrgID = req.Kind, m.Info.ID, m.Info.Name, orgOf(m.Info.TenantID)
 	if req.Kind == store.ReportSpace {
-		t.TargetKey, t.Title = m.Info.ID, m.Info.Name
+		t.TargetKey, t.Title = store.ReportKey(req.Kind, m.Info.ID), m.Info.Name
 		owners, err := s.ownerNames(ctx, m.Info.ID)
 		if err != nil {
 			return nil, err
@@ -478,7 +480,7 @@ func (s *server) spaceTarget(c *call, req *reportTargetReq) (*reported, error) {
 			title, body, meta, t.rev = v.Meta.Title(), v.Body, v.Meta, v.Rev
 		}
 	}
-	t.PageID, t.TargetKey, t.Title = p.ID, m.Info.ID+"|"+p.ID, title
+	t.PageID, t.TargetKey, t.Title = p.ID, store.ReportKey(req.Kind, m.Info.ID, p.ID), title
 	t.format, t.editor = store.ReportMarkdown, moderation.Clean(t.editor)
 	t.body = body
 	rels := publish.Body(body, publish.Options{Dir: p.Folder, PageURL: func(string) (string, bool) { return "", false },
@@ -525,7 +527,7 @@ func (s *server) personTarget(c *call, req *reportTargetReq) (*reported, error) 
 		return nil, err
 	}
 	t := &reported{}
-	t.Kind, t.Person, t.TargetKey, t.Title = store.ReportPerson, u.ID, u.ID, u.Name
+	t.Kind, t.Person, t.TargetKey, t.Title = store.ReportPerson, u.ID, store.ReportKey(store.ReportPerson, u.ID), u.Name
 	if t.Title == "" {
 		t.Title = u.Username
 	}

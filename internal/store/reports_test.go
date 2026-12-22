@@ -1,8 +1,11 @@
 package store_test
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -160,20 +163,37 @@ func TestReportQueriesUseTheirIndexes(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Now()
 		twoTenants(t, st)
-		bulk(t, st, "reports", "id, to_kind, tenant_id, kind, target_key, category, last_at, due_at, state, expires, created", 3000, 200, func(i int) []any {
+		bulk(t, st, "reports", "id, to_kind, tenant_id, kind, target_key, category, last_at, due_at, state, expires, created, space_id, person", 3000, 200, func(i int) []any {
 			state, expires := "open", int64(0)
 			if i%2 == 0 {
 				state, expires = "closed", now.UnixMilli()+int64(i)
 			}
-			return []any{fmt.Sprintf("R%05d", i), "organisation", []string{store.DefaultTenantID, tenA, tenB}[i%3], "page", fmt.Sprintf("k%d", i), "spam", i, i, state, expires, i}
+			return []any{fmt.Sprintf("R%05d", i), "organisation", []string{store.DefaultTenantID, tenA, tenB}[i%3], "page", fmt.Sprintf("k%d", i), "spam", i, i, state, expires, i, fmt.Sprintf("s%d", i%500), fmt.Sprintf("p%d", i%500)}
 		})
 		bulk(t, st, "report_entries", "id, report_id, user_id, category, last_at, created", 3000, 200, func(i int) []any {
 			return []any{fmt.Sprintf("E%05d", i), fmt.Sprintf("R%05d", i), fmt.Sprintf("u%d", i%100), "spam", i, i}
 		})
+		v := store.ReportViewer{To: "organisation", Tenant: tenA, User: "me"}
+		filtered := func(q store.Q) {
+			pq := &planQ{Q: q, d: st.Dialect()}
+			for index, f := range map[string]store.ReportFilter{"reports_space": {Space: "s1"}, "reports_person": {Person: "p1"}} {
+				f.Viewer, f.State, f.Limit = v, "open", 50
+				if _, err := store.ListReports(ctx, pq, f); err != nil {
+					t.Fatal(err)
+				}
+				if plan := pq.plans[len(pq.plans)-1]; !strings.Contains(plan, index) || !readsSorting(st, plan, "r", false) {
+					t.Errorf("does not read %s alone:\n%s", index, plan)
+				}
+			}
+		}
+		// A SQLite server never gathers statistics.
+		if st.Dialect() == store.SQLite {
+			filtered(st.Q())
+		}
 		if _, err := st.Q().Exec(ctx, `ANALYZE`); err != nil {
 			t.Fatal(err)
 		}
-		v := store.ReportViewer{To: "organisation", Tenant: tenA, User: "me"}
+		withDearScans(t, st, filtered)
 		withDearScans(t, st, func(q store.Q) {
 			pq := &planQ{Q: q, d: st.Dialect()}
 			for _, state := range []string{"open", "closed"} {
@@ -242,6 +262,96 @@ func TestPurgingAPersonAndDeletingAnOrganisationWithReports(t *testing.T) {
 			t.Fatal(n)
 		}
 		if n := count(t, st, `SELECT COUNT(*) FROM report_copies`); n != 1 {
+			t.Fatal(n)
+		}
+	})
+}
+
+// A report that joins another keeps its hold, and nothing of a held report is dropped: neither by joining nor by a
+// further version.
+func TestJoiningKeepsAHoldAndEveryCopy(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Now()
+		twoTenants(t, st)
+		for _, held := range []string{tenA, tenB} {
+			key := "held in " + held
+			for i, tn := range []string{tenB, tenA} {
+				for _, rev := range []string{"1", "2", "3"} {
+					sent := mustSend(t, st, send("organisation", tn, key, "u-"+tn+rev, "spam", tn+rev, now.Add(time.Duration(i)*time.Minute)))
+					if tn == held && rev == "3" {
+						if err := store.HoldReport(ctx, st.Q(), sent.ReportID, true); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+		}
+		dropped, err := store.MoveReportsTenant(ctx, st.Q(), tenA, tenB)
+		if err != nil || len(dropped) != 0 {
+			t.Fatal(dropped, err)
+		}
+		if n, h := count(t, st, `SELECT COUNT(*) FROM reports`), count(t, st, `SELECT COUNT(*) FROM reports WHERE held = 1`); n != 2 || h != 2 {
+			t.Fatalf("%d reports, %d held", n, h)
+		}
+		if n := count(t, st, `SELECT COUNT(*) FROM report_copies`); n != 12 {
+			t.Fatal(n, "copies")
+		}
+		out := mustSend(t, st, send("organisation", tenB, "held in "+tenA, "late", "spam", "new", now))
+		if len(out.Dropped) != 0 || out.CopyKept {
+			t.Fatal(out)
+		}
+		if n := count(t, st, `SELECT COUNT(*) FROM report_copies`); n != 12 {
+			t.Fatal(n, "copies after another version")
+		}
+	})
+}
+
+// stmtQ counts every statement a Q is given.
+type stmtQ struct {
+	store.Q
+	n int
+}
+
+func (c *stmtQ) Exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	c.n++
+	return c.Q.Exec(ctx, q, args...)
+}
+
+func (c *stmtQ) Query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	c.n++
+	return c.Q.Query(ctx, q, args...)
+}
+
+func (c *stmtQ) QueryRow(ctx context.Context, q string, args ...any) *sql.Row {
+	c.n++
+	return c.Q.QueryRow(ctx, q, args...)
+}
+
+// A merge runs in one transaction that every other write waits for: only the targets open on both sides take
+// statements of their own.
+func TestAMergeOfManyReportsTakesFewStatements(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Now()
+		twoTenants(t, st)
+		bulk(t, st, "reports", "id, to_kind, tenant_id, kind, target_key, org_id, category, last_at, due_at, state, created", 2000, 200, func(i int) []any {
+			return []any{fmt.Sprintf("R%05d", i), "organisation", tenA, "page", fmt.Sprintf("k%d", i), tenA, "spam", i, i, []string{"open", "closed"}[i%2], i}
+		})
+		mustSend(t, st, send("organisation", tenB, "k0", "b", "spam", "r1", now))
+		if err := st.Tx(ctx, func(q store.Q) error {
+			cq := &stmtQ{Q: q}
+			if _, err := store.MoveReportsTenant(ctx, cq, tenA, tenB); err != nil {
+				return err
+			}
+			if cq.n > 30 {
+				t.Errorf("%d statements", cq.n)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, st, `SELECT COUNT(*) FROM reports WHERE tenant_id = '`+tenB+`' AND to_kind = 'organisation' AND org_id IN ('', '`+tenB+`')`); n != 2000 {
 			t.Fatal(n)
 		}
 	})

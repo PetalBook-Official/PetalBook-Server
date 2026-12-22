@@ -823,6 +823,11 @@ func (s *server) closeReport(c *call, v store.ReportViewer, id string, actions [
 			person = r.Person
 		}
 	}
+	// A report of a person is about them and nobody else.
+	if r.Kind == store.ReportPerson && chosen != "" && chosen != r.Person {
+		out.Error = "invalid"
+		return out, nil
+	}
 	// Nothing runs unless all of them fit.
 	fit := fits(v, r, shared)
 	for _, a := range actions {
@@ -873,12 +878,14 @@ func (s *server) closeReport(c *call, v store.ReportViewer, id string, actions [
 				return err
 			}
 		}
-		acts := actions
-		if acts == nil {
-			acts = []string{}
+		// Without an action the row does not say about whom or what the report was, nor the note: it may concern an
+		// administrator who reads this log and is told nothing of it.
+		subject, detail := "", map[string]any{"id": r.ID, "to": r.To, "kind": r.Kind, "category": r.Category, "actions": []string{}}
+		if len(actions) > 0 {
+			subject = about
+			detail["actions"], detail["space"], detail["user"], detail["note"] = actions, r.SpaceID, about, note
 		}
-		return notify.WithAudit(ctx, q, notify.ReportClosed, notify.Entry{Actor: c.user().ID, User: about, IP: s.clientAddr(c.r), Tenant: reportAuditTenant(r.To, r.Tenant), Now: now,
-			Detail: map[string]any{"id": r.ID, "to": r.To, "kind": r.Kind, "category": r.Category, "space": r.SpaceID, "user": about, "actions": acts, "note": note}})
+		return notify.WithAudit(ctx, q, notify.ReportClosed, notify.Entry{Actor: c.user().ID, User: subject, IP: s.clientAddr(c.r), Tenant: reportAuditTenant(r.To, r.Tenant), Now: now, Detail: detail})
 	})
 	if errors.Is(err, store.ErrReportClosed) {
 		out.Error = "conflict"

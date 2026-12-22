@@ -807,6 +807,7 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM feedback WHERE user_id = ?`,
 		// Their reports stay, with no name on what they said.
 		`UPDATE report_entries SET user_id = '' WHERE user_id = ?`,
+		`DELETE FROM report_owners WHERE user_id = ?`,
 		`DELETE FROM feedback_uploads WHERE user_id = ?`,
 		`DELETE FROM drop_items WHERE user_id = ?`,
 		`DELETE FROM drop_prefs WHERE user_id = ?`,

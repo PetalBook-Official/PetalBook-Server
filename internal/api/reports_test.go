@@ -648,3 +648,171 @@ func TestAReportAndItsDecisionAreMailed(t *testing.T) {
 		sent(n+2, "mem-b@example.test")
 	})
 }
+
+// asAdmin makes a member of B one of its administrators.
+func (f rpFx) asAdmin(t *testing.T, id string) {
+	t.Helper()
+	f.admB.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+id, map[string]any{"role": "admin"}).want(t, 200, "")
+}
+
+// A page and the public page it is served as, and a space and its publisher, are reported apart, whichever comes
+// first: each report keeps its address, its own copy and the actions of its kind.
+func TestAPublicPageAndThePageItComesFromAreTwoReports(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newReportFx(t, a)
+		goPublic(t, f.memB, f.sid, "notes", nil)
+		publishPage(t, a, f.memB, f.sid, f.page, "rude")
+		second := mkPage(t, f.memB, f.sid, "Second", "more of it", nil)
+		publishPage(t, a, f.memB, f.sid, second, "second")
+		send := func(c *client, target map[string]any) {
+			t.Helper()
+			c.do("POST", "/api/reports", rpBody(target, "spam", "to", "site")).want(t, 201, "")
+		}
+		// The page first, then the public one; the other page the other way round.
+		send(f.dualB, f.pageTarget())
+		send(f.memA, map[string]any{"kind": "public_page", "url": "/p/notes/rude"})
+		send(f.memA, map[string]any{"kind": "public_page", "url": "/p/notes/second"})
+		send(f.dualB, map[string]any{"kind": "page", "space": f.sid, "page": second})
+		send(f.dualB, map[string]any{"kind": "space", "space": f.sid})
+		send(f.memA, map[string]any{"kind": "publisher", "url": "/p/notes/"})
+		items := reportsOf(t, f.root, "")
+		if len(items) != 6 {
+			t.Fatalf("%d reports: %v", len(items), items)
+		}
+		format := map[string]string{"page": "markdown", "public_page": "html", "space": "facts", "publisher": "facts"}
+		var rude string
+		for _, it := range items {
+			kind := it["kind"].(string)
+			if public := kind == "public_page" || kind == "publisher"; public != (it["url"] != "") || it["count"] != float64(1) {
+				t.Errorf("%v", it)
+			}
+			if it["url"] == "/p/notes/rude" {
+				rude = it["id"].(string)
+			}
+			d := f.root.do("GET", rpPath+"/"+it["id"].(string), nil).want(t, 200, "")
+			if copies := d.body["copies"].([]any); len(copies) != 1 || copies[0].(map[string]any)["format"] != format[kind] {
+				t.Errorf("%s: %v", kind, copies)
+			}
+		}
+		wantClosed(t, f.root, rude, []string{"unpublish_space"})
+		a.wantPage(t, "/p/notes/rude", 404)
+	})
+}
+
+// A report about a person stays about them: nobody else can be named when it is closed, also in a batch.
+func TestAReportOfAPersonIsClosedAboutThatPerson(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newReportFx(t, a)
+		f.asAdmin(t, f.userB)
+		f.dualB.do("POST", "/api/reports", rpBody(map[string]any{"kind": "person", "user": f.userB, "space": f.sid}, "harassment")).want(t, 201, "")
+		id := oneReport(t, f.admB)
+		for _, actions := range [][]string{{"suspend_member"}, {"warn"}} {
+			res := closeReports(t, f.admB, map[string]any{"ids": []string{id}, "actions": actions, "person": f.userDual, "note": "n"})
+			if res[0]["error"] != "invalid" {
+				t.Fatalf("%v: %v", actions, res)
+			}
+		}
+		m, err := store.GetMembership(context.Background(), a.st.Q(), f.tenB, f.userDual)
+		if err != nil || m.State != store.MemberActive {
+			t.Fatal("the reporter:", m, err)
+		}
+		f.memB.do("GET", rpPath+"/"+id, nil).want(t, 404, "not_found")
+		wantClosed(t, f.admB, id, []string{"warn"}, "person", f.userB)
+		f.memB.do("GET", rpPath+"/"+id, nil).want(t, 404, "not_found")
+	})
+}
+
+// Who owned the space when it was reported, or when it was deleted, does not come to see the report by deleting it or
+// by stepping down.
+func TestDeletingASpaceDoesNotShowItsOwnersTheReport(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newReportFx(t, a)
+		f.asAdmin(t, f.userB)
+		// A second administrator owns another space through a group, which comes after the report.
+		viaGroup := f.dualB
+		f.asAdmin(t, f.userDual)
+		g := f.admB.mkGroup(t, "Owners", "local")
+		f.groupAdd(t, f.admB, g, f.userDual)
+		f.dualB.do("POST", "/api/reports", rpBody(f.pageTarget(), "spam")).want(t, 201, "")
+		id := oneReport(t, f.admB)
+		f.memB.do("POST", "/api/spaces/"+f.sid+"/groups", map[string]any{"groupId": g, "role": "owner"}).want(t, 201, "")
+		hidden := func(when string) {
+			t.Helper()
+			for name, c := range map[string]*client{"the owner": f.memB, "an owner through a group": viaGroup} {
+				if n := len(reportsOf(t, c, "")); n != 0 {
+					t.Errorf("%s: %s sees %d", when, name, n)
+				}
+				c.do("GET", rpPath+"/"+id, nil).want(t, 404, "not_found")
+				if res := closeReports(t, c, map[string]any{"ids": []string{id}, "actions": []string{}}); res[0]["error"] != "not_found" {
+					t.Errorf("%s: %s closes it: %v", when, name, res)
+				}
+			}
+		}
+		hidden("before")
+		f.memB.do("DELETE", "/api/admin/spaces/"+f.sid, nil).want(t, 200, "")
+		hidden("after the space went")
+		if oneReport(t, f.admB) != id {
+			t.Fatal("the other administrator has it no more")
+		}
+		// With the last one who could handle it gone, it is the site's.
+		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+mustUserID(t, a, "adm-b"), map[string]any{"role": "member"}).want(t, 200, "")
+		if err := a.mgr.SweepReports(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		hidden("after the sweep")
+		if oneReport(t, f.root) != id {
+			t.Fatal("not the site's")
+		}
+	})
+}
+
+func TestAnOwnerWhoStepsDownDoesNotSeeTheReport(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newReportFx(t, a)
+		f.asAdmin(t, f.userB)
+		f.dualB.do("POST", "/api/reports", rpBody(f.pageTarget(), "spam")).want(t, 201, "")
+		id := oneReport(t, f.admB)
+		f.memB.do("PATCH", "/api/spaces/"+f.sid+"/members/"+f.userDual, map[string]any{"role": "owner"}).want(t, 200, "")
+		f.memB.do("DELETE", "/api/spaces/"+f.sid+"/members/"+f.userB, nil).want(t, 204, "")
+		f.memB.do("GET", rpPath+"/"+id, nil).want(t, 404, "not_found")
+	})
+}
+
+// The audit log says that a report was closed without action, and not about whom or what: the person concerned may
+// be an administrator who reads it.
+func TestTheAuditLogDoesNotTellOfACaseClosedWithoutAction(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newReportFx(t, a)
+		f.asAdmin(t, f.userB)
+		f.dualB.do("POST", "/api/reports", rpBody(map[string]any{"kind": "person", "user": f.userB, "space": f.sid}, "harassment")).want(t, 201, "")
+		f.dualB.do("POST", "/api/reports", rpBody(f.pageTarget(), "harassment")).want(t, 201, "")
+		for _, it := range reportsOf(t, f.admB, "") {
+			if res := closeReports(t, f.admB, map[string]any{"ids": []any{it["id"]}, "actions": []string{}, "note": "watch this one"}); res[0]["error"] != nil {
+				t.Fatal(res)
+			}
+		}
+		a.auth.FlushAudit(context.Background())
+		if rows := f.memB.audit(t, "report_closed"); len(rows) != 2 {
+			t.Fatal(rows)
+		}
+		raw := f.memB.do("GET", "/api/admin/audit?kind=report_closed", nil).want(t, 200, "").raw
+		for _, s := range []string{f.userB, "mem-b", "Member B", "watch this one", f.sid} {
+			if strings.Contains(raw, s) {
+				t.Errorf("%q is in %s", s, raw)
+			}
+		}
+		// With an action, the person was told: the row says who and why.
+		f.dualB.do("POST", "/api/reports", rpBody(map[string]any{"kind": "person", "user": f.userB, "space": f.sid}, "spam")).want(t, 201, "")
+		wantClosed(t, f.admB, oneReport(t, f.admB), []string{"warn"})
+		a.auth.FlushAudit(context.Background())
+		raw = f.admB.do("GET", "/api/admin/audit?kind=report_closed", nil).want(t, 200, "").raw
+		if !strings.Contains(raw, f.userB) || !strings.Contains(raw, "against the rules") {
+			t.Error(raw)
+		}
+	})
+}

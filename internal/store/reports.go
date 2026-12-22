@@ -38,6 +38,12 @@ const (
 	ReportFacts    = "facts"
 )
 
+// ReportKey is the target_key of a target: its kind and ids. A page and the public page it is served as are two
+// targets, since they differ in who may read them, in the copy and in what can be done.
+func ReportKey(kind string, ids ...string) string {
+	return kind + "|" + strings.Join(ids, "|")
+}
+
 // ReportCategories are the categories, in the order of the contract.
 var ReportCategories = []string{"spam", "harassment", "hate", "sexual", ReportChildSafety, "violence", "privacy", "copyright", ReportOther}
 
@@ -223,13 +229,14 @@ func SendReport(ctx context.Context, q Q, s ReportSend) (ReportSent, error) {
 		n := s.Report
 		now := ms(s.Now)
 		var id string
+		held := false
 		for attempt := 0; id == ""; attempt++ {
 			cur, err := openReport(ctx, q, n.To, n.Tenant, n.TargetKey)
 			if err != nil {
 				return err
 			}
 			if cur != nil {
-				id = cur.ID
+				id, held = cur.ID, cur.Held
 				if s.Category == ReportChildSafety && cur.Category != ReportChildSafety {
 					if _, err := q.Exec(ctx, `UPDATE reports SET category = ?, due_at = created WHERE id = ?`, ReportChildSafety, id); err != nil {
 						return err
@@ -275,11 +282,30 @@ func SendReport(ctx context.Context, q Q, s ReportSend) (ReportSent, error) {
 			return err
 		}
 		if s.Copy.Format != "" {
-			out.CopyKept, out.Dropped, err = putReportCopy(ctx, q, id, s.Copy, now)
+			if out.CopyKept, out.Dropped, err = putReportCopy(ctx, q, id, s.Copy, now, held, held); err != nil {
+				return err
+			}
 		}
+		if n.SpaceID == "" {
+			return nil
+		}
+		_, err = q.Exec(ctx, `INSERT INTO report_owners(report_id, user_id) SELECT ?, o.user_id FROM (`+spaceOwnersSQL+`) o WHERE 1 = 1 ON CONFLICT DO NOTHING`,
+			id, n.SpaceID, n.SpaceID)
 		return err
 	})
 	return out, err
+}
+
+// spaceOwnersSQL are the ids of a space's owners, by membership and through groups; the space is given twice.
+const spaceOwnersSQL = `SELECT user_id FROM space_members WHERE space_id = ? AND role = 'owner'
+	UNION SELECT gm.user_id FROM space_groups g JOIN group_members gm ON gm.group_id = g.group_id WHERE g.space_id = ? AND g.role = 'owner'`
+
+// keepReportOwners records a space's owners with every report about it, before they stop being its owners: they
+// never come to see a report by deleting or moving the space.
+func keepReportOwners(ctx context.Context, q Q, space string) error {
+	_, err := q.Exec(ctx, `INSERT INTO report_owners(report_id, user_id) SELECT r.id, o.user_id FROM reports r CROSS JOIN (`+spaceOwnersSQL+`) o
+		WHERE r.space_id = ? AND r.space_id <> '' ON CONFLICT DO NOTHING`, space, space, space)
+	return err
 }
 
 // openReport is the open report of a target, its row held until the transaction ends so that closing and joining are
@@ -355,8 +381,9 @@ func putReportEntry(ctx context.Context, q Q, report string, s ReportSend) (adde
 	return true, id, err
 }
 
-// putReportCopy keeps a version the report does not have yet.
-func putReportCopy(ctx context.Context, q Q, report string, c ReportCopy, now int64) (kept bool, dropped []string, err error) {
+// putReportCopy keeps a version the report does not have yet. Past ReportCopies it replaces the newest; a held report
+// loses none (held), and then the version is added past them, or with full it is not kept.
+func putReportCopy(ctx context.Context, q Q, report string, c ReportCopy, now int64, held, full bool) (kept bool, dropped []string, err error) {
 	have, err := ReportCopiesOf(ctx, q, report)
 	if err != nil {
 		return false, nil, err
@@ -368,7 +395,10 @@ func putReportCopy(ctx context.Context, q Q, report string, c ReportCopy, now in
 		}
 		n = h.N + 1
 	}
-	if len(have) >= ReportCopies {
+	if len(have) >= ReportCopies && full {
+		return false, nil, nil
+	}
+	if len(have) >= ReportCopies && !held {
 		last := have[len(have)-1]
 		if _, err := q.Exec(ctx, `DELETE FROM report_copies WHERE report_id = ? AND n = ?`, report, last.N); err != nil {
 			return false, nil, err
@@ -461,8 +491,8 @@ func ReportReporters(ctx context.Context, q Q, report string) ([][2]string, erro
 }
 
 // ReportViewer is who reads reports, and among whose: the handlers (To, Tenant) and the person, who never sees a
-// report about themselves or about a space they own (by membership or through a group), unless Sole says they are
-// the only administrator there is.
+// report about themselves or about a space they own or owned when it was reported or deleted (by membership or
+// through a group), unless Sole says they are the only administrator there is.
 type ReportViewer struct {
 	To, Tenant, User string
 	Sole             bool
@@ -474,8 +504,9 @@ func (v ReportViewer) cond() (string, []any) {
 	args := []any{v.To, v.Tenant}
 	if !v.Sole {
 		c += ` AND r.person <> ? AND NOT EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = r.space_id AND m.user_id = ? AND m.role = 'owner')
-			AND NOT EXISTS (SELECT 1 FROM space_groups g JOIN group_members gm ON gm.group_id = g.group_id WHERE g.space_id = r.space_id AND g.role = 'owner' AND gm.user_id = ?)`
-		args = append(args, v.User, v.User, v.User)
+			AND NOT EXISTS (SELECT 1 FROM space_groups g JOIN group_members gm ON gm.group_id = g.group_id WHERE g.space_id = r.space_id AND g.role = 'owner' AND gm.user_id = ?)
+			AND NOT EXISTS (SELECT 1 FROM report_owners o WHERE o.report_id = r.id AND o.user_id = ?)`
+		args = append(args, v.User, v.User, v.User, v.User)
 	}
 	return c, args
 }
@@ -505,17 +536,18 @@ type ReportFilter struct {
 	Limit         int
 }
 
-// ListReportsSQL is the list's statement for a filter, and its arguments: one range of reports_list.
+// ListReportsSQL is the list's statement for a filter, and its arguments: one range of reports_list, or of
+// reports_space or reports_person with a filter.
 func ListReportsSQL(f ReportFilter) (string, []any) {
 	c, args := f.Viewer.cond()
 	query := `SELECT ` + reportColsR + ` FROM reports r WHERE ` + c + ` AND r.state = ?`
 	args = append(args, f.State)
 	if f.Space != "" {
-		query += ` AND r.space_id = ?`
+		query += ` AND r.space_id = ? AND r.space_id <> ''`
 		args = append(args, f.Space)
 	}
 	if f.Person != "" {
-		query += ` AND r.person = ?`
+		query += ` AND r.person = ? AND r.person <> ''`
 		args = append(args, f.Person)
 	}
 	cmp, order := ">", "r.due_at, r.id"
@@ -559,9 +591,9 @@ func EarlierReports(ctx context.Context, q Q, v ReportViewer, before, person, sp
 }
 
 // CloseReport closes an open report: ErrReportClosed when it was closed already. person, when not "", becomes the
-// one the report is about. It is deleted keep after now unless held.
+// one the report is about, unless it is a report of a person, which stays about them. It is deleted keep after now unless held.
 func CloseReport(ctx context.Context, q Q, id, by string, actions []string, note, person string, keep time.Duration, now time.Time) error {
-	res, err := q.Exec(ctx, `UPDATE reports SET state = 'closed', actions = ?, note = ?, closed_by = ?, closed_at = ?, expires = ?, person = CASE WHEN ? <> '' THEN ? ELSE person END
+	res, err := q.Exec(ctx, `UPDATE reports SET state = 'closed', actions = ?, note = ?, closed_by = ?, closed_at = ?, expires = ?, person = CASE WHEN ? <> '' AND kind <> 'person' THEN ? ELSE person END
 		WHERE id = ? AND state = 'open'`, strings.Join(actions, ","), note, by, ms(now), ms(now.Add(keep)), person, person, id)
 	if err != nil {
 		return err
@@ -666,6 +698,10 @@ func OpenOrganisationReports(ctx context.Context, q Q, afterTenant, afterKey str
 // entries and copies of the two join in the older one; the files of copies that went are returned.
 func MoveReport(ctx context.Context, q Q, id, to, tenant string) (kept string, dropped []string, err error) {
 	err = atomically(ctx, q, func(q Q) error {
+		// Held until the transaction ends, so a hold or a closing at the same time is not lost.
+		if err := lockRow(ctx, q, "reports", id); err != nil {
+			return err
+		}
 		r, err := ReportByID(ctx, q, id)
 		if err != nil {
 			return err
@@ -696,7 +732,7 @@ func MoveReport(ctx context.Context, q Q, id, to, tenant string) (kept string, d
 	return kept, dropped, err
 }
 
-// joinReports moves what from holds into into and deletes from.
+// joinReports moves what from holds into into and deletes from. A hold on either holds for both, and then no copy goes.
 func joinReports(ctx context.Context, q Q, into, from *Report) (dropped []string, err error) {
 	// A person with an entry in both keeps the older report's.
 	res, err := q.Exec(ctx, `UPDATE report_entries SET report_id = ? WHERE report_id = ? AND (user_id = '' OR user_id NOT IN
@@ -708,12 +744,16 @@ func joinReports(ctx context.Context, q Q, into, from *Report) (dropped []string
 	if err != nil {
 		return nil, err
 	}
+	if _, err := q.Exec(ctx, `INSERT INTO report_owners(report_id, user_id) SELECT ?, user_id FROM report_owners WHERE report_id = ? ON CONFLICT DO NOTHING`, into.ID, from.ID); err != nil {
+		return nil, err
+	}
+	held := into.Held || from.Held
 	copies, err := ReportCopiesOf(ctx, q, from.ID)
 	if err != nil {
 		return nil, err
 	}
 	for _, c := range copies {
-		kept, gone, err := putReportCopy(ctx, q, into.ID, c, c.Created)
+		kept, gone, err := putReportCopy(ctx, q, into.ID, c, c.Created, held, false)
 		if err != nil {
 			return nil, err
 		}
@@ -730,13 +770,14 @@ func joinReports(ctx context.Context, q Q, into, from *Report) (dropped []string
 	if from.Category == ReportChildSafety && category != ReportChildSafety {
 		category, due = ReportChildSafety, into.Created
 	}
-	_, err = q.Exec(ctx, `UPDATE reports SET entries = entries + ?, last_at = ?, category = ?, due_at = ? WHERE id = ?`,
-		moved, max(into.LastAt, from.LastAt), category, due, into.ID)
+	_, err = q.Exec(ctx, `UPDATE reports SET entries = entries + ?, last_at = ?, category = ?, due_at = ?, held = ? WHERE id = ?`,
+		moved, max(into.LastAt, from.LastAt), category, due, b2i(held), into.ID)
 	return dropped, err
 }
 
 // MoveReportsTenant is a merge: the source's reports go to the target (to the site when the target is the default
-// tenant), and the things that were in the source are in the target.
+// tenant), and the things that were in the source are in the target. It is part of the merge's one transaction, which
+// every other write waits for: only the targets that are open on both sides are joined one by one.
 func MoveReportsTenant(ctx context.Context, q Q, source, target string) (dropped []string, err error) {
 	to := ReportToOrganisation
 	orgID := target
@@ -745,19 +786,21 @@ func MoveReportsTenant(ctx context.Context, q Q, source, target string) (dropped
 	}
 	err = atomically(ctx, q, func(q Q) error {
 		dropped = nil
-		ids, err := strCol(ctx, q, `SELECT id FROM reports WHERE to_kind = 'organisation' AND tenant_id = ? ORDER BY id`, source)
+		ids, err := strCol(ctx, q, `SELECT s.id FROM reports s JOIN reports t ON t.to_kind = ? AND t.tenant_id = ? AND t.target_key = s.target_key AND t.state = 'open'
+			WHERE s.to_kind = 'organisation' AND s.tenant_id = ? AND s.state = 'open' ORDER BY s.id`, to, target, source)
 		if err != nil {
 			return err
 		}
 		for _, id := range ids {
 			_, gone, err := MoveReport(ctx, q, id, to, target)
-			if errors.Is(err, ErrNotFound) {
-				continue // joined into another already
-			}
 			if err != nil {
 				return err
 			}
 			dropped = append(dropped, gone...)
+		}
+		if _, err := q.Exec(ctx, `UPDATE reports SET to_kind = ?, tenant_id = ?, org_id = CASE WHEN org_id = ? THEN ? ELSE org_id END WHERE to_kind = 'organisation' AND tenant_id = ?`,
+			to, target, source, orgID, source); err != nil {
+			return err
 		}
 		_, err = q.Exec(ctx, `UPDATE reports SET org_id = ? WHERE org_id = ?`, orgID, source)
 		return err
@@ -807,14 +850,16 @@ func ReportReceived(ctx context.Context, q Q, tenant, to, ref string, readers []
 	return fresh, nil
 }
 
-// ReportExclusion is who may not handle a report: the person it is about and the owners of its space.
-type ReportExclusion struct{ Person, Space string }
+// ReportExclusion is who may not handle a report: the person it is about, the owners of its space and, with the id of
+// a report that exists, those kept with it.
+type ReportExclusion struct{ Person, Space, Report string }
 
 func (x ReportExclusion) cond(col string) (string, []any) {
 	return ` AND ` + col + ` <> ?
 		AND NOT EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = ? AND m.user_id = ` + col + ` AND m.role = 'owner')
-		AND NOT EXISTS (SELECT 1 FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id WHERE sg.space_id = ? AND sg.role = 'owner' AND gm.user_id = ` + col + `)`,
-		[]any{x.Person, x.Space, x.Space}
+		AND NOT EXISTS (SELECT 1 FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id WHERE sg.space_id = ? AND sg.role = 'owner' AND gm.user_id = ` + col + `)
+		AND NOT EXISTS (SELECT 1 FROM report_owners o WHERE o.report_id = ? AND o.user_id = ` + col + `)`,
+		[]any{x.Person, x.Space, x.Space, x.Report}
 }
 
 // roleHolderIDs are up to limit enabled people who hold key by a custom role granted in grantTenant ("" for the
