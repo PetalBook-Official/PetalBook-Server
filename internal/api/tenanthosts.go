@@ -94,6 +94,7 @@ func hostNotFound(w http.ResponseWriter) {
 // for the requests that never reach the API's own handler (the web app's files),
 // and reports whether it did.
 func (h *Handler) HostRefused(w http.ResponseWriter, r *http.Request) bool {
+	h.s.identity.Mark(w, r)
 	_, ok := h.s.hostRoute(w, r)
 	return !ok
 }

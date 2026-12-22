@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/settings"
@@ -204,7 +205,7 @@ func (s *server) uploadFeedbackShot(c *call) {
 	}
 	b, err := io.ReadAll(io.LimitReader(c.r.Body, maxFeedbackShot+1))
 	if err != nil {
-		writeError(c.w, http.StatusBadRequest, "invalid", "Could not read the request body.")
+		localapi.BodyFailed(c.w, err)
 		return
 	}
 	if len(b) > maxFeedbackShot {
