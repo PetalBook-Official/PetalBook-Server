@@ -362,7 +362,7 @@ func TestTodoClaimIsACompareAndSet(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				err := st.Tx(ctx, func(q store.Q) error {
-					ok, err := store.ClaimTodo(ctx, q, row.ID, row.NextFire, now, false, false)
+					ok, err := store.ClaimTodo(ctx, q, row.ID, row.NextFire, now, store.TodoClaim{Fired: true})
 					if ok {
 						mu.Lock()
 						wins++
@@ -391,16 +391,25 @@ func TestTodoClaimIsACompareAndSet(t *testing.T) {
 		if _, err := store.SaveTodo(ctx, st.Q(), cur, moved); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := store.ClaimTodo(ctx, st.Q(), row2.ID, row2.NextFire, now, false, false); ok || err != nil {
+		if ok, err := store.ClaimTodo(ctx, st.Q(), row2.ID, row2.NextFire, now, store.TodoClaim{Fired: true}); ok || err != nil {
 			t.Fatalf("%v %v", ok, err)
 		}
 		// Late and lost are written by the claim.
 		row3 := addTodo(t, st, todoRow("U1", "", "", todoBase))
-		if ok, err := store.ClaimTodo(ctx, st.Q(), row3.ID, row3.NextFire, now, true, true); !ok || err != nil {
+		if ok, err := store.ClaimTodo(ctx, st.Q(), row3.ID, row3.NextFire, now, store.TodoClaim{Fired: true, Late: true}); !ok || err != nil {
 			t.Fatalf("%v %v", ok, err)
 		}
 		got, _ = store.GetTodo(ctx, st.Q(), "U1", row3.ID)
-		if !got.Late || !got.LostAt.Equal(now) {
+		if !got.Late || !got.LostAt.IsZero() || !got.FiredAt.Equal(now) {
+			t.Fatalf("%+v", got)
+		}
+		// A dropped firing (the person cannot read the space) marks the row lost and fires nothing.
+		row4 := addTodo(t, st, todoRow("U1", "", "", todoBase))
+		if ok, err := store.ClaimTodo(ctx, st.Q(), row4.ID, row4.NextFire, now, store.TodoClaim{Lost: true}); !ok || err != nil {
+			t.Fatalf("%v %v", ok, err)
+		}
+		got, _ = store.GetTodo(ctx, st.Q(), "U1", row4.ID)
+		if got.Late || !got.LostAt.Equal(now) || !got.FiredAt.IsZero() || !got.NextFire.IsZero() {
 			t.Fatalf("%+v", got)
 		}
 	})

@@ -405,16 +405,75 @@ func DueTodos(ctx context.Context, q Q, now time.Time, limit int) ([]Todo, error
 	return out, rows.Err()
 }
 
-// ClaimTodo is the firing of a row, as a compare-and-set: it takes the row's next firing (next_fire becomes empty,
-// fired_at now, late as given, lost_at now when lost and not marked yet, rev one more) only if next_fire is still the
-// time it was read at. Of two claimers, or a firing and an edit, only one gets true; the one that did writes what the
-// firing makes (the notice) in the same transaction.
-func ClaimTodo(ctx context.Context, q Q, id string, seen, now time.Time, late, lost bool) (bool, error) {
-	res, err := q.Exec(ctx, `UPDATE todos SET next_fire = NULL, fired_at = ?, late = ?, lost_at = CASE WHEN ? = 1 AND lost_at IS NULL THEN ? ELSE lost_at END, rev = rev + 1 WHERE id = ? AND next_fire = ?`,
-		ms(now), b2i(late), b2i(lost), ms(now), id, ms(seen))
+// TodoClaim says what a claim of a firing records.
+type TodoClaim struct {
+	// Fired: a reminder was sent, so fired_at is now (a firing that is dropped, for a disabled account or a space the
+	// person cannot read, leaves fired_at as it was).
+	Fired bool
+	// Late: the firing was more than an hour late.
+	Late bool
+	// Lost: the person could not read the space: lost_at is now, when it has no mark yet.
+	Lost bool
+}
+
+// ClaimTodo is the firing of a row, as a compare-and-set: it takes the row's next firing (next_fire becomes empty, rev
+// one more, and what c says) only if next_fire is still the time it was read at. Of two claimers, or a firing and an
+// edit, only one gets true; the one that did writes what the firing makes (the notice) in the same transaction.
+func ClaimTodo(ctx context.Context, q Q, id string, seen, now time.Time, c TodoClaim) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE todos SET next_fire = NULL,
+		fired_at = CASE WHEN ? = 1 THEN ? ELSE fired_at END,
+		late = CASE WHEN ? = 1 THEN ? ELSE late END,
+		lost_at = CASE WHEN ? = 1 AND lost_at IS NULL THEN ? ELSE lost_at END,
+		rev = rev + 1 WHERE id = ? AND next_fire = ?`,
+		b2i(c.Fired), ms(now), b2i(c.Fired), b2i(c.Late), b2i(c.Lost), ms(now), id, ms(seen))
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// TodoPerson is what the scheduler needs of a person to decide a firing.
+type TodoPerson struct {
+	// Disabled or Deleted: nothing is sent to them.
+	Disabled, Deleted bool
+	// Email is the primary address; Verified says it counts (a provider vouched for it, or an administrator, or the
+	// person followed its link).
+	Email    string
+	Verified bool
+	Lang     string
+}
+
+// TodoPeople reads those of the people (at most 200 at once) that exist, by id: one query.
+func TodoPeople(ctx context.Context, q Q, ids []string) (map[string]TodoPerson, error) {
+	out := make(map[string]TodoPerson, len(ids))
+	for len(ids) > 0 {
+		n := min(len(ids), 200)
+		args := make([]any, n)
+		for i, id := range ids[:n] {
+			args[i] = id
+		}
+		ids = ids[n:]
+		rows, err := q.Query(ctx, `SELECT id, disabled, deleted_at IS NOT NULL, email, email_verified, lang FROM users WHERE id IN (`+strings.TrimSuffix(strings.Repeat("?,", n), ",")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var p TodoPerson
+			var disabled, verified int64
+			if err := rows.Scan(&id, &disabled, &p.Deleted, &p.Email, &verified, &p.Lang); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			p.Disabled, p.Verified = disabled != 0, verified != 0
+			out[id] = p
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
 }
