@@ -2,21 +2,26 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 
 	"petalbook.app/server/internal/authz"
 )
 
-// meta is GET /api/meta: what the shared handler answers, with the build
+// meta is GET /api/meta: what the shared handler answers, with the address
+// people reach the server at (publicUrl, when there is one) added and the build
 // version left out unless the caller may read the server's status (a site
 // administrator, as for GET /api/admin/status). A version tells an attacker
 // which known bugs apply, so a visitor who is not signed in and every other
 // account get no `version` field at all (not an empty one). Single-user mode
 // has no accounts: its one person runs the server and keeps the field.
 func (s *server) meta(c *call) {
-	if s.auth == nil || (c.p != nil && c.p.Access.Can(authz.SiteStatusRead, "")) {
+	full := s.auth == nil || (c.p != nil && c.p.Access.Can(authz.SiteStatusRead, ""))
+	public := s.publicURL(c.r.Context())
+	if full && public == "" {
 		s.shared.Meta(s.localCall(c))
 		return
 	}
@@ -28,13 +33,20 @@ func (s *server) meta(c *call) {
 		copyAnswer(c.w, rec)
 		return
 	}
-	body, err := metaWithoutVersion(rec.Body.Bytes())
+	body := rec.Body.Bytes()
+	var err error
+	if !full {
+		body, err = metaWithoutVersion(body)
+	}
+	if err == nil && public != "" {
+		body, err = metaWithPublicURL(body, public)
+	}
 	if err != nil {
 		// Fail closed: an answer that cannot be read could carry the version.
 		c.w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	buf := bytes.NewBuffer(append(body, '\n'))
+	buf := bytes.NewBuffer(append(bytes.TrimSuffix(body, []byte("\n")), '\n'))
 	h := c.w.Header()
 	for k, v := range rec.Header() {
 		h[k] = v
@@ -42,6 +54,34 @@ func (s *server) meta(c *call) {
 	h.Del("Content-Length")
 	c.w.WriteHeader(http.StatusOK)
 	_, _ = c.w.Write(buf.Bytes())
+}
+
+// publicURL is the address people reach the server at, for what one of them
+// gives to another: the organisation's on an organisation's host, else
+// --public-url, with no slash at the end. "" without one (the request's Host does
+// not say what others can reach) and in single-user mode.
+func (s *server) publicURL(ctx context.Context) string {
+	if s.auth == nil {
+		return ""
+	}
+	if t := hostTenantOf(ctx); t != "" {
+		return s.hosts.URLFor(t)
+	}
+	return strings.TrimRight(s.opt.PublicURL, "/")
+}
+
+// metaWithPublicURL is the answer with `publicUrl` added.
+func metaWithPublicURL(raw []byte, public string) ([]byte, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	v, err := json.Marshal(public)
+	if err != nil {
+		return nil, err
+	}
+	m["publicUrl"] = v
+	return json.Marshal(m)
 }
 
 // metaWithoutVersion is the shared answer with its `version` taken out and every

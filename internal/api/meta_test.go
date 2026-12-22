@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"petalbook.app/server/internal/api"
 )
 
 // GET /api/meta tells the build version to a site administrator only: a visitor
@@ -42,6 +44,45 @@ func TestMetaVersionIsForSiteAdmins(t *testing.T) {
 			if got := keys(r.body); !slices.Equal(got, want) {
 				t.Errorf("%s: keys %v, an administrator has %v", name, got, want)
 			}
+		}
+	})
+}
+
+// GET /api/meta says where people reach the server, the same to every caller,
+// with no slash at the end: --public-url, or the organisation's address for a
+// request on its host, whatever the host of the person's memberships. A server
+// without --public-url says nothing.
+func TestMetaSaysTheServersPublicAddress(t *testing.T) {
+	t.Parallel()
+	publicURL := func(t *testing.T, c *client) any {
+		t.Helper()
+		return c.do("GET", "/api/meta", nil).want(t, 200, "").body["publicUrl"]
+	}
+	eachAccounts(t, hostsOpts(), func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		for name, c := range map[string]*client{"a site administrator": f.root, "a member of organisations": f.dual, "a visitor": a.newClient("")} {
+			if got := publicURL(t, c); got != a.public {
+				t.Errorf("%s on the app's host: %v, want %s", name, got, a.public)
+			}
+		}
+		if got, want := publicURL(t, a.signedInOn(t, acmeHost, "dual")), "https://"+acmeHost; got != want {
+			t.Errorf("signed in on an organisation's host: %v, want %s", got, want)
+		}
+		if got, want := publicURL(t, a.on(globexHost)), "https://"+globexHost; got != want {
+			t.Errorf("a visitor of an organisation's host: %v, want %s", got, want)
+		}
+	})
+	slash := accOpts{api: func(o *api.Options) { o.PublicURL += "/" }}
+	eachAccounts(t, slash, func(t *testing.T, a *acc) {
+		if got := publicURL(t, a.newClient("")); got != a.public {
+			t.Errorf("a trailing slash: %v", got)
+		}
+	})
+	none := accOpts{api: func(o *api.Options) { o.PublicURL = "" }}
+	eachAccounts(t, none, func(t *testing.T, a *acc) {
+		r := a.newClient("").do("GET", "/api/meta", nil).want(t, 200, "")
+		if _, has := r.body["publicUrl"]; has {
+			t.Errorf("no --public-url: %s", r.raw)
 		}
 	})
 }
