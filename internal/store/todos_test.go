@@ -625,6 +625,8 @@ func TestTodoQueriesUseTheirIndexes(t *testing.T) {
 				{"the next email", `SELECT mail_at FROM todos WHERE mail_at IS NOT NULL ORDER BY mail_at LIMIT 1`, "todos_mail"},
 				{"the space pairs", `SELECT DISTINCT t.user_id, t.space_id FROM todos t WHERE t.space_id IS NOT NULL AND t.lost_at IS NULL AND (t.user_id > 'U0' OR (t.user_id = 'U0' AND t.space_id > 'S0')) ORDER BY t.user_id, t.space_id LIMIT 500`, "todos_pairs"},
 				{"the next firing", `SELECT next_fire FROM todos WHERE next_fire IS NOT NULL ORDER BY next_fire LIMIT 1`, "todos_due"},
+				{"the next firing after a time", `SELECT next_fire FROM todos WHERE next_fire IS NOT NULL AND next_fire > 5 ORDER BY next_fire LIMIT 1`, "todos_due"},
+				{"the next email after a time", `SELECT mail_at FROM todos WHERE mail_at IS NOT NULL AND mail_at > 5 ORDER BY mail_at LIMIT 1`, "todos_mail"},
 				{"the page's to-do", `SELECT id FROM todos t WHERE t.space_id = 'S1' AND t.page_id = 'P7' AND t.user_id = 'U1'`, "todos_page"},
 				{"the lost purge", `SELECT id FROM todos WHERE lost_at IS NOT NULL AND lost_at < 5`, "todos_lost"},
 			}

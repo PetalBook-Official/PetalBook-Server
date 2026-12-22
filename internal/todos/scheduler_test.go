@@ -32,27 +32,38 @@ type fakeClock struct {
 	timers []*fakeTimer
 	// longest is the longest timer asked for since the last Reset.
 	longest time.Duration
+	// step is how far the clock goes on each time it is read.
+	step time.Duration
 }
 
 type fakeTimer struct {
-	c    chan time.Time
-	at   time.Time
-	done bool
+	clock *fakeClock
+	c     chan time.Time
+	at    time.Time
+	done  bool
 }
 
 func (t *fakeTimer) C() <-chan time.Time { return t.c }
-func (t *fakeTimer) Stop() bool          { was := !t.done; t.done = true; return was }
+func (t *fakeTimer) Stop() bool {
+	t.clock.mu.Lock()
+	defer t.clock.mu.Unlock()
+	was := !t.done
+	t.done = true
+	return was
+}
 
 func (c *fakeClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.now
+	at := c.now
+	c.now = c.now.Add(c.step)
+	return at
 }
 
 func (c *fakeClock) NewTimer(d time.Duration) todos.Timer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	t := &fakeTimer{c: make(chan time.Time, 1), at: c.now.Add(d)}
+	t := &fakeTimer{clock: c, c: make(chan time.Time, 1), at: c.now.Add(d)}
 	c.longest = max(c.longest, d)
 	if d <= 0 {
 		t.done = true
@@ -88,6 +99,19 @@ func (c *fakeClock) Waiting() int {
 		}
 	}
 	return n
+}
+
+// Next is when the earliest waiting timer fires, zero for none.
+func (c *fakeClock) Next() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var at time.Time
+	for _, t := range c.timers {
+		if !t.done && (at.IsZero() || t.at.Before(at)) {
+			at = t.at
+		}
+	}
+	return at
 }
 
 type fakeSpaces struct {
@@ -396,7 +420,7 @@ func TestAnEarlierWriteWakesTheScheduler(t *testing.T) {
 		eventually(t, "a timer for the hour", func() bool { return e.clock.Waiting() == 1 })
 		early := e.todo("U1", "", "", 2*time.Minute, false)
 		e.sched.Wake(early.NextFire)
-		time.Sleep(30 * time.Millisecond)
+		eventually(t, "a timer for the earlier one", func() bool { return e.clock.Next().Equal(early.NextFire) })
 		e.clock.Advance(2 * time.Minute)
 		eventually(t, "the earlier one fires", func() bool { return len(e.notices()) == 1 })
 		if got := e.notices()[0].payload["todo"]; got != early.ID {
@@ -410,6 +434,72 @@ func TestAnEarlierWriteWakesTheScheduler(t *testing.T) {
 		e.clock.Advance(time.Hour)
 		eventually(t, "the later one fires", func() bool { return len(e.notices()) == 2 })
 	})
+}
+
+// A pass takes time. What comes due while it runs was not left over by it, and does not wait for the retry.
+func TestWhatComesDueDuringAPassIsNotAMinuteLate(t *testing.T) {
+	t.Parallel()
+	for due := time.Second; due <= 6*time.Second; due += time.Second {
+		t.Run(due.String(), func(t *testing.T) {
+			t.Parallel()
+			storetest.Each(t, func(t *testing.T, st *store.Store) {
+				e := newEnv(t, st)
+				e.user("U1", true)
+				todo := e.todo("U1", "", "", due, false)
+				e.clock.mu.Lock()
+				e.clock.step = time.Second
+				e.clock.mu.Unlock()
+				e.run()
+				eventually(t, "it fires, or sleeps until it is due", func() bool {
+					return len(e.notices()) == 1 || e.clock.Waiting() == 1
+				})
+				if len(e.notices()) == 1 {
+					return
+				}
+				at := e.clock.Next()
+				if at.After(todo.NextFire.Add(3 * time.Second)) {
+					t.Fatalf("due at %v, but it sleeps until %v", todo.NextFire, at)
+				}
+				e.clock.mu.Lock()
+				e.clock.step = 0
+				e.clock.mu.Unlock()
+				e.clock.Set(at)
+				eventually(t, "it fires", func() bool { return len(e.notices()) == 1 })
+			})
+		})
+	}
+}
+
+// An email that waits for a busy queue is tried again in a minute; the reminders due before that are on time.
+func TestAWaitingEmailDoesNotHoldUpTheNextReminder(t *testing.T) {
+	t.Parallel()
+	for _, step := range []time.Duration{0, time.Second} {
+		for due := time.Second; due <= 10*time.Second; due += 3 * time.Second {
+			t.Run(fmt.Sprintf("step %v, due %v", step, due), func(t *testing.T) {
+				t.Parallel()
+				storetest.Each(t, func(t *testing.T, st *store.Store) {
+					e := newEnv(t, st)
+					e.user("U1", true)
+					e.mail.busy[""] = true
+					e.todo("U1", "", "", 0, true)
+					next := e.todo("U1", "", "", due, false)
+					e.clock.mu.Lock()
+					e.clock.step = step
+					e.clock.mu.Unlock()
+					e.run()
+					eventually(t, "both fire, or it sleeps", func() bool { return len(e.notices()) == 2 || e.clock.Waiting() == 1 })
+					if at := e.clock.Next(); len(e.notices()) == 1 && at.After(next.NextFire.Add(3*step)) {
+						t.Fatalf("due at %v, but it sleeps until %v", next.NextFire, at)
+					}
+					e.clock.mu.Lock()
+					e.clock.step = 0
+					e.clock.mu.Unlock()
+					e.clock.Set(e.clock.Next())
+					eventually(t, "both fire", func() bool { return len(e.notices()) == 2 })
+				})
+			})
+		}
+	}
 }
 
 func TestRestartCatchesUpOldestFirstAndTheLateOnesAreInAppOnly(t *testing.T) {

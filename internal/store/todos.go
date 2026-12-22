@@ -432,12 +432,22 @@ func DeleteTodosOfUser(ctx context.Context, q Q, user string) error {
 // NextTodoFire is the earliest time anything is due: a firing or a pending email, one seek of each of todos_due and
 // todos_mail. ok is false when nothing is.
 func NextTodoFire(ctx context.Context, q Q) (at time.Time, ok bool, err error) {
-	for _, stmt := range []string{
-		`SELECT next_fire FROM todos WHERE next_fire IS NOT NULL ORDER BY next_fire LIMIT 1`,
-		`SELECT mail_at FROM todos WHERE mail_at IS NOT NULL ORDER BY mail_at LIMIT 1`,
-	} {
+	return nextTodoFire(ctx, q, "", nil)
+}
+
+// NextTodoFireAfter is NextTodoFire of what is due later than after: what a row that is still due would hide.
+func NextTodoFireAfter(ctx context.Context, q Q, after time.Time) (at time.Time, ok bool, err error) {
+	return nextTodoFire(ctx, q, " > ?", []any{ms(after)})
+}
+
+func nextTodoFire(ctx context.Context, q Q, later string, args []any) (at time.Time, ok bool, err error) {
+	for _, col := range []string{"next_fire", "mail_at"} {
+		cond := col + " IS NOT NULL"
+		if later != "" {
+			cond += " AND " + col + later
+		}
 		var v int64
-		err = q.QueryRow(ctx, stmt).Scan(&v)
+		err = q.QueryRow(ctx, `SELECT `+col+` FROM todos WHERE `+cond+` ORDER BY `+col+` LIMIT 1`, args...).Scan(&v)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

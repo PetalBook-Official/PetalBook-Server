@@ -126,6 +126,7 @@ func (s *Scheduler) Wake(at time.Time) {
 func (s *Scheduler) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		s.target.Store(-1)
+		began := s.clock.Now().Round(0)
 		waiting, err := s.Pass(ctx)
 		if ctx.Err() != nil {
 			return
@@ -138,18 +139,20 @@ func (s *Scheduler) Run(ctx context.Context) {
 		if nerr != nil && err == nil {
 			s.log.Warn("the to-do scheduler could not find the next firing; it tries again", "error", nerr)
 		}
-		at := time.Time{}
-		switch {
-		case err != nil || nerr != nil || waiting:
-			// Something is left due or could not be done: again in a minute, or when the next row is due if that is sooner.
-			at = now.Add(RetryEvery)
-			if ok && next.After(now) && next.Before(at) {
-				at = next
+		if err != nil || nerr != nil || waiting || (ok && !next.After(began)) {
+			// Something could not be done, or is still due after the pass (an email waits, or one could not be queued): again
+			// in a minute, not at once, or when the next row is due if that is sooner. What came due while the pass ran
+			// was not left over by it.
+			next, ok, nerr = store.NextTodoFireAfter(ctx, s.cfg.Store.Q(), began)
+			if nerr != nil {
+				s.log.Warn("the to-do scheduler could not find the next firing; it tries again", "error", nerr)
 			}
-		case ok && !next.After(now):
-			// Still due after a pass: an email waits, or one could not be queued. Not again at once.
-			at = now.Add(RetryEvery)
-		case ok:
+			if retry := now.Add(RetryEvery); nerr != nil || !ok || next.After(retry) {
+				next, ok = retry, true
+			}
+		}
+		at := time.Time{}
+		if ok {
 			at = next
 		}
 		if !at.IsZero() && at.Sub(now) > MaxSleep {
