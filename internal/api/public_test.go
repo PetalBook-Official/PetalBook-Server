@@ -303,8 +303,9 @@ func TestAttachmentsAreServedOnlyWhenAPublicPageRefersToThem(t *testing.T) {
 			return r.body["path"].(string)
 		}
 		used, unused := up("pic.png", "PNGDATA"), up("other.png", "OTHERDATA")
+		doc := up("report.docx", "DOCDATA")
 		// The page that refers to one.
-		body := "![a picture](" + used + ")\n\n[hidden](/.petalbook/space.yml)\n\n![](../../etc/passwd)"
+		body := "![a picture](" + used + ")\n\n[a report](" + doc + ")\n\n[hidden](/.petalbook/space.yml)\n\n![](../../etc/passwd)"
 		tm.owner.do("PUT", "/api/spaces/"+tm.sid+"/pages/"+id, map[string]any{"meta": map[string]any{"title": "Welcome"}, "body": body, "baseRev": tm.owner.do("GET", "/api/spaces/"+tm.sid+"/pages/"+id, nil).body["rev"]}).want(t, 200, "")
 		publishPage(t, a, tm.owner, tm.sid, id, "")
 		html := a.wantPage(t, "/p/handbook/welcome", 200)
@@ -318,6 +319,11 @@ func TestAttachmentsAreServedOnlyWhenAPublicPageRefersToThem(t *testing.T) {
 		rec := a.page("/p/handbook/assets/" + rel)
 		if rec.Header().Get("Content-Type") != "image/png" || rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Set-Cookie") != "" {
 			t.Fatalf("%v", rec.Header())
+		}
+		// A download has the name the file was uploaded with, without the digits the store added.
+		rec = a.page("/p/handbook/assets/" + strings.TrimPrefix(doc, "/assets/"))
+		if cd := rec.Header().Get("Content-Disposition"); rec.Code != 200 || cd != "attachment; filename*=UTF-8''report.docx" {
+			t.Errorf("%d %q", rec.Code, cd)
 		}
 		nf := a.notFoundBody(t)
 		if a.wantPage(t, "/p/handbook/assets/"+strings.TrimPrefix(unused, "/assets/"), 404) != nf {

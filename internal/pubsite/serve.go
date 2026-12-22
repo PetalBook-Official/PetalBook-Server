@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"petalbook.app/core/engine/publish"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -302,7 +303,7 @@ func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request, site store.
 	ct, inline := inlineTypes[strings.ToLower(path.Ext(name))]
 	if !inline {
 		ct = "application/octet-stream"
-		h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+(&url.URL{Path: name}).EscapedPath())
+		h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(space.GivenName(rel)))
 	}
 	h.Set("Content-Type", ct)
 	h.Set("Cache-Control", cacheControl)
