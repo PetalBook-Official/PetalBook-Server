@@ -2118,3 +2118,28 @@ CREATE TABLE drop_prefs (
   user_id     TEXT COLLATE "C" PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   expiry_days BIGINT NOT NULL CHECK (expiry_days IN (0, 1, 7, 30))
 );
+
+-- A person's deletion of their own account (docs/api.md, "Deleting your own
+-- account"): one row while one is asked for and not carried out. due is when it
+-- is carried out (Unix milliseconds; the time it was asked for "now"); next is
+-- when the server tries next (due, or a day after an attempt that a blocker
+-- stopped); started is when the attempt under way began (0 while none is: a
+-- sign-in deletes the row then, which cancels the deletion). blocked is the
+-- reason the last attempt was refused ('' for none). mail_* are what the mail
+-- that says the account is deleted needs, copied when an attempt begins (the
+-- account's address is gone when it is sent). The row goes when the deletion is
+-- done or cancelled.
+CREATE TABLE account_deletions (
+  user_id   TEXT COLLATE "C" PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  asked     BIGINT NOT NULL,
+  due       BIGINT NOT NULL,
+  next      BIGINT NOT NULL,
+  started   BIGINT NOT NULL DEFAULT 0,
+  blocked   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  mail_to   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  mail_name TEXT COLLATE "C" NOT NULL DEFAULT '',
+  mail_user TEXT COLLATE "C" NOT NULL DEFAULT '',
+  mail_lang TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+-- The hourly look: the rows whose next try is due, earliest first.
+CREATE INDEX account_deletions_next ON account_deletions(next);

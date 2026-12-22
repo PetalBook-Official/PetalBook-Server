@@ -36,6 +36,7 @@ func (s *server) emailCodeBegin(c *call) {
 		Tenant  string              `json:"tenant"`
 		Lang    string              `json:"lang"`
 		Captcha *auth.CaptchaAnswer `json:"captcha"`
+		Route   bool                `json:"route"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
@@ -44,10 +45,17 @@ func (s *server) emailCodeBegin(c *call) {
 	if !ok {
 		return
 	}
-	expires, err := s.auth.EmailCodeBegin(c.r.Context(), auth.EmailCodeParams{Email: req.Email, TenantID: tenant, Captcha: req.Captcha,
-		Lang: langOf(c, req.Lang), IP: s.auth.ClientAddr(c.r)})
+	expires, sso, err := s.auth.EmailCodeBegin(c.r.Context(), auth.EmailCodeParams{Email: req.Email, TenantID: tenant, Captcha: req.Captcha,
+		Lang: langOf(c, req.Lang), IP: s.auth.ClientAddr(c.r), Route: req.Route})
 	if err != nil {
 		s.fail(c.w, err)
+		return
+	}
+	if sso != nil {
+		// The page's Continue, for a domain routed to a single sign-on: where, and no code.
+		writeJSON(c.w, http.StatusOK, struct {
+			SSO *auth.Discovered `json:"sso"`
+		}{sso})
 		return
 	}
 	writeJSON(c.w, http.StatusAccepted, struct {

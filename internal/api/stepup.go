@@ -42,6 +42,8 @@ var highRiskRoutes = map[string]bool{
 	"POST /api/account/tokens":           true,
 	// A person's account data: a copy of what the server holds about the account.
 	"POST /api/account/export": true,
+	// Deleting one's own account, in 7 days or now.
+	"POST /api/account/deletion": true,
 	// An export of spaces by the administration takes the data of many spaces out of the server.
 	"POST /api/admin/exports": true,
 	// An organisation's SCIM token makes people and groups there: its secret is shown once.

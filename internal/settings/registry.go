@@ -274,6 +274,7 @@ const (
 	SigninMode           = "signin.mode" // dual, sso_first, sso_redirect or local_only
 	SigninSSOOnly        = "signin.ssoOnly"
 	SigninEmailCode      = "signin.emailCode"    // sign-in (and sign-up) by a code mailed to the address
+	SigninEmailFirst     = "signin.emailFirst"   // the sign-in page asks for the address first, then decides the next step
 	SigninPasskeyRoles   = "signin.passkeyRoles" // the roles that must hold a passkey: admin, member
 	SigninLockoutEnabled = "signin.lockout.enabled"
 	SigninLockoutMinutes = "signin.lockout.minutes"
@@ -528,6 +529,7 @@ func baseDefinitions() []*Def {
 		// Sign-in by a mailed code: off is stricter. An organisation may turn it
 		// off for its own page, never on where the site has it off.
 		{Key: SigninEmailCode, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: SigninEmailFirst, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		// More roles holding a passkey is stricter. An organisation may add to the
 		// site's roles, never drop one.
 		{Key: SigninPasskeyRoles, Kind: List, Layers: []Layer{Site, Tenant}, Default: []string{}, Lower: Lower{Mode: Tighten}, Strict: StrictSuperset},

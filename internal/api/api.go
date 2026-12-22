@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"petalbook.app/core/client/drafts"
@@ -174,12 +175,14 @@ type Options struct {
 type server struct {
 	// builtinWelcomeMu makes the built-in welcome call one at a time, the setting's read, write and audit row with it.
 	builtinWelcomeMu sync.Mutex
-	opt              Options
-	log              *slog.Logger
-	auth             *auth.Service
-	spaces           *spaces.Manager
-	drafts           *drafts.Service
-	tokens           *tokens.Service
+	// accountDeletionHook: a test's step between a due deletion's check and the deletion (accountdeletion.go).
+	accountDeletionHook atomic.Pointer[func()]
+	opt                 Options
+	log                 *slog.Logger
+	auth                *auth.Service
+	spaces              *spaces.Manager
+	drafts              *drafts.Service
+	tokens              *tokens.Service
 	// scim is what the SCIM endpoints keep in memory (scim.go); nil in single-user mode.
 	scim  *scimState
 	oauth *oauth.Service
@@ -522,6 +525,7 @@ func New(opt Options) *Handler {
 	s.jobs.Register(store.JobAuditPurge, auditPurgeKind{s})
 	s.jobs.Register(store.JobTenantMove, tenantMoveKind{s: s})
 	s.jobs.Register(store.JobTenantMerge, tenantMoveKind{s: s, merge: true})
+	s.jobs.Register(accountDeleteKind, accountDeleteJob{s})
 	if opt.Spaces != nil && opt.Store != nil {
 		// The exports, the actions of the recycle bin and the moves of
 		// attachments run on the same runner.
@@ -531,6 +535,10 @@ func New(opt Options) *Handler {
 		opt.Spaces.SetAutoCleanRule(s.autoCleanRule)
 	}
 	s.jobs.Start()
+	if !s.single && s.auth != nil && opt.Spaces != nil && opt.Store != nil {
+		// The deletions of accounts that are due (accountdeletion.go): at the start, then hourly.
+		s.goBg(s.runAccountDeletions)
+	}
 	s.startPublic()
 	s.bindDailySettings()
 	s.bindWelcome()

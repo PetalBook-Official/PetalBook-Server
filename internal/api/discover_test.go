@@ -75,12 +75,13 @@ func TestDiscoverIsTheSameWhetherAnAccountExists(t *testing.T) {
 		if p["identifierFirst"] != true || p["ssoEntry"] != true {
 			t.Fatal(p)
 		}
-		// The provider switched off: routed nowhere, and the page asks as before.
+		// The provider switched off: routed nowhere, and no SSO entry (the page
+		// still asks for the address first: signin.emailFirst).
 		f.admB.do("PATCH", providersPath(f.tenB)+"/"+id, map[string]any{"enabled": false}).want(t, 200, "")
 		if d := discovered(t, discover(anon, "alice@acme.example")); d != nil {
 			t.Fatal(d)
 		}
-		if p := anon.do("GET", "/api/auth/providers", nil).want(t, 200, "").body; p["identifierFirst"] != false || p["ssoEntry"] != false {
+		if p := anon.do("GET", "/api/auth/providers", nil).want(t, 200, "").body; p["identifierFirst"] != true || p["ssoEntry"] != false {
 			t.Fatal(p)
 		}
 	})

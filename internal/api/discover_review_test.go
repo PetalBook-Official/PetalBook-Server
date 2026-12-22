@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -41,12 +42,14 @@ func TestSignInsDoNotSpendTheTenantsOutboundShare(t *testing.T) {
 }
 
 // A domain of a tenant without features.domains routes nowhere, and does not
-// make the sign-in page ask for the address first.
+// make the sign-in page ask for the address first (with signin.emailFirst off,
+// which asks for it whatever the routes).
 func TestARouteOfATenantWithoutDomainsDoesNotAskFirst(t *testing.T) {
 	t.Parallel()
 	idp := ssoIDP(t)
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newSSOFx(t, a, idp)
+		f.root.putSetting(settings.SigninEmailFirst, false).want(t, 200, "")
 		f.orgProvider(t, f.admB, f.tenB, "acme-sso", nil)
 		// The route to a site SSO, which stays usable without the feature.
 		f.root.do("POST", "/api/admin/providers", idp.providerBody("corp", map[string]any{"enabled": true})).want(t, 201, "")
