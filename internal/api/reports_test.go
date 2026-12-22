@@ -816,3 +816,19 @@ func TestTheAuditLogDoesNotTellOfACaseClosedWithoutAction(t *testing.T) {
 		}
 	})
 }
+
+// A report of a person met in no space has no space, as one of a space has no person.
+func TestAReportWithoutASpaceSaysSo(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newReportFx(t, a)
+		f.dualB.do("POST", "/api/reports", rpBody(map[string]any{"kind": "person", "user": f.userB}, "harassment", "to", "site")).want(t, 201, "")
+		items := reportsOf(t, f.root, "")
+		if len(items) != 1 {
+			t.Fatal(items)
+		}
+		if v, ok := items[0]["space"]; !ok || v != nil {
+			t.Errorf("space is %v, want null", v)
+		}
+	})
+}

@@ -131,10 +131,8 @@ type reportResp struct {
 	Count    int64  `json:"count"`
 	Title    string `json:"title"`
 	URL      string `json:"url"`
-	Space    struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"space"`
+	// null for a person who was met in no space.
+	Space        *reportSpaceResp   `json:"space"`
 	Person       *store.ReportName  `json:"person"`
 	Organization *reportOrgResp     `json:"organization"`
 	Created      string             `json:"created"`
@@ -142,6 +140,11 @@ type reportResp struct {
 	Due          string             `json:"due"`
 	Held         bool               `json:"held"`
 	Outcome      *reportOutcomeResp `json:"outcome"`
+}
+
+type reportSpaceResp struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type reportOrgResp struct {
@@ -171,7 +174,9 @@ func (s *server) reportItems(ctx context.Context, rows []store.Report) ([]report
 	for _, r := range rows {
 		it := reportResp{ID: r.ID, To: r.To, Kind: r.Kind, State: r.State, Category: r.Category, Count: r.Entries, Title: r.Title, URL: r.URL,
 			Person: person(r.Person), Created: msTime(r.Created), Last: msTime(r.LastAt), Due: msTime(r.DueAt), Held: r.Held}
-		it.Space.ID, it.Space.Name = r.SpaceID, r.SpaceName
+		if r.SpaceID != "" {
+			it.Space = &reportSpaceResp{ID: r.SpaceID, Name: r.SpaceName}
+		}
 		if r.OrgID != "" {
 			ref, _ := s.opt.Store.TenantRefOf(r.OrgID)
 			it.Organization = &reportOrgResp{ID: r.OrgID, Name: ref.Name}
