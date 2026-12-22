@@ -63,9 +63,13 @@ type Options struct {
 	// shows it instead of the commit's time.
 	BuildTime string
 	MaxBody   int64 // bytes; DefaultMaxBody when 0
+	// BodyTimes are how long a signed-in caller's JSON body may take (localapi.PatientBody).
+	BodyTimes localapi.BodyTimes
 	// DropRecheck is how often an open drop-area stream asks again whether its session and person are still good
 	// (a minute when 0).
 	DropRecheck time.Duration
+	// DropAlive is how often an open drop-area stream says that it is alive (25 seconds when 0).
+	DropAlive time.Duration
 	// MaxUpload is the largest file accepted as an upload, in bytes;
 	// DefaultMaxUpload when 0.
 	MaxUpload int64
@@ -217,6 +221,10 @@ type server struct {
 	// shared are the handlers the server shares with the engine (Core's client/localapi),
 	// run with serverHost.
 	shared *localapi.Handlers
+	// identity marks every answer under /api/, writes makes a write once however often it is sent (unanswered.go).
+	identity *localapi.Identity
+	writes   *localapi.Writes
+	pingGate *ratelimit.Bucket
 	// confirms are the tokens of the confirmations; views the views of spaces
 	// that administrators opened (see confirm.go and adminview.go).
 	confirms *confirmStore
@@ -294,6 +302,7 @@ type Handler struct {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A request to an organisation's host is that organisation's: its tenant is
 	// in the context (hostTenantOf), a disabled organisation's host is a 404.
+	h.s.identity.Mark(w, r)
 	r, ok := h.s.hostRoute(w, r)
 	if !ok {
 		return
@@ -337,6 +346,7 @@ func (s *server) goBg(f func(ctx context.Context)) bool {
 
 func (s *server) close() {
 	s.drops.hub.close() // the open streams end, so the server can stop
+	s.writes.Close()    // before all that a write works on
 	if s.pub != nil {
 		s.pub.Close()
 	}
@@ -461,6 +471,9 @@ func New(opt Options) *Handler {
 	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
 	s.todoWrites = ratelimit.NewBucket(maxGateKeys, todoWritesPerMinute, todoWritesPerMinute, now)
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
+	s.pingGate = ratelimit.NewBucket(maxGateKeys, pingPerMinute, pingPerMinute, now).OnFull(ratelimit.Overflow)
+	s.identity = localapi.NewIdentity()
+	s.writes = localapi.NewWrites(localapi.WriteLimits{}, now)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
 	s.hookAddrGate = ratelimit.NewBucket(maxGateKeys, hookAddrPerMinute, hookAddrPerMinute, now).OnFull(ratelimit.Overflow)
 	s.tlsGate = ratelimit.NewBucket(4, tlsAskAll, tlsAskAll, now).OnFull(ratelimit.Overflow)

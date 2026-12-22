@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/settings"
@@ -394,7 +395,7 @@ func (s *server) uploadDrop(c *call) {
 		if errors.As(err, &big) {
 			tooLarge()
 		} else {
-			writeError(c.w, http.StatusBadRequest, "invalid", "Could not read the file.")
+			localapi.BodyFailed(c.w, err)
 		}
 		return
 	}

@@ -259,6 +259,7 @@ type route struct {
 var routeTable = []route{
 	{"GET", "/api/meta", public.always(), false, true, false, (*server).meta},
 	{"GET", "/api/session", public.always(), false, true, false, (*server).getSession},
+	{"GET", "/api/ping", public.always(), false, false, false, (*server).ping},
 
 	{"POST", "/api/setup", public.always(), true, false, false, (*server).setup},
 	{"POST", "/api/login", public.always(), true, false, false, (*server).login},
@@ -846,6 +847,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			return
 		}
 		s.consoleOpened(c)
+		if rt.access.kind != kindPublic {
+			localapi.PatientBody(w, c.r, s.opt.BodyTimes)
+		}
 		if rt.access.kind == kindSpace {
 			if !s.openSpace(c, rt) {
 				return
@@ -869,10 +873,12 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			return
 		}
 		s.noteActiveIn(c)
-		rt.h(s, c)
-		s.touchPublic(c, rt)
-		s.countRouteEdit(c, rt)
-		s.emergencyEnded(c)
+		s.once(c, rt, func() {
+			rt.h(s, c)
+			s.touchPublic(c, rt)
+			s.countRouteEdit(c, rt)
+			s.emergencyEnded(c)
+		})
 	}
 }
 
