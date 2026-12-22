@@ -22,6 +22,12 @@ import (
 // that gains a Scope, or is removed, must leave the list (the test says so), so
 // the list cannot grow stale.
 var scopeAllowlist = map[string]string{
+	// --- to-dos: a person's own rows, bound to their user id; the organisation is only a filter on the spaces they are in ---
+	"InsertTodo":    "locks and counts the rows of the person who owns the to-do (the user row), and nothing of another's",
+	"SaveTodo":      "locks the person's user row and changes the to-do by its id and revision, which is the person's own",
+	"ListTodos":     "the rows of one person by their user id; tenant is an optional filter through the spaces' tenant column",
+	"CountDueTodos": "the due rows of one person by their user id; tenant is an optional filter, as in ListTodos",
+	"TodoPeople":    "the delivery data (address, language, state) of the people that have rows due, read by the scheduler for the rows it claims",
 	// --- the account data export: a person's own rows, across every organisation they belong to, bound to their user id in each statement ---
 	"AccountLinks":        "the linked providers of one person, by the id of the account that asked for its own data",
 	"AccountAuditRows":    "the audit rows in which one person is the subject or the actor, in the sign-in and security categories, by the id of the account that asked",
