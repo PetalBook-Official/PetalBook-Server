@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html"
 	"strings"
+	"time"
 
 	"petalbook.app/core/engine/locale"
 )
@@ -108,6 +109,8 @@ type Vars struct {
 	Scope    string // quota_near, quota_over: person (the person's own limit) or tenant (the organisation's total)
 	Limit    int64  // quota_near, quota_over: the limit and what is used (bytes for bytes)
 	Used     int64
+	Due      time.Time // account_deletion_*: when the account is (or was to be) deleted
+	Days     int       // account_deletion_scheduled: the days between the request and the deletion
 }
 
 // The Vars.What of KindAccountNotice, one per high-risk action of an account.
@@ -198,6 +201,9 @@ func account(v Vars) string {
 }
 
 func en(kind string, v Vars) body {
+	if isAccountDeletionKind(kind) {
+		return accountDeletionEN(kind, v)
+	}
 	ignore := "If you did not ask for this, you can ignore this message; nothing was changed."
 	switch kind {
 	case KindVerify:
@@ -298,6 +304,9 @@ func en(kind string, v Vars) body {
 }
 
 func zh(kind string, v Vars) body {
+	if isAccountDeletionKind(kind) {
+		return accountDeletionZH(kind, v)
+	}
 	ignore := "如果不是你本人要的，忽略这封信即可，什么都没有改动。"
 	switch kind {
 	case KindVerify:

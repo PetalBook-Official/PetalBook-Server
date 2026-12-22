@@ -567,6 +567,8 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 // organisation a single sign-on was scoped to: the domain rule does not apply
 // to it.
 func (s *Service) afterSignIn(ctx context.Context, userID, only string) {
+	// Signing in cancels a deletion of the account the person asked for (accountdeletion.go).
+	s.cancelDeletionAtSignIn(ctx, userID)
 	s.fillLanguage(ctx, userID)
 	if only == "" {
 		// A domain that joins people by itself (auto) puts the account in at its

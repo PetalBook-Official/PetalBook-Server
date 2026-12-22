@@ -549,6 +549,9 @@ var routeTable = []route{
 	// jobs"). A token neither asks for nor downloads one: a file is for a person with a session.
 	{"POST", "/api/spaces/{space}/exports", inSpace(perm.Read).always(), true, false, false, (*server).postSpaceExport},
 	{"POST", "/api/account/export", signedIn.always(), true, false, false, (*server).postAccountExport},
+	// A person's deletion of their own account (accountdeletion.go): the preview, and the request (a fresh session).
+	{"GET", "/api/account/deletion", signedIn.always(), true, false, false, (*server).getAccountDeletion},
+	{"POST", "/api/account/deletion", signedIn.always(), true, false, false, (*server).postAccountDeletion},
 	{"GET", "/api/exports", signedIn.always(), true, false, false, (*server).listMyExports},
 	{"GET", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).getMyExport},
 	{"GET", "/api/exports/{id}/download", signedIn.always(), true, false, false, (*server).downloadMyExport},

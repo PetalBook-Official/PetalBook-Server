@@ -71,7 +71,10 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/spaces/{space}/exports": {"403 no_permission", "403 no_permission", "ok", "403 token_scope"},
 	"GET /api/exports":                 {"ok", "ok", "ok", "403 token_scope"},
 	// A person's account data, made in the background: a signed-in person's own, never a token's.
-	"POST /api/account/export":       {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/account/export": {"ok", "ok", "ok", "403 token_scope"},
+	// A person's deletion of their own account: a signed-in person's own, never a token's (the request asks for a fresh session).
+	"GET /api/account/deletion":      {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/account/deletion":     {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/exports/{id}":          {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/exports/{id}/download": {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/exports/{id}":       {"ok", "ok", "ok", "403 token_scope"},

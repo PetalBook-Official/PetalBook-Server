@@ -1,0 +1,205 @@
+package store
+
+// A person's deletion of their own account (docs/api.md, "Deleting your own
+// account"): the row of account_deletions that says it is asked for, until it is
+// carried out or canceled. Each statement is one indexed read or write.
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+)
+
+// AccountDeletion is a deletion a person asked for.
+type AccountDeletion struct {
+	UserID string
+	// Asked is when it was asked for; Due when it is carried out; Next when the
+	// server tries next.
+	Asked, Due, Next time.Time
+	// Started is when the attempt under way began (zero while none is).
+	Started time.Time
+	// Blocked is why the last attempt was refused ("" for none).
+	Blocked string
+	// The mail that says it is done: the address, the name, the username and the language, copied when an
+	// attempt begins.
+	MailTo, MailName, MailUser, MailLang string
+}
+
+const accountDeletionCols = `user_id, asked, due, next, started, blocked, mail_to, mail_name, mail_user, mail_lang`
+
+func scanAccountDeletion(sc interface{ Scan(...any) error }) (*AccountDeletion, error) {
+	var d AccountDeletion
+	var asked, due, next, started int64
+	if err := sc.Scan(&d.UserID, &asked, &due, &next, &started, &d.Blocked, &d.MailTo, &d.MailName, &d.MailUser, &d.MailLang); err != nil {
+		return nil, mapNoRows(err)
+	}
+	d.Asked, d.Due, d.Next = fromMS(asked), fromMS(due), fromMS(next)
+	if started > 0 {
+		d.Started = fromMS(started)
+	}
+	return &d, nil
+}
+
+// ScheduleAccountDeletion records that the person asked for their account to be
+// deleted at due (asked now). A deletion asked for again replaces the one there
+// was, unless an attempt of it is under way (ErrDeletionStarted: nothing is
+// changed).
+func ScheduleAccountDeletion(ctx context.Context, q Q, userID string, now, due time.Time) error {
+	res, err := q.Exec(ctx, `INSERT INTO account_deletions(user_id, asked, due, next) VALUES (?, ?, ?, ?)
+		ON CONFLICT (user_id) DO UPDATE SET asked = excluded.asked, due = excluded.due, next = excluded.next, blocked = ''
+		WHERE account_deletions.started = 0`, userID, ms(now), ms(due), ms(due))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrDeletionStarted
+	}
+	return nil
+}
+
+// ErrDeletionStarted: the deletion of the account is being carried out.
+var ErrDeletionStarted = errors.New("the deletion of the account is under way")
+
+// GetAccountDeletion is the person's deletion, or ErrNotFound.
+func GetAccountDeletion(ctx context.Context, q Q, userID string) (*AccountDeletion, error) {
+	return scanAccountDeletion(q.QueryRow(ctx, `SELECT `+accountDeletionCols+` FROM account_deletions WHERE user_id = ?`, userID))
+}
+
+// CancelAccountDeletion deletes the person's deletion while no attempt of it is
+// under way, and says whether there was one (a sign-in cancels it): one write
+// by the primary key.
+func CancelAccountDeletion(ctx context.Context, q Q, userID string) (bool, error) {
+	res, err := q.Exec(ctx, `DELETE FROM account_deletions WHERE user_id = ? AND started = 0`, userID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// DueAccountDeletions are, earliest first, at most limit people whose deletion
+// the server tries now (next at or before now).
+func DueAccountDeletions(ctx context.Context, q Q, now time.Time, limit int) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT user_id FROM account_deletions WHERE next <= ? ORDER BY next, user_id LIMIT ?`, ms(now), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// StartAccountDeletion marks that an attempt of a deletion that is due begins
+// (a sign-in no longer cancels it), and copies what its last mail needs (the
+// fields of mail that are empty in the row; a row that has them keeps them). It
+// says whether the deletion is there and due; an attempt already under way (a
+// run cut short) goes on.
+func StartAccountDeletion(ctx context.Context, q Q, userID string, now time.Time, mail AccountDeletion) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE account_deletions SET started = CASE WHEN started = 0 THEN ? ELSE started END,
+		mail_to = CASE WHEN mail_to = '' THEN ? ELSE mail_to END, mail_name = CASE WHEN mail_to = '' THEN ? ELSE mail_name END,
+		mail_user = CASE WHEN mail_to = '' THEN ? ELSE mail_user END, mail_lang = CASE WHEN mail_to = '' THEN ? ELSE mail_lang END
+		WHERE user_id = ? AND due <= ?`, ms(now), mail.MailTo, mail.MailName, mail.MailUser, mail.MailLang, userID, ms(now))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// BlockAccountDeletion records that an attempt was refused for reason: the
+// attempt ends (a sign-in cancels the deletion again) and the next is a day
+// later. It says whether the reason is new (the person is told once).
+func BlockAccountDeletion(ctx context.Context, q Q, userID, reason string, next time.Time) (bool, error) {
+	var was string
+	if err := q.QueryRow(ctx, `SELECT blocked FROM account_deletions WHERE user_id = ?`, userID).Scan(&was); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if _, err := q.Exec(ctx, `UPDATE account_deletions SET blocked = ?, started = 0, next = ? WHERE user_id = ?`, reason, ms(next), userID); err != nil {
+		return false, err
+	}
+	return was != reason, nil
+}
+
+// FinishAccountDeletion removes the row of a deletion that is done.
+func FinishAccountDeletion(ctx context.Context, q Q, userID string) error {
+	_, err := q.Exec(ctx, `DELETE FROM account_deletions WHERE user_id = ?`, userID)
+	return err
+}
+
+// AccountDeletionsDue are the due times of the deletions of the given people
+// who have one (the administration's list marks them): one read by the primary
+// key.
+func AccountDeletionsDue(ctx context.Context, q Q, ids []string) (map[string]time.Time, error) {
+	out := map[string]time.Time{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := q.Query(ctx, `SELECT user_id, due FROM account_deletions WHERE user_id IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var due int64
+		if err := rows.Scan(&id, &due); err != nil {
+			return nil, err
+		}
+		out[id] = fromMS(due)
+	}
+	return out, rows.Err()
+}
+
+// SoleAdminOrgs are the organisations (not the personal home) where the person
+// is the only active administrator while other active members are there: who
+// would be left without anyone to manage them. One query over the person's
+// memberships.
+func SoleAdminOrgs(ctx context.Context, q Q, userID string) ([]TenantRef, error) {
+	rows, err := q.Query(ctx, `SELECT t.id, t.slug, t.name FROM tenant_members m JOIN tenants t ON t.id = m.tenant_id
+		WHERE m.user_id = ? AND m.role = 'admin' AND m.state = 'active' AND m.tenant_id <> ?
+		AND NOT EXISTS (SELECT 1 FROM tenant_members o JOIN users u ON u.id = o.user_id WHERE o.tenant_id = m.tenant_id AND o.user_id <> m.user_id
+			AND o.role = 'admin' AND o.state = 'active' AND u.disabled = 0 AND u.deleted_at IS NULL)
+		AND EXISTS (SELECT 1 FROM tenant_members o JOIN users u ON u.id = o.user_id WHERE o.tenant_id = m.tenant_id AND o.user_id <> m.user_id
+			AND o.state = 'active' AND u.deleted_at IS NULL)
+		ORDER BY t.slug`, userID, DefaultTenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TenantRef
+	for rows.Next() {
+		var r TenantRef
+		if err := rows.Scan(&r.ID, &r.Slug, &r.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// PostponeAccountDeletion moves an attempt that failed to next, behind the deletions that are due. With release the
+// attempt is undone (started = 0): the account was not disabled yet, so a sign-in cancels it again.
+func PostponeAccountDeletion(ctx context.Context, q Q, userID string, next time.Time, release bool) error {
+	if release {
+		_, err := q.Exec(ctx, `UPDATE account_deletions SET next = ?, started = 0 WHERE user_id = ?`, ms(next), userID)
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE account_deletions SET next = ? WHERE user_id = ?`, ms(next), userID)
+	return err
+}
