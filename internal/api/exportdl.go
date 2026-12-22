@@ -138,7 +138,7 @@ func (h serverHost) ExportAllowed(c *localapi.Call) (export.Limits, error) {
 	if h.s.single {
 		return export.Limits{}, nil
 	}
-	if c.ViewAs {
+	if callOf(c).viewAs != nil {
 		// The route is not viewable, so this is not reached; a view as a person never exports.
 		return export.Limits{}, &exportForbiddenError{}
 	}

@@ -26,7 +26,7 @@ func shared(h func(*localapi.Handlers, *localapi.Call)) func(*server, *call) {
 // localCall is c as the shared handlers see it. Its Host is c itself, which
 // only serverHost reads.
 func (s *server) localCall(c *call) *localapi.Call {
-	lc := &localapi.Call{W: c.w, R: c.r, Tenant: c.tenant(), ViewAs: c.viewAs != nil, Host: c}
+	lc := &localapi.Call{W: c.w, R: c.r, Tenant: c.tenant(), OwnDrafts: c.ownDrafts(), Host: c}
 	if c.p != nil {
 		lc.UserID = c.p.User.ID
 	}
@@ -35,6 +35,14 @@ func (s *server) localCall(c *call) *localapi.Call {
 			CanManage: sp.Info.Perms.Has(perm.Manage), ViaAdmin: sp.Info.ViaAdmin, IndexOnly: sp.IndexOnly}
 	}
 	return lc
+}
+
+// ownDrafts says whether the call may read the person's drafts
+// (localapi.Call.OwnDrafts): only a request of the person themselves, made with
+// their session, or with nothing on the single-user server. A token or a grant
+// is not the person, and neither is an administrator's view as them.
+func (c *call) ownDrafts() bool {
+	return c.p != nil && c.p.Grant == nil && c.viewAs == nil
 }
 
 // serverHost is the server as the Host of the shared handlers.
