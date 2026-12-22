@@ -221,6 +221,9 @@ type deleteUserIn struct {
 	Transfers map[string]string
 	Reason    string
 	Bulk      string
+	// Self: the person's own deletion of their account (accountdeletion.go), carried out by the server: Actor is
+	// the person, Access is not read, and the blockers are the ones the request checked.
+	Self bool
 }
 
 // deletedUser is what deleting a person did.
@@ -233,10 +236,13 @@ type deletedUser struct {
 // deleteUser deletes a person, in the order that makes a half done deletion
 // harmless (see the top of the file).
 func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*deletedUser, error) {
-	if !in.Access.SiteWide(authz.TenantUsersDelete) {
+	if !in.Self && !in.Access.SiteWide(authz.TenantUsersDelete) {
 		return nil, auth.ErrAccountNotHeld()
 	}
 	sc := store.ScopeOf(in.Actor)
+	if in.Self {
+		sc = store.AllTenants()
+	}
 	target, err := store.GetUser(ctx, s.opt.Store.Q(), sc, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, spaces.ErrUserNotFound
@@ -244,7 +250,11 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 	if err != nil {
 		return nil, err
 	}
-	blockers, forbidden, err := s.blockersOf(ctx, in.Actor, in.Access, target)
+	var blockers []map[string]any
+	forbidden := false
+	if !in.Self {
+		blockers, forbidden, err = s.blockersOf(ctx, in.Actor, in.Access, target)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -280,9 +290,14 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 	if err != nil {
 		return nil, err
 	}
-	// 1. disabled at once: sessions end, tokens and grants answer 401.
+	// 1. disabled at once: sessions end, tokens and grants answer 401. The person's own deletion is carried out
+	// by the server, as an administrator's would be (nobody is its actor: a person never disables themself).
 	disabled := true
-	if _, err := s.auth.UpdateUser(ctx, in.Actor, in.Access, in.IP, id, auth.UserPatch{Disabled: &disabled}); err != nil {
+	disabler, access := in.Actor, in.Access
+	if in.Self {
+		disabler, access = store.User{}, authz.SubjectOf(true, nil)
+	}
+	if _, err := s.auth.UpdateUser(ctx, disabler, access, in.IP, id, auth.UserPatch{Disabled: &disabled}); err != nil {
 		if began {
 			// Nothing was done: no deletion is under way.
 			if ferr := store.ForgetUserDeletion(context.WithoutCancel(ctx), s.opt.Store.Q(), id); ferr != nil {
@@ -364,8 +379,12 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 		if ids == nil {
 			ids = []string{}
 		}
+		detail := map[string]any{"item": item.ID, "user": id, "username": target.Username, "transfers": transfersDetail(out.Transfers), "recycled": ids, "reason": in.Reason, "bulk": in.Bulk}
+		if in.Self {
+			detail["self"] = true // the person's own deletion of their account (an administrator's has no such key)
+		}
 		s.auth.AuditIn(ctx, auth.AuditEvent{Kind: "user_deleted", Actor: in.Actor.ID, User: id, Username: target.Username, Tenant: store.DefaultTenantID, IP: in.IP,
-			Detail: map[string]any{"item": item.ID, "user": id, "username": target.Username, "transfers": transfersDetail(out.Transfers), "recycled": ids, "reason": in.Reason, "bulk": in.Bulk}})
+			Detail: detail})
 	}
 	return out, nil
 }

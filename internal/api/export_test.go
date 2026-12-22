@@ -90,3 +90,13 @@ func SetDropHook(userID string, f func(point string) error) func() {
 	dropHooks.Store(userID, f)
 	return func() { dropHooks.Delete(userID) }
 }
+
+// AccountDeletionRound carries out the deletions of accounts that are due, as the hourly look does, and says how
+// many it ran (a test's clock is moved by hand).
+func (h *Handler) AccountDeletionRound(ctx context.Context) (int, error) {
+	return h.s.accountDeletionRound(ctx)
+}
+
+// SetAccountDeletionHook runs fn between the blockers' check of a deletion that is due and the deletion itself (nil:
+// none), so a test can change what the deletion's own plan finds.
+func (h *Handler) SetAccountDeletionHook(fn func()) { h.s.accountDeletionHook.Store(&fn) }

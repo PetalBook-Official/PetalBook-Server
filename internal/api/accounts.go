@@ -522,6 +522,9 @@ type userEx struct {
 	Passkeys   int    `json:"passkeys"`
 	SSO        int    `json:"sso"`
 	LastActive string `json:"lastActive,omitempty"`
+	// DeletionDue is when the person's own deletion of their account is carried out, while one is scheduled
+	// (accountdeletion.go): for a site administrator only.
+	DeletionDue string `json:"deletionDue,omitempty"`
 }
 
 // userEx is the row of the people list. An organisation's administrators read a member's name and address and nothing
@@ -602,8 +605,12 @@ func (s *server) listUsers(c *call) {
 		return
 	}
 	out := make([]userEx, len(rows))
+	marks := s.accountDeletionMarks(c.r.Context(), rows, c.siteWide(authz.TenantUsersRead))
 	for i, e := range rows {
 		out[i] = s.userEx(e, c.siteWide(authz.TenantUsersRead))
+		if due, ok := marks[e.ID]; ok {
+			out[i].DeletionDue = rfc3339(due)
+		}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Users []userEx `json:"users"`
@@ -635,9 +642,13 @@ func (s *server) getUser(c *call) {
 		userEx
 		Emails []emailResp `json:"emails"`
 	}
+	ex := s.userEx(e, c.siteWide(authz.TenantUsersRead))
+	if due, ok := s.accountDeletionMarks(c.r.Context(), []store.UserRow{e}, c.siteWide(authz.TenantUsersRead))[e.ID]; ok {
+		ex.DeletionDue = rfc3339(due)
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		User withEmails `json:"user"`
-	}{withEmails{s.userEx(e, c.siteWide(authz.TenantUsersRead)), toEmails(emails)}})
+	}{withEmails{ex, toEmails(emails)}})
 }
 
 func (s *server) patchUser(c *call) {

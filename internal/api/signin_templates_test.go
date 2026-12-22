@@ -78,6 +78,41 @@ func TestProviderTemplatesAreListedForSiteAdministrators(t *testing.T) {
 	})
 }
 
+// Without an order of the administrators' own, the sign-in page lists Google first and Apple last, whatever order they
+// were made in, with a provider that has no place of its own between them; an order that is given is the one used.
+func TestTemplatesHaveAPlaceInTheList(t *testing.T) {
+	t.Parallel()
+	_, keyPEM := appleP8(t)
+	eachAccounts(t, accOpts{httpc: noNetwork()}, func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		names := func() string {
+			out := []string{}
+			for _, v := range a.newClient("").do("GET", "/api/auth/providers", nil).want(t, 200, "").body["providers"].([]any) {
+				out = append(out, v.(map[string]any)["name"].(string))
+			}
+			return strings.Join(out, " ")
+		}
+		admin.do("POST", "/api/admin/providers", map[string]any{"template": "apple", "clientId": idpClient,
+			"apple": map[string]any{"teamId": "TEAM123456", "keyId": "KEY1234567", "privateKey": keyPEM}}).want(t, 201, "")
+		admin.do("POST", "/api/admin/providers", map[string]any{"kind": "github", "slug": "aaa", "name": "Aaa", "clientId": "x", "clientSecret": "y"}).want(t, 201, "")
+		for _, id := range []string{"gitlab-com", "github", "microsoft", "google"} {
+			admin.do("POST", "/api/admin/providers", map[string]any{"template": id, "clientId": "c", "clientSecret": "s"}).want(t, 201, "")
+		}
+		if got := names(); got != "Google Microsoft GitHub GitLab.com Aaa Apple" {
+			t.Fatal(got)
+		}
+		admin.do("PATCH", "/api/admin/providers/apple", map[string]any{"order": -1000}).want(t, 200, "")
+		if got := names(); got != "Apple Google Microsoft GitHub GitLab.com Aaa" {
+			t.Fatal(got)
+		}
+		admin.do("DELETE", "/api/admin/providers/google", nil)
+		admin.do("POST", "/api/admin/providers", map[string]any{"template": "google", "slug": "g2", "order": 0, "clientId": "c", "clientSecret": "s"}).want(t, 201, "")
+		if got := names(); !strings.HasSuffix(got, "Aaa Google") {
+			t.Fatal(got)
+		}
+	})
+}
+
 // A template's issuer, addresses and scopes are copied into the row, and the
 // provider is made and started without asking any host. Its issuer, its
 // template and its class do not change after.

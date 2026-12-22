@@ -22,6 +22,7 @@ import (
 // that gains a Scope, or is removed, must leave the list (the test says so), so
 // the list cannot grow stale.
 var scopeAllowlist = map[string]string{
+	"SoleAdminOrgs": "one person's own memberships in every organization, by their id: the blockers of deleting their own account",
 	// --- the account data export: a person's own rows, across every organisation they belong to, bound to their user id in each statement ---
 	"AccountLinks":        "the linked providers of one person, by the id of the account that asked for its own data",
 	"AccountAuditRows":    "the audit rows in which one person is the subject or the actor, in the sign-in and security categories, by the id of the account that asked",
