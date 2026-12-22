@@ -22,8 +22,9 @@ const (
 	// dropRecheck is how often a stream asks again whether its session and person are still good (one lookup in the
 	// session cache, which a sign-out and a disabled account evict).
 	dropRecheck = time.Minute
-	// dropPing is how often a comment is sent, so that a proxy keeps the connection and a dead client is found.
-	dropPing = 25 * time.Second
+	// dropAlive is how often a stream says that it is alive: an event, which the page hears (a comment it would not), so
+	// that it knows a dead connection from a quiet one; a proxy keeps the connection, and a dead client is found.
+	dropAlive = 25 * time.Second
 	// dropStreamBuffer is how many events a stream holds for a slow reader before it is told to ask again.
 	dropStreamBuffer = 32
 	// dropWriteWindow is how long one write may take: the server's own write deadline (minutes, for slow downloads)
@@ -152,8 +153,12 @@ func (s *server) dropEvents(c *call) {
 	if !send("retry: 5000\n: connected\n\n") {
 		return
 	}
-	ping := time.NewTicker(dropPing)
-	defer ping.Stop()
+	quiet := s.opt.DropAlive
+	if quiet <= 0 {
+		quiet = dropAlive
+	}
+	alive := time.NewTicker(quiet)
+	defer alive.Stop()
 	age := time.NewTimer(dropStreamAge)
 	defer age.Stop()
 	recheck := time.NewTicker(every)
@@ -175,8 +180,8 @@ func (s *server) dropEvents(c *call) {
 			if _, err := s.auth.Authenticate(c.r.Context(), cookie); err != nil {
 				return
 			}
-		case <-ping.C:
-			if !send(": ping\n\n") {
+		case <-alive.C:
+			if !send("event: alive\ndata: {}\n\n") {
 				return
 			}
 		case ev := <-sub.ch:

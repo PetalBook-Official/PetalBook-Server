@@ -231,6 +231,7 @@ type isoEntry struct {
 var isolationRoutes = map[string]isoEntry{
 	"GET /api/meta":    {kind: isoList},
 	"GET /api/session": {kind: isoExempt, reason: "the caller's own user"},
+	"GET /api/ping":    {kind: isoExempt, reason: "says only that the server is there"},
 	// To-dos: every route reads or writes the caller's own rows (user_id of the session); another person's id is not found (todos_test.go).
 	"GET /api/todos":                             {kind: isoExempt, reason: "the caller's own rows only: todos_test.go"},
 	"GET /api/todos/due":                         {kind: isoExempt, reason: "the caller's own rows only: todos_test.go"},

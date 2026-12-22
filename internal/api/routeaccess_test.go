@@ -74,6 +74,8 @@ var routeAccessAdded = map[string][4]string{
 	"PATCH /api/admin/reports/{id}":                    {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"GET /api/admin/reports/{id}/copies/{n}":           {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"GET /api/admin/reports/{id}/copies/{n}/files/{m}": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	// Whether the server is reached: anyone may ask, and no token is needed for it (unanswered.go).
+	"GET /api/ping": {"ok", "ok", "ok", "403 token_scope"},
 	// To-dos with reminders: a signed-in person's own, in a browser session; a token never gets in. The three of a page are of its space, for a member of it.
 	"GET /api/todos":                             {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/todos/due":                         {"ok", "ok", "ok", "403 token_scope"},
