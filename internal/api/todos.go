@@ -78,6 +78,7 @@ type todoJSON struct {
 	TZ           string         `json:"tz"`
 	Email        bool           `json:"email"`
 	EmailAllowed bool           `json:"emailAllowed"`
+	EmailOffBy   string         `json:"emailOffBy,omitempty"`
 	Repeat       any            `json:"repeat"`
 	Done         *string        `json:"done"`
 	FiredAt      *string        `json:"firedAt"`
@@ -142,14 +143,15 @@ func (s *server) todoViews(c *call, rows []store.Todo) []todoJSON {
 		titles[space], open[space] = t, isOpen
 	}
 	var lost, found []string
-	allowed := map[string]bool{}
-	emailAllowed := func(tenant string) bool {
-		on, ok := allowed[tenant]
+	allowed := map[string]string{}
+	// emailAllowed is todos.email for a tenant and, when it is off, who turned it off.
+	emailAllowed := func(tenant string) (bool, string) {
+		by, ok := allowed[tenant]
 		if !ok {
-			on = todos.EmailAllowed(ctx, s.settings, tenant)
-			allowed[tenant] = on
+			by = todos.EmailOffBy(ctx, s.settings, tenant)
+			allowed[tenant] = by
 		}
-		return on
+		return by == "", by
 	}
 	now := s.now().UTC()
 	out := make([]todoJSON, len(rows))
@@ -196,7 +198,7 @@ func (s *server) todoViews(c *call, rows []store.Todo) []todoJSON {
 				}
 			}
 		}
-		v.EmailAllowed = emailAllowed(tenant)
+		v.EmailAllowed, v.EmailOffBy = emailAllowed(tenant)
 		out[i] = v
 	}
 	if len(lost) > 0 {
@@ -286,7 +288,7 @@ func (s *server) listTodos(c *call) {
 		return
 	}
 	if empty {
-		writeJSON(c.w, http.StatusOK, map[string]any{"items": []todoJSON{}, "next": nil, "emailAllowed": s.siteTodoEmail(c)})
+		writeJSON(c.w, http.StatusOK, withFields(map[string]any{"items": []todoJSON{}, "next": nil}, s.siteTodoEmail(c)))
 		return
 	}
 	rows, err := store.ListTodos(c.r.Context(), s.opt.Store.Q(), c.user().ID, done, q.Get("cursor"), limit+1, tenant)
@@ -299,12 +301,29 @@ func (s *server) listTodos(c *call) {
 		rows = rows[:limit]
 		next = store.TodoCursor(rows[len(rows)-1], done)
 	}
-	writeJSON(c.w, http.StatusOK, map[string]any{"items": s.todoViews(c, rows), "next": next, "emailAllowed": s.siteTodoEmail(c)})
+	writeJSON(c.w, http.StatusOK, withFields(map[string]any{"items": s.todoViews(c, rows), "next": next}, s.siteTodoEmail(c)))
 }
 
 // siteTodoEmail is todos.email in effect for the site, which judges a to-do with no page.
-func (s *server) siteTodoEmail(c *call) bool {
-	return todos.EmailAllowed(c.r.Context(), s.settings, store.DefaultTenantID)
+func (s *server) siteTodoEmail(c *call) map[string]any {
+	by := todos.EmailOffBy(c.r.Context(), s.settings, store.DefaultTenantID)
+	return emailFields(map[string]any{}, by)
+}
+
+func withFields(m, extra map[string]any) map[string]any {
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+// emailFields adds emailAllowed, and emailOffBy when it is false, to an answer.
+func emailFields(m map[string]any, by string) map[string]any {
+	m["emailAllowed"] = by == ""
+	if by != "" {
+		m["emailOffBy"] = by
+	}
+	return m
 }
 
 // todoTenantFilter is the organisation a list is limited to: the one asked for, which must be one the session can enter
@@ -647,16 +666,16 @@ func (s *server) pageTodoTitle(c *call, page string) (title string, ok bool) {
 func (s *server) getPageTodo(c *call) {
 	row, err := store.GetPageTodo(c.r.Context(), s.opt.Store.Q(), c.user().ID, c.sp.Info.ID, c.r.PathValue("id"))
 	// emailAllowed is asked of the page's organisation also when there is no to-do yet, so that the picker knows.
-	allowed := todos.EmailAllowed(c.r.Context(), s.settings, c.sp.Info.TenantID)
+	by := todos.EmailOffBy(c.r.Context(), s.settings, c.sp.Info.TenantID)
 	if errors.Is(err, store.ErrNotFound) {
-		writeJSON(c.w, http.StatusOK, map[string]any{"todo": nil, "emailAllowed": allowed})
+		writeJSON(c.w, http.StatusOK, emailFields(map[string]any{"todo": nil}, by))
 		return
 	}
 	if err != nil {
 		s.todoFail(c, err)
 		return
 	}
-	writeJSON(c.w, http.StatusOK, map[string]any{"todo": s.todoViews(c, []store.Todo{row})[0], "emailAllowed": allowed})
+	writeJSON(c.w, http.StatusOK, emailFields(map[string]any{"todo": s.todoViews(c, []store.Todo{row})[0]}, by))
 }
 
 // putPageTodo is PUT /api/spaces/{space}/pages/{id}/todo: the caller's to-do on the page, made or changed.

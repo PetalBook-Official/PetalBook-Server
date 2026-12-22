@@ -386,6 +386,18 @@ func EmailAllowed(ctx context.Context, set *settings.Service, tenant string) boo
 	return on && err == nil
 }
 
+// EmailOffBy says who turned todos.email off for the tenant: "site" when the site's own value is off (or locked off),
+// "organization" when the site allows it and the organization's layer turns it off, "" when email is allowed.
+func EmailOffBy(ctx context.Context, set *settings.Service, tenant string) string {
+	if EmailAllowed(ctx, set, tenant) {
+		return ""
+	}
+	if tenant == "" || tenant == store.DefaultTenantID || !EmailAllowed(ctx, set, "") {
+		return "site"
+	}
+	return "organization"
+}
+
 // prepare makes the email of a group ready: up to MaxListed reminders, in the language of the person, the times in the
 // zones they were chosen in. nil when it cannot be made or sent (no mail for the organisation, over its allowance): the
 // reminders are then notices only.

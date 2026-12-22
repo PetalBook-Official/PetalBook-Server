@@ -292,3 +292,75 @@ func TestTodosOfASessionForOneOrganisationAreThatOrganisationsAndNoPageIsNone(t 
 		}
 	})
 }
+
+func TestEmailOffByNamesWhoTurnedEmailOff(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		c := f.memB
+		sid := c.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
+		page := addPage(t, c, sid, "Plan", "b")
+		path := "/api/spaces/" + sid + "/pages/" + page + "/todo"
+		mine := c.do("POST", "/api/todos", map[string]any{"title": "x"}).want(t, 201, "").body
+		paged := c.do("PUT", path, map[string]any{}).want(t, 200, "").body
+		// On: no emailOffBy anywhere.
+		for name, v := range map[string]map[string]any{"create": mine, "page": paged, "list": c.do("GET", "/api/todos", nil).want(t, 200, "").body, "get": c.do("GET", path, nil).want(t, 200, "").body} {
+			if _, has := v["emailOffBy"]; has || v["emailAllowed"] != true {
+				t.Errorf("%s: %v", name, v)
+			}
+		}
+		// Off for the organisation: the page's to-do says so; the site's own (a to-do with no page) is still on.
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/todos.email", map[string]any{"value": false}).want(t, 200, "")
+		get := c.do("GET", path, nil).want(t, 200, "").body
+		if get["emailAllowed"] != false || get["emailOffBy"] != "organization" || get["todo"].(map[string]any)["emailOffBy"] != "organization" {
+			t.Fatalf("%v", get)
+		}
+		list := c.do("GET", "/api/todos", nil).want(t, 200, "").body
+		if list["emailAllowed"] != true || list["emailOffBy"] != nil {
+			t.Fatalf("%v", list)
+		}
+		for _, it := range list["items"].([]any) {
+			m := it.(map[string]any)
+			if m["space"] != nil && (m["emailAllowed"] != false || m["emailOffBy"] != "organization") || m["space"] == nil && m["emailOffBy"] != nil {
+				t.Errorf("%v", m)
+			}
+		}
+		// Off at the site: the site, whatever the organisation says.
+		f.root.putSetting("todos.email", false).want(t, 200, "")
+		get = c.do("GET", path, nil).want(t, 200, "").body
+		list = c.do("GET", "/api/todos", nil).want(t, 200, "").body
+		if get["emailOffBy"] != "site" || get["todo"].(map[string]any)["emailOffBy"] != "site" || list["emailAllowed"] != false || list["emailOffBy"] != "site" {
+			t.Fatalf("%v\n%v", get, list)
+		}
+		for _, it := range list["items"].([]any) {
+			if m := it.(map[string]any); m["emailOffBy"] != "site" {
+				t.Errorf("%v", m)
+			}
+		}
+	})
+}
+
+func TestTodoTenantFilterTakesOnlyOrganisationsThePersonCanEnterAndDueSkipsWhatIsUnreadable(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		c := f.memB
+		c.do("GET", "/api/todos?tenant="+f.tenB, nil).want(t, 200, "")
+		c.do("GET", "/api/todos?tenant="+store.DefaultTenantID, nil).want(t, 200, "")
+		// Another person's organisation, and one that is none: the same answer.
+		c.do("GET", "/api/todos?tenant="+f.tenA, nil).want(t, 404, "not_found")
+		c.do("GET", "/api/todos?tenant="+fakeID, nil).want(t, 404, "not_found")
+		// A to-do on a space the person cannot read is not counted as due.
+		me := mustUserID(t, a, "mem-b")
+		other := f.admB.personalSpace()
+		now := a.clock.Now()
+		if err := store.InsertTodo(context.Background(), a.st.Q(), store.Todo{ID: "UNREAD0001", UserID: me, SpaceID: other, PageID: "P1", Channels: store.TodoChannelApp, TZ: "UTC",
+			RemindAt: now, NextFire: now, Rev: 1, Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		c.do("POST", "/api/todos", map[string]any{"title": "mine", "remindAt": todoAt(a, time.Hour), "tz": "UTC"}).want(t, 201, "")
+		if n := c.do("GET", "/api/todos/due?before="+todoAt(a, 2*time.Hour), nil).want(t, 200, "").body["count"]; n != float64(1) {
+			t.Fatalf("%v", n)
+		}
+	})
+}
