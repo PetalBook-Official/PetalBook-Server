@@ -118,6 +118,7 @@ type Service struct {
 	pubBase string // PublishURL without a trailing slash
 	appBase string // PublicURL without a trailing slash
 	readers *ratelimit.Bucket
+	traffic *meter
 
 	mu      sync.Mutex
 	active  map[string]bool // spaces that have a publish row with the site target on
@@ -182,6 +183,7 @@ func New(opt Options) *Service {
 	}
 	now := func() time.Time { return opt.Now() }
 	s.readers = ratelimit.NewBucket(maxReaderKeys, ReadersPerMinute, ReadersPerMinute, now).OnFull(ratelimit.Overflow)
+	s.traffic = newMeter(now)
 	return s
 }
 

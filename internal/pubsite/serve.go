@@ -90,8 +90,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	addr := ""
 	if s.opt.Addr != nil {
-		if wait, ok := s.readers.Take(s.opt.Addr(r)); !ok {
+		addr = s.opt.Addr(r)
+		if wait, ok := s.readers.Take(addr); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -103,7 +105,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p = strings.TrimPrefix(p, "/")
 	first, rest, _ := strings.Cut(p, "/")
 	if first == publish.StaticDir {
-		s.serveStatic(w, r, rest)
+		c := s.traffic.begin(w, r)
+		id := ""
+		defer func() { s.traffic.end(c, id, addr) }()
+		s.serveStatic(c, r, rest)
+		// The theme's files have one address for every site: the page that asks names the site.
+		if c.status == http.StatusOK && c.n > 0 {
+			id = s.refererSite(r, onHost)
+		}
 		return
 	}
 	if first == "" {
@@ -116,13 +125,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	// An organisation's host serves that organisation's pages and no other's.
-	if s.opt.HostTenant != nil && !onHost {
-		if t := s.opt.HostTenant(ctx); t != "" && t != site.Tenant {
-			notFound(w)
-			return
-		}
+	if !s.onThisHost(ctx, onHost, site.Tenant) {
+		notFound(w)
+		return
 	}
+	c := s.traffic.begin(w, r)
+	defer s.traffic.end(c, site.SpaceID, addr)
+	w = c
 	switch {
 	case rest == "":
 		s.serveFile(w, r, filepath.Join(s.storeDir(site.SpaceID), "index.html"))
@@ -157,6 +166,43 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		notFound(w)
 	}
+}
+
+// onThisHost says whether the request's host serves the pages of tenant: an
+// organisation's host serves that organisation's and no other's.
+func (s *Service) onThisHost(ctx context.Context, onHost bool, tenant string) bool {
+	if s.opt.HostTenant == nil || onHost {
+		return true
+	}
+	t := s.opt.HostTenant(ctx)
+	return t == "" || t == tenant
+}
+
+// refererSite is the space whose page r names as its Referer, "" for none: a
+// page of this host, of a site that serves now. The header is used for nothing else.
+func (s *Service) refererSite(r *http.Request, onHost bool) string {
+	u, err := url.Parse(r.Referer())
+	if err != nil || u.Host == "" || normHost(u.Host) != normHost(r.Host) {
+		return ""
+	}
+	p := u.Path
+	if !onHost {
+		var ok bool
+		if p, ok = strings.CutPrefix(p, "/p/"); !ok {
+			return ""
+		}
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
+	if name == "" || name == publish.StaticDir {
+		return ""
+	}
+	// The file is sent already: a reader who has gone does not stop the look.
+	ctx := context.WithoutCancel(r.Context())
+	site, ok := s.siteOf(ctx, name)
+	if !ok || !s.onThisHost(ctx, onHost, site.Tenant) {
+		return ""
+	}
+	return site.SpaceID
 }
 
 // siteOf finds the space that is public under name, and says whether it serves.
@@ -221,6 +267,7 @@ func (s *Service) serveFile(w http.ResponseWriter, r *http.Request, file string)
 		return
 	}
 	h.Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+	ExtendDeadline(w, st.Size())
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = io.Copy(w, f)
@@ -300,6 +347,9 @@ func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request, site store.
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	h.Set("Content-Security-Policy", assetCSP)
 	name := path.Base(rel)
+	if c, ok := w.(*counted); ok {
+		c.kind = kindOf(name)
+	}
 	ct, inline := inlineTypes[strings.ToLower(path.Ext(name))]
 	if !inline {
 		ct = "application/octet-stream"
@@ -315,5 +365,6 @@ func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request, site store.
 		h.Set("ETag", fmt.Sprintf(`"%x-%x"`, st.ModTime().UnixNano(), size))
 		modTime = st.ModTime()
 	}
+	ExtendDeadline(w, size)
 	http.ServeContent(w, r, "", modTime, f)
 }

@@ -1045,6 +1045,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	} else if n > 0 {
 		m.log.Info("deleted the jobs that ended long ago", "count", n)
 	}
+	if _, err := store.PrunePublishTraffic(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not delete the old days of the public sites' traffic", "error", err)
+	}
 	if err := m.SweepFeedback(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up feedback", "error", err)
 	}
