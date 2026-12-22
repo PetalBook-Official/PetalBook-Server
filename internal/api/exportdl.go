@@ -147,11 +147,7 @@ func (h serverHost) ExportAllowed(c *localapi.Call) (export.Limits, error) {
 		// copy, and a copy would leave no row: the administrators' exports are for that.
 		return export.Limits{}, &exportForbiddenError{}
 	}
-	tenant := c.Space.Tenant
-	if tenant == "" {
-		tenant = c.Tenant
-	}
-	ok, managersOnly, err := h.s.exportsOpen(c.R.Context(), tenant, c.Space.CanManage)
+	ok, managersOnly, err := h.s.exportsOpen(c.R.Context(), exportTenant(c), c.Space.CanManage)
 	if err != nil {
 		return export.Limits{}, err
 	}
@@ -160,6 +156,24 @@ func (h serverHost) ExportAllowed(c *localapi.Call) (export.Limits, error) {
 	}
 	l := h.s.exportLimits
 	return export.Limits{MaxFiles: l.Files, MaxBytes: l.Bytes}, nil
+}
+
+// ExportDays (localapi.ExportKeeper) is exports.days of the organisation the space is in, the one a job
+// of it is held by and whose value dates its expiry. A single-user server makes
+// no jobs, so it says none.
+func (h serverHost) ExportDays(c *localapi.Call) int {
+	if h.s.single {
+		return 0
+	}
+	return h.s.spaces.ExportDaysOf(c.R.Context(), exportTenant(c))
+}
+
+// exportTenant is the organisation an export of the call's space belongs to.
+func exportTenant(c *localapi.Call) string {
+	if c.Space.Tenant != "" {
+		return c.Space.Tenant
+	}
+	return c.Tenant
 }
 
 // ExportSlot reserves the person's place among the exports being sent, or among
