@@ -391,6 +391,7 @@ var scopedAllowed = map[string]bool{
 	"GET /api/meta": true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
 	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/search": true, "POST /api/account/terms": true,
 	"GET /api/groups": true, "GET /api/people": true, "GET /api/settings": true,
+	"GET /api/todos": true, "GET /api/todos/due": true, "PATCH /api/todos/{id}": true, "DELETE /api/todos/{id}": true,
 	"GET /api/notifications": true, "GET /api/notifications/unread": true, "POST /api/notifications/read": true,
 	"GET /api/auth/providers": true, "POST /api/auth/discover": true, "GET /api/captcha": true,
 	"GET /api/auth/{kind}/{slug}/start": true, "POST /api/auth/{kind}/{slug}/start": true,

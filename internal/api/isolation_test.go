@@ -231,6 +231,16 @@ type isoEntry struct {
 var isolationRoutes = map[string]isoEntry{
 	"GET /api/meta":    {kind: isoList},
 	"GET /api/session": {kind: isoExempt, reason: "the caller's own user"},
+	// To-dos: every route reads or writes the caller's own rows (user_id of the session); another person's id is not found (todos_test.go).
+	"GET /api/todos":                             {kind: isoExempt, reason: "the caller's own rows only: todos_test.go"},
+	"GET /api/todos/due":                         {kind: isoExempt, reason: "the caller's own rows only: todos_test.go"},
+	"POST /api/todos":                            {kind: isoExempt, reason: "the caller's own rows only: todos_test.go"},
+	"POST /api/todos/email":                      {kind: isoExempt, reason: "the caller's own rows only: todos_test.go"},
+	"PATCH /api/todos/{id}":                      {kind: isoExempt, reason: "the caller's own rows only: todos_test.go"},
+	"DELETE /api/todos/{id}":                     {kind: isoExempt, reason: "the caller's own rows only: todos_test.go"},
+	"GET /api/spaces/{space}/pages/{id}/todo":    {kind: isoExempt, reason: "the caller's own row on a page of a space they are a member of: todos_test.go"},
+	"PUT /api/spaces/{space}/pages/{id}/todo":    {kind: isoExempt, reason: "the caller's own row on a page of a space they are a member of: todos_test.go"},
+	"DELETE /api/spaces/{space}/pages/{id}/todo": {kind: isoExempt, reason: "the caller's own row on a page of a space they are a member of: todos_test.go"},
 	// The drop area: every route reads or writes the caller's own rows (user_id of the session), takes no person or organisation, and does not act in one.
 	"GET /api/drop":             {kind: isoExempt, reason: "lists the caller's own items only: drop_test.go"},
 	"POST /api/drop":            {kind: isoExempt, reason: "makes an item of the caller: drop_test.go"},

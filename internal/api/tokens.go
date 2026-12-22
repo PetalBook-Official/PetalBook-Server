@@ -77,6 +77,10 @@ func tokenAllowed(rt route) bool {
 		if strings.HasSuffix(rt.pattern, "/draft") || strings.HasSuffix(rt.pattern, "/commit") {
 			return false
 		}
+		// A to-do is its person's own (todos.go).
+		if strings.HasSuffix(rt.pattern, "/todo") {
+			return false
+		}
 		// An export made in the background is downloaded by a person with a session; a token cannot.
 		if rt.method == http.MethodPost && strings.HasSuffix(rt.pattern, "/exports") {
 			return false

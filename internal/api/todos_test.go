@@ -1,0 +1,290 @@
+package api_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"petalbook.app/server/internal/store"
+)
+
+// To-dos with reminders (Core's docs/api.md, "To-dos"): a person's own list; nobody else's, no token, no view as, no scope.
+
+func todoAt(a *acc, d time.Duration) string { return a.clock.Now().Add(d).UTC().Format(time.RFC3339) }
+
+func todoItems(r result) []map[string]any {
+	var out []map[string]any
+	for _, it := range r.body["items"].([]any) {
+		out = append(out, it.(map[string]any))
+	}
+	return out
+}
+
+func TestTodosAreMadeListedChangedAndDeleted(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		// Email is on unless the body says otherwise.
+		first := c.do("POST", "/api/todos", map[string]any{"title": "  Pay the water bill  ", "remindAt": todoAt(a, time.Hour), "tz": "Europe/Paris"}).want(t, 201, "").body
+		if first["title"] != "Pay the water bill" || first["email"] != true || first["emailAllowed"] != true || first["space"] != nil || first["page"] != nil ||
+			first["access"] != "ok" || first["repeat"] != nil || first["done"] != nil || first["late"] != false || first["rev"] != float64(1) || first["tz"] != "Europe/Paris" {
+			t.Fatalf("%v", first)
+		}
+		second := c.do("POST", "/api/todos", map[string]any{"title": "No time", "email": false}).want(t, 201, "").body
+		if second["email"] != false || second["remindAt"] != nil {
+			t.Fatalf("%v", second)
+		}
+		l := todoItems(c.do("GET", "/api/todos", nil).want(t, 200, ""))
+		if len(l) != 2 || l[0]["id"] != first["id"] || l[1]["id"] != second["id"] {
+			t.Fatalf("a reminder comes before one with no time: %v", l)
+		}
+		id := first["id"].(string)
+		// A change with the revision it was read at; a second one with the same revision is refused with the row as it is.
+		p := c.do("PATCH", "/api/todos/"+id, map[string]any{"title": "Pay it", "rev": 1}).want(t, 200, "").body
+		if p["title"] != "Pay it" || p["rev"] != float64(2) {
+			t.Fatalf("%v", p)
+		}
+		r := c.do("PATCH", "/api/todos/"+id, map[string]any{"title": "Other", "rev": 1}).want(t, 409, "todo_changed")
+		if cur := r.body["todo"].(map[string]any); cur["title"] != "Pay it" || cur["rev"] != float64(2) {
+			t.Fatalf("%v", r.body)
+		}
+		// Done moves it to the done list and stops its reminder; the count of what is due ignores it.
+		before := "/api/todos/due?before=" + todoAt(a, 2*time.Hour)
+		if n := c.do("GET", before, nil).want(t, 200, "").body["count"]; n != float64(1) {
+			t.Fatalf("%v", n)
+		}
+		c.do("PATCH", "/api/todos/"+id, map[string]any{"done": true}).want(t, 200, "")
+		if n := c.do("GET", before, nil).want(t, 200, "").body["count"]; n != float64(0) {
+			t.Fatalf("%v", n)
+		}
+		if d := todoItems(c.do("GET", "/api/todos?state=done", nil).want(t, 200, "")); len(d) != 1 || d[0]["done"] == nil {
+			t.Fatalf("%v", d)
+		}
+		if o := todoItems(c.do("GET", "/api/todos", nil).want(t, 200, "")); len(o) != 1 {
+			t.Fatalf("%v", o)
+		}
+		c.do("DELETE", "/api/todos/"+id, nil).want(t, 204, "")
+		c.do("DELETE", "/api/todos/"+id, nil).want(t, 404, "not_found")
+		c.do("PATCH", "/api/todos/"+id, map[string]any{"title": "x"}).want(t, 404, "not_found")
+		// The email switch changes every row of the person.
+		if n := c.do("POST", "/api/todos/email", map[string]any{"email": true}).want(t, 200, "").body["changed"]; n != float64(1) {
+			t.Fatalf("%v", n)
+		}
+	})
+}
+
+func TestTodosRefuseWhatIsNotATodo(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		bad := []map[string]any{
+			{}, {"title": ""}, {"title": "   "}, {"title": strings.Repeat("a", 201)}, {"title": "two\nlines"},
+			{"title": "x", "remindAt": todoAt(a, time.Hour)},                       // no tz
+			{"title": "x", "remindAt": todoAt(a, time.Hour), "tz": "Mars/Olympus"}, // no such zone
+			{"title": "x", "remindAt": "tomorrow", "tz": "UTC"},                    // not a time
+			{"title": "x", "remindAt": todoAt(a, -time.Hour), "tz": "UTC"},         // in the past
+			{"title": "x", "remindAt": todoAt(a, 6*365*24*time.Hour), "tz": "UTC"}, // beyond five years
+			{"title": "x", "repeat": map[string]any{"every": "day"}},               // not yet
+			{"title": "x", "rrule": "FREQ=DAILY"},                                  // not yet
+			{"title": "x", "done": true}, {"title": "x", "rev": 1},                 // not for a new one
+		}
+		for i, b := range bad {
+			if r := c.do("POST", "/api/todos", b); r.code != 400 || r.body["error"] != "invalid" {
+				t.Errorf("case %d %v: %d %s", i, b, r.code, r.raw)
+			}
+		}
+		c.do("GET", "/api/todos?state=sometimes", nil).want(t, 400, "invalid")
+		c.do("GET", "/api/todos?limit=0", nil).want(t, 400, "invalid")
+		c.do("GET", "/api/todos?cursor=zzz", nil).want(t, 400, "invalid")
+		c.do("GET", "/api/todos/due", nil).want(t, 400, "invalid")
+		c.do("POST", "/api/todos/email", map[string]any{}).want(t, 400, "invalid")
+		// A minute that has just gone by is still allowed, and its time is cut to the minute.
+		r := c.do("POST", "/api/todos", map[string]any{"title": "x", "remindAt": a.clock.Now().Add(-30 * time.Second).Format(time.RFC3339), "tz": "UTC"}).want(t, 201, "")
+		if r.body["remindAt"] == nil {
+			t.Fatal(r.raw)
+		}
+	})
+}
+
+func TestTodosAreFullAtTheOpenLimit(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		me := mustUserID(t, a, "kazuha")
+		for i := 0; i < store.TodoMaxOpen; i++ {
+			now := a.clock.Now()
+			err := store.InsertTodo(context.Background(), a.st.Q(), store.Todo{ID: fmt.Sprintf("FILL%06d", i), UserID: me, Title: "t", Channels: store.TodoChannelApp, TZ: "UTC", Rev: 1, Created: now, Updated: now})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := c.do("POST", "/api/todos", map[string]any{"title": "one too many"}).want(t, 409, "todos_full")
+		if r.body["limit"] != float64(store.TodoMaxOpen) {
+			t.Fatalf("%s", r.raw)
+		}
+	})
+}
+
+func TestTodosOfAPageAreThePersonsOwnAndReadable(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		other := a.addUser("mika", pw, "member")
+		sid := c.personalSpace()
+		page := addPage(t, c, sid, "Water bill", "body")
+		path := "/api/spaces/" + sid + "/pages/" + page + "/todo"
+		if r := c.do("GET", path, nil).want(t, 200, ""); r.body["todo"] != nil {
+			t.Fatalf("%s", r.raw)
+		}
+		// A body with no title and no email choice: the page's own title, email on.
+		put := c.do("PUT", path, map[string]any{"remindAt": todoAt(a, time.Hour), "tz": "Asia/Shanghai"}).want(t, 200, "").body
+		if put["email"] != true || put["pageTitle"] != "Water bill" || put["page"] != page || put["access"] != "ok" || put["space"].(map[string]any)["id"] != sid {
+			t.Fatalf("%v", put)
+		}
+		// A second PUT changes that one rather than making another.
+		again := c.do("PUT", path, map[string]any{"email": false, "rev": put["rev"]}).want(t, 200, "").body
+		if again["id"] != put["id"] || again["email"] != false || again["rev"] != float64(2) {
+			t.Fatalf("%v", again)
+		}
+		c.do("PUT", path, map[string]any{"email": true, "rev": 1}).want(t, 409, "todo_changed")
+		if g := c.do("GET", path, nil).want(t, 200, "").body["todo"].(map[string]any); g["id"] != put["id"] {
+			t.Fatalf("%v", g)
+		}
+		if n := len(todoItems(c.do("GET", "/api/todos", nil).want(t, 200, ""))); n != 1 {
+			t.Fatalf("%d", n)
+		}
+		// Another person cannot read the space, so cannot name its page: the same answer as for a missing one.
+		other.do("GET", path, nil).want(t, 404, "not_found")
+		other.do("PUT", path, map[string]any{}, "Content-Type", "application/json").want(t, 404, "not_found")
+		other.do("DELETE", path, nil).want(t, 404, "not_found")
+		c.do("GET", "/api/spaces/"+sid+"/pages/"+fakeID+"/todo", nil).want(t, 200, "")
+		c.do("PUT", "/api/spaces/"+sid+"/pages/"+fakeID+"/todo", map[string]any{}).want(t, 404, "not_found")
+		// Neither lists nor changes the other's rows by id.
+		other.do("PATCH", "/api/todos/"+put["id"].(string), map[string]any{"title": "mine"}).want(t, 404, "not_found")
+		other.do("DELETE", "/api/todos/"+put["id"].(string), nil).want(t, 404, "not_found")
+		if n := len(todoItems(other.do("GET", "/api/todos", nil).want(t, 200, ""))); n != 0 {
+			t.Fatalf("%d", n)
+		}
+		c.do("DELETE", path, nil).want(t, 204, "")
+		c.do("DELETE", path, nil).want(t, 404, "not_found")
+		// A to-do of a page keeps its page when its title is changed to an empty one: the page's is shown.
+	})
+}
+
+func TestTodosAreOnlyForTheSignedInPersonNotATokenAViewOrAScope(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		sid := f.root.personalSpace()
+		page := addPage(t, f.root, sid, "P", "b")
+		pageTodo := "/api/spaces/" + sid + "/pages/" + page + "/todo"
+		secret := f.root.do("POST", "/api/account/tokens", map[string]any{"name": "t", "access": "write", "spaces": []string{sid}}).want(t, 201, "").body["secret"].(string)
+		bearer := a.newClient("")
+		for _, rt := range [][2]string{{"GET", "/api/todos"}, {"POST", "/api/todos"}, {"GET", "/api/todos/due?before=2030-01-01T00:00:00Z"}, {"POST", "/api/todos/email"},
+			{"PATCH", "/api/todos/x"}, {"DELETE", "/api/todos/x"}, {"GET", pageTodo}, {"PUT", pageTodo}, {"DELETE", pageTodo}} {
+			bearer.do(rt[0], rt[1], map[string]any{}, "Authorization", "Bearer "+secret).want(t, 403, "token_scope")
+			f.root.do(rt[0], rt[1], map[string]any{}, "PetalBook-Scope", "tenant:"+f.tenB).want(t, 400, "invalid")
+			a.newClient("").do(rt[0], rt[1], map[string]any{}).want(t, 401, "")
+		}
+		// A view as another person is read only: the reads are the viewer's own, the changes are refused.
+		for _, rt := range [][2]string{{"POST", "/api/todos"}, {"POST", "/api/todos/email"}, {"PATCH", "/api/todos/x"}, {"DELETE", "/api/todos/x"}, {"PUT", pageTodo}, {"DELETE", pageTodo}} {
+			f.root.do(rt[0], rt[1], map[string]any{}, "PetalBook-View-As", "x").want(t, 403, "view_as_read_only")
+		}
+	})
+}
+
+func TestTodoChangesAreHeldTo120AMinute(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		id := c.do("POST", "/api/todos", map[string]any{"title": "x"}).want(t, 201, "").body["id"].(string)
+		limited := 0
+		for i := 0; i < 130; i++ {
+			r := c.do("PATCH", "/api/todos/"+id, map[string]any{"title": fmt.Sprint("n", i)})
+			if r.code == 429 {
+				limited++
+				if r.body["error"] != "rate_limited" || r.resp.Header.Get("Retry-After") == "" {
+					t.Fatalf("%s", r.raw)
+				}
+			}
+		}
+		if limited < 5 || limited > 15 {
+			t.Fatalf("%d refused", limited)
+		}
+		// Reading is not counted.
+		c.do("GET", "/api/todos", nil).want(t, 200, "")
+		a.clock.Advance(time.Minute)
+		c.do("PATCH", "/api/todos/"+id, map[string]any{"title": "again"}).want(t, 200, "")
+	})
+}
+
+func TestTodosOfAPageTheSpaceNoLongerLetsThePersonReadAreShownLostAndKept(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		sid := f.memB.personalSpace()
+		page := addPage(t, f.memB, sid, "Plan", "b")
+		path := "/api/spaces/" + sid + "/pages/" + page + "/todo"
+		made := f.memB.do("PUT", path, map[string]any{}).want(t, 200, "").body
+		// The space's own organisation: the person's personal space is theirs alone. A to-do of another's space they
+		// lose access to is made by a row of the store that names it.
+		other := f.admB
+		spB := other.personalSpace()
+		now := a.clock.Now()
+		if err := store.InsertTodo(context.Background(), a.st.Q(), store.Todo{ID: "LOSTROW001", UserID: mustUserID(t, a, "mem-b"), SpaceID: spB, PageID: "P1", PageTitle: "Secret", Title: "", Channels: store.TodoChannelApp, TZ: "UTC", Rev: 1, Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		items := todoItems(f.memB.do("GET", "/api/todos", nil).want(t, 200, ""))
+		var lost map[string]any
+		for _, it := range items {
+			if it["id"] == "LOSTROW001" {
+				lost = it
+			}
+		}
+		if lost == nil || lost["access"] != "lost" || lost["space"] != nil || lost["page"] != nil || lost["pageTitle"] != nil || strings.Contains(fmt.Sprint(lost), "Secret") {
+			t.Fatalf("%v", items)
+		}
+		row, err := store.GetTodo(context.Background(), a.st.Q(), mustUserID(t, a, "mem-b"), "LOSTROW001")
+		if err != nil || row.LostAt.IsZero() {
+			t.Fatalf("%+v %v", row, err)
+		}
+		_ = made
+		// It can still be deleted (a lost row is the person's to clear).
+		f.memB.do("DELETE", "/api/todos/LOSTROW001", nil).want(t, 204, "")
+	})
+}
+
+func TestTodosOfASessionForOneOrganisationAreThatOrganisationsAndNoPageIsNone(t *testing.T) {
+	t.Parallel()
+	idp := autoLinkIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newAutoLinkFx(t, a, idp)
+		vera := f.personal(t, "vera", "vera@acme.example", true, false)
+		now := a.clock.Now()
+		if err := store.InsertTodo(context.Background(), a.st.Q(), store.Todo{ID: "NOPAGE0001", UserID: vera, Title: "mine", Channels: store.TodoChannelApp, TZ: "UTC", Rev: 1, Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		whole := f.signInAs(t, "vera")
+		if n := len(todoItems(whole.do("GET", "/api/todos", nil).want(t, 200, ""))); n != 1 {
+			t.Fatalf("a whole session lists %d", n)
+		}
+		c := a.newClient("")
+		idp.signIn2(t, c, "acme-sso", "vera", nil)
+		c.do("POST", "/api/todos", map[string]any{"title": "x"}).want(t, 403, "session_scoped")
+		c.do("POST", "/api/todos/email", map[string]any{"email": true}).want(t, 403, "session_scoped")
+		// The list and the count show no to-do without a page, and none by id either.
+		if n := len(todoItems(c.do("GET", "/api/todos", nil).want(t, 200, ""))); n != 0 {
+			t.Fatalf("%d", n)
+		}
+		if n := c.do("GET", "/api/todos/due?before=2030-01-01T00:00:00Z", nil).want(t, 200, "").body["count"]; n != float64(0) {
+			t.Fatalf("%v", n)
+		}
+		c.do("PATCH", "/api/todos/NOPAGE0001", map[string]any{"title": "x"}).want(t, 404, "not_found")
+		c.do("DELETE", "/api/todos/NOPAGE0001", nil).want(t, 404, "not_found")
+		if n := len(todoItems(c.do("GET", "/api/todos?tenant="+f.tenC, nil).want(t, 200, ""))); n != 0 {
+			t.Fatalf("%d", n)
+		}
+	})
+}

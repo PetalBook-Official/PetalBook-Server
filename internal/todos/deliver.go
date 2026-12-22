@@ -111,7 +111,6 @@ func (s *Scheduler) deliver(ctx context.Context, rows []store.Todo, now time.Tim
 		r := p.row
 		p.title = r.Title
 		if r.HasPage() {
-			p.title = r.Title
 			if open[r.SpaceID] {
 				if t, found := titles[r.SpaceID][r.PageID]; found {
 					if t != r.PageTitle {
