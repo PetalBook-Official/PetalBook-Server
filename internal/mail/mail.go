@@ -95,6 +95,10 @@ type Message struct {
 	// called with it once, when the message has been delivered, given up or
 	// dropped. It is never part of what is sent. Empty: nothing is kept.
 	ID string
+	// Unwanted, when set, is asked before each attempt, outside the queue's
+	// lock: true drops the message, which was right to send when it was queued
+	// and no longer is.
+	Unwanted func(ctx context.Context) bool
 }
 
 // Status is the result of the last delivery or test.
@@ -614,6 +618,11 @@ func (s *Service) deliver(ctx context.Context, q *queued) {
 		}
 	}
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	if q.msg.Unwanted != nil && q.msg.Unwanted(dctx) {
+		cancel()
+		s.report(q.msg.ID)
+		return
+	}
 	err := s.send(dctx, *c, q.msg)
 	cancel()
 	if err == nil {

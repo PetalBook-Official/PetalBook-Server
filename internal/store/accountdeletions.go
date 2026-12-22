@@ -67,6 +67,20 @@ func GetAccountDeletion(ctx context.Context, q Q, userID string) (*AccountDeleti
 	return scanAccountDeletion(q.QueryRow(ctx, `SELECT `+accountDeletionCols+` FROM account_deletions WHERE user_id = ?`, userID))
 }
 
+// AddressLeaving says whether the address is one of a person who asked for
+// their account to be deleted and whose deletion waits: one read by the unique
+// index of the addresses.
+func AddressLeaving(ctx context.Context, q Q, email string) (bool, error) {
+	key, ok := EmailKey(email)
+	if !ok {
+		return false, nil
+	}
+	var leaving bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_emails e JOIN account_deletions d ON d.user_id = e.user_id
+		WHERE e.email_key = ? AND e.email_key <> '')`, key).Scan(&leaving)
+	return leaving, err
+}
+
 // CancelAccountDeletion deletes the person's deletion while no attempt of it is
 // under way, and says whether there was one (a sign-in cancels it): one write
 // by the primary key.

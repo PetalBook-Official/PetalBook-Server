@@ -58,6 +58,23 @@ func (s *Service) MailBusy(ctx context.Context, tenant string) bool {
 	return s.mail.Busy(route, tenant)
 }
 
+// unwanted is what the queue asks before each attempt to send a message of the kind to the address (mail.Message.Unwanted),
+// nil for a kind that is always sent. A reminder is not sent to a person whose account's deletion waits: its link leads
+// to a sign-in, and signing in cancels the deletion. The scheduler makes no email for such a person; this is for the
+// one already made when they asked. When the database cannot say, the reminder is sent.
+func (s *Service) unwanted(kind, to string) func(context.Context) bool {
+	if kind != mail.KindTodoReminder {
+		return nil
+	}
+	return func(ctx context.Context) bool {
+		leaving, err := store.AddressLeaving(ctx, s.st.Q(), to)
+		if err != nil && ctx.Err() == nil {
+			s.log.Warn("could not tell whether the deletion of a reminder's account waits; the reminder is sent", "error", err)
+		}
+		return err == nil && leaving
+	}
+}
+
 func mailTenant(tenant string) string {
 	if tenant == store.DefaultTenantID {
 		return ""
@@ -88,6 +105,7 @@ func (s *Service) PrepareMail(ctx context.Context, tenant, kind, lang, to string
 	if route == "" && m.FromName == "" {
 		m.FromName = s.siteFromName(tenant)
 	}
+	m.Unwanted = s.unwanted(kind, to)
 	n := &PreparedMail{s: s, route: route, owner: tenant, msg: m, release: release}
 	if mailKinds[kind].durable && s.keepable(m) {
 		n.msg.ID = s.newRowID()
