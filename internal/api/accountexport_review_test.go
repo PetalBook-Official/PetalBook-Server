@@ -23,6 +23,7 @@ func (f *proofFx) accountZip(t *testing.T, c *client) map[string]string {
 	if done := waitMine(t, c, id); done["state"] != "ready" {
 		t.Fatalf("%v", done)
 	}
+	waitPurges(t, f.a) // its log row too: a caller that moves the clock must not date it later
 	return unzipped(t, []byte(c.do("GET", "/api/exports/"+id+"/download", nil, tenantHeader, home).want(t, 200, "").raw))
 }
 
@@ -146,6 +147,7 @@ func TestAccountDataTheDayCountsFromTheLastOneThatWasMadeWhateverElseWasExported
 		f.admA.reverify(t)
 		id := jobIDOf(f.admA.do("POST", "/api/account/export", map[string]any{}).want(t, 202, ""))
 		waitMine(t, f.admA, id)
+		waitPurges(t, a) // the row the day counts from is written, with the clock not yet moved
 		f.admA.do("DELETE", "/api/exports/"+id, nil).want(t, 204, "")
 		a.auth.FlushAudit(context.Background())
 		f.admA.do("POST", "/api/account/export", map[string]any{}).want(t, 429, "account_export_limit")
