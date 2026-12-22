@@ -63,6 +63,8 @@ type Todo struct {
 	DoneAt   time.Time
 	FiredAt  time.Time
 	LostAt   time.Time
+	// MailAt is when the reminder was due while its email is still to be sent (the notice is already written).
+	MailAt time.Time
 	// Late: the last firing was more than an hour late.
 	Late             bool
 	Rev              int64
@@ -86,18 +88,19 @@ func (t Todo) SortKey() int64 {
 // NewTodoID is an id for a to-do made at t: it sorts by time.
 func NewTodoID(t time.Time) string { return NewNotificationID(t) }
 
-const todoColumns = `t.id, t.user_id, t.space_id, t.page_id, t.title, t.page_title, t.remind_at, t.next_fire, t.tz, t.rrule, t.channels, t.done_at, t.fired_at, t.lost_at, t.late, t.rev, t.created, t.updated`
+const todoColumns = `t.id, t.user_id, t.space_id, t.page_id, t.title, t.page_title, t.remind_at, t.next_fire, t.tz, t.rrule, t.channels, t.done_at, t.fired_at, t.lost_at, t.mail_at, t.late, t.rev, t.created, t.updated`
 
 func scanTodo(sc interface{ Scan(...any) error }) (Todo, error) {
 	var t Todo
 	var space sql.NullString
-	var remind, next, done, fired, lost sql.NullInt64
+	var remind, next, done, fired, lost, mailAt sql.NullInt64
 	var late, created, updated int64
-	if err := sc.Scan(&t.ID, &t.UserID, &space, &t.PageID, &t.Title, &t.PageTitle, &remind, &next, &t.TZ, &t.RRule, &t.Channels, &done, &fired, &lost, &late, &t.Rev, &created, &updated); err != nil {
+	if err := sc.Scan(&t.ID, &t.UserID, &space, &t.PageID, &t.Title, &t.PageTitle, &remind, &next, &t.TZ, &t.RRule, &t.Channels, &done, &fired, &lost, &mailAt, &late, &t.Rev, &created, &updated); err != nil {
 		return Todo{}, err
 	}
 	t.SpaceID = space.String
 	t.RemindAt, t.NextFire, t.DoneAt, t.FiredAt, t.LostAt = nullTime(remind), nullTime(next), nullTime(done), nullTime(fired), nullTime(lost)
+	t.MailAt = nullTime(mailAt)
 	t.Late, t.Created, t.Updated = late != 0, fromMS(created), fromMS(updated)
 	return t, nil
 }
@@ -139,11 +142,11 @@ func InsertTodo(ctx context.Context, q Q, t Todo) error {
 				return ErrTodosFull
 			}
 		}
-		res, err := q.Exec(ctx, `INSERT INTO todos(id, user_id, space_id, page_id, title, page_title, remind_at, next_fire, sort_key, tz, rrule, channels, done_at, fired_at, lost_at, late, rev, created, updated)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		res, err := q.Exec(ctx, `INSERT INTO todos(id, user_id, space_id, page_id, title, page_title, remind_at, next_fire, sort_key, tz, rrule, channels, done_at, fired_at, lost_at, mail_at, late, rev, created, updated)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (space_id, page_id, user_id) DO NOTHING`,
 			t.ID, t.UserID, nullSpace(t.SpaceID), t.PageID, t.Title, t.PageTitle, nullMS(t.RemindAt), nullMS(t.NextFire), t.SortKey(), t.TZ, t.RRule, t.Channels,
-			nullMS(t.DoneAt), nullMS(t.FiredAt), nullMS(t.LostAt), b2i(t.Late), max(t.Rev, 1), ms(t.Created), ms(t.Updated))
+			nullMS(t.DoneAt), nullMS(t.FiredAt), nullMS(t.LostAt), nullMS(t.MailAt), b2i(t.Late), max(t.Rev, 1), ms(t.Created), ms(t.Updated))
 		if err != nil {
 			return err
 		}
@@ -193,9 +196,9 @@ func SaveTodo(ctx context.Context, q Q, prev, next Todo) (Todo, error) {
 				return ErrTodosFull
 			}
 		}
-		res, err := q.Exec(ctx, `UPDATE todos SET title = ?, page_title = ?, remind_at = ?, next_fire = ?, sort_key = ?, tz = ?, channels = ?, done_at = ?, fired_at = ?, lost_at = ?, late = ?, rev = rev + 1, updated = ?
+		res, err := q.Exec(ctx, `UPDATE todos SET title = ?, page_title = ?, remind_at = ?, next_fire = ?, sort_key = ?, tz = ?, channels = ?, done_at = ?, fired_at = ?, lost_at = ?, mail_at = ?, late = ?, rev = rev + 1, updated = ?
 			WHERE id = ? AND user_id = ? AND rev = ?`,
-			next.Title, next.PageTitle, nullMS(next.RemindAt), nullMS(next.NextFire), next.SortKey(), next.TZ, next.Channels, nullMS(next.DoneAt), nullMS(next.FiredAt), nullMS(next.LostAt), b2i(next.Late), ms(next.Updated),
+			next.Title, next.PageTitle, nullMS(next.RemindAt), nullMS(next.NextFire), next.SortKey(), next.TZ, next.Channels, nullMS(next.DoneAt), nullMS(next.FiredAt), nullMS(next.LostAt), nullMS(next.MailAt), b2i(next.Late), ms(next.Updated),
 			prev.ID, prev.UserID, prev.Rev)
 		if err != nil {
 			return err
@@ -298,17 +301,69 @@ func ListTodos(ctx context.Context, q Q, user string, done bool, cursor string, 
 	return out, rows.Err()
 }
 
-// CountDueTodos counts the person's open to-dos with a time before the instant, up to TodoDueMax (the range of
-// todos_open is read no further). A row whose space the person cannot read is not counted. tenant is as in ListTodos.
-func CountDueTodos(ctx context.Context, q Q, user string, before time.Time, tenant string) (n int, err error) {
+// DueTodosOf reads up to limit of the person's open to-dos with a time before the instant that are not marked lost
+// (the range of todos_open is read no further); the caller drops those whose space it cannot enter or read. tenant is
+// as in ListTodos.
+func DueTodosOf(ctx context.Context, q Q, user string, before time.Time, tenant string, limit int) ([]Todo, error) {
 	from, where, args := `todos t`, `t.user_id = ? AND t.done_at IS NULL AND t.sort_key < ? AND t.lost_at IS NULL`, []any{user, ms(before)}
 	if tenant != "" {
 		from += ` JOIN spaces s ON s.id = t.space_id`
 		where += ` AND s.tenant_id = ?`
 		args = append(args, tenant)
 	}
-	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM `+from+` WHERE `+where+` LIMIT ?) AS due`, append(args, TodoDueMax)...).Scan(&n)
-	return
+	rows, err := q.Query(ctx, `SELECT `+todoColumns+` FROM `+from+` WHERE `+where+` ORDER BY t.sort_key, t.id LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Todo
+	for rows.Next() {
+		t, err := scanTodo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// TodoPair is a person and a space they have to-dos on.
+type TodoPair struct{ User, Space string }
+
+// TodoSpacePairs walks the distinct (person, space) pairs of the rows that have a page, in order, after the given
+// pair, up to limit; lost: only the pairs of rows marked lost, else only of unmarked ones. A range of todos_pairs.
+func TodoSpacePairs(ctx context.Context, q Q, lost bool, afterUser, afterSpace string, limit int) ([]TodoPair, error) {
+	mark := `t.lost_at IS NULL`
+	if lost {
+		mark = `t.lost_at IS NOT NULL`
+	}
+	rows, err := q.Query(ctx, `SELECT DISTINCT t.user_id, t.space_id FROM todos t WHERE t.space_id IS NOT NULL AND `+mark+` AND (t.user_id > ? OR (t.user_id = ? AND t.space_id > ?)) ORDER BY t.user_id, t.space_id LIMIT ?`, afterUser, afterUser, afterSpace, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TodoPair
+	for rows.Next() {
+		var p TodoPair
+		if err := rows.Scan(&p.User, &p.Space); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// SetTodosLostIn marks all of the person's unmarked to-dos on pages of the space lost at now (and forgets the titles of
+// their pages); ClearTodosLostIn removes the marks. Neither changes rev.
+func SetTodosLostIn(ctx context.Context, q Q, user, space string, now time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE todos SET lost_at = ?, page_title = '' WHERE user_id = ? AND space_id = ? AND lost_at IS NULL`, ms(now), user, space)
+	return err
+}
+
+// ClearTodosLostIn: see SetTodosLostIn.
+func ClearTodosLostIn(ctx context.Context, q Q, user, space string) error {
+	_, err := q.Exec(ctx, `UPDATE todos SET lost_at = NULL WHERE user_id = ? AND space_id = ? AND lost_at IS NOT NULL`, user, space)
+	return err
 }
 
 // SetTodosEmail turns the email channel on or off for all of the person's open to-dos and says how many changed.
@@ -328,7 +383,7 @@ func SetTodosEmail(ctx context.Context, q Q, user string, on bool, now time.Time
 // now; ClearTodoLost removes the mark from those that have one. Neither changes rev or updated: what the person can
 // read is not a change of the row.
 func SetTodoLost(ctx context.Context, q Q, user string, ids []string, now time.Time) error {
-	return todoMarks(ctx, q, user, ids, `UPDATE todos SET lost_at = ? WHERE user_id = ? AND lost_at IS NULL AND id IN (`, ms(now))
+	return todoMarks(ctx, q, user, ids, `UPDATE todos SET lost_at = ?, page_title = '' WHERE user_id = ? AND lost_at IS NULL AND id IN (`, ms(now))
 }
 
 // ClearTodoLost: see SetTodoLost.
@@ -374,22 +429,42 @@ func DeleteTodosOfUser(ctx context.Context, q Q, user string) error {
 	return err
 }
 
-// NextTodoFire is the earliest time anything is due to fire: one seek of todos_due. ok is false when nothing is.
+// NextTodoFire is the earliest time anything is due: a firing or a pending email, one seek of each of todos_due and
+// todos_mail. ok is false when nothing is.
 func NextTodoFire(ctx context.Context, q Q) (at time.Time, ok bool, err error) {
-	var v int64
-	err = q.QueryRow(ctx, `SELECT next_fire FROM todos WHERE next_fire IS NOT NULL ORDER BY next_fire LIMIT 1`).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, false, nil
+	for _, stmt := range []string{
+		`SELECT next_fire FROM todos WHERE next_fire IS NOT NULL ORDER BY next_fire LIMIT 1`,
+		`SELECT mail_at FROM todos WHERE mail_at IS NOT NULL ORDER BY mail_at LIMIT 1`,
+	} {
+		var v int64
+		err = q.QueryRow(ctx, stmt).Scan(&v)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		if t := fromMS(v); !ok || t.Before(at) {
+			at, ok = t, true
+		}
 	}
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	return fromMS(v), true, nil
+	return at, ok, nil
 }
 
-// DueTodos reads up to limit rows whose time to fire is not after now, the earliest first: a range of todos_due.
+// DueTodos reads up to limit rows whose time to fire is not after now, the earliest first and a person's together: a
+// range of todos_due, in (next_fire, user_id) order.
 func DueTodos(ctx context.Context, q Q, now time.Time, limit int) ([]Todo, error) {
-	rows, err := q.Query(ctx, `SELECT `+todoColumns+` FROM todos t WHERE t.next_fire IS NOT NULL AND t.next_fire <= ? ORDER BY t.next_fire LIMIT ?`, ms(now), limit)
+	return dueTodos(ctx, q, `t.next_fire IS NOT NULL AND t.next_fire <= ? ORDER BY t.next_fire, t.user_id`, now, limit)
+}
+
+// DueTodoMails reads up to limit rows whose email is pending and was due before now, in (mail_at, user_id) order: a
+// range of todos_mail.
+func DueTodoMails(ctx context.Context, q Q, now time.Time, limit int) ([]Todo, error) {
+	return dueTodos(ctx, q, `t.mail_at IS NOT NULL AND t.mail_at <= ? ORDER BY t.mail_at, t.user_id`, now, limit)
+}
+
+func dueTodos(ctx context.Context, q Q, where string, now time.Time, limit int) ([]Todo, error) {
+	rows, err := q.Query(ctx, `SELECT `+todoColumns+` FROM todos t WHERE `+where+` LIMIT ?`, ms(now), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -405,6 +480,35 @@ func DueTodos(ctx context.Context, q Q, now time.Time, limit int) ([]Todo, error
 	return out, rows.Err()
 }
 
+// ClaimTodoMail takes the pending email of a row, as a compare-and-set on mail_at: only one of two claimers gets true,
+// and a change of the time or a done mark (which clear mail_at) takes it away. The claimer writes the email's outbox
+// row in the same transaction. rev is left as it is: the person's view of the row does not change.
+func ClaimTodoMail(ctx context.Context, q Q, id string, seen time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE todos SET mail_at = NULL WHERE id = ? AND mail_at = ?`, id, ms(seen))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// ReopenTodoMail leaves the email of the rows pending again from at (the queue refused it after its claim); a row that
+// has a pending email is not moved.
+func ReopenTodoMail(ctx context.Context, q Q, ids []string, at time.Time) error {
+	for len(ids) > 0 {
+		n := min(len(ids), 200)
+		args := []any{ms(at)}
+		for _, id := range ids[:n] {
+			args = append(args, id)
+		}
+		if _, err := q.Exec(ctx, `UPDATE todos SET mail_at = ? WHERE mail_at IS NULL AND done_at IS NULL AND id IN (`+strings.TrimSuffix(strings.Repeat("?,", n), ",")+`)`, args...); err != nil {
+			return err
+		}
+		ids = ids[n:]
+	}
+	return nil
+}
+
 // TodoClaim says what a claim of a firing records.
 type TodoClaim struct {
 	// Fired: a reminder was sent, so fired_at is now (a firing that is dropped, for a disabled account or a space the
@@ -414,6 +518,9 @@ type TodoClaim struct {
 	Late bool
 	// Lost: the person could not read the space: lost_at is now, when it has no mark yet.
 	Lost bool
+	// MailAt, when set, leaves the firing's email pending from that time (the mail queue was busy): the notice is
+	// written with the claim and only the email waits (DueTodoMails).
+	MailAt time.Time
 }
 
 // ClaimTodo is the firing of a row, as a compare-and-set: it takes the row's next firing (next_fire becomes empty, rev
@@ -424,8 +531,10 @@ func ClaimTodo(ctx context.Context, q Q, id string, seen, now time.Time, c TodoC
 		fired_at = CASE WHEN ? = 1 THEN ? ELSE fired_at END,
 		late = CASE WHEN ? = 1 THEN ? ELSE late END,
 		lost_at = CASE WHEN ? = 1 AND lost_at IS NULL THEN ? ELSE lost_at END,
+		page_title = CASE WHEN ? = 1 THEN '' ELSE page_title END,
+		mail_at = ?,
 		rev = rev + 1 WHERE id = ? AND next_fire = ?`,
-		b2i(c.Fired), ms(now), b2i(c.Fired), b2i(c.Late), b2i(c.Lost), ms(now), id, ms(seen))
+		b2i(c.Fired), ms(now), b2i(c.Fired), b2i(c.Late), b2i(c.Lost), ms(now), b2i(c.Lost), nullMS(c.MailAt), id, ms(seen))
 	if err != nil {
 		return false, err
 	}

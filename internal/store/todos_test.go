@@ -453,6 +453,15 @@ func TestTodoDueScanIsOldestFirstAndSkipsWhatIsNotDue(t *testing.T) {
 	})
 }
 
+func countDue(t *testing.T, st *store.Store, before time.Time, tenant string) int {
+	t.Helper()
+	l, err := store.DueTodosOf(ctx, st.Q(), "U1", before, tenant, store.TodoDueMax)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(l)
+}
+
 func TestTodoDueCountStopsAtTheCap(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -464,19 +473,20 @@ func TestTodoDueCountStopsAtTheCap(t *testing.T) {
 			addTodo(t, st, r)
 		}
 		addTodo(t, st, todoRow("U1", "", "", time.Time{})) // no time: never counted
-		n, err := store.CountDueTodos(ctx, st.Q(), "U1", todoBase.Add(5*time.Minute), "")
+		l, err := store.DueTodosOf(ctx, st.Q(), "U1", todoBase.Add(5*time.Minute), "", store.TodoDueMax)
+		n := len(l)
 		if err != nil || n != 5 {
 			t.Fatalf("%d %v", n, err)
 		}
-		if n, _ = store.CountDueTodos(ctx, st.Q(), "U1", todoBase.Add(24*time.Hour), ""); n != store.TodoDueMax {
+		if n = countDue(t, st, todoBase.Add(24*time.Hour), ""); n != store.TodoDueMax {
 			t.Fatalf("%d", n)
 		}
 		// With an organisation: only the to-dos of its spaces.
 		addTodo(t, st, todoRow("U1", "S1", "P1", todoBase))
-		if n, _ = store.CountDueTodos(ctx, st.Q(), "U1", todoBase.Add(24*time.Hour), store.DefaultTenantID); n != 1 {
+		if n = countDue(t, st, todoBase.Add(24*time.Hour), store.DefaultTenantID); n != 1 {
 			t.Fatalf("%d", n)
 		}
-		if n, _ = store.CountDueTodos(ctx, st.Q(), "U1", todoBase.Add(24*time.Hour), "nope"); n != 0 {
+		if n = countDue(t, st, todoBase.Add(24*time.Hour), "nope"); n != 0 {
 			t.Fatalf("%d", n)
 		}
 	})
@@ -610,7 +620,10 @@ func TestTodoQueriesUseTheirIndexes(t *testing.T) {
 				{"the open limit's count", `SELECT COUNT(*) FROM todos WHERE user_id = 'U1' AND done_at IS NULL`, "todos_open"},
 				{"the done list", `SELECT id FROM todos t WHERE t.user_id = 'U1' AND t.done_at IS NOT NULL AND (t.done_at < 5 OR (t.done_at = 5 AND t.id > 'a')) ORDER BY t.done_at DESC, t.id LIMIT 51`, "todos_done"},
 				{"the done trim", `SELECT done_at, id FROM todos WHERE user_id = 'U1' AND done_at IS NOT NULL ORDER BY done_at DESC, id LIMIT 1 OFFSET 199`, "todos_done"},
-				{"the due scan", `SELECT id FROM todos t WHERE t.next_fire IS NOT NULL AND t.next_fire <= 9 ORDER BY t.next_fire LIMIT 200`, "todos_due"},
+				{"the due scan", `SELECT id FROM todos t WHERE t.next_fire IS NOT NULL AND t.next_fire <= 9 ORDER BY t.next_fire, t.user_id LIMIT 200`, "todos_due"},
+				{"the due emails", `SELECT id FROM todos t WHERE t.mail_at IS NOT NULL AND t.mail_at <= 9 ORDER BY t.mail_at, t.user_id LIMIT 200`, "todos_mail"},
+				{"the next email", `SELECT mail_at FROM todos WHERE mail_at IS NOT NULL ORDER BY mail_at LIMIT 1`, "todos_mail"},
+				{"the space pairs", `SELECT DISTINCT t.user_id, t.space_id FROM todos t WHERE t.space_id IS NOT NULL AND t.lost_at IS NULL AND (t.user_id > 'U0' OR (t.user_id = 'U0' AND t.space_id > 'S0')) ORDER BY t.user_id, t.space_id LIMIT 500`, "todos_pairs"},
 				{"the next firing", `SELECT next_fire FROM todos WHERE next_fire IS NOT NULL ORDER BY next_fire LIMIT 1`, "todos_due"},
 				{"the page's to-do", `SELECT id FROM todos t WHERE t.space_id = 'S1' AND t.page_id = 'P7' AND t.user_id = 'U1'`, "todos_page"},
 				{"the lost purge", `SELECT id FROM todos WHERE lost_at IS NOT NULL AND lost_at < 5`, "todos_lost"},

@@ -2131,7 +2131,8 @@ CREATE TABLE drop_prefs (
 -- channels: 1 in-app (always), 2 email, 4 phone push (reserved). rev counts
 -- changes, for clients that edit offline. late is 1 when the last firing was
 -- more than an hour late (so it went in-app only); lost_at is when the person
--- was first found unable to read the space.
+-- was first found unable to read the space. mail_at is set while the email of a firing is still to be sent (its
+-- notice is already written); the time is when the reminder was due.
 CREATE TABLE todos (
   id         TEXT COLLATE "C" PRIMARY KEY,
   user_id    TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2148,6 +2149,7 @@ CREATE TABLE todos (
   done_at    BIGINT,
   fired_at   BIGINT,
   lost_at    BIGINT,
+  mail_at    BIGINT,
   late       BIGINT NOT NULL DEFAULT 0,
   rev        BIGINT NOT NULL DEFAULT 1,
   created    BIGINT NOT NULL,
@@ -2155,7 +2157,11 @@ CREATE TABLE todos (
   CHECK ((space_id IS NULL AND page_id = '') OR (space_id IS NOT NULL AND page_id <> ''))
 );
 -- The scheduler: what is due, in time order (only rows with something to fire).
-CREATE INDEX todos_due ON todos(next_fire) WHERE next_fire IS NOT NULL;
+CREATE INDEX todos_due ON todos(next_fire, user_id) WHERE next_fire IS NOT NULL;
+-- The emails that had to wait (the notice is written when the row is claimed; its email is its own step): in time order.
+CREATE INDEX todos_mail ON todos(mail_at, user_id) WHERE mail_at IS NOT NULL;
+-- The daily pass over the pages a person has a to-do on, by person and space.
+CREATE INDEX todos_pairs ON todos(user_id, space_id) WHERE space_id IS NOT NULL;
 -- The person's open list and its count, by keyset (sort_key, id).
 CREATE INDEX todos_open ON todos(user_id, sort_key, id) WHERE done_at IS NULL;
 -- The person's done list, newest first, and its trimming.
