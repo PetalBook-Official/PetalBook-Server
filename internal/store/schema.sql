@@ -402,19 +402,20 @@ CREATE INDEX space_members_user ON space_members(user_id);
 CREATE INDEX space_members_role ON space_members(role) WHERE role NOT IN ('owner', 'editor', 'viewer');
 
 -- Every stored draft has an opaque version, so two devices of one person
--- cannot silently replace each other's draft.
+-- cannot silently replace each other's draft. The texts are last: SQLite goes
+-- through them to reach a column after them.
 CREATE TABLE drafts (
   space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   page_id  TEXT COLLATE "C" NOT NULL,
   user_id  TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   base_rev TEXT COLLATE "C" NOT NULL,
-  meta     TEXT COLLATE "C" NOT NULL,
-  body     TEXT COLLATE "C" NOT NULL,
   version  TEXT COLLATE "C" NOT NULL DEFAULT '',
   created  BIGINT NOT NULL,
   updated  BIGINT NOT NULL,
   held     BIGINT NOT NULL DEFAULT 0,
   due      BIGINT NOT NULL,
+  meta     TEXT COLLATE "C" NOT NULL,
+  body     TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (space_id, page_id, user_id)
 );
 CREATE INDEX drafts_due ON drafts(held, due);
