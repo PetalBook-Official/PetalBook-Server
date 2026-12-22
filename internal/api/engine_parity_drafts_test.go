@@ -142,3 +142,38 @@ func TestEnginePagesAndDraftsAsTheSingleUserServer(t *testing.T) {
 		send("delete a folder in a view as a person", "DELETE", "/folders?path=Moved", ``, nil, "PetalBook-View-As", "v1"),
 	})
 }
+
+// A search of the person's own drafts: in one space and in every space, by
+// text and by title, with pages the files match too, and after a draft is
+// committed or discarded.
+func TestEngineSearchesDraftsAsTheSingleUserServer(t *testing.T) {
+	t.Parallel()
+	pair := newParityPair(t)
+	const sp = "/api/spaces/default"
+	send := func(name, method, path, body string, capture map[string]string) parityStep {
+		return parityStep{name: name, method: method, path: sp + path, body: body, capture: capture}
+	}
+	searches := func(when string, capture, everywhere map[string]string) []parityStep {
+		return []parityStep{
+			{name: when + ": a word only drafts have", method: "GET", path: sp + "/pages?q=quince", capture: capture},
+			{name: when + ": the word, in titles", method: "GET", path: sp + "/pages?q=quince&in=title"},
+			{name: when + ": a word files have", method: "GET", path: sp + "/pages?q=medlar"},
+			{name: when + ": sorted", method: "GET", path: sp + "/pages?q=quince&sort=title"},
+			{name: when + ": in a folder", method: "GET", path: sp + "/pages?q=quince&folder=Notes"},
+			{name: when + ": every space", method: "GET", path: "/api/search?q=quince", capture: everywhere},
+			{name: when + ": every space, a word files have", method: "GET", path: "/api/search?q=medlar"},
+		}
+	}
+	pair.run(t, []parityStep{
+		send("create a page", "POST", "/pages", `{"folder":"Notes","meta":{"title":"Alpha"},"body":"medlar\n"}`, map[string]string{"a": "id", "arev": "rev"}),
+		send("create another", "POST", "/pages", `{"meta":{"title":"Beta"},"body":"medlar\n"}`, map[string]string{"b": "id", "brev": "rev"}),
+		send("draft the first", "PUT", "/pages/{a}/draft", `{"baseRev":"{arev}","meta":{"title":"Alpha quince"},"body":"medlar and quince\n"}`, map[string]string{"av": "version"}),
+		send("draft the second", "PUT", "/pages/{b}/draft", `{"baseRev":"{brev}","meta":{"title":"Beta"},"body":"quince only\n"}`, map[string]string{"bv": "version"}),
+	})
+	pair.run(t, searches("with drafts", map[string]string{"hit1": "drafts.0.id", "hit2": "drafts.1.id"}, map[string]string{"hit3": "groups.0.drafts.0.id"}))
+	pair.run(t, []parityStep{
+		send("commit the first", "POST", "/pages/{a}/commit", `{"version":"{av}"}`, map[string]string{"arev2": "rev"}),
+		send("discard the second", "DELETE", "/pages/{b}/draft?version={bv}", ``, nil),
+	})
+	pair.run(t, searches("after", nil, nil))
+}

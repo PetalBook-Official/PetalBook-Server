@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/client/drafts"
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
@@ -58,8 +59,9 @@ func (s *server) cursorKey() []byte {
 // searchAll answers a search of the spaces in list, which are the ones the
 // caller may see: the readable ones, less those that are switched off or
 // archived, which are counted. A cursor is bound to the person and to the
-// organisation the list is of.
-func (s *server) searchAll(ctx context.Context, userID, tenant string, list []spaces.Info, q, cursor string) (localapi.SearchResp, error) {
+// organisation the list is of. With ownDrafts (see call.ownDrafts) the answer
+// also has the pages that only the person's own drafts of them match.
+func (s *server) searchAll(ctx context.Context, userID, tenant string, list []spaces.Info, q, cursor string, ownDrafts bool) (localapi.SearchResp, error) {
 	q, err := localapi.CheckSearchQuery(q)
 	if err != nil {
 		return localapi.SearchResp{}, err
@@ -70,6 +72,7 @@ func (s *server) searchAll(ctx context.Context, userID, tenant string, list []sp
 		return localapi.SearchResp{}, err
 	}
 	var resp localapi.SearchResp
+	var draftsErr error
 	werr := s.searches.gate.Do(ctx, userID, func() {
 		var skipped localapi.SearchSkipped
 		cands := make([]localapi.SearchCandidate, 0, len(list))
@@ -89,9 +92,22 @@ func (s *server) searchAll(ctx context.Context, userID, tenant string, list []sp
 				VisitedAt:       in.VisitedAt, PinnedAt: pinnedMS(in.PinnedAt),
 			})
 		}
+		ordered := localapi.OrderSearchSpaces(cands)
+		var hits map[string][]drafts.Hit
+		if ownDrafts {
+			// Only of the spaces this request has still to reach, all of which
+			// the person may read, so that no other draft uses up the limits.
+			var ids []string
+			for _, sp := range ordered[min(from, len(ordered)):] {
+				ids = append(ids, sp.ID)
+			}
+			if hits, draftsErr = s.drafts.Search(ctx, userID, ids, q, false); draftsErr != nil {
+				return
+			}
+		}
 		st := &s.searches
 		res := localapi.Search(ctx, localapi.SearchRun{
-			Spaces: localapi.OrderSearchSpaces(cands), Q: q, From: from,
+			Spaces: ordered, Q: q, From: from, Drafts: hits,
 			Open: s.spaces.AcquireIndex, Now: st.now, Budget: st.budget, Parallel: st.parallel,
 			OnError: func(id string, err error) { s.log.Debug("a space left out of a search", "space", id, "err", err) },
 		})
@@ -100,6 +116,9 @@ func (s *server) searchAll(ctx context.Context, userID, tenant string, list []sp
 	})
 	if werr != nil {
 		return localapi.SearchResp{}, werr
+	}
+	if draftsErr != nil {
+		return localapi.SearchResp{}, draftsErr
 	}
 	return resp, nil
 }
@@ -121,7 +140,7 @@ func (s *server) searchEverywhere(c *call) {
 		return
 	}
 	v := c.r.URL.Query()
-	resp, err := s.searchAll(c.r.Context(), c.user().ID, c.tenant(), list, v.Get("q"), v.Get("cursor"))
+	resp, err := s.searchAll(c.r.Context(), c.user().ID, c.tenant(), list, v.Get("q"), v.Get("cursor"), c.ownDrafts())
 	if err != nil {
 		if c.r.Context().Err() != nil {
 			return // the request ended while it waited
@@ -149,7 +168,8 @@ func (t *mcpTools) pagesSearchAll(c *mcpCall, in searchAllIn) (any, error) {
 	for i := range l {
 		l[i].Perms &= g.Perms()
 	}
-	resp, err := c.s.searchAll(c.ctx, c.p.User.ID, c.tenant(), l, in.Q, in.Cursor)
+	// A token or a grant is not the person: no drafts.
+	resp, err := c.s.searchAll(c.ctx, c.p.User.ID, c.tenant(), l, in.Q, in.Cursor, false)
 	var bq localapi.BadQuery
 	if errors.As(err, &bq) {
 		return nil, mcpInvalid("%s", string(bq))

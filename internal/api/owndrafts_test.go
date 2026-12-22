@@ -49,7 +49,9 @@ func draftReads(sid, target, linker string) []string {
 		base + "/pages?q=needle",
 		base + "/pages?sort=title",
 		base + "/tree",
+		base + "/pages?q=" + draftMark,
 		"/api/search?q=needle",
+		"/api/search?q=" + draftMark,
 	}
 }
 
@@ -57,7 +59,7 @@ func noDraft(t *testing.T, c *client, urls []string, extra ...string) {
 	t.Helper()
 	for _, u := range urls {
 		r := c.do("GET", u, nil, extra...).want(t, 200, "")
-		if strings.Contains(r.raw, draftMark) || strings.Contains(r.raw, `"draft":`) || strings.Contains(r.raw, `"committed":`) {
+		if strings.Contains(r.raw, draftMark) || strings.Contains(r.raw, `"draft":`) || strings.Contains(r.raw, `"committed":`) || strings.Contains(r.raw, `"drafts":`) {
 			t.Errorf("%s reads a draft: %s", u, r.raw)
 		}
 	}
@@ -76,7 +78,8 @@ func TestATokenReadsNoDraft(t *testing.T) {
 
 		// The person's own.
 		for _, u := range []string{spacePath(tm.sid) + "/pages/" + id, spacePath(tm.sid) + "/pages", spacePath(tm.sid) + "/pages?q=needle",
-			spacePath(tm.sid) + "/pages/" + id + "/backlinks", spacePath(tm.sid) + "/pages/" + linkerID + "/links", spacePath(tm.sid) + "/favorites"} {
+			spacePath(tm.sid) + "/pages/" + id + "/backlinks", spacePath(tm.sid) + "/pages/" + linkerID + "/links", spacePath(tm.sid) + "/favorites",
+			spacePath(tm.sid) + "/pages?q=" + draftMark, "/api/search?q=" + draftMark} {
 			if r := tm.editor.do("GET", u, nil).want(t, 200, ""); !strings.Contains(r.raw, draftMark) {
 				t.Errorf("%s: the person's own draft is not there: %s", u, r.raw)
 			}
@@ -134,7 +137,7 @@ func TestATokenReadsNoDraftInSingleUserMode(t *testing.T) {
 	if code, _, raw := f.do("PUT", url+"/draft", draftBody(p["rev"], draftMark, draftMark+"\n")); code != 200 {
 		t.Fatal(raw)
 	}
-	for _, u := range []string{url, base + "/pages"} {
+	for _, u := range []string{url, base + "/pages", base + "/pages?q=" + draftMark, "/api/search?q=" + draftMark} {
 		if code, _, raw := f.do("GET", u, nil); code != 200 || !strings.Contains(raw, draftMark) {
 			t.Errorf("%s: the person's own draft is not there: %d %s", u, code, raw)
 		}
