@@ -71,6 +71,16 @@ func TestMetaSaysTheServersPublicAddress(t *testing.T) {
 		if got, want := publicURL(t, a.on(globexHost)), "https://"+globexHost; got != want {
 			t.Errorf("a visitor of an organisation's host: %v, want %s", got, want)
 		}
+		// A host the server does not serve, or a header that names one, is never repeated: links are made from the answer.
+		for _, host := range []string{"evil.example", "evil." + acmeHost, "x@" + acmeHost, acmeHost + ":9999"} {
+			if got := publicURL(t, a.on(host)); got != a.public {
+				t.Errorf("Host %q: %v, want %s", host, got, a.public)
+			}
+		}
+		r := a.newClient("").do("GET", "/api/meta", nil, "X-Forwarded-Host", "evil.example", "X-Forwarded-Proto", "http", "Forwarded", "host=evil.example;proto=http").want(t, 200, "")
+		if got := r.body["publicUrl"]; got != a.public {
+			t.Errorf("forwarded headers: %v, want %s", got, a.public)
+		}
 	})
 	slash := accOpts{api: func(o *api.Options) { o.PublicURL += "/" }}
 	eachAccounts(t, slash, func(t *testing.T, a *acc) {
@@ -80,7 +90,7 @@ func TestMetaSaysTheServersPublicAddress(t *testing.T) {
 	})
 	none := accOpts{api: func(o *api.Options) { o.PublicURL = "" }}
 	eachAccounts(t, none, func(t *testing.T, a *acc) {
-		r := a.newClient("").do("GET", "/api/meta", nil).want(t, 200, "")
+		r := a.on("evil.example").do("GET", "/api/meta", nil).want(t, 200, "")
 		if _, has := r.body["publicUrl"]; has {
 			t.Errorf("no --public-url: %s", r.raw)
 		}
