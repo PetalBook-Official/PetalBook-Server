@@ -3,8 +3,11 @@ package pubsite
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"path"
 	"slices"
@@ -27,33 +30,32 @@ const (
 	maxTrafficAddrs = 100000
 	// trafficEvery is how often the counters are written.
 	trafficEvery = time.Minute
-	// flushTime is how long one write may take.
-	flushTime = 10 * time.Second
+	// flushSites is how many sites are written in one transaction, and flushTime how long that may take.
+	flushSites = 500
+	flushTime  = 10 * time.Second
 )
 
-// The time to send a file: never less than the server gives any answer, and
-// for a large one a minute and its size at the slowest rate a reader is waited for.
-const (
-	sendTimeLeast = 5 * time.Minute
-	sendMinRate   = 64 << 10
-)
-
-// SendTime is how long sending size bytes may take.
-func SendTime(size int64) time.Duration {
-	return max(sendTimeLeast, time.Minute+time.Duration(size/sendMinRate)*time.Second)
+// pace is how long a send may take: each chunk has a deadline of its own, by
+// the slowest rate a reader is waited for. A slow reader that goes on reading
+// gets the whole file; one that stops is let go after about a minute. The chunk
+// is small so that the least time covers a slow reader: from about 9 KB/s, more
+// when the connection has a large send buffer, which must drain before the next.
+type pace struct {
+	chunk int64 // bytes
+	rate  int64 // bytes a second
+	least time.Duration
 }
 
-// ExtendDeadline gives w the time a file of size bytes takes. A writer that
-// takes no deadline is left as it is.
-func ExtendDeadline(w http.ResponseWriter, size int64) {
-	if c, ok := w.(*counted); ok {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.cut {
-			return // the server is stopping: the send stays cut
-		}
-	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(SendTime(size)))
+var sendPace = pace{chunk: 512 << 10, rate: 64 << 10, least: time.Minute}
+
+func (p pace) time(n int64) time.Duration {
+	return max(p.least, time.Duration(n)*time.Second/time.Duration(p.rate))
+}
+
+// Paced is w for sending a file of any size: at the pace of the public files
+// instead of within the server's write timeout.
+func Paced(w http.ResponseWriter) http.ResponseWriter {
+	return &counted{ResponseWriter: w, pace: sendPace}
 }
 
 type kind int
@@ -73,9 +75,11 @@ func kindOf(name string) kind {
 	return kindDownload
 }
 
-// counted counts the bytes of the body that go out through it.
+// counted counts the bytes of the body that go out through it, and sends them
+// at its pace.
 type counted struct {
 	http.ResponseWriter
+	pace   pace
 	head   bool
 	kind   kind
 	status int
@@ -96,6 +100,16 @@ func (c *counted) stop() {
 	}
 }
 
+// extend gives the next n bytes their time. A writer that takes no deadline is
+// left as it is.
+func (c *counted) extend(n int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.cut {
+		_ = http.NewResponseController(c.ResponseWriter).SetWriteDeadline(time.Now().Add(c.pace.time(n)))
+	}
+}
+
 func (c *counted) WriteHeader(status int) {
 	if c.status == 0 && status >= 200 {
 		c.status = status
@@ -113,6 +127,7 @@ func (c *counted) add(n int64) {
 }
 
 func (c *counted) Write(p []byte) (int, error) {
+	c.extend(int64(len(p)))
 	n, err := c.ResponseWriter.Write(p)
 	c.add(int64(n))
 	return n, err
@@ -121,15 +136,35 @@ func (c *counted) Write(p []byte) (int, error) {
 // writerOnly hides ReadFrom, so that io.Copy does not come back here.
 type writerOnly struct{ io.Writer }
 
-// ReadFrom hands r to the connection as it is: with anything around it,
-// net/http would copy a file through memory instead of using sendfile.
+// ReadFrom hands r to the connection chunk by chunk, behind one limit and
+// nothing else: with more around it, net/http would copy a file through memory
+// instead of using sendfile. So the limit that r may have is the one moved.
 func (c *counted) ReadFrom(r io.Reader) (n int64, err error) {
-	if rf, ok := c.ResponseWriter.(io.ReaderFrom); ok {
-		n, err = rf.ReadFrom(r)
+	lr, limited := r.(*io.LimitedReader)
+	left := int64(math.MaxInt64)
+	if limited {
+		left = lr.N
+		defer func() { lr.N = left }()
 	} else {
-		n, err = io.Copy(writerOnly{c.ResponseWriter}, r)
+		lr = &io.LimitedReader{R: r}
 	}
-	c.add(n)
+	for left > 0 && err == nil {
+		size := min(left, c.pace.chunk)
+		c.extend(size)
+		lr.N = size
+		var sent int64
+		if rf, ok := c.ResponseWriter.(io.ReaderFrom); ok {
+			sent, err = rf.ReadFrom(lr)
+		} else {
+			sent, err = io.Copy(writerOnly{c.ResponseWriter}, lr)
+		}
+		c.add(sent)
+		n += sent
+		left -= sent
+		if sent < size {
+			break // the end of r
+		}
+	}
 	return n, err
 }
 
@@ -148,8 +183,11 @@ type addrKey struct{ space, addr string }
 type meter struct {
 	now      func() time.Time
 	maxAddrs int
+	pace     pace
+	write    func(ctx context.Context, q store.Q, day, space string, v store.Traffic) error
 
 	flushMu sync.Mutex // one flush at a time
+	turn    int        // the part the next flush begins with; it moves on after a failure
 
 	mu      sync.Mutex
 	pending map[trafficKey]store.Traffic
@@ -161,7 +199,7 @@ type meter struct {
 }
 
 func newMeter(now func() time.Time) *meter {
-	return &meter{now: now, maxAddrs: maxTrafficAddrs, pending: map[trafficKey]store.Traffic{}, used: map[addrKey]int64{}, spill: map[string]int64{}, open: map[*counted]struct{}{}}
+	return &meter{now: now, maxAddrs: maxTrafficAddrs, pace: sendPace, write: store.AddPublishTraffic, pending: map[trafficKey]store.Traffic{}, used: map[addrKey]int64{}, spill: map[string]int64{}, open: map[*counted]struct{}{}}
 }
 
 const secondsInDay = 24 * 60 * 60
@@ -173,10 +211,7 @@ func (m *meter) add(space, addr string, k kind, n int64) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	day := m.now().Unix() / secondsInDay
-	if day > m.day {
-		m.day, m.used, m.spill = day, map[addrKey]int64{}, map[string]int64{}
-	}
+	day := m.today()
 	key := trafficKey{day, space}
 	v := m.pending[key]
 	v.Sent += n
@@ -187,6 +222,15 @@ func (m *meter) add(space, addr string, k kind, n int64) {
 		v.Downloads += m.allow(space, addr, n)
 	}
 	m.pending[key] = v
+}
+
+// today is the day now. A new one forgets the addresses of the day before.
+func (m *meter) today() int64 {
+	day := m.now().Unix() / secondsInDay
+	if day > m.day {
+		m.day, m.used, m.spill = day, map[addrKey]int64{}, map[string]int64{}
+	}
+	return day
 }
 
 // allow is how much of n the address still counts for today.
@@ -205,7 +249,7 @@ func (m *meter) allow(space, addr string, n int64) int64 {
 
 // begin wraps the answer of a request that counts; end records it.
 func (m *meter) begin(w http.ResponseWriter, r *http.Request) *counted {
-	c := &counted{ResponseWriter: w, head: r.Method == http.MethodHead}
+	c := &counted{ResponseWriter: w, pace: m.pace, head: r.Method == http.MethodHead}
 	m.mu.Lock()
 	m.open[c] = struct{}{}
 	m.mu.Unlock()
@@ -262,49 +306,75 @@ func (m *meter) drain(ctx context.Context) error {
 	}
 }
 
-// flush writes what is pending, all sites in one transaction. What could not
-// be written is pending again, on the day it was counted. The end of ctx does
-// not stop a write: one cancelled while the database commits could be written
-// and pending as well. (A connection lost
-// just then, or a commit longer than flushTime, still can.)
+// flush writes what is pending, flushSites at a time and each part in a
+// transaction of its own. A part that could not be written is pending again, on
+// the day it was counted. The end of ctx starts no further part and does not
+// stop the one under way: a transaction cancelled while the database commits
+// could be written and pending as well. (A connection lost just then, or a
+// commit longer than flushTime, still can.)
 func (m *meter) flush(ctx context.Context, st *store.Store) error {
 	m.flushMu.Lock()
 	defer m.flushMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTime)
-	defer cancel()
 	m.mu.Lock()
+	m.today() // nobody may have read since midnight
 	batch := m.pending
 	m.pending = map[trafficKey]store.Traffic{}
 	m.mu.Unlock()
-	if len(batch) == 0 {
-		return nil
-	}
 	// In one order always, so that two writers cannot wait for each other.
 	keys := slices.SortedFunc(maps.Keys(batch), func(a, b trafficKey) int {
 		return cmp.Or(cmp.Compare(a.day, b.day), strings.Compare(a.space, b.space))
 	})
+	parts := slices.Collect(slices.Chunk(keys, flushSites))
+	var failed error
+	left := 0
+	for i := range parts {
+		part := parts[(m.turn+i)%len(parts)]
+		// A database that did not answer in time is not asked again before the next minute.
+		if i > 0 && (ctx.Err() != nil || errors.Is(failed, context.DeadlineExceeded)) {
+			failed = cmp.Or(failed, ctx.Err())
+		} else if err := m.flushPart(ctx, st, part, batch); err != nil {
+			failed = err
+		} else {
+			continue
+		}
+		left += len(part)
+		m.back(part, batch)
+	}
+	if failed != nil {
+		m.turn++ // one part that always fails must not keep the others waiting
+		return fmt.Errorf("%d of %d counters not written: %w", left, len(keys), failed)
+	}
+	return nil
+}
+
+func (m *meter) flushPart(ctx context.Context, st *store.Store, part []trafficKey, batch map[trafficKey]store.Traffic) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTime)
+	defer cancel()
 	err := st.Tx(ctx, func(q store.Q) error {
-		for _, k := range keys {
-			v := batch[k]
-			day := store.UsageDay(time.Unix(k.day*secondsInDay, 0))
-			if err := store.AddPublishTraffic(ctx, q, day, k.space, v); err != nil {
+		for _, k := range part {
+			if err := m.write(ctx, q, store.UsageDay(time.Unix(k.day*secondsInDay, 0)), k.space, batch[k]); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	if err != nil {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		for k, v := range batch {
-			now := m.pending[k]
-			now.Sent += v.Sent
-			now.Pictures += v.Pictures
-			now.Downloads += v.Downloads
-			m.pending[k] = now
-		}
+	if err != nil && ctx.Err() != nil {
+		return errors.Join(ctx.Err(), err) // a driver may name the end of the time otherwise
 	}
 	return err
+}
+
+// back makes a part of batch pending again.
+func (m *meter) back(part []trafficKey, batch map[trafficKey]store.Traffic) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, k := range part {
+		v, now := batch[k], m.pending[k]
+		now.Sent += v.Sent
+		now.Pictures += v.Pictures
+		now.Downloads += v.Downloads
+		m.pending[k] = now
+	}
 }
 
 // RunTraffic writes the counters once a minute until ctx ends. The last write

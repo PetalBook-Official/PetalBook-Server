@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/api"
-	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -380,7 +379,20 @@ func (w *sendWriter) ReadFrom(r io.Reader) (int64, error) {
 	return io.Copy(io.Discard, r)
 }
 
-func TestTheTimeForALargePublicFileFollowsItsSize(t *testing.T) {
+// renewed checks that a file of 64 MB was sent in chunks, each with about a minute.
+func (w *sendWriter) renewed(t *testing.T, before time.Time) {
+	t.Helper()
+	if len(w.deadlines) < 16 {
+		t.Fatalf("%d deadlines", len(w.deadlines))
+	}
+	for _, d := range w.deadlines {
+		if d.Before(before.Add(time.Minute)) || d.After(time.Now().Add(2*time.Minute)) {
+			t.Fatalf("a deadline %v ahead", d.Sub(before))
+		}
+	}
+}
+
+func TestALargePublicFileIsSentAtTheReadersPace(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
 		a.setup("kazuha", pw)
@@ -408,10 +420,10 @@ func TestTheTimeForALargePublicFileFollowsItsSize(t *testing.T) {
 			req.Host = appHost
 			before := time.Now()
 			a.h.ServeHTTP(w, req)
-			took := pubsite.SendTime(big)
-			if w.Code != 200 || len(w.deadlines) != 1 || w.deadlines[0].Before(before.Add(took)) || w.deadlines[0].After(time.Now().Add(took)) {
-				t.Fatalf("%s: %d %v", p, w.Code, w.deadlines)
+			if w.Code != 200 {
+				t.Fatalf("%s: %d", p, w.Code)
 			}
+			w.renewed(t, before)
 			// Nothing between the file and the connection that would hide it from
 			// sendfile: the file itself, or the file behind a limit.
 			src := w.src
@@ -456,9 +468,9 @@ func TestAnAdministratorsDownloadOfAnExportHasTheTimeItNeeds(t *testing.T) {
 		}
 		before := time.Now()
 		a.h.ServeHTTP(w, req)
-		took := pubsite.SendTime(big)
-		if w.Code != 200 || len(w.deadlines) != 1 || w.deadlines[0].Before(before.Add(took)) || w.deadlines[0].After(time.Now().Add(took)) {
-			t.Fatalf("%d %v", w.Code, w.deadlines)
+		if w.Code != 200 {
+			t.Fatal(w.Code)
 		}
+		w.renewed(t, before)
 	})
 }

@@ -2,6 +2,8 @@ package pubsite
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -195,6 +197,89 @@ func TestAStopDoesNotCancelAFlush(t *testing.T) {
 	})
 }
 
+func TestSitesAreWrittenInPartsAndOnlyAFailedOneAgain(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := newMeter(noon().now)
+		name := func(i int) string { return fmt.Sprintf("S%05d", i) }
+		const sites = 2*flushSites + 1
+		for i := range sites {
+			m.add(name(i), "a", kindSent, 100)
+		}
+		// The middle part fails in its last row.
+		m.write = func(ctx context.Context, q store.Q, day, space string, v store.Traffic) error {
+			if space == name(2*flushSites-1) {
+				return errors.New("no")
+			}
+			return store.AddPublishTraffic(ctx, q, day, space, v)
+		}
+		if err := m.flush(context.Background(), st); err == nil {
+			t.Fatal("no error")
+		}
+		if n := len(rows(t, st)); n != flushSites+1 {
+			t.Fatalf("%d sites written", n)
+		}
+		m.write = store.AddPublishTraffic
+		flush(t, m, st)
+		got := rows(t, st)
+		if len(got) != sites {
+			t.Fatalf("%d sites", len(got))
+		}
+		for k, v := range got {
+			if v.Sent != 100 {
+				t.Errorf("%s: %+v", k, v)
+			}
+		}
+	})
+}
+
+func TestAPartThatTakesTooLongDoesNotKeepTheOthersWaitingForGood(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t, "sqlite")
+	m := newMeter(noon().now)
+	name := func(i int) string { return fmt.Sprintf("S%05d", i) }
+	const sites = 2 * flushSites
+	for i := range sites {
+		m.add(name(i), "a", kindSent, 100)
+	}
+	m.write = func(ctx context.Context, q store.Q, day, space string, v store.Traffic) error {
+		if space == name(0) {
+			return context.DeadlineExceeded
+		}
+		return store.AddPublishTraffic(ctx, q, day, space, v)
+	}
+	// After the time is up nothing more is asked; the next minute begins with the other part.
+	err := m.flush(context.Background(), st)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "1000 of 1000") || len(rows(t, st)) != 0 {
+		t.Fatalf("%v, %d sites", err, len(rows(t, st)))
+	}
+	if err := m.flush(context.Background(), st); err == nil {
+		t.Fatal("no error")
+	}
+	if n := len(rows(t, st)); n != flushSites {
+		t.Errorf("%d sites written", n)
+	}
+}
+
+func TestTheAddressesOfADayAreForgottenAtMidnightWithoutAReader(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t, "sqlite")
+	c := noon()
+	m := newMeter(c.now)
+	m.maxAddrs = 1
+	m.add("S1", "a", kindDownload, 1)
+	m.add("S1", "b", kindDownload, 1)
+	flush(t, m, st)
+	if len(m.used) != 1 || len(m.spill) != 1 {
+		t.Fatalf("%d addresses, %d shared", len(m.used), len(m.spill))
+	}
+	c.set(time.Date(2026, 3, 11, 0, 0, 0, 0, time.UTC))
+	flush(t, m, st)
+	if len(m.used) != 0 || len(m.spill) != 0 {
+		t.Errorf("after midnight: %d addresses, %d shared", len(m.used), len(m.spill))
+	}
+}
+
 func TestARestartGoesOnWithTheDayAndOldRowsArePruned(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -303,7 +388,7 @@ func TestCountingKeepsReadFromAndCountsWhatWentOut(t *testing.T) {
 	t.Parallel()
 	f := bigFile(t, 1000)
 	under := &fromWriter{ResponseRecorder: httptest.NewRecorder()}
-	w := &counted{ResponseWriter: under}
+	w := &counted{pace: sendPace, ResponseWriter: under}
 	r := httptest.NewRequest("GET", "/", nil)
 	r.Header.Set("Range", "bytes=10-109")
 	http.ServeContent(w, r, "x.bin", time.Time{}, f)
@@ -321,7 +406,7 @@ func TestCountingKeepsReadFromAndCountsWhatWentOut(t *testing.T) {
 
 	// A copy that fails counts as far as it went.
 	under = &fromWriter{ResponseRecorder: httptest.NewRecorder(), fail: 300}
-	w = &counted{ResponseWriter: under}
+	w = &counted{pace: sendPace, ResponseWriter: under}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
@@ -334,13 +419,13 @@ func TestCountingKeepsReadFromAndCountsWhatWentOut(t *testing.T) {
 
 	// A writer that cannot copy by itself is written to.
 	rec := httptest.NewRecorder()
-	w = &counted{ResponseWriter: rec}
+	w = &counted{pace: sendPace, ResponseWriter: rec}
 	if n, err := w.ReadFrom(strings.NewReader("abc")); n != 3 || err != nil || rec.Body.String() != "abc" || w.n != 3 {
 		t.Errorf("%d %v %d", n, err, w.n)
 	}
 
 	// A HEAD counts nothing, whatever is written.
-	w = &counted{ResponseWriter: httptest.NewRecorder(), head: true}
+	w = &counted{pace: sendPace, ResponseWriter: httptest.NewRecorder(), head: true}
 	_, _ = w.Write([]byte("abc"))
 	_, _ = w.ReadFrom(strings.NewReader("abc"))
 	if w.n != 0 {
@@ -359,22 +444,103 @@ func (d *deadlineWriter) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
-func TestTheTimeToSendFollowsTheSize(t *testing.T) {
+func TestEachChunkHasATimeOfItsOwn(t *testing.T) {
 	t.Parallel()
-	for size, want := range map[int64]time.Duration{
-		0: 5 * time.Minute, 1 << 20: 5 * time.Minute, 240 * 64 << 10: 5 * time.Minute, 241 * 64 << 10: 5*time.Minute + time.Second,
-		1 << 30: time.Minute + 16384*time.Second,
-	} {
-		if got := SendTime(size); got != want {
-			t.Errorf("%d bytes: %v, want %v", size, got, want)
-		}
+	if a, b := sendPace.time(1), sendPace.time(sendPace.chunk); a != time.Minute || b != time.Minute {
+		t.Errorf("%v, %v", a, b)
 	}
+	f := bigFile(t, 2*sendPace.chunk+5)
 	d := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
 	before := time.Now()
-	ExtendDeadline(&counted{ResponseWriter: d}, 1<<30)
-	want := SendTime(1 << 30)
-	if len(d.at) != 1 || d.at[0].Before(before.Add(want)) || d.at[0].After(time.Now().Add(want)) {
-		t.Errorf("%v", d.at)
+	http.ServeContent(Paced(d), httptest.NewRequest("GET", "/", nil), "x.bin", time.Time{}, f)
+	if len(d.at) < 3 || int64(d.Body.Len()) != 2*sendPace.chunk+5 {
+		t.Fatalf("%d deadlines, %d bytes", len(d.at), d.Body.Len())
+	}
+	for _, at := range d.at {
+		if at.Before(before.Add(time.Minute)) || at.After(time.Now().Add(time.Minute)) {
+			t.Errorf("a deadline %v ahead", at.Sub(before))
+		}
+	}
+}
+
+// sendTo serves a file of size bytes at a quick pace, and hands what the
+// handler took and counted to done.
+func sendTo(t *testing.T, size int64, least time.Duration) (addr string, done chan *counted, took *time.Duration) {
+	t.Helper()
+	f := bigFile(t, size)
+	m := newMeter(noon().now)
+	m.pace = pace{chunk: 1 << 20, rate: 1 << 40, least: least}
+	done, took = make(chan *counted, 1), new(time.Duration)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		c := m.begin(w, r)
+		http.ServeContent(c, r, "x.bin", time.Time{}, f)
+		m.end(c, "S1", "a")
+		*took = time.Since(start)
+		done <- c
+	}))
+	srv.Config.WriteTimeout = time.Hour
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().String(), done, took
+}
+
+func dialGet(t *testing.T, addr string) net.Conn {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func TestAReaderThatTakesNothingIsLetGo(t *testing.T) {
+	t.Parallel()
+	addr, done, _ := sendTo(t, 256<<20, 300*time.Millisecond)
+	dialGet(t, addr)
+	select {
+	case c := <-done:
+		if c.n >= 256<<20 {
+			t.Errorf("%d bytes went out to nobody", c.n)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("still sending")
+	}
+}
+
+func TestASlowReaderThatGoesOnGetsTheWholeFile(t *testing.T) {
+	t.Parallel()
+	const size, least = 64 << 20, 2 * time.Second
+	addr, done, took := sendTo(t, size, least)
+	conn := dialGet(t, addr)
+	var n int64
+	for {
+		// 1.3 MB each 100 ms: over twice as long in all as one chunk may take.
+		k, err := io.CopyN(io.Discard, conn, 1300<<10)
+		if n += k; err != nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	c := <-done
+	if n < size || c.n != size {
+		t.Errorf("read %d, counted %d of %d", n, c.n, size)
+	}
+	if *took < least*3/2 {
+		t.Errorf("sent in %v: too quick to show anything", *took)
+	}
+}
+
+// The slowest reader that is waited for takes a chunk in the least time: well under the rate, and under what a
+// file of 4 MB was given before.
+func TestTheLeastTimeCoversAReaderOf9KB(t *testing.T) {
+	t.Parallel()
+	if slowest := float64(sendPace.chunk) / sendPace.time(sendPace.chunk).Seconds(); slowest > 9<<10 {
+		t.Errorf("a reader of %.0f bytes a second is cut", slowest)
 	}
 }
 
@@ -388,7 +554,6 @@ func TestStoppingCutsDownloadsAndCountsThem(t *testing.T) {
 		cw := s.traffic.begin(w, r)
 		defer s.traffic.end(cw, "S1", "a")
 		cw.kind = kindDownload
-		ExtendDeadline(cw, 256<<20)
 		http.ServeContent(cw, r, "x.bin", time.Time{}, f)
 	}))
 	defer srv.Close()

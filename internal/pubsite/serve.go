@@ -267,7 +267,6 @@ func (s *Service) serveFile(w http.ResponseWriter, r *http.Request, file string)
 		return
 	}
 	h.Set("Content-Length", strconv.FormatInt(st.Size(), 10))
-	ExtendDeadline(w, st.Size())
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = io.Copy(w, f)
@@ -365,6 +364,5 @@ func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request, site store.
 		h.Set("ETag", fmt.Sprintf(`"%x-%x"`, st.ModTime().UnixNano(), size))
 		modTime = st.ModTime()
 	}
-	ExtendDeadline(w, size)
 	http.ServeContent(w, r, "", modTime, f)
 }
