@@ -37,16 +37,17 @@ const (
 
 // pace is how long a send may take: each chunk has a deadline of its own, by
 // the slowest rate a reader is waited for. A slow reader that goes on reading
-// gets the whole file; one that stops is let go after about a minute. The chunk
-// is small so that the least time covers a slow reader: from about 9 KB/s, more
-// when the connection has a large send buffer, which must drain before the next.
+// gets the whole file; one that stops is let go after about three minutes. The
+// least time decides for a chunk this small. A send buffer that has grown to 4 MB
+// takes more only when about 1.3 MB of it have been read, so the slowest reader
+// that is waited for has about 7.5 KB/s.
 type pace struct {
 	chunk int64 // bytes
 	rate  int64 // bytes a second
 	least time.Duration
 }
 
-var sendPace = pace{chunk: 512 << 10, rate: 64 << 10, least: time.Minute}
+var sendPace = pace{chunk: 512 << 10, rate: 64 << 10, least: 3 * time.Minute}
 
 func (p pace) time(n int64) time.Duration {
 	return max(p.least, time.Duration(n)*time.Second/time.Duration(p.rate))

@@ -446,7 +446,7 @@ func (d *deadlineWriter) SetWriteDeadline(t time.Time) error {
 
 func TestEachChunkHasATimeOfItsOwn(t *testing.T) {
 	t.Parallel()
-	if a, b := sendPace.time(1), sendPace.time(sendPace.chunk); a != time.Minute || b != time.Minute {
+	if a, b := sendPace.time(1), sendPace.time(sendPace.chunk); a != 3*time.Minute || b != 3*time.Minute {
 		t.Errorf("%v, %v", a, b)
 	}
 	f := bigFile(t, 2*sendPace.chunk+5)
@@ -457,7 +457,7 @@ func TestEachChunkHasATimeOfItsOwn(t *testing.T) {
 		t.Fatalf("%d deadlines, %d bytes", len(d.at), d.Body.Len())
 	}
 	for _, at := range d.at {
-		if at.Before(before.Add(time.Minute)) || at.After(time.Now().Add(time.Minute)) {
+		if at.Before(before.Add(3*time.Minute)) || at.After(time.Now().Add(3*time.Minute)) {
 			t.Errorf("a deadline %v ahead", at.Sub(before))
 		}
 	}
@@ -467,9 +467,14 @@ func TestEachChunkHasATimeOfItsOwn(t *testing.T) {
 // handler took and counted to done.
 func sendTo(t *testing.T, size int64, least time.Duration) (addr string, done chan *counted, took *time.Duration) {
 	t.Helper()
+	return sendAt(t, size, pace{chunk: 1 << 20, rate: 1 << 40, least: least})
+}
+
+func sendAt(t *testing.T, size int64, p pace) (addr string, done chan *counted, took *time.Duration) {
+	t.Helper()
 	f := bigFile(t, size)
 	m := newMeter(noon().now)
-	m.pace = pace{chunk: 1 << 20, rate: 1 << 40, least: least}
+	m.pace = p
 	done, took = make(chan *counted, 1), new(time.Duration)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -535,12 +540,25 @@ func TestASlowReaderThatGoesOnGetsTheWholeFile(t *testing.T) {
 	}
 }
 
-// The slowest reader that is waited for takes a chunk in the least time: well under the rate, and under what a
-// file of 4 MB was given before.
-func TestTheLeastTimeCoversAReaderOf9KB(t *testing.T) {
+// The real pace at sixty times the speed, over a real connection: a reader of 13 KB/s gets a file of 8 MB. The kernel's
+// send buffer grows to megabytes, and the server sees progress only when about a third of it has been read.
+func TestASteadyReaderOf13KBGetsTheWholeFile(t *testing.T) {
 	t.Parallel()
-	if slowest := float64(sendPace.chunk) / sendPace.time(sendPace.chunk).Seconds(); slowest > 9<<10 {
-		t.Errorf("a reader of %.0f bytes a second is cut", slowest)
+	const speed, size = 60, 8 << 20
+	addr, done, _ := sendAt(t, size, pace{chunk: sendPace.chunk, rate: sendPace.rate * speed, least: sendPace.least / speed})
+	conn := dialGet(t, addr)
+	start := time.Now()
+	var n int64
+	for {
+		k, err := io.CopyN(io.Discard, conn, 32<<10)
+		if n += k; err != nil {
+			break
+		}
+		// By the clock, so that a busy machine does not slow the reader down.
+		time.Sleep(time.Until(start.Add(time.Duration(n) * time.Second / (13 << 10 * speed))))
+	}
+	if c := <-done; n < size || c.n != size {
+		t.Errorf("read %d, sent %d of %d", n, c.n, size)
 	}
 }
 

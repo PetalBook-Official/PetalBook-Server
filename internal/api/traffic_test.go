@@ -379,14 +379,14 @@ func (w *sendWriter) ReadFrom(r io.Reader) (int64, error) {
 	return io.Copy(io.Discard, r)
 }
 
-// renewed checks that a file of 64 MB was sent in chunks, each with about a minute.
+// renewed checks that a file of 64 MB was sent in chunks, each with about three minutes.
 func (w *sendWriter) renewed(t *testing.T, before time.Time) {
 	t.Helper()
 	if len(w.deadlines) < 16 {
 		t.Fatalf("%d deadlines", len(w.deadlines))
 	}
 	for _, d := range w.deadlines {
-		if d.Before(before.Add(time.Minute)) || d.After(time.Now().Add(2*time.Minute)) {
+		if d.Before(before.Add(3*time.Minute)) || d.After(time.Now().Add(4*time.Minute)) {
 			t.Fatalf("a deadline %v ahead", d.Sub(before))
 		}
 	}
