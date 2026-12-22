@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/store"
 )
 
 // What the to-dos' scheduler and routes ask of the spaces (docs/design/milestones/todo-reminders.md, section 4).
@@ -52,4 +53,14 @@ func (m *Manager) PageTitles(spaceID string, ids []string) (titles map[string]st
 		titles[id] = t
 	}
 	return titles, true, nil
+}
+
+// SweepTodos is the daily cleanup of the to-dos: the rows whose space the person could not read for longer than
+// store.TodoLostKeep are deleted (a range of todos_lost).
+func (m *Manager) SweepTodos(ctx context.Context) error {
+	n, err := store.PurgeLostTodos(ctx, m.opt.Store.Q(), m.opt.Now().Add(-store.TodoLostKeep))
+	if err == nil && n > 0 {
+		m.log.Info("deleted the to-dos of spaces their people could no longer read", "count", n)
+	}
+	return err
 }

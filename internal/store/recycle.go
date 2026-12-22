@@ -363,6 +363,7 @@ var recycledTables = []recycledTable{
 	{name: "favorites", user: "user_id"},
 	{name: "space_prefs", user: "user_id"},
 	{name: "drafts", user: "user_id"},
+	{name: "todos", user: "user_id"},
 }
 
 // RecycledTables names the tables a recycled space's rows are kept from (for

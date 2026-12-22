@@ -163,6 +163,10 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if _, err := store.PutDraft(ctx, q, store.Draft{SpaceID: info.ID, PageID: pg.ID, UserID: editor, BaseRev: pg.Rev, Meta: `{"title":"Hello"}`, Body: "unsaved words", Created: f.clock(), Updated: f.clock(), Due: f.clock().Add(time.Hour)}, "", time.Minute, time.Hour); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.InsertTodo(ctx, q, store.Todo{ID: "TODO" + info.ID, UserID: editor, SpaceID: info.ID, PageID: pg.ID, PageTitle: "Hello", Channels: store.TodoChannelApp | store.TodoChannelEmail, TZ: "UTC",
+		RemindAt: f.clock().Add(time.Hour), NextFire: f.clock().Add(time.Hour), Rev: 1, Created: f.clock(), Updated: f.clock()}); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.PutRemote(ctx, q, store.Remote{SpaceID: info.ID, URL: "https://git.example.test/team.git", Branch: "main", CredType: "token", Provider: "git",
 		Username: "x", TokenEnc: "sealed-token", State: "ok", Updated: f.clock()}); err != nil {
 		t.Fatal(err)
@@ -1064,6 +1068,27 @@ func TestDeletingASpaceThatIsBeingRestoredLeavesNoOrphanClone(t *testing.T) {
 		it, err := store.GetRecycleItem(ctx, st.Q(), store.AllTenants(), item.ID, false)
 		if err != nil || it.State != store.RecycleReady || len(f.m.Problems(it)) != 0 {
 			t.Fatalf("%+v %v", it, err)
+		}
+	})
+}
+
+func TestTheDailySweepDeletesToDosLostForOverThirtyDays(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newRbFix(t, st)
+		info := f.fullSpace("olive", "edith", "mia")
+		now := f.clock()
+		for id, lost := range map[string]time.Time{"LOSTOLD001": now.Add(-31 * 24 * time.Hour), "LOSTNEW001": now.Add(-29 * 24 * time.Hour), "NOTLOST001": {}} {
+			if err := store.InsertTodo(ctx, st.Q(), store.Todo{ID: id, UserID: "mia", SpaceID: info.ID, PageID: id, Channels: store.TodoChannelApp, TZ: "UTC", Rev: 1, LostAt: lost, Created: now, Updated: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.m.sweepTombstonesDaily(ctx)
+		for id, want := range map[string]bool{"LOSTOLD001": false, "LOSTNEW001": true, "NOTLOST001": true} {
+			_, err := store.GetTodo(ctx, st.Q(), "mia", id)
+			if (err == nil) != want {
+				t.Errorf("%s: kept %v, want %v (%v)", id, err == nil, want, err)
+			}
 		}
 	})
 }
