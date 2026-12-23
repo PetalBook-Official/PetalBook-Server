@@ -280,6 +280,16 @@ func (t *Tokens) OpenAccess(l *store.RepoLink) (string, error) {
 	return string(b), err
 }
 
+// OpenRefresh is the refresh token a stored link holds ("" when it has none),
+// for the revocation of one that went: it is good for one renewal.
+func (t *Tokens) OpenRefresh(l *store.RepoLink) (string, error) {
+	if l.RefreshEnc == "" {
+		return "", nil
+	}
+	b, err := t.opt.Secrets.Open(Key(l.ProviderID, l.UserID), purposeRefresh, l.RefreshEnc)
+	return string(b), err
+}
+
 // DropProvider forgets every cached token of a provider (its application
 // changed, or it went away); what a renewal read before is not cached.
 func (t *Tokens) DropProvider(providerID string) {

@@ -409,7 +409,9 @@ func (s *Service) RevokeRemoved(ctx context.Context, l *store.RepoLink) {
 	}
 }
 
-// revoke asks GitHub to revoke a grant, quickly and without caring how it ends.
+// revoke asks GitHub to revoke the grant of a link that went, quickly and
+// without caring how it ends. GitHub takes only a token that has not ended, so
+// one that has is renewed first.
 func (s *Service) revoke(ctx context.Context, st *appState, a *store.RepoLink) {
 	if a.AccessEnc == "" || st.rec.ClientID == "" || st.secret == "" {
 		return
@@ -424,10 +426,30 @@ func (s *Service) revoke(ctx context.Context, st *appState, a *store.RepoLink) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	if s.ended(a.AccessExpires) {
+		refresh, err := s.tok.OpenRefresh(a)
+		if err != nil || refresh == "" {
+			return
+		}
+		p, err := s.RefreshTokens(ctx, refresh)
+		if err != nil {
+			s.log.Info("the grant of a removed connection could not be revoked", "reason", grantReason(err))
+			return
+		}
+		// The person may have connected again while GitHub was asked.
+		all, err := store.PagesCopies(ctx, s.opt.Store.Q())
+		if err != nil || s.used(ctx, a.Subject, all) {
+			return
+		}
+		access = p.Access
+	}
 	if err := s.c.RevokeGrant(ctx, st.rec.ClientID, st.secret, access); err != nil {
 		s.log.Info("GitHub did not revoke a grant", "reason", reason(err))
 	}
 }
+
+// ended says whether an access token that lives until at has ended (zero: it does not end).
+func (s *Service) ended(at time.Time) bool { return !at.IsZero() && !s.opt.Now().Before(at) }
 
 // --- tokens ------------------------------------------------------------------------
 

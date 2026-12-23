@@ -1327,6 +1327,8 @@ func (f *Fake) serveClientAPI(w http.ResponseWriter, r *http.Request, path strin
 		readBody(r, &b)
 		f.mu.Lock()
 		ut, known := f.users[b.AccessToken]
+		// A token that has ended names no grant any more.
+		known = known && (ut.expires.IsZero() || f.Clock.Now().Before(ut.expires))
 		if known {
 			login := ut.login
 			for _, x := range f.users {

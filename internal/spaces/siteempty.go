@@ -33,7 +33,7 @@ import (
 // Why a waiting repository was neither deleted nor emptied.
 const (
 	waitUnavailable  = "unavailable"   // GitHub failed, or limits the server: tried again
-	waitNotInstalled = "not_installed" // the App is not installed in the organisation any more
+	waitNotInstalled = "not_installed" // the App is not installed in the organisation any more: ends once it is again and the organisation is set as the site's target again
 	waitProtected    = "protected"     // a branch or tag is protected
 	waitNoPermission = "no_permission" // the installation has no write permission on contents
 	waitUnreachable  = "unreachable"   // gone, or not among the repositories chosen for the installation

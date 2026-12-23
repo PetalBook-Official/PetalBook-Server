@@ -352,18 +352,34 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 	}
 	var grants []string
 	had := map[string]bool{} // the accounts among them: a grant is one for each
+	end := time.Now().Add(10 * time.Second)
 	if st != nil {
 		links, err := store.ListProviderRepoLinks(ctx, q, s.id)
 		if err != nil {
 			return nil, err
 		}
 		for i := range links {
-			if access, err := s.tok.OpenAccess(&links[i]); err == nil && access != "" {
+			l := &links[i]
+			if l.AccessEnc == "" {
+				continue
+			}
+			access, err := s.tok.OpenAccess(l)
+			if s.ended(l.AccessExpires) {
+				// GitHub takes no token that has ended. The link gets the new pair, as
+				// the caller may still refuse the removal.
+				if time.Now().After(end) {
+					continue
+				}
+				access, err = s.tok.Token(ctx, s.id, l.UserID)
+			}
+			if err != nil {
+				s.log.Info("the grant of a connection could not be revoked", "reason", grantReason(err))
+			} else if access != "" {
 				grants = append(grants, access)
-				had[links[i].Subject] = true
+				had[l.Subject] = true
 			}
 		}
-		if grants, err = s.grantsOfCopies(ctx, grants, had); err != nil {
+		if grants, err = s.grantsOfCopies(ctx, grants, had, end); err != nil {
 			return nil, err
 		}
 	}
@@ -401,14 +417,13 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 }
 
 // grantsOfCopies adds to grants an access token of each account that only a
-// sealed copy holds a grant of. One whose token has ended is renewed first, for
-// a few seconds in all: this is best effort.
-func (s *Service) grantsOfCopies(ctx context.Context, grants []string, had map[string]bool) ([]string, error) {
+// sealed copy holds a grant of. One whose token has ended is renewed first, but
+// none after end: this is best effort.
+func (s *Service) grantsOfCopies(ctx context.Context, grants []string, had map[string]bool, end time.Time) ([]string, error) {
 	all, err := store.PagesCopies(ctx, s.opt.Store.Q())
 	if err != nil {
 		return nil, err
 	}
-	end := time.Now().Add(10 * time.Second)
 	for _, x := range all {
 		o, err := s.unseal(x)
 		if err != nil || !s.holds(o, o.Subject) || had[o.Subject] || time.Now().After(end) {

@@ -415,7 +415,7 @@ func (s *Service) endGrant(ctx context.Context, c sealed, left []store.PagesCopy
 	if p, ok := s.tok.TakeUnsaved(c.Refresh); ok {
 		c = c.with(p)
 	}
-	if !c.AccessExpires.IsZero() && !s.opt.Now().Before(c.AccessExpires) {
+	if s.ended(c.AccessExpires) {
 		p, err := s.RefreshTokens(ctx, c.Refresh)
 		if err != nil {
 			s.log.Info("the grant of a removed copy could not be revoked", "reason", grantReason(err))
@@ -435,7 +435,7 @@ func (s *Service) endGrant(ctx context.Context, c sealed, left []store.PagesCopy
 func grantReason(err error) string {
 	var ce *connections.Error
 	switch {
-	case errors.Is(err, connections.ErrRevoked):
+	case errors.Is(err, connections.ErrRevoked), errors.Is(err, connections.ErrAuthorizationExpired):
 		return "its tokens have ended"
 	case errors.As(err, &ce):
 		return ce.Code
@@ -445,7 +445,7 @@ func grantReason(err error) string {
 
 // copied says whether a sealed copy holds this provider's grant for the account
 // of a link that went (or may: one that cannot be read counts). GitHub is asked
-// about each that is not of that very connection: the person may have ended the
+// about each that does not hold what the link held, or newer: the person may have ended the
 // App's access there, and a copy that is dead does not keep a grant they gave
 // since.
 func (s *Service) copied(ctx context.Context, l *store.RepoLink) bool {
@@ -462,8 +462,8 @@ func (s *Service) copied(ctx context.Context, l *store.RepoLink) bool {
 		if !s.holds(o, l.Subject) || asked[o.Connection] {
 			continue
 		}
-		if o.Connection == connections.ConnectionOf(l) {
-			return true // it holds what the link held
+		if o.Connection == connections.ConnectionOf(l) && !o.AccessExpires.Before(l.AccessExpires) {
+			return true // it holds what the link held, or a newer pair
 		}
 		asked[o.Connection] = true
 		if s.copyLives(ctx, &copies{s: s, repo: x.Repo, branch: x.Branch, userID: x.UserID}) {

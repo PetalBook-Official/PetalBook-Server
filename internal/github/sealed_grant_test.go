@@ -292,3 +292,25 @@ func TestRemovingACopiedConnectionAsksNothing(t *testing.T) {
 		}
 	})
 }
+
+// The link was renewed after it was copied: the copy holds a spent pair and no
+// grant, which ends with the link.
+func TestAnOlderCopyOfTheConnectionDoesNotKeepTheGrant(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newWorld(t, st)
+		if err := w.svc.SealCredential(ctx, "U1", w.target("tang/a")); err != nil {
+			t.Fatal(err)
+		}
+		w.clk.Advance(9 * time.Hour)
+		if _, err := w.svc.UserToken(ctx, "U1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.svc.Disconnect(ctx, "U1"); err != nil {
+			t.Fatal(err)
+		}
+		if w.revokes() != 1 || w.alive("tang") {
+			t.Fatalf("%d revocations", w.revokes())
+		}
+		w.mustNotLeak()
+	})
+}

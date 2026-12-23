@@ -109,7 +109,8 @@ func TestWhatWaitsWhereTheAppIsNotInstalledSaysSo(t *testing.T) {
 		f, _, inst := siteFx(t, a)
 		a.fake.AppPerms = creationOnly()
 		_, full := stuckAt(t, a, f, "Alpha")
-		putSite(f.root, siteInstall(t, a, "second-gh")).want(t, 200, "")
+		second := siteInstall(t, a, "second-gh")
+		putSite(f.root, second).want(t, 200, "")
 		a.fake.DeleteRepo(full)
 		a.fake.DeleteRepo(full + "-assets")
 		a.fake.Uninstall(inst, "storage-gh-owner")
@@ -128,13 +129,28 @@ func TestWhatWaitsWhereTheAppIsNotInstalledSaysSo(t *testing.T) {
 			deliverGitHub(t, a, e)
 		}
 		look() // the target knows it
-		// Installed there again, GitHub can say that they are gone.
+		// Installed there again is not enough: the old target is still at the installation that is gone.
+		again := a.fake.Install("storage-gh", "all")
+		for _, e := range a.fake.Events() {
+			deliverGitHub(t, a, e)
+		}
+		look()
+		// Set once more as the site's target it is asked, and GitHub can say that they are gone. Then the
+		// other organization can be the target again.
 		a.clock.Advance(time.Minute)
-		putSite(f.root, a.fake.Install("storage-gh", "all")).want(t, 200, "")
+		putSite(f.root, again).want(t, 200, "")
 		due(t, a)
 		sweep(t, a)
 		if l := toDelete(t, f); len(l) != 0 {
 			t.Fatalf("%v", l)
+		}
+		a.clock.Advance(time.Minute)
+		putSite(f.root, second).want(t, 200, "")
+		due(t, a)
+		sweep(t, a)
+		g := f.root.do("GET", sitePath, nil).want(t, 200, "")
+		if tg := targetOf(t, g); tg["owner"] != "second-gh" || tg["state"] != "ok" || len(toDelete(t, f)) != 0 {
+			t.Fatalf("%s", g.raw)
 		}
 	})
 }
