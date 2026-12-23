@@ -5,7 +5,7 @@
 // URL. Nothing here ever contacts the real GitHub.
 //
 // The failures the real one has are switches on the Fake: a name already taken,
-// an App without the Administration permission, an installation of "selected
+// an App without the permission to create repositories, an installation of "selected
 // repositories" that does not take new repositories by itself, a repository
 // that is "not found" for its first few Git requests, a rate limit with a reset
 // time, and expired or revoked refresh tokens.
@@ -1562,8 +1562,14 @@ func (f *Fake) listCommits(w http.ResponseWriter, p principal, owner, name strin
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	rp := f.repos[strings.ToLower(owner+"/"+name)]
-	if rp == nil || p.kind != "installation" || !f.reaches(f.installs[p.inst.install], rp) {
+	switch {
+	case rp == nil,
+		p.kind == "installation" && !f.reaches(f.installs[p.inst.install], rp),
+		p.kind == "user" && rp.Private && !f.canPush(p.login, rp):
 		apiError(w, 404, "Not Found")
+		return
+	case p.kind == "installation" && p.inst.perms["contents"] == "":
+		apiError(w, 403, "Resource not accessible by integration")
 		return
 	}
 	if f.emptyLocked(rp) {
@@ -1628,10 +1634,6 @@ func (f *Fake) createRepo(w http.ResponseWriter, r *http.Request, p principal, o
 			apiError(w, 403, "Resource not accessible by integration")
 			return
 		}
-		if in := f.installOfLocked(owner); f.PersonalNeedsInstall && in != nil && in.Perms != nil && in.Perms["administration"] != "write" {
-			apiError(w, 403, "Resource not accessible by integration")
-			return
-		}
 	case org == "":
 		apiError(w, 403, "Resource not accessible by integration")
 		return
@@ -1648,11 +1650,20 @@ func (f *Fake) createRepo(w http.ResponseWriter, r *http.Request, p principal, o
 			apiError(w, 404, "Not Found")
 			return
 		}
-		if p.inst.perms["administration"] != "write" {
+		if !mayCreate(p.inst.perms) {
 			apiError(w, 403, "Resource not accessible by integration")
 			return
 		}
 	case "user":
+		// A user's token has what the App has there.
+		granted := f.AppPerms
+		if in := f.installOfLocked(owner); in != nil && in.Perms != nil {
+			granted = in.Perms
+		}
+		if !mayCreate(granted) {
+			apiError(w, 403, "Resource not accessible by integration")
+			return
+		}
 		if org != "" && (!acc.Org || !acc.Members[strings.ToLower(p.login)]) {
 			apiError(w, 404, "Not Found")
 			return
@@ -1723,6 +1734,12 @@ func (f *Fake) createRepo(w http.ResponseWriter, r *http.Request, p principal, o
 		}
 	}
 	writeJSON(w, 201, f.repoJSON(repo, true))
+}
+
+// mayCreate is GitHub's rule for creating a repository: "Repository creation"
+// or administration.
+func mayCreate(perms map[string]string) bool {
+	return perms["repository_creation"] == "write" || perms["administration"] == "write"
 }
 
 // --- OAuth ---------------------------------------------------------------------------

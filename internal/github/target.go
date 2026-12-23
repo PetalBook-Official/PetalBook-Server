@@ -109,7 +109,7 @@ func (s *Service) reasonErr(reason, format string, a ...any) *connections.Error 
 // VerifyTarget checks that an installation can be a tenant's storage target,
 // in this order: it is one of the tenant's own, on an organisation (else 400
 // with a reason), and, asking GitHub, it is not suspended, it was granted
-// administration and contents write, and a token that makes repositories can
+// "Repository creation" (or administration) and contents write, and a token that makes repositories can
 // be had for it. A failure of the last two is a result (Error), not an error;
 // an error is a refusal of the request, a share of outgoing requests that is
 // spent (429) or GitHub that cannot be reached. Each check spends one request
@@ -278,8 +278,8 @@ func (s *Service) verifyInstalled(ctx context.Context, st *appState, tenant stri
 	case live.Account.Type != "" && live.Account.Type != "Organization":
 		res.Error = store.TargetNotOrganization
 		return res, nil
-	case !hasPermission(live.Permissions, "administration", "write"):
-		res.Error = store.TargetMissingPrefix + "administration"
+	case !hasPermission(live.Permissions, repoCreation, "write"):
+		res.Error = store.TargetMissingPrefix + repoCreation
 		return res, nil
 	case !hasPermission(live.Permissions, "contents", "write"):
 		res.Error = store.TargetMissingPrefix + "contents"
@@ -288,12 +288,11 @@ func (s *Service) verifyInstalled(ctx context.Context, st *appState, tenant stri
 	if live.RepositorySelection == "selected" {
 		res.Warnings = append(res.Warnings, WarnSelectedRepositories)
 	}
-	// What makes a repository: one request's token with administration write
-	// and no repository named.
-	if _, err := st.app.Token(ctx, githubapp.TokenSpec{Installation: id, Perms: map[string]string{"administration": "write"}, Once: true}); err != nil {
+	// What makes a repository: one request's token that creates them.
+	if _, err := creationToken(ctx, st, id, nil); err != nil {
 		switch {
 		case githubapp.IsPermissionRefusal(err):
-			res.Error = store.TargetMissingPrefix + "administration"
+			res.Error = store.TargetMissingPrefix + repoCreation
 			return res, nil
 		case githubapp.IsStatus(err, http.StatusNotFound) && !limited(err):
 			res.Error = store.TargetNotInstalled

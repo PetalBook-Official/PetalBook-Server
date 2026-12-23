@@ -17,16 +17,16 @@ type SiteOrg interface {
 	// OrgRepoBytes is the size the platform reports for the repository, by id,
 	// in bytes (it is never downloaded).
 	OrgRepoBytes(ctx context.Context, p *Plan, repo *Repo) (int64, error)
-	// ListTaggedRepos lists the repositories of the plan's organisation that the
-	// installation reaches and that carry the topic, with their description.
-	ListTaggedRepos(ctx context.Context, p *Plan, topic string) ([]TaggedRepo, error)
+	// ListOrgRepos lists the repositories of the plan's organisation that the
+	// installation reaches, with their description.
+	ListOrgRepos(ctx context.Context, p *Plan) ([]ListedRepo, error)
 	// ReadRepoFile reads one file of a repository's default branch: nil with no
 	// error when there is none.
 	ReadRepoFile(ctx context.Context, p *Plan, repo *Repo, path string) ([]byte, error)
 }
 
-// TaggedRepo is a repository listed by its topic.
-type TaggedRepo struct {
+// ListedRepo is a repository of the organisation as listed.
+type ListedRepo struct {
 	Repo
 	Description string
 }

@@ -60,7 +60,8 @@ func (s *Service) DeleteOrgRepo(ctx context.Context, p *connections.Plan, repo *
 	if err != nil {
 		return err
 	}
-	token, err := s.repoToken(ctx, st, p, nil) // administration write
+	// Deleting takes administration: "Repository creation" does not give it.
+	token, err := s.orgToken(ctx, st, p, map[string]string{"administration": "write"})
 	if err != nil {
 		return err
 	}
@@ -102,8 +103,8 @@ func (s *Service) OrgRepoBytes(ctx context.Context, p *connections.Plan, repo *c
 	return got.Size * 1024, nil
 }
 
-// ListTaggedRepos lists the repositories of the organisation with the topic.
-func (s *Service) ListTaggedRepos(ctx context.Context, p *connections.Plan, topic string) ([]connections.TaggedRepo, error) {
+// ListOrgRepos lists the repositories of the organisation.
+func (s *Service) ListOrgRepos(ctx context.Context, p *connections.Plan) ([]connections.ListedRepo, error) {
 	st, err := s.need(ctx)
 	if err != nil {
 		return nil, err
@@ -112,7 +113,7 @@ func (s *Service) ListTaggedRepos(ctx context.Context, p *connections.Plan, topi
 	if err != nil {
 		return nil, err
 	}
-	var out []connections.TaggedRepo
+	var out []connections.ListedRepo
 	page := 1
 	for n := 0; page > 0 && n < maxOrgPages; n++ {
 		list, next, err := s.c.InstallationRepos(ctx, token, page)
@@ -120,10 +121,10 @@ func (s *Service) ListTaggedRepos(ctx context.Context, p *connections.Plan, topi
 			return nil, s.listError(err)
 		}
 		for _, r := range list {
-			if !strings.EqualFold(r.Owner.Login, p.Owner) || !hasTopic(r.Topics, topic) {
+			if !strings.EqualFold(r.Owner.Login, p.Owner) {
 				continue
 			}
-			out = append(out, connections.TaggedRepo{
+			out = append(out, connections.ListedRepo{
 				Repo:        connections.Repo{ID: r.ID, Owner: r.Owner.Login, Name: r.Name, FullName: r.FullName, HTMLURL: r.HTMLURL, Private: r.Private},
 				Description: r.Description,
 			})
@@ -131,15 +132,6 @@ func (s *Service) ListTaggedRepos(ctx context.Context, p *connections.Plan, topi
 		page = next
 	}
 	return out, nil
-}
-
-func hasTopic(topics []string, want string) bool {
-	for _, t := range topics {
-		if strings.EqualFold(t, want) {
-			return true
-		}
-	}
-	return false
 }
 
 // ReadRepoFile reads a file of the default branch of a repository of the

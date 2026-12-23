@@ -18,7 +18,12 @@ import (
 )
 
 // RequiredPermissions are what the App needs, and the level of each.
-var RequiredPermissions = map[string]string{"administration": "write", "contents": "write", "metadata": "read"}
+var RequiredPermissions = map[string]string{repoCreation: "write", "contents": "write", "metadata": "read"}
+
+// repoCreation is GitHub's "Repository creation" permission. Apps made before
+// it was offered hold administration instead, which also lets them create
+// repositories (hasPermission).
+const repoCreation = "repository_creation"
 
 // AppView is the App's settings as an administrator sees them. No secret is in it.
 type AppView struct {
@@ -69,9 +74,8 @@ type Gap struct {
 
 func missingPermissions(have map[string]string) []string {
 	out := []string{}
-	for _, k := range []string{"administration", "contents", "metadata"} {
-		want, got := RequiredPermissions[k], have[k]
-		if got == "" || (want == "write" && got != "write") {
+	for _, k := range []string{repoCreation, "contents", "metadata"} {
+		if !hasPermission(have, k, RequiredPermissions[k]) {
 			out = append(out, k)
 		}
 	}

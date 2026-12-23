@@ -9,7 +9,7 @@ import (
 )
 
 // Why a target is broken (StateError), as the API shows it. A target that
-// lacks a permission says which: "missing_permission:administration".
+// lacks a permission says which: "missing_permission:repository_creation".
 const (
 	TargetSuspended       = "suspended"
 	TargetNotInstalled    = "not_installed"

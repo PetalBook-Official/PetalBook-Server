@@ -49,15 +49,14 @@ func (i Installation) Suspended() bool { return i.SuspendedAt != nil }
 
 // Repo is a repository.
 type Repo struct {
-	ID            int64    `json:"id"`
-	Name          string   `json:"name"`
-	FullName      string   `json:"full_name"`
-	Private       bool     `json:"private"`
-	DefaultBranch string   `json:"default_branch"`
-	HTMLURL       string   `json:"html_url"`
-	Owner         Account  `json:"owner"`
-	Description   string   `json:"description"`
-	Topics        []string `json:"topics"`
+	ID            int64   `json:"id"`
+	Name          string  `json:"name"`
+	FullName      string  `json:"full_name"`
+	Private       bool    `json:"private"`
+	DefaultBranch string  `json:"default_branch"`
+	HTMLURL       string  `json:"html_url"`
+	Owner         Account `json:"owner"`
+	Description   string  `json:"description"`
 	// Size is what GitHub reports for the repository, in kilobytes.
 	Size        int64 `json:"size"`
 	Permissions struct {
@@ -219,15 +218,6 @@ func (c *Client) ReadFile(ctx context.Context, token, owner, name, path string) 
 		return nil, err
 	}
 	return b, nil
-}
-
-// SetTopics replaces a repository's topics.
-func (c *Client) SetTopics(ctx context.Context, token, owner, name string, topics []string) error {
-	if !validName(owner) || !validName(name) {
-		return errors.New("github: unusable repository name")
-	}
-	_, err := c.bearer(ctx, token, http.MethodPut, "/repos/"+owner+"/"+name+"/topics", nil, map[string][]string{"names": topics}, nil)
-	return err
 }
 
 // RepoIsEmpty says whether a repository has no commit: GitHub answers 409

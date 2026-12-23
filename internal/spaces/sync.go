@@ -333,7 +333,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	created := false
 	contentSuffixed := false
 	if tgt != nil {
-		spec := connections.NewRepoSpec{Name: g.Name, Private: true, Description: g.Description, Topics: targetTopics}
+		spec := connections.NewRepoSpec{Name: g.Name, Private: true, Description: g.Description}
 		if repo, err = m.makeTargetRepo(ctx, gh, tgt, tenantID, spec, tgt.alts(g.Name, stg.ID()), stg.ID(), store.RoleContent); err != nil {
 			return Info{}, err
 		}
@@ -365,8 +365,8 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		}
 		// A reminder the person sees later, so the repository is not forgotten
 		// (each repository that was made: the space's and its attachments').
-		// At a target the server deletes what it just made while it is empty,
-		// and lists the rest to the tenant.
+		// At a target what was made is listed to the tenant instead, and the
+		// next try for the name uses it while it is empty.
 		for _, r := range []*connections.Repo{repo, arepo} {
 			if r == nil || (r == repo && !created) || (r == arepo && !acreated) {
 				continue
@@ -404,7 +404,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	// that a failure of the check names both and the retry can use them.
 	if assetsName != "" && g.Create {
 		if tgt != nil {
-			spec := connections.NewRepoSpec{Name: assetsName, Private: true, Description: tgt.describeAssets(stg.Name(), stg.ID(), tenantID), Topics: targetTopics}
+			spec := connections.NewRepoSpec{Name: assetsName, Private: true, Description: tgt.describeAssets(stg.Name(), stg.ID(), tenantID)}
 			var alts []string
 			if !contentSuffixed { // else the name is as long as it may be
 				alts = tgt.assetsAlts(g.Name, stg.ID())

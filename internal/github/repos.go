@@ -172,9 +172,33 @@ func repoOf(r *githubapp.Repo) *connections.Repo {
 	return &connections.Repo{ID: r.ID, Owner: owner, Name: name, FullName: r.FullName, HTMLURL: r.HTMLURL, Private: r.Private}
 }
 
-// repoToken is the token that makes (or deletes) repositories for the plan: a
-// person's own, or one request's token with administration write on the
-// installation, no repository named. extra are more permissions asked with it.
+// creationToken is one request's token that creates repositories with the
+// installation, no repository named. It asks for "Repository creation", and for
+// administration where the installation has only that. extra are more
+// permissions asked with it.
+func creationToken(ctx context.Context, st *appState, installation int64, extra map[string]string) (string, error) {
+	ask := func(name string) (string, error) {
+		perms := map[string]string{name: "write"}
+		for k, v := range extra {
+			perms[k] = v
+		}
+		return st.app.Token(ctx, githubapp.TokenSpec{Installation: installation, Perms: perms, Once: true})
+	}
+	refused := func(err error) bool {
+		return githubapp.IsPermissionRefusal(err) || (githubapp.IsStatus(err, http.StatusUnprocessableEntity) && !limited(err))
+	}
+	token, err := ask(repoCreation)
+	if err == nil || !refused(err) {
+		return token, err
+	}
+	if old, oerr := ask("administration"); oerr == nil || !refused(oerr) {
+		return old, oerr
+	}
+	return "", err
+}
+
+// repoToken is the token that makes repositories for the plan: a person's own,
+// or creationToken of the installation.
 func (s *Service) repoToken(ctx context.Context, st *appState, p *connections.Plan, extra map[string]string) (string, error) {
 	var err error
 	var token string
@@ -184,16 +208,12 @@ func (s *Service) repoToken(ctx context.Context, st *appState, p *connections.Pl
 			return "", s.tokenError(err)
 		}
 	default:
-		perms := map[string]string{"administration": "write"}
-		for k, v := range extra {
-			perms[k] = v
-		}
-		if token, err = st.app.Token(ctx, githubapp.TokenSpec{Installation: p.InstallationID, Perms: perms, Once: true}); err != nil {
+		if token, err = creationToken(ctx, st, p.InstallationID, extra); err != nil {
 			switch {
 			case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
 				return "", s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 			case githubapp.IsPermissionRefusal(err):
-				return "", s.missingPermission(ctx, st, p.InstallationID, administrationWrite)
+				return "", s.missingPermission(ctx, st, p.InstallationID, creationWrite)
 			case githubapp.IsStatus(err, http.StatusUnprocessableEntity, http.StatusForbidden, http.StatusNotFound) && !limited(err):
 				return "", s.errf(http.StatusForbidden, CodeRefused, "The App is not installed there, or GitHub refused it a token for the installation.")
 			}
@@ -203,9 +223,9 @@ func (s *Service) repoToken(ctx context.Context, st *appState, p *connections.Pl
 	return token, nil
 }
 
-// CreateRepo creates the empty repository the plan describes, with the topics
-// the spec names. A topic that GitHub does not take is not a failure: the
-// repository is there, and its description says the same.
+// CreateRepo creates the empty repository the plan describes. When the name is
+// taken by the empty repository an earlier try of this person left, that one is
+// used.
 func (s *Service) CreateRepo(ctx context.Context, p *connections.Plan, n connections.NewRepoSpec) (*connections.Repo, error) {
 	st, err := s.need(ctx)
 	if err != nil {
@@ -227,55 +247,103 @@ func (s *Service) CreateRepo(ctx context.Context, p *connections.Plan, n connect
 		err = create(token)
 	}
 	if err != nil {
-		return nil, s.createError(ctx, p, err)
+		cerr := s.createError(ctx, p, err)
+		var ce *connections.Error
+		if errors.As(cerr, &ce) && ce.Code == CodeNameTaken {
+			left, lerr := s.reuseLeftover(ctx, p, n)
+			if lerr != nil {
+				return nil, lerr
+			}
+			if left != nil {
+				return left, nil
+			}
+		}
+		return nil, cerr
 	}
 	s.forgetNoApp(p.Owner) // it worked: the App is there
-	repo := repoOf(r)
-	if len(n.Topics) > 0 {
-		owner, name, _ := strings.Cut(r.FullName, "/")
-		if terr := s.c.SetTopics(ctx, token, owner, name, n.Topics); terr != nil {
-			s.log.Warn("could not set the topics of a new repository", "repo", r.FullName, "error", terr)
-		}
-	}
-	return repo, nil
+	return repoOf(r), nil
 }
 
-// DeleteEmptyRepo deletes a repository the plan's token made a moment ago, only
-// while it still has no commit: false (and no error) when it has one. It is the
-// clean-up of a failed creation, never a way to remove a repository of anyone's.
-func (s *Service) DeleteEmptyRepo(ctx context.Context, p *connections.Plan, repo *connections.Repo) (bool, error) {
+// reuseLeftover is the repository at the name the plan and spec ask for when it
+// is one this server made for this person in a try that failed (their reminder
+// of it), is still empty and no space follows it; nil when there is none. Taking
+// the reminder makes it this try's alone.
+func (s *Service) reuseLeftover(ctx context.Context, p *connections.Plan, n connections.NewRepoSpec) (*connections.Repo, error) {
+	if p.UserID == "" {
+		return nil, nil
+	}
+	q := s.opt.Store.Q()
+	left, err := store.ListRepoLeftovers(ctx, q, s.id, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range left {
+		if !strings.EqualFold(l.FullName, p.Owner+"/"+n.Name) {
+			continue
+		}
+		repo, err := s.EmptyRepo(ctx, p, &connections.Repo{ID: l.RepoID, FullName: l.FullName}, n.Private)
+		if err != nil || repo == nil {
+			return nil, err
+		}
+		inUse, err := store.RepoInUse(ctx, q, s.id, repo.ID, s.RepoURL(repo.Owner, repo.Name), "", "")
+		if err != nil || inUse {
+			return nil, err
+		}
+		if took, err := store.DeleteRepoLeftover(ctx, q, s.id, p.UserID, repo.ID); err != nil || !took {
+			return nil, err
+		}
+		return repo, nil
+	}
+	return nil, nil
+}
+
+// EmptyRepo is the repository repo names (by name and id) as it is now, when it
+// is in the plan's account, private as asked and has no commit; nil, with no
+// error, when any of that is not so (see connections.RepoReuser).
+func (s *Service) EmptyRepo(ctx context.Context, p *connections.Plan, repo *connections.Repo, private bool) (*connections.Repo, error) {
 	st, err := s.need(ctx)
 	if err != nil {
-		return false, err
-	}
-	token, err := s.repoToken(ctx, st, p, map[string]string{"contents": "read"})
-	if err != nil {
-		return false, err
+		return nil, err
 	}
 	owner, name, ok := strings.Cut(repo.FullName, "/")
 	if !ok || !strings.EqualFold(owner, p.Owner) {
-		return false, s.errf(http.StatusBadRequest, CodeInvalid, "That repository is not in %s.", p.Owner)
+		return nil, nil
 	}
-	// GitHub deletes by name only: the repository at the name must still be the
-	// one that was made (it could have been deleted and made again by someone).
-	got, err := s.c.GetRepo(ctx, token, owner, name)
+	token, err := s.repoToken(ctx, st, p, map[string]string{"contents": "read"})
 	if err != nil {
-		return false, s.wrap(err)
+		return nil, err
 	}
-	if got.ID != repo.ID {
-		return false, s.errf(http.StatusConflict, CodeRefused, "The repository %s is not the one that was made.", repo.FullName)
+	var got *githubapp.Repo
+	look := func(tok string) error {
+		got = nil
+		r, err := s.c.GetRepo(ctx, tok, owner, name)
+		if err != nil {
+			return err
+		}
+		if r.ID != repo.ID || !strings.EqualFold(r.FullName, repo.FullName) || r.Private != private {
+			return nil
+		}
+		empty, err := s.c.RepoIsEmpty(ctx, tok, owner, name)
+		if err != nil || !empty {
+			return err
+		}
+		got = r
+		return nil
 	}
-	empty, err := s.c.RepoIsEmpty(ctx, token, owner, name)
-	if err != nil {
-		return false, s.wrap(err)
+	if p.Via == ViaUser {
+		err = s.asUser(ctx, p.UserID, &token, look)
+	} else {
+		err = look(token)
 	}
-	if !empty {
-		return false, nil
+	switch {
+	case githubapp.IsStatus(err, http.StatusNotFound) && !limited(err):
+		return nil, nil
+	case err != nil:
+		return nil, s.userFailed(err)
+	case got == nil:
+		return nil, nil
 	}
-	if err := s.c.DeleteRepo(ctx, token, owner, name); err != nil {
-		return false, s.wrap(err)
-	}
-	return true, nil
+	return repoOf(got), nil
 }
 
 // tokenError maps what UserToken fails with.
@@ -309,7 +377,7 @@ func (s *Service) createError(ctx context.Context, p *connections.Plan, err erro
 			if st, serr := s.need(ctx); serr == nil {
 				switch {
 				case p.Via == ViaApp: // the installation's token may not create it
-					return s.missingPermission(ctx, st, p.InstallationID, administrationWrite)
+					return s.missingPermission(ctx, st, p.InstallationID, creationWrite)
 				case p.Org != "":
 					// The person's own token, refused in an organisation: the App may not
 					// be installed there (then it is not a permission the App lacks), or
@@ -322,7 +390,7 @@ func (s *Service) createError(ctx context.Context, p *connections.Plan, err erro
 						e.InstallURL = installURL(st.rec.HTMLURL)
 						return e
 					case ierr == nil:
-						return s.missingPermission(ctx, st, p.InstallationID, administrationWrite)
+						return s.missingPermission(ctx, st, p.InstallationID, creationWrite)
 					}
 				default:
 					// The person's own account: a user's token reaches only the accounts the App is installed on.
@@ -333,7 +401,7 @@ func (s *Service) createError(ctx context.Context, p *connections.Plan, err erro
 						e.InstallURL = installURL(st.rec.HTMLURL)
 						return e
 					case ierr == nil:
-						return s.missingPermission(ctx, st, 0, administrationWrite)
+						return s.missingPermission(ctx, st, 0, creationWrite)
 					}
 				}
 			}
@@ -351,14 +419,18 @@ func (s *Service) createError(ctx context.Context, p *connections.Plan, err erro
 // --- the credential of a space --------------------------------------------------------
 
 var (
-	contentsWrite       = map[string]string{"contents": "write"}
-	administrationWrite = map[string]string{"administration": "write"}
+	contentsWrite = map[string]string{"contents": "write"}
+	creationWrite = map[string]string{repoCreation: "write"}
 )
 
 // hasPermission reports whether a set of granted permissions holds one at
-// least at the level wanted.
+// least at the level wanted. Administration write also serves for "Repository
+// creation".
 func hasPermission(have map[string]string, name, want string) bool {
 	got := have[name]
+	if name == repoCreation && got != "write" && have["administration"] == "write" {
+		got = "write"
+	}
 	return got != "" && (want != "write" || got == "write")
 }
 

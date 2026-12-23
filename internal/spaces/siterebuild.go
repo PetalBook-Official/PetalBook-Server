@@ -3,9 +3,9 @@ package spaces
 // Rebuilding spaces from the site's storage organisation (3.6, docs/api.md
 // "The repository knows its space"). The repositories there carry their own
 // identity (.petalbook/space.yml has the space's id and tenant, the description
-// and the topic say them again), so that if the server's data is lost the spaces
+// say them again), so that if the server's data is lost the spaces
 // can be made again. The rebuild is a job of a site administrator: it lists the
-// organisation's repositories that carry the topic petalbook and, for each one
+// organisation's repositories that carry such a description and, for each one
 // whose space id the server does not know, makes the space again from the
 // repository (its pages and history; its attachment repository when there is
 // one), in the tenant its space.yml names, or in the default tenant when that
@@ -176,12 +176,12 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 	if err := m.takeOutbound(ctx, store.DefaultTenantID); err != nil {
 		return res, err
 	}
-	listed, err := so.ListTaggedRepos(ctx, plan, targetTopics[0])
+	listed, err := so.ListOrgRepos(ctx, plan)
 	if err != nil {
 		return res, err
 	}
 	type pair struct {
-		content, assets *connections.TaggedRepo
+		content, assets *connections.ListedRepo
 		id              repoIdentity
 	}
 	byID := map[string]*pair{}
@@ -190,11 +190,20 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 		r := &listed[i]
 		id, ok := identityOfDescription(r.Description)
 		if !ok {
-			continue // a repository of another kind that carries the topic
+			continue // a repository of another kind
 		}
 		if !id.assets {
 			// The file says it again, and is what the server trusts first.
-			if b, err := so.ReadRepoFile(ctx, plan, &r.Repo, ".petalbook/space.yml"); err == nil && len(b) > 0 {
+			b, err := so.ReadRepoFile(ctx, plan, &r.Repo, ".petalbook/space.yml")
+			if err == nil && len(b) == 0 {
+				// A repository a failed try left empty is no space.
+				if ru, ok := so.(connections.RepoReuser); ok {
+					if empty, eerr := ru.EmptyRepo(ctx, plan, &r.Repo, r.Private); eerr == nil && empty != nil {
+						continue
+					}
+				}
+			}
+			if err == nil && len(b) > 0 {
 				var y spaceYML
 				if yaml.Unmarshal(b, &y) == nil {
 					if y.ID != "" {
@@ -223,6 +232,20 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 			pr.assets = r
 		} else {
 			pr.content, pr.id = r, id
+		}
+	}
+	// An attachment repository a later try used again keeps the description of
+	// the try that made it: it is found by its name, the space's with -assets.
+	for _, sid := range order {
+		pr := byID[sid]
+		if pr.content != nil || pr.assets == nil {
+			continue
+		}
+		for _, other := range byID {
+			if other.content != nil && other.assets == nil && strings.EqualFold(other.content.FullName+"-assets", pr.assets.FullName) {
+				other.assets = pr.assets
+				break
+			}
 		}
 	}
 	sort.Strings(order)
@@ -260,7 +283,7 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 	return res, nil
 }
 
-func assetsOf(r *connections.TaggedRepo) *connections.Repo {
+func assetsOf(r *connections.ListedRepo) *connections.Repo {
 	if r == nil {
 		return nil
 	}

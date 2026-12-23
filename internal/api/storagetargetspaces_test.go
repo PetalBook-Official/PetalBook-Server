@@ -48,7 +48,7 @@ func TestASpaceIsMadeAtTheTenantsTargetWithItsIdentity(t *testing.T) {
 		if !strings.Contains(repo.Desc, id) || !strings.Contains(repo.Desc, f.tenB) || !strings.Contains(repo.Desc, "Acme Notes!") {
 			t.Fatalf("the description %q", repo.Desc)
 		}
-		if tp := a.fake.Topics("acme-gh/n-acme-notes"); len(tp) != 1 || tp[0] != "petalbook" {
+		if tp := a.fake.Topics("acme-gh/n-acme-notes"); tp != nil {
 			t.Fatalf("topics %v", tp)
 		}
 		yml := showOnRemote(t, a, "acme-gh/n-acme-notes", ".petalbook/space.yml")
@@ -92,54 +92,62 @@ func TestASpaceIsMadeAtTheTenantsTargetWithItsIdentity(t *testing.T) {
 	})
 }
 
-func TestACreationThatFailsDeletesOnlyTheEmptyRepositoryItMade(t *testing.T) {
+func TestTheEmptyRepositoryOfAFailedCreationIsUsedAgain(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
-		// The attachment repository is refused: the space's own, empty and made
-		// in this request, is deleted, and nothing stays.
-		a.fake.FailCreate = func(owner, name string) int {
+		a.fake.AppPerms = map[string]string{"repository_creation": "write", "contents": "write", "metadata": "read"}
+		noAssets := func(owner, name string) int {
 			if strings.HasSuffix(name, "-assets") {
 				return 500
 			}
 			return 0
 		}
-		mkAtTarget(f.memB, "Alpha").want(t, 502, "")
-		if a.fake.RepoByName("acme-gh/alpha") != nil {
-			t.Fatal("the empty repository made by the failed request was kept")
+		left := func() []any {
+			return targetOf(t, f.admB.do("GET", tpath(f.tenB), nil).want(t, 200, ""))["leftovers"].([]any)
 		}
+		// The attachment repository is refused: the space's own, empty and made
+		// in this request, is kept and listed; nothing is deleted.
+		a.fake.FailCreate = noAssets
+		mkAtTarget(f.memB, "Alpha").want(t, 502, "")
 		a.fake.FailCreate = nil
-		g := targetOf(t, f.admB.do("GET", tpath(f.tenB), nil).want(t, 200, ""))
-		if g["spaces"] != float64(0) || len(g["leftovers"].([]any)) != 0 {
-			t.Fatalf("%v", g)
+		repo := a.fake.RepoByName("acme-gh/alpha")
+		if repo == nil {
+			t.Fatal("the repository was deleted")
+		}
+		if lo := left(); len(lo) != 1 || lo[0].(map[string]any)["fullName"] != "acme-gh/alpha" {
+			t.Fatalf("%v", lo)
 		}
 		if n := countTargetRepos(t, a, "made"); n != 0 {
 			t.Fatalf("%d repositories still marked as made", n)
 		}
-		// When GitHub refuses the deletion, the repository is kept and listed.
-		a.fake.FailCreate = func(owner, name string) int {
-			if strings.HasSuffix(name, "-assets") {
-				return 500
-			}
-			return 0
+		// The next try has it, under its name, and it is the space's.
+		a.clock.Advance(time.Hour)
+		mkAtTarget(f.memB, "Alpha").want(t, 201, "")
+		if got := a.fake.RepoByName("acme-gh/alpha"); got == nil || got.ID != repo.ID {
+			t.Fatalf("%+v", got)
 		}
-		a.fake.FailDelete = func(owner, name string) int { return 403 }
+		if showOnRemote(t, a, "acme-gh/alpha", ".petalbook/space.yml") == "" || len(left()) != 0 || countTargetRepos(t, a, "used") != 2 {
+			t.Fatalf("leftovers %v", left())
+		}
+		// A left repository that has a commit by now is not used.
+		a.fake.FailCreate = noAssets
+		a.clock.Advance(time.Hour)
 		mkAtTarget(f.memB, "Beta").want(t, 502, "")
-		if a.fake.RepoByName("acme-gh/beta") == nil {
-			t.Fatal("the repository is gone though its deletion was refused")
+		a.fake.FailCreate = nil
+		bare := a.fake.BareDir("acme-gh/beta")
+		rg(t, bare, "fetch", "-q", a.fake.BareDir("acme-gh/alpha"), "main:main")
+		a.clock.Advance(time.Hour)
+		id := mkAtTarget(f.memB, "Beta").want(t, 201, "").body["id"].(string)
+		if a.fake.RepoByName("acme-gh/beta-"+strings.ToLower(id[len(id)-6:])) == nil || len(left()) != 1 {
+			t.Fatalf("a repository with content was used: %v", left())
 		}
-		g = targetOf(t, f.admB.do("GET", tpath(f.tenB), nil).want(t, 200, ""))
-		lo := g["leftovers"].([]any)
-		if len(lo) != 1 || lo[0].(map[string]any)["fullName"] != "acme-gh/beta" {
-			t.Fatalf("%v", g)
-		}
-		a.fake.FailCreate, a.fake.FailDelete = nil, nil
 		// A repository that was there already is never touched, whatever happens.
-		a.fake.AddRepo("acme-gh", "gamma", false)
-		a.fake.AddRepo("acme-gh", "delta", false)
+		a.fake.AddRepo("acme-gh", "gamma", true)
+		a.fake.AddRepo("acme-gh", "delta", true)
 		a.clock.Advance(time.Hour)
 		before := mkAtTarget(f.memB, "Gamma").want(t, 201, "").body["id"].(string)
-		if a.fake.RepoByName("acme-gh/gamma") == nil || a.fake.RepoByName("acme-gh/gamma-"+strings.ToLower(before[len(before)-6:])) == nil {
+		if a.fake.RepoByName("acme-gh/gamma-"+strings.ToLower(before[len(before)-6:])) == nil {
 			t.Fatal("the taken name was not worked around")
 		}
 		// Both names taken: 502 storage_target_error, and neither is touched.
@@ -149,9 +157,13 @@ func TestACreationThatFailsDeletesOnlyTheEmptyRepositoryItMade(t *testing.T) {
 			}
 			return 0
 		}
+		a.clock.Advance(time.Hour)
 		mkAtTarget(f.memB, "Delta").want(t, 502, "storage_target_error")
 		if a.fake.RepoByName("acme-gh/delta") == nil {
 			t.Fatal("a repository that was there before was deleted")
+		}
+		if a.fake.Count("DELETE", "/repos/") != 0 || a.fake.Topics("acme-gh/alpha") != nil {
+			t.Fatal("something was deleted, or topics were set")
 		}
 	})
 }

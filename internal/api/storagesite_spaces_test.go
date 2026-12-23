@@ -31,7 +31,7 @@ func TestTheSiteRepositoriesAreNamedFromTheOwnerAndTheSpace(t *testing.T) {
 		if want := fmt.Sprintf(`PetalBook space "Acme Notes!" (%s, tenant %s)`, id, f.tenB); repo.Desc != want {
 			t.Fatalf("the description %q, want %q", repo.Desc, want)
 		}
-		if tp := a.fake.Topics(full); len(tp) != 1 || tp[0] != "petalbook" {
+		if tp := a.fake.Topics(full); tp != nil {
 			t.Fatalf("topics %v", tp)
 		}
 		yml := showOnRemote(t, a, full, ".petalbook/space.yml")
@@ -43,7 +43,7 @@ func TestTheSiteRepositoriesAreNamedFromTheOwnerAndTheSpace(t *testing.T) {
 			t.Fatalf("the remote's credential: %v", cr)
 		}
 		ar := a.fake.RepoByName(full + "-assets")
-		if ar == nil || !ar.Private || a.fake.Topics(full + "-assets")[0] != "petalbook" {
+		if ar == nil || !ar.Private || a.fake.Topics(full+"-assets") != nil {
 			t.Fatalf("no attachment repository: %+v", ar)
 		}
 		// The remote says where it is, and the row says "site".
@@ -176,7 +176,7 @@ func TestASpaceMovesIntoTheSiteOrganisationAndItsQuotaIsCheckedFirst(t *testing.
 			t.Fatal("the repository was not made in the site's organization")
 		}
 		repo := a.fake.RepoByName(full)
-		if want := fmt.Sprintf(`PetalBook space "Notes" (%s, tenant %s)`, sid, f.tenB); repo.Desc != want || a.fake.Topics(full)[0] != "petalbook" || !repo.Private {
+		if want := fmt.Sprintf(`PetalBook space "Notes" (%s, tenant %s)`, sid, f.tenB); repo.Desc != want || a.fake.Topics(full) != nil || !repo.Private {
 			t.Fatalf("%q %v", repo.Desc, a.fake.Topics(full))
 		}
 		if got, want := rg(t, a.fake.BareDir(full), "rev-parse", "main"), rg(t, cloneDir(a, sid), "rev-parse", "HEAD"); got != want {

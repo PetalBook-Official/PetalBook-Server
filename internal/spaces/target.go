@@ -22,9 +22,8 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// targetTopics are the topics of the repositories made at a target: with the
-// description and .petalbook/space.yml they say what a repository is, whatever
-// becomes of the server's data.
+// targetTopics is not set on any repository (the description and
+// .petalbook/space.yml say what a repository is); storagemove.go still names it.
 var targetTopics = []string{"petalbook"}
 
 // madeSweepAfter is how long a repository stays "made" before it is no longer
@@ -287,9 +286,17 @@ func (m *Manager) makeTargetRepo(ctx context.Context, gh connections.Provider, t
 		}
 		repo, err = gh.CreateRepo(ctx, tgt.plan, spec)
 		var ce *connections.Error
-		if err != nil && attempt < len(alts) && alts[attempt] != "" && errors.As(err, &ce) && ce.Code == connections.CodeNameTaken {
-			spec.Name = alts[attempt]
-			continue
+		if err != nil && errors.As(err, &ce) && ce.Code == connections.CodeNameTaken {
+			left, lerr := m.reuseTargetRepo(ctx, gh, tgt, tenant, spec, role)
+			if lerr != nil {
+				return nil, lerr
+			}
+			if left != nil {
+				repo, err = left, nil
+			} else if attempt < len(alts) && alts[attempt] != "" {
+				spec.Name = alts[attempt]
+				continue
+			}
 		}
 		break
 	}
@@ -305,28 +312,54 @@ func (m *Manager) makeTargetRepo(ctx context.Context, gh connections.Provider, t
 	return repo, nil
 }
 
-// dropMadeRepo is the clean-up of a repository this request made at the target:
-// it is deleted only while it is still empty, and its record goes with it; any
-// other (a commit was pushed, the platform refused, the tenant's share of calls
-// is spent) is kept, and listed to the tenant as left. Never another
-// repository: nothing here names one that was not just made.
-func (m *Manager) dropMadeRepo(ctx context.Context, gh connections.Provider, tgt *atTarget, tenant string, repo *connections.Repo) {
+// reuseTargetRepo is the repository at the name the spec asks for when the
+// target lists it as left by a failed try (so this server made it, at this
+// target), it is still empty and no space follows it; nil when there is none.
+// Taking it off the list makes it this try's alone.
+func (m *Manager) reuseTargetRepo(ctx context.Context, gh connections.Provider, tgt *atTarget, tenant string, spec connections.NewRepoSpec, role string) (*connections.Repo, error) {
+	ru, ok := gh.(connections.RepoReuser)
+	if !ok {
+		return nil, nil
+	}
+	q := m.opt.Store.Q()
+	left, err := store.ListTargetLeftovers(ctx, q, tgt.t.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range left {
+		if l.Role != role || !strings.EqualFold(l.FullName, tgt.plan.Owner+"/"+spec.Name) {
+			continue
+		}
+		if err := m.takeOutbound(ctx, tenant); err != nil {
+			return nil, err
+		}
+		repo, err := ru.EmptyRepo(ctx, tgt.plan, &connections.Repo{ID: l.RepoID, FullName: l.FullName}, spec.Private)
+		if err != nil {
+			return nil, err
+		}
+		if repo == nil {
+			continue
+		}
+		inUse, err := store.RepoInUse(ctx, q, tgt.t.ProviderID, repo.ID, gh.RepoURL(repo.Owner, repo.Name), "", "")
+		if err != nil || inUse {
+			return nil, err
+		}
+		took, err := store.ClaimLeftTargetRepo(ctx, q, tgt.t.ID, repo.ID, m.opt.Now())
+		if err != nil || !took {
+			return nil, err
+		}
+		return repo, nil
+	}
+	return nil, nil
+}
+
+// dropMadeRepo is the clean-up of a repository a failed request made (or took)
+// at the target: nothing is deleted; it is listed to the tenant as left, and the
+// next try for the name uses it while it is still empty.
+func (m *Manager) dropMadeRepo(ctx context.Context, _ connections.Provider, tgt *atTarget, _ string, repo *connections.Repo) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	q := m.opt.Store.Q()
-	if rm, ok := gh.(connections.RepoRemover); ok && m.takeOutbound(ctx, tenant) == nil {
-		deleted, err := rm.DeleteEmptyRepo(ctx, tgt.plan, repo)
-		switch {
-		case err == nil && deleted:
-			if ferr := store.ForgetTargetRepo(ctx, q, tgt.t.ID, repo.ID); ferr != nil {
-				m.log.Warn("could not forget a repository deleted after a failed space", "repo", repo.FullName, "error", ferr)
-			}
-			return
-		case err != nil:
-			m.log.Warn("could not delete the repository a failed space made", "repo", repo.FullName, "error", err)
-		}
-	}
-	if err := store.LeaveTargetRepo(ctx, q, tgt.t.ID, repo.ID); err != nil {
+	if err := store.LeaveTargetRepo(ctx, m.opt.Store.Q(), tgt.t.ID, repo.ID); err != nil {
 		m.log.Warn("could not list a repository left by a failed space", "repo", repo.FullName, "error", err)
 	}
 }
@@ -357,8 +390,7 @@ func (m *Manager) sweepTargetReposEvery(every time.Duration) {
 
 // SweepTargetRepos lists as left the repositories that were made at a target
 // more than ten minutes ago and that no space has (the request that made them
-// ended without finishing). Nothing is deleted: the server deletes only what
-// the request that made it finds empty.
+// ended without finishing). Nothing is deleted.
 func (m *Manager) SweepTargetRepos(ctx context.Context) (int, error) {
 	if m.single != nil {
 		return 0, nil
@@ -373,7 +405,7 @@ func (m *Manager) SweepTargetRepos(ctx context.Context) (int, error) {
 // repository, its attachment repository when storage.assets says, the
 // credential, the first connection, and the one transaction that records it all.
 // The space is never visible unless every step worked, and a repository that
-// the request made and a failure left empty is deleted again.
+// the request made and a failure left is listed, to be used again.
 func (m *Manager) CreateAtTarget(ctx context.Context, userID, name, inbox string) (Info, error) {
 	if m.single != nil {
 		return Info{}, ErrNotFound

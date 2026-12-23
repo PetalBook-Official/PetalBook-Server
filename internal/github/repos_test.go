@@ -646,7 +646,7 @@ func TestMissingPermissionIsToldApartFromANotReachedRepository(t *testing.T) {
 		}
 		// Creating a repository without the Administration permission names it.
 		w.f.AppPerms = map[string]string{"contents": "write", "metadata": "read"}
-		if _, _, err = create(t, w, "M1", "kazuhahub", "wiki3"); code(err) != "app_missing_permission" || strings.Join(missing(err), ",") != "administration" {
+		if _, _, err = create(t, w, "M1", "kazuhahub", "wiki3"); code(err) != "app_missing_permission" || strings.Join(missing(err), ",") != "repository_creation" {
 			t.Fatalf("create: %v (%s) %v", err, code(err), missing(err))
 		}
 	})

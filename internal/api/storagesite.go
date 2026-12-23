@@ -349,7 +349,7 @@ func (s *server) planRebuildSite(c *call) (confirmPlan, bool) {
 // siteRebuild answers POST …/site-target/rebuild: with the confirmation
 // (POST /api/admin/confirm {"action": "rebuild_site"}, its token as "confirm" in
 // the body), 202 with the job that makes again, from the organisation's
-// repositories that carry the topic petalbook, every space the server does not
+// repositories whose description says a space, every space the server does not
 // know, owned by the administrator who asked.
 func (s *server) siteRebuild(c *call) {
 	var req struct {

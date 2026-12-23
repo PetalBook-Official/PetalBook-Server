@@ -13,7 +13,7 @@ const (
 	TargetRepoMade     = "made"     // the platform made it; no space has it yet
 	TargetRepoUsed     = "used"     // a space follows it
 	TargetRepoReleased = "released" // its space was purged: the repository is kept, untouched
-	TargetRepoLeft     = "left"     // a failed creation could not delete it: the tenant is told
+	TargetRepoLeft     = "left"     // a failed creation left it: the tenant is told, a later try may take it
 	// TargetRepoBehind: a space moved out of the site's organisation and left
 	// it there; the server deletes it once recycle.days have passed and no space
 	// points to it.
@@ -81,6 +81,18 @@ func LeaveTargetRepo(ctx context.Context, q Q, targetID string, repoID int64) er
 	_, err := q.Exec(ctx, `UPDATE storage_target_repos SET state = ? WHERE target_id = ? AND repo_id = ? AND state = ?`,
 		TargetRepoLeft, targetID, repoID, TargetRepoMade)
 	return err
+}
+
+// ClaimLeftTargetRepo takes a repository listed as left for a new try: it is
+// "made" again, as of now. False when it is not listed as left any more.
+func ClaimLeftTargetRepo(ctx context.Context, q Q, targetID string, repoID int64, now time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE storage_target_repos SET state = ?, created = ? WHERE target_id = ? AND repo_id = ? AND state = ?`,
+		TargetRepoMade, ms(now), targetID, repoID, TargetRepoLeft)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // ReleaseTargetRepos marks the repositories of a space purged as released.

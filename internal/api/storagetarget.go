@@ -157,9 +157,9 @@ type storageTargetResp struct {
 	Updated   string   `json:"updated"`
 	Warnings  []string `json:"warnings,omitempty"`
 	// Leftovers are repositories made at the target for a space that was not
-	// made, and kept: the server deletes only an empty repository its own
-	// failed request made, so what it could not is listed here for the
-	// organisation to deal with on GitHub.
+	// made, and kept: a failed creation deletes nothing. A later try for the
+	// same name uses one that is still empty; the rest is for the organisation
+	// to deal with on GitHub.
 	Leftovers []targetLeftoverResp `json:"leftovers"`
 }
 

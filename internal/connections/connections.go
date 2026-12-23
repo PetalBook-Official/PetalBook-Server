@@ -312,15 +312,16 @@ type NewRepoSpec struct {
 	Name        string
 	Private     bool
 	Description string
-	// Topics are set on the repository when it is made (best effort).
+	// Topics are not set by any provider.
 	Topics []string
 }
 
-// RepoRemover is a provider that can delete the empty repository a plan's
-// token has just made, for the clean-up of a failed creation: it deletes only
-// while the repository has no commit (deleted false, no error, when it has).
-type RepoRemover interface {
-	DeleteEmptyRepo(ctx context.Context, p *Plan, repo *Repo) (deleted bool, err error)
+// RepoReuser is a provider that can say whether a repository made in a try
+// that failed is still there and empty, to be used again: the repository repo
+// names (by name and id) when it is in the plan's account, private as asked and
+// has no commit; nil, with no error, when not.
+type RepoReuser interface {
+	EmptyRepo(ctx context.Context, p *Plan, repo *Repo, private bool) (*Repo, error)
 }
 
 // ErrNoHookPermission: the credential may not make or delete webhooks on the
