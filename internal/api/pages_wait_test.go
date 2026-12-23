@@ -19,7 +19,7 @@ import (
 // the site may be taken down: what was built before that is not pushed.
 func TestWhatWasBuiltBeforeTheTargetWentIsNotPushed(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"another space has it", "taken down"} {
+	for _, how := range []string{"another space has it", "another space has it, the first moved to another branch", "taken down"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			var arm atomic.Bool
@@ -60,7 +60,11 @@ func TestWhatWasBuiltBeforeTheTargetWentIsNotPushed(t *testing.T) {
 					}
 					return
 				}
-				e.put(t, nil, nil).want(t, 200, "")
+				if how == "another space has it" {
+					e.put(t, nil, nil).want(t, 200, "")
+				} else {
+					e.put(t, e.target(map[string]any{"branch": "other"}), map[string]any{"index": true}).want(t, 200, "")
+				}
 				eventually(t, "the removal", func() bool { return e.files()["alpha/index.html"] == nil })
 				b.put(t, b.target(nil), map[string]any{"index": true}).want(t, 200, "")
 				id := mkPage(t, b.owner, b.sid, "Gamma", "text", nil)
@@ -95,7 +99,7 @@ func TestAttachmentsThatLeaveTheCacheWhileSending(t *testing.T) {
 	var dropped sync.Map
 	o := bucketOpts()
 	p := pagesOpts(func(o *api.Options) {
-		o.PagesFetchBudget = time.Nanosecond
+		o.PagesFetchBudget = time.Hour // spent by no wait before the sending
 		o.PagesReadFault = func(rel string) error {
 			if evict.Load() {
 				if _, before := dropped.LoadOrStore(rel, true); !before {
@@ -142,7 +146,7 @@ func TestAttachmentsThatLeaveTheCacheWhileSending(t *testing.T) {
 			setBody(t, e, id, text)
 			return id
 		}
-		one, two := with("One"), with("Two")
+		one := with("One")
 		publish := func(id string) {
 			e.owner.do("PUT", "/api/spaces/"+e.sid+"/pages/"+id+"/publish", map[string]any{"publish": true}).want(t, 200, "")
 		}
@@ -156,7 +160,10 @@ func TestAttachmentsThatLeaveTheCacheWhileSending(t *testing.T) {
 			t.Errorf("the branch was read %d times for 12 pictures", n)
 		}
 
-		down.Store(true)
+		// The bucket goes away when the first picture is sent.
+		two := with("Two")
+		a.h.WaitPublic()
+		drop.Store(func() { down.Store(true); a.mgr.AssetCache().DropSpace(e.sid) })
 		refs = g.Count("getref")
 		publish(two)
 		eventually(t, "the second page", func() bool { return e.files()["two/index.html"] != nil })

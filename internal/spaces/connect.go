@@ -76,6 +76,9 @@ func (m *Manager) onlyOurs(ctx context.Context, id, tip, pushed string) error {
 // it.
 func asConnectFailure(err error) error {
 	var ne *gitstore.NetError
+	if !errors.As(err, &ne) && errors.Is(err, context.DeadlineExceeded) {
+		return &space.UnavailableError{Msg: "Connecting took too long and was stopped; try again.", Err: err} // between two commands of Git
+	}
 	if !errors.As(err, &ne) || ne.Kind == gitstore.KindOther && !errors.Is(err, context.Canceled) {
 		return err
 	}

@@ -580,6 +580,9 @@ func (r *Repo) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo,
 	return f, info, nil
 }
 
+// errWaitOver ends a fetch whose reader has no time left to wait.
+var errWaitOver = errors.New("assetrepo: the reader's wait is over")
+
 // openAlone fetches one file's contents on its own and opens them, one such
 // read of the space at a time, so that reads that push each other out of a
 // cache too small for them together are each served in turn.
@@ -587,7 +590,7 @@ func (r *Repo) openAlone(caller context.Context, id string) (*os.File, fs.FileIn
 	// The wait for its turn is part of the wait.
 	wait, waited := FetchWait(caller, batchLimit)
 	defer waited()
-	ctx, cancel := context.WithTimeout(caller, wait)
+	ctx, cancel := context.WithTimeoutCause(caller, wait, errWaitOver)
 	defer cancel()
 	select {
 	case r.alone <- struct{}{}:
@@ -604,6 +607,9 @@ func (r *Repo) openAlone(caller context.Context, id string) (*os.File, fs.FileIn
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
 	if err := r.fetchIDs(ctx, []string{id}); err != nil {
+		if context.Cause(ctx) == errWaitOver {
+			return nil, nil, &space.NotCachedError{Fetching: true}
+		}
 		return nil, nil, &space.NotCachedError{Err: err}
 	}
 	f, fi, err := r.o.Cache.Open(r.o.Space, id)
@@ -824,6 +830,8 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 				}
 			}
 			return nil
+		case context.Cause(ctx) == errWaitOver:
+			return errWaitOver // says nothing of the remote
 		case len(ids) > 1 && timedOut(err):
 			oneByOne = true
 			for _, id := range ids {
@@ -862,6 +870,9 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 		r.markOK()
 	}
 	for _, err := range errs {
+		if context.Cause(ctx) == errWaitOver {
+			break
+		}
 		r.failed(err)
 		break
 	}
