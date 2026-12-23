@@ -88,7 +88,8 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 	return f, st.Size(), "", nil
 }
 
-// PublicAssetID is the content id (Git's name of the blob) and size of the
+// PublicAssetID is the content id (Git's name of the blob) and size (-1 when
+// not known without fetching) of the
 // attachment OpenPublicAsset would read, without fetching it: from the table of
 // the bucket or the attachment repository, as last read from it, or else from
 // the file in the space. false when that cannot be told: the table cannot be
@@ -109,12 +110,12 @@ func (m *Manager) PublicAssetID(ctx context.Context, id, rel string) (blob strin
 			return "", 0, false
 		} else if r != nil && !row.MovedBack() {
 			if info, ok := r.Lookup(below); ok {
-				return info.ID, max(info.Size, 0), true
+				return info.ID, info.Size, true
 			}
 		}
 		if backend != nil {
 			if info, ok := backend.Lookup(below); ok {
-				return info.ID, max(info.Size, 0), true
+				return info.ID, info.Size, true
 			}
 		}
 	}

@@ -593,7 +593,9 @@ func (r *Repo) openAlone(ctx context.Context, id string) (*os.File, fs.FileInfo,
 	if f, fi, err := r.o.Cache.Open(r.o.Space, id); err == nil {
 		return f, fi, nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	wait, waited := FetchWait(ctx, batchLimit)
+	defer waited()
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
@@ -631,7 +633,9 @@ func (r *Repo) ensure(ctx context.Context, id string, size int64) (shared bool, 
 		}
 	}
 	r.fmu.Unlock()
-	timer := time.NewTimer(space.FetchWait)
+	wait, waited := FetchWait(ctx, space.FetchWait)
+	defer waited()
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-f.done:

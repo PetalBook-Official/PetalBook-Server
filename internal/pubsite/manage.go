@@ -348,9 +348,8 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 		// What was pushed to the old target is taken away by the sweep, which does not wait for the new one.
 		s.KickOrphans()
 	}
-	if changed && row.On() {
-		s.PagesNow(ctx, spaceID)
-	} else if row.On() {
+	if row.On() {
+		// Compared again whatever was pushed last: a target turned off and on again may have been emptied.
 		s.PagesForce(ctx, spaceID)
 	}
 	return got, nil

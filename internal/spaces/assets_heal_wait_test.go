@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/store"
 )
 
@@ -80,6 +81,32 @@ func TestFailedOpensDoNotPutTheNextLookOff(t *testing.T) {
 		}
 		if looks < 3 {
 			t.Fatalf("%d looks in five minutes", looks)
+		}
+	})
+}
+
+// The size of an attachment that is not at hand is said to be unknown, not zero.
+func TestTheSizeOfAnAttachmentNotInTheCacheIsNotZero(t *testing.T) {
+	eachStore(t, func(t *testing.T, st *store.Store) {
+		a := newAssetFixture(t, st)
+		a.connectAssets()
+		up, err := a.h.Space.PutAsset(space.Author{}, pageA, "one.txt", []byte("ONE"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.m.AssetCache().DropSpace(a.in.ID)
+		// A table read again from the repository has no sizes.
+		a.h.Release()
+		a.m.Close()
+		b := reopen(t, a)
+		h, err := b.m.Open(ctx, b.user, b.in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		blob, size, ok := b.m.PublicAssetID(ctx, b.in.ID, up.Rel)
+		if !ok || blob == "" || size != -1 {
+			t.Fatal(blob, size, ok)
 		}
 	})
 }

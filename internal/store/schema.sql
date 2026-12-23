@@ -809,6 +809,12 @@ CREATE TABLE pages_files (
   sha    TEXT COLLATE "C" NOT NULL,
   -- 1: the file was in the branch already with this very content; it is never removed.
   adopted BIGINT NOT NULL DEFAULT 0,
+  -- unsure 1: the push that wrote sha is not known to have moved the branch;
+  -- was is the name the path had there before ('' when the push was to add it).
+  -- The next push or removal reads the branch and settles it.
+  unsure BIGINT NOT NULL DEFAULT 0,
+  was    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  size   BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, branch, path)
 );
 

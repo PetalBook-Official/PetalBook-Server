@@ -75,12 +75,17 @@ func PutPagesPush(ctx context.Context, q Q, p PagesPush) error {
 type PagesFile struct {
 	SHA     string
 	Adopted bool
+	// Unsure: the push that wrote SHA is not known to have landed; Was is what
+	// the path held before it ("" for a new one).
+	Unsure bool
+	Was    string
+	Size   int64
 }
 
 // PagesFiles is what the server wrote to a target, by path: its own record, kept
 // here and never read from the branch.
 func PagesFiles(ctx context.Context, q Q, repo, branch string) (map[string]PagesFile, error) {
-	rows, err := q.Query(ctx, `SELECT path, sha, adopted FROM pages_files WHERE repo = ? AND branch = ?`, strings.ToLower(repo), branch)
+	rows, err := q.Query(ctx, `SELECT path, sha, adopted, unsure, was, size FROM pages_files WHERE repo = ? AND branch = ?`, strings.ToLower(repo), branch)
 	if err != nil {
 		return nil, err
 	}
@@ -89,11 +94,11 @@ func PagesFiles(ctx context.Context, q Q, repo, branch string) (map[string]Pages
 	for rows.Next() {
 		var p string
 		var f PagesFile
-		var ad int64
-		if err := rows.Scan(&p, &f.SHA, &ad); err != nil {
+		var ad, un int64
+		if err := rows.Scan(&p, &f.SHA, &ad, &un, &f.Was, &f.Size); err != nil {
 			return nil, err
 		}
-		f.Adopted = ad != 0
+		f.Adopted, f.Unsure = ad != 0, un != 0
 		out[p] = f
 	}
 	return out, rows.Err()
@@ -115,8 +120,9 @@ func SetPagesFiles(ctx context.Context, q Q, repo, branch string, old, now map[s
 			if old[p] == f {
 				continue
 			}
-			if _, err := q.Exec(ctx, `INSERT INTO pages_files(repo, branch, path, sha, adopted) VALUES (?, ?, ?, ?, ?)
-				ON CONFLICT (repo, branch, path) DO UPDATE SET sha = excluded.sha, adopted = excluded.adopted`, repo, branch, p, f.SHA, b2i(f.Adopted)); err != nil {
+			if _, err := q.Exec(ctx, `INSERT INTO pages_files(repo, branch, path, sha, adopted, unsure, was, size) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT (repo, branch, path) DO UPDATE SET sha = excluded.sha, adopted = excluded.adopted, unsure = excluded.unsure, was = excluded.was, size = excluded.size`,
+				repo, branch, p, f.SHA, b2i(f.Adopted), b2i(f.Unsure), f.Was, f.Size); err != nil {
 				return err
 			}
 		}

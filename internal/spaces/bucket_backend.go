@@ -224,7 +224,9 @@ func (b bucketBackend) ensure(ctx context.Context, o store.BucketObject) error {
 		}
 	}
 	t.mu.Unlock()
-	timer := time.NewTimer(space.FetchWait)
+	wait, waited := assetrepo.FetchWait(ctx, space.FetchWait)
+	defer waited()
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-f.done:
