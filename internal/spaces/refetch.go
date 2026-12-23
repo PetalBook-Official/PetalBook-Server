@@ -359,7 +359,6 @@ func (m *Manager) recoverLostGit(ctx context.Context) error {
 			m.log.Error("could not open the directory of a space; the trees set aside stay", "space", id, "error", err)
 			continue
 		}
-		defer disk.Close()
 		var res refetched
 		for _, name := range m.asideTrees(id) {
 			told, err := asideTold(ctx, q, id, name)
@@ -378,11 +377,14 @@ func (m *Manager) recoverLostGit(ctx context.Context) error {
 			res.trees = append(res.trees, asideRef{name, k.Ref, k.Files, k.Unkept})
 		}
 		if len(res.trees) == 0 {
+			disk.Close()
 			continue
 		}
 		// What is kept, now or by a run that was cut short, and the place of the
 		// clone go on the disk before the trees are removed.
-		if err := errors.Join(m.flushRepo(ctx, repo, disk, root, ".git"), syncDir(filepath.Dir(root))); err != nil {
+		err = m.flushRepo(ctx, repo, disk, root, ".git")
+		disk.Close()
+		if err := errors.Join(err, syncDir(filepath.Dir(root))); err != nil {
 			m.log.Error("could not make what was kept of a tree set aside durable; it stays", "space", id, "error", err)
 			continue
 		}
