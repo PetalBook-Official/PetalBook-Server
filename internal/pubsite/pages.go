@@ -1092,18 +1092,6 @@ func fromFiles(m map[string]store.PagesFile) map[string]ghpages.Recorded {
 	return out
 }
 
-// mergeFiles is what the record holds after the pending write: what it was and what the push wrote.
-func mergeFiles(old map[string]store.PagesFile, written map[string]ghpages.Recorded) map[string]store.PagesFile {
-	out := make(map[string]store.PagesFile, len(old)+len(written))
-	for p, f := range old {
-		out[p] = f
-	}
-	for p, r := range written {
-		out[p] = store.PagesFile{SHA: r.SHA, Adopted: r.Adopted}
-	}
-	return out
-}
-
 func (s *Service) spaceName(ctx context.Context, id string) string {
 	if sp, release, err := s.opt.Spaces.AcquireQuiet(ctx, id); err == nil {
 		defer release()
@@ -1137,6 +1125,8 @@ type pagesPlan struct {
 	// not be read when they were sent.
 	rec    map[string]store.PagesFile
 	marked map[string]error
+	// set is the fingerprint of the site's settings alone, without its pages.
+	set string
 	// there says of an attachment to be kept whether the branch has it.
 	there map[string]bool
 	// probe asks for an attachment once in a push, whatever is built how often.
@@ -1211,6 +1201,7 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	}
 	parts := []string{renderVersion, cfg.Title, want.Repo, want.Branch, want.Via, want.Domain, baseURL, fmt.Sprint(cfg.Index, cfg.ShowFolders, cfg.Fields), spec.Home,
 		fmt.Sprint(s.pagesMax(), s.maxFile())}
+	plan.set = hashOf(parts...)
 	for _, p := range pages {
 		upd := p.page.Updated
 		if p.page.LastEditor != nil {
@@ -1263,9 +1254,11 @@ func (p *pagesPlan) take(old *pagesPlan) {
 	p.rec, p.marked, p.there, p.probe = old.rec, old.marked, old.there, old.probe
 }
 
-// differs reports whether a page of old is no longer public, and whether the
-// text of one is another.
+// differs reports whether something of old may no longer be public (a page, or
+// what the settings showed of all of them), and whether the text of a page is
+// another.
 func (p *pagesPlan) differs(old *pagesPlan) (withdrawn, edited bool) {
+	withdrawn = p.set != old.set
 	for id, rev := range old.revs {
 		now, ok := p.revs[id]
 		withdrawn = withdrawn || !ok

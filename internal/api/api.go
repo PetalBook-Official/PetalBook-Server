@@ -444,9 +444,6 @@ func New(opt Options) *Handler {
 		opt.Connections = connections.NewRegistry(append(ps, connections.NewGit())...)
 	}
 	wireLoss()
-	// The requirement of a remote as the settings now make it (a rule on
-	// storage.mode written before this server started, say) begins its grace
-	// period now, not when the rule was written.
 	if opt.Spaces != nil {
 		caps := opt.ExportCaps
 		if caps.Free == nil {
@@ -454,6 +451,9 @@ func New(opt Options) *Handler {
 			caps.Free = func() (uint64, bool) { return diskFree(dir) }
 		}
 		opt.Spaces.SetExportCaps(caps)
+		// The requirement of a remote as the settings now make it (a rule on
+		// storage.mode written before this server started, say) begins its grace
+		// period now, not when the rule was written.
 		if err := opt.Spaces.SettlePolicy(context.Background()); err != nil && opt.Logger != nil {
 			opt.Logger.Error("could not settle when the remote requirement took its form", "error", err)
 		}

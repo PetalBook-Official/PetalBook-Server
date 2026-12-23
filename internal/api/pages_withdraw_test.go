@@ -50,7 +50,7 @@ func TestAKeptPictureChangedOnTheBranchIsListedOnce(t *testing.T) {
 func TestWhatIsWithdrawnDuringAPushDoesNotGoOut(t *testing.T) {
 	t.Parallel()
 	for _, when := range []string{"building", "sending"} {
-		for _, how := range []string{"withdrawn", "deleted", "changed", "withdrawn, changed and published again"} {
+		for _, how := range []string{"withdrawn", "deleted", "changed", "withdrawn, changed and published again", "fields off", "folders off"} {
 			t.Run(when+" "+how, func(t *testing.T) {
 				t.Parallel()
 				var arm, leaked atomic.Bool
@@ -83,11 +83,20 @@ func TestWhatIsWithdrawnDuringAPushDoesNotGoOut(t *testing.T) {
 					var first atomic.Value
 					e, _, _ := withPictures(t, a, &none, &first)
 					eventually(t, "the first site", func() bool { return e.files()["beta/index.html"] != nil && settled(t, e) })
-					id := mkPage(t, e.owner, e.sid, "Oops", "x", nil)
+					settings := strings.HasSuffix(how, " off")
+					if settings {
+						e.put(t, e.target(nil), map[string]any{"index": true, "fields": []string{"tags"}, "showFolders": true}).want(t, 200, "")
+						eventually(t, "the settings", func() bool { return settled(t, e) })
+					}
+					secret := map[string]string{"fields off": "SECRETTAG", "folders off": "SECRETFOLDER"}[how]
+					id := e.owner.do("POST", "/api/spaces/"+e.sid+"/pages", map[string]any{"folder": "SECRETFOLDER",
+						"meta": map[string]any{"title": "Oops", "tags": []string{"SECRETTAG"}}, "body": "x"}).want(t, 201, "").body["id"].(string)
 					setBody(t, e, id, "NEVERPUBLIC ![p]("+uploadAsset(t, e.owner, e.sid, id, "p.png", []byte("\x89PNG\x00oops"))+")\n")
 					look.Store(func() {
-						if strings.Contains(string(e.files()["oops/index.html"]), "NEVERPUBLIC") {
-							leaked.Store(true)
+						for _, b := range e.files() {
+							if !settings && strings.Contains(string(b), "NEVERPUBLIC") || secret != "" && strings.Contains(string(b), secret) {
+								leaked.Store(true)
+							}
 						}
 					})
 					arm.Store(true)
@@ -105,6 +114,10 @@ func TestWhatIsWithdrawnDuringAPushDoesNotGoOut(t *testing.T) {
 						e.owner.do("PUT", page+"/publish", map[string]any{"publish": true}).want(t, 200, "")
 					case "changed":
 						setBody(t, e, id, "better")
+					case "fields off":
+						e.put(t, e.target(nil), map[string]any{"index": true, "fields": []string{}, "showFolders": true}).want(t, 200, "")
+					case "folders off":
+						e.put(t, e.target(nil), map[string]any{"index": true, "fields": []string{"tags"}, "showFolders": false}).want(t, 200, "")
 					}
 					goOn <- struct{}{}
 					a.h.WaitPublic()
@@ -113,8 +126,16 @@ func TestWhatIsWithdrawnDuringAPushDoesNotGoOut(t *testing.T) {
 						t.Error("what was taken back went out")
 					}
 					f := e.files()
-					if there := f["oops/index.html"] != nil; there != strings.Contains(how, "changed") || f["beta/index.html"] == nil {
+					if there := f["oops/index.html"] != nil; there != (settings || strings.Contains(how, "changed")) || f["beta/index.html"] == nil {
 						t.Errorf("on the site: %v", keysOf(f))
+					}
+					// The other setting still shows: the test would see what it looks for.
+					all := ""
+					for _, b := range f {
+						all += string(b)
+					}
+					if other := map[string]string{"fields off": "SECRETFOLDER", "folders off": "SECRETTAG"}[how]; !strings.Contains(all, other) {
+						t.Errorf("%s is not on the site", other)
 					}
 					// It can be made public again.
 					if how == "withdrawn" {
