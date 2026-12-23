@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,27 +131,72 @@ func TestSharingASpaceOverTheAPI(t *testing.T) {
 	})
 }
 
-// 6. Lists, search, notifications and exports of all do not grow when spaces open.
+// 6. Lists, search, notifications and the account data do not grow when spaces open.
 func TestOpenSpacesEnterNoListByThemselves(t *testing.T) {
 	t.Parallel()
 	needGit(t)
 	a := newAcc(t, storetest.Open(t, "sqlite"), accOpts{})
 	f := newShareOrg(t, a)
 	f.tenantSetting(t, "quota.spacesPerPerson", map[string]any{"value": 100})
+	first := ""
 	for i := range 50 {
 		sid := f.mem.do("POST", "/api/spaces", map[string]any{"name": fmt.Sprintf("Open %02d", i), "access": "edit"}).want(t, 201, "").body["id"].(string)
 		if i == 0 {
-			f.mem.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"title": "zebrafish"}).want(t, 201, "")
+			first = sid
+			addSearchPage(t, f.mem, sid, "Fish", "about zebrafish")
 		}
+	}
+	// One of them has a problem to tell of.
+	writeRaw(t, filepath.Join(a.dir, "spaces", first), "noid.md", "---\ntitle: no id\n---\nx\n")
+	f.mem.do("POST", "/api/spaces/"+first+"/reindex", nil).want(t, 200, "")
+	a.clock.Advance(time.Minute)
+	found := func(c *client) (groups int, total any) {
+		t.Helper()
+		r := c.do("GET", "/api/search?q=zebrafish", nil).want(t, 200, "")
+		return len(r.body["groups"].([]any)), r.body["total"]
+	}
+	problems := func(c *client) int {
+		t.Helper()
+		return listLen(t, c, "/api/notifications?kind=problems", "items")
+	}
+	if n, _ := found(f.mem); n != 1 {
+		t.Fatalf("the owner finds the page in %d spaces", n)
+	}
+	if n := problems(f.mem); n != 1 {
+		t.Fatalf("the owner is told of %d problems", n)
 	}
 	if n := listLen(t, f.mate, "/api/spaces", "spaces"); n != 0 {
 		t.Fatalf("list %d", n)
 	}
-	if r := f.mate.do("GET", "/api/search?q=zebrafish", nil).want(t, 200, ""); r.body["total"] != float64(0) && listLen(t, f.mate, "/api/search?q=zebrafish", "results") != 0 {
-		t.Fatalf("search: %v", r.raw)
+	if n, total := found(f.mate); n != 0 || total != float64(0) {
+		t.Fatalf("the search of another person: %d groups of %v spaces", n, total)
 	}
-	if n := listLen(t, f.mate, "/api/notifications?kind=problems", "items"); n != 0 {
+	if n := problems(f.mate); n != 0 {
 		t.Fatalf("problems %d", n)
+	}
+	// Added, it is searched; its problems and the account data stay its members'.
+	f.mate.do("PUT", "/api/spaces/"+first+"/added", nil).want(t, 204, "")
+	if n, total := found(f.mate); n != 1 || total != float64(1) {
+		t.Fatalf("the search after adding: %d groups of %v spaces", n, total)
+	}
+	if n := problems(f.mate); n != 0 {
+		t.Fatalf("problems after adding %d", n)
+	}
+	accountSpaces := func(c *client) string {
+		t.Helper()
+		c.reverify(t)
+		id := jobIDOf(c.do("POST", "/api/account/export", nil).want(t, 202, ""))
+		if done := waitMine(t, c, id); done["state"] != "ready" {
+			t.Fatalf("%v", done)
+		}
+		dl := c.do("GET", "/api/exports/"+id+"/download", nil).want(t, 200, "")
+		return unzipped(t, []byte(dl.raw))["memberships.json"]
+	}
+	if got := accountSpaces(f.mem); !strings.Contains(got, "Open 00") {
+		t.Fatalf("the owner's account data: %s", got)
+	}
+	if got := accountSpaces(f.mate); got == "" || strings.Contains(got, "Open 0") {
+		t.Fatalf("the account data of who added it: %s", got)
 	}
 	page := f.mate.do("GET", "/api/spaces/open?limit=30", nil).want(t, 200, "").body
 	next, _ := page["next"].(string)
@@ -468,4 +515,48 @@ func TestASharingChangeIsAuditedWhateverBecomesOfItsAnswer(t *testing.T) {
 	if n := rowCount(t, a, `SELECT COUNT(*) FROM audit_log WHERE kind = 'space_sharing_changed'`); n != 1 {
 		t.Fatalf("%d audit rows", n)
 	}
+}
+
+// The organisation's proof comes before anything of a space that is open to it.
+func TestAnOpenSpaceAsksForTheOrganisationsSignInFirst(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, tokenSSOOpts(), func(t *testing.T, a *acc) {
+		f := newTokenFx(t, a, idp)
+		// Open to B; duo is a person of B and no member of it.
+		sid := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Open B", "access": "read"}).want(t, 201, "").body["id"].(string)
+		path := "/api/spaces/" + sid
+		pw, viaSSO := f.signIn(t, "duo"), f.signIn(t, "duo")
+		if loc := f.verifySSO(t, viaSSO, "acme-sso", "alice", f.tenB); loc != "/" {
+			t.Fatal(loc)
+		}
+		pw.do("PUT", path+"/added", nil).want(t, 204, "")
+		_, secret := f.token(t, pw, f.tenB, sid)
+		openTo := func(c *client) int {
+			t.Helper()
+			return len(c.do("GET", "/api/spaces/open", nil, tenantHeader, f.tenB).want(t, 200, "").body["spaces"].([]any))
+		}
+		pw.do("GET", path, nil).want(t, 200, "")
+		a.bearer(secret, "").do("GET", path, nil).want(t, 200, "")
+		if n := openTo(pw); n != 1 {
+			t.Fatalf("before the rule: %d", n)
+		}
+		f.ssoOnly(t, f.root, f.tenB, true)
+		for _, tail := range []string{"", "/tree", "/sharing"} {
+			// Also while another organisation is the current one.
+			for _, tenant := range []string{f.tenB, f.tenC} {
+				r := pw.do("GET", path+tail, nil, tenantHeader, tenant).want(t, 403, "tenant_sso_required")
+				if r.body["tenant"] != f.tenB || strings.Contains(r.raw, "Open B") {
+					t.Fatalf("%s: %s", tail, r.raw)
+				}
+			}
+		}
+		pw.do("DELETE", path+"/added", nil).want(t, 403, "tenant_sso_required")
+		a.bearer(secret, "").do("GET", path, nil).want(t, 403, "tenant_sso_required")
+		pw.do("GET", "/api/spaces/open", nil, tenantHeader, f.tenB).want(t, 403, "tenant_sso_required")
+		viaSSO.do("GET", path, nil).want(t, 200, "")
+		if n := openTo(viaSSO); n != 1 {
+			t.Fatalf("with the proof: %d", n)
+		}
+	})
 }

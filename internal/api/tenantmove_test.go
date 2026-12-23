@@ -651,6 +651,37 @@ func TestMergingAnOrganisationMovesItsPeopleGroupsAndSpaces(t *testing.T) {
 
 // A merge cut short after the memberships were copied is taken up again and
 // finishes: nobody is in a half-moved state the job does not know of.
+// Whoever comes with a merge opens what is open to the target organisation at once: what was kept of them
+// before it is dropped when they join it.
+func TestAPersonWhoCameWithAMergeOpensTheSpacesOpenToTheTarget(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, mvOpts(p), func(t *testing.T, a *acc) {
+		f := newMvFx(t, a)
+		// A person of A in no space, so that no move of a space drops what is kept of them.
+		if _, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: "alone", Role: "member", Password: pw, TenantID: f.tenA}); err != nil {
+			t.Fatal(err)
+		}
+		alone := a.newClient("")
+		alone.do("POST", "/api/login", map[string]any{"identifier": "alone", "password": pw}).want(t, 200, "")
+		f.admB.do("PUT", "/api/spaces/"+f.spaceB+"/sharing", map[string]any{"access": "read"}).want(t, 200, "")
+		alone.do("GET", "/api/spaces/"+f.spaceB, nil).want(t, 404, "not_found")
+		entered, release := p.hold("merge:members")
+		id := f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)
+		<-entered
+		// Their membership is copied: they stand in B already.
+		alone.do("GET", "/api/spaces/"+f.spaceB, nil).want(t, 200, "")
+		close(release)
+		if j := waitJob(t, f.root, id); j["state"] != "done" {
+			t.Fatalf("%v", j)
+		}
+		sp := alone.do("GET", "/api/spaces/"+f.spaceB, nil).want(t, 200, "").body["space"].(map[string]any)
+		if sp["viaOrganization"] != true || sp["role"] != "viewer" {
+			t.Fatalf("%v", sp)
+		}
+	})
+}
+
 func TestAMergeCutShortFinishesWhenTakenUpAgain(t *testing.T) {
 	t.Parallel()
 	p := &moveProbe{}
