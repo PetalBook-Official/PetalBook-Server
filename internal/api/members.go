@@ -82,7 +82,8 @@ func (s *server) listMembers(c *call) {
 	writeJSON(c.w, http.StatusOK, struct {
 		Members []memberListResp  `json:"members"`
 		Groups  []groupMemberResp `json:"groups"`
-	}{out, toGroupMembers(groups)})
+		General *openTo           `json:"general"` // beside the people with a role
+	}{out, toGroupMembers(groups), openToOf(c.sp.Info.OpenTo)})
 }
 
 // listSpaceRoles is GET /api/spaces/{space}/roles: what may be chosen as a member's or a group's role here, the

@@ -349,7 +349,14 @@ func MoveSpaceTenant(ctx context.Context, q Q, mv SpaceMove) (SpaceMoved, error)
 			}
 		}
 		// The space itself.
-		if _, err := q.Exec(ctx, `UPDATE spaces SET tenant_id = ? WHERE id = ?`, mv.To, mv.Space); err != nil {
+		if _, err := q.Exec(ctx, `UPDATE spaces SET tenant_id = ?, org_role = '' WHERE id = ?`, mv.To, mv.Space); err != nil {
+			return err
+		}
+		// Sharing does not move with the space: nobody keeps it in their list by having added it.
+		if _, err := q.Exec(ctx, `UPDATE space_prefs SET added_at = NULL WHERE space_id = ? AND added_at IS NOT NULL`, mv.Space); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM space_prefs WHERE space_id = ? AND pinned_at IS NULL AND visited_at IS NULL AND added_at IS NULL`, mv.Space); err != nil {
 			return err
 		}
 		if _, err := q.Exec(ctx, `UPDATE space_measure SET tenant_id = ? WHERE space_id = ?`, mv.To, mv.Space); err != nil {

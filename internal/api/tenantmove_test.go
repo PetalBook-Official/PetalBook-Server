@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -155,6 +156,16 @@ func TestTheDryRunOfAMoveSaysWhatWouldHappen(t *testing.T) {
 		}
 		if p := r.body["publishing"].(map[string]any); p["off"] != false {
 			t.Fatalf("%s", r.raw)
+		}
+		// The general access that the move would end: the stored choice.
+		if g := r.body["general"]; !reflect.DeepEqual(g, map[string]any{"who": "members", "access": ""}) {
+			t.Fatalf("the general access: %s", r.raw)
+		}
+		f.root.do("PUT", "/api/spaces/"+f.spaceX+"/sharing", map[string]any{"who": "organization", "access": "read"}).want(t, 403, "takeover_required")
+		f.admA.do("PUT", "/api/spaces/"+f.spaceX+"/sharing", map[string]any{"who": "organization", "access": "read"}).want(t, 200, "")
+		open := f.move(f.root, f.spaceX, f.tenB, map[string]any{"dryRun": true}).want(t, 200, "")
+		if g := open.body["general"]; !reflect.DeepEqual(g, map[string]any{"who": "organization", "access": "read"}) {
+			t.Fatalf("the general access: %s", open.raw)
 		}
 		// The owner must be a member of the target (mem-a is not).
 		f.move(f.root, f.spaceX, f.tenB, map[string]any{"dryRun": true, "owner": f.userA}).want(t, 400, "invalid")
@@ -651,6 +662,37 @@ func TestMergingAnOrganisationMovesItsPeopleGroupsAndSpaces(t *testing.T) {
 
 // A merge cut short after the memberships were copied is taken up again and
 // finishes: nobody is in a half-moved state the job does not know of.
+// Whoever comes with a merge opens what is open to the target organisation at once: what was kept of them
+// before it is dropped when they join it.
+func TestAPersonWhoCameWithAMergeOpensTheSpacesOpenToTheTarget(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, mvOpts(p), func(t *testing.T, a *acc) {
+		f := newMvFx(t, a)
+		// A person of A in no space, so that no move of a space drops what is kept of them.
+		if _, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: "alone", Role: "member", Password: pw, TenantID: f.tenA}); err != nil {
+			t.Fatal(err)
+		}
+		alone := a.newClient("")
+		alone.do("POST", "/api/login", map[string]any{"identifier": "alone", "password": pw}).want(t, 200, "")
+		f.admB.do("PUT", "/api/spaces/"+f.spaceB+"/sharing", general("read")).want(t, 200, "")
+		alone.do("GET", "/api/spaces/"+f.spaceB, nil).want(t, 404, "not_found")
+		entered, release := p.hold("merge:members")
+		id := f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)
+		<-entered
+		// Their membership is copied: they stand in B already.
+		alone.do("GET", "/api/spaces/"+f.spaceB, nil).want(t, 200, "")
+		close(release)
+		if j := waitJob(t, f.root, id); j["state"] != "done" {
+			t.Fatalf("%v", j)
+		}
+		sp := alone.do("GET", "/api/spaces/"+f.spaceB, nil).want(t, 200, "").body["space"].(map[string]any)
+		if sp["viaOrganization"] != true || sp["role"] != "viewer" {
+			t.Fatalf("%v", sp)
+		}
+	})
+}
+
 func TestAMergeCutShortFinishesWhenTakenUpAgain(t *testing.T) {
 	t.Parallel()
 	p := &moveProbe{}

@@ -389,6 +389,7 @@ func (s *server) movePlanResp(pl *spaces.TenantMovePlan) map[string]any {
 		"removed": removed, "removedCount": pl.Preview.RemovedN, "keptCount": pl.Preview.KeptN,
 		"groups": groups, "groupCount": pl.Preview.GroupsN,
 		"ownerRequired": pl.Preview.OwnerRequired,
+		"general":       generalOf(pl.Access),
 		"storage":       map[string]any{"move": pl.Storage.Needed, "from": pl.Storage.From, "to": pl.Storage.To, "blocked": pl.Storage.Blocked, "bytes": pl.Bytes},
 		"quota":         quotaResp(pl.Quota),
 		"publishing":    map[string]any{"off": pl.PublishSite || pl.PublishGithub, "site": pl.PublishSite, "githubPages": pl.PublishGithub},
@@ -740,6 +741,7 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 				continue
 			}
 			s.auth.Forget(m.UserID)
+			s.spaces.MembershipChanged(m.UserID)
 			p.Step(1, 0)
 		}
 		if err := step("merge:members"); err != nil {
@@ -841,6 +843,7 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 				continue
 			}
 			s.auth.Forget(m.UserID)
+			s.spaces.MembershipChanged(m.UserID)
 			progress++
 			moved++
 			p.Step(1, 0)

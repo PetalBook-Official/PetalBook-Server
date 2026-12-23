@@ -119,16 +119,22 @@ func (s *server) exportsOpen(ctx context.Context, tenant string, canManage bool)
 	return false, false, nil
 }
 
+// managesExports is whether the person counts as a manager of the space for
+// exports.members. An administrator who is not a member does not: they have the
+// text of a space open to its organisation as everyone there does. A job asks
+// the same as it starts (spaces.mayStillExport, by ReadableSpace).
+func managesExports(in spaces.Info) bool { return in.Perms.Has(perm.Manage) && !in.ViaAdmin }
+
 // canExport is whether the person may download an export of the space, as the
 // list of spaces says it.
 func (s *server) canExport(ctx context.Context, in spaces.Info) bool {
 	if s.single {
 		return true
 	}
-	if !in.Perms.Has(perm.Read) {
-		return false
+	if !in.Perms.Has(perm.Read) || in.ViaAdmin && in.Viewing {
+		return false // an administrator's view is a read, not a way to take a copy
 	}
-	ok, _, err := s.exportsOpen(ctx, in.TenantID, in.Perms.Has(perm.Manage))
+	ok, _, err := s.exportsOpen(ctx, in.TenantID, managesExports(in))
 	return err == nil && ok
 }
 
@@ -142,12 +148,13 @@ func (h serverHost) ExportAllowed(c *localapi.Call) (export.Limits, error) {
 		// The route is not viewable, so this is not reached; a view as a person never exports.
 		return export.Limits{}, &exportForbiddenError{}
 	}
-	if sc := callOf(c); sc.sp != nil && sc.sp.Info.Viewing {
+	sp := callOf(c).sp
+	if sp == nil || sp.Info.Viewing {
 		// An administrator's view of a space they are not in is a read, not a way to take a
 		// copy, and a copy would leave no row: the administrators' exports are for that.
 		return export.Limits{}, &exportForbiddenError{}
 	}
-	ok, managersOnly, err := h.s.exportsOpen(c.R.Context(), exportTenant(c), c.Space.CanManage)
+	ok, managersOnly, err := h.s.exportsOpen(c.R.Context(), exportTenant(c), managesExports(sp.Info))
 	if err != nil {
 		return export.Limits{}, err
 	}
