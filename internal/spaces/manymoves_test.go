@@ -291,12 +291,14 @@ func TestAMoveThatGetsNowhereFails(t *testing.T) {
 		e := newResumeEnv(t, st, false, nil)
 		var mu sync.Mutex
 		tries := 0
-		e.f.FailCreate = func(string, string) int {
-			mu.Lock()
-			defer mu.Unlock()
-			tries++
-			return 503
-		}
+		e.f.Set(func() {
+			e.f.FailCreate = func(string, string) int {
+				mu.Lock()
+				defer mu.Unlock()
+				tries++
+				return 503
+			}
+		})
 		e.runOn()
 		j := e.queue(e.in.ID, e.user.ID)
 		eventuallyIn(t, time.Minute, "the move did not end", func() bool {

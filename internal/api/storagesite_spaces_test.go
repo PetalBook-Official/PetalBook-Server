@@ -59,14 +59,16 @@ func TestTheSiteRepositoriesAreNamedFromTheOwnerAndTheSpace(t *testing.T) {
 		}
 		// Taken with the suffix too: the id alone.
 		next()
-		a.fake.FailCreate = func(owner, name string) int {
-			if strings.HasPrefix(name, slug+"-delta") {
-				return 422
+		a.fake.Set(func() {
+			a.fake.FailCreate = func(owner, name string) int {
+				if strings.HasPrefix(name, slug+"-delta") {
+					return 422
+				}
+				return 0
 			}
-			return 0
-		}
+		})
 		id3 := idOf(mkAtSite(f.memB, "Delta").want(t, 201, ""))
-		a.fake.FailCreate = nil
+		a.fake.Set(func() { a.fake.FailCreate = nil })
 		if !repoNamed(a, "storage-gh", strings.ToLower(id3)) {
 			t.Fatalf("no repository named by the id %s", id3)
 		}

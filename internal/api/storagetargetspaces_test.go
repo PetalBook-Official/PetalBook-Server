@@ -96,7 +96,9 @@ func TestTheEmptyRepositoryOfAFailedCreationIsUsedAgain(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
-		a.fake.AppPerms = map[string]string{"repository_creation": "write", "contents": "write", "metadata": "read"}
+		a.fake.Set(func() {
+			a.fake.AppPerms = map[string]string{"repository_creation": "write", "contents": "write", "metadata": "read"}
+		})
 		noAssets := func(owner, name string) int {
 			if strings.HasSuffix(name, "-assets") {
 				return 500
@@ -108,9 +110,9 @@ func TestTheEmptyRepositoryOfAFailedCreationIsUsedAgain(t *testing.T) {
 		}
 		// The attachment repository is refused: the space's own, empty and made
 		// in this request, is kept and listed; nothing is deleted.
-		a.fake.FailCreate = noAssets
+		a.fake.Set(func() { a.fake.FailCreate = noAssets })
 		mkAtTarget(f.memB, "Alpha").want(t, 502, "")
-		a.fake.FailCreate = nil
+		a.fake.Set(func() { a.fake.FailCreate = nil })
 		repo := a.fake.RepoByName("acme-gh/alpha")
 		if repo == nil {
 			t.Fatal("the repository was deleted")
@@ -131,10 +133,10 @@ func TestTheEmptyRepositoryOfAFailedCreationIsUsedAgain(t *testing.T) {
 			t.Fatalf("leftovers %v", left())
 		}
 		// A left repository that has a commit by now is not used.
-		a.fake.FailCreate = noAssets
+		a.fake.Set(func() { a.fake.FailCreate = noAssets })
 		a.clock.Advance(time.Hour)
 		mkAtTarget(f.memB, "Beta").want(t, 502, "")
-		a.fake.FailCreate = nil
+		a.fake.Set(func() { a.fake.FailCreate = nil })
 		bare := a.fake.BareDir("acme-gh/beta")
 		rg(t, bare, "fetch", "-q", a.fake.BareDir("acme-gh/alpha"), "main:main")
 		a.clock.Advance(time.Hour)
@@ -151,12 +153,14 @@ func TestTheEmptyRepositoryOfAFailedCreationIsUsedAgain(t *testing.T) {
 			t.Fatal("the taken name was not worked around")
 		}
 		// Both names taken: 502 storage_target_error, and neither is touched.
-		a.fake.FailCreate = func(owner, name string) int {
-			if strings.HasPrefix(name, "delta") {
-				return 422
+		a.fake.Set(func() {
+			a.fake.FailCreate = func(owner, name string) int {
+				if strings.HasPrefix(name, "delta") {
+					return 422
+				}
+				return 0
 			}
-			return 0
-		}
+		})
 		a.clock.Advance(time.Hour)
 		mkAtTarget(f.memB, "Delta").want(t, 502, "storage_target_error")
 		if a.fake.RepoByName("acme-gh/delta") == nil {
