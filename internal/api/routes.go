@@ -191,8 +191,10 @@ func inSpace(need perm.Perm) access {
 type call struct {
 	// quotaChecked: the quota's room for the upload was judged already (withinQuota).
 	quotaChecked bool
-	w            http.ResponseWriter
-	r            *http.Request
+	// deleted are the pages the request deleted (localapi.Call.Deleted).
+	deleted []string
+	w       http.ResponseWriter
+	r       *http.Request
 	// p is the signed-in user; nil only on public routes, where it is also nil
 	// for a visitor who is not signed in.
 	p *auth.Principal

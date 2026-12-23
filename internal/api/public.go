@@ -110,13 +110,10 @@ func (s *server) touchPublic(c *call, rt route) {
 	if s.pub != nil && rt.method == http.MethodDelete {
 		s.pub.KickOrphans()
 	}
-	if c.sp != nil && !s.single {
-		switch rt.method + " " + rt.pattern {
-		case "DELETE /api/spaces/{space}/pages/{id}", "POST /api/spaces/{space}/pages/batch", "DELETE /api/spaces/{space}/folders":
-			// The sharing of a deleted page ends before the call answers; were it not to, the page is still gone.
-			if err := s.spaces.PagesGone(c.r.Context(), c.sp.Info.ID, c.sp.Space); err != nil {
-				s.log.Error("could not end the sharing of deleted pages", "space", c.sp.Info.ID, "error", err)
-			}
+	if c.sp != nil && len(c.deleted) > 0 {
+		// The sharing of a deleted page ends before the call answers; were it not to, the page is still gone.
+		if err := s.spaces.PagesGone(c.r.Context(), c.sp.Info.ID, c.sp.Space, c.deleted); err != nil {
+			s.log.Error("could not end the sharing of deleted pages", "space", c.sp.Info.ID, "error", err)
 		}
 	}
 	if s.pub == nil || c.sp == nil || rt.method == http.MethodGet || rt.method == http.MethodHead {

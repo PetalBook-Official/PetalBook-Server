@@ -3,6 +3,9 @@ package spaces
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -162,25 +165,195 @@ func TestAnOpenedLinkKeepsItsSpaceOnTheServer(t *testing.T) {
 	})
 }
 
+// hide takes the page's file away without the server, and returns what brings it back.
+func (f *shareFx) hide(id string) (back func()) {
+	f.t.Helper()
+	sp, release, err := f.m.Acquire(ctx, f.space)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer release()
+	p, err := sp.Get(id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	root, _ := f.m.paths(f.space)
+	file := filepath.Join(root, filepath.FromSlash(p.Path))
+	aside := filepath.Join(f.t.TempDir(), "aside.md")
+	move := func(from, to string) {
+		f.t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			f.t.Fatal(err)
+		}
+		sp, release, err := f.m.Acquire(ctx, f.space)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		defer release()
+		if _, err := sp.Reindex(); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	move(file, aside)
+	return func() { move(aside, file) }
+}
+
+// read reads the page as a person of the organisation does.
+func (f *shareFx) read(id string) error {
+	g, err := f.m.PageAccess(ctx, reads(f.mate), "", f.space, id)
+	if err != nil {
+		return err
+	}
+	_, _, release, err := f.m.SharedPage(ctx, g, f.space, id)
+	if err == nil {
+		release()
+	}
+	return err
+}
+
+func (f *shareFx) goneAt(id string) (at int64) {
+	f.t.Helper()
+	if err := f.st.Q().QueryRow(ctx, `SELECT COALESCE(MAX(gone_at), 0) FROM page_sharing WHERE page_id = ?`, id).Scan(&at); err != nil {
+		f.t.Fatal(err)
+	}
+	return at
+}
+
+func (f *shareFx) goneSince(days int) {
+	f.t.Helper()
+	at := f.m.opt.Now().Add(-time.Duration(days) * 24 * time.Hour).UnixMilli()
+	if _, err := f.st.Q().Exec(ctx, `UPDATE page_sharing SET gone_at = ? WHERE gone_at IS NOT NULL`, at); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *shareFx) sweep() {
+	f.t.Helper()
+	if err := f.m.sweepPageSharing(ctx); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // A page that vanished without a deletion keeps its sharing for thirty days, and no longer.
 func TestAPageThatIsMissingKeepsItsSharingForAWhile(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := shareFixture(t, st)
 		id := f.newPage("Plan")
 		link, _ := f.openPage(id, settings.StepAnyone)
-		now := f.m.opt.Now()
+		f.hide(id)
+		if err := f.read(id); !errors.Is(err, ErrNotFound) || f.goneAt(id) == 0 {
+			t.Fatal(err)
+		}
 		for _, c := range []struct {
 			days int
 			want bool
 		}{{29, true}, {31, false}} {
-			if _, err := st.Q().Exec(ctx, `UPDATE page_sharing SET gone_at = ?`, now.Add(-time.Duration(c.days)*24*time.Hour).UnixMilli()); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.m.sweepPageSharing(ctx); err != nil {
-				t.Fatal(err)
-			}
+			f.goneSince(c.days)
+			f.sweep()
 			if _, err := store.GetShareLink(ctx, st.Q(), link); (err == nil) != c.want {
 				t.Fatalf("after %d days: %v", c.days, err)
+			}
+		}
+	})
+}
+
+// One moment in which a page was not found costs nothing once it is read again.
+func TestAPageThatIsBackKeepsItsLink(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		id := f.newPage("Plan")
+		link, _ := f.openPage(id, settings.StepAnyone)
+		for _, again := range []bool{true, false} { // read again, or not before the sweep
+			back := f.hide(id)
+			if err := f.read(id); !errors.Is(err, ErrNotFound) || f.goneAt(id) == 0 {
+				t.Fatal(err)
+			}
+			back()
+			if again {
+				if err := f.read(id); err != nil || f.goneAt(id) != 0 {
+					t.Fatal("a page that was read is still noted as missing", err)
+				}
+			}
+			f.goneSince(31)
+			f.sweep()
+			if _, err := store.GetShareLink(ctx, st.Q(), link); err != nil || f.goneAt(id) != 0 {
+				t.Fatalf("read again %v: the link of a page that is there: %v", again, err)
+			}
+		}
+	})
+}
+
+// Reads of a page that is missing, or that nobody shared, write once at most and leave what is kept of the space.
+func TestReadsOfAMissingPageAreCheap(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		id, other, alone := f.newPage("Plan"), f.newPage("Other"), f.newPage("Alone")
+		f.openPage(id, settings.StepOrganization)
+		f.openPage(other, settings.StepOrganization)
+		f.hide(id)
+		f.hide(alone)
+		for range 2 { // the first notes the title
+			if err := f.read(other); err != nil {
+				t.Fatal(err)
+			}
+		}
+		missed, wrote := 0, 0
+		f.m.testHook = func(point string) {
+			switch point {
+			case "pages.miss":
+				missed++
+			case "pages.note":
+				wrote++
+			}
+		}
+		defer func() { f.m.testHook = nil }()
+		g := PageGrounds{Space: true}
+		for range 5 {
+			if err := f.read(id); !errors.Is(err, ErrNotFound) {
+				t.Fatal(err)
+			}
+			if err := f.read(other); err != nil {
+				t.Fatal(err)
+			}
+			if g, _ = f.m.PageAccess(ctx, reads(f.owner), "", f.space, alone); !g.Space {
+				t.Fatal(g)
+			}
+			if _, _, _, err := f.m.SharedPage(ctx, g, f.space, alone); !errors.Is(err, ErrNotFound) {
+				t.Fatal(err)
+			}
+		}
+		// The missing page: before the note and after it. The page nobody shared: once.
+		if wrote != 1 || missed != 3 {
+			t.Fatalf("%d writes, %d lookups", wrote, missed)
+		}
+	})
+}
+
+// A deletion ends the sharing of the pages it deleted, not of one that happens to be missing then.
+func TestADeletionEndsTheSharingOfItsPagesOnly(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		id, moving, there := f.newPage("Plan"), f.newPage("Moving"), f.newPage("There")
+		link, _ := f.openPage(id, settings.StepAnyone)
+		moved, _ := f.openPage(moving, settings.StepAnyone)
+		kept, _ := f.openPage(there, settings.StepAnyone)
+		f.hide(id)
+		f.hide(moving)
+		sp, release, err := f.m.Acquire(ctx, f.space)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		ids := []string{id, there} // there: its id is still another file's
+		for i := range 1200 {
+			ids = append(ids, fmt.Sprintf("P%d", i))
+		}
+		if err := f.m.PagesGone(ctx, f.space, sp, ids); err != nil {
+			t.Fatal(err)
+		}
+		for l, want := range map[string]bool{link: false, moved: true, kept: true} {
+			if _, err := store.GetShareLink(ctx, st.Q(), l); (err == nil) != want {
+				t.Errorf("%s: %v", l, err)
 			}
 		}
 	})

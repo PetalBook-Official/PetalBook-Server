@@ -130,6 +130,15 @@ func (c *pageCache) dropSpace(id string) {
 	delete(c.pages, id)
 }
 
+func (c *pageCache) dropPage(k pageKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	if el := c.pages[k.space][k.page]; el != nil {
+		c.removePage(el)
+	}
+}
+
 func (c *pageCache) opener(user string, k pageKey) (o opener, gen uint64, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -277,7 +286,7 @@ type PageGrounds struct {
 	// caller asks the organisation's proof first.
 	Entered bool
 	Guest   bool // they hold a pass of the link, and it is open to anyone
-	title   string
+	st      store.PageStanding
 }
 
 // PageAccess says why the reader or the holder
@@ -292,7 +301,7 @@ func (m *Manager) PageAccess(ctx context.Context, who Reader, passLink, spaceID,
 	if err != nil {
 		return PageGrounds{}, err
 	}
-	out := PageGrounds{Tenant: st.TenantID, title: st.Title}
+	out := PageGrounds{Tenant: st.TenantID, st: st}
 	userID, entered := who(st.TenantID)
 	out.Entered = entered
 	var u *userCells
@@ -348,25 +357,29 @@ func (m *Manager) SharedPage(ctx context.Context, g PageGrounds, spaceID, pageID
 	p, err := sp.Get(pageID)
 	if errors.Is(err, space.ErrNotFound) {
 		release()
-		m.notePage(ctx, spaceID, pageID, "", true)
+		if g.st.Kept && !g.st.Gone {
+			m.notePage(ctx, spaceID, pageID, "", true)
+		}
 		return nil, nil, nil, ErrNotFound
 	}
 	if err != nil {
 		release()
 		return nil, nil, nil, err
 	}
-	if t := p.Meta.String("title"); t != g.title {
+	// Also when only one read found nothing (the page was being moved): the note of it goes.
+	if t := p.Meta.String("title"); g.st.Kept && (g.st.Gone || t != g.st.Title) {
 		m.notePage(ctx, spaceID, pageID, t, false)
 	}
 	return sp, p, release, nil
 }
 
 func (m *Manager) notePage(ctx context.Context, spaceID, pageID, title string, gone bool) {
+	m.at("pages.note")
 	if err := store.NotePage(context.WithoutCancel(ctx), m.opt.Store.Q(), spaceID, pageID, title, gone, m.opt.Now()); err != nil {
 		m.log.Warn("could not note the title of a shared page", "space", spaceID, "error", err)
 		return
 	}
-	m.PageSharingChanged(spaceID)
+	m.pages.dropPage(pageKey{spaceID, pageID})
 }
 
 // --- links ---------------------------------------------------------------------
@@ -465,7 +478,7 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 			return OpenedLink{}, ErrNotFound
 		}
 	}
-	_, _, release, err := m.SharedPage(ctx, PageGrounds{title: st.Title}, l.SpaceID, l.PageID)
+	_, _, release, err := m.SharedPage(ctx, PageGrounds{st: st}, l.SpaceID, l.PageID)
 	if err != nil {
 		return OpenedLink{}, err
 	}
@@ -773,16 +786,16 @@ func (m *Manager) LeavePage(ctx context.Context, userID, spaceID, pageID string)
 	return err
 }
 
-// PagesGone ends the sharing of the space's pages that are not there any more,
-// after a request that deleted some and before it is answered. sp is the space
-// after the deletion.
-func (m *Manager) PagesGone(ctx context.Context, spaceID string, sp *space.Space) error {
-	if m.single != nil {
+// PagesGone ends the sharing of the pages a request deleted, before it is
+// answered. sp is the space after the deletion: a page whose id another file
+// has as well is still there.
+func (m *Manager) PagesGone(ctx context.Context, spaceID string, sp *space.Space, deleted []string) error {
+	if m.single != nil || len(deleted) == 0 {
 		return nil
 	}
 	ctx = context.WithoutCancel(ctx)
-	ids, err := store.SharedPageIDs(ctx, m.opt.Store.Q(), spaceID)
-	if err != nil || len(ids) == 0 {
+	ids, err := store.SharedAmong(ctx, m.opt.Store.Q(), spaceID, deleted)
+	if err != nil {
 		return err
 	}
 	var gone []string
@@ -805,7 +818,78 @@ func (m *Manager) PagesGone(ctx context.Context, spaceID string, sp *space.Space
 	})
 }
 
-// sweepPageSharing deletes what the sharing of pages left behind, once a day.
+// sweepPageSharing deletes what the sharing of pages left behind, once a day:
+// that of a page noted as missing for pageGoneDays goes if the page is missing
+// still, and the note goes if it is there.
 func (m *Manager) sweepPageSharing(ctx context.Context) error {
-	return store.SweepPageSharing(ctx, m.opt.Store.Q(), m.opt.Now().AddDate(0, 0, -pageGoneDays))
+	q := m.opt.Store.Q()
+	gone, err := store.GonePages(ctx, q)
+	if err != nil {
+		return err
+	}
+	before := m.opt.Now().AddDate(0, 0, -pageGoneDays)
+	for len(gone) > 0 {
+		id := gone[0].SpaceID
+		n := 1
+		for n < len(gone) && gone[n].SpaceID == id {
+			n++
+		}
+		pages := gone[:n]
+		gone = gone[n:]
+		there, release, err := m.pagesThere(ctx, id)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			continue // nobody can say now: another day
+		}
+		for _, p := range pages {
+			ok, err := there(p.PageID)
+			switch {
+			case err != nil:
+			case ok:
+				err = store.PageIsBack(ctx, q, id, p.PageID)
+			case p.At < before.UnixMilli():
+				err = store.EndGonePage(ctx, q, id, p.PageID, before)
+			}
+			if err != nil {
+				release()
+				return err
+			}
+		}
+		release()
+		m.PageSharingChanged(id)
+	}
+	return store.SweepPageSharing(ctx, q)
+}
+
+// pagesThere opens a space to ask which pages it has, and the release to call
+// after it. It restores nothing: an evicted space answers from its index, and
+// an archived one, which has none, is an error.
+func (m *Manager) pagesThere(ctx context.Context, id string) (there func(page string) (bool, error), release func(), err error) {
+	if err := m.loadEvicted(ctx); err != nil {
+		return nil, nil, err
+	}
+	if m.isArchived(id) {
+		return nil, nil, ErrNotFound
+	}
+	open := m.AcquireQuiet
+	if m.isEvicted(id) {
+		open = m.acquireIndex
+	}
+	sp, release, err := open(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	return func(page string) (bool, error) {
+		if sp.Evicted() {
+			_, ok, err := sp.PageSummary(page)
+			return ok, err
+		}
+		_, err := sp.Get(page)
+		if errors.Is(err, space.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	}, release, nil
 }

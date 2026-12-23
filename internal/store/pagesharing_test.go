@@ -125,7 +125,7 @@ func TestPageSharingRows(t *testing.T) {
 		if l, err := store.ListOpened(ctx, q, "A", 0, "", "", 9); err != nil || len(l) != 0 {
 			t.Fatal(l, err)
 		}
-		if err := store.SweepPageSharing(ctx, q, t0); err != nil {
+		if err := store.SweepPageSharing(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 		if n := rowsOf(t, st, `SELECT COUNT(*) FROM page_openers`); n != 1 {
@@ -137,25 +137,43 @@ func TestPageSharingRows(t *testing.T) {
 		if _, err := store.BlockOpener(ctx, q, "S1", "P1", "B", false); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.SweepPageSharing(ctx, q, t0); err != nil {
+		if err := store.SweepPageSharing(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 		if n := rowsOf(t, st, `SELECT COUNT(*) FROM page_sharing`); n != 0 {
 			t.Fatal("a row that says nothing stays")
 		}
 
-		// A page that is missing: its sharing goes after the days, unless it is back.
+		// A page that is missing: its sharing goes once it was for long enough, unless it is back.
 		sharePage(t, st, "S1", "P2", "L2", t0)
+		gone := func(want int) {
+			t.Helper()
+			if l, err := store.GonePages(ctx, q); err != nil || len(l) != want {
+				t.Fatal(l, err)
+			}
+		}
+		gone(0)
 		if err := store.NotePage(ctx, q, "S1", "P2", "", true, t0); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.SweepPageSharing(ctx, q, t0); err != nil || rowsOf(t, st, `SELECT COUNT(*) FROM share_links`) != 1 {
+		gone(1)
+		if s, err := store.GetPageStanding(ctx, q, "S1", "P2"); err != nil || !s.Kept || !s.Gone {
+			t.Fatal(s, err)
+		}
+		if err := store.EndGonePage(ctx, q, "S1", "P2", t0); err != nil || rowsOf(t, st, `SELECT COUNT(*) FROM share_links`) != 1 {
 			t.Fatal(err)
 		}
-		if err := store.SweepPageSharing(ctx, q, t0.Add(1)); err != nil {
+		if err := store.PageIsBack(ctx, q, "S1", "P2"); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.SweepPageSharing(ctx, q, t0.Add(time.Hour)); err != nil || rowsOf(t, st, `SELECT COUNT(*) FROM share_links`)+rowsOf(t, st, `SELECT COUNT(*) FROM page_sharing`) != 0 {
+		gone(0)
+		if err := store.EndGonePage(ctx, q, "S1", "P2", t0.Add(time.Hour)); err != nil || rowsOf(t, st, `SELECT COUNT(*) FROM share_links`) != 1 {
+			t.Fatal(err)
+		}
+		if err := store.NotePage(ctx, q, "S1", "P2", "", true, t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.EndGonePage(ctx, q, "S1", "P2", t0.Add(time.Hour)); err != nil || rowsOf(t, st, `SELECT COUNT(*) FROM share_links`)+rowsOf(t, st, `SELECT COUNT(*) FROM page_sharing`) != 0 {
 			t.Fatal(err)
 		}
 
@@ -179,7 +197,7 @@ func TestPageSharingRows(t *testing.T) {
 		if has, _ := store.HasOpenedPages(ctx, q, "S2", t0.Add(-time.Hour)); has {
 			t.Fatal("another space")
 		}
-		if ids, err := store.SharedPageIDs(ctx, q, "S1"); err != nil || fmt.Sprint(ids) != "[P3]" {
+		if ids, err := store.SharedAmong(ctx, q, "S1", []string{"P1", "P2", "P3", "P4"}); err != nil || fmt.Sprint(ids) != "[P3]" {
 			t.Fatal(ids, err)
 		}
 	})

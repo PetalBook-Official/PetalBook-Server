@@ -437,6 +437,38 @@ func TestEveryLinkThatDoesNotOpenHasOneAnswer(t *testing.T) {
 	})
 }
 
+// Every way to delete a page ends its sharing before the answer, and that of no other page.
+func TestEveryDeletionEndsTheSharingOfItsPages(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		mk := func(folder, title string) string {
+			id := f.mem.do("POST", f.path("/pages"), map[string]any{"folder": folder, "meta": map[string]any{"title": title}, "body": "x"}).want(t, 201, "").body["id"].(string)
+			f.openTo(t, id, "anyone")
+			return id
+		}
+		stays, one, two, deep := mk("", "Stays"), mk("", "One"), mk("", "Two"), mk("Old/Deep", "Deep")
+		links := func() int { return rowCount(t, a, `SELECT COUNT(*) FROM share_links`) }
+		for i, del := range []func(){
+			func() { f.mem.do("DELETE", f.path("/pages/"+one), nil).want(t, 204, "") },
+			func() {
+				f.mem.do("POST", f.path("/pages/batch"), map[string]any{"op": "delete", "ids": []string{two, f.sibling}}).want(t, 200, "")
+			},
+			func() { f.mem.do("DELETE", f.path("/folders?path=Old&recursive=true"), nil).want(t, 204, "") },
+		} {
+			if n := links(); n != 4-i {
+				t.Fatalf("%d links before deletion %d", n, i)
+			}
+			del()
+		}
+		if n := links(); n != 1 {
+			t.Fatalf("%d links are left (%s)", n, deep)
+		}
+		f.mem.do("GET", f.sharing(stays), nil).want(t, 200, "")
+		f.otto.do("GET", sharedPath(f.sid, stays, ""), nil).want(t, 404, "not_found")
+	})
+}
+
 // The end of a link: what is taken, and what an administrator may do.
 func TestTheEndOfALink(t *testing.T) {
 	t.Parallel()

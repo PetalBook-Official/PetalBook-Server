@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -26,6 +28,8 @@ type PageStanding struct {
 	TenantID  string
 	Personal  bool
 	TakenDown bool
+	Kept      bool // there is a row of the page
+	Gone      bool // and it says that the page was found missing
 	Title     string
 	OpenTo    string
 	LinkID    string // "" for none
@@ -39,11 +43,11 @@ func GetPageStanding(ctx context.Context, q Q, spaceID, pageID string) (PageStan
 	var out PageStanding
 	var down int64
 	err := q.QueryRow(ctx, `SELECT s.tenant_id, s.personal_of IS NOT NULL, (SELECT COUNT(*) FROM publish_takedowns d WHERE d.space_id = s.id),
-			COALESCE(p.title, ''), COALESCE(p.open_to, ''), COALESCE(l.id, ''), COALESCE(l.key_hash, ''), COALESCE(l.ends, 0)
+			p.page_id IS NOT NULL, p.gone_at IS NOT NULL, COALESCE(p.title, ''), COALESCE(p.open_to, ''), COALESCE(l.id, ''), COALESCE(l.key_hash, ''), COALESCE(l.ends, 0)
 		FROM spaces s
 		LEFT JOIN page_sharing p ON p.space_id = s.id AND p.page_id = ?
 		LEFT JOIN share_links l ON l.space_id = s.id AND l.page_id = ?
-		WHERE s.id = ?`, pageID, pageID, spaceID).Scan(&out.TenantID, &out.Personal, &down, &out.Title, &out.OpenTo, &out.LinkID, &out.KeyHash, &out.Ends)
+		WHERE s.id = ?`, pageID, pageID, spaceID).Scan(&out.TenantID, &out.Personal, &down, &out.Kept, &out.Gone, &out.Title, &out.OpenTo, &out.LinkID, &out.KeyHash, &out.Ends)
 	out.TakenDown = down > 0
 	return out, mapNoRows(err)
 }
@@ -71,11 +75,68 @@ func NotePage(ctx context.Context, q Q, spaceID, pageID, title string, gone bool
 	return err
 }
 
-// SharedPageIDs are the pages of a space that are open to somebody or have a
-// link.
-func SharedPageIDs(ctx context.Context, q Q, spaceID string) ([]string, error) {
-	return stringColumn(ctx, q, `SELECT page_id FROM page_sharing WHERE space_id = ? AND open_to <> ''
-		UNION SELECT page_id FROM share_links WHERE space_id = ? AND page_id <> ''`, spaceID, spaceID)
+// GonePage is a page that was found missing, and when (ms).
+type GonePage struct {
+	SpaceID, PageID string
+	At              int64
+}
+
+// GonePages are the pages noted as missing, by space.
+func GonePages(ctx context.Context, q Q) ([]GonePage, error) {
+	rows, err := q.Query(ctx, `SELECT space_id, page_id, gone_at FROM page_sharing WHERE gone_at IS NOT NULL ORDER BY space_id, page_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []GonePage
+	for rows.Next() {
+		var p GonePage
+		if err := rows.Scan(&p.SpaceID, &p.PageID, &p.At); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// PageIsBack forgets that a page was found missing.
+func PageIsBack(ctx context.Context, q Q, spaceID, pageID string) error {
+	_, err := q.Exec(ctx, `UPDATE page_sharing SET gone_at = NULL WHERE space_id = ? AND page_id = ?`, spaceID, pageID)
+	return err
+}
+
+// EndGonePage deletes the sharing of a page, blocks included, if it is noted
+// as missing since before the time given.
+func EndGonePage(ctx context.Context, q Q, spaceID, pageID string, before time.Time) error {
+	return Atomically(ctx, q, func(q Q) error {
+		if _, err := q.Exec(ctx, `DELETE FROM share_links WHERE space_id = ? AND page_id = ? AND EXISTS (SELECT 1 FROM page_sharing p WHERE p.space_id = share_links.space_id AND p.page_id = share_links.page_id AND p.gone_at < ?)`, spaceID, pageID, ms(before)); err != nil {
+			return err
+		}
+		_, err := q.Exec(ctx, `DELETE FROM page_sharing WHERE space_id = ? AND page_id = ? AND gone_at < ?`, spaceID, pageID, ms(before))
+		return err
+	})
+}
+
+// SharedAmong are those of the pages that are open to somebody or have a link.
+func SharedAmong(ctx context.Context, q Q, spaceID string, pages []string) ([]string, error) {
+	var out []string
+	for chunk := range slices.Chunk(pages, 500) {
+		in := `(` + strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",") + `)`
+		args := make([]any, 0, 2*len(chunk)+2)
+		for range 2 {
+			args = append(args, spaceID)
+			for _, id := range chunk {
+				args = append(args, id)
+			}
+		}
+		l, err := stringColumn(ctx, q, `SELECT page_id FROM page_sharing WHERE space_id = ? AND page_id IN `+in+` AND open_to <> ''
+			UNION SELECT page_id FROM share_links WHERE space_id = ? AND page_id IN `+in, args...)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l...)
+	}
+	return out, nil
 }
 
 // EndPageSharing makes a page one for the people of its space only and deletes
@@ -322,17 +383,10 @@ func dropOpenedIn(ctx context.Context, q Q, tenant, userID string) error {
 }
 
 // SweepPageSharing deletes what nothing uses any more: the record of who opened
-// a link that is gone (not a block), the sharing of pages missing since before
-// goneBefore, and rows that say nothing.
-func SweepPageSharing(ctx context.Context, q Q, goneBefore time.Time) error {
+// a link that is gone (not a block), and rows that say nothing.
+func SweepPageSharing(ctx context.Context, q Q) error {
 	return Atomically(ctx, q, func(q Q) error {
 		if _, err := q.Exec(ctx, `DELETE FROM page_openers WHERE blocked = 0 AND NOT EXISTS (SELECT 1 FROM share_links l WHERE l.id = page_openers.link_id)`); err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx, `DELETE FROM share_links WHERE page_id <> '' AND EXISTS (SELECT 1 FROM page_sharing p WHERE p.space_id = share_links.space_id AND p.page_id = share_links.page_id AND p.gone_at < ?)`, ms(goneBefore)); err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx, `DELETE FROM page_sharing WHERE gone_at < ?`, ms(goneBefore)); err != nil {
 			return err
 		}
 		_, err := q.Exec(ctx, `DELETE FROM page_sharing WHERE open_to = '' AND NOT EXISTS (SELECT 1 FROM page_openers o WHERE o.space_id = page_sharing.space_id AND o.page_id = page_sharing.page_id)`)
