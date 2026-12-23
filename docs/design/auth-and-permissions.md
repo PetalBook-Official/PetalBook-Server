@@ -31,10 +31,10 @@ nor the last address that signs in when the account has no other way in. The
 first address an account proves is its primary one. A new primary address typed
 in the profile waits unverified, and the old one, if it was verified, stays on
 the account and goes on signing in. An account has at most 10. Access given to
-an address (a space or a group batch) goes only to the account that holds it
-verified. The setting belongs to the server and to each organisation: off for an
+an address (a space, group or organisation batch) goes only to the account that
+holds it verified, and nobody is told who only typed one. The setting belongs to the server and to each organisation: off for an
 organisation, its sessions cannot add or change addresses, while signing in
-follows the server's value, because an account is the person's and not an
+follows the server's value (off there is off everywhere), because an account is the person's and not an
 organisation's. Turned off for the server, the extra addresses are kept but
 unused. See docs/api.md, "More than one email address".
 

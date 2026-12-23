@@ -550,6 +550,13 @@ func (s *server) mySettings(c *call) {
 	for _, d := range s.settings.Defs() {
 		if d.IsFeature() {
 			on, _ := eff[d.Key].Value.(bool)
+			if on && d.Key == settings.AccountsMultipleEmails {
+				var err error
+				if on, err = s.featureOn(ctx, c.tenant(), d.Key); err != nil {
+					s.fail(c.w, err)
+					return
+				}
+			}
 			features[d.Key] = on || s.single
 		}
 		if d.Key == settings.StorageAssets {

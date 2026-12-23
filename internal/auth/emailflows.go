@@ -508,7 +508,7 @@ func (s *Service) resetAddressOK(ctx context.Context, u store.User) (bool, error
 // emailReleased tells an account that lost an address it held unverified to
 // the one that proved it, and audits the move.
 func (s *Service) emailReleased(ctx context.Context, r store.Released, to store.User) {
-	if err := store.DeleteEmailTokens(ctx, s.st.Q(), r.UserID, ""); err != nil {
+	if err := store.DeleteEmailTokensFor(ctx, s.st.Q(), r.UserID, r.Email); err != nil {
 		s.log.Warn("could not drop the links of a released address", "error", err)
 	}
 	s.dropUser(r.UserID)

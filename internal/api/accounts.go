@@ -455,7 +455,7 @@ func (s *server) patchAccount(c *call) {
 		return
 	}
 	// Changing the address people sign in with and notices go to asks for a fresh session.
-	if req.Email != nil && !strings.EqualFold(strings.TrimSpace(*req.Email), old.Email) && !s.requireFresh(c) {
+	if req.Email != nil && strings.TrimSpace(*req.Email) != old.Email && !s.requireFresh(c) {
 		return
 	}
 	u, pending, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, req.Lang, langOf(c, ""), s.auth.ClientAddr(c.r))
@@ -463,7 +463,7 @@ func (s *server) patchAccount(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	if u.Email != old.Email {
+	if req.Email != nil && pending == "" && u.Email != old.Email {
 		// The verified old address is told, with no link in the note.
 		s.auth.NoteEmailChange(old, langOf(c, ""), s.auth.ClientAddr(c.r))
 	}

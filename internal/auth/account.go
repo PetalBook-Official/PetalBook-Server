@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,14 +169,10 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			return nil, "", err
 		}
 	}
-	verified := u.EmailVerified
 	claim := ""
 	if email != nil {
 		if e, err = s.cleanEmailFor(ctx, *email); err != nil {
 			return nil, "", err
-		}
-		if e != u.Email {
-			verified = false // a person changing their own address clears the mark
 		}
 		if e != "" && e != u.Email {
 			ok, err := s.claimablePrimary(ctx, u.ID, e)
@@ -184,7 +181,7 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			}
 			if ok {
 				// The address waits for its link; the account keeps its own.
-				claim, e, verified = e, u.Email, u.EmailVerified
+				claim = e
 			}
 		}
 	}
@@ -192,25 +189,33 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	// email_taken: an address held unverified moves only to who proves it.
 	var tok string
 	multiple := s.MultipleEmails(ctx, store.DefaultTenantID)
-	keptOld := false
+	typed := e
+	verified := false
+	s.credMu.Lock()
 	err = s.st.Tx(ctx, func(q store.Q) error {
-		keptOld = false
-		if multiple && e != "" && e != u.Email {
-			var err error
-			if keptOld, verified, err = s.typedPrimary(ctx, q, u, e); err != nil {
+		// The account as it is now: u was read before the request's body, which
+		// may have come late, and nothing it says may be written back.
+		cur, err := store.GetUser(ctx, q, store.AllTenants(), u.ID)
+		if err != nil {
+			return err
+		}
+		u.Name, u.Username, u.Email, u.EmailVerified = cur.Name, cur.Username, cur.Email, cur.EmailVerified
+		if name == nil {
+			n = u.Name
+		}
+		if username == nil {
+			un = u.Username
+		}
+		if e = typed; email == nil || claim != "" {
+			e = u.Email
+		}
+		verified = u.EmailVerified
+		if err := store.UpdateProfile(ctx, q, u.ID, n, u.Email, u.EmailVerified, s.now()); err != nil {
+			return err
+		}
+		if e != u.Email {
+			if verified, err = s.typedPrimary(ctx, q, u, e, multiple); err != nil {
 				return err
-			}
-		}
-		to, toVerified := e, verified
-		if keptOld {
-			to, toVerified = u.Email, u.EmailVerified
-		}
-		if err := store.UpdateProfile(ctx, q, u.ID, n, to, toVerified, s.now()); err != nil {
-			return emailErr(err)
-		}
-		if keptOld {
-			if _, err := store.SetPrimaryEmail(ctx, q, u.ID, e, verified, "", store.PrimaryOpts{KeepOld: true, Now: s.now()}); err != nil {
-				return emailErr(err)
 			}
 		}
 		if setLang != "" {
@@ -238,6 +243,7 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		// Asking for the current address, or one set at once, ends a claim not yet followed.
 		return store.DeleteEmailTokens(ctx, q, u.ID, store.TokenPrimaryClaim)
 	})
+	s.credMu.Unlock()
 	if err != nil {
 		return nil, "", err
 	}
@@ -295,32 +301,45 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	return &u, claim, nil
 }
 
-// typedPrimary says what becomes of an address the person types as their new
-// primary one while an account may have several: keepOld when the current one
-// stays as another address (they hold it, so it goes on signing in until the
-// new one is proved), and verified when the new one is already an address of
-// the account that they hold. 409 email_limit when there is no room for both.
-func (s *Service) typedPrimary(ctx context.Context, q store.Q, u store.User, e string) (keepOld, verified bool, err error) {
+// typedPrimary writes an address the person typed as their primary one ("" for
+// none) over the current one, in the transaction of the change. It is verified
+// only when it is an address the account holds already, or another spelling of
+// the same mailbox. While an account may have several, a current one that they
+// hold stays as another address, so that it goes on signing in until the new one
+// is proved. 409 email_limit when there is no room
+// for both, primary_email for "" while there are others, and last_method when a
+// held address goes and nothing else signs the person in.
+func (s *Service) typedPrimary(ctx context.Context, q store.Q, u store.User, e string, multiple bool) (verified bool, err error) {
 	rows, err := store.UserEmails(ctx, q, u.ID)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
+	if e == "" && multiple && len(rows) > 1 {
+		return false, errPrimaryEmail()
+	}
+	by := ""
 	own := ownEmail(rows, e)
-	if own != nil && own.Primary {
-		return false, false, nil // the same address in another spelling
-	}
 	if own != nil && own.Holds() {
 		a, _ := store.EmailExactKey(own.Email)
 		b, _ := store.EmailExactKey(e)
-		verified = a == b
+		if verified = a == b; verified {
+			by = own.VerifiedBy
+		}
 	}
-	for _, r := range rows {
-		keepOld = keepOld || r.Primary && r.Holds()
-	}
+	heldPrimary := slices.ContainsFunc(rows, func(r store.EmailRow) bool { return r.Primary && r.Holds() })
+	keepOld := multiple && e != "" && heldPrimary && (own == nil || !own.Primary)
 	if keepOld && own == nil && len(rows) >= maxEmails {
-		return false, false, errEmailLimit()
+		return false, errEmailLimit()
 	}
-	return keepOld, verified, nil
+	if _, err := store.SetPrimaryEmail(ctx, q, u.ID, e, verified, by, store.PrimaryOpts{KeepOld: keepOld, Now: s.now()}); err != nil {
+		return false, emailErr(err)
+	}
+	if heldPrimary && !keepOld && !verified {
+		if err := s.needsWayIn(ctx, q, u.ID, multiple); err != nil {
+			return false, err
+		}
+	}
+	return verified, nil
 }
 
 // ErrBadLanguage is 400 invalid: a lang that reads as no language of the registry.
@@ -595,6 +614,8 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	}
 	s.adminMu.Lock()
 	defer s.adminMu.Unlock()
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
 	var out *store.User
 	changed := map[string]any{}
 	// old holds what each changed field was, for the audit row (never a password).

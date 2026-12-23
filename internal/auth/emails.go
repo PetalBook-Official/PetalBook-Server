@@ -168,6 +168,10 @@ func ownEmail(rows []store.EmailRow, email string) *store.EmailRow {
 	return nil
 }
 
+func errPrimaryEmail() *Error {
+	return coded(409, "primary_email", "The primary address cannot be removed; make another address primary first.")
+}
+
 func errEmailLimit() *Error {
 	return coded(409, "email_limit", "An account can have at most 10 email addresses.")
 }
@@ -309,7 +313,10 @@ func (s *Service) MakePrimaryEmail(ctx context.Context, u store.User, email, lan
 	if row.Primary {
 		return &u, nil
 	}
-	switch err := store.MakePrimaryEmail(ctx, s.st.Q(), u.ID, row.Email); {
+	s.credMu.Lock()
+	err = store.MakePrimaryEmail(ctx, s.st.Q(), u.ID, row.Email)
+	s.credMu.Unlock()
+	switch {
 	case errors.Is(err, store.ErrEmailUnverified):
 		return nil, coded(409, "email_unverified", "Only a verified address can be the primary one; confirm it first.")
 	case errors.Is(err, store.ErrNotFound):
@@ -349,7 +356,7 @@ func (s *Service) RemoveEmail(ctx context.Context, u store.User, email, lang, ip
 			return err
 		}
 		if row.Holds() {
-			if err := s.needsWayIn(ctx, q, u.ID); err != nil {
+			if err := s.needsWayIn(ctx, q, u.ID, true); err != nil {
 				return err
 			}
 		}
@@ -358,7 +365,7 @@ func (s *Service) RemoveEmail(ctx context.Context, u store.User, email, lang, ip
 	s.credMu.Unlock()
 	switch {
 	case errors.Is(err, store.ErrPrimaryEmail):
-		return coded(409, "primary_email", "The primary address cannot be removed; make another address primary first.")
+		return errPrimaryEmail()
 	case errors.Is(err, store.ErrNotFound):
 		return errNoSuchEmail()
 	case err != nil:
@@ -375,13 +382,13 @@ func (s *Service) RemoveEmail(ctx context.Context, u store.User, email, lang, ip
 
 // needsWayIn is asked after an address the person held was removed, in the same
 // transaction: 409 last_method when no address they hold is left for a code and
-// nothing else signs them in.
-func (s *Service) needsWayIn(ctx context.Context, q store.Q, userID string) error {
+// nothing else signs them in. Without several addresses only the primary counts.
+func (s *Service) needsWayIn(ctx context.Context, q store.Q, userID string, multiple bool) error {
 	rows, err := store.UserEmails(ctx, q, userID)
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(rows, store.EmailRow.Holds) {
+	if slices.ContainsFunc(rows, func(r store.EmailRow) bool { return r.Holds() && (r.Primary || multiple) }) {
 		return nil
 	}
 	ways, err := s.loadWays(ctx, q, userID)
@@ -459,6 +466,8 @@ func (s *Service) confirmOtherEmail(ctx context.Context, u store.User, t store.E
 		}
 		return store.MakePrimaryEmail(ctx, q, u.ID, t.Email)
 	}
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		released, primary = nil, false
 		if ok, err := store.UseEmailToken(ctx, q, hash, s.now()); err != nil {
@@ -532,6 +541,8 @@ func (s *Service) PendingPrimaryClaim(ctx context.Context, u store.User) (string
 // proved the address first is 409 email_taken.
 func (s *Service) confirmPrimaryClaim(ctx context.Context, u store.User, t store.EmailToken, hash string) (released *store.Released, keptOld bool, err error) {
 	keptOld = s.MultipleEmails(ctx, store.DefaultTenantID)
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		released = nil
 		if ok, err := store.UseEmailToken(ctx, q, hash, s.now()); err != nil {

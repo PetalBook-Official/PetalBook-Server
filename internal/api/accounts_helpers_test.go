@@ -421,6 +421,8 @@ func (c *client) do(method, path string, body any, extra ...string) result {
 	var rdr io.Reader
 	switch b := body.(type) {
 	case nil:
+	case io.Reader:
+		rdr = b
 	case string:
 		rdr = strings.NewReader(b)
 	default:
