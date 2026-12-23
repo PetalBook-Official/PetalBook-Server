@@ -113,7 +113,8 @@ func forUpdate(q Q) string {
 const MaxUserAgent = 200
 
 func InsertSession(ctx context.Context, q Q, s Session) error {
-	ua := s.UserAgent
+	// The browser's name for itself is any bytes; what is kept is text.
+	ua := strings.ReplaceAll(strings.ToValidUTF8(s.UserAgent, ""), "\x00", "")
 	if len(ua) > MaxUserAgent {
 		ua = strings.ToValidUTF8(ua[:MaxUserAgent], "")
 	}

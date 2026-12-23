@@ -1325,17 +1325,18 @@ func (m *Manager) installAssets(ctx context.Context, id, trial string, sp *space
 	trialRepo.CloseWait()
 	dir := m.assetsDir(id)
 	aside := dir + ".old"
-	os.RemoveAll(aside)
-	hadOld := true
-	if err := os.Rename(dir, aside); err != nil {
-		hadOld = false
+	m.dropOldAssets(id)
+	os.Rename(dir, aside) // there may be none
+	// On the disk before it is in place, else a power cut may leave a clone that
+	// does not open and is not made again.
+	err := m.flushClone(ctx, trial)
+	if err == nil {
+		err = os.Rename(trial, dir)
 	}
-	if err := os.Rename(trial, dir); err != nil {
+	if err != nil {
 		m.log.Warn("could not put the new attachment repository in place; it is made again from its remote", "space", id, "error", err)
 	}
-	if hadOld {
-		os.RemoveAll(aside)
-	}
+	m.dropOldAssets(id)
 	m.noteConnected(id, true)
 	if ar, _, err := m.assetRepoLocked(ctx, id); err == nil && ar != nil {
 		sp.SetAssets(backend{m, id, ar})

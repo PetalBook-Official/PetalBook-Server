@@ -932,10 +932,10 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	}
 	u := store.User{Lang: locale.Resolve(p.Lang), Username: username, Name: name, Email: email, EmailVerified: p.EmailVerified && email != "", Role: p.Role, Created: s.now().UTC(),
 		SiteAdmin: store.IsSiteAdminRole(p.Role, p.SiteAdmin)}
-	stg, err := s.cfg.Spaces.Stage("My notes", spaces.IdentityOf(u))
-	if err != nil {
-		return nil, err
-	}
+	// The space is staged in each attempt below, once the id and the username are
+	// chosen: its first commits name the account, and a try that is given up
+	// must not leave its names in them.
+	var stg *spaces.Staged
 	var released *store.Released
 	var stamped func()
 	var joined []string
@@ -960,6 +960,12 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 		released, stamped, joined = nil, nil, nil
 		if attempt > 0 && p.RetryUsername {
 			cand.Username = suffixed(username, attempt)
+		}
+		if stg != nil {
+			stg.Abort()
+		}
+		if stg, err = s.cfg.Spaces.Stage("My notes", spaces.IdentityOf(cand)); err != nil {
+			return nil, err
 		}
 		if p.NewTenant != nil {
 			p.NewTenant.Made.CreatedBy = cand.ID

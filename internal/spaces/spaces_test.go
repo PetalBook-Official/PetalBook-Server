@@ -338,10 +338,17 @@ func TestIdentityOf(t *testing.T) {
 		u    store.User
 		want string
 	}{
-		{store.User{Username: "kazuha", Name: "Kazuha Z", Email: "k@example.test"}, "Kazuha Z <k@example.test>"},
-		{store.User{Username: "kazuha", Name: "Kazuha"}, "Kazuha <kazuha@users.petalbook.invalid>"},
-		{store.User{Username: "kazuha", Name: "A <b>\nC", Email: "x y@z"}, "A bC <kazuha@users.petalbook.invalid>"},
-		{store.User{Username: "kazuha", Name: " <> "}, "kazuha <kazuha@users.petalbook.invalid>"},
+		// The address is never the person's, verified or not.
+		{store.User{ID: "0K3M9QX7RT", Username: "kazuha", Name: "Kazuha Z", Email: "k@example.test", EmailVerified: true}, "Kazuha Z <0K3M9QX7RT+kazuha@users.petalbook.invalid>"},
+		{store.User{ID: "0K3M9QX7RT", Username: "kazuha", Name: "Kazuha Z", Email: "k@example.test"}, "Kazuha Z <0K3M9QX7RT+kazuha@users.petalbook.invalid>"},
+		{store.User{ID: "0K3M9QX7RT", Username: "kazuha", Name: "Kazuha"}, "Kazuha <0K3M9QX7RT+kazuha@users.petalbook.invalid>"},
+		{store.User{ID: "0K3M9QX7RT", Username: "li.wen_7-x", Name: "李文"}, "李文 <0K3M9QX7RT+li.wen_7-x@users.petalbook.invalid>"},
+		{store.User{ID: "0K3M9QX7RT", Username: "kazuha", Name: "A <b>\nC", Email: "x y@z"}, "A bC <0K3M9QX7RT+kazuha@users.petalbook.invalid>"},
+		{store.User{ID: "0K3M9QX7RT", Username: "kazuha", Name: " <> "}, "kazuha <0K3M9QX7RT+kazuha@users.petalbook.invalid>"},
+		// A name that holds an address would carry it in all the same.
+		{store.User{ID: "0K3M9QX7RT", Username: "kazuha", Name: "k@example.test", Email: "k@example.test"}, "kazuha <0K3M9QX7RT+kazuha@users.petalbook.invalid>"},
+		{store.User{ID: "0K3M9QX7RT", Username: "kazuha", Name: "Kazuha <K@Example.test>"}, "kazuha <0K3M9QX7RT+kazuha@users.petalbook.invalid>"},
+		{store.User{ID: "0K3M9QX7RT", Username: "kazuha", Name: "Kazuha @ Home"}, "Kazuha @ Home <0K3M9QX7RT+kazuha@users.petalbook.invalid>"},
 	} {
 		got := IdentityOf(c.u).String()
 		if got != c.want {
@@ -350,6 +357,10 @@ func TestIdentityOf(t *testing.T) {
 		if _, _, err := space.ParseCommitter(got); err != nil {
 			t.Errorf("%q does not parse as a Git identity: %v", got, err)
 		}
+	}
+	// A guest is no account: there is no id and no "+".
+	if got := GuestIdentity().String(); got != "Guest <guest@users.petalbook.invalid>" {
+		t.Errorf("%q", got)
 	}
 }
 

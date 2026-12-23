@@ -267,7 +267,7 @@ func (m *Manager) openAssetRepo(ctx context.Context, id string, row *store.Remot
 	}
 	// What a swap cut short by a crash left aside (the caller holds the
 	// space's open lock, as a swap does).
-	os.RemoveAll(m.assetsDir(id) + ".old")
+	m.dropOldAssets(id)
 	return assetrepo.Open(ctx, assetrepo.Options{
 		Space: id, Dir: m.assetsDir(id), URL: row.URL, Branch: row.Branch,
 		Cred: m.credential(id, row), Cache: cache, Status: assetStatusOf(row),
@@ -816,9 +816,29 @@ func (m *Manager) reattachAssets(h *Handle, id string) {
 	m.persistAssetStatus(id)(space.RemoteStatus{State: space.RemoteError, Error: msg})
 }
 
+// dropOldAssets removes the directory a replacement set aside, once that is on the
+// disk: a power cut could otherwise bring it back in place with files missing. It
+// stays until the next open when it cannot be. The caller holds the space's open
+// lock.
+func (m *Manager) dropOldAssets(id string) {
+	aside := m.assetsDir(id) + ".old"
+	if !pathExists(aside) {
+		return
+	}
+	err := m.syncDir(filepath.Dir(aside))
+	if err == nil {
+		err = os.RemoveAll(aside)
+	}
+	if err != nil {
+		m.log.Warn("could not remove the old directory of an attachment repository", "space", id, "error", err)
+	}
+}
+
 // swapAssetRepo puts the repository tried out in the place of the space's
-// directory. The old directory is moved aside, not removed: the new one goes
-// in, the row is written, and only then is the old one deleted. When any step
+// directory. The new one is put on the disk first: it holds nothing that is not
+// on its remote, but one a power cut left with empty files does not open again.
+// The old directory is moved aside, not removed: the new one goes in, that is put
+// on the disk, the row is written, and only then is the old one deleted. When any step
 // fails, the old directory is put back (the caller opens the old repository
 // again from it), so a failure leaves what there was.
 func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *assetrepo.Repo, row store.Remote) (*assetrepo.Repo, *store.Remote, error) {
@@ -831,10 +851,15 @@ func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *ass
 	// write in the directory that is moved here.
 	m.forgetAssetRepo(id)
 	repo.CloseWait()
+	if err := m.flushClone(ctx, trial); err != nil {
+		return nil, nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return nil, nil, err
 	}
-	os.RemoveAll(aside)
+	if m.dropOldAssets(id); pathExists(aside) {
+		return nil, nil, errors.New("what an earlier replacement set aside could not be removed")
+	}
 	hadOld := true
 	if err := os.Rename(dir, aside); err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -845,7 +870,7 @@ func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *ass
 	// Back to what there was; the caller opens it again.
 	rollback := func(moved bool, cause error) (*assetrepo.Repo, *store.Remote, error) {
 		if moved {
-			os.RemoveAll(dir)
+			os.Rename(dir, trial) // not deleted in place: a stop would leave a part of it there
 		}
 		if hadOld {
 			if err := os.Rename(aside, dir); err != nil {
@@ -859,17 +884,16 @@ func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *ass
 	if err := os.Rename(trial, dir); err != nil {
 		return rollback(false, err)
 	}
+	if err := m.syncDir(filepath.Dir(dir)); err != nil {
+		return rollback(true, err)
+	}
 	m.at("assets-swap-row")
 	row.State, row.LastSync, row.Updated = store.RemoteOK, m.opt.Now(), m.opt.Now()
 	row.Role = store.RoleAssets
 	if err := store.PutRemote(ctx, m.opt.Store.Q(), row); err != nil {
 		return rollback(true, err)
 	}
-	if hadOld {
-		if err := os.RemoveAll(aside); err != nil {
-			m.log.Warn("could not remove the old directory of an attachment repository", "space", id, "error", err)
-		}
-	}
+	m.dropOldAssets(id)
 	m.noteConnected(id, true)
 	return m.assetRepoLocked(ctx, id)
 }

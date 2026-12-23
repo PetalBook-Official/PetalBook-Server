@@ -76,6 +76,10 @@ func (s *server) scimListGroups(c *scimCall) {
 	if !ok {
 		return
 	}
+	if flt.nobody() {
+		scimList(c.w, 0, start, []scimGroupResp{}, 0)
+		return
+	}
 	var f store.SCIMGroupFilter
 	var rows []store.SCIMGroup
 	var total int
@@ -102,9 +106,7 @@ func (s *server) scimListGroups(c *scimCall) {
 			rows = []store.SCIMGroup{}
 		}
 	}
-	if (flt.attr == "displayName" || flt.attr == "externalId") && flt.value == "" {
-		rows, total = []store.SCIMGroup{}, 0
-	} else if flt.attr != "id" {
+	if flt.attr != "id" {
 		rows, total, err = store.ListSCIMGroups(ctx, q, c.tenant, f, start, count)
 		if err != nil {
 			s.scimFail(c.w, err)

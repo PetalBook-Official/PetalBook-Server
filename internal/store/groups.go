@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"petalbook.app/server/internal/perm"
 )
@@ -318,7 +320,7 @@ func strCol(ctx context.Context, q Q, query string, args ...any) ([]string, erro
 type GroupSpaceRef struct{ ID, Name, Role string }
 
 // ListGroupSpaces pages the spaces a group is a member of, by name. The cursor
-// is "folded name, NUL, id".
+// is "folded name, NUL, id" in base64; another is ErrBadCursor.
 func ListGroupSpaces(ctx context.Context, q Q, d Dialect, groupID, after string, limit int) (out []GroupSpaceRef, next string, err error) {
 	if limit <= 0 {
 		limit = 50
@@ -326,7 +328,11 @@ func ListGroupSpaces(ctx context.Context, q Q, d Dialect, groupID, after string,
 	args := []any{groupID}
 	cond := ""
 	if after != "" {
-		key, id, _ := strings.Cut(after, "\x00")
+		raw, err := base64.RawURLEncoding.DecodeString(after)
+		key, id, ok := strings.Cut(string(raw), "\x00")
+		if err != nil || !ok || !utf8.Valid(raw) || strings.Contains(id, "\x00") {
+			return nil, "", ErrBadCursor
+		}
 		cond = ` AND (s.name_key > ? OR (s.name_key = ? AND s.id > ?))`
 		args = append(args, key, key, id)
 	}
@@ -351,7 +357,7 @@ func ListGroupSpaces(ctx context.Context, q Q, d Dialect, groupID, after string,
 	}
 	if len(out) > limit {
 		out = out[:limit]
-		next = keys[limit-1] + "\x00" + out[limit-1].ID
+		next = base64.RawURLEncoding.EncodeToString([]byte(keys[limit-1] + "\x00" + out[limit-1].ID))
 	}
 	return out, next, nil
 }

@@ -319,6 +319,9 @@ func openSQLite(path string) (*Store, error) {
 	// FULL: a draft answered with 200 must survive a power cut, as a file
 	// written by 1.1 did. (The index is a cache and keeps NORMAL.)
 	q.Add("_pragma", "synchronous(FULL)")
+	// On Apple systems a plain fsync leaves the data in the disk's own cache; elsewhere these two change nothing.
+	q.Add("_pragma", "fullfsync(1)")
+	q.Add("_pragma", "checkpoint_fullfsync(1)")
 	q.Add("_pragma", "busy_timeout(10000)")
 	q.Add("_pragma", "foreign_keys(1)")
 	// With a pool of readers the log may never find a moment with no reader
