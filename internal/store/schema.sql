@@ -53,6 +53,9 @@ CREATE TABLE tenants (
 CREATE INDEX tenants_created_by ON tenants(created_by) WHERE created_by <> '';
 
 -- People. username is stored in lower case and unique on the whole server.
+-- username_changed bounds how often a person changes it: NULL while it is the
+-- one the server made, 0 once they have chosen one (which counts for nothing),
+-- and then the time of their last change.
 -- name_key is the name folded by Go (FoldName): every write of the name writes
 -- it too, so a search reads a column instead of calling a function on every
 -- row. email, email_key, email_verified and email_verified_by are a copy of
@@ -75,6 +78,7 @@ CREATE INDEX tenants_created_by ON tenants(created_by) WHERE created_by <> '';
 CREATE TABLE users (
   id                TEXT COLLATE "C" PRIMARY KEY,
   username          TEXT COLLATE "C" NOT NULL UNIQUE,
+  username_changed  BIGINT,
   name              TEXT COLLATE "C" NOT NULL,
   name_key          TEXT COLLATE "C" NOT NULL DEFAULT '',
   email             TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -227,7 +231,16 @@ CREATE TABLE sessions (
   -- Times are epoch milliseconds. client is web|app.
   current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',
-  client         TEXT COLLATE "C" NOT NULL DEFAULT 'web'
+  client         TEXT COLLATE "C" NOT NULL DEFAULT 'web',
+  -- What the client said it is (the PetalBook-Client header; '' when not known) and, for a browser, its name
+  -- worked out from the User-Agent. For diagnosis and counts only: anybody can write it. client_day is the last
+  -- UTC day ('YYYY-MM-DD') the session was counted in site_client_daily.
+  platform       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  os             TEXT COLLATE "C" NOT NULL DEFAULT '',
+  browser        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  app_version    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  web_build      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  client_day     TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 CREATE INDEX sessions_user ON sessions(user_id, last_used);
 CREATE INDEX sessions_last_used ON sessions(last_used);
@@ -249,7 +262,7 @@ CREATE TABLE session_ends (
 CREATE INDEX session_ends_ended ON session_ends(ended);
 CREATE INDEX session_ends_user ON session_ends(user_id);
 
--- username, name and email are what an invite fills in on the form that
+-- name and email are what an invite fills in on the form that
 -- accepts it; site_admin makes the account a site administrator.
 CREATE TABLE invites (
   id         TEXT COLLATE "C" PRIMARY KEY,
@@ -262,7 +275,6 @@ CREATE TABLE invites (
   expires    BIGINT NOT NULL,
   used       BIGINT NOT NULL DEFAULT 0,
   used_by    TEXT COLLATE "C" NOT NULL DEFAULT '',
-  username   TEXT COLLATE "C" NOT NULL DEFAULT '',
   name       TEXT COLLATE "C" NOT NULL DEFAULT '',
   email      TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- The ids of the local groups of the tenant the account joins when the invite
@@ -711,6 +723,36 @@ CREATE TABLE publish_traffic (
   PRIMARY KEY (day, space_id)
 );
 
+-- How many people and devices used which client, a row per UTC day, client and version (docs/api.md, "Usage by
+-- platform and version"), kept 13 months. Counts only: no person, session or address. client is '' (everybody),
+-- 'app', 'web' or one client's id; version is '' for the client as a whole. The people7 ... devices30 columns
+-- are what the 7 and 30 days that ended with the day came to, written once the day is over.
+CREATE TABLE site_client_daily (
+  day       TEXT COLLATE "C" NOT NULL CHECK (length(day) = 10),
+  client    TEXT COLLATE "C" NOT NULL,
+  version   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  people    BIGINT NOT NULL DEFAULT 0,
+  devices   BIGINT NOT NULL DEFAULT 0,
+  people7   BIGINT,
+  devices7  BIGINT,
+  people30  BIGINT,
+  devices30 BIGINT,
+  PRIMARY KEY (day, client, version)
+);
+
+-- Who was at which version of the apps at the end of each UTC day (docs/api.md, "Usage by platform and
+-- version"), kept as long as site_client_daily. Counts only. client is an app's id and version its version,
+-- 'unknown' or 'other'; the row client '' version '' is all people of the apps, each once, and their devices,
+-- written for every day counted. Days are counted from the first with somebody on an app.
+CREATE TABLE site_version_daily (
+  day     TEXT COLLATE "C" NOT NULL CHECK (length(day) = 10),
+  client  TEXT COLLATE "C" NOT NULL,
+  version TEXT COLLATE "C" NOT NULL DEFAULT '',
+  people  BIGINT NOT NULL,
+  devices BIGINT NOT NULL,
+  PRIMARY KEY (day, client, version)
+);
+
 CREATE TABLE public_pages (
   space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   page_id  TEXT COLLATE "C" NOT NULL,
@@ -759,7 +801,10 @@ CREATE TABLE pages_push (
   site_url      TEXT COLLATE "C" NOT NULL DEFAULT '',
   pages_branch  TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- What the last push left out: a JSON list of {path, reason}.
-  left_out      TEXT COLLATE "C" NOT NULL DEFAULT ''
+  left_out      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- While attachments cannot be had and pushes go out without them: a JSON
+  -- object with since when, how many tries, and when the next one is due.
+  waiting       TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 
 -- What the server wrote to GitHub, by target: each path with the name of the
@@ -774,6 +819,12 @@ CREATE TABLE pages_files (
   sha    TEXT COLLATE "C" NOT NULL,
   -- 1: the file was in the branch already with this very content; it is never removed.
   adopted BIGINT NOT NULL DEFAULT 0,
+  -- unsure 1: the push that wrote sha is not known to have moved the branch;
+  -- was is the name the path had there before ('' when the push was to add it).
+  -- The next push or removal reads the branch and settles it.
+  unsure BIGINT NOT NULL DEFAULT 0,
+  was    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  size   BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, branch, path)
 );
 
@@ -1123,12 +1174,11 @@ CREATE TABLE role_grants (
 CREATE INDEX role_grants_subject ON role_grants(subject_kind, subject_id);
 
 -- A registration waiting for its link to be followed. The password is already
--- hashed and the username is held (unique) until the row expires or is made
--- into an account; only the SHA-256 of the token is stored.
+-- hashed; only the SHA-256 of the token is stored. It holds no username: one is
+-- made with the account.
 CREATE TABLE registrations (
   id            TEXT COLLATE "C" PRIMARY KEY,
   tenant_id     TEXT COLLATE "C" NOT NULL REFERENCES tenants(id),
-  username      TEXT COLLATE "C" NOT NULL,
   name          TEXT COLLATE "C" NOT NULL,
   email         TEXT COLLATE "C" NOT NULL,
   password_hash TEXT COLLATE "C" NOT NULL,
@@ -1146,7 +1196,6 @@ CREATE TABLE registrations (
   -- open registration. Its link checks the domain's join mode again.
   join_domain   TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
-CREATE UNIQUE INDEX registrations_username ON registrations(username);
 CREATE UNIQUE INDEX registrations_org_slug ON registrations(org_slug) WHERE org_slug <> '';
 CREATE INDEX registrations_tenant ON registrations(tenant_id, expires);
 
@@ -1603,12 +1652,6 @@ CREATE INDEX recycle_items_space ON recycle_items(space_id);
 -- is found again by the hourly look): a few rows.
 CREATE INDEX recycle_items_busy ON recycle_items(job_id) WHERE job_id <> '';
 
--- Every username a purge has freed, case folded.
-CREATE TABLE retired_usernames (
-  name      TEXT COLLATE "C" PRIMARY KEY,
-  purged_at BIGINT NOT NULL
-);
-
 -- The email domains tenants claim (3.6 d2), verified by a DNS record. domain is
 -- the IDNA (UTS #46) form in punycode, lower case. A tenant may claim a domain
 -- many have claimed, but only one holds it verified (tenant_domains_verified):
@@ -1755,8 +1798,7 @@ CREATE INDEX session_handoffs_expires ON session_handoffs(expires);
 -- Requests to join a tenant by the domain of an address (3.6 d5): a sign-up
 -- whose address is on a domain the tenant holds verified with join_mode
 -- 'request' becomes one when its link is followed, and waits for the tenant's
--- administrators. It holds the username while pending (as a registration
--- does), until expires (30 days). Approving it makes the account
+-- administrators, until expires (30 days). Approving it makes the account
 -- (made_user); a decided, withdrawn, expired or cancelled one keeps no
 -- password hash. user_id is reserved for 3.7 (an account asking to join;
 -- '' for a sign-up). token_hash is the SHA-256 of the registration link's
@@ -1776,7 +1818,6 @@ CREATE TABLE join_requests (
   id            TEXT COLLATE "C" PRIMARY KEY,
   tenant_id     TEXT COLLATE "C" NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   user_id       TEXT COLLATE "C" NOT NULL DEFAULT '',
-  username      TEXT COLLATE "C" NOT NULL,
   name          TEXT COLLATE "C" NOT NULL,
   email         TEXT COLLATE "C" NOT NULL,
   email_key     TEXT COLLATE "C" NOT NULL,
@@ -1798,9 +1839,7 @@ CREATE TABLE join_requests (
   email_unverified BIGINT NOT NULL DEFAULT 0,
   email_relay BIGINT NOT NULL DEFAULT 0
 );
--- A pending request holds its username, and one person (address) has one
--- pending request per tenant.
-CREATE UNIQUE INDEX join_requests_username ON join_requests(username) WHERE state = 'pending' AND user_id = '';
+-- One person (address) has one pending request per tenant.
 CREATE UNIQUE INDEX join_requests_person ON join_requests(tenant_id, email_key) WHERE state = 'pending';
 -- And an account (3.7: one that asks to join) has one per tenant.
 CREATE UNIQUE INDEX join_requests_account ON join_requests(tenant_id, user_id) WHERE state = 'pending' AND user_id <> '';

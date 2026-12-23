@@ -21,7 +21,7 @@ func TestOAuth2LinkAndTest(t *testing.T) {
 		g.users["neo"] = discordUser(1, "Neo", "neo@example.test", true)
 		admin := a.setup("kazuha", pw)
 		b := g.body("disco", map[string]any{"enabled": false})
-		b["oauth2"].(map[string]any)["fields"].(map[string]any)["username"] = "missing.path"
+		b["oauth2"].(map[string]any)["fields"].(map[string]any)["name"] = "missing.path"
 		admin.do("POST", "/api/admin/providers", b).want(t, 201, "")
 		// Off: nobody signs in ...
 		c := a.newClient("")
@@ -36,7 +36,7 @@ func TestOAuth2LinkAndTest(t *testing.T) {
 		}
 		r := admin.do("GET", "/api/admin/providers/disco/test", nil).want(t, 200, "")
 		res := r.body["result"].(map[string]any)
-		if res["subject"] != "1" || res["email"] != "neo@example.test" || res["name"] != "Neo" || res["emailTrusted"] != false {
+		if res["subject"] != "1" || res["email"] != "neo@example.test" || res["name"] != "" || res["emailTrusted"] != false {
 			t.Fatal(r.raw)
 		}
 		if un, _ := res["unresolved"].([]any); len(un) != 1 || un[0] != "missing.path" {

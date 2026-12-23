@@ -42,6 +42,8 @@ type Error struct {
 	// Reason, on an Unauthenticated refusal of a cookie whose session ended, is
 	// why (store.EndExpired and the others); "" for any other cookie.
 	Reason string
+	// NextAt, on username_change_limit, is when the username may be changed again.
+	NextAt time.Time
 }
 
 func (e *Error) Error() string { return e.Msg }

@@ -60,7 +60,7 @@ func TestARegistrationHoldsItsOrganisationSlugUntilItEnds(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Now().UTC()
 		reg := func(id, user, slug string, expires time.Time) store.Registration {
-			return store.Registration{ID: id, TenantID: store.DefaultTenantID, Username: user, Name: user, Email: user + "@example.test", PasswordHash: "h", TokenHash: "t-" + id,
+			return store.Registration{ID: id, TenantID: store.DefaultTenantID, Name: user, Email: user + "@example.test", PasswordHash: "h", TokenHash: "t-" + id,
 				Created: now, Expires: expires, OrgName: "Acme", OrgSlug: slug}
 		}
 		insert := func(r store.Registration) error {
@@ -76,7 +76,7 @@ func TestARegistrationHoldsItsOrganisationSlugUntilItEnds(t *testing.T) {
 			t.Fatal("the slug is held")
 		}
 		// Joining registrations hold no slug, and are not counted as organisations.
-		if err := insert(store.Registration{ID: "R3", TenantID: store.DefaultTenantID, Username: "three", Name: "t", Email: "t@example.test", PasswordHash: "h", TokenHash: "t-3", Created: now, Expires: now.Add(time.Hour)}); err != nil {
+		if err := insert(store.Registration{ID: "R3", TenantID: store.DefaultTenantID, Name: "t", Email: "t@example.test", PasswordHash: "h", TokenHash: "t-3", Created: now, Expires: now.Add(time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 		if n, _ := store.CountPendingOrgRegistrations(ctx, st.Q(), now); n != 1 {

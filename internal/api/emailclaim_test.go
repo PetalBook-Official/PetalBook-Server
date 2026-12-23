@@ -20,8 +20,8 @@ func claimSetup(t *testing.T, a *acc, multi bool) (root, bee, squat *client, srv
 	srv = fakeMail(t)
 	root = a.setup("root", pw)
 	enableMail(t, root, srv)
-	if multi {
-		root.putSetting("accounts.multipleEmails", true).want(t, 200, "")
+	if !multi {
+		root.putSetting("accounts.multipleEmails", false).want(t, 200, "")
 	}
 	verifiedUser(t, a, "bee", "bee@example.test")
 	bee = a.newClient("")

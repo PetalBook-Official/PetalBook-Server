@@ -14,8 +14,10 @@ RUN go mod download petalbook.app/core \
 # The web app (Core's web/), built once on the build machine's own architecture.
 FROM --platform=$BUILDPLATFORM node:26-alpine AS web
 COPY --from=core /core /core
+COPY --from=core /core-version /core-version
 WORKDIR /core/web
-RUN npm ci && npm run build
+# PETALBOOK_WEB_BUILD: as "make core-web".
+RUN npm ci && PETALBOOK_WEB_BUILD="$(sed -E 's/^.*[0-9]{14}-([0-9a-f]{12})$/\1/' /core-version)" npm run build
 
 # The server with the web app embedded. Cross-compiled instead of emulated:
 # the binary is static (no cgo), so the build machine can make any target.

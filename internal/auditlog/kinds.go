@@ -33,6 +33,8 @@ var registered = []Kind{
 	{Name: "identity_linked", Category: Security},
 	{Name: "identity_unlinked", Category: Security},
 	{Name: "sessions_ended", Category: Security},
+	// An administrator looked at another person's sessions: at most one row an hour for the two.
+	{Name: "sessions_viewed", Category: Security, Visibility: Site},
 	{Name: "password_reset_requested", Category: Security},
 	{Name: "password_reset", Category: Security},
 	{Name: "password_set_by_admin", Sensitive: true, Category: Security},

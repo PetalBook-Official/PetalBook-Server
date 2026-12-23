@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"petalbook.app/core/client/localapi"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/settings"
@@ -150,7 +151,8 @@ func (s *server) sendFeedback(c *call) {
 		if len(agent) > maxFeedbackAgent {
 			agent = agent[:maxFeedbackAgent]
 		}
-		facts := map[string]string{"userAgent": strings.ToValidUTF8(agent, ""), "screen": req.Screen, "language": req.Language}
+		facts := map[string]any{"userAgent": strings.ToValidUTF8(agent, ""), "screen": req.Screen, "language": req.Language,
+			"client": clientOf(auth.ClientInfoFrom(c.r.Context()))}
 		// The build's version is for site administrators (GET /api/meta): feedback to an organisation is read by its
 		// administrators, who are not, so it is stamped on feedback to the site only.
 		if req.To == store.FeedbackToSite {

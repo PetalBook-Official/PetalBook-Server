@@ -109,6 +109,11 @@ type Options struct {
 	// PagesAssetFault, for tests, is what reading an attachment to be pushed
 	// answers instead, when it returns an error.
 	PagesAssetFault func(rel string) error
+	// PagesReadFault, for tests, is what reading it again, to send it, fails with.
+	// PagesFetchBudget is how long one push waits for attachments that are not
+	// at hand, all of them together (15 seconds when 0).
+	PagesFetchBudget time.Duration
+	PagesReadFault   func(rel string) error
 	// PagesHTTP is the client that talks to GitHub's API (a default with a timeout when nil).
 	PagesHTTP *http.Client
 }
@@ -213,6 +218,7 @@ func (s *Service) Close() {
 			c.retry.Stop()
 			c.retry = nil
 		}
+		c.stopWaiting()
 	}
 	s.idle.Broadcast()
 	s.mu.Unlock()

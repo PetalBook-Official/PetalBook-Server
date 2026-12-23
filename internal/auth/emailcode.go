@@ -306,7 +306,7 @@ func (s *Service) EmailCodeBegin(ctx context.Context, p EmailCodeParams) (time.T
 	}
 	st := s.sec(ctx)
 	if err := s.checkCaptcha(ctx, st, p.TenantID, CtxLogin, email, p.IP, p.Captcha); err != nil {
-		s.auditThrottled(AuditEvent{Kind: "login_failed", Username: email, IP: p.IP, Detail: map[string]any{"method": MethodEmailCode, "reason": "captcha_failed"}}, "captcha_failed")
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: email, IP: p.IP, Detail: map[string]any{"method": MethodEmailCode, "reason": "captcha_failed"}}), "captcha_failed")
 		return time.Time{}, nil, err
 	}
 	if err := s.ssoRequired(ctx, email); err != nil {
@@ -508,7 +508,7 @@ func (s *Service) EmailCodeFinish(ctx context.Context, email, code, tenant, ip s
 	}
 	st := s.sec(ctx)
 	if err := s.gateIP(st, ip); err != nil {
-		s.auditThrottled(AuditEvent{Kind: "login_failed", Username: email, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "rate_limited"}}, "rate_limited")
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: email, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "rate_limited"}}), "rate_limited")
 		return nil, err
 	}
 	reserved := true
@@ -527,12 +527,12 @@ func (s *Service) EmailCodeFinish(ctx context.Context, email, code, tenant, ip s
 	}
 	if !ok {
 		reserved = false // the failure of the address stays counted
-		s.failTyped.Fail(userKey(email), st.Limits.MaxFailures, st.window, 0)
+		s.failTyped.Fail(typedKey(email), st.Limits.MaxFailures, st.window, 0)
 		s.codeFails.TakeAll(ratelimit.Cost{Key: "f:" + key, Limit: emailCodeFailures})
-		s.auditThrottled(AuditEvent{Kind: "login_failed", Username: email, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "bad_code"}}, "bad_code")
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: email, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "bad_code"}}), "bad_code")
 		return nil, errEmailCodeFailed()
 	}
-	s.failTyped.Reset(userKey(email))
+	s.failTyped.Reset(typedKey(email))
 	// The address as it was asked for (one mailbox with the one typed now, by
 	// EmailExactKey): it is what the code proved.
 	email = mailed
@@ -591,13 +591,13 @@ func (s *Service) emailCodeLogin(ctx context.Context, st *secState, u *store.Use
 			}
 		}
 		if held {
-			s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "disabled"}})
+			s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "disabled"}}))
 			return nil, errEmailCodeFailed()
 		}
 		restricted = true
 	}
 	if s.localRefusedUser(ctx, st, u) {
-		s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "local_login_refused"}})
+		s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "local_login_refused"}}))
 		return nil, errLocalRefused()
 	}
 	held := false
@@ -607,7 +607,7 @@ func (s *Service) emailCodeLogin(ctx context.Context, st *secState, u *store.Use
 			return nil, err
 		}
 		if n > 0 {
-			s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "passkey_required"}})
+			s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "passkey_required"}}))
 			return nil, coded(403, "passkey_required", "Your account signs in with a passkey.")
 		}
 		held = true
@@ -619,7 +619,7 @@ func (s *Service) emailCodeLogin(ctx context.Context, st *secState, u *store.Use
 	if err != nil {
 		return nil, err
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail(MethodEmailCode, restricted)})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail(MethodEmailCode, restricted)}))
 	return &LoginResult{User: u, Token: tok, Held: held, Restricted: restricted}, nil
 }
 
@@ -639,11 +639,10 @@ func (s *Service) codeRefused(ctx context.Context, u *store.User) (bool, error) 
 
 // EmailSignupParams is POST /api/auth/email/signup.
 type EmailSignupParams struct {
-	Ticket string
-	// Username is the account's name; "" derives one from the address.
-	Username, Name string
-	AcceptTerms    bool
-	Lang, IP       string
+	Ticket      string
+	Name        string
+	AcceptTerms bool
+	Lang, IP    string
 }
 
 // EmailSignup makes the account a sign-up ticket is for, by the rules of
@@ -675,12 +674,6 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 	} else if decoy {
 		return nil, coded(409, "sign_in_required", "An account already has this address: sign in to it.")
 	}
-	username, retry := strings.TrimSpace(p.Username), false
-	if username == "" {
-		username, retry = usernameFrom(claimed{email: t.email}), true
-	} else if username, err = NormalizeUsername(username); err != nil {
-		return nil, err
-	}
 	name := ""
 	if strings.TrimSpace(p.Name) != "" {
 		if name, err = cleanDisplayName(p.Name); err != nil {
@@ -693,13 +686,6 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 	if !p.AcceptTerms {
 		return nil, coded(400, "terms_required", "Accept the terms or the content rules to register.")
 	}
-	if !retry {
-		if taken, err := s.usernameTaken(ctx, username); err != nil {
-			return nil, err
-		} else if taken {
-			return nil, errf(Exists, "That username is taken.")
-		}
-	}
 	if wait, ok := s.regCaps.TakeAll(ratelimit.Cost{Key: "reg:" + pl.tenant, Limit: pl.rules.PerHour}); !ok {
 		return nil, retryAfter(wait)
 	}
@@ -711,13 +697,10 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 	lang := s.mailLang(ctx, pl.tenant, nil, p.Lang)
 	if pl.joinMode == store.JoinModeRequest || s.approvalOn(ctx, pl.tenant) {
 		// Held for the organisation's administrators: a request, no account yet.
-		if name == "" {
-			name = username
-		}
 		if !s.emailCodes.useTicket(p.Ticket) {
 			return nil, errSignupExpired()
 		}
-		req, err := s.submitJoin(ctx, store.JoinRequest{TenantID: pl.tenant, Username: username, Name: name, Email: t.email, Domain: pl.joinDomain,
+		req, err := s.submitJoin(ctx, store.JoinRequest{TenantID: pl.tenant, Name: name, Email: t.email, Domain: pl.joinDomain,
 			Terms: terms, Lang: lang, TokenHash: hashToken(randomToken())}, "", p.IP)
 		if err != nil {
 			s.emailCodes.restoreTicket(p.Ticket, *t)
@@ -725,8 +708,8 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 		}
 		return &Registered{Request: req}, nil
 	}
-	cp := CreateParams{Lang: lang, Username: username, Name: name, Email: t.email, EmailVerified: true, TakeUnverified: true, Role: "member",
-		TenantID: pl.tenant, Terms: terms, Via: store.ViaOpen, RetryUsername: retry}
+	cp := CreateParams{Lang: lang, Name: name, Email: t.email, EmailVerified: true, TakeUnverified: true, Role: "member",
+		TenantID: pl.tenant, Terms: terms, Via: store.ViaOpen}
 	if pl.joining {
 		cp.Role, cp.Via = s.joinRole(ctx, pl.tenant), store.ViaDomain
 	}
@@ -755,20 +738,6 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 			s.log.Warn("could not audit a join", "error", err)
 		}
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: p.IP, Detail: map[string]any{"method": MethodEmailCode, "created": true}})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: p.IP, Detail: map[string]any{"method": MethodEmailCode, "created": true}}))
 	return res, nil
-}
-
-// usernameTaken says whether a username is someone's, retired, or held by a
-// pending registration.
-func (s *Service) usernameTaken(ctx context.Context, username string) (bool, error) {
-	if _, err := store.GetUserByUsername(ctx, s.st.Q(), username); err == nil {
-		return true, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return false, err
-	}
-	if barred, err := s.retiredName(ctx, s.st.Q(), username); err != nil || barred {
-		return barred, err
-	}
-	return store.PendingUsername(ctx, s.st.Q(), username, s.now())
 }

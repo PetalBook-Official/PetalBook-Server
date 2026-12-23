@@ -55,26 +55,40 @@ type passkeyState struct {
 	verifies *ceremonyUsers
 }
 
-// passkeyHostOK says whether the public URL can be a relying party: https, or
-// http on a loopback name (for trying things out).
+// passkeyHostOK says whether the public URL can be a relying party: a host
+// name (WebAuthn takes no IP address) over https, or over http on a loopback
+// name (for trying things out).
 func (s *Service) passkeyHostOK() bool {
 	u, err := url.Parse(s.cfg.PublicURL)
-	if err != nil || u.Hostname() == "" {
+	if err != nil || u.Hostname() == "" || net.ParseIP(u.Hostname()) != nil {
 		return false
 	}
 	if u.Scheme == "https" {
 		return true
 	}
 	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return u.Scheme == "http"
+	return u.Scheme == "http" && (host == "localhost" || strings.HasSuffix(host, ".localhost"))
+}
+
+// passkeysLeftOff reports whether passkeys are off because of the public URL
+// while somebody has one or must use one.
+func (s *Service) passkeysLeftOff(ctx context.Context) bool {
+	st := s.sec(ctx)
+	if s.passkeyHostOK() || !st.Passkeys.Enabled {
+		return false
 	}
-	ip := net.ParseIP(host)
-	return u.Scheme == "http" && ip != nil && ip.IsLoopback()
+	if n, err := store.PasskeysOfOtherHost(ctx, s.st.Q(), ""); err == nil && n > 0 {
+		return true
+	}
+	required, _, err := store.CountPasskeyRequired(ctx, s.st.Q(), st.Passkeys.RequireRoles)
+	return err == nil && required > 0
 }
 
 func (s *Service) initPasskeys(ctx context.Context) error {
 	if !s.passkeyHostOK() {
+		if s.passkeysLeftOff(ctx) {
+			s.log.Warn("passkeys are off because the --public-url has no host name over https (or http on localhost): passkeys cannot be used and a requirement to use one is not enforced")
+		}
 		return nil
 	}
 	u, _ := url.Parse(s.cfg.PublicURL)
@@ -345,7 +359,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 		return nil, err
 	}
 	fail := func(reason string, u *store.User) error {
-		ev := AuditEvent{Kind: "login_failed", IP: ip, Detail: map[string]any{"method": "passkey", "reason": reason}}
+		ev := stamped(ctx, AuditEvent{Kind: "login_failed", IP: ip, Detail: map[string]any{"method": "passkey", "reason": reason}})
 		if u != nil {
 			ev.User, ev.Username = u.ID, u.Username
 		}
@@ -401,7 +415,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 		restricted = true
 	}
 	if s.localRefusedUser(ctx, st, u) {
-		s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "passkey", "reason": "local_login_refused"}})
+		s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "passkey", "reason": "local_login_refused"}}))
 		return nil, errLocalRefused()
 	}
 	// A temporary password an administrator chose is replaced at the next
@@ -424,7 +438,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 	} else if err := store.PasskeyTouch(ctx, s.st.Q(), credID(res.Credential.ID), s.now()); err != nil {
 		s.log.Warn("could not record the sign-in on its passkey", "error", err)
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail("passkey", restricted)})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail("passkey", restricted)}))
 	return &LoginResult{User: u, Token: tok, Held: held, HeldBy: holdBy, Restricted: restricted}, nil
 }
 

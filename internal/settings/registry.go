@@ -123,10 +123,6 @@ const (
 	// raise or cap its own. Read at each dispatch of the jobs runner.
 	JobsMaxRunning = "jobs.maxRunning"
 	JobsPerTenant  = "jobs.perTenant"
-	// UsersReuseUsernames is whether a username a purge freed may be taken again:
-	// "after_purge" (anyone may, once the person is purged) or "never". Site only:
-	// usernames are unique on the whole server.
-	UsersReuseUsernames = "users.reuseUsernames"
 	// UsersEmailNonASCII is whether an address with characters outside ASCII
 	// (an internationalised address: a Unicode local part, an IDN domain) may
 	// be set (3.6). Site only: addresses are unique on the whole server. Off,
@@ -135,9 +131,9 @@ const (
 	UsersEmailNonASCII = "users.emailNonAscii"
 	// AccountsMultipleEmails is whether a person may have more than one address
 	// on their account (3.6): add one (it counts once its link is followed),
-	// make a verified one primary, remove one that is not. Off by default; the
-	// site allows, restricts or locks it and a tenant decides inside. Off
-	// again, the extra addresses are kept but neither shown nor used to sign
+	// make a verified one primary, remove one that is not. On by default; the
+	// site allows, restricts or locks it and a tenant decides inside. Off,
+	// the extra addresses are kept but neither shown nor used to sign
 	// in. A feature: the routes that add, verify, make primary and remove
 	// another address belong to it.
 	AccountsMultipleEmails = "accounts.multipleEmails"
@@ -389,6 +385,9 @@ const (
 	// a text looked for by language (docs/api.md, "Languages").
 	LanguageDefault = "language.default"
 
+	// UsageOverview is whether use by platform and version is counted (store/clientusage.go).
+	UsageOverview = "usage.overview"
+
 	QuotaSpacesPerPerson = "quota.spacesPerPerson"
 	QuotaBytesPerPerson  = "quota.bytesPerPerson"
 	QuotaPagesPerPerson  = "quota.pagesPerPerson"
@@ -494,17 +493,18 @@ func baseDefinitions() []*Def {
 			ServerWide: "the drop area belongs to the person, not to an organisation, and keeps its files on the server's disk"},
 		{Key: DropMaxFileBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(100 << 20), Min: 1, Max: 1 << 40, Lower: Lower{Mode: Allow},
 			ServerWide: "the drop area belongs to the person, not to an organisation, and keeps its files on the server's disk"},
+		// Whether the site counts how many people and devices use which platform and version (counts only).
+		{Key: UsageOverview, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},
+			ServerWide: "the counts are of the whole server's clients, for the site's administrators"},
 		{Key: TodosEmail, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: JobsMaxRunning, Kind: Limit, Layers: []Layer{Site}, Default: int64(2), Min: 1, Max: 64, Lower: Lower{Mode: Allow},
 			ServerWide: "the jobs run on the server's own cores and disk"},
 		{Key: JobsPerTenant, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(1), Min: 1, Max: 64, Lower: Lower{Mode: Allow}},
 		{Key: UsersEmailNonASCII, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "addresses are unique on the whole server"},
-		{Key: AccountsMultipleEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
+		{Key: AccountsMultipleEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: AccountsDisabledData, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},
 			ServerWide: "an account is disabled by the site's administrator, not by an organisation"},
-		{Key: UsersReuseUsernames, Kind: Choice, Layers: []Layer{Site}, Default: "after_purge", Choices: []string{"after_purge", "never"}, Lower: Lower{Mode: Allow},
-			ServerWide: "usernames are unique on the whole server"},
 		// What one person may use. Only the number of spaces is refused (0 is no
 		// limit, as --max-spaces 0 was); bytes and pages warn. null is no limit.
 		{Key: QuotaSpacesPerPerson, Kind: Limit, Layers: []Layer{Site, Tenant, Person}, Default: int64(3), Min: 0, Max: 10000, Lower: Lower{Mode: Allow}},

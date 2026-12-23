@@ -340,6 +340,13 @@ func (s *Service) On(ctx context.Context, tenant, feature string) bool {
 // Feature is On with the failure of the read told: a caller that must not run
 // what is off when it cannot know (a route's gate) refuses on the error.
 func (s *Service) Feature(ctx context.Context, tenant, feature string) (bool, error) {
+	// The accounts are the server's: what an organisation has on is still off
+	// where the site's is.
+	if feature == AccountsMultipleEmails && tenant != "" {
+		if on, err := s.Feature(ctx, "", feature); err != nil || !on {
+			return on, err
+		}
+	}
 	e, err := s.Get(ctx, tenant, feature)
 	if err != nil {
 		return true, err

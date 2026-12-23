@@ -21,10 +21,10 @@ type Invite struct {
 	// administrator account a site administrator.
 	TenantID  string
 	SiteAdmin bool
-	// Username, Name and Email start the form that accepts the invite (the
+	// Name and Email start the form that accepts the invite (the
 	// first administrator of a new tenant); an Email also becomes the account's
 	// (not verified). All may be empty.
-	Username, Name, Email string
+	Name, Email string
 	// Groups are the ids of the local groups the account joins when it is made.
 	Groups []string
 }
@@ -41,8 +41,8 @@ func InsertInvite(ctx context.Context, q Q, i Invite) error {
 		i.TenantID = DefaultTenantID
 	}
 	key, _ := EmailKey(i.Email)
-	_, err := q.Exec(ctx, `INSERT INTO invites(id, token_hash, role, created_by, created, expires, tenant_id, site_admin, username, name, email, groups, email_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		i.ID, i.TokenHash, i.Role, i.CreatedBy, ms(i.Created), ms(i.Expires), i.TenantID, b2i(i.SiteAdmin), i.Username, i.Name, i.Email, strings.Join(i.Groups, ","), key)
+	_, err := q.Exec(ctx, `INSERT INTO invites(id, token_hash, role, created_by, created, expires, tenant_id, site_admin, name, email, groups, email_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		i.ID, i.TokenHash, i.Role, i.CreatedBy, ms(i.Created), ms(i.Expires), i.TenantID, b2i(i.SiteAdmin), i.Name, i.Email, strings.Join(i.Groups, ","), key)
 	return err
 }
 
@@ -76,9 +76,9 @@ func FindUsableInvite(ctx context.Context, q Q, tokenHash string, now time.Time)
 	var i Invite
 	var created, expires, siteAdmin int64
 	var groups string
-	err := q.QueryRow(ctx, `SELECT id, token_hash, role, created_by, created, expires, tenant_id, site_admin, username, name, email, groups FROM invites
+	err := q.QueryRow(ctx, `SELECT id, token_hash, role, created_by, created, expires, tenant_id, site_admin, name, email, groups FROM invites
 		WHERE token_hash = ? AND used = 0 AND expires > ?`, tokenHash, ms(now)).
-		Scan(&i.ID, &i.TokenHash, &i.Role, &i.CreatedBy, &created, &expires, &i.TenantID, &siteAdmin, &i.Username, &i.Name, &i.Email, &groups)
+		Scan(&i.ID, &i.TokenHash, &i.Role, &i.CreatedBy, &created, &expires, &i.TenantID, &siteAdmin, &i.Name, &i.Email, &groups)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

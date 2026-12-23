@@ -198,7 +198,6 @@ func validToken(t string) bool { return t != "" && len(t) <= 256 }
 // RegisterParams is POST /api/register.
 type RegisterParams struct {
 	TenantID    string
-	Username    string
 	Name        string
 	Email       string
 	Password    string
@@ -271,10 +270,6 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		return err
 	}
 	// 4. the fields
-	username, err := NormalizeUsername(p.Username)
-	if err != nil {
-		return err
-	}
 	name, err := cleanDisplayName(p.Name)
 	if err != nil {
 		return err
@@ -318,23 +313,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	if !p.AcceptTerms {
 		return coded(400, "terms_required", "Accept the terms or the content rules to register.")
 	}
-	// 7. the username
-	if _, err := store.GetUserByUsername(ctx, s.st.Q(), username); err == nil {
-		return errf(Exists, "That username is taken.")
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
-	if barred, err := s.retiredName(ctx, s.st.Q(), username); err != nil {
-		return err
-	} else if barred {
-		return errf(Exists, "That username is taken.")
-	}
-	if held, err := store.PendingUsername(ctx, s.st.Q(), username, s.now()); err != nil {
-		return err
-	} else if held {
-		return errf(Exists, "That username is taken.")
-	}
-	// 8. the tenant's hour and its pending registrations. Every request counts,
+	// 7. the tenant's hour and its pending registrations. Every request counts,
 	// whether or not the address already has an account, so the answer is the same.
 	// An organisation's caps are checked before anything is written; over one,
 	// the answer is the same 202 and the message says that none was made.
@@ -368,10 +347,9 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	if err != nil {
 		return err
 	}
-	// The address's allowance, then the username is held, whether or not the
-	// address has an account: for one that has, the registration is a decoy
-	// whose link is never sent, so a second request for the username gets the
-	// same answer either way.
+	// The address's allowance, then the registration is stored, whether or not
+	// the address has an account: for one that has, it is a decoy whose link is
+	// never sent, so the work and the answer are the same either way.
 	if _, ok := s.mailSlot(email, p.IP); !ok {
 		return nil
 	}
@@ -384,7 +362,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		s.chargeMail(p.TenantID)
 	}
 	if capped {
-		// Nothing is held: not the username, not the slug.
+		// Nothing is held: not even the slug.
 		if exists != nil {
 			return s.mailExisting(ctx, *exists, lang, p.IP)
 		}
@@ -403,7 +381,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	terms := encodeTerms(inForce)
 	tok := randomToken()
 	now := s.now().UTC()
-	r := store.Registration{TenantID: p.TenantID, Username: username, Name: name, Email: email, PasswordHash: hash, TokenHash: hashToken(tok),
+	r := store.Registration{TenantID: p.TenantID, Name: name, Email: email, PasswordHash: hash, TokenHash: hashToken(tok),
 		Terms: terms, Created: now, Expires: now.Add(registrationTTL), OrgName: orgName, OrgSlug: orgSlug, JoinDomain: joinDomain}
 	for attempt := 0; ; attempt++ {
 		r.ID = s.newID()
@@ -414,9 +392,6 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		if on, ok := store.UniqueOn(err); ok {
 			if strings.Contains(on, "org_slug") {
 				return errSlugTaken()
-			}
-			if strings.Contains(on, "username") {
-				return errf(Exists, "That username is taken.")
 			}
 			if attempt < 5 {
 				continue
@@ -441,7 +416,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	case joining:
 		kind, orgName = mail.KindRegisterJoin, s.tenantName(p.TenantID)
 	}
-	if err := s.sendMail("", kind, lang, email, mail.Vars{Username: username, Org: orgName, Link: s.linkIn(p.TenantID, "/register/confirm", tok), Hours: 24}); err != nil {
+	if err := s.sendMail("", kind, lang, email, mail.Vars{Org: orgName, Link: s.linkIn(p.TenantID, "/register/confirm", tok), Hours: 24}); err != nil {
 		s.log.Warn("could not queue a registration message", "reason", err.Error())
 	}
 	return nil
@@ -533,7 +508,7 @@ func (s *Service) resetAddressOK(ctx context.Context, u store.User) (bool, error
 // emailReleased tells an account that lost an address it held unverified to
 // the one that proved it, and audits the move.
 func (s *Service) emailReleased(ctx context.Context, r store.Released, to store.User) {
-	if err := store.DeleteEmailTokens(ctx, s.st.Q(), r.UserID, ""); err != nil {
+	if err := store.DeleteEmailTokensFor(ctx, s.st.Q(), r.UserID, r.Email); err != nil {
 		s.log.Warn("could not drop the links of a released address", "error", err)
 	}
 	s.dropUser(r.UserID)
@@ -676,7 +651,7 @@ func (s *Service) RegisterConfirm(ctx context.Context, token, lang, ip string) (
 		}
 		return &Registered{Request: req}, nil
 	}
-	p := CreateParams{Lang: lang, Username: reg.Username, Name: reg.Name, Email: reg.Email, EmailVerified: true, TakeUnverified: true, Role: "member",
+	p := CreateParams{Lang: lang, Name: reg.Name, Email: reg.Email, EmailVerified: true, TakeUnverified: true, Role: "member",
 		PasswordHash: reg.PasswordHash, TenantID: reg.TenantID, RegistrationID: reg.ID, Terms: reg.Terms, Via: store.ViaOpen}
 	if joinMode == store.JoinModeAuto {
 		p.Role = s.joinRole(ctx, reg.TenantID)
@@ -717,7 +692,7 @@ func (s *Service) RegisterConfirm(ctx context.Context, token, lang, ip string) (
 		res.Org, res.Renamed = &t, t.Slug != reg.OrgSlug
 		s.Audit(AuditEvent{Kind: "tenant_created", Actor: u.ID, Tenant: t.ID, IP: ip, Detail: map[string]any{"tenant": t.ID, "slug": t.Slug, "origin": store.OriginSelf}})
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}}))
 	return res, nil
 }
 
@@ -815,7 +790,7 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 		// Another address of the account (accounts.multipleEmails), or one it
 		// claimed from an account that held it unverified.
 		var released *store.Released
-		if released, err = s.confirmOtherEmail(ctx, *u, *t, hash); err == nil && released != nil {
+		if released, primary, err = s.confirmOtherEmail(ctx, *u, *t, hash); err == nil && released != nil {
 			defer s.emailReleased(ctx, *released, *u)
 		}
 	}
@@ -830,7 +805,7 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 		s.cfg.Spaces.UserChanged(ctx, *u)
 		primary = true
 	} else if primary {
-		u.EmailVerified = true
+		u.Email, u.EmailVerified = t.Email, true
 		s.cfg.Spaces.UserChanged(ctx, *u)
 	}
 	s.Audit(AuditEvent{Kind: "email_verified", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": t.Email, "primary": primary}})
@@ -910,7 +885,7 @@ func (s *Service) Forgot(ctx context.Context, p ForgotParams) error {
 // forgotFor is Forgot's work for the login, after the answer.
 func (s *Service) forgotFor(ctx context.Context, p ForgotParams, login string) error {
 	var accounts []store.User
-	if strings.Contains(login, "@") {
+	if typedAddress(login) {
 		// By a verified address of an account, on the whole server (an
 		// address belongs to one account; one that is not the primary while
 		// the tenant's accounts.multipleEmails is on); the mail goes to that
@@ -1181,9 +1156,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, ip string)
 		u.EmailVerified = true
 		s.cfg.Spaces.UserChanged(ctx, *u)
 	}
-	ukey := userKey(u.Username)
-	s.failUser.Reset(ukey)
-	s.failPair.ResetWhere(func(k string) bool { return strings.HasSuffix(k, "|"+ukey) })
+	s.forgetFailures(ctx, u)
 	by := "user"
 	if t.Kind != store.TokenReset {
 		by = "welcome"
@@ -1301,4 +1274,27 @@ func withinPeople(ctx context.Context, q store.Q, tenant string, limit *int64, f
 		return errPeopleLimit()
 	}
 	return nil
+}
+
+// forgetFailures ends the counts of failed passwords of an account whose
+// password was just set: of its username and of each address it signs in with.
+func (s *Service) forgetFailures(ctx context.Context, u *store.User) {
+	keys := []string{userKey(u.Username)}
+	rows, err := store.UserEmails(ctx, s.st.Q(), u.ID)
+	if err != nil {
+		s.log.Warn("could not read the addresses of an account whose password was set", "error", err)
+	}
+	for _, r := range rows {
+		keys = append(keys, typedKey(r.Email))
+	}
+	s.forgetTyped(keys...)
+}
+
+// forgetTyped ends the counts of failed passwords against what was typed.
+func (s *Service) forgetTyped(keys ...string) {
+	for _, key := range keys {
+		s.failTyped.Reset(key)
+		s.failUser.Reset(key)
+		s.failPair.ResetWhere(func(k string) bool { return strings.HasSuffix(k, "|"+key) })
+	}
 }

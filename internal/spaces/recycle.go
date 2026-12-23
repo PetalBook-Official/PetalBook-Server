@@ -942,6 +942,9 @@ func (m *Manager) recycleRound(ctx context.Context) {
 		m.log.Warn("could not delete the exports that are past their days", "error", err)
 	}
 	m.sweepTombstonesDaily(ctx)
+	if err := m.SweepClientUsage(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not write the day of the usage overview", "error", err)
+	}
 }
 
 func (m *Manager) recycleStuckLogged(ctx context.Context) {
@@ -1118,6 +1121,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	}
 	if _, err := store.PrunePublishTraffic(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the old days of the public sites' traffic", "error", err)
+	}
+	if _, err := store.PruneClientUsage(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not delete the old days of the usage overview", "error", err)
 	}
 	if err := m.SweepFeedback(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up feedback", "error", err)

@@ -936,7 +936,7 @@ func samlClaims(rt *providerRT, a *authsaml.Assertion) (claimed, error) {
 	if email == "" {
 		return claimed{}, errSAMLNoEmail
 	}
-	c := claimed{subject: sub, name: attr(at.Name), preferred: attr(at.Username), email: email, src: emailSource{template: tmplSAML}}
+	c := claimed{subject: sub, name: attr(at.Name), email: email, src: emailSource{template: tmplSAML}}
 	c.labelOverride = email
 	if g, on := rt.groupsRead(); on {
 		c.groups = samlGroupClaim(g, a.Attributes)
@@ -951,8 +951,11 @@ type claimed struct {
 	// subject is the account's id at the provider (the OIDC sub, the SAML
 	// NameID, the GitHub user id). With the provider's own id it is all that
 	// finds the account: the issuer plays no part.
-	subject   string
-	name      string
+	subject string
+	name    string
+	// preferred is what the provider calls the person (preferred_username, a
+	// login): shown as the label of an identity without an address, and never
+	// made into the username.
 	preferred string
 	email     string
 	// src is what the sign-in said that the trust rules read; finishSSO adds
@@ -1184,7 +1187,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		}
 	}
 	s.log.Info("signed in", "user", user.ID, "method", kind, "provider", slug)
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: user.ID, User: user.ID, Username: user.Username, IP: ip, Detail: ssoSignInDetail(kind, slug, created, restricted)})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: user.ID, User: user.ID, Username: user.Username, IP: ip, Detail: ssoSignInDetail(kind, slug, created, restricted)}))
 	return out
 }
 
@@ -1423,16 +1426,13 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 }
 
 // createFromClaims makes an account for an identity: the name from the name
-// claim, the username from preferred_username or the part of the email before
-// the @, made valid and unique. The address is the provider's, and verified
+// claim, and the username made from it as everybody's is. The address is the provider's, and verified
 // only when the sign-in vouches for it (trustsEmail), recorded as the
 // provider's. The address follows the rules of every address: one the sign-in
 // vouches for is taken from an account that holds it unverified; any other
 // holder keeps it and the account is made without one (as for an address the
 // site does not accept).
 func (s *Service) createFromClaims(ctx context.Context, c claimed, role, inviteID string, setup bool, tenantID string, siteAdmin bool, via string) (*store.User, error) {
-	base := usernameFrom(c)
-	name := nameFrom(c, base)
 	email, verified, by := "", false, ""
 	if e, err := s.cleanEmailFor(ctx, c.email); err == nil && e != "" {
 		email, verified = e, c.emailVerified
@@ -1440,9 +1440,9 @@ func (s *Service) createFromClaims(ctx context.Context, c claimed, role, inviteI
 			by = store.VerifiedByProvider(c.provider)
 		}
 	}
-	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Username: base, Name: name, Role: role, Email: email, EmailVerified: verified, VerifiedBy: by,
+	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: madeName(c.name), Role: role, Email: email, EmailVerified: verified, VerifiedBy: by,
 		TakeUnverified: verified && matchesByAddress(c.src), DropTakenEmail: true,
-		Identity: c.params(), InviteID: inviteID, Setup: setup, RetryUsername: true, TenantID: tenantID, SiteAdmin: siteAdmin, Via: via})
+		Identity: c.params(), InviteID: inviteID, Setup: setup, TenantID: tenantID, SiteAdmin: siteAdmin, Via: via})
 	var ae *Error
 	if errors.As(err, &ae) && ae.Kind == Conflict && ae == errInUse {
 		return nil, ssoErr("identity_in_use")
@@ -1451,46 +1451,6 @@ func (s *Service) createFromClaims(ctx context.Context, c claimed, role, inviteI
 		return nil, ssoErr(codePeopleLimit)
 	}
 	return u, err
-}
-
-// nameFrom is the display name of an account made from claims: the name
-// claim, or the username derived from them.
-func nameFrom(c claimed, username string) string {
-	name := clip(c.name, 100)
-	if strings.TrimSpace(name) == "" {
-		return username
-	}
-	return name
-}
-
-// usernameFrom derives a valid username from the claims.
-func usernameFrom(c claimed) string {
-	src := c.preferred
-	if src == "" {
-		src, _, _ = strings.Cut(c.email, "@")
-	}
-	if src == "" {
-		src = c.name
-	}
-	var b []byte
-	for _, r := range src {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
-			b = append(b, byte(r))
-		case r >= 'A' && r <= 'Z':
-			b = append(b, byte(r)+'a'-'A')
-		default:
-			b = append(b, '-')
-		}
-	}
-	out := strings.TrimLeft(string(b), "._-")
-	if len(out) > 32 {
-		out = out[:32]
-	}
-	if len(out) < 2 {
-		out = "user"
-	}
-	return out
 }
 
 func sanitizeLog(s string) string {

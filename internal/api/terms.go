@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -39,7 +40,7 @@ type termsBody struct {
 }
 
 func writeTermsRequired(w http.ResponseWriter, l auth.TermsLayer) {
-	writeJSON(w, http.StatusForbidden, termsBody{errorBody: errorBody{Error: "terms_required", Message: "The terms changed: read them and agree to go on."},
+	writeJSON(w, http.StatusForbidden, termsBody{errorBody: errorBody{Error: "terms_required", Message: "The terms changed: read them and agree to go on.", Request: localapi.RequestNumber(w)},
 		Layer: l.Layer, TermsURL: l.TermsURL, PrivacyURL: l.PrivacyURL, Version: l.Version})
 }
 

@@ -489,7 +489,9 @@ func TestDeadRemoteFailsEveryFile(t *testing.T) {
 }
 
 // One file too large for the time a request has (it shares its batch with
-// small ones) does not fail the small ones or mark the remote away.
+// small ones) does not fail the small ones or mark the remote away. (The big
+// one never answers, so any request time shows it; 2 s leaves a loaded runner
+// room to fetch the small ones for real.)
 type oneSlowRunner struct {
 	netRunner
 	bigs []string
@@ -521,7 +523,7 @@ func TestOneSlowFileDoesNotFailTheOthers(t *testing.T) {
 	t.Cleanup(func() { batchWindow = old })
 	run := &oneSlowRunner{}
 	remote := remoteWith(t, 10)
-	r, err := Open(context.Background(), Options{Space: "oneslow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 300 * time.Millisecond})
+	r, err := Open(context.Background(), Options{Space: "oneslow", Dir: filepath.Join(t.TempDir(), "meta"), URL: "file://" + remote, Cache: newCache(t), Runner: run, AllowUnsafe: true, FetchFresh: time.Nanosecond, NetTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

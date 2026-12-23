@@ -356,8 +356,8 @@ func TestTroubleListsAreScoped(t *testing.T) {
 			tenant, state string
 			expires       time.Duration
 		}{{tenA, "pending", time.Hour}, {tenA, "pending", -time.Hour}, {tenA, "approved", time.Hour}, {tenB, "pending", time.Hour}} {
-			if _, err := st.Q().Exec(ctx, `INSERT INTO join_requests(id, tenant_id, username, name, email, email_key, domain, token_hash, state, created, expires) VALUES (?, ?, ?, 'U', ?, ?, 'x.test', ?, ?, ?, ?)`,
-				fmt.Sprintf("R%d", i), x.tenant, fmt.Sprintf("ju%d", i), fmt.Sprintf("u%d@x.test", i), fmt.Sprintf("u%d@x.test", i), fmt.Sprintf("th%d", i), x.state, ms+int64(i), now.Add(x.expires).UnixMilli()); err != nil {
+			if _, err := st.Q().Exec(ctx, `INSERT INTO join_requests(id, tenant_id, name, email, email_key, domain, token_hash, state, created, expires) VALUES (?, ?, 'U', ?, ?, 'x.test', ?, ?, ?, ?)`,
+				fmt.Sprintf("R%d", i), x.tenant, fmt.Sprintf("u%d@x.test", i), fmt.Sprintf("u%d@x.test", i), fmt.Sprintf("th%d", i), x.state, ms+int64(i), now.Add(x.expires).UnixMilli()); err != nil {
 				t.Fatal(err)
 			}
 		}

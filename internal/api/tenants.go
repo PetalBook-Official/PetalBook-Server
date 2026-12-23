@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/avatar"
 	"strconv"
 	"strings"
@@ -193,9 +194,8 @@ func (s *server) adminCreateTenant(c *call) {
 		Slug  string `json:"slug"`
 		Name  string `json:"name"`
 		Admin *struct {
-			Username string `json:"username"`
-			Name     string `json:"name"`
-			Email    string `json:"email"`
+			Name  string `json:"name"`
+			Email string `json:"email"`
 		} `json:"admin"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
@@ -212,12 +212,11 @@ func (s *server) adminCreateTenant(c *call) {
 		return
 	}
 	// The first administrator's details are checked as the invite checks them,
-	// before the tenant is made, so a bad one makes nothing. Each may be "": the
-	// person fills it in when they accept (a username they must).
+	// before the tenant is made, so a bad one makes nothing. Each may be "".
 	var fill auth.InviteFill
 	var err error
 	if req.Admin != nil {
-		if fill, err = s.auth.CleanInviteFill(ctx, auth.InviteFill{Username: req.Admin.Username, Name: req.Admin.Name, Email: req.Admin.Email}); err != nil {
+		if fill, err = s.auth.CleanInviteFill(ctx, auth.InviteFill{Name: req.Admin.Name, Email: req.Admin.Email}); err != nil {
 			s.fail(c.w, err)
 			return
 		}
@@ -259,8 +258,8 @@ func (s *server) adminCreateTenant(c *call) {
 		Invite any `json:"invite,omitempty"`
 	}{tenantResp: resp}
 	if req.Admin != nil {
-		// The first administrator's invite carries the account's name, username
-		// and address, which the form that accepts it starts with. Nothing is mailed.
+		// The first administrator's invite carries the account's name and
+		// address, which the form that accepts it starts with. Nothing is mailed.
 		inv, err := s.auth.CreateInvite(ctx, c.user(), c.p.Access, t.ID, "admin", nil, nil, fill)
 		if err != nil {
 			s.fail(c.w, err)
@@ -274,10 +273,9 @@ func (s *server) adminCreateTenant(c *call) {
 			Expires   string `json:"expires"`
 			Tenant    string `json:"tenant"`
 			SiteAdmin bool   `json:"siteAdmin"`
-			Username  string `json:"username"`
 			Name      string `json:"name"`
 			Email     string `json:"email"`
-		}{inv.ID, inv.Token, inv.Role, rfc3339(inv.Created), rfc3339(inv.Expires), inv.TenantID, inv.SiteAdmin, inv.Username, inv.Name, inv.Email}
+		}{inv.ID, inv.Token, inv.Role, rfc3339(inv.Created), rfc3339(inv.Expires), inv.TenantID, inv.SiteAdmin, inv.Name, inv.Email}
 	}
 	c.w.Header().Set("Location", "/api/admin/tenants/"+t.ID)
 	writeJSON(c.w, http.StatusCreated, out)
@@ -402,7 +400,8 @@ func (s *server) adminDeleteTenant(c *call) {
 			Groups  int    `json:"groups"`
 			Invites int    `json:"invites"`
 			Recycle int    `json:"recycle"`
-		}{"tenant_not_empty", "the tenant still has users, spaces, groups, invites or items in the recycle bin; they cannot be moved to another tenant", ne.Users, ne.Spaces, ne.Groups, ne.Invites, ne.Recycle})
+			Request string `json:"request,omitempty"`
+		}{"tenant_not_empty", "the tenant still has users, spaces, groups, invites or items in the recycle bin; they cannot be moved to another tenant", ne.Users, ne.Spaces, ne.Groups, ne.Invites, ne.Recycle, localapi.RequestNumber(c.w)})
 		return
 	}
 	if errors.Is(err, store.ErrTenantTargetInUse) {

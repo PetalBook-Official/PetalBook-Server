@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -158,10 +159,8 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			return nil, "", err
 		}
 		if un != u.Username {
-			if barred, err := s.retiredName(ctx, s.st.Q(), un); err != nil {
+			if un, err = chosenUsername(un); err != nil {
 				return nil, "", err
-			} else if barred {
-				return nil, "", errf(Exists, "That username is taken.")
 			}
 		}
 	}
@@ -170,14 +169,10 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			return nil, "", err
 		}
 	}
-	verified := u.EmailVerified
 	claim := ""
 	if email != nil {
 		if e, err = s.cleanEmailFor(ctx, *email); err != nil {
 			return nil, "", err
-		}
-		if e != u.Email {
-			verified = false // a person changing their own address clears the mark
 		}
 		if e != "" && e != u.Email {
 			ok, err := s.claimablePrimary(ctx, u.ID, e)
@@ -186,16 +181,42 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			}
 			if ok {
 				// The address waits for its link; the account keeps its own.
-				claim, e, verified = e, u.Email, u.EmailVerified
+				claim = e
 			}
 		}
 	}
 	// Another account holding the address verified (or deleted) is 409
 	// email_taken: an address held unverified moves only to who proves it.
 	var tok string
+	multiple := s.MultipleEmails(ctx, store.DefaultTenantID)
+	typed := e
+	verified := false
+	s.credMu.Lock()
 	err = s.st.Tx(ctx, func(q store.Q) error {
-		if err := store.UpdateProfile(ctx, q, u.ID, n, e, verified, s.now()); err != nil {
-			return emailErr(err)
+		// The account as it is now: u was read before the request's body, which
+		// may have come late, and nothing it says may be written back.
+		cur, err := store.GetUser(ctx, q, store.AllTenants(), u.ID)
+		if err != nil {
+			return err
+		}
+		u.Name, u.Username, u.Email, u.EmailVerified = cur.Name, cur.Username, cur.Email, cur.EmailVerified
+		if name == nil {
+			n = u.Name
+		}
+		if username == nil {
+			un = u.Username
+		}
+		if e = typed; email == nil || claim != "" {
+			e = u.Email
+		}
+		verified = u.EmailVerified
+		if err := store.UpdateProfile(ctx, q, u.ID, n, u.Email, u.EmailVerified, s.now()); err != nil {
+			return err
+		}
+		if e != u.Email {
+			if verified, err = s.typedPrimary(ctx, q, u, e, multiple); err != nil {
+				return err
+			}
 		}
 		if setLang != "" {
 			if err := store.SetUserLang(ctx, q, u.ID, setLang); err != nil {
@@ -203,10 +224,12 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			}
 		}
 		if un != u.Username {
-			if err := store.SetUsername(ctx, q, u.ID, un); store.IsUnique(err) {
+			if next, err := store.ChangeUsername(ctx, q, u.ID, un, UsernameChangeEvery, s.now()); store.IsUnique(err) {
 				return errf(Exists, "That username is taken.")
 			} else if err != nil {
 				return err
+			} else if !next.IsZero() {
+				return errUsernameChange(next)
 			}
 		}
 		if email == nil {
@@ -220,6 +243,7 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		// Asking for the current address, or one set at once, ends a claim not yet followed.
 		return store.DeleteEmailTokens(ctx, q, u.ID, store.TokenPrimaryClaim)
 	})
+	s.credMu.Unlock()
 	if err != nil {
 		return nil, "", err
 	}
@@ -229,6 +253,8 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	}
 	if un != u.Username {
 		old["username"], changed["username"] = u.Username, un
+		// Who takes the old name next comes to it without its lock.
+		s.forgetTyped(userKey(u.Username), userKey(un))
 	}
 	if e != u.Email {
 		old["email"], changed["email"] = u.Email, e
@@ -239,7 +265,13 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	}
 	if e != u.Email {
 		// A link sent to the old address neither confirms the new one nor resets the password.
-		if err := store.DeleteEmailTokens(ctx, s.st.Q(), u.ID, ""); err != nil {
+		// With several addresses the links that confirm the others stay.
+		if multiple {
+			err = errors.Join(store.DeleteResetTokens(ctx, s.st.Q(), u.ID), store.DeleteEmailTokensFor(ctx, s.st.Q(), u.ID, u.Email))
+		} else {
+			err = store.DeleteEmailTokens(ctx, s.st.Q(), u.ID, "")
+		}
+		if err != nil {
 			return nil, "", err
 		}
 	}
@@ -267,6 +299,47 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: un, IP: ip, Detail: map[string]any{"email": claim, "primary": true}})
 	}
 	return &u, claim, nil
+}
+
+// typedPrimary writes an address the person typed as their primary one ("" for
+// none) over the current one, in the transaction of the change. It is verified
+// only when it is an address the account holds already, or another spelling of
+// the same mailbox. While an account may have several, a current one that they
+// hold stays as another address, so that it goes on signing in until the new one
+// is proved. 409 email_limit when there is no room
+// for both, primary_email for "" while there are others, and last_method when a
+// held address goes and nothing else signs the person in.
+func (s *Service) typedPrimary(ctx context.Context, q store.Q, u store.User, e string, multiple bool) (verified bool, err error) {
+	rows, err := store.UserEmails(ctx, q, u.ID)
+	if err != nil {
+		return false, err
+	}
+	if e == "" && multiple && len(rows) > 1 {
+		return false, errPrimaryEmail()
+	}
+	by := ""
+	own := ownEmail(rows, e)
+	if own != nil && own.Holds() {
+		a, _ := store.EmailExactKey(own.Email)
+		b, _ := store.EmailExactKey(e)
+		if verified = a == b; verified {
+			by = own.VerifiedBy
+		}
+	}
+	heldPrimary := slices.ContainsFunc(rows, func(r store.EmailRow) bool { return r.Primary && r.Holds() })
+	keepOld := multiple && e != "" && heldPrimary && (own == nil || !own.Primary)
+	if keepOld && own == nil && len(rows) >= maxEmails {
+		return false, errEmailLimit()
+	}
+	if _, err := store.SetPrimaryEmail(ctx, q, u.ID, e, verified, by, store.PrimaryOpts{KeepOld: keepOld, Now: s.now()}); err != nil {
+		return false, emailErr(err)
+	}
+	if heldPrimary && !keepOld && !verified {
+		if err := s.needsWayIn(ctx, q, u.ID, multiple); err != nil {
+			return false, err
+		}
+	}
+	return verified, nil
 }
 
 // ErrBadLanguage is 400 invalid: a lang that reads as no language of the registry.
@@ -448,8 +521,12 @@ func (s *Service) unlinkAccount(ctx context.Context, userID, linkID, actor, by, 
 type UserPatch struct {
 	// Name and Username change how the person is shown and signs in. Both are
 	// the person's own to change as well; an administrator may too.
-	Name            *string
-	Username        *string
+	Name     *string
+	Username *string
+	// HoldUsername, with Username, makes the person wait UsernameChangeEvery
+	// before they change it (their profile was cleared). Without it their own
+	// time stays as it was.
+	HoldUsername    bool
 	Role            *string
 	Disabled        *bool
 	PasskeyRequired *bool
@@ -524,7 +601,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	}
 	st := s.sec(ctx)
 	if patch.PasskeyRequired != nil && *patch.PasskeyRequired && !s.passkeysOn(st) {
-		return nil, coded(400, "passkey_unavailable", "Passkeys cannot be used here: they need a --public-url that is https, and passkeys switched on.")
+		return nil, coded(400, "passkey_unavailable", "Passkeys cannot be used here: they need a --public-url with a host name (not an IP address) that is https, and passkeys switched on.")
 	}
 	// Disabling a ready emergency account of an organisation that leaves it none tells its other administrators
 	// (emergencyLost asks again after the change).
@@ -537,6 +614,12 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	}
 	s.adminMu.Lock()
 	defer s.adminMu.Unlock()
+	// What writes the address (the name is written with it) takes turns with the
+	// person's own changes of it; the rest does not wait for them.
+	if patch.Name != nil || patch.Email != nil || patch.EmailVerified != nil {
+		s.credMu.Lock()
+		defer s.credMu.Unlock()
+	}
 	var out *store.User
 	changed := map[string]any{}
 	// old holds what each changed field was, for the audit row (never a password).
@@ -578,15 +661,18 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 			u.Name = name
 		}
 		if patch.Username != nil && username != u.Username {
-			if barred, err := s.retiredName(ctx, q, username); err != nil {
-				return err
-			} else if barred {
-				return errf(Exists, "That username is taken.")
+			if UsernameReserved(username) {
+				return errUsernameReserved()
 			}
 			if err := store.SetUsername(ctx, q, u.ID, username); store.IsUnique(err) {
 				return errf(Exists, "That username is taken.")
 			} else if err != nil {
 				return err
+			}
+			if patch.HoldUsername {
+				if err := store.HoldUsername(ctx, q, u.ID, s.now()); err != nil {
+					return err
+				}
 			}
 			old["username"], changed["username"] = u.Username, username
 			u.Username = username
@@ -802,11 +888,11 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 
 // --- invites -----------------------------------------------------------------
 
-// InviteFill is what an invite fills in on the form that accepts it: the
-// username and name it starts with, and the address the account gets (not
-// verified). Any may be empty.
+// InviteFill is what an invite fills in on the form that accepts it: the name
+// it starts with, and the address the account gets (not verified). Either may be
+// empty.
 type InviteFill struct {
-	Username, Name, Email string
+	Name, Email string
 }
 
 // CleanInviteFill checks and trims what an invite fills in, as CreateInvite
@@ -847,13 +933,6 @@ func (s *Service) cleanInviteFillFor(ctx context.Context, f InviteFill) (InviteF
 
 func cleanInviteFill(f InviteFill) (InviteFill, error) {
 	var out InviteFill
-	if strings.TrimSpace(f.Username) != "" {
-		u, err := NormalizeUsername(f.Username)
-		if err != nil {
-			return out, err
-		}
-		out.Username = u
-	}
 	if strings.TrimSpace(f.Name) != "" {
 		n, err := cleanDisplayName(f.Name)
 		if err != nil {
@@ -931,14 +1010,7 @@ func (s *Service) CreateInvite(ctx context.Context, actor store.User, access aut
 		if err != nil {
 			return nil, err
 		}
-		inv.Username, inv.Name, inv.Email = f.Username, f.Name, f.Email
-		if f.Username != "" {
-			if barred, err := s.retiredName(ctx, s.st.Q(), f.Username); err != nil {
-				return nil, err
-			} else if barred {
-				return nil, errf(Exists, "That username is taken.")
-			}
-		}
+		inv.Name, inv.Email = f.Name, f.Email
 	}
 	for attempt := 0; ; attempt++ {
 		inv.ID = s.newRowID()

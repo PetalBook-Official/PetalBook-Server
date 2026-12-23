@@ -33,9 +33,9 @@ func (e *userEnv) close() {
 }
 
 type userFlags struct {
-	data, database, username, name string
-	admin                          bool
-	lang                           string
+	data, database, username, name, email, user string
+	admin                                       bool
+	lang                                        string
 }
 
 func (f *userFlags) bind(cmd *cobra.Command) {
@@ -88,12 +88,12 @@ never from the command line.`,
 func newUserAdd() *cobra.Command {
 	var f userFlags
 	cmd := &cobra.Command{
-		Use:   "add --data DIR --username NAME [--admin] [--name N] [--lang L]",
+		Use:   "add --data DIR --name N [--email A] [--username U] [--admin] [--lang L]",
 		Short: "Add a user (the password comes from standard input)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := auth.NormalizeUsername(f.username); err != nil {
-				return err
+			if f.name == "" && f.username == "" {
+				return errors.New("give the person's --name (or a --username)")
 			}
 			pw, err := readPassword(cmd, "Password: ", true)
 			if err != nil {
@@ -108,33 +108,30 @@ func newUserAdd() *cobra.Command {
 			if f.admin {
 				role = "admin"
 			}
-			u, err := env.svc.CreateUser(cmd.Context(), auth.CreateParams{Username: f.username, Name: f.name, Role: role, Password: pw, FirstOK: true, Lang: f.lang})
+			u, err := env.svc.CreateUser(cmd.Context(), auth.CreateParams{Username: f.username, Name: f.name, Email: f.email, Role: role, Password: pw, FirstOK: true, Lang: f.lang})
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "added %s (%s)\n", u.Username, u.Role)
+			fmt.Fprintf(cmd.OutOrStdout(), "added %s (%s); the username is %s\n", u.Name, u.Role, u.Username)
 			return nil
 		},
 	}
 	f.bind(cmd)
-	cmd.Flags().StringVar(&f.username, "username", "", "the username (required)")
 	cmd.Flags().StringVar(&f.name, "name", "", "display name (default: the username)")
+	cmd.Flags().StringVar(&f.email, "email", "", "email address (not verified: the person confirms it in the app)")
+	cmd.Flags().StringVar(&f.username, "username", "", "the username (default: made from the name)")
 	cmd.Flags().BoolVar(&f.admin, "admin", false, "make the user an administrator")
 	cmd.Flags().StringVar(&f.lang, "lang", "", "the user's language (en-US, zh-CN; read loosely, none if it is no language)")
-	cmd.MarkFlagRequired("username")
 	return cmd
 }
 
 func newUserPasswd() *cobra.Command {
 	var f userFlags
 	cmd := &cobra.Command{
-		Use:   "passwd --data DIR --username NAME",
+		Use:   "passwd --data DIR --user EMAIL|USERNAME",
 		Short: "Set a user's password and end their sessions (the password comes from standard input)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := auth.NormalizeUsername(f.username); err != nil {
-				return err
-			}
 			pw, err := readPassword(cmd, "New password: ", true)
 			if err != nil {
 				return err
@@ -144,16 +141,17 @@ func newUserPasswd() *cobra.Command {
 				return err
 			}
 			defer env.close()
-			if err := env.svc.SetPassword(cmd.Context(), f.username, pw); err != nil {
+			username, err := env.svc.SetPassword(cmd.Context(), f.user, pw)
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "password set for %s; their sessions ended\n", strings.ToLower(f.username))
+			fmt.Fprintf(cmd.OutOrStdout(), "password set for %s; their sessions ended\n", username)
 			return nil
 		},
 	}
 	f.bind(cmd)
-	cmd.Flags().StringVar(&f.username, "username", "", "the username (required)")
-	cmd.MarkFlagRequired("username")
+	cmd.Flags().StringVar(&f.user, "user", "", "the person's email address or username (required)")
+	cmd.MarkFlagRequired("user")
 	return cmd
 }
 
@@ -174,13 +172,13 @@ func newUserList() *cobra.Command {
 				return err
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "USERNAME\tROLE\tSTATE\tNAME\tCREATED")
+			fmt.Fprintln(w, "USERNAME\tEMAIL\tROLE\tSTATE\tNAME\tCREATED")
 			for _, u := range us {
 				state := "enabled"
 				if u.Disabled {
 					state = "disabled"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", u.Username, u.Role, state, u.Name, u.Created.Format("2006-01-02"))
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", u.Username, u.Email, u.Role, state, u.Name, u.Created.Format("2006-01-02"))
 			}
 			return w.Flush()
 		},

@@ -233,7 +233,6 @@ func (s *server) getRegister(c *call) {
 func (s *server) postRegister(c *call) {
 	var req struct {
 		Tenant      string              `json:"tenant"`
-		Username    string              `json:"username"`
 		Name        string              `json:"name"`
 		Email       string              `json:"email"`
 		Password    string              `json:"password"`
@@ -255,7 +254,7 @@ func (s *server) postRegister(c *call) {
 			return
 		}
 	}
-	p := auth.RegisterParams{TenantID: id, Username: req.Username, Name: req.Name, Email: req.Email, Password: req.Password,
+	p := auth.RegisterParams{TenantID: id, Name: req.Name, Email: req.Email, Password: req.Password,
 		AcceptTerms: req.AcceptTerms, Captcha: req.Captcha, Lang: langOf(c, req.Lang), IP: s.auth.ClientAddr(c.r)}
 	if req.Org != nil {
 		p.Org = &auth.OrgParams{Name: req.Org.Name, Slug: req.Org.Slug}
@@ -329,7 +328,6 @@ type tenantNameResp struct {
 type joinStatusResp struct {
 	State     string         `json:"state"`
 	Tenant    tenantNameResp `json:"tenant"`
-	Username  string         `json:"username"`
 	Email     string         `json:"email"`
 	Created   string         `json:"created"`
 	Expires   string         `json:"expires"`
@@ -337,7 +335,7 @@ type joinStatusResp struct {
 }
 
 func joinStatusOf(j *auth.JoinStatus) joinStatusResp {
-	return joinStatusResp{State: j.State, Tenant: tenantNameResp{j.TenantSlug, j.TenantName}, Username: j.Username, Email: j.Email,
+	return joinStatusResp{State: j.State, Tenant: tenantNameResp{j.TenantSlug, j.TenantName}, Email: j.Email,
 		Created: rfc3339(j.Created), Expires: rfc3339(j.Expires), DecidedAt: optTime(j.DecidedAt)}
 }
 

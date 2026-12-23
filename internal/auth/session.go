@@ -63,7 +63,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 			return nil, err
 		}
 		snap = cachedSession{userID: row.UserID, created: row.Created, lastUsed: row.LastUsed, persisted: row.LastUsed, loaded: now, held: row.Held, holdBy: holdOf(row.Method), restricted: restrictedMethod(row.Method),
-			currentTenant: row.CurrentTenant, proofs: row.Proofs}
+			currentTenant: row.CurrentTenant, proofs: row.Proofs, client: row.Info, clientDay: row.ClientDay}
 	}
 	u, access, err := s.cachedEntry(ctx, snap.userID)
 	if err != nil {
@@ -109,7 +109,12 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		}
 	}
 
+	// What the client says it is is kept with the session, and the session counted once a day for the usage
+	// overview. Both are decided from memory: a request that changes neither asks the database nothing.
+	said, today := ClientInfoFrom(ctx), store.UsageDay(now)
+	countable := !snap.restricted && (snap.clientDay != today || said.Known() && said != snap.client) && s.usageOn(ctx)
 	touch := false
+	var use *store.ClientUse
 	s.cmu.Lock()
 	cur := s.sessions[id]
 	if cur == nil && s.gen != gen {
@@ -136,7 +141,21 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		cur.persisted = now
 		touch = true
 	}
+	write := s.clientChange(id, cur.client, &said, now)
+	if write {
+		cur.client = said
+	}
+	count := countable && (cur.clientDay != today || write)
+	if count {
+		cur.clientDay = today
+	}
+	if write || count {
+		use = &store.ClientUse{SessionID: id, UserID: u.ID, Client: cur.client, Write: write, Count: count, At: now}
+	}
 	s.cmu.Unlock()
+	if use != nil {
+		s.noteClient(ctx, *use)
+	}
 	if touch {
 		if err := store.TouchSession(ctx, s.st.Q(), id, now); err != nil {
 			s.log.Warn("could not record session use", "error", err)
@@ -547,13 +566,19 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 		scope = sessionScopeOf(ctx)
 	}
 	proof.Only = scope
+	info := ClientInfoFrom(ctx)
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.InsertSession(ctx, q, store.Session{ID: hashToken(token), UserID: userID, Created: now, LastUsed: now, Held: held, UserAgent: ua, Method: method,
-			Client: client, CurrentTenant: scope, Proofs: map[string]store.Proof{store.DefaultTenantID: proof}}); err != nil {
+			Client: client, CurrentTenant: scope, Proofs: map[string]store.Proof{store.DefaultTenantID: proof}, Info: info}); err != nil {
 			return err
 		}
 		return store.TrimSessions(ctx, q, userID, maxSessionsPerUser)
 	})
+	if err == nil && info.Known() {
+		s.cmu.Lock()
+		s.noteClientWritten(hashToken(token), now)
+		s.cmu.Unlock()
+	}
 	if err == nil && !held && !restricted {
 		s.afterSignIn(ctx, userID, only)
 	}
@@ -594,6 +619,30 @@ func (s *Service) releaseHeld(ctx context.Context, p *Principal) error {
 		s.afterSignIn(ctx, p.User.ID, "")
 	}
 	return nil
+}
+
+// typedKey is what failed sign-ins are counted by: what was typed, and never
+// the account it leads to. A count shared by an account's username and its
+// address would tell a stranger that the two belong together. An address is in
+// the form addresses are compared in, so one written in two ways is one count.
+func typedKey(identifier string) string {
+	id := strings.TrimSpace(identifier)
+	if !typedAddress(id) {
+		return userKey(strings.TrimPrefix(id, "@"))
+	}
+	if len(id) > 254 { // no address is longer (Login looks for none)
+		id = id[:254]
+	}
+	if key, ok := store.EmailKey(id); ok {
+		return "e:" + key
+	}
+	return "e:" + strings.ToLower(id)
+}
+
+// typedAddress says whether what was typed is an address and not a username,
+// which may be written with one @ before it.
+func typedAddress(identifier string) bool {
+	return strings.Contains(strings.TrimPrefix(strings.TrimSpace(identifier), "@"), "@")
 }
 
 // userKey is the username as sign-in reads it: trimmed and folded, and cut to

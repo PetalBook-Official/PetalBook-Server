@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -485,7 +486,7 @@ func (s *server) adminDeleteRole(c *call) {
 			Members int `json:"members"`
 			Groups  int `json:"groups"`
 			Spaces  int `json:"spaces"`
-		}{errorBody{Error: "role_in_use", Message: "Members or groups of spaces hold this role: name replaceWith (viewer or editor) to give them in its place."},
+		}{errorBody{Error: "role_in_use", Message: "Members or groups of spaces hold this role: name replaceWith (viewer or editor) to give them in its place.", Request: localapi.RequestNumber(c.w)},
 			inUse.Use.Members, inUse.Use.Groups, inUse.Use.Spaces})
 		return
 	case errors.Is(err, store.ErrNotFound):

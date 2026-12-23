@@ -42,7 +42,7 @@ func fillJoins(t *testing.T, a *acc, tenant string, from, n int, provider, subje
 	err := a.st.Tx(t.Context(), func(q store.Q) error {
 		for i := from; i < from+n; i++ {
 			id := fmt.Sprintf("FILL%s%06d", tenant, i)
-			if err := store.InsertJoinRequest(t.Context(), q, store.JoinRequest{ID: id, TenantID: tenant, Username: "fill" + strings.ToLower(id), Name: "x",
+			if err := store.InsertJoinRequest(t.Context(), q, store.JoinRequest{ID: id, TenantID: tenant, Name: "x",
 				Email: id + "@fill.example", EmailKey: strings.ToLower(id) + "@fill.example", Domain: "", Lang: "en", TokenHash: "t" + id,
 				ProviderID: provider, Subject: subject, Created: now, Expires: now.Add(time.Hour)}, now); err != nil {
 				return err
@@ -74,7 +74,7 @@ func TestOneIdentityHasAtMostThreeRequestsWaiting(t *testing.T) {
 		if loc := idp.signIn2(t, c, "acme-sso", "newbie", nil); !strings.Contains(loc, "sso_error=join_limit") {
 			t.Fatalf("over the identity's cap: %s", loc)
 		}
-		if rowCount(t, a, `SELECT COUNT(*) FROM join_requests WHERE username = 'newbie'`) != 0 {
+		if rowCount(t, a, `SELECT COUNT(*) FROM join_requests WHERE name = 'newbie'`) != 0 {
 			t.Fatal("a request over the cap was stored")
 		}
 	})

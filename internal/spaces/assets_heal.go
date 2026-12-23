@@ -106,11 +106,19 @@ func (m *Manager) assetsRefreshed(id string, files bool) error {
 	return nil
 }
 
-// noteClean records a look that found nothing. The caller holds m.as.mu.
+// noteClean records a look that found nothing. The caller holds m.as.mu. A
+// rebuild's hour is not cut short by it.
 func (m *Manager) noteClean(h *assetHeal) {
 	h.cleanWait = max(healRetry, min(2*h.cleanWait, healAgain))
-	h.notBefore = m.opt.Now().Add(h.cleanWait)
-	h.cleanUntil = h.notBefore
+	h.cleanUntil = m.opt.Now().Add(h.cleanWait)
+	h.notBefore = later(h.cleanUntil, h.builtUntil)
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // lookAt runs a look for damage, at most two at once on the server. "" when ctx
@@ -146,7 +154,14 @@ func (m *Manager) lookAtClone(ctx context.Context, id string, r *assetrepo.Repo)
 func (m *Manager) assetOpenFailed(ctx context.Context, id string, err error) error {
 	if !errors.Is(err, assetrepo.ErrDamaged) && !m.assetsDamaged(id) {
 		m.as.mu.Lock()
-		clean := m.opt.Now().Before(m.healOf(id).cleanUntil)
+		h, now := m.healOf(id), m.opt.Now()
+		clean := now.Before(h.cleanUntil)
+		// A repository that does not open is tried again soon, however long
+		// the looks at the open clone had come to wait.
+		if h.cleanUntil.After(now.Add(healRetry)) {
+			h.cleanWait, h.cleanUntil = 0, now.Add(healRetry)
+			h.notBefore = later(h.cleanUntil, h.builtUntil)
+		}
 		m.as.mu.Unlock()
 		if clean || ctx.Err() != nil {
 			return err
@@ -155,6 +170,7 @@ func (m *Manager) assetOpenFailed(ctx context.Context, id string, err error) err
 			// One cut short found nothing out.
 			if ctx.Err() == nil {
 				m.as.mu.Lock()
+				m.healOf(id).cleanWait = 0
 				m.noteClean(m.healOf(id))
 				m.as.mu.Unlock()
 			}
@@ -195,6 +211,9 @@ func (m *Manager) startHeal(id string, forMove bool) {
 		}
 		switch outcome {
 		case healClean:
+			if seen == nil {
+				h.cleanWait = 0 // not open: not a clone that was healthy all along
+			}
 			m.noteClean(h)
 		case healLater:
 			h.notBefore = m.opt.Now().Add(healRetry)

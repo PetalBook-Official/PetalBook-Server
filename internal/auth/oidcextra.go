@@ -171,7 +171,7 @@ func userinfoKeys(rt *providerRT) []string {
 // (Entra ID never sends it, and its addresses are never trusted for it), or the
 // groups (an overage is the Graph's to read, not userinfo's).
 func (s *Service) wantsUserinfo(rt *providerRT, c claimed, raw map[string]json.RawMessage) bool {
-	if c.email == "" || (c.name == "" && c.preferred == "") {
+	if c.email == "" || c.name == "" {
 		return true
 	}
 	if _, has := raw["email_verified"]; !has && !s.isEntra(rt) {

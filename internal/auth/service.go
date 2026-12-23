@@ -30,6 +30,7 @@ import (
 	"petalbook.app/core/engine/locale"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/ratelimit"
@@ -109,6 +110,9 @@ type Config struct {
 	Secrets *secret.Box
 	// CaptchaEndpoint replaces the siteverify address of the third-party captcha (tests).
 	CaptchaEndpoint string
+	// MakeUsername makes a username from a display name; the package's
+	// MakeUsername when nil (tests give their own, to know the names).
+	MakeUsername func(name string, try int) string
 	// Mail is for tests: the clock, backoff and trusted roots of the mail
 	// service. Mail is off until an administrator enables it, whatever this says.
 	Mail mail.Options
@@ -158,14 +162,13 @@ type Service struct {
 	setupToken string // in memory only; "" once a user exists
 
 	// Limits, all in memory and bounded: requests per address per minute, and
-	// failures by address, by username and by the pair; the starts of single
+	// failures by address, by the username or email address typed and by the pair; the starts of single
 	// sign-on have their own allowance.
 	perMin                     *ratelimit.Window
 	auditIP                    *ratelimit.Window // auditThrottled: one row per address, reason and minute
 	failIP, failUser, failPair *ratelimit.Lockout
-	// failTyped counts failed sign-ins by the identifier as typed (folded), whether it is a
-	// username, an address or nobody's, so that the captcha that asks after failures
-	// cannot tell them apart. The lockout counts above are by account and are separate.
+	// failTyped counts failed sign-ins by what was typed as failUser does, those with a mailed
+	// code too, for the captcha that asks after failures: a wrong code is no reason to lock a password.
 	failTyped *ratelimit.Lockout
 	starts    *ratelimit.Bucket
 
@@ -205,7 +208,8 @@ type Service struct {
 
 	// adminMu serialises changes that must keep one enabled administrator.
 	adminMu sync.Mutex
-	// credMu serialises changes that must keep one way to sign in.
+	// credMu serialises changes that must keep one way to sign in, or the
+	// number of addresses within its limit.
 	credMu sync.Mutex
 
 	cmu      sync.Mutex
@@ -213,6 +217,8 @@ type Service struct {
 	sessions map[string]*cachedSession
 	users    map[string]*cachedUser
 	negative map[string]negative
+	// clientWrote is when each session's client was last written (client.go).
+	clientWrote map[string]time.Time
 
 	pending *pendingStore
 	// ptests are the results of the administrators' test sign-ins (providertest.go).
@@ -279,6 +285,9 @@ type cachedSession struct {
 	// request holds it without the lock.
 	currentTenant string
 	proofs        map[string]store.Proof
+	// client and clientDay are the session's (client.go); they change in place, under s.cmu.
+	client    clientinfo.Client
+	clientDay string
 }
 
 type cachedUser struct {
@@ -404,6 +413,9 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	if cfg.Store == nil || cfg.Spaces == nil {
 		return nil, errors.New("auth: a store and a space manager are required")
 	}
+	if cfg.MakeUsername == nil {
+		cfg.MakeUsername = MakeUsername
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -426,7 +438,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	s := &Service{
 		cfg: cfg, st: cfg.Store, log: cfg.Logger, now: cfg.Now, hasher: h,
 		audit: newAuditLog(), provs: newProviderSet(), replay: authsaml.NewMemoryReplayCache(authsaml.DefaultReplayCacheCapacity),
-		sessions: map[string]*cachedSession{}, users: map[string]*cachedUser{}, negative: map[string]negative{},
+		sessions: map[string]*cachedSession{}, users: map[string]*cachedUser{}, negative: map[string]negative{}, clientWrote: map[string]time.Time{},
 		pending: newPendingStore(cfg.Now),
 	}
 	s.initLimits(cfg.Now)
@@ -624,12 +636,13 @@ func (s *Service) newRowID() string { return store.NewRowID(s.now()) }
 
 // --- validation --------------------------------------------------------------
 
-// NormalizeUsername folds ASCII upper case to lower and checks the form:
-// 2-32 characters of a-z, 0-9, '.', '_', '-', starting with a letter or digit.
+// NormalizeUsername drops one leading @ (a username is shown with one), folds
+// ASCII upper case to lower and checks the form: 2-32 characters of a-z, 0-9,
+// '.', '_', '-', starting with a letter or digit.
 // Only ASCII is folded: Unicode folding would map some other characters onto
 // ASCII letters.
 func NormalizeUsername(in string) (string, error) {
-	b := []byte(strings.TrimSpace(in))
+	b := []byte(strings.TrimPrefix(strings.TrimSpace(in), "@"))
 	if len(b) < 2 || len(b) > 32 {
 		return "", errf(Invalid, "A username is 2 to 32 characters.")
 	}
@@ -653,6 +666,10 @@ func cleanDisplayName(in string) (string, error) {
 	}
 	if strings.IndexFunc(n, func(r rune) bool { return r < 0x20 || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 }) >= 0 {
 		return "", errf(Invalid, "A name cannot contain control characters.")
+	}
+	// Others see the name: an address in it would be seen with it.
+	if spaces.HoldsAddress(n) {
+		return "", errf(Invalid, "Enter a name, not an email address.")
 	}
 	return n, nil
 }
@@ -746,6 +763,8 @@ func checkRole(r string) error {
 
 // CreateParams describes an account to make.
 type CreateParams struct {
+	// Username is the one an administrator or the command line gives, "" for one
+	// made from the name (MakeUsername), as everybody who comes in themselves has.
 	Username string
 	Name     string // defaults to the username
 	Email    string
@@ -773,9 +792,6 @@ type CreateParams struct {
 	// makes the account without an address when another account holds it (a
 	// sign-in); otherwise that is 409 email_taken.
 	TakeUnverified, DropTakenEmail bool
-	// RetryUsername lets the name get a numeric suffix when it is taken (accounts made from an
-	// identity provider's claims).
-	RetryUsername bool
 	// TenantID is the tenant the account is made in (the default tenant when
 	// empty); SiteAdmin makes an administrator one of the whole server. An
 	// invite decides both (see AcceptInvite), and the first account is always a
@@ -842,16 +858,17 @@ var errInUse = errf(Conflict, "That account is linked to another person.")
 // removed again if the transaction fails, so no half-made account or space is
 // ever visible.
 func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, error) {
-	username, err := NormalizeUsername(p.Username)
-	if err != nil {
-		return nil, err
+	username, name := "", ""
+	var err error
+	if strings.TrimSpace(p.Username) != "" {
+		if username, err = NormalizeUsername(p.Username); err != nil {
+			return nil, err
+		}
 	}
-	if p.Name == "" {
-		p.Name = username
-	}
-	name, err := cleanDisplayName(p.Name)
-	if err != nil {
-		return nil, err
+	if strings.TrimSpace(p.Name) != "" {
+		if name, err = cleanDisplayName(p.Name); err != nil {
+			return nil, err
+		}
 	}
 	email, err := s.cleanEmailFor(ctx, p.Email)
 	if err != nil {
@@ -877,17 +894,12 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			return nil, errf(Exists, "An account already exists.")
 		}
 	}
-	if _, err := store.GetUserByUsername(ctx, s.st.Q(), username); err == nil {
-		if !p.RetryUsername {
+	if username != "" {
+		if _, err := store.GetUserByUsername(ctx, s.st.Q(), username); err == nil {
 			return nil, errf(Exists, "That username is taken.")
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
 		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
-	if barred, err := s.retiredName(ctx, s.st.Q(), username); err != nil {
-		return nil, err
-	} else if barred && !p.RetryUsername {
-		return nil, errf(Exists, "That username is taken.")
 	}
 
 	// An account made without saying where (setup, the command line) is in the
@@ -944,16 +956,16 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			return nil, err
 		}
 	}
-	neverReuse, err := s.neverReuseNames(ctx)
-	if err != nil {
-		return nil, err
-	}
+	taken := 0 // the made usernames that met an account
 	for attempt := 0; ; attempt++ {
 		u.ID = s.newID()
 		cand := u
 		released, stamped, joined = nil, nil, nil
-		if attempt > 0 && p.RetryUsername {
-			cand.Username = suffixed(username, attempt)
+		if username == "" {
+			cand.Username = s.cfg.MakeUsername(name, taken)
+		}
+		if name == "" {
+			cand.Name = cand.Username
 		}
 		if stg != nil {
 			stg.Abort()
@@ -1023,11 +1035,6 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 				return errf(NotFound, "That invite is not valid.")
 			} else if err != nil {
 				return err
-			}
-			if barred, err := retiredIn(ctx, q, neverReuse, cand.Username); err != nil {
-				return err
-			} else if barred {
-				return errRetiredName
 			}
 			// The row without its address, then the address by the rules of
 			// every address (store.SetPrimaryEmail), in the same transaction.
@@ -1126,12 +1133,6 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			u = cand
 			break
 		}
-		if errors.Is(err, errRetiredName) {
-			if p.RetryUsername && attempt < 20 {
-				continue
-			}
-			err = errf(Exists, "That username is taken.")
-		}
 		if errors.Is(err, store.ErrLinkSubjectTaken) {
 			err = errInUse
 		}
@@ -1142,7 +1143,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 				p.NewTenant.Made.Slug = suffixedSlug(p.NewTenant.Slug, attempt)
 				continue
 			case strings.Contains(on, "username"):
-				if p.RetryUsername && attempt < 20 {
+				if taken++; username == "" && taken < maxMadeUsernameTries {
 					continue
 				}
 				err = errf(Exists, "That username is taken.")
@@ -1180,14 +1181,6 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	return &u, nil
 }
 
-func suffixed(base string, n int) string {
-	suf := "-" + itoa(n+1)
-	if len(base)+len(suf) > 32 {
-		base = base[:32-len(suf)]
-	}
-	return base + suf
-}
-
 // suffixedSlug is slug with -2, -3, ... added (n counts the tries before).
 func suffixedSlug(base string, n int) string {
 	suf := "-" + itoa(n+2)
@@ -1210,25 +1203,47 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-// SetPassword sets a user's password without asking for the old one and ends
-// all their sessions: the command-line tool, for when nobody can sign in.
-func (s *Service) SetPassword(ctx context.Context, username, password string) error {
-	un, err := NormalizeUsername(username)
-	if err != nil {
-		return err
+// FindAccount is the account a command names: by an address its account holds
+// (verified or not: whoever has the machine is asked for no proof), or by its
+// username.
+func FindAccount(ctx context.Context, q store.Q, login string) (*store.User, error) {
+	var u *store.User
+	var err error
+	if typedAddress(login) {
+		var row *store.EmailRow
+		if row, err = store.EmailOwner(ctx, q, strings.TrimSpace(login)); err == nil && !row.UserDeleted {
+			u, err = store.GetUser(ctx, q, store.AllTenants(), row.UserID)
+		} else if err == nil {
+			err = store.ErrNotFound
+		}
+	} else {
+		un, nerr := NormalizeUsername(login)
+		if nerr != nil {
+			return nil, nerr
+		}
+		u, err = store.GetUserByUsername(ctx, q, un)
 	}
-	if err := CheckPassword(password); err != nil {
-		return err
-	}
-	u, err := store.GetUserByUsername(ctx, s.st.Q(), un)
 	if errors.Is(err, store.ErrNotFound) {
-		return errf(NotFound, "No user %q.", un)
-	} else if err != nil {
-		return err
+		return nil, errf(NotFound, "No user %q.", strings.TrimSpace(login))
+	}
+	return u, err
+}
+
+// SetPassword sets a user's password without asking for the old one and ends
+// all their sessions: the command-line tool, for when nobody can sign in. login
+// is an address or a username (FindAccount); it returns the username of the
+// account it found.
+func (s *Service) SetPassword(ctx context.Context, login, password string) (string, error) {
+	if err := CheckPassword(password); err != nil {
+		return "", err
+	}
+	u, err := FindAccount(ctx, s.st.Q(), login)
+	if err != nil {
+		return "", err
 	}
 	hash, err := s.hasher.hash(ctx, password)
 	if err != nil {
-		return err
+		return "", err
 	}
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.SetPasswordHash(ctx, q, u.ID, hash, s.now()); err != nil {
@@ -1239,10 +1254,11 @@ func (s *Service) SetPassword(ctx context.Context, username, password string) er
 		}
 		return store.DeleteUserSessions(ctx, q, u.ID, "", store.EndPassword, s.now())
 	})
-	if err == nil {
-		s.evictUser(u.ID, "")
+	if err != nil {
+		return "", err
 	}
-	return err
+	s.evictUser(u.ID, "")
+	return u.Username, nil
 }
 
 // Users lists the accounts in the scope, oldest first (administrators only; the API checks).
@@ -1255,50 +1271,4 @@ func (s *Service) Users(ctx context.Context, sc store.Scope) ([]store.User, erro
 // leaves the disabled accounts out before the limit counts.
 func (s *Service) FindUsers(ctx context.Context, sc store.Scope, query string, enabledOnly bool, limit int) ([]store.User, error) {
 	return store.SearchUsers(ctx, s.st.Q(), s.st.Dialect(), sc, query, enabledOnly, limit)
-}
-
-// errRetiredName is a username that a purge freed and the site never gives out
-// again (users.reuseUsernames is "never").
-var errRetiredName = errors.New("that username was used by someone who was purged")
-
-// retiredName says whether a username may not be taken because a purge freed it
-// and the setting is "never". Every purge records the name whatever the setting
-// was, so switching to "never" later protects the names freed before. The
-// setting is read from the settings cache; the table only when it is "never".
-func (s *Service) retiredName(ctx context.Context, q store.Q, username string) (bool, error) {
-	st := s.settings.Load()
-	if st == nil {
-		return false, nil
-	}
-	e, err := st.Get(ctx, "", settings.UsersReuseUsernames)
-	if err != nil {
-		return false, err
-	}
-	if v, _ := e.Value.(string); v != "never" {
-		return false, nil
-	}
-	return store.UsernameRetired(ctx, q, username)
-}
-
-// neverReuseNames says whether users.reuseUsernames is "never" (a retired name
-// is barred). It reads the settings, so it is called before a transaction.
-func (s *Service) neverReuseNames(ctx context.Context) (bool, error) {
-	st := s.settings.Load()
-	if st == nil {
-		return false, nil
-	}
-	e, err := st.Get(ctx, "", settings.UsersReuseUsernames)
-	if err != nil {
-		return false, err
-	}
-	v, _ := e.Value.(string)
-	return v == "never", nil
-}
-
-// retiredIn is whether a name is barred, with the setting already read.
-func retiredIn(ctx context.Context, q store.Q, never bool, username string) (bool, error) {
-	if !never {
-		return false, nil
-	}
-	return store.UsernameRetired(ctx, q, username)
 }

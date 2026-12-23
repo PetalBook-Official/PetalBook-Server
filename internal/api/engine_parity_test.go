@@ -237,11 +237,15 @@ func paritySend(t *testing.T, h http.Handler, s parityStep, vars map[string]stri
 	}
 	header := http.Header{}
 	for k, vs := range rec.Header() {
+		// A request's number is the server's own, random; the engine has none.
+		if k == http.CanonicalHeaderKey(localapi.RequestNumberHeader) {
+			continue
+		}
 		for _, x := range vs {
 			header.Add(k, named(x))
 		}
 	}
-	a := parityAnswer{status: rec.Code, header: header, raw: named(strings.TrimSpace(rec.Body.String()))}
+	a := parityAnswer{status: rec.Code, header: header, raw: named(strings.TrimSpace(withoutNumber(t, rec.Header(), rec.Body.String())))}
 	var out any
 	if err := json.Unmarshal([]byte(a.raw), &out); err == nil {
 		a.body = normaliseTimes(t, out)

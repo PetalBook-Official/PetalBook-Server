@@ -282,7 +282,7 @@ func TestDiagnosticsAreWhatTheServerAndTheClientSayAndOnlyWhenAsked(t *testing.T
 		with := sendFB(t, f.memB, b, "User-Agent", "Mozilla/5.0 (Test) Safari/1")
 		d := f.admB.do("GET", fbPath+"/"+with, nil).want(t, 200, "")
 		diag, _ := d.body["diagnostics"].(map[string]any)
-		if diag["userAgent"] != "Mozilla/5.0 (Test) Safari/1" || diag["screen"] != "390x844" || diag["language"] != "zh-CN" || len(diag) != 3 {
+		if diag["userAgent"] != "Mozilla/5.0 (Test) Safari/1" || diag["screen"] != "390x844" || diag["language"] != "zh-CN" || diag["client"] != nil || len(diag) != 4 {
 			t.Fatal(d.raw)
 		}
 		// The build's version is for site administrators: an organisation's administrators are not told it, so it is
@@ -294,7 +294,7 @@ func TestDiagnosticsAreWhatTheServerAndTheClientSayAndOnlyWhenAsked(t *testing.T
 		bs["diagnostics"] = true
 		site := sendFB(t, f.memB, bs, "User-Agent", "Mozilla/5.0 (Test) Safari/1")
 		sd := f.root.do("GET", fbPath+"/"+site, nil).want(t, 200, "")
-		if sdiag, _ := sd.body["diagnostics"].(map[string]any); sdiag["version"] != "test-1" || len(sdiag) != 4 {
+		if sdiag, _ := sd.body["diagnostics"].(map[string]any); sdiag["version"] != "test-1" || len(sdiag) != 5 {
 			t.Fatal(sd.raw)
 		}
 		if d := f.admB.do("GET", fbPath+"/"+plain, nil).want(t, 200, ""); d.body["diagnostics"] != nil {
