@@ -402,7 +402,7 @@ func TestARefusedRenewalRequestIsNotAnAnswerAboutTheRepository(t *testing.T) {
 		h.connect(p, "U1", "tang-h")
 		h.clk.Advance(h.f.AccessTTL + time.Minute)
 		for _, answer := range []int{401, 403, 404, 422} {
-			h.f.RefreshStatus = answer
+			h.f.Set(func() { h.f.RefreshStatus = answer })
 			_, _, err := p.ResolveExistingIn(ctx, store.DefaultTenantID, "U1", "tang-h", "site", "user")
 			if code(err) != "unavailable" || errors.As(err, new(*forge.StatusError)) {
 				t.Fatalf("%d: %v", answer, err)
@@ -411,7 +411,7 @@ func TestARefusedRenewalRequestIsNotAnAnswerAboutTheRepository(t *testing.T) {
 				t.Fatalf("%d: %+v, %v", answer, l, err)
 			}
 		}
-		h.f.RefreshStatus = 0
+		h.f.Set(func() { h.f.RefreshStatus = 0 })
 		if _, _, err := p.ResolveExistingIn(ctx, store.DefaultTenantID, "U1", "tang-h", "site", "user"); err != nil {
 			t.Fatal(err)
 		}

@@ -196,6 +196,13 @@ func newFake(t testing.TB, clock Clocker, kind string) *Fake {
 	return f
 }
 
+// Set calls fn, which changes exported fields, while no request reads them.
+func (f *Fake) Set(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
 // Host is the host and port of the fake, as a provider's host is given.
 func (f *Fake) Host() string { return strings.TrimPrefix(f.URL, "http://") }
 
