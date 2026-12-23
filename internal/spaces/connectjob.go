@@ -154,7 +154,7 @@ func (m *Manager) StartConnect(ctx context.Context, h *Handle, req ConnectReques
 	if err != nil {
 		return nil, nil, err
 	}
-	// No wait for remoteMu, which another space may hold for minutes: the job's
+	// No wait for the lock of its remotes, which may be held for minutes: the job's
 	// run asks all of this again under it.
 	a, err := m.connectAttempt(ctx, id, req, to, box)
 	if err != nil {
@@ -636,10 +636,11 @@ func (r *connectRun) connect(ctx context.Context) (*RemoteView, error) {
 		return nil, err
 	}
 	if !wants && r.cp.Pushing == "" {
-		if err := m.remoteMu.LockContext(ctx); err != nil {
+		lk := m.remoteLock(id)
+		if err := lk.LockContext(ctx); err != nil {
 			return nil, err
 		}
-		defer m.remoteMu.Unlock()
+		defer lk.Unlock()
 		// The question to the repository and the wait for the lock take time.
 		if err := m.stillConnectable(ctx, h, req, r.params.Tenant); err != nil {
 			return nil, err
@@ -666,10 +667,11 @@ func (r *connectRun) connect(ctx context.Context) (*RemoteView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := m.remoteMu.LockContext(ctx); err != nil {
+	lk := m.remoteLock(id)
+	if err := lk.LockContext(ctx); err != nil {
 		return nil, err
 	}
-	defer m.remoteMu.Unlock()
+	defer lk.Unlock()
 	if err := m.stillConnectable(ctx, h, req, r.params.Tenant); err != nil {
 		return nil, err
 	}
@@ -786,6 +788,11 @@ func (r *connectRun) upload(ctx context.Context, h *Handle, a *connectAttempt, h
 }
 
 func (r *connectRun) finish(ctx context.Context, h *Handle, a *connectAttempt, uploaded string) (*RemoteView, error) {
+	// Taken here too where nothing was uploaded: the switch of another space
+	// runs beside this one, and neither has its row yet.
+	if err := r.m.claimRow(ctx, a.row); err != nil {
+		return nil, err
+	}
 	r.at("switch")
 	r.cp.Switching = true
 	if err := r.p.Checkpoint(r.cp); err != nil {

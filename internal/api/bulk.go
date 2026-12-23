@@ -336,9 +336,8 @@ func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, ac
 		defer cancel()
 		return s.spaces.Evict(ectx, id, spaces.EvictOptions{AdminRequest: true})
 	case "move_storage":
-		// As the single move: the administrators of the space's organisation. The move runs here, in the bulk job
-		// (which is one per tenant and two on the server, as moves are), and survives nothing: an interrupted
-		// job leaves the space it was on where it was.
+		// As the single move: the administrators of the space's organisation. Each space gets a job of its own
+		// (storage.move), which waits its turn and goes on after a restart; the bulk job only queues them.
 		if !can(authz.TenantSpacesManage) {
 			return &auth.Error{Kind: auth.Forbidden, Msg: "Moving spaces to another storage place is for the administrators of their organization."}
 		}
@@ -350,7 +349,11 @@ func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, ac
 		if capacity == "" {
 			capacity = capacityIn(access, authz.TenantSpacesManage, row.TenantID)
 		}
-		return s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: actor.ID, ByName: actor.Username, Capacity: capacity}, job, nil)
+		if row.Personal && !access.SiteWide(authz.TenantSpacesManage) {
+			return mapNotFound(store.ErrNotFound)
+		}
+		_, err = s.spaces.StartStorageMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: actor.ID, ByName: actor.Username, Capacity: capacity, SiteOnly: access.SiteWide(authz.TenantSpacesManage)})
+		return err
 	case "pin", "unpin":
 		if !can(authz.SiteStorageManage) {
 			return &auth.Error{Kind: auth.Forbidden, Msg: "Only an administrator of the whole server may do that."}

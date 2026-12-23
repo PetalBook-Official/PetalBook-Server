@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -156,21 +157,53 @@ func (m *Manager) targetGate(ctx context.Context, tgt *atTarget, tenant string) 
 	return m.takeOutbound(ctx, tenant)
 }
 
-// burstOfCreates is the most repositories a tenant makes at once at its target.
-const burstOfCreates = 5
+// burstOfCreates is the most repositories made at once on one installation.
+const burstOfCreates = 20
+
+// defaultCreatesPerHour is the setting's default, for a server without settings.
+const defaultCreatesPerHour = 100
 
 type createTokens struct {
-	tokens float64
-	at     time.Time
+	tokens  float64
+	at      time.Time
+	perHour int // as at the last take
 }
 
-// createBucket is the hourly cap on the repositories a tenant makes at its
-// target: a bucket of up to burstOfCreates, refilled at the setting's rate, one
-// for each tenant. Its rate is read at each take, so a change of the setting
-// (or a rule for one tenant) applies at once.
+// createBucket is the hourly cap on the repositories made at storage targets: a
+// bucket of up to burstOfCreates, refilled at the setting's rate, one for each
+// installation, as that is what the platform limits. Its rate is read at each
+// take, so a change of the setting (or a rule for one tenant) applies at once.
+// held is until when the platform said to make nothing more. It is in memory:
+// a restart gives back up to one burst.
 type createBucket struct {
-	mu sync.Mutex
-	by map[string]*createTokens
+	mu   sync.Mutex
+	by   map[string]*createTokens
+	held map[string]time.Time
+}
+
+func (b *createBucket) hold(key string, until time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.held == nil {
+		b.held = map[string]time.Time{}
+	}
+	if until.After(b.held[key]) {
+		b.held[key] = until
+	}
+}
+
+// wait is how long until one repository may be made (0: now); held says to ask
+// only what the platform said.
+func (b *createBucket) wait(key string, heldOnly bool, now time.Time) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	wait := max(b.held[key].Sub(now), 0)
+	if e := b.by[key]; e != nil && !heldOnly && e.perHour > 0 {
+		if have := e.tokens + max(now.Sub(e.at).Hours(), 0)*float64(e.perHour); have < 1 {
+			wait = max(wait, time.Duration((1-have)/float64(e.perHour)*float64(time.Hour)))
+		}
+	}
+	return wait
 }
 
 func (b *createBucket) take(key string, perHour, n int, now time.Time) (time.Duration, bool) {
@@ -184,6 +217,9 @@ func (b *createBucket) take(key string, perHour, n int, now time.Time) (time.Dur
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if wait := b.held[key].Sub(now); wait > 0 {
+		return wait, false
+	}
 	if b.by == nil {
 		b.by = map[string]*createTokens{}
 	}
@@ -202,7 +238,7 @@ func (b *createBucket) take(key string, perHour, n int, now time.Time) (time.Dur
 	if el := now.Sub(e.at); el > 0 {
 		e.tokens = min(burst, e.tokens+el.Hours()*float64(perHour))
 	}
-	e.at = now
+	e.at, e.perHour = now, perHour
 	if e.tokens < want {
 		return time.Duration((want - e.tokens) / float64(perHour) * float64(time.Hour)), false
 	}
@@ -219,39 +255,72 @@ func (b *createBucket) refund(key string, perHour, n int) {
 	}
 }
 
-// refundCreates gives back what was reserved for repositories that were not
-// made (the platform failed before the repository, or the attachment repository
-// was given up).
-func (m *Manager) refundCreates(ctx context.Context, tenant string, n int) {
-	if n <= 0 {
-		return
+// createKey is what the cap is counted by: the installation the repositories
+// are made on. A platform without installations is counted by the target.
+func createKey(t *store.StorageTarget) string {
+	if t.InstallationID == 0 {
+		return t.ProviderID + ":" + t.ID
 	}
-	perHour := 20
-	if m.st.set != nil {
-		if e, err := m.st.set.Get(ctx, tenant, settings.StorageTargetCreatesPerHour); err == nil {
-			if v, ok := e.Value.(int64); ok {
-				perHour = int(min(v, 1<<30))
-			}
-		}
-	}
-	m.tgate.creates.refund(tenant, perHour, n)
+	return t.ProviderID + ":" + strconv.FormatInt(t.InstallationID, 10)
 }
 
-// takeCreates spends n repositories of the tenant's hourly cap
-// (storage.target.createsPerHour, 20 by default; a burst of 5), all or none.
-// A cap whose burst cannot hold all n gives optional ones up: it returns how
-// many it took (1, when the attachment repository was optional), else refuses.
-func (m *Manager) takeCreates(ctx context.Context, tenant string, n int, optional bool) (int, error) {
-	perHour := 20
+// createsPerHour is the cap of the target: the organisation's value, and for
+// the site's own installation, which organisations share, the site's.
+func (m *Manager) createsPerHour(ctx context.Context, tgt *atTarget, tenant string) (int, error) {
 	m.initStorage(ctx)
-	if m.st.set != nil {
+	if m.st.set == nil {
+		return defaultCreatesPerHour, nil
+	}
+	var value any
+	if tgt.t.Owner == store.SiteOwner {
+		site, _, err := m.st.set.Site(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if e := site[settings.StorageTargetCreatesPerHour]; e != nil {
+			value = e.Value
+		}
+	} else {
 		e, err := m.st.set.Get(ctx, tenant, settings.StorageTargetCreatesPerHour)
 		if err != nil {
 			return 0, err
 		}
-		if v, ok := e.Value.(int64); ok {
-			perHour = int(min(v, 1<<30))
-		}
+		value = e.Value
+	}
+	if v, ok := value.(int64); ok {
+		return int(min(v, 1<<30)), nil
+	}
+	return defaultCreatesPerHour, nil
+}
+
+// holdCreates makes nothing more on the target's installation for d: the
+// platform said so. It waits a minute at least when the platform named no time.
+func (m *Manager) holdCreates(tgt *atTarget, d time.Duration) {
+	m.tgate.creates.hold(createKey(&tgt.t), m.opt.Now().Add(max(d, time.Minute)))
+}
+
+// refundCreates gives back what was reserved for repositories that were not
+// made (the platform failed before the repository, or the attachment repository
+// was given up).
+func (m *Manager) refundCreates(ctx context.Context, tgt *atTarget, tenant string, n int) {
+	if n <= 0 {
+		return
+	}
+	perHour, err := m.createsPerHour(ctx, tgt, tenant)
+	if err != nil {
+		perHour = defaultCreatesPerHour
+	}
+	m.tgate.creates.refund(createKey(&tgt.t), perHour, n)
+}
+
+// takeCreates spends n repositories of the installation's hourly cap, all or
+// none. A cap whose burst cannot hold all n gives optional ones up: it returns
+// how many it took (1, when the attachment repository was optional), else
+// refuses.
+func (m *Manager) takeCreates(ctx context.Context, tgt *atTarget, tenant string, n int, optional bool) (int, error) {
+	perHour, err := m.createsPerHour(ctx, tgt, tenant)
+	if err != nil {
+		return 0, err
 	}
 	if burst := min(burstOfCreates, perHour); n > burst {
 		if !optional || burst < 1 {
@@ -259,7 +328,7 @@ func (m *Manager) takeCreates(ctx context.Context, tenant string, n int, optiona
 		}
 		n = burst
 	}
-	if wait, ok := m.tgate.creates.take(tenant, perHour, n, m.opt.Now()); !ok {
+	if wait, ok := m.tgate.creates.take(createKey(&tgt.t), perHour, n, m.opt.Now()); !ok {
 		return 0, &RateLimitedError{Msg: "This organization has made as many repositories as it may for now: try again later.", RetryAfter: max(wait, time.Second)}
 	}
 	return n, nil
@@ -288,6 +357,9 @@ func (m *Manager) makeTargetRepo(ctx context.Context, gh connections.Provider, t
 		}
 		repo, err = gh.CreateRepo(ctx, tgt.plan, spec)
 		var ce *connections.Error
+		if errors.As(err, &ce) && ce.Code == connections.CodeRateLimited {
+			m.holdCreates(tgt, ce.RetryAfter)
+		}
 		if err != nil && attempt < len(alts) && alts[attempt] != "" && errors.As(err, &ce) && ce.Code == connections.CodeNameTaken {
 			spec.Name = alts[attempt]
 			continue

@@ -129,8 +129,9 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, false, err
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
 		return nil, false, ErrNoAssets

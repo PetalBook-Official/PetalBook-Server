@@ -9,15 +9,15 @@ func TestTheHourlyCapOfAGitHubTargetHasABurstAndRefills(t *testing.T) {
 	t.Parallel()
 	var b createBucket
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	// 20 an hour, a burst of 5.
-	for i := range 5 {
+	// 20 an hour, a burst of 20 at most: as many as the hour has.
+	for i := range 20 {
 		if _, ok := b.take("T1", 20, 1, now); !ok {
 			t.Fatalf("take %d of the burst was refused", i)
 		}
 	}
 	wait, ok := b.take("T1", 20, 1, now)
 	if ok || wait < 2*time.Minute+50*time.Second || wait > 3*time.Minute+10*time.Second {
-		t.Fatalf("the sixth: %v %v, want about 3 minutes", wait, ok)
+		t.Fatalf("the next: %v %v, want about 3 minutes", wait, ok)
 	}
 	// Another tenant has its own.
 	if _, ok := b.take("T2", 20, 1, now); !ok {
@@ -43,10 +43,10 @@ func TestTheHourlyCapOfAGitHubTargetHasABurstAndRefills(t *testing.T) {
 	if _, ok := b.take("T5", 1, 1, now); !ok {
 		t.Fatal("the refused request spent the token")
 	}
-	if _, ok := b.take("T6", 20, 5, now); !ok {
+	if _, ok := b.take("T6", 100, 20, now); !ok {
 		t.Fatal("the whole burst at once")
 	}
-	if _, ok := b.take("T6", 20, 2, now); ok {
+	if _, ok := b.take("T6", 100, 2, now); ok {
 		t.Fatal("taken from an empty bucket")
 	}
 }

@@ -78,7 +78,7 @@ func (r *moveRun) checkpoint() error {
 
 // orLater is err, or the wait after which the job goes on from here. A limit
 // says when it ends and waiting for it is not counted; a platform or a network
-// that is away is tried a few times more once there is something to keep.
+// that is away is tried until several tries in a row get nowhere.
 func (r *moveRun) orLater(ctx context.Context, err error) error {
 	var (
 		later jobs.Later
@@ -94,8 +94,6 @@ func (r *moveRun) orLater(ctx context.Context, err error) error {
 		return jobs.Later{At: now.Add(max(rl.RetryAfter, time.Minute)), Err: err}
 	case errors.As(err, &ce) && ce.Code == connections.CodeRateLimited:
 		return jobs.Later{At: now.Add(max(ce.RetryAfter, time.Minute)), Err: err}
-	case j.Attempt == 1 && r.resume.cp.Repo == nil:
-		return err
 	case netKind(err) != gitstore.KindOffline && !(ce != nil && ce.Code == connections.CodeUnavailable) && !errors.Is(err, context.DeadlineExceeded):
 		return err
 	case !r.resume.advanced && j.Stalled >= maxFruitless:

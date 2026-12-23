@@ -223,23 +223,21 @@ func TestAnotherSpacesSwitchDoesNotHoldUpStartingAConnection(t *testing.T) {
 	})
 }
 
-func TestDeletingASpaceThatWaitsForAnothersSwitch(t *testing.T) {
+// A connection that waits for its switch gives up the wait when the space is
+// deleted.
+func TestDeletingASpaceThatWaitsForItsSwitch(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		var at func(context.Context, string)
 		f := stepped(t, st, &at)
-		_, ha := f.space("A")
 		b, hb := f.space("B")
-		ra, rb := fileTokenReq(bare(t)), fileTokenReq(bare(t))
-		ra.UserID, rb.UserID = f.user.ID, f.user.ID
-		bAt, bGo, aAt, aGo := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-		var first, second sync.Once
-		var bSeen atomic.Bool
+		rb := fileTokenReq(bare(t))
+		rb.UserID = f.user.ID
+		bAt, bGo := make(chan struct{}), make(chan struct{})
+		var first sync.Once
 		at = func(_ context.Context, step string) {
-			if step == "connect:confirm" && !bSeen.Load() {
-				first.Do(func() { bSeen.Store(true); close(bAt); <-bGo })
-			} else if step == "connect:switched" {
-				second.Do(func() { close(aAt); <-aGo })
+			if step == "connect:confirm" {
+				first.Do(func() { close(bAt); <-bGo })
 			}
 		}
 		if _, _, err := f.m.StartConnect(ctx, hb, rb); err != nil {
@@ -247,14 +245,11 @@ func TestDeletingASpaceThatWaitsForAnothersSwitch(t *testing.T) {
 		}
 		hb.Release()
 		<-bAt
-		_, done, err := f.m.StartConnect(ctx, ha, ra)
-		if err != nil {
-			t.Fatal(err)
-		}
-		<-aAt // A is in its switch
-		defer func() { close(aGo); <-done }()
+		lk := f.m.remoteLock(b.ID)
+		lk.Lock()
+		defer lk.Unlock()
 		close(bGo)
-		time.Sleep(300 * time.Millisecond) // B waits for A's switch to end
+		time.Sleep(300 * time.Millisecond) // it waits for the lock
 		if _, err := f.m.RecycleSpace(ctx, store.AllTenants(), b.ID, RecycleOptions{By: f.user.ID}); err != nil {
 			t.Fatalf("delete: %v", err)
 		}

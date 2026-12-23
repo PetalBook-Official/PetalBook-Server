@@ -100,8 +100,9 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 	if err != nil {
 		return nil, false, err
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
 	if _, err := m.needSpaceRemote(ctx, id); err != nil {
 		return nil, false, err
 	}
@@ -195,8 +196,9 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, false, err
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
 	sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), id)
 	if err != nil {
 		return nil, false, err

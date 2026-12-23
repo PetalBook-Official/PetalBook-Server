@@ -198,7 +198,12 @@ func TestSpacesMoveInBulkWithAConfirmation(t *testing.T) {
 		if j["state"] != "done" || j["done"] != float64(2) || len(failed) != 1 || failed[0].(map[string]any)["id"] != at || failed[0].(map[string]any)["code"] != "conflict" {
 			t.Fatalf("%v", j)
 		}
+		// The bulk job has queued them: each is a job of its own.
 		for _, s := range []string{s1, s2} {
+			eventually(t, "the move of "+s, func() bool {
+				j, ok := f.memB.do("GET", "/api/spaces/"+s+"/storage/move", nil).body["job"].(map[string]any)
+				return ok && j["state"] == "done"
+			})
 			rm := f.memB.do("GET", "/api/spaces/"+s+"/remote", nil).want(t, 200, "")
 			if rm.body["credential"].(map[string]any)["via"] != "tenant" {
 				t.Fatalf("%s", rm.raw)

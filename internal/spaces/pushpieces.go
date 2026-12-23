@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,14 @@ import (
 // defaultPieceBytes is how much file content, before compression, a piece
 // holds at most; a commit that alone has more is a piece of its own.
 const defaultPieceBytes = 64 << 20
+
+// uploadTimeout is how long one push of a piece may take.
+func (m *Manager) uploadTimeout() time.Duration {
+	if m.pushTimeout > 0 {
+		return m.pushTimeout
+	}
+	return moveNetTimeout
+}
 
 // piece is one push: the commit the branch moves to, and the bytes of the files
 // that go with it.
@@ -52,7 +61,7 @@ type pushReport struct {
 // anything else is somebody else's, and stays as it is.
 func (m *Manager) pushPieces(ctx context.Context, id string, sp *space.Space, row *store.Remote, cred gitstore.Credential, report *pushReport) (string, error) {
 	root, _ := m.paths(id)
-	src := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, Cred: cred, NetTimeout: moveNetTimeout, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
+	src := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, Cred: cred, NetTimeout: m.uploadTimeout(), AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
 	head, err := settledHead(ctx, sp, src)
 	if err != nil || head == "" {
 		return "", err
@@ -117,6 +126,9 @@ func (m *Manager) pushPieces(ctx context.Context, id string, sp *space.Space, ro
 				return head, ctx.Err()
 			case <-time.After(m.opt.PushRetry[try]):
 			}
+		}
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && i < len(pieces) {
+			err = fmt.Errorf("a part of the history (%d MB) could not be uploaded within %s: %w", pieces[i].Bytes>>20, m.uploadTimeout(), err)
 		}
 		if err != nil || i >= len(pieces) {
 			return head, err

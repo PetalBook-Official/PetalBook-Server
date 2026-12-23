@@ -79,7 +79,8 @@ func (s *server) tenantStorageMoves(c *call) {
 	}{Items: []moveItem{}}
 	out.Effective.Mode, out.Effective.Target, out.Effective.Usable = eff.Mode, eff.Target, eff.Usable
 	if eff.Usable {
-		rows, next, err := store.ListStorageMoves(ctx, s.opt.Store.Q(), store.StorageMoveFilter{Tenant: id, Mode: eff.Mode, Target: eff.Target, From: from, After: q.Get("cursor"), Limit: limit})
+		rows, next, err := store.ListStorageMoves(ctx, s.opt.Store.Q(), store.StorageMoveFilter{Tenant: id, Mode: eff.Mode, Target: eff.Target, From: from, After: q.Get("cursor"), Limit: limit,
+			Personal: id == store.DefaultTenantID && c.siteWide(authz.TenantSpacesManage)})
 		if errors.Is(err, store.ErrBadCursor) {
 			writeError(c.w, http.StatusBadRequest, "invalid", "That cursor is not one this list gave.")
 			return
@@ -128,7 +129,7 @@ func (s *server) moveSpaceStorage(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	admin, ok := s.mayMove(c, row.TenantID, id)
+	admin, ok := s.mayMove(c, row.TenantID, id, row.Personal)
 	if !ok {
 		return
 	}
@@ -164,8 +165,12 @@ func (s *server) moveSpaceStorage(c *call) {
 // mayMove is who may move a space or follow its move: its owners, its tenant's
 // administrators and the site's. A member who is not an owner is 403; anyone
 // else learns nothing of the space (404).
-func (s *server) mayMove(c *call, tenant, id string) (admin, ok bool) {
+// A person's own space is theirs and the site's administrators' alone.
+func (s *server) mayMove(c *call, tenant, id string, personal bool) (admin, ok bool) {
 	admin = c.p.Access.Can(authz.TenantSpacesManage, tenant)
+	if personal {
+		admin = c.siteWide(authz.TenantSpacesManage)
+	}
 	role, member := s.spaces.MemberRole(c.r.Context(), c.user().ID, id)
 	switch {
 	case admin || (member && role == perm.Owner):
@@ -202,7 +207,7 @@ func (s *server) spaceStorageMove(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	if _, ok := s.mayMove(c, row.TenantID, id); !ok {
+	if _, ok := s.mayMove(c, row.TenantID, id, row.Personal); !ok {
 		return
 	}
 	job, err := s.spaces.LastStorageMove(ctx, id)
@@ -248,6 +253,10 @@ func (s *server) planMoveLine(c *call, sc store.Scope, req confirmRequest, id st
 		} else {
 			s.fail(c.w, err)
 		}
+		return moveLine{}, false
+	}
+	if row.Personal && !c.siteWide(authz.TenantSpacesManage) {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
 		return moveLine{}, false
 	}
 	from, target, err := store.GetSpaceMode(ctx, s.opt.Store.Q(), id)

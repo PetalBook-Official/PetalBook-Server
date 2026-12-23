@@ -223,6 +223,9 @@ func (m *Manager) moveHook(ctx context.Context, id, step string) error {
 
 // MovePlan is what a move would do, worked out from the records now.
 type MovePlan struct {
+	// Personal is a person\'s own space: only that person and the administrators
+	// of the site may move it.
+	Personal                bool
 	SpaceID, Name, TenantID string
 	// From is the space's mode now, FromTarget the target it is at.
 	From, FromTarget string
@@ -235,7 +238,7 @@ type MovePlan struct {
 
 // PlanMove decides whether the space may be moved to the mode, with nothing
 // done: the checks of a move, in the order a person is told of them. The
-// answers: ErrNotFound, ErrPersonalSpace, ErrDisabled, a settings.Error
+// answers: ErrNotFound, ErrDisabled, a settings.Error
 // (restricted: the rules leave the mode out), ErrNoStorageTarget,
 // ErrMoveConflict (already there, or it cannot leave where it is), ErrMoveBusy,
 // RequiredError, a QuotaError and a SpaceFullError (no room on the server).
@@ -260,9 +263,6 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 	if err != nil {
 		return nil, err
 	}
-	if row.Personal {
-		return nil, ErrPersonalSpace
-	}
 	if row.Disabled {
 		return nil, ErrDisabled
 	}
@@ -270,7 +270,7 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 	if err != nil {
 		return nil, err
 	}
-	pl := &MovePlan{SpaceID: id, Name: row.Name, TenantID: row.TenantID, From: from, FromTarget: fromTarget, To: to}
+	pl := &MovePlan{SpaceID: id, Name: row.Name, Personal: row.Personal, TenantID: row.TenantID, From: from, FromTarget: fromTarget, To: to}
 	if row.SizeBytes != nil {
 		pl.Bytes = *row.SizeBytes
 	}
@@ -404,6 +404,9 @@ func (m *Manager) checkRoomOnServer(ctx context.Context, id string, row store.Ad
 type moveParams struct {
 	To   string `json:"to"`
 	From string `json:"from"`
+	// Installation is what the cap on new repositories is counted by, "" for a
+	// move that makes none.
+	Installation string `json:"installation,omitempty"`
 }
 
 // MoveRequest is who asks for a move and in which capacity (the job keeps it).
@@ -425,9 +428,13 @@ func (m *Manager) StartStorageMove(ctx context.Context, req MoveRequest) (*store
 	if err != nil {
 		return nil, err
 	}
-	params, _ := json.Marshal(moveParams{To: pl.To, From: pl.From})
+	mp := moveParams{To: pl.To, From: pl.From}
+	if pl.Target != nil && (pl.To == ModeTenant || pl.To == ModeSite) {
+		mp.Installation = createKey(pl.Target)
+	}
+	params, _ := json.Marshal(mp)
 	j, err := m.runner().Enqueue(ctx, store.Job{ID: store.NewJobID(m.opt.Now()), TenantID: pl.TenantID, Kind: StorageMoveKind, Subject: pl.SpaceID, LockKey: spaceLock(pl.SpaceID),
-		MadeBy: req.By, MadeByName: req.ByName, Capacity: req.Capacity, SiteOnly: req.SiteOnly, Params: params, Total: moveSteps})
+		MadeBy: req.By, MadeByName: req.ByName, Capacity: req.Capacity, SiteOnly: req.SiteOnly || pl.Personal, Params: params, Total: moveSteps})
 	if errors.Is(err, store.ErrJobLocked) {
 		return nil, fmt.Errorf("%w: another job is changing where the space's files are kept", ErrMoveBusy)
 	}
@@ -447,6 +454,44 @@ const moveSteps = 5
 type storageMoveKind struct{ m *Manager }
 
 func (storageMoveKind) Class() jobs.Class { return jobs.IO }
+
+// Turn: the moves of each person go in turn with those of the others.
+func (storageMoveKind) Turn(j *store.Job) string { return j.MadeBy }
+
+// NotBefore holds a move back while its installation may make no repository,
+// so that the moves that wait are not claimed, each to find that out.
+func (k storageMoveKind) NotBefore(j *store.Job) time.Time {
+	var mp moveParams
+	var cp moveCheckpoint
+	if json.Unmarshal(j.Params, &mp) != nil || mp.Installation == "" {
+		return time.Time{}
+	}
+	_ = json.Unmarshal(j.Result, &cp)
+	now := k.m.opt.Now()
+	if wait := k.m.tgate.creates.wait(mp.Installation, cp.Repo != nil, now); wait > 0 {
+		return now.Add(wait)
+	}
+	return time.Time{}
+}
+
+// cancelWaitingMove ends the space's move if it waits: the space is going away
+// from whoever asked for it. One that runs holds the space, and is waited for
+// as any request that holds it.
+func (m *Manager) cancelWaitingMove(ctx context.Context, id string) {
+	if m.single != nil {
+		return
+	}
+	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), StorageMoveKind, id)
+	if errors.Is(err, store.ErrNotFound) || err == nil && j.State != store.JobQueued {
+		return
+	}
+	if err == nil {
+		err = m.runner().Cancel(ctx, store.AllTenants(), j.ID)
+	}
+	if err != nil && !errors.Is(err, jobs.ErrEnded) && !errors.Is(err, store.ErrNotFound) {
+		m.log.Warn("could not cancel the move of a space", "space", id, "error", err)
+	}
+}
 
 // Recover: a move goes on from its checkpoint. Until the one transaction at
 // its very end, the space is where it was.
@@ -617,10 +662,11 @@ func (r *moveRun) toServer(ctx context.Context) error {
 		return err
 	}
 	r.at("attachments", 2)
-	if err := m.remoteMu.LockContext(ctx); err != nil {
+	lk := m.remoteLock(id)
+	if err := lk.LockContext(ctx); err != nil {
 		return err
 	}
-	defer m.remoteMu.Unlock()
+	defer lk.Unlock()
 	// The rules again, now that nothing else changes the remotes.
 	if _, err := m.planMove(ctx, id, ModeServer, true); err != nil {
 		return err
@@ -853,6 +899,13 @@ func (m *Manager) pushScratch(ctx context.Context, src *gitstore.Repo, dir, head
 func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	m, id, pl := r.m, r.pl.SpaceID, r.pl
 	q := m.opt.Store.Q()
+	// Asked before the space is held: a move that must wait brings back no
+	// clone that was evicted.
+	if r.resume != nil && r.resume.cp.Repo == nil {
+		if wait := m.tgate.creates.wait(createKey(pl.Target), false, m.opt.Now()); wait > 0 {
+			return &RateLimitedError{Msg: "No more repositories may be made for now.", RetryAfter: wait}
+		}
+	}
 	sp, release, err := m.Acquire(ctx, id) // an evicted or archived space is restored first
 	if err != nil {
 		return err
@@ -933,12 +986,12 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	}
 	took := 0
 	if n > 0 {
-		if took, err = m.takeCreates(ctx, pl.TenantID, n, false); err != nil {
+		if took, err = m.takeCreates(ctx, tgt, pl.TenantID, n, false); err != nil {
 			return err
 		}
 	}
 	made := 0
-	defer func() { m.refundCreates(ctx, pl.TenantID, took-made) }()
+	defer func() { m.refundCreates(ctx, tgt, pl.TenantID, took-made) }()
 	var created []*connections.Repo
 	committed := false
 	defer func() {
@@ -1086,13 +1139,9 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	// only what was written since to push, under the engine's lock.
 	r.at("upload", 2)
 	if err := r.prePush(ctx, sp, &newRow); err != nil {
-		// A repository that refuses the push is not switched to; a job that can
-		// go on later keeps the pieces the repository has for then.
-		kind := netKind(err)
-		if errors.Is(err, ErrConnectConflict) || kind == gitstore.KindRejected || r.resume != nil && kind == gitstore.KindOffline {
-			return err
-		}
-		m.log.Warn("the history could not be pushed ahead of the switch; the switch pushes it", "space", id, "error", err)
+		// What did not go in pieces would go no better in one push at the switch.
+		// A job that can go on later keeps the pieces the repository has for then.
+		return err
 	}
 	if err := m.moveHook(ctx, id, "pushed"); err != nil {
 		return err
@@ -1101,10 +1150,11 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 
 	// 4. The switch: the remote lock, and the engine's own lock for what is
 	// pushed last.
-	if err := m.remoteMu.LockContext(ctx); err != nil {
+	lk := m.remoteLock(id)
+	if err := lk.LockContext(ctx); err != nil {
 		return err
 	}
-	defer m.remoteMu.Unlock()
+	defer lk.Unlock()
 	if err := r.unchanged(ctx, oldRow, oldAssets); err != nil {
 		return err
 	}

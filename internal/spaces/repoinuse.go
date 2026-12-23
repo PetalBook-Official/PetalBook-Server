@@ -33,6 +33,43 @@ func (m *Manager) checkRepoFree(ctx context.Context, spaceID, role, provider str
 	return nil
 }
 
+// claimRow takes the repository of the row for its space until releaseRepos.
+func (m *Manager) claimRow(ctx context.Context, row store.Remote) error {
+	if err := m.claimMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer m.claimMu.Unlock()
+	prov := row.Provider
+	if prov == "" {
+		prov = store.ProviderGit
+	}
+	if err := m.checkRepoFree(ctx, row.SpaceID, store.RoleContent, prov, row.RepoID, row.URL); err != nil {
+		return err
+	}
+	return m.reserveRepo(row.SpaceID, row.URL)
+}
+
+// claimAssetsRepo takes the repository for the space's attachments until
+// releaseRepo, so that no other space takes it while it is being connected.
+func (m *Manager) claimAssetsRepo(ctx context.Context, id, provider string, repoID int64, url string) error {
+	if err := m.claimMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer m.claimMu.Unlock()
+	if err := m.checkRepoFree(ctx, id, store.RoleAssets, provider, repoID, url); err != nil {
+		return err
+	}
+	return m.reserveRepo(id, url)
+}
+
+func (m *Manager) releaseRepo(spaceID, url string) {
+	m.sm.mu.Lock()
+	defer m.sm.mu.Unlock()
+	if norm := store.NormRepoURL(url); m.sm.reserved[norm] == spaceID {
+		delete(m.sm.reserved, norm)
+	}
+}
+
 // claimedByConnection reports whether another space's job, queued or running,
 // has the repository: a connection that has sent history to it, or a move that
 // made it. It is that space's until the job ends, over its waits and over a

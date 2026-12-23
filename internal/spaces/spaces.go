@@ -435,9 +435,15 @@ type Manager struct {
 	sizeSem  chan struct{}   // one directory walk at a time (see Resize)
 	walks    atomic.Int64    // directory walks made (Resize), for the tests
 	room     roomState       // the uploads' view of the sizes of spaces near their limit (sizes.go)
-	remoteMu waitLock        // one connect, disconnect or key change at a time
-	keyMu    sync.Mutex      // a space's first SSH key is made once; held for no network
-	pullWake chan struct{}   // a space with a remote was just opened: pull it now
+	// pushTimeout replaces moveNetTimeout (tests).
+	pushTimeout time.Duration
+	// remotes has a lock for each space: one connect, disconnect or key change
+	// of it at a time, held over the network. claimMu is held only to see that a
+	// repository is nobody's and to take it.
+	remotes  sync.Map // space id -> *waitLock
+	claimMu  waitLock
+	keyMu    sync.Mutex    // a space's first SSH key is made once; held for no network
+	pullWake chan struct{} // a space with a remote was just opened: pull it now
 	// hookTried is when a space's hook was last tried (push.go; guarded by mu).
 	hookTried map[string]time.Time
 	// hookWG counts the hooks being made in the background (push.go).
@@ -2162,4 +2168,10 @@ func (l *waitLock) LockContext(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// remoteLock is the lock of the space's remotes.
+func (m *Manager) remoteLock(id string) *waitLock {
+	l, _ := m.remotes.LoadOrStore(id, &waitLock{})
+	return l.(*waitLock)
 }

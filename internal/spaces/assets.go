@@ -63,7 +63,7 @@ type assetState struct {
 	// opening holds a lock per space, taken to open its repository from its
 	// row and to replace or remove its directory: an open in the middle of a
 	// swap would make the directory again, from the row before it.
-	opening map[string]*sync.Mutex
+	opening map[string]*waitLock
 	// heals is what is known of the rebuilding of a damaged clone, per space,
 	// and looks bounds how many clones are looked at for damage at once.
 	heals map[string]*assetHeal
@@ -305,15 +305,15 @@ func (m *Manager) openAssetRepo(ctx context.Context, id string, row *store.Remot
 }
 
 // assetOpenLock is the lock of the space's repository directory (assetState.opening).
-func (m *Manager) assetOpenLock(id string) *sync.Mutex {
+func (m *Manager) assetOpenLock(id string) *waitLock {
 	m.as.mu.Lock()
 	defer m.as.mu.Unlock()
 	if m.as.opening == nil {
-		m.as.opening = map[string]*sync.Mutex{}
+		m.as.opening = map[string]*waitLock{}
 	}
 	l := m.as.opening[id]
 	if l == nil {
-		l = &sync.Mutex{}
+		l = &waitLock{}
 		m.as.opening[id] = l
 	}
 	return l
@@ -340,7 +340,9 @@ func (m *Manager) assetRepo(ctx context.Context, id string) (*assetrepo.Repo, *s
 		return r, row, nil
 	}
 	l := m.assetOpenLock(id)
-	l.Lock()
+	if err := l.LockContext(ctx); err != nil {
+		return nil, nil, err
+	}
 	defer l.Unlock()
 	return m.assetRepoLocked(ctx, id)
 }
@@ -736,17 +738,19 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	if err := gitstore.ValidBranch(branch); err != nil {
 		return nil, fmt.Errorf("%w: %s is not a usable branch name", ErrInvalid, branch)
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
 	{
 		var repoID int64
 		prov := store.ProviderGit
 		if ghCred != nil {
 			repoID, prov = ghCred.RepoID, req.Provider
 		}
-		if err := m.checkRepoFree(ctx, id, store.RoleAssets, prov, repoID, remote.URL); err != nil {
+		if err := m.claimAssetsRepo(ctx, id, prov, repoID, remote.URL); err != nil {
 			return nil, err
 		}
+		defer m.releaseRepo(id, remote.URL)
 	}
 	old, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -1037,8 +1041,9 @@ func (m *Manager) DisconnectAssets(ctx context.Context, h *Handle) error {
 	if err := m.refuseWhileMoving(h.Info.ID); err != nil {
 		return err
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(h.Info.ID)
+	lk.Lock()
+	defer lk.Unlock()
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), h.Info.ID, store.RoleAssets)
 	if err == nil && row.URL != "" && row.TargetID != "" {
 		return ErrTargetBound
@@ -1046,7 +1051,7 @@ func (m *Manager) DisconnectAssets(ctx context.Context, h *Handle) error {
 	return m.disconnectAssetsOf(ctx, h.Info.ID, h.Space)
 }
 
-// disconnectAssetsOf is DisconnectAssets for a caller that holds remoteMu and
+// disconnectAssetsOf is DisconnectAssets for a caller that holds the space's remote lock and
 // has settled whether the repository may leave its target (a move off the target
 // takes it along).
 func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.Space) error {

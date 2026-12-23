@@ -284,7 +284,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		if assetsName != "" {
 			n = 2
 		}
-		took, err := m.takeCreates(ctx, tenantID, n, assetsOptional)
+		took, err := m.takeCreates(ctx, tgt, tenantID, n, assetsOptional)
 		if err != nil {
 			return Info{}, err
 		}
@@ -293,7 +293,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		}
 		// What was reserved for repositories that are not made is given back.
 		reserved := took
-		defer func() { m.refundCreates(ctx, tenantID, reserved-madeRepos) }()
+		defer func() { m.refundCreates(ctx, tgt, tenantID, reserved-madeRepos) }()
 		plan = tgt.plan
 	} else if g.Create {
 		if plan, err = planCreate(ctx, gh, sc, userID, g.Owner); err != nil {

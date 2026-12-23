@@ -420,8 +420,10 @@ func TestWhoMayMoveASpace(t *testing.T) {
 		if j := moved(t, f.root, f.root, sid, "server"); j["state"] != "done" {
 			t.Fatalf("%v", j)
 		}
-		// A personal space is nobody's organisation's to move.
-		startMove(f.admB, f.admB.personalSpace(), "tenant").want(t, 409, "personal_space")
+		// A personal space is its owner's to move, not the organisation's
+		// administrators'.
+		startMove(f.admB, f.memB.personalSpace(), "tenant").want(t, 404, "not_found")
+		f.admB.do("GET", "/api/spaces/"+f.memB.personalSpace()+"/storage/move", nil).want(t, 404, "not_found")
 	})
 }
 

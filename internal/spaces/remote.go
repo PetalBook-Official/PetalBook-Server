@@ -440,8 +440,9 @@ func (m *Manager) SSHKey(ctx context.Context, h *Handle, rotate bool) (publicKey
 		return "", "", err
 	}
 	id := h.Info.ID
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
 	m.keyMu.Lock()
 	defer m.keyMu.Unlock()
 	r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
@@ -592,10 +593,11 @@ type connectAttempt struct {
 }
 
 func (m *Manager) lockedAttempt(ctx context.Context, id string, req ConnectRequest, to connectTarget, box sealer) (*connectAttempt, error) {
-	if err := m.remoteMu.LockContext(ctx); err != nil {
+	lk := m.remoteLock(id)
+	if err := lk.LockContext(ctx); err != nil {
 		return nil, err
 	}
-	defer m.remoteMu.Unlock()
+	defer lk.Unlock()
 	return m.connectAttempt(ctx, id, req, to, box)
 }
 
@@ -630,10 +632,10 @@ func (m *Manager) checkTarget(ctx context.Context, id string, req ConnectRequest
 // there: not earlier, so that nobody is kept off an address by a connection
 // that has pushed nothing yet.
 func (m *Manager) claimRepo(ctx context.Context, id string, req ConnectRequest, to connectTarget) error {
-	if err := m.remoteMu.LockContext(ctx); err != nil {
+	if err := m.claimMu.LockContext(ctx); err != nil {
 		return err
 	}
-	defer m.remoteMu.Unlock()
+	defer m.claimMu.Unlock()
 	if err := m.checkTarget(ctx, id, req, to); err != nil {
 		return err
 	}
@@ -641,7 +643,7 @@ func (m *Manager) claimRepo(ctx context.Context, id string, req ConnectRequest, 
 }
 
 // connectAttempt checks that the repository may be taken and builds the row.
-// What it says holds only for a caller that holds remoteMu.
+// What it says holds only for a caller that holds the space's remote lock.
 func (m *Manager) connectAttempt(ctx context.Context, id string, req ConnectRequest, to connectTarget, box sealer) (*connectAttempt, error) {
 	remote, ghCred, branch := to.remote, to.cred, to.branch
 	if err := m.checkTarget(ctx, id, req, to); err != nil {
@@ -756,7 +758,7 @@ func (m *Manager) firstKey(ctx context.Context, id string, row *store.Remote, bo
 
 // finishConnect switches the space to the remote of the attempt. uploaded is
 // the known_hosts file the history was uploaded with, "" when nothing was
-// uploaded ahead. The caller holds remoteMu.
+// uploaded ahead. The caller holds the space's remote lock.
 func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttempt, uploaded string) (*RemoteView, error) {
 	id, row, old := h.Info.ID, a.row, a.old
 	restoreHosts, dropOldHosts := func() {}, func() {}
@@ -877,8 +879,9 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	if err := m.CheckRemoval(ctx, id); err != nil {
 		return err
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
 	if err := m.refuseWhileMoving(id); err != nil {
 		return err // a connection was asked for while the lock was waited for
 	}

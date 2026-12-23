@@ -169,8 +169,9 @@ func TestTheCreationCapOfATenantsTargetIsASettingWithABurst(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
-		// 20 repositories an hour, a burst of 5: a space with its attachment
-		// repository takes two, so two spaces fit and the third waits.
+		// 5 repositories an hour, all at once if need be: a space with its
+		// attachment repository takes two, so two spaces fit and the third waits.
+		f.root.do("PUT", "/api/admin/settings/storage.target.createsPerHour", map[string]any{"value": 5}).want(t, 200, "")
 		mkAtTarget(f.memB, "BurstA").want(t, 201, "")
 		mkAtTarget(f.memB, "BurstB").want(t, 201, "")
 		r := mkAtTarget(f.memB, "BurstC").want(t, 429, "rate_limited")
@@ -180,8 +181,8 @@ func TestTheCreationCapOfATenantsTargetIsASettingWithABurst(t *testing.T) {
 		if a.fake.RepoByName("acme-gh/burstc") != nil {
 			t.Fatal("a repository was made for a refused request")
 		}
-		// 20 an hour is one in three minutes.
-		a.clock.Advance(3*time.Minute + time.Second)
+		// 5 an hour is one in twelve minutes.
+		a.clock.Advance(12*time.Minute + time.Second)
 		mkAtTarget(f.memB, "BurstC").want(t, 201, "")
 		// The setting is the site's, and a rule for the tenant replaces it.
 		f.root.do("PUT", "/api/admin/settings/storage.target.createsPerHour", map[string]any{"value": 1}).want(t, 200, "")
