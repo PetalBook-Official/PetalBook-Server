@@ -607,9 +607,10 @@ func runServe(ctx context.Context, c serveConfig) error {
 	}
 	webApp := webui.New(webFS(log), webOpts...)
 	// Requests still running when the shutdown's grace ends are cancelled,
-	// and the git commands they run (a clone, a push) with them.
-	reqCtx, cancelRequests := context.WithCancel(context.Background())
-	defer cancelRequests()
+	// and the git commands they run (a clone, a push) with them. The cause tells them from those the client
+	// gave up (the log's lines).
+	reqCtx, cancelRequests := context.WithCancelCause(context.Background())
+	defer cancelRequests(http.ErrServerClosed)
 	srv := &http.Server{
 		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		// /api/, /mcp and the endpoints of the authorization server are the API's.
@@ -689,7 +690,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		serveErr = srv.Shutdown(shutCtx)
 		cancel()
-		cancelRequests()
+		cancelRequests(http.ErrServerClosed)
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
 			serveErr = err

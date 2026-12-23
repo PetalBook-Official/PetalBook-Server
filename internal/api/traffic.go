@@ -168,8 +168,22 @@ func (s *server) adminSpaceTraffic(c *call) {
 	if s.publicOff(c) {
 		return
 	}
+	s.writeSpaceTraffic(c, c.adminReach(), c.r.PathValue("space"))
+}
+
+// spaceTraffic is GET /api/spaces/{space}/publishing/traffic: the same answer, for who manages the space.
+func (s *server) spaceTraffic(c *call) {
+	if s.publicOff(c) {
+		return
+	}
+	// The space was found and the caller's right to it judged: the reads need no narrower scope.
+	s.writeSpaceTraffic(c, store.AllTenants(), c.sp.Info.ID)
+}
+
+// writeSpaceTraffic answers what one site of the scope sent and how often it was opened.
+func (s *server) writeSpaceTraffic(c *call, sc store.Scope, spaceID string) {
 	ctx, db, now := c.r.Context(), s.opt.Store.Q(), s.now()
-	site, err := store.GetTrafficSite(ctx, db, c.adminReach(), c.r.PathValue("space"))
+	site, err := store.GetTrafficSite(ctx, db, sc, spaceID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
 		return
@@ -178,7 +192,7 @@ func (s *server) adminSpaceTraffic(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	series, err := store.PublishTrafficSeries(ctx, db, c.adminReach(), now, site.SpaceID)
+	series, err := store.PublishTrafficSeries(ctx, db, sc, now, site.SpaceID)
 	if err != nil {
 		s.fail(c.w, err)
 		return

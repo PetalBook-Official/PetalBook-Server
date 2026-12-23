@@ -72,7 +72,9 @@ func (s *Service) HandoffComplete(ctx context.Context, ticket, host, only string
 			}
 		}
 		if err := store.InsertSession(ctx, q, store.Session{ID: hashToken(token), UserID: old.UserID, Created: old.Created, LastUsed: now, UserAgent: ua, Method: old.Method,
-			Client: old.Client, CurrentTenant: current, Proofs: proofs}); err != nil {
+			Client: old.Client, CurrentTenant: current, Proofs: proofs,
+			// The same device on another host: its client, and that it was counted today, go with it.
+			Info: old.Info, ClientDay: old.ClientDay}); err != nil {
 			return err
 		}
 		return store.TrimSessions(ctx, q, old.UserID, maxSessionsPerUser)

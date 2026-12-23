@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
@@ -264,7 +265,7 @@ func (s *server) todoChanged(c *call, cur store.Todo) {
 	writeJSON(c.w, http.StatusConflict, struct {
 		errorBody
 		Todo todoJSON `json:"todo"`
-	}{errorBody{Error: "todo_changed", Message: "This to-do was changed by something else; this is how it is now."}, views[0]})
+	}{errorBody{Error: "todo_changed", Message: "This to-do was changed by something else; this is how it is now.", Request: localapi.RequestNumber(c.w)}, views[0]})
 }
 
 // listTodos is GET /api/todos.

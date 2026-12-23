@@ -16,6 +16,7 @@ import (
 	"github.com/KazuhaHub/authcore/passkey"
 	"github.com/go-webauthn/webauthn/protocol"
 
+	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/store"
@@ -232,6 +233,8 @@ func errNotSession() *Error {
 // its own tries, and the caps per session and account, which no one without
 // the session reaches.
 type reverifyTry struct {
+	// client is what the request's client says it is, for the row of a failure.
+	client   clientinfo.Client
 	s        *Service
 	st       *secState
 	p        *Principal
@@ -265,7 +268,7 @@ func (s *Service) beginTry(ctx context.Context, p *Principal, ip string, kind tr
 		return nil, retryAfter(wait)
 	}
 	st := s.sec(ctx)
-	t := &reverifyTry{s: s, st: st, p: p, ip: ip, kind: kind, ukey: userKey(p.User.Username)}
+	t := &reverifyTry{s: s, st: st, p: p, ip: ip, kind: kind, ukey: userKey(p.User.Username), client: ClientInfoFrom(ctx)}
 	t.pkey = pairKey(ip, t.ukey)
 	if kind != tryPassword {
 		return t, nil
@@ -285,7 +288,7 @@ func (s *Service) beginTry(ctx context.Context, p *Principal, ip string, kind tr
 		if table != nil {
 			if wait, lockedNow := table.LockedFor(key, st.window); lockedNow {
 				t.release()
-				s.Audit(AuditEvent{Kind: "login_failed", User: p.User.ID, Username: p.User.Username, IP: ip, Detail: map[string]any{"method": "reverify", "reason": "rate_limited"}})
+				s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: p.User.ID, Username: p.User.Username, IP: ip, Detail: map[string]any{"method": "reverify", "reason": "rate_limited"}}))
 				return nil, retryAfter(wait)
 			}
 		}
@@ -310,13 +313,13 @@ func errReverifyFailed() error {
 // its own caps.
 func (t *reverifyTry) fail(reason string) error {
 	if t.kind != tryPassword {
-		t.s.Audit(AuditEvent{Kind: "login_failed", User: t.p.User.ID, Username: t.p.User.Username, IP: t.ip, Detail: map[string]any{"method": "reverify", "reverify": true, "reason": reason}})
+		t.s.Audit(stamped(WithClientInfo(context.Background(), t.client), AuditEvent{Kind: "login_failed", User: t.p.User.ID, Username: t.p.User.Username, IP: t.ip, Detail: map[string]any{"method": "reverify", "reverify": true, "reason": reason}}))
 		return errReverifyFailed()
 	}
 	if !t.reserved {
 		return errUnauth()
 	}
-	err := t.s.wrongPassword(t.st, LoginParams{Identifier: t.p.User.Username, IP: t.ip, Reverify: true}, t.ukey, t.pkey, reason, &t.reserved)
+	err := t.s.wrongPassword(WithClientInfo(context.Background(), t.client), t.st, LoginParams{Identifier: t.p.User.Username, IP: t.ip, Reverify: true}, t.ukey, t.pkey, reason, &t.reserved)
 	var ae *Error
 	if errors.As(err, &ae) && ae.Kind == Unauthenticated {
 		return errReverifyFailed()

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -143,7 +144,8 @@ func (s *server) passkeyAppHost(w http.ResponseWriter) {
 		Error   string `json:"error"`
 		Message string `json:"message"`
 		App     string `json:"app"`
-	}{"passkey_app_host", "A passkey is used on the app's own address: go there to sign in or verify with one.", s.hosts.URLOfHost(s.hosts.AppHost())})
+		Request string `json:"request,omitempty"`
+	}{"passkey_app_host", "A passkey is used on the app's own address: go there to sign in or verify with one.", s.hosts.URLOfHost(s.hosts.AppHost()), localapi.RequestNumber(w)})
 }
 
 // handoffArrival is the browser's navigation from another of the server's hosts

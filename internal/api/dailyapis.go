@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/langtag"
 	"petalbook.app/core/engine/sentence"
 	"petalbook.app/core/engine/space"
@@ -1032,10 +1033,12 @@ func (s *server) tryDailyAPI(c *call, scope string) {
 	}
 	if e := probeRefusal(res); e != nil {
 		// The refusal, with what the trial showed beside it.
+		body := e.Body()
+		body.Request = localapi.RequestNumber(c.w)
 		writeJSON(c.w, http.StatusBadRequest, struct {
 			errorBody
 			Result dailyfetch.ProbeResult `json:"result"`
-		}{e.Body(), res})
+		}{body, res})
 		return
 	}
 	writeJSON(c.w, http.StatusOK, res)
