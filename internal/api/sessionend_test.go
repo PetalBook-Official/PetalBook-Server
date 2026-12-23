@@ -124,7 +124,7 @@ func TestAPasswordSetByTheCommandLineAnswersPasswordChanged(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		one := a.setup("kazuha", pw)
-		if err := a.auth.SetPassword(context.Background(), "kazuha", "another long password"); err != nil {
+		if _, err := a.auth.SetPassword(context.Background(), "kazuha", "another long password"); err != nil {
 			t.Fatal(err)
 		}
 		wantReason(t, one, "password_changed")

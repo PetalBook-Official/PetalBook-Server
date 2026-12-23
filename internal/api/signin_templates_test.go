@@ -357,8 +357,8 @@ func TestMicrosoftIssuerIsCheckedAgainstTheTokensTenant(t *testing.T) {
 				delete(c, "tid")
 			}
 		}
-		f.addUser("edov", testidp.Claims{"sub": "s-edov", "preferred_username": "edov", "email": "edov@contoso.test", "xms_edov": true, "name": "Ed"})
-		f.addUser("plain", testidp.Claims{"sub": "s-plain", "preferred_username": "plain", "email": "ceo@victim.test", "email_verified": true, "name": "Pl"})
+		f.addUser("edov", testidp.Claims{"sub": "s-edov", "preferred_username": "edov", "email": "edov@contoso.test", "xms_edov": true, "name": "Edov"})
+		f.addUser("plain", testidp.Claims{"sub": "s-plain", "preferred_username": "plain", "email": "ceo@victim.test", "email_verified": true, "name": "Plain"})
 		admin := a.setup("kazuha", pw)
 		admin.do("POST", "/api/admin/providers", map[string]any{"template": "microsoft", "clientId": idpClient, "clientSecret": idpSecret}).want(t, 201, "")
 		pattern := f.srv.URL + "/{tenantid}/v2.0"

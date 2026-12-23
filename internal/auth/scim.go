@@ -35,7 +35,7 @@ type SCIMJoined struct {
 
 // SCIMJoin puts the person with the address in the organisation. The account
 // that holds the address verified is the person; with none, an account is made
-// (username from the address, name as given, the address verified, no password:
+// (name as given, username made from it, the address verified, no password:
 // it signs in through the organisation's single sign-on, or adds its own way in
 // later). The role is domains.joinRole, never administrator; the way in is
 // store.ViaSCIM; lang is the language of an account made here, and an account
@@ -71,9 +71,8 @@ func (s *Service) SCIMJoin(ctx context.Context, tenant, address, name, lang stri
 	case !errors.Is(err, store.ErrNotFound):
 		return nil, err
 	}
-	username := usernameFrom(claimed{email: address})
-	made, err := s.CreateUser(ctx, CreateParams{Username: username, Name: clip(name, 100), Email: address, EmailVerified: true, VerifiedBy: store.VerifiedBySCIM,
-		TakeUnverified: true, RetryUsername: true, Role: role, TenantID: tenant, Via: store.ViaSCIM, Lang: lang})
+	made, err := s.CreateUser(ctx, CreateParams{Name: madeName(name), Email: address, EmailVerified: true, VerifiedBy: store.VerifiedBySCIM,
+		TakeUnverified: true, Role: role, TenantID: tenant, Via: store.ViaSCIM, Lang: lang})
 	if err != nil {
 		return nil, err
 	}

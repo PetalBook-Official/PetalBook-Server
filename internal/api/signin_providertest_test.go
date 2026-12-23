@@ -44,7 +44,7 @@ func TestAdministratorsCanTestAProviderBeforeTurningItOn(t *testing.T) {
 		member.do("GET", "/api/admin/providers/one/test", nil).want(t, 403, "forbidden")
 		r := admin.do("GET", "/api/admin/providers/one/test", nil).want(t, 200, "")
 		res, _ := r.body["result"].(map[string]any)
-		if res["subject"] != "sub-alice" || res["email"] != "alice@example.test" || res["emailTrusted"] != true || res["name"] != "Alice A" || res["username"] != "alice" {
+		if res["subject"] != "sub-alice" || res["email"] != "alice@example.test" || res["emailTrusted"] != true || res["name"] != "Alice A" || res["username"] != nil {
 			t.Fatal(r.raw)
 		}
 		if admin.do("GET", "/api/admin/providers/one/test", nil).want(t, 200, "").body["result"] != nil {

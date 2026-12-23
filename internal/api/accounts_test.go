@@ -60,7 +60,7 @@ func TestSetup(t *testing.T) {
 		}
 		c.do("POST", "/api/setup", with("token", "nope")).want(t, 403, "forbidden")
 		c.do("POST", "/api/setup", with("token", "")).want(t, 403, "forbidden")
-		c.do("POST", "/api/setup", with("username", "a b")).want(t, 400, "invalid")
+		c.do("POST", "/api/setup", with("name", "a@b.example")).want(t, 400, "invalid")
 		c.do("POST", "/api/setup", with("password", "short")).want(t, 400, "invalid")
 		c.do("POST", "/api/setup", with("password", strings.Repeat("x", 1025))).want(t, 400, "invalid")
 		if c.cookies[a.auth.SessionCookieName()] != nil {
@@ -422,10 +422,9 @@ func TestInvites(t *testing.T) {
 		if ck.body["role"] != "member" {
 			t.Fatal(ck.raw)
 		}
-		// A taken username leaves the invite usable.
-		anon.do("POST", "/api/invites/accept", map[string]any{"token": token, "username": "tang", "password": pw}).want(t, 409, "exists")
+		// A refused form leaves the invite usable.
+		anon.do("POST", "/api/invites/accept", map[string]any{"token": token, "name": "lin@example.test", "password": pw}).want(t, 400, "invalid")
 		anon.do("POST", "/api/invites/check", map[string]any{"token": token}).want(t, 200, "")
-		anon.do("POST", "/api/invites/accept", map[string]any{"token": token, "username": "new one", "password": pw}).want(t, 400, "invalid")
 		acc := anon.do("POST", "/api/invites/accept", map[string]any{"token": token, "username": "Lin", "name": "Lin", "password": pw}).want(t, 201, "")
 		if acc.user()["role"] != "member" || acc.user()["username"] != "lin" {
 			t.Fatal(acc.raw)

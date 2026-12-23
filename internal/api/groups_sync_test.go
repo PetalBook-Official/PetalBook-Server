@@ -384,7 +384,7 @@ func TestGitHubGroupsAreOrganisationAndTeamIds(t *testing.T) {
 		a.setSetting(t, "registration.mode", "open")
 		gh := newFakeGitHub(t)
 		hubID, elseID := orgID("KazuhaHub"), orgID("Elsewhere")
-		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub", "Elsewhere"),
+		gh.users["m"] = ghFake{ID: 7, Login: "mona", Name: "Mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub", "Elsewhere"),
 			Teams: []ghTeam{{ID: 5001, Slug: "eng", Name: "Engineering", Org: ghOrg{hubID, "KazuhaHub"}}}}
 		admin := a.setup("kazuha", pw)
 		hub, else_, eng := admin.mkGroup(t, "Hub", "synced"), admin.mkGroup(t, "Else", "synced"), admin.mkGroup(t, "Eng", "synced")
@@ -425,7 +425,7 @@ func TestGitHubTeamsFailingLeavesTheClaimMissing(t *testing.T) {
 		a.setSetting(t, "registration.mode", "open")
 		gh := newFakeGitHub(t)
 		hubID := orgID("KazuhaHub")
-		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub")}
+		gh.users["m"] = ghFake{ID: 7, Login: "mona", Name: "Mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub")}
 		admin := a.setup("kazuha", pw)
 		hub := admin.mkGroup(t, "Hub", "synced")
 		hubV := fmt.Sprintf("org:%d", hubID)
@@ -504,7 +504,7 @@ func TestGitHubTestSignInShowsTheGroupsWithTheirNames(t *testing.T) {
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		gh := newFakeGitHub(t)
 		hubID := orgID("KazuhaHub")
-		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub"),
+		gh.users["m"] = ghFake{ID: 7, Login: "mona", Name: "Mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub"),
 			Teams: []ghTeam{{ID: 5001, Slug: "eng", Name: "Engineering", Org: ghOrg{hubID, "KazuhaHub"}}}}
 		admin := a.setup("kazuha", pw)
 		admin.do("POST", "/api/admin/providers", gh.body("gh", nil)).want(t, 201, "")
@@ -531,7 +531,7 @@ func TestGitHubOrgsLaterPageFails(t *testing.T) {
 		for i := 0; i < 150; i++ {
 			orgs = append(orgs, fmt.Sprintf("org%03d", i))
 		}
-		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf(orgs...)}
+		gh.users["m"] = ghFake{ID: 7, Login: "mona", Name: "Mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf(orgs...)}
 		gh.failOrgsFrom = 2
 		admin := a.setup("kazuha", pw)
 		hub := admin.mkGroup(t, "Hub", "synced")
@@ -564,7 +564,7 @@ func TestGitHubGroupsAllowCutsOffWhoLeavesTheOrganisation(t *testing.T) {
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		a.setSetting(t, "registration.mode", "open")
 		gh := newFakeGitHub(t)
-		gh.users["m"] = ghFake{ID: 7, Login: "mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub", "Elsewhere")}
+		gh.users["m"] = ghFake{ID: 7, Login: "mona", Name: "Mona", Email: "mona@example.test", Verified: true, Orgs: orgsOf("KazuhaHub", "Elsewhere")}
 		gh.users["out"] = ghFake{ID: 8, Login: "outsider", Orgs: orgsOf("Elsewhere")}
 		admin := a.setup("kazuha", pw)
 		body := gh.body("gh", map[string]any{"groups": map[string]any{"allow": []string{fmt.Sprintf("org:%d", orgID("KazuhaHub"))}}})

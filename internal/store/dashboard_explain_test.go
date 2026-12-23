@@ -111,12 +111,12 @@ func TestDashboardQueriesUseTheirIndexes(t *testing.T) {
 			}
 			return []any{"user", fmt.Sprintf("U%07d", i), tenants[i%4], i % 5, over, near}
 		})
-		bulk(t, st, "join_requests", "id, tenant_id, username, name, email, email_key, domain, token_hash, state, created, expires", n, 100, func(i int) []any {
+		bulk(t, st, "join_requests", "id, tenant_id, name, email, email_key, domain, token_hash, state, created, expires", n, 100, func(i int) []any {
 			state := "approved"
 			if i%10 == 0 {
 				state = "pending"
 			}
-			return []any{fmt.Sprintf("R%07d", i), tenantOf(i), fmt.Sprintf("j%d", i), "J", fmt.Sprintf("j%d@x.test", i), fmt.Sprintf("j%d@x.test", i), "x.test", fmt.Sprintf("t%d", i), state, ms + int64(i), ms + 86400000}
+			return []any{fmt.Sprintf("R%07d", i), tenantOf(i), "J", fmt.Sprintf("j%d@x.test", i), fmt.Sprintf("j%d@x.test", i), "x.test", fmt.Sprintf("t%d", i), state, ms + int64(i), ms + 86400000}
 		})
 		bulk(t, st, "audit_log", "id, tenant_id, at, kind, sensitive", n, 200, func(i int) []any {
 			kind, sens, tn := "login", 0, tenantOf(i)

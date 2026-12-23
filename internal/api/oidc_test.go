@@ -36,7 +36,10 @@ func newFakeIDP(t *testing.T) *fakeIDP {
 		"alice2": {"sub": "sub-alice-2", "preferred_username": "alice", "name": "Another Alice"},
 		"noname": {"sub": "sub-noname", "email": "q.r@example.test"},
 	}
-	return &fakeIDP{idp, srv}
+	f := &fakeIDP{idp, srv}
+	idpsByURL.Store(srv.URL, f)
+	t.Cleanup(func() { idpsByURL.Delete(srv.URL) })
+	return f
 }
 
 // opts is an accounts server with the site provider "sso" (named "Company SSO")
@@ -262,11 +265,11 @@ func TestOIDCLoginAndTheRegistrationMode(t *testing.T) {
 			if got := signedInAs(t, c3); got != "alice-2" {
 				t.Fatalf("%q", got)
 			}
-			// No name claim: the name is the username, taken from the email.
+			// No name claim: the name is the username, which says nothing of the email.
 			c4 := a.newClient("")
 			f.signIn(t, c4, "noname", map[string]any{})
 			u = c4.do("GET", "/api/session", nil).user()
-			if u["username"] != "q.r" || u["name"] != "q.r" {
+			if u["username"] != "user" || u["name"] != "user" {
 				t.Fatalf("%v", u)
 			}
 		})

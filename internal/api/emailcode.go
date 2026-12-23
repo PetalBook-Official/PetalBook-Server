@@ -112,7 +112,6 @@ type signupStepResp struct {
 func (s *server) emailSignup(c *call) {
 	var req struct {
 		Ticket      string `json:"ticket"`
-		Username    string `json:"username"`
 		Name        string `json:"name"`
 		AcceptTerms bool   `json:"acceptTerms"`
 		Lang        string `json:"lang"`
@@ -120,7 +119,7 @@ func (s *server) emailSignup(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
-	res, err := s.auth.EmailSignup(c.r.Context(), auth.EmailSignupParams{Ticket: req.Ticket, Username: req.Username, Name: req.Name,
+	res, err := s.auth.EmailSignup(c.r.Context(), auth.EmailSignupParams{Ticket: req.Ticket, Name: req.Name,
 		AcceptTerms: req.AcceptTerms, Lang: langOf(c, req.Lang), IP: s.auth.ClientAddr(c.r)})
 	if err != nil {
 		s.fail(c.w, err)

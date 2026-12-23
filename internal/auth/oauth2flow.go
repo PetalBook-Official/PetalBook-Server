@@ -62,11 +62,10 @@ type OAuth2Fields struct {
 	Email         string `json:"email"`
 	EmailVerified string `json:"emailVerified"`
 	Name          string `json:"name"`
-	Username      string `json:"username"`
 }
 
 func (f OAuth2Fields) all() []struct{ name, path string } {
-	return []struct{ name, path string }{{"subject", f.Subject}, {"email", f.Email}, {"emailVerified", f.EmailVerified}, {"name", f.Name}, {"username", f.Username}}
+	return []struct{ name, path string }{{"subject", f.Subject}, {"email", f.Email}, {"emailVerified", f.EmailVerified}, {"name", f.Name}}
 }
 
 func (c OAuth2Cfg) clone() *OAuth2Cfg {
@@ -324,7 +323,7 @@ func oauth2Identity(rt *providerRT, doc map[string]any) (claimed, bool) {
 			verified = x == "true"
 		}
 	}
-	c := claimed{subject: sub, name: text(f.Name, 100), preferred: text(f.Username, 100), email: email, unresolved: unresolved,
+	c := claimed{subject: sub, name: text(f.Name, 100), email: email, unresolved: unresolved,
 		src: emailSource{template: trustTemplate(rt.row), verified: verified}}
 	if c.label() == "" {
 		c.labelOverride = clip(firstNonEmpty(c.name, sub), 100)
@@ -423,7 +422,7 @@ func (s *Service) applyOAuth2(ctx context.Context, b *built, cur *providerRT, in
 				dst      *string
 				required bool
 			}{{"subject", f.Subject, &o.Fields.Subject, true}, {"email", f.Email, &o.Fields.Email, false}, {"emailVerified", f.EmailVerified, &o.Fields.EmailVerified, false},
-				{"name", f.Name, &o.Fields.Name, false}, {"username", f.Username, &o.Fields.Username, false}} {
+				{"name", f.Name, &o.Fields.Name, false}} {
 				if e.in == nil {
 					continue
 				}

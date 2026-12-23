@@ -86,9 +86,10 @@ func TestRemoteSpaceEndToEnd(t *testing.T) {
 	b := &browser{t: t, base: srv.base}
 	const password = "a long enough password"
 	token := strings.Trim(regexpSetup(t, srv.log.String()), `"`)
-	if code, r := b.do("POST", "/api/setup", map[string]any{"token": token, "username": "kazuha", "name": "Kazuha Z", "password": password}); code != 201 {
+	if code, r := b.do("POST", "/api/setup", map[string]any{"token": token, "name": "Kazuha Z", "password": password}); code != 201 {
 		t.Fatalf("%d %v", code, r)
 	}
+	username := usernameOf(b)
 	_, r := b.do("GET", "/api/spaces", nil)
 	sid := r["spaces"].([]any)[0].(map[string]any)["id"].(string)
 	const secretToken = "ghp_EndToEndSecretToken_42"
@@ -148,7 +149,7 @@ func TestRemoteSpaceEndToEnd(t *testing.T) {
 	// A restart reopens the space as a remote space.
 	srv2 := start(t, cfg)
 	b2 := &browser{t: t, base: srv2.base}
-	if code, _ := b2.do("POST", "/api/login", map[string]any{"identifier": "kazuha", "password": password}); code != 200 {
+	if code, _ := b2.do("POST", "/api/login", map[string]any{"identifier": username, "password": password}); code != 200 {
 		t.Fatal("cannot sign in after a restart")
 	}
 	if code, r := b2.do("GET", "/api/spaces/"+sid+"/remote", nil); code != 200 || r["url"] != remote {

@@ -451,11 +451,11 @@ var routeAccessAdded = map[string][4]string{
 	// 3.6 step c: the tenant's page, for its administrators and the site's.
 	"GET /api/admin/tenants/{tenant}/overview": {"ok", "ok", "403 forbidden", "403 token_scope"},
 
-	// More than one address per account: accounts.multipleEmails, off by default.
-	"POST /api/account/emails":           {"403 feature_off", "403 feature_off", "403 feature_off", "403 token_scope"},
-	"POST /api/account/emails/verify":    {"403 feature_off", "403 feature_off", "403 feature_off", "403 token_scope"},
-	"POST /api/account/emails/primary":   {"403 feature_off", "403 feature_off", "403 feature_off", "403 token_scope"},
-	"DELETE /api/account/emails/{email}": {"403 feature_off", "403 feature_off", "403 feature_off", "403 token_scope"},
+	// More than one address per account: accounts.multipleEmails, on by default.
+	"POST /api/account/emails":           {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/account/emails/verify":    {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/account/emails/primary":   {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/emails/{email}": {"ok", "ok", "ok", "403 token_scope"},
 }
 
 type routeAccessFx struct {

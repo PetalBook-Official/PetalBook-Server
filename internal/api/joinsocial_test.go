@@ -61,7 +61,7 @@ func TestSocialSignInFollowsTheDomainsJoinMode(t *testing.T) {
 			t.Fatalf("request: %s", loc)
 		}
 		anon := a.newClient("")
-		if s := joinStatus(anon, tok).want(t, 200, ""); s.body["state"] != "pending" || s.body["username"] != "bob" {
+		if s := joinStatus(anon, tok).want(t, 200, ""); s.body["state"] != "pending" || s.body["email"] != "bob@acme.example" {
 			t.Fatal(s.raw)
 		}
 		// Again while it waits: no second request.

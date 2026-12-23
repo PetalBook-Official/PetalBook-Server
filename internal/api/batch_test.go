@@ -349,7 +349,7 @@ func TestTenantMembersBatchNeverInvitesAHeldAddress(t *testing.T) {
 		f := newTenFx(t, a)
 		ctx := t.Context()
 		for _, p := range [][2]string{{"dis-a", "dis@example.test"}, {"gone-a", "gone@example.test"}} {
-			if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: p[0], Password: pw, Role: "member", TenantID: f.tenA, Email: p[1]}); err != nil {
+			if _, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: p[0], Password: pw, Role: "member", TenantID: f.tenA, Email: p[1], EmailVerified: true}); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -269,7 +269,6 @@ func TestSecurityMailNeverGoesByATenantsOwnSender(t *testing.T) {
 		siteSrv, ownSrv := fakeMail(t), tenantSMTP(t, a)
 		enableMail(t, f.root, siteSrv)
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/registration.mode", map[string]any{"value": "open"}).want(t, 200, "")
-		f.root.putSetting("accounts.multipleEmails", true).want(t, 200, "")
 		f.admB.do("PUT", f.mailPath(), f.ownSMTP(ownSrv, nil)).want(t, 200, "")
 		verifiedTenantUser(t, a, f, "emb", "emb@example.test")
 		if _, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: "unv", Role: "member", Password: pw, Email: "unv@example.test", TenantID: f.tenB}); err != nil {

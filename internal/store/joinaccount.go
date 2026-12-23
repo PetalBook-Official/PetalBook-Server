@@ -28,7 +28,7 @@ func DeclinedTenants(ctx context.Context, q Q, userID string) (map[string]bool, 
 // PendingJoinOf is the person's pending request to join a tenant that has not
 // expired, or ErrNotFound: one read of the index on (tenant, person).
 func PendingJoinOf(ctx context.Context, q Q, tenantID, userID string, now time.Time) (JoinRequest, error) {
-	r, err := scanJoin(q.QueryRow(ctx, `SELECT `+joinCols+` FROM join_requests WHERE tenant_id = ? AND user_id = ? AND state = 'pending' AND expires > ?`,
+	r, err := scanJoin(q.QueryRow(ctx, `SELECT `+joinSelect+` FROM join_requests WHERE tenant_id = ? AND user_id = ? AND state = 'pending' AND expires > ?`,
 		tenantID, userID, ms(now)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
@@ -39,7 +39,7 @@ func PendingJoinOf(ctx context.Context, q Q, tenantID, userID string, now time.T
 // WithdrawAccountJoin withdraws a person's own pending request; false when it is
 // not theirs or not pending.
 func WithdrawAccountJoin(ctx context.Context, q Q, userID, id string, now time.Time) (JoinRequest, bool, error) {
-	r, err := scanJoin(q.QueryRow(ctx, `SELECT `+joinCols+` FROM join_requests WHERE id = ? AND user_id = ? AND user_id <> ''`, id, userID))
+	r, err := scanJoin(q.QueryRow(ctx, `SELECT `+joinSelect+` FROM join_requests WHERE id = ? AND user_id = ? AND user_id <> ''`, id, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, false, ErrNotFound
 	} else if err != nil {

@@ -116,11 +116,10 @@ type provCfg struct {
 // OfferList is provCfg.Offer of a site SSO provider offered to a list of tenants.
 const OfferList = "list"
 
-// SAMLAttrs name where the email, display name and username come from.
+// SAMLAttrs name where the email and display name come from.
 type SAMLAttrs struct {
-	Email    string `json:"email"`
-	Name     string `json:"name"`
-	Username string `json:"username"`
+	Email string `json:"email"`
+	Name  string `json:"name"`
 }
 
 // providerRT is a provider as the server runs it. It is replaced, not edited,
@@ -830,7 +829,6 @@ type OAuth2FieldsInput struct {
 	Email         *string `json:"email"`
 	EmailVerified *string `json:"emailVerified"`
 	Name          *string `json:"name"`
-	Username      *string `json:"username"`
 }
 
 // AppleInput is the team id, the key id and the key (an AuthKey_<id>.p8) that
@@ -1478,7 +1476,7 @@ func (s *Service) applyInput(ctx context.Context, cur *providerRT, in ProviderIn
 				for _, a := range []struct {
 					n string
 					v *string
-				}{{"saml.attributes.email", &m.Attributes.Email}, {"saml.attributes.name", &m.Attributes.Name}, {"saml.attributes.username", &m.Attributes.Username}} {
+				}{{"saml.attributes.email", &m.Attributes.Email}, {"saml.attributes.name", &m.Attributes.Name}} {
 					v, err := cleanAttr(a.n, *a.v)
 					if err != nil {
 						return nil, err
@@ -2341,8 +2339,6 @@ func changedValue(b *built, field string) any {
 		return b.cfg.OAuth2.Fields.EmailVerified
 	case "oauth2.fields.name":
 		return b.cfg.OAuth2.Fields.Name
-	case "oauth2.fields.username":
-		return b.cfg.OAuth2.Fields.Username
 	case "saml.metadataUrl":
 		return b.cfg.MetadataURL
 	case "saml.entityId":

@@ -11,7 +11,7 @@ import (
 // Requests to join by domain (3.6 d5) and the join mode of a domain, as rows.
 
 func joinRow(id, tenant, username string, created, expires time.Time) store.JoinRequest {
-	return store.JoinRequest{ID: id, TenantID: tenant, Username: username, Name: username, Email: username + "@acme.example",
+	return store.JoinRequest{ID: id, TenantID: tenant, Name: username, Email: username + "@acme.example",
 		EmailKey: username + "@acme.example", Domain: "acme.example", PasswordHash: "h", Lang: "en", TokenHash: "tok-" + id,
 		Created: created, Expires: expires}
 }

@@ -1315,7 +1315,7 @@ func IdentityOf(u store.User) Identity {
 		}
 		return r
 	}, u.Name))
-	if name == "" || holdsAddress.MatchString(name) {
+	if name == "" || HoldsAddress(name) {
 		name = u.Username
 	}
 	if name == "" {
@@ -1324,8 +1324,10 @@ func IdentityOf(u store.User) Identity {
 	return Identity{Name: name, Email: u.ID + "+" + u.Username + "@" + identityDomain}
 }
 
-// holdsAddress finds something of the form x@y in a name.
-var holdsAddress = regexp.MustCompile(`[^\s@]@[^\s@]`)
+// HoldsAddress says whether a name has something of the form x@y in it.
+func HoldsAddress(name string) bool { return addressForm.MatchString(name) }
+
+var addressForm = regexp.MustCompile(`[^\s@]@[^\s@]`)
 
 // Staged is a space whose repository exists on disk but that no one can see
 // yet: it has no database row. Commit it in the same step that makes the row,

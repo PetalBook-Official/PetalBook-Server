@@ -41,7 +41,7 @@ func TestApprovingASocialRequestToJoin(t *testing.T) {
 		pending := func(who string) string {
 			t.Helper()
 			for _, it := range f.root.do("GET", joinPath(f.tenB), nil).want(t, 200, "").body["items"].([]any) {
-				if m := it.(map[string]any); m["username"] == who {
+				if m := it.(map[string]any); m["name"] == who {
 					return m["id"].(string)
 				}
 			}

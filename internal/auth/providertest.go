@@ -27,7 +27,6 @@ type TestResult struct {
 	Email        string
 	EmailTrusted bool
 	Name         string
-	Username     string
 	// Unresolved are the paths of a plain OAuth 2.0 provider that found nothing
 	// in the userinfo answer.
 	Unresolved []string
@@ -49,7 +48,7 @@ func testKey(userID, providerID string) string { return userID + "\x00" + provid
 
 func (s *Service) keepTest(userID, providerID string, c claimed) {
 	now := s.now()
-	r := TestResult{Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified, Name: clip(c.name, 100), Username: clip(c.preferred, 100), Unresolved: c.unresolved, At: now}
+	r := TestResult{Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified, Name: clip(c.name, 100), Unresolved: c.unresolved, At: now}
 	for _, v := range c.groups.values {
 		r.Groups = append(r.Groups, SeenGroup{Value: v, Label: c.groups.labels[v]})
 	}
