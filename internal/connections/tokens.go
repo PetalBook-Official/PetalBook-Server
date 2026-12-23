@@ -111,6 +111,7 @@ type Tokens struct {
 	allGen    uint64
 	backoff   map[string]backoffEntry // by link id
 	refusedAt map[string]time.Time    // by key: a token just renewed that was refused
+	exported  map[string]time.Time    // the leases Export left, by link id
 	unsaved   map[string]Pair         // new pairs of copies that could not be stored yet, by the refresh token they were made from
 
 	// dueHook, when set, runs before each query for due links; an error it
@@ -176,7 +177,7 @@ func NewTokens(opt TokenOptions) *Tokens {
 		opt.BackoffMax = 6 * time.Hour
 	}
 	return &Tokens{opt: opt, log: opt.Logger, wake: make(chan struct{}, 1), cache: map[string]cachedToken{}, renewing: map[string]*renewal{},
-		gens: map[string]uint64{}, provGens: map[string]uint64{}, backoff: map[string]backoffEntry{}, unsaved: map[string]Pair{}}
+		gens: map[string]uint64{}, provGens: map[string]uint64{}, backoff: map[string]backoffEntry{}, unsaved: map[string]Pair{}, exported: map[string]time.Time{}}
 }
 
 // Key is what a link's cache entry and its sealing are bound to: the provider

@@ -3,6 +3,7 @@ package connections
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"strconv"
 	"time"
@@ -25,12 +26,19 @@ type Exported struct {
 	Subject, Connection string
 }
 
+// ConnectionOf names the connection a link is of now (Exported.Connection).
+func ConnectionOf(l *store.RepoLink) string {
+	return l.ID + "." + strconv.FormatInt(l.Connected.UnixMilli(), 10)
+}
+
 // Export is the pair of tokens a person's link holds now, as stored (the access
 // token may have ended), for a copy that outlives the link. The caller removes
 // the link next: the link's renewal lease is taken and not given back, so that
-// nothing spends the refresh token in between (it ends by itself).
+// nothing spends the refresh token in between (it ends by itself). A renewal
+// under way is waited for, as long as one may take: no transaction and no
+// connection to the database is held meanwhile.
 func (t *Tokens) Export(ctx context.Context, providerID, userID string) (*Exported, error) {
-	for try := 0; ; try++ {
+	for end := time.Now().Add(exportWait); ; {
 		row, err := store.GetRepoLink(ctx, t.opt.Store.Q(), providerID, userID)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, ErrNoAuthorization
@@ -47,7 +55,7 @@ func (t *Tokens) Export(ctx context.Context, providerID, userID string) (*Export
 			return nil, err
 		}
 		e := &Exported{Pair: Pair{Access: string(access), AccessExpires: row.AccessExpires, RefreshExpires: row.RefreshExpires},
-			Subject: row.Subject, Connection: row.ID + "." + strconv.FormatInt(row.Connected.UnixMilli(), 10)}
+			Subject: row.Subject, Connection: ConnectionOf(row)}
 		if row.RefreshEnc == "" {
 			return e, nil
 		}
@@ -61,13 +69,21 @@ func (t *Tokens) Export(ctx context.Context, providerID, userID string) (*Export
 		if err != nil {
 			return nil, err
 		}
-		// A renewal is under way: what it stores is what is to be copied. One that
-		// does not end in time is not waited for.
-		if claimed || try >= exportTries {
+		// A renewal is under way: what it stores is what is to be copied. A lease
+		// that outlives the longest renewal is of a process that died.
+		if claimed {
+			t.noteExport(row.ID, now.Add(renewLease))
+			return e, nil
+		}
+		if t.exportedUntil(row.ID, row.RenewingUntil) {
+			return e, nil // the lease is what an earlier call for the same removal left
+		}
+		if time.Now().After(end) {
+			t.log.Warn("a renewal of a connection that is copied did not end; the copy holds the pair from before it, which may be spent", "provider", providerID, "user", userID)
 			return e, nil
 		}
 		select {
-		case <-time.After(exportWait):
+		case <-time.After(exportPoll):
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -75,16 +91,33 @@ func (t *Tokens) Export(ctx context.Context, providerID, userID string) (*Export
 }
 
 const (
-	exportTries = 50
-	exportWait  = 100 * time.Millisecond
+	exportWait = renewTimeout + writeTimeout + time.Second
+	exportPoll = 100 * time.Millisecond
 )
+
+// noteExport remembers the lease Export left on a link, by when it ends.
+func (t *Tokens) noteExport(link string, until time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.opt.Now()
+	maps.DeleteFunc(t.exported, func(_ string, u time.Time) bool { return !u.After(now) })
+	t.exported[link] = until
+}
+
+func (t *Tokens) exportedUntil(link string, until time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, ok := t.exported[link]
+	return ok && u.UnixMilli() == until.UnixMilli()
+}
 
 // ErrNoCopies: the copies went while their pair was renewed.
 var ErrNoCopies = errors.New("no copy of the connection is left")
 
 // Copies is where the copies of one pair are kept.
 type Copies interface {
-	// Read is the pair they hold now; ErrNoCopies when there are none.
+	// Read is the pair they hold now; ErrNoCopies when there are none,
+	// ErrAuthorizationExpired with the pair when the host refused it before.
 	Read(ctx context.Context) (Pair, error)
 	// Claim takes the renewal lease of the copies as Read found them.
 	Claim(ctx context.Context, now, until time.Time) (bool, error)
@@ -129,11 +162,14 @@ func (t *Tokens) CopyPair(ctx context.Context, providerID, key string, c Copies)
 	defer cancel()
 	for pass := 0; pass < 3; pass++ {
 		p, err := c.Read(ctx)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrAuthorizationExpired) {
 			return Pair{}, err
 		}
 		if kept, ok := t.unsavedOf(p.Refresh); ok {
 			return t.storeCopies(ctx, providerID, p.Refresh, kept, c)
+		}
+		if err != nil {
+			return Pair{}, err
 		}
 		now := t.opt.Now()
 		if p.AccessExpires.IsZero() || now.Add(renewBefore).Before(p.AccessExpires) {

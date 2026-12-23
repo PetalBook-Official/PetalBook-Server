@@ -170,3 +170,34 @@ func TestARenewedCopyThatCannotBeStoredIsKeptAndTheRemovalWaits(t *testing.T) {
 		}
 	})
 }
+
+// GitHub fails on the day a copy is wiped: the copy waits a few days for the
+// end of its grant, and no longer.
+func TestACopyIsKeptAFewDaysMoreToEndItsGrant(t *testing.T) {
+	t.Parallel()
+	for _, back := range []bool{true, false} {
+		eachAccounts(t, pagesOpts(), func(t *testing.T, a *acc) {
+			e, _ := sealedTwo(t, a)
+			copies := func() int { return e.count(t, "SELECT COUNT(*) FROM pages_targets WHERE sealed <> ''") }
+			a.fake.FailRefresh = true
+			a.clock.Advance(30*24*time.Hour + time.Hour)
+			a.h.SweepPages()
+			if n := copies(); n != 1 {
+				t.Fatalf("%d copies are left", n)
+			}
+			if back {
+				a.fake.FailRefresh = false
+				a.h.SweepPages()
+				if copies() != 0 || e.revokes() != 1 || a.fake.RefreshTokenOf("tang-gh") != "" {
+					t.Fatalf("%d copies, %d revocations", copies(), e.revokes())
+				}
+				return
+			}
+			a.clock.Advance(3 * 24 * time.Hour)
+			a.h.SweepPages()
+			if copies() != 0 || e.revokes() != 0 {
+				t.Fatalf("%d copies, %d revocations", copies(), e.revokes())
+			}
+		})
+	}
+}

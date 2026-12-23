@@ -351,6 +351,7 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 		return nil, s.errf(http.StatusConflict, CodeInUse, "%d storage target(s) are made through the App: remove those first.", t)
 	}
 	var grants []string
+	had := map[string]bool{} // the accounts among them: a grant is one for each
 	if st != nil {
 		links, err := store.ListProviderRepoLinks(ctx, q, s.id)
 		if err != nil {
@@ -359,7 +360,11 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 		for i := range links {
 			if access, err := s.tok.OpenAccess(&links[i]); err == nil && access != "" {
 				grants = append(grants, access)
+				had[links[i].Subject] = true
 			}
+		}
+		if grants, err = s.grantsOfCopies(ctx, grants, had); err != nil {
+			return nil, err
 		}
 	}
 	return func(ctx context.Context) {
@@ -378,7 +383,10 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 					return err
 				}
 			}
-			return nil
+			if s.id != ProviderID {
+				return nil
+			}
+			return store.ClearPagesCopies(ctx, q) // they are of this App and good for nothing now
 		})
 		if err != nil {
 			s.log.Error("could not remove the GitHub App's secrets", "error", err)
@@ -390,6 +398,31 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 			s.onRemoved(s.id)
 		}
 	}, nil
+}
+
+// grantsOfCopies adds to grants an access token of each account that only a
+// sealed copy holds a grant of. One whose token has ended is renewed first, for
+// a few seconds in all: this is best effort.
+func (s *Service) grantsOfCopies(ctx context.Context, grants []string, had map[string]bool) ([]string, error) {
+	all, err := store.PagesCopies(ctx, s.opt.Store.Q())
+	if err != nil {
+		return nil, err
+	}
+	end := time.Now().Add(10 * time.Second)
+	for _, x := range all {
+		o, err := s.unseal(x)
+		if err != nil || !s.holds(o, o.Subject) || had[o.Subject] || time.Now().After(end) {
+			continue
+		}
+		p, err := s.copyPair(ctx, &copies{s: s, repo: x.Repo, branch: x.Branch, userID: x.UserID})
+		if err != nil {
+			s.log.Info("the grant of a sealed copy could not be revoked", "reason", grantReason(err))
+			continue
+		}
+		had[o.Subject] = true
+		grants = append(grants, p.Access)
+	}
+	return grants, nil
 }
 
 // Delete removes the GitHub provider: the App's settings, everyone's links (the

@@ -65,6 +65,9 @@ type PagesBackend interface {
 	SealCredential(ctx context.Context, userID string, targets []store.PagesCopy) error
 	SealedPushToken(ctx context.Context, repo, branch string) (string, error)
 	EndSealed(ctx context.Context, repo, branch string, forget bool) error
+	// WipeSealed takes the copy off a target when its time is over; unless last, it may stay for the
+	// next sweep where its grant cannot be ended now.
+	WipeSealed(ctx context.Context, repo, branch string, last bool) error
 }
 
 // ErrNoTarget: the space has no GitHub Pages target on.
@@ -328,14 +331,16 @@ func (s *Service) sweepOrphans(ctx context.Context) {
 	}()
 	q := s.opt.Store.Q()
 	// A sealed copy is for a removal soon after the account went: it is wiped after thirty days, whatever
-	// became of the removal, and also where a space holds the target again.
+	// became of the removal, and also where a space holds the target again (three days more, at most, while
+	// GitHub cannot be asked to end its grant).
 	if s.opt.Pages != nil {
 		old, err := store.OldPagesCopies(ctx, q, s.opt.Now().Add(-sealedFor))
 		if err != nil {
 			s.log.Warn("could not look for old copies of connections", "error", err)
 		}
 		for _, c := range old {
-			if err := s.opt.Pages.EndSealed(ctx, c.Repo, c.Branch, false); err != nil {
+			last := !c.Sealed.After(s.opt.Now().Add(-sealedFor - sealedMore))
+			if err := s.opt.Pages.WipeSealed(ctx, c.Repo, c.Branch, last); err != nil {
 				s.log.Warn("could not wipe a sealed copy of a connection", "repo", c.Repo, "error", err)
 			}
 		}
@@ -393,6 +398,8 @@ func (s *Service) sweepOrphans(ctx context.Context) {
 const (
 	// sealedFor is how long a sealed copy of a deleted person's connection is kept.
 	sealedFor = 30 * 24 * time.Hour
+	// sealedMore is how much longer it may wait for GitHub to end its grant.
+	sealedMore = 3 * 24 * time.Hour
 	// adminAfter is how long a removal may fail before the site's administrators are told.
 	adminAfter = 7 * 24 * time.Hour
 )

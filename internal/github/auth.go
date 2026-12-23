@@ -414,7 +414,7 @@ func (s *Service) revoke(ctx context.Context, st *appState, a *store.RepoLink) {
 	if a.AccessEnc == "" || st.rec.ClientID == "" || st.secret == "" {
 		return
 	}
-	if s.copied(ctx, a.Subject) {
+	if s.copied(ctx, a) {
 		// A sealed copy of the connection waits for a removal of files; the grant ends with it (EndSealed).
 		return
 	}

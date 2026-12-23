@@ -15,6 +15,8 @@ var errClaimLost = errors.New("a copy moved on or is being renewed")
 type PagesCopy struct {
 	Repo, Branch string
 	UserID, Copy string
+	// Sealed is when it was made (OldPagesCopies alone reads it).
+	Sealed time.Time
 }
 
 func (c PagesCopy) stored() string { return c.UserID + ":" + c.Copy }
@@ -42,7 +44,7 @@ func PagesCopies(ctx context.Context, q Q) ([]PagesCopy, error) {
 
 // OldPagesCopies are the targets whose copy was made at or before the time.
 func OldPagesCopies(ctx context.Context, q Q, before time.Time) ([]PagesCopy, error) {
-	rows, err := q.Query(ctx, `SELECT repo, branch FROM pages_targets WHERE sealed <> '' AND sealed_at <= ? ORDER BY repo, branch`, ms(before))
+	rows, err := q.Query(ctx, `SELECT repo, branch, sealed_at FROM pages_targets WHERE sealed <> '' AND sealed_at <= ? ORDER BY repo, branch`, ms(before))
 	if err != nil {
 		return nil, err
 	}
@@ -50,9 +52,11 @@ func OldPagesCopies(ctx context.Context, q Q, before time.Time) ([]PagesCopy, er
 	var out []PagesCopy
 	for rows.Next() {
 		var c PagesCopy
-		if err := rows.Scan(&c.Repo, &c.Branch); err != nil {
+		var at int64
+		if err := rows.Scan(&c.Repo, &c.Branch, &at); err != nil {
 			return nil, err
 		}
+		c.Sealed = fromMS(at)
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -120,6 +124,30 @@ func ReleasePagesCopies(ctx context.Context, q Q, copies []PagesCopy, until time
 	})
 }
 
+// LockPagesCopies locks every target that holds a copy, in one order, and reads
+// the copies as they are then. Only inside a transaction.
+func LockPagesCopies(ctx context.Context, q Q) ([]PagesCopy, error) {
+	all, err := PagesCopies(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range all {
+		if _, err := q.Exec(ctx, `UPDATE pages_targets SET repo = repo WHERE repo = ? AND branch = ?`, c.Repo, c.Branch); err != nil {
+			return nil, err
+		}
+	}
+	return PagesCopies(ctx, q)
+}
+
+// ClearPagesCopies takes every copy off its target: the App they are of is removed.
+func ClearPagesCopies(ctx context.Context, q Q) error {
+	if _, err := LockPagesCopies(ctx, q); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE pages_targets SET sealed = '', sealed_at = 0, renewing_until = 0 WHERE sealed <> ''`)
+	return err
+}
+
 // EndPagesCopy takes the copy off a target (with forget, the target goes with
 // all that was written there) and says which copy that was (nil: none) and
 // which are left on other targets. All targets that hold one are locked first:
@@ -128,16 +156,8 @@ func EndPagesCopy(ctx context.Context, q Q, repo, branch string, forget bool) (g
 	repo = strings.ToLower(repo)
 	err = atomically(ctx, q, func(q Q) error {
 		gone, left = nil, nil
-		all, err := PagesCopies(ctx, q)
+		all, err := LockPagesCopies(ctx, q)
 		if err != nil {
-			return err
-		}
-		for _, c := range all {
-			if _, err := q.Exec(ctx, `UPDATE pages_targets SET repo = repo WHERE repo = ? AND branch = ?`, c.Repo, c.Branch); err != nil {
-				return err
-			}
-		}
-		if all, err = PagesCopies(ctx, q); err != nil { // as they are now that they are locked
 			return err
 		}
 		for _, c := range all {
