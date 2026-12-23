@@ -107,6 +107,60 @@ func (r *moveRun) orLater(ctx context.Context, err error) error {
 	return jobs.Later{At: now.Add(wait), Counted: true, Err: err}
 }
 
+// ends is orLater for what stops a run before it comes to its repositories:
+// when the move ends for good, what an earlier run made is dealt with here.
+func (r *moveRun) ends(ctx context.Context, err error) error {
+	err = r.orLater(ctx, err)
+	var later jobs.Later
+	if r.resume != nil && ctx.Err() == nil && !errors.As(err, &later) {
+		r.dropKept(ctx)
+	}
+	return err
+}
+
+// dropKept deletes the repositories the move made and no space took, while they
+// are empty, and lists the others to the organisation. The target is the one
+// they were made at, whatever the organisation uses by now.
+func (r *moveRun) dropKept(ctx context.Context) {
+	m, cp, j := r.m, r.resume.cp, r.resume.j
+	if cp.Repo == nil && cp.Assets == nil {
+		return
+	}
+	q := m.opt.Store.Q()
+	fail := func(err error) {
+		m.log.Warn("could not deal with the repositories of a move that ended", "space", j.Subject, "error", err)
+	}
+	t, err := store.GetStorageTarget(ctx, q, cp.Target)
+	if err != nil {
+		fail(err)
+		return
+	}
+	gh, err := m.provider(t.ProviderID)
+	if err == nil {
+		err = m.hostAllowed(gh)
+	}
+	var tgt *atTarget
+	if err == nil {
+		tgt, err = m.moveTarget(ctx, &t, j.TenantID, j.Subject, r.req.By)
+	}
+	if err != nil {
+		fail(err)
+		return
+	}
+	for _, ref := range []*moveRepoRef{cp.Repo, cp.Assets} {
+		if ref == nil {
+			continue
+		}
+		// Only what is still on the list as made for this space.
+		rec, err := store.GetTargetRepo(ctx, q, t.ID, ref.ID)
+		if err != nil || rec.SpaceID != j.Subject || rec.State != store.TargetRepoMade {
+			continue
+		}
+		owner, name, _ := strings.Cut(ref.FullName, "/")
+		m.dropMadeRepo(ctx, gh, tgt, j.TenantID, &connections.Repo{ID: ref.ID, Owner: owner, Name: name, FullName: ref.FullName})
+	}
+}
+
 // movedBefore reports that the switch of an earlier run was recorded, and does
 // what was left to do after it.
 func (r *moveRun) movedBefore(ctx context.Context) (bool, error) {

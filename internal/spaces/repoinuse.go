@@ -3,8 +3,11 @@ package spaces
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
+	"net/http"
 
+	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/store"
 )
 
@@ -47,6 +50,16 @@ func (m *Manager) claim(ctx context.Context, spaceID, role, provider string, rep
 		return err
 	}
 	return m.reserveRepo(spaceID, url)
+}
+
+// claimFailure is how a creation answers a claim that failed: the repository is
+// another space's, or it could not be looked up, which is not said as a refusal.
+func claimFailure(err error) (code string, status int, said error) {
+	var riu *RepoInUseError
+	if errors.As(err, &riu) {
+		return codeRepoInUse, http.StatusConflict, err
+	}
+	return connections.CodeInternal, http.StatusInternalServerError, errors.New("the repository could not be checked; the space was not made")
 }
 
 // claimRow takes the repository of the row for its space until releaseRepos.

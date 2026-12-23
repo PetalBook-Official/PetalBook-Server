@@ -5,7 +5,9 @@ import (
 	"fmt"
 
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -53,6 +55,8 @@ func MoveFailure(err error) *ConnectError {
 		quota   *QuotaError
 		full    *SpaceFullError
 		waiting *CooldownError
+		setting *settings.Error
+		cause   *connections.Error
 	)
 	of := func(code, message string) *ConnectError { return &ConnectError{Code: code, Message: message, Err: err} }
 	if errors.As(err, &own) {
@@ -89,6 +93,14 @@ func MoveFailure(err error) *ConnectError {
 		return of("conflict", err.Error())
 	case errors.Is(err, ErrConnectConflict):
 		return of(codeSpaceChanged, "The space or its remote changed while it was being moved.")
+	case errors.Is(err, ErrNoStorageTarget):
+		return of("no_storage_target", "The organization has no storage target any more.")
+	case errors.Is(err, ErrNoSiteStorage):
+		return of("no_site_storage", "The site has no storage organization any more.")
+	case errors.As(err, &setting):
+		return of(setting.Code, setting.Msg)
+	case errors.As(err, &target) && !errors.As(err, &cause):
+		return of(codeConnectionNotAllowed, "The storage target cannot be used for this move.")
 	}
 	// The rest is told apart as a connection's failures are.
 	c := connectFailure(err)

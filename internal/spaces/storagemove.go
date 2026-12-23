@@ -600,14 +600,14 @@ func (m *Manager) runMove(ctx context.Context, r *moveRun) error {
 	}
 	// Runs that ended without saying why, as a server that stops does.
 	if r.resume != nil && r.resume.j.Stalled > maxFruitless+1 {
-		return said(codeStalled, nil, "The move made no progress in several tries, so it was given up.")
+		return r.ends(ctx, said(codeStalled, nil, "The move made no progress in several tries, so it was given up."))
 	}
 	if err := r.stillMay(ctx); err != nil {
-		return r.orLater(ctx, err)
+		return r.ends(ctx, err)
 	}
 	pl, err := m.planMove(ctx, req.SpaceID, req.To, true)
 	if err != nil {
-		return r.orLater(ctx, err)
+		return r.ends(ctx, err)
 	}
 	r.pl = pl
 	switch pl.To {
@@ -961,6 +961,21 @@ func (m *Manager) pushScratch(ctx context.Context, src *gitstore.Repo, dir, head
 	return s.Push(ctx, row.Branch)
 }
 
+// moveTarget is the target as a move of the space makes and drops repositories
+// at it, for the person who asked.
+func (m *Manager) moveTarget(ctx context.Context, t *store.StorageTarget, tenant, space, by string) (*atTarget, error) {
+	if t.Owner != store.SiteOwner {
+		return &atTarget{t: *t, plan: &connections.Plan{Owner: t.Namespace, Org: t.Namespace, Via: connections.ViaApp, UserID: by, InstallationID: t.InstallationID}}, nil
+	}
+	// In the site's organisation the names start with the owner's: the tenant's
+	// slug, or the first owner's username for the default tenant.
+	person := by
+	if u, _, err := store.SpaceOwner(ctx, m.opt.Store.Q(), space); err == nil && u != nil {
+		person = u.ID
+	}
+	return m.siteAtTarget(ctx, t, tenant, person, by)
+}
+
 // --- to "tenant" -----------------------------------------------------------------------
 
 func (r *moveRun) toTenant(ctx context.Context) (err error) {
@@ -1021,17 +1036,9 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	}
 
 	// 2. The repositories at the target.
-	tgt := &atTarget{t: *t, plan: &connections.Plan{Owner: t.Namespace, Org: t.Namespace, Via: connections.ViaApp, UserID: r.req.By, InstallationID: t.InstallationID}}
-	if t.Owner == store.SiteOwner {
-		// In the site's organisation the names start with the owner's: the tenant's
-		// slug, or the first owner's username for the default tenant.
-		person := r.req.By
-		if u, _, err := store.SpaceOwner(ctx, q, id); err == nil && u != nil {
-			person = u.ID
-		}
-		if tgt, err = m.siteAtTarget(ctx, t, pl.TenantID, person, r.req.By); err != nil {
-			return err
-		}
+	tgt, err := m.moveTarget(ctx, t, pl.TenantID, id, r.req.By)
+	if err != nil {
+		return err
 	}
 	// What an earlier run made is used again, and not made or counted again.
 	var keep moveCheckpoint
@@ -1072,19 +1079,40 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 			m.dropMadeRepo(ctx, gh, tgt, pl.TenantID, cr)
 		}
 	}()
+	// A move inside another job cannot wait for a second repository: it takes
+	// all it needs before anything is made.
+	paid := 0
+	if r.resume == nil {
+		need := 1
+		if hasAssets {
+			need = 2
+		}
+		if err := m.takeForMove(ctx, tgt, pl.TenantID, need); err != nil {
+			return err
+		}
+		paid = need
+		defer func() { m.refundCreates(ctx, tgt, pl.TenantID, paid) }()
+	}
 	name := tgt.nameOf(pl.Name, id)
 	spec := connections.NewRepoSpec{Name: name, Private: true, Description: tgt.describe(pl.Name, id, pl.TenantID), Topics: targetTopics}
 	// makeOne takes one of the cap and makes a repository: one at a time, so that
 	// a move that needs two does not wait until two can be had while moves that
 	// need one take each as it comes.
 	makeOne := func(spec connections.NewRepoSpec, alts []string, role string) (*connections.Repo, error) {
-		if err := m.takeForMove(ctx, tgt, pl.TenantID); err != nil {
-			return nil, err
+		if r.resume != nil {
+			if err := m.takeForMove(ctx, tgt, pl.TenantID, 1); err != nil {
+				return nil, err
+			}
 		}
 		repo, err := m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, spec, alts, id, role)
 		if err != nil {
-			m.refundCreates(ctx, tgt, pl.TenantID, 1)
+			if r.resume != nil {
+				m.refundCreates(ctx, tgt, pl.TenantID, 1)
+			}
 			return nil, targetFailure(err)
+		}
+		if r.resume == nil {
+			paid--
 		}
 		return repo, nil
 	}

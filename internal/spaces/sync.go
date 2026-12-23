@@ -484,11 +484,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	// its rows are stored.
 	defer m.releaseRepos(id)
 	if err := m.claim(ctx, id, store.RoleContent, g.Provider, repo.ID, gh.RepoURL(repo.Owner, repo.Name)); err != nil {
-		return Info{}, err
+		return Info{}, failed(claimFailure(err))
 	}
 	if arepo != nil {
 		if err := m.claim(ctx, id, store.RoleAssets, g.Provider, arepo.ID, gh.RepoURL(arepo.Owner, arepo.Name)); err != nil {
-			return Info{}, err
+			return Info{}, failed(claimFailure(err))
 		}
 	}
 	row := store.Remote{SpaceID: id, URL: gh.RepoURL(repo.Owner, repo.Name), Branch: "main", CredType: CredConnection, Provider: g.Provider, State: store.RemoteOK,

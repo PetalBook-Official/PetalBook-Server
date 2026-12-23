@@ -413,7 +413,9 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 	}
 	err := m.assetsHook("started")
 	var refused error
-	if err == nil && !switched {
+	// A move in asks for itself, once it knows its switch has not landed: what
+	// has landed is finished, whoever may do what by now.
+	if err == nil && !switched && back {
 		refused = m.stillMayMove(ctx, j)
 	}
 	switch {
@@ -533,8 +535,15 @@ func (m *Manager) doMove(ctx context.Context, id string, j *store.Job, p *jobs.P
 	} else if recovered {
 		m.log.Info("finished a switch of attachments a stop of the server cut short", "space", id)
 	}
+	switched := false
 	if ok, err := sp.AssetsSwitched(ctx); err == nil && ok {
+		switched = true
 		m.releaseUploads(id) // past the switch: nothing goes into assets/ any more
+	}
+	if !switched {
+		if err := m.stillMayMove(ctx, j); err != nil {
+			return err
+		}
 	}
 	prog := &moveProgress{p: p, stepped: j.Done, stepByte: j.BytesDone}
 	// copyMissing pushes the files the repository does not have, in commits of
@@ -593,8 +602,10 @@ func (m *Manager) doMove(ctx context.Context, id string, j *store.Job, p *jobs.P
 	if err := m.assetsHook("copied-all"); err != nil {
 		return errCrash{err}
 	}
-	if err := m.stillMayMove(ctx, j); err != nil {
-		return err
+	if !switched {
+		if err := m.stillMayMove(ctx, j); err != nil {
+			return err
+		}
 	}
 	m.setPhase(id, MoveSwitching)
 	if err := m.assetsHook("switching"); err != nil {

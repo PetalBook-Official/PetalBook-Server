@@ -342,8 +342,15 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 	} else if recovered {
 		m.log.Info("finished a switch of attachments a stop of the server cut short", "space", id)
 	}
+	switched := false
 	if ok, err := sp.AssetsSwitched(ctx); err == nil && ok {
+		switched = true
 		m.releaseUploads(id) // past the switch: nothing goes into assets/ any more
+	}
+	if !switched {
+		if err := m.stillMayMove(ctx, j); err != nil {
+			return err
+		}
 	}
 	prog := &moveProgress{p: p, stepped: j.Done, stepByte: j.BytesDone}
 	copyMissing := func(ctx context.Context, files []space.SpaceAsset) error {
@@ -398,8 +405,10 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 	if err := m.assetsHook("copied-all"); err != nil {
 		return errCrash{err}
 	}
-	if err := m.stillMayMove(ctx, j); err != nil {
-		return err
+	if !switched {
+		if err := m.stillMayMove(ctx, j); err != nil {
+			return err
+		}
 	}
 	m.setPhase(id, MoveSwitching)
 	if err := m.assetsHook("switching"); err != nil {

@@ -220,6 +220,11 @@ func (s *server) mayStillMove(ctx context.Context, person, id string, attachment
 	if !access.Active(row.TenantID) && !access.SiteWide(authz.TenantSpacesManage) {
 		return false, nil
 	}
+	// Nothing goes on for a disabled organization but what the site's
+	// administrators ask.
+	if s.opt.Store.TenantDisabled(row.TenantID) && !u.IsSiteAdmin() && !access.SiteWide(authz.TenantSpacesManage) {
+		return false, nil
+	}
 	if attachments {
 		return s.spaces.Manages(ctx, person, id)
 	}
@@ -227,8 +232,11 @@ func (s *server) mayStillMove(ctx context.Context, person, id string, attachment
 	if row.Personal {
 		admin = access.SiteWide(authz.TenantSpacesManage)
 	}
-	role, member := s.spaces.MemberRole(ctx, person, id)
-	return admin || member && role == perm.Owner, nil
+	if admin {
+		return true, nil
+	}
+	role, member, err := s.spaces.RoleIn(ctx, person, id)
+	return member && role == perm.Owner, err
 }
 
 // retryAt is the time a cooldown is said to end: whole seconds, never early.

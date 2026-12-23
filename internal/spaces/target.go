@@ -347,16 +347,16 @@ func (m *Manager) takeCreates(ctx context.Context, tgt *atTarget, tenant string,
 	return n, m.spendCreates(tgt, perHour, n, 0)
 }
 
-// takeForMove spends one repository for a move, which leaves the reserve.
-func (m *Manager) takeForMove(ctx context.Context, tgt *atTarget, tenant string) error {
+// takeForMove spends n repositories for a move, which leaves the reserve.
+func (m *Manager) takeForMove(ctx context.Context, tgt *atTarget, tenant string, n int) error {
 	perHour, err := m.createsPerHour(ctx, tgt, tenant)
 	if err != nil {
 		return err
 	}
-	if burstOf(perHour) < 1 {
-		return &RateLimitedError{Msg: "This organization's hourly cap on repositories is too small to make one.", RetryAfter: time.Hour, Never: true}
+	if burstOf(perHour)-reserveOf(perHour) < n {
+		return &RateLimitedError{Msg: "This organization's hourly cap on repositories is too small to make what the move needs.", RetryAfter: time.Hour, Never: true}
 	}
-	return m.spendCreates(tgt, perHour, 1, reserveOf(perHour))
+	return m.spendCreates(tgt, perHour, n, reserveOf(perHour))
 }
 
 func (m *Manager) spendCreates(tgt *atTarget, perHour, n, keep int) error {
