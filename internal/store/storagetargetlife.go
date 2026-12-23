@@ -6,10 +6,11 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Why a target is broken (StateError), as the API shows it. A target that
-// lacks a permission says which: "missing_permission:administration".
+// lacks a permission says which: "missing_permission:repository_creation".
 const (
 	TargetSuspended       = "suspended"
 	TargetNotInstalled    = "not_installed"
@@ -163,7 +164,85 @@ func BreakStorageTargets(ctx context.Context, q Q, provider, tenant string, inst
 // broken ("" otherwise), the organisation's login as it is now (an empty one
 // leaves it) and when it ran. ErrNotFound when there is no such target.
 func RecordStorageTargetCheck(ctx context.Context, q Q, id, state, stateError, namespace string, at time.Time) error {
-	res, err := q.Exec(ctx, `UPDATE storage_targets SET state = ?, state_error = ?, namespace = CASE WHEN ? <> '' THEN ? ELSE namespace END, checked_at = ?, updated = ? WHERE id = ?`,
-		state, stateError, namespace, namespace, ms(at), ms(at), id)
-	return oneRow(res, err)
+	return atomically(ctx, q, func(q Q) error {
+		if namespace != "" {
+			if err := renameNamespace(ctx, q, id, namespace); err != nil {
+				return err
+			}
+		}
+		res, err := q.Exec(ctx, `UPDATE storage_targets SET state = ?, state_error = ?, checked_at = ?, updated = ? WHERE id = ?`,
+			state, stateError, ms(at), ms(at), id)
+		return oneRow(res, err)
+	})
+}
+
+// RenameTargetNamespace records the login a target's organisation has now
+// (renameNamespace).
+func RenameTargetNamespace(ctx context.Context, q Q, id, namespace string) error {
+	return atomically(ctx, q, func(q Q) error { return renameNamespace(ctx, q, id, namespace) })
+}
+
+// renameNamespace records the login a target's organisation has now, and with it
+// the names of the repositories there: they moved with the organisation.
+func renameNamespace(ctx context.Context, q Q, id, namespace string) error {
+	var old string
+	err := q.QueryRow(ctx, `SELECT namespace FROM storage_targets WHERE id = ?`, id).Scan(&old)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && old == namespace {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `UPDATE storage_target_repos SET full_name = CAST(? AS TEXT) || substr(full_name, ?) WHERE target_id = ? AND lower(full_name) LIKE ? ESCAPE '\'`,
+		namespace, utf8.RuneCountInString(old)+1, id, likeEscape(strings.ToLower(old))+"/%"); err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, `UPDATE storage_targets SET namespace = ? WHERE id = ?`, namespace, id)
+	return err
+}
+
+// RebindSiteTargets points every target of the site that is on the GitHub
+// account accountID at the installation: the App was installed again on the
+// organisation, or the organisation is set again as the target. What the server
+// has on record of the repositories there stays with them, their remotes follow,
+// and what waits is looked at in the next round. It reports the target that goes
+// on being used (the one in use, else the newest), "" when there is none.
+func RebindSiteTargets(ctx context.Context, q Q, provider, accountID, namespace string, installation int64, now time.Time) (string, error) {
+	if accountID == "" || installation <= 0 {
+		return "", nil
+	}
+	keep := ""
+	err := atomically(ctx, q, func(q Q) error {
+		keep = ""
+		all, err := queryTargets(ctx, q, `SELECT `+targetCols+` FROM storage_targets WHERE owner = ? AND provider_id = ? AND namespace_id = ? ORDER BY in_use DESC, created DESC, id`,
+			SiteOwner, provider, accountID)
+		if err != nil {
+			return err
+		}
+		for _, t := range all {
+			if keep == "" {
+				keep = t.ID
+			}
+			if err := renameNamespace(ctx, q, t.ID, namespace); err != nil {
+				return err
+			}
+			if err := WakeWaitingRepos(ctx, q, t.ID, now); err != nil {
+				return err
+			}
+			if t.InstallationID == installation {
+				continue
+			}
+			if _, err := q.Exec(ctx, `UPDATE storage_targets SET installation_id = ?, state = ?, state_error = '', updated = ? WHERE id = ?`,
+				installation, TargetChecking, ms(now), t.ID); err != nil {
+				return err
+			}
+			if t.InstallationID != 0 {
+				if _, err := q.Exec(ctx, `UPDATE remotes SET installation_id = ? WHERE target_id = ? AND installation_id = ?`, installation, t.ID, t.InstallationID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	return keep, err
 }

@@ -18,7 +18,12 @@ import (
 )
 
 // RequiredPermissions are what the App needs, and the level of each.
-var RequiredPermissions = map[string]string{"administration": "write", "contents": "write", "metadata": "read"}
+var RequiredPermissions = map[string]string{repoCreation: "write", "contents": "write", "metadata": "read"}
+
+// repoCreation is GitHub's "Repository creation" permission. Apps made before
+// it was offered hold administration instead, which also lets them create
+// repositories (hasPermission).
+const repoCreation = "repository_creation"
 
 // AppView is the App's settings as an administrator sees them. No secret is in it.
 type AppView struct {
@@ -69,9 +74,8 @@ type Gap struct {
 
 func missingPermissions(have map[string]string) []string {
 	out := []string{}
-	for _, k := range []string{"administration", "contents", "metadata"} {
-		want, got := RequiredPermissions[k], have[k]
-		if got == "" || (want == "write" && got != "write") {
+	for _, k := range []string{repoCreation, "contents", "metadata"} {
+		if !hasPermission(have, k, RequiredPermissions[k]) {
 			out = append(out, k)
 		}
 	}
@@ -347,15 +351,36 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 		return nil, s.errf(http.StatusConflict, CodeInUse, "%d storage target(s) are made through the App: remove those first.", t)
 	}
 	var grants []string
+	had := map[string]bool{} // the accounts among them: a grant is one for each
+	end := time.Now().Add(10 * time.Second)
 	if st != nil {
 		links, err := store.ListProviderRepoLinks(ctx, q, s.id)
 		if err != nil {
 			return nil, err
 		}
 		for i := range links {
-			if access, err := s.tok.OpenAccess(&links[i]); err == nil && access != "" {
-				grants = append(grants, access)
+			l := &links[i]
+			if l.AccessEnc == "" {
+				continue
 			}
+			access, err := s.tok.OpenAccess(l)
+			if s.ended(l.AccessExpires) {
+				// GitHub takes no token that has ended. The link gets the new pair, as
+				// the caller may still refuse the removal.
+				if time.Now().After(end) {
+					continue
+				}
+				access, err = s.tok.Token(ctx, s.id, l.UserID)
+			}
+			if err != nil {
+				s.log.Info("the grant of a connection could not be revoked", "reason", grantReason(err))
+			} else if access != "" {
+				grants = append(grants, access)
+				had[l.Subject] = true
+			}
+		}
+		if grants, err = s.grantsOfCopies(ctx, grants, had, end); err != nil {
+			return nil, err
 		}
 	}
 	return func(ctx context.Context) {
@@ -374,7 +399,10 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 					return err
 				}
 			}
-			return nil
+			if s.id != ProviderID {
+				return nil
+			}
+			return store.ClearPagesCopies(ctx, q) // they are of this App and good for nothing now
 		})
 		if err != nil {
 			s.log.Error("could not remove the GitHub App's secrets", "error", err)
@@ -386,6 +414,30 @@ func (s *Service) PrepareDelete(ctx context.Context) (finish func(context.Contex
 			s.onRemoved(s.id)
 		}
 	}, nil
+}
+
+// grantsOfCopies adds to grants an access token of each account that only a
+// sealed copy holds a grant of. One whose token has ended is renewed first, but
+// none after end: this is best effort.
+func (s *Service) grantsOfCopies(ctx context.Context, grants []string, had map[string]bool, end time.Time) ([]string, error) {
+	all, err := store.PagesCopies(ctx, s.opt.Store.Q())
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range all {
+		o, err := s.unseal(x)
+		if err != nil || !s.holds(o, o.Subject) || had[o.Subject] || time.Now().After(end) {
+			continue
+		}
+		p, err := s.copyPair(ctx, &copies{s: s, repo: x.Repo, branch: x.Branch, userID: x.UserID})
+		if err != nil {
+			s.log.Info("the grant of a sealed copy could not be revoked", "reason", grantReason(err))
+			continue
+		}
+		had[o.Subject] = true
+		grants = append(grants, p.Access)
+	}
+	return grants, nil
 }
 
 // Delete removes the GitHub provider: the App's settings, everyone's links (the

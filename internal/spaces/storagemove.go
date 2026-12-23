@@ -916,6 +916,8 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	defer func() { m.refundCreates(ctx, pl.TenantID, took-made) }()
 	var created []*connections.Repo
 	committed := false
+	tgt.spaceName = pl.Name
+	defer m.letGoRepos(tgt) // after what is below has dropped them
 	defer func() {
 		if committed {
 			return

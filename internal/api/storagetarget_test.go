@@ -200,7 +200,7 @@ func TestAnInstallationWithoutThePermissionMakesABrokenTarget(t *testing.T) {
 		inst := connectOrg(t, a, f, "adm-b-gh", "acme-gh")
 		a.fake.SetInstall(inst, func(in *ghInstall) { in.Perms = map[string]string{"contents": "write", "metadata": "read"} })
 		tg := targetOf(t, putTarget(f.admB, f.tenB, inst, "").want(t, 200, ""))
-		if tg["state"] != "broken" || tg["reason"] != "missing_permission:administration" {
+		if tg["state"] != "broken" || tg["reason"] != "missing_permission:repository_creation" {
 			t.Fatalf("%v", tg)
 		}
 		// The organisation accepts the permission: GitHub says so, and the target works again.

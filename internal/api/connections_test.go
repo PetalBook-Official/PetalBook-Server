@@ -605,7 +605,7 @@ func TestTheAdministratorsCheckTheAppAgain(t *testing.T) {
 		admin.do("POST", "/api/admin/providers/github/check", nil).want(t, 409, "provider_not_configured")
 		a.fake.AppPerms = map[string]string{"contents": "write", "metadata": "read"}
 		saved := admin.do("PUT", "/api/admin/providers/github", map[string]any{"appId": "424242", "privateKey": a.fake.KeyPEM()}).want(t, 200, "")
-		if m := saved.body["missing"].([]any); len(m) != 1 || m[0] != "administration" {
+		if m := saved.body["missing"].([]any); len(m) != 1 || m[0] != "repository_creation" {
 			t.Fatalf("%s", saved.raw)
 		}
 		// The permission is given on GitHub; an installation has not accepted it.
@@ -624,7 +624,7 @@ func TestTheAdministratorsCheckTheAppAgain(t *testing.T) {
 			t.Fatalf("%s", r.raw)
 		}
 		g := gaps[0].(map[string]any)
-		if g["account"] != "kazuhahub" || g["installationId"] != float64(inst) || g["missing"].([]any)[0] != "administration" {
+		if g["account"] != "kazuhahub" || g["installationId"] != float64(inst) || g["missing"].([]any)[0] != "repository_creation" {
 			t.Fatalf("%s", r.raw)
 		}
 		if got := admin.do("GET", "/api/admin/providers/github", nil).want(t, 200, ""); len(got.body["gaps"].([]any)) != 1 {

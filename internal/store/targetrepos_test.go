@@ -66,3 +66,41 @@ func TestTheRepositoriesMadeAtATargetAreTrackedUntilASpaceHasThem(t *testing.T) 
 		}
 	})
 }
+
+// A repository that a space has is no other space's, and a sweep leaves alone
+// what the caller says is being worked on.
+func TestARepositoryOfOneSpaceIsNotRecordedForAnother(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		now := time.UnixMilli(1_700_000_000_000)
+		if err := store.InsertConnProviderRow(ctx, q, store.ConnProviderRow{ID: "gl", Type: "gitlab", Host: "gitlab.example.test", Scheme: "https", Name: "GL", Owner: store.ConnProviderSite, Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutStorageTarget(ctx, q, store.StorageTarget{ID: "TG1", Owner: "T1", ProviderID: "gl", Namespace: "n", State: store.TargetOK, InUse: true, Created: now, Updated: now}); err != nil {
+			t.Fatal(err)
+		}
+		for id, by := range map[int64]string{1: "U1", 2: "U2", 3: "U1"} {
+			r := store.TargetRepo{TargetID: "TG1", RepoID: id, FullName: "n/a", Role: store.RoleContent, Created: now, MadeBy: by, TenantID: "T1", SpaceName: "Notes"}
+			if err := store.PutTargetRepo(ctx, q, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.UseTargetRepos(ctx, q, "TG1", "S1", 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.UseTargetRepos(ctx, q, "TG1", "S2", 1); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("another space's repository: %v", err)
+		}
+		// Who made it for what is not kept once a space has it.
+		if r, err := store.GetTargetRepo(ctx, q, "TG1", 1); err != nil || r.SpaceID != "S1" || r.MadeBy != "" || r.SpaceName != "" {
+			t.Fatalf("%+v, %v", r, err)
+		}
+		if n, err := store.SweepTargetRepos(ctx, q, now.Add(time.Hour), 3); err != nil || n != 1 {
+			t.Fatalf("swept %d: %v", n, err)
+		}
+		if l, err := store.ListTargetLeftovers(ctx, q, "TG1"); err != nil || len(l) != 1 || l[0].RepoID != 2 || l[0].MadeBy != "U2" || l[0].SpaceName != "Notes" || l[0].TenantID != "T1" {
+			t.Fatalf("%+v, %v", l, err)
+		}
+	})
+}

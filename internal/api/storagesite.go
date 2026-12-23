@@ -52,6 +52,9 @@ type siteTargetResp struct {
 	UpdatedBy    string   `json:"updatedBy"`
 	Updated      string   `json:"updated"`
 	Warnings     []string `json:"warnings,omitempty"`
+	// Leftovers are the repositories failed tries left there, as a tenant's
+	// target lists them.
+	Leftovers []targetLeftoverResp `json:"leftovers"`
 }
 
 func toSiteTarget(t store.StorageTarget, spaces int, warnings []string) siteTargetResp {
@@ -88,15 +91,59 @@ func (s *server) siteTargets(c *call, warnings []string) (*siteTargetResp, []sit
 		if err != nil {
 			return nil, nil, err
 		}
+		left, err := store.ListTargetLeftovers(ctx, q, t.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		r := toSiteTarget(t, counts[t.ID], nil)
+		r.Leftovers = leftoversOf(left)
 		switch {
 		case t.InUse:
-			r := toSiteTarget(t, counts[t.ID], warnings)
+			r.Warnings = warnings
 			cur = &r
-		case held > 0:
-			old = append(old, toSiteTarget(t, counts[t.ID], nil))
+		case held > 0 || len(left) > 0:
+			old = append(old, r)
 		}
 	}
 	return cur, old, nil
+}
+
+// toDeleteResp is a repository in the site's organisation that the server should
+// have deleted and could not: an administrator deletes it on GitHub.
+type toDeleteResp struct {
+	Target     string `json:"target"`
+	Repository string `json:"repository"`
+	// RepositoryID is what the platform knows it by: Repository is its name when
+	// it was last looked at, and another may have that name by now.
+	RepositoryID int64  `json:"repositoryId"`
+	URL          string `json:"url"`
+	Role         string `json:"role"`
+	Space        string `json:"space"`
+	// Why it should go: purged or moved_out.
+	Why   string `json:"why"`
+	Since string `json:"since"`
+	// EmptiedAt is when its content was taken away; Reason is why it was not, ""
+	// while it has not been tried.
+	EmptiedAt *string `json:"emptiedAt"`
+	Reason    string  `json:"reason"`
+	NextLook  string  `json:"nextLook"`
+}
+
+func (s *server) siteToDelete(c *call) ([]toDeleteResp, error) {
+	all, err := s.spaces.WaitingRepos(c.r.Context())
+	if err != nil {
+		return nil, err
+	}
+	out := []toDeleteResp{}
+	for _, r := range all {
+		w := toDeleteResp{Target: r.TargetID, Repository: r.FullName, RepositoryID: r.RepoID, URL: r.URL, Role: r.Role, Space: r.SpaceID, Why: r.Why, Since: rfc3339(r.BehindAt), Reason: r.Reason, NextLook: rfc3339(r.TryAt)}
+		if !r.EmptiedAt.IsZero() {
+			at := rfc3339(r.EmptiedAt)
+			w.EmptiedAt = &at
+		}
+		out = append(out, w)
+	}
+	return out, nil
 }
 
 func (s *server) answerSiteTarget(c *call, status int, warnings []string) {
@@ -105,11 +152,18 @@ func (s *server) answerSiteTarget(c *call, status int, warnings []string) {
 		s.fail(c.w, err)
 		return
 	}
+	toDelete, err := s.siteToDelete(c)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	c.w.Header().Set("Cache-Control", "no-store")
 	writeJSON(c.w, status, struct {
 		Target *siteTargetResp  `json:"target"`
 		Old    []siteTargetResp `json:"old"`
-	}{cur, old})
+		// ToDelete are at any of the site's targets.
+		ToDelete []toDeleteResp `json:"toDelete"`
+	}{cur, old, toDelete})
 }
 
 func (s *server) siteGetStorageTarget(c *call) { s.answerSiteTarget(c, http.StatusOK, nil) }
@@ -165,6 +219,7 @@ func (s *server) sitePutStorageTarget(c *call) {
 	now := s.now()
 	var row store.StorageTarget
 	var replaced string
+	again := false // a target that was there before goes on
 	err = s.opt.Store.Tx(ctx, func(q store.Q) error {
 		cur, err := store.InUseStorageTarget(ctx, q, store.SiteOwner)
 		switch {
@@ -190,6 +245,7 @@ func (s *server) sitePutStorageTarget(c *call) {
 				return err
 			}
 		}
+		again, replaced = false, ""
 		row = store.StorageTarget{Owner: store.SiteOwner, ProviderID: svc.ID(), InstallationID: req.Installation, Namespace: res.Account, NamespaceID: res.AccountID,
 			App: "site", State: res.State(), StateError: res.Error, CheckedAt: now, InUse: true, UpdatedBy: c.user().ID, Created: now, Updated: now}
 		if row.State == store.TargetOK {
@@ -201,11 +257,28 @@ func (s *server) sitePutStorageTarget(c *call) {
 				row.State, row.StateError = store.TargetBroken, gone
 			}
 		}
-		if cur != nil && cur.ProviderID == row.ProviderID && cur.InstallationID == row.InstallationID {
-			row.ID, row.Created = cur.ID, cur.Created
-			return store.PutStorageTarget(ctx, q, row)
+		// The same organisation as before, by its account's id: the target goes on,
+		// with all it has on record, whatever installation reaches it now.
+		same, err := store.RebindSiteTargets(ctx, q, svc.ID(), res.AccountID, res.Account, req.Installation, now)
+		if err != nil {
+			return err
 		}
-		if cur != nil {
+		if same != "" {
+			t, err := store.GetStorageTarget(ctx, q, same)
+			if err != nil {
+				return err
+			}
+			row.ID, row.Created = t.ID, t.Created
+			if row.State == store.TargetOK {
+				if err := store.RestoreTargetAccessLost(ctx, q, same, now); err != nil {
+					return err
+				}
+				again = true
+			}
+		} else if cur != nil && cur.ProviderID == row.ProviderID && cur.InstallationID == row.InstallationID {
+			row.ID, row.Created = cur.ID, cur.Created
+		}
+		if cur != nil && cur.ID != row.ID {
 			// Another one: the old stays while spaces, or what is left of them (a
 			// space in the recycle bin, repositories a move left behind), are on it.
 			replaced = cur.ID
@@ -223,7 +296,9 @@ func (s *server) sitePutStorageTarget(c *call) {
 				return err
 			}
 		}
-		row.ID = store.NewRowID(now)
+		if row.ID == "" {
+			row.ID = store.NewRowID(now)
+		}
 		return store.PutStorageTarget(ctx, q, row)
 	})
 	if errors.Is(err, errNotSite) { // held by someone meanwhile
@@ -234,6 +309,9 @@ func (s *server) sitePutStorageTarget(c *call) {
 	if err != nil {
 		s.failTargetWrite(c.w, err)
 		return
+	}
+	if again {
+		s.spaces.ConnectionFixed("") // its spaces that lost access are fetched again at once
 	}
 	d := map[string]any{"action": "set", "target": row.ID, "installation": row.InstallationID, "owner": row.Namespace, "state": row.State}
 	if row.StateError != "" {
@@ -314,6 +392,9 @@ func (s *server) siteCheckStorageTarget(c *call) {
 		var res *github.TargetCheck
 		if _, res, err = svc.CheckTarget(ctx, check); err == nil {
 			warnings = res.Warnings
+			if err = s.spaces.LookAtLeftoversOf(ctx, cur.ID); err == nil {
+				err = s.spaces.LookAtWaiting(ctx)
+			}
 		}
 	}
 	if err != nil {
@@ -349,7 +430,7 @@ func (s *server) planRebuildSite(c *call) (confirmPlan, bool) {
 // siteRebuild answers POST …/site-target/rebuild: with the confirmation
 // (POST /api/admin/confirm {"action": "rebuild_site"}, its token as "confirm" in
 // the body), 202 with the job that makes again, from the organisation's
-// repositories that carry the topic petalbook, every space the server does not
+// repositories whose description says a space, every space the server does not
 // know, owned by the administrator who asked.
 func (s *server) siteRebuild(c *call) {
 	var req struct {
