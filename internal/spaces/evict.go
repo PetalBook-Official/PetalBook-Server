@@ -37,6 +37,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
@@ -1235,13 +1236,17 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 	return nil
 }
 
-// syncDir makes a rename durable where the platform allows.
+// syncDir makes a rename durable where the platform allows: a file system that
+// has no flush of a folder (some of those over a network) has nothing more to do.
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
 	err = d.Sync()
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
+		err = nil
+	}
 	if cerr := d.Close(); err == nil {
 		err = cerr
 	}
