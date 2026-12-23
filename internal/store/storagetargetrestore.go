@@ -77,3 +77,19 @@ func RestoreTargetAccessLost(ctx context.Context, q Q, targetID string, now time
 		return err
 	})
 }
+
+// rejoinTargets sets the remotes of a space that comes out of the recycle bin
+// to the installation their storage target is reached by now: the App may have
+// been installed again meanwhile, and what the bin keeps was not changed with
+// the others. Where the target works, a loss of access noted before is over.
+func rejoinTargets(ctx context.Context, q Q, spaceID string, now time.Time) error {
+	if _, err := q.Exec(ctx, `UPDATE remotes SET installation_id = (SELECT t.installation_id FROM storage_targets t WHERE t.id = remotes.target_id)
+		WHERE space_id = ? AND target_id <> '' AND installation_id <> 0
+		AND EXISTS (SELECT 1 FROM storage_targets t WHERE t.id = remotes.target_id AND t.installation_id <> 0)`, spaceID); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE remotes SET state = ?, error_kind = '', last_error = '', updated = ?
+		WHERE space_id = ? AND state = ? AND error_kind = ? AND EXISTS (SELECT 1 FROM storage_targets t WHERE t.id = remotes.target_id AND t.state = ?)`,
+		RemoteOK, ms(now), spaceID, RemoteError, AccessLost, TargetOK)
+	return err
+}
