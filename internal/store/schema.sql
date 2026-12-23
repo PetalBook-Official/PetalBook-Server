@@ -845,9 +845,12 @@ CREATE TABLE pages_targets (
   -- account is deleted (the only credential that could remove the files), used by
   -- the sweep alone and wiped when the removal is done or after thirty days
   -- (sealed_at, ms). failing_since is when the removal first failed; admin_told
-  -- when the site's administrators were told (after a week).
+  -- when the site's administrators were told (after a week). Copies of one
+  -- connection hold the same pair of tokens; renewing_until is the lease of the
+  -- one process asking the host for a new one, as in linked_accounts.
   sealed        TEXT COLLATE "C" NOT NULL DEFAULT '',
   sealed_at     BIGINT NOT NULL DEFAULT 0,
+  renewing_until BIGINT NOT NULL DEFAULT 0,
   failing_since BIGINT NOT NULL DEFAULT 0,
   admin_told    BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, branch)

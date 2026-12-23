@@ -111,6 +111,7 @@ type Tokens struct {
 	allGen    uint64
 	backoff   map[string]backoffEntry // by link id
 	refusedAt map[string]time.Time    // by key: a token just renewed that was refused
+	unsaved   map[string]Pair         // new pairs of copies that could not be stored yet, by the refresh token they were made from
 
 	// dueHook, when set, runs before each query for due links; an error it
 	// returns is that query's (tests).
@@ -175,7 +176,7 @@ func NewTokens(opt TokenOptions) *Tokens {
 		opt.BackoffMax = 6 * time.Hour
 	}
 	return &Tokens{opt: opt, log: opt.Logger, wake: make(chan struct{}, 1), cache: map[string]cachedToken{}, renewing: map[string]*renewal{},
-		gens: map[string]uint64{}, provGens: map[string]uint64{}, backoff: map[string]backoffEntry{}}
+		gens: map[string]uint64{}, provGens: map[string]uint64{}, backoff: map[string]backoffEntry{}, unsaved: map[string]Pair{}}
 }
 
 // Key is what a link's cache entry and its sealing are bound to: the provider
@@ -276,32 +277,6 @@ func (t *Tokens) Forget(providerID, userID string) { t.bump(providerID, userID) 
 func (t *Tokens) OpenAccess(l *store.RepoLink) (string, error) {
 	b, err := t.opt.Secrets.Open(Key(l.ProviderID, l.UserID), purposeAccess, l.AccessEnc)
 	return string(b), err
-}
-
-// Export is the pair of tokens a person's link holds now, as stored (the access
-// token may have ended): for a copy that is sealed for later use.
-func (t *Tokens) Export(ctx context.Context, providerID, userID string) (Pair, error) {
-	row, err := store.GetRepoLink(ctx, t.opt.Store.Q(), providerID, userID)
-	if errors.Is(err, store.ErrNotFound) {
-		return Pair{}, ErrNoAuthorization
-	}
-	if err != nil {
-		return Pair{}, err
-	}
-	bind := Key(providerID, userID)
-	access, err := t.opt.Secrets.Open(bind, purposeAccess, row.AccessEnc)
-	if err != nil {
-		return Pair{}, err
-	}
-	p := Pair{Access: string(access), AccessExpires: row.AccessExpires, RefreshExpires: row.RefreshExpires}
-	if row.RefreshEnc != "" {
-		r, err := t.opt.Secrets.Open(bind, purposeRefresh, row.RefreshEnc)
-		if err != nil {
-			return Pair{}, err
-		}
-		p.Refresh = string(r)
-	}
-	return p, nil
 }
 
 // DropProvider forgets every cached token of a provider (its application

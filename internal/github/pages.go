@@ -2,10 +2,8 @@ package github
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"time"
 
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/connections"
@@ -242,90 +240,6 @@ func (s *Service) HasInstallation(ctx context.Context, io store.InstallOwner, ow
 	}
 	_, ok := s.ownInstallation(ctx, st, false, "", io, owner, name)
 	return ok
-}
-
-// sealed is what a sealed copy of a person's connection holds.
-type sealed struct {
-	Access         string    `json:"a"`
-	Refresh        string    `json:"r"`
-	AccessExpires  time.Time `json:"ae"`
-	RefreshExpires time.Time `json:"re"`
-}
-
-const sealPurpose = "pages-removal"
-
-// SealCredential makes a sealed copy of the person's connection, for a removal
-// that has to be made after their account is gone. It is opened by SealedPushToken alone.
-func (s *Service) SealCredential(ctx context.Context, userID string) (string, error) {
-	p, err := s.tok.Export(ctx, s.id, userID)
-	if err != nil {
-		return "", err
-	}
-	b, _ := json.Marshal(sealed{Access: p.Access, Refresh: p.Refresh, AccessExpires: p.AccessExpires, RefreshExpires: p.RefreshExpires})
-	return s.opt.Secrets.Seal("pages:"+userID, sealPurpose, b)
-}
-
-// openSealed opens a sealed copy and renews its tokens when the access token
-// has ended (the renewed pair is returned sealed again, to be kept in its place,
-// since the old refresh token is dead then).
-func (s *Service) openSealed(ctx context.Context, userID, copy string) (c sealed, resealed string, err error) {
-	raw, err := s.opt.Secrets.Open("pages:"+userID, sealPurpose, copy)
-	if err != nil {
-		return c, "", err
-	}
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return c, "", err
-	}
-	if !c.AccessExpires.IsZero() && !s.opt.Now().Add(5*time.Minute).Before(c.AccessExpires) {
-		if c.Refresh == "" {
-			return c, "", credErr(CodeConnectionExpired, "the sealed connection has expired", nil)
-		}
-		pair, err := s.RefreshTokens(ctx, c.Refresh)
-		if err != nil {
-			return c, "", offlineErr(err)
-		}
-		c = sealed{Access: pair.Access, Refresh: pair.Refresh, AccessExpires: pair.AccessExpires, RefreshExpires: pair.RefreshExpires}
-		b, _ := json.Marshal(c)
-		if resealed, err = s.opt.Secrets.Seal("pages:"+userID, sealPurpose, b); err != nil {
-			return c, "", err
-		}
-	}
-	return c, resealed, nil
-}
-
-// SealedPushToken is the token a sealed copy gives for owner/name (see openSealed).
-// An error says the copy can no longer push there.
-func (s *Service) SealedPushToken(ctx context.Context, userID, copy, owner, name string) (token, resealed string, err error) {
-	c, resealed, err := s.openSealed(ctx, userID, copy)
-	if err != nil {
-		return "", resealed, err
-	}
-	if _, err := s.canPushWith(ctx, "", c.Access, owner, name); err != nil {
-		return "", resealed, err
-	}
-	return c.Access, resealed, nil
-}
-
-// DeferRevoke makes the next removal of the person's GitHub connection leave the
-// grant alive at GitHub: a sealed copy of it is kept for a removal of files, and
-// the grant is ended when that copy goes (RevokeSealed).
-func (s *Service) DeferRevoke(userID string) { s.deferred.Store(userID, true) }
-
-// RevokeSealed ends, at GitHub, the grant a sealed copy holds (best effort).
-func (s *Service) RevokeSealed(ctx context.Context, userID, copy string) {
-	st, err := s.state(ctx)
-	if err != nil || st == nil || st.rec.ClientID == "" || st.secret == "" {
-		return
-	}
-	c, _, err := s.openSealed(ctx, userID, copy)
-	if err != nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	if err := s.c.RevokeGrant(ctx, st.rec.ClientID, st.secret, c.Access); err != nil {
-		s.log.Info("GitHub did not revoke a grant", "reason", reason(err))
-	}
 }
 
 // appRepoToken is an installation token narrowed to the repository, with Pages
