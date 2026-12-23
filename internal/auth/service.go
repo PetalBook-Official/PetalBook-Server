@@ -966,6 +966,12 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 		if stg, err = s.cfg.Spaces.Stage("My notes", spaces.IdentityOf(cand)); err != nil {
 			return nil, err
 		}
+		if stg != nil {
+			stg.Abort()
+		}
+		if stg, err = s.cfg.Spaces.Stage("My notes", spaces.IdentityOf(cand)); err != nil {
+			return nil, err
+		}
 		if p.NewTenant != nil {
 			p.NewTenant.Made.CreatedBy = cand.ID
 		}
