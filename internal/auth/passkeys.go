@@ -55,22 +55,19 @@ type passkeyState struct {
 	verifies *ceremonyUsers
 }
 
-// passkeyHostOK says whether the public URL can be a relying party: https, or
-// http on a loopback name (for trying things out).
+// passkeyHostOK says whether the public URL can be a relying party: a host
+// name (WebAuthn takes no IP address) over https, or over http on a loopback
+// name (for trying things out).
 func (s *Service) passkeyHostOK() bool {
 	u, err := url.Parse(s.cfg.PublicURL)
-	if err != nil || u.Hostname() == "" {
+	if err != nil || u.Hostname() == "" || net.ParseIP(u.Hostname()) != nil {
 		return false
 	}
 	if u.Scheme == "https" {
 		return true
 	}
 	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return u.Scheme == "http"
-	}
-	ip := net.ParseIP(host)
-	return u.Scheme == "http" && ip != nil && ip.IsLoopback()
+	return u.Scheme == "http" && (host == "localhost" || strings.HasSuffix(host, ".localhost"))
 }
 
 func (s *Service) initPasskeys(ctx context.Context) error {

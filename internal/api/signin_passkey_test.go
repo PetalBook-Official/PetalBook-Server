@@ -448,6 +448,29 @@ func TestPasskeysNeedAPublicURLTheyCanWorkWith(t *testing.T) {
 	})
 }
 
+// A public URL with an IP address for its host cannot be a passkey's relying
+// party: the server starts and works, with passkeys off.
+func TestAnAddressThatIsAnIPStartsWithPasskeysOff(t *testing.T) {
+	t.Parallel()
+	for _, public := range []string{"http://127.0.0.1:8080", "http://[::1]:8080", "https://192.0.2.7"} {
+		t.Run(public, func(t *testing.T) {
+			t.Parallel()
+			eachAccounts(t, accOpts{public: public}, func(t *testing.T, a *acc) {
+				admin := a.setup("kazuha", pw)
+				if p := a.newClient("").do("GET", "/api/auth/providers", nil).want(t, 200, "").body["passkey"]; p != false {
+					t.Fatalf("passkey %v", p)
+				}
+				a.newClient("").do("POST", "/api/auth/passkey/begin", map[string]any{}).want(t, 404, "not_found")
+				admin.putSetting("signin.passkeyRoles", []string{"member"}).want(t, 400, "passkey_unavailable")
+				sec := admin.do("GET", "/api/admin/security", nil).want(t, 200, "")
+				if sec.body["passkeys"].(map[string]any)["available"] != false {
+					t.Fatal(sec.raw)
+				}
+			})
+		})
+	}
+}
+
 // A passkey made for another host cannot be used here, so it does not count:
 // a person required to use one signs in with the password into a held session
 // and registers a new one.
