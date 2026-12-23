@@ -454,3 +454,18 @@ func TestAnAdministratorWhoIsNotAMemberExportsAsEveryoneDoes(t *testing.T) {
 		f.adm.do("POST", f.path("/exports"), map[string]any{"format": "md"}).want(t, 403, "export_forbidden")
 	})
 }
+
+// A space opened or closed is in the audit log even when the answer cannot be
+// made any more: here the space is gone the moment its access is stored.
+func TestASharingChangeIsAuditedWhateverBecomesOfItsAnswer(t *testing.T) {
+	t.Parallel()
+	needGit(t)
+	a := newAcc(t, storetest.Open(t, "sqlite"), accOpts{})
+	f := newShareOrg(t, a)
+	a.exec(t, `CREATE TRIGGER gone_once_open AFTER UPDATE OF org_role ON spaces BEGIN DELETE FROM spaces WHERE id = NEW.id; END`)
+	f.mem.do("PUT", f.path("/sharing"), map[string]any{"access": "read"}).want(t, 404, "not_found")
+	a.auth.FlushAudit(ctxBG)
+	if n := rowCount(t, a, `SELECT COUNT(*) FROM audit_log WHERE kind = 'space_sharing_changed'`); n != 1 {
+		t.Fatalf("%d audit rows", n)
+	}
+}

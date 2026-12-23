@@ -131,6 +131,15 @@ func (s *server) putSharing(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// Before anything else that may fail: the change is stored.
+	if refused == "" && from != want {
+		via := viaSpaceMember
+		if c.sp.Info.ViaAdmin {
+			via = viaAdmin
+		}
+		s.audit(c, auth.AuditEvent{Kind: "space_sharing_changed", Actor: c.user().ID, Tenant: c.sp.Info.TenantID,
+			Detail: map[string]any{"space": c.sp.Info.ID, "from": from.String(), "to": want.String(), "via": via}})
+	}
 	out, err := s.sharingOf(c)
 	if err != nil {
 		s.fail(c.w, err)
@@ -139,14 +148,6 @@ func (s *server) putSharing(c *call) {
 	if refused != "" {
 		writeJSON(c.w, http.StatusConflict, errorBody{Error: refused, Message: message, Current: out})
 		return
-	}
-	if from != want {
-		via := viaSpaceMember
-		if c.sp.Info.ViaAdmin {
-			via = viaAdmin
-		}
-		s.audit(c, auth.AuditEvent{Kind: "space_sharing_changed", Actor: c.user().ID, Tenant: c.sp.Info.TenantID,
-			Detail: map[string]any{"space": c.sp.Info.ID, "from": from.String(), "to": want.String(), "via": via}})
 	}
 	writeJSON(c.w, http.StatusOK, out)
 }
