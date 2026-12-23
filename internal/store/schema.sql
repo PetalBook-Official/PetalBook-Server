@@ -726,6 +726,19 @@ CREATE TABLE site_client_daily (
   PRIMARY KEY (day, client, version)
 );
 
+-- Who was at which version of the apps at the end of each UTC day (docs/api.md, "Usage by platform and
+-- version"), kept as long as site_client_daily. Counts only. client is an app's id and version its version,
+-- 'unknown' or 'other'; the row client '' version '' is all people of the apps, each once, and their devices,
+-- written for every day counted. Days are counted from the first with somebody on an app.
+CREATE TABLE site_version_daily (
+  day     TEXT COLLATE "C" NOT NULL CHECK (length(day) = 10),
+  client  TEXT COLLATE "C" NOT NULL,
+  version TEXT COLLATE "C" NOT NULL DEFAULT '',
+  people  BIGINT NOT NULL,
+  devices BIGINT NOT NULL,
+  PRIMARY KEY (day, client, version)
+);
+
 CREATE TABLE public_pages (
   space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   page_id  TEXT COLLATE "C" NOT NULL,

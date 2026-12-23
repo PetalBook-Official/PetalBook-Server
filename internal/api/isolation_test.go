@@ -353,6 +353,7 @@ var isolationRoutes = map[string]isoEntry{
 	"DELETE /api/account/sessions":                      {kind: isoExempt, reason: "the caller's own sessions"},
 	"DELETE /api/account/sessions/{id}":                 {kind: isoExempt, reason: "names a session of the caller: anybody else's is not found (clientinfo_test.go)"},
 	"GET /api/admin/usage/clients":                      {kind: isoExempt, reason: "counts of the whole server, for the site's key only: an organisation's administrator is refused (clientinfo_test.go)"},
+	"GET /api/admin/usage/versions":                     {kind: isoExempt, reason: "counts of the whole server, for the site's key only: an organisation's administrator is refused (clientinfo_test.go)"},
 	"GET /api/account/usage":                            {kind: isoExempt, reason: "the caller's own usage"},
 	"PUT /api/account/avatar":                           {kind: isoExempt, reason: "the caller's own picture"},
 	"DELETE /api/account/avatar":                        {kind: isoExempt, reason: "the caller's own picture"},

@@ -683,6 +683,11 @@ func TestTheUsageOverviewIsForSiteAdministratorsOnly(t *testing.T) {
 		// Nor in an organisation's console, even for a site administrator.
 		f.root.do("GET", "/api/admin/usage/clients?scope=tenant:"+f.tenA, nil).want(t, 403, "")
 		a.newClient("").do("GET", "/api/admin/usage/clients", nil).want(t, 401, "")
+		f.admA.do("GET", "/api/admin/usage/versions", nil).want(t, 403, "forbidden")
+		f.memA.do("GET", "/api/admin/usage/versions", nil).want(t, 403, "forbidden")
+		f.root.do("GET", "/api/admin/usage/versions", nil).want(t, 200, "")
+		f.root.do("GET", "/api/admin/usage/versions?scope=tenant:"+f.tenA, nil).want(t, 403, "")
+		a.newClient("").do("GET", "/api/admin/usage/versions", nil).want(t, 401, "")
 		// An organisation's administrator sees no person's sessions either.
 		f.admA.do("GET", "/api/users/"+mustUserID(t, a, "mem-b")+"/sessions", nil).want(t, 404, "not_found")
 	})

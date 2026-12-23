@@ -473,11 +473,20 @@ func (s *Store) WriteClientPeriods(ctx context.Context, ended time.Time) error {
 	})
 }
 
-// PruneClientUsage deletes the days that are no longer kept at now.
+// PruneClientUsage deletes the days, of the counts and of the versions, that are no longer kept at now.
 func PruneClientUsage(ctx context.Context, q Q, now time.Time) (int64, error) {
-	res, err := q.Exec(ctx, `DELETE FROM site_client_daily WHERE day < ?`, UsageDay(now.UTC().AddDate(0, -ClientUsageMonths, 0)))
-	if err != nil {
-		return 0, err
+	first := UsageDay(now.UTC().AddDate(0, -ClientUsageMonths, 0))
+	var all int64
+	for _, stmt := range []string{`DELETE FROM site_client_daily WHERE day < ?`, `DELETE FROM site_version_daily WHERE day < ?`} {
+		res, err := q.Exec(ctx, stmt, first)
+		if err != nil {
+			return all, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return all, err
+		}
+		all += n
 	}
-	return res.RowsAffected()
+	return all, nil
 }

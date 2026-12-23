@@ -938,7 +938,7 @@ func (m *Manager) recycleRound(ctx context.Context) {
 	}
 	m.sweepTombstonesDaily(ctx)
 	if err := m.SweepClientUsage(ctx); err != nil && ctx.Err() == nil {
-		m.log.Warn("could not count the periods of the usage overview", "error", err)
+		m.log.Warn("could not write the day of the usage overview", "error", err)
 	}
 }
 
