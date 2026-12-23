@@ -1,6 +1,8 @@
 package spaces
 
 import (
+	"context"
+
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/store"
 )
@@ -19,6 +21,11 @@ func (m *Manager) UseJobs(r *jobs.Runner) {
 	m.jobs = r
 	m.jobsMu.Unlock()
 	m.registerKinds(r)
+	// A move held back by the creation cap goes by the cap as it is: a change
+	// is looked at at once.
+	if m.initStorage(context.Background()); m.st.set != nil {
+		m.st.set.OnInvalidate(func(string) { r.Wake() })
+	}
 }
 
 func (m *Manager) registerKinds(r *jobs.Runner) {

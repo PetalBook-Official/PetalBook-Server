@@ -15,7 +15,9 @@ import (
 
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/connections"
+	"petalbook.app/server/internal/githubapp/githubapptest"
 	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -94,10 +96,10 @@ func TestMovesBeyondTheBurstWaitForTheirTurn(t *testing.T) {
 		for _, id := range ids {
 			all = append(all, e.queue(id, e.user.ID))
 		}
-		eventuallyIn(t, 3*time.Minute, "twenty moves did not end", func() bool { done, _, _ := moveJobs(t, st, all); return done >= 20 })
+		eventuallyIn(t, 3*time.Minute, "fifteen moves did not end", func() bool { done, _, _ := moveJobs(t, st, all); return done >= 15 })
 		time.Sleep(300 * time.Millisecond)
-		// The rest are not even claimed: nothing is written while they wait.
-		if done, queued, claimed := moveJobs(t, st, all); done != 20 || queued != 3 || claimed != 0 {
+		// Five are kept for people. The rest are not even claimed: nothing is written while they wait.
+		if done, queued, claimed := moveJobs(t, st, all); done != 15 || queued != 8 || claimed != 0 {
 			t.Fatalf("%d done, %d waiting of which %d were claimed", done, queued, claimed)
 		}
 		e.clk.Advance(5 * time.Minute) // a hundred an hour: eight more
@@ -452,6 +454,197 @@ func TestAnAddressBeingSwitchedToIsTaken(t *testing.T) {
 		close(release)
 		if res := <-first; res.Err != nil {
 			t.Fatal(res.Err)
+		}
+	})
+}
+
+// emptyCap leaves the organisation's installation nothing to make for now.
+func (e *resumeEnv) emptyCap() *atTarget {
+	e.t.Helper()
+	tgt := &atTarget{t: store.StorageTarget{Owner: orgTenant, ProviderID: store.ProviderGitHub, InstallationID: e.kazuhub}}
+	if _, err := e.m.takeCreates(ctx, tgt, orgTenant, burstOfCreates, false); err != nil {
+		e.t.Fatal(err)
+	}
+	return tgt
+}
+
+// pass moves the clock on by d in small steps, only while no job runs.
+func (e *resumeEnv) pass(d time.Duration, all []*store.Job) {
+	e.t.Helper()
+	settle := func() {
+		for quiet := 0; quiet < 15; quiet++ {
+			for _, j := range all {
+				if got, err := store.GetJob(ctx, e.st.Q(), store.AllTenants(), j.ID); err != nil || got.State == store.JobRunning {
+					quiet = 0
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	const step = 20 * time.Second
+	for ; d > 0; d -= step {
+		settle()
+		e.clk.Advance(min(d, step))
+	}
+	settle()
+}
+
+// A move that makes two repositories is not left behind by those that make one.
+func TestAMoveWithAttachmentsIsNotStarvedByMovesWithout(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newResumeEnv(t, st, true, nil)
+		var plain []string
+		for i := range 6 {
+			in, err := e.m.Create(ctx, e.user.ID, fmt.Sprintf("Plain %d", i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			plain = append(plain, in.ID)
+		}
+		e.emptyCap()
+		e.runOn()
+		p := e.queue(e.in.ID, e.user.ID)
+		var others []*store.Job
+		for _, id := range plain {
+			others = append(others, e.queue(id, "UOTHER"))
+		}
+		all := append([]*store.Job{p}, others...)
+		for i := 0; ; i++ {
+			e.pass(time.Minute, all)
+			if done, _, _ := moveJobs(t, st, []*store.Job{p}); done == 1 {
+				break
+			}
+			if i > 30 {
+				t.Fatal("the move with attachments did not end")
+			}
+		}
+		if done, _, _ := moveJobs(t, st, others); done > 3 {
+			t.Fatalf("%d of the others ended first", done)
+		}
+	})
+}
+
+// Moves that wait leave a few for somebody who makes a space now.
+func TestWaitingMovesLeaveSomeForANewSpace(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newResumeEnv(t, st, false, nil)
+		ids := e.spacesOnServer(8)
+		tgt := e.emptyCap()
+		e.runOn()
+		var all []*store.Job
+		for _, id := range ids {
+			all = append(all, e.queue(id, e.user.ID))
+		}
+		e.pass(3*time.Minute, all) // five
+		if _, queued, _ := moveJobs(t, st, all); queued == 0 {
+			t.Fatal("no move waits")
+		}
+		if _, err := e.m.takeCreates(ctx, tgt, orgTenant, 1, false); err != nil {
+			t.Fatalf("a new space: %v", err)
+		}
+		e.pass(8*time.Minute, all)
+		if done, _, _ := moveJobs(t, st, all); done != 8 {
+			t.Fatalf("%d of the moves ended", done)
+		}
+	})
+}
+
+// A raised cap is for the moves that wait already.
+func TestARaisedCapLetsTheWaitingMovesGoOn(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newResumeEnv(t, st, false, nil)
+		ids := e.spacesOnServer(2)
+		set := func(v int64) {
+			if _, err := settings.Of(st).SetSite(ctx, settings.StorageTargetCreatesPerHour, settings.Change{HasValue: true, Value: v}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		set(1)
+		// The runner sleeps as it does in the server: only being woken or the time
+		// it set wakes it.
+		r := jobs.New(jobs.Options{Store: e.st, Now: e.clk.Now})
+		e.m.UseJobs(r)
+		r.Start()
+		a := e.queue(ids[0], e.user.ID)
+		jobEnded(t, st, a.ID)
+		b := e.queue(ids[1], e.user.ID)
+		time.Sleep(300 * time.Millisecond)
+		if _, queued, claimed := moveJobs(t, st, []*store.Job{b}); queued != 1 || claimed != 0 {
+			t.Fatal("the second move did not wait")
+		}
+		e.clk.Advance(10 * time.Second)
+		set(1000)
+		e.clk.Advance(time.Minute) // enough at the new rate, not at the old
+		eventuallyIn(t, 20*time.Second, "it still waits", func() bool { done, _, _ := moveJobs(t, st, []*store.Job{b}); return done == 1 })
+	})
+}
+
+// An attachments' move asked for after many moves of another person is near the
+// front.
+func TestAnAttachmentMoveTakesItsTurnAmongStorageMoves(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var mu sync.Mutex
+		var order []string
+		open := make(chan struct{})
+		var clock *githubapptest.Clock
+		e := newResumeEnv(t, st, true, func(ctx context.Context, space, step string) error {
+			if step != "history" {
+				return nil
+			}
+			mu.Lock()
+			order = append(order, space)
+			mu.Unlock()
+			select {
+			case <-open:
+			case <-ctx.Done():
+			}
+			clock.Advance(time.Second) // so that the starts can be told apart
+			return nil
+		})
+		var plain []string
+		for i := range 4 {
+			in, err := e.m.Create(ctx, e.user.ID, fmt.Sprintf("Plain %d", i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			plain = append(plain, in.ID)
+		}
+		clock = e.clk
+		e.runOn()
+		var all []*store.Job
+		for _, id := range plain {
+			all = append(all, e.queue(id, e.user.ID))
+			e.clk.Advance(time.Millisecond)
+		}
+		h, err := e.m.Open(ctx, e.user, e.in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		if _, _, err := e.m.StartMoveBack(ctx, h, "UOTHER", ""); err != nil {
+			t.Fatal(err)
+		}
+		back, err := store.LastJobOf(ctx, st.Q(), MoveKind, e.in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		close(open)
+		for _, j := range all {
+			jobEnded(t, st, j.ID)
+		}
+		end := jobEnded(t, st, back.ID)
+		before := 0
+		for _, j := range all {
+			if got := jobEnded(t, st, j.ID); got.Started.Before(end.Started) {
+				before++
+			}
+		}
+		if before > 1 {
+			t.Fatalf("%d of the other person's moves were started first", before)
 		}
 	})
 }

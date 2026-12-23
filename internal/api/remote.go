@@ -193,7 +193,7 @@ func (s *server) answerConnect(c *call, job *store.Job, done <-chan jobs.Result,
 	}
 	writeJSON(c.w, http.StatusAccepted, struct {
 		Job jobResp `json:"job"`
-	}{c.jobOf(job)})
+	}{s.connectJobOf(c, job)})
 }
 
 // getConnectJob is the space's latest connection, told to the person who
@@ -222,7 +222,18 @@ func (s *server) getConnectJob(c *call) {
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Job jobResp `json:"job"`
-	}{c.jobOf(j)})
+	}{s.connectJobOf(c, j)})
+}
+
+// connectJobOf is a connection's job as its space answers it: with the
+// repository it is for, when the caller manages the space's remote. An address
+// never holds a password or token (gitstore.ParseURL refuses one).
+func (s *server) connectJobOf(c *call, j *store.Job) jobResp {
+	out := c.jobOf(j)
+	if ok, err := s.spaces.Manages(c.r.Context(), c.user().ID, j.Subject); err == nil && ok {
+		out.Address, out.Branch = spaces.ConnectAddress(j)
+	}
+	return out
 }
 
 // retryConnectJob starts a failed connection again, and answers as putRemote.

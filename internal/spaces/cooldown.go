@@ -32,22 +32,27 @@ type MoveOption int
 // is not held back by an earlier move and holds none back.
 const ExemptFromCooldown MoveOption = 1
 
-// movedUntil is from when the space may be moved again by a move of the kind
-// (zero: now).
-func (m *Manager) movedUntil(ctx context.Context, q store.Q, kind, space string) (time.Time, error) {
+// cooldownHours is how long a move that ended well holds the next (0: not at
+// all).
+func (m *Manager) cooldownHours(ctx context.Context) (int64, error) {
 	m.initStorage(ctx)
 	if m.st.set == nil {
-		return time.Time{}, nil
+		return 0, nil
 	}
 	site, _, err := m.st.set.Site(ctx)
 	if err != nil {
-		return time.Time{}, err
+		return 0, err
 	}
-	e := site[settings.StorageMoveCooldownHours]
-	if e == nil {
-		return time.Time{}, nil
+	if e := site[settings.StorageMoveCooldownHours]; e != nil {
+		hours, _ := e.Value.(int64)
+		return max(hours, 0), nil
 	}
-	hours, _ := e.Value.(int64)
+	return 0, nil
+}
+
+// movedUntil is from when the space may be moved again by a move of the kind
+// (zero: now), with a cooldown of hours. It asks only q.
+func (m *Manager) movedUntil(ctx context.Context, q store.Q, kind, space string, hours int64) (time.Time, error) {
 	if hours <= 0 {
 		return time.Time{}, nil
 	}
@@ -64,18 +69,30 @@ func (m *Manager) movedUntil(ctx context.Context, q store.Q, kind, space string)
 	return time.Time{}, nil
 }
 
+// retryAt is movedUntil with the cooldown as it is now.
+func (m *Manager) retryAt(ctx context.Context, kind, space string) (time.Time, error) {
+	hours, err := m.cooldownHours(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return m.movedUntil(ctx, m.opt.Store.Q(), kind, space, hours)
+}
+
 // MoveRetryAt is from when the space may be moved to another storage place
 // again (zero: now).
 func (m *Manager) MoveRetryAt(ctx context.Context, id string) (time.Time, error) {
-	return m.movedUntil(ctx, m.opt.Store.Q(), StorageMoveKind, id)
+	return m.retryAt(ctx, StorageMoveKind, id)
 }
 
 // admitMove refuses a move job while an earlier one holds it back. It runs after
 // the job's row is there: of two asked at once the lock key takes one, and the
-// other sees what that one ended as.
+// other sees what that one ended as. It is inside the insert's transaction,
+// where nothing but q may be asked: a second connection of the pool may never
+// come. So the job's params carry the hours.
 func (m *Manager) admitMove(ctx context.Context, q store.Q, j *store.Job) error {
 	var p struct {
-		Exempt bool `json:"exempt"`
+		Exempt        bool  `json:"exempt"`
+		CooldownHours int64 `json:"cooldownHours"`
 	}
 	if len(j.Params) > 0 {
 		if err := json.Unmarshal(j.Params, &p); err != nil {
@@ -85,7 +102,7 @@ func (m *Manager) admitMove(ctx context.Context, q store.Q, j *store.Job) error 
 	if p.Exempt {
 		return nil
 	}
-	until, err := m.movedUntil(ctx, q, j.Kind, j.Subject)
+	until, err := m.movedUntil(ctx, q, j.Kind, j.Subject, p.CooldownHours)
 	if err != nil {
 		return err
 	}

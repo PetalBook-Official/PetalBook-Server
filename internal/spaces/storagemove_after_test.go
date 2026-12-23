@@ -139,26 +139,43 @@ func TestWhatReachedTheOldRemoteComesAlong(t *testing.T) {
 
 func TestACapThatCanNeverBeMetEndsTheMove(t *testing.T) {
 	t.Parallel()
-	for name, own := range map[string]bool{"0": false, "1 with attachments": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			storetest.Each(t, func(t *testing.T, st *store.Store) {
-				e := newResumeEnv(t, st, own, nil)
-				perHour := int64(0)
-				if own {
-					perHour = 1
-				}
-				if _, err := settings.Of(st).SetSite(ctx, settings.StorageTargetCreatesPerHour, settings.Change{HasValue: true, Value: perHour}); err != nil {
-					t.Fatal(err)
-				}
-				e.runAhead()
-				j := e.start(ModeTenant)
-				got := jobEnded(t, st, j.ID)
-				if got.State != store.JobFailed || !strings.Contains(got.Error, "too small") {
-					t.Fatalf("%s %q", got.State, got.Error)
-				}
-			})
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newResumeEnv(t, st, false, nil)
+		capCreates(t, st, 0)
+		e.runAhead()
+		j := e.start(ModeTenant)
+		got := jobEnded(t, st, j.ID)
+		if got.State != store.JobFailed || !strings.Contains(got.Error, "too small") {
+			t.Fatalf("%s %q", got.State, got.Error)
+		}
+	})
+}
+
+// A cap of one an hour makes a space with attachments in two hours.
+func TestACapOfOneMakesTheRepositoriesOneAtATime(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newResumeEnv(t, st, true, nil)
+		capCreates(t, st, 1)
+		e.runOn()
+		j := e.start(ModeTenant)
+		eventuallyIn(t, time.Minute, "the move did not end", func() bool {
+			got, err := store.GetJob(ctx, st.Q(), store.AllTenants(), j.ID)
+			if err == nil && got.State == store.JobQueued {
+				e.clk.Advance(3 * time.Minute) // not during a try
+			}
+			return err == nil && store.JobEnded(got.State)
 		})
+		if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+			t.Fatalf("%s %q", got.State, got.Error)
+		}
+	})
+}
+
+func capCreates(t *testing.T, st *store.Store, perHour int64) {
+	t.Helper()
+	if _, err := settings.Of(st).SetSite(ctx, settings.StorageTargetCreatesPerHour, settings.Change{HasValue: true, Value: perHour}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -425,4 +442,29 @@ func TestWhatARestartedMoveCountsAsProgress(t *testing.T) {
 			})
 		})
 	}
+}
+
+// What somebody else put into the new attachment repository while the move
+// waited stops the move, and stays.
+func TestAForeignAttachmentInTheNewRepositoryStopsTheMove(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var e *resumeEnv
+		var once sync.Once
+		e = newResumeEnv(t, st, true, func(_ context.Context, _, step string) error {
+			if step == "assets-copied" {
+				once.Do(func() { push(e.t, e.f.BareDir("kazuhahub/notes-assets"), "Theirs.txt", "theirs\n") })
+			}
+			return nil
+		})
+		e.runOn()
+		j := e.start(ModeTenant)
+		got := jobEnded(t, st, j.ID)
+		if got.State != store.JobFailed || !strings.Contains(got.Error, "somebody else wrote") {
+			t.Fatalf("%s %q", got.State, got.Error)
+		}
+		if !hasFile(t, e.f.BareDir("kazuhahub/notes-assets"), "Theirs.txt") {
+			t.Fatal("their file is gone")
+		}
+	})
 }

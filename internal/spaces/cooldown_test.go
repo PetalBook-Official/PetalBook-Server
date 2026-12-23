@@ -5,9 +5,11 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -186,6 +188,70 @@ func TestNotesAndAttachmentsCoolDownApart(t *testing.T) {
 	}
 }
 
+// A move to the bucket that is refused leaves the space as it was.
+func TestARefusedMoveToTheBucketPlacesNothingThere(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newBucketFixture(t, st)
+		defer f.h.Release()
+		f.uploadBeforeMove()
+		if _, err := settings.Of(st).SetSite(ctx, settings.StorageMoveCooldownHours, settings.Change{HasValue: true, Value: int64(24)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := f.m.StartMoveTo(ctx, f.h, ToBucket, "", "", ExemptFromCooldown); err != nil {
+			t.Fatal(err)
+		}
+		f.waitMove(MoveDone)
+		if _, _, err := f.m.StartMoveBack(ctx, f.h, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		f.waitBack(MoveDone)
+		f.waitDeleted()
+		var cd *CooldownError
+		if _, _, err := f.m.StartMoveTo(ctx, f.h, ToBucket, "", ""); !errors.As(err, &cd) {
+			t.Fatalf("%v", err)
+		}
+		if mode := f.m.AssetsMode(ctx, f.in.ID); mode != "space" || f.h.Space.Assets() != nil {
+			t.Fatalf("the refused move left the space in %q", mode)
+		}
+		as, err := f.h.Space.PutAsset(space.Author{}, pageA, "after.txt", []byte("AFTER"))
+		if err != nil || !hasFile(t, f.remote, as.Rel) || len(f.fake.Keys()) != 0 {
+			t.Fatalf("%+v %v %v", as, err, f.fake.Keys())
+		}
+	})
+}
+
+// Starts that arrive together when the settings have to be read again hold one
+// connection each and ask for no other: the pool is smaller than their number.
+func TestManyStartsAtOnceDoNotStarveThePool(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newResumeEnv(t, st, false, nil)
+		if _, _, err := settings.Of(st).Site(ctx); err != nil {
+			t.Fatal(err)
+		}
+		settings.Of(st).Invalidate()
+		tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		errs := make([]error, 40)
+		for i := range errs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				now := e.clk.Now()
+				_, errs[i] = e.m.runner().Enqueue(tctx, store.Job{ID: store.NewJobID(now), TenantID: orgTenant, Kind: StorageMoveKind, Subject: e.in.ID, LockKey: spaceLock(e.in.ID), Params: []byte(`{"to":"server"}`)})
+			}()
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil && !errors.Is(err, store.ErrJobLocked) {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
 func jobEndedLast(t *testing.T, st *store.Store, kind, space string) {
 	t.Helper()
 	j, err := store.LastJobOf(ctx, st.Q(), kind, space)
@@ -211,7 +277,7 @@ func TestAWayBackThatFailsOnTheWayToTheServerIsSaidPlainly(t *testing.T) {
 		e.runOn()
 		j := e.start(ModeServer)
 		got := jobEnded(t, st, j.ID)
-		if got.State != store.JobFailed || !strings.Contains(got.Error, "until the server is started again") {
+		if got.State != store.JobFailed || !strings.Contains(got.Error, "until the server is started again") || len(got.Failed) != 1 || got.Failed[0].Code != "saved_here_only" {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 	})
@@ -223,4 +289,26 @@ func noCooldown(t *testing.T, st *store.Store) {
 	if _, err := settings.Of(st).SetSite(context.Background(), settings.StorageMoveCooldownHours, settings.Change{HasValue: true, Value: int64(0)}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A move of attachments asks its person's right too.
+func TestAMoveOfAttachmentsEndsWhenItsPersonMayNoLonger(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newBucketFixture(t, st)
+		defer f.h.Release()
+		f.uploadBeforeMove()
+		var asked atomic.Int32
+		f.m.SetMoverCheck(func(_ context.Context, person, space string, attachments bool) (bool, error) {
+			asked.Add(1)
+			return !(person == f.user.ID && space == f.in.ID && attachments), nil
+		})
+		if _, _, err := f.m.StartMoveTo(ctx, f.h, ToBucket, f.user.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		mv := f.waitMove(MoveFailed)
+		if asked.Load() == 0 || !strings.Contains(mv.Error, "may not move this space any more") || len(f.fake.Keys()) != 0 {
+			t.Fatalf("%+v %v", mv, f.fake.Keys())
+		}
+	})
 }

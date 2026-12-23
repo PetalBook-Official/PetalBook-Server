@@ -261,7 +261,11 @@ func TestDeletingASpaceThatWaitsForItsSwitch(t *testing.T) {
 
 func TestARefusalOfTheServerIsNotTriedAgain(t *testing.T) {
 	for _, err := range []error{&gitstore.HostError{Host: "x"}, &gitstore.URLError{Msg: "u"}, &RequiredError{Msg: "r"}, &PartialUnsupportedError{Host: "h"}, space.ErrDiverged} {
-		if got := connectFailure(err); got.Code != codeRemoteRefused || ConnectRetryable(got.Code) {
+		want := codeConnectionNotAllowed
+		if err == space.ErrDiverged {
+			want = codeBothHaveContent
+		}
+		if got := connectFailure(err); got.Code != want || ConnectRetryable(got.Code) {
 			t.Errorf("%T %v: %s %q", err, err, got.Code, got.Message)
 		}
 	}
@@ -495,7 +499,7 @@ func TestTwoContentsOfTheirOwnAreSaidAndNotTriedAgain(t *testing.T) {
 		if _, err := f.m.Connect(ctx, h, req); !errors.Is(err, space.ErrDiverged) {
 			t.Fatal(err)
 		}
-		if j := f.connectJob(in.ID, ended); failCode(j) != codeRemoteRefused || j.Failed[0].Error != "The space and the repository both have content of their own." {
+		if j := f.connectJob(in.ID, ended); failCode(j) != codeBothHaveContent || j.Failed[0].Error != "The space and the repository both have content of their own." {
 			t.Fatalf("%s %q", failCode(j), j.Error)
 		}
 	})

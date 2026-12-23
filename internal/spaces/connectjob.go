@@ -88,6 +88,13 @@ func (p connectParams) request(userID string) ConnectRequest {
 	return ConnectRequest{URL: p.URL, Branch: p.Branch, CredType: p.CredType, Username: p.Username, Provider: p.Provider, Via: p.Via, UserID: userID}
 }
 
+// ConnectAddress is the address and branch a connection's job is for.
+func ConnectAddress(j *store.Job) (address, branch string) {
+	var p connectParams
+	_ = json.Unmarshal(j.Params, &p)
+	return p.URL, p.Branch
+}
+
 // connectCheckpoint is where a run was, kept as the job's result.
 type connectCheckpoint struct {
 	Pushing string `json:"pushing,omitempty"` // the commit sent last
@@ -454,7 +461,7 @@ func connectFailure(err error) *ConnectError {
 	case errors.As(err, &riu):
 		return of(codeRepoInUse, "Another space uses that repository.")
 	case errors.Is(err, space.ErrDiverged):
-		return of(codeRemoteRefused, "The space and the repository both have content of their own.")
+		return of(codeBothHaveContent, "The space and the repository both have content of their own.")
 	case errors.Is(err, errWroteMeanwhile):
 		return of(codeRemoteChanged, "Somebody else wrote to the repository; their commits are as they were.")
 	case errors.Is(err, ErrConnectConflict):
@@ -466,9 +473,9 @@ func connectFailure(err error) *ConnectError {
 	case kind == gitstore.KindRejected, kind == gitstore.KindAuth, kind == gitstore.KindHostKey:
 		return of(codeRemoteRefused, "The repository refused the credential or the push.")
 	case errors.As(err, &ce) && ce.Code != connections.CodeUnavailable && ce.Code != connections.CodeRateLimited && ce.Code != connections.CodeInternal:
-		return of(codeRemoteRefused, "The platform refused the connection.")
+		return of(codeConnectionRefused, "The platform refused the connection.")
 	case errors.Is(err, ErrInvalid), errors.Is(err, ErrTargetBound), errors.As(err, &host), errors.As(err, &url), errors.As(err, &req), errors.As(err, &part):
-		return of(codeRemoteRefused, "A rule of the server refuses this connection.")
+		return of(codeConnectionNotAllowed, "A rule of the server refuses this connection.")
 	case kind == gitstore.KindOffline, ce != nil, errors.As(err, &ue), errors.Is(err, context.DeadlineExceeded):
 		return of(codeRemoteUnavailable, "The repository could not be reached.")
 	}

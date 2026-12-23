@@ -43,9 +43,14 @@ type jobResp struct {
 	Step      string `json:"step,omitempty"`
 	Started   string `json:"started,omitempty"`
 	NotBefore string `json:"notBefore,omitempty"`
-	// Code says why a connection failed, and Retryable that it may be tried again.
+	// Code says why a connection or a move of a space failed, and Retryable
+	// that a connection may be tried again.
 	Code      string `json:"code,omitempty"`
 	Retryable bool   `json:"retryable,omitempty"`
+	// Address and Branch are the repository a connection is for, told to those
+	// who manage the space's remote.
+	Address string `json:"address,omitempty"`
+	Branch  string `json:"branch,omitempty"`
 }
 
 func jobOf(j *store.Job) jobResp {
@@ -68,9 +73,14 @@ func jobOf(j *store.Job) jobResp {
 	if j.State == store.JobQueued && !j.NotBefore.IsZero() {
 		out.NotBefore = rfc3339(j.NotBefore)
 	}
-	if j.Kind == store.JobRemoteConnect && j.State == store.JobFailed && len(f) > 0 {
-		out.Code = f[len(f)-1].Code
-		out.Retryable = spaces.ConnectRetryable(out.Code)
+	if j.State == store.JobFailed && len(f) > 0 {
+		switch j.Kind {
+		case store.JobRemoteConnect:
+			out.Code = f[len(f)-1].Code
+			out.Retryable = spaces.ConnectRetryable(out.Code)
+		case store.JobStorageMove, spaces.MoveKind:
+			out.Code = f[len(f)-1].Code
+		}
 	}
 	if !j.Expires.IsZero() {
 		e := rfc3339(j.Expires)

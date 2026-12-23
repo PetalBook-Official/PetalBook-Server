@@ -98,7 +98,7 @@ func (r *moveRun) orLater(ctx context.Context, err error) error {
 	case netKind(err) != gitstore.KindOffline && !(ce != nil && ce.Code == connections.CodeUnavailable) && !errors.Is(err, context.DeadlineExceeded):
 		return err
 	case !r.resume.advanced && j.Stalled >= maxFruitless:
-		return finalError{fmt.Errorf("the move made no progress in several tries: %w", err)}
+		return finalError{said(codeStalled, err, "The move made no progress in several tries, so it was given up. %s", MoveFailure(err).Message)}
 	}
 	wait := 30 * time.Second
 	if !r.resume.advanced && j.Stalled > 1 {
@@ -160,7 +160,7 @@ func (r *moveRun) keptRepo(ctx context.Context, gh connections.Provider, tgt *at
 	if repo.ID != ref.ID {
 		return nil, moveConflict("the repository %s is not the one that was made for it", ref.FullName)
 	}
-	if err := m.checkRepoFree(ctx, r.pl.SpaceID, role, tgt.t.ProviderID, repo.ID, ref.URL); err != nil {
+	if err := m.claim(ctx, r.pl.SpaceID, role, tgt.t.ProviderID, repo.ID, ref.URL); err != nil {
 		return nil, err
 	}
 	return repo, nil
@@ -212,7 +212,7 @@ func (r *moveRun) ownLater(ctx context.Context, row *store.Remote, err error) er
 	if ours, aerr := repo.IsAncestor(ctx, r.resume.cp.Pushing, tip); tip != r.resume.cp.Pushing && (aerr != nil || !ours) {
 		return err
 	}
-	return fmt.Errorf("the repository %s holds commits the space does not have, which may be the space's own later edits: look there before deleting it: %w", r.resume.cp.Repo.FullName, err)
+	return said(codeRemoteChanged, err, "The repository %s holds commits the space does not have, which may be the space's own later edits: look there before deleting it.", r.resume.cp.Repo.FullName)
 }
 
 // prePush pushes the space's head to the new repository from a scratch

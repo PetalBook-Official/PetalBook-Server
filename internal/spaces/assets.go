@@ -610,6 +610,7 @@ type MoveView struct {
 	Files, FilesDone int64
 	Bytes, BytesDone int64
 	Error            string
+	Code             string // why it failed
 }
 
 // AssetsView is the attachment repository as the API shows it.
@@ -698,12 +699,12 @@ func (m *Manager) ConnectAssets(ctx context.Context, h *Handle, req ConnectReque
 	if m.bucketActive(ctx, id) != nil {
 		return nil, assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
 	}
-	spaceRow, err := m.needSpaceRemote(ctx, id)
-	if err != nil {
+	if _, err := m.needSpaceRemote(ctx, id); err != nil {
 		return nil, err
 	}
 	var remote gitstore.Remote
 	var ghCred *connections.Cred
+	var err error
 	if req.CredType == CredConnection {
 		// As for the space's own repository (Connect): a person's connection
 		// syncs only spaces of their own tenant.
@@ -722,10 +723,13 @@ func (m *Manager) ConnectAssets(ctx context.Context, h *Handle, req ConnectReque
 	} else if remote, err = gitstore.ParseURL(req.URL, m.hostPolicy()); err != nil {
 		return nil, err
 	}
-	return m.connectAssetsWith(ctx, h, req, remote, ghCred, spaceRow)
+	return m.connectAssetsWith(ctx, h, req, remote, ghCred, false)
 }
 
-func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectRequest, remote gitstore.Remote, ghCred *connections.Cred, spaceRow *store.Remote) (*AssetsView, error) {
+// connectAssetsWith is ConnectAssets once the address and credential are known;
+// onProvider says the repository was made or looked up for the person
+// (ConnectAssetsSync).
+func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectRequest, remote gitstore.Remote, ghCred *connections.Cred, onProvider bool) (*AssetsView, error) {
 	box, err := m.box()
 	if err != nil {
 		return nil, err
@@ -741,6 +745,20 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	lk := m.remoteLock(id)
 	lk.Lock()
 	defer lk.Unlock()
+	// Asked again: the platform was waited for, and a move may have run meanwhile.
+	if err := m.refuseWhileMoving(id); err != nil {
+		return nil, err
+	}
+	if m.bucketActive(ctx, id) != nil {
+		return nil, assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
+	}
+	spaceRow, err := m.needSpaceRemote(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if onProvider && spaceRow.TargetID != "" {
+		return nil, ErrTargetBound
+	}
 	{
 		var repoID int64
 		prov := store.ProviderGit
@@ -1312,11 +1330,7 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 		scheme = "http"
 	}
 	remote := gitstore.Remote{URL: u, Scheme: scheme, Host: strings.ToLower(gh.Descriptor().Host)}
-	spaceRow, err := store.GetRemote(ctx, m.opt.Store.Q(), h.Info.ID, store.RoleContent)
-	if err != nil {
-		return nil, m.markRepo(ctx, gh, userID, h.Info.Name, err, repo, created)
-	}
-	v, err := m.connectAssetsWith(ctx, h, ConnectRequest{URL: u, CredType: CredConnection, Provider: g.Provider, UserID: userID, Via: cred.Via}, remote, cred, spaceRow)
+	v, err := m.connectAssetsWith(ctx, h, ConnectRequest{URL: u, CredType: CredConnection, Provider: g.Provider, UserID: userID, Via: cred.Via}, remote, cred, true)
 	if err != nil {
 		return nil, m.markRepo(ctx, gh, userID, h.Info.Name, err, repo, created)
 	}

@@ -459,6 +459,9 @@ type Manager struct {
 	recycle recycleState   // the recycle bin (recycle.go)
 	auto    autoCleanState // the daily cleanup of attachments no page refers to (autoclean.go)
 
+	// moverMay: see SetMoverCheck.
+	moverMay func(ctx context.Context, person, space string, attachments bool) (bool, error)
+
 	// The welcome pages (welcome.go): the rule that names the template, and what tests set: the byte cap, a fault
 	// at a step of a try, and the wait between tries.
 	welcomeMu       sync.Mutex

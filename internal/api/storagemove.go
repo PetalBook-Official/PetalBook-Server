@@ -7,6 +7,7 @@ package api
 // move_storage (bulk.go), with a confirmation.
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -196,6 +197,40 @@ func (s *server) actsForSomebody(c *call, admin bool, id string) bool {
 	return admin && !(member && role == perm.Owner)
 }
 
+// mayStillMove is mayMove, and the attachment routes' rule, for a person who
+// asked for a move that has not ended: somebody disabled, deleted or no longer
+// in the space's organisation may not.
+func (s *server) mayStillMove(ctx context.Context, person, id string, attachments bool) (bool, error) {
+	q := s.opt.Store.Q()
+	u, err := store.GetUser(ctx, q, store.AllTenants(), person)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil || u.Disabled {
+		return false, err
+	}
+	row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), id)
+	if err != nil {
+		return false, err
+	}
+	access, err := s.subjectOf(ctx, *u)
+	if err != nil {
+		return false, err
+	}
+	if !access.Active(row.TenantID) && !access.SiteWide(authz.TenantSpacesManage) {
+		return false, nil
+	}
+	if attachments {
+		return s.spaces.Manages(ctx, person, id)
+	}
+	admin := access.Can(authz.TenantSpacesManage, row.TenantID)
+	if row.Personal {
+		admin = access.SiteWide(authz.TenantSpacesManage)
+	}
+	role, member := s.spaces.MemberRole(ctx, person, id)
+	return admin || member && role == perm.Owner, nil
+}
+
 // retryAt is the time a cooldown is said to end: whole seconds, never early.
 func retryAt(t time.Time) time.Time { return t.UTC().Add(time.Second - 1).Truncate(time.Second) }
 
@@ -291,10 +326,19 @@ func (s *server) planMoveLine(c *call, sc store.Scope, req confirmRequest, id st
 	if row.SizeBytes != nil {
 		out.bytes = *row.SizeBytes
 	}
-	if _, err := s.spaces.PlanMove(ctx, id, req.Mode); err != nil {
+	pl, err := s.spaces.PlanMove(ctx, id, req.Mode)
+	// The wait holds the space's own people only, as the move itself does.
+	if err == nil && !pl.RetryAt.IsZero() && !s.actsForSomebody(c, true, id) {
+		err = &spaces.CooldownError{Until: pl.RetryAt}
+	}
+	if err != nil {
 		code, msg := errorCodeOf(s, err)
 		out.blocker = map[string]any{"space": id, "reason": code, "message": msg}
 		out.state += "|" + code
+		var ce *spaces.CooldownError
+		if errors.As(err, &ce) {
+			out.blocker["retryAt"] = retryAt(ce.Until)
+		}
 	}
 	return out, true
 }

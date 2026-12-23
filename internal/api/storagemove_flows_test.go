@@ -345,7 +345,7 @@ func TestAFailedVerificationLeavesTheSpaceOnItsOldRemote(t *testing.T) {
 		}
 		// The owner, who cannot read the administration's jobs, sees that it failed and why.
 		st := f.memB.do("GET", "/api/spaces/"+sid+"/storage/move", nil).want(t, 200, "").body["job"].(map[string]any)
-		if st["state"] != "failed" || !strings.Contains(st["error"].(string), "does not hold") {
+		if st["state"] != "failed" || st["code"] != "remote_changed" || !strings.Contains(st["error"].(string), "does not hold") {
 			t.Fatalf("the owner's view of the failed move: %v", st)
 		}
 		base := "/api/spaces/" + sid

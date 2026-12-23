@@ -58,3 +58,69 @@ func noCooldown(t *testing.T, st *store.Store) {
 		t.Fatal(err)
 	}
 }
+
+// The plan of many moves names a space that has to wait, and only one whose
+// move would be refused: an administrator's own.
+func TestTheBulkPlanNamesASpaceThatHasToWait(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f, _ := targetFx(t, a, "")
+		own := mkServerSpace(t, f.admB, "Own")
+		theirs := mkServerSpace(t, f.memB, "Theirs")
+		fresh := mkServerSpace(t, f.admB, "Fresh")
+		for _, s := range []string{own, theirs} {
+			if j := moved(t, f.admB, f.admB, s, "tenant"); j["state"] != "done" {
+				t.Fatalf("%v", j)
+			}
+		}
+		c := f.admB.do("POST", "/api/admin/confirm", map[string]any{"action": "move_storage", "spaces": []string{own, theirs, fresh}, "mode": "server"}).want(t, 200, "")
+		var held []map[string]any
+		for _, x := range c.body["blockers"].([]any) {
+			if b := x.(map[string]any); b["reason"] == "move_cooldown" {
+				held = append(held, b)
+			}
+		}
+		if len(held) != 1 || held[0]["space"] != own || held[0]["message"] == "" {
+			t.Fatalf("%s", c.raw)
+		}
+		if at, err := time.Parse(time.RFC3339, held[0]["retryAt"].(string)); err != nil || at.Sub(a.clock.Now()) < 23*time.Hour {
+			t.Fatalf("%s %v", c.raw, err)
+		}
+		// The job says the same of it and moves the others (fresh is where it
+		// is asked to go).
+		b := f.admB.do("POST", "/api/admin/bulk", map[string]any{"confirm": c.body["confirm"]}).want(t, 202, "")
+		j := waitJob(t, f.admB, b.body["job"].(map[string]any)["id"].(string))
+		codes := map[any]any{}
+		for _, x := range j["failed"].([]any) {
+			codes[x.(map[string]any)["id"]] = x.(map[string]any)["code"]
+		}
+		if codes[own] != "move_cooldown" || codes[theirs] != nil || j["done"] != float64(1) {
+			t.Fatalf("%v", j)
+		}
+	})
+}
+
+// Attachments are held as the notes are: the owner waits, an administrator who
+// manages the space without owning it does not.
+func TestAMoveOfAttachmentsHoldsTheOwnerAndNotAnAdministrator(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, storageOpts(&netSwitch{}, nil), func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		remote := filterRemote(t)
+		pushVersions(t, remote, 1)
+		sid := f.memB.do("POST", "/api/spaces", map[string]any{"name": "Followed", "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		role := mkSpaceRole(t, f.admB, f.tenB, "Steward", "space.read", "space.manage")
+		f.memB.do("POST", base+"/members", map[string]any{"username": "adm-b", "role": role}).want(t, 201, "")
+		pid := f.memB.do("GET", base+"/pages", nil).body["items"].([]any)[0].(map[string]any)["id"].(string)
+		f.memB.upload(base, pid, "old.txt", []byte("OLD")).want(t, 201, "")
+		f.memB.do("PUT", base+"/remote/assets", connectBody("file://"+filterRemote(t))).want(t, 200, "")
+		f.memB.do("POST", base+"/remote/assets/move", nil).want(t, 202, "")
+		eventually(t, "the move", func() bool {
+			m, _ := f.memB.do("GET", base+"/remote/assets", nil).body["move"].(map[string]any)
+			return m != nil && m["state"] == "done"
+		})
+		f.memB.do("POST", base+"/remote/assets/move-back", nil).want(t, 409, "move_cooldown")
+		f.admB.do("POST", base+"/remote/assets/move-back", nil).want(t, 202, "")
+	})
+}

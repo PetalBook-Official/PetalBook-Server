@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -128,7 +127,7 @@ func (m *Manager) pushPieces(ctx context.Context, id string, sp *space.Space, ro
 			}
 		}
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && i < len(pieces) {
-			err = fmt.Errorf("a part of the history (%d MB) could not be uploaded within %s: %w", pieces[i].Bytes>>20, m.uploadTimeout(), err)
+			err = said(codeRemoteUnavailable, err, "A part of the history (%d MB) could not be uploaded within %s.", pieces[i].Bytes>>20, m.uploadTimeout())
 		}
 		if err != nil || i >= len(pieces) {
 			return head, err

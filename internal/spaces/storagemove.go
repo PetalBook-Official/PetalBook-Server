@@ -417,8 +417,13 @@ type moveParams struct {
 	// Installation is what the cap on new repositories is counted by, "" for a
 	// move that makes none.
 	Installation string `json:"installation,omitempty"`
-	// Exempt: see CooldownError.
-	Exempt bool `json:"exempt,omitempty"`
+	// SiteCap says the installation is the site's, whose cap is the site's;
+	// Assets that the space has an attachment repository to make too.
+	SiteCap bool `json:"siteCap,omitempty"`
+	Assets  bool `json:"assets,omitempty"`
+	// Exempt and CooldownHours: see CooldownError.
+	Exempt        bool  `json:"exempt,omitempty"`
+	CooldownHours int64 `json:"cooldownHours,omitempty"`
 }
 
 // MoveRequest is who asks for a move and in which capacity (the job keeps it).
@@ -443,8 +448,16 @@ func (m *Manager) StartStorageMove(ctx context.Context, req MoveRequest) (*store
 		return nil, err
 	}
 	mp := moveParams{To: pl.To, From: pl.From, Exempt: req.Exempt}
+	if mp.CooldownHours, err = m.cooldownHours(ctx); err != nil {
+		return nil, err
+	}
 	if pl.Target != nil && (pl.To == ModeTenant || pl.To == ModeSite) {
-		mp.Installation = createKey(pl.Target)
+		mp.Installation, mp.SiteCap = createKey(pl.Target), pl.Target.Owner == store.SiteOwner
+		a, err := store.GetRemote(ctx, m.opt.Store.Q(), pl.SpaceID, store.RoleAssets)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		mp.Assets = err == nil && a.URL != ""
 	}
 	params, _ := json.Marshal(mp)
 	j, err := m.runner().Enqueue(ctx, store.Job{ID: store.NewJobID(m.opt.Now()), TenantID: pl.TenantID, Kind: StorageMoveKind, Subject: pl.SpaceID, LockKey: spaceLock(pl.SpaceID),
@@ -482,10 +495,25 @@ func (k storageMoveKind) NotBefore(j *store.Job) time.Time {
 	}
 	_ = json.Unmarshal(j.Result, &cp)
 	now := k.m.opt.Now()
-	if wait := k.m.tgate.creates.wait(mp.Installation, cp.Repo != nil, now); wait > 0 {
+	if wait := k.m.moveWait(k.m.closedCtx(), j.TenantID, mp, cp); wait > 0 {
 		return now.Add(wait)
 	}
 	return time.Time{}
+}
+
+// moveWait is how long until the move can make the next repository it lacks, at
+// the cap as it is now.
+func (m *Manager) moveWait(ctx context.Context, tenant string, mp moveParams, cp moveCheckpoint) time.Duration {
+	owner := tenant
+	if mp.SiteCap {
+		owner = store.SiteOwner
+	}
+	perHour, err := m.createsPerHour(ctx, &atTarget{t: store.StorageTarget{Owner: owner}}, tenant)
+	if err != nil {
+		perHour = defaultCreatesPerHour // the run finds what is wrong
+	}
+	made := cp.Repo != nil && (!mp.Assets || cp.Assets != nil)
+	return m.tgate.creates.wait(mp.Installation, made, perHour, m.opt.Now())
 }
 
 // cancelWaitingMove ends the space's move if it waits: the space is going away
@@ -533,7 +561,7 @@ func (k storageMoveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress
 		return later
 	}
 	k.m.log.Warn("moving a space between storage modes failed; it stays where it was", "space", j.Subject, "to", mp.To, "error", err)
-	return errors.New(errText(err))
+	return moveFailed(p, j.Subject, err)
 }
 
 // RunMove does the move now, in the caller's goroutine: the job's own run, and
@@ -572,7 +600,10 @@ func (m *Manager) runMove(ctx context.Context, r *moveRun) error {
 	}
 	// Runs that ended without saying why, as a server that stops does.
 	if r.resume != nil && r.resume.j.Stalled > maxFruitless+1 {
-		return errors.New("the move made no progress in several tries")
+		return said(codeStalled, nil, "The move made no progress in several tries, so it was given up.")
+	}
+	if err := r.stillMay(ctx); err != nil {
+		return r.orLater(ctx, err)
 	}
 	pl, err := m.planMove(ctx, req.SpaceID, req.To, true)
 	if err != nil {
@@ -612,6 +643,15 @@ type moveRun struct {
 	resume *moveResume    // nil inside another job
 }
 
+// stillMay is stillMayMove for a move that is a job of its own; one made inside
+// another job goes by that job's rights.
+func (r *moveRun) stillMay(ctx context.Context) error {
+	if r.resume == nil {
+		return nil
+	}
+	return r.m.stillMayMove(ctx, r.resume.j)
+}
+
 // --- to "server" -----------------------------------------------------------------------
 
 func (r *moveRun) toServer(ctx context.Context) error {
@@ -626,7 +666,7 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	// The whole history, before the remote goes: afterwards the server's copy
 	// is the only one.
 	if err := sp.MakeFull(ctx); err != nil {
-		return fmt.Errorf("the history could not be completed: %w", err)
+		return said("", err, "The history could not be completed.")
 	}
 	old, err := store.GetRemote(ctx, q, id, store.RoleContent)
 	if err != nil {
@@ -664,7 +704,7 @@ func (r *moveRun) toServer(ctx context.Context) error {
 		for rel := range repo.Files() {
 			f, info, err := repo.Open(ctx, rel)
 			if err != nil {
-				return fmt.Errorf("the attachment %s could not be fetched: %w", rel, err)
+				return said("", err, "The attachment %s could not be fetched.", rel)
 			}
 			extra += info.Size
 			f.Close()
@@ -693,6 +733,9 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	if err := r.unchanged(ctx, old, aRow); err != nil {
 		return err
 	}
+	if err := r.stillMay(ctx); err != nil {
+		return err
+	}
 	if err := m.moveHook(ctx, id, "switching"); err != nil {
 		return err
 	}
@@ -714,11 +757,14 @@ func (r *moveRun) toServer(ctx context.Context) error {
 			if rerr := m.connectRetry(rctx, sp, *m.remoteOptions(id, old)); rerr != nil {
 				m.log.Error("a space could not follow its remote again after a move to the server failed", "space", id, "error", rerr)
 				// Not waited out: the space is not where its record says.
-				// The plain sentence first: what is kept of an error is cut short.
-				return finalError{fmt.Errorf("The space could not be connected to its repository again: until the server is started again it is saved on this server only and nothing is sent there. Nothing is lost. %w", errors.Join(cause, rerr))}
+				return finalError{said(codeSavedHereOnly, errors.Join(cause, rerr), "The space could not be connected to its repository again: until the server is started again it is saved on this server only and nothing is sent there. Nothing is lost. An administrator has to start the server again.")}
 			}
 		}
 		return cause
+	}
+	// The old remote first: see toTenant.
+	if err := m.pullOld(ctx, id, sp); err != nil {
+		return err
 	}
 	var files map[string]string
 	if repo != nil {
@@ -734,10 +780,6 @@ func (r *moveRun) toServer(ctx context.Context) error {
 			return err
 		}
 		files = repo.Files()
-	}
-	if err := m.pullOld(ctx, id, sp); err != nil {
-		reattach()
-		return err
 	}
 	// The changes waiting for their push go out first, to the old remote. From
 	// here the space is local, so the attachments written into it are in no
@@ -830,11 +872,11 @@ func (m *Manager) bringBack(ctx context.Context, id string, sp *space.Space, rep
 	for _, rel := range rels {
 		pageID, name, ok := strings.Cut(rel, "/")
 		if !ok || strings.Contains(name, "/") {
-			return fmt.Errorf("the attachment %s is not at a path the space can have", rel)
+			return said(codeAttachmentsDiffer, nil, "The attachment %s is not at a path the space can have.", rel)
 		}
 		f, _, err := repo.Open(ctx, rel)
 		if err != nil {
-			return fmt.Errorf("the attachment %s could not be fetched: %w", rel, err)
+			return said("", err, "The attachment %s could not be fetched.", rel)
 		}
 		data, err := io.ReadAll(f)
 		f.Close()
@@ -842,18 +884,18 @@ func (m *Manager) bringBack(ctx context.Context, id string, sp *space.Space, rep
 			return err
 		}
 		if gitstore.BlobID(data) != files[rel] {
-			return fmt.Errorf("the attachment %s was fetched with other bytes than the repository's table names", rel)
+			return said(codeAttachmentsDiffer, nil, "The attachment %s was fetched with other bytes than the repository's table names.", rel)
 		}
 		given, ok := storedName(name, data)
 		if !ok {
-			return fmt.Errorf("the attachment %s has a name the space would not give it", rel)
+			return said(codeAttachmentsDiffer, nil, "The attachment %s has a name the space would not give it.", rel)
 		}
 		a, err := sp.PutAsset(by, pageID, given, data)
 		if err != nil {
-			return fmt.Errorf("the attachment %s could not be written into the space: %w", rel, err)
+			return said("", err, "The attachment %s could not be written into the space.", rel)
 		}
 		if a.Rel != path.Join(space.AssetsDir, rel) {
-			return fmt.Errorf("the attachment %s would be stored as %s", rel, a.Rel)
+			return said(codeAttachmentsDiffer, nil, "The attachment %s would be stored as %s.", rel, a.Rel)
 		}
 	}
 	if err := sp.Flush(); err != nil {
@@ -862,10 +904,10 @@ func (m *Manager) bringBack(ctx context.Context, id string, sp *space.Space, rep
 	for _, rel := range rels {
 		b, err := os.ReadFile(filepath.Join(root, space.AssetsDir, filepath.FromSlash(rel)))
 		if err != nil {
-			return fmt.Errorf("the attachment %s is not in the space: %w", rel, err)
+			return said("", err, "The attachment %s is not in the space.", rel)
 		}
 		if gitstore.BlobID(b) != files[rel] {
-			return fmt.Errorf("the attachment %s in the space has other bytes than the repository's", rel)
+			return said(codeAttachmentsDiffer, nil, "The attachment %s in the space has other bytes than the repository's.", rel)
 		}
 	}
 	return nil
@@ -926,8 +968,10 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	q := m.opt.Store.Q()
 	// Asked before the space is held: a move that must wait brings back no
 	// clone that was evicted.
-	if r.resume != nil && r.resume.cp.Repo == nil {
-		if wait := m.tgate.creates.wait(createKey(pl.Target), false, m.opt.Now()); wait > 0 {
+	if r.resume != nil {
+		var mp moveParams
+		_ = json.Unmarshal(r.resume.j.Params, &mp)
+		if wait := m.moveWait(ctx, pl.TenantID, mp, r.resume.cp); mp.Installation != "" && wait > 0 {
 			return &RateLimitedError{Msg: "No more repositories may be made for now.", RetryAfter: wait}
 		}
 	}
@@ -939,7 +983,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	r.at("history", 0)
 	// 1. The whole history, so that every object can be pushed.
 	if err := sp.MakeFull(ctx); err != nil {
-		return fmt.Errorf("the history could not be completed: %w", err)
+		return said("", err, "The history could not be completed.")
 	}
 	r.at("create", 1)
 	if err := m.moveHook(ctx, id, "history"); err != nil {
@@ -989,10 +1033,6 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	n := 1
-	if hasAssets {
-		n = 2
-	}
 	// What an earlier run made is used again, and not made or counted again.
 	var keep moveCheckpoint
 	if r.resume != nil {
@@ -1004,21 +1044,11 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 			keep.Assets = nil
 		}
 	}
-	for _, ref := range []*moveRepoRef{keep.Repo, keep.Assets} {
-		if ref != nil {
-			n--
-		}
-	}
-	took := 0
-	if n > 0 {
-		if took, err = m.takeCreates(ctx, tgt, pl.TenantID, n, false); err != nil {
-			return err
-		}
-	}
-	made := 0
-	defer func() { m.refundCreates(ctx, tgt, pl.TenantID, took-made) }()
 	var created []*connections.Repo
 	committed := false
+	// The repositories at the target are the space's while the move runs; while
+	// it waits, its checkpoint says so.
+	defer m.releaseRepos(id)
 	defer func() {
 		if committed {
 			return
@@ -1042,10 +1072,30 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	}()
 	name := tgt.nameOf(pl.Name, id)
 	spec := connections.NewRepoSpec{Name: name, Private: true, Description: tgt.describe(pl.Name, id, pl.TenantID), Topics: targetTopics}
+	// makeOne takes one of the cap and makes a repository: one at a time, so that
+	// a move that needs two does not wait until two can be had while moves that
+	// need one take each as it comes.
+	makeOne := func(spec connections.NewRepoSpec, alts []string, role string) (*connections.Repo, error) {
+		if err := m.takeForMove(ctx, tgt, pl.TenantID); err != nil {
+			return nil, err
+		}
+		repo, err := m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, spec, alts, id, role)
+		if err != nil {
+			m.refundCreates(ctx, tgt, pl.TenantID, 1)
+			return nil, targetFailure(err)
+		}
+		return repo, nil
+	}
 	// made records a new repository of the move at once.
 	record := func(ref **moveRepoRef, repo *connections.Repo) error {
 		created = append(created, repo)
-		made++
+		role := store.RoleContent
+		if len(created) > 1 {
+			role = store.RoleAssets
+		}
+		if err := m.claim(ctx, id, role, t.ProviderID, repo.ID, gh.RepoURL(repo.Owner, repo.Name)); err != nil {
+			return err
+		}
 		if r.resume == nil {
 			return nil
 		}
@@ -1061,8 +1111,8 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		}
 		created = append(created, repo)
 	} else {
-		if repo, err = m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, spec, tgt.alts(name, id), id, store.RoleContent); err != nil {
-			return targetFailure(err)
+		if repo, err = makeOne(spec, tgt.alts(name, id), store.RoleContent); err != nil {
+			return err
 		}
 		var ref **moveRepoRef
 		if r.resume != nil {
@@ -1086,8 +1136,8 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 			alts = tgt.assetsAlts(name, id)
 		}
 		aspec := connections.NewRepoSpec{Name: aname, Private: true, Description: tgt.describeAssets(pl.Name, id, pl.TenantID), Topics: targetTopics}
-		if arepo, err = m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, aspec, alts, id, store.RoleAssets); err != nil {
-			return targetFailure(err)
+		if arepo, err = makeOne(aspec, alts, store.RoleAssets); err != nil {
+			return err
 		}
 		var ref **moveRepoRef
 		if r.resume != nil {
@@ -1146,7 +1196,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		}()
 		copied, err := m.copyAssets(ctx, oldRepo, newRepo)
 		if err != nil {
-			return fmt.Errorf("the attachments could not be copied: %w", err)
+			return said("", err, "The attachments could not be copied.")
 		}
 		if copied > 0 {
 			r.advanced()
@@ -1159,7 +1209,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		// The repository must say whose it is: the identity is committed to the space
 		// before its history is pushed, so the new repository has it.
 		if err := m.setSiteIdentity(sp, id, pl.TenantID); err != nil {
-			return fmt.Errorf("the space's identity could not be written: %w", err)
+			return said("", err, "The space's identity could not be written.")
 		}
 	}
 	// The whole history goes now, from a scratch repository that borrows the
@@ -1186,6 +1236,16 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	if err := r.unchanged(ctx, oldRow, oldAssets); err != nil {
 		return err
 	}
+	if err := r.stillMay(ctx); err != nil {
+		return err
+	}
+	// The old remote first, so that the attachments of a page that arrives with
+	// it are among those copied below.
+	if oldRow != nil {
+		if err := m.pullOld(ctx, id, sp); err != nil {
+			return err
+		}
+	}
 	if hasAssets {
 		// Uploads go into the space's own assets/ until the files are copied
 		// again and the repository is replaced: they are in the history that
@@ -1196,10 +1256,13 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 			return err
 		}
 		if _, err := m.copyAssets(ctx, oldRepo, newRepo); err != nil {
-			return fmt.Errorf("the attachments could not be copied: %w", err)
+			return said("", err, "The attachments could not be copied.")
 		}
 		if err := m.dropRemoved(ctx, oldRepo, newRepo); err != nil {
-			return fmt.Errorf("the attachments removed meanwhile could not be removed: %w", err)
+			if errors.Is(err, errWroteMeanwhile) {
+				return err
+			}
+			return said("", err, "The attachments removed meanwhile could not be removed.")
 		}
 		if err := m.checkAssetsThere(ctx, oldRepo, newRepo); err != nil {
 			return err
@@ -1215,11 +1278,6 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	ro := m.remoteOptions(id, &newRow)
 	ro.OnStatus = g.note
 	ro.Partial = false
-	if oldRow != nil {
-		if err := m.pullOld(ctx, id, sp); err != nil {
-			return err
-		}
-	}
 	if err := r.ownHistory(ctx, &newRow); err != nil {
 		return r.ownLater(ctx, &newRow, err)
 	}
@@ -1231,7 +1289,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		return err
 	}
 	if err := m.connectRetry(ctx, sp, *ro); err != nil {
-		return fmt.Errorf("the history could not be pushed to the new repository: %w", err)
+		return said("", err, "The history could not be pushed to the new repository.")
 	}
 	connected, _ := sp.Remote()
 	if r.resume != nil && connected.LastGood != "" {
@@ -1261,7 +1319,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		m.log.Error("a space could not follow its old remote again after a failed move", "space", id, "cause", cause, "error", rerr)
 		url, _, _ := sp.RemoteInfo()
 		// Not waited out: the space is not where its record says.
-		return url == newRow.URL, finalError{fmt.Errorf("The space could not be put back on its old remote: until the server is started again it may follow either repository. Nothing is lost. %w", errors.Join(cause, rerr))}
+		return url == newRow.URL, finalError{said(codeMayFollowEither, errors.Join(cause, rerr), "The space could not be put back on its old remote: until the server is started again it may follow either repository. Nothing is lost. An administrator has to start the server again.")}
 	}
 	// What was pushed and read back is kept when the way back is shut: the
 	// record must name the repository the space follows.
@@ -1409,7 +1467,7 @@ func (g *gatedStatus) release() {
 // be ahead (a change pushed since), never behind or elsewhere.
 func (m *Manager) verifyRemote(ctx context.Context, id string, row *store.Remote, want string) error {
 	if want == "" {
-		return errors.New("the space has no commit to check the new repository against")
+		return said("", nil, "The space has no commit to check the new repository against.")
 	}
 	dir := filepath.Join(m.opt.DataDir, "moves", id+"-verify")
 	os.RemoveAll(dir)
@@ -1438,11 +1496,11 @@ func (m *Manager) verifyRemote(ctx context.Context, id string, row *store.Remote
 		err = rp.Fetch(ctx, row.Branch, true)
 	}
 	if err != nil {
-		return fmt.Errorf("the new repository could not be read back: %w", err)
+		return said("", err, "The new repository could not be read back.")
 	}
 	tip := rp.RemoteTip(ctx, row.Branch)
 	if tip == "" {
-		return errors.New("the new repository has no branch " + row.Branch + " after the push")
+		return said(codeRemoteChanged, nil, "The new repository has no branch %s after the push.", row.Branch)
 	}
 	if tip == want {
 		return nil
@@ -1452,7 +1510,7 @@ func (m *Manager) verifyRemote(ctx context.Context, id string, row *store.Remote
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("the new repository's branch (%s) does not hold the space's head (%s)", short(tip), short(want))
+		return said(codeRemoteChanged, nil, "The new repository's branch (%s) does not hold the space's head (%s).", short(tip), short(want))
 	}
 	return nil
 }
@@ -1494,7 +1552,7 @@ func (m *Manager) copyAssets(ctx context.Context, src, dst *assetrepo.Repo) (cop
 	for rel, id := range src.Files() {
 		if cur, ok := have[rel]; ok {
 			if cur != id {
-				return copied, fmt.Errorf("the new attachment repository has a different file at %s", rel)
+				return copied, said(codeAttachmentsDiffer, nil, "The new attachment repository has a different file at %s.", rel)
 			}
 			continue
 		}
@@ -1513,7 +1571,7 @@ func (m *Manager) copyAssets(ctx context.Context, src, dst *assetrepo.Repo) (cop
 				for _, f := range files {
 					f.Close()
 				}
-				return copied, fmt.Errorf("the attachment %s could not be read: %w", todo[i], err)
+				return copied, said("", err, "The attachment %s could not be read.", todo[i])
 			}
 			if len(chunk) > 0 && n+info.Size > assetrepo.MaxCommitBytes {
 				f.Close()
@@ -1539,6 +1597,10 @@ func (m *Manager) copyAssets(ctx context.Context, src, dst *assetrepo.Repo) (cop
 // dropRemoved removes from dst, which the move made and filled from src, what
 // src no longer has.
 func (m *Manager) dropRemoved(ctx context.Context, src, dst *assetrepo.Repo) error {
+	// Only what the server itself put there is ever removed.
+	if err := m.onlyServers(ctx, dst); err != nil {
+		return err
+	}
 	have := src.Files()
 	var gone []string
 	for rel := range dst.Files() {
@@ -1549,6 +1611,25 @@ func (m *Manager) dropRemoved(ctx context.Context, src, dst *assetrepo.Repo) err
 	sort.Strings(gone)
 	svc := m.serviceIdentity()
 	_, err := dst.RemoveFiles(ctx, gone, "Remove attachments removed while the move waited", svc, svc)
+	return err
+}
+
+// onlyServers refuses (errWroteMeanwhile) an attachment repository that has a
+// commit the server did not make.
+func (m *Manager) onlyServers(ctx context.Context, repo *assetrepo.Repo) error {
+	tip := repo.Tip()
+	if tip == "" {
+		return nil
+	}
+	mail := m.serviceIdentity().Email
+	want, foreign := mail+" "+mail, false
+	clone := gitstore.New(gitstore.Options{Dir: repo.Dir(), Runner: m.gitRunner()})
+	err := m.eachRecord(ctx, clone, gitstore.Cmd{Args: []string{"log", "--format=%ae %ce", tip, "--"}}, '\n', func(who string) {
+		foreign = foreign || who != want
+	})
+	if err == nil && foreign {
+		err = errWroteMeanwhile
+	}
 	return err
 }
 
@@ -1563,7 +1644,7 @@ func (m *Manager) checkAssetsThere(ctx context.Context, src, dst *assetrepo.Repo
 		return err
 	}
 	if len(miss) > 0 {
-		return fmt.Errorf("%d attachments are not in the new attachment repository on its remote (the first is %s)", len(miss), miss[0])
+		return said(codeAttachmentsDiffer, nil, "%d attachments are not in the new attachment repository on its remote (the first is %s).", len(miss), miss[0])
 	}
 	return nil
 }

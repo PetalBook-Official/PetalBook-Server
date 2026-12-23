@@ -15,17 +15,19 @@ import (
 // provider's id ("git" for a plain address) and repoID the provider's id of the
 // repository, 0 where it is not known.
 func (m *Manager) checkRepoFree(ctx context.Context, spaceID, role, provider string, repoID int64, url string) error {
-	used, err := store.RepoInUse(ctx, m.opt.Store.Q(), provider, repoID, url, spaceID, roleName(role))
+	// In the order a claim turns into a row: a claim is dropped only after its
+	// row is stored, so one of the looks sees it.
+	used := m.reservedByOther(spaceID, url)
+	m.at("repo-looked")
+	var err error
+	if !used {
+		used, err = m.claimedByConnection(ctx, spaceID, provider, repoID, url)
+	}
+	if !used && err == nil {
+		used, err = store.RepoInUse(ctx, m.opt.Store.Q(), provider, repoID, url, spaceID, roleName(role))
+	}
 	if err != nil {
 		return err
-	}
-	if !used && !m.reservedByOther(spaceID, url) {
-		used, err = m.claimedByConnection(ctx, spaceID, provider, repoID, url)
-		if err != nil {
-			return err
-		}
-	} else {
-		used = true
 	}
 	if used {
 		return &RepoInUseError{Repo: store.NormRepoURL(url)}
@@ -33,33 +35,33 @@ func (m *Manager) checkRepoFree(ctx context.Context, spaceID, role, provider str
 	return nil
 }
 
-// claimRow takes the repository of the row for its space until releaseRepos.
-func (m *Manager) claimRow(ctx context.Context, row store.Remote) error {
+// claim takes the repository for the space, so that no other space takes it
+// while this one is being connected, moved or made. It is let go (releaseRepo,
+// releaseRepos) only once the space's row is stored or the thing failed.
+func (m *Manager) claim(ctx context.Context, spaceID, role, provider string, repoID int64, url string) error {
 	if err := m.claimMu.LockContext(ctx); err != nil {
 		return err
 	}
 	defer m.claimMu.Unlock()
+	if err := m.checkRepoFree(ctx, spaceID, role, provider, repoID, url); err != nil {
+		return err
+	}
+	return m.reserveRepo(spaceID, url)
+}
+
+// claimRow takes the repository of the row for its space until releaseRepos.
+func (m *Manager) claimRow(ctx context.Context, row store.Remote) error {
 	prov := row.Provider
 	if prov == "" {
 		prov = store.ProviderGit
 	}
-	if err := m.checkRepoFree(ctx, row.SpaceID, store.RoleContent, prov, row.RepoID, row.URL); err != nil {
-		return err
-	}
-	return m.reserveRepo(row.SpaceID, row.URL)
+	return m.claim(ctx, row.SpaceID, store.RoleContent, prov, row.RepoID, row.URL)
 }
 
 // claimAssetsRepo takes the repository for the space's attachments until
-// releaseRepo, so that no other space takes it while it is being connected.
+// releaseRepo.
 func (m *Manager) claimAssetsRepo(ctx context.Context, id, provider string, repoID int64, url string) error {
-	if err := m.claimMu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer m.claimMu.Unlock()
-	if err := m.checkRepoFree(ctx, id, store.RoleAssets, provider, repoID, url); err != nil {
-		return err
-	}
-	return m.reserveRepo(id, url)
+	return m.claim(ctx, id, store.RoleAssets, provider, repoID, url)
 }
 
 func (m *Manager) releaseRepo(spaceID, url string) {

@@ -583,6 +583,9 @@ func New(opt Options) *Handler {
 		// attachments run on the same runner.
 		opt.Spaces.UseJobs(s.jobs)
 		opt.Spaces.SetRecycleEnded(s.purgeEnded)
+		if !s.single {
+			opt.Spaces.SetMoverCheck(s.mayStillMove)
+		}
 		// The daily cleanup of attachments no page refers to asks what the layers above a tenant's spaces decide.
 		opt.Spaces.SetAutoCleanRule(s.autoCleanRule)
 	}

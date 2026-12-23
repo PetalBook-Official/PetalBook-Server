@@ -162,13 +162,18 @@ func (m *Manager) targetGate(ctx context.Context, tgt *atTarget, tenant string) 
 // burstOfCreates is the most repositories made at once on one installation.
 const burstOfCreates = 20
 
+// burstOf is the most that can be there to take at once at a cap, and
+// reserveOf what moves, which wait, leave of it for people, who do not.
+func burstOf(perHour int) int { return max(min(burstOfCreates, perHour), 0) }
+
+func reserveOf(perHour int) int { return min(5, burstOf(perHour)/4) }
+
 // defaultCreatesPerHour is the setting's default, for a server without settings.
 const defaultCreatesPerHour = 100
 
 type createTokens struct {
-	tokens  float64
-	at      time.Time
-	perHour int // as at the last take
+	tokens float64
+	at     time.Time
 }
 
 // createBucket is the hourly cap on the repositories made at storage targets: a
@@ -194,21 +199,23 @@ func (b *createBucket) hold(key string, until time.Time) {
 	}
 }
 
-// wait is how long until one repository may be made (0: now); held says to ask
-// only what the platform said.
-func (b *createBucket) wait(key string, heldOnly bool, now time.Time) time.Duration {
+// wait is how long until a move may make one repository (0: now) at the cap
+// perHour; heldOnly says to ask only what the platform said.
+func (b *createBucket) wait(key string, heldOnly bool, perHour int, now time.Time) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	wait := max(b.held[key].Sub(now), 0)
-	if e := b.by[key]; e != nil && !heldOnly && e.perHour > 0 {
-		if have := e.tokens + max(now.Sub(e.at).Hours(), 0)*float64(e.perHour); have < 1 {
-			wait = max(wait, time.Duration((1-have)/float64(e.perHour)*float64(time.Hour)))
+	if e := b.by[key]; e != nil && !heldOnly && perHour > 0 {
+		have := min(float64(burstOf(perHour)), e.tokens+max(now.Sub(e.at).Hours(), 0)*float64(perHour))
+		if need := float64(1 + reserveOf(perHour)); have < need {
+			wait = max(wait, time.Duration((need-have)/float64(perHour)*float64(time.Hour)))
 		}
 	}
 	return wait
 }
 
-func (b *createBucket) take(key string, perHour, n int, now time.Time) (time.Duration, bool) {
+// take spends n, and only while keep would be left.
+func (b *createBucket) take(key string, perHour, n, keep int, now time.Time) (time.Duration, bool) {
 	if perHour <= 0 {
 		return time.Hour, false
 	}
@@ -240,9 +247,9 @@ func (b *createBucket) take(key string, perHour, n int, now time.Time) (time.Dur
 	if el := now.Sub(e.at); el > 0 {
 		e.tokens = min(burst, e.tokens+el.Hours()*float64(perHour))
 	}
-	e.at, e.perHour = now, perHour
-	if e.tokens < want {
-		return time.Duration((want - e.tokens) / float64(perHour) * float64(time.Hour)), false
+	e.at, e.tokens = now, min(e.tokens, burst)
+	if need := want + float64(keep); e.tokens < need {
+		return time.Duration((need - e.tokens) / float64(perHour) * float64(time.Hour)), false
 	}
 	e.tokens -= want
 	return 0, true
@@ -330,10 +337,26 @@ func (m *Manager) takeCreates(ctx context.Context, tgt *atTarget, tenant string,
 		}
 		n = burst
 	}
-	if wait, ok := m.tgate.creates.take(createKey(&tgt.t), perHour, n, m.opt.Now()); !ok {
-		return 0, &RateLimitedError{Msg: "This organization has made as many repositories as it may for now: try again later.", RetryAfter: max(wait, time.Second)}
+	return n, m.spendCreates(tgt, perHour, n, 0)
+}
+
+// takeForMove spends one repository for a move, which leaves the reserve.
+func (m *Manager) takeForMove(ctx context.Context, tgt *atTarget, tenant string) error {
+	perHour, err := m.createsPerHour(ctx, tgt, tenant)
+	if err != nil {
+		return err
 	}
-	return n, nil
+	if burstOf(perHour) < 1 {
+		return &RateLimitedError{Msg: "This organization's hourly cap on repositories is too small to make one.", RetryAfter: time.Hour, Never: true}
+	}
+	return m.spendCreates(tgt, perHour, 1, reserveOf(perHour))
+}
+
+func (m *Manager) spendCreates(tgt *atTarget, perHour, n, keep int) error {
+	if wait, ok := m.tgate.creates.take(createKey(&tgt.t), perHour, n, keep, m.opt.Now()); !ok {
+		return &RateLimitedError{Msg: "This organization has made as many repositories as it may for now: try again later.", RetryAfter: max(wait, time.Second)}
+	}
+	return nil
 }
 
 // targetGates is what the caps of a creation at a target need.

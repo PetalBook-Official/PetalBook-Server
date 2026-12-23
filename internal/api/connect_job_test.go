@@ -24,7 +24,7 @@ func TestAConnectionThatIsDoneInTimeAnswersTheRemote(t *testing.T) {
 	t.Parallel()
 	n := &netSwitch{}
 	eachAccounts(t, remoteOpts(n, []string{"*"}, true), func(t *testing.T, a *acc) {
-		a.setup("root", pw)
+		root := a.setup("root", pw)
 		olive := a.addUser("olive", pw, "member")
 		mei := a.addUser("mei", pw, "member")
 		max := a.addUser("max", pw, "member")
@@ -36,9 +36,19 @@ func TestAConnectionThatIsDoneInTimeAnswersTheRemote(t *testing.T) {
 
 		// A first try that fails is answered as it always was, and is a job.
 		n.refuse(true)
-		olive.do("PUT", base, connectBody(bareRemote(t))).want(t, 503, "unavailable")
+		body := connectBody(bareRemote(t))
+		olive.do("PUT", base, body).want(t, 503, "unavailable")
 		r := olive.do("GET", base+"/job", nil).want(t, 200, "")
 		j := jobOfAnswer(t, r)
+		// Which repository it was for, for those who manage the space only.
+		if j["address"] != body["url"] || j["branch"] != "main" {
+			t.Fatalf("%s", r.raw)
+		}
+		for _, x := range root.do("GET", "/api/admin/jobs?kind=remote.connect", nil).want(t, 200, "").body["items"].([]any) {
+			if x := x.(map[string]any); x["address"] != nil || x["branch"] != nil {
+				t.Fatalf("%v", x)
+			}
+		}
 		if j["state"] != "failed" || j["code"] != "remote_refused" || j["retryable"] == true || j["kind"] != "remote.connect" {
 			t.Fatalf("%s", r.raw)
 		}

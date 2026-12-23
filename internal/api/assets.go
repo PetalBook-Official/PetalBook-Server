@@ -23,6 +23,7 @@ type moveResp struct {
 	Bytes     int64  `json:"bytes"`
 	BytesDone int64  `json:"bytesDone"`
 	Error     string `json:"error"`
+	Code      string `json:"code,omitempty"`
 }
 
 // assetsRemoteResp is a Remote with the move.
@@ -34,7 +35,7 @@ type assetsRemoteResp struct {
 func toAssetsRemote(v *spaces.AssetsView) assetsRemoteResp {
 	out := assetsRemoteResp{remoteResp: toRemote(&v.RemoteView)}
 	if m := v.Move; m != nil {
-		out.Move = &moveResp{m.Direction, m.State, m.Files, m.FilesDone, m.Bytes, m.BytesDone, m.Error}
+		out.Move = &moveResp{m.Direction, m.State, m.Files, m.FilesDone, m.Bytes, m.BytesDone, m.Error, m.Code}
 	}
 	return out
 }
