@@ -57,8 +57,8 @@ func (s *told) At(step string, done, total, bytesDone, bytesTotal int64) {
 	s.done, s.total, s.bytes, s.bytesOf = done, total, bytesDone, bytesTotal
 }
 
-func (s *told) report(last string) *pushReport {
-	return &pushReport{Last: last, Progress: s, Pushing: func(commit string) error {
+func (s *told) report() *pushReport {
+	return &pushReport{Progress: s, Pushing: func(commit string, _, _ int64) error {
 		s.pushing = append(s.pushing, commit)
 		return nil
 	}}
@@ -110,7 +110,7 @@ func TestThreePiecesGiveThreeTips(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := newPiecesFix(t, st)
 		s := &told{t: t, remote: f.remote}
-		head, err := f.push(s.report(""))
+		head, err := f.push(s.report())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +123,7 @@ func TestThreePiecesGiveThreeTips(t *testing.T) {
 		}
 		// Nothing is left to send.
 		f.cut.pushes = 0
-		if again, err := f.push(s.report(head)); err != nil || again != head || f.cut.pushes != 0 {
+		if again, err := f.push(s.report()); err != nil || again != head || f.cut.pushes != 0 {
 			t.Fatalf("%s %v, %d pushes", again, err, f.cut.pushes)
 		}
 	})
@@ -135,7 +135,7 @@ func TestACutUploadGoesOnFromTheLastPiece(t *testing.T) {
 		f := newPiecesFix(t, st)
 		s := &told{t: t, remote: f.remote}
 		f.cut.cut = 2
-		if _, err := f.push(s.report("")); err == nil {
+		if _, err := f.push(s.report()); err == nil {
 			t.Fatal("the cut push succeeded")
 		}
 		want := f.commits()
@@ -144,7 +144,7 @@ func TestACutUploadGoesOnFromTheLastPiece(t *testing.T) {
 		}
 		f.cut.pushes, f.cut.cut = 0, 0
 		next := &told{t: t, remote: f.remote}
-		if _, err := f.push(next.report(s.pushing[1])); err != nil {
+		if _, err := f.push(next.report()); err != nil {
 			t.Fatal(err)
 		}
 		if f.cut.pushes != 2 || !slices.Equal(next.tips, want[1:]) {
@@ -159,7 +159,7 @@ func TestACommitOfSomebodyElseStopsTheUpload(t *testing.T) {
 		storetest.Each(t, func(t *testing.T, st *store.Store) {
 			f := newPiecesFix(t, st)
 			s := &told{t: t, remote: f.remote}
-			r, theirs, asked := s.report(""), "", 0
+			r, theirs, asked := s.report(), "", 0
 			r.Still = func(context.Context) error {
 				if asked++; asked == at {
 					push(t, f.remote, "Theirs.md", pageFile("THER000001", "Theirs", "theirs\n"))
@@ -177,17 +177,23 @@ func TestACommitOfSomebodyElseStopsTheUpload(t *testing.T) {
 	}
 }
 
-// A repository that is ahead of what the last run was pushing is not written to.
-func TestATipPastTheCheckpointStopsTheUpload(t *testing.T) {
+// A tip of the space's own history is taken up, wherever the last run left off;
+// a commit of somebody else's never is.
+func TestOnlyTheSpacesOwnHistoryIsBuiltOn(t *testing.T) {
 	t.Parallel()
 	f := newPiecesFix(t, storetest.Open(t, "sqlite"))
 	if _, err := f.push(nil); err != nil {
 		t.Fatal(err)
 	}
-	f.cut.pushes = 0
 	mustWrite(t, f.h.Space, "Four")
 	s := &told{t: t, remote: f.remote}
-	if _, err := f.push(s.report(f.commits()[0])); !errors.Is(err, ErrConnectConflict) || f.cut.pushes != 0 {
+	if _, err := f.push(s.report()); err != nil {
+		t.Fatal(err)
+	}
+	push(t, f.remote, "Theirs.md", pageFile("THRS000001", "Theirs", "theirs\n"))
+	mustWrite(t, f.h.Space, "Five")
+	f.cut.pushes = 0
+	if _, err := f.push(s.report()); !errors.Is(err, ErrConnectConflict) || f.cut.pushes != 0 {
 		t.Fatalf("%v, %d pushes", err, f.cut.pushes)
 	}
 }
@@ -196,7 +202,7 @@ func TestTheRefusalOfAskingAgainEndsTheUpload(t *testing.T) {
 	t.Parallel()
 	f := newPiecesFix(t, storetest.Open(t, "sqlite"))
 	s := &told{t: t, remote: f.remote}
-	r := s.report("")
+	r := s.report()
 	r.Still = func(context.Context) error { return ErrForbidden }
 	if _, err := f.push(r); !errors.Is(err, ErrForbidden) || f.cut.pushes != 0 || len(s.pushing) != 0 {
 		t.Fatalf("%v, %d pushes, %v", err, f.cut.pushes, s.pushing)

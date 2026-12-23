@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 
 	"petalbook.app/server/internal/store"
@@ -18,10 +19,46 @@ func (m *Manager) checkRepoFree(ctx context.Context, spaceID, role, provider str
 	if err != nil {
 		return err
 	}
-	if used || m.reservedByOther(spaceID, url) {
+	if !used && !m.reservedByOther(spaceID, url) {
+		used, err = m.claimedByConnection(ctx, spaceID, provider, repoID, url)
+		if err != nil {
+			return err
+		}
+	} else {
+		used = true
+	}
+	if used {
 		return &RepoInUseError{Repo: store.NormRepoURL(url)}
 	}
 	return nil
+}
+
+// claimedByConnection reports whether another space's connection, queued or
+// running, has sent history to the repository: it is that space's until the job
+// ends, over its waits and over a restart.
+func (m *Manager) claimedByConnection(ctx context.Context, spaceID, provider string, repoID int64, url string) (bool, error) {
+	active, err := store.ActiveJobs(ctx, m.opt.Store.Q())
+	if err != nil {
+		return false, err
+	}
+	for _, j := range active {
+		if j.Kind != store.JobRemoteConnect || j.Subject == spaceID {
+			continue
+		}
+		var p connectParams
+		var cp connectCheckpoint
+		if json.Unmarshal(j.Params, &p) != nil || json.Unmarshal(j.Result, &cp) != nil || cp.Pushing == "" {
+			continue
+		}
+		theirs := store.ProviderGit
+		if p.CredType == CredConnection {
+			theirs = p.Provider
+		}
+		if store.NormRepoURL(p.URL) == store.NormRepoURL(url) || repoID != 0 && p.RepoID == repoID && theirs == provider {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (m *Manager) reservedByOther(spaceID, url string) bool {

@@ -1132,7 +1132,8 @@ func (r *Runner) run(ctx context.Context, h Handler, j *store.Job, p *Progress) 
 		end.State = store.JobFailed
 	case err != nil && ctx.Err() != nil && p.cancelled:
 		end.State = store.JobCancelled
-	case errors.As(err, &later) && !p.broken:
+	case errors.As(err, &later):
+		// Whatever writes of progress were lost: the wait writes the whole state.
 		waited = true
 		p.mu.Unlock()
 		if !r.wait(&end, p, later) {
@@ -1261,7 +1262,7 @@ type Progress struct {
 	lastFlush time.Time
 	unflushed int
 	advanced  bool
-	// broken: a progress write failed every try; the job ends failed rather
+	// broken: the last progress write failed every try; the job ends failed rather
 	// than done.
 	broken    bool
 	cancelled bool
@@ -1387,11 +1388,13 @@ func (p *Progress) flush(now bool) {
 	err := p.r.write(&j, store.JobRunning, func() error {
 		return store.JobProgress(context.Background(), p.r.opt.Store.Q(), j, advanced, at)
 	})
+	// The values are absolute, so a later write makes up for a lost one.
+	p.mu.Lock()
+	p.broken = err != nil
 	if err != nil {
-		p.mu.Lock()
-		p.broken = true
-		p.mu.Unlock()
+		p.advanced = p.advanced || advanced
 	}
+	p.mu.Unlock()
 }
 
 func (p *Progress) snapshot() store.Job {

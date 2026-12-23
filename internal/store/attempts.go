@@ -50,6 +50,12 @@ func DeleteRemoteAttempt(ctx context.Context, q Q, spaceID, jobID string) error 
 	return err
 }
 
+// ForgetRemoteAttempt forgets the space's record, whatever job made it.
+func ForgetRemoteAttempt(ctx context.Context, q Q, spaceID string) error {
+	_, err := q.Exec(ctx, `DELETE FROM remote_attempts WHERE space_id = ?`, spaceID)
+	return err
+}
+
 // PruneRemoteAttempts forgets the records made before the time, but those of a
 // job that is still queued or running.
 func PruneRemoteAttempts(ctx context.Context, q Q, before time.Time) (int64, error) {

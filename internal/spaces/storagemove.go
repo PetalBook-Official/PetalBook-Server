@@ -165,9 +165,14 @@ func (m *Manager) refuseWhileMoving(id string) error {
 	if err != nil || m.single != nil {
 		return err
 	}
-	// A connection that waits for its next try runs nowhere, and still decides.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	return m.refuseWhileConnecting(ctx, id)
+}
+
+// refuseWhileConnecting refuses while the space has a connection job that has
+// not ended: one that waits for its next try runs nowhere, and still decides.
+func (m *Manager) refuseWhileConnecting(ctx context.Context, id string) error {
 	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), store.JobRemoteConnect, id)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -491,6 +496,11 @@ func (m *Manager) RunMove(ctx context.Context, req MoveRequest, jobID string, p 
 		return fmt.Errorf("%w: it is being moved or connected already", ErrMoveBusy)
 	}
 	defer m.endStorageMove(req.SpaceID)
+	// A bulk move and a merge come here without the space's job lock. Asked once
+	// the space is marked: a connection asked for from now on is refused.
+	if err := m.refuseWhileConnecting(ctx, req.SpaceID); err != nil {
+		return err
+	}
 	pl, err := m.planMove(ctx, req.SpaceID, req.To, true)
 	if err != nil {
 		return err

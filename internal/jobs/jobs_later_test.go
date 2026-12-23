@@ -367,3 +367,48 @@ func TestARefusedAdmissionLeavesNoRow(t *testing.T) {
 		f.state("Y")
 	})
 }
+
+// A write of progress that was lost is made up for by a later one: the job is
+// neither failed for it nor kept from waiting, and what it advanced is not lost.
+func TestALostProgressWriteIsMadeUpFor(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var faults atomic.Int32
+		f := newFix(t, st, Bulk, func(o *Options) {
+			o.WriteFault = func(_ *store.Job, state string, _ int) error {
+				if state == store.JobRunning && faults.Add(-1) >= 0 {
+					return errors.New("the database is away")
+				}
+				return nil
+			}
+		})
+		f.k.step = func(_ context.Context, j *store.Job, p *Progress) error {
+			if j.Attempt > 1 {
+				faults.Store(writeTries)
+				p.At("switch", 1, 2, 1, 2)
+				p.At("done", 2, 2, 2, 2) // this one is written
+				return nil
+			}
+			faults.Store(writeTries)
+			p.Advanced()
+			p.At("upload", 1, 2, 1, 2)
+			if row := f.state(j.ID); row.Stalled != 0 {
+				t.Errorf("stalled %d after progress", row.Stalled)
+			}
+			faults.Store(writeTries)
+			p.At("confirm", 1, 2, 1, 2)
+			return Later{At: f.clk.Now()}
+		}
+		f.enqueue("L", "")
+		f.r.dispatch()
+		f.settled("L")
+		if j := f.state("L"); j.State != store.JobQueued {
+			t.Fatalf("after the lost writes: %s %q", j.State, j.Error)
+		}
+		f.drain()
+		f.r.dispatch()
+		if j := waitEnded(t, f.k); j.State != store.JobDone {
+			t.Fatalf("%+v", j)
+		}
+	})
+}

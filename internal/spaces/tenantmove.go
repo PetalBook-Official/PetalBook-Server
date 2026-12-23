@@ -190,6 +190,22 @@ func (m *Manager) MoveToTenant(ctx context.Context, mv TenantMove) (*store.Space
 	if err := m.moveHook(ctx, mv.SpaceID, "tenant:before"); err != nil {
 		return nil, err
 	}
+	// A merge comes here without the space's job lock. A connection is for the
+	// organisation the space was in when it was asked for: one that waits would
+	// fail for the move. One that runs holds the space, which does not close.
+	row, err := store.GetAdminSpace(ctx, m.opt.Store.Q(), store.AllTenants(), mv.SpaceID) // the space being moved, by id
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if err == nil && row.TenantID == mv.From {
+		j, err := store.LastJobOf(ctx, m.opt.Store.Q(), store.JobRemoteConnect, mv.SpaceID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		if err == nil && j.State == store.JobQueued {
+			return nil, fmt.Errorf("%w: it is being connected to a repository; wait for that to end", ErrMoveBusy)
+		}
+	}
 	was := m.markDisabled(mv.SpaceID, true)
 	defer m.markDisabled(mv.SpaceID, was)
 	if err := m.evict(ctx, mv.SpaceID); err != nil {

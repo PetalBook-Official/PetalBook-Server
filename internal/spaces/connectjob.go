@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
@@ -90,8 +91,11 @@ func (p connectParams) request(userID string) ConnectRequest {
 // connectCheckpoint is where a run was, kept as the job's result.
 type connectCheckpoint struct {
 	Pushing string `json:"pushing,omitempty"` // the commit sent last
-	Landed  string `json:"landed,omitempty"`  // the commit the repository was last seen to take
-	Missing int    `json:"missing,omitempty"` // old versions the clone lacked
+	// What will have been sent once Pushing has landed.
+	PushingPieces int64  `json:"pushingPieces,omitempty"`
+	PushingSent   int64  `json:"pushingSent,omitempty"`
+	Landed        string `json:"landed,omitempty"`  // the commit the repository was last seen to take
+	Missing       int    `json:"missing,omitempty"` // old versions the clone lacked
 	// What has been sent in all runs, and what that makes with what was left.
 	Sent        int64 `json:"sent,omitempty"`
 	Bytes       int64 `json:"bytes,omitempty"`
@@ -150,9 +154,14 @@ func (m *Manager) StartConnect(ctx context.Context, h *Handle, req ConnectReques
 	if err != nil {
 		return nil, nil, err
 	}
-	a, err := m.lockedAttempt(ctx, id, req, to, box)
+	// No wait for remoteMu, which another space may hold for minutes: the job's
+	// run asks all of this again under it.
+	a, err := m.connectAttempt(ctx, id, req, to, box)
 	if err != nil {
 		return nil, nil, err
+	}
+	if req.repoID != 0 && req.repoID != to.repoID() {
+		return nil, nil, connectConflict("the repository at that address changed meanwhile")
 	}
 	params, err := json.Marshal(connectParams{URL: to.remote.URL, Branch: to.branch, CredType: req.CredType, Username: req.Username,
 		Provider: req.Provider, Via: req.Via, Tenant: sp.TenantID, RepoID: to.repoID(), Followed: followedHash(a.stored)})
@@ -245,6 +254,7 @@ func (m *Manager) RetryConnect(ctx context.Context, h *Handle, userID string) (*
 		return nil, nil, err
 	}
 	req := params.request(userID)
+	req.repoID = params.RepoID // not one made anew under the same name
 	if params.CredType == CredToken {
 		a, err := store.GetRemoteAttempt(ctx, m.opt.Store.Q(), id)
 		if errors.Is(err, store.ErrNotFound) || err == nil && (a.JobID != j.ID || m.opt.Now().Sub(a.Created) > store.RemoteAttemptKeep) {
@@ -272,14 +282,15 @@ func (m *Manager) openToken(id, enc string) (string, error) {
 	return string(b), err
 }
 
-// cancelConnect ends the space's connection, if one is queued or running: the
-// space is going away from whoever asked for it.
-func (m *Manager) cancelConnect(ctx context.Context, id string) {
+// cancelConnect ends the space's connection, if one is queued or running (with
+// runningOnly, only one that runs, and so holds the space): the space is going
+// away from whoever asked for it.
+func (m *Manager) cancelConnect(ctx context.Context, id string, runningOnly bool) {
 	if m.single != nil {
 		return
 	}
 	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), store.JobRemoteConnect, id)
-	if errors.Is(err, store.ErrNotFound) || err == nil && store.JobEnded(j.State) {
+	if errors.Is(err, store.ErrNotFound) || err == nil && (store.JobEnded(j.State) || runningOnly && j.State != store.JobRunning) {
 		return
 	}
 	if err == nil {
@@ -304,14 +315,34 @@ func (k connectKind) Ended(ctx context.Context, j *store.Job) { k.over(ctx, j) }
 func (k connectKind) EndedInQueue(ctx context.Context, j *store.Job) { k.over(ctx, j) }
 
 // over removes what a connection kept for its runs. The token of one that
-// failed stays for another try.
+// failed stays only while another try can use it.
 func (k connectKind) over(ctx context.Context, j *store.Job) {
+	var params connectParams
+	_ = json.Unmarshal(j.Params, &params)
+	k.m.settleHostKeys(ctx, j.Subject, params, j.State == store.JobDone)
 	os.Remove(k.m.knownHosts(j.Subject) + ".new")
-	if j.State != store.JobDone && j.State != store.JobCancelled {
+	if j.State == store.JobFailed && len(j.Failed) > 0 && ConnectRetryable(j.Failed[len(j.Failed)-1].Code) {
 		return
 	}
 	if err := store.DeleteRemoteAttempt(ctx, k.m.opt.Store.Q(), j.Subject, j.ID); err != nil {
 		k.m.log.Warn("could not forget the credential of a connection", "space", j.Subject, "error", err)
+	}
+}
+
+// settleHostKeys deals with the host key a switch set aside (finishConnect): it
+// is dropped once the space follows the new remote, and put back otherwise.
+func (m *Manager) settleHostKeys(ctx context.Context, id string, params connectParams, done bool) {
+	kh := m.knownHosts(id)
+	if _, err := os.Stat(kh + ".old"); err != nil {
+		return
+	}
+	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
+	if done || err == nil && row.Connected() && row.URL == params.URL && followedHash(row) != params.Followed {
+		os.Remove(kh + ".old")
+		return
+	}
+	if err := os.Rename(kh+".old", kh); err != nil {
+		m.log.Warn("could not put back the host key of a space's remote", "space", id, "error", err)
 	}
 }
 
@@ -330,6 +361,10 @@ func (k connectKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) er
 	actx, cancel := context.WithTimeout(ctx, m.opt.ConnectDeadline)
 	defer cancel()
 	v, err := r.connect(actx)
+	if err != nil {
+		// Until a later run the space follows what it did, with its host key.
+		m.settleHostKeys(context.WithoutCancel(ctx), r.id, r.params, false)
+	}
 	if err == nil {
 		p.Return(v)
 		return nil
@@ -341,6 +376,11 @@ func (k connectKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) er
 	m.log.Warn("connecting a space failed", "space", r.id, "attempt", j.Attempt, "code", fail.Code, "error", gitstore.Scrub(err.Error()))
 	// The first run, with nothing sent yet, answers the person who waits.
 	if (j.Attempt > 1 || r.cp.Landed != "") && transientConnect(actx, err) {
+		// A limit says when it ends: waiting for that is not a fruitless run.
+		var limit *connections.Error
+		if errors.As(err, &limit) && limit.Code == connections.CodeRateLimited {
+			return jobs.Later{At: p.Now().Add(max(limit.RetryAfter, time.Minute)), Err: fail}
+		}
 		if r.advanced || j.Stalled < maxFruitless {
 			wait := 30 * time.Second
 			if !r.advanced && j.Stalled > 1 {
@@ -362,12 +402,32 @@ func transientConnect(ctx context.Context, err error) bool {
 	switch {
 	case errors.As(err, &final):
 		return false
-	case errors.Is(ctx.Err(), context.DeadlineExceeded), gitstore.KindOf(err) == gitstore.KindOffline:
+	case errors.Is(ctx.Err(), context.DeadlineExceeded), netKind(err) == gitstore.KindOffline:
 		return true
 	case errors.As(err, &ce):
 		return ce.Code == connections.CodeUnavailable || ce.Code == connections.CodeRateLimited
 	}
 	return errors.Is(err, ErrMoveBusy) || errors.Is(err, ErrBusy)
+}
+
+// netKind is gitstore.KindOf, but a push whose connection was lost is offline:
+// Git also says of it that it failed to push, as of a refusal.
+func netKind(err error) gitstore.Kind {
+	kind := gitstore.KindOf(err)
+	var ge *gitstore.GitError
+	if kind != gitstore.KindRejected || !errors.As(err, &ge) {
+		return kind
+	}
+	said := strings.ToLower(ge.Stderr)
+	if strings.Contains(said, "rejected]") {
+		return kind
+	}
+	for _, lost := range []string{"unexpected disconnect", "hung up unexpectedly", "broken pipe", "connection reset"} {
+		if strings.Contains(said, lost) {
+			return gitstore.KindOffline
+		}
+	}
+	return kind
 }
 
 // connectFailure is what a job says of an error: nothing of what Git or a
@@ -379,9 +439,13 @@ func connectFailure(err error) *ConnectError {
 		riu  *RepoInUseError
 		ce   *connections.Error
 		ue   *space.UnavailableError
+		host *gitstore.HostError
+		url  *gitstore.URLError
+		req  *RequiredError
+		part *PartialUnsupportedError
 	)
 	of := func(code, message string) *ConnectError { return &ConnectError{Code: code, Message: message, Err: err} }
-	kind := gitstore.KindOf(err)
+	kind := netKind(err)
 	switch {
 	case errors.As(err, &done):
 		return done
@@ -389,6 +453,8 @@ func connectFailure(err error) *ConnectError {
 		return of(codeHistoryIncomplete, fmt.Sprintf("Old versions of files are not on the server and could not be fetched (%d missing), so the space was not connected.", hie.Missing))
 	case errors.As(err, &riu):
 		return of(codeRepoInUse, "Another space uses that repository.")
+	case errors.Is(err, space.ErrDiverged):
+		return of(codeRemoteRefused, "The space and the repository both have content of their own.")
 	case errors.Is(err, errWroteMeanwhile):
 		return of(codeRemoteChanged, "Somebody else wrote to the repository; their commits are as they were.")
 	case errors.Is(err, ErrConnectConflict):
@@ -401,7 +467,7 @@ func connectFailure(err error) *ConnectError {
 		return of(codeRemoteRefused, "The repository refused the credential or the push.")
 	case errors.As(err, &ce) && ce.Code != connections.CodeUnavailable && ce.Code != connections.CodeRateLimited && ce.Code != connections.CodeInternal:
 		return of(codeRemoteRefused, "The platform refused the connection.")
-	case errors.Is(err, ErrInvalid), errors.Is(err, ErrTargetBound):
+	case errors.Is(err, ErrInvalid), errors.Is(err, ErrTargetBound), errors.As(err, &host), errors.As(err, &url), errors.As(err, &req), errors.As(err, &part):
 		return of(codeRemoteRefused, "A rule of the server refuses this connection.")
 	case kind == gitstore.KindOffline, ce != nil, errors.As(err, &ue), errors.Is(err, context.DeadlineExceeded):
 		return of(codeRemoteUnavailable, "The repository could not be reached.")
@@ -426,6 +492,13 @@ func (r *connectRun) at(step string) {
 	r.p.At(step, r.cp.Pieces, r.cp.PiecesTotal, r.cp.Sent, r.cp.Bytes)
 }
 
+// pushing records the commit about to go, before it goes.
+func (r *connectRun) pushing(commit string, pieces, bytes int64) error {
+	r.cp.Pushing = commit
+	r.cp.PushingPieces, r.cp.PushingSent = r.piecesBefore+pieces, r.sentBefore+bytes
+	return r.p.Checkpoint(r.cp)
+}
+
 // Advanced and At are what a push in pieces reports to (pushReport).
 func (r *connectRun) Advanced() {
 	r.advanced = true
@@ -434,8 +507,9 @@ func (r *connectRun) Advanced() {
 
 func (r *connectRun) At(step string, done, total, bytesDone, bytesTotal int64) {
 	r.cp.Landed = r.cp.Pushing
-	r.cp.Pieces, r.cp.PiecesTotal = r.piecesBefore+done, r.piecesBefore+total
-	r.cp.Sent, r.cp.Bytes = r.sentBefore+bytesDone, r.sentBefore+bytesTotal
+	// What is left is cut anew by each run: a total never falls for it.
+	r.cp.Pieces, r.cp.PiecesTotal = r.piecesBefore+done, max(r.cp.PiecesTotal, r.piecesBefore+total)
+	r.cp.Sent, r.cp.Bytes = r.sentBefore+bytesDone, max(r.cp.Bytes, r.sentBefore+bytesTotal)
 	if err := r.p.Checkpoint(r.cp); err != nil {
 		r.m.log.Warn("could not record how far a connection is", "space", r.id, "error", err)
 	}
@@ -455,6 +529,12 @@ func (r *connectRun) progressed(ctx context.Context, sp *space.Space, tip string
 		// A tip the clone does not know is somebody else's: the push says so.
 		if err == nil && ours {
 			r.cp.Landed = tip
+			// Its report was lost: what was recorded before the push counts.
+			if tip == r.cp.Pushing && r.cp.PushingPieces > r.cp.Pieces {
+				r.cp.Pieces, r.cp.Sent = r.cp.PushingPieces, r.cp.PushingSent
+				r.cp.PiecesTotal, r.cp.Bytes = max(r.cp.PiecesTotal, r.cp.Pieces), max(r.cp.Bytes, r.cp.Sent)
+				r.piecesBefore, r.sentBefore = r.cp.Pieces, r.cp.Sent
+			}
 			r.Advanced()
 		}
 	}
@@ -556,7 +636,9 @@ func (r *connectRun) connect(ctx context.Context) (*RemoteView, error) {
 		return nil, err
 	}
 	if !wants && r.cp.Pushing == "" {
-		m.remoteMu.Lock()
+		if err := m.remoteMu.LockContext(ctx); err != nil {
+			return nil, err
+		}
 		defer m.remoteMu.Unlock()
 		// The question to the repository and the wait for the lock take time.
 		if err := m.stillConnectable(ctx, h, req, r.params.Tenant); err != nil {
@@ -584,7 +666,9 @@ func (r *connectRun) connect(ctx context.Context) (*RemoteView, error) {
 	if err != nil {
 		return nil, err
 	}
-	m.remoteMu.Lock()
+	if err := m.remoteMu.LockContext(ctx); err != nil {
+		return nil, err
+	}
 	defer m.remoteMu.Unlock()
 	if err := m.stillConnectable(ctx, h, req, r.params.Tenant); err != nil {
 		return nil, err
@@ -684,13 +768,9 @@ func (r *connectRun) upload(ctx context.Context, h *Handle, a *connectAttempt, h
 	r.at("upload")
 	cred := m.credentialAt(id, &a.row, hosts)
 	pushed, err := m.pushPieces(ctx, id, h.Space, &a.row, cred, &pushReport{
-		Last:     r.cp.Pushing,
 		Still:    func(ctx context.Context) error { return m.stillConnectable(ctx, h, req, r.params.Tenant) },
 		Progress: r,
-		Pushing: func(commit string) error {
-			r.cp.Pushing = commit
-			return r.p.Checkpoint(r.cp)
-		},
+		Pushing:  r.pushing,
 	})
 	if err != nil {
 		if gitstore.KindOf(err) == gitstore.KindRejected {

@@ -37,7 +37,7 @@ func (c *jobsClock) options(o *jobs.Options) {
 func (f *rm) reopen(opts func(*jobs.Options), mod ...func(*Options)) *jobs.Runner {
 	f.t.Helper()
 	f.m.Close()
-	f.m = f.open(mod...)
+	f.m = f.openBare(mod...) // one runner: a second one's start would queue the first's jobs again
 	o := jobs.Options{Store: f.st}
 	if opts != nil {
 		opts(&o)

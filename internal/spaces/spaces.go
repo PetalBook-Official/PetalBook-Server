@@ -435,7 +435,8 @@ type Manager struct {
 	sizeSem  chan struct{}   // one directory walk at a time (see Resize)
 	walks    atomic.Int64    // directory walks made (Resize), for the tests
 	room     roomState       // the uploads' view of the sizes of spaces near their limit (sizes.go)
-	remoteMu sync.Mutex      // one connect, disconnect or key change at a time
+	remoteMu waitLock        // one connect, disconnect or key change at a time
+	keyMu    sync.Mutex      // a space's first SSH key is made once; held for no network
 	pullWake chan struct{}   // a space with a remote was just opened: pull it now
 	// hookTried is when a space's hook was last tried (push.go; guarded by mu).
 	hookTried map[string]time.Time
@@ -2134,4 +2135,29 @@ func holdsInSomeTenant(access authz.Subject, k authz.Key) bool {
 		}
 	}
 	return false
+}
+
+// waitLock is a mutex whose wait can be given up with a context: a job that is
+// cancelled while it waits ends at once.
+type waitLock struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (l *waitLock) slot() chan struct{} {
+	l.once.Do(func() { l.ch = make(chan struct{}, 1) })
+	return l.ch
+}
+
+func (l *waitLock) Lock()   { l.slot() <- struct{}{} }
+func (l *waitLock) Unlock() { <-l.slot() }
+
+// LockContext is Lock, given up when ctx ends.
+func (l *waitLock) LockContext(ctx context.Context) error {
+	select {
+	case l.slot() <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

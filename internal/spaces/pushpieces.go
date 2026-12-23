@@ -33,13 +33,12 @@ type piece struct {
 
 // pushReport is who a push in pieces answers to. Each field may be left out.
 type pushReport struct {
-	// Last is the commit an earlier run of this upload was pushing.
-	Last string
 	// Still is asked before each piece; its error ends the upload.
 	Still func(context.Context) error
-	// Pushing is told the commit about to go, before it goes: what was recorded
-	// covers a push that lands just before the server stops.
-	Pushing func(commit string) error
+	// Pushing is told the commit about to go, before it goes, and what will have
+	// been sent once it has landed: what was recorded covers a push that lands
+	// just before the server stops, or whose answer is lost.
+	Pushing func(commit string, pieces, bytes int64) error
 	// Progress is told of each piece the repository accepted.
 	Progress interface {
 		Advanced()
@@ -49,8 +48,8 @@ type pushReport struct {
 
 // pushPieces pushes the space's settled head (settledHead) to the repository of
 // row, a piece at a time, and says which commit that is. Before every piece the
-// repository has to be empty or have nothing but what this upload sent or is
-// about to send: anything else is somebody else's, and stays as it is.
+// repository has to be empty or have nothing but the space's own history:
+// anything else is somebody else's, and stays as it is.
 func (m *Manager) pushPieces(ctx context.Context, id string, sp *space.Space, row *store.Remote, cred gitstore.Credential, report *pushReport) (string, error) {
 	root, _ := m.paths(id)
 	src := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, Cred: cred, NetTimeout: moveNetTimeout, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
@@ -66,10 +65,6 @@ func (m *Manager) pushPieces(ctx context.Context, id string, sp *space.Space, ro
 	if report == nil {
 		report = &pushReport{}
 	}
-	last := report.Last
-	if last == "" {
-		last = head
-	}
 	var pieces []piece
 	var total, sent int64
 	cut := false // the pieces have been worked out
@@ -80,17 +75,11 @@ func (m *Manager) pushPieces(ctx context.Context, id string, sp *space.Space, ro
 				return err
 			}
 			if tip != "" {
-				if err := m.onlyOurs(ctx, id, tip, last); err != nil {
+				if err := m.onlyOurs(ctx, id, tip, head); err != nil {
 					return err
 				}
 			}
 			if !cut {
-				// The last run's commit may be ahead of the head asked for now.
-				if tip != "" {
-					if err := m.onlyOurs(ctx, id, tip, head); err != nil {
-						return err
-					}
-				}
 				if pieces, err = m.pieces(ctx, src, tip, head); err != nil {
 					return err
 				}
@@ -103,13 +92,12 @@ func (m *Manager) pushPieces(ctx context.Context, id string, sp *space.Space, ro
 				return nil
 			}
 			if report.Pushing != nil {
-				if err := report.Pushing(pieces[i].Commit); err != nil {
+				if err := report.Pushing(pieces[i].Commit, int64(i+1), sent+pieces[i].Bytes); err != nil {
 					return err
 				}
 			}
-			last = pieces[i].Commit
 			os.RemoveAll(dir)
-			return m.pushScratch(ctx, src, dir, last, row)
+			return m.pushScratch(ctx, src, dir, pieces[i].Commit, row)
 		}
 		if report.Still != nil {
 			if err := report.Still(ctx); err != nil {
