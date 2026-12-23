@@ -745,6 +745,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var pue *spaces.PartialUnsupportedError
 	var tgte *spaces.TargetError
 	var riu *spaces.RepoInUseError
+	var hie *spaces.HistoryIncompleteError
 	var rle *spaces.RateLimitedError
 	var full *spaces.SpaceFullError
 	var setErr *settings.Error
@@ -809,6 +810,8 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "conflict", "A personal space is restored with its person: restore the person.")
 	case errors.As(err, &nrs):
 		writeError(w, http.StatusConflict, "conflict", nrs.Error())
+	case errors.As(err, &hie):
+		writeError(w, http.StatusConflict, "history_incomplete", hie.Error())
 	case errors.As(err, &riu):
 		writeError(w, http.StatusConflict, "repo_in_use", riu.Error())
 	case errors.Is(err, spaces.ErrTargetBound):
@@ -859,6 +862,8 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "unavailable", Message: rf.Msg, ErrorCode: rf.Code})
 	case errors.Is(err, spaces.ErrMoveBusy):
 		writeError(w, http.StatusConflict, "busy", strings.TrimPrefix(err.Error(), spaces.ErrMoveBusy.Error()+": "))
+	case errors.Is(err, spaces.ErrConnectConflict):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, spaces.ErrMoveConflict):
 		writeError(w, http.StatusConflict, "conflict", strings.TrimPrefix(err.Error(), spaces.ErrMoveConflict.Error()+": "))
 	case errors.Is(err, spaces.ErrAssetsConflict):

@@ -313,6 +313,9 @@ type Options struct {
 	// PushDeadline bounds the first push of such a space, tries, waits and
 	// each push itself together (default 15 s).
 	PushDeadline time.Duration
+	// ConnectDeadline bounds the upload of a space's history and the switch to
+	// the repository it is connected to, all tries together (default 30 min).
+	ConnectDeadline time.Duration
 	// SyncHook, if set, is told the steps of making a space with a provider's
 	// repository ("repo-created", "connected"), before the next one (tests).
 	SyncHook func(step string)
@@ -608,6 +611,9 @@ func newManager(opt Options, single *space.Space) *Manager {
 	}
 	if opt.PushDeadline <= 0 {
 		opt.PushDeadline = 15 * time.Second
+	}
+	if opt.ConnectDeadline <= 0 {
+		opt.ConnectDeadline = 30 * time.Minute
 	}
 	m := &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
 	if single != nil {
