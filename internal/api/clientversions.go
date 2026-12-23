@@ -166,12 +166,12 @@ func dayRange(c *call, today string) (from, to string, ok bool) {
 	from, to = q.Get("from"), q.Get("to")
 	for _, d := range []string{from, to} {
 		if _, err := time.Parse(time.DateOnly, d); err != nil {
-			writeError(c.w, http.StatusBadRequest, "invalid", "from and to are days (YYYY-MM-DD), given together.")
+			writeError(c.w, http.StatusBadRequest, "invalid", "The range takes two days, from and to (YYYY-MM-DD), given together.")
 			return "", "", false
 		}
 	}
 	if from > to || to > today {
-		writeError(c.w, http.StatusBadRequest, "invalid", "from is not after to, and to is not after today.")
+		writeError(c.w, http.StatusBadRequest, "invalid", "The range starts no later than it ends, and ends no later than today.")
 		return "", "", false
 	}
 	return from, to, true
