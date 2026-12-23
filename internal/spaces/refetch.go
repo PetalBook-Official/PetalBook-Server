@@ -22,7 +22,8 @@ package spaces
 //	   wipes restoring/; it is done again with the same ref names.
 //	7. the journal of the state directory is cleared (refetch:journal): it records
 //	   changes of the clone that is gone.
-//	8. the clone is renamed into place: the commit point (refetch:placed).
+//	8. the clone is put on the disk, renamed into place, and the rename put on the
+//	   disk: the commit point (refetch:placed).
 //	9. the owners are told, the remote's state says what was kept, and the cache
 //	   state is recorded (refetch:told). A crash after 8 leaves a space with its
 //	   clone; the start finishes 9 and 10 from what it finds (recoverLostGit).
@@ -353,6 +354,12 @@ func (m *Manager) recoverLostGit(ctx context.Context) error {
 		if rem, err := store.GetRemote(ctx, q, id, store.RoleContent); err == nil {
 			lastGood = rem.LastGood
 		}
+		disk, err := os.Open(root) // for flushRepo
+		if err != nil {
+			m.log.Error("could not open the directory of a space; the trees set aside stay", "space", id, "error", err)
+			continue
+		}
+		defer disk.Close()
 		var res refetched
 		for _, name := range m.asideTrees(id) {
 			told, err := asideTold(ctx, q, id, name)
@@ -371,6 +378,12 @@ func (m *Manager) recoverLostGit(ctx context.Context) error {
 			res.trees = append(res.trees, asideRef{name, k.Ref, k.Files, k.Unkept})
 		}
 		if len(res.trees) == 0 {
+			continue
+		}
+		// What is kept, now or by a run that was cut short, and the place of the
+		// clone go on the disk before the trees are removed.
+		if err := errors.Join(m.flushRepo(ctx, repo, disk, root, ".git"), syncDir(filepath.Dir(root))); err != nil {
+			m.log.Error("could not make what was kept of a tree set aside durable; it stays", "space", id, "error", err)
 			continue
 		}
 		if err := m.tellRefetched(ctx, id, res); err != nil {
