@@ -113,16 +113,15 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	}()
 	// An address (it has an @) finds the account that holds it verified, its
 	// primary or, while the tenant's accounts.multipleEmails is on, another of
-	// its addresses; the failures then count against the account's username,
-	// so an address and the username share one count. An address that finds
-	// nobody counts as typed, and is answered as a wrong username is.
+	// its addresses. The failures count against what was typed, whether it finds
+	// an account or not (typedKey), and an address that finds nobody is answered
+	// as a wrong username is.
 	var byEmail *store.User
-	ukey := userKey(p.Identifier)
-	if strings.Contains(p.Identifier, "@") && len(p.Identifier) <= 254 && (store.EmailIsASCII(p.Identifier) || s.nonASCIIEmail(ctx)) {
+	ukey := typedKey(p.Identifier)
+	if typedAddress(p.Identifier) && len(p.Identifier) <= 254 && (store.EmailIsASCII(p.Identifier) || s.nonASCIIEmail(ctx)) {
 		switch u, _, err := s.userBySignInEmail(ctx, strings.TrimSpace(p.Identifier)); {
 		case err == nil:
 			byEmail = u
-			ukey = userKey(u.Username)
 		case !errors.Is(err, store.ErrNotFound):
 			return nil, err
 		}
@@ -195,7 +194,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	}
 	// The password is right: what stands against the name is forgiven.
 	s.failUser.Reset(ukey)
-	s.failTyped.Reset(userKey(p.Identifier))
+	s.failTyped.Reset(ukey)
 	s.failPair.Reset(pkey)
 	s.refundIP(ip)
 	reserved = false
@@ -254,7 +253,7 @@ func errLocalRefused() *Error {
 	return coded(403, "local_login_refused", "Signing in with a password or a passkey is not allowed here; use single sign-on.")
 }
 
-// wrongPassword counts a failed password against the name and the pair (the
+// wrongPassword counts a failed password against what was typed and the pair (the
 // address's failure is the reservation already made), and answers. A key that
 // has reached the cap answers 429 at once.
 func (s *Service) wrongPassword(st *secState, p LoginParams, ukey, pkey, reason string, reserved *bool) error {
@@ -273,7 +272,7 @@ func (s *Service) wrongPassword(st *secState, p LoginParams, ukey, pkey, reason 
 			}
 		}
 	}
-	s.failTyped.Fail(userKey(p.Identifier), st.Limits.MaxFailures, st.window, 0)
+	s.failTyped.Fail(ukey, st.Limits.MaxFailures, st.window, 0)
 	resU := s.failUser.Fail(ukey, st.Limits.MaxFailures, st.window, lockUser)
 	resP := s.failPair.Fail(pkey, st.Limits.MaxFailures, st.window, lockPair)
 	detail := map[string]any{"method": "password", "reason": reason}

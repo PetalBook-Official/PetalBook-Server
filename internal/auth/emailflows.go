@@ -1181,9 +1181,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, ip string)
 		u.EmailVerified = true
 		s.cfg.Spaces.UserChanged(ctx, *u)
 	}
-	ukey := userKey(u.Username)
-	s.failUser.Reset(ukey)
-	s.failPair.ResetWhere(func(k string) bool { return strings.HasSuffix(k, "|"+ukey) })
+	s.forgetFailures(ctx, u)
 	by := "user"
 	if t.Kind != store.TokenReset {
 		by = "welcome"
@@ -1301,4 +1299,21 @@ func withinPeople(ctx context.Context, q store.Q, tenant string, limit *int64, f
 		return errPeopleLimit()
 	}
 	return nil
+}
+
+// forgetFailures ends the counts of failed passwords of an account whose
+// password was just set: of its username and of each address it signs in with.
+func (s *Service) forgetFailures(ctx context.Context, u *store.User) {
+	keys := []string{userKey(u.Username)}
+	rows, err := store.UserEmails(ctx, s.st.Q(), u.ID)
+	if err != nil {
+		s.log.Warn("could not read the addresses of an account whose password was set", "error", err)
+	}
+	for _, r := range rows {
+		keys = append(keys, typedKey(r.Email))
+	}
+	for _, key := range keys {
+		s.failUser.Reset(key)
+		s.failPair.ResetWhere(func(k string) bool { return strings.HasSuffix(k, "|"+key) })
+	}
 }

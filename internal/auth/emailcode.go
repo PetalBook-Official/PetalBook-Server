@@ -527,12 +527,12 @@ func (s *Service) EmailCodeFinish(ctx context.Context, email, code, tenant, ip s
 	}
 	if !ok {
 		reserved = false // the failure of the address stays counted
-		s.failTyped.Fail(userKey(email), st.Limits.MaxFailures, st.window, 0)
+		s.failTyped.Fail(typedKey(email), st.Limits.MaxFailures, st.window, 0)
 		s.codeFails.TakeAll(ratelimit.Cost{Key: "f:" + key, Limit: emailCodeFailures})
 		s.auditThrottled(AuditEvent{Kind: "login_failed", Username: email, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "bad_code"}}, "bad_code")
 		return nil, errEmailCodeFailed()
 	}
-	s.failTyped.Reset(userKey(email))
+	s.failTyped.Reset(typedKey(email))
 	// The address as it was asked for (one mailbox with the one typed now, by
 	// EmailExactKey): it is what the code proved.
 	email = mailed

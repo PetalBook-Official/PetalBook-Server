@@ -158,14 +158,13 @@ type Service struct {
 	setupToken string // in memory only; "" once a user exists
 
 	// Limits, all in memory and bounded: requests per address per minute, and
-	// failures by address, by username and by the pair; the starts of single
+	// failures by address, by the username or email address typed and by the pair; the starts of single
 	// sign-on have their own allowance.
 	perMin                     *ratelimit.Window
 	auditIP                    *ratelimit.Window // auditThrottled: one row per address, reason and minute
 	failIP, failUser, failPair *ratelimit.Lockout
-	// failTyped counts failed sign-ins by the identifier as typed (folded), whether it is a
-	// username, an address or nobody's, so that the captcha that asks after failures
-	// cannot tell them apart. The lockout counts above are by account and are separate.
+	// failTyped counts failed sign-ins by what was typed as failUser does, those with a mailed
+	// code too, for the captcha that asks after failures: a wrong code is no reason to lock a password.
 	failTyped *ratelimit.Lockout
 	starts    *ratelimit.Bucket
 
