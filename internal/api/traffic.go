@@ -3,7 +3,10 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/spaces"
@@ -17,6 +20,7 @@ import (
 const (
 	defaultTrafficSites = 50
 	maxTrafficSites     = 200
+	maxTrafficQuery     = 200 // characters of q
 )
 
 type trafficResp struct {
@@ -57,6 +61,10 @@ type trafficTotalResp struct {
 	Sites  int64        `json:"sites"`
 }
 
+// plainText says whether a parameter can be text in the database: valid UTF-8
+// with no NUL, which PostgreSQL does not take.
+func plainText(v string) bool { return utf8.ValidString(v) && !strings.ContainsRune(v, 0) }
+
 func (s *server) trafficSiteOf(v store.TrafficSite) trafficSiteResp {
 	url := ""
 	if v.Slug != "" {
@@ -89,6 +97,14 @@ func (s *server) adminPublishingTraffic(c *call) {
 	}
 	q := c.r.URL.Query()
 	f := store.TrafficFilter{Query: q.Get("q"), After: q.Get("cursor"), Limit: limit}
+	if !plainText(f.Query) || utf8.RuneCountInString(f.Query) > maxTrafficQuery {
+		writeError(c.w, http.StatusBadRequest, "invalid", "q is text of at most "+strconv.Itoa(maxTrafficQuery)+" characters.")
+		return
+	}
+	if !plainText(f.After) {
+		s.badList(c, store.ErrBadCursor)
+		return
+	}
 	if f.Period, ok = oneOf(c, "period", store.TrafficPeriods); !ok {
 		return
 	}
@@ -113,7 +129,7 @@ func (s *server) adminPublishingTraffic(c *call) {
 	}
 	// One time for all of the answer: its queries agree on what today is.
 	ctx, db, now := c.r.Context(), s.opt.Store.Q(), s.now()
-	rows, count, next, err := store.ListPublishTraffic(ctx, db, sc, now, f)
+	rows, count, active, next, err := store.ListPublishTraffic(ctx, db, sc, now, f)
 	if s.badList(c, err) {
 		return
 	}
@@ -122,11 +138,6 @@ func (s *server) adminPublishingTraffic(c *call) {
 		return
 	}
 	series, err := store.PublishTrafficSeries(ctx, db, sc, now, "")
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	active, err := store.CountPublishTrafficSites(ctx, db, sc, now, f.Period)
 	if err != nil {
 		s.fail(c.w, err)
 		return

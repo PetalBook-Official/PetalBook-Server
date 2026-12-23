@@ -733,3 +733,72 @@ func TestAnAdministratorsDownloadOfAnExportHasTheTimeItNeeds(t *testing.T) {
 		w.renewed(t, before)
 	})
 }
+
+// A name that is kept while nothing is public under it is not given, and does
+// not count as up; a site taken down keeps its name.
+func TestOnlyAPublicNameIsUp(t *testing.T) {
+	t.Parallel()
+	eachTraffic(t, func(t *testing.T, f trafficFx) {
+		up, off := f.spaceA, f.space(f.admA, "switched off")
+		disabled, down := f.space(f.admA, "disabled"), f.space(f.admA, "taken down")
+		for i, id := range []string{up, off, disabled, down} {
+			goPublic(t, f.admA, id, []string{"kept-up", "kept-off", "kept-disabled", "kept-down"}[i], nil)
+			f.add(id, 0, store.Traffic{Sent: int64(100 - i)})
+		}
+		f.admA.do("PUT", "/api/spaces/"+off+"/publishing", map[string]any{"site": false, "slug": "kept-off", "fields": []string{}}).want(t, 200, "")
+		f.root.do("POST", "/api/admin/spaces/"+down+"/publishing/takedown", map[string]any{"reason": "a complaint"}).want(t, 204, "")
+		set := func(col string, v int, id string) {
+			t.Helper()
+			if _, err := f.a.st.Q().Exec(context.Background(), `UPDATE spaces SET `+col+` = ? WHERE id = ?`, v, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(what string) {
+			t.Helper()
+			l := f.order(f.admA, "", up, off, disabled, down)
+			if l.Sites[0].Slug != "kept-up" || l.Sites[3].Slug != "kept-down" || l.Sites[3].URL != "https://"+appHost+"/p/kept-down/" || !l.Sites[3].Down {
+				t.Fatalf("%s: %+v", what, l.Sites)
+			}
+			for _, s := range l.Sites[1:3] {
+				if s.Slug != "" || s.URL != "" || s.Down {
+					t.Fatalf("%s: %+v", what, s)
+				}
+				var one trafficItem
+				r := f.admA.do("GET", "/api/admin/publishing/traffic/"+s.Space, nil).want(t, 200, "")
+				if err := json.Unmarshal([]byte(r.raw), &one); err != nil || one.Slug != "" || one.URL != "" {
+					t.Fatalf("%s: %v %s", what, err, r.raw)
+				}
+			}
+			f.order(f.admA, "?state=up", up)
+			f.order(f.admA, "?state=none", off, disabled)
+			f.order(f.admA, "?state=down", down)
+			f.order(f.admA, "?q=kept", up, down)
+			f.order(f.admA, "?q=disabled", disabled) // by the space's name
+		}
+		set("disabled", 1, disabled)
+		check("disabled by the organisation")
+		set("disabled", 2, disabled)
+		check("disabled by the site")
+		// A space whose content is archived serves no page either.
+		set("disabled", 0, disabled)
+		set("archived_at", 1, disabled)
+		check("archived")
+		// Taken down comes first, whatever else holds.
+		set("disabled", 1, down)
+		check("taken down and disabled")
+	})
+}
+
+// q and the cursor are text of a bounded length.
+func TestTheTextOfATrafficQuery(t *testing.T) {
+	t.Parallel()
+	eachTraffic(t, func(t *testing.T, f trafficFx) {
+		f.add(f.spaceA, 0, store.Traffic{Sent: 1})
+		for _, q := range []string{"q=%00", "q=a%00b", "q=%ff", "q=%c3", "q=" + strings.Repeat("a", 201),
+			"cursor=%00", "cursor=%ff", "sort=name&cursor=traffic.today.name.asc%3A%ff%3A1%3Ax",
+			"sort=name&cursor=traffic.today.name.asc%3Aa%3A1%3A%00", "sort=name&cursor=traffic.today.name.asc%3Aa%00%3A1%3Ax"} {
+			f.admA.do("GET", "/api/admin/publishing/traffic?"+q, nil).want(t, 400, "invalid")
+		}
+		f.list(f.admA, "?q="+url.QueryEscape(strings.Repeat("ß", 200)))
+	})
+}
