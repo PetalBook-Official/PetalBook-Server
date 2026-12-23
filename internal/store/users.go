@@ -492,7 +492,7 @@ func PasswordMustChange(ctx context.Context, q Q, userID string) (bool, error) {
 // next is zero when it was changed, else when it may be. The unique key on
 // usernames refuses one that is taken (IsUnique).
 func ChangeUsername(ctx context.Context, q Q, userID, username string, every time.Duration, now time.Time) (next time.Time, err error) {
-	res, err := q.Exec(ctx, `UPDATE users SET username = ?, username_changed = CASE WHEN username_changed IS NULL THEN 0 ELSE ? END
+	res, err := q.Exec(ctx, `UPDATE users SET username = ?, username_changed = CASE WHEN username_changed IS NULL THEN 0 ELSE CAST(? AS BIGINT) END
 		WHERE id = ? AND deleted_at IS NULL AND (username_changed IS NULL OR username_changed <= ?)`, username, ms(now), userID, ms(now.Add(-every)))
 	if err != nil {
 		return time.Time{}, err
