@@ -65,9 +65,9 @@ func TestNoRouteWritesTheDefaultOrganisationsSettings(t *testing.T) {
 			m := it.(map[string]any)
 			key := m["key"].(string)
 			want, ok := siteVals[key]
-			// Answered in the words of an access, not of the setting; nothing opens in the default organisation.
+			// Answered as general access, not in the words of the setting; nothing opens in the default organisation.
 			if key == "sharing.spaceDefault" {
-				want = "none"
+				want = general("none")
 			}
 			if ok && !reflect.DeepEqual(m["effective"], want) {
 				t.Errorf("GET /api/settings: %s: %v, the site's %v", key, m["effective"], want)
