@@ -339,3 +339,10 @@ func SweepPageSharing(ctx context.Context, q Q, goneBefore time.Time) error {
 		return err
 	})
 }
+
+// CountSpaceMembers is how many people are members of a space themselves.
+func CountSpaceMembers(ctx context.Context, q Q, spaceID string) (int, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM space_members WHERE space_id = ?`, spaceID).Scan(&n)
+	return n, err
+}

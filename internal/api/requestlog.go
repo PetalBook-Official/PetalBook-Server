@@ -37,6 +37,7 @@ var slowByNature = map[string]bool{
 	"POST /api/feedback/uploads":                 true,
 	// Downloads and exports.
 	"GET /api/spaces/{space}/files/{path...}":          true,
+	"GET /api/shared/{space}/{id}/files/{path...}":     true,
 	"GET /api/spaces/{space}/export":                   true,
 	"GET /api/drop/{id}/file":                          true,
 	"GET /api/exports/{id}/download":                   true,

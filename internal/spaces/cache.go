@@ -135,7 +135,9 @@ type userCells struct {
 	// changed once stored.
 	orgs  []orgStanding
 	added []string
-	el    *list.Element
+	// suspended are the organisations the person is suspended in.
+	suspended []string
+	el        *list.Element
 }
 
 // size is what the entry counts in the cache's bound.
@@ -257,7 +259,7 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 	if err != nil {
 		return nil, err
 	}
-	orgs, err := m.orgsOf(ctx, userID)
+	orgs, suspended, err := m.orgsOf(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +392,7 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 		}
 	}
 	sort.Slice(cells, func(i, j int) bool { return cells[i].id < cells[j].id })
-	u := &userCells{user: userID, cells: cells, orgs: orgs, added: added}
+	u := &userCells{user: userID, cells: cells, orgs: orgs, added: added, suspended: suspended}
 	if cur {
 		m.cache.put(u)
 	}
@@ -430,6 +432,7 @@ func (m *Manager) spaceChanged(id string) {
 	m.listGen++
 	delete(m.cache.meta, id)
 	m.mu.Unlock()
+	m.PageSharingChanged(id)
 }
 
 // infoOf returns the caller's view of a space: the cell and what the space

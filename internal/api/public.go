@@ -16,6 +16,7 @@ import (
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/pubsite"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -109,6 +110,15 @@ func (s *server) touchPublic(c *call, rt route) {
 	if s.pub != nil && rt.method == http.MethodDelete {
 		s.pub.KickOrphans()
 	}
+	if c.sp != nil && !s.single {
+		switch rt.method + " " + rt.pattern {
+		case "DELETE /api/spaces/{space}/pages/{id}", "POST /api/spaces/{space}/pages/batch", "DELETE /api/spaces/{space}/folders":
+			// The sharing of a deleted page ends before the call answers; were it not to, the page is still gone.
+			if err := s.spaces.PagesGone(c.r.Context(), c.sp.Info.ID, c.sp.Space); err != nil {
+				s.log.Error("could not end the sharing of deleted pages", "space", c.sp.Info.ID, "error", err)
+			}
+		}
+	}
 	if s.pub == nil || c.sp == nil || rt.method == http.MethodGet || rt.method == http.MethodHead {
 		return
 	}
@@ -180,27 +190,30 @@ func (s *server) putPagePublish(c *call) {
 		t := strings.TrimSpace(*req.Slug)
 		slug = &t
 	}
-	st, err := s.pub.SetPage(c.r.Context(), c.sp, s.author(c), id, *req.Publish, slug)
-	if err != nil {
-		if !s.failPublic(c, err) {
-			s.fail(c.w, err)
-		}
+	ch := pageSharingChange{site: req.Publish, slug: slug, again: true}
+	if *req.Publish {
+		anyone := settings.StepAnyone
+		ch.want = &anyone
+	}
+	if !s.changePageSharing(c, id, ch) {
 		return
 	}
-	kind := "page_unpublished"
-	if st.Publish {
-		kind = "page_published"
+	site, err := s.pageSiteOf(c, id)
+	if err != nil {
+		s.fail(c.w, err)
+		return
 	}
-	detail := map[string]any{"space": c.sp.Info.ID, "page": id}
-	if st.Slug != "" {
-		detail["slug"] = st.Slug
+	if !site.On {
+		// The slug the page's header keeps for the next time.
+		if p, err := c.sp.Space.Get(id); err == nil {
+			_, site.Slug = space.Public(p.Meta)
+		}
 	}
-	s.audit(c, auth.AuditEvent{Kind: kind, Actor: c.user().ID, Tenant: c.sp.Info.TenantID, Detail: detail})
 	writeJSON(c.w, http.StatusOK, struct {
 		Publish bool   `json:"publish"`
 		Slug    string `json:"slug"`
 		URL     string `json:"url"`
-	}{st.Publish, st.Slug, st.URL})
+	}{site.On, site.Slug, site.URL})
 }
 
 type publishingResp struct {

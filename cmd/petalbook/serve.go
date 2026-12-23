@@ -784,6 +784,10 @@ func withPublicPages(h *api.Handler, rest http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
+		// The address of a link to a page: the web app, with headers of its own.
+		if h.LinkPage(w, r) {
+			return
+		}
 		rest.ServeHTTP(w, r)
 	})
 }

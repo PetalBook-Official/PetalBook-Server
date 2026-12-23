@@ -191,6 +191,13 @@ var registered = []Kind{
 	// self, move, merge); in the organisation the space belongs to (5.10 part 4).
 	{Name: "space_member_added", Category: Admin},
 	{Name: "space_sharing_changed", Category: Admin},
+	{Name: "page_sharing_changed", Category: Admin},
+	{Name: "link_created", Category: Admin},
+	{Name: "link_ended", Category: Admin},
+	{Name: "link_renewed", Category: Admin},
+	{Name: "link_end_changed", Category: Admin},
+	{Name: "link_person_blocked", Category: Admin},
+	{Name: "link_person_unblocked", Category: Admin},
 	{Name: "space_member_role_changed", Category: Admin},
 	{Name: "space_member_removed", Category: Admin},
 	{Name: "token_created", Category: Admin},

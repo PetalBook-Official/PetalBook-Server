@@ -221,6 +221,9 @@ type server struct {
 	// shared are the handlers the server shares with the engine (Core's client/localapi),
 	// run with serverHost.
 	shared *localapi.Handlers
+	// sharedPages is what reading a page by its sharing needs (sharedpage.go), sharing the locks of changing it.
+	sharedPages *sharedPages
+	sharing     sharingLocks
 	// identity marks every answer under /api/, writes makes a write once however often it is sent (unanswered.go).
 	identity *localapi.Identity
 	writes   *localapi.Writes
@@ -492,6 +495,7 @@ func New(opt Options) *Handler {
 	s.todoWrites = ratelimit.NewBucket(maxGateKeys, todoWritesPerMinute, todoWritesPerMinute, now)
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.pingGate = ratelimit.NewBucket(maxGateKeys, pingPerMinute, pingPerMinute, now).OnFull(ratelimit.Overflow)
+	s.sharedPages = newSharedPages(opt, now)
 	s.identity = localapi.NewIdentity()
 	s.writes = localapi.NewWrites(localapi.WriteLimits{}, now)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)

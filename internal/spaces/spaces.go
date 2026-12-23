@@ -439,6 +439,8 @@ type Manager struct {
 	// hookWG counts the hooks being made in the background (push.go).
 	hookWG sync.WaitGroup
 
+	pages *pageCache // who single pages are open to (pagesharing.go)
+
 	st      storageState   // the storage policy (storage.go) and its caches
 	ev      evictState     // eviction and restoring (evict.go)
 	cs      cacheStates    // cache states in memory (partial.go)
@@ -623,7 +625,7 @@ func newManager(opt Options, single *space.Space) *Manager {
 	if opt.PushDeadline <= 0 {
 		opt.PushDeadline = 15 * time.Second
 	}
-	m := &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
+	m := &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pages: newPageCache(), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
 	if single != nil {
 		m.bindDraftRefs(SingleID, single)
 	}
@@ -1758,6 +1760,7 @@ func (m *Manager) dropListsLocked(userIDs ...string) {
 	m.listGen++
 	for _, id := range userIDs {
 		m.cache.drop(id)
+		m.pages.dropUser(id)
 	}
 }
 
