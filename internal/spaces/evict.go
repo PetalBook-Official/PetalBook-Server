@@ -37,6 +37,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
@@ -326,8 +327,18 @@ func (m *Manager) recoverEvictions(ctx context.Context) error {
 	if err := m.recoverLostGit(ctx); err != nil {
 		return err
 	}
-	// What was set aside is removed; a half restored clone is removed.
-	for _, dir := range []string{m.evictDir(), m.restoringDir()} {
+	// What was set aside is removed, once its move is on the disk (see Evict); a
+	// half restored clone is removed.
+	leftovers := []string{m.restoringDir()}
+	if entries, _ := os.ReadDir(m.evictDir()); len(entries) > 0 {
+		root, _ := m.paths(entries[0].Name())
+		if err := m.syncDir(filepath.Dir(root)); err != nil {
+			m.log.Error("could not make the move of evicted clones durable; they stay set aside", "error", err)
+		} else {
+			leftovers = append(leftovers, m.evictDir())
+		}
+	}
+	for _, dir := range leftovers {
 		ents, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -941,7 +952,7 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	ok = true
 	// Until the rename is on the disk too, the trees set aside may be all there
 	// is after a power cut: they stay until the next start (recoverLostGit).
-	placed := syncDir(filepath.Dir(root))
+	placed := m.syncDir(filepath.Dir(root))
 	if placed != nil {
 		m.log.Error("could not make the place of a restored space durable; the trees set aside stay until the next start", "space", id, "error", placed)
 	}
@@ -1202,7 +1213,13 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 		m.setCacheState(ctx, id, st.Cache) // nothing was touched
 		return err
 	}
-	syncDir(filepath.Dir(root))
+	// Until the rename is on the disk, a power cut may bring the clone back in its
+	// place: with files missing, if it was being deleted, which would be taken for
+	// deletions of pages. It stays whole then, until a start that can flush it.
+	moved := m.syncDir(filepath.Dir(root))
+	if moved != nil {
+		m.log.Error("could not make the move of an evicted clone durable; it stays set aside until the next start", "space", id, "path", aside, "error", moved)
+	}
 	if err := m.evictHook("moved"); err != nil {
 		return err
 	}
@@ -1215,7 +1232,9 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 	if err := m.evictHook("recorded"); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(aside); err != nil {
+	if moved != nil {
+		// told above
+	} else if err := os.RemoveAll(aside); err != nil {
 		m.log.Warn("could not remove the clone of an evicted space", "space", id, "path", aside, "error", err)
 	}
 	if err := m.evictHook("removed"); err != nil {
@@ -1235,17 +1254,45 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 	return nil
 }
 
-// syncDir makes a rename durable where the platform allows.
+// syncDir makes a rename durable where the platform allows: a file system that
+// has no flush of a folder (some of those over a network) has nothing more to do.
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
 	err = d.Sync()
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
+		err = nil
+	}
 	if cerr := d.Close(); err == nil {
 		err = cerr
 	}
 	return err
+}
+
+// mkdirDurable makes a folder below the data directory and puts its place on
+// the disk: the entry of each folder on the way to it.
+func (m *Manager) mkdirDurable(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	top := filepath.Clean(m.opt.DataDir)
+	for p := filepath.Dir(dir); ; p = filepath.Dir(p) {
+		if err := m.syncDir(p); err != nil {
+			return err
+		}
+		if p == top || p == filepath.Dir(p) {
+			return nil
+		}
+	}
+}
+
+func (m *Manager) syncDir(dir string) error {
+	if m.opt.SyncDir != nil {
+		return m.opt.SyncDir(dir)
+	}
+	return syncDir(dir)
 }
 
 // flushRepo puts on the disk what was written to the repository at dir: what
@@ -1277,6 +1324,16 @@ func (m *Manager) flushRepo(ctx context.Context, repo *gitstore.Repo, d *os.File
 		return err
 	}
 	return repo.FlushFiles(ctx, paths, false)
+}
+
+// flushClone is flushRepo for a clone nothing writes to any more.
+func (m *Manager) flushClone(ctx context.Context, dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return m.flushRepo(ctx, gitstore.New(gitstore.Options{Dir: dir}), d, dir, ".")
 }
 
 func (m *Manager) noteEvictedSize(ctx context.Context, id string) {

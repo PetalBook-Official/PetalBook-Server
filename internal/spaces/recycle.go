@@ -315,14 +315,13 @@ func (m *Manager) livePath(spaceID, dir string) string {
 // crash anywhere is finished by calling it again.
 func (m *Manager) moveToRecycle(ctx context.Context, it *store.RecycleItem) error {
 	base := m.RecycleDir(it.ID)
-	if err := os.MkdirAll(base, 0o755); err != nil {
+	if err := m.mkdirDurable(base); err != nil {
 		return err
 	}
-	syncDir(m.recycleRoot())
 	for _, d := range it.Dirs {
 		dst := filepath.Join(base, d)
 		src := m.livePath(it.SpaceID, d)
-		if err := removeLeftovers(src, dst); err != nil {
+		if err := m.removeLeftovers(src, dst); err != nil {
 			return err
 		}
 		switch {
@@ -330,12 +329,21 @@ func (m *Manager) moveToRecycle(ctx context.Context, it *store.RecycleItem) erro
 			// A copy across filesystems that finished (a destination is only
 			// ever there whole) before its source was set aside: the space is
 			// deleted and not restorable while it moves, so the source is the
-			// copy's leftover.
+			// copy's leftover, once the copy's place is on the disk.
+			if err := m.syncDir(base); err != nil {
+				return err
+			}
 			if err := os.RemoveAll(src); err != nil {
 				return err
 			}
+			if err := m.syncMove(src, dst); err != nil {
+				return err
+			}
 		case pathExists(dst):
-			// moved already
+			// Moved already, and perhaps not on the disk.
+			if err := m.syncMove(src, dst); err != nil {
+				return err
+			}
 		case !pathExists(src):
 			m.log.Error("a deleted space has no directory to move to the recycle bin", "space", it.SpaceID, "item", it.ID, "dir", d)
 		default:
@@ -524,15 +532,17 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 			return ErrRestoreConflict
 		}
 	}
-	undo := func() {
-		m.moveBack(it)
-		m.releaseHeld(ctx, it)
-	}
+	undo := func() { m.undoRestore(ctx, it) }
 	if err := m.recycleStep("restore:marked"); err != nil {
 		return err
 	}
 	for _, d := range it.Dirs {
-		if err := m.moveDir(filepath.Join(m.RecycleDir(it.ID), d), m.livePath(it.SpaceID, d)); err != nil {
+		live := m.livePath(it.SpaceID, d)
+		err := m.mkdirDurable(filepath.Dir(live)) // DATA/cache may be missing
+		if err == nil {
+			err = m.moveDir(filepath.Join(m.RecycleDir(it.ID), d), live)
+		}
+		if err != nil {
 			undo()
 			return err
 		}
@@ -593,31 +603,46 @@ func (m *Manager) releaseHeld(ctx context.Context, it *store.RecycleItem) {
 }
 
 // moveBack puts the directories of an item that are at their live places back
-// in the recycle bin, for a restore that did not finish.
-func (m *Manager) moveBack(it *store.RecycleItem) {
+// in the recycle bin, for a restore that did not finish. After an error it is
+// called again (undoRestore).
+func (m *Manager) moveBack(it *store.RecycleItem) error {
 	base := m.RecycleDir(it.ID)
-	os.MkdirAll(base, 0o755)
-	syncDir(m.recycleRoot())
+	if err := m.mkdirDurable(base); err != nil {
+		return err
+	}
 	for _, d := range it.Dirs {
 		src, dst := m.livePath(it.SpaceID, d), filepath.Join(base, d)
 		// A copy to the live place cut short, or the bin's copy set aside and
 		// cut short while it was deleted (its live copy is whole).
-		if err := removeLeftovers(src, dst); err != nil {
-			m.log.Error("could not remove what a move of a restore left", "item", it.ID, "dir", d, "error", err)
+		if err := m.removeLeftovers(src, dst); err != nil {
+			return err
 		}
 		switch {
 		case pathExists(src) && pathExists(dst):
 			// A copy to the live place that finished before the bin's was set
-			// aside: both are whole, the live one goes.
+			// aside, or one back that did: both are whole, and the live one goes
+			// once the bin's is on the disk.
+			if err := m.syncDir(base); err != nil {
+				return err
+			}
 			if err := os.RemoveAll(src); err != nil {
-				m.log.Error("could not remove a copy of a directory the restore did not finish", "item", it.ID, "dir", d, "error", err)
+				return err
+			}
+			if err := m.syncMove(src, dst); err != nil {
+				return err
 			}
 		case pathExists(src):
 			if err := m.moveDir(src, dst); err != nil {
-				m.log.Error("could not put a directory back in the recycle bin", "item", it.ID, "dir", d, "error", err)
+				return err
+			}
+		case pathExists(dst):
+			// Never moved, or back already and perhaps not on the disk.
+			if err := m.syncMove(src, dst); err != nil {
+				return err
 			}
 		}
 	}
+	return nil
 }
 
 // forgetCacheState drops what the manager remembers of a space's clone.
@@ -920,8 +945,9 @@ func (m *Manager) recycleStuck(ctx context.Context) error {
 		it := &items[i]
 		switch it.State {
 		case store.RecycleRestoring:
-			m.undoRestore(ctx, it)
-			m.log.Warn("a restore was cut short; the item is in the recycle bin again", "item", it.ID)
+			if m.finishUndo(ctx, it) {
+				m.log.Warn("a restore was cut short; the item is in the recycle bin again", "item", it.ID)
+			}
 			continue
 		}
 		kind := store.JobRecycleMove
@@ -957,10 +983,34 @@ func (m *Manager) recycleStuck(ctx context.Context) error {
 }
 
 // undoRestore puts an item a restore left half done back in the recycle bin:
-// its directories back, and the item at rest.
-func (m *Manager) undoRestore(ctx context.Context, it *store.RecycleItem) {
-	m.moveBack(it)
+// its directories back, and the item at rest. When that fails (false) the item stays
+// held, and the next look tries again.
+func (m *Manager) undoRestore(ctx context.Context, it *store.RecycleItem) bool {
+	if err := m.moveBack(it); err != nil {
+		m.log.Error("could not put the directories of an item back in the recycle bin; it is tried again", "item", it.ID, "error", err)
+		return false
+	}
 	m.releaseHeld(ctx, it)
+	return true
+}
+
+// finishUndo is undoRestore for an item seen a while ago: it does nothing when
+// somebody has finished with the item since (its space may be in use again).
+func (m *Manager) finishUndo(ctx context.Context, seen *store.RecycleItem) bool {
+	m.adminMu.Lock() // no restore runs meanwhile
+	defer m.adminMu.Unlock()
+	it, err := store.GetRecycleItem(ctx, m.opt.Store.Q(), store.AllTenants(), seen.ID, false)
+	if errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		m.log.Error("could not read an item of the recycle bin whose restore was cut short; it is tried again", "item", seen.ID, "error", err)
+		return false
+	}
+	if it.State != store.RecycleRestoring || it.JobID != seen.JobID {
+		return false
+	}
+	return m.undoRestore(ctx, it)
 }
 
 // FinishRecycle finishes what a failed move or a crash left in the recycle bin:
