@@ -9,7 +9,10 @@ package pubsite
 // the pages_push row: the last push, the last error and when it began, where the
 // files are now. A revocation (a page turned off, a takedown, the target turned
 // off or changed) removes the files at the next push; the takedown and the
-// target's own changes ask for it at once.
+// target's own changes ask for it at once. A push never waits for an
+// attachment: one that cannot be had stays on the site as it is if it is known
+// not to have changed, else the site goes without it, and it is tried again
+// with a back-off of its own.
 
 import (
 	"context"
@@ -78,9 +81,13 @@ func (e *TargetError) Error() string { return e.Msg }
 
 // pushCtl is the timers and flags of one space's pushes.
 type pushCtl struct {
-	timer   *time.Timer // the quiet time
-	since   time.Time   // when the quiet time began
-	retry   *time.Timer
+	timer *time.Timer // the quiet time
+	since time.Time   // when the quiet time began
+	retry *time.Timer
+	// wait is the timer of the next try for an attachment that could not be
+	// had, apart from retry, which is for a push that failed; due: it fired.
+	wait    *time.Timer
+	due     bool
 	running bool
 	again   bool
 	// force: the next push is made whatever the fingerprint says (a request by hand).
@@ -216,10 +223,10 @@ func (s *Service) pagesLoop(id string) {
 	defer s.wg.Done()
 	for {
 		s.mu.Lock()
-		force := s.pagesCtl(id).force
-		s.pagesCtl(id).force = false
+		force, due := s.pagesCtl(id).force, s.pagesCtl(id).due
+		s.pagesCtl(id).force, s.pagesCtl(id).due = false, false
 		s.mu.Unlock()
-		s.pushOnce(id, force)
+		s.pushOnce(id, force, due)
 		s.mu.Lock()
 		c := s.pagesCtl(id)
 		if c.again && !s.closed {
@@ -527,7 +534,7 @@ func (s *Service) installOwnerOf(ctx context.Context, id, saver string) store.In
 // pushOnce brings the target to what the space says: the files go when the
 // space does not publish now (a takedown, a layer above, a disabled space), else
 // the site is pushed. What a space no longer holds is the sweep's.
-func (s *Service) pushOnce(id string, force bool) {
+func (s *Service) pushOnce(id string, force, due bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	q := s.opt.Store.Q()
@@ -561,6 +568,8 @@ func (s *Service) pushOnce(id string, force bool) {
 		st.Repo, st.Branch, st.Via, st.User, st.Fingerprint, st.LeftOut = "", "", "", "", "", ""
 		st.Files, st.Bytes = 0, 0
 		st.PagesState, st.SiteURL, st.PagesBranch = "", "", ""
+		st.Waiting = ""
+		s.stopWaiting(id)
 		clearFailure(&st)
 		save()
 		return
@@ -571,15 +580,16 @@ func (s *Service) pushOnce(id string, force bool) {
 		save()
 		return
 	}
+	wait := waitingOf(st)
 	if !force && st.Fingerprint == plan.fp && samePlace(g, st) && st.ErrCode == "" {
-		return
-	}
-	built, left := s.fit(plan.spec)
-	if len(plan.lost) > 0 {
-		for rel, why := range plan.lost {
-			left = append(left, leftItem{Path: assetSitePath(rel), Reason: why})
+		// Nothing changed. A try for a missing attachment is made when it is due.
+		if wait.Next == 0 {
+			return
 		}
-		sort.Slice(left, func(i, j int) bool { return left[i].Path < left[j].Path })
+		if left := wait.Next - s.opt.Now().UnixMilli(); !due && left > 0 {
+			s.scheduleWait(id, time.Duration(left)*time.Millisecond, false)
+			return
+		}
 	}
 	done, err := s.begin(ctx, g.Repo, g.Branch)
 	if err != nil {
@@ -589,14 +599,6 @@ func (s *Service) pushOnce(id string, force bool) {
 	rec, err := store.PagesFiles(ctx, q, g.Repo, g.Branch)
 	if err != nil {
 		s.pagesFailed(ctx, id, &st, err)
-		save()
-		return
-	}
-	// An attachment that cannot be had holds the push up for a while, but never
-	// one that takes something back from the site.
-	if plan.unavailable != nil && !takesBack(rec, built, plan.waiting) && s.mayWait(st) {
-		// Before anything is stored of this state of the pages: it is tried again.
-		s.pagesFailed(ctx, id, &st, plan.unavailable)
 		save()
 		return
 	}
@@ -612,18 +614,65 @@ func (s *Service) pushOnce(id string, force bool) {
 	if err := store.PutPagesTarget(ctx, q, tg); err != nil {
 		s.log.Warn("could not store a GitHub Pages target", "space", id, "error", err)
 	}
-	// The record is kept twice: as it will be if the push lands, before the branch moves (a crash
-	// after the move leaves a record that may list files not there yet, never files that cannot be
-	// removed), and as it is, after.
-	pending := func(intended map[string]ghpages.Recorded) error {
-		return store.SetPagesFiles(ctx, q, g.Repo, g.Branch, rec, toFiles(intended))
+	var (
+		built  *publish.Built
+		left   []leftItem
+		keep   map[string]store.PagesFile
+		keptN  int64
+		keptSz int64
+		res    ghpages.Result
+		info   *ghpages.PagesInfo
+	)
+	plan.rec, plan.marked = rec, map[string]error{}
+	for {
+		plan.reset()
+		built, left = s.fit(plan.spec)
+		// What stays as it is on the site is neither sent nor removed: it is
+		// not among the files of the push, nor in the record the push goes by.
+		keep, keptN, keptSz = map[string]store.PagesFile{}, 0, 0
+		send := *built
+		send.Files = nil
+		for _, f := range built.Files {
+			if n, ok := plan.kept[f.Asset]; ok && f.Asset != "" {
+				keep[f.Path] = rec[f.Path]
+				keptN, keptSz = keptN+1, keptSz+n
+				send.Bytes -= f.Size
+				continue
+			}
+			send.Files = append(send.Files, f)
+		}
+		goBy := fromFiles(rec)
+		for p := range keep {
+			delete(goBy, p)
+		}
+		// The record is kept twice: as it will be if the push lands, before the branch moves (a crash
+		// after the move leaves a record that may list files not there yet, never files that cannot be
+		// removed), and as it is, after.
+		pending := func(intended map[string]ghpages.Recorded) error {
+			return store.SetPagesFiles(ctx, q, g.Repo, g.Branch, rec, withFiles(toFiles(intended), keep))
+		}
+		res, info, err = s.pushTo(ctx, id, true, inst, users, g.Repo, g.Branch, &send, goBy, true, pending, nil)
+		var bad *assetReadError
+		if errors.As(err, &bad) && plan.marked[bad.rel] == nil {
+			// Built again with that one marked: each is marked once.
+			plan.marked[bad.rel] = bad.err // logged when the site is built again
+			continue
+		}
+		break
 	}
-	res, info, err := s.pushTo(ctx, id, true, inst, users, g.Repo, g.Branch, built, fromFiles(rec), true, pending, nil)
 	if err != nil {
+		s.stopWaiting(id) // the retry of the failed push comes first
 		s.pagesFailed(ctx, id, &st, err)
 		save()
 		return
 	}
+	for rel, why := range plan.lost {
+		left = append(left, leftItem{Path: assetSitePath(rel), Reason: why})
+	}
+	for rel := range plan.waiting {
+		left = append(left, leftItem{Path: assetSitePath(rel), Reason: reasonUnavailable})
+	}
+	sort.Slice(left, func(i, j int) bool { return left[i].Path < left[j].Path })
 	if s.opt.PagesRecordFault != nil {
 		if err := s.opt.PagesRecordFault("final"); err != nil {
 			s.pagesFailed(ctx, id, &st, err)
@@ -631,7 +680,7 @@ func (s *Service) pushOnce(id string, force bool) {
 			return
 		}
 	}
-	if err := store.SetPagesFiles(ctx, q, g.Repo, g.Branch, mergeFiles(rec, res.Written), toFiles(res.Written)); err != nil {
+	if err := store.SetPagesFiles(ctx, q, g.Repo, g.Branch, withFiles(mergeFiles(rec, res.Written), keep), withFiles(toFiles(res.Written), keep)); err != nil {
 		s.log.Warn("could not store what was written to GitHub Pages", "space", id, "error", err)
 	}
 	for _, c := range res.Conflicts {
@@ -639,7 +688,7 @@ func (s *Service) pushOnce(id string, force bool) {
 	}
 	lb, _ := json.Marshal(left)
 	st.Repo, st.Branch, st.Via, st.User = g.Repo, g.Branch, g.Via, g.User
-	st.PushedAt, st.Commit, st.Files, st.Bytes = s.opt.Now().UnixMilli(), res.Commit, int64(res.Files), res.Bytes
+	st.PushedAt, st.Commit, st.Files, st.Bytes = s.opt.Now().UnixMilli(), res.Commit, int64(res.Files)+keptN, res.Bytes+keptSz
 	st.LeftOut = ""
 	if len(left) > 0 {
 		st.LeftOut = string(lb)
@@ -647,47 +696,108 @@ func (s *Service) pushOnce(id string, force bool) {
 	if info != nil {
 		st.PagesState, st.SiteURL, st.PagesBranch = info.State, info.URL, info.Branch
 	}
-	if plan.unavailable != nil {
-		// Pushed without it: tried again until the attachment is there.
-		st.Fingerprint = ""
-		s.pagesFailed(ctx, id, &st, plan.unavailable)
+	st.Fingerprint = plan.fp
+	clearFailure(&st)
+	if len(plan.waiting)+len(plan.kept) > 0 {
+		s.waitForAttachments(ctx, id, &st, wait, due)
 	} else {
-		st.Fingerprint = plan.fp
-		clearFailure(&st)
+		st.Waiting = ""
+		s.stopWaiting(id)
 	}
 	save()
 }
 
-// takesBack reports whether the site as built no longer has a file the server
-// wrote: a page was withdrawn, or what only it used. The files of the
-// attachments that are waited for are not taken back.
-func takesBack(rec map[string]store.PagesFile, built *publish.Built, waiting map[string]bool) bool {
-	kept := map[string]bool{}
-	for _, f := range built.Files {
-		kept[f.Path] = true
+// reasonUnavailable: an attachment the site does not have could not be read; it
+// is tried again.
+const reasonUnavailable = "unavailable"
+
+// attachmentsWait is the back-off of the tries for attachments that could not
+// be had (pages_push.waiting). Times are milliseconds.
+type attachmentsWait struct {
+	Since int64 `json:"since"`
+	Tries int   `json:"tries"`
+	Next  int64 `json:"next"`
+	Told  bool  `json:"told,omitempty"`
+}
+
+func waitingOf(st store.PagesPush) attachmentsWait {
+	var w attachmentsWait
+	if st.Waiting != "" && json.Unmarshal([]byte(st.Waiting), &w) != nil {
+		return attachmentsWait{}
 	}
-	for rel := range waiting {
-		kept[assetSitePath(rel)] = true
+	return w
+}
+
+// waitForAttachments sets the next try after a push that went without some. A
+// push the space's edits made neither lengthens the wait nor shortens it: only
+// a try that was due counts.
+func (s *Service) waitForAttachments(ctx context.Context, id string, st *store.PagesPush, w attachmentsWait, due bool) {
+	now := s.opt.Now().UnixMilli()
+	if w.Since == 0 {
+		w.Since = now
 	}
-	for p := range rec {
-		if !kept[p] {
-			return true
+	due = due || now >= w.Next
+	if due {
+		w.Tries++
+		w.Next = now + s.backoff(w.Tries).Milliseconds()
+	}
+	if !w.Told && time.Duration(now-w.Since)*time.Millisecond >= s.failAfter() {
+		w.Told = true
+		s.toldPagesFailed(ctx, id, "An attachment could not be read for a day. The site is published without replacing it, and it is tried again.")
+	}
+	b, _ := json.Marshal(w)
+	st.Waiting = string(b)
+	s.scheduleWait(id, max(time.Duration(w.Next-now)*time.Millisecond, 0), due)
+}
+
+// scheduleWait makes the next try for attachments after d; a timer that is
+// running is left to run unless anew.
+func (s *Service) scheduleWait(id string, d time.Duration, anew bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	c := s.pagesCtl(id)
+	if c.wait != nil {
+		if !anew {
+			return
 		}
+		c.wait.Stop()
 	}
-	return false
+	var t *time.Timer
+	t = time.AfterFunc(d, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed || c.wait != t {
+			return
+		}
+		c.wait, c.due = nil, true
+		s.pagesKickLocked(id)
+	})
+	c.wait = t
 }
 
-// mayWait reports whether a push may still be held up for an attachment: one
-// that is gone for good must not hold every later change.
-func (s *Service) mayWait(st store.PagesPush) bool {
-	wait := s.opt.PagesAttachmentWait
-	if wait == 0 {
-		wait = attachmentWait
-	}
-	return st.FailingSince == 0 || s.opt.Now().UnixMilli()-st.FailingSince < wait.Milliseconds()
+func (s *Service) stopWaiting(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pagesCtl(id).stopWaiting()
 }
 
-const attachmentWait = 15 * time.Minute
+func (c *pushCtl) stopWaiting() {
+	if c.wait != nil {
+		c.wait.Stop()
+		c.wait = nil
+	}
+}
+
+// withFiles is files with those that stay as they are.
+func withFiles(files, keep map[string]store.PagesFile) map[string]store.PagesFile {
+	for p, f := range keep {
+		files[p] = f
+	}
+	return files
+}
 
 func toFiles(m map[string]ghpages.Recorded) map[string]store.PagesFile {
 	out := make(map[string]store.PagesFile, len(m))
@@ -740,10 +850,15 @@ func clearFailure(st *store.PagesPush) {
 type pagesPlan struct {
 	spec publish.SiteSpec
 	fp   string
-	// unavailable is why an attachment the site refers to could not be had,
-	// while spec was built, and waiting are the attachments that could not.
-	unavailable error
-	waiting     map[string]bool
+	// What the attachments the site refers to came to while it was built:
+	// waiting could not be had at the moment and are not on the site, kept
+	// could not but the site has them already (their sizes).
+	waiting map[string]bool
+	kept    map[string]int64
+	// rec is the record of the target, and marked are attachments that could
+	// not be read when they were sent.
+	rec    map[string]store.PagesFile
+	marked map[string]error
 	// lost are the attachments left out because they cannot be had, with why.
 	lost map[string]string
 }
@@ -791,7 +906,8 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	if title == "" {
 		_, title, _ = strings.Cut(want.Repo, "/") // never the space's own name: it is not public
 	}
-	plan := &pagesPlan{lost: map[string]string{}, waiting: map[string]bool{}}
+	plan := &pagesPlan{}
+	plan.reset()
 	agree := cfg != nil && perr == nil && gp != nil && gp.Equal(space.GithubPagesConfig{Repository: want.Repo, Branch: want.Branch, Via: want.Via, Domain: domainPtr(want.Domain)})
 	if !agree {
 		// The settings are not the row's (a pull rewrote them): nothing is published until they agree.
@@ -823,40 +939,84 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	spec.AssetSize = func(rel string) (int64, bool) {
 		var f io.Closer
 		var size int64
-		var err error
-		if s.opt.PagesAssetFault != nil {
+		err := plan.marked[rel]
+		if err == nil && s.opt.PagesAssetFault != nil {
 			err = s.opt.PagesAssetFault(rel)
 		}
 		if err == nil {
 			f, size, _, err = s.opt.Spaces.OpenPublicAsset(ctx, id, rel)
 		}
-		if err != nil {
-			// Only one that is not there is passed over in silence. One that will
-			// not be had by waiting is left out and said to be; anything else
-			// stops the push, to be tried again.
-			var ue *space.UnavailableError
-			var nc *space.NotCachedError
-			switch {
-			case errors.Is(err, spaces.ErrNotFound), errors.Is(err, space.ErrNotFound):
-			case errors.As(err, &ue) || errors.As(err, &nc):
-				if why := spaces.AssetPushReason(err); why == "" {
-					plan.unavailable, plan.waiting[rel] = err, true
-				} else {
-					plan.lost[rel] = why
-				}
-			default:
-				// Its text may name a path of the server, or be Git's: the panel and
-				// the owners are told this, the log the rest.
-				plan.unavailable = &space.UnavailableError{Msg: "An attachment could not be read at the moment.", Err: err}
-				plan.waiting[rel] = true
-			}
+		if err == nil {
+			f.Close()
+			return size, true
+		}
+		// One that is not there is passed over. One that will not be had by
+		// waiting is left out and said to be. Anything else does not hold the
+		// push up either: it is tried again.
+		var ue *space.UnavailableError
+		var nc *space.NotCachedError
+		if errors.Is(err, spaces.ErrNotFound) || errors.Is(err, space.ErrNotFound) {
 			return 0, false
 		}
-		f.Close()
-		return size, true
+		if errors.As(err, &ue) || errors.As(err, &nc) {
+			if why := spaces.AssetPushReason(err); why != "" {
+				plan.lost[rel] = why
+				return 0, false
+			}
+		}
+		s.log.Warn("could not read an attachment a public page refers to", "space", id, "error", err)
+		if n, ok := s.onSite(ctx, id, rel, plan.rec); ok {
+			plan.kept[rel] = n
+			return n, true
+		}
+		plan.waiting[rel] = true
+		return 0, false
 	}
 	plan.spec, plan.fp = spec, hashOf(parts...)
 	return plan, nil
+}
+
+func (p *pagesPlan) reset() {
+	p.lost, p.waiting, p.kept = map[string]string{}, map[string]bool{}, map[string]int64{}
+}
+
+// onSite reports whether the site has the attachment at rel already, as the
+// record says the server wrote it, and it is not known to have changed since:
+// its file then stays, untouched, while it cannot be had. When what it is now
+// cannot be told (the clone of its repository is not open, its file cannot be
+// read) it does not stay: replaced contents must not remain public. A table
+// that is as old as the last fetch is what is known.
+func (s *Service) onSite(ctx context.Context, id, rel string, rec map[string]store.PagesFile) (int64, bool) {
+	f, ok := rec[assetSitePath(rel)]
+	if !ok || f.Adopted {
+		return 0, false
+	}
+	blob, size, ok := s.opt.Spaces.PublicAssetID(ctx, id, rel)
+	return size, ok && blob == f.SHA
+}
+
+// assetReadError is an attachment that could not be read when it was sent. Its
+// words name nothing of the server.
+type assetReadError struct {
+	rel string
+	err error
+}
+
+func (e *assetReadError) Error() string { return "An attachment could not be read at the moment." }
+func (e *assetReadError) Unwrap() error { return e.err }
+
+// assetReader reports what a read of an attachment fails with as that.
+type assetReader struct {
+	io.ReadCloser
+	rel string
+}
+
+func (r assetReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = &assetReadError{r.rel, err}
+	}
+	return n, err
 }
 
 func domainPtr(d string) *string {
@@ -963,11 +1123,16 @@ func (s *Service) pushTo(ctx context.Context, id string, live bool, inst store.I
 	t := ghpages.Target{Owner: owner, Repo: name, Branch: branch}
 	res, err := ghpages.Push(ctx, c, t, built, ghpages.Options{Message: "Publish pages", Record: rec, MaxFile: s.maxFile(), Pending: pending,
 		OpenAsset: func(rel string) (io.ReadCloser, error) {
+			if s.opt.PagesReadFault != nil {
+				if err := s.opt.PagesReadFault(rel); err != nil {
+					return nil, &assetReadError{rel, err}
+				}
+			}
 			f, _, _, err := s.opt.Spaces.OpenPublicAsset(ctx, id, rel)
 			if err != nil {
-				return nil, err
+				return nil, &assetReadError{rel, err}
 			}
-			return f, nil
+			return assetReader{f, rel}, nil
 		}})
 	if err != nil {
 		return ghpages.Result{}, nil, err
@@ -1047,7 +1212,9 @@ func failure(err error) (code, msg string, retryAfter time.Duration) {
 	case errors.Is(err, ghpages.ErrMoved):
 		return "unavailable", "The branch kept changing while the pages were pushed; the next try goes on from there.", 0
 	}
-	return "unavailable", "The pages could not be pushed: " + err.Error(), 0
+	// The text of any other error may name a path of the server or be Git's:
+	// the log has it.
+	return "unavailable", "The pages could not be pushed; it is tried again.", 0
 }
 
 func (s *Service) backoff(attempt int) time.Duration {
@@ -1079,12 +1246,7 @@ func (s *Service) pagesFailed(ctx context.Context, id string, st *store.PagesPus
 		d = wait
 	}
 	st.NextAt = now + d.Milliseconds()
-	log := s.log
-	var ue *space.UnavailableError
-	if errors.As(err, &ue) && ue.Err != nil {
-		log = log.With("cause", ue.Err)
-	}
-	log.Warn("could not push a space's pages to GitHub Pages", "space", id, "code", code, "attempt", st.Attempts, "error", err)
+	s.log.Warn("could not push a space's pages to GitHub Pages", "space", id, "code", code, "attempt", st.Attempts, "error", err)
 	if st.Told == 0 && time.Duration(now-st.FailingSince)*time.Millisecond >= s.failAfter() {
 		st.Told = now
 		s.toldPagesFailed(ctx, id, msg)
@@ -1137,7 +1299,8 @@ type PagesStatus struct {
 	LastError *PagesLastError
 	Pages     PagesSetting
 	// NotPublished are the paths the last push left out (a path that is not the
-	// server's, one changed since it wrote it, one too large), with the page
+	// server's, one changed since it wrote it, one too large, an attachment
+	// that is lost or could not be read), with the page
 	// each is of when it is one.
 	NotPublished []PagesLeftOut
 }
@@ -1230,7 +1393,7 @@ func (s *Service) PagesState(ctx context.Context, id string) (*PagesStatus, erro
 		switch {
 		case c.running:
 			out.State = "pushing"
-		case c.timer != nil || c.retry != nil:
+		case c.timer != nil || c.retry != nil || c.wait != nil:
 			out.State = "waiting"
 		}
 	}

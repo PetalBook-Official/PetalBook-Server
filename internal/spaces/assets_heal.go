@@ -158,7 +158,7 @@ func (m *Manager) assetOpenFailed(ctx context.Context, id string, err error) err
 		clean := now.Before(h.cleanUntil)
 		// A repository that does not open is tried again soon, however long
 		// the looks at the open clone had come to wait.
-		if clean && h.notBefore.After(now.Add(healRetry)) {
+		if h.cleanUntil.After(now.Add(healRetry)) {
 			h.cleanWait, h.cleanUntil = 0, now.Add(healRetry)
 			h.notBefore = later(h.cleanUntil, h.builtUntil)
 		}

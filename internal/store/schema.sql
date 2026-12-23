@@ -791,7 +791,10 @@ CREATE TABLE pages_push (
   site_url      TEXT COLLATE "C" NOT NULL DEFAULT '',
   pages_branch  TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- What the last push left out: a JSON list of {path, reason}.
-  left_out      TEXT COLLATE "C" NOT NULL DEFAULT ''
+  left_out      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- While attachments cannot be had and pushes go out without them: a JSON
+  -- object with since when, how many tries, and when the next one is due.
+  waiting       TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 
 -- What the server wrote to GitHub, by target: each path with the name of the

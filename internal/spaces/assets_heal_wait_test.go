@@ -1,6 +1,7 @@
 package spaces
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,4 +55,31 @@ func TestARepositoryThatDoesNotOpenIsSoonTriedAgain(t *testing.T) {
 			})
 		})
 	}
+}
+
+// In the hour after a rebuild, opens that keep failing do not put the next look
+// for damage off again and again.
+func TestFailedOpensDoNotPutTheNextLookOff(t *testing.T) {
+	eachStore(t, func(t *testing.T, st *store.Store) {
+		a := newAssetFixture(t, st)
+		a.connectAssets()
+		now := a.clk.Now()
+		a.m.as.mu.Lock()
+		h := a.m.healOf(a.in.ID)
+		h.builtUntil, h.notBefore = now.Add(healAgain), now.Add(healAgain)
+		a.m.as.mu.Unlock()
+		looks := 0
+		a.m.testHook = func(point string) {
+			if point == "assets-look" {
+				looks++
+			}
+		}
+		for range 10 {
+			a.m.assetOpenFailed(ctx, a.in.ID, errors.New("cannot open"))
+			a.clk.Advance(30 * time.Second)
+		}
+		if looks < 3 {
+			t.Fatalf("%d looks in five minutes", looks)
+		}
+	})
 }

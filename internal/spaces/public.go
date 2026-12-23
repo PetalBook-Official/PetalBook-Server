@@ -2,7 +2,11 @@ package spaces
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"strings"
@@ -82,6 +86,50 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 		return nil, 0, "", err
 	}
 	return f, st.Size(), "", nil
+}
+
+// PublicAssetID is the content id (Git's name of the blob) and size of the
+// attachment OpenPublicAsset would read, without fetching it: from the table of
+// the bucket or the attachment repository, as last read from it, or else from
+// the file in the space. false when that cannot be told: the table cannot be
+// had (the clone is not open), or the file cannot be read.
+func (m *Manager) PublicAssetID(ctx context.Context, id, rel string) (blob string, size int64, ok bool) {
+	if m.single != nil {
+		return "", 0, false
+	}
+	if below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/"); isAsset {
+		var backend space.AssetBackend
+		if m.bucketActive(ctx, id) != nil {
+			b, err := m.bucketBackendOf(ctx, id)
+			if err != nil {
+				return "", 0, false
+			}
+			backend = b
+		} else if r, row, err := m.assetRepo(ctx, id); err != nil {
+			return "", 0, false
+		} else if r != nil && !row.MovedBack() {
+			if info, ok := r.Lookup(below); ok {
+				return info.ID, max(info.Size, 0), true
+			}
+		}
+		if backend != nil {
+			if info, ok := backend.Lookup(below); ok {
+				return info.ID, max(info.Size, 0), true
+			}
+		}
+	}
+	root, _ := m.paths(id)
+	f, st, err := space.OpenFileIn(root, rel)
+	if err != nil {
+		return "", 0, false
+	}
+	defer f.Close()
+	h := sha1.New() //nolint:gosec // Git's own object names
+	fmt.Fprintf(h, "blob %d\x00", st.Size())
+	if n, err := io.Copy(h, f); err != nil || n != st.Size() {
+		return "", 0, false
+	}
+	return hex.EncodeToString(h.Sum(nil)), st.Size(), true
 }
 
 func openFrom(b space.AssetBackend, ctx context.Context, below string) (*os.File, int64, string, error) {

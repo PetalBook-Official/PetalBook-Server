@@ -130,10 +130,9 @@ type Options struct {
 	// PagesAssetFault, for tests, is what reading an attachment to be pushed
 	// answers instead, when it returns an error.
 	PagesAssetFault func(rel string) error
-	// PagesAttachmentWait is how long a push waits for an attachment that cannot
-	// be had before it goes without (pubsite.Options).
-	PagesAttachmentWait time.Duration
-	PagesConcurrent     int
+	// PagesReadFault, for tests, is what reading it again, to send it, fails with.
+	PagesReadFault  func(rel string) error
+	PagesConcurrent int
 	// RestrictHost is loopback-only mode: it refuses requests whose Host header
 	// is not a loopback name (or the host of an allowed origin), which stops a
 	// web page on another site from reaching the server through DNS rebinding,

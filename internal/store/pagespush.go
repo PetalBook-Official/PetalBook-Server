@@ -35,13 +35,16 @@ type PagesPush struct {
 	PagesState, SiteURL, PagesBranch string
 	// LeftOut is what the last push left out, as JSON: a list of {path, reason}.
 	LeftOut string
+	// Waiting is the back-off of the tries for attachments that could not be
+	// had, as JSON; "" when none is waited for.
+	Waiting string
 }
 
-const pagesPushCols = `space_id, repo, branch, via, user_id, fp, pushed_at, commit_sha, files, bytes, err_code, err_msg, err_at, failing_since, told, attempts, next_at, pages_state, site_url, pages_branch, left_out`
+const pagesPushCols = `space_id, repo, branch, via, user_id, fp, pushed_at, commit_sha, files, bytes, err_code, err_msg, err_at, failing_since, told, attempts, next_at, pages_state, site_url, pages_branch, left_out, waiting`
 
 func (p *PagesPush) fields() []any {
 	return []any{&p.SpaceID, &p.Repo, &p.Branch, &p.Via, &p.User, &p.Fingerprint, &p.PushedAt, &p.Commit, &p.Files, &p.Bytes, &p.ErrCode, &p.ErrMsg, &p.ErrAt,
-		&p.FailingSince, &p.Told, &p.Attempts, &p.NextAt, &p.PagesState, &p.SiteURL, &p.PagesBranch, &p.LeftOut}
+		&p.FailingSince, &p.Told, &p.Attempts, &p.NextAt, &p.PagesState, &p.SiteURL, &p.PagesBranch, &p.LeftOut, &p.Waiting}
 }
 
 // GetPagesPush returns the space's state; the zero state (with the id) when it has none.
@@ -56,13 +59,13 @@ func GetPagesPush(ctx context.Context, q Q, spaceID string) (PagesPush, error) {
 
 // PutPagesPush stores the state whole.
 func PutPagesPush(ctx context.Context, q Q, p PagesPush) error {
-	_, err := q.Exec(ctx, `INSERT INTO pages_push(`+pagesPushCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := q.Exec(ctx, `INSERT INTO pages_push(`+pagesPushCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (space_id) DO UPDATE SET repo = excluded.repo, branch = excluded.branch, via = excluded.via, user_id = excluded.user_id, fp = excluded.fp,
 		pushed_at = excluded.pushed_at, commit_sha = excluded.commit_sha, files = excluded.files, bytes = excluded.bytes, err_code = excluded.err_code,
 		err_msg = excluded.err_msg, err_at = excluded.err_at, failing_since = excluded.failing_since, told = excluded.told, attempts = excluded.attempts,
-		next_at = excluded.next_at, pages_state = excluded.pages_state, site_url = excluded.site_url, pages_branch = excluded.pages_branch, left_out = excluded.left_out`,
+		next_at = excluded.next_at, pages_state = excluded.pages_state, site_url = excluded.site_url, pages_branch = excluded.pages_branch, left_out = excluded.left_out, waiting = excluded.waiting`,
 		p.SpaceID, p.Repo, p.Branch, p.Via, p.User, p.Fingerprint, p.PushedAt, p.Commit, p.Files, p.Bytes, p.ErrCode, p.ErrMsg, p.ErrAt,
-		p.FailingSince, p.Told, p.Attempts, p.NextAt, p.PagesState, p.SiteURL, p.PagesBranch, p.LeftOut)
+		p.FailingSince, p.Told, p.Attempts, p.NextAt, p.PagesState, p.SiteURL, p.PagesBranch, p.LeftOut, p.Waiting)
 	return err
 }
 
