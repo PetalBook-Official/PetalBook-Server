@@ -105,6 +105,14 @@ func (s *server) adminClientUsage(c *call) {
 			return
 		}
 	}
+	// Who used a version in the last days says whether it is "leaving".
+	week := live
+	if span != usageNewDays {
+		if week, err = store.ClientPeriod(ctx, db, now, usageNewDays); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
 	current := func(k store.ClientKey) store.ClientCount {
 		if span > 1 {
 			return live[k]
@@ -121,6 +129,9 @@ func (s *server) adminClientUsage(c *call) {
 		all, mine := at[store.ClientKey{}][ended], at[k][ended]
 		switch span {
 		case 1:
+			if all.Devices == 0 {
+				return nil // nothing was counted that day
+			}
 			return &mine.ClientCount
 		case 7:
 			if all.Week == nil {
@@ -181,7 +192,7 @@ func (s *server) adminClientUsage(c *call) {
 		}
 		state := ""
 		switch {
-		case !lately:
+		case !lately && week[k].People == 0:
 			state = "leaving"
 		case first[k] >= newSince && since < newSince:
 			state = "new"

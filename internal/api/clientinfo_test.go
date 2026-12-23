@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -882,6 +884,227 @@ func TestTheAccountDataSaysTheClient(t *testing.T) {
 		}
 		if !said || !failed {
 			t.Fatalf("events: %+v", si.Events)
+		}
+	})
+}
+
+// While the overview is off nobody is counted, and turning it on again brings back nobody who was not: the total
+// says what the rows say, and the day before, when nothing was counted, is no day to compare with.
+func TestTheUsageOverviewOffAndOnAgain(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		a.addUser("ada", pw, "member")
+		a.addUser("bo", pw, "member")
+		a.clock.Advance(48 * time.Hour)
+		signInAs(t, a, "bo", "desktop/1.0 (os windows)", chromeUA).do("GET", "/api/session", nil).want(t, 200, "")
+		a.clock.Advance(20 * 24 * time.Hour)
+		signInAs(t, a, "root", webHeader, chromeUA).putSetting("usage.overview", false).want(t, 200, "")
+		a.clock.Advance(8 * 24 * time.Hour)
+		signInAs(t, a, "ada", appHeader, chromeUA).do("GET", "/api/session", nil).want(t, 200, "")
+		signInAs(t, a, "bo", "desktop/1.0 (os windows)", chromeUA).do("GET", "/api/session", nil).want(t, 200, "")
+		a.clock.Advance(24 * time.Hour)
+		root := signInAs(t, a, "root", webHeader, chromeUA)
+		root.putSetting("usage.overview", true).want(t, 200, "")
+		for range 2 { // before and after the sweep has written the day that ended
+			u := overviewOf(t, root, "?period=days7")
+			var devices int64
+			for _, c := range u.Clients {
+				devices += c.Now.Devices
+			}
+			if u.Total.Now != (overviewN{People: 1, Devices: 1, BrowserPeople: 1}) || devices != u.Total.Now.Devices {
+				t.Fatalf("7 days: %+v, rows %+v", u.Total.Now, u.Clients)
+			}
+			if u = overviewOf(t, root, ""); u.Total.Now.People != 1 || u.Total.Before != nil {
+				t.Fatalf("today: %+v before %+v", u.Total.Now, u.Total.Before)
+			}
+			for _, c := range append(u.Clients, u.Versions...) {
+				if c.Before != nil {
+					t.Fatalf("before: %+v", c)
+				}
+			}
+			if err := a.mgr.SweepClientUsage(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// A session that changed to an old version while the overview was off is one of that version's people: it is not
+// one that nobody uses any more.
+func TestAVersionWithPeopleIsNotLeaving(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		a.addUser("ada", pw, "member")
+		a.addUser("bo", pw, "member")
+		a.clock.Advance(48 * time.Hour)
+		for _, v := range []string{"1.0", "0.9"} {
+			signInAs(t, a, "bo", "desktop/"+v+" (os windows)", chromeUA).do("GET", "/api/session", nil).want(t, 200, "")
+		}
+		a.clock.Advance(9 * 24 * time.Hour)
+		ada := signInAs(t, a, "ada", "desktop/2.0 (os windows)", chromeUA)
+		ada.do("GET", "/api/session", nil).want(t, 200, "")
+		root := signInAs(t, a, "root", webHeader, chromeUA)
+		root.putSetting("usage.overview", false).want(t, 200, "")
+		a.clock.Advance(2 * time.Hour)
+		ada.do("GET", "/api/session", nil, clientHeader, "desktop/1.0 (os windows)").want(t, 200, "")
+		root = signInAs(t, a, "root", webHeader, chromeUA)
+		root.putSetting("usage.overview", true).want(t, 200, "")
+		if v := overviewOf(t, root, "?period=days7").row("desktop.windows", "1.0"); v.Now.People != 1 {
+			t.Fatalf("%+v", v)
+		}
+		for _, period := range []string{"today", "days7", "days30"} {
+			u := overviewOf(t, root, "?period="+period)
+			if v, old := u.row("desktop.windows", "1.0"), u.row("desktop.windows", "0.9"); v.State != "" || old.State != "leaving" {
+				t.Fatalf("%s: %+v %+v", period, v, old)
+			}
+		}
+	})
+}
+
+// serveUnder answers a request of c under ctx, and gives the status.
+func serveUnder(ctx context.Context, a *acc, c *client, path, header string) int {
+	req := httptest.NewRequestWithContext(ctx, "GET", path, nil)
+	req.Host = strings.TrimPrefix(a.public, "https://")
+	req.Header.Set(clientHeader, header)
+	for _, ck := range c.cookies {
+		req.AddCookie(ck)
+	}
+	rec := httptest.NewRecorder()
+	a.h.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+// What a request says of its client is kept though the request was given up.
+func TestTheClientOfACancelledRequestIsKept(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		a.addUser("ada", pw, "member")
+		a.clock.Advance(48 * time.Hour)
+		c := signInAs(t, a, "ada", "", chromeUA)
+		c.do("GET", "/api/session", nil).want(t, 200, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		serveUnder(ctx, a, c, "/api/session", appHeader)
+		c.do("GET", "/api/session", nil, clientHeader, appHeader).want(t, 200, "")
+		if got := sessionRows(t, a, "ada"); got[len(got)-1] != "desktop|windows||1.2.0|b7|"+today(a) {
+			t.Fatal(got)
+		}
+		wantCounts(t, a, today(a), "=1/1", "app=1/1", "desktop.windows=1/1", "desktop.windows 1.2.0=1/1")
+	})
+}
+
+// A client that could not be written refuses no request, and the next request writes it.
+func TestAClientThatCouldNotBeWrittenIsWrittenLater(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		a.addUser("ada", pw, "member")
+		a.clock.Advance(48 * time.Hour)
+		c := signInAs(t, a, "ada", appHeader, chromeUA)
+		c.do("GET", "/api/session", nil).want(t, 200, "")
+		a.clock.Advance(2 * time.Hour)
+		rename := func(from, to string) {
+			t.Helper()
+			if _, err := a.st.Q().Exec(context.Background(), `ALTER TABLE `+from+` RENAME TO `+to); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const next = "desktop/1.3.0 (os windows; web b8)"
+		rename("site_client_daily", "elsewhere")
+		for range 2 {
+			c.do("GET", "/api/session", nil, clientHeader, next).want(t, 200, "")
+		}
+		rename("elsewhere", "site_client_daily")
+		c.do("GET", "/api/session", nil, clientHeader, next).want(t, 200, "")
+		if got := sessionRows(t, a, "ada"); got[len(got)-1] != "desktop|windows||1.3.0|b8|"+today(a) {
+			t.Fatal(got)
+		}
+		wantCounts(t, a, today(a), "=1/1", "app=1/1", "desktop.windows=1/1", "desktop.windows 1.2.0=1/1", "desktop.windows 1.3.0=1/1")
+	})
+}
+
+// A client that went away is no failure of the server's; a fault, a deadline and a shutdown of the server's are.
+func TestARequestTheClientGaveUpGetsNoLine(t *testing.T) {
+	t.Parallel()
+	logs := &logBuffer{}
+	opts := accOpts{api: func(o *api.Options) { o.Logger = slog.New(slog.NewJSONHandler(logs, nil)) }}
+	eachAccounts(t, opts, func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		root := signInAs(t, a, "root", webHeader, chromeUA)
+		root.do("GET", "/api/session", nil).want(t, 200, "")
+		if _, err := a.st.Q().Exec(context.Background(), `ALTER TABLE site_client_daily RENAME TO elsewhere`); err != nil {
+			t.Fatal(err)
+		}
+		gone, cancel := context.WithCancel(context.Background())
+		cancel()
+		late, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		base, stop := context.WithCancelCause(context.Background())
+		stop(http.ErrServerClosed)
+		closing, cancel := context.WithCancel(base)
+		defer cancel()
+		for _, c := range []struct {
+			name string
+			ctx  context.Context
+			want int
+		}{{"gone", gone, 0}, {"live", context.Background(), 1}, {"late", late, 1}, {"closing", closing, 1}} {
+			logs.take(t)
+			if code := serveUnder(c.ctx, a, root, "/api/admin/usage/clients", webHeader); code < 400 {
+				t.Fatal(c.name, code)
+			}
+			lines, all := logs.take(t)
+			numbered := 0
+			for _, l := range lines {
+				if l["number"] != nil {
+					numbered++
+				}
+			}
+			// (The error itself is a line too, when there is one.)
+			if numbered != c.want || c.want == 0 && len(lines) != 0 {
+				t.Fatalf("%s: %d lines, want %d: %s", c.name, numbered, c.want, all)
+			}
+		}
+	})
+}
+
+// A body that did not come within the server's own time is a line, though net/http then cancels the request as it
+// does when the client goes away.
+func TestABodyThatCameTooLateGetsALine(t *testing.T) {
+	t.Parallel()
+	logs := &logBuffer{}
+	opts := accOpts{api: func(o *api.Options) { o.Logger = slog.New(slog.NewJSONHandler(logs, nil)) }}
+	eachAccounts(t, opts, func(t *testing.T, a *acc) {
+		srv := httptest.NewUnstartedServer(a.h)
+		srv.Config.ReadTimeout = 300 * time.Millisecond
+		srv.Start()
+		defer srv.Close()
+		send := func(leave bool) int {
+			t.Helper()
+			logs.take(t)
+			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			host := strings.TrimPrefix(a.public, "https://")
+			fmt.Fprintf(conn, "POST /api/login HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{", host)
+			if leave {
+				conn.Close()
+			} else {
+				_, _ = io.ReadAll(conn)
+			}
+			time.Sleep(500 * time.Millisecond)
+			lines, _ := logs.take(t)
+			return len(lines)
+		}
+		if n := send(false); n != 1 {
+			t.Fatalf("too late: %d lines", n)
+		}
+		if n := send(true); n != 0 {
+			t.Fatalf("gone: %d lines", n)
 		}
 	})
 }

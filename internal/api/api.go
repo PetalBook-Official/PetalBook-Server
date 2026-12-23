@@ -735,7 +735,11 @@ type restoringBody struct {
 // handlers of localapi answer them (localapi.Fail).
 func (s *server) fail(w http.ResponseWriter, err error) {
 	if !s.failServer(w, err) {
-		localapi.Fail(w, err, s.log)
+		log := s.log
+		if clientGone(w) {
+			log = slog.New(slog.DiscardHandler) // what a request that was given up ran into is no fault
+		}
+		localapi.Fail(w, err, log)
 	}
 }
 

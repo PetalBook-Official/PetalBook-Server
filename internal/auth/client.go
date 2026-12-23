@@ -6,6 +6,7 @@ import (
 
 	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/settings"
+	"petalbook.app/server/internal/store"
 )
 
 // What a client says it is (internal/clientinfo). It is kept with its session and written on the rows of
@@ -13,6 +14,9 @@ import (
 
 // clientEvery is the least time between two changes of what is kept of a session's client.
 const clientEvery = time.Hour
+
+// clientWriteTimeout bounds the write of a session's client: the request it is part of waits for it.
+const clientWriteTimeout = 5 * time.Second
 
 type clientInfoKey struct{}
 
@@ -80,6 +84,26 @@ func (s *Service) noteClientWritten(id string, now time.Time) {
 		}
 	}
 	s.clientWrote[id] = now
+}
+
+// noteClient writes a session's client and counts it, also when the request at now has been given up: the cache
+// says already that it is done. When it fails, what the cache has of the session is dropped, so the next request
+// reads what is stored and tries again, whatever other requests made of the cached copy meanwhile.
+func (s *Service) noteClient(ctx context.Context, use store.ClientUse) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), clientWriteTimeout)
+	defer cancel()
+	err := s.st.NoteClientUse(ctx, use)
+	if err == nil {
+		return
+	}
+	s.log.Warn("could not record a session's client", "error", err)
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	s.gen++ // a request that holds a copy does not put it back
+	delete(s.sessions, use.SessionID)
+	if use.Write && s.clientWrote[use.SessionID].Equal(use.At) {
+		delete(s.clientWrote, use.SessionID)
+	}
 }
 
 // usageOn says whether use is counted (the setting usage.overview); a read of the settings' cache.

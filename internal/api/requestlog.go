@@ -1,11 +1,15 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"petalbook.app/core/client/localapi"
@@ -82,7 +86,10 @@ func (h *Handler) traced(w http.ResponseWriter, r *http.Request) (http.ResponseW
 	w.Header().Set(localapi.RequestNumberHeader, number)
 	client := clientinfo.FromHeader(r.Header)
 	r = r.WithContext(auth.WithClientInfo(r.Context(), client))
-	sw := &statusRecorder{ResponseWriter: w}
+	sw := &statusRecorder{ResponseWriter: w, ctx: r.Context()}
+	if r.Body != nil && r.Body != http.NoBody {
+		r.Body = &timedBody{r.Body, sw}
+	}
 	start := time.Now()
 	return sw, r, func() {
 		status := sw.status
@@ -90,7 +97,7 @@ func (h *Handler) traced(w http.ResponseWriter, r *http.Request) (http.ResponseW
 			status = http.StatusOK
 		}
 		took := time.Since(start)
-		if status < 400 && took <= slowRequest {
+		if status < 400 && took <= slowRequest || sw.givenUp() {
 			return
 		}
 		route := h.routeOf(r, status)
@@ -125,6 +132,49 @@ func (h *Handler) routeOf(r *http.Request, status int) string {
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	ctx    context.Context // the request's
+	// late: a deadline of the server's own ended the reading or the writing.
+	late atomic.Bool
+}
+
+// givenUp says whether the client went away before the answer: its request was cancelled, and not by a deadline or
+// the shutdown of the server (which have causes of their own). net/http cancels a request too when reading or
+// writing runs into the connection's deadline.
+func (w *statusRecorder) givenUp() bool {
+	return context.Cause(w.ctx) == context.Canceled && !w.late.Load()
+}
+
+// clientGone is givenUp for the request that w, which may wrap the recorder, answers.
+func clientGone(w http.ResponseWriter) bool {
+	for {
+		switch v := w.(type) {
+		case *statusRecorder:
+			return v.givenUp()
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = v.Unwrap()
+		default:
+			return false
+		}
+	}
+}
+
+// noteLate notes an error that is the connection's deadline, and returns it.
+func (w *statusRecorder) noteLate(err error) error {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		w.late.Store(true)
+	}
+	return err
+}
+
+// timedBody is a request's body that tells the recorder when its deadline passed.
+type timedBody struct {
+	io.ReadCloser
+	w *statusRecorder
+}
+
+func (b *timedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	return n, b.w.noteLate(err)
 }
 
 func (w *statusRecorder) WriteHeader(code int) {
@@ -138,7 +188,8 @@ func (w *statusRecorder) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	return w.ResponseWriter.Write(b)
+	n, err := w.ResponseWriter.Write(b)
+	return n, w.noteLate(err)
 }
 
 // ReadFrom keeps the writer's own way of sending a file.
@@ -146,7 +197,8 @@ func (w *statusRecorder) ReadFrom(r io.Reader) (int64, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	return io.Copy(w.ResponseWriter, r)
+	n, err := io.Copy(w.ResponseWriter, r)
+	return n, w.noteLate(err)
 }
 
 // Flush sends what is buffered.
@@ -157,7 +209,7 @@ func (w *statusRecorder) FlushError() error {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	return http.NewResponseController(w.ResponseWriter).Flush()
+	return w.noteLate(http.NewResponseController(w.ResponseWriter).Flush())
 }
 
 // Unwrap lets a handler move the deadlines of its connection.

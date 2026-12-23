@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"hash/fnv"
 	"strings"
 	"sync"
@@ -52,7 +54,8 @@ func clientKeys(c clientinfo.Client) []ClientKey {
 type countedToday struct {
 	mu  sync.Mutex
 	day string
-	// by is, for a person and a key, the session that alone was counted under it ("" once another was too).
+	// by is, for a person and a key, the session that alone was counted under it ("" once another was too), and
+	// an entry for a session and each key it was counted under and has left (deviceKey).
 	by map[string]string
 	// locks serialise one person's counting.
 	locks [64]sync.Mutex
@@ -60,6 +63,12 @@ type countedToday struct {
 
 func countedKey(user string, k ClientKey) string {
 	return user + "\x00" + k.Client + "\x00" + k.Version
+}
+
+// deviceKey is where it is remembered that a session was counted under k and then said it is another client: when it
+// goes back the same day it is not counted there again.
+func deviceKey(session string, k ClientKey) string {
+	return "\x00" + countedKey(session, k)
 }
 
 func (c *countedToday) get(day, key string) (session string, ok bool) {
@@ -111,19 +120,19 @@ type ClientUse struct {
 }
 
 type countedSession struct {
-	id     string
 	client clientinfo.Client
 	day    string
 }
 
 // NoteClientUse stores what a session's client says it is and counts it for the day: a device for each key the
 // session was not yet counted under today, and a person for each key none of their sessions was. A platform or a
-// version that was counted as unknown and is now said is moved, not counted twice. The person's sessions are
-// locked (PostgreSQL), so two of their sessions never both count them.
+// version that was counted as unknown and is now said is moved, not counted twice. One person's counting takes
+// turns (lockCounting), so two of their sessions never both count them.
 func (s *Store) NoteClientUse(ctx context.Context, u ClientUse) error {
 	h := fnv.New32a()
 	h.Write([]byte(u.UserID))
-	mu := &s.clients.locks[h.Sum32()%uint32(len(s.clients.locks))]
+	turn := h.Sum32()
+	mu := &s.clients.locks[turn%uint32(len(s.clients.locks))]
 	mu.Lock()
 	defer mu.Unlock()
 	day := UsageDay(u.At)
@@ -131,30 +140,18 @@ func (s *Store) NoteClientUse(ctx context.Context, u ClientUse) error {
 	var remove []string
 	err := s.Tx(ctx, func(q Q) error {
 		add, remove = map[string]string{}, nil
-		rows, err := q.Query(ctx, `SELECT id, platform, os, browser, app_version, web_build, client_day FROM sessions WHERE user_id = ? ORDER BY id`+forUpdate(q), u.UserID)
+		if err := lockCounting(ctx, q, turn); err != nil {
+			return err
+		}
+		var self countedSession
+		c := &self.client
+		err := q.QueryRow(ctx, `SELECT platform, os, browser, app_version, web_build, client_day FROM sessions WHERE id = ? AND user_id = ?`+forUpdate(q),
+			u.SessionID, u.UserID).Scan(&c.Platform, &c.OS, &c.Browser, &c.Version, &c.Build, &self.day)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // a session that has just ended is not counted
+		}
 		if err != nil {
 			return err
-		}
-		defer rows.Close()
-		var self *countedSession
-		var others []countedSession // counted today
-		for rows.Next() {
-			var r countedSession
-			c := &r.client
-			if err := rows.Scan(&r.id, &c.Platform, &c.OS, &c.Browser, &c.Version, &c.Build, &r.day); err != nil {
-				return err
-			}
-			if r.id == u.SessionID {
-				self = &r
-			} else if r.day == day {
-				others = append(others, r)
-			}
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if err := rows.Err(); err != nil || self == nil {
-			return err // a session that has just ended is not counted
 		}
 		now := self.client
 		if u.Write {
@@ -167,10 +164,17 @@ func (s *Store) NoteClientUse(ctx context.Context, u ClientUse) error {
 		if !u.Count {
 			return nil
 		}
-		had := map[ClientKey]bool{}
+		others, err := countedSessions(ctx, q, u.UserID, u.SessionID, day)
+		if err != nil {
+			return err
+		}
+		had := map[ClientKey]bool{} // what the session is counted under
 		var gone []ClientKey
 		if self.day == day {
 			for _, k := range clientKeys(self.client) {
+				if k.Version, err = cappedVersion(ctx, q, day, k); err != nil {
+					return err
+				}
 				had[k] = true
 			}
 			switch old := self.client; {
@@ -183,7 +187,7 @@ func (s *Store) NoteClientUse(ctx context.Context, u ClientUse) error {
 		// elsewhere says whether another of the person's sessions counted today is under the key.
 		elsewhere := func(k ClientKey) bool {
 			for _, o := range others {
-				for _, ok := range clientKeys(o.client) {
+				for _, ok := range clientKeys(o) {
 					if ok == k {
 						return true
 					}
@@ -192,15 +196,20 @@ func (s *Store) NoteClientUse(ctx context.Context, u ClientUse) error {
 			return false
 		}
 		for _, k := range clientKeys(now) {
-			if had[k] {
-				continue
-			}
 			version, err := cappedVersion(ctx, q, day, k)
 			if err != nil {
 				return err
 			}
+			under := ClientKey{k.Client, version}
+			if had[under] {
+				delete(had, under)
+				continue
+			}
+			if _, again := s.clients.get(day, deviceKey(u.SessionID, under)); again {
+				continue
+			}
 			// (Who is counted is remembered under the version counted: two versions past the cap are one "other".)
-			person := countedKey(u.UserID, ClientKey{k.Client, version})
+			person := countedKey(u.UserID, under)
 			_, counted := s.clients.get(day, person)
 			counted = counted || elsewhere(k) || add[person] != ""
 			people := int64(1)
@@ -219,6 +228,7 @@ func (s *Store) NoteClientUse(ctx context.Context, u ClientUse) error {
 			}
 		}
 		for _, k := range gone {
+			delete(had, k)
 			version, err := cappedVersion(ctx, q, day, k)
 			if err != nil {
 				return err
@@ -237,6 +247,9 @@ func (s *Store) NoteClientUse(ctx context.Context, u ClientUse) error {
 				return err
 			}
 		}
+		for k := range had { // those it has left
+			add[deviceKey(u.SessionID, k)] = u.SessionID
+		}
 		_, err = q.Exec(ctx, `UPDATE sessions SET client_day = ? WHERE id = ?`, day, u.SessionID)
 		return err
 	})
@@ -244,6 +257,37 @@ func (s *Store) NoteClientUse(ctx context.Context, u ClientUse) error {
 		s.clients.set(day, add, remove)
 	}
 	return err
+}
+
+// countingLock is the first key of the advisory locks of lockCounting.
+const countingLock = 727274003
+
+// lockCounting lets the servers of a database count one person at a time (PostgreSQL; SQLite has one writer). It is
+// a lock of its own and not one of the person's sessions: what ends several of those takes them in any order.
+func lockCounting(ctx context.Context, q Q, person uint32) error {
+	if !isPostgres(q) {
+		return nil
+	}
+	_, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(?, ?)`, countingLock, int32(person))
+	return err
+}
+
+// countedSessions are the clients of the person's sessions counted on the day, but for one session.
+func countedSessions(ctx context.Context, q Q, user, but, day string) ([]clientinfo.Client, error) {
+	rows, err := q.Query(ctx, `SELECT platform, os, browser, app_version, web_build FROM sessions WHERE user_id = ? AND id <> ? AND client_day = ?`, user, but, day)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []clientinfo.Client
+	for rows.Next() {
+		var c clientinfo.Client
+		if err := rows.Scan(&c.Platform, &c.OS, &c.Browser, &c.Version, &c.Build); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // namedVersion says whether a version is one of those the cap counts.
@@ -318,8 +362,8 @@ func ClientFirstSeen(ctx context.Context, q Q) (map[ClientKey]string, error) {
 }
 
 // ClientPeriod counts the days days that end with the day of last: the distinct people with a session of each key
-// last used in them, and those sessions, never less than the highest single day. Restricted sessions are left out,
-// and so are those made after the period.
+// counted in them, and those sessions, never less than the highest single day. A session used only while nothing was
+// counted is left out, and so are restricted ones and those made after the period.
 func ClientPeriod(ctx context.Context, q Q, last time.Time, days int) (map[ClientKey]ClientCount, error) {
 	end := last.UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
 	begin := end.AddDate(0, 0, -days)
@@ -348,7 +392,7 @@ func ClientPeriod(ctx context.Context, q Q, last time.Time, days int) (map[Clien
 	}
 	rows.Close()
 
-	ss, err := q.Query(ctx, `SELECT user_id, platform, os, browser, app_version, method FROM sessions WHERE last_used >= ? AND created < ?`, ms(begin), ms(end))
+	ss, err := q.Query(ctx, `SELECT user_id, platform, os, browser, app_version, method FROM sessions WHERE client_day >= ? AND created < ?`, UsageDay(begin), ms(end))
 	if err != nil {
 		return nil, err
 	}

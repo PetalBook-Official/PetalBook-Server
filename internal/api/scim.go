@@ -153,7 +153,9 @@ func (s *server) scimErr(w http.ResponseWriter, status int, scimType, detail, co
 
 // scimFail answers an error that is not SCIM's own.
 func (s *server) scimFail(w http.ResponseWriter, err error) {
-	s.log.Error("a SCIM request failed", "error", err)
+	if !clientGone(w) {
+		s.log.Error("a SCIM request failed", "error", err)
+	}
 	s.scimErr(w, http.StatusInternalServerError, "", "The server could not do that; try again.", "internal")
 }
 

@@ -115,7 +115,6 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	countable := !snap.restricted && (snap.clientDay != today || said.Known() && said != snap.client) && s.usageOn(ctx)
 	touch := false
 	var use *store.ClientUse
-	var countedBefore string
 	s.cmu.Lock()
 	cur := s.sessions[id]
 	if cur == nil && s.gen != gen {
@@ -146,7 +145,6 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	if write {
 		cur.client = said
 	}
-	countedBefore = cur.clientDay
 	count := countable && (cur.clientDay != today || write)
 	if count {
 		cur.clientDay = today
@@ -156,14 +154,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	}
 	s.cmu.Unlock()
 	if use != nil {
-		if err := s.st.NoteClientUse(ctx, *use); err != nil {
-			s.log.Warn("could not record a session's client", "error", err)
-			s.cmu.Lock()
-			if cs := s.sessions[id]; cs != nil && use.Count {
-				cs.clientDay = countedBefore // the next request tries again
-			}
-			s.cmu.Unlock()
-		}
+		s.noteClient(ctx, *use)
 	}
 	if touch {
 		if err := store.TouchSession(ctx, s.st.Q(), id, now); err != nil {
