@@ -554,6 +554,55 @@ func TestTheDryRunOfAMergeListsWhatDoesNotCarryOver(t *testing.T) {
 	})
 }
 
+// The dry run of a merge says for how many spaces it ends the general access, by the stored choice and of
+// the spaces it moves alone; the merge then ends it, and opens none of them to the people of the target.
+func TestAMergeSaysHowManyOpenSpacesItClosesAndClosesThem(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f := newMvFx(t, a)
+		open := func(total, n int) {
+			t.Helper()
+			r := f.merge(f.root, f.tenA, f.tenB, true).want(t, 200, "")
+			if s := r.body["spaces"].(map[string]any); s["total"] != float64(total) || s["open"] != float64(n) {
+				t.Fatalf("not %d spaces, %d of them open: %s", total, n, r.raw)
+			}
+		}
+		// The target's own space is open: it is none of the source's.
+		f.admB.do("PUT", "/api/spaces/"+f.spaceB+"/sharing", general("read")).want(t, 200, "")
+		open(1, 0)
+		mk := func(name, access string) string {
+			return f.admA.do("POST", "/api/spaces", map[string]any{"name": name, "general": general(access)}).want(t, 201, "").body["id"].(string)
+		}
+		moving := []string{f.spaceX, mk("Read one", "read"), mk("Read two", "read"), mk("Edit", "edit"), mk("Closed", "none")}
+		// One in the recycle bin does not move.
+		binned := mk("Binned", "edit")
+		open(6, 4)
+		f.root.do("DELETE", "/api/admin/spaces/"+binned, nil).want(t, 200, "")
+		open(5, 3)
+		// A setting that keeps them closed for now changes nothing of what is stored.
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/sharing.maxOpen", map[string]any{"value": "members"}).want(t, 200, "")
+		open(5, 3)
+
+		id := f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)
+		if j := waitJob(t, f.root, id); j["state"] != "done" {
+			t.Fatalf("%v", j)
+		}
+		for _, sp := range moving {
+			if got := tenantOfSpace(t, a, sp); got != f.tenB {
+				t.Fatalf("%s is in %s", sp, got)
+			}
+			if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE id = ? AND org_role = ''`, sp); n != 1 {
+				t.Errorf("%s is still open", sp)
+			}
+			f.memB.do("GET", "/api/spaces/"+sp, nil).want(t, 404, "not_found")
+		}
+		// The target's own choice stays.
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE id = ? AND org_role = 'viewer'`, f.spaceB); n != 1 {
+			t.Error("the target's own space was closed")
+		}
+	})
+}
+
 func TestMergingAnOrganisationMovesItsPeopleGroupsAndSpaces(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {

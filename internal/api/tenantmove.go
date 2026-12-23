@@ -632,7 +632,7 @@ func (s *server) adminMergeTenant(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	nsp, nbytes, npages, err := store.TenantCounted(ctx, q, src)
+	nsp, nbytes, npages, nopen, err := store.TenantCounted(ctx, q, src)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -652,7 +652,7 @@ func (s *server) adminMergeTenant(c *call) {
 			"dryRun": true, "source": s.tenantRefOf(src), "target": s.tenantRefOf(req.Target),
 			"members":     map[string]int{"total": counts.Members, "alsoInTarget": counts.Both, "raised": counts.Raised},
 			"groups":      map[string]int{"total": counts.Groups, "renamed": counts.Renamed},
-			"spaces":      map[string]int64{"total": nsp, "bytes": nbytes, "pages": npages},
+			"spaces":      map[string]int64{"total": nsp, "bytes": nbytes, "pages": npages, "open": nopen},
 			"invitations": counts.Invites, "requests": counts.Requests,
 			"quota": quotaResp(quota),
 			"notCarried": map[string]any{"settings": orEmpty(nc.Settings), "providers": provs, "domains": orEmpty(nc.Domains), "hosts": orEmpty(nc.Hosts),
