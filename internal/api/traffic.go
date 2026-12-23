@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -61,10 +60,6 @@ type trafficTotalResp struct {
 	Sites  int64        `json:"sites"`
 }
 
-// plainText says whether a parameter can be text in the database: valid UTF-8
-// with no NUL, which PostgreSQL does not take.
-func plainText(v string) bool { return utf8.ValidString(v) && !strings.ContainsRune(v, 0) }
-
 func (s *server) trafficSiteOf(v store.TrafficSite) trafficSiteResp {
 	url := ""
 	if v.Slug != "" {
@@ -97,12 +92,8 @@ func (s *server) adminPublishingTraffic(c *call) {
 	}
 	q := c.r.URL.Query()
 	f := store.TrafficFilter{Query: q.Get("q"), After: q.Get("cursor"), Limit: limit}
-	if !plainText(f.Query) || utf8.RuneCountInString(f.Query) > maxTrafficQuery {
+	if utf8.RuneCountInString(f.Query) > maxTrafficQuery {
 		writeError(c.w, http.StatusBadRequest, "invalid", "The search is text of at most "+strconv.Itoa(maxTrafficQuery)+" characters.")
-		return
-	}
-	if !plainText(f.After) {
-		s.badList(c, store.ErrBadCursor)
 		return
 	}
 	if f.Period, ok = oneOf(c, "period", store.TrafficPeriods); !ok {

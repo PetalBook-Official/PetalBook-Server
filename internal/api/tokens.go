@@ -508,10 +508,10 @@ func (s *server) adminListTokens(c *call) {
 	}
 	f := store.TokenFilter{UserID: q.Get("user"), Limit: limit + 1}
 	if cur := q.Get("cursor"); cur != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(cur)
-		msStr, id, ok := strings.Cut(string(raw), ":")
+		raw, isText := readCursor(cur)
+		msStr, id, ok := strings.Cut(raw, ":")
 		n, perr := strconv.ParseInt(msStr, 10, 64)
-		if err != nil || !ok || perr != nil || id == "" {
+		if !isText || !ok || perr != nil || id == "" {
 			writeError(c.w, http.StatusBadRequest, "invalid", "The cursor is not one this server gave.")
 			return
 		}
