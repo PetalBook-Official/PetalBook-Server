@@ -71,7 +71,7 @@ func newSharedFx(t *testing.T, a *acc) *sharedFx {
 		return f.mem.do("POST", f.path("/pages/"+page+"/assets?name="+name), name+" bytes", "Content-Type", "application/octet-stream").want(t, 201, "").body["path"].(string)
 	}
 	f.used, f.unused, f.siblings = up(f.id, "used.png"), up(f.id, "unused.png"), up(f.sibling, "theirs.png")
-	f.write(t, f.id, "Read [this](<Whom we let go.md> \""+f.sibling+"\") and [that](/Personnel/Layoffs/Whom%20we%20let%20go.md#who).\n\n![pic]("+f.used+") [out](https://example.com/x)\n",
+	f.write(t, f.id, "Read [this](<Whom we let go.md> \""+f.sibling+"\") and [that](/Personnel/Layoffs/Whom%20we%20let%20go.md#who).\n\n![pic]("+f.used+") [out](https://example.com/x)\n\n[all](../Layoffs) [app](/s/"+f.sid+"/p/"+f.sibling+")\n",
 		map[string]any{"title": "Plan", "salary": "90000", "tags": []string{"confidential"}})
 	f.otto = a.addUser("otto", pw, "member")
 	f.secrets = []string{"Personnel", "Layoffs", "Whom", "let go.md", "Reorganisation", f.sibling, "mem-acme", "90000", "salary", "confidential", "theirs", "unused"}
@@ -259,7 +259,7 @@ func TestASharedPageIsReadAndNamesNothingAroundIt(t *testing.T) {
 			r := c.do("GET", f.shared(""), nil).want(t, 200, "")
 			f.wantNoSecrets(t, who, r.raw+fmt.Sprint(r.resp.Header))
 			body := r.body["body"].(string)
-			if r.body["title"] != "Plan" || r.body["space"] != nil || r.body["guest"] != isGuest || strings.Count(body, "](hidden:") != 2 || !strings.Contains(body, "[this]") ||
+			if r.body["title"] != "Plan" || r.body["space"] != nil || r.body["guest"] != isGuest || strings.Count(body, "](hidden:") != 4 || !strings.Contains(body, "[this]") ||
 				!strings.Contains(body, "]("+f.used+")") || !strings.Contains(body, "(https://example.com/x)") || fmt.Sprint(r.body["openLinks"]) != "[]" {
 				t.Fatalf("%s: %s", who, r.raw)
 			}
@@ -1110,5 +1110,26 @@ func TestASessionOfOneOrganisationIsAGuestElsewhere(t *testing.T) {
 			t.Fatalf("%s", r.raw)
 		}
 		c.do("GET", at, nil).want(t, 200, "")
+	})
+}
+
+// A space that moves to another organisation takes no link and no general access of a page along.
+func TestAMoveEndsTheSharingOfThePages(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f := newMvFx(t, a)
+		id := mkPage(t, f.admA, f.spaceX, "Plan", "words", nil)
+		link, key := linkOf(t, f.admA.do("PUT", "/api/spaces/"+f.spaceX+"/pages/"+id+"/sharing", pageGeneral("signedIn")).want(t, 200, ""))
+		otto := a.addUser("otto", pw, "member")
+		otto.openLink(link, key).want(t, 200, "")
+		otto.do("GET", sharedPath(f.spaceX, id, ""), nil).want(t, 200, "")
+		f.moved(t, f.root, f.spaceX, f.tenB, map[string]any{"owner": f.userBoth})
+		otto.do("GET", sharedPath(f.spaceX, id, ""), nil).want(t, 404, "not_found")
+		otto.openLink(link, key).want(t, 404, "not_found")
+		for _, table := range []string{"page_sharing", "share_links", "page_openers"} {
+			if n := rowCount(t, a, `SELECT COUNT(*) FROM `+table); n != 0 {
+				t.Errorf("%s: %d rows", table, n)
+			}
+		}
 	})
 }

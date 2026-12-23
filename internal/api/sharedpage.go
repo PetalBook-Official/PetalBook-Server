@@ -409,6 +409,14 @@ func (s *server) sharedText(ctx context.Context, c *call, sp *space.Space, p *sp
 			}
 			return ""
 		},
+		File: func(rel string) bool {
+			f, _, err := sp.OpenFile(rel)
+			if err != nil {
+				return false
+			}
+			f.Close()
+			return true
+		},
 		Code: func(target string) string {
 			m := hmac.New(sha256.New, s.sharedPages.codeKey)
 			m.Write([]byte(spaceID + "\x00" + target))
