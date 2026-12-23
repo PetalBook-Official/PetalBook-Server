@@ -121,28 +121,33 @@ func TestALeftoverIsOnlyForTheSamePersonAndName(t *testing.T) {
 	})
 }
 
-// At the site's target two tenants' names can fold to the same repository name.
+// At the site's target two tenants' names can fold to the same repository name,
+// and a person can be in both: a leftover is for a try in the same tenant.
 func TestALeftoverOfOneTenantIsNotUsedByAnother(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f, _, _ := siteFx(t, a)
 		a.fake.AppPerms = creationOnly()
-		for _, x := range [][2]string{{f.tenA, "tmp-a"}, {f.tenB, "acme-labs"}, {f.tenA, "acme"}} {
-			if _, err := a.st.Q().Exec(t.Context(), `UPDATE tenants SET slug = ? WHERE id = ?`, x[1], x[0]); err != nil {
-				t.Fatal(err)
-			}
-		}
+		full := "storage-gh/" + siteSlug(t, f) + "-layoffs"
 		a.fake.FailCreate = noAssets
-		mkAtSite(f.memA, "Labs: Layoffs").want(t, 502, "")
+		mkAtSite(f.memB, "Layoffs").want(t, 502, "")
 		a.fake.FailCreate = nil
 		left := f.root.do("GET", sitePath, nil).want(t, 200, "").body["target"].(map[string]any)["leftovers"].([]any)
-		if len(left) != 1 || left[0].(map[string]any)["fullName"] != "storage-gh/acme-labs-layoffs" {
+		if len(left) != 1 || left[0].(map[string]any)["fullName"] != full {
 			t.Fatalf("the site's administrator is told %v", left)
 		}
-		a.clock.Advance(time.Hour)
-		id := mkAtSite(f.memB, "Layoffs").want(t, 201, "").body["id"].(string)
-		if n := f.countOf(`SELECT COUNT(*) FROM remotes WHERE space_id = '` + id + `' AND url LIKE '%/storage-gh/acme-labs-layoffs.git'`); n != 0 {
+		exec1(t, a, `UPDATE storage_target_repos SET tenant_id = ? WHERE state = 'left'`, f.tenA)
+		follows := func() int {
+			a.clock.Advance(time.Hour)
+			id := mkAtSite(f.memB, "Layoffs").want(t, 201, "").body["id"].(string)
+			return f.countOf(`SELECT COUNT(*) FROM remotes WHERE space_id = '` + id + `' AND url LIKE '%/` + full + `.git'`)
+		}
+		if follows() != 0 || f.countOf(`SELECT COUNT(*) FROM storage_target_repos WHERE state = 'left' AND tenant_id = '`+f.tenA+`'`) != 1 {
 			t.Fatal("a space took another tenant's leftover")
+		}
+		exec1(t, a, `UPDATE storage_target_repos SET tenant_id = ? WHERE state = 'left'`, f.tenB)
+		if follows() != 1 {
+			t.Fatal("nothing but the tenant kept it from being used")
 		}
 	})
 }

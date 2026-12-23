@@ -130,7 +130,7 @@ func (f *Fake) serveRefs(w http.ResponseWriter, r *http.Request, p principal, se
 	if len(seg) > 5 {
 		ref = "refs/" + strings.Join(seg[5:], "/")
 	}
-	if seg[4] == "refs" && r.Method != http.MethodGet && f.RefChange != nil {
+	if (seg[4] == "refs" || seg[4] == "commits") && r.Method != http.MethodGet && f.RefChange != nil {
 		if st := f.RefChange(r.Method, full, ref); st != 0 {
 			apiError(w, st, "Protected branch update failed.")
 			return

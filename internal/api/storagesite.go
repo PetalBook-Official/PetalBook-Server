@@ -113,9 +113,12 @@ func (s *server) siteTargets(c *call, warnings []string) (*siteTargetResp, []sit
 type toDeleteResp struct {
 	Target     string `json:"target"`
 	Repository string `json:"repository"`
-	URL        string `json:"url"`
-	Role       string `json:"role"`
-	Space      string `json:"space"`
+	// RepositoryID is what the platform knows it by: Repository is its name when
+	// it was last looked at, and another may have that name by now.
+	RepositoryID int64  `json:"repositoryId"`
+	URL          string `json:"url"`
+	Role         string `json:"role"`
+	Space        string `json:"space"`
 	// Why it should go: purged or moved_out.
 	Why   string `json:"why"`
 	Since string `json:"since"`
@@ -133,7 +136,7 @@ func (s *server) siteToDelete(c *call) ([]toDeleteResp, error) {
 	}
 	out := []toDeleteResp{}
 	for _, r := range all {
-		w := toDeleteResp{Target: r.TargetID, Repository: r.FullName, URL: r.URL, Role: r.Role, Space: r.SpaceID, Why: r.Why, Since: rfc3339(r.BehindAt), Reason: r.Reason, NextLook: rfc3339(r.TryAt)}
+		w := toDeleteResp{Target: r.TargetID, Repository: r.FullName, RepositoryID: r.RepoID, URL: r.URL, Role: r.Role, Space: r.SpaceID, Why: r.Why, Since: rfc3339(r.BehindAt), Reason: r.Reason, NextLook: rfc3339(r.TryAt)}
 		if !r.EmptiedAt.IsZero() {
 			at := rfc3339(r.EmptiedAt)
 			w.EmptiedAt = &at
@@ -216,6 +219,7 @@ func (s *server) sitePutStorageTarget(c *call) {
 	now := s.now()
 	var row store.StorageTarget
 	var replaced string
+	again := false // a target that was there before goes on
 	err = s.opt.Store.Tx(ctx, func(q store.Q) error {
 		cur, err := store.InUseStorageTarget(ctx, q, store.SiteOwner)
 		switch {
@@ -241,6 +245,7 @@ func (s *server) sitePutStorageTarget(c *call) {
 				return err
 			}
 		}
+		again, replaced = false, ""
 		row = store.StorageTarget{Owner: store.SiteOwner, ProviderID: svc.ID(), InstallationID: req.Installation, Namespace: res.Account, NamespaceID: res.AccountID,
 			App: "site", State: res.State(), StateError: res.Error, CheckedAt: now, InUse: true, UpdatedBy: c.user().ID, Created: now, Updated: now}
 		if row.State == store.TargetOK {
@@ -252,11 +257,28 @@ func (s *server) sitePutStorageTarget(c *call) {
 				row.State, row.StateError = store.TargetBroken, gone
 			}
 		}
-		if cur != nil && cur.ProviderID == row.ProviderID && cur.InstallationID == row.InstallationID {
-			row.ID, row.Created = cur.ID, cur.Created
-			return store.PutStorageTarget(ctx, q, row)
+		// The same organisation as before, by its account's id: the target goes on,
+		// with all it has on record, whatever installation reaches it now.
+		same, err := store.RebindSiteTargets(ctx, q, svc.ID(), res.AccountID, res.Account, req.Installation, now)
+		if err != nil {
+			return err
 		}
-		if cur != nil {
+		if same != "" {
+			t, err := store.GetStorageTarget(ctx, q, same)
+			if err != nil {
+				return err
+			}
+			row.ID, row.Created = t.ID, t.Created
+			if row.State == store.TargetOK {
+				if err := store.RestoreTargetAccessLost(ctx, q, same, now); err != nil {
+					return err
+				}
+				again = true
+			}
+		} else if cur != nil && cur.ProviderID == row.ProviderID && cur.InstallationID == row.InstallationID {
+			row.ID, row.Created = cur.ID, cur.Created
+		}
+		if cur != nil && cur.ID != row.ID {
 			// Another one: the old stays while spaces, or what is left of them (a
 			// space in the recycle bin, repositories a move left behind), are on it.
 			replaced = cur.ID
@@ -274,7 +296,9 @@ func (s *server) sitePutStorageTarget(c *call) {
 				return err
 			}
 		}
-		row.ID = store.NewRowID(now)
+		if row.ID == "" {
+			row.ID = store.NewRowID(now)
+		}
 		return store.PutStorageTarget(ctx, q, row)
 	})
 	if errors.Is(err, errNotSite) { // held by someone meanwhile
@@ -285,6 +309,9 @@ func (s *server) sitePutStorageTarget(c *call) {
 	if err != nil {
 		s.failTargetWrite(c.w, err)
 		return
+	}
+	if again {
+		s.spaces.ConnectionFixed("") // its spaces that lost access are fetched again at once
 	}
 	d := map[string]any{"action": "set", "target": row.ID, "installation": row.InstallationID, "owner": row.Namespace, "state": row.State}
 	if row.StateError != "" {

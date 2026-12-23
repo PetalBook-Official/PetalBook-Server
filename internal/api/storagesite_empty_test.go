@@ -215,12 +215,17 @@ func TestARepositoryThatDoesNotMatchIsNeverEmptied(t *testing.T) {
 		{"its space is live again", "", func(t *testing.T, a *acc, f *tenFx, sid, _ string) {
 			live := mkServerSpace(t, f.memB, "Back")
 			exec1(t, a, `UPDATE storage_target_repos SET space_id = ? WHERE space_id = ?`, live, sid)
-		}, "gone"},
+		}, "in_use"},
+		{"a space follows its address, without its id", "", func(t *testing.T, a *acc, f *tenFx, _, full string) {
+			s := mkServerSpace(t, f.memB, "Address")
+			followRepo(t, a, s, full)
+			exec1(t, a, `UPDATE remotes SET repo_id = 0, url = ? WHERE space_id = ?`, a.fake.URL+"/"+full+".git", s)
+		}, "in_use"},
 		{"its space is in the recycle bin", "", func(t *testing.T, a *acc, f *tenFx, sid, _ string) {
 			s := mkServerSpace(t, f.memB, "Bin")
 			f.root.do("DELETE", "/api/admin/spaces/"+s, nil).want(t, 200, "")
 			exec1(t, a, `UPDATE storage_target_repos SET space_id = ? WHERE space_id = ?`, s, sid)
-		}, "gone"},
+		}, "in_use"},
 		{"it is at a target of an organisation here", "", func(t *testing.T, a *acc, f *tenFx, _, _ string) {
 			exec1(t, a, `UPDATE storage_targets SET owner = ?`, f.tenB)
 		}, "unlisted"},
@@ -437,7 +442,7 @@ func TestAProtectedBranchIsReported(t *testing.T) {
 			due(t, a)
 			sweep(t, a)
 		}
-		protect = ""
+		protect = "nothing"
 		due(t, a)
 		sweep(t, a)
 		emptied(t, a, full)
@@ -492,6 +497,9 @@ func TestWhatAMoveLeftBehindIsEmptiedAfterItsDays(t *testing.T) {
 		ageBehind(t, a, time.Duration(a.mgr.RecycleDays(t.Context())+1)*24*time.Hour)
 		sweep(t, a)
 		emptied(t, a, full)
+		if m := rg(t, a.fake.BareDir(full), "log", "--format=%s", "main"); m != "PetalBook: the content was removed: space "+sid+" is no longer stored here" {
+			t.Fatalf("it says %q", m)
+		}
 		if e := toDelete(t, f)[full]; e["why"] != "moved_out" || e["emptiedAt"] == nil {
 			t.Fatalf("%v", e)
 		}

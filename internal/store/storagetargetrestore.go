@@ -59,3 +59,21 @@ func RestoreInstallationAccessLost(ctx context.Context, q Q, provider string, id
 	})
 	return ids, err
 }
+
+// RestoreTargetAccessLost does the same for every remote at one target of the
+// site, whatever tenant its space is in: the target is reached again, by another
+// installation maybe.
+func RestoreTargetAccessLost(ctx context.Context, q Q, targetID string, now time.Time) error {
+	return atomically(ctx, q, func(q Q) error {
+		// The spaces first: which they are is read from the remotes as they were.
+		if _, err := q.Exec(ctx, `UPDATE spaces SET remote_state = ? WHERE remote_state = ?
+			AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.target_id = ? AND r.state = ? AND r.error_kind = ?)
+			AND NOT EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.role = 'content' AND r.state = ? AND NOT (r.target_id = ? AND r.error_kind = ?))`,
+			RemoteOK, RemoteError, targetID, RemoteError, AccessLost, RemoteError, targetID, AccessLost); err != nil {
+			return err
+		}
+		_, err := q.Exec(ctx, `UPDATE remotes SET state = ?, error_kind = '', last_error = '', updated = ? WHERE target_id = ? AND state = ? AND error_kind = ?`,
+			RemoteOK, ms(now), targetID, RemoteError, AccessLost)
+		return err
+	})
+}

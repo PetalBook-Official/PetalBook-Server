@@ -191,6 +191,7 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 	fail := func(r *connections.ListedRepo, code, why string) {
 		p.Fail(store.JobFailure{ID: r.FullName, Error: why, Code: code})
 	}
+	recorded := map[int64]bool{}
 	byID := map[string]*pair{}
 	var order []string
 	for i := range listed {
@@ -203,14 +204,23 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 			continue // a repository of another kind, or a copy that took the description
 		}
 		// One whose space was purged here, or that the server let go, is no
-		// space to make again.
-		rec, err := store.GetTargetRepo(ctx, q, t.ID, r.ID)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
+		// space to make again; nor is what a failed try left, which may be a copy.
+		over, left, recs, err := onRecord(ctx, q, t.ProviderID, r.ID)
+		if err != nil {
 			return res, err
 		}
-		if rec != nil && notRebuilt(rec.State) {
+		if over {
 			continue
 		}
+		if left {
+			if empty, err := holdsNothing(ctx, so, plan, r); err != nil {
+				fail(r, "unreadable", errText(err))
+			} else if !empty {
+				fail(r, "leftover", "a creation or a move that did not finish left it here: no space is made of it")
+			}
+			continue
+		}
+		recorded[r.ID] = recs > 0
 		if !id.assets {
 			var empty bool
 			if id, empty, err = m.identityInRepo(ctx, so, plan, r, id); err != nil {
@@ -275,7 +285,7 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 		}
 		pr := byID[sid]
 		p.Item(pr.content[0].FullName)
-		made, err := m.rebuildOne(ctx, t, admin, sid, pr.id, &pr.content[0].Repo, assetsOf(pr.assets))
+		made, err := m.rebuildOne(ctx, t, admin, sid, pr.id, &pr.content[0].Repo, assetsOf(pr.assets), recorded)
 		if err != nil {
 			p.Fail(store.JobFailure{ID: pr.content[0].FullName, Error: errText(err)})
 			continue
@@ -301,10 +311,29 @@ func repoNames(lists ...[]*connections.ListedRepo) string {
 	return strings.Join(out, ", ")
 }
 
-// notRebuilt says whether the record of a repository, in this state, is of one
-// whose space is gone for good.
-func notRebuilt(state string) bool {
-	return state == store.TargetRepoBehind || state == store.TargetRepoReleased || state == store.TargetRepoWaiting
+// onRecord is what the site's targets have on record of a repository, by its
+// id: over says that its space is gone for good, or left it; left that a
+// creation or a move that did not finish made it; n is how many records it has.
+func onRecord(ctx context.Context, q store.Q, provider string, repoID int64) (over, left bool, n int, err error) {
+	recs, err := store.SiteTargetRepos(ctx, q, provider, repoID)
+	for _, r := range recs {
+		switch r.State {
+		case store.TargetRepoBehind, store.TargetRepoReleased, store.TargetRepoWaiting:
+			over = true
+		case store.TargetRepoMade, store.TargetRepoLeft:
+			left = true
+		}
+	}
+	return over, left, len(recs), err
+}
+
+// holdsNothing says whether a repository has no commit, or was emptied.
+func holdsNothing(ctx context.Context, so connections.SiteOrg, plan *connections.Plan, r *connections.ListedRepo) (bool, error) {
+	h, err := so.OrgRepoHead(ctx, plan, &r.Repo)
+	if err != nil {
+		return false, fmt.Errorf("the repository could not be read: %w", err)
+	}
+	return !h.Others && (h.None || h.Blank && strings.HasPrefix(h.Message, emptiedPrefix)), nil
 }
 
 // emptiedBefore says whether the server took a repository's content away: its
@@ -356,9 +385,12 @@ func (m *Manager) identityInRepo(ctx context.Context, so connections.SiteOrg, pl
 	return id, false, nil
 }
 
+var errRebuildOverrun = errors.New("the space or its repositories changed on the server while they were read")
+
 // rebuildOne makes the space spaceID again from its repository, owned by the
-// administrator. Nothing stays on the server unless every step worked.
-func (m *Manager) rebuildOne(ctx context.Context, t *store.StorageTarget, admin *store.User, spaceID string, id repoIdentity, repo, arepo *connections.Repo) (*RebuiltSpace, error) {
+// administrator. Nothing stays on the server unless every step worked. recorded
+// says which of the repositories were on record when they were listed.
+func (m *Manager) rebuildOne(ctx context.Context, t *store.StorageTarget, admin *store.User, spaceID string, id repoIdentity, repo, arepo *connections.Repo, recorded map[int64]bool) (*RebuiltSpace, error) {
 	q := m.opt.Store.Q()
 	gh, err := m.provider(t.ProviderID)
 	if err != nil {
@@ -458,6 +490,26 @@ func (m *Manager) rebuildOne(ctx context.Context, t *store.StorageTarget, admin 
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.LockProvider(ctx, q, t.ProviderID); err != nil {
 			return err
+		}
+		// Reading took its time, and this look is the one that counts. The space
+		// first: a purge writes down what becomes of the repositories before the
+		// space is gone from the recycle bin.
+		if known, err := store.SpaceKnown(ctx, q, spaceID); err != nil {
+			return err
+		} else if known {
+			return errRebuildOverrun
+		}
+		for _, r := range []*connections.Repo{repo, arepo} {
+			if r == nil {
+				continue
+			}
+			over, left, n, err := onRecord(ctx, q, t.ProviderID, r.ID)
+			if err != nil {
+				return err
+			}
+			if over || left || recorded[r.ID] && n == 0 {
+				return errRebuildOverrun
+			}
 		}
 		if err := store.InsertSpace(ctx, q, tenantID, spaceID, stg.Name(), "", inbox, now); err != nil {
 			return err

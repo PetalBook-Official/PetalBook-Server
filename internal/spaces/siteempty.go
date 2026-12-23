@@ -10,16 +10,17 @@ package spaces
 //     site's administrators see until somebody has deleted it on GitHub.
 //
 // Taking the content away cannot be undone either. Before it, and before a
-// waiting repository is deleted, sameRepo asks GitHub what is there: the
-// repository with the recorded id, in the site's organisation, made by this
-// server, and naming the space the record names; and no space, live or in the
-// recycle bin, may have anything to do with it. Where one of these fails the
-// repository is not touched, and the list says why.
+// waiting repository is deleted, lookSiteRepo and sameRepo ask GitHub what is
+// there: the repository with the recorded id, in the account with the recorded
+// id, made by this server, and naming the space the record names; and no space,
+// live or in the recycle bin, may have anything to do with it. Where one of
+// these fails the repository is not touched, it goes on waiting and the list
+// says why: only a space that has the repository, by its id, takes it off the
+// list.
 
 import (
 	"context"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +40,7 @@ const (
 	waitNotOurs      = "not_ours"      // its description is not one this server writes
 	waitOtherSpace   = "other_space"   // it does not say it is of the space it was recorded for
 	waitChanged      = "changed"       // it was emptied, and has content again
+	waitInUse        = "in_use"        // a space here may need it, and does not name its id
 )
 
 const (
@@ -57,7 +59,10 @@ const (
 // emptiedPrefix begins the message of the commit an emptied repository is on.
 const emptiedPrefix = "PetalBook: the content was removed: space "
 
-func emptiedMessage(spaceID string) string { return emptiedPrefix + spaceID + " was deleted" }
+// emptiedMessage is true of a space that was deleted and of one that moved.
+func emptiedMessage(spaceID string) string {
+	return emptiedPrefix + spaceID + " is no longer stored here"
+}
 
 func waitPause(tries int) time.Duration {
 	d := waitFirstRetry
@@ -197,13 +202,20 @@ func (m *Manager) tendWaitingRepo(ctx context.Context, r store.SiteRepo, asked b
 	if err != nil {
 		return false, failed(err)
 	}
-	free, err := m.nobodysRepo(ctx, r)
-	switch {
-	case errors.Is(err, errItemBusy):
+	if t.Owner != store.SiteOwner || !m.githubProvider(t.ProviderID) {
 		return false, nil
+	}
+	if r.Why != whyMovedOut {
+		// The purge that left it waiting may not be over.
+		if busy, err := store.SpaceItemBusy(ctx, q, r.SpaceID); err != nil || busy {
+			return false, err
+		}
+	}
+	has, err := store.SiteRepoPointedTo(ctx, q, r, "", "", "")
+	switch {
 	case err != nil:
 		return false, err
-	case !free:
+	case has == store.PointedByID:
 		return false, store.ReleaseBehindRepo(ctx, q, r.TargetID, r.RepoID)
 	}
 	if err := m.takeOutbound(ctx, r.TenantID); err != nil {
@@ -211,21 +223,35 @@ func (m *Manager) tendWaitingRepo(ctx context.Context, r store.SiteRepo, asked b
 	}
 	wctx, cancel := context.WithTimeout(ctx, emptyTimeout)
 	defer cancel()
-	plan := sitePlan(t)
-	look, err := so.LookRepo(wctx, plan, r.RepoID)
-	if err != nil {
+	look, plan, ours, err := m.lookSiteRepo(wctx, so, t, &r)
+	switch {
+	case err != nil:
 		return false, failed(err)
-	}
-	if look.Gone {
-		if look.Unsure && !asked {
-			return false, wait(waitUnreachable, 0, waitLookEvery)
+	case look.Gone && look.Unsure && (!asked || r.EmptiedAt.IsZero()):
+		// Its content may be there still, out of the installation's reach.
+		return false, wait(waitUnreachable, 0, waitLookEvery)
+	case look.Gone:
+		if err := store.ForgetTargetRepo(context.WithoutCancel(ctx), q, r.TargetID, r.RepoID); err != nil {
+			return false, err
 		}
-		return false, store.ForgetTargetRepo(ctx, q, r.TargetID, r.RepoID)
+		if r.EmptiedAt.IsZero() {
+			// Somebody deleted it, or took it to another account with all it has.
+			m.auditSiteRepo(ctx, "space_repo_gone", r, r.TenantID, r.Why)
+		}
+		return false, nil
+	case !ours:
+		return false, wait(waitMoved, 0, waitLookEvery)
+	}
+	switch reason, err := m.mayBeNeeded(ctx, t, r); {
+	case err != nil:
+		return false, err
+	case reason != "":
+		return false, wait(reason, 0, waitLookEvery)
 	}
 	if !look.Administration && !r.EmptiedAt.IsZero() {
 		return false, wait("", 0, waitLookEvery) // what was emptied is not touched again
 	}
-	blank, reason, err := m.sameRepo(wctx, so, plan, t, r, look)
+	blank, reason, err := m.sameRepo(wctx, so, plan, r, look)
 	switch {
 	case err != nil:
 		return false, failed(err)
@@ -247,8 +273,11 @@ func (m *Manager) tendWaitingRepo(ctx context.Context, r store.SiteRepo, asked b
 			return false, wait(r.Reason, r.Tries, 0)
 		}
 		// GitHub took its time: the last look at who may need it.
-		if free, err := m.nobodysRepo(ctx, r); err != nil || !free {
+		switch reason, err := m.mayBeNeeded(ctx, t, r); {
+		case err != nil:
 			return false, err
+		case reason != "":
+			return false, wait(reason, 0, waitLookEvery)
 		}
 		if err := so.EmptyOrgRepo(wctx, plan, look.Repo, emptiedMessage(r.SpaceID)); err != nil {
 			return false, failed(err)
@@ -264,50 +293,35 @@ func (m *Manager) tendWaitingRepo(ctx context.Context, r store.SiteRepo, asked b
 	return false, wait("", 0, waitLookEvery)
 }
 
-// errItemBusy: the purge that left the repository waiting is not over.
-var errItemBusy = errors.New("the space's item in the recycle bin is not at rest")
-
-// nobodysRepo says whether nothing on this server has to do with a waiting
-// repository any more: no space follows it, and one that was purged is neither
-// live nor in the recycle bin.
-func (m *Manager) nobodysRepo(ctx context.Context, r store.SiteRepo) (bool, error) {
+// mayBeNeeded says why a waiting repository is left alone for the sake of a
+// space on this server ("" when nothing here has to do with it): a space points
+// to it, or the space that was purged is here again, live or in the recycle bin.
+func (m *Manager) mayBeNeeded(ctx context.Context, t store.StorageTarget, r store.SiteRepo) (string, error) {
 	q := m.opt.Store.Q()
-	t, err := store.GetStorageTarget(ctx, q, r.TargetID)
-	if err != nil {
-		return false, err
-	}
-	owner, name, ok := strings.Cut(r.FullName, "/")
-	if t.Owner != store.SiteOwner || !m.githubProvider(t.ProviderID) || !ok || !strings.EqualFold(owner, t.Namespace) || r.SpaceID == "" {
-		return false, nil
+	if r.SpaceID == "" {
+		return waitOtherSpace, nil
 	}
 	if r.Why != whyMovedOut {
-		busy, err := store.SpaceItemBusy(ctx, q, r.SpaceID)
-		if err != nil {
-			return false, err
-		}
-		if busy {
-			return false, errItemBusy
-		}
 		if known, err := store.SpaceKnown(ctx, q, r.SpaceID); err != nil || known {
-			return false, err
+			return waitInUse, err
 		}
 	}
-	p, err := m.provider(t.ProviderID)
+	url, err := m.repoURL(t, r)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	pointed, err := store.SiteRepoPointedTo(ctx, q, r, p.RepoURL(owner, name), "", "")
-	return !pointed && err == nil, err
+	pointed, err := store.SiteRepoPointedTo(ctx, q, r, url, "", "")
+	if err != nil || pointed != store.NotPointed {
+		return waitInUse, err // one that names its id takes it off the list at the next look
+	}
+	return "", nil
 }
 
-// sameRepo compares what GitHub has with the record; reason is "" when all of
+// sameRepo compares what a repository of the site's account says of itself with
+// the record; reason is "" when all of
 // it matches. blank is a repository with nothing in it: it was emptied, or
 // nothing was ever pushed there.
-func (m *Manager) sameRepo(ctx context.Context, so connections.SiteOrg, plan *connections.Plan, t store.StorageTarget, r store.SiteRepo, look *connections.RepoLook) (blank bool, reason string, err error) {
-	if look.Repo == nil || look.Repo.ID != r.RepoID || !strings.EqualFold(look.Repo.Owner, t.Namespace) ||
-		t.NamespaceID != "" && strconv.FormatInt(look.OwnerID, 10) != t.NamespaceID {
-		return false, waitMoved, nil
-	}
+func (m *Manager) sameRepo(ctx context.Context, so connections.SiteOrg, plan *connections.Plan, r store.SiteRepo, look *connections.RepoLook) (blank bool, reason string, err error) {
 	said, ok := identityOfDescription(look.Description)
 	if !ok || said.assets != (r.Role == store.RoleAssets) {
 		return false, waitNotOurs, nil
@@ -352,7 +366,16 @@ func (m *Manager) sameRepo(ctx context.Context, so connections.SiteOrg, plan *co
 
 func waitReason(err error) string {
 	var ce *connections.Error
-	if errors.As(err, &ce) {
+	switch {
+	case errors.Is(err, errSiteRepoRefused):
+		return waitMoved
+	case errors.Is(err, errSiteRepoInUse):
+		return waitInUse
+	case errors.Is(err, errSiteRepoGone):
+		return waitUnreachable
+	case errors.Is(err, errNoAdministration):
+		return ""
+	case errors.As(err, &ce):
 		switch ce.Code {
 		case connections.CodeRefRefused:
 			return waitProtected

@@ -296,7 +296,7 @@ func (m *Manager) makeTargetRepo(ctx context.Context, gh connections.Provider, t
 		repo, err = gh.CreateRepo(ctx, tgt.plan, spec)
 		var ce *connections.Error
 		if err != nil && errors.As(err, &ce) && ce.Code == connections.CodeNameTaken {
-			left, lerr := m.reuseTargetRepo(ctx, gh, tgt, tenant, spec, role)
+			left, lerr := m.reuseTargetRepo(ctx, gh, tgt, tenant, spec, tgt.movingSpace(spaceID), role)
 			if lerr != nil {
 				return nil, lerr
 			}
@@ -314,13 +314,24 @@ func (m *Manager) makeTargetRepo(ctx context.Context, gh connections.Provider, t
 	}
 	// It exists now: on the list before anything else can fail.
 	m.holdRepo(tgt, repo.ID)
-	rec := store.TargetRepo{TargetID: tgt.t.ID, RepoID: repo.ID, FullName: repo.FullName, Role: role, SpaceID: "", State: store.TargetRepoMade, Created: m.opt.Now(),
+	rec := store.TargetRepo{TargetID: tgt.t.ID, RepoID: repo.ID, FullName: repo.FullName, Role: role, SpaceID: tgt.movingSpace(spaceID), State: store.TargetRepoMade, Created: m.opt.Now(),
 		MadeBy: tgt.plan.UserID, TenantID: tenant, SpaceName: tgt.spaceName, ByHand: tgt.newSpace && namedByID(spec.Name, spaceID)}
 	if perr := store.PutTargetRepo(ctx, m.opt.Store.Q(), rec); perr != nil {
 		m.dropMadeRepo(ctx, gh, tgt, tenant, repo)
 		return nil, perr
 	}
 	return repo, nil
+}
+
+// movingSpace is the space a repository made or taken for this try is recorded
+// with: a move's, since the repository may come to hold all the space has before
+// the space follows it, and a purge must find it. A creation's is "": its space
+// is not there yet, and never is when it fails.
+func (a *atTarget) movingSpace(spaceID string) string {
+	if a.newSpace {
+		return ""
+	}
+	return spaceID
 }
 
 // namedByID says whether a repository's name holds the space's id (whole, or its
@@ -378,9 +389,11 @@ func (m *Manager) heldRepoIDs() []int64 {
 // reuseTargetRepo is the repository at the name the spec asks for when the
 // target lists it as left by a failed try of the same person, in the same
 // tenant, for a space of the same name, it is still empty, no space follows it
-// and nothing is working on it; nil when there is none. Taking it off the list
+// and nothing is working on it; nil when there is none. One that a move left
+// says which space it is of, in its description and its record: only a move of
+// that space (moving, "" for a creation) takes it. Taking it off the list
 // makes it this try's alone.
-func (m *Manager) reuseTargetRepo(ctx context.Context, gh connections.Provider, tgt *atTarget, tenant string, spec connections.NewRepoSpec, role string) (*connections.Repo, error) {
+func (m *Manager) reuseTargetRepo(ctx context.Context, gh connections.Provider, tgt *atTarget, tenant string, spec connections.NewRepoSpec, moving, role string) (*connections.Repo, error) {
 	ru, ok := gh.(connections.RepoReuser)
 	if !ok {
 		return nil, nil
@@ -392,7 +405,8 @@ func (m *Manager) reuseTargetRepo(ctx context.Context, gh connections.Provider, 
 	}
 	for _, l := range left {
 		if l.ByHand || l.Role != role || !strings.EqualFold(l.FullName, tgt.plan.Owner+"/"+spec.Name) ||
-			l.MadeBy == "" || l.MadeBy != tgt.plan.UserID || l.TenantID != tenant || l.SpaceName != tgt.spaceName {
+			l.MadeBy == "" || l.MadeBy != tgt.plan.UserID || l.TenantID != tenant || l.SpaceName != tgt.spaceName ||
+			l.SpaceID != "" && l.SpaceID != moving {
 			continue
 		}
 		if !m.holdRepo(tgt, l.RepoID) {
@@ -415,7 +429,7 @@ func (m *Manager) reuseTargetRepo(ctx context.Context, gh connections.Provider, 
 			}
 			continue
 		}
-		inUse, err := store.RepoInUse(ctx, q, tgt.t.ProviderID, repo.ID, gh.RepoURL(repo.Owner, repo.Name), "", "")
+		inUse, err := store.RepoInUse(ctx, q, tgt.t.ProviderID, repo.ID, gh.RepoURL(repo.Owner, repo.Name), moving, "")
 		if err != nil || inUse {
 			return nil, err
 		}

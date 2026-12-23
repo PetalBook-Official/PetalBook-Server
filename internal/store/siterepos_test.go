@@ -136,15 +136,15 @@ func TestWhatPointsToARepositoryOfTheSiteIsFoundByIdAddressAndRecycleBin(t *test
 		if err := store.PutTargetRepo(ctx, q, mine.TargetRepo); err != nil {
 			t.Fatal(err)
 		}
-		pointed := func(except, item string) bool {
+		pointed := func(except, item string) store.Pointed {
 			t.Helper()
-			ok, err := store.SiteRepoPointedTo(ctx, q, mine, url, except, item)
+			is, err := store.SiteRepoPointedTo(ctx, q, mine, url, except, item)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return ok
+			return is
 		}
-		if pointed("S1", "") {
+		if pointed("S1", "") != store.NotPointed {
 			t.Fatal("its own record points to it")
 		}
 		put := func(space, u string, id int64) {
@@ -155,25 +155,25 @@ func TestWhatPointsToARepositoryOfTheSiteIsFoundByIdAddressAndRecycleBin(t *test
 		}
 		// By id (the address is something else), then by address alone, in another spelling.
 		put("S2", "https://github.com/renamed/elsewhere.git", 7)
-		if !pointed("S1", "") {
+		if pointed("S1", "") != store.PointedByID {
 			t.Fatal("a remote with its id does not point to it")
 		}
 		put("S2", "git@GitHub.com:Org/Notes", 0)
-		if !pointed("S1", "") {
+		if pointed("S1", "") != store.PointedByAddress {
 			t.Fatal("a remote at its address does not point to it")
 		}
 		put("S2", "https://github.com/org/other.git", 8)
-		if pointed("S1", "") {
+		if pointed("S1", "") != store.NotPointed {
 			t.Fatal("a remote of another repository points to it")
 		}
 		// The same repository kept for another space.
 		if err := store.PutTargetRepo(ctx, q, store.TargetRepo{TargetID: "SITE", RepoID: 7, FullName: "org/notes", Role: store.RoleContent, SpaceID: "S3", State: store.TargetRepoUsed, Created: now}); err != nil {
 			t.Fatal(err)
 		}
-		if !pointed("S1", "") {
+		if pointed("S1", "") != store.PointedByID {
 			t.Fatal("another space's record does not point to it")
 		}
-		if pointed("S3", "") {
+		if pointed("S3", "") != store.NotPointed {
 			t.Fatal("the space's own record points to it")
 		}
 		if err := store.PutTargetRepo(ctx, q, mine.TargetRepo); err != nil {
@@ -190,10 +190,14 @@ func TestWhatPointsToARepositoryOfTheSiteIsFoundByIdAddressAndRecycleBin(t *test
 			t.Fatal(err)
 		}
 		item := res.Item.ID
-		if !pointed("S1", "") {
+		if pointed("S1", "") != store.PointedByID {
 			t.Fatal("a space in the recycle bin does not point to it")
 		}
-		if pointed("S1", item) {
+		// By its id alone, whatever it is called by now.
+		if is, err := store.SiteRepoPointedTo(ctx, q, mine, "https://github.com/org/renamed.git", "S1", ""); err != nil || is != store.PointedByID {
+			t.Fatalf("renamed: %v, %v", is, err)
+		}
+		if pointed("S1", item) != store.NotPointed {
 			t.Fatal("the item being purged points to it")
 		}
 	})

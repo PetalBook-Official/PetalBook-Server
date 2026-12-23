@@ -29,9 +29,11 @@ type TargetRepo struct {
 	RepoID   int64
 	FullName string
 	Role     string // RoleContent or RoleAssets
-	SpaceID  string
-	State    string
-	Created  time.Time
+	// SpaceID is the space that has it, had it, or whose move made or took it; ""
+	// for a repository a creation made.
+	SpaceID string
+	State   string
+	Created time.Time
 	// MadeBy, TenantID and SpaceName are who made it, in which tenant and for a
 	// space of which name: the only try that may use it again when it is left.
 	MadeBy, TenantID, SpaceName string
@@ -111,6 +113,12 @@ func ClaimLeftTargetRepo(ctx context.Context, q Q, targetID string, repoID int64
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// RenameTargetRepo records the name a repository has now.
+func RenameTargetRepo(ctx context.Context, q Q, targetID string, repoID int64, fullName string) error {
+	_, err := q.Exec(ctx, `UPDATE storage_target_repos SET full_name = ? WHERE target_id = ? AND repo_id = ?`, fullName, targetID, repoID)
+	return err
 }
 
 // ReleaseTargetRepos marks the repositories of a space purged as released.

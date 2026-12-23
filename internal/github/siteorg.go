@@ -266,8 +266,10 @@ func (s *Service) OrgRepoHead(ctx context.Context, p *connections.Plan, repo *co
 }
 
 // EmptyOrgRepo takes the content of a repository away (see
-// connections.SiteOrg). The default branch is last: until then the repository
-// still says which space it is of, so that a run cut short can be taken up.
+// connections.SiteOrg). The commit it ends on is made first: where GitHub refuses
+// that, the repository stays whole. The default branch is last: until then the
+// repository still says which space it is of, so that a run cut short can be
+// taken up.
 func (s *Service) EmptyOrgRepo(ctx context.Context, p *connections.Plan, repo *connections.Repo, message string) error {
 	token, owner, name, branch, err := s.oneRepo(ctx, p, repo, "write")
 	if err != nil {
@@ -290,6 +292,16 @@ func (s *Service) EmptyOrgRepo(ctx context.Context, p *connections.Plan, repo *c
 			return nil
 		}
 		return s.siteErr(err)
+	}
+	was, err := s.headOf(ctx, token, owner, name, branch, refs)
+	if err != nil || was.None {
+		return err
+	}
+	sha := ""
+	if !was.Blank {
+		if sha, err = s.c.CreateBlankCommit(ctx, token, owner, name, message, s.opt.Now()); err != nil {
+			return s.siteErr(err)
+		}
 	}
 	head := "refs/heads/" + branch
 	for _, r := range refs {
@@ -324,9 +336,8 @@ func (s *Service) EmptyOrgRepo(ctx context.Context, p *connections.Plan, repo *c
 	if now.None || now.Blank {
 		return nil
 	}
-	sha, err := s.c.CreateBlankCommit(ctx, token, owner, name, message, s.opt.Now())
-	if err != nil {
-		return s.siteErr(err)
+	if sha == "" { // it was blank a moment ago
+		return s.errf(http.StatusConflict, CodeUnavailable, "The repository has other content than before.")
 	}
 	refused = nil
 	if err := change(s.c.ForceRef(ctx, token, owner, name, head, sha)); err != nil {

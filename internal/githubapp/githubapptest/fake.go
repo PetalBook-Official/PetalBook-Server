@@ -299,8 +299,8 @@ type Fake struct {
 	// API (owner and name); a status other than 0 is the answer.
 	FailContents func(owner, name string) int
 	// RefChange, when set, is asked for every change of a branch or tag through
-	// the Git Data API (method, lowercase "owner/name", "refs/..."), before it is
-	// made; a status other than 0 is the answer (a protected branch, a failure).
+	// the Git Data API (method, lowercase "owner/name", "refs/...") and every
+	// commit made through it (the ref is ""), before it is made; a status other than 0 is the answer (a protected branch, a failure).
 	RefChange func(method, full, ref string) int
 	// FailDelete, when set, is asked for every repository deletion (owner and
 	// name); a status other than 0 is the answer, and nothing is deleted.
@@ -1491,7 +1491,11 @@ func (f *Fake) getContents(w http.ResponseWriter, p principal, owner, name, path
 		return
 	}
 	if f.FailContents != nil {
-		if code := f.FailContents(rp.Owner, rp.Name); code != 0 {
+		hook := f.FailContents
+		f.mu.Unlock() // it may ask the fake something, or wait for who does
+		code := hook(rp.Owner, rp.Name)
+		f.mu.Lock()
+		if code != 0 {
 			f.mu.Unlock()
 			apiError(w, code, "The file could not be read.")
 			return
@@ -1563,6 +1567,29 @@ func (f *Fake) DeleteRepo(full string) {
 	defer f.mu.Unlock()
 	if rp := f.repos[strings.ToLower(full)]; rp != nil {
 		f.dropRepoLocked(rp)
+	}
+}
+
+// RenameRepo renames a repository ("owner/name"), or gives it to another
+// account: it keeps its id and all it has.
+func (f *Fake) RenameRepo(from, to string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	owner, name, _ := strings.Cut(to, "/")
+	f.moveRepoLocked(f.repos[strings.ToLower(from)], owner, name)
+}
+
+func (f *Fake) moveRepoLocked(rp *Repo, owner, name string) {
+	old := f.bareDir(rp)
+	delete(f.repos, strings.ToLower(rp.Owner+"/"+rp.Name))
+	rp.Owner, rp.Name = owner, name
+	f.repos[strings.ToLower(owner+"/"+name)] = rp
+	err := os.MkdirAll(filepath.Dir(f.bareDir(rp)), 0o755)
+	if err == nil {
+		err = os.Rename(old, f.bareDir(rp))
+	}
+	if err != nil {
+		f.t.Fatal(err)
 	}
 }
 
@@ -2224,6 +2251,16 @@ func (f *Fake) RenameAccount(oldLogin, newLogin string) {
 	delete(f.accounts, strings.ToLower(oldLogin))
 	a.Login = newLogin
 	f.accounts[strings.ToLower(newLogin)] = a
+	for _, in := range f.installs {
+		if strings.EqualFold(in.Account, oldLogin) {
+			in.Account = newLogin
+		}
+	}
+	for _, r := range f.repos {
+		if strings.EqualFold(r.Owner, oldLogin) {
+			f.moveRepoLocked(r, newLogin, r.Name)
+		}
+	}
 	for _, t := range f.teams {
 		if t.org == strings.ToLower(oldLogin) {
 			t.org = strings.ToLower(newLogin)

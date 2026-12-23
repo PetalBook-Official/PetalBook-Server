@@ -147,7 +147,15 @@ func (m *Manager) credential(id string, r *store.Remote) gitstore.Credential {
 			m.mu.Lock()
 			staging := m.staging[id]
 			m.mu.Unlock()
-			return p.GitToken(ctx, &row, staging)
+			now := row
+			if row.TargetID != "" && row.InstallationID != 0 {
+				// The App may have been installed again since the space was opened: the
+				// target knows by which installation it is reached.
+				if t, err := store.GetStorageTarget(ctx, m.opt.Store.Q(), row.TargetID); err == nil && t.InstallationID != 0 {
+					now.InstallationID = t.InstallationID
+				}
+			}
+			return p.GitToken(ctx, &now, staging)
 		}}
 	}
 	return nil

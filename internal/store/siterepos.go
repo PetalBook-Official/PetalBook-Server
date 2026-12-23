@@ -13,6 +13,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -71,6 +72,19 @@ func ListSiteSpaceRepos(ctx context.Context, q Q, spaceID string) ([]SiteRepo, e
 	return querySiteRepos(ctx, q, `r.space_id = ? AND r.state = ?`, "r.created, r.repo_id", spaceID, TargetRepoUsed)
 }
 
+// ListSitePurgeRepos lists the repositories at a target owned by the site that a
+// purge of the space sees to: the ones it has, and the ones a move of it made or
+// took there and did not hand to it, which may hold all it had.
+func ListSitePurgeRepos(ctx context.Context, q Q, spaceID string) ([]SiteRepo, error) {
+	return querySiteRepos(ctx, q, `r.space_id = ? AND r.space_id <> '' AND r.state IN (?, ?, ?)`, "r.created, r.repo_id", spaceID, TargetRepoUsed, TargetRepoMade, TargetRepoLeft)
+}
+
+// SiteTargetRepos is what the site's targets of the provider have on record of
+// a repository: an organisation that was set as the target twice has two.
+func SiteTargetRepos(ctx context.Context, q Q, provider string, repoID int64) ([]SiteRepo, error) {
+	return querySiteRepos(ctx, q, `t.provider_id = ? AND r.repo_id = ?`, "r.created, r.target_id", provider, repoID)
+}
+
 // LeaveSiteReposBehind marks the "used" repositories of the space at the site's
 // targets as left behind, at the time: the space moved out of the site's
 // organisation. It reports how many.
@@ -86,7 +100,7 @@ func LeaveSiteReposBehind(ctx context.Context, q Q, spaceID string, at time.Time
 }
 
 // WaitRepo records that a repository the server should delete could not be (it
-// was "used", "behind" or waiting already): why it should be, in which tenant
+// was in the state r says, or is waiting already): why it should be, in which tenant
 // (for the audit), the reason it was not and when to look again. since is kept
 // when it was waiting before.
 func WaitRepo(ctx context.Context, q Q, r SiteRepo, why, tenant, reason string, tries int, since, next time.Time) error {
@@ -151,11 +165,12 @@ func SpaceItemBusy(ctx context.Context, q Q, spaceID string) (bool, error) {
 	return err == nil, err
 }
 
-// ReleaseBehindRepo marks a repository left behind, or waiting, as released: the
-// server no longer deletes it (something points to it, or it is not the site's).
+// ReleaseBehindRepo marks a repository no space has on record (left behind, by a
+// move or a failed try, or waiting) as released: a space points to it, and the
+// server no longer deletes it.
 func ReleaseBehindRepo(ctx context.Context, q Q, targetID string, repoID int64) error {
-	_, err := q.Exec(ctx, `UPDATE storage_target_repos SET state = ? WHERE target_id = ? AND repo_id = ? AND state IN (?, ?)`,
-		TargetRepoReleased, targetID, repoID, TargetRepoBehind, TargetRepoWaiting)
+	_, err := q.Exec(ctx, `UPDATE storage_target_repos SET state = ? WHERE target_id = ? AND repo_id = ? AND state IN (?, ?, ?, ?)`,
+		TargetRepoReleased, targetID, repoID, TargetRepoBehind, TargetRepoWaiting, TargetRepoMade, TargetRepoLeft)
 	return err
 }
 
@@ -182,15 +197,15 @@ func SpaceTenantAny(ctx context.Context, q Q, spaceID string) (string, error) {
 
 // SiteTargetHolds is how many spaces a target of the site is still needed by: the
 // spaces that follow it (live), and the ones that have repositories there that the
-// server keeps record of (in the recycle bin, or repositories a move left behind
-// or a purge left there and are to be deleted). A target held by any is never deleted.
+// server keeps record of (in the recycle bin, or repositories a move left there,
+// done or failed, or a purge did and that are to be deleted). A target held by any is never deleted.
 func SiteTargetHolds(ctx context.Context, q Q, targetID string) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (
 		SELECT space_id AS sid FROM remotes WHERE target_id = ?
 		UNION
-		SELECT space_id AS sid FROM storage_target_repos WHERE target_id = ? AND state IN (?, ?, ?) AND space_id <> ''
-	) h`, targetID, targetID, TargetRepoUsed, TargetRepoBehind, TargetRepoWaiting).Scan(&n)
+		SELECT space_id AS sid FROM storage_target_repos WHERE target_id = ? AND state IN (?, ?, ?, ?, ?) AND space_id <> ''
+	) h`, targetID, targetID, TargetRepoUsed, TargetRepoBehind, TargetRepoWaiting, TargetRepoMade, TargetRepoLeft).Scan(&n)
 	return n, err
 }
 
@@ -230,104 +245,122 @@ func ListBehindRepos(ctx context.Context, q Q, before time.Time, limit int) ([]S
 	return querySiteRepos(ctx, q, `r.state = ? AND r.behind_at < ?`, "r.behind_at, r.repo_id LIMIT ?", TargetRepoBehind, ms(before), limit)
 }
 
+// Pointed is what points to a repository of the site's organisation.
+type Pointed int
+
+const (
+	NotPointed Pointed = iota
+	// PointedByAddress: a space may need it, by an address alone or by records
+	// that cannot be read. It is not deleted, and it is not the space's either.
+	PointedByAddress
+	// PointedByID: a space has it, by the id the platform gave it.
+	PointedByID
+)
+
 // SiteRepoPointedTo says whether anything other than the repository's own
 // record points at it: a remote of a space, the same repository kept ("used")
-// for another space, or a space in the recycle bin whose records name it. The
-// records of exceptSpace (the space being purged, or the one that left it
-// behind) and the recycle item exceptItem are left out. This is the last look
-// before the server deletes a repository of the site's organisation: a
-// repository anything points to is never deleted.
-func SiteRepoPointedTo(ctx context.Context, q Q, repo SiteRepo, url, exceptSpace, exceptItem string) (bool, error) {
+// for another space, or a space in the recycle bin whose records name it. url
+// is its address now ("" looks by id alone). The records of exceptSpace (the
+// space being purged, or the one that left it behind) and the recycle item
+// exceptItem are left out. This is the last look before the server deletes a
+// repository of the site's organisation: one anything points to is never
+// deleted.
+func SiteRepoPointedTo(ctx context.Context, q Q, repo SiteRepo, url, exceptSpace, exceptItem string) (Pointed, error) {
 	var one int
 	for _, stmt := range []struct {
 		sql  string
 		args []any
 	}{
 		{`SELECT 1 FROM remotes WHERE repo_id = ? AND provider = (SELECT provider_id FROM storage_targets WHERE id = ?) AND space_id <> ? LIMIT 1`, []any{repo.RepoID, repo.TargetID, exceptSpace}},
-		{`SELECT 1 FROM storage_target_repos WHERE repo_id = ? AND target_id = ? AND state = ? AND space_id <> ? AND space_id <> '' LIMIT 1`,
+		{`SELECT 1 FROM storage_target_repos WHERE repo_id = ? AND target_id IN (SELECT id FROM storage_targets WHERE provider_id = (SELECT provider_id FROM storage_targets WHERE id = ?))
+			AND state = ? AND space_id <> ? AND space_id <> '' LIMIT 1`,
 			[]any{repo.RepoID, repo.TargetID, TargetRepoUsed, exceptSpace}},
 	} {
 		err := q.QueryRow(ctx, stmt.sql, stmt.args...).Scan(&one)
 		if err == nil {
-			return true, nil
+			return PointedByID, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return false, err
+			return NotPointed, err
 		}
 	}
+	found := NotPointed
 	norm := NormRepoURL(url)
-	if norm == "" {
-		return false, nil
-	}
-	// The address without its host, as the scp form ("host:owner/name") and the
-	// URL form ("host/owner/name") both have it.
-	tail := norm
-	if i := strings.Index(norm, "/"); i >= 0 {
-		tail = norm[i+1:]
-	}
-	// A remote that names the repository by its address.
-	rows, err := q.Query(ctx, `SELECT url FROM remotes WHERE url <> '' AND space_id <> ? AND lower(url) LIKE ? ESCAPE '\'`, exceptSpace, "%"+likeEscape(tail)+"%")
-	if err != nil {
-		return false, err
-	}
-	found := false
-	for rows.Next() {
-		var u string
-		if err := rows.Scan(&u); err != nil {
-			rows.Close()
-			return false, err
+	name := ""
+	if norm != "" {
+		// The address without its host, as the scp form ("host:owner/name") and the
+		// URL form ("host/owner/name") both have it.
+		tail := norm
+		if i := strings.Index(norm, "/"); i >= 0 {
+			tail = norm[i+1:]
 		}
-		if NormRepoURL(u) == norm {
-			found = true
+		name = tail[strings.LastIndex(tail, "/")+1:]
+		// A remote that names the repository by its address.
+		rows, err := q.Query(ctx, `SELECT url FROM remotes WHERE url <> '' AND space_id <> ? AND lower(url) LIKE ? ESCAPE '\'`, exceptSpace, "%"+likeEscape(tail)+"%")
+		if err != nil {
+			return NotPointed, err
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil || found {
-		return found, err
+		for rows.Next() {
+			var u string
+			if err := rows.Scan(&u); err != nil {
+				rows.Close()
+				return NotPointed, err
+			}
+			if NormRepoURL(u) == norm {
+				found = PointedByAddress
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return NotPointed, err
+		}
 	}
 	// A space in the recycle bin: its records hold its remotes (address and
-	// repository id); the repository's name narrows which are read.
-	name := tail[strings.LastIndex(tail, "/")+1:]
-	items, err := q.Query(ctx, `SELECT records FROM recycle_items WHERE kind = 'space' AND id <> ? AND space_id <> ? AND lower(records) LIKE ? ESCAPE '\'`,
-		exceptItem, exceptSpace, "%"+likeEscape(name)+"%")
+	// repository id); the id and the name narrow which are read.
+	like := "%" + strconv.FormatInt(repo.RepoID, 10) + "%"
+	byName := like
+	if name != "" {
+		byName = "%" + likeEscape(name) + "%"
+	}
+	items, err := q.Query(ctx, `SELECT records FROM recycle_items WHERE kind = 'space' AND id <> ? AND space_id <> ? AND (records LIKE ? OR lower(records) LIKE ? ESCAPE '\')`,
+		exceptItem, exceptSpace, like, byName)
 	if err != nil {
-		return false, err
+		return NotPointed, err
 	}
 	defer items.Close()
 	for items.Next() {
 		var rec string
 		if err := items.Scan(&rec); err != nil {
-			return false, err
+			return NotPointed, err
 		}
-		if recordsNameRepo(rec, norm, repo.RepoID) {
-			return true, nil
-		}
+		found = max(found, recordsNameRepo(rec, norm, repo.RepoID))
 	}
-	return false, items.Err()
+	return found, items.Err()
 }
 
-// recordsNameRepo says whether the records of a recycled space have a remote at
-// the address or with the repository id. Records that cannot be read count as
-// naming it: a deletion is never made on a guess.
-func recordsNameRepo(raw, norm string, repoID int64) bool {
+// recordsNameRepo says whether the records of a recycled space have a remote
+// with the repository id or at the address (norm, "" for none). Records that
+// cannot be read may name it: a deletion is never made on a guess.
+func recordsNameRepo(raw, norm string, repoID int64) Pointed {
 	rec, err := decodeRecords(raw)
 	if err != nil {
-		return true
+		return PointedByAddress
 	}
+	found := NotPointed
 	rt := rec.Tables["remotes"]
 	for _, r := range rt.Rows {
-		if i := rt.col("url"); i >= 0 && i < len(r) {
-			if s, ok := r[i].(string); ok && s != "" && NormRepoURL(s) == norm {
-				return true
-			}
-		}
 		if i := rt.col("repo_id"); i >= 0 && i < len(r) && repoID != 0 {
 			if n, _ := jsonValue(r[i]).(int64); n == repoID {
-				return true
+				return PointedByID
+			}
+		}
+		if i := rt.col("url"); i >= 0 && i < len(r) && norm != "" {
+			if s, ok := r[i].(string); ok && s != "" && NormRepoURL(s) == norm {
+				found = PointedByAddress
 			}
 		}
 	}
-	return false
+	return found
 }
 
 // HasUsableSiteTarget says whether the site has a storage target in use that has
