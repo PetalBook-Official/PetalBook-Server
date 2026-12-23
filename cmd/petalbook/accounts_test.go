@@ -267,8 +267,9 @@ func TestAccountsModeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Shutdown committed the page, as its owner, as the service.
+	owner := regexp.MustCompile(`(?m)^Kazuha Z <[0-9A-Z]{10}\+kazuha@users\.petalbook\.invalid>\|Svc <svc@example\.test>\|Add 退出前写的`)
 	out, err := exec.Command("git", "-C", filepath.Join(data, "spaces", sid), "log", "--format=%an <%ae>|%cn <%ce>|%s").Output()
-	if err != nil || !strings.Contains(string(out), "Kazuha Z <kazuha@users.petalbook.invalid>|Svc <svc@example.test>|Add 退出前写的") {
+	if err != nil || !owner.Match(out) {
 		t.Fatalf("%q %v", out, err)
 	}
 	// Nothing secret was logged.
