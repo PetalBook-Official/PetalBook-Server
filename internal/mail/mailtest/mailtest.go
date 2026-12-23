@@ -5,6 +5,7 @@ package mailtest
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -61,7 +62,24 @@ type Server struct {
 	msgs     []Message
 	conns    int
 	failData string
+	fate     func(to string) Fate
 	wg       sync.WaitGroup
+}
+
+// Fate is how a server ends a message it was given in full.
+type Fate struct {
+	// Hold, when set, is waited for before anything else: a server that hangs.
+	Hold <-chan struct{}
+	// Refuse says the message is not accepted (it is not one of Messages).
+	Refuse bool
+	// Reply is the answer to the end of the message ("250 queued" when empty).
+	Reply string
+	// Drop closes the connection in place of an answer.
+	Drop bool
+	// Quit is the answer to QUIT ("221 bye" when empty); DropQuit closes the
+	// connection in place of it.
+	Quit     string
+	DropQuit bool
 }
 
 // New starts a server and stops it when the test ends.
@@ -105,6 +123,9 @@ func (s *Server) Port() int    { return s.ln.Addr().(*net.TCPAddr).Port }
 
 // SetFailData makes the end of every message answer with this reply ("" to accept again).
 func (s *Server) SetFailData(reply string) { s.mu.Lock(); s.failData = reply; s.mu.Unlock() }
+
+// SetFate decides, by its recipient, how every message from now on ends (nil: accepted, as usual).
+func (s *Server) SetFate(f func(to string) Fate) { s.mu.Lock(); s.fate = f; s.mu.Unlock() }
 
 // Connections is how many clients connected.
 func (s *Server) Connections() int { s.mu.Lock(); defer s.mu.Unlock(); return s.conns }
@@ -185,6 +206,7 @@ func (s *Server) handle(c net.Conn) {
 	w("220 mailtest ready")
 	var from, to, user string
 	authed, tlsOn := false, s.opt.ImplicitTLS
+	var end Fate
 	for {
 		line, err := r.ReadString('\n')
 		if err != nil {
@@ -246,14 +268,31 @@ func (s *Server) handle(c net.Conn) {
 				w("%s", fail)
 				continue
 			}
-			m := parse(b.String())
-			m.From, m.To, m.Auth = from, to, user
 			s.mu.Lock()
-			s.msgs = append(s.msgs, m)
+			fate := s.fate
 			s.mu.Unlock()
-			w("250 queued")
+			end = Fate{}
+			if fate != nil {
+				end = fate(to)
+			}
+			if end.Hold != nil {
+				<-end.Hold
+			}
+			if !end.Refuse {
+				m := parse(b.String())
+				m.From, m.To, m.Auth = from, to, user
+				s.mu.Lock()
+				s.msgs = append(s.msgs, m)
+				s.mu.Unlock()
+			}
+			if end.Drop {
+				return
+			}
+			w("%s", cmp.Or(end.Reply, "250 queued"))
 		case verb == "QUIT":
-			w("221 bye")
+			if !end.DropQuit {
+				w("%s", cmp.Or(end.Quit, "221 bye"))
+			}
 			return
 		case verb == "RSET" || verb == "NOOP":
 			w("250 ok")

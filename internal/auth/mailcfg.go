@@ -407,6 +407,28 @@ func securityMail(kind string) bool {
 	return c.security || !ok
 }
 
+// urgencyOf is the lane of the mail queue a kind goes in, so that what a person
+// waits for never stands behind notices. Now: the codes and links somebody has just
+// asked for, and the notices that an account was changed or entered. Soon: an
+// invitation, and the rest of the security mail (an administrator may cause many at
+// once). Every other notice is ordinary.
+func urgencyOf(kind string) mail.Urgency {
+	switch kind {
+	case mail.KindSignInCode, mail.KindSignUpCode, mail.KindReverifyCode,
+		mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindReset, mail.KindResetSSO,
+		mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin, mail.KindRegisterJoinRequest,
+		mail.KindAccountNotice, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary,
+		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction:
+		return mail.UrgencyNow
+	case mail.KindInvite:
+		return mail.UrgencySoon
+	}
+	if securityMail(kind) {
+		return mail.UrgencySoon
+	}
+	return mail.Ordinary
+}
+
 // reserveMail takes a message of the tenant's day: counted, and, unless it is
 // security mail, within rate.mailPerDay. The slot is taken in memory in one step
 // (the meter's lock), on top of what the database has of today, which is read

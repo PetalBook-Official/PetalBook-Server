@@ -76,3 +76,25 @@ func TestOnlyPlainLinksAreKept(t *testing.T) {
 		}
 	}
 }
+
+// What a person waits for has a lane of the queue to itself: a new kind of security mail is never ordinary, and what
+// goes in the first lane is listed here on purpose.
+func TestTheUrgencyOfEachKind(t *testing.T) {
+	t.Parallel()
+	want := map[string]mail.Urgency{mail.KindInvite: mail.UrgencySoon}
+	for _, k := range []string{mail.KindSignInCode, mail.KindSignUpCode, mail.KindReverifyCode, mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary,
+		mail.KindReset, mail.KindResetSSO, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin,
+		mail.KindRegisterJoinRequest, mail.KindAccountNotice, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary,
+		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction} {
+		want[k] = mail.UrgencyNow
+	}
+	for _, k := range append(slices.Clone(mail.Kinds), "a-kind-nobody-classified") {
+		w, ok := want[k]
+		if !ok && securityMail(k) {
+			w = mail.UrgencySoon
+		}
+		if got := urgencyOf(k); got != w {
+			t.Errorf("%s: urgency %d, want %d", k, got, w)
+		}
+	}
+}

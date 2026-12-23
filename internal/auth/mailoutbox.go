@@ -18,7 +18,9 @@ import (
 // also kept in the table mail_outbox while they wait. The row is written when
 // the queue accepts the message, before it can be delivered, and is deleted when
 // it was delivered, given up or dropped (mail.Service.SetEnded). At a start (RestoreMail)
-// the rows less than mailKeep old are queued again; older ones are deleted.
+// the rows less than mailKeep old are queued again; older ones are deleted, and so
+// are those that were being handed to the mail server when it stopped
+// (mailClaimed): they may have been accepted, and a notice is not told twice.
 
 // mailKeep is how long a notice that was not delivered is still sent after a restart.
 const mailKeep = 24 * time.Hour
@@ -29,8 +31,8 @@ const mailKeep = 24 * time.Hour
 // the queue's bounds let in, and a message refused is never written), but holds
 // it back from delivery until its row is written, so the deletion that follows a
 // delivery can never come before the insert (an orphan row would be sent again
-// at the next start). A crash after the insert resends it once, at the next
-// start, since it was not delivered. A failed insert does not stop the send: the
+// at the next start). A crash after the insert and before the hand-over sends it
+// at the next start. A failed insert does not stop the send: the
 // notice then goes without being kept, and the failure is logged by the queue.
 func (s *Service) enqueueKept(route, sender, kind string, msg mail.Message) error {
 	return s.enqueueKeptWith(route, sender, kind, msg, nil)
@@ -42,6 +44,7 @@ func (s *Service) enqueueKept(route, sender, kind string, msg mail.Message) erro
 // nor skips one). An error from it refuses the message. A message that is not
 // kept in the table runs it on its own, after the queue took the message.
 func (s *Service) enqueueKeptWith(route, sender, kind string, msg mail.Message, also func(q store.Q) error) error {
+	msg.Urgency = urgencyOf(kind)
 	plain := func() error {
 		if err := s.mail.EnqueueVia(route, sender, securityMail(kind), msg); err != nil {
 			return err
@@ -109,9 +112,16 @@ func (s *Service) servesHost(u *url.URL) bool {
 // mailEnded removes the row of a notice the queue is finished with.
 func (s *Service) mailEnded(id string) {
 	if err := store.DeleteMailOutbox(context.Background(), s.st.Q(), id); err != nil {
-		// It would be sent again at the next start, if that is within a day.
+		// Sent or handed over, its row says so and the next start does not send it; given
+		// up, it is tried again then, if that is within a day.
 		s.log.Warn("could not delete a delivered notice from the mail outbox", "error", err)
 	}
+}
+
+// mailClaimed notes in the row of a notice that it is about to be handed to the
+// mail server, or that the server did not take it (mail.Service.SetClaim).
+func (s *Service) mailClaimed(id string, claimed bool) error {
+	return store.SetMailOutboxHanded(context.Background(), s.st.Q(), id, claimed)
 }
 
 // RestoreMail queues again the notices that were not delivered when the server
@@ -119,7 +129,8 @@ func (s *Service) mailEnded(id string) {
 // tenants' senders are in force and before RunMail; nothing else may (the
 // command line makes a service of its own with no public address, so with mail
 // off, and must leave the rows of the running server alone). Rows older than
-// mailKeep are deleted, with a warning. The others are queued again by the route
+// mailKeep are deleted, with a warning, and so are those that were being handed
+// over when it stopped: nobody knows whether they were accepted. The others are queued again by the route
 // they had, not charged to the tenant's day a second time, their attempts
 // starting over. A row the queue does not take (mail is off, its sender is gone,
 // the queue is full) is left as it is: it is queued at a later start if it is
@@ -133,13 +144,20 @@ func (s *Service) RestoreMail(ctx context.Context) error {
 	if old > 0 {
 		s.log.Warn("did not send notices that were queued more than a day before the restart", "count", old)
 	}
+	handed, err := store.DeleteMailOutboxHanded(ctx, q)
+	if err != nil {
+		return err
+	}
+	if handed > 0 {
+		s.log.Warn("did not send again notices that were being handed to the mail server when it stopped; they may have arrived", "count", handed)
+	}
 	rows, err := store.ListMailOutbox(ctx, q)
 	if err != nil {
 		return err
 	}
 	restored, left := 0, 0
 	for _, r := range rows {
-		m := mail.Message{ID: r.ID, To: r.To, Subject: r.Subject, Text: r.Text, HTML: r.HTML, FromName: r.FromName, Unwanted: s.unwanted(r.Kind, r.To)}
+		m := mail.Message{ID: r.ID, To: r.To, Subject: r.Subject, Text: r.Text, HTML: r.HTML, FromName: r.FromName, Urgency: urgencyOf(r.Kind), Unwanted: s.unwanted(r.Kind, r.To)}
 		// A kind that is not durable has no business in the table.
 		if !mailKinds[r.Kind].durable {
 			if err := store.DeleteMailOutbox(ctx, q, r.ID); err != nil {

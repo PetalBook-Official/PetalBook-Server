@@ -57,10 +57,13 @@ func TestANoticeSurvivesARestartAndAMessageWithALinkDoesNot(t *testing.T) {
 		root.do("PATCH", "/api/account", map[string]any{"email": "root@example.test"}).want(t, 200, "")
 		root.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 		a.auth.NoteAccount(context.Background(), userNamed(t, a, "vera"), mail.NoticePasswordChanged, "en")
-		for end := time.Now().Add(5 * time.Second); srv.Connections() < 2 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		// Both were refused, and the server knows it (a stop in the middle of one is another test's).
+		var failed any
+		for end := time.Now().Add(5 * time.Second); failed != float64(2) && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			failed = root.do("GET", "/api/admin/mail", nil).want(t, 200, "").body["queue"].(map[string]any)["failedLastHour"]
 		}
-		if srv.Connections() < 2 {
-			t.Fatalf("both were not tried: %d connections", srv.Connections())
+		if failed != float64(2) {
+			t.Fatalf("both were not tried: %v failed", failed)
 		}
 		if got := rowCount(t, a, `SELECT COUNT(*) FROM mail_outbox WHERE kind = 'account_notice'`); got != 1 {
 			t.Fatalf("%d notices kept", got)

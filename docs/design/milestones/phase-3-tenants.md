@@ -537,12 +537,22 @@ link clears it the same way. What was decided during implementation:
   is tried right away, again after 1 minute, and again after another 5 minutes,
   and is dropped when the third try fails or after 10 minutes (the log only
   writes the reason, not the address or body, because the body holds a link).
+  The queue has lanes, each delivered on its own connections (`urgencyOf` in
+  `internal/auth/mailcfg.go`): what a person waits for and the notices that an
+  account was changed (three at once), invitations and the rest of the security
+  mail (one at a time), every other notice (one at a time); so neither a long
+  notice nor a mail server that hangs on it holds back a code. A message the
+  server has accepted is never sent again, whatever happens to the connection
+  afterwards; one that was handed over in full and whose answer was not heard is
+  not sent again either.
   Turning off mail sending empties the queue. The kinds marked `durable` in
   `mailKinds` (link-free notices only) are also written to `mail_outbox` when
   the queue accepts them, before they can be delivered, and deleted when they
   are delivered, given up or dropped; at a start the ones queued less than 24
   hours ago are queued again (not charged to the tenant's day a second time,
-  attempts starting over, dropped if their sender is gone or mail is off) and
+  attempts starting over, dropped if their sender is gone or mail is off;
+  one that was being handed to the mail server at the stop may have been
+  accepted and is deleted, not sent) and
   the older ones are deleted with a warning. A message with a link or token is
   never written there. Error text in the status has
   control characters removed, is truncated, and has the password replaced with
