@@ -1389,6 +1389,7 @@ func (m *Manager) installAssets(ctx context.Context, id, trial string, sp *space
 	l.Lock()
 	defer l.Unlock()
 	m.forgetAssetRepo(id)
+	m.clearAssetsDamaged(id)
 	trialRepo.CloseWait()
 	dir := m.assetsDir(id)
 	aside := dir + ".old"

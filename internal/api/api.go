@@ -127,7 +127,10 @@ type Options struct {
 	PagesMaxFile int64
 	// PagesRecordFault, for tests, fails the write of the record of what a push wrote, at the stage named ("final").
 	PagesRecordFault func(stage string) error
-	PagesConcurrent  int
+	// PagesAssetFault, for tests, is what reading an attachment to be pushed
+	// answers instead, when it returns an error.
+	PagesAssetFault func(rel string) error
+	PagesConcurrent int
 	// RestrictHost is loopback-only mode: it refuses requests whose Host header
 	// is not a loopback name (or the host of an allowed origin), which stops a
 	// web page on another site from reaching the server through DNS rebinding,

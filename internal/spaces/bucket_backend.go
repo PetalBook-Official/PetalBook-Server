@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"sort"
@@ -25,6 +26,7 @@ import (
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetbucket"
+	"petalbook.app/server/internal/assetrepo"
 	"petalbook.app/server/internal/store"
 )
 
@@ -190,6 +192,9 @@ func (b bucketBackend) Open(ctx context.Context, rel string) (*os.File, space.As
 	f, fi, err := cache.Open(b.id, o.BlobID)
 	if err != nil {
 		// Fetched and trimmed away at once: the budget is smaller than the file.
+		if errors.Is(err, fs.ErrNotExist) {
+			err = fmt.Errorf("%w (%v)", assetrepo.ErrOverBudget, err)
+		}
 		return nil, info, &space.UnavailableError{Msg: "The attachment could not be kept in the cache.", Err: err}
 	}
 	info.Size = fi.Size()
@@ -245,7 +250,7 @@ func (b bucketBackend) fetch(o store.BucketObject) error {
 	}
 	client, err := b.m.bucketClient(ctx)
 	if err != nil {
-		return &space.UnavailableError{Msg: "The attachment bucket is not set up.", Err: err}
+		return &space.UnavailableError{Msg: "The attachment bucket is not set up.", Err: fmt.Errorf("%w: %w", errBucketNotSetUp, err)}
 	}
 	body, err := client.Get(ctx, client.Key(b.id, o.Path), o.Bytes)
 	if err != nil {

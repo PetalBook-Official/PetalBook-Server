@@ -460,6 +460,7 @@ CREATE TABLE remotes (
   target_id       TEXT COLLATE "C" NOT NULL DEFAULT '',
   used            BIGINT NOT NULL DEFAULT 0,
   job_id          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  found_empty     BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (space_id, role)
 );
 -- "The spaces using a connection": one index scan for both roles.

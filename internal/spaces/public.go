@@ -46,6 +46,7 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 		return nil, 0, "", ErrNotFound
 	}
 	below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/")
+	var repo *backend // the attachment repository, when the space has one
 	if isAsset {
 		if m.bucketActive(ctx, id) != nil {
 			b, err := m.bucketBackendOf(ctx, id)
@@ -61,12 +62,16 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 			if _, ok := r.Lookup(below); ok {
 				return openFrom(backend{m, id, r}, ctx, below)
 			}
+			repo = &backend{m, id, r}
 		}
 	}
 	root, _ := m.paths(id)
 	f, st, err := space.OpenFileIn(root, rel)
 	if err != nil {
 		if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+			if repo != nil && repo.Unknown(below) {
+				return nil, 0, "", errAssetsUnknown()
+			}
 			return nil, 0, "", ErrNotFound
 		}
 		return nil, 0, "", err
