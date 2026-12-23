@@ -108,12 +108,13 @@ type exportState struct {
 	// capSettings reads the limits from the site's settings (SetExportCapSettings).
 	capSettings func(ctx context.Context, tenant string) ExportCapSettings
 	policy      func(ctx context.Context, tenant string, canManage bool) (bool, error)
+	// adminCheck is asked for an administration's export (SetAdminExportCheck).
+	adminCheck func(ctx context.Context, j *store.Job, src AdminExportSource) (bool, error)
 }
 
 // exportKind runs the export jobs, all in the lowest-priority lane of the server
-// (jobs.ExportLow): a failure ends the job failed. A restart queues a person's
-// export of a space again (what it wrote is removed) and does not take up the
-// administration's copy (what it wrote is removed too).
+// (jobs.ExportLow): a failure ends the job failed. A restart queues an export that
+// ran again, a person's and the administration's alike (what it wrote is removed).
 type exportKind struct{ m *Manager }
 
 func (exportKind) Class() jobs.Class { return jobs.ExportLow }
@@ -130,13 +131,13 @@ func (k exportKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {
 	// A crash between the rename and the write of the end leaves a whole zip
 	// that no job that is done names: it goes with the half one.
 	k.m.removeExportFiles(j)
-	// A person's export is made again, but not for ever: one that took the process
+	// An export is made again, but not for ever: one that took the process
 	// down (or was killed for its memory) three times is not tried a fourth.
 	// A queued one has written nothing, whoever asked for it.
 	if j.State == store.JobQueued {
 		return jobs.Resume
 	}
-	if (store.ExportParamsOf(j).Format != "" || j.Subject == store.ExportSubjectAccount) && j.Attempt < maxExportAttempts {
+	if j.Attempt < maxExportAttempts {
 		return jobs.Resume
 	}
 	return jobs.Fail

@@ -366,33 +366,30 @@ func (m *Manager) SetExportPolicy(f func(ctx context.Context, tenant string, can
 	m.exp.mu.Unlock()
 }
 
+// AdminExportSource is one source of an administration's export, as SetAdminExportCheck asks about it.
+type AdminExportSource struct {
+	// Tenant is the organisation the space is in now.
+	Tenant   string
+	Personal bool
+	History  bool
+}
+
+// SetAdminExportCheck sets the question an administration's export asks for each of its
+// spaces when it runs: may the person who asked for it (j.MadeBy) still export this one?
+func (m *Manager) SetAdminExportCheck(f func(ctx context.Context, j *store.Job, src AdminExportSource) (bool, error)) {
+	m.exp.mu.Lock()
+	m.exp.adminCheck = f
+	m.exp.mu.Unlock()
+}
+
 // mayStillExport asks again, as the job starts, what the person who asked could do when
 // they asked. A person's export: they still read the space (not as an administrator's view)
-// and the policy still lets them export it. An administrator's: for a tenant
-// administrator, the space (or recycled space) is still in their tenant.
+// and the policy still lets them export it. An administrator's: they still have the right
+// (SetAdminExportCheck), and for a tenant administrator the space (or recycled space) is
+// still in their tenant.
 func (m *Manager) mayStillExport(ctx context.Context, j *store.Job, src store.ExportSource) error {
 	if j.Capacity != store.MemberCapacity {
-		if j.Capacity != "tenant_admin" {
-			return nil
-		}
-		tenant := ""
-		if src.Item != "" {
-			it, err := store.GetRecycleItem(ctx, m.opt.Store.Q(), store.AllTenants(), src.Item, true)
-			if err != nil {
-				return err
-			}
-			tenant = it.TenantID
-		} else {
-			sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), src.Space)
-			if err != nil {
-				return err
-			}
-			tenant = sp.TenantID
-		}
-		if tenant != j.TenantID {
-			return ErrExportDenied
-		}
-		return nil
+		return m.adminMayStillExport(ctx, j, src)
 	}
 	// Asked of the one space: one that is open to their organisation need not be in their list.
 	in, ok, err := m.ReadableSpace(ctx, j.MadeBy, src.SpaceID)
@@ -413,6 +410,40 @@ func (m *Manager) mayStillExport(ctx context.Context, j *store.Job, src store.Ex
 		if !ok {
 			return ErrExportDenied
 		}
+	}
+	return nil
+}
+
+func (m *Manager) adminMayStillExport(ctx context.Context, j *store.Job, src store.ExportSource) error {
+	from := AdminExportSource{History: store.ExportParamsOf(j).History}
+	if src.Item != "" {
+		it, err := store.GetRecycleItem(ctx, m.opt.Store.Q(), store.AllTenants(), src.Item, true)
+		if err != nil {
+			return err
+		}
+		from.Tenant, from.Personal = it.TenantID, it.Personal
+	} else {
+		sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), src.Space)
+		if err != nil {
+			return err
+		}
+		from.Tenant, from.Personal = sp.TenantID, sp.Personal
+	}
+	if j.Capacity == "tenant_admin" && from.Tenant != j.TenantID {
+		return ErrExportDenied
+	}
+	m.exp.mu.Lock()
+	check := m.exp.adminCheck
+	m.exp.mu.Unlock()
+	if check == nil {
+		return nil
+	}
+	ok, err := check(ctx, j, from)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrExportDenied
 	}
 	return nil
 }

@@ -94,7 +94,7 @@ func TestAnOrphanedExportZipIsRemovedOnRecoverExpiryAndDelete(t *testing.T) {
 		}
 	}
 	plant("EXR")
-	if out := (exportKind{f.m}).Recover(ctx, &store.Job{ID: "EXR", Kind: store.JobExport, State: store.JobRunning}); out != jobs.Fail {
+	if out := (exportKind{f.m}).Recover(ctx, &store.Job{ID: "EXR", Kind: store.JobExport, State: store.JobRunning, Attempt: maxExportAttempts}); out != jobs.Fail {
 		t.Fatalf("%s", out)
 	}
 	gone("EXR", "recover")
@@ -117,9 +117,9 @@ func TestAnOrphanedExportZipIsRemovedOnRecoverExpiryAndDelete(t *testing.T) {
 	gone("EXE", "expiry")
 }
 
-// A restart does not take an export up again: it ends failed and what it wrote
-// is removed.
-func TestAnExportACrashCutShortEndsFailedAndLeavesNoFile(t *testing.T) {
+// A restart takes an export up again, three times at most, and what it wrote is
+// removed each time.
+func TestAnExportACrashCutShortIsMadeAgainAndLeavesNoFile(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := newRbFix(t, st)
@@ -127,14 +127,16 @@ func TestAnExportACrashCutShortEndsFailedAndLeavesNoFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		tmp := filepath.Join(f.m.exportsDir(), "EXP1.zip.tmp")
-		if err := os.WriteFile(tmp, []byte("half"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if out := (exportKind{f.m}).Recover(ctx, &store.Job{ID: "EXP1", Kind: store.JobExport}); out != jobs.Fail {
-			t.Fatalf("%s", out)
-		}
-		if _, err := os.Stat(tmp); !os.IsNotExist(err) {
-			t.Fatalf("the half-written file stayed: %v", err)
+		for attempt, want := range map[int]jobs.Outcome{1: jobs.Resume, 2: jobs.Resume, maxExportAttempts: jobs.Fail} {
+			if err := os.WriteFile(tmp, []byte("half"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out := (exportKind{f.m}).Recover(ctx, &store.Job{ID: "EXP1", Kind: store.JobExport, State: store.JobRunning, Attempt: attempt}); out != want {
+				t.Fatalf("after %d tries: %s", attempt, out)
+			}
+			if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+				t.Fatalf("the half-written file stayed: %v", err)
+			}
 		}
 	})
 }

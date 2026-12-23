@@ -112,6 +112,89 @@ func TestAnAdministratorsExportAsksAgainWhereTheSpaceIsWhenItRuns(t *testing.T) 
 	})
 }
 
+// A restart takes up an administrator's export that ran, three times at most, as it does a
+// person's. It is the same export: the audit has it asked for once.
+func TestARestartTakesUpAnAdministratorsExport(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		id := jobIDOf(f.root.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 202, ""))
+		waitExport(t, f.root, id)
+		// As a server that stopped in the middle of it leaves it.
+		if _, err := a.st.Q().Exec(context.Background(), `UPDATE jobs SET state = 'running', attempt = 1, result = '{}' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(a.exportFileOf(id)); err != nil {
+			t.Fatal(err)
+		}
+		admA := f.userAdmA(t, a)
+		tenants := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: admA, MadeByName: "adm-a", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobRunning, Attempt: 2})
+		enough := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: admA, MadeByName: "adm-a", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobRunning, Attempt: 3})
+		a.restart(t)
+		for _, again := range []string{id, tenants} {
+			if row := waitExport(t, f.root, again); row["state"] != "ready" {
+				t.Fatalf("%v", row)
+			}
+			if _, err := os.Stat(a.exportFileOf(again)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if row := waitExport(t, f.root, enough); row["state"] != "failed" {
+			t.Fatalf("the fourth try is not made: %v", row)
+		}
+		n := 0
+		for _, row := range f.root.audit(t, "export_created") {
+			if row["detail"].(map[string]any)["export"] == id {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("asked for %d times in the audit", n)
+		}
+	})
+}
+
+// Whoever asked for an administration's export must still be allowed to when it runs, also when
+// a restart runs it again: one who is switched off or no longer an administrator gets no file.
+func TestAnAdministratorsExportAsksAgainWhoAskedWhenItRuns(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newMyExFx(t, a)
+		admA := f.userAdmA(t, a)
+		mk := func(by, name, capacity string, site bool) string {
+			return a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: by, MadeByName: name, Capacity: capacity, SiteOnly: site, Params: adminParams(f.spaceA), State: store.JobRunning, Attempt: 1})
+		}
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := a.st.Q().Exec(context.Background(), q, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		refused := func(what, id string) {
+			t.Helper()
+			row := waitExport(t, f.root, id)
+			if row["state"] != "failed" || !strings.Contains(row["error"].(string), "no longer") {
+				t.Fatalf("%s: %v", what, row)
+			}
+			if _, err := os.Stat(a.exportFileOf(id)); err == nil {
+				t.Fatalf("%s: a file was made", what)
+			}
+		}
+		// An administrator of the organisation asked for the site's: they were the site's then.
+		demoted, member, own := mk(admA, "adm-a", "site_admin", true), mk(f.userA, "mem-a", "tenant_admin", false), mk(admA, "adm-a", "tenant_admin", false)
+		a.restart(t)
+		refused("no longer the site's administrator", demoted)
+		refused("no longer an administrator", member)
+		if row := waitExport(t, f.root, own); row["state"] != "ready" {
+			t.Fatalf("still an administrator: %v", row)
+		}
+		exec(`UPDATE users SET disabled = 1 WHERE id = ?`, admA)
+		off := mk(admA, "adm-a", "tenant_admin", false)
+		a.restart(t)
+		refused("switched off", off)
+	})
+}
+
 // The days of an export count from its end, not from when it was asked for: one that waited
 // longer than its days is not swept, and runs.
 func TestAnExportsDaysStartWhenItEnds(t *testing.T) {
