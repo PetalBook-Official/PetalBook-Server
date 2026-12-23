@@ -34,6 +34,8 @@ type AdminSpace struct {
 	// Owner is the first owner (the rule of SpaceOwner); nil if there is none.
 	Owner   *AdminOwner
 	Members int
+	// OrgRole is the stored choice of what the organisation may do (spaces.org_role).
+	OrgRole string
 	// TenantID is the tenant the space belongs to.
 	TenantID string
 

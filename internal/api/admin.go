@@ -66,6 +66,8 @@ type adminSpaceResp struct {
 	// Publishing is the space's public name and whether an administrator took its
 	// publishing down; null for a space that has no public name (5.11).
 	Publishing *adminPublishingResp `json:"publishing"`
+	// OpenTo is the access in effect for the space's organisation, as in the Space.
+	OpenTo *openTo `json:"openTo"`
 	// View is the audited view of the space the caller's session has open, null
 	// when there is none (docs/api.md, "Viewing a space").
 	View *adminViewResp `json:"view"`
@@ -90,7 +92,8 @@ func (s *server) adminSpaceItems(c *call, rows []store.AdminSpace) []adminSpaceR
 	for i, r := range rows {
 		it := adminSpaceResp{ID: r.ID, Name: r.Name, Personal: r.Personal, Inbox: r.Inbox, Created: rfc3339(r.Created), Disabled: r.Disabled,
 			Members: r.Members, SizeBytes: r.SizeBytes, Sync: syncs[i], Tenant: r.TenantID, Storage: s.adminStorageOf(c.r.Context(), r),
-			Location: r.Location, Counted: r.Counted(), DisabledBy: orNull(r.DisabledBy)}
+			Location: r.Location, Counted: r.Counted(), DisabledBy: orNull(r.DisabledBy),
+			OpenTo: openToOf(s.spaces.OpenToOf(c.r.Context(), r.TenantID, r.Personal, r.OrgRole))}
 		if p, ok := pubs[r.ID]; ok {
 			it.Publishing = &adminPublishingResp{Slug: p.Slug, Site: p.Site, TakenDown: p.DownAt != 0, TakenDownBy: orNull(p.DownLayer)}
 		}

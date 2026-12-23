@@ -259,6 +259,8 @@ type server struct {
 	// peopleGate limits the people search per person, batchGate the rows of
 	// batches per person (see batch.go).
 	peopleGate, batchGate *ratelimit.Bucket
+	// openGate limits the list of the spaces open to an organisation per person (sharing.go).
+	openGate *ratelimit.Bucket
 	// nameGate limits the check of a public name per person (public.go).
 	nameGate *ratelimit.Bucket
 	// avatarGate limits the changes of pictures and logos per person (avatars.go).
@@ -476,6 +478,7 @@ func New(opt Options) *Handler {
 		opt.Spaces.SetDraftRefs(opt.Drafts.AssetRefs)
 	}
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
+	s.openGate = ratelimit.NewBucket(maxGateKeys, openPerMinute, openPerWindow, now)
 	s.nameGate = ratelimit.NewBucket(maxGateKeys, namePerMinute, namePerWindow, now)
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
@@ -942,6 +945,14 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "exists", "That user is a member of this space already.")
 	case errors.Is(err, spaces.ErrPersonal):
 		writeError(w, http.StatusConflict, "personal_space", "A personal space belongs to one person and cannot be shared.")
+	case errors.Is(err, spaces.ErrNoOrganization):
+		writeError(w, http.StatusConflict, "no_organization", "This space belongs to no organization, so it cannot be open to one.")
+	case errors.Is(err, spaces.ErrSharingForced):
+		writeError(w, http.StatusConflict, "setting_locked", "Who can open this space is set by an administrator.")
+	case errors.Is(err, spaces.ErrSharingRestricted):
+		writeError(w, http.StatusConflict, "setting_restricted", "An administrator does not allow this access.")
+	case errors.Is(err, spaces.ErrListLimit):
+		writeJSON(w, http.StatusConflict, errorBody{Error: "list_limit", Message: "You have added as many spaces as you may; remove one from your list first.", Current: map[string]int{"max": spaces.MaxAdded}})
 	case errors.Is(err, spaces.ErrLastOwner):
 		writeError(w, http.StatusConflict, "last_owner", "A space needs at least one owner; make someone else an owner first.")
 	case errors.Is(err, spaces.ErrInvalid):
