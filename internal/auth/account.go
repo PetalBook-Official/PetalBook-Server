@@ -614,8 +614,12 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	}
 	s.adminMu.Lock()
 	defer s.adminMu.Unlock()
-	s.credMu.Lock()
-	defer s.credMu.Unlock()
+	// What writes the address (the name is written with it) takes turns with the
+	// person's own changes of it; the rest does not wait for them.
+	if patch.Name != nil || patch.Email != nil || patch.EmailVerified != nil {
+		s.credMu.Lock()
+		defer s.credMu.Unlock()
+	}
 	var out *store.User
 	changed := map[string]any{}
 	// old holds what each changed field was, for the audit row (never a password).
