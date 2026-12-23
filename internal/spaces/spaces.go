@@ -513,6 +513,8 @@ type Manager struct {
 	testID func() string
 	// testOpened, set by tests only, is called with a space openSpace has just opened.
 	testOpened func(*space.Space)
+	// pieceBytes is the size of a piece of a push (pushpieces.go); 0: the default.
+	pieceBytes int64
 }
 
 // at runs the test hook, if any, at a named point.

@@ -776,30 +776,10 @@ func (m *Manager) prePush(ctx context.Context, id string, sp *space.Space, row *
 
 // pushAhead is prePush with the credential given; it says which commit it
 // pushed, or tried to. That is never a commit that could still be taken back:
-// of a space that follows a remote, only what that remote has accepted.
+// of a space that follows a remote, only what that remote has accepted. A large
+// history goes in pieces (pushPieces).
 func (m *Manager) pushAhead(ctx context.Context, id string, sp *space.Space, row *store.Remote, cred gitstore.Credential) (string, error) {
-	root, _ := m.paths(id)
-	src := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, Cred: cred, NetTimeout: moveNetTimeout, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
-	head, err := settledHead(ctx, sp, src)
-	if err != nil || head == "" {
-		return "", err
-	}
-	dir := filepath.Join(m.opt.DataDir, "moves", id+"-push")
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-		return head, err
-	}
-	defer os.RemoveAll(dir)
-	for try := 0; ; try++ {
-		os.RemoveAll(dir)
-		if err = m.pushScratch(ctx, src, dir, head, row); err == nil || try >= len(m.opt.PushRetry) {
-			return head, err
-		}
-		select { // a repository just made is sometimes not found for a few seconds
-		case <-ctx.Done():
-			return head, ctx.Err()
-		case <-time.After(m.opt.PushRetry[try]):
-		}
-	}
+	return m.pushPieces(ctx, id, sp, row, cred, nil)
 }
 
 // settledHead is the newest commit of the space that stays. A local space
