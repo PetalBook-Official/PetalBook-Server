@@ -83,17 +83,20 @@ func TestALookThatWaitsForAPlaceHoldsNothingUp(t *testing.T) {
 	looked := make(chan struct{})
 	go func() { defer close(looked); r.Damage(ctx) }()
 	<-waits
-	for what, f := range map[string]func(){
-		"a refresh": func() { r.Refresh(context.Background(), true) },
-		"closing":   r.CloseWait,
-		"the look":  func() { <-looked },
+	for _, step := range []struct {
+		what string
+		f    func()
+	}{
+		{"a refresh", func() { r.Refresh(context.Background(), true) }},
+		{"closing", r.CloseWait},
+		{"the look", func() { <-looked }}, // it ends with the closing
 	} {
 		done := make(chan struct{})
-		go func() { defer close(done); f() }()
+		go func() { defer close(done); step.f() }()
 		select {
 		case <-done:
 		case <-time.After(20 * time.Second):
-			t.Errorf("%s waits for a place", what)
+			t.Errorf("%s waits for a place", step.what)
 			cancel()
 			<-done
 		}
