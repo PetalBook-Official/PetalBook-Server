@@ -1,13 +1,18 @@
 package api
 
 import (
+	"errors"
 	"net/http"
+	"time"
 
+	"petalbook.app/core/client/localapi"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
-// The administrators' list of public sites by traffic (Core's docs/api.md,
-// "Traffic of public sites"). The counting is pubsite's.
+// The administrators' views of what public sites send and how often they are
+// opened (Core's docs/api.md, "Traffic of public sites"). The counting is
+// pubsite's.
 
 const (
 	defaultTrafficSites = 50
@@ -18,22 +23,59 @@ type trafficResp struct {
 	Sent      int64 `json:"sent"`
 	Pictures  int64 `json:"pictures"`
 	Downloads int64 `json:"downloads"`
+	Views     int64 `json:"views"`
 }
 
-type siteTrafficResp struct {
-	Space  string `json:"space"`
-	Name   string `json:"name"`
-	Tenant string `json:"tenant"`
-	Slug   string `json:"slug"`
-	URL    string `json:"url"`
-	Down   bool   `json:"down"`
+type trafficDayResp struct {
+	Day string `json:"day"`
+	trafficResp
+}
+
+// trafficSiteResp is what both views say of a site.
+type trafficSiteResp struct {
+	Space  string              `json:"space"`
+	Name   string              `json:"name"`
+	Icon   *localapi.SpaceIcon `json:"icon"`
+	Tenant string              `json:"tenant"`
+	Slug   string              `json:"slug"`
+	URL    string              `json:"url"`
+	Down   bool                `json:"down"`
 	// DownBy is "organisation" or "site", null when not down.
-	DownBy *string     `json:"downBy"`
-	Today  trafficResp `json:"today"`
-	Days30 trafficResp `json:"days30"`
+	DownBy *string `json:"downBy"`
 }
 
-// adminPublishingTraffic is GET /api/admin/publishing/traffic?sort=today|days30&limit=.
+type trafficRowResp struct {
+	trafficSiteResp
+	Now    trafficResp  `json:"now"`
+	Before *trafficResp `json:"before"`
+	Days   []int64      `json:"days"`
+}
+
+type trafficTotalResp struct {
+	Now    trafficResp  `json:"now"`
+	Before *trafficResp `json:"before"`
+	Sites  int64        `json:"sites"`
+}
+
+func (s *server) trafficSiteOf(v store.TrafficSite) trafficSiteResp {
+	url := ""
+	if v.Slug != "" {
+		url = s.pub.BaseURL(v.TenantID, v.Slug) + "/"
+	}
+	return trafficSiteResp{Space: v.SpaceID, Name: v.Name, Icon: localapi.SpaceIconOf(v.SpaceID, spaces.IconOfKey(v.Icon)),
+		Tenant: v.TenantID, Slug: v.Slug, URL: url, Down: v.DownBy != "", DownBy: orNull(v.DownBy)}
+}
+
+// trafficSeriesOf dates the 30 days of a series that ends at now.
+func trafficSeriesOf(series []store.Traffic, now time.Time) []trafficDayResp {
+	out := make([]trafficDayResp, len(series))
+	for i, v := range series {
+		out[i] = trafficDayResp{store.UsageDay(now.UTC().AddDate(0, 0, i+1-len(series))), trafficResp(v)}
+	}
+	return out
+}
+
+// adminPublishingTraffic is GET /api/admin/publishing/traffic.
 func (s *server) adminPublishingTraffic(c *call) {
 	if s.publicOff(c) {
 		return
@@ -45,37 +87,110 @@ func (s *server) adminPublishingTraffic(c *call) {
 	if limit == 0 {
 		limit = defaultTrafficSites
 	}
-	sort, ok := oneOf(c, "sort", []string{"today", "days30"})
-	if !ok {
+	q := c.r.URL.Query()
+	f := store.TrafficFilter{Query: q.Get("q"), After: q.Get("cursor"), Limit: limit}
+	if f.Period, ok = oneOf(c, "period", store.TrafficPeriods); !ok {
 		return
+	}
+	if f.Sort, ok = oneOf(c, "sort", store.TrafficSorts); !ok {
+		return
+	}
+	if f.Order, ok = oneOf(c, "order", []string{"asc", "desc"}); !ok {
+		return
+	}
+	if f.State, ok = oneOf(c, "state", store.TrafficStates); !ok {
+		return
+	}
+	if f.Period == "" {
+		f.Period = store.TrafficPeriods[0]
+	}
+	if f.Sort == "" {
+		f.Sort = store.TrafficSorts[0]
 	}
 	sc, ok := s.adminScope(c)
 	if !ok {
 		return
 	}
-	now := s.now()
-	// One more than asked for says whether there are more.
-	list, err := store.ListPublishTraffic(c.r.Context(), s.opt.Store.Q(), sc, now, sort == "days30", limit+1)
+	// One time for all of the answer: its queries agree on what today is.
+	ctx, db, now := c.r.Context(), s.opt.Store.Q(), s.now()
+	rows, count, next, err := store.ListPublishTraffic(ctx, db, sc, now, f)
+	if s.badList(c, err) {
+		return
+	}
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	more := len(list) > limit
-	if more {
-		list = list[:limit]
+	series, err := store.PublishTrafficSeries(ctx, db, sc, now, "")
+	if err != nil {
+		s.fail(c.w, err)
+		return
 	}
-	sites := []siteTrafficResp{}
-	for _, v := range list {
-		url := ""
-		if v.Slug != "" {
-			url = s.pub.BaseURL(v.TenantID, v.Slug) + "/"
+	active, err := store.CountPublishTrafficSites(ctx, db, sc, now, f.Period)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	ids := make([]string, len(rows))
+	for i, v := range rows {
+		ids[i] = v.SpaceID
+	}
+	days, err := store.PublishTrafficDaysSent(ctx, db, now, ids)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	total, before := store.TrafficPeriod(series, f.Period)
+	sites := make([]trafficRowResp, len(rows))
+	for i, v := range rows {
+		sites[i] = trafficRowResp{trafficSiteResp: s.trafficSiteOf(v.TrafficSite), Now: trafficResp(v.Now), Days: days[v.SpaceID]}
+		if before != nil {
+			b := trafficResp(v.Before)
+			sites[i].Before = &b
 		}
-		sites = append(sites, siteTrafficResp{Space: v.SpaceID, Name: v.Name, Tenant: v.TenantID, Slug: v.Slug, URL: url, Down: v.DownBy != "", DownBy: orNull(v.DownBy),
-			Today: trafficResp(v.Today), Days30: trafficResp(v.Days30)})
 	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Day   string            `json:"day"`
-		Sites []siteTrafficResp `json:"sites"`
-		More  bool              `json:"more"`
-	}{store.UsageDay(now), sites, more})
+		Day    string           `json:"day"`
+		Period string           `json:"period"`
+		Total  trafficTotalResp `json:"total"`
+		Series []trafficDayResp `json:"series"`
+		Sites  []trafficRowResp `json:"sites"`
+		Count  int64            `json:"count"`
+		Next   *string          `json:"next"`
+	}{store.UsageDay(now), f.Period, trafficTotalResp{trafficResp(total), (*trafficResp)(before), active},
+		trafficSeriesOf(series, now), sites, count, orNull(next)})
+}
+
+// adminSpaceTraffic is GET /api/admin/publishing/traffic/{space}.
+func (s *server) adminSpaceTraffic(c *call) {
+	if s.publicOff(c) {
+		return
+	}
+	ctx, db, now := c.r.Context(), s.opt.Store.Q(), s.now()
+	site, err := store.GetTrafficSite(ctx, db, c.adminReach(), c.r.PathValue("space"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
+		return
+	}
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	series, err := store.PublishTrafficSeries(ctx, db, c.adminReach(), now, site.SpaceID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	today, yesterday := store.TrafficPeriod(series, "today")
+	days7, _ := store.TrafficPeriod(series, "days7")
+	days30, _ := store.TrafficPeriod(series, "days30")
+	writeJSON(c.w, http.StatusOK, struct {
+		trafficSiteResp
+		Day       string           `json:"day"`
+		Today     trafficResp      `json:"today"`
+		Yesterday trafficResp      `json:"yesterday"`
+		Days7     trafficResp      `json:"days7"`
+		Days30    trafficResp      `json:"days30"`
+		Series    []trafficDayResp `json:"series"`
+	}{s.trafficSiteOf(site), store.UsageDay(now), trafficResp(today), trafficResp(*yesterday), trafficResp(days7), trafficResp(days30), trafficSeriesOf(series, now)})
 }

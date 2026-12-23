@@ -36,7 +36,7 @@ func noon() *testClock { return &testClock{t: time.Date(2026, 3, 10, 12, 0, 0, 0
 // rows reads the table as "day space" -> counters.
 func rows(t *testing.T, st *store.Store) map[string]store.Traffic {
 	t.Helper()
-	r, err := st.Q().Query(context.Background(), `SELECT day, space_id, sent, pictures, downloads, told FROM publish_traffic`)
+	r, err := st.Q().Query(context.Background(), `SELECT day, space_id, sent, pictures, downloads, views, told FROM publish_traffic`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func rows(t *testing.T, st *store.Store) map[string]store.Traffic {
 		var day, space string
 		var v store.Traffic
 		var told int64
-		if err := r.Scan(&day, &space, &v.Sent, &v.Pictures, &v.Downloads, &told); err != nil {
+		if err := r.Scan(&day, &space, &v.Sent, &v.Pictures, &v.Downloads, &v.Views, &told); err != nil {
 			t.Fatal(err)
 		}
 		if told != 0 {
@@ -73,11 +73,11 @@ func TestTheAllowanceOfAnAddress(t *testing.T) {
 		c := noon()
 		m := newMeter(c.now)
 		const mb = 1 << 20
-		m.add("S1", "a", kindPicture, 150*mb)
-		m.add("S1", "a", kindDownload, 100*mb) // 50 of it fit
-		m.add("S1", "a", kindPicture, 7*mb)    // none fit
-		m.add("S1", "b", kindDownload, 3*mb)   // another address
-		m.add("S2", "a", kindPicture, 4*mb)    // another site
+		m.add("S1", "a", kindPicture, 150*mb, false)
+		m.add("S1", "a", kindDownload, 100*mb, false) // 50 of it fit
+		m.add("S1", "a", kindPicture, 7*mb, false)    // none fit
+		m.add("S1", "b", kindDownload, 3*mb, false)   // another address
+		m.add("S2", "a", kindPicture, 4*mb, false)    // another site
 		flush(t, m, st)
 		got := rows(t, st)
 		if v := got["2026-03-10 S1"]; v != (store.Traffic{Sent: 260 * mb, Pictures: 150 * mb, Downloads: 53 * mb}) {
@@ -87,14 +87,14 @@ func TestTheAllowanceOfAnAddress(t *testing.T) {
 			t.Errorf("S2: %+v", v)
 		}
 		// A flush forgets no address: the allowance is of the day.
-		m.add("S1", "a", kindPicture, mb)
+		m.add("S1", "a", kindPicture, mb, false)
 		flush(t, m, st)
 		if v := rows(t, st)["2026-03-10 S1"]; v.Pictures != 150*mb || v.Sent != 261*mb {
 			t.Errorf("after a flush: %+v", v)
 		}
 		// Midnight UTC forgets them, whatever the zone of the clock.
 		c.set(time.Date(2026, 3, 10, 17, 0, 1, 0, time.FixedZone("", -7*3600)))
-		m.add("S1", "a", kindPicture, 9*mb)
+		m.add("S1", "a", kindPicture, 9*mb, false)
 		flush(t, m, st)
 		if v := rows(t, st)["2026-03-11 S1"]; v != (store.Traffic{Sent: 9 * mb, Pictures: 9 * mb}) {
 			t.Errorf("the next day: %+v", v)
@@ -111,13 +111,13 @@ func TestAFullTableOfAddressesSharesOneAllowanceForEachSite(t *testing.T) {
 		t.Fatalf("the table holds %d", m.maxAddrs)
 	}
 	m.maxAddrs = 2
-	m.add("S1", "a", kindDownload, 10)
-	m.add("S1", "b", kindDownload, 10)
+	m.add("S1", "a", kindDownload, 10, false)
+	m.add("S1", "b", kindDownload, 10, false)
 	for _, addr := range []string{"c", "d", "e"} {
-		m.add("S1", addr, kindDownload, dayAllowance/2)
+		m.add("S1", addr, kindDownload, dayAllowance/2, false)
 	}
-	m.add("S2", "f", kindDownload, dayAllowance) // another site has its own shared one
-	m.add("S1", "a", kindDownload, 5)            // one that has a place keeps it
+	m.add("S2", "f", kindDownload, dayAllowance, false) // another site has its own shared one
+	m.add("S1", "a", kindDownload, 5, false)            // one that has a place keeps it
 	if len(m.used) != 2 {
 		t.Errorf("%d entries", len(m.used))
 	}
@@ -130,7 +130,7 @@ func TestAFullTableOfAddressesSharesOneAllowanceForEachSite(t *testing.T) {
 		t.Errorf("S2: %d", v)
 	}
 	c.set(c.now().Add(24 * time.Hour))
-	m.add("S1", "z", kindDownload, 1)
+	m.add("S1", "z", kindDownload, 1, false)
 	if len(m.used) != 1 || len(m.spill) != 0 {
 		t.Errorf("after midnight: %d entries, %d shared", len(m.used), len(m.spill))
 	}
@@ -142,8 +142,8 @@ func TestAFailedFlushLosesNothingAndKeepsTheDay(t *testing.T) {
 		ctx := context.Background()
 		c := noon()
 		m := newMeter(c.now)
-		m.add("S1", "a", kindSent, 100)
-		m.add("S2", "a", kindPicture, 7)
+		m.add("S1", "a", kindSent, 100, false)
+		m.add("S2", "a", kindPicture, 7, false)
 		exec := func(q string) {
 			t.Helper()
 			if _, err := st.Q().Exec(ctx, q); err != nil {
@@ -155,9 +155,9 @@ func TestAFailedFlushLosesNothingAndKeepsTheDay(t *testing.T) {
 			t.Fatal("a flush without the table did not fail")
 		}
 		// Counted while the database fails, and on the next day.
-		m.add("S1", "a", kindSent, 1)
+		m.add("S1", "a", kindSent, 1, false)
 		c.set(c.now().Add(24 * time.Hour))
-		m.add("S1", "a", kindSent, 40)
+		m.add("S1", "a", kindSent, 40, false)
 		exec(`ALTER TABLE publish_traffic_away RENAME TO publish_traffic`)
 		flush(t, m, st)
 		got := rows(t, st)
@@ -178,13 +178,51 @@ func TestAFailedFlushLosesNothingAndKeepsTheDay(t *testing.T) {
 	})
 }
 
+// A view with no bytes (a 304) is counted and written like any other, and a
+// failed flush keeps it.
+func TestViewsAreKeptAndPutBack(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := newMeter(noon().now)
+		serve := func(method string, status int, body string, view bool) {
+			r := httptest.NewRequest(method, "/", nil)
+			c := m.begin(httptest.NewRecorder(), r)
+			c.view = view
+			c.WriteHeader(status)
+			_, _ = c.Write([]byte(body))
+			m.end(c, "S1", "a")
+		}
+		serve("GET", 304, "", true)
+		good := m.write
+		m.write = func(context.Context, store.Q, string, string, store.Traffic) error { return errors.New("no") }
+		if err := m.flush(context.Background(), st); err == nil {
+			t.Fatal("no error")
+		}
+		m.write = good
+		flush(t, m, st)
+		if v := rows(t, st)["2026-03-10 S1"]; v != (store.Traffic{Views: 1}) {
+			t.Fatalf("a 304: %+v", v)
+		}
+		serve("GET", 200, "ab", true)
+		serve("HEAD", 200, "", true)
+		serve("HEAD", 304, "", true)
+		serve("GET", 404, "x", true)
+		serve("GET", 301, "", true)
+		serve("GET", 200, "c", false)
+		flush(t, m, st)
+		if v := rows(t, st)["2026-03-10 S1"]; v != (store.Traffic{Sent: 4, Views: 2}) {
+			t.Errorf("%+v", v)
+		}
+	})
+}
+
 // The server's stop does not cancel a flush: one cancelled while the database
 // commits could be written and still be pending, and then count twice.
 func TestAStopDoesNotCancelAFlush(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		m := newMeter(noon().now)
-		m.add("S1", "a", kindSent, 100)
+		m.add("S1", "a", kindSent, 100, false)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		if err := m.flush(ctx, st); err != nil {
@@ -204,7 +242,7 @@ func TestSitesAreWrittenInPartsAndOnlyAFailedOneAgain(t *testing.T) {
 		name := func(i int) string { return fmt.Sprintf("S%05d", i) }
 		const sites = 2*flushSites + 1
 		for i := range sites {
-			m.add(name(i), "a", kindSent, 100)
+			m.add(name(i), "a", kindSent, 100, false)
 		}
 		// The middle part fails in its last row.
 		m.write = func(ctx context.Context, q store.Q, day, space string, v store.Traffic) error {
@@ -240,7 +278,7 @@ func TestAPartThatTakesTooLongDoesNotKeepTheOthersWaitingForGood(t *testing.T) {
 	name := func(i int) string { return fmt.Sprintf("S%05d", i) }
 	const sites = 2 * flushSites
 	for i := range sites {
-		m.add(name(i), "a", kindSent, 100)
+		m.add(name(i), "a", kindSent, 100, false)
 	}
 	m.write = func(ctx context.Context, q store.Q, day, space string, v store.Traffic) error {
 		if space == name(0) {
@@ -267,8 +305,8 @@ func TestTheAddressesOfADayAreForgottenAtMidnightWithoutAReader(t *testing.T) {
 	c := noon()
 	m := newMeter(c.now)
 	m.maxAddrs = 1
-	m.add("S1", "a", kindDownload, 1)
-	m.add("S1", "b", kindDownload, 1)
+	m.add("S1", "a", kindDownload, 1, false)
+	m.add("S1", "b", kindDownload, 1, false)
 	flush(t, m, st)
 	if len(m.used) != 1 || len(m.spill) != 1 {
 		t.Fatalf("%d addresses, %d shared", len(m.used), len(m.spill))
@@ -287,7 +325,7 @@ func TestARestartGoesOnWithTheDayAndOldRowsArePruned(t *testing.T) {
 		c := noon()
 		for range 2 { // two runs of the server
 			m := newMeter(c.now)
-			m.add("S1", "a", kindDownload, 5)
+			m.add("S1", "a", kindDownload, 5, false)
 			flush(t, m, st)
 		}
 		if v := rows(t, st)["2026-03-10 S1"]; v != (store.Traffic{Sent: 10, Downloads: 10}) {
@@ -321,7 +359,7 @@ func TestTheMeterUnderConcurrentUse(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				for range 200 {
-					m.add("S1", "a", kindPicture, 3)
+					m.add("S1", "a", kindPicture, 3, false)
 					if i == 0 {
 						_ = m.flush(context.Background(), st)
 					}
@@ -571,7 +609,7 @@ func TestStoppingCutsDownloadsAndCountsThem(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cw := s.traffic.begin(w, r)
 		defer s.traffic.end(cw, "S1", "a")
-		cw.kind = kindDownload
+		cw.kind, cw.view = kindDownload, true
 		http.ServeContent(cw, r, "x.bin", time.Time{}, f)
 	}))
 	defer srv.Close()
@@ -588,7 +626,7 @@ func TestStoppingCutsDownloadsAndCountsThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := rows(t, st)["2026-03-10 S1"]
-	if v.Sent < 1<<20 || v.Sent >= 256<<20 || v.Downloads != min(v.Sent, dayAllowance) {
+	if v.Sent < 1<<20 || v.Sent >= 256<<20 || v.Downloads != min(v.Sent, dayAllowance) || v.Views != 1 {
 		t.Errorf("%+v", v)
 	}
 }

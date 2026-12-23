@@ -2,12 +2,15 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -44,7 +47,7 @@ func (a *acc) sentBy(t *testing.T, sid string) store.Traffic {
 	}
 	var v store.Traffic
 	err := a.st.Q().QueryRow(context.Background(), `SELECT COALESCE(CAST(SUM(sent) AS BIGINT), 0), COALESCE(CAST(SUM(pictures) AS BIGINT), 0),
-		COALESCE(CAST(SUM(downloads) AS BIGINT), 0) FROM publish_traffic WHERE space_id = ?`, sid).Scan(&v.Sent, &v.Pictures, &v.Downloads)
+		COALESCE(CAST(SUM(downloads) AS BIGINT), 0), COALESCE(CAST(SUM(views) AS BIGINT), 0) FROM publish_traffic WHERE space_id = ?`, sid).Scan(&v.Sent, &v.Pictures, &v.Downloads, &v.Views)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,10 +92,10 @@ func TestWhatAPublicSiteSendsIsCounted(t *testing.T) {
 		if err := a.st.Q().QueryRow(context.Background(), `SELECT COUNT(*) FROM publish_traffic`).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("a request wrote a row: %d %v", n, err)
 		}
-		want.Sent += int64(page.Body.Len())
+		want.Sent, want.Views = want.Sent+int64(page.Body.Len()), 1
 		check("a page")
-		want.Sent += int64(a.page("/p/handbook/").Body.Len())
-		check("the list")
+		want.Sent, want.Views = want.Sent+int64(a.page("/p/handbook/").Body.Len()), 2
+		check("the site's first page")
 		a.page("/p/handbook/" + pic)
 		want.Sent, want.Pictures = want.Sent+1000, 1000
 		check("a picture")
@@ -111,8 +114,21 @@ func TestWhatAPublicSiteSendsIsCounted(t *testing.T) {
 		if r := a.read(appHost, "/p/handbook/welcome", "203.0.113.9", "If-None-Match", page.Header().Get("ETag")); r.Code != 304 {
 			t.Fatal(r.Code)
 		}
+		want.Views++ // the page's 304 is a view with no bytes; the attachment's is none
 		check("304")
-		for _, p := range []string{"welcome", pic, doc} {
+		first := a.page("/p/handbook")
+		want.Sent, want.Views = want.Sent+int64(first.Body.Len()), want.Views+1
+		check("without the slash")
+		if r := a.read(appHost, "/p/handbook/", "203.0.113.9", "If-None-Match", first.Header().Get("ETag")); r.Code != 304 {
+			t.Fatal(r.Code)
+		}
+		want.Views++
+		check("304 of the first page")
+		// The sitemap and what is not there are no views.
+		want.Sent += int64(a.page("/p/handbook/sitemap.xml").Body.Len())
+		want.Sent += int64(a.page("/p/handbook/no-such-page").Body.Len())
+		check("sitemap and 404")
+		for _, p := range []string{"", "welcome", pic, doc} {
 			if r := a.readM("HEAD", appHost, "/p/handbook/"+p, "203.0.113.9"); r.Code != 200 {
 				t.Fatal(r.Code)
 			}
@@ -157,10 +173,11 @@ func TestWhatAPublicSiteSendsIsCounted(t *testing.T) {
 
 		// What was not yet written when the server stops is written then.
 		want.Sent += int64(a.page("/p/handbook/welcome").Body.Len())
+		want.Views++
 		a.restart(t)
-		var got int64
-		if err := a.st.Q().QueryRow(context.Background(), `SELECT sent FROM publish_traffic WHERE space_id = ?`, tm.sid).Scan(&got); err != nil || got != want.Sent {
-			t.Fatalf("after a stop: %d %v, want %d", got, err, want.Sent)
+		var got, views int64
+		if err := a.st.Q().QueryRow(context.Background(), `SELECT sent, views FROM publish_traffic WHERE space_id = ?`, tm.sid).Scan(&got, &views); err != nil || got != want.Sent || views != want.Views {
+			t.Fatalf("after a stop: %d %d %v, want %+v", got, views, err, want)
 		}
 	})
 }
@@ -216,148 +233,390 @@ func TestTheAllowanceIsOfTheReadersAddress(t *testing.T) {
 	})
 }
 
-// The list, its order, who sees which sites, and spaces that are deleted.
+// trafficFx is two organisations' spaces and a way to give them days of traffic.
+type trafficFx struct {
+	*tenFx
+	t *testing.T
+}
+
+func (f trafficFx) day(ago int) string { return store.UsageDay(f.a.clock.Now().AddDate(0, 0, -ago)) }
+
+func (f trafficFx) add(sid string, ago int, v store.Traffic) {
+	f.t.Helper()
+	if err := store.AddPublishTraffic(context.Background(), f.a.st.Q(), f.day(ago), sid, v); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f trafficFx) space(c *client, name string) string {
+	f.t.Helper()
+	return c.do("POST", "/api/spaces", map[string]any{"name": name}).want(f.t, 201, "").body["id"].(string)
+}
+
+type trafficNums struct{ Sent, Pictures, Downloads, Views int64 }
+
+type trafficItem struct {
+	Space, Name, Tenant, Slug, URL string
+	Icon                           map[string]any
+	Down                           bool
+	DownBy                         *string
+	Now                            trafficNums
+	Before                         *trafficNums
+	Days                           []int64
+}
+
+type trafficDayN struct {
+	Day string
+	trafficNums
+}
+
+type trafficList struct {
+	Day, Period string
+	Total       struct {
+		Now    trafficNums
+		Before *trafficNums
+		Sites  int64
+	}
+	Series []trafficDayN
+	Sites  []trafficItem
+	Count  int64
+	Next   *string
+}
+
+func (f trafficFx) list(c *client, query string) trafficList {
+	f.t.Helper()
+	r := c.do("GET", "/api/admin/publishing/traffic"+query, nil).want(f.t, 200, "")
+	var l trafficList
+	if err := json.Unmarshal([]byte(r.raw), &l); err != nil {
+		f.t.Fatal(err)
+	}
+	return l
+}
+
+func (l trafficList) ids() string {
+	var out []string
+	for _, s := range l.Sites {
+		out = append(out, s.Space)
+	}
+	return strings.Join(out, ",")
+}
+
+func (f trafficFx) order(c *client, query string, want ...string) trafficList {
+	f.t.Helper()
+	l := f.list(c, query)
+	if l.ids() != strings.Join(want, ",") {
+		f.t.Fatalf("%s: got %s, want %s", query, l.ids(), strings.Join(want, ","))
+	}
+	return l
+}
+
+func eachTraffic(t *testing.T, fn func(t *testing.T, f trafficFx)) {
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) { fn(t, trafficFx{newTenFx(t, a), t}) })
+}
+
+// The numbers of each period, the days, the series and totals, and the orders.
 func TestTheAdministratorsListOfSitesByTraffic(t *testing.T) {
 	t.Parallel()
-	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
-		f := newTenFx(t, a)
-		ctx := context.Background()
-		mk := func(c *client, name string) string {
-			return c.do("POST", "/api/spaces", map[string]any{"name": name}).want(t, 201, "").body["id"].(string)
-		}
-		a2, a3 := mk(f.admA, "A2"), mk(f.admA, "A3")
-		goPublic(t, f.admA, f.spaceA, "alpha", nil)
-		day := func(ago int) string { return store.UsageDay(a.clock.Now().AddDate(0, 0, -ago)) }
-		add := func(sid string, ago int, sent int64) {
-			t.Helper()
-			if err := store.AddPublishTraffic(ctx, a.st.Q(), day(ago), sid, store.Traffic{Sent: sent, Pictures: sent / 2, Downloads: sent / 4}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		add(f.spaceA, 0, 100)
-		add(f.spaceA, 1, 100) // today 100, 30 days 200
-		add(a2, 0, 100)
-		add(a2, 29, 500) // today 100, 30 days 600
-		add(a3, 2, 9000) // today 0, 30 days 9000
-		add(a3, 30, 1)   // outside the 30 days
-		add(f.spaceB, 0, 50)
-		add("0000000ZZZ", 0, 99999) // a space there is no more
+	eachTraffic(t, func(t *testing.T, f trafficFx) {
+		b := f.space(f.admA, "beta")
+		c := f.space(f.admA, "Alpha")
+		a := f.spaceA // "Space A"
+		f.add(a, 0, store.Traffic{Sent: 100, Pictures: 50, Downloads: 25, Views: 1})
+		f.add(a, 1, store.Traffic{Sent: 40, Views: 2})
+		f.add(a, 7, store.Traffic{Sent: 1000})
+		f.add(b, 0, store.Traffic{Sent: 100, Pictures: 1, Downloads: 90, Views: 5})
+		f.add(b, 29, store.Traffic{Sent: 5000, Views: 1})
+		f.add(c, 0, store.Traffic{Views: 9}) // opened, nothing sent
+		f.add(c, 30, store.Traffic{Sent: 1}) // outside the 30 days
+		old := f.space(f.admA, "old")
+		f.add(old, 30, store.Traffic{Sent: 7})                       // not in the last 30 days at all
+		f.add("0000000ZZZ", 0, store.Traffic{Sent: 99999, Views: 9}) // a space there is no more
 
-		list := func(c *client, query string) (ids []string, items []map[string]any, more bool) {
-			t.Helper()
-			r := c.do("GET", "/api/admin/publishing/traffic"+query, nil).want(t, 200, "")
-			if r.body["day"] != day(0) {
-				t.Fatal(r.raw)
-			}
-			for _, it := range r.body["sites"].([]any) {
-				m := it.(map[string]any)
-				items = append(items, m)
-				ids = append(ids, m["space"].(string))
-			}
-			return ids, items, r.body["more"].(bool)
+		l := f.order(f.admA, "", b, a, c) // by sent, ties by the 30 days
+		if l.Day != f.day(0) || l.Period != "today" || l.Count != 3 || l.Next != nil || l.Total.Sites != 3 {
+			t.Fatalf("%+v", l)
 		}
-		same := func(got []string, want ...string) {
-			t.Helper()
-			if strings.Join(got, ",") != strings.Join(want, ",") {
-				t.Fatalf("got %v, want %v", got, want)
-			}
+		if l.Total.Now != (trafficNums{200, 51, 115, 15}) || *l.Total.Before != (trafficNums{40, 0, 0, 2}) {
+			t.Fatalf("totals %+v %+v", l.Total.Now, l.Total.Before)
 		}
-		ids, items, more := list(f.root, "")
-		same(ids, a2, f.spaceA, f.spaceB, a3)
-		if more {
-			t.Error("more")
+		x := l.Sites[1]
+		if x.Name != "Space A" || x.Tenant != f.tenA || x.Now != (trafficNums{100, 50, 25, 1}) || *x.Before != (trafficNums{40, 0, 0, 2}) ||
+			x.Slug != "" || x.URL != "" || x.Down || x.DownBy != nil || x.Icon != nil {
+			t.Fatalf("%+v", x)
 		}
-		first := items[1]
-		if first["name"] != "Space A" || first["tenant"] != f.tenA || first["slug"] != "alpha" || first["url"] != "https://"+appHost+"/p/alpha/" || first["down"] != false {
-			t.Fatalf("%v", first)
+		if len(x.Days) != 30 || x.Days[29] != 100 || x.Days[28] != 40 || x.Days[22] != 1000 || x.Days[0] != 0 {
+			t.Fatalf("days %v", x.Days)
 		}
-		if d := first["days30"].(map[string]any); d["sent"] != 200.0 || d["pictures"] != 100.0 || d["downloads"] != 50.0 {
-			t.Fatalf("%v", d)
+		if len(l.Series) != 30 || l.Series[0].Day != f.day(29) || l.Series[29].Day != f.day(0) {
+			t.Fatalf("series %v", l.Series)
 		}
-		if d := first["today"].(map[string]any); d["sent"] != 100.0 {
-			t.Fatalf("%v", d)
+		if l.Series[0].trafficNums != (trafficNums{5000, 0, 0, 1}) || l.Series[1].trafficNums != (trafficNums{}) || l.Series[29].trafficNums != l.Total.Now {
+			t.Fatalf("series %v", l.Series)
 		}
-		if items[0]["slug"] != "" || items[0]["url"] != "" {
-			t.Fatalf("%v", items[0])
-		}
-		ids, _, _ = list(f.root, "?sort=today")
-		same(ids, a2, f.spaceA, f.spaceB, a3)
-		ids, _, _ = list(f.root, "?sort=days30")
-		same(ids, a3, a2, f.spaceA, f.spaceB)
-		ids, _, more = list(f.root, "?sort=days30&limit=2")
-		same(ids, a3, a2)
-		if !more {
-			t.Error("no more")
-		}
-		if _, _, more = list(f.root, "?limit=4"); more {
-			t.Error("more at exactly the limit")
-		}
-		// Ties in both fall to the id.
-		tie := []string{f.spaceB, mk(f.admB, "B2")}
-		add(tie[1], 0, 50)
-		if tie[1] < tie[0] {
-			tie[0], tie[1] = tie[1], tie[0]
-		}
-		ids, _, _ = list(f.admB, "")
-		same(ids, tie...)
 
-		// An organisation's administrator sees their own sites; one who may not, none.
-		ids, _, _ = list(f.admA, "?sort=days30")
-		same(ids, a3, a2, f.spaceA)
-		f.memA.do("GET", "/api/admin/publishing/traffic", nil).want(t, 403, "forbidden")
-		f.admA.do("GET", "/api/admin/publishing/traffic?tenant="+f.tenB, nil).want(t, 404, "not_found")
-		ids, _, _ = list(f.root, "?tenant="+f.tenB)
-		same(ids, tie...)
-		for _, q := range []string{"sort=sent", "limit=0", "limit=201", "limit=x", "limit=-1"} {
+		l = f.order(f.admA, "?period=days7", a, b, c)
+		if l.Period != "days7" || l.Total.Now != (trafficNums{240, 51, 115, 17}) || *l.Total.Before != (trafficNums{1000, 0, 0, 0}) || l.Sites[0].Now.Sent != 140 || l.Sites[0].Before.Sent != 1000 {
+			t.Fatalf("%+v %+v", l.Total, l.Sites[0])
+		}
+		r := f.admA.do("GET", "/api/admin/publishing/traffic?period=days30", nil).want(t, 200, "")
+		if !strings.Contains(r.raw, `"before":null`) {
+			t.Fatal(r.raw)
+		}
+		l = f.order(f.admA, "?period=days30", b, a, c)
+		if l.Total.Before != nil || l.Sites[0].Before != nil || l.Total.Now != (trafficNums{6240, 51, 115, 18}) || l.Sites[0].Now.Sent != 5100 {
+			t.Fatalf("%+v %+v", l.Total, l.Sites[0])
+		}
+
+		f.order(f.admA, "?sort=sent&order=asc", c, b, a)
+		f.order(f.admA, "?sort=views", c, b, a)
+		f.order(f.admA, "?sort=views&order=asc", a, b, c)
+		f.order(f.admA, "?sort=pictures", a, b, c)
+		f.order(f.admA, "?sort=downloads", b, a, c)
+		f.order(f.admA, "?sort=name", c, b, a)
+		f.order(f.admA, "?sort=name&order=desc", a, b, c)
+
+		for _, q := range []string{"sort=today", "sort=days30", "order=up", "period=days14", "state=on", "limit=0", "limit=201", "limit=x", "cursor=x"} {
 			f.root.do("GET", "/api/admin/publishing/traffic?"+q, nil).want(t, 400, "invalid")
 		}
-		list(f.root, "?limit=200")
+		f.list(f.root, "?limit=200")
+	})
+}
 
-		// Taken down: marked, with whose takedown it is.
-		f.root.do("POST", "/api/admin/spaces/"+f.spaceA+"/publishing/takedown", map[string]any{"reason": "a complaint"}).want(t, 204, "")
-		f.admA.do("POST", "/api/admin/spaces/"+a3+"/publishing/takedown", map[string]any{"reason": "ours"}).want(t, 204, "")
-		_, items, _ = list(f.admA, "")
-		if items[1]["down"] != true || items[1]["slug"] != "alpha" || items[1]["downBy"] != "site" {
-			t.Fatalf("the site's takedown: %v", items[1])
+// Each organisation's administrator sees their own sites, in the totals and the
+// series too; a space in the recycle bin or gone is left out of them all.
+func TestTheScopeOfTheTrafficOfSites(t *testing.T) {
+	t.Parallel()
+	eachTraffic(t, func(t *testing.T, f trafficFx) {
+		a2 := f.space(f.admA, "A2")
+		f.add(f.spaceA, 0, store.Traffic{Sent: 100, Views: 1})
+		f.add(a2, 1, store.Traffic{Sent: 10})
+		f.add(f.spaceB, 0, store.Traffic{Sent: 7, Views: 3})
+		personal := f.memA.personalSpace()
+		f.add(personal, 0, store.Traffic{Sent: 3})
+
+		l := f.order(f.admA, "", f.spaceA, a2)
+		if l.Total.Now.Sent != 100 || l.Total.Before.Sent != 10 || l.Total.Sites != 1 || l.Series[29].Sent != 100 {
+			t.Fatalf("A: %+v", l.Total)
 		}
-		if items[2]["down"] != true || items[2]["downBy"] != "organisation" {
-			t.Fatalf("the organisation's takedown: %v", items[2])
+		l = f.order(f.admB, "", f.spaceB)
+		if l.Total.Now != (trafficNums{Sent: 7, Views: 3}) || l.Total.Sites != 1 || l.Series[28].Sent != 0 {
+			t.Fatalf("B: %+v", l.Total)
 		}
-		if by, has := items[0]["downBy"]; items[0]["down"] != false || !has || by != nil {
-			t.Fatalf("not down: %v", items[0])
+		if l = f.list(f.root, ""); l.Total.Now.Sent != 110 || l.Total.Sites != 3 || l.Count != 4 {
+			t.Fatalf("site: %+v", l.Total)
 		}
+		if l = f.order(f.root, "?tenant="+f.tenB, f.spaceB); l.Total.Now.Sent != 7 {
+			t.Fatalf("%+v", l.Total)
+		}
+		f.memA.do("GET", "/api/admin/publishing/traffic", nil).want(t, 403, "forbidden")
+		f.memA.do("GET", "/api/admin/publishing/traffic/"+f.spaceA, nil).want(t, 403, "forbidden")
+		f.admA.do("GET", "/api/admin/publishing/traffic?tenant="+f.tenB, nil).want(t, 404, "not_found")
+		for _, id := range []string{f.spaceB, personal, "0000000ZZZ"} {
+			f.admA.do("GET", "/api/admin/publishing/traffic/"+id, nil).want(t, 404, "not_found")
+		}
+		f.root.do("GET", "/api/admin/publishing/traffic/"+personal, nil).want(t, 200, "")
 
 		// In the recycle bin it is left out; restored, it has its days again.
-		_, items, _ = list(f.admA, "")
-		before := fmt.Sprint(items[1]["today"], items[1]["days30"])
+		whole := func() string { return f.admA.do("GET", "/api/admin/publishing/traffic", nil).want(t, 200, "").raw }
+		before := whole()
 		item := f.root.do("DELETE", "/api/admin/spaces/"+f.spaceA, nil).want(t, 200, "").body["id"].(string)
-		ids, _, _ = list(f.admA, "")
-		same(ids, a2, a3)
+		l = f.order(f.admA, "", a2)
+		if l.Total.Now != (trafficNums{}) || l.Total.Sites != 0 || l.Series[29].Sent != 0 || l.Count != 1 {
+			t.Fatalf("binned: %+v", l)
+		}
+		f.admA.do("GET", "/api/admin/publishing/traffic/"+f.spaceA, nil).want(t, 404, "not_found")
 		f.root.do("POST", "/api/admin/recycle/"+item+"/restore", map[string]any{}).want(t, 200, "")
-		ids, items, _ = list(f.admA, "")
-		same(ids, a2, f.spaceA, a3)
-		if after := fmt.Sprint(items[1]["today"], items[1]["days30"]); after != before {
+		if after := whole(); after != before {
 			t.Fatalf("restored with %s, was %s", after, before)
 		}
 		// In another organisation, its days go with it.
-		move := func(to string) {
-			if _, err := a.st.Q().Exec(ctx, `UPDATE spaces SET tenant_id = ? WHERE id = ?`, to, f.spaceA); err != nil {
-				t.Fatal(err)
-			}
+		if _, err := f.a.st.Q().Exec(context.Background(), `UPDATE spaces SET tenant_id = ? WHERE id = ?`, f.tenB, f.spaceA); err != nil {
+			t.Fatal(err)
 		}
-		move(f.tenB)
-		ids, _, _ = list(f.admA, "")
-		same(ids, a2, a3)
-		ids, _, _ = list(f.admB, "")
-		same(ids, append([]string{f.spaceA}, tie...)...)
-		move(f.tenA)
+		f.order(f.admA, "", a2)
+		f.order(f.admB, "", f.spaceA, f.spaceB)
+		if _, err := f.a.st.Q().Exec(context.Background(), `UPDATE spaces SET tenant_id = ? WHERE id = ?`, f.tenA, f.spaceA); err != nil {
+			t.Fatal(err)
+		}
 		// Deleted for good, it is left out.
 		item = f.root.do("DELETE", "/api/admin/spaces/"+a2, nil).want(t, 200, "").body["id"].(string)
 		tok := confirmFor(t, f.root, "purge", "items", item)
 		f.root.do("DELETE", "/api/admin/recycle/"+item+"?confirm="+tok, nil).want(t, 202, "")
-		waitPurges(t, a)
-		ids, _, _ = list(f.admA, "")
-		same(ids, f.spaceA, a3)
+		waitPurges(t, f.a)
+		if l = f.order(f.admA, "", f.spaceA); l.Total.Before.Sent != 0 {
+			t.Fatalf("purged: %+v", l.Total)
+		}
+	})
+}
+
+// q and state, the icon and the public name; totals are not filtered.
+func TestSearchingAndFilteringTheTrafficOfSites(t *testing.T) {
+	t.Parallel()
+	eachTraffic(t, func(t *testing.T, f trafficFx) {
+		up, down, plain := f.spaceA, f.space(f.admA, "100% Straße"), f.space(f.admA, "1000 a_b")
+		ours := f.space(f.admA, "axb")
+		goPublic(t, f.admA, up, "alpha-site", nil)
+		for i, id := range []string{up, down, plain, ours} {
+			f.add(id, 0, store.Traffic{Sent: int64(100 - i)})
+		}
+		f.root.do("POST", "/api/admin/spaces/"+down+"/publishing/takedown", map[string]any{"reason": "a complaint"}).want(t, 204, "")
+		f.admA.do("POST", "/api/admin/spaces/"+ours+"/publishing/takedown", map[string]any{"reason": "ours"}).want(t, 204, "")
+		f.admA.do("PUT", "/api/spaces/"+up+"/icon", map[string]any{"icon": "book-open", "color": "red"}).want(t, 200, "")
+
+		all := f.order(f.admA, "", up, down, plain, ours)
+		x := all.Sites[0]
+		if x.Slug != "alpha-site" || x.URL != "https://"+appHost+"/p/alpha-site/" || x.Down || fmt.Sprint(x.Icon) != "map[color:red icon:book-open]" {
+			t.Fatalf("%+v", x)
+		}
+		if d := all.Sites[1]; !d.Down || d.DownBy == nil || *d.DownBy != "site" {
+			t.Fatalf("%+v", d)
+		}
+		if d := all.Sites[3]; !d.Down || d.DownBy == nil || *d.DownBy != "organisation" {
+			t.Fatalf("%+v", d)
+		}
+		for q, want := range map[string][]string{
+			"q=" + url.QueryEscape("STRASSE"): {down},
+			"q=" + url.QueryEscape("0%"):      {down},
+			"q=" + url.QueryEscape("a_b"):     {plain},
+			"q=LPHA-S":                        {up},
+			"q=%5C":                           {},
+			"state=up":                        {up},
+			"state=down":                      {down, ours},
+			"state=none":                      {plain},
+			"state=down&q=axb":                {ours},
+		} {
+			l := f.order(f.admA, "?"+q, want...)
+			if l.Count != int64(len(want)) || l.Total.Now != all.Total.Now || l.Total.Sites != 4 || fmt.Sprint(l.Series) != fmt.Sprint(all.Series) {
+				t.Fatalf("%s: %+v", q, l)
+			}
+		}
+	})
+}
+
+// Pages by cursor, through every order, with ties; numbers that change between
+// pages do not break the walk.
+func TestTheCursorOfTheTrafficOfSites(t *testing.T) {
+	t.Parallel()
+	eachTraffic(t, func(t *testing.T, f trafficFx) {
+		ids := []string{f.spaceA, f.space(f.admA, "b:1"), f.space(f.admA, "b:1"), f.space(f.admA, "c"), f.space(f.admA, "d")}
+		for i, id := range ids {
+			// The first three tie in today's numbers; the last of them has more in the 30 days.
+			f.add(id, 0, store.Traffic{Sent: int64(10 + max(0, i-2)), Views: 1})
+			if i == 2 {
+				f.add(id, 3, store.Traffic{Sent: 5})
+			}
+		}
+		tied := []string{ids[0], ids[1]}
+		slices.Sort(tied)
+		f.order(f.admA, "", ids[4], ids[3], ids[2], tied[0], tied[1])
+
+		walk := func(query string, change func()) []string {
+			t.Helper()
+			var got []string
+			cursor := ""
+			for range 20 {
+				l := f.list(f.admA, query+"&cursor="+url.QueryEscape(cursor))
+				if l.Count != 5 {
+					t.Fatalf("count %d", l.Count)
+				}
+				for _, s := range l.Sites {
+					got = append(got, s.Space)
+				}
+				if l.Next == nil {
+					return got
+				}
+				cursor = *l.Next
+				if change != nil {
+					change()
+				}
+			}
+			t.Fatalf("%s: no end: %v", query, got)
+			return nil
+		}
+		for _, s := range []string{"sent", "views", "pictures", "downloads", "name"} {
+			for _, o := range []string{"asc", "desc"} {
+				q := "?sort=" + s + "&order=" + o
+				whole := f.list(f.admA, q).ids()
+				for _, limit := range []string{"1", "2", "5"} {
+					if got := strings.Join(walk(q+"&limit="+limit, nil), ","); got != whole {
+						t.Fatalf("%s limit %s: %s, want %s", q, limit, got, whole)
+					}
+				}
+			}
+		}
+		n := 0
+		walk("?limit=1", func() {
+			if n++; n < 4 {
+				f.add(ids[0], 0, store.Traffic{Sent: 100})
+			}
+		})
+		next := *f.list(f.admA, "?limit=1").Next
+		for _, q := range []string{"sort=views", "order=asc", "period=days7", "sort=name"} {
+			f.admA.do("GET", "/api/admin/publishing/traffic?"+q+"&cursor="+url.QueryEscape(next), nil).want(t, 400, "invalid")
+		}
+	})
+}
+
+// One site's own numbers; and what is today becomes yesterday at midnight UTC.
+func TestTheTrafficOfOneSiteAndMidnight(t *testing.T) {
+	t.Parallel()
+	eachTraffic(t, func(t *testing.T, f trafficFx) {
+		goPublic(t, f.admA, f.spaceA, "alpha", nil)
+		type one struct {
+			Space, Name, Tenant, Slug, URL, Day string
+			Down                                bool
+			DownBy                              *string
+			Today, Yesterday, Days7, Days30     trafficNums
+			Series                              []trafficDayN
+		}
+		get := func() (one, string) {
+			t.Helper()
+			r := f.admA.do("GET", "/api/admin/publishing/traffic/"+f.spaceA, nil).want(t, 200, "")
+			var v one
+			if err := json.Unmarshal([]byte(r.raw), &v); err != nil {
+				t.Fatal(err)
+			}
+			return v, r.raw
+		}
+		v, raw := get()
+		if v.Space != f.spaceA || v.Name != "Space A" || v.Tenant != f.tenA || v.Slug != "alpha" || v.URL != "https://"+appHost+"/p/alpha/" ||
+			v.Day != f.day(0) || v.Days30 != (trafficNums{}) || len(v.Series) != 30 || v.Series[29].Day != f.day(0) {
+			t.Fatal(raw)
+		}
+		for _, k := range []string{`"now"`, `"before"`, `"days":`} {
+			if strings.Contains(raw, k) {
+				t.Fatal(k, raw)
+			}
+		}
+		if !strings.Contains(raw, `"icon":null`) || !strings.Contains(raw, `"downBy":null`) {
+			t.Fatal(raw)
+		}
+		for i, ago := range []int{0, 1, 6, 7, 29, 30} {
+			f.add(f.spaceA, ago, store.Traffic{Sent: 1 << i, Views: 1})
+		}
+		f.add(f.spaceB, 0, store.Traffic{Sent: 1000})
+		v, _ = get()
+		if v.Today.Sent != 1 || v.Yesterday.Sent != 2 || v.Days7.Sent != 7 || v.Days30.Sent != 31 || v.Days30.Views != 5 || v.Series[29].Sent != 1 || v.Series[0].Sent != 16 {
+			t.Fatalf("%+v", v)
+		}
+
+		// To a second before midnight UTC, and then to midnight.
+		now := f.a.clock.Now().UTC()
+		midnight := now.Truncate(24 * time.Hour).Add(24 * time.Hour)
+		f.a.clock.Advance(midnight.Sub(now) - time.Second)
+		today := f.day(0)
+		if v, _ = get(); v.Day != today || v.Today.Sent != 1 {
+			t.Fatalf("before midnight: %+v", v)
+		}
+		f.a.clock.Advance(time.Second)
+		v, _ = get()
+		if v.Day == today || v.Today != (trafficNums{}) || v.Yesterday.Sent != 1 || v.Days7.Sent != 3 || v.Days30.Sent != 15 || v.Series[28].Day != today {
+			t.Fatalf("after midnight: %+v", v)
+		}
+		l := f.order(f.admA, "", f.spaceA)
+		if l.Total.Sites != 0 || l.Total.Before.Sent != 1 || l.Sites[0].Before.Sent != 1 || l.Sites[0].Now.Sent != 0 || l.Sites[0].Days[28] != 1 {
+			t.Fatalf("list after midnight: %+v", l)
+		}
 	})
 }
 

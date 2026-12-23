@@ -346,6 +346,7 @@ var routeTable = []route{
 	{"POST", "/api/admin/spaces/{space}/transfer", needs(authz.TenantSpacesTakeover).always(), true, false, false, (*server).adminTransferSpace},
 	{"POST", "/api/admin/spaces/{space}/takeover", needs(authz.TenantSpacesTakeover).always(), true, false, false, (*server).adminTakeOverSpace},
 	{"GET", "/api/admin/publishing/traffic", needs(authz.TenantSpacesRead).always(), true, false, false, (*server).adminPublishingTraffic},
+	{"GET", "/api/admin/publishing/traffic/{space}", needs(authz.TenantSpacesRead).always(), true, false, false, (*server).adminSpaceTraffic},
 	{"POST", "/api/admin/spaces/{space}/publishing/takedown", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminTakedown},
 	{"DELETE", "/api/admin/spaces/{space}/publishing/takedown", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminLiftTakedown},
 	{"POST", "/api/admin/spaces/{space}/disable", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminDisableSpace},

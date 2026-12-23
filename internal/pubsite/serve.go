@@ -134,6 +134,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w = c
 	switch {
 	case rest == "":
+		c.view = true
 		s.serveFile(w, r, filepath.Join(s.storeDir(site.SpaceID), "index.html"))
 	case rest == "sitemap.xml":
 		s.serveFile(w, r, filepath.Join(s.storeDir(site.SpaceID), "sitemap.xml"))
@@ -149,6 +150,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if _, err := store.PublicPageBySlug(ctx, s.opt.Store.Q(), site.SpaceID, slug); err == nil {
 			f := filepath.Join(s.storeDir(site.SpaceID), "pages", fileKey(slug)+".html")
 			if _, err := os.Stat(f); err == nil {
+				c.view = true
 				s.serveFile(w, r, f)
 				return
 			}

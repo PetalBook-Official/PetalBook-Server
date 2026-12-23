@@ -67,7 +67,8 @@ func init() {
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
 	// Traffic of public sites: whoever may list the spaces (traffic_test.go).
-	"GET /api/admin/publishing/traffic": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/publishing/traffic":         {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/publishing/traffic/{space}": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// Reports: a signed-in person sends one; the administration reads and closes them (reports_test.go).
 	"POST /api/reports":                                {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/admin/reports":                           {"ok", "ok", "403 forbidden", "403 token_scope"},

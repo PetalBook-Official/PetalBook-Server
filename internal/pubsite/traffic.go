@@ -18,7 +18,7 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// What public sites send, by site and UTC day (publish_traffic; Core's
+// What public sites send and how often they are opened, by site and UTC day (publish_traffic; Core's
 // docs/api.md, "Traffic of public sites"). It is counted only: nothing is
 // limited or refused. The counters live in memory and are written once a
 // minute and when the server stops, so a request costs no query and no write.
@@ -85,6 +85,7 @@ type counted struct {
 	kind   kind
 	status int
 	n      int64
+	view   bool // the request asks for a page of the site: a view when it is answered
 
 	mu   sync.Mutex
 	cut  bool // the server is stopping: no later deadline
@@ -205,9 +206,10 @@ func newMeter(now func() time.Time) *meter {
 
 const secondsInDay = 24 * 60 * 60
 
-// add counts n bytes sent for a site to an address.
-func (m *meter) add(space, addr string, k kind, n int64) {
-	if n <= 0 {
+// add counts n bytes sent for a site to an address, and a view of one of its
+// pages when view is set.
+func (m *meter) add(space, addr string, k kind, n int64, view bool) {
+	if n <= 0 && !view {
 		return
 	}
 	m.mu.Lock()
@@ -216,6 +218,9 @@ func (m *meter) add(space, addr string, k kind, n int64) {
 	key := trafficKey{day, space}
 	v := m.pending[key]
 	v.Sent += n
+	if view {
+		v.Views++
+	}
 	switch k {
 	case kindPicture:
 		v.Pictures += m.allow(space, addr, n)
@@ -267,7 +272,8 @@ func (m *meter) end(c *counted, space, addr string) {
 		if c.status != http.StatusOK && c.status != http.StatusPartialContent {
 			k = kindSent
 		}
-		m.add(space, addr, k, c.n)
+		view := c.view && !c.head && (c.status == http.StatusOK || c.status == http.StatusNotModified)
+		m.add(space, addr, k, c.n, view)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -374,6 +380,7 @@ func (m *meter) back(part []trafficKey, batch map[trafficKey]store.Traffic) {
 		now.Sent += v.Sent
 		now.Pictures += v.Pictures
 		now.Downloads += v.Downloads
+		now.Views += v.Views
 		m.pending[k] = now
 	}
 }
