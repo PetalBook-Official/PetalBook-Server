@@ -571,6 +571,16 @@ func (s *server) mySettings(c *call) {
 			out = append(out, item{Key: d.Key, Effective: r.Default, Allowed: r.Allowed, Locked: &r.Locked, Missing: r.Missing})
 			continue
 		}
+		if d.Key == settings.SharingSpaceDefault {
+			// For the new-space dialog: what a space of the current organisation made without a choice gets.
+			value, allowed, locked, err := s.newSharing(c, c.tenant())
+			if err != nil {
+				s.fail(c.w, err)
+				return
+			}
+			out = append(out, item{Key: d.Key, Effective: value, Allowed: allowed, Locked: &locked})
+			continue
+		}
 		if d.Key == settings.FeedbackPublicURL {
 			// The address of the project's discussion site, for the feedback dialog.
 			out = append(out, item{Key: d.Key, Effective: e0(eff[d.Key].Value)})

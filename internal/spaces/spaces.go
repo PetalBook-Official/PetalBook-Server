@@ -138,6 +138,14 @@ type Info struct {
 	// SizeBytes is the space's last stored measurement, set for the spaces the user manages and only by the lists
 	// that read it (withPrefs); nil when never measured. The API shows it to a caller with manage.
 	SizeBytes *int64
+	// ViaOrg: what the space gives its organisation is part of Perms. Added:
+	// the person is not a member and put the space in their list. OpenTo is
+	// what everyone in the organisation has now ("read", "edit", "" for none).
+	// See sharing.go.
+	ViaOrg, Added bool
+	OpenTo        string
+	// orgOnly: the organisation's part is all there is, there is no membership.
+	orgOnly bool
 }
 
 // RestoreNote is where the restore of a space stands: its phase, and the
@@ -372,6 +380,11 @@ type Manager struct {
 	// commitHook is told the paths of the commits of every space (SetOnCommit).
 	commitHook atomic.Pointer[func(spaceID string, paths []string)]
 	opt        Options
+	// openMu serialises the loads and refreshes of orgOpen, the spaces open to
+	// their organisation by id (guarded by mu; nil until first needed). See
+	// sharing.go.
+	openMu  sync.Mutex
+	orgOpen map[string]openSpace
 	// onMembers is told of MembershipChanged (see OnMembershipChanged).
 	onMembers func(userIDs ...string)
 	single    *space.Space
@@ -633,8 +646,10 @@ func ValidInbox(folder string) (string, error) {
 // Single reports single-user mode.
 func (m *Manager) Single() bool { return m.single != nil }
 
-// List returns the spaces the user is a member of. After the first call for a
-// user it does not touch the database until something about their spaces changes.
+// List returns the spaces of the user's list: those they are a member of, and
+// those open to their organisation that they added (Info.Added). After the first
+// call for a user it does not touch the database until something about their
+// spaces changes.
 func (m *Manager) List(ctx context.Context, userID string) ([]Info, error) {
 	l, err := m.list(ctx, userID)
 	if err != nil {
@@ -661,20 +676,34 @@ func (m *Manager) list(ctx context.Context, userID string) ([]Info, error) {
 		}
 		return []Info{{ID: SingleID, Name: m.single.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Personal: true, Inbox: m.singleInbox, Sync: "local", Icon: m.single.Icon()}}, nil
 	}
-	cells, err := m.cellsOf(ctx, userID)
+	u, err := m.userOf(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	l := make([]Info, 0, len(cells))
-	for _, cl := range cells {
-		mt, err := m.metaFor(ctx, cl.id)
+	l := make([]Info, 0, len(u.cells)+len(u.added))
+	add := func(id string) error {
+		in, ok, err := m.infoFor(ctx, u, id)
 		if errors.Is(err, ErrNotFound) {
-			continue // deleted since
+			return nil // deleted since
 		}
-		if err != nil {
+		if err != nil || !ok {
+			return err
+		}
+		l = append(l, in)
+		return nil
+	}
+	for _, cl := range u.cells {
+		if err := add(cl.id); err != nil {
 			return nil, err
 		}
-		l = append(l, m.cellInfo(cl, mt))
+	}
+	for _, id := range u.added {
+		if _, member := findCell(u.cells, id); member {
+			continue
+		}
+		if err := add(id); err != nil {
+			return nil, err
+		}
 	}
 	sortedInfos(l)
 	return l, nil
@@ -758,49 +787,19 @@ func (m *Manager) openForIndex(ctx context.Context, user store.User, access auth
 			return nil, err
 		}
 	}
-	if !found {
-		if m.single != nil || !viaAdmin || !page.ValidID(spaceID) {
-			return nil, ErrNotFound
-		}
-		// Who may manage a space they are not a member of holds
-		// tenant.spaces.manage there: asked first in their own tenant (no query
-		// for anyone else), then in the space's.
-		if !haveAccess {
-			// Their real memberships, with their states: a suspended one holds nothing.
-			ms, err := store.ListMemberships(ctx, m.opt.Store.Q(), user.ID)
-			if err != nil {
-				return nil, err
-			}
-			access = authz.SubjectOf(user.IsSiteAdmin(), store.MembershipsOf(user, ms))
-		}
-		if !access.SiteWide(authz.TenantSpacesManage) && !holdsInSomeTenant(access, authz.TenantSpacesManage) {
-			return nil, ErrNotFound
-		}
-		sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), spaceID) // whose tenant the subject must hold the key in, below
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, ErrNotFound
-		}
+	// An administrator who is not a member keeps their way in on a space open to
+	// their organisation too, and has what it gives everyone besides.
+	if m.single == nil && viaAdmin && (!found || in.orgOnly) && page.ValidID(spaceID) {
+		adm, ok, err := m.adminInfo(ctx, user, access, haveAccess, spaceID, in)
 		if err != nil {
 			return nil, err
 		}
-		if !access.Can(authz.TenantSpacesManage, sp.TenantID) {
-			return nil, ErrNotFound
+		if ok {
+			in, found = adm, true
 		}
-		if m.opt.Store.TenantDisabled(sp.TenantID) {
-			return nil, ErrDisabled // the spaces of a disabled tenant cannot be opened, by anyone
-		}
-		// A person's own space is not an organisation's: a tenant's administrator
-		// does not reach it at all, as if it were not there (3.5; a site
-		// administrator, who may read any file on the disk, does: the key
-		// site.spaces.personal.meta).
-		if sp.Personal && !access.Can(authz.SiteSpacesPersonalMeta, "") {
-			return nil, ErrNotFound
-		}
-		// An administrator who is not a member manages the space (its members,
-		// its remote, its settings) and does not read it: reading is a view the
-		// administrator opens with a reason, which is recorded (see api
-		// "Viewing a space"), and the caller adds read to these only then.
-		in = Info{ID: sp.ID, Name: sp.Name, Perms: AdminPerms, ViaAdmin: true, Personal: sp.Personal, Inbox: sp.Inbox, TenantID: sp.TenantID}
+	}
+	if !found {
+		return nil, ErrNotFound
 	}
 	if admit != nil && !admit(in.TenantID) {
 		return nil, ErrRefused
@@ -840,6 +839,67 @@ func (m *Manager) OpenMembership(ctx context.Context, user store.User, spaceID s
 		return nil, ErrNotFound
 	}
 	return &Handle{Info: m.withSync(ctx, []Info{in})[0]}, nil
+}
+
+// AdminManages says whether the person reaches the space as an administrator
+// who manages it, member or not.
+func (m *Manager) AdminManages(ctx context.Context, user store.User, access authz.Subject, spaceID string) bool {
+	if m.single != nil || !page.ValidID(spaceID) {
+		return false
+	}
+	_, ok, err := m.adminInfo(ctx, user, access, true, spaceID, Info{})
+	return err == nil && ok
+}
+
+// adminInfo is the way into a space of an administrator who is not a member;
+// org is what the space gives them as a person of its organisation (the zero
+// Info: nothing). ok is false for one who does not manage spaces there.
+func (m *Manager) adminInfo(ctx context.Context, user store.User, access authz.Subject, haveAccess bool, spaceID string, org Info) (Info, bool, error) {
+	// Who may manage a space they are not a member of holds
+	// tenant.spaces.manage there: asked first in their own tenant (no query
+	// for anyone else), then in the space's.
+	if !haveAccess {
+		// Their real memberships, with their states: a suspended one holds nothing.
+		ms, err := store.ListMemberships(ctx, m.opt.Store.Q(), user.ID)
+		if err != nil {
+			return Info{}, false, err
+		}
+		access = authz.SubjectOf(user.IsSiteAdmin(), store.MembershipsOf(user, ms))
+	}
+	if !access.SiteWide(authz.TenantSpacesManage) && !holdsInSomeTenant(access, authz.TenantSpacesManage) {
+		return Info{}, false, nil
+	}
+	sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), spaceID) // whose tenant the subject must hold the key in, below
+	if errors.Is(err, store.ErrNotFound) {
+		return Info{}, false, nil
+	}
+	if err != nil {
+		return Info{}, false, err
+	}
+	if !access.Can(authz.TenantSpacesManage, sp.TenantID) {
+		return Info{}, false, nil
+	}
+	if m.opt.Store.TenantDisabled(sp.TenantID) {
+		return Info{}, false, ErrDisabled // the spaces of a disabled tenant cannot be opened, by anyone
+	}
+	// A person's own space is not an organisation's: a tenant's administrator
+	// does not reach it at all, as if it were not there (3.5; a site
+	// administrator, who may read any file on the disk, does: the key
+	// site.spaces.personal.meta).
+	if sp.Personal && !access.Can(authz.SiteSpacesPersonalMeta, "") {
+		return Info{}, false, nil
+	}
+	// An administrator who is not a member manages the space (its members,
+	// its remote, its settings) and does not read it: reading is a view the
+	// administrator opens with a reason, which is recorded (see api
+	// "Viewing a space"), and the caller adds read to these only then. On a
+	// space open to their organisation they read it as everyone there does.
+	openTo, err := m.openTo(ctx, &spaceMeta{id: sp.ID, tenant: sp.TenantID, personal: sp.Personal})
+	if err != nil {
+		return Info{}, false, err
+	}
+	return Info{ID: sp.ID, Name: sp.Name, Perms: AdminPerms | org.Perms, ViaAdmin: true, ViaOrg: org.ViaOrg, Added: org.Added, OpenTo: openTo,
+		Personal: sp.Personal, Inbox: sp.Inbox, TenantID: sp.TenantID}, true, nil
 }
 
 // Acquire opens a space by id without asking who is looking: for the draft
@@ -1468,8 +1528,16 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 		return Info{}, err
 	}
 	now := m.opt.Now()
+	orgRole, err := m.newSpaceRole(ctx, tenantID)
+	if err != nil {
+		stg.Abort()
+		return Info{}, err
+	}
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.InsertSpace(ctx, q, tenantID, stg.ID(), stg.Name(), "", inbox, now); err != nil {
+			return err
+		}
+		if err := storeNewRole(ctx, q, stg.ID(), orgRole); err != nil {
 			return err
 		}
 		return store.AddMember(ctx, q, stg.ID(), userID, perm.Owner, now)
@@ -1479,8 +1547,9 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 		return Info{}, err
 	}
 	stg.Commit(userID)
+	m.refreshOpen(ctx, stg.ID())
 	m.usageAdded(ctx, store.Touched{UserID: userID, TenantID: tenantID})
-	return Info{ID: stg.ID(), Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: "local"}, nil
+	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: stg.ID(), Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: "local"}), nil
 }
 
 // Rename changes a space's display name; whoever may manage the space.

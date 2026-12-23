@@ -117,7 +117,7 @@ func (m *Manager) SpaceProblems(ctx context.Context, userID, tenant string) (lis
 	m.loadDisabled(ctx) // on failure nothing is shown as disabled; the space cannot be opened anyway
 	var out []SpaceProblems
 	for _, in := range l {
-		if !in.Perms.Has(perm.Write) || in.ViaAdmin || tenant != "" && in.TenantID != tenant {
+		if !in.Perms.Has(perm.Write) || in.ViaAdmin || in.Added || tenant != "" && in.TenantID != tenant {
 			continue
 		}
 		m.mu.Lock()

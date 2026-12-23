@@ -394,32 +394,27 @@ func (m *Manager) mayStillExport(ctx context.Context, j *store.Job, src store.Ex
 		}
 		return nil
 	}
-	list, err := m.List(ctx, j.MadeBy)
+	// Asked of the one space: one that is open to their organisation need not be in their list.
+	in, ok, err := m.ReadableSpace(ctx, j.MadeBy, src.SpaceID)
 	if err != nil {
 		return err
 	}
-	for _, in := range list {
-		if in.ID != src.SpaceID {
-			continue
-		}
-		if !in.Perms.Has(perm.Read) || in.Viewing {
-			break
-		}
-		m.exp.mu.Lock()
-		policy := m.exp.policy
-		m.exp.mu.Unlock()
-		if policy != nil {
-			ok, err := policy(ctx, in.TenantID, in.Perms.Has(perm.Manage))
-			if err != nil {
-				return err
-			}
-			if !ok {
-				break
-			}
-		}
-		return nil
+	if !ok || !in.Perms.Has(perm.Read) || in.Viewing {
+		return ErrExportDenied
 	}
-	return ErrExportDenied
+	m.exp.mu.Lock()
+	policy := m.exp.policy
+	m.exp.mu.Unlock()
+	if policy != nil {
+		ok, err := policy(ctx, in.TenantID, in.Perms.Has(perm.Manage))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrExportDenied
+		}
+	}
+	return nil
 }
 
 // stampExpiry gives an export that ended the days of its keeping, counted from now (exports.days

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -129,8 +130,16 @@ type spaceMeta struct {
 type userCells struct {
 	user  string
 	cells []spaceCell // sorted by id; never changed once stored
+	// orgs are the organisations the person stands in, and added the spaces
+	// open to one of them that they put in their list (sharing.go). Neither is
+	// changed once stored.
+	orgs  []orgStanding
+	added []string
 	el    *list.Element
 }
+
+// size is what the entry counts in the cache's bound.
+func (u *userCells) size() int { return len(u.cells) + len(u.orgs) + len(u.added) }
 
 // accessCache is guarded by Manager.mu.
 type accessCache struct {
@@ -159,7 +168,7 @@ func (c *accessCache) get(user string) *userCells {
 func (c *accessCache) drop(user string) {
 	if u := c.users[user]; u != nil {
 		c.lru.Remove(u.el)
-		c.entries -= len(u.cells)
+		c.entries -= u.size()
 		delete(c.users, user)
 	}
 }
@@ -171,18 +180,18 @@ func (c *accessCache) dropAll() {
 	c.entries = 0
 }
 
-func (c *accessCache) put(user string, cells []spaceCell) {
-	c.drop(user)
-	if len(cells) > c.max {
+func (c *accessCache) put(u *userCells) {
+	c.drop(u.user)
+	n := u.size()
+	if n > c.max {
 		return
 	}
-	for c.entries+len(cells) > c.max && c.lru.Len() > 0 {
+	for c.entries+n > c.max && c.lru.Len() > 0 {
 		c.drop(c.lru.Back().Value.(*userCells).user)
 	}
-	u := &userCells{user: user, cells: cells}
 	u.el = c.lru.PushFront(u)
-	c.users[user] = u
-	c.entries += len(cells)
+	c.users[u.user] = u
+	c.entries += n
 }
 
 func (c *accessCache) putMeta(mt spaceMeta) *spaceMeta {
@@ -223,13 +232,23 @@ func (m *Manager) cellInfo(cl spaceCell, mt *spaceMeta) Info {
 	return in
 }
 
-// cellsOf returns a person's cells, from the cache or, on a miss, from the
-// one query that reads their direct memberships and their groups' together.
+// cellsOf returns a person's cells: the spaces they are members of.
 func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, error) {
+	u, err := m.userOf(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return u.cells, nil
+}
+
+// userOf returns what is kept of a person, from the cache or, on a miss, from
+// three queries: the one that reads their direct memberships and their groups'
+// together, their organisations, and the open spaces they added.
+func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error) {
 	m.mu.Lock()
 	if u := m.cache.get(userID); u != nil {
 		m.mu.Unlock()
-		return u.cells, nil
+		return u, nil
 	}
 	gen := m.listGen
 	m.mu.Unlock()
@@ -237,6 +256,17 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 	rows, err := store.ListUserAccess(ctx, m.opt.Store.Q(), userID)
 	if err != nil {
 		return nil, err
+	}
+	orgs, err := m.orgsOf(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	var added []string
+	if len(orgs) > 0 {
+		if added, err = store.UserAddedSpaces(ctx, m.opt.Store.Q(), userID); err != nil {
+			return nil, err
+		}
+		slices.Sort(added)
 	}
 	// Whether the organisation of each custom role held has the feature custom roles: asked before the lock is
 	// taken (the settings may be read from the database), once for each organisation.
@@ -360,10 +390,11 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 		}
 	}
 	sort.Slice(cells, func(i, j int) bool { return cells[i].id < cells[j].id })
+	u := &userCells{user: userID, cells: cells, orgs: orgs, added: added}
 	if cur {
-		m.cache.put(userID, cells)
+		m.cache.put(u)
 	}
-	return cells, nil
+	return u, nil
 }
 
 // metaFor returns the name table entry of a space, reading the space when the
@@ -401,31 +432,50 @@ func (m *Manager) spaceChanged(id string) {
 	m.mu.Unlock()
 }
 
-// infoOf returns the caller's view of a space: the cell, the name table.
+// infoOf returns the caller's view of a space: the cell and what the space
+// gives its organisation, with the name table.
 func (m *Manager) infoOf(ctx context.Context, userID, spaceID string) (Info, bool, error) {
-	cells, err := m.cellsOf(ctx, userID)
+	u, err := m.userOf(ctx, userID)
 	if err != nil {
 		return Info{}, false, err
 	}
-	cl, ok := findCell(cells, spaceID)
-	if !ok {
-		return Info{}, false, nil
+	return m.infoFor(ctx, u, spaceID)
+}
+
+func (m *Manager) infoFor(ctx context.Context, u *userCells, spaceID string) (Info, bool, error) {
+	ps, member, viaOrg, err := m.effective(ctx, u, spaceID)
+	if err != nil || !member && !viaOrg {
+		return Info{}, false, err
 	}
 	mt, err := m.metaFor(ctx, spaceID)
 	if err != nil {
 		return Info{}, false, err
 	}
-	return m.cellInfo(cl, mt), true, nil
+	var in Info
+	if member {
+		cl, _ := findCell(u.cells, spaceID)
+		in = m.cellInfo(cl, mt)
+		in.Perms = ps
+	} else {
+		in = Info{ID: mt.id, Name: mt.name, Perms: ps, Personal: mt.personal, Inbox: mt.inbox, TenantID: mt.tenant, orgOnly: true}
+		in.Role = perm.RoleFor(ps)
+		_, in.Added = slices.BinarySearch(u.added, spaceID)
+	}
+	in.ViaOrg = viaOrg
+	if in.OpenTo, err = m.openTo(ctx, mt); err != nil {
+		return Info{}, false, err
+	}
+	return in, true, nil
 }
 
 // permsOf is infoOf without the names: what a person may do in a space.
 func (m *Manager) permsOf(ctx context.Context, userID, spaceID string) (perm.Set, bool, error) {
-	cells, err := m.cellsOf(ctx, userID)
+	u, err := m.userOf(ctx, userID)
 	if err != nil {
 		return 0, false, err
 	}
-	cl, ok := findCell(cells, spaceID)
-	return cl.perms, ok, err
+	ps, member, viaOrg, err := m.effective(ctx, u, spaceID)
+	return ps, member || viaOrg, err
 }
 
 // sortedInfos builds the list shown to a person: the personal space first,
@@ -446,25 +496,24 @@ func sortedInfos(l []Info) {
 	})
 }
 
-// TenantOfMember is the tenant of a space the person is a member of, from their cached list (no query once it is
-// warm); ok is false for a space they are not a member of, or in single-user mode, so nothing is told about a
-// space they cannot see.
+// TenantOfMember is the tenant of a space the person is a member of or that is open to them, from what is kept of
+// them (no query once it is warm); ok is false for any other space, or in single-user mode, so nothing is told
+// about a space they cannot see.
 func (m *Manager) TenantOfMember(ctx context.Context, userID, spaceID string) (string, bool) {
 	if m.single != nil {
 		return "", false
 	}
-	cells, err := m.cellsOf(ctx, userID)
+	u, err := m.userOf(ctx, userID)
 	if err != nil {
 		return "", false
 	}
-	for _, cl := range cells {
-		if cl.id == spaceID {
-			mt, err := m.metaFor(ctx, spaceID)
-			if err != nil {
-				return "", false
-			}
-			return mt.tenant, true
-		}
+	_, member, viaOrg, err := m.effective(ctx, u, spaceID)
+	if err != nil || !member && !viaOrg {
+		return "", false
 	}
-	return "", false
+	mt, err := m.metaFor(ctx, spaceID)
+	if err != nil {
+		return "", false
+	}
+	return mt.tenant, true
 }

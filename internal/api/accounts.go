@@ -87,7 +87,8 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 		out[i] = spaceResp{ID: s.ID, Name: s.Name, Role: s.Role, Permissions: s.Perms.Names(), CanExport: srv.canExport(ctx, s), Personal: s.Personal, Sync: s.Sync, Inbox: s.Inbox, Disabled: s.Disabled,
 			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName,
 			Icon: localapi.SpaceIconOf(s.ID, s.Icon), Pinned: !s.PinnedAt.IsZero(), PinnedAt: pinnedAtOf(s.PinnedAt), VisitedAt: timeOrNil(s.VisitedAt),
-			ReadOnly: readOnlyJSON(srv.spaces.ReadOnlyOf(s.ID, s.TenantID))}
+			ReadOnly:        readOnlyJSON(srv.spaces.ReadOnlyOf(s.ID, s.TenantID)),
+			ViaOrganization: s.ViaOrg, Added: s.Added, OpenTo: orNull(s.OpenTo)}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {
@@ -890,8 +891,10 @@ func (s *server) deleteInvite(c *call) {
 
 func (s *server) createSpace(c *call) {
 	var req struct {
-		Name    string `json:"name"`
-		Inbox   string `json:"inbox"`
+		Name  string `json:"name"`
+		Inbox string `json:"inbox"`
+		// Access is what the space is open to in its organisation; absent is its default.
+		Access  *string `json:"access"`
 		Storage *struct {
 			// Mode is where the space is stored (docs/api.md, "Storage modes"):
 			// server, own or tenant; absent is the default in effect.
@@ -940,6 +943,21 @@ func (s *server) createSpace(c *call) {
 	if req.Storage != nil {
 		asked = req.Storage.Mode
 	}
+	ctx := c.r.Context()
+	if req.Access != nil {
+		a, ok := accessWord(*req.Access)
+		if !ok {
+			writeError(c.w, http.StatusBadRequest, "invalid", badAccess)
+			return
+		}
+		if !s.single {
+			if err := s.spaces.CheckNewAccess(ctx, c.user().ID, a); err != nil {
+				s.fail(c.w, err)
+				return
+			}
+			ctx = spaces.WithNewAccess(ctx, a)
+		}
+	}
 	// Where the attachments go when the site has a bucket (storage.assets "bucket"):
 	// asked for in storage.sync.assets, or the settings' default for a request that
 	// says nothing. The space is placed in the bucket once it is made.
@@ -952,7 +970,7 @@ func (s *server) createSpace(c *call) {
 		req.Storage.Sync.Assets = json.RawMessage("false")
 	}
 	if r := req.Remote; r != nil {
-		in, err = s.spaces.CreateWithRemote(c.r.Context(), c.user().ID, req.Name, req.Inbox,
+		in, err = s.spaces.CreateWithRemote(ctx, c.user().ID, req.Name, req.Inbox,
 			spaces.ConnectRequest{URL: r.URL, Branch: r.Branch, CredType: r.Credential.Type, Username: r.Credential.Username, Token: r.Credential.Token, Mode: asked})
 	} else if sync {
 		g := req.Storage.Sync
@@ -972,9 +990,9 @@ func (s *server) createSpace(c *call) {
 		}
 		sc.Assets = assets
 		sc.Bucket = bucket.use
-		in, err = s.spaces.CreateWithSync(c.r.Context(), c.user().ID, req.Name, req.Inbox, sc)
+		in, err = s.spaces.CreateWithSync(ctx, c.user().ID, req.Name, req.Inbox, sc)
 	} else {
-		in, err = s.spaces.CreateWithMode(c.r.Context(), c.user().ID, req.Name, req.Inbox, asked)
+		in, err = s.spaces.CreateWithMode(ctx, c.user().ID, req.Name, req.Inbox, asked)
 	}
 	if err != nil {
 		s.fail(c.w, err)

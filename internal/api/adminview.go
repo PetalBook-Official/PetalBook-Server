@@ -218,6 +218,7 @@ func (s *server) spaceTenant(c *call) string {
 var adminMetaRoutes = map[string]bool{
 	"GET /api/spaces/{space}/members":           true,
 	"GET /api/spaces/{space}/members/effective": true,
+	"GET /api/spaces/{space}/sharing":           true,
 }
 
 // adminSpaceFor finds a space an administrator may view or export: in their

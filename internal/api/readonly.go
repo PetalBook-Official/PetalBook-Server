@@ -66,6 +66,9 @@ var refusedOverQuota = map[string]bool{
 var allowedOverQuota = map[string]bool{
 	"PUT /api/spaces/{space}/pin":                              true,
 	"DELETE /api/spaces/{space}/pin":                           true,
+	"PUT /api/spaces/{space}/added":                            true, // the person's own list
+	"DELETE /api/spaces/{space}/added":                         true,
+	"PUT /api/spaces/{space}/sharing":                          true, // a row of the state database
 	"DELETE /api/spaces/{space}/icon":                          true,
 	"DELETE /api/spaces/{space}/pages/{id}":                    true,
 	"PUT /api/spaces/{space}/pages/{id}/draft":                 true, // a draft is in the state database and counts nothing

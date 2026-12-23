@@ -177,49 +177,81 @@ func (m *Manager) WithPrefs(ctx context.Context, userID string, in []Info) ([]In
 	return m.withPrefs(ctx, userID, in)
 }
 
-// reachable are the ids of the spaces the person is a member of, from their
-// cached list.
-func (m *Manager) reachable(ctx context.Context, userID string) (map[string]bool, error) {
-	if m.single != nil {
-		return map[string]bool{SingleID: userID == store.LocalUserID}, nil
-	}
-	cells, err := m.cellsOf(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]bool, len(cells))
-	for _, c := range cells {
+// reachable are the ids of the spaces of the person's list, those they are a
+// member of and those they added that are open now, from what is kept of them.
+// with is one more space that they can open ("" for none).
+func (m *Manager) reachable(ctx context.Context, u *userCells, with string) (map[string]bool, error) {
+	out := make(map[string]bool, len(u.cells)+len(u.added)+1)
+	for _, c := range u.cells {
 		out[c.id] = true
+	}
+	for _, id := range u.added {
+		_, _, viaOrg, err := m.effective(ctx, u, id)
+		if err != nil {
+			return nil, err
+		}
+		if viaOrg {
+			out[id] = true
+		}
+	}
+	if with != "" {
+		out[with] = true
 	}
 	return out, nil
 }
 
 // Pin pins a space for a person. ErrPinLimit when they have MaxPins pinned
 // among the spaces they reach; pinning a pinned space changes nothing.
+// Pinning an open space that is not in the list adds it too (ErrListLimit);
+// a refusal does neither.
 func (m *Manager) Pin(ctx context.Context, userID, spaceID string) error {
-	reach, err := m.reachable(ctx, userID)
-	if err != nil {
-		return err
+	var reach map[string]bool
+	add := false
+	if m.single != nil {
+		if spaceID != SingleID || userID != store.LocalUserID {
+			return ErrNotFound
+		}
+		reach = map[string]bool{SingleID: true}
+	} else {
+		u, err := m.userOf(ctx, userID)
+		if err != nil {
+			return err
+		}
+		_, member, viaOrg, err := m.effective(ctx, u, spaceID)
+		if err != nil {
+			return err
+		}
+		if !member && !viaOrg {
+			return ErrNotFound
+		}
+		add = !member && !slices.Contains(u.added, spaceID)
+		if reach, err = m.reachable(ctx, u, spaceID); err != nil {
+			return err
+		}
 	}
-	if !reach[spaceID] {
-		return ErrNotFound
-	}
-	var ok bool
-	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
-		var err error
-		ok, err = store.PinSpace(ctx, q, userID, spaceID, reach, MaxPins, m.opt.Now())
+	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
+		ok, err := store.PinSpace(ctx, q, userID, spaceID, reach, MaxPins, m.opt.Now())
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrPinLimit
+		}
+		if !add {
+			return nil
+		}
+		if ok, err = store.AddSpaceToList(ctx, q, userID, spaceID, MaxAdded, m.opt.Now()); err == nil && !ok {
+			return ErrListLimit
+		}
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		return ErrNotFound
 	}
-	if err != nil {
-		return err
+	if err == nil && add {
+		m.dropUser(userID)
 	}
-	if !ok {
-		return ErrPinLimit
-	}
-	return nil
+	return err
 }
 
 // Unpin removes a person's pin of a space; nothing when there is none.

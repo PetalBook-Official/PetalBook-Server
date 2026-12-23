@@ -64,7 +64,12 @@ func TestNoRouteWritesTheDefaultOrganisationsSettings(t *testing.T) {
 		for _, it := range admD.do("GET", "/api/settings", nil).want(t, 200, "").body["settings"].([]any) {
 			m := it.(map[string]any)
 			key := m["key"].(string)
-			if want, ok := siteVals[key]; ok && !reflect.DeepEqual(m["effective"], want) {
+			want, ok := siteVals[key]
+			// Answered in the words of an access, not of the setting; nothing opens in the default organisation.
+			if key == "sharing.spaceDefault" {
+				want = "none"
+			}
+			if ok && !reflect.DeepEqual(m["effective"], want) {
 				t.Errorf("GET /api/settings: %s: %v, the site's %v", key, m["effective"], want)
 			}
 		}

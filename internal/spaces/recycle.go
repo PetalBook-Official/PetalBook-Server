@@ -237,7 +237,13 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 	now := m.opt.Now()
 	itemID, jobID := store.NewRowID(now), store.NewJobID(now)
 	var res store.RecycledSpace
-	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
+	adders, err := store.SpaceAdders(ctx, m.opt.Store.Q(), id)
+	if err != nil {
+		m.allowRestores(id)
+		m.markDisabled(id, was)
+		return nil, err
+	}
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		var err error
 		res, err = store.RecycleSpaceRows(ctx, q, sc, store.RecycleSpaceIn{ItemID: itemID, JobID: jobID, SpaceID: id, By: o.By, ByName: o.ByName,
 			Reason: o.Reason, Parent: o.Parent, Dirs: dirs, Now: now})
@@ -251,9 +257,10 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 		}
 		return nil, err
 	}
-	m.MembershipChanged(res.Members...)
+	m.MembershipChanged(append(adders, res.Members...)...)
 	m.usageAdded(ctx, res.Counted)
 	m.spaceChanged(id)
+	m.refreshOpen(ctx, id)
 	m.setSync(id, "")
 	m.assetsGone(id)
 	m.forgetBucketPlaced(id)
@@ -556,8 +563,14 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 	os.RemoveAll(m.RecycleDir(it.ID))
 	m.allowRestores(it.SpaceID)
 	m.markDisabled(it.SpaceID, out.Disabled)
-	m.MembershipChanged(out.Members...)
+	// Those who had added it have it again: their lists are read again.
+	adders, err := store.SpaceAdders(context.WithoutCancel(ctx), m.opt.Store.Q(), it.SpaceID)
+	if err != nil {
+		m.log.Warn("could not read who added a restored space to their list", "space", it.SpaceID, "error", err)
+	}
+	m.MembershipChanged(append(adders, out.Members...)...)
 	m.spaceChanged(it.SpaceID)
+	m.refreshOpen(ctx, it.SpaceID)
 	m.setSync(it.SpaceID, out.Remote)
 	m.noteConnected(it.SpaceID, out.AssetsRemote)
 	m.forgetBucketPlaced(it.SpaceID)
