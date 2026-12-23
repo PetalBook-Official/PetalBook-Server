@@ -2,10 +2,14 @@ package api_test
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"petalbook.app/server/internal/auth"
 )
 
 func TestCrossSiteRulesInAccountsMode(t *testing.T) {
@@ -114,24 +118,26 @@ func TestCommitsCarryTheOwnerAsAuthor(t *testing.T) {
 			return strings.TrimSpace(string(out))
 		}
 		const service = "PetalBook Test <svc@example.test>"
-		// No name or email set: the username-based address.
+		id := mustUserID(t, a, "kazuha")
+		person := func(name string) string { return name + " <" + id + "+kazuha@users.petalbook.invalid>|" + service }
 		c.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "one"}}).want(t, 201, "")
 		h.Space.Flush()
-		if got := last(); got != "kazuha <kazuha@users.petalbook.invalid>|"+service {
+		if got := last(); got != person("kazuha") {
 			t.Fatalf("%q", got)
 		}
-		// A profile change applies to the next commit of the open space.
+		// A profile change applies to the next commit of the open space; the
+		// address is not in it.
 		c.do("PATCH", "/api/account", map[string]any{"name": "Kazuha Z", "email": "k@example.test"}).want(t, 200, "")
 		c.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "two"}}).want(t, 201, "")
 		h.Space.Flush()
-		if got := last(); got != "Kazuha Z <k@example.test>|"+service {
+		if got := last(); got != person("Kazuha Z") {
 			t.Fatalf("%q", got)
 		}
 		// Characters that would break the identity are dropped, not passed to Git.
 		c.do("PATCH", "/api/account", map[string]any{"name": "A <b> C", "email": ""}).want(t, 200, "")
 		c.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "three"}}).want(t, 201, "")
 		h.Space.Flush()
-		if got := last(); got != "A b C <kazuha@users.petalbook.invalid>|"+service {
+		if got := last(); got != person("A b C") {
 			t.Fatalf("%q", got)
 		}
 		// A space created later gets the same treatment from its first commit.
@@ -143,6 +149,57 @@ func TestCommitsCarryTheOwnerAsAuthor(t *testing.T) {
 		out, _ := exec.Command("git", "-C", filepath.Join(a.dir, "spaces", nsid), "log", "-1", "--format=%an|%cn").Output()
 		if strings.TrimSpace(string(out)) != "A b C|PetalBook Test" {
 			t.Fatalf("%q", out)
+		}
+	})
+}
+
+// The first commit of a new account's space is made before the account's row.
+// It names the account that was made, also when the first choice of a username
+// was taken, and never its address.
+func TestTheFirstCommitOfAnAccountNamesItAndNotItsAddress(t *testing.T) {
+	needGit(t)
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		ctx := context.Background()
+		a.setup("kazuha", pw)
+		for _, verified := range []bool{true, false} {
+			u, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "kazuha", RetryUsername: true, Name: "Li Wen", Role: "member", Password: pw,
+				Email: fmt.Sprintf("secret-%v@mail.example", verified), EmailVerified: verified})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.Email == "" || u.Username == "kazuha" {
+				t.Fatalf("%+v", u)
+			}
+			l, err := a.mgr.List(ctx, u.ID)
+			if err != nil || len(l) != 1 {
+				t.Fatalf("%+v %v", l, err)
+			}
+			h, err := a.mgr.Open(ctx, *u, l[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Space.Flush()
+			h.Release()
+			out, err := exec.Command("git", "-C", filepath.Join(a.dir, "spaces", l[0].ID), "log", "--all", "--format=%an <%ae>").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "Li Wen <" + u.ID + "+" + u.Username + "@users.petalbook.invalid>"
+			n := 0
+			for line := range strings.Lines(string(out)) {
+				n++
+				if got := strings.TrimSpace(line); got != want && got != "PetalBook Test <svc@example.test>" {
+					t.Fatalf("%q, want %q", got, want)
+				}
+			}
+			if n == 0 || !strings.Contains(string(out), want) {
+				t.Fatalf("no commit of the person:\n%s", out)
+			}
+		}
+		// Nothing staged is left of the tries that were given up.
+		if ents, err := os.ReadDir(filepath.Join(a.dir, "staging")); err != nil || len(ents) != 0 {
+			t.Fatalf("%v %v", ents, err)
 		}
 	})
 }
