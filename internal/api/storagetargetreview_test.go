@@ -14,6 +14,7 @@ func TestARepositoryWithACommitIsNotDeletedWhenALaterStepFails(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
+		a.fake.AppPerms = creationOnly()
 		// The attachment repository refuses its first look, after the space's own received the history.
 		a.fake.RejectRepo = func(full string) bool {
 			return strings.HasSuffix(full, "gone-assets.git") || strings.HasSuffix(full, "gone-assets")

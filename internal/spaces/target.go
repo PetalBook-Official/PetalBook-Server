@@ -10,7 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +68,12 @@ type atTarget struct {
 	// purged. ownerSlug and ownerID name the owner.
 	site               bool
 	ownerSlug, ownerID string
+	// spaceName is the space's name, and newSpace says its id is this try's own:
+	// what decides whether a later try can use what this one leaves.
+	spaceName string
+	newSpace  bool
+	// held are the repositories this creation or move holds (holdRepo).
+	held []int64
 }
 
 func (a *atTarget) nameOf(spaceName, spaceID string) string {
@@ -267,6 +275,7 @@ func (m *Manager) takeCreates(ctx context.Context, tenant string, n int, optiona
 type targetGates struct {
 	outbound func(ctx context.Context, tenant string) bool
 	creates  createBucket
+	held     heldRepos
 }
 
 // --- making the repository ---------------------------------------------------------
@@ -304,7 +313,9 @@ func (m *Manager) makeTargetRepo(ctx context.Context, gh connections.Provider, t
 		return nil, err
 	}
 	// It exists now: on the list before anything else can fail.
-	rec := store.TargetRepo{TargetID: tgt.t.ID, RepoID: repo.ID, FullName: repo.FullName, Role: role, SpaceID: "", State: store.TargetRepoMade, Created: m.opt.Now()}
+	m.holdRepo(tgt, repo.ID)
+	rec := store.TargetRepo{TargetID: tgt.t.ID, RepoID: repo.ID, FullName: repo.FullName, Role: role, SpaceID: "", State: store.TargetRepoMade, Created: m.opt.Now(),
+		MadeBy: tgt.plan.UserID, TenantID: tenant, SpaceName: tgt.spaceName, ByHand: tgt.newSpace && namedByID(spec.Name, spaceID)}
 	if perr := store.PutTargetRepo(ctx, m.opt.Store.Q(), rec); perr != nil {
 		m.dropMadeRepo(ctx, gh, tgt, tenant, repo)
 		return nil, perr
@@ -312,10 +323,63 @@ func (m *Manager) makeTargetRepo(ctx context.Context, gh connections.Provider, t
 	return repo, nil
 }
 
+// namedByID says whether a repository's name holds the space's id (whole, or its
+// last six characters as suffixed adds them).
+func namedByID(repoName, spaceID string) bool {
+	id := slugOf(spaceID)
+	return id != "" && strings.Contains(strings.ToLower(repoName), id[max(len(id)-6, 0):])
+}
+
+// heldRepos are the repositories at targets that a creation or a move is
+// working on, whatever their record says by now: a move may fill one for longer
+// than madeSweepAfter. One process serves a data directory, so memory is enough.
+type heldRepos struct {
+	mu  sync.Mutex
+	ids map[int64]bool
+}
+
+// holdRepo takes the repository for the creation or move of tgt; false when
+// another has it. letGoRepos gives up all of tgt's, when it is over.
+func (m *Manager) holdRepo(tgt *atTarget, id int64) bool {
+	h := &m.tgate.held
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ids[id] {
+		return false
+	}
+	if h.ids == nil {
+		h.ids = map[int64]bool{}
+	}
+	h.ids[id] = true
+	tgt.held = append(tgt.held, id)
+	return true
+}
+
+func (m *Manager) letGoRepos(tgt *atTarget) {
+	if tgt == nil {
+		return
+	}
+	h := &m.tgate.held
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, id := range tgt.held {
+		delete(h.ids, id)
+	}
+	tgt.held = nil
+}
+
+func (m *Manager) heldRepoIDs() []int64 {
+	h := &m.tgate.held
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Collect(maps.Keys(h.ids))
+}
+
 // reuseTargetRepo is the repository at the name the spec asks for when the
-// target lists it as left by a failed try (so this server made it, at this
-// target), it is still empty and no space follows it; nil when there is none.
-// Taking it off the list makes it this try's alone.
+// target lists it as left by a failed try of the same person, in the same
+// tenant, for a space of the same name, it is still empty, no space follows it
+// and nothing is working on it; nil when there is none. Taking it off the list
+// makes it this try's alone.
 func (m *Manager) reuseTargetRepo(ctx context.Context, gh connections.Provider, tgt *atTarget, tenant string, spec connections.NewRepoSpec, role string) (*connections.Repo, error) {
 	ru, ok := gh.(connections.RepoReuser)
 	if !ok {
@@ -327,7 +391,11 @@ func (m *Manager) reuseTargetRepo(ctx context.Context, gh connections.Provider, 
 		return nil, err
 	}
 	for _, l := range left {
-		if l.Role != role || !strings.EqualFold(l.FullName, tgt.plan.Owner+"/"+spec.Name) {
+		if l.ByHand || l.Role != role || !strings.EqualFold(l.FullName, tgt.plan.Owner+"/"+spec.Name) ||
+			l.MadeBy == "" || l.MadeBy != tgt.plan.UserID || l.TenantID != tenant || l.SpaceName != tgt.spaceName {
+			continue
+		}
+		if !m.holdRepo(tgt, l.RepoID) {
 			continue
 		}
 		if err := m.takeOutbound(ctx, tenant); err != nil {
@@ -338,6 +406,13 @@ func (m *Manager) reuseTargetRepo(ctx context.Context, gh connections.Provider, 
 			return nil, err
 		}
 		if repo == nil {
+			// It has a commit, or it is gone or renamed: no try can use it.
+			if err := store.HandTargetRepo(ctx, q, l.TargetID, l.RepoID); err != nil {
+				return nil, err
+			}
+			if err := m.lookAtLeftover(ctx, l, tenant, false); err != nil {
+				m.log.Warn("could not look at a repository a failed space left", "repo", l.FullName, "error", err)
+			}
 			continue
 		}
 		inUse, err := store.RepoInUse(ctx, q, tgt.t.ProviderID, repo.ID, gh.RepoURL(repo.Owner, repo.Name), "", "")
@@ -354,12 +429,42 @@ func (m *Manager) reuseTargetRepo(ctx context.Context, gh connections.Provider, 
 }
 
 // dropMadeRepo is the clean-up of a repository a failed request made (or took)
-// at the target: nothing is deleted; it is listed to the tenant as left, and the
-// next try for the name uses it while it is still empty.
-func (m *Manager) dropMadeRepo(ctx context.Context, _ connections.Provider, tgt *atTarget, _ string, repo *connections.Repo) {
+// at the target: where the installation may delete repositories it is deleted
+// while it has no commit, and its record goes with it. Any other is kept and
+// listed as left: the next try of the same person for the same space uses it
+// while it is empty, and one that no try can use is marked for a person to
+// delete.
+func (m *Manager) dropMadeRepo(ctx context.Context, gh connections.Provider, tgt *atTarget, tenant string, repo *connections.Repo) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	if err := store.LeaveTargetRepo(ctx, m.opt.Store.Q(), tgt.t.ID, repo.ID); err != nil {
+	q := m.opt.Store.Q()
+	if rm, ok := gh.(connections.RepoRemover); ok && m.takeOutbound(ctx, tenant) == nil {
+		what, err := rm.DeleteEmptyRepo(ctx, tgt.plan, repo)
+		if err != nil {
+			m.log.Warn("could not delete the repository a failed space made", "repo", repo.FullName, "error", err)
+		}
+		if err == nil && what == connections.RemovalNotAllowed {
+			// Whether it is empty still decides if a later try can use it.
+			if ru, ok := gh.(connections.RepoReuser); ok && m.takeOutbound(ctx, tenant) == nil {
+				if empty, eerr := ru.EmptyRepo(ctx, tgt.plan, repo, true); eerr == nil && empty == nil {
+					what = connections.RemovalNotEmpty
+				}
+			}
+		}
+		switch {
+		case err != nil:
+		case what == connections.RemovalDone:
+			if ferr := store.ForgetTargetRepo(ctx, q, tgt.t.ID, repo.ID); ferr != nil {
+				m.log.Warn("could not forget a repository deleted after a failed space", "repo", repo.FullName, "error", ferr)
+			}
+			return
+		case what == connections.RemovalNotEmpty:
+			if herr := store.HandTargetRepo(ctx, q, tgt.t.ID, repo.ID); herr != nil {
+				m.log.Warn("could not list a repository left by a failed space", "repo", repo.FullName, "error", herr)
+			}
+		}
+	}
+	if err := store.LeaveTargetRepo(ctx, q, tgt.t.ID, repo.ID); err != nil {
 		m.log.Warn("could not list a repository left by a failed space", "repo", repo.FullName, "error", err)
 	}
 }
@@ -384,18 +489,22 @@ func (m *Manager) sweepTargetReposEvery(every time.Duration) {
 			if _, err := m.SweepTargetRepos(ctx); err != nil && ctx.Err() == nil {
 				m.log.Warn("could not sweep the repositories made at storage targets", "error", err)
 			}
+			if err := m.LookAtLeftovers(ctx); err != nil && ctx.Err() == nil {
+				m.log.Warn("could not look at the repositories left at storage targets", "error", err)
+			}
 		}
 	}
 }
 
 // SweepTargetRepos lists as left the repositories that were made at a target
 // more than ten minutes ago and that no space has (the request that made them
-// ended without finishing). Nothing is deleted.
+// ended without finishing; one a creation or move still holds is not touched).
+// Nothing is deleted.
 func (m *Manager) SweepTargetRepos(ctx context.Context) (int, error) {
 	if m.single != nil {
 		return 0, nil
 	}
-	return store.SweepTargetRepos(ctx, m.opt.Store.Q(), m.opt.Now().Add(-madeSweepAfter))
+	return store.SweepTargetRepos(ctx, m.opt.Store.Q(), m.opt.Now().Add(-madeSweepAfter), m.heldRepoIDs()...)
 }
 
 // --- the creation -----------------------------------------------------------------

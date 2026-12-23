@@ -155,3 +155,85 @@ func TestTheEmptyRepositoryAFailedTryLeftIsUsedAgain(t *testing.T) {
 		}
 	})
 }
+
+// The answer names every permission the token was asked with and lacks.
+func TestAMissingPermissionToLookAtARepositoryIsNamed(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		o := newOrg(t, st)
+		o.installOrg("A1", "T1", "petal-team", "kaz-admin")
+		r, p, err := create(t, o.world, "M1", "petal-team", "wiki")
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.f.AppPerms = map[string]string{"repository_creation": "write", "metadata": "read"}
+		if _, err := o.svc.EmptyRepo(ctx, p, r, true); code(err) != "app_missing_permission" || strings.Join(lacking(err), ",") != "contents" {
+			t.Fatalf("%v: %v", err, lacking(err))
+		}
+	})
+}
+
+// Deleting what a failed try made: only where the installation may, only the
+// very repository, and only while it is empty.
+func TestOnlyTheVeryEmptyRepositoryIsDeleted(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		o := newOrg(t, st)
+		o.installOrg("A1", "T1", "petal-team", "kaz-admin")
+		r, p, err := create(t, o.world, "M1", "petal-team", "wiki")
+		if err != nil {
+			t.Fatal(err)
+		}
+		try := func(repo *connections.Repo, want connections.Removal) {
+			t.Helper()
+			if got, err := o.svc.DeleteEmptyRepo(ctx, p, repo); err != nil || got != want {
+				t.Fatalf("%v, want %v: %v", got, want, err)
+			}
+		}
+		all := o.f.AppPerms
+		o.f.AppPerms = creationOnly()
+		try(r, connections.RemovalNotAllowed)
+		o.f.AppPerms = all
+		// Another repository has the name by now, or it is in another account.
+		o.f.AddOrg("other-org")
+		o.f.AddRepo("other-org", "y", true)
+		o.f.AddRepo("petal-team", "second", true)
+		o.f.ReachAll = true
+		try(&connections.Repo{ID: r.ID, FullName: "petal-team/second"}, connections.RemovalNotAllowed)
+		try(&connections.Repo{ID: o.f.RepoByName("other-org/y").ID, FullName: "other-org/y"}, connections.RemovalNotAllowed)
+		if o.f.Count("DELETE", "/repos/") != 0 {
+			t.Fatal("something was deleted")
+		}
+		commit(t, o.world, r.FullName)
+		try(r, connections.RemovalNotEmpty)
+		r2, p2, err := create(t, o.world, "M1", "petal-team", "empty")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p = p2
+		try(r2, connections.RemovalDone)
+		if o.f.Exists("petal-team/empty") || !o.f.Exists("petal-team/wiki") || !o.f.Exists("petal-team/second") {
+			t.Fatal("not the one that was made")
+		}
+	})
+}
+
+// What GitHub says in a refusal stays out of the errors of the server's own
+// calls: they are logged, and are in a job's result.
+func TestAnErrorOfTheSitesCallsDoesNotRepeatGitHub(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		o := newOrg(t, st)
+		o.installOrg("A1", "T1", "petal-team", "kaz-admin")
+		r, p, err := create(t, o.world, "M1", "petal-team", "wiki")
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.f.FailDelete = func(string, string) int { return 403 }
+		o.f.FailContents = func(string, string) int { return 403 }
+		_, read := o.svc.ReadRepoFile(ctx, p, r, "x")
+		_, empty := o.svc.DeleteEmptyRepo(ctx, p, r)
+		for _, err := range []error{read, empty, o.svc.DeleteOrgRepo(ctx, p, r)} {
+			if err == nil || !strings.HasPrefix(err.Error(), "GitHub refused the request (status 403)") {
+				t.Fatalf("%v", err)
+			}
+		}
+	})
+}

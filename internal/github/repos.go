@@ -213,7 +213,11 @@ func (s *Service) repoToken(ctx context.Context, st *appState, p *connections.Pl
 			case githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err):
 				return "", s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 			case githubapp.IsPermissionRefusal(err):
-				return "", s.missingPermission(ctx, st, p.InstallationID, creationWrite)
+				asked := map[string]string{repoCreation: "write"}
+				for k, v := range extra {
+					asked[k] = v
+				}
+				return "", s.missingPermission(ctx, st, p.InstallationID, asked)
 			case githubapp.IsStatus(err, http.StatusUnprocessableEntity, http.StatusForbidden, http.StatusNotFound) && !limited(err):
 				return "", s.errf(http.StatusForbidden, CodeRefused, "The App is not installed there, or GitHub refused it a token for the installation.")
 			}
@@ -355,6 +359,48 @@ func (s *Service) EmptyRepo(ctx context.Context, p *connections.Plan, repo *conn
 		return nil, nil
 	}
 	return repoOf(got), nil
+}
+
+// DeleteEmptyRepo deletes a repository a failed try made, while it has no commit
+// (see connections.RepoRemover). It takes administration, which an installation
+// need not have. The token is for this repository alone, so that another one
+// that has its name by now is out of reach.
+func (s *Service) DeleteEmptyRepo(ctx context.Context, p *connections.Plan, repo *connections.Repo) (connections.Removal, error) {
+	st, err := s.need(ctx)
+	if err != nil {
+		return connections.RemovalNotAllowed, err
+	}
+	owner, name, ok := strings.Cut(repo.FullName, "/")
+	if p.Via != ViaApp || p.InstallationID == 0 || repo.ID == 0 || !ok || !strings.EqualFold(owner, p.Owner) {
+		return connections.RemovalNotAllowed, nil
+	}
+	token, err := st.app.Token(ctx, githubapp.TokenSpec{Installation: p.InstallationID, RepoIDs: []int64{repo.ID}, Perms: map[string]string{"administration": "write", "contents": "read"}})
+	switch {
+	case githubapp.IsPermissionRefusal(err), githubapp.IsStatus(err, http.StatusUnprocessableEntity) && !limited(err):
+		return connections.RemovalNotAllowed, nil
+	case err != nil:
+		return connections.RemovalNotAllowed, s.siteErr(err)
+	}
+	got, err := s.c.GetRepo(ctx, token, owner, name)
+	switch {
+	case githubapp.IsStatus(err, http.StatusNotFound) && !limited(err):
+		return connections.RemovalNotAllowed, nil // gone, renamed or out of reach: not this one's to say
+	case err != nil:
+		return connections.RemovalNotAllowed, s.siteErr(err)
+	case got.ID != repo.ID || !strings.EqualFold(got.FullName, repo.FullName):
+		return connections.RemovalNotAllowed, s.errf(http.StatusConflict, CodeRefused, "The repository %s is not the one that was made.", repo.FullName)
+	}
+	empty, err := s.c.RepoIsEmpty(ctx, token, owner, name)
+	if err != nil {
+		return connections.RemovalNotAllowed, s.siteErr(err)
+	}
+	if !empty {
+		return connections.RemovalNotEmpty, nil
+	}
+	if err := s.c.DeleteRepo(ctx, token, owner, name); err != nil {
+		return connections.RemovalNotAllowed, s.siteErr(err)
+	}
+	return connections.RemovalDone, nil
 }
 
 // tokenError maps what UserToken fails with.

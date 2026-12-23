@@ -21,7 +21,7 @@ type SiteOrg interface {
 	// installation reaches, with their description.
 	ListOrgRepos(ctx context.Context, p *Plan) ([]ListedRepo, error)
 	// ReadRepoFile reads one file of a repository's default branch: nil with no
-	// error when there is none.
+	// error when the repository is there and has no such file, and only then.
 	ReadRepoFile(ctx context.Context, p *Plan, repo *Repo, path string) ([]byte, error)
 }
 
@@ -29,4 +29,6 @@ type SiteOrg interface {
 type ListedRepo struct {
 	Repo
 	Description string
+	// Fork: it was made from another repository, whose description it took.
+	Fork bool
 }

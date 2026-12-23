@@ -58,7 +58,7 @@ func (f *Fake) authorizeGitData(r *http.Request, owner, name, need string) int {
 		}
 		return 0
 	case "installation":
-		if !f.reaches(f.installs[p.inst.install], rp) {
+		if !f.reachesAs(p, rp) {
 			return 404
 		}
 		have := func(k, level string) bool {

@@ -33,6 +33,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -157,6 +158,8 @@ type Repo struct {
 	Topics  []string
 	// SizeKB is the size GitHub reports for the repository, in kilobytes.
 	SizeKB int64
+	// Fork: GitHub says it was made from another repository.
+	Fork   bool
 	hide   int // Git requests still answered "not found"
 	collab map[string]bool
 }
@@ -292,6 +295,9 @@ type Fake struct {
 	// answers 403 with Retry-After; 0 is no limit.
 	CreateLimit  int
 	CreateWindow time.Duration
+	// FailContents, when set, is asked for every file read through the contents
+	// API (owner and name); a status other than 0 is the answer.
+	FailContents func(owner, name string) int
 	// FailDelete, when set, is asked for every repository deletion (owner and
 	// name); a status other than 0 is the answer, and nothing is deleted.
 	FailDelete func(owner, name string) int
@@ -965,6 +971,12 @@ func (f *Fake) reaches(in *Install, repo *Repo) bool {
 	return in.Selection == "all" || in.Repos[repo.ID]
 }
 
+// reachesAs reports whether the installation's token of a request reaches a
+// repository: one made for named repositories reaches no other.
+func (f *Fake) reachesAs(p principal, repo *Repo) bool {
+	return f.reaches(f.installs[p.inst.install], repo) && (len(p.inst.repos) == 0 || slices.Contains(p.inst.repos, repo.ID))
+}
+
 func (f *Fake) installJSON(in *Install) map[string]any {
 	a := f.accounts[strings.ToLower(in.Account)]
 	typ := "User"
@@ -999,7 +1011,7 @@ func (f *Fake) repoJSON(repo *Repo, push bool) map[string]any {
 		}
 	}
 	return map[string]any{"id": repo.ID, "name": repo.Name, "full_name": repo.Owner + "/" + repo.Name, "private": repo.Private,
-		"default_branch": "main", "html_url": f.URL + "/" + repo.Owner + "/" + repo.Name, "description": repo.Desc, "topics": append([]string{}, repo.Topics...), "size": repo.SizeKB,
+		"default_branch": "main", "html_url": f.URL + "/" + repo.Owner + "/" + repo.Name, "description": repo.Desc, "topics": append([]string{}, repo.Topics...), "size": repo.SizeKB, "fork": repo.Fork,
 		"owner": map[string]any{"id": id, "login": repo.Owner, "type": typ}, "permissions": repoPerms{Push: push, Admin: push, Pull: true}}
 }
 
@@ -1429,7 +1441,7 @@ func (f *Fake) getRepo(w http.ResponseWriter, p principal, owner, name string) {
 		}
 		writeJSON(w, 200, f.repoJSON(rp, f.canPush(p.login, rp)))
 	case "installation":
-		if !f.reaches(f.installs[p.inst.install], rp) {
+		if !f.reachesAs(p, rp) {
 			apiError(w, 404, "Not Found")
 			return
 		}
@@ -1462,7 +1474,7 @@ func (f *Fake) getRepoByID(w http.ResponseWriter, p principal, idStr string) {
 func (f *Fake) getContents(w http.ResponseWriter, p principal, owner, name, path string) {
 	f.mu.Lock()
 	rp := f.repos[strings.ToLower(owner+"/"+name)]
-	if rp == nil || p.kind != "installation" || !f.reaches(f.installs[p.inst.install], rp) {
+	if rp == nil || p.kind != "installation" || !f.reachesAs(p, rp) {
 		f.mu.Unlock()
 		apiError(w, 404, "Not Found")
 		return
@@ -1472,9 +1484,17 @@ func (f *Fake) getContents(w http.ResponseWriter, p principal, owner, name, path
 		apiError(w, 403, "Resource not accessible by integration")
 		return
 	}
+	if f.FailContents != nil {
+		if code := f.FailContents(rp.Owner, rp.Name); code != 0 {
+			f.mu.Unlock()
+			apiError(w, code, "The file could not be read.")
+			return
+		}
+	}
 	dir := filepath.Join(f.gitRoot, strings.ToLower(rp.Owner), strings.ToLower(rp.Name)+".git")
 	f.mu.Unlock()
-	out, _, err := gitstore.New(gitstore.Options{Dir: dir}).ReadBlob(context.Background(), "main", path)
+	g := gitstore.New(gitstore.Options{Dir: dir})
+	out, _, err := g.ReadBlob(context.Background(), g.Head(context.Background()), path)
 	if err != nil {
 		apiError(w, 404, "Not Found")
 		return
@@ -1510,7 +1530,7 @@ func (f *Fake) deleteRepo(w http.ResponseWriter, p principal, owner, name string
 	}
 	switch p.kind {
 	case "installation":
-		if !f.reaches(f.installs[p.inst.install], rp) {
+		if !f.reachesAs(p, rp) {
 			apiError(w, 404, "Not Found")
 			return
 		}
@@ -1527,12 +1547,25 @@ func (f *Fake) deleteRepo(w http.ResponseWriter, p principal, owner, name string
 		apiError(w, 403, "Resource not accessible")
 		return
 	}
-	delete(f.repos, strings.ToLower(owner+"/"+name))
+	f.dropRepoLocked(rp)
+	w.WriteHeader(204)
+}
+
+// DeleteRepo deletes a repository as its owner would on GitHub's pages.
+func (f *Fake) DeleteRepo(full string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if rp := f.repos[strings.ToLower(full)]; rp != nil {
+		f.dropRepoLocked(rp)
+	}
+}
+
+func (f *Fake) dropRepoLocked(rp *Repo) {
+	delete(f.repos, strings.ToLower(rp.Owner+"/"+rp.Name))
 	for _, in := range f.installs {
 		delete(in.Repos, rp.ID)
 	}
-	_ = os.RemoveAll(filepath.Join(f.gitRoot, strings.ToLower(owner), strings.ToLower(name)+".git"))
-	w.WriteHeader(204)
+	_ = os.RemoveAll(filepath.Join(f.gitRoot, strings.ToLower(rp.Owner), strings.ToLower(rp.Name)+".git"))
 }
 
 // putTopics replaces a repository's topics: an installation's token needs
@@ -1548,7 +1581,7 @@ func (f *Fake) putTopics(w http.ResponseWriter, r *http.Request, p principal, ow
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	rp := f.repos[strings.ToLower(owner+"/"+name)]
-	if rp == nil || p.kind != "installation" || !f.reaches(f.installs[p.inst.install], rp) {
+	if rp == nil || p.kind != "installation" || !f.reachesAs(p, rp) {
 		apiError(w, 404, "Not Found")
 		return
 	}
@@ -1567,7 +1600,7 @@ func (f *Fake) listCommits(w http.ResponseWriter, p principal, owner, name strin
 	rp := f.repos[strings.ToLower(owner+"/"+name)]
 	switch {
 	case rp == nil,
-		p.kind == "installation" && !f.reaches(f.installs[p.inst.install], rp),
+		p.kind == "installation" && !f.reachesAs(p, rp),
 		p.kind == "user" && rp.Private && !f.canPush(p.login, rp):
 		apiError(w, 404, "Not Found")
 		return

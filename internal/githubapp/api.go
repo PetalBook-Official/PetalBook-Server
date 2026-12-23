@@ -57,6 +57,7 @@ type Repo struct {
 	HTMLURL       string  `json:"html_url"`
 	Owner         Account `json:"owner"`
 	Description   string  `json:"description"`
+	Fork          bool    `json:"fork"`
 	// Size is what GitHub reports for the repository, in kilobytes.
 	Size        int64 `json:"size"`
 	Permissions struct {
@@ -190,7 +191,8 @@ func (c *Client) GetRepoByID(ctx context.Context, token string, id int64) (*Repo
 const maxRepoFile = 1 << 20
 
 // ReadFile reads a file of a repository's default branch with the contents
-// API: its bytes, nil with no error when there is no such file.
+// API: its bytes, nil with no error when there is no such file. Something else
+// at the path, and a file too large to read, is an error.
 func (c *Client) ReadFile(ctx context.Context, token, owner, name, path string) ([]byte, error) {
 	if !validName(owner) || !validName(name) {
 		return nil, errors.New("github: unusable repository name")
@@ -207,15 +209,15 @@ func (c *Client) ReadFile(ctx context.Context, token, owner, name, path string) 
 		}
 		return nil, err
 	}
-	if out.Type != "file" || out.Size > maxRepoFile {
-		return nil, nil
-	}
-	if out.Encoding != "base64" {
+	if out.Type != "file" || out.Size > maxRepoFile || out.Encoding != "base64" {
 		return nil, errors.New("github: the file is not in a form this server reads")
 	}
 	b, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(out.Content, "\n", ""))
 	if err != nil {
 		return nil, err
+	}
+	if b == nil {
+		b = []byte{} // an empty file is there
 	}
 	return b, nil
 }

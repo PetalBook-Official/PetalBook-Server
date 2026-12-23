@@ -317,6 +317,8 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		return Info{}, err
 	}
 	if tgt != nil {
+		tgt.spaceName, tgt.newSpace = stg.Name(), true
+		defer m.letGoRepos(tgt)
 		g.Name = tgt.nameOf(stg.Name(), stg.ID())
 		g.Description = tgt.describe(stg.Name(), stg.ID(), tenantID)
 		if assetsName != "" {

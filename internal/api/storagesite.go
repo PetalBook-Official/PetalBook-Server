@@ -52,6 +52,9 @@ type siteTargetResp struct {
 	UpdatedBy    string   `json:"updatedBy"`
 	Updated      string   `json:"updated"`
 	Warnings     []string `json:"warnings,omitempty"`
+	// Leftovers are the repositories failed tries left there, as a tenant's
+	// target lists them.
+	Leftovers []targetLeftoverResp `json:"leftovers"`
 }
 
 func toSiteTarget(t store.StorageTarget, spaces int, warnings []string) siteTargetResp {
@@ -88,12 +91,18 @@ func (s *server) siteTargets(c *call, warnings []string) (*siteTargetResp, []sit
 		if err != nil {
 			return nil, nil, err
 		}
+		left, err := store.ListTargetLeftovers(ctx, q, t.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		r := toSiteTarget(t, counts[t.ID], nil)
+		r.Leftovers = leftoversOf(left)
 		switch {
 		case t.InUse:
-			r := toSiteTarget(t, counts[t.ID], warnings)
+			r.Warnings = warnings
 			cur = &r
-		case held > 0:
-			old = append(old, toSiteTarget(t, counts[t.ID], nil))
+		case held > 0 || len(left) > 0:
+			old = append(old, r)
 		}
 	}
 	return cur, old, nil
@@ -314,6 +323,7 @@ func (s *server) siteCheckStorageTarget(c *call) {
 		var res *github.TargetCheck
 		if _, res, err = svc.CheckTarget(ctx, check); err == nil {
 			warnings = res.Warnings
+			err = s.spaces.LookAtLeftoversOf(ctx, cur.ID)
 		}
 	}
 	if err != nil {

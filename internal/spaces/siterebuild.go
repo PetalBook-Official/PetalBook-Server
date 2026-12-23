@@ -3,7 +3,7 @@ package spaces
 // Rebuilding spaces from the site's storage organisation (3.6, docs/api.md
 // "The repository knows its space"). The repositories there carry their own
 // identity (.petalbook/space.yml has the space's id and tenant, the description
-// say them again), so that if the server's data is lost the spaces
+// says them again), so that if the server's data is lost the spaces
 // can be made again. The rebuild is a job of a site administrator: it lists the
 // organisation's repositories that carry such a description and, for each one
 // whose space id the server does not know, makes the space again from the
@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -146,6 +147,9 @@ func unquote(s string) (string, error) {
 	return out, err
 }
 
+// spaceFile is the file by which a repository knows its space.
+const spaceFile = ".petalbook/space.yml"
+
 // spaceYML is what the rebuild reads of .petalbook/space.yml.
 type spaceYML struct {
 	ID     string `yaml:"id"`
@@ -181,45 +185,44 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 		return res, err
 	}
 	type pair struct {
-		content, assets *connections.ListedRepo
+		content, assets []*connections.ListedRepo
 		id              repoIdentity
+	}
+	fail := func(r *connections.ListedRepo, code, why string) {
+		p.Fail(store.JobFailure{ID: r.FullName, Error: why, Code: code})
 	}
 	byID := map[string]*pair{}
 	var order []string
 	for i := range listed {
 		r := &listed[i]
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
 		id, ok := identityOfDescription(r.Description)
-		if !ok {
-			continue // a repository of another kind
+		if !ok || r.Fork {
+			continue // a repository of another kind, or a copy that took the description
+		}
+		// One whose space was purged here, or that the server let go, is no
+		// space to make again.
+		rec, err := store.GetTargetRepo(ctx, q, t.ID, r.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return res, err
+		}
+		if rec != nil && notRebuilt(rec.State) {
+			continue
 		}
 		if !id.assets {
-			// The file says it again, and is what the server trusts first.
-			b, err := so.ReadRepoFile(ctx, plan, &r.Repo, ".petalbook/space.yml")
-			if err == nil && len(b) == 0 {
-				// A repository a failed try left empty is no space.
-				if ru, ok := so.(connections.RepoReuser); ok {
-					if empty, eerr := ru.EmptyRepo(ctx, plan, &r.Repo, r.Private); eerr == nil && empty != nil {
-						continue
-					}
-				}
+			var empty bool
+			if id, empty, err = m.identityInRepo(ctx, so, plan, r, id); err != nil {
+				fail(r, "unreadable", errText(err))
+				continue
 			}
-			if err == nil && len(b) > 0 {
-				var y spaceYML
-				if yaml.Unmarshal(b, &y) == nil {
-					if y.ID != "" {
-						id.spaceID = y.ID
-					}
-					if y.Tenant != "" {
-						id.tenantID = y.Tenant
-					}
-					if strings.TrimSpace(y.Name) != "" {
-						id.name = strings.TrimSpace(y.Name)
-					}
-				}
+			if empty {
+				continue // a failed try left it: no space
 			}
 		}
 		if !page.ValidID(id.spaceID) {
-			p.Fail(store.JobFailure{ID: r.FullName, Error: "its space id is not one this server makes", Code: "invalid"})
+			fail(r, "invalid", "its space id is not one this server makes")
 			continue
 		}
 		pr := byID[id.spaceID]
@@ -229,38 +232,35 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 			order = append(order, id.spaceID)
 		}
 		if id.assets {
-			pr.assets = r
+			pr.assets = append(pr.assets, r)
 		} else {
-			pr.content, pr.id = r, id
-		}
-	}
-	// An attachment repository a later try used again keeps the description of
-	// the try that made it: it is found by its name, the space's with -assets.
-	for _, sid := range order {
-		pr := byID[sid]
-		if pr.content != nil || pr.assets == nil {
-			continue
-		}
-		for _, other := range byID {
-			if other.content != nil && other.assets == nil && strings.EqualFold(other.content.FullName+"-assets", pr.assets.FullName) {
-				other.assets = pr.assets
-				break
-			}
+			pr.content, pr.id = append(pr.content, r), id
 		}
 	}
 	sort.Strings(order)
 	var todo []string
 	for _, sid := range order {
 		pr := byID[sid]
-		if pr.content == nil {
-			continue // an attachment repository whose space repository is not here
-		}
 		known, err := store.SpaceKnown(ctx, q, sid)
 		if err != nil {
 			return res, err
 		}
 		if known {
-			res.Known++
+			if len(pr.content) > 0 {
+				res.Known++
+			}
+			continue
+		}
+		if len(pr.content) > 1 || len(pr.assets) > 1 {
+			// Which one is the space's nobody here can say: none is taken.
+			for _, r := range slices.Concat(pr.content, pr.assets) {
+				fail(r, "duplicate", "more than one repository says it is of the space "+sid+": "+repoNames(pr.content, pr.assets))
+			}
+			continue
+		}
+		if len(pr.content) == 0 {
+			// Its name may be like a space's, and still it is another's.
+			fail(pr.assets[0], "no_space", "it holds the attachments of the space "+sid+", whose own repository is not here")
 			continue
 		}
 		todo = append(todo, sid)
@@ -271,10 +271,10 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 			return res, ctx.Err()
 		}
 		pr := byID[sid]
-		p.Item(pr.content.FullName)
-		made, err := m.rebuildOne(ctx, t, admin, sid, pr.id, &pr.content.Repo, assetsOf(pr.assets))
+		p.Item(pr.content[0].FullName)
+		made, err := m.rebuildOne(ctx, t, admin, sid, pr.id, &pr.content[0].Repo, assetsOf(pr.assets))
 		if err != nil {
-			p.Fail(store.JobFailure{ID: pr.content.FullName, Error: errText(err)})
+			p.Fail(store.JobFailure{ID: pr.content[0].FullName, Error: errText(err)})
 			continue
 		}
 		res.Made = append(res.Made, *made)
@@ -283,11 +283,63 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 	return res, nil
 }
 
-func assetsOf(r *connections.ListedRepo) *connections.Repo {
-	if r == nil {
+func assetsOf(l []*connections.ListedRepo) *connections.Repo {
+	if len(l) == 0 {
 		return nil
 	}
-	return &r.Repo
+	return &l[0].Repo
+}
+
+func repoNames(lists ...[]*connections.ListedRepo) string {
+	var out []string
+	for _, r := range slices.Concat(lists...) {
+		out = append(out, r.FullName)
+	}
+	return strings.Join(out, ", ")
+}
+
+// notRebuilt says whether the record of a repository, in this state, is of one
+// whose space is gone for good.
+func notRebuilt(state string) bool {
+	return state == store.TargetRepoBehind || state == store.TargetRepoReleased
+}
+
+// identityInRepo is what a space's repository says of its space: what its
+// .petalbook/space.yml has decides, and the description (said) counts only when
+// the repository has commits and no such file. empty is a repository without a
+// commit. A file that cannot be read, or that names no space, is an error: the
+// description may be of another space, when a failed try's repository was used
+// again.
+func (m *Manager) identityInRepo(ctx context.Context, so connections.SiteOrg, plan *connections.Plan, r *connections.ListedRepo, said repoIdentity) (id repoIdentity, empty bool, err error) {
+	b, err := so.ReadRepoFile(ctx, plan, &r.Repo, spaceFile)
+	if err != nil {
+		return said, false, fmt.Errorf("its %s could not be read: %w", spaceFile, err)
+	}
+	if b == nil {
+		if ru, ok := so.(connections.RepoReuser); ok {
+			e, err := ru.EmptyRepo(ctx, plan, &r.Repo, r.Private)
+			if err != nil {
+				return said, false, fmt.Errorf("the repository could not be read: %w", err)
+			}
+			if e != nil {
+				return said, true, nil
+			}
+		}
+		return said, false, nil
+	}
+	var y spaceYML
+	if err := yaml.Unmarshal(b, &y); err != nil || y.ID == "" {
+		return said, false, errors.New("its " + spaceFile + " does not say which space it is of")
+	}
+	id = said
+	id.spaceID = y.ID
+	if y.Tenant != "" {
+		id.tenantID = y.Tenant
+	}
+	if n := strings.TrimSpace(y.Name); n != "" {
+		id.name = n
+	}
+	return id, false, nil
 }
 
 // rebuildOne makes the space spaceID again from its repository, owned by the

@@ -1508,7 +1508,10 @@ CREATE UNIQUE INDEX storage_targets_in_use ON storage_targets(owner) WHERE in_us
 -- made it ('made'), flipped to 'used' in the transaction that records its space,
 -- and to 'released' when the space is purged (the repository itself is kept). One
 -- that a failed creation could not delete, or that a request left without
--- finishing, is 'left': listed to the tenant, never deleted by the server. At a
+-- finishing, is 'left': listed, and used again by the person who made it
+-- (made_by) in the same tenant for a space of the same name (space_name), unless
+-- no later try can want it (by_hand): that one is for a person to delete at
+-- GitHub, and its row goes once it is gone (looked at last at checked_at). At a
 -- target of the site, whose organisation the server manages, a purge deletes the
 -- space's repositories at GitHub; a space that moved out of the site leaves them
 -- 'behind' (behind_at is when), to be deleted after recycle.days.
@@ -1521,6 +1524,11 @@ CREATE TABLE storage_target_repos (
   state     TEXT COLLATE "C" NOT NULL CHECK (state IN ('made', 'used', 'released', 'left', 'behind')),
   created   BIGINT NOT NULL,
   behind_at BIGINT NOT NULL DEFAULT 0,
+  made_by    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  tenant_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  space_name TEXT COLLATE "C" NOT NULL DEFAULT '',
+  by_hand    BIGINT NOT NULL DEFAULT 0 CHECK (by_hand IN (0, 1)),
+  checked_at BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (target_id, repo_id)
 );
 CREATE INDEX storage_target_repos_space ON storage_target_repos(space_id) WHERE space_id <> '';
