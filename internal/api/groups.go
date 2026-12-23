@@ -523,10 +523,10 @@ func (s *server) effectiveMembers(c *call) {
 		items[i] = item{r.UserID, r.Username, r.Name, role, spaces.RoleNameOf(sets, role), ps.Names(), r.DirectRole, spaces.RoleNameOf(sets, r.DirectRole), g, r.UserID == c.user().ID}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Items        []item         `json:"items"`
-		Next         string         `json:"next"`
-		Organization *orgAccessResp `json:"organization"`
-	}{items, next, orgAccessOf(c.sp.Info)})
+		Items   []item  `json:"items"`
+		Next    string  `json:"next"`
+		General *openTo `json:"general"`
+	}{items, next, openToOf(c.sp.Info.OpenTo)})
 }
 
 func (s *server) addSpaceGroup(c *call) {

@@ -40,7 +40,7 @@ func (f shareOrg) path(tail string) string { return "/api/spaces/" + f.sid + tai
 
 func (f shareOrg) open(t *testing.T, access string) {
 	t.Helper()
-	f.mem.do("PUT", f.path("/sharing"), map[string]any{"access": access}).want(t, 200, "")
+	f.mem.do("PUT", f.path("/sharing"), general(access)).want(t, 200, "")
 }
 
 func (f shareOrg) tenantSetting(t *testing.T, key string, body map[string]any) {
@@ -54,8 +54,39 @@ func listLen(t *testing.T, c *client, path, key string) int {
 	return len(l)
 }
 
+// general is a general access as a request gives it: "none", "read" or "edit".
+func general(word string) map[string]any {
+	if word == "none" {
+		return map[string]any{"who": "members", "access": ""}
+	}
+	return map[string]any{"who": "organization", "access": word}
+}
+
+// generalWord is the word of a general access in an answer; anything that is
+// not one of the three pairs comes back as it is.
+func generalWord(v any) string {
+	for _, w := range []string{"none", "read", "edit"} {
+		if fmt.Sprint(v) == fmt.Sprint(general(w)) {
+			return w
+		}
+	}
+	return fmt.Sprintf("%#v", v)
+}
+
+func choiceWords(v any) string {
+	var out []string
+	l, _ := v.([]any)
+	for _, c := range l {
+		m := c.(map[string]any)
+		for _, a := range m["access"].([]any) {
+			out = append(out, generalWord(map[string]any{"who": m["who"], "access": a}))
+		}
+	}
+	return fmt.Sprint(out)
+}
+
 func sharingWords(r result) string {
-	return fmt.Sprint(r.body["access"], " ", r.body["inEffect"], " ", r.body["allowed"], " ", r.body["canChange"], " ", r.body["narrowOnly"])
+	return fmt.Sprint(generalWord(r.body["general"]), " ", generalWord(r.body["inEffect"]), " ", choiceWords(r.body["choices"]), " ", r.body["canChange"], " ", r.body["narrowOnly"])
 }
 
 // The answers of the sharing routes, the Space, and who has them.
@@ -68,21 +99,28 @@ func TestSharingASpaceOverTheAPI(t *testing.T) {
 		if got := sharingWords(f.mem.do("GET", f.path("/sharing"), nil).want(t, 200, "")); got != "none none [none read edit] true false" {
 			t.Fatal(got)
 		}
-		f.mem.do("PUT", f.path("/sharing"), map[string]any{"access": "all"}).want(t, 400, "invalid")
+		f.mem.do("PUT", f.path("/sharing"), general("all")).want(t, 400, "invalid")
+		// Half a pair, a step that spaces do not have, and the word of before.
+		for _, bad := range []map[string]any{{"who": "organization"}, {"who": "members", "access": "read"}, {"who": "anyone", "access": "read"}, {"access": "read"}} {
+			f.mem.do("PUT", f.path("/sharing"), bad).want(t, 400, "invalid")
+		}
+		if got := fmt.Sprint(f.mem.do("GET", f.path("/sharing"), nil).want(t, 200, "").body["choices"]); got != "[map[access:[] who:members] map[access:[read edit] who:organization]]" {
+			t.Fatal(got)
+		}
 		f.open(t, "read")
 		sp := f.mate.do("GET", f.path(""), nil).want(t, 200, "").body["space"].(map[string]any)
-		if sp["role"] != "viewer" || sp["directRole"] != "" || sp["viaOrganization"] != true || sp["added"] != false || sp["openTo"] != "read" || fmt.Sprint(sp["permissions"]) != "[read]" {
+		if sp["role"] != "viewer" || sp["directRole"] != "" || sp["viaOrganization"] != true || sp["added"] != false || generalWord(sp["openTo"]) != "read" || fmt.Sprint(sp["permissions"]) != "[read]" {
 			t.Fatalf("%v", sp)
 		}
-		f.mate.do("PUT", f.path("/sharing"), map[string]any{"access": "edit"}).want(t, 403, "no_permission")
-		if o, _ := f.mate.do("GET", f.path("/members"), nil).want(t, 200, "").body["organization"].(map[string]any); o["access"] != "read" {
+		f.mate.do("PUT", f.path("/sharing"), general("edit")).want(t, 403, "no_permission")
+		if o, _ := f.mate.do("GET", f.path("/members"), nil).want(t, 200, "").body["general"].(map[string]any); generalWord(o) != "read" {
 			t.Fatalf("members: %v", o)
 		}
-		if o, _ := f.mate.do("GET", f.path("/members/effective"), nil).want(t, 200, "").body["organization"].(map[string]any); o["access"] != "read" {
+		if o, _ := f.mate.do("GET", f.path("/members/effective"), nil).want(t, 200, "").body["general"].(map[string]any); generalWord(o) != "read" {
 			t.Fatalf("effective: %v", o)
 		}
 		row := f.adm.do("GET", "/api/admin/spaces/"+f.sid, nil).want(t, 200, "").body
-		if row["openTo"] != "read" {
+		if generalWord(row["openTo"]) != "read" {
 			t.Fatalf("admin row: %v", row["openTo"])
 		}
 
@@ -112,22 +150,22 @@ func TestSharingASpaceOverTheAPI(t *testing.T) {
 			t.Fatalf("audit: %v", items)
 		}
 		d := items[0].(map[string]any)["detail"].(map[string]any)
-		if d["from"] != "none" || d["to"] != "read" || d["via"] != "member" || d["space"] != f.sid {
+		if generalWord(d["from"]) != "none" || generalWord(d["to"]) != "read" || d["via"] != "member" || d["space"] != f.sid {
 			t.Fatalf("audit detail: %v", d)
 		}
 		// A personal space and a space of the personal home cannot be opened.
 		personal := f.root.do("GET", "/api/spaces", nil).want(t, 200, "").body["spaces"].([]any)[0].(map[string]any)["id"].(string)
-		f.root.do("PUT", "/api/spaces/"+personal+"/sharing", map[string]any{"access": "read"}).want(t, 409, "personal_space")
+		f.root.do("PUT", "/api/spaces/"+personal+"/sharing", general("read")).want(t, 409, "personal_space")
 		home := f.root.do("POST", "/api/spaces", map[string]any{"name": "At home"}).want(t, 201, "").body["id"].(string)
-		f.root.do("PUT", "/api/spaces/"+home+"/sharing", map[string]any{"access": "read"}).want(t, 409, "no_organization")
-		f.root.do("POST", "/api/spaces", map[string]any{"name": "At home too", "access": "read"}).want(t, 409, "no_organization")
+		f.root.do("PUT", "/api/spaces/"+home+"/sharing", general("read")).want(t, 409, "no_organization")
+		f.root.do("POST", "/api/spaces", map[string]any{"name": "At home too", "general": general("read")}).want(t, 409, "no_organization")
 
 		// A new space: asked for, or the default.
-		made := f.mem.do("POST", "/api/spaces", map[string]any{"name": "Open one", "access": "edit"}).want(t, 201, "").body
-		if made["openTo"] != "edit" {
+		made := f.mem.do("POST", "/api/spaces", map[string]any{"name": "Open one", "general": general("edit")}).want(t, 201, "").body
+		if generalWord(made["openTo"]) != "edit" {
 			t.Fatalf("made: %v", made["openTo"])
 		}
-		f.mem.do("POST", "/api/spaces", map[string]any{"name": "Bad", "access": "x"}).want(t, 400, "invalid")
+		f.mem.do("POST", "/api/spaces", map[string]any{"name": "Bad", "general": general("x")}).want(t, 400, "invalid")
 	})
 }
 
@@ -140,7 +178,7 @@ func TestOpenSpacesEnterNoListByThemselves(t *testing.T) {
 	f.tenantSetting(t, "quota.spacesPerPerson", map[string]any{"value": 100})
 	first := ""
 	for i := range 50 {
-		sid := f.mem.do("POST", "/api/spaces", map[string]any{"name": fmt.Sprintf("Open %02d", i), "access": "edit"}).want(t, 201, "").body["id"].(string)
+		sid := f.mem.do("POST", "/api/spaces", map[string]any{"name": fmt.Sprintf("Open %02d", i), "general": general("edit")}).want(t, 201, "").body["id"].(string)
 		if i == 0 {
 			first = sid
 			addSearchPage(t, f.mem, sid, "Fish", "about zebrafish")
@@ -228,7 +266,7 @@ func TestSharingLimitsOverTheAPI(t *testing.T) {
 			t.Fatal("no sharing.spaceDefault")
 			return nil
 		}
-		if s := setting(); s["effective"] != "none" || fmt.Sprint(s["allowed"]) != "[none read edit]" || s["locked"] != false {
+		if s := setting(); generalWord(s["effective"]) != "none" || choiceWords(s["choices"]) != "[none read edit]" || s["locked"] != false {
 			t.Fatalf("%v", s)
 		}
 		f.tenantSetting(t, "sharing.maxEdit", map[string]any{"value": "members"})
@@ -240,13 +278,13 @@ func TestSharingLimitsOverTheAPI(t *testing.T) {
 			t.Fatalf("reason %v", sh.body["reason"])
 		}
 		// The stored choice again is nothing; another value outside the limit is refused with what holds.
-		f.mem.do("PUT", f.path("/sharing"), map[string]any{"access": "edit"}).want(t, 200, "")
-		f.mem.do("PUT", f.path("/sharing"), map[string]any{"access": "read"}).want(t, 200, "")
-		no := f.mem.do("PUT", f.path("/sharing"), map[string]any{"access": "edit"}).want(t, 409, "setting_restricted")
-		if cur, _ := no.body["current"].(map[string]any); cur["access"] != "read" {
+		f.mem.do("PUT", f.path("/sharing"), general("edit")).want(t, 200, "")
+		f.mem.do("PUT", f.path("/sharing"), general("read")).want(t, 200, "")
+		no := f.mem.do("PUT", f.path("/sharing"), general("edit")).want(t, 409, "setting_restricted")
+		if cur, _ := no.body["current"].(map[string]any); generalWord(cur["general"]) != "read" {
 			t.Fatalf("current %v", no.body["current"])
 		}
-		f.mem.do("POST", "/api/spaces", map[string]any{"name": "No", "access": "edit"}).want(t, 409, "setting_restricted")
+		f.mem.do("POST", "/api/spaces", map[string]any{"name": "No", "general": general("edit")}).want(t, 409, "setting_restricted")
 		f.tenantSetting(t, "sharing.maxOpen", map[string]any{"value": "members"})
 		f.mate.do("GET", f.path(""), nil).want(t, 404, "not_found")
 		if n := listLen(t, f.mate, "/api/spaces/open", "spaces"); n != 0 {
@@ -256,18 +294,18 @@ func TestSharingLimitsOverTheAPI(t *testing.T) {
 		f.mate.do("GET", f.path(""), nil).want(t, 200, "")
 
 		f.tenantSetting(t, "sharing.spaceDefault", map[string]any{"value": "organizationRead", "lower": map[string]any{"mode": "lock"}})
-		if s := setting(); s["effective"] != "read" || fmt.Sprint(s["allowed"]) != "[read]" || s["locked"] != true {
+		if s := setting(); generalWord(s["effective"]) != "read" || choiceWords(s["choices"]) != "[read]" || s["locked"] != true {
 			t.Fatalf("locked: %v", s)
 		}
 		sh = f.mem.do("GET", f.path("/sharing"), nil).want(t, 200, "")
 		if got := sharingWords(sh); got != "read read [read] false false" {
 			t.Fatal(got)
 		}
-		no = f.mem.do("PUT", f.path("/sharing"), map[string]any{"access": "none"}).want(t, 409, "setting_locked")
-		if cur, _ := no.body["current"].(map[string]any); cur["inEffect"] != "read" {
+		no = f.mem.do("PUT", f.path("/sharing"), general("none")).want(t, 409, "setting_locked")
+		if cur, _ := no.body["current"].(map[string]any); generalWord(cur["inEffect"]) != "read" {
 			t.Fatalf("current %v", no.body["current"])
 		}
-		f.mem.do("POST", "/api/spaces", map[string]any{"name": "No", "access": "none"}).want(t, 409, "setting_locked")
+		f.mem.do("POST", "/api/spaces", map[string]any{"name": "No", "general": general("none")}).want(t, 409, "setting_locked")
 	})
 }
 
@@ -282,7 +320,7 @@ func TestAnAdministratorWhoIsNotAMemberOnAnOpenSpace(t *testing.T) {
 		if got := sharingWords(f.adm.do("GET", f.path("/sharing"), nil).want(t, 200, "")); got != "none none [none read edit] true true" {
 			t.Fatal(got)
 		}
-		f.adm.do("PUT", f.path("/sharing"), map[string]any{"access": "read"}).want(t, 403, "takeover_required")
+		f.adm.do("PUT", f.path("/sharing"), general("read")).want(t, 403, "takeover_required")
 		for _, access := range []string{"read", "edit"} {
 			f.open(t, access)
 			sp := f.adm.do("GET", f.path(""), nil).want(t, 200, "").body["space"].(map[string]any)
@@ -305,12 +343,12 @@ func TestAnAdministratorWhoIsNotAMemberOnAnOpenSpace(t *testing.T) {
 			f.adm.do("POST", f.path("/members"), map[string]any{"username": "mate", "role": "owner"}).want(t, 403, "takeover_required")
 			f.adm.do("POST", f.path("/remote/key"), nil).want(t, 403, "takeover_required")
 		}
-		f.adm.do("PUT", f.path("/sharing"), map[string]any{"access": "read"}).want(t, 200, "")
-		f.adm.do("PUT", f.path("/sharing"), map[string]any{"access": "edit"}).want(t, 403, "takeover_required")
-		f.adm.do("PUT", f.path("/sharing"), map[string]any{"access": "none"}).want(t, 200, "")
+		f.adm.do("PUT", f.path("/sharing"), general("read")).want(t, 200, "")
+		f.adm.do("PUT", f.path("/sharing"), general("edit")).want(t, 403, "takeover_required")
+		f.adm.do("PUT", f.path("/sharing"), general("none")).want(t, 200, "")
 		f.open(t, "read")
 		f.tenantSetting(t, "sharing.spaceDefault", map[string]any{"value": "organizationEdit", "lower": map[string]any{"mode": "lock"}})
-		f.adm.do("PUT", f.path("/sharing"), map[string]any{"access": "none"}).want(t, 409, "setting_locked")
+		f.adm.do("PUT", f.path("/sharing"), general("none")).want(t, 409, "setting_locked")
 		f.adm.do("GET", f.path("/tree"), nil).want(t, 200, "")
 	})
 }
@@ -323,14 +361,14 @@ func TestAMemberWithoutWriteCannotGiveOrTakeEdit(t *testing.T) {
 		f.root.putSetting("features.customRoles", true).want(t, 200, "")
 		role := mkSpaceRole(t, f.adm, f.id, "Keeper", "space.read", "space.members.manage")
 		f.mem.do("POST", f.path("/members"), map[string]any{"username": "mate", "role": role}).want(t, 201, "")
-		f.mate.do("PUT", f.path("/sharing"), map[string]any{"access": "read"}).want(t, 200, "")
-		r := f.mate.do("PUT", f.path("/sharing"), map[string]any{"access": "edit"}).want(t, 403, "forbidden")
+		f.mate.do("PUT", f.path("/sharing"), general("read")).want(t, 200, "")
+		r := f.mate.do("PUT", f.path("/sharing"), general("edit")).want(t, 403, "forbidden")
 		if r.body["reason"] != "outranked" {
 			t.Fatalf("%v", r.body)
 		}
-		f.mem.do("PUT", f.path("/sharing"), map[string]any{"access": "edit"}).want(t, 200, "")
+		f.mem.do("PUT", f.path("/sharing"), general("edit")).want(t, 200, "")
 		// What the organisation gives them does not count.
-		f.mate.do("PUT", f.path("/sharing"), map[string]any{"access": "read"}).want(t, 403, "forbidden")
+		f.mate.do("PUT", f.path("/sharing"), general("read")).want(t, 403, "forbidden")
 	})
 }
 
@@ -407,7 +445,7 @@ func TestAnArchivedSpaceStaysArchivedWhenItIsLookedAt(t *testing.T) {
 		f := newShareOrg(t, a)
 		remote := filterRemote(t)
 		pushVersions(t, remote, 1)
-		f.sid = f.mem.do("POST", "/api/spaces", map[string]any{"name": "Followed", "access": "read", "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
+		f.sid = f.mem.do("POST", "/api/spaces", map[string]any{"name": "Followed", "general": general("read"), "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
 		a.clock.Advance(48 * time.Hour)
 		time.Sleep(200 * time.Millisecond)
 		f.root.do("POST", "/api/admin/spaces/"+f.sid+"/archive", nil).want(t, 202, "")
@@ -420,10 +458,10 @@ func TestAnArchivedSpaceStaysArchivedWhenItIsLookedAt(t *testing.T) {
 		before := n.count()
 		for name, c := range map[string]*client{"member": f.mem, "mate": f.mate, "administrator": f.adm} {
 			sp := c.do("GET", f.path(""), nil).want(t, 200, "").body["space"].(map[string]any)
-			if sp["name"] != "Followed" || sp["openTo"] != "read" || sp["storage"].(map[string]any)["cache"] != "archived" {
+			if sp["name"] != "Followed" || generalWord(sp["openTo"]) != "read" || sp["storage"].(map[string]any)["cache"] != "archived" {
 				t.Fatalf("%s: %v", name, sp)
 			}
-			if sh := c.do("GET", f.path("/sharing"), nil).want(t, 200, ""); sh.body["inEffect"] != "read" {
+			if sh := c.do("GET", f.path("/sharing"), nil).want(t, 200, ""); generalWord(sh.body["inEffect"]) != "read" {
 				t.Fatalf("%s: %s", name, sh.raw)
 			}
 		}
@@ -510,7 +548,7 @@ func TestASharingChangeIsAuditedWhateverBecomesOfItsAnswer(t *testing.T) {
 	a := newAcc(t, storetest.Open(t, "sqlite"), accOpts{})
 	f := newShareOrg(t, a)
 	a.exec(t, `CREATE TRIGGER gone_once_open AFTER UPDATE OF org_role ON spaces BEGIN DELETE FROM spaces WHERE id = NEW.id; END`)
-	f.mem.do("PUT", f.path("/sharing"), map[string]any{"access": "read"}).want(t, 404, "not_found")
+	f.mem.do("PUT", f.path("/sharing"), general("read")).want(t, 404, "not_found")
 	a.auth.FlushAudit(ctxBG)
 	if n := rowCount(t, a, `SELECT COUNT(*) FROM audit_log WHERE kind = 'space_sharing_changed'`); n != 1 {
 		t.Fatalf("%d audit rows", n)
@@ -524,7 +562,7 @@ func TestAnOpenSpaceAsksForTheOrganisationsSignInFirst(t *testing.T) {
 	eachAccounts(t, tokenSSOOpts(), func(t *testing.T, a *acc) {
 		f := newTokenFx(t, a, idp)
 		// Open to B; duo is a person of B and no member of it.
-		sid := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Open B", "access": "read"}).want(t, 201, "").body["id"].(string)
+		sid := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Open B", "general": general("read")}).want(t, 201, "").body["id"].(string)
 		path := "/api/spaces/" + sid
 		pw, viaSSO := f.signIn(t, "duo"), f.signIn(t, "duo")
 		if loc := f.verifySSO(t, viaSSO, "acme-sso", "alice", f.tenB); loc != "/" {

@@ -537,6 +537,8 @@ func (s *server) mySettings(c *call) {
 		Effective any        `json:"effective"`
 		Space     *layerView `json:"space,omitempty"`
 		Person    *layerView `json:"person,omitempty"`
+		// Choices, for sharing.spaceDefault, are Allowed as pairs.
+		Choices []generalChoice `json:"choices,omitempty"`
 		// Allowed and Locked are for storage.assets: what the person may ask for when they make a space,
 		// and whether a lock leaves them no choice.
 		Allowed []string `json:"allowed,omitempty"`
@@ -573,12 +575,12 @@ func (s *server) mySettings(c *call) {
 		}
 		if d.Key == settings.SharingSpaceDefault {
 			// For the new-space dialog: what a space of the current organisation made without a choice gets.
-			value, allowed, locked, err := s.newSharing(c, c.tenant())
+			value, choices, locked, err := s.newSharing(c, c.tenant())
 			if err != nil {
 				s.fail(c.w, err)
 				return
 			}
-			out = append(out, item{Key: d.Key, Effective: value, Allowed: allowed, Locked: &locked})
+			out = append(out, item{Key: d.Key, Effective: value, Choices: choices, Locked: &locked})
 			continue
 		}
 		if d.Key == settings.FeedbackPublicURL {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -155,6 +156,16 @@ func TestTheDryRunOfAMoveSaysWhatWouldHappen(t *testing.T) {
 		}
 		if p := r.body["publishing"].(map[string]any); p["off"] != false {
 			t.Fatalf("%s", r.raw)
+		}
+		// The general access that the move would end: the stored choice.
+		if g := r.body["general"]; !reflect.DeepEqual(g, map[string]any{"who": "members", "access": ""}) {
+			t.Fatalf("the general access: %s", r.raw)
+		}
+		f.root.do("PUT", "/api/spaces/"+f.spaceX+"/sharing", map[string]any{"who": "organization", "access": "read"}).want(t, 403, "takeover_required")
+		f.admA.do("PUT", "/api/spaces/"+f.spaceX+"/sharing", map[string]any{"who": "organization", "access": "read"}).want(t, 200, "")
+		open := f.move(f.root, f.spaceX, f.tenB, map[string]any{"dryRun": true}).want(t, 200, "")
+		if g := open.body["general"]; !reflect.DeepEqual(g, map[string]any{"who": "organization", "access": "read"}) {
+			t.Fatalf("the general access: %s", open.raw)
 		}
 		// The owner must be a member of the target (mem-a is not).
 		f.move(f.root, f.spaceX, f.tenB, map[string]any{"dryRun": true, "owner": f.userA}).want(t, 400, "invalid")
@@ -664,7 +675,7 @@ func TestAPersonWhoCameWithAMergeOpensTheSpacesOpenToTheTarget(t *testing.T) {
 		}
 		alone := a.newClient("")
 		alone.do("POST", "/api/login", map[string]any{"identifier": "alone", "password": pw}).want(t, 200, "")
-		f.admB.do("PUT", "/api/spaces/"+f.spaceB+"/sharing", map[string]any{"access": "read"}).want(t, 200, "")
+		f.admB.do("PUT", "/api/spaces/"+f.spaceB+"/sharing", general("read")).want(t, 200, "")
 		alone.do("GET", "/api/spaces/"+f.spaceB, nil).want(t, 404, "not_found")
 		entered, release := p.hold("merge:members")
 		id := f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)

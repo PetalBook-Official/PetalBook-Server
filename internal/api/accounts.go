@@ -88,7 +88,7 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName,
 			Icon: localapi.SpaceIconOf(s.ID, s.Icon), Pinned: !s.PinnedAt.IsZero(), PinnedAt: pinnedAtOf(s.PinnedAt), VisitedAt: timeOrNil(s.VisitedAt),
 			ReadOnly:        readOnlyJSON(srv.spaces.ReadOnlyOf(s.ID, s.TenantID)),
-			ViaOrganization: s.ViaOrg, Added: s.Added, OpenTo: orNull(s.OpenTo)}
+			ViaOrganization: s.ViaOrg, Added: s.Added, OpenTo: openToOf(s.OpenTo)}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {
@@ -893,8 +893,8 @@ func (s *server) createSpace(c *call) {
 	var req struct {
 		Name  string `json:"name"`
 		Inbox string `json:"inbox"`
-		// Access is what the space is open to in its organisation; absent is its default.
-		Access  *string `json:"access"`
+		// General is who may open the space beside its members; absent is its organisation's default.
+		General *generalAccess `json:"general"`
 		Storage *struct {
 			// Mode is where the space is stored (docs/api.md, "Storage modes"):
 			// server, own or tenant; absent is the default in effect.
@@ -944,10 +944,10 @@ func (s *server) createSpace(c *call) {
 		asked = req.Storage.Mode
 	}
 	ctx := c.r.Context()
-	if req.Access != nil {
-		a, ok := accessWord(*req.Access)
+	if req.General != nil {
+		a, ok := req.General.parse()
 		if !ok {
-			writeError(c.w, http.StatusBadRequest, "invalid", badAccess)
+			writeError(c.w, http.StatusBadRequest, "invalid", badGeneral)
 			return
 		}
 		if !s.single {

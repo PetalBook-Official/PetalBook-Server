@@ -389,7 +389,7 @@ func (s *server) movePlanResp(pl *spaces.TenantMovePlan) map[string]any {
 		"removed": removed, "removedCount": pl.Preview.RemovedN, "keptCount": pl.Preview.KeptN,
 		"groups": groups, "groupCount": pl.Preview.GroupsN,
 		"ownerRequired": pl.Preview.OwnerRequired,
-		"access":        pl.Access.String(),
+		"general":       generalOf(pl.Access),
 		"storage":       map[string]any{"move": pl.Storage.Needed, "from": pl.Storage.From, "to": pl.Storage.To, "blocked": pl.Storage.Blocked, "bytes": pl.Bytes},
 		"quota":         quotaResp(pl.Quota),
 		"publishing":    map[string]any{"off": pl.PublishSite || pl.PublishGithub, "site": pl.PublishSite, "githubPages": pl.PublishGithub},

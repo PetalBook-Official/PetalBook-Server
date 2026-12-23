@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"petalbook.app/server/internal/perm"
-	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -70,19 +69,6 @@ func toMember(m store.Member, you string) memberResp {
 	return memberResp{m.UserID, m.Username, m.Name, m.Role, m.RoleName, m.Perms.Names(), m.UserID == you}
 }
 
-// orgAccessResp is what everyone in the space's organisation has, beside the
-// people with a role; null when the space is not open (sharing.go).
-type orgAccessResp struct {
-	Access string `json:"access"`
-}
-
-func orgAccessOf(in spaces.Info) *orgAccessResp {
-	if in.OpenTo == "" {
-		return nil
-	}
-	return &orgAccessResp{in.OpenTo}
-}
-
 func (s *server) listMembers(c *call) {
 	l, groups, err := s.spaces.MembersView(c.r.Context(), c.sp, c.user().ID)
 	if err != nil {
@@ -94,10 +80,10 @@ func (s *server) listMembers(c *call) {
 		out[i] = memberListResp{toMember(m.Member, c.user().ID), m.ViaGroups, m.EffectiveRole, m.EffectiveRoleName, m.EffectivePerms.Names()}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Members      []memberListResp  `json:"members"`
-		Groups       []groupMemberResp `json:"groups"`
-		Organization *orgAccessResp    `json:"organization"`
-	}{out, toGroupMembers(groups), orgAccessOf(c.sp.Info)})
+		Members []memberListResp  `json:"members"`
+		Groups  []groupMemberResp `json:"groups"`
+		General *openTo           `json:"general"` // beside the people with a role
+	}{out, toGroupMembers(groups), openToOf(c.sp.Info.OpenTo)})
 }
 
 // listSpaceRoles is GET /api/spaces/{space}/roles: what may be chosen as a member's or a group's role here, the
