@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/githubapp"
 	"petalbook.app/server/internal/store"
@@ -37,8 +38,18 @@ func (s *Service) PagesToken(ctx context.Context, spaceID, userID, owner, name, 
 		if err != nil {
 			return "", err
 		}
-		// Tried here, so that a token GitHub dropped is renewed.
-		return s.canPushWith(ctx, userID, tok, owner, name)
+		// Tried here, so that a token GitHub dropped is renewed. What GitHub says of
+		// the repository is not decided here: the look at the target tells one that
+		// is not there from one the person may not write to.
+		_, err = s.repoAs(ctx, userID, &tok, owner, name)
+		var ce *gitstore.CredentialError
+		if errors.As(err, &ce) && ce.Code == CodeAccessLost {
+			return tok, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		return tok, nil
 	}
 	st, err := s.state(ctx)
 	if err != nil {
@@ -158,6 +169,19 @@ func (s *Service) PushToken(ctx context.Context, spaceID string, live bool, io s
 // after a 401 (the token returned is the one that was looked with); without,
 // it is a sealed copy's.
 func (s *Service) canPushWith(ctx context.Context, userID, tok, owner, name string) (string, error) {
+	repo, err := s.repoAs(ctx, userID, &tok, owner, name)
+	if err != nil {
+		return "", err
+	}
+	if !repo.Permissions.Push && !repo.Permissions.Admin {
+		return "", credErr(CodeAccessLost, "that connection may not write to the repository", nil)
+	}
+	return tok, nil
+}
+
+// repoAs reads the repository with the token, which is canPushWith's; *tok is
+// the one it was read with.
+func (s *Service) repoAs(ctx context.Context, userID string, tok *string, owner, name string) (*githubapp.Repo, error) {
 	var repo *githubapp.Repo
 	get := func(tok string) (err error) {
 		repo, err = s.c.GetRepo(ctx, tok, owner, name)
@@ -165,24 +189,21 @@ func (s *Service) canPushWith(ctx context.Context, userID, tok, owner, name stri
 	}
 	var err error
 	if userID != "" {
-		err = s.asUser(ctx, userID, &tok, get)
+		err = s.asUser(ctx, userID, tok, get)
 	} else {
-		err = get(tok)
+		err = get(*tok)
 	}
 	if err != nil {
 		var ce *connections.Error
 		if errors.As(err, &ce) && ce.Code == CodeNotConnected {
-			return "", credErr(CodeConnectionExpired, "the GitHub authorisation of that connection has expired or was revoked; its owner must connect again", err)
+			return nil, credErr(CodeConnectionExpired, "the GitHub authorisation of that connection has expired or was revoked; its owner must connect again", err)
 		}
 		if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
-			return "", credErr(CodeAccessLost, "that connection does not reach the repository", err)
+			return nil, credErr(CodeAccessLost, "that connection does not reach the repository", err)
 		}
-		return "", offlineErr(s.wrap(err))
+		return nil, offlineErr(s.wrap(err))
 	}
-	if !repo.Permissions.Push && !repo.Permissions.Admin {
-		return "", credErr(CodeAccessLost, "that connection may not write to the repository", nil)
-	}
-	return tok, nil
+	return repo, nil
 }
 
 // ownInstallation is the installation of the App on owner/name that belongs to

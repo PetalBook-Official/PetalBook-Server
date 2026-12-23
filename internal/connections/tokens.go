@@ -881,7 +881,7 @@ func (t *Tokens) AsUser(ctx context.Context, providerID, userID, tok string, ref
 		}
 		return tok, err
 	}
-	fresh, rerr := t.afterRefusal(ctx, providerID, userID, tok)
+	fresh, renewed, rerr := t.afterRefusal(ctx, providerID, userID, tok)
 	switch {
 	case errors.Is(rerr, errJustRefused):
 		return tok, err
@@ -889,9 +889,14 @@ func (t *Tokens) AsUser(ctx context.Context, providerID, userID, tok string, ref
 		return tok, rerr
 	}
 	err = call(fresh)
-	if refused(err) {
-		t.noteRefused(k, true)
-	} else if err == nil {
+	switch {
+	case refused(err):
+		// Only a renewal made here says that the host refuses new tokens: a stored
+		// one that somebody else renewed may have been refused for its age.
+		if renewed {
+			t.noteRefused(k, true)
+		}
+	case err == nil:
 		t.noteRefused(k, false)
 	}
 	return fresh, err
@@ -935,33 +940,36 @@ func (t *Tokens) justRefused(key string) bool {
 // the stored token is no longer tok, someone renewed meanwhile: the stored one
 // is used and nothing is spent. Otherwise the stored pair is renewed; a refresh
 // token the host refuses ends that version of the connection, and a token that
-// has no refresh token is ended too, as it can do nothing more.
-func (t *Tokens) afterRefusal(ctx context.Context, providerID, userID, tok string) (string, error) {
+// has no refresh token is ended too, as it can do nothing more. renewed says
+// whether the token is one renewed here.
+func (t *Tokens) afterRefusal(ctx context.Context, providerID, userID, tok string) (fresh string, renewed bool, err error) {
 	row, err := store.GetRepoLink(ctx, t.opt.Store.Q(), providerID, userID)
 	if errors.Is(err, store.ErrNotFound) {
-		return "", ErrNoAuthorization
+		return "", false, ErrNoAuthorization
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if row.State != store.LinkOK {
-		return "", ErrAuthorizationExpired
+		return "", false, ErrAuthorizationExpired
 	}
 	cur, err := t.OpenAccess(row)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	switch {
 	case string(cur) != tok:
 		// Read from the database: the cache here may hold the refused one.
-		return t.renew(ctx, providerID, userID, false, 0, true)
+		fresh, err = t.renew(ctx, providerID, userID, false, 0, true)
+		return fresh, false, err
 	case row.RefreshEnc == "":
 		t.expire(ctx, row) // only if the row is still the one the token came from
-		return "", ErrAuthorizationExpired
+		return "", false, ErrAuthorizationExpired
 	case t.justRefused(Key(providerID, userID)):
-		return "", errJustRefused
+		return "", false, errJustRefused
 	}
-	return t.renew(ctx, providerID, userID, true, row.Version, true)
+	fresh, err = t.renew(ctx, providerID, userID, true, row.Version, true)
+	return fresh, true, err
 }
 
 // Expire ends a link whose tokens cannot be used any more (only if it is still

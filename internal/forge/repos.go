@@ -236,6 +236,17 @@ func (p *Provider) CreateRepo(ctx context.Context, plan *connections.Plan, n con
 	}
 	var r *repoInfo
 	err = p.asUser(ctx, plan.UserID, tok, func(tok string) (err error) {
+		if plan.Org == "" {
+			// The host makes it in the account of whoever's token this is, and the
+			// person may have connected another one since the plan was made.
+			link, err := store.GetRepoLink(ctx, p.m.opt.Store.Q(), p.id, plan.UserID)
+			if errors.Is(err, store.ErrNotFound) || (err == nil && !strings.EqualFold(link.Login, plan.Owner)) {
+				return p.notConnected()
+			}
+			if err != nil {
+				return err
+			}
+		}
 		r, err = p.d.createRepo(ctx, p.c, tok, o, n.Name, n.Description, n.Private)
 		return err
 	})

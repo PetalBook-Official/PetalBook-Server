@@ -428,3 +428,24 @@ func TestAPageSlugMayNotBeAFileOfTheBranch(t *testing.T) {
 		}
 	})
 }
+
+// Why a person's own connection cannot be used says what is wrong with the
+// repository, and a token GitHub dropped is renewed first.
+func TestATargetReachedByAPersonSaysWhatIsWrongWithIt(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pagesOpts(), func(t *testing.T, a *acc) {
+		e := pagesSetup(t, a, true)
+		a.fake.AddUser("stranger")
+		a.fake.AddRepo("stranger", "theirs", false)
+		a.fake.SeedPagesRepo("stranger/theirs", false)
+		for repo, reason := range map[string]string{"tang-gh/typo": "not_found", "stranger/theirs": "no_push"} {
+			a.fake.DropAccess(a.fake.AccessTokenOf("tang-gh"))
+			r := e.put(t, e.target(map[string]any{"via": "user", "repository": repo}), nil).want(t, 409, "target_unreachable")
+			if r.body["reason"] != reason {
+				t.Errorf("%s: %s", repo, r.raw)
+			}
+		}
+		a.fake.DropAccess(a.fake.AccessTokenOf("tang-gh"))
+		e.put(t, e.userTarget(), nil).want(t, 200, "")
+	})
+}

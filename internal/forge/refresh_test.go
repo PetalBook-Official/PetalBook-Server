@@ -418,3 +418,31 @@ func TestARefusedRenewalRequestIsNotAnAnswerAboutTheRepository(t *testing.T) {
 		h.mustNotLeak()
 	})
 }
+
+// The host makes a repository in the account of whoever's token it gets: a plan
+// made with one account makes nothing in another.
+func TestARepositoryIsNotMadeInAnAccountConnectedMeanwhile(t *testing.T) {
+	each(t, func(t *testing.T, h *harness) {
+		p := h.add("main").(*forge.Provider)
+		h.user("U1", "tang")
+		h.f.AddUser("tang-h")
+		h.f.AddUser("other-h")
+		h.connect(p, "U1", "tang-h")
+		plan, err := p.PlanCreate(ctx, "U1", "tang-h")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Disconnect(ctx, "U1"); err != nil {
+			t.Fatal(err)
+		}
+		h.connect(p, "U1", "other-h")
+		_, err = p.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: "notes", Private: true})
+		if code(err) != "not_connected" || h.f.RepoByName("other-h/notes") != nil || h.f.RepoByName("tang-h/notes") != nil {
+			t.Fatalf("%v", err)
+		}
+		h.connect(p, "U1", "tang-h")
+		if _, err = p.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: "notes", Private: true}); err != nil || h.f.RepoByName("tang-h/notes") == nil {
+			t.Fatalf("%v", err)
+		}
+	})
+}

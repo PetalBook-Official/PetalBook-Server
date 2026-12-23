@@ -279,3 +279,35 @@ func TestTheTokenToCheckAPagesTargetIsOneGitHubAccepts(t *testing.T) {
 		}
 	})
 }
+
+// The stored token somebody else renewed may be refused for its own age: that
+// says nothing of new tokens, and the next call renews.
+func TestAStoredTokenThatIsRefusedDoesNotKeepTheNextCallFromRenewing(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newWorld(t, st)
+		if err := w.mine(); err != nil {
+			t.Fatal(err)
+		}
+		old := w.f.AccessTokenOf("tang")
+		c, err := githubapp.New(githubapp.Config{API: w.f.URL, Web: w.f.URL, Now: w.clk.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := github.New(github.Options{Store: st, Secrets: w.box, Client: c, PublicURL: publicURL, Now: w.clk.Now, SettingsTTL: time.Nanosecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := other.Tokens().Renew(ctx, "github", "U1"); err != nil {
+			t.Fatal(err)
+		}
+		w.f.DropAccess(old)
+		w.f.DropAccess(w.f.AccessTokenOf("tang"))
+		before := w.refreshes()
+		if err := w.mine(); code(err) != "not_connected" || w.refreshes() != before {
+			t.Fatalf("the first call: %v, %d renewals", err, w.refreshes()-before)
+		}
+		if err := w.mine(); err != nil || w.refreshes()-before != 1 {
+			t.Fatalf("the second call: %v, %d renewals", err, w.refreshes()-before)
+		}
+	})
+}
