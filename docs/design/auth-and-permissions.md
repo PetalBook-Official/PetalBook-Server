@@ -67,6 +67,30 @@ unused. See docs/api.md, "More than one email address".
   permission X on this space". A role is only a set of permissions, and role
   names are not compared all over the code.
 - **Shared space**: members can be users or groups.
+- **Open to an organisation** (sharing, first part): a space of an organisation
+  may be open to everyone who stands in that organisation, for reading or for
+  editing (`spaces.org_role`: empty, `viewer` or `editor`). It only adds to
+  what a person holds directly or through a group, and never gives `members` or
+  `manage`. Standing means an active membership of an organisation other than
+  the default tenant; an organisation viewer reads at most. Personal spaces and
+  spaces of the default tenant are never open, and there is no "everyone on
+  this server" level.
+  - Changing it takes `members` on the space (giving or taking editing also
+    takes holding `write` as a member). An administrator of the organisation
+    who is not a member may only narrow; widening is a takeover first.
+  - `sharing.maxOpen` and `sharing.maxEdit` (site and tenant, tighten only) and
+    `sharing.spaceDefault` (the value of a new space; may be locked) are applied
+    when permissions are read. The stored choice is never rewritten.
+  - An open space enters nobody's list, search, notifications or export of all
+    until they add it (`space_prefs.added_at`, at most 1,000).
+  - Reading is allowed by the URL to everyone it is open to, and leaves no view
+    record: it is not an administrator's view.
+  - Cost: each open space's choice is kept in one map, loaded whole on first use
+    and refreshed after every change of it (a failed refresh drops the map); a
+    person's organisations and added spaces are cached with their memberships. A
+    warm permission check makes no query.
+  - Moving a space to another organisation ends its sharing. A space restored
+    from the recycle bin has the same choice again but is on nobody's list.
 - **Groups**: from the group claims of OIDC/SAML (with a mapping), or created
   manually in the app.
 - **What a sign-in reads beyond the ID token** (5.10, decided 2026-12-10): the

@@ -66,6 +66,18 @@ const (
 	PublishingSite        = "publishing.site"
 	PublishingGithubPages = "publishing.githubPages"
 
+	// SharingMaxOpen and SharingMaxEdit are the widest a space may be opened and
+	// edited, and SharingSpaceDefault what a space of an organisation is open to
+	// when it is made (Core's docs/api.md, "Sharing"). See sharing.go.
+	SharingMaxOpen      = "sharing.maxOpen"
+	SharingMaxEdit      = "sharing.maxEdit"
+	SharingSpaceDefault = "sharing.spaceDefault"
+
+	SharingOrganization     = "organization"
+	SharingMembers          = "members"
+	SharingOrganizationRead = "organizationRead"
+	SharingOrganizationEdit = "organizationEdit"
+
 	// FilesMaxBytes is the largest file a write may create or replace (3.5):
 	// site and tenant. The site's value is --max-upload and its lower rule
 	// restricts a tenant to at most that (see Service.SetFileCeiling).
@@ -437,6 +449,10 @@ func baseDefinitions() []*Def {
 		// Publishing (Core's docs/api.md, "Public pages"): both off at the site means nothing is offered below.
 		{Key: PublishingSite, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: PublishingGithubPages, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
+		// Sharing: what a space may be open to (limits) and what a new space gets (Core's docs/api.md, "Sharing").
+		{Key: SharingMaxOpen, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingOrganization, Choices: []string{SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: SharingMaxEdit, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingOrganization, Choices: []string{SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: SharingSpaceDefault, Kind: Choice, Layers: []Layer{Site, Tenant, Space}, Default: SharingMembers, Choices: []string{SharingOrganizationEdit, SharingOrganizationRead, SharingMembers}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
 		{Key: AttachmentsAutoCleanup, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: AttachmentsAutoCleanupDays, Kind: Limit, Layers: []Layer{Site, Tenant, Space}, Default: int64(30), Min: 7, Max: 365, Lower: Lower{Mode: Allow}},
 		// The default of the daily text: the shape of /api/admin/daily's default;

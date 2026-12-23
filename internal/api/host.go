@@ -32,7 +32,7 @@ func (s *server) localCall(c *call) *localapi.Call {
 	}
 	if sp := c.sp; sp != nil {
 		lc.Space = &localapi.Opened{Space: sp.Space, ID: sp.Info.ID, Name: sp.Info.Name, Inbox: sp.Info.Inbox, Tenant: sp.Info.TenantID,
-			CanManage: sp.Info.Perms.Has(perm.Manage), ViaAdmin: sp.Info.ViaAdmin, IndexOnly: sp.IndexOnly}
+			CanManage: sp.Info.Perms.Has(perm.Manage), ViaAdmin: sp.Info.ViaAdmin && !sp.Info.ViaOrg, IndexOnly: sp.IndexOnly}
 	}
 	return lc
 }

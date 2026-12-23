@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,7 +12,6 @@ import (
 	"petalbook.app/core/engine/index"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/jobs"
-	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -99,16 +99,17 @@ func myExportOf(j *store.Job, open map[string]bool, now time.Time) myExportResp 
 	return out
 }
 
-// readableSpaces says which spaces the person can read now, from the cached list.
-func (s *server) readableSpaces(c *call) (map[string]spaces.Info, error) {
-	list, err := s.spaces.List(c.r.Context(), c.user().ID)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]spaces.Info, len(list))
-	for _, in := range list {
-		if in.Perms.Has(perm.Read) && !in.Viewing {
-			out[in.ID] = in
+// readableSpaces says which of these spaces the person can read now. Each is asked for by itself: one that is
+// open to their organisation need not be in their list.
+func (s *server) readableSpaces(c *call, ids ...string) (map[string]spaces.Info, error) {
+	out := make(map[string]spaces.Info, len(ids))
+	for _, id := range ids {
+		in, ok, err := s.spaces.ReadableSpace(c.r.Context(), c.user().ID, id)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out[id] = in
 		}
 	}
 	return out, nil
@@ -129,7 +130,7 @@ func (s *server) postSpaceExport(c *call) {
 	}
 	in := c.sp.Info
 	// An administrator's view of a space they are not in is a read, not a way to take a copy.
-	ok, managersOnly, err := s.exportsOpen(c.r.Context(), in.TenantID, in.Perms.Has(perm.Manage))
+	ok, managersOnly, err := s.exportsOpen(c.r.Context(), in.TenantID, managesExports(in))
 	if err == nil && (in.Viewing || !ok) {
 		err = &exportForbiddenError{managersOnly: managersOnly && !in.Viewing}
 	}
@@ -185,7 +186,13 @@ func (s *server) listMyExports(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	readable, err := s.readableSpaces(c)
+	var ids []string
+	for _, j := range rows {
+		if p := store.ExportParamsOf(j); len(p.Spaces) == 1 && !slices.Contains(ids, p.Spaces[0].SpaceID) {
+			ids = append(ids, p.Spaces[0].SpaceID)
+		}
+	}
+	readable, err := s.readableSpaces(c, ids...)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -247,7 +254,11 @@ func (s *server) getMyExport(c *call) {
 	if !ok {
 		return
 	}
-	readable, err := s.readableSpaces(c)
+	var ids []string
+	for _, x := range store.ExportParamsOf(j).Spaces {
+		ids = append(ids, x.SpaceID)
+	}
+	readable, err := s.readableSpaces(c, ids...)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -287,7 +298,7 @@ func (s *server) downloadMyExport(c *call) {
 	}
 	// The rights are asked again: what the person could read when they asked is not what
 	// they can read now.
-	readable, err := s.readableSpaces(c)
+	readable, err := s.readableSpaces(c, params.Spaces[0].SpaceID)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -302,7 +313,7 @@ func (s *server) downloadMyExport(c *call) {
 	if !s.enter(c, in.TenantID) {
 		return
 	}
-	if ok, managersOnly, err := s.exportsOpen(c.r.Context(), in.TenantID, in.Perms.Has(perm.Manage)); err != nil || !ok {
+	if ok, managersOnly, err := s.exportsOpen(c.r.Context(), in.TenantID, managesExports(in)); err != nil || !ok {
 		if err == nil {
 			err = &exportForbiddenError{managersOnly: managersOnly}
 		}

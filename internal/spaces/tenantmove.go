@@ -37,6 +37,8 @@ type TenantMovePlan struct {
 	// Publishing is what the move turns off.
 	PublishSite, PublishGithub bool
 	PublishSlug                string
+	// Access is the space's stored organisation access, which the move ends.
+	Access settings.Access
 }
 
 // StorageNeed is whether a moved space's files must move to another storage place.
@@ -136,7 +138,7 @@ func (m *Manager) PlanTenantMove(ctx context.Context, id, to, owner string) (*Te
 	if err != nil {
 		return nil, err
 	}
-	pl := &TenantMovePlan{SpaceID: id, Name: row.Name, From: row.TenantID, To: to, Preview: pv}
+	pl := &TenantMovePlan{SpaceID: id, Name: row.Name, From: row.TenantID, To: to, Preview: pv, Access: accessOfRole(row.OrgRole)}
 	if err := q.QueryRow(ctx, `SELECT usage_bytes, page_count FROM spaces WHERE id = ?`, id).Scan(&pl.Bytes, &pl.Pages); err != nil {
 		return nil, err
 	}
@@ -193,8 +195,13 @@ func (m *Manager) MoveToTenant(ctx context.Context, mv TenantMove) (*store.Space
 	if err := m.evict(ctx, mv.SpaceID); err != nil {
 		return nil, fmt.Errorf("the space could not be closed for the move: %w", err)
 	}
+	// Who added it loses it from their list: their lists are read again.
+	adders, err := store.SpaceAdders(ctx, m.opt.Store.Q(), mv.SpaceID)
+	if err != nil {
+		return nil, err
+	}
 	var moved store.SpaceMoved
-	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		var err error
 		moved, err = store.MoveSpaceTenant(ctx, q, store.SpaceMove{Space: mv.SpaceID, From: mv.From, To: mv.To, Owner: mv.Owner, KeepGroups: mv.KeepGroups, Job: mv.Job, Now: m.opt.Now()})
 		if err != nil || moved.Already || mv.InTx == nil {
@@ -213,8 +220,10 @@ func (m *Manager) MoveToTenant(ctx context.Context, mv TenantMove) (*store.Space
 		for _, r := range moved.Removed {
 			ids = append(ids, r.ID)
 		}
-		m.MembershipChanged(ids...)
+		m.MembershipChanged(append(ids, adders...)...)
+		m.spaceChanged(mv.SpaceID)
 	}
+	m.refreshOpen(ctx, mv.SpaceID)
 	if err := m.moveHook(ctx, mv.SpaceID, "tenant:switched"); err != nil {
 		return &moved, err
 	}

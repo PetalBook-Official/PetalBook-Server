@@ -343,8 +343,13 @@ CREATE TABLE spaces (
   -- version of the image; icon_small is the 64 px
   -- copy of that image, at most 16 KB, as base64 text ("" for the others).
   icon           TEXT COLLATE "C" NOT NULL DEFAULT '',
-  icon_small     TEXT COLLATE "C" NOT NULL DEFAULT ''
+  icon_small     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- What everyone in the space's organisation may do in it: '' nothing, 'viewer' or 'editor'
+  -- (Core's docs/api.md, "Sharing"). Always '' for a personal space and in the default tenant.
+  org_role       TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (org_role IN ('', 'viewer', 'editor'))
 );
+-- The spaces open to their organisation: what the server holds in memory, and the list of them by name.
+CREATE INDEX spaces_open ON spaces(tenant_id, name_key, id) WHERE org_role <> '';
 -- The lists of spaces: one index for each sort, within a tenant and across all
 -- of them; the filters that pick a few rows (a pin, an exemption) or a column
 -- (where the remote stands) have their own.
@@ -826,7 +831,7 @@ CREATE INDEX favorites_space ON favorites(space_id);
 
 -- What one person keeps of a space for their own switcher: when they pinned it
 -- and when they last opened it (Unix milliseconds, NULL for none). A row exists
--- only once the person pins or visits the space; pins are listed in the order of
+-- only once the person pins, visits or adds the space; pins are listed in the order of
 -- pinned_at. A row of a space the person can no longer reach stays until the
 -- space or the account goes.
 CREATE TABLE space_prefs (
@@ -834,9 +839,12 @@ CREATE TABLE space_prefs (
   space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   pinned_at  BIGINT,
   visited_at BIGINT,
+  -- When the person put a space that is open to their organisation in their own list (ms; NULL: not).
+  added_at   BIGINT,
   PRIMARY KEY (user_id, space_id)
 );
 CREATE INDEX space_prefs_space ON space_prefs(space_id);
+CREATE INDEX space_prefs_added ON space_prefs(user_id) WHERE added_at IS NOT NULL;
 
 -- The notification centre (3.10 part 4). A row is something that happened to one
 -- person: kind says what (see store/notifications.go for the registry), ref the
