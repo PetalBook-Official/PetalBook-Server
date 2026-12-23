@@ -201,10 +201,16 @@ func get(ctx context.Context, c *ghpages.Client, path string, out any) error {
 		var m struct {
 			Message string `json:"message"`
 		}
-		_ = json.Unmarshal(data, &m)
+		if json.Unmarshal(data, &m) != nil || m.Message == "" {
+			m.Message = strings.ToValidUTF8(string(data[:min(len(data), 200)]), "")
+		}
 		ae.Message = m.Message
 		if n, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && n > 0 {
 			ae.RetryAfter = time.Duration(n) * time.Second
+		} else if res.Header.Get("X-RateLimit-Remaining") == "0" {
+			if at, err := strconv.ParseInt(res.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+				ae.RetryAfter = max(time.Until(time.Unix(at, 0)), time.Second)
+			}
 		}
 		return ae
 	}

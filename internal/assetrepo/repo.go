@@ -583,20 +583,24 @@ func (r *Repo) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo,
 // openAlone fetches one file's contents on its own and opens them, one such
 // read of the space at a time, so that reads that push each other out of a
 // cache too small for them together are each served in turn.
-func (r *Repo) openAlone(ctx context.Context, id string) (*os.File, fs.FileInfo, error) {
+func (r *Repo) openAlone(caller context.Context, id string) (*os.File, fs.FileInfo, error) {
+	// The wait for its turn is part of the wait.
+	wait, waited := FetchWait(caller, batchLimit)
+	defer waited()
+	ctx, cancel := context.WithTimeout(caller, wait)
+	defer cancel()
 	select {
 	case r.alone <- struct{}{}:
 	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+		if err := caller.Err(); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, &space.NotCachedError{Fetching: true}
 	}
 	defer func() { <-r.alone }()
 	if f, fi, err := r.o.Cache.Open(r.o.Space, id); err == nil {
 		return f, fi, nil
 	}
-	wait, waited := FetchWait(ctx, batchLimit)
-	defer waited()
-	ctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
 	if err := r.fetchIDs(ctx, []string{id}); err != nil {

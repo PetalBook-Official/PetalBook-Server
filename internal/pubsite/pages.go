@@ -645,6 +645,22 @@ func (s *Service) pushOnce(id string, force, due bool) {
 		return
 	}
 	defer done()
+	// The site was built without the target: meanwhile it may have been turned
+	// off, or given to another space, whose site this one must not replace.
+	switch cur, err := store.PublishOfSpace(ctx, q, id); {
+	case errors.Is(err, store.ErrNotFound):
+		return
+	case err != nil:
+		failed(err)
+		return
+	case cur.Github != g || !s.pushes(ctx, cur.Tenant, cur.PublishRow, cur.Off):
+		s.mu.Lock()
+		if !s.closed {
+			s.pagesKickLocked(id)
+		}
+		s.mu.Unlock()
+		return
+	}
 	rec, err := store.PagesFiles(ctx, q, g.Repo, g.Branch)
 	if err != nil {
 		failed(err)
@@ -697,6 +713,9 @@ func (s *Service) pushOnce(id string, force, due bool) {
 		stored = files
 		return nil
 	}
+	// An attachment that left the cache since the site was built is waited for
+	// again, each on its own, until one cannot be had.
+	sending := assetrepo.WithoutBudget(ctx)
 	rebuild := !maps.Equal(rec, seen)
 	plan.rec = rec
 	for {
@@ -705,6 +724,13 @@ func (s *Service) pushOnce(id string, force, due bool) {
 			built, left = s.fit(plan.spec)
 		}
 		rebuild = true
+		// What is to stay is looked for on the branch: the record does not know what others did there.
+		if gone, err := s.keptGone(ctx, id, inst, users, g, plan); err != nil {
+			failed(err)
+			return
+		} else if gone {
+			continue
+		}
 		// What stays as it is on the site is neither sent nor removed: it is
 		// not among the files of the push, nor in the record the push goes by.
 		keep, keptN, keptSz = map[string]store.PagesFile{}, 0, 0
@@ -750,11 +776,18 @@ func (s *Service) pushOnce(id string, force, due bool) {
 			}
 			return store1(ctx, withFiles(files, keep))
 		}
-		res, info, err = s.pushTo(ctx, id, true, inst, users, g.Repo, g.Branch, &send, goBy, true, pending, nil)
+		res, info, err = s.pushTo(sending, id, true, inst, users, g.Repo, g.Branch, &send, goBy, true, pending, nil)
 		var bad *assetReadError
 		if errors.As(err, &bad) && plan.marked[bad.rel] == nil {
-			// Built again with that one marked: each is marked once.
+			// Built again with that one marked, and with every other that is not
+			// at hand: each would begin the push anew. Each is marked once.
 			plan.marked[bad.rel] = bad.err // logged when the site is built again
+			for _, f := range send.Files {
+				if f.Asset != "" && plan.marked[f.Asset] == nil && !s.opt.Spaces.PublicAssetAtHand(ctx, id, f.Asset) {
+					plan.marked[f.Asset] = &space.NotCachedError{Fetching: true}
+				}
+			}
+			sending = ctx
 			continue
 		}
 		break
@@ -1050,6 +1083,8 @@ type pagesPlan struct {
 	// not be read when they were sent.
 	rec    map[string]store.PagesFile
 	marked map[string]error
+	// there says of an attachment to be kept whether the branch has it.
+	there map[string]bool
 	// probe asks for an attachment once in a push, whatever is built how often.
 	probe func(rel string) (int64, error)
 	// lost are the attachments left out because they cannot be had, with why.
@@ -1099,7 +1134,7 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	if title == "" {
 		_, title, _ = strings.Cut(want.Repo, "/") // never the space's own name: it is not public
 	}
-	plan := &pagesPlan{marked: map[string]error{}}
+	plan := &pagesPlan{marked: map[string]error{}, there: map[string]bool{}}
 	plan.reset()
 	plan.probe = s.prober(ctx, id)
 	agree := cfg != nil && perr == nil && gp != nil && gp.Equal(space.GithubPagesConfig{Repository: want.Repo, Branch: want.Branch, Via: want.Via, Domain: domainPtr(want.Domain)})
@@ -1151,7 +1186,9 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 			return 0, false
 		}
 		s.log.Warn("could not read an attachment a public page refers to", "space", id, "error", err)
-		if n, ok := s.onSite(ctx, id, rel, plan.rec); ok {
+		if there, asked := plan.there[rel]; asked && !there {
+			// It was taken off the branch.
+		} else if n, ok := s.onSite(ctx, id, rel, plan.rec); ok {
 			plan.kept[rel] = n
 			return n, true
 		}
@@ -1182,6 +1219,36 @@ func (s *Service) onSite(ctx context.Context, id, rel string, rec map[string]sto
 		size = f.Size
 	}
 	return size, ok && blob == f.SHA
+}
+
+// keptGone reads the branch at the attachments that are to stay on it, each
+// once in a push, and reports whether one is not there as the server wrote it.
+func (s *Service) keptGone(ctx context.Context, id string, inst store.InstallOwner, users []string, g store.GithubTarget, plan *pagesPlan) (bool, error) {
+	var rels, paths []string
+	for rel := range plan.kept {
+		if _, asked := plan.there[rel]; !asked {
+			rels, paths = append(rels, rel), append(paths, assetSitePath(rel))
+		}
+	}
+	if len(rels) == 0 {
+		return false, nil
+	}
+	c, err := s.pagesClient(ctx, id, true, inst, users, g.Repo, nil)
+	if err != nil {
+		return false, err
+	}
+	owner, name, _ := strings.Cut(g.Repo, "/")
+	have, err := readBranch(ctx, c, ghpages.Target{Owner: owner, Repo: name, Branch: g.Branch}, paths)
+	if err != nil {
+		return false, err
+	}
+	gone := false
+	for i, rel := range rels {
+		f, ok := have[paths[i]]
+		plan.there[rel] = ok && f.SHA == plan.rec[paths[i]].SHA
+		gone = gone || !plan.there[rel]
+	}
+	return gone, nil
 }
 
 // assetReadError is an attachment that could not be read when it was sent. Its

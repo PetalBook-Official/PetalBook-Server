@@ -88,6 +88,36 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 	return f, st.Size(), "", nil
 }
 
+// PublicAssetAtHand reports whether OpenPublicAsset would read the attachment
+// without fetching it. Nothing is fetched for the answer.
+func (m *Manager) PublicAssetAtHand(ctx context.Context, id, rel string) bool {
+	below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/")
+	if m.single != nil || !isAsset {
+		return true
+	}
+	if m.bucketActive(ctx, id) != nil {
+		b, err := m.bucketBackendOf(ctx, id)
+		if err != nil {
+			return false
+		}
+		if info, ok := b.Lookup(below); ok {
+			return m.AssetCache().Has(id, info.ID)
+		}
+		return true
+	}
+	r, row, err := m.assetRepo(ctx, id)
+	if err != nil {
+		return false
+	}
+	if r == nil || row.MovedBack() {
+		return true
+	}
+	if _, ok := r.Lookup(below); ok {
+		return r.Cached(below)
+	}
+	return true
+}
+
 // PublicAssetID is the content id (Git's name of the blob) and size (-1 when
 // not known without fetching) of the
 // attachment OpenPublicAsset would read, without fetching it: from the table of

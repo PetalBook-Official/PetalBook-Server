@@ -7,8 +7,9 @@ import (
 )
 
 // Budget is how long one caller is ready to wait for fetches, all of them
-// together. A fetch it no longer waits for goes on by itself; a file in the
-// cache is had without waiting.
+// together. A fetch it no longer waits for goes on by itself, except one made
+// for a single file (openAlone), which ends with the wait; a file in the cache
+// is had without waiting.
 type Budget struct {
 	mu   sync.Mutex
 	left time.Duration
@@ -19,6 +20,11 @@ type budgetKey struct{}
 // WithBudget gives the reads made with ctx that long to wait, together.
 func WithBudget(ctx context.Context, d time.Duration) context.Context {
 	return context.WithValue(ctx, budgetKey{}, &Budget{left: d})
+}
+
+// WithoutBudget gives each read made with ctx its own time again.
+func WithoutBudget(ctx context.Context) context.Context {
+	return context.WithValue(ctx, budgetKey{}, (*Budget)(nil))
 }
 
 // FetchWait is how long a read with ctx waits for a fetch, at most most, and
