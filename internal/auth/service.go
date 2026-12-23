@@ -145,6 +145,9 @@ type Config struct {
 
 // Service is safe for concurrent use.
 type Service struct {
+	// marksOf reads what a person has read of the announcements.
+	marksOf atomic.Pointer[MarksLoader]
+
 	cfg    Config
 	st     *store.Store
 	log    *slog.Logger
@@ -296,7 +299,10 @@ type cachedUser struct {
 	access authz.Subject
 	// terms is what the person agreed to, by layer (version), read when the entry is
 	// loaded (store.TermsAcceptedBy); the map is shared and never changed.
-	terms  map[string]string
+	terms map[string]string
+	// marks is what the person read of the live announcements
+	// (SetAnnouncementMarks); shared and never changed.
+	marks  map[string]bool
 	loaded time.Time
 }
 

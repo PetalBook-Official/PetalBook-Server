@@ -481,6 +481,18 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/account/emails/verify":    {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/account/emails/primary":   {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/account/emails/{email}": {"ok", "ok", "ok", "403 token_scope"},
+	// The site's announcements (announcements_test.go): everybody reads their own; the site's administrator writes them.
+	"GET /api/announcements/{id}":                 {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/announcements/{id}/close":          {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/admin/announcements":                {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements":               {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/preview":       {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/announcements/{id}":           {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/announcements/{id}":           {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/announcements/{id}":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/{id}/send":     {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PATCH /api/admin/announcements/{id}/bar":     {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/{id}/withdraw": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 }
 
 type routeAccessFx struct {

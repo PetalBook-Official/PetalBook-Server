@@ -302,4 +302,8 @@ var registered = []Kind{
 
 	// api: a request made with an API token or through MCP.
 	{Name: "api_call", Category: API},
+
+	// The site's announcements (Core's docs/api.md, "Announcements"): one sent to everyone, and one withdrawn.
+	{Name: "announcement_sent", Sensitive: true, Category: Admin, Visibility: Site},
+	{Name: "announcement_withdrawn", Category: Admin, Visibility: Site},
 }

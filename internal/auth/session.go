@@ -284,7 +284,11 @@ func (s *Service) entry(ctx context.Context, id string) (cachedUser, error) {
 	if err != nil {
 		return cachedUser{}, err
 	}
-	c := cachedUser{u: *u, access: access, terms: terms, loaded: now}
+	marks, err := s.loadMarks(ctx, id)
+	if err != nil {
+		return cachedUser{}, err
+	}
+	c := cachedUser{u: *u, access: access, terms: terms, marks: marks, loaded: now}
 	s.cmu.Lock()
 	// If the user changed while we read, what we read may be the old row:
 	// use it for this request only.
