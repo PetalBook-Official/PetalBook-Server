@@ -105,7 +105,7 @@ func (s *Service) PrepareMail(ctx context.Context, tenant, kind, lang, to string
 	if route == "" && m.FromName == "" {
 		m.FromName = s.siteFromName(tenant)
 	}
-	m.Unwanted = s.unwanted(kind, to)
+	m.Unwanted, m.Urgency = s.unwanted(kind, to), urgencyOf(kind)
 	n := &PreparedMail{s: s, route: route, owner: tenant, msg: m, release: release}
 	if mailKinds[kind].durable && s.keepable(m) {
 		n.msg.ID = s.newRowID()

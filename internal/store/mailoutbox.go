@@ -18,6 +18,9 @@ type MailOutboxRow struct {
 	Text, HTML   string
 	FromName     string
 	Queued       time.Time
+	// Handed says it was being handed to the mail server and how that ended is not
+	// known (yet): it may have been accepted.
+	Handed bool
 }
 
 // InsertMailOutbox keeps a notice that was queued.
@@ -26,6 +29,22 @@ func InsertMailOutbox(ctx context.Context, q Q, r MailOutboxRow) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Kind, r.Route, r.Owner, b2i(r.Security), r.To, r.Subject, r.Text, r.HTML, r.FromName, ms(r.Queued))
 	return err
+}
+
+// SetMailOutboxHanded notes that a notice is about to be handed to the mail server,
+// or that the server did not take it; a notice that is not there is not an error.
+func SetMailOutboxHanded(ctx context.Context, q Q, id string, handed bool) error {
+	_, err := q.Exec(ctx, `UPDATE mail_outbox SET handed = ? WHERE id = ?`, b2i(handed), id)
+	return err
+}
+
+// DeleteMailOutboxHanded removes the notices that were being handed over and says how many.
+func DeleteMailOutboxHanded(ctx context.Context, q Q) (int64, error) {
+	res, err := q.Exec(ctx, `DELETE FROM mail_outbox WHERE handed = 1`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // DeleteMailOutbox removes a notice that was delivered, given up or dropped; a
@@ -47,7 +66,7 @@ func DeleteMailOutboxBefore(ctx context.Context, q Q, t time.Time) (int64, error
 // ListMailOutbox returns what is kept, oldest first. The table holds what the
 // queue accepted (at most its bounds), so it is read whole.
 func ListMailOutbox(ctx context.Context, q Q) ([]MailOutboxRow, error) {
-	rows, err := q.Query(ctx, `SELECT id, kind, route, owner, security, to_addr, subject, body_text, body_html, from_name, queued FROM mail_outbox ORDER BY queued, id`)
+	rows, err := q.Query(ctx, `SELECT id, kind, route, owner, security, to_addr, subject, body_text, body_html, from_name, queued, handed FROM mail_outbox ORDER BY queued, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -55,11 +74,11 @@ func ListMailOutbox(ctx context.Context, q Q) ([]MailOutboxRow, error) {
 	var out []MailOutboxRow
 	for rows.Next() {
 		var r MailOutboxRow
-		var sec, queued int64
-		if err := rows.Scan(&r.ID, &r.Kind, &r.Route, &r.Owner, &sec, &r.To, &r.Subject, &r.Text, &r.HTML, &r.FromName, &queued); err != nil {
+		var sec, queued, handed int64
+		if err := rows.Scan(&r.ID, &r.Kind, &r.Route, &r.Owner, &sec, &r.To, &r.Subject, &r.Text, &r.HTML, &r.FromName, &queued, &handed); err != nil {
 			return nil, err
 		}
-		r.Security, r.Queued = sec != 0, fromMS(queued)
+		r.Security, r.Queued, r.Handed = sec != 0, fromMS(queued), handed != 0
 		out = append(out, r)
 	}
 	return out, rows.Err()

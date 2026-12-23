@@ -461,6 +461,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	}
 	s.mail = mail.New(mo)
 	s.mail.SetEnded(s.mailEnded)
+	s.mail.SetClaim(s.mailClaimed)
 	s.initCaptcha()
 	if cfg.PublicURL != "" {
 		u, err := url.Parse(cfg.PublicURL)
