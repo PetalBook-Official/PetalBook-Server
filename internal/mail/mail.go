@@ -697,10 +697,10 @@ func (s *Service) deliver(ctx context.Context, q *queued) {
 	}
 	claimed := false
 	err := s.send(dctx, *c, q.msg, func() error {
+		claimed = true // also when it fails: it may have been written all the same
 		if err := s.setClaim(q.msg.ID, true); err != nil {
 			return errClaim{err}
 		}
-		claimed = true
 		return nil
 	})
 	cancel()
@@ -729,11 +729,13 @@ func (s *Service) deliver(ctx context.Context, q *queued) {
 		return
 	}
 	if errors.As(err, new(errClaim)) {
-		// Ours, not the mail server's: its status does not change.
+		// Ours, not the mail server's: its status does not change, and it is none of the
+		// attempts (MaxAge bounds it).
 		s.log.Warn("a notice was kept back: the database could not note that it is being sent", "error", err)
-	} else {
-		s.note(q.route, false, err, c)
+		s.requeue(q, s.opt.Backoff[0])
+		return
 	}
+	s.note(q.route, false, err, c)
 	q.attempts++
 	if q.attempts >= MaxAttempts {
 		// The address and the text are not logged: they hold a link.
@@ -741,7 +743,13 @@ func (s *Service) deliver(ctx context.Context, q *queued) {
 		s.report(q.msg.ID)
 		return
 	}
-	q.next = s.opt.Now().Add(s.opt.Backoff[q.attempts-1])
+	s.requeue(q, s.opt.Backoff[q.attempts-1])
+}
+
+// requeue puts a message back for another attempt after wait, unless its sender is
+// gone meanwhile.
+func (s *Service) requeue(q *queued, wait time.Duration) {
+	q.next = s.opt.Now().Add(wait)
 	s.mu.Lock()
 	requeued := s.cfgOf(q.route) != nil
 	if requeued {

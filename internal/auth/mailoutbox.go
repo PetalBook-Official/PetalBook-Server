@@ -120,8 +120,11 @@ func (s *Service) mailEnded(id string) {
 
 // mailClaimed notes in the row of a notice that it is about to be handed to the
 // mail server, or that the server did not take it (mail.Service.SetClaim).
+// It waits for the database a moment only: a delivery holds a place of its lane.
 func (s *Service) mailClaimed(id string, claimed bool) error {
-	return store.SetMailOutboxHanded(context.Background(), s.st.Q(), id, claimed)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return store.SetMailOutboxHanded(ctx, s.st.Q(), id, claimed)
 }
 
 // RestoreMail queues again the notices that were not delivered when the server

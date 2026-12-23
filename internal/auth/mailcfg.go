@@ -418,7 +418,8 @@ func urgencyOf(kind string) mail.Urgency {
 		mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindReset, mail.KindResetSSO,
 		mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin, mail.KindRegisterJoinRequest,
 		mail.KindAccountNotice, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary,
-		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction:
+		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,
+		mail.KindAccountDeletionScheduled, mail.KindAccountDeletionCanceled, mail.KindAccountDeletionBlocked, mail.KindAccountDeleted:
 		return mail.UrgencyNow
 	case mail.KindInvite:
 		return mail.UrgencySoon

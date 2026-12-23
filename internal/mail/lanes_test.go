@@ -157,10 +157,10 @@ func (c *claims) list() []string {
 // be claimed is not sent until it can, without the mail server being blamed.
 func TestAKeptMessageIsClaimedBeforeItIsHandedOver(t *testing.T) {
 	srv := mailtest.New(t, mailtest.Options{})
-	c := &claims{fail: 1}
+	c := &claims{fail: mail.MaxAttempts} // as often as a mail server may refuse it: these are not its refusals
 	refuse := true
 	srv.SetFate(func(string) mailtest.Fate {
-		if n := len(c.list()); n%2 != 1 {
+		if said := c.list(); len(said) == 0 || said[len(said)-1] != "m1 true" {
 			t.Errorf("handed over unclaimed: %v", c.list())
 		}
 		f := mailtest.Fate{}
@@ -183,7 +183,12 @@ func TestAKeptMessageIsClaimedBeforeItIsHandedOver(t *testing.T) {
 	}
 	e.waitEnded(t, 1)
 	waitStats(t, s, 1, 1)
-	if got := c.list(); !slices.Equal(got, []string{"m1 true", "m1 false", "m1 true"}) || len(srv.Messages()) != 1 {
+	// A claim that failed may have been written all the same, so it is taken back too.
+	got := slices.Compact(c.list())
+	if len(got) > 0 && got[0] == "m1 false" {
+		got = got[1:]
+	}
+	if !slices.Equal(got, []string{"m1 true", "m1 false", "m1 true"}) || len(srv.Messages()) != 1 {
 		t.Fatalf("%v, %d messages", got, len(srv.Messages()))
 	}
 }

@@ -85,7 +85,8 @@ func TestTheUrgencyOfEachKind(t *testing.T) {
 	for _, k := range []string{mail.KindSignInCode, mail.KindSignUpCode, mail.KindReverifyCode, mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary,
 		mail.KindReset, mail.KindResetSSO, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin,
 		mail.KindRegisterJoinRequest, mail.KindAccountNotice, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary,
-		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction} {
+		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,
+		mail.KindAccountDeletionScheduled, mail.KindAccountDeletionCanceled, mail.KindAccountDeletionBlocked, mail.KindAccountDeleted} {
 		want[k] = mail.UrgencyNow
 	}
 	for _, k := range append(slices.Clone(mail.Kinds), "a-kind-nobody-classified") {
