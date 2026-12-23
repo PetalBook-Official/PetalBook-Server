@@ -303,10 +303,10 @@ func TestAnEmailCodeSignsUpWhereRegistrationIsOpen(t *testing.T) {
 		}
 		ticket := step["ticket"].(string)
 		c.do("POST", "/api/auth/email/signup", map[string]any{"ticket": ticket, "name": "New Person"}).want(t, 400, "terms_required")
-		c.do("POST", "/api/auth/email/signup", map[string]any{"ticket": ticket, "username": "root", "acceptTerms": true}).want(t, 409, "exists")
+		c.do("POST", "/api/auth/email/signup", map[string]any{"ticket": ticket, "name": "new@example.test", "acceptTerms": true}).want(t, 400, "invalid")
 		s := c.do("POST", "/api/auth/email/signup", map[string]any{"ticket": ticket, "name": "New Person", "acceptTerms": true}).want(t, 201, "")
 		u := s.user()
-		if u["username"] != "new" || u["name"] != "New Person" {
+		if u["username"] != "new-person" || u["name"] != "New Person" {
 			t.Fatal(s.raw)
 		}
 		acct := c.do("GET", "/api/account", nil).want(t, 200, "")
@@ -334,7 +334,7 @@ func TestAnEmailCodeSignsUpWhereRegistrationIsOpen(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		a.newClient("203.0.113.9").do("POST", "/api/password/reset", map[string]any{"token": m.Token(t), "password": "a brand new password"}).want(t, 204, "")
-		a.newClient("203.0.113.10").do("POST", "/api/login", map[string]any{"identifier": "new", "password": "a brand new password"}).want(t, 200, "")
+		a.newClient("203.0.113.10").do("POST", "/api/login", map[string]any{"identifier": "new-person", "password": "a brand new password"}).want(t, 200, "")
 	})
 }
 

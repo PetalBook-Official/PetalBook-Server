@@ -187,7 +187,7 @@ func TestAutoJoinMakesTheAccountInTheOrganisation(t *testing.T) {
 
 // request: the confirmed address becomes a request that holds the username;
 // the administrators are told; approving makes the account, and the person is
-// mailed. Denying mails them and frees the username.
+// mailed. Denying mails them.
 func TestARequestIsApprovedOrDenied(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -201,8 +201,6 @@ func TestARequestIsApprovedOrDenied(t *testing.T) {
 		if rowCount(t, a, `SELECT COUNT(*) FROM registrations`) != 0 || rowCount(t, a, `SELECT COUNT(*) FROM join_requests WHERE state = 'pending'`) != 1 {
 			t.Fatal("the registration did not become a request")
 		}
-		// The request holds the username.
-		reg(anon, map[string]any{"username": "bob", "email": "bob2@acme.example"}).want(t, 409, "exists")
 		// The administrators are told, and only B's.
 		if n := f.admB.do("GET", "/api/notifications", nil).want(t, 200, "").raw; !strings.Contains(n, "join_requested") || !strings.Contains(n, "bob") {
 			t.Fatalf("B's administrator is not told: %s", n)
@@ -210,7 +208,7 @@ func TestARequestIsApprovedOrDenied(t *testing.T) {
 		if n := f.admC.do("GET", "/api/notifications", nil).want(t, 200, "").raw; strings.Contains(n, "join_requested") {
 			t.Fatal("C's administrator is told")
 		}
-		if s := joinStatus(anon, tok).want(t, 200, ""); s.body["state"] != "pending" || s.body["username"] != "bob" {
+		if s := joinStatus(anon, tok).want(t, 200, ""); s.body["state"] != "pending" || s.body["email"] != "bob@acme.example" {
 			t.Fatal(s.raw)
 		}
 		joinStatus(anon, "nope").want(t, 404, "not_found")
@@ -301,8 +299,8 @@ func TestOnePendingRequestAndWithdrawing(t *testing.T) {
 	})
 }
 
-// A request not handled in 30 days expires: the username is free, and it
-// can no longer be approved.
+// A request not handled in 30 days expires: it can no longer be
+// approved.
 func TestARequestExpiresAfterThirtyDays(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -313,9 +311,10 @@ func TestARequestExpiresAfterThirtyDays(t *testing.T) {
 		id := pendingID(t, f.admB, f.tenB)
 		// The domain's daily recheck keeps finding its record meanwhile.
 		a.clock.Advance(30*24*time.Hour - time.Minute)
-		reg(anon, map[string]any{"username": "bob", "email": "other@acme.example"}).want(t, 409, "exists")
+		if s := joinStatus(anon, tok).want(t, 200, ""); s.body["state"] != "pending" {
+			t.Fatal(s.raw)
+		}
 		a.clock.Advance(2 * time.Minute)
-		reg(anon, map[string]any{"username": "bob", "email": "other@acme.example"}).want(t, 202, "")
 		// The administrator signs in again (a session does not last 30 days).
 		adm := a.newClient("")
 		adm.do("POST", "/api/login", good("adm-b")).want(t, 200, "")

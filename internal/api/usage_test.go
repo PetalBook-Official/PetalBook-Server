@@ -484,28 +484,28 @@ func TestAdminUsageListsPeopleByBytesInTheirScope(t *testing.T) {
 }
 
 // POST /api/admin/tenants with admin makes an invite that fills in the form that
-// accepts it: the username, name and address. Nothing is mailed.
+// accepts it: the name and address. Nothing is mailed.
 func TestCreatingATenantPrefillsTheAdministratorsInvite(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		root := a.setup("root", pw)
 		root.putSetting("features.tenancy", true).want(t, 200, "")
 		r := root.do("POST", "/api/admin/tenants", map[string]any{"slug": "acme", "name": "Acme",
-			"admin": map[string]any{"username": " Wu ", "name": "Wu Wei", "email": "wu@acme.example"}}).want(t, 201, "")
+			"admin": map[string]any{"name": " Wu Wei ", "email": "wu@acme.example"}}).want(t, 201, "")
 		inv := r.body["invite"].(map[string]any)
-		if inv["username"] != "wu" || inv["name"] != "Wu Wei" || inv["email"] != "wu@acme.example" || inv["role"] != "admin" || inv["siteAdmin"] != false {
+		if inv["name"] != "Wu Wei" || inv["email"] != "wu@acme.example" || inv["role"] != "admin" || inv["siteAdmin"] != false {
 			t.Fatalf("%v", inv)
 		}
 		// What the page that accepts it starts with.
 		visitor := a.newClient("")
 		chk := visitor.do("POST", "/api/invites/check", map[string]any{"token": inv["token"]}).want(t, 200, "")
-		if chk.body["username"] != "wu" || chk.body["name"] != "Wu Wei" || chk.body["email"] != "wu@acme.example" || chk.body["role"] != "admin" {
+		if chk.body["name"] != "Wu Wei" || chk.body["email"] != "wu@acme.example" || chk.body["role"] != "admin" {
 			t.Fatalf("%s", chk.raw)
 		}
 		// Accepting with the password alone makes the account the invite described.
 		acc := visitor.do("POST", "/api/invites/accept", map[string]any{"token": inv["token"], "password": pw}).want(t, 201, "")
 		u := acc.user()
-		if u["username"] != "wu" || u["name"] != "Wu Wei" || u["email"] != "wu@acme.example" || u["emailVerified"] != false || u["role"] != "admin" || u["siteAdmin"] != false {
+		if u["name"] != "Wu Wei" || u["email"] != "wu@acme.example" || u["emailVerified"] != false || u["role"] != "admin" || u["siteAdmin"] != false {
 			t.Fatalf("%v", u)
 		}
 		if orgRole(u, "slug", "acme") != "admin" {
@@ -526,11 +526,11 @@ func TestCreatingATenantPrefillsTheAdministratorsInvite(t *testing.T) {
 		}
 		plain := root.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
 		c := a.newClient("").do("POST", "/api/invites/check", map[string]any{"token": plain.body["token"]}).want(t, 200, "")
-		if c.body["username"] != "" || c.body["name"] != "" || c.body["email"] != "" {
+		if c.body["name"] != "" || c.body["email"] != "" {
 			t.Fatalf("%s", c.raw)
 		}
 		// Bad values are refused when the tenant is made, and nothing is made.
-		root.do("POST", "/api/admin/tenants", map[string]any{"slug": "delta", "name": "Delta", "admin": map[string]any{"username": "x"}}).want(t, 400, "invalid")
+		root.do("POST", "/api/admin/tenants", map[string]any{"slug": "delta", "name": "Delta", "admin": map[string]any{"name": "x@beta.example"}}).want(t, 400, "invalid")
 		root.do("POST", "/api/admin/tenants", map[string]any{"slug": "delta", "name": "Delta", "admin": map[string]any{"username": "dee", "email": "nope"}}).want(t, 400, "invalid")
 		if n := root.do("GET", "/api/admin/tenants", nil).want(t, 200, "").body["items"].([]any); len(n) != 4 {
 			t.Fatalf("%d tenants", len(n))
@@ -551,9 +551,9 @@ func TestATenantWithABadAdministratorIsNotMade(t *testing.T) {
 		}
 		before := count()
 		for _, admin := range []map[string]any{
-			{"username": "wu", "email": "wü@acme.example"},
-			{"username": "wu", "email": "wu@"},
-			{"username": "wu", "name": "Wu\x07Wei"},
+			{"name": "Wu", "email": "wü@acme.example"},
+			{"name": "Wu", "email": "wu@"},
+			{"name": "Wu\x07Wei"},
 		} {
 			root.do("POST", "/api/admin/tenants", map[string]any{"slug": "acme", "name": "Acme", "admin": admin}).want(t, 400, "") // invalid, or email_not_ascii
 			if n := count(); n != before {
@@ -563,10 +563,9 @@ func TestATenantWithABadAdministratorIsNotMade(t *testing.T) {
 	})
 }
 
-// admin without a username: the contract fills each field with "" when it is not
-// given, so the invite is made with no username and the person picks one when
-// they accept it.
-func TestATenantsAdministratorMayPickTheUsernameAtAccept(t *testing.T) {
+// admin without a name: the contract fills each field with "" when it is not
+// given, and the person says their name when they accept it.
+func TestATenantsAdministratorMaySayTheirNameAtAccept(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		root := a.setup("root", pw)
@@ -574,11 +573,10 @@ func TestATenantsAdministratorMayPickTheUsernameAtAccept(t *testing.T) {
 		r := root.do("POST", "/api/admin/tenants", map[string]any{"slug": "acme", "name": "Acme",
 			"admin": map[string]any{"email": "wu@acme.example"}}).want(t, 201, "")
 		inv := r.body["invite"].(map[string]any)
-		if inv["username"] != "" || inv["email"] != "wu@acme.example" || inv["role"] != "admin" {
+		if inv["name"] != "" || inv["email"] != "wu@acme.example" || inv["role"] != "admin" {
 			t.Fatalf("%v", inv)
 		}
 		visitor := a.newClient("")
-		visitor.do("POST", "/api/invites/accept", map[string]any{"token": inv["token"], "password": pw}).want(t, 400, "invalid")
 		u := visitor.do("POST", "/api/invites/accept", map[string]any{"token": inv["token"], "username": "wu", "name": "Wu", "password": pw}).want(t, 201, "").user()
 		if u["username"] != "wu" || orgRole(u, "slug", "acme") != "admin" {
 			t.Fatalf("%v", u)

@@ -78,7 +78,7 @@ func TestAPersonRegistersAnOrganisationAndIsItsAdministrator(t *testing.T) {
 		root.do("POST", "/api/admin/tenants", map[string]any{"slug": "taken", "name": "Taken"}).want(t, 201, "")
 		regOrg(anon, "Taken", "taken", nil).want(t, 409, "slug_taken")
 		regOrg(anon, "Acme", "acme", nil).want(t, 202, "")
-		if r := regOrg(anon, "Other", "acme", map[string]any{"username": "other", "email": "other@example.test"}); r.code != 409 || r.body["error"] != "slug_taken" {
+		if r := regOrg(anon, "Other", "acme", map[string]any{"username": "other", "name": "Other", "email": "other@example.test"}); r.code != 409 || r.body["error"] != "slug_taken" {
 			t.Fatalf("a pending registration holds the slug: %s", r.raw)
 		}
 		// Nothing exists until the link is followed.

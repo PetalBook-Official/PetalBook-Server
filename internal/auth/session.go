@@ -621,6 +621,30 @@ func (s *Service) releaseHeld(ctx context.Context, p *Principal) error {
 	return nil
 }
 
+// typedKey is what failed sign-ins are counted by: what was typed, and never
+// the account it leads to. A count shared by an account's username and its
+// address would tell a stranger that the two belong together. An address is in
+// the form addresses are compared in, so one written in two ways is one count.
+func typedKey(identifier string) string {
+	id := strings.TrimSpace(identifier)
+	if !typedAddress(id) {
+		return userKey(strings.TrimPrefix(id, "@"))
+	}
+	if len(id) > 254 { // no address is longer (Login looks for none)
+		id = id[:254]
+	}
+	if key, ok := store.EmailKey(id); ok {
+		return "e:" + key
+	}
+	return "e:" + strings.ToLower(id)
+}
+
+// typedAddress says whether what was typed is an address and not a username,
+// which may be written with one @ before it.
+func typedAddress(identifier string) bool {
+	return strings.Contains(strings.TrimPrefix(strings.TrimSpace(identifier), "@"), "@")
+}
+
 // userKey is the username as sign-in reads it: trimmed and folded, and cut to
 // a bounded length, so " Kazuha" and "kazuha" are one username to the limiter.
 func userKey(username string) string {

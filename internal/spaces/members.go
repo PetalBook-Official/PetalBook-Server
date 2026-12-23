@@ -162,7 +162,7 @@ func (m *Manager) AddMember(ctx context.Context, h *Handle, actorID, username, r
 	if h.Info.Personal {
 		return nil, ErrPersonal
 	}
-	u, err := store.GetUserByUsername(ctx, m.opt.Store.Q(), asciiLower(strings.TrimSpace(username)))
+	u, err := store.GetUserByUsername(ctx, m.opt.Store.Q(), asciiLower(strings.TrimPrefix(strings.TrimSpace(username), "@")))
 	if errors.Is(err, store.ErrNotFound) || (err == nil && u.Disabled) {
 		return nil, ErrUserNotFound
 	}

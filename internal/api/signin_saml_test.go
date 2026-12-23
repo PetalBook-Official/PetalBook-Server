@@ -85,7 +85,7 @@ func TestSAMLSignIn(t *testing.T) {
 		c = a.newClient("")
 		at = idp.begin(t, c, samlSlug, map[string]any{"return": "/s/x"})
 		r = c.postACS(samlSlug, at.response, at.relay, at.cookie)
-		if r.code != 303 || r.resp.Header.Get("Location") != "/s/x" || signedInAs(t, c) != "saml.person" {
+		if r.code != 303 || r.resp.Header.Get("Location") != "/s/x" || signedInAs(t, c) != "saml-person" {
 			t.Fatalf("%d %s %s", r.code, r.resp.Header.Get("Location"), r.raw)
 		}
 		u := c.do("GET", "/api/session", nil).user()
@@ -105,7 +105,7 @@ func TestSAMLSignIn(t *testing.T) {
 		d := a.newClient("")
 		at = idp.begin(t, d, samlSlug, map[string]any{})
 		d.postACS(samlSlug, at.response, at.relay, at.cookie)
-		if signedInAs(t, d) != "saml.person" {
+		if signedInAs(t, d) != "saml-person" {
 			t.Fatal("not signed in again")
 		}
 		e := a.newClient("")
@@ -315,7 +315,7 @@ func TestSAMLIdPInitiatedAndReplay(t *testing.T) {
 		c := a.newClient("")
 		resp := idp.idpInitiated(t)
 		r = c.postACS(samlSlug, resp, "", nil)
-		if r.resp.Header.Get("Location") != "/" || signedInAs(t, c) != "saml.person" {
+		if r.resp.Header.Get("Location") != "/" || signedInAs(t, c) != "saml-person" {
 			t.Fatalf("%s", r.resp.Header.Get("Location"))
 		}
 		// The same assertion again is a replay.

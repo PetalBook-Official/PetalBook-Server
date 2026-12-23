@@ -73,6 +73,8 @@ Decided:
   username changed to `deleted-<id>`). It is kept as long as the audit log, or a
   group or invitation he created, still refers to it. A daily job deletes
   tombstones that nobody refers to. Git history is never rewritten.
+- (Since 2026-12-22 nothing is kept of an old username: `retired_usernames` and
+  `users.reuseUsernames` are gone. See "Usernames" in Core's `docs/api.md`.)
 - **After a purge, the username and email become free** (decided by the owner,
   2026-11-23): they stay taken during the 30 days in the recycle bin. At purge,
   the old username is recorded in `retired_usernames` (in its case-folded form),

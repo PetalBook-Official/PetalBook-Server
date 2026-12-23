@@ -176,8 +176,8 @@ func TestALookalikeAddressFromAProviderNeverMerges(t *testing.T) {
 	})
 }
 
-// A username asked for with an address that has an account is held as long
-// as one asked for with a free address: the second answer does not tell.
+// A registration for an address that has an account is answered as one for a
+// free address: it does not tell.
 func TestARegistrationProbeGetsTheSameAnswerForATakenAndAFreeAddress(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -185,15 +185,9 @@ func TestARegistrationProbeGetsTheSameAnswerForATakenAndAFreeAddress(t *testing.
 		root := a.setup("root", pw)
 		openRegistration(t, root, srv)
 		verifiedUser(t, a, "owner", "owner@example.test")
-		var answers [2][2]string
+		var answers [2]string
 		for i, addr := range []string{"owner@example.test", "free@example.test"} {
-			name := "probe" + string(rune('a'+i))
-			answers[i][0] = reg(a.newClient("203.0.113."+string(rune('1'+i))), map[string]any{"username": name, "email": addr}).want(t, 202, "").raw
-			r := reg(a.newClient("203.0.113."+string(rune('5'+i))), map[string]any{"username": name, "email": "other" + string(rune('a'+i)) + "@example.test"})
-			answers[i][1] = r.raw
-			if r.code != 409 {
-				t.Errorf("%s: the second request got %d %s", addr, r.code, r.raw)
-			}
+			answers[i] = reg(a.newClient("203.0.113."+string(rune('1'+i))), map[string]any{"name": "Probe", "email": addr}).want(t, 202, "").raw
 		}
 		if answers[0] != answers[1] {
 			t.Fatalf("the answers differ: %v / %v", answers[0], answers[1])

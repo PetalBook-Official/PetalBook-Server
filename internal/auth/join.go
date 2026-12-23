@@ -130,7 +130,6 @@ type JoinStatus struct {
 	State      string
 	TenantSlug string
 	TenantName string
-	Username   string
 	Email      string
 	Created    time.Time
 	Expires    time.Time
@@ -139,7 +138,7 @@ type JoinStatus struct {
 
 func (s *Service) joinStatus(ctx context.Context, r store.JoinRequest) *JoinStatus {
 	ref, _ := s.st.TenantRefOf(r.TenantID)
-	return &JoinStatus{ID: r.ID, State: r.StateAt(s.now()), TenantSlug: ref.Slug, TenantName: ref.Name, Username: r.Username, Email: r.Email,
+	return &JoinStatus{ID: r.ID, State: r.StateAt(s.now()), TenantSlug: ref.Slug, TenantName: ref.Name, Email: r.Email,
 		Created: r.Created, Expires: r.Expires, DecidedAt: r.DecidedAt}
 }
 
@@ -174,7 +173,7 @@ func enabledAdmins(ctx context.Context, q store.Q, tenant string) ([]string, err
 // transaction with the registration's end and the administrators' notice. At
 // most JoinRequestsPerDay a day for one address.
 func (s *Service) requestJoin(ctx context.Context, reg *store.Registration, lang, ip string) (*JoinStatus, error) {
-	r := store.JoinRequest{TenantID: reg.TenantID, Username: reg.Username, Name: reg.Name, Email: reg.Email,
+	r := store.JoinRequest{TenantID: reg.TenantID, Name: reg.Name, Email: reg.Email,
 		Domain: reg.JoinDomain, PasswordHash: reg.PasswordHash, Terms: reg.Terms, Lang: lang, TokenHash: reg.TokenHash}
 	return s.submitJoin(ctx, r, reg.ID, ip)
 }
@@ -234,13 +233,11 @@ func (s *Service) submitJoin(ctx context.Context, r store.JoinRequest, regID, ip
 			Detail:  map[string]any{"request": r.ID, "username": r.Username, "email": r.Email, "domain": r.Domain},
 			To:      to,
 			Ref:     r.ID,
-			Payload: map[string]any{"username": r.Username, "name": r.Name, "domain": r.Domain}})
+			Payload: map[string]any{"username": r.Username, "name": r.ShownName(), "domain": r.Domain}})
 	})
 	switch {
 	case errors.Is(err, store.ErrJoinPending):
 		return nil, errJoinPending()
-	case errors.Is(err, store.ErrJoinUsername):
-		return nil, errf(Exists, "That username is taken.")
 	case err != nil:
 		return nil, err
 	}
@@ -309,47 +306,19 @@ func (s *Service) holdIdentity(ctx context.Context, rt *providerRT, c claimed, t
 		email, unverified = e, !c.emailVerified
 	}
 	tok := randomToken()
-	base := usernameFrom(c)
-	for attempt := 0; ; attempt++ {
-		name := base
-		if attempt > 0 {
-			name = suffixed(base, attempt-1)
-		}
-		if taken, err := s.usernameHeld(ctx, name); err != nil {
-			return err
-		} else if taken && attempt < 20 {
-			continue
-		}
-		r := store.JoinRequest{TenantID: tenant, Username: name, Name: nameFrom(c, base), Email: email, Domain: domain, Lang: locale.ResolveAcceptLanguage(acceptLanguage(ctx)),
-			TokenHash: hashToken(tok), ProviderID: rt.row.ID, Subject: c.subject, IdentityLabel: c.label(), EmailUnverified: unverified, EmailRelay: !matchesByAddress(c.src)}
-		_, err := s.submitJoin(ctx, r, "", ip)
-		var ae *Error
-		switch {
-		case err == nil:
-			return &ssoWaiting{token: tok}
-		case errors.As(err, &ae) && ae.Kind == Exists && attempt < 20:
-			continue // the name was taken since it was looked at
-		case errors.As(err, &ae) && ae.Code == "join_pending":
-			return ssoErr("join_pending")
-		case errors.As(err, &ae) && (ae.Code == "join_limit" || ae.Kind == RateLimited):
-			return ssoErr("join_limit")
-		}
-		return err
+	r := store.JoinRequest{TenantID: tenant, Name: madeName(c.name), Email: email, Domain: domain, Lang: locale.ResolveAcceptLanguage(acceptLanguage(ctx)),
+		TokenHash: hashToken(tok), ProviderID: rt.row.ID, Subject: c.subject, IdentityLabel: c.label(), EmailUnverified: unverified, EmailRelay: !matchesByAddress(c.src)}
+	_, err := s.submitJoin(ctx, r, "", ip)
+	var ae *Error
+	switch {
+	case err == nil:
+		return &ssoWaiting{token: tok}
+	case errors.As(err, &ae) && ae.Code == "join_pending":
+		return ssoErr("join_pending")
+	case errors.As(err, &ae) && (ae.Code == "join_limit" || ae.Kind == RateLimited):
+		return ssoErr("join_limit")
 	}
-}
-
-// usernameHeld says whether a username is an account's, a retired one, or held
-// by a pending registration or request.
-func (s *Service) usernameHeld(ctx context.Context, username string) (bool, error) {
-	if _, err := store.GetUserByUsername(ctx, s.st.Q(), username); err == nil {
-		return true, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return false, err
-	}
-	if barred, err := s.retiredName(ctx, s.st.Q(), username); err != nil || barred {
-		return barred, err
-	}
-	return store.PendingUsername(ctx, s.st.Q(), username, s.now())
+	return err
 }
 
 // findJoin is the request of a registration link's token, for the waiting page.
@@ -384,7 +353,7 @@ func (s *Service) JoinRequestStatus(ctx context.Context, token, ip string) (*Joi
 }
 
 // WithdrawJoinRequest is the person withdrawing their pending request from
-// the waiting page: the username is free again.
+// the waiting page.
 func (s *Service) WithdrawJoinRequest(ctx context.Context, token, ip string) (*JoinStatus, error) {
 	r, err := s.findJoin(ctx, token, ip)
 	if err != nil {
@@ -463,7 +432,7 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, acce
 		}
 	}
 	verified := !r.EmailUnverified && r.Email != ""
-	p := CreateParams{Lang: r.Lang, Username: r.Username, Name: r.Name, Email: r.Email, EmailVerified: verified, TakeUnverified: verified && !r.EmailRelay, DropTakenEmail: r.EmailUnverified, Role: role,
+	p := CreateParams{Lang: r.Lang, Name: r.Name, Email: r.Email, EmailVerified: verified, TakeUnverified: verified && !r.EmailRelay, DropTakenEmail: r.EmailUnverified, Role: role,
 		PasswordHash: r.PasswordHash, TenantID: tenant, Terms: r.Terms, JoinRequestID: r.ID, JoinDecidedBy: actor.ID, Via: store.ViaRequest}
 	if r.ProviderID != "" {
 		// Made with a social sign-in: the account is that identity's, with no password.
@@ -475,7 +444,6 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, acce
 		if verified {
 			p.VerifiedBy = store.VerifiedByProvider(rt.row.Slug)
 		}
-		p.RetryUsername = true
 	}
 	u, err := s.CreateUser(ctx, p)
 	if err != nil {
@@ -484,7 +452,7 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, acce
 	now := s.now().UTC()
 	ref, _ := s.st.TenantRefOf(tenant)
 	err = notify.WithAudit(ctx, s.st.Q(), notify.JoinApproved, notify.Entry{Actor: actor.ID, User: u.ID, Username: u.Username, IP: ip, Tenant: tenant, Now: now,
-		Detail:  map[string]any{"request": r.ID, "username": r.Username, "email": r.Email, "domain": r.Domain, "role": role},
+		Detail:  map[string]any{"request": r.ID, "username": u.Username, "email": r.Email, "domain": r.Domain, "role": role},
 		To:      []string{u.ID},
 		Ref:     r.ID,
 		Payload: map[string]any{"tenant": ref.Name, "by": actor.Name}})
@@ -496,12 +464,12 @@ func (s *Service) ApproveJoinRequest(ctx context.Context, actor store.User, acce
 			s.log.Warn("could not queue a message", "reason", err.Error())
 		}
 	}
-	r.State, r.DecidedAt, r.DecidedBy, r.MadeUser, r.PasswordHash = store.JoinApproved, now, actor.ID, u.ID, ""
+	r.State, r.DecidedAt, r.DecidedBy, r.MadeUser, r.Username, r.PasswordHash = store.JoinApproved, now, actor.ID, u.ID, u.Username, ""
 	return r, u, nil
 }
 
-// DenyJoinRequest is a tenant administrator denying a request: the username
-// is free again, and the address is mailed.
+// DenyJoinRequest is a tenant administrator denying a request: the address is
+// mailed.
 func (s *Service) DenyJoinRequest(ctx context.Context, actor store.User, tenant, id, ip string) (store.JoinRequest, error) {
 	r, err := s.pendingJoin(ctx, tenant, id)
 	if err != nil {
@@ -522,7 +490,7 @@ func (s *Service) DenyJoinRequest(ctx context.Context, actor store.User, tenant,
 	}
 	ref, _ := s.st.TenantRefOf(tenant)
 	if r.Email != "" && !r.EmailUnverified {
-		if err := s.sendMail(tenant, mail.KindJoinDenied, s.mailLang(ctx, tenant, nil, r.Lang), r.Email, mail.Vars{Username: r.Username, Org: ref.Name}); err != nil {
+		if err := s.sendMail(tenant, mail.KindJoinDenied, s.mailLang(ctx, tenant, nil, r.Lang), r.Email, mail.Vars{Org: ref.Name}); err != nil {
 			s.log.Warn("could not queue a message", "reason", err.Error())
 		}
 	}

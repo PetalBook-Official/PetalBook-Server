@@ -33,7 +33,7 @@ func TestTheSitesRuleForOneTenant(t *testing.T) {
 		if r.body["effective"] != float64(3) {
 			t.Fatal(r.raw)
 		}
-		f.root.do("PUT", path("users.reuseUsernames"), map[string]any{"value": "never"}).want(t, 404, "not_found")
+		f.root.do("PUT", path("users.emailNonAscii"), map[string]any{"value": true}).want(t, 404, "not_found")
 	})
 }
 

@@ -19,16 +19,24 @@ on 2026-11-23, done in 3.6, see the 3.6 contract in
 [phase-3-autonomy-and-providers.md](milestones/phase-3-autonomy-and-providers.md)).
 
 An account's email address is its UPN, unique on the server. Behind the layered
-setting `accounts.multipleEmails` (off by default) an account may have several:
+setting `accounts.multipleEmails` (on by default) an account may have several:
 each is unique on the server and held by the same rule (an address another
 account holds verified cannot be added; one held only unverified goes to
 whoever proves it first). Any address the account holds verified signs in and
 resets, and (once the organisation part of 3.6 lands) will meet an
 organisation's domain requirement, which calls `HasVerifiedEmailIn`; the
 primary one is the UPN and gets the notices. A new address counts only once its link is followed,
-only a verified address can become primary, and the primary cannot be removed.
-Turned off, the extra addresses are kept but unused. See docs/api.md, "More
-than one email address".
+only a verified address can be made primary, and the primary cannot be removed,
+nor the last address that signs in when the account has no other way in. The
+first address an account proves is its primary one. A new primary address typed
+in the profile waits unverified, and the old one, if it was verified, stays on
+the account and goes on signing in. An account has at most 10. Access given to
+an address (a space, group or organisation batch) goes only to the account that
+holds it verified, and nobody is told who only typed one. The setting belongs to the server and to each organisation: off for an
+organisation, its sessions cannot add or change addresses, while signing in
+follows the server's value (off there is off everywhere), because an account is the person's and not an
+organisation's. Turned off for the server, the extra addresses are kept but
+unused. See docs/api.md, "More than one email address".
 
 ### 6.2 Roles
 
