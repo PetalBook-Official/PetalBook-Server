@@ -1864,8 +1864,16 @@ func (m *Manager) Run(ctx context.Context) {
 	go func() { defer close(cleaned); m.RunAutoClean(ctx) }()
 	defer func() { <-cleaned }()
 	if m.single != nil {
-		<-ctx.Done()
-		return
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				m.Trim()
+			}
+		}
 	}
 	sized, counted := make(chan struct{}), make(chan struct{})
 	go func() { defer close(sized); m.runSizer(ctx) }()
@@ -1979,8 +1987,33 @@ func (m *Manager) goBg(f func()) bool {
 // closed, however much it costs. Each is flushed first, and one whose pending
 // changes cannot be committed (the repository is in the middle of a merge, say)
 // stays open and is tried again at the next trim: nothing is closed with
-// uncommitted writes it could not flush.
-func (m *Manager) Trim() { m.trim(true) }
+// uncommitted writes it could not flush. The spaces that are open drop the texts
+// they have kept for merging saves for more than a day.
+func (m *Manager) Trim() {
+	m.trim(true)
+	m.dropOldBases()
+}
+
+// dropOldBases removes, in every open space, the texts kept for merging that are
+// older than a day (a space looks at most once an hour, and one that is opened
+// looks by itself).
+func (m *Manager) dropOldBases() {
+	if m.single != nil {
+		m.single.DropOldBases()
+		return
+	}
+	m.mu.Lock()
+	var open []*space.Space
+	for _, e := range m.open {
+		if e.closing == nil && opened(e) && e.sp != nil {
+			open = append(open, e.sp)
+		}
+	}
+	m.mu.Unlock()
+	for _, sp := range open {
+		sp.DropOldBases()
+	}
+}
 
 // trim is Trim; idle false closes spaces only while over the budget or the
 // cap (trimSoon).
