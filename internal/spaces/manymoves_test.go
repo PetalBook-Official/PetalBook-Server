@@ -298,8 +298,10 @@ func TestAMoveThatGetsNowhereFails(t *testing.T) {
 		e.runOn()
 		j := e.queue(e.in.ID, e.user.ID)
 		eventuallyIn(t, time.Minute, "the move did not end", func() bool {
-			e.clk.Advance(3 * time.Minute)
 			got, err := store.GetJob(ctx, st.Q(), store.AllTenants(), j.ID)
+			if err == nil && got.State == store.JobQueued {
+				e.clk.Advance(3 * time.Minute) // not during a try: its App token would run out on the way
+			}
 			return err == nil && store.JobEnded(got.State)
 		})
 		got := jobEnded(t, st, j.ID)
@@ -319,8 +321,10 @@ func TestAnUploadThatTakesTooLongIsNamed(t *testing.T) {
 		e.runOn()
 		j := e.queue(e.in.ID, e.user.ID)
 		eventuallyIn(t, time.Minute, "the move did not end", func() bool {
-			e.clk.Advance(3 * time.Minute)
 			got, err := store.GetJob(ctx, st.Q(), store.AllTenants(), j.ID)
+			if err == nil && got.State == store.JobQueued {
+				e.clk.Advance(3 * time.Minute) // not during a try: its App token would run out on the way
+			}
 			return err == nil && store.JobEnded(got.State)
 		})
 		got := jobEnded(t, st, j.ID)
