@@ -218,10 +218,10 @@ func (s *server) adminListReports(c *call) {
 		f.Limit = n
 	}
 	if raw := q.Get("cursor"); raw != "" {
-		b, err := base64.RawURLEncoding.DecodeString(raw)
-		due, id, found := strings.Cut(string(b), ":")
+		text, isText := readCursor(raw)
+		due, id, found := strings.Cut(text, ":")
 		n, perr := strconv.ParseInt(due, 10, 64)
-		if err != nil || !found || perr != nil {
+		if !isText || !found || perr != nil {
 			bad("That cursor is not one of this list.")
 			return
 		}

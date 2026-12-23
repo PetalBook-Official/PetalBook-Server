@@ -622,7 +622,8 @@ func New(opt Options) *Handler {
 	// The body of a request that changes something must be JSON, or, on an
 	// upload route, a file: asked of the mux, so the route table decides.
 	bodyType := localapi.BodyTypeOf(mux, uploads, formRoute)
-	return &Handler{h: localapi.Wrap(mux, s.guard(bodyType)), s: s}
+	guard := s.guard(bodyType)
+	return &Handler{h: localapi.Wrap(textOnly(mux, uploads, guard.CrossSiteExempt), guard), s: s}
 }
 
 // guard is what localapi.Wrap checks every request against: the server's own
