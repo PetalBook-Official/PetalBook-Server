@@ -145,18 +145,13 @@ func TestUserChangesReachTheWriteCheckAtOnce(t *testing.T) {
 		if !may() {
 			t.Fatal("an enabled user may not write")
 		}
-		// An administrator may write in every space; the change from member shows at once.
+		// An administrator who is not a member writes in no space: their role gives the management of it only.
 		oscar := mustUserID(t, a, "oscar")
-		if ok, _ := a.mgr.MayWrite(context.Background(), oscar, tm.sid); ok {
-			t.Fatal("an outsider may write")
-		}
-		admin.do("PATCH", "/api/users/"+oscar, map[string]any{"role": "admin"}).want(t, 200, "")
-		if ok, _ := a.mgr.MayWrite(context.Background(), oscar, tm.sid); !ok {
-			t.Fatal("a new administrator may not write")
-		}
-		admin.do("PATCH", "/api/users/"+oscar, map[string]any{"role": "member"}).want(t, 200, "")
-		if ok, _ := a.mgr.MayWrite(context.Background(), oscar, tm.sid); ok {
-			t.Fatal("a demoted administrator may still write")
+		for _, role := range []string{"member", "admin"} {
+			admin.do("PATCH", "/api/users/"+oscar, map[string]any{"role": role}).want(t, 200, "")
+			if ok, err := a.mgr.MayWrite(context.Background(), oscar, tm.sid); ok || err != nil {
+				t.Fatalf("an outsider with the role %s may write (%v)", role, err)
+			}
 		}
 	})
 }

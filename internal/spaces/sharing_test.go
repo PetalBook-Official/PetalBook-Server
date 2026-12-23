@@ -697,3 +697,29 @@ func BenchmarkOpenSpaces(b *testing.B) {
 	b.ReportMetric((h2-h1)/1e6, "100k-people-MB")
 	b.ReportMetric(float64(miss.Microseconds()), "miss-us")
 }
+
+// Who only had the organisation's access writes no more once the space closes,
+// a site administrator too: the draft sweeper asks this before it commits.
+func TestADraftIsNotAppliedOnceTheSpaceClosesToItsAuthor(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		root := store.User{ID: "U-root", Username: "root", Name: "root", Role: "admin", SiteAdmin: true, Created: time.Now()}
+		if err := store.InsertUser(ctx, st.Q(), root); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AddMembership(ctx, st.Q(), store.NewMembership{Tenant: orgA, User: root.ID, Role: "member", Via: store.ViaAdmin, Now: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		for _, step := range []struct {
+			access settings.Access
+			may    bool
+		}{{settings.AccessNone, false}, {settings.AccessEdit, true}, {settings.AccessRead, false}, {settings.AccessEdit, true}, {settings.AccessNone, false}} {
+			f.set(f.space, step.access)
+			for _, id := range []string{f.mate.ID, root.ID} {
+				if ok, err := f.m.MayWrite(ctx, id, f.space); err != nil || ok != step.may {
+					t.Fatalf("%s with the space open to %s: %v %v", id, step.access, ok, err)
+				}
+			}
+		}
+	})
+}

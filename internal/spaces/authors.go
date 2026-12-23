@@ -14,7 +14,7 @@ import (
 const (
 	// authorTTL bounds how long a user's name and email are remembered for
 	// commits made on their behalf when they are not at hand (the drafts
-	// sweeper), and whether they are an administrator or disabled. Any change to
+	// sweeper), and whether they are disabled. Any change to
 	// the user drops the entry at once (UserChanged); this only covers a change
 	// made some other way.
 	authorTTL = time.Minute
@@ -24,7 +24,6 @@ const (
 
 type cachedAuthor struct {
 	a        space.Author
-	admin    bool // an instance administrator
 	disabled bool
 	at       time.Time
 }
@@ -81,7 +80,7 @@ func (m *Manager) userEntry(ctx context.Context, userID string) (cachedAuthor, e
 		return cachedAuthor{}, err
 	}
 	a := m.AuthorOf(*u)
-	c = cachedAuthor{a: a, admin: u.IsAdmin(), disabled: u.Disabled, at: now}
+	c = cachedAuthor{a: a, disabled: u.Disabled, at: now}
 	m.authors.mu.Lock()
 	if m.authors.m == nil || len(m.authors.m) >= maxAuthors {
 		m.authors.m = map[string]cachedAuthor{}
@@ -92,9 +91,11 @@ func (m *Manager) userEntry(ctx context.Context, userID string) (cachedAuthor, e
 }
 
 // MayWrite reports whether the user may still write in the space: an enabled
-// member whose role holds the write permission, or an enabled instance
-// administrator. The drafts sweeper asks it before it commits a draft for a
-// person who may have been removed or made a viewer since they typed it. It
+// person who holds the write permission there, as a member or by what the space
+// gives its organisation. An administrator is no exception: who is not a member
+// manages a space and does not write in it. The drafts sweeper asks it before
+// it commits a draft for a person who may have been removed or made a viewer,
+// or to whom the space may have closed, since they typed it. It
 // costs the cached membership list and the author cache (one user read a
 // minute at most), no query per draft. A user who is gone may not.
 func (m *Manager) MayWrite(ctx context.Context, userID, spaceID string) (bool, error) {
@@ -108,11 +109,9 @@ func (m *Manager) MayWrite(ctx context.Context, userID, spaceID string) (bool, e
 	if err != nil || c.disabled {
 		return false, err
 	}
-	if !c.admin {
-		ps, ok, err := m.permsOf(ctx, userID, spaceID)
-		if err != nil || !ok || !ps.Has(perm.Write) {
-			return false, err
-		}
+	ps, ok, err := m.permsOf(ctx, userID, spaceID)
+	if err != nil || !ok || !ps.Has(perm.Write) {
+		return false, err
 	}
 	// A space that is read only over a quota takes no commit of a draft (docs/api.md, "Read-only over a quota"):
 	// the draft is kept, and goes in once the space is not read only.
