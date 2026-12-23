@@ -91,6 +91,32 @@ unused. See docs/api.md, "More than one email address".
     warm permission check makes no query.
   - Moving a space to another organisation ends its sharing. A space restored
     from the recycle bin has the same choice again but is on nobody's list.
+- **One page, to read** (sharing, second part; the contract is "Sharing one
+  page, and links" in Core's docs/api.md): a page may be open to its
+  organisation, to people with an account who have its link, or to anyone who
+  has it (`page_sharing`, `share_links`, `page_openers`).
+  - It never adds to what a person may do in the space. `/api/shared/…` and
+    `/api/links/…` are the only routes that ask it, and one table test calls
+    every route as a person with a link and as nobody signed in: a new route
+    fails it until it is entered.
+  - The access is decided in one place, `spaces.PageAccess`, at each request:
+    the stored step, then `sharing.maxOpen`, a takedown, the end of the link, a
+    block. A warm check makes no query, and opening a page inside its space asks
+    nothing of it. Whatever changes the answer drops what is cached of the space.
+  - The key of a link is in the body of one request. The server keeps its
+    SHA-256, and the key sealed with the secret key to show the link again;
+    without a right key there is one answer whatever the reason.
+  - A person without an account holds a pass: a cookie for the one page's path,
+    with the link's id and a MAC. It is no session, and it is asked again whether
+    the link still opens.
+  - What such a reader gets is written anew: no destination in the text names
+    anything of the space, and a file is sent only when the page's text uses it.
+  - The public site is a switch of the step "anyone", not a second access. When
+    access widens, the row is written before the commit that publishes, and is
+    taken back if that fails; when it narrows, the row is first as well, so a
+    failed commit never leaves a link open.
+  - `members` chooses `members` and `organization`; a link step needs `manage`.
+    An administrator who is not a member may only take access away.
 - **Groups**: from the group claims of OIDC/SAML (with a mapping), or created
   manually in the app.
 - **What a sign-in reads beyond the ID token** (5.10, decided 2026-12-10): the
