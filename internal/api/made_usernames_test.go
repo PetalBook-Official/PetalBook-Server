@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -163,6 +164,29 @@ func TestSCIMAndAnApprovedRequestMakeTheUsername(t *testing.T) {
 	})
 }
 
+// A provider that has only an address for a name sends it again with every
+// update: it stays out of the display name there as it does at the start.
+func TestSCIMUpdatesKeepAnAddressOutOfTheName(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSCIMFx(t, a)
+		id := f.b("POST", "/Users", entraUser("li@acme.example", "Li Wen", "x1")).want(t, 201, "").body["id"].(string)
+		name := func() string { return personByEmail(t, a, "li@acme.example").Name }
+		f.b("PUT", "/Users/"+id, entraUser("li@acme.example", "secret.a@acme.example", "x1")).want(t, 200, "")
+		if got := name(); got != "Li Wen" {
+			t.Errorf("PUT: %q", got)
+		}
+		f.b("PATCH", "/Users/"+id, entraPatch("replace", "displayName", `"secret.b@acme.example"`)).want(t, 200, "")
+		if got := name(); got != "Li Wen" {
+			t.Errorf("PATCH: %q", got)
+		}
+		f.b("PATCH", "/Users/"+id, entraPatch("replace", "displayName", `"Li Wen Chen"`)).want(t, 200, "")
+		if got := name(); got != "Li Wen Chen" {
+			t.Errorf("a name: %q", got)
+		}
+	})
+}
+
 // A name of the form x@y would bring the address back through the name.
 func TestAnAddressIsNoDisplayName(t *testing.T) {
 	t.Parallel()
@@ -269,6 +293,11 @@ func TestAClearedProfileKeepsItsMadeUsernameForThirtyDays(t *testing.T) {
 		if !madeUser.MatchString(name) {
 			t.Fatal(name)
 		}
+		// Another report of the same profile finds nothing left to clear: the name stays.
+		f.dualB.do("POST", "/api/reports", rpBody(map[string]any{"kind": "person", "user": f.userB}, "spam", "to", "site")).want(t, 201, "")
+		if again := wantClosed(t, f.root, oneReport(t, f.root), []string{"clear_profile"})["username"]; again != name {
+			t.Errorf("cleared again: %v, was %s", again, name)
+		}
 		f.memB.do("PATCH", "/api/account", map[string]any{"username": "mem-b"}).want(t, 409, "username_change_limit")
 		a.clock.Advance(30 * 24 * time.Hour)
 		c := a.newClient("")
@@ -302,6 +331,51 @@ func TestAnOldUsernameIsFreeAtOnceAndBringsNothing(t *testing.T) {
 		a.setPassword(t, "li", "another long password")
 		a.newClient("203.0.113.30").do("POST", "/api/login", map[string]any{"identifier": "li", "password": pw}).want(t, 401, "")
 		a.newClient("203.0.113.31").do("POST", "/api/login", map[string]any{"identifier": "li-new", "password": pw}).want(t, 200, "")
+	})
+}
+
+// The same change sent twice at once is one change: the second does not use up
+// the one that is counted.
+func TestTheSameFirstChangeSentTwiceIsOne(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		a.addUser("li", pw, "member")
+		u, err := store.GetUserByUsername(t.Context(), a.st.Q(), "li")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// As two requests do that both read the account before either wrote.
+		for range 2 {
+			if next, err := store.ChangeUsername(t.Context(), a.st.Q(), u.ID, "li-wen", auth.UsernameChangeEvery, a.clock.Now()); err != nil || !next.IsZero() {
+				t.Fatal(next, err)
+			}
+		}
+		if next, err := store.ChangeUsername(t.Context(), a.st.Q(), u.ID, "li-chen", auth.UsernameChangeEvery, a.clock.Now()); err != nil || !next.IsZero() {
+			t.Fatal(next, err)
+		}
+	})
+}
+
+// A lock stands against what was typed. A name that moves to somebody else
+// comes without it.
+func TestANameThatWasLockedComesWithoutTheLock(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		root.putSetting("signin.lockout.enabled", true).want(t, 200, "")
+		root.putSetting("signin.lockout.scope", "account").want(t, 200, "")
+		li := a.addUser("li", pw, "member")
+		other := a.addUser("other", pw, "member")
+		for i := range 30 {
+			if a.newClient(fmt.Sprintf("203.0.113.%d", 40+i)).do("POST", "/api/login", map[string]any{"identifier": "li", "password": "wrong password"}).code == 429 {
+				break
+			}
+		}
+		a.newClient("203.0.113.90").do("POST", "/api/login", map[string]any{"identifier": "li", "password": pw}).want(t, 429, "")
+		li.do("PATCH", "/api/account", map[string]any{"username": "li-new"}).want(t, 200, "")
+		other.do("PATCH", "/api/account", map[string]any{"username": "li"}).want(t, 200, "")
+		a.newClient("203.0.113.91").do("POST", "/api/login", map[string]any{"identifier": "li", "password": pw}).want(t, 200, "")
 	})
 }
 

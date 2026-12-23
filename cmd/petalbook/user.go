@@ -141,10 +141,11 @@ func newUserPasswd() *cobra.Command {
 				return err
 			}
 			defer env.close()
-			if err := env.svc.SetPassword(cmd.Context(), f.user, pw); err != nil {
+			username, err := env.svc.SetPassword(cmd.Context(), f.user, pw)
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "password set for %s; their sessions ended\n", strings.TrimSpace(f.user))
+			fmt.Fprintf(cmd.OutOrStdout(), "password set for %s; their sessions ended\n", username)
 			return nil
 		},
 	}

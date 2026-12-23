@@ -487,7 +487,7 @@ func TestUserCommands(t *testing.T) {
 	}
 
 	// A new password ends sessions and replaces the old one; the server notices without a restart.
-	if out, err := runIn(t, pw2+"\n", "user", "passwd", "--data", data, "--user", "@Kazuha"); err != nil || !strings.Contains(out, "password set for @Kazuha") || strings.Contains(out, pw2) {
+	if out, err := runIn(t, pw2+"\n", "user", "passwd", "--data", data, "--user", "@Kazuha"); err != nil || !strings.Contains(out, "password set for kazuha;") || strings.Contains(out, pw2) {
 		t.Fatalf("%q %v", out, err)
 	}
 	b2 := &browser{t: t, base: srv.base}

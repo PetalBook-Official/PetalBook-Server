@@ -1287,7 +1287,13 @@ func (s *Service) forgetFailures(ctx context.Context, u *store.User) {
 	for _, r := range rows {
 		keys = append(keys, typedKey(r.Email))
 	}
+	s.forgetTyped(keys...)
+}
+
+// forgetTyped ends the counts of failed passwords against what was typed.
+func (s *Service) forgetTyped(keys ...string) {
 	for _, key := range keys {
+		s.failTyped.Reset(key)
 		s.failUser.Reset(key)
 		s.failPair.ResetWhere(func(k string) bool { return strings.HasSuffix(k, "|"+key) })
 	}

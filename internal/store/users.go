@@ -489,23 +489,28 @@ func PasswordMustChange(ctx context.Context, q Q, userID string) (bool, error) {
 // ChangeUsername is a person changing their own username, at most once in
 // every: the first change of the one the server made is not counted. The time
 // is checked in the statement that writes it, so two changes at once are one.
-// next is zero when it was changed, else when it may be. The unique key on
+// The same change sent twice is counted once. next is zero when the username is
+// the one asked for, else when it may be changed. The unique key on
 // usernames refuses one that is taken (IsUnique).
 func ChangeUsername(ctx context.Context, q Q, userID, username string, every time.Duration, now time.Time) (next time.Time, err error) {
 	res, err := q.Exec(ctx, `UPDATE users SET username = ?, username_changed = CASE WHEN username_changed IS NULL THEN 0 ELSE CAST(? AS BIGINT) END
-		WHERE id = ? AND deleted_at IS NULL AND (username_changed IS NULL OR username_changed <= ?)`, username, ms(now), userID, ms(now.Add(-every)))
+		WHERE id = ? AND deleted_at IS NULL AND username <> ? AND (username_changed IS NULL OR username_changed <= ?)`, username, ms(now), userID, username, ms(now.Add(-every)))
 	if err != nil {
 		return time.Time{}, err
 	}
 	if n, err := res.RowsAffected(); err != nil || n > 0 {
 		return time.Time{}, err
 	}
+	var has string
 	var at sql.NullInt64
-	err = q.QueryRow(ctx, `SELECT username_changed FROM users WHERE id = ? AND deleted_at IS NULL`, userID).Scan(&at)
+	err = q.QueryRow(ctx, `SELECT username, username_changed FROM users WHERE id = ? AND deleted_at IS NULL`, userID).Scan(&has, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, ErrNotFound
 	} else if err != nil {
 		return time.Time{}, err
+	}
+	if has == username {
+		return time.Time{}, nil
 	}
 	return fromMS(at.Int64).Add(every), nil
 }

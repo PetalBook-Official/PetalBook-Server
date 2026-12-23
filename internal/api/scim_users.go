@@ -449,7 +449,7 @@ func (s *server) scimApply(c *scimCall, u *store.SCIMUser, ch scimUserChange) {
 		}
 		external = *ch.external
 	}
-	if n := ch.displayName(); n != "" {
+	if n := auth.GivenName(ch.displayName()); n != "" {
 		changed, err := store.SetSCIMName(ctx, q, u.UserID, u.NameSet, n)
 		if err != nil {
 			s.scimFail(c.w, err)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -986,7 +987,11 @@ func (s *server) reportedAccount(c *call, id string) error {
 	return nil
 }
 
+// clearedName is a username made for an account without a name.
+var clearedName = regexp.MustCompile(`^user-[0-9]+$`)
+
 // clearProfile removes a person's picture and gives them a generated username and name. Their sessions stay.
+// A name that was cleared already stays as it is.
 func (s *server) clearProfile(c *call, r *store.Report, id string) (string, error) {
 	if err := s.reportedAccount(c, id); err != nil {
 		return "", err
@@ -995,8 +1000,12 @@ func (s *server) clearProfile(c *call, r *store.Report, id string) (string, erro
 	q := s.opt.Store.Q()
 	// Made as for an account without a name, and kept for the time between two
 	// changes of the person's own: what was reported is not back a minute later.
-	var username string
-	for attempt := 0; ; attempt++ {
+	u, err := store.GetUser(ctx, q, store.AllTenants(), id)
+	if err != nil {
+		return "", err
+	}
+	username := u.Username
+	for attempt := 0; u.Name != u.Username || !clearedName.MatchString(u.Username); attempt++ {
 		username = auth.MakeUsername("", attempt)
 		_, err := s.auth.UpdateUser(ctx, c.user(), c.p.Access, s.clientAddr(c.r), id, auth.UserPatch{Name: &username, Username: &username, HoldUsername: true})
 		if err == nil {

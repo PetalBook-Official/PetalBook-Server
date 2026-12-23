@@ -229,6 +229,8 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	}
 	if un != u.Username {
 		old["username"], changed["username"] = u.Username, un
+		// Who takes the old name next comes to it without its lock.
+		s.forgetTyped(userKey(u.Username), userKey(un))
 	}
 	if e != u.Email {
 		old["email"], changed["email"] = u.Email, e

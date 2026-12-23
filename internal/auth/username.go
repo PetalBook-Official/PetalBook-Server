@@ -119,6 +119,10 @@ func errUsernameChange(next time.Time) *Error {
 	return e
 }
 
+// GivenName is the display name an identity provider sends with an update, by
+// the rule of madeName; "" leaves the name as it is.
+func GivenName(name string) string { return madeName(name) }
+
 // madeName is the display name an identity provider gave, or "" when it gave
 // none or an address: the account then has its username for a name.
 func madeName(name string) string {

@@ -1224,18 +1224,19 @@ func FindAccount(ctx context.Context, q store.Q, login string) (*store.User, err
 
 // SetPassword sets a user's password without asking for the old one and ends
 // all their sessions: the command-line tool, for when nobody can sign in. login
-// is an address or a username (FindAccount).
-func (s *Service) SetPassword(ctx context.Context, login, password string) error {
+// is an address or a username (FindAccount); it returns the username of the
+// account it found.
+func (s *Service) SetPassword(ctx context.Context, login, password string) (string, error) {
 	if err := CheckPassword(password); err != nil {
-		return err
+		return "", err
 	}
 	u, err := FindAccount(ctx, s.st.Q(), login)
 	if err != nil {
-		return err
+		return "", err
 	}
 	hash, err := s.hasher.hash(ctx, password)
 	if err != nil {
-		return err
+		return "", err
 	}
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.SetPasswordHash(ctx, q, u.ID, hash, s.now()); err != nil {
@@ -1246,10 +1247,11 @@ func (s *Service) SetPassword(ctx context.Context, login, password string) error
 		}
 		return store.DeleteUserSessions(ctx, q, u.ID, "", store.EndPassword, s.now())
 	})
-	if err == nil {
-		s.evictUser(u.ID, "")
+	if err != nil {
+		return "", err
 	}
-	return err
+	s.evictUser(u.ID, "")
+	return u.Username, nil
 }
 
 // Users lists the accounts in the scope, oldest first (administrators only; the API checks).

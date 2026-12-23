@@ -858,7 +858,7 @@ func TestARemovedPersonCanBeProvisionedAgain(t *testing.T) {
 
 func (a *acc) setPassword(t *testing.T, username, password string) {
 	t.Helper()
-	if err := a.auth.SetPassword(context.Background(), username, password); err != nil {
+	if _, err := a.auth.SetPassword(context.Background(), username, password); err != nil {
 		t.Fatal(err)
 	}
 }
