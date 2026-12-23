@@ -30,6 +30,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -814,6 +815,11 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 			os.RemoveAll(tmp)
 		}
 	}()
+	disk, err := os.Open(tmp) // for flushRepo
+	if err != nil {
+		return err
+	}
+	defer disk.Close()
 	partial := m.wantPartial(ctx, id, rem)
 	watch := m.watchFilter(rem.URL, m.opt.RemoteRunner)
 	op.setPhase("fetching")
@@ -907,6 +913,12 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	if err := m.evictHook("restore:stamped"); err != nil {
 		return err
 	}
+	// The clone is whole and nothing writes to it any more: it goes on the disk
+	// before its rename, so that a power cut leaves all of it in place or none.
+	if err := m.flushRepo(ctx, repo, disk, tmp, "."); err != nil {
+		return err
+	}
+	disk.Close()
 	// In place: the index-only handle goes first (the index is opened again by
 	// the full space), then one rename. From here on no request is given a new
 	// one: it answers restoring (see acquireIndex).
@@ -927,6 +939,12 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 		return err
 	}
 	ok = true
+	// Until the rename is on the disk too, the trees set aside may be all there
+	// is after a power cut: they stay until the next start (recoverLostGit).
+	placed := syncDir(filepath.Dir(root))
+	if placed != nil {
+		m.log.Error("could not make the place of a restored space durable; the trees set aside stay until the next start", "space", id, "error", placed)
+	}
 	cache := store.CacheFull
 	if partial {
 		cache = store.CachePartial
@@ -958,7 +976,7 @@ func (m *Manager) restore(ctx context.Context, id string, op *restoreOp) error {
 	if err := m.evictHook("refetch:told"); err != nil {
 		return err
 	}
-	if told && len(kept.trees) > 0 {
+	if told && placed == nil && len(kept.trees) > 0 {
 		m.removeAsideTrees(id, root, kept)
 	}
 	m.log.Info("restored a space", "space", id, "files", len(tree), "stamps", restored, "known", known, "partial", partial)
@@ -1228,6 +1246,37 @@ func syncDir(dir string) error {
 		err = cerr
 	}
 	return err
+}
+
+// flushRepo puts on the disk what was written to the repository at dir: what
+// git and the system leave in memory for a while. d is the directory, opened
+// before anything was written, so that a write that failed since is an error
+// here too.
+//
+// Where the system can, it is one call for the whole file system, which costs a
+// fraction of a flush for each file of a large space. Elsewhere it is every file
+// under sub ("." for all) and the folders on the way to them.
+func (m *Manager) flushRepo(ctx context.Context, repo *gitstore.Repo, d *os.File, dir, sub string) error {
+	flush := syncFS
+	if m.opt.SyncFS != nil {
+		flush = m.opt.SyncFS
+	}
+	if err := flush(d); !errors.Is(err, errors.ErrUnsupported) {
+		return err
+	}
+	var paths []string
+	err := filepath.WalkDir(filepath.Join(dir, sub), func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		paths = append(paths, filepath.ToSlash(rel))
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return repo.FlushFiles(ctx, paths, false)
 }
 
 func (m *Manager) noteEvictedSize(ctx context.Context, id string) {

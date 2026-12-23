@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"petalbook.app/server/internal/authz"
 )
@@ -359,7 +360,7 @@ func ParseMemberCursor(sort, s string) (*MemberCursor, error) {
 		return nil, ErrBadCursor
 	}
 	key, id, ok := strings.Cut(string(raw), "\x00")
-	if !ok || id == "" {
+	if !ok || id == "" || !utf8.Valid(raw) || strings.Contains(id, "\x00") {
 		return nil, ErrBadCursor
 	}
 	c := &MemberCursor{UserID: id}
