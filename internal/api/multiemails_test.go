@@ -2,9 +2,13 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"net/url"
+	"strings"
+	"sync"
 	"testing"
 
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/mail/mailtest"
 	"petalbook.app/server/internal/store"
 )
@@ -22,14 +26,13 @@ func emailsOf(t *testing.T, c *client) map[string]map[string]any {
 	return out
 }
 
-// multiSetup is a server with mail, the switch on, and tang (primary
+// multiSetup is a server with mail and tang (primary
 // tang@example.test, verified) signed in.
 func multiSetup(t *testing.T, a *acc) (root, tang *client, srv *mailtest.Server) {
 	t.Helper()
 	srv = fakeMail(t)
 	root = a.setup("root", pw)
 	enableMail(t, root, srv)
-	root.putSetting("accounts.multipleEmails", true).want(t, 200, "")
 	verifiedUser(t, a, "tang", "tang@example.test")
 	tang = a.newClient("")
 	tang.do("POST", "/api/login", good("tang")).want(t, 200, "")
@@ -53,7 +56,9 @@ func addAndConfirm(t *testing.T, a *acc, c *client, srv *mailtest.Server, email 
 	a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")
 }
 
-func TestMoreThanOneAddressIsOffByDefault(t *testing.T) {
+// More than one address is on by default; an administrator turns it off for the
+// site, and then the routes of it are closed.
+func TestMoreThanOneAddressIsOnByDefaultAndCanBeTurnedOff(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		srv := fakeMail(t)
@@ -62,6 +67,19 @@ func TestMoreThanOneAddressIsOffByDefault(t *testing.T) {
 		verifiedUser(t, a, "tang", "tang@example.test")
 		c := a.newClient("")
 		c.do("POST", "/api/login", good("tang")).want(t, 200, "")
+		feature := func(want bool) {
+			t.Helper()
+			if got := c.do("GET", "/api/settings", nil).want(t, 200, "").body["features"].(map[string]any)["accounts.multipleEmails"]; got != want {
+				t.Fatalf("the feature is %v, want %v", got, want)
+			}
+		}
+		feature(true)
+		addAndConfirm(t, a, c, srv, "one@example.test")
+		if got := emailsOf(t, c); len(got) != 2 || got["one@example.test"]["verified"] != true {
+			t.Fatalf("%v", got)
+		}
+		root.putSetting("accounts.multipleEmails", false).want(t, 200, "")
+		feature(false)
 		r := c.do("POST", "/api/account/emails", map[string]any{"email": "two@example.test"}).want(t, 403, "feature_off")
 		if r.body["feature"] != "accounts.multipleEmails" {
 			t.Fatalf("%v", r.body)
@@ -73,9 +91,173 @@ func TestMoreThanOneAddressIsOffByDefault(t *testing.T) {
 		if len(got) != 1 || got["tang@example.test"]["primary"] != true || got["tang@example.test"]["verified"] != true {
 			t.Fatalf("%v", got)
 		}
-		feats := c.do("GET", "/api/settings", nil).want(t, 200, "").body["features"].(map[string]any)
-		if feats["accounts.multipleEmails"] != false {
-			t.Fatalf("%v", feats)
+	})
+}
+
+// An organisation turns it off for the sessions opened in it, and in no other.
+func TestAnOrganisationTurnsSeveralAddressesOff(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		enableMail(t, f.root, fakeMail(t))
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/accounts.multipleEmails", map[string]any{"value": false}).want(t, 200, "")
+		f.memB.do("POST", "/api/account/emails", map[string]any{"email": "b@example.test"}).want(t, 403, "feature_off")
+		f.memA.do("POST", "/api/account/emails", map[string]any{"email": "a@example.test"}).want(t, 202, "")
+	})
+}
+
+// An account without an address (the first administrator, one made with a
+// username alone) has the first address it proves as its primary one: there is
+// no other for notices, and nothing would say that one is missing.
+func TestTheFirstAddressProvedIsThePrimaryOne(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		c := a.addUser("li", pw, "member")
+		addAndConfirm(t, a, c, srv, "li@example.test")
+		if got := emailsOf(t, c); len(got) != 1 || got["li@example.test"]["primary"] != true || got["li@example.test"]["verified"] != true {
+			t.Fatalf("%v", got)
+		}
+		if u := c.do("GET", "/api/account", nil).user(); u["email"] != "li@example.test" || u["emailVerified"] != true {
+			t.Fatalf("%v", u)
+		}
+		// The second one is not.
+		addAndConfirm(t, a, c, srv, "li@home.test")
+		if got := emailsOf(t, c); len(got) != 2 || got["li@home.test"]["primary"] != false {
+			t.Fatalf("%v", got)
+		}
+		// An address held unverified by somebody else, proved, comes the same way.
+		d := a.addUser("chen", pw, "member")
+		if _, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: "sq", Role: "member", Password: pw, Email: "chen@example.test"}); err != nil {
+			t.Fatal(err)
+		}
+		addAndConfirm(t, a, d, srv, "chen@example.test")
+		if got := emailsOf(t, d); len(got) != 1 || got["chen@example.test"]["primary"] != true {
+			t.Fatalf("%v", got)
+		}
+	})
+}
+
+// A new primary address typed in the profile is not proved yet. The old one, if
+// it was, stays on the account and goes on signing in; one that was not proved
+// is replaced, and with the switch off an account has one address, as before.
+func TestATypedPrimaryKeepsTheProvedOne(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root, c, srv := multiSetup(t, a)
+		c.do("PATCH", "/api/account", map[string]any{"email": "typo@example.test"}).want(t, 200, "")
+		got := emailsOf(t, c)
+		if len(got) != 2 || got["typo@example.test"]["primary"] != true || got["typo@example.test"]["verified"] != false ||
+			got["tang@example.test"]["primary"] != false || got["tang@example.test"]["verified"] != true {
+			t.Fatalf("%v", got)
+		}
+		a.newClient("").do("POST", "/api/login", map[string]any{"identifier": "tang@example.test", "password": pw}).want(t, 200, "")
+		// The typo was never proved: it goes.
+		c.do("PATCH", "/api/account", map[string]any{"email": "right@example.test"}).want(t, 200, "")
+		if got = emailsOf(t, c); len(got) != 2 || got["typo@example.test"] != nil || got["tang@example.test"] == nil {
+			t.Fatalf("%v", got)
+		}
+		// Back to the proved one: it is the primary again, proved as it was.
+		c.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
+		if got = emailsOf(t, c); len(got) != 1 || got["tang@example.test"]["primary"] != true || got["tang@example.test"]["verified"] != true {
+			t.Fatalf("%v", got)
+		}
+		// No address over the limit.
+		for i := range 9 {
+			if _, err := store.AddEmail(context.Background(), a.st.Q(), mustUserID(t, a, "tang"), fmt.Sprintf("n%d@example.test", i), true, "", false, a.clock.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.do("PATCH", "/api/account", map[string]any{"email": "eleventh@example.test"}).want(t, 409, "email_limit")
+		_ = srv
+		root.putSetting("accounts.multipleEmails", false).want(t, 200, "")
+		c.do("PATCH", "/api/account", map[string]any{"email": "only@example.test"}).want(t, 200, "")
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM user_emails WHERE email = 'tang@example.test'`); n != 0 {
+			t.Fatal("with the switch off the old address stayed")
+		}
+	})
+}
+
+// Requests sent at the same moment do not pass the limit together.
+func TestAddressesAddedAtOnceStayWithinTheLimit(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		_, c, _ := multiSetup(t, a)
+		uid := mustUserID(t, a, "tang")
+		for i := range 8 {
+			if _, err := store.AddEmail(context.Background(), a.st.Q(), uid, fmt.Sprintf("n%d@example.test", i), true, "", false, a.clock.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range 4 {
+			wg.Go(func() {
+				<-start
+				c.do("POST", "/api/account/emails", map[string]any{"email": fmt.Sprintf("at-once%d@example.test", i)})
+			})
+		}
+		close(start)
+		wg.Wait()
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM user_emails WHERE user_id = ?`, uid); n != 10 {
+			t.Fatalf("%d addresses", n)
+		}
+	})
+}
+
+// Somebody who signs in with a mailed code alone cannot remove the last address
+// that a code can go to.
+func TestTheLastAddressThatSignsInIsNotRemoved(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		_, _, srv := multiSetup(t, a)
+		if _, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: "code", Role: "member", Email: "code@example.test", EmailVerified: true}); err != nil {
+			t.Fatal(err)
+		}
+		c := a.newClient("")
+		codeBegin(c, "code@example.test").want(t, 202, "")
+		codeFinish(c, "code@example.test", mailedCode(t, a, srv, "code@example.test", 1)).want(t, 200, "")
+		c.do("PATCH", "/api/account", map[string]any{"email": "typo@example.test"}).want(t, 200, "")
+		old := "/api/account/emails/" + url.PathEscape("code@example.test")
+		c.do("DELETE", old, nil).want(t, 409, "last_method")
+		if got := emailsOf(t, c); got["code@example.test"] == nil {
+			t.Fatalf("%v", got)
+		}
+		// With a password there is another way in.
+		c.do("POST", "/api/account/password", map[string]any{"new": "another long password"}).want(t, 204, "")
+		c.do("DELETE", old, nil).want(t, 204, "")
+	})
+}
+
+// A role for an address goes to whoever proved it, never to somebody who only
+// typed it into their own account.
+func TestARoleForAnAddressNeverGoesToSomebodyWhoTypedIt(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		srv := fakeMail(t)
+		enableMail(t, f.root, srv)
+		f.memA.do("POST", "/api/account/emails", map[string]any{"email": "boss@example.test"}).want(t, 202, "")
+		tok := lastTo(t, srv, "boss@example.test").Token(t)
+		space, group := "/api/spaces/"+f.spaceA+"/members/batch", "/api/admin/groups/"+f.groupA+"/members/batch"
+		groupRows := []map[string]any{{"user": "boss@example.test", "role": "member"}}
+		for _, dry := range []bool{true, false} {
+			for _, b := range []struct {
+				path string
+				rows []map[string]any
+			}{{space, batchRows("boss@example.test")}, {group, groupRows}} {
+				r := f.admA.do("POST", b.path, map[string]any{"dryRun": dry, "rows": b.rows}).want(t, 200, "")
+				if got := statuses(r); got != "not_found" || strings.Contains(r.raw, "mem-a") {
+					t.Fatalf("%s: %s %s", b.path, got, r.raw)
+				}
+			}
+		}
+		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")
+		r := f.admA.do("POST", space, map[string]any{"dryRun": true, "rows": batchRows("boss@example.test")}).want(t, 200, "")
+		if got := statuses(r); got == "not_found" {
+			t.Fatal(r.raw)
 		}
 	})
 }

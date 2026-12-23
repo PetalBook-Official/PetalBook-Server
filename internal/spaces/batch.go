@@ -77,8 +77,10 @@ type Resolved struct {
 // tenant "disabled" (nobody can be added who cannot sign in; hideOutside makes
 // both "not_found" for a space or group batch), a key that is
 // neither a username nor an address is "invalid". A key that repeats an
-// earlier one that named the same person is "duplicate".
-func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) ([]Resolved, error) {
+// earlier one that named the same person is "duplicate". With held an address
+// finds only the person who holds it (store.PersonHit.Held): what the row gives
+// must not go to somebody who only typed the address.
+func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string, held bool) ([]Resolved, error) {
 	out := make([]Resolved, len(keys))
 	var names, emails []string
 	norm := make([]string, len(keys))
@@ -114,6 +116,7 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 		var ok bool
 		if isMail[i] {
 			h, ok = byMail[norm[i]]
+			ok = ok && (h.Held || !held)
 		} else {
 			h, ok = byName[norm[i]]
 		}
@@ -162,7 +165,7 @@ func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string
 	for i, r := range rows {
 		keys[i] = r.Key
 	}
-	res, err := ResolveKeys(ctx, m.opt.Store.Q(), tenant, keys)
+	res, err := ResolveKeys(ctx, m.opt.Store.Q(), tenant, keys, true)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +293,7 @@ func (m *Manager) AddGroupPeopleBatch(ctx context.Context, sc store.Scope, id, a
 	if g.Source != store.GroupLocal {
 		return nil, "", ErrGroupSynced
 	}
-	res, err := ResolveKeys(ctx, m.opt.Store.Q(), g.TenantID, keys)
+	res, err := ResolveKeys(ctx, m.opt.Store.Q(), g.TenantID, keys, true)
 	if err != nil {
 		return nil, "", err
 	}

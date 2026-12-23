@@ -326,7 +326,7 @@ func (s *server) adminAddMembersBatch(c *call) {
 	if !mayGroup {
 		groupNames = nil
 	}
-	res, err := spaces.ResolveKeys(ctx, s.opt.Store.Q(), tenant, keys)
+	res, err := spaces.ResolveKeys(ctx, s.opt.Store.Q(), tenant, keys, false)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -380,6 +380,9 @@ func (s *server) adminAddMembersBatch(c *call) {
 			switch {
 			case len(gids) == 0:
 				o.Status = spaces.BatchAlready
+			case typedAddress(r.User) && !h.Held:
+				// Whoever typed the address into their account did not prove it is theirs.
+				o.Status, o.Detail = spaces.BatchAlready, "The groups are not given: this person has not confirmed this address. Use their username."
 			case h.ID == c.user().ID:
 				o.Status, o.Detail = spaces.BatchForbidden, "Join a group yourself from the group's page."
 			default:
@@ -388,7 +391,7 @@ func (s *server) adminAddMembersBatch(c *call) {
 					addTo[g] = append(addTo[g], h.ID)
 				}
 			}
-		case o.Status == spaces.BatchNotFound && strings.Contains(strings.TrimPrefix(strings.TrimSpace(o.User), "@"), "@"):
+		case o.Status == spaces.BatchNotFound && typedAddress(o.User):
 			if k, ok := store.EmailKey(o.User); ok && newMail[k] {
 				o.Status = spaces.BatchDuplicate
 				break
@@ -461,4 +464,10 @@ func (s *server) adminAddMembersBatch(c *call) {
 	s.audit(c, auth.AuditEvent{Kind: "invites_batch", Actor: c.user().ID, Tenant: tenant,
 		Detail: batchDetail(map[string]any{"tenant": tenant, "sender": sender, "dryRun": req.DryRun}, out)})
 	writeBatch(c, req.DryRun, out, map[string]any{"mail": map[string]any{"configured": sender != "", "sender": sender}})
+}
+
+// typedAddress says whether a row's key is an address: an @ that is not the
+// one a username may be written with (spaces.ResolveKeys).
+func typedAddress(key string) bool {
+	return strings.Contains(strings.TrimPrefix(strings.TrimSpace(key), "@"), "@")
 }

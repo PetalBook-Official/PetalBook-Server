@@ -191,9 +191,27 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	// Another account holding the address verified (or deleted) is 409
 	// email_taken: an address held unverified moves only to who proves it.
 	var tok string
+	multiple := s.MultipleEmails(ctx, store.DefaultTenantID)
+	keptOld := false
 	err = s.st.Tx(ctx, func(q store.Q) error {
-		if err := store.UpdateProfile(ctx, q, u.ID, n, e, verified, s.now()); err != nil {
+		keptOld = false
+		if multiple && e != "" && e != u.Email {
+			var err error
+			if keptOld, verified, err = s.typedPrimary(ctx, q, u, e); err != nil {
+				return err
+			}
+		}
+		to, toVerified := e, verified
+		if keptOld {
+			to, toVerified = u.Email, u.EmailVerified
+		}
+		if err := store.UpdateProfile(ctx, q, u.ID, n, to, toVerified, s.now()); err != nil {
 			return emailErr(err)
+		}
+		if keptOld {
+			if _, err := store.SetPrimaryEmail(ctx, q, u.ID, e, verified, "", store.PrimaryOpts{KeepOld: true, Now: s.now()}); err != nil {
+				return emailErr(err)
+			}
 		}
 		if setLang != "" {
 			if err := store.SetUserLang(ctx, q, u.ID, setLang); err != nil {
@@ -241,7 +259,13 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	}
 	if e != u.Email {
 		// A link sent to the old address neither confirms the new one nor resets the password.
-		if err := store.DeleteEmailTokens(ctx, s.st.Q(), u.ID, ""); err != nil {
+		// With several addresses the links that confirm the others stay.
+		if multiple {
+			err = errors.Join(store.DeleteResetTokens(ctx, s.st.Q(), u.ID), store.DeleteEmailTokensFor(ctx, s.st.Q(), u.ID, u.Email))
+		} else {
+			err = store.DeleteEmailTokens(ctx, s.st.Q(), u.ID, "")
+		}
+		if err != nil {
 			return nil, "", err
 		}
 	}
@@ -269,6 +293,34 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: un, IP: ip, Detail: map[string]any{"email": claim, "primary": true}})
 	}
 	return &u, claim, nil
+}
+
+// typedPrimary says what becomes of an address the person types as their new
+// primary one while an account may have several: keepOld when the current one
+// stays as another address (they hold it, so it goes on signing in until the
+// new one is proved), and verified when the new one is already an address of
+// the account that they hold. 409 email_limit when there is no room for both.
+func (s *Service) typedPrimary(ctx context.Context, q store.Q, u store.User, e string) (keepOld, verified bool, err error) {
+	rows, err := store.UserEmails(ctx, q, u.ID)
+	if err != nil {
+		return false, false, err
+	}
+	own := ownEmail(rows, e)
+	if own != nil && own.Primary {
+		return false, false, nil // the same address in another spelling
+	}
+	if own != nil && own.Holds() {
+		a, _ := store.EmailExactKey(own.Email)
+		b, _ := store.EmailExactKey(e)
+		verified = a == b
+	}
+	for _, r := range rows {
+		keepOld = keepOld || r.Primary && r.Holds()
+	}
+	if keepOld && own == nil && len(rows) >= maxEmails {
+		return false, false, errEmailLimit()
+	}
+	return keepOld, verified, nil
 }
 
 // ErrBadLanguage is 400 invalid: a lang that reads as no language of the registry.

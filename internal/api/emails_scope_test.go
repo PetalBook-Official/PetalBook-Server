@@ -40,7 +40,6 @@ func TestTenantAdministratorsSeeTheOrganisationsAddressesOnly(t *testing.T) {
 		}})
 		f := newTenFx(t, a)
 		ctx := context.Background()
-		f.root.putSetting("accounts.multipleEmails", true).want(t, 200, "")
 		if err := store.SetEmail(ctx, a.st.Q(), f.userB, "mem-b@acme.example", true, ""); err != nil {
 			t.Fatal(err)
 		}

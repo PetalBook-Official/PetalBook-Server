@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/settings"
@@ -10,7 +11,7 @@ import (
 )
 
 // More than one address per account (docs/api.md, "More than one email
-// address"), behind the tenant's accounts.multipleEmails. Every address is a
+// address"), behind the tenant's accounts.multipleEmails (on by default). Every address is a
 // row of user_emails, unique on the server; the primary one is the UPN. Off,
 // an account has its primary address only: the others are kept but neither
 // shown nor used to sign in or reset, and nothing adds one.
@@ -167,6 +168,10 @@ func ownEmail(rows []store.EmailRow, email string) *store.EmailRow {
 	return nil
 }
 
+func errEmailLimit() *Error {
+	return coded(409, "email_limit", "An account can have at most 10 email addresses.")
+}
+
 func errNoSuchEmail() *Error { return errf(NotFound, "This account has no such email address.") }
 
 // AddEmail adds an address to the person's account and sends it a link that
@@ -198,7 +203,7 @@ func (s *Service) AddEmail(ctx context.Context, u store.User, email, lang, ip st
 		return err
 	}
 	if len(rows) >= maxEmails || len(rows)+pending >= 2*maxEmails {
-		return coded(409, "email_limit", "An account can have at most 10 email addresses.")
+		return errEmailLimit()
 	}
 	claim := false
 	switch row, err := store.EmailOwner(ctx, s.st.Q(), e); {
@@ -216,8 +221,15 @@ func (s *Service) AddEmail(ctx context.Context, u store.User, email, lang, ip st
 		return retryAfter(wait)
 	}
 	var tok string
+	s.credMu.Lock()
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if !claim {
+			// Counted again with the lock held: others may have been added since.
+			if rows, err := store.UserEmails(ctx, q, u.ID); err != nil {
+				return err
+			} else if len(rows) >= maxEmails {
+				return errEmailLimit()
+			}
 			if _, err := store.AddEmail(ctx, q, u.ID, e, false, "", false, s.now()); err != nil {
 				return emailErr(err)
 			}
@@ -226,6 +238,7 @@ func (s *Service) AddEmail(ctx context.Context, u store.User, email, lang, ip st
 		tok, err = s.newEmailToken(ctx, q, store.TokenVerify, u.ID, e, verifyTTL)
 		return err
 	})
+	s.credMu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -316,7 +329,8 @@ func (s *Service) MakePrimaryEmail(ctx context.Context, u store.User, email, lan
 }
 
 // RemoveEmail removes one of the person's addresses that is not the primary
-// one (409 primary_email for that: make another primary first), with the
+// one (409 primary_email for that: make another primary first) or the last way
+// to sign in (409 last_method), with the
 // links sent to it. An address that is only a pending claim (no row yet) is
 // withdrawn: its link stops working. The primary is told, and the address itself when it was
 // verified.
@@ -329,12 +343,19 @@ func (s *Service) RemoveEmail(ctx context.Context, u store.User, email, lang, ip
 	if row == nil {
 		return s.withdrawClaim(ctx, u, email, ip)
 	}
+	s.credMu.Lock()
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.RemoveEmail(ctx, q, u.ID, row.Email); err != nil {
 			return err
 		}
+		if row.Holds() {
+			if err := s.needsWayIn(ctx, q, u.ID); err != nil {
+				return err
+			}
+		}
 		return store.DeleteEmailTokensFor(ctx, q, u.ID, row.Email)
 	})
+	s.credMu.Unlock()
 	switch {
 	case errors.Is(err, store.ErrPrimaryEmail):
 		return coded(409, "primary_email", "The primary address cannot be removed; make another address primary first.")
@@ -349,6 +370,27 @@ func (s *Service) RemoveEmail(ctx context.Context, u store.User, email, lang, ip
 		to = append(to, row.Email)
 	}
 	s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailRemoved, s.mailLang(ctx, store.DefaultTenantID, &u, lang), row.Email, to...)
+	return nil
+}
+
+// needsWayIn is asked after an address the person held was removed, in the same
+// transaction: 409 last_method when no address they hold is left for a code and
+// nothing else signs them in.
+func (s *Service) needsWayIn(ctx context.Context, q store.Q, userID string) error {
+	rows, err := store.UserEmails(ctx, q, userID)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(rows, store.EmailRow.Holds) {
+		return nil
+	}
+	ways, err := s.loadWays(ctx, q, userID)
+	if err != nil {
+		return err
+	}
+	if ways.total() == 0 {
+		return coded(409, "last_method", "This is the only address you can sign in with; confirm another one or set a password first.")
+	}
 	return nil
 }
 
@@ -404,40 +446,51 @@ func (s *Service) noteAddresses(ctx context.Context, tenant, kind, lang, about s
 // confirmOtherEmail is ConfirmEmail for an address that is not the account's
 // primary one: the switch must be on; a row the account has is marked
 // verified, and an address it claimed (another account held it unverified)
-// is taken. Another account that proved it first is 409 email_taken.
-func (s *Service) confirmOtherEmail(ctx context.Context, u store.User, t store.EmailToken, hash string) (*store.Released, error) {
+// is taken. Another account that proved it first is 409 email_taken. primary
+// says that it became the primary one, as the first address of an account that
+// had none does.
+func (s *Service) confirmOtherEmail(ctx context.Context, u store.User, t store.EmailToken, hash string) (released *store.Released, primary bool, err error) {
 	if !s.MultipleEmails(ctx, store.DefaultTenantID) {
-		return nil, errBadLink()
+		return nil, false, errBadLink()
 	}
-	var released *store.Released
-	err := s.st.Tx(ctx, func(q store.Q) error {
+	first := func(q store.Q, rows []store.EmailRow) error {
+		if primary = !slices.ContainsFunc(rows, func(r store.EmailRow) bool { return r.Primary }); !primary {
+			return nil
+		}
+		return store.MakePrimaryEmail(ctx, q, u.ID, t.Email)
+	}
+	err = s.st.Tx(ctx, func(q store.Q) error {
+		released, primary = nil, false
 		if ok, err := store.UseEmailToken(ctx, q, hash, s.now()); err != nil {
 			return err
 		} else if !ok {
 			return errBadLink()
 		}
-		switch err := store.SetEmailRowVerified(ctx, q, u.ID, t.Email, true, ""); {
-		case err == nil:
-			return nil
-		case !errors.Is(err, store.ErrNotFound):
-			return err
-		}
-		// A claim: the account must still have room for it.
 		rows, err := store.UserEmails(ctx, q, u.ID)
 		if err != nil {
 			return err
 		}
+		switch err := store.SetEmailRowVerified(ctx, q, u.ID, t.Email, true, ""); {
+		case err == nil:
+			return first(q, rows)
+		case !errors.Is(err, store.ErrNotFound):
+			return err
+		}
+		// A claim: the account must still have room for it.
 		if len(rows) >= maxEmails {
-			return coded(409, "email_limit", "An account can have at most 10 email addresses.")
+			return errEmailLimit()
 		}
 		r, err := store.AddEmail(ctx, q, u.ID, t.Email, true, "", true, s.now())
 		if err != nil {
 			return emailErr(err)
 		}
 		released = r
-		return nil
+		return first(q, rows)
 	})
-	return released, err
+	if errors.Is(err, store.ErrPrimaryRace) {
+		err = errf(Conflict, "The primary address was being changed at the same moment; try again.")
+	}
+	return released, primary, err
 }
 
 // claimablePrimary says whether e, an address the person typed as their new
@@ -492,7 +545,7 @@ func (s *Service) confirmPrimaryClaim(ctx context.Context, u store.User, t store
 				return err
 			}
 			if ownEmail(rows, t.Email) == nil && len(rows) >= maxEmails {
-				return coded(409, "email_limit", "An account can have at most 10 email addresses.")
+				return errEmailLimit()
 			}
 		}
 		r, err := store.SetPrimaryEmail(ctx, q, u.ID, t.Email, true, "", store.PrimaryOpts{KeepOld: keptOld, TakeUnverified: true, Now: s.now()})

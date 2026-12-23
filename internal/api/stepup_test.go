@@ -14,7 +14,6 @@ import (
 	"petalbook.app/server/internal/auth/testidp"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/mail/mailtest"
-	"petalbook.app/server/internal/settings"
 )
 
 // Re-verification for high-risk actions (docs/design/step-up.md): a session is fresh for ten minutes from its
@@ -129,7 +128,6 @@ func wantReverify(t *testing.T, r result) {
 func TestAStaleSessionIsRefusedOnEveryHighRiskAccountRoute(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
-		a.setSetting(t, settings.AccountsMultipleEmails, true)
 		root := a.setup("root", pw)
 		tang := a.addUser("tang", pw, "member")
 		id := mustUserID(t, a, "tang")
@@ -484,7 +482,6 @@ func TestAtMostFiveCodesAreMailedAnHourToAnAccount(t *testing.T) {
 func TestACodeIsNeverSentToAnUnverifiedOrAnotherAddress(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
-		a.setSetting(t, settings.AccountsMultipleEmails, true)
 		srv := fakeMail(t)
 		root := a.setup("root", pw)
 		enableMail(t, root, srv)
@@ -539,7 +536,6 @@ func TestAStaleAdministratorCannotGiveThemselvesAnAddressToVerifyWith(t *testing
 func TestAnAddressAddedAfterTheSessionWentStaleIsNoCodeTargetForIt(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
-		a.setSetting(t, settings.AccountsMultipleEmails, true)
 		srv := fakeMail(t)
 		root := a.setup("root", pw)
 		enableMail(t, root, srv)

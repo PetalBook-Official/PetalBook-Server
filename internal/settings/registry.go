@@ -119,9 +119,9 @@ const (
 	UsersEmailNonASCII = "users.emailNonAscii"
 	// AccountsMultipleEmails is whether a person may have more than one address
 	// on their account (3.6): add one (it counts once its link is followed),
-	// make a verified one primary, remove one that is not. Off by default; the
-	// site allows, restricts or locks it and a tenant decides inside. Off
-	// again, the extra addresses are kept but neither shown nor used to sign
+	// make a verified one primary, remove one that is not. On by default; the
+	// site allows, restricts or locks it and a tenant decides inside. Off,
+	// the extra addresses are kept but neither shown nor used to sign
 	// in. A feature: the routes that add, verify, make primary and remove
 	// another address belong to it.
 	AccountsMultipleEmails = "accounts.multipleEmails"
@@ -480,7 +480,7 @@ func baseDefinitions() []*Def {
 		{Key: JobsPerTenant, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(1), Min: 1, Max: 64, Lower: Lower{Mode: Allow}},
 		{Key: UsersEmailNonASCII, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "addresses are unique on the whole server"},
-		{Key: AccountsMultipleEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
+		{Key: AccountsMultipleEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: AccountsDisabledData, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},
 			ServerWide: "an account is disabled by the site's administrator, not by an organisation"},
 		// What one person may use. Only the number of spaces is refused (0 is no

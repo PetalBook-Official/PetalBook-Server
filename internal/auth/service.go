@@ -207,7 +207,8 @@ type Service struct {
 
 	// adminMu serialises changes that must keep one enabled administrator.
 	adminMu sync.Mutex
-	// credMu serialises changes that must keep one way to sign in.
+	// credMu serialises changes that must keep one way to sign in, or the
+	// number of addresses within its limit.
 	credMu sync.Mutex
 
 	cmu      sync.Mutex

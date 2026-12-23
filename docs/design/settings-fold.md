@@ -389,7 +389,7 @@ question 1).
 - `serve --profile cn` on an empty database writes ordinary site rows with
   `set_by='profile:cn'`. The `set_by` column carries that.
 - `storage.assets.ownStorageExempt` (exists, default on).
-- `accounts.multipleEmails` (bool, S+T, default off).
+- `accounts.multipleEmails` (bool, S+T, default on).
 - `users.emailNonAscii` (exists, S!).
 - The `storage.assets` default `repository` (exists), with the precedence in 2.2.
 

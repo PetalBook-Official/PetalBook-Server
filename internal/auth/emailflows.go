@@ -790,7 +790,7 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 		// Another address of the account (accounts.multipleEmails), or one it
 		// claimed from an account that held it unverified.
 		var released *store.Released
-		if released, err = s.confirmOtherEmail(ctx, *u, *t, hash); err == nil && released != nil {
+		if released, primary, err = s.confirmOtherEmail(ctx, *u, *t, hash); err == nil && released != nil {
 			defer s.emailReleased(ctx, *released, *u)
 		}
 	}
@@ -805,7 +805,7 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 		s.cfg.Spaces.UserChanged(ctx, *u)
 		primary = true
 	} else if primary {
-		u.EmailVerified = true
+		u.Email, u.EmailVerified = t.Email, true
 		s.cfg.Spaces.UserChanged(ctx, *u)
 	}
 	s.Audit(AuditEvent{Kind: "email_verified", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": t.Email, "primary": primary}})

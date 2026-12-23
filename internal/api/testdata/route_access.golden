@@ -1,6 +1,6 @@
 # route	site admin	tenant admin	member	token
 DELETE /api/account/avatar	ok	ok	ok	403 token_scope
-DELETE /api/account/emails/{email}	403 feature_off	403 feature_off	403 feature_off	403 token_scope
+DELETE /api/account/emails/{email}	ok	ok	ok	403 token_scope
 DELETE /api/account/github/installations/{id}	ok	ok	ok	403 token_scope
 DELETE /api/account/grants/{id}	ok	ok	ok	403 token_scope
 DELETE /api/account/join-requests/{id}	ok	ok	ok	403 token_scope
@@ -261,9 +261,9 @@ PATCH /api/spaces/{space}/members/{user}	ok	ok	403 no_permission	403 token_scope
 PATCH /api/spaces/{space}/pages/{id}/props	403 no_permission	403 no_permission	ok	ok
 PATCH /api/users/{id}	ok	ok	403 forbidden	403 token_scope
 POST /api/account/email/verify	ok	ok	ok	403 token_scope
-POST /api/account/emails	403 feature_off	403 feature_off	403 feature_off	403 token_scope
-POST /api/account/emails/primary	403 feature_off	403 feature_off	403 feature_off	403 token_scope
-POST /api/account/emails/verify	403 feature_off	403 feature_off	403 feature_off	403 token_scope
+POST /api/account/emails	ok	ok	ok	403 token_scope
+POST /api/account/emails/primary	ok	ok	ok	403 token_scope
+POST /api/account/emails/verify	ok	ok	ok	403 token_scope
 POST /api/account/export	ok	ok	ok	403 token_scope
 POST /api/account/github/install	ok	ok	ok	403 token_scope
 POST /api/account/invites/accept	ok	ok	ok	403 token_scope
