@@ -21,6 +21,7 @@ import (
 	"net"
 	netmail "net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,9 +51,34 @@ const (
 	// MaxTenantQueued bounds what all the tenants' own senders have waiting.
 	MaxTenantQueued = 2000
 	// MaxTenantDeliveries is how many deliveries of tenants' own senders run at
-	// once, each tenant at most one: a server that stalls holds one of them and
-	// never the site's, whose deliveries run on their own.
+	// once in each of their two lanes, each tenant at most one in a lane: a server
+	// that stalls holds one of them and never the site's, whose deliveries run on
+	// their own.
 	MaxTenantDeliveries = 8
+	// MaxNowDeliveries is how many messages of UrgencyNow the site delivers at once.
+	MaxNowDeliveries = 3
+	// quitTimeout is how long the server's goodbye is waited for once it has
+	// accepted the message, and stopGrace how long its answer is when the service
+	// is stopping (less than the caller of Run waits for it).
+	quitTimeout = 2 * time.Second
+	stopGrace   = 3 * time.Second
+)
+
+// Urgency says which lane of the queue a message is in. Each lane is delivered
+// on its own connections, first in, first out, so what waits or hangs in one
+// never holds another.
+type Urgency int
+
+const (
+	// Ordinary: a notice nobody waits for. One at a time.
+	Ordinary Urgency = iota
+	// UrgencySoon: somebody was just told that it is on its way (an invitation),
+	// perhaps many at once. One at a time.
+	UrgencySoon
+	// UrgencyNow: a person sits in front of the screen and waits for it (a code, a
+	// link they asked for), or it tells them that their account was changed.
+	// MaxNowDeliveries at once.
+	UrgencyNow
 )
 
 // Errors a caller maps to API codes.
@@ -90,6 +116,8 @@ type Settings struct {
 type Message struct {
 	To, Subject, Text, HTML string
 	FromName                string
+	// Urgency is the lane it is delivered in.
+	Urgency Urgency
 	// ID, when set, says the message is kept elsewhere (a row in the database)
 	// until the queue is finished with it: the function given to SetEnded is
 	// called with it once, when the message has been delivered, given up or
@@ -143,18 +171,59 @@ type queued struct {
 	held, gone bool
 }
 
+// lane is a part of the queue that is delivered on its own: the site's of one
+// urgency, or the tenants' own senders' of one urgency.
+type lane struct {
+	site    bool
+	urgency Urgency
+	// slots holds as many tokens as deliveries of the lane may run at once.
+	slots chan struct{}
+	wake  chan struct{}
+}
+
+type busyKey struct {
+	lane  *lane
+	route string
+}
+
+func newLanes() []*lane {
+	l := func(site bool, u Urgency, n int) *lane {
+		return &lane{site: site, urgency: u, slots: make(chan struct{}, n), wake: make(chan struct{}, 1)}
+	}
+	return []*lane{
+		l(true, UrgencyNow, MaxNowDeliveries), l(true, UrgencySoon, 1), l(true, Ordinary, 1),
+		l(false, UrgencySoon, MaxTenantDeliveries), l(false, Ordinary, MaxTenantDeliveries),
+	}
+}
+
+// laneOf is the lane of a message. The tenants have none for UrgencyNow: that mail
+// goes by the site's sender, and what a caller sends another way goes soon.
+func (s *Service) laneOf(q *queued) *lane {
+	site, u := q.route == "", q.msg.Urgency
+	if !site && u == UrgencyNow {
+		u = UrgencySoon
+	}
+	for _, l := range s.lanes {
+		if l.site == site && l.urgency == u {
+			return l
+		}
+	}
+	return s.lanes[len(s.lanes)-1] // not reached: every urgency has a lane
+}
+
 // Service is safe for concurrent use.
 type Service struct {
-	opt Options
-	log *slog.Logger
-	cfg atomic.Pointer[Settings]
-	// wakeSite and wakeTenant wake the site's deliveries and the tenants'.
-	wakeSite, wakeTenant chan struct{}
+	opt   Options
+	log   *slog.Logger
+	cfg   atomic.Pointer[Settings]
+	lanes []*lane
 	// allowed says whether a tenant's own sender may still be used (the site
 	// may take the feature away): asked at each delivery.
 	allowed atomic.Pointer[func(tenant string) bool]
 	// ended is told the id of each message with one that has left the queue for good.
 	ended atomic.Pointer[func(id string)]
+	// claim is asked before a message with an id is handed over (SetClaim).
+	claim atomic.Pointer[func(id string, claimed bool) error]
 	// roots, when set, replaces Options.RootCAs (tests that start their server later).
 	roots atomic.Pointer[x509.CertPool]
 
@@ -163,8 +232,8 @@ type Service struct {
 
 	mu      sync.Mutex
 	queue   []*queued
-	held    map[string]int  // waiting messages by "site", "r:"+route and "o:"+owner
-	busy    map[string]bool // tenant routes with a delivery under way
+	held    map[string]int   // waiting messages by "site", "r:"+route and "o:"+owner
+	busy    map[busyKey]bool // tenant routes with a delivery under way in a lane
 	tstatus map[string]Status
 	status  Status
 	sent    []time.Time // times of the last hour's deliveries, oldest first
@@ -182,7 +251,7 @@ func New(opt Options) *Service {
 	if opt.Logger == nil {
 		opt.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{opt: opt, log: opt.Logger, wakeSite: make(chan struct{}, 1), wakeTenant: make(chan struct{}, 1), tenants: map[string]*Settings{}, held: map[string]int{}, busy: map[string]bool{}, tstatus: map[string]Status{}}
+	return &Service{opt: opt, log: opt.Logger, lanes: newLanes(), tenants: map[string]*Settings{}, held: map[string]int{}, busy: map[busyKey]bool{}, tstatus: map[string]Status{}}
 }
 
 // TrustRoots replaces the certificate roots (tests).
@@ -206,6 +275,22 @@ func (s *Service) SetRouteAllowed(f func(tenant string) bool) { s.allowed.Store(
 // server stops is not finished with: it stays kept, to be queued again at the
 // next start.
 func (s *Service) SetEnded(f func(id string)) { s.ended.Store(&f) }
+
+// SetClaim sets what is told, with its id, that a message that has one is about
+// to be handed to the mail server (claimed true) and, when the server certainly
+// did not take it, that it was not (false). The owner writes it down, so that
+// after a crash in between it does not queue the message again: it may have gone.
+// An error of the first keeps the message back for a later attempt. Called outside
+// the queue's lock.
+func (s *Service) SetClaim(f func(id string, claimed bool) error) { s.claim.Store(&f) }
+
+func (s *Service) setClaim(id string, claimed bool) error {
+	f := s.claim.Load()
+	if f == nil || id == "" {
+		return nil
+	}
+	return (*f)(id, claimed)
+}
 
 // report tells the owner that the messages with these ids are finished with.
 func (s *Service) report(ids ...string) {
@@ -417,18 +502,14 @@ func (s *Service) EnqueueDurable(route, owner string, security bool, m Message, 
 			return nil
 		}
 	}
-	s.poke(route == "")
+	s.laneOf(q).poke()
 	return nil
 }
 
-// poke wakes the site's deliveries, or the tenants'.
-func (s *Service) poke(site bool) {
-	ch := s.wakeTenant
-	if site {
-		ch = s.wakeSite
-	}
+// poke wakes the deliveries of the lane.
+func (l *lane) poke() {
 	select {
-	case ch <- struct{}{}:
+	case l.wake <- struct{}{}:
 	default:
 	}
 }
@@ -484,57 +565,52 @@ func (s *Service) note(route string, ok bool, err error, c *Settings) {
 	s.failed = append(trim(s.failed, now.Add(-time.Hour)), now)
 }
 
-// Run delivers the queue until ctx ends. The site's messages are delivered one
-// at a time, on their own; the tenants' own senders' by a pool of
-// MaxTenantDeliveries, each tenant at most one at a time. A sender that stalls
-// holds one place of the pool: other tenants' own-sender mail waits only when
-// every place is held by a stalled one. The site's mail never waits for them.
+// Run delivers the queue until ctx ends, each lane on its own. The site's have
+// MaxNowDeliveries places for what a person waits for and one each for the rest;
+// the tenants' own senders' two have MaxTenantDeliveries each, a tenant at most
+// one at a time in a lane. A sender that stalls holds one place: other tenants'
+// own-sender mail waits only when every place of its lane is held by a stalled
+// one. The site's mail never waits for them.
 func (s *Service) Run(ctx context.Context) {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.loop(ctx, true, nil)
-	}()
-	s.loop(ctx, false, make(chan struct{}, MaxTenantDeliveries))
-	<-done
+	var wg sync.WaitGroup
+	for _, l := range s.lanes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.loop(ctx, l)
+		}()
+	}
+	wg.Wait()
 }
 
-func (s *Service) loop(ctx context.Context, site bool, slots chan struct{}) {
-	wake := s.wakeTenant
-	if site {
-		wake = s.wakeSite
-	}
+func (s *Service) loop(ctx context.Context, l *lane) {
 	var inflight sync.WaitGroup
 	defer inflight.Wait()
 	for {
-		if slots != nil {
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
+		select {
+		case l.slots <- struct{}{}:
+		case <-ctx.Done():
+			return
 		}
-		q, wait := s.pick(site)
+		if ctx.Err() != nil {
+			<-l.slots
+			return
+		}
+		q, wait := s.pick(l)
 		if q != nil {
-			if site {
-				s.deliver(ctx, q)
-				continue
-			}
 			inflight.Add(1)
 			go func() {
 				defer inflight.Done()
 				s.deliver(ctx, q)
 				s.mu.Lock()
-				delete(s.busy, q.route)
+				delete(s.busy, busyKey{l, q.route})
 				s.mu.Unlock()
-				<-slots
-				s.poke(false)
+				<-l.slots
+				l.poke() // it may be waiting for its next attempt now
 			}()
 			continue
 		}
-		if slots != nil {
-			<-slots
-		}
+		<-l.slots
 		var timer <-chan time.Time
 		var t *time.Timer
 		if wait > 0 {
@@ -543,11 +619,7 @@ func (s *Service) loop(ctx context.Context, site bool, slots chan struct{}) {
 		}
 		select {
 		case <-ctx.Done():
-			if t != nil {
-				t.Stop()
-			}
-			return
-		case <-wake:
+		case <-l.wake:
 		case <-timer:
 		}
 		if t != nil {
@@ -556,24 +628,24 @@ func (s *Service) loop(ctx context.Context, site bool, slots chan struct{}) {
 	}
 }
 
-// pick takes the next mail of the site's (site true) or of a tenant that has no
-// delivery under way, that is due, dropping those too old; wait is how long
-// until the next one is due (0: nothing queued).
-func (s *Service) pick(site bool) (*queued, time.Duration) {
+// pick takes the next mail of the lane that is due (of a tenant that has no
+// delivery under way in it), dropping those too old; wait is how long until the
+// next one is due (0: nothing queued).
+func (s *Service) pick(l *lane) (*queued, time.Duration) {
 	s.mu.Lock()
-	q, wait, ids := s.pickLocked(site)
+	q, wait, ids := s.pickLocked(l)
 	s.mu.Unlock()
 	s.report(ids...)
 	return q, wait
 }
 
-func (s *Service) pickLocked(site bool) (*queued, time.Duration, []string) {
+func (s *Service) pickLocked(l *lane) (*queued, time.Duration, []string) {
 	var ids []string
 	now := s.opt.Now()
 	var wait time.Duration
 	for i := 0; i < len(s.queue); {
 		q := s.queue[i]
-		if (q.route == "") != site || (!site && s.busy[q.route]) || q.held {
+		if s.laneOf(q) != l || (!l.site && s.busy[busyKey{l, q.route}]) || q.held {
 			i++
 			continue
 		}
@@ -587,8 +659,8 @@ func (s *Service) pickLocked(site bool) (*queued, time.Duration, []string) {
 		if !q.next.After(now) {
 			s.queue = append(s.queue[:i], s.queue[i+1:]...)
 			s.count(q, -1)
-			if !site {
-				s.busy[q.route] = true
+			if !l.site {
+				s.busy[busyKey{l, q.route}] = true
 			}
 			return q, 0, ids
 		}
@@ -623,19 +695,47 @@ func (s *Service) deliver(ctx context.Context, q *queued) {
 		s.report(q.msg.ID)
 		return
 	}
-	err := s.send(dctx, *c, q.msg)
+	claimed := false
+	err := s.send(dctx, *c, q.msg, func() error {
+		claimed = true // also when it fails: it may have been written all the same
+		if err := s.setClaim(q.msg.ID, true); err != nil {
+			return errClaim{err}
+		}
+		return nil
+	})
 	cancel()
 	if err == nil {
 		s.note(q.route, true, nil, c)
 		s.report(q.msg.ID)
 		return
 	}
-	s.note(q.route, false, err, c)
+	if errors.As(err, new(errUnheard)) {
+		// It may have been accepted, so it never goes again: a person who waits for a
+		// code asks for another, and a notice is not told twice.
+		s.note(q.route, false, err, c)
+		s.log.Warn("a mail was handed over and the server's answer was not heard; it is not sent again", "reason", Describe(err, c))
+		s.report(q.msg.ID)
+		return
+	}
+	// The server certainly does not have it.
+	if claimed {
+		if cerr := s.setClaim(q.msg.ID, false); cerr != nil {
+			s.log.Warn("could not note that a notice was not accepted; it is lost if the server stops before the next attempt", "error", cerr)
+		}
+	}
 	if ctx.Err() != nil {
 		// The server is stopping: the attempt was cut short, not failed. A kept
 		// message stays kept and is queued again at the next start.
 		return
 	}
+	if errors.As(err, new(errClaim)) {
+		// Ours, not the mail server's: its status does not change, and it is none of the
+		// attempts (MaxAge bounds it).
+		s.log.Warn("a notice was kept back: the database could not note that it is being sent", "error", err)
+		s.requeue(q, s.opt.Backoff[0])
+		return
+	}
+	s.note(q.route, false, err, c)
 	q.attempts++
 	if q.attempts >= MaxAttempts {
 		// The address and the text are not logged: they hold a link.
@@ -643,7 +743,13 @@ func (s *Service) deliver(ctx context.Context, q *queued) {
 		s.report(q.msg.ID)
 		return
 	}
-	q.next = s.opt.Now().Add(s.opt.Backoff[q.attempts-1])
+	s.requeue(q, s.opt.Backoff[q.attempts-1])
+}
+
+// requeue puts a message back for another attempt after wait, unless its sender is
+// gone meanwhile.
+func (s *Service) requeue(q *queued, wait time.Duration) {
+	q.next = s.opt.Now().Add(wait)
 	s.mu.Lock()
 	requeued := s.cfgOf(q.route) != nil
 	if requeued {
@@ -665,7 +771,7 @@ func (s *Service) Test(ctx context.Context, c Settings, m Message) error {
 // TestFor is Test for the sender of a tenant ("" for the site's): the result
 // is that sender's status.
 func (s *Service) TestFor(ctx context.Context, route string, c Settings, m Message) error {
-	err := s.send(ctx, c, m)
+	err := s.send(ctx, c, m, nil)
 	s.note(route, err == nil, err, &c)
 	return err
 }
@@ -705,8 +811,43 @@ func Describe(err error, c *Settings) string {
 	return msg
 }
 
-// send makes one delivery over a connection of its own.
-func (s *Service) send(ctx context.Context, c Settings, m Message) error {
+// errUnheard is the end of a delivery whose message was handed over in full and
+// whose answer was not heard: nobody can say whether it was accepted.
+type errUnheard struct{ err error }
+
+func (e errUnheard) Error() string {
+	return "the server did not say whether it accepted the message: " + e.err.Error()
+}
+func (e errUnheard) Unwrap() error { return e.err }
+
+// errClaim is a message kept back because its owner could not claim it (SetClaim).
+type errClaim struct{ err error }
+
+func (e errClaim) Error() string { return e.err.Error() }
+func (e errClaim) Unwrap() error { return e.err }
+
+// accepted reads the end of a message handed over in full: nil when the server
+// took it, its refusal when it answered with one, else errUnheard.
+func accepted(err error) error {
+	var answer *textproto.Error
+	switch {
+	case err == nil:
+		return nil
+	case !errors.As(err, &answer):
+		return errUnheard{err}
+	case answer.Code/100 == 2: // success by another number than 250
+		return nil
+	}
+	return err
+}
+
+// send makes one delivery over a connection of its own. claim, when set, is
+// called once the server is ready for the message and before any of it is sent; an
+// error of it ends the delivery. nil means the server accepted the message, and
+// errUnheard that it may have; after any other error it certainly did not. When
+// ctx ends the conversation is broken off, but once the message is being handed
+// over its answer is waited for stopGrace longer.
+func (s *Service) send(ctx context.Context, c Settings, m Message, claim func() error) error {
 	if c.Host == "" || c.From == "" {
 		return errors.New("mail is not configured")
 	}
@@ -738,11 +879,26 @@ func (s *Service) send(ctx context.Context, c Settings, m Message) error {
 		return err
 	}
 	defer conn.Close()
-	if dl, ok := ctx.Deadline(); ok {
-		conn.SetDeadline(dl)
-	} else {
-		conn.SetDeadline(time.Now().Add(30 * time.Second))
+	raw := conn // deadlines are the connection's own, whatever TLS is put over it
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(30 * time.Second)
 	}
+	raw.SetDeadline(deadline)
+	var hmu sync.Mutex
+	handing := false
+	stop := context.AfterFunc(ctx, func() {
+		hmu.Lock()
+		defer hmu.Unlock()
+		until := time.Now()
+		if handing {
+			if until = until.Add(stopGrace); until.After(deadline) {
+				return
+			}
+		}
+		raw.SetDeadline(until)
+	})
+	defer stop()
 	if c.Security == None {
 		// The name may resolve elsewhere than loopback: the peer decides.
 		if ta, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || !ta.IP.IsLoopback() {
@@ -794,13 +950,29 @@ func (s *Service) send(ctx context.Context, c Settings, m Message) error {
 	if err != nil {
 		return err
 	}
+	if claim != nil {
+		if err := claim(); err != nil {
+			return err
+		}
+	}
+	hmu.Lock()
+	err = ctx.Err()
+	handing = err == nil
+	hmu.Unlock()
+	if err != nil {
+		return err
+	}
 	if _, err := w.Write(body); err != nil {
+		return err // without its end the server cannot have taken it
+	}
+	if err := accepted(w.Close()); err != nil {
 		return err
 	}
-	if err := w.Close(); err != nil {
-		return err
-	}
-	return cl.Quit()
+	// It is accepted: how the goodbye goes changes nothing, and is not waited for long.
+	stop()
+	raw.SetDeadline(time.Now().Add(quitTimeout))
+	_ = cl.Quit()
+	return nil
 }
 
 // plainAuth is PLAIN, sent only inside TLS or to a loopback relay.

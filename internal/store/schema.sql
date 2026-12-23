@@ -2063,6 +2063,8 @@ CREATE INDEX bucket_removed_at ON bucket_removed(removed_at);
 -- less than 24 hours ago are queued again, the older ones are deleted. route is
 -- whose sender sends it ('' for the site's, else a tenant's id; no foreign key:
 -- a sender that is gone drops the row), owner the tenant whose allowance it was.
+-- handed is 1 from just before the message is handed to the mail server until its
+-- answer: a row a start finds so may have been accepted, and is deleted, not sent.
 CREATE TABLE mail_outbox (
   id        TEXT COLLATE "C" PRIMARY KEY,
   kind      TEXT COLLATE "C" NOT NULL,
@@ -2074,7 +2076,8 @@ CREATE TABLE mail_outbox (
   body_text TEXT COLLATE "C" NOT NULL,
   body_html TEXT COLLATE "C" NOT NULL,
   from_name TEXT COLLATE "C" NOT NULL DEFAULT '',
-  queued    BIGINT NOT NULL
+  queued    BIGINT NOT NULL,
+  handed    BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX mail_outbox_queued ON mail_outbox(queued);
 

@@ -37,11 +37,23 @@ func TestMailOutbox(t *testing.T) {
 		if b := got[1]; b != rows[0] {
 			t.Fatalf("read back %+v, wrote %+v", b, rows[0])
 		}
+		// b is handed over, refused, handed over again; c is handed over and refused.
+		for _, h := range []struct {
+			id     string
+			handed bool
+		}{{"b", true}, {"b", false}, {"b", true}, {"c", true}, {"c", false}, {"gone", true}} {
+			if err := store.SetMailOutboxHanded(ctx, st.Q(), h.id, h.handed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, _ = store.ListMailOutbox(ctx, st.Q()); len(got) != 3 || got[0].Handed || !got[1].Handed || got[2].Handed {
+			t.Fatalf("%+v", got)
+		}
 		if n, err := store.DeleteMailOutboxBefore(ctx, st.Q(), now.Add(-24*time.Hour)); err != nil || n != 1 {
 			t.Fatalf("deleted %d, %v", n, err)
 		}
-		if err := store.DeleteMailOutbox(ctx, st.Q(), "b"); err != nil {
-			t.Fatal(err)
+		if n, err := store.DeleteMailOutboxHanded(ctx, st.Q()); err != nil || n != 1 {
+			t.Fatalf("deleted %d that were handed over, %v", n, err)
 		}
 		if err := store.DeleteMailOutbox(ctx, st.Q(), "b"); err != nil {
 			t.Fatal(err)
